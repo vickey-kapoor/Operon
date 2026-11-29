@@ -1545,6 +1545,15 @@ function lbColor(index) {
   return `var(--series-${(index % MAX_SLOTS) + 1})`;
 }
 
+// The "(check)" note of a Leaderboard row: how its pass was decided. OSWorld runs are scored by OSWorld's own
+// evaluator, not by Operon's completion check; a row of the model's own done has no note.
+function checkNote(m) {
+  if (m.ownDone) return null;
+  const runs = [...m.bySuite.values()];
+  if (runs.length && runs.every((r) => r.mode === "osworld")) return "Scored by OSWorld's own checker";
+  return "Judged by Operon's completion check, not the model's own done";
+}
+
 function renderLeaderboardMatrix(data) {
   const table = document.getElementById("lb-matrix");
   table.replaceChildren(el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Model"),
@@ -1554,7 +1563,7 @@ function renderLeaderboardMatrix(data) {
     body.append(el("tr", { class: m.notRun ? "not-run-row" : null },
       el("td", {}, el("span", { class: "rank" }, m.notRun ? "–" : String(i + 1))),
       el("td", {}, el("span", { class: "config-cell" }, key(m.model, "key", lbColor(i)), m.model,
-        m.ownDone ? null : el("span", { class: "sub", title: "Judged by Operon's completion check, not the model's own done" }, " (check)"))),
+        checkNote(m) ? el("span", { class: "sub", title: checkNote(m) }, " (check)") : null)),
       m.notRun ? el("td", { class: "num not-run", colspan: Math.max(1, data.suites.length) }, "not run yet · ",
         el("code", {}, `/bench model=${m.model}`)) : data.suites.map((id) => {
         const run = m.bySuite.get(id);

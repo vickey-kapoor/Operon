@@ -234,8 +234,8 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
     Gemini run is backend ``computer_use`` so the Leaderboard counts it, Claude/GPT keep their profile.
     A run of fewer than the full subset's tasks is flagged, so it never replaces the full run."""
     started_at = report.get("started_at") or (f"{stamp}Z" if stamp and not stamp.endswith("Z") else stamp)
-    if not started_at:
-        raise ValueError("an OSWorld report needs started_at or a file-name stamp")
+    if not started_at or not re.fullmatch(r"\d{8}T\d{6}Z", started_at):
+        raise ValueError("an OSWorld report needs a started_at, or a file name like osworld-<YYYYmmddTHHMMSS>.json")
     s = report["summary"]
     results = []
     for result in report["results"]:
@@ -679,7 +679,11 @@ def import_reports(
             data = json.loads(path.read_text(encoding="utf-8"))
             if path.name.startswith("partial-") and isinstance(data, dict):
                 data.setdefault("partial", True)  # reports from before live_bench recorded it
-            report = prepare(data, overrides, path.stem.removeprefix("osworld-"))
+            try:
+                report = prepare(data, overrides, path.stem.removeprefix("osworld-"))
+            except ValueError as exc:  # an OSWorld report with no usable start time: skip it, like any other bad file
+                print(f"::warning::Skipping {path.name}: {exc}", file=sys.stderr)
+                continue
             screens = path.with_suffix("")
             if uploader and screens.is_dir():
                 try:

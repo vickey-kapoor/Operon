@@ -239,6 +239,7 @@ def test_a_comment_that_is_not_a_bench_comment_is_named_so() -> None:
     run_name = _workflow("benchmark.yml")["run-name"]
     assert "Not a /bench comment" in run_name
     assert "startsWith(github.event.comment.body, '/bench')" in run_name
+    assert "github.event.issue.pull_request &&" in run_name  # a comment on a plain issue is not a /bench run
     assert "Paid run · from a comment on PR #{0}" in run_name and "Paid run · started by hand" in run_name
 
 

@@ -630,3 +630,23 @@ def test_the_partial_flag_compares_with_the_suite_size_the_run_recorded() -> Non
     five = _osworld_report()
     five.update(tasks_planned=3, suite_size=25, complete=True)  # a deliberate pilot is still partial
     assert prepare(five, {})["config"]["flagged"] == "partial: 3 of 25 tasks"
+
+
+def test_an_osworld_report_with_no_start_time_is_skipped_with_a_warning(tmp_path, capsys) -> None:
+    (tmp_path / "report.json").write_text(json.dumps(_osworld_report(started_at=None)))
+    with pytest.raises(ValueError, match="osworld-<YYYYmmddTHHMMSS>.json"):
+        prepare(_osworld_report(started_at=None), {}, "report")
+
+    class Conn:
+        def execute(self, *a, **k):
+            return self
+
+        def fetchall(self):
+            return []
+
+        def commit(self): ...
+
+        def rollback(self): ...
+
+    assert import_reports([tmp_path], Conn(), {}) == []
+    assert "Skipping report.json" in capsys.readouterr().err

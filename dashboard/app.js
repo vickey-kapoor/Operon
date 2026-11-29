@@ -111,6 +111,7 @@ function fmtTokens(v) {
 
 function harnessSuffix(name, harness) {
   if (harness === "thin-own") return `${name} · thin, own done`;
+  if (harness === "thin-donecheck") return `${name} · thin, done check`;
   return (harness || "full") === "thin" ? `${name} · thin` : name;
 }
 
@@ -991,12 +992,12 @@ function taskRows(r, withScreens, columns) {
 // Spend is counted across every environment and suite, flagged runs included:
 // a broken run still cost money. The filters in the app bar don't apply here.
 
-const SUITE_NAMES = { core: "core", full: "full suite", smoke: "smoke", safety: "safety", apps: "apps", hard: "hard", long: "long" };
-const MODE_NAMES = { browser: "Browser", desktop: "Desktop", hybrid: "Hybrid", grounding: "Grounding" };
+const SUITE_NAMES = { core: "core", full: "full suite", smoke: "smoke", safety: "safety", apps: "apps", hard: "hard", long: "long", osworld: "OSWorld" };
+const MODE_NAMES = { browser: "Browser", desktop: "Desktop", hybrid: "Hybrid", grounding: "Grounding", osworld: "OSWorld" };
 // Fixed colors per environment and suite, so a suite keeps its color as runs come in.
 // Any other suite gets the grey after the last slot (--series-12 in style.css).
 const SUITE_SLOTS = ["browser|full", "browser|smoke", "browser|safety", "browser|apps", "desktop|smoke", "desktop|full",
-  "browser|hard", "browser|long", "grounding|grounding", "browser|core", "desktop|core"];
+  "browser|hard", "browser|long", "grounding|grounding", "browser|core", "desktop|core", "osworld|osworld"];
 // Runs that are not task benchmarks (ScreenSpot grounding): they cost money, so the Cost
 // tab counts them, but the Evals tab and the Leaderboard leave them out.
 const COST_ONLY_MODES = new Set(["grounding"]);
@@ -1902,13 +1903,23 @@ function themeIcon(theme) {
   return icon;
 }
 
+// The environment and suite after a click. OSWorld has the one suite; picking it shows that suite, and
+// leaving it returns to the full suite, so the filter never lands on an empty pair.
+function pickFilter(mode, suite, id, value) {
+  if (id === "f-mode") return { mode: value, suite: value === "osworld" ? "osworld" : suite === "osworld" ? "full" : suite };
+  return { mode: value === "osworld" ? "osworld" : mode === "osworld" ? "browser" : mode, suite: value };
+}
+
 function bindControls() {
   for (const id of ["f-mode", "f-suite"]) {
     document.getElementById(id).addEventListener("click", (event) => {
       const value = event.target.dataset && event.target.dataset.v;
       if (!value) return;
-      state[id === "f-mode" ? "mode" : "suite"] = value;
-      store(`operon-dash-${id}`, value);
+      const next = pickFilter(state.mode, state.suite, id, value);
+      state.mode = next.mode;
+      state.suite = next.suite;
+      store("operon-dash-f-mode", state.mode);
+      store("operon-dash-f-suite", state.suite);
       render();
     });
   }

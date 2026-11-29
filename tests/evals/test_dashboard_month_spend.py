@@ -76,3 +76,21 @@ def test_month_burn_counts_this_utc_month_against_the_budget() -> None:
 def test_month_burn_without_a_budget_has_no_budget_figures() -> None:
     burn = _run("monthBurn([e('2026-11-02T00:00:00Z', 4)], new Date('2026-11-03T00:00:00Z'), 0)")
     assert burn["spent"] == 4 and burn["budget"] is None and burn["used"] is None and burn["left"] is None
+
+
+def test_picking_osworld_shows_the_osworld_suite_and_leaving_it_resets() -> None:
+    source = APP_JS.read_text(encoding="utf-8")
+    script = _function_source(source, "pickFilter")
+    script += """
+    process.stdout.write(JSON.stringify([
+      pickFilter("browser", "full", "f-mode", "osworld"),
+      pickFilter("osworld", "osworld", "f-mode", "desktop"),
+      pickFilter("browser", "full", "f-suite", "osworld"),
+      pickFilter("osworld", "osworld", "f-suite", "smoke"),
+    ]));"""
+    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+    assert json.loads(done.stdout) == [
+        {"mode": "osworld", "suite": "osworld"}, {"mode": "desktop", "suite": "full"},
+        {"mode": "osworld", "suite": "osworld"}, {"mode": "browser", "suite": "smoke"},
+    ]
+    assert 'data-v="osworld"' in (APP_JS.parent / "index.html").read_text(encoding="utf-8")

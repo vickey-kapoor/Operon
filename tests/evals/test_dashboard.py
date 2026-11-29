@@ -186,7 +186,8 @@ def test_osworld_reports_are_imported_with_outcomes(tmp_path) -> None:
     assert [t["outcome"] for t in tasks] == ["success", "failure", "error"]
     assert [t["category"] for t in tasks] == ["chrome", "gimp", "os"]
     assert tasks[1]["result"]["failure_cause"] == "wrong_result" and tasks[2]["result"]["error"] == "RuntimeError: boom"
-    assert run["flagged"] is None
+    assert run["flagged"] == "partial: 3 of 25 tasks"  # a pilot never replaces the full run
+    assert run["summary"]["mean_seconds"] == 301.67
 
 
 def test_osworld_report_without_started_at_uses_the_file_name_stamp_and_a_stable_key() -> None:
@@ -205,6 +206,42 @@ def test_osworld_import_reads_the_stamp_from_the_file_name(tmp_path) -> None:
     [found] = find_reports([tmp_path])
     report = prepare(json.loads(found.read_text()), {}, found.stem.removeprefix("osworld-"))
     assert comment_row(report)["summary"]["success"] == 1
+
+
+def _full_osworld_report(**top) -> dict:
+    raw = _osworld_report()
+    task = raw["results"][0]
+    raw["results"] = [{**task, "id": f"t{i}"} for i in range(25)]
+    raw["summary"] = {**raw["summary"], "tasks": 25, "passed": 25}
+    raw.update(top)
+    return raw
+
+
+def test_a_full_osworld_run_is_not_flagged_and_a_pilot_is() -> None:
+    assert to_rows(prepare(_full_osworld_report(), {}))[0]["flagged"] is None
+    pilot = _osworld_report()
+    pilot["results"], pilot["summary"] = pilot["results"][:1], {**pilot["summary"], "tasks": 1}
+    assert to_rows(prepare(pilot, {}))[0]["flagged"] == "partial: 1 of 25 tasks"
+
+
+def test_an_osworld_run_stopped_at_its_cap_or_unfinished_is_flagged_and_alerts() -> None:
+    stop = {"limit_usd": 5.0, "spent_usd": 5.1, "tasks_run": 12, "tasks_planned": 25}
+    raw = _full_osworld_report(budget_stop=stop, complete=True)
+    raw["summary"] = {**raw["summary"], "tasks": 12}
+    raw["results"] = raw["results"][:12]
+    report = prepare(raw, {})
+    assert report["config"]["flagged"].startswith("stopped at the $5 cost cap after 12 of 25 tasks")
+    sent: list[str] = []
+    assert check_alerts(_OneRowConn(None), report, sent.append) == ["Stopped at the $5 cost cap after 12 of 25 tasks (spent $5.10)."]
+    crashed = prepare(_full_osworld_report(complete=False), {})
+    assert crashed["config"]["flagged"].startswith("incomplete")
+
+
+def test_osworld_done_check_runs_are_their_own_cell() -> None:
+    plain = to_rows(prepare(_full_osworld_report(), {}))[0]
+    checked = to_rows(prepare(_full_osworld_report(done_check=True), {}))[0]
+    assert plain["harness_profile"] == "thin" and checked["harness_profile"] == "thin-donecheck"
+    assert plain["key"] != checked["key"]
 
 
 def test_a_claude_osworld_run_keeps_its_model_profile() -> None:

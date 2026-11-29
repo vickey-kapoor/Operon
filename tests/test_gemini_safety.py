@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 
 from operon.clients.gemini import GeminiHttpClient
 from operon.clients.gemini_computer_use import GeminiComputerUseHttpClient
@@ -72,13 +71,3 @@ def test_plain_gemini_client_matches(monkeypatch, mode: str, expected: bool) -> 
         pass
     assert sent, "the request was never built"
     assert ("safetySettings" in sent) is expected
-
-
-@pytest.mark.parametrize("name", ["live-bench.yml", "live-desktop-bench.yml"])
-def test_workflow_input_maps_to_env(name: str) -> None:
-    text = (WORKFLOWS / name).read_text(encoding="utf-8")
-    on = yaml.safe_load(text)[True]
-    # These engines are only called now (no manual trigger since KAN-184).
-    assert "workflow_dispatch" not in on
-    assert on["workflow_call"]["inputs"]["gemini_safety"]["default"] == "default"
-    assert "OPERON_GEMINI_SAFETY: ${{ inputs.gemini_safety || 'default' }}" in text

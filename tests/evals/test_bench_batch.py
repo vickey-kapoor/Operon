@@ -224,6 +224,24 @@ def test_the_batch_workflow_passes_every_cell_field_to_the_called_workflows() ->
     assert batch["name"] in dashboard[True]["workflow_run"]["workflows"]
 
 
+def test_the_dashboard_import_listens_for_osworld_and_downloads_its_report() -> None:
+    dashboard = _workflow("dashboard-data.yml")
+    listed = dashboard[True]["workflow_run"]["workflows"]
+    assert _workflow("osworld-bench.yml")["name"] in listed
+    assert "Run OSWorld test tasks (own VM)" in listed
+    assert "Run browser test tasks (engine)" not in listed and "Run desktop test tasks (engine)" not in listed
+    downloads = [ln for ln in (WORKFLOWS / "dashboard-data.yml").read_text(encoding="utf-8").splitlines() if "gh run download" in ln and "--pattern" in ln]
+    assert len(downloads) == 2
+    assert all("--pattern 'osworld-report*'" in ln for ln in downloads)
+
+
+def test_a_comment_that_is_not_a_bench_comment_is_named_so() -> None:
+    run_name = _workflow("benchmark.yml")["run-name"]
+    assert "Not a /bench comment" in run_name
+    assert "startsWith(github.event.comment.body, '/bench')" in run_name
+    assert "Paid run · from a comment on PR #{0}" in run_name and "Paid run · started by hand" in run_name
+
+
 @pytest.mark.parametrize("name, artifact", [("grounding.yml", "grounding-computer_use"), ("osworld-bench.yml", "osworld-report")])
 def test_called_workflows_suffix_their_artifact_names(name, artifact) -> None:
     text = (WORKFLOWS / name).read_text(encoding="utf-8")
@@ -252,14 +270,6 @@ def test_the_osworld_workflow_can_be_called_and_keeps_its_vm_lock() -> None:
     assert set(wf[True]) == {"workflow_dispatch", "workflow_call"}
     assert set(wf[True]["workflow_call"]["inputs"]) == {"limit", "only", "max_cost_usd", "max_steps", "model", "done_check", "artifact_suffix", "publish_videos", "dry_run"}
     assert wf["concurrency"]["group"] == "gcp-osworld-vm"
-
-
-@pytest.mark.parametrize("name", ["live-bench.yml", "live-desktop-bench.yml"])
-def test_the_own_suite_workflows_are_not_startable_by_hand(name) -> None:
-    text = (WORKFLOWS / name).read_text(encoding="utf-8")
-    assert set(yaml.safe_load(text)[True]) == {"workflow_call"}
-    assert "No longer started by any paid entry point (KAN-184)" in text
-    assert "      OPERON_HARNESS_PROFILE: thin\n" in text
 
 
 def test_benchmark_workflow_jobs_only_wait_on_jobs_that_exist() -> None:

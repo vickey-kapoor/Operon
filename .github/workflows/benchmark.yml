@@ -1,6 +1,6 @@
 name: Run Operon on test tasks (paid)
 run-name: >-
-  ${{ github.event_name == 'issue_comment' && format('Paid run · from a comment on PR #{0}', github.event.issue.number)
+  ${{ github.event_name == 'issue_comment' && (startsWith(github.event.comment.body, '/bench') && format('Paid run · from a comment on PR #{0}', github.event.issue.number) || 'Not a /bench comment')
   || 'Paid run · started by hand' }}
 
 # The one place paid runs start. Every run spends model credits, so nothing runs on a push.

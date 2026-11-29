@@ -1,10 +1,10 @@
 # Azure desktop benchmark runner
 
-The live desktop benchmark (`.github/workflows/live-desktop-bench.yml`) can run on
-GitHub's hosted `windows-latest` runner or on our own Azure VM. Pick the VM with
-the workflow's `runner: azure` input. (Paid desktop runs of Operon's own suites were stopped, KAN-184; this runner is kept for the cleanup decision.)
+The CI workflow that used this runner (`live-desktop-bench.yml`) was removed in KAN-287. The Azure runner
+is now only for running `evals.live_desktop_bench` by hand, and the Azure secrets and variables are unused by any
+workflow; Vickey decides whether to delete them.
 
-On `azure`, the workflow starts the VM, mints a one-job runner for the run under a
+Back when the workflow existed, on `azure` it started the VM, mints a one-job runner for the run under a
 label unique to it (`operon-desktop-<run id>-<attempt>-<random>`, KAN-195; see `scripts/bench-runners/jit-runner.sh`),
 waits for it to come online, runs the benchmark, and deallocates the VM again, so the VM costs nothing between runs
 except its disk and IP (a few dollars a month). Only one Azure run happens at a time.

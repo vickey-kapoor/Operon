@@ -20,7 +20,7 @@ run-name: Save run results to dashboard (${{ github.event.workflow_run.name || '
 on:
   # guarded: the import job skips runs from forks (head repository check) and skipped runs
   workflow_run: # zizmor: ignore[dangerous-triggers]
-    workflows: ["Run Operon on test tasks (paid)", "Run browser test tasks (engine)", "Run desktop test tasks (engine)", "Run click-accuracy test (engine)"]
+    workflows: ["Run Operon on test tasks (paid)", "Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)"]
     types: [completed]
   workflow_dispatch:
     inputs:
@@ -89,7 +89,7 @@ jobs:
         run: |
           # Artifacts go outside the workspace ($RUNNER_TEMP), so nothing in them can shadow the checked-out code.
           dir="$RUNNER_TEMP/artifacts/$RUN_ID"
-          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --dir "$dir" || true
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --pattern 'osworld-report*' --dir "$dir" || true
           if [ ! -d "$dir" ]; then echo "No benchmark artifacts in this run."; exit 0; fi
           python3 -m evals.dashboard import "$dir" --run-url "$RUN_URL" --git-sha "$GIT_SHA" --blob --alert --alerts-file alerts.txt --comment-file results.md
 
@@ -129,7 +129,7 @@ jobs:
           for run_id in $RUN_IDS; do
             read -r run_url event head_sha workflow < <(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json url,event,headSha,workflowName --jq '[.url, .event, .headSha, .workflowName] | @tsv')
             { [ "$event" = "issue_comment" ] || [ "$workflow" = "Run Operon on test tasks (paid)" ] || [ "$workflow" = "Benchmark" ] || [ "$workflow" = "Benchmark batch" ] || [ "$workflow" = "Nightly benchmark run" ]; } && head_sha=""
-            gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --dir "$RUNNER_TEMP/artifacts/$run_id"
+            gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --pattern 'osworld-report*' --dir "$RUNNER_TEMP/artifacts/$run_id"
             python3 -m evals.dashboard import "$RUNNER_TEMP/artifacts/$run_id" --run-url "$run_url" --git-sha "$head_sha" --blob
           done
 

@@ -523,8 +523,6 @@ def test_evals_claude_md_still_waits_because_evals_does() -> None:
     "path",
     [
         ".github/workflows/benchmark.yml",
-        ".github/workflows/live-bench.yml",
-        ".github/workflows/live-desktop-bench.yml",
         ".github/workflows/grounding.yml",
         ".github/workflows/osworld-bench.yml",
         ".github/workflows/pr-gate.yml",
@@ -1406,3 +1404,18 @@ def test_real_check_reads_code_spans_as_text_not_html() -> None:
     assert gate.has_real_check(f"<!-- c `unmatched -->\n{line}")  # backticks inside a comment are skipped
     assert not gate.has_real_check(f"Real check: <!-- {RC_LINK} -->")  # the link must be outside comments
 
+
+
+def test_every_required_check_is_a_job_name_in_a_workflow() -> None:
+    workflows = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+    names: set[str] = set()
+    for path in workflows.glob("*.yml"):
+        for job in (yaml.safe_load(path.read_text(encoding="utf-8")).get("jobs") or {}).values():
+            names.add(str(job.get("name", "")))
+    assert set(gate.REQUIRED_CHECKS) <= names, set(gate.REQUIRED_CHECKS) - names
+    assert "Terraform (infra/gcp)" in gate.REQUIRED_CHECKS
+    # The job must run on every PR, or the required check would be absent on some.
+    ci = yaml.safe_load((workflows / "ci.yml").read_text(encoding="utf-8"))
+    terraform = next(j for j in ci["jobs"].values() if j.get("name") == "Terraform (infra/gcp)")
+    assert "if" not in terraform
+    assert "paths" not in ci[True]["pull_request"]

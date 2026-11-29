@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -61,6 +62,8 @@ def test_main_passes_the_model_and_records_it(tmp_path, monkeypatch) -> None:
     assert seen["env"]["OPERON_MODEL_PROFILE"] == "claude-sonnet-5-5"
     report = json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
     assert report["model"] == "claude-sonnet-5-5" and report["label"] == "Claude Sonnet 5.5 · OSWorld"
+    # KAN-287: the dashboard keys the run on this stamp (live_bench format).
+    assert re.fullmatch(r"\d{8}T\d{6}Z", report["started_at"])
 
 
 def test_main_refuses_an_unknown_model(tmp_path, capsys) -> None:

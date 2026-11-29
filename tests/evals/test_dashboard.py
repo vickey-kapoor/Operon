@@ -149,6 +149,70 @@ def test_grounding_reports_are_imported_as_cost_only_runs(tmp_path) -> None:
     assert tasks == []
 
 
+def _osworld_report(started_at: str | None = "20261129T101500Z") -> dict:
+    """The shape evals/osworld.py writes (run_one and error_result results)."""
+    common = {"run_id": "r", "log": None, "run_status": "done", "done_checks": None, "steps_without_usage": 0,
+              "unreadable_usage_files": 0}
+    results = [
+        {**common, "domain": "chrome", "id": "aaaa1111", "score": 1.0, "passed": True, "cost_usd": 0.12, "seconds": 300,
+         "note": "operon exit 0", "status": "passed", "stop_reason": "done", "error": None, "failure_cause": None},
+        {**common, "domain": "gimp", "id": "bbbb2222", "score": 0.0, "passed": False, "cost_usd": 0.2, "seconds": 600,
+         "note": "operon exit 0", "status": "failed", "stop_reason": "done", "error": None, "failure_cause": "wrong_result"},
+        {"domain": "os", "id": "cccc3333", "score": 0.0, "passed": False, "run_id": None, "cost_usd": 0.0, "seconds": 5,
+         "note": "reset error: boom", "log": None, "status": "error", "stop_reason": None, "run_status": None,
+         "error": "RuntimeError: boom", "failure_cause": "bench_error"},
+    ]
+    report = {
+        "benchmark": "osworld-verified-subset", "harness": "thin", "auto_confirm": True, "model": "", "done_check": False,
+        "label": "Gemini · OSWorld",
+        "summary": {"tasks": 3, "passed": 1, "errors": 1, "timed_out": 0, "by_cause": {"wrong_result": 1, "bench_error": 1},
+                    "success_rate": 0.333, "cost_usd": 0.32, "steps_without_usage": 0, "unreadable_usage_files": 0,
+                    "by_domain": {"chrome": "1/1", "gimp": "0/1", "os": "0/1"}},
+        "results": results,
+    }
+    if started_at:
+        report["started_at"] = started_at
+    return report
+
+
+def test_osworld_reports_are_imported_with_outcomes(tmp_path) -> None:
+    (tmp_path / "osworld-20261129T101500.json").write_text(json.dumps(_osworld_report()))
+    assert [p.name for p in find_reports([tmp_path])] == ["osworld-20261129T101500.json"]
+    run, tasks = to_rows(prepare(_osworld_report(), {}))
+    assert (run["mode"], run["suite"], run["backend"], run["model"]) == ("osworld", "osworld", "computer_use", "gemini-3.5-flash")
+    assert run["harness_profile"] == "thin" and run["started_at"] == datetime(2026, 11, 29, 10, 15, tzinfo=timezone.utc)
+    assert run["summary"]["success"] == 1 and run["summary"]["success_rate"] == 0.333
+    assert [t["task"] for t in tasks] == ["chrome/aaaa1111", "gimp/bbbb2222", "os/cccc3333"]
+    assert [t["outcome"] for t in tasks] == ["success", "failure", "error"]
+    assert [t["category"] for t in tasks] == ["chrome", "gimp", "os"]
+    assert tasks[1]["result"]["failure_cause"] == "wrong_result" and tasks[2]["result"]["error"] == "RuntimeError: boom"
+    assert run["flagged"] is None
+
+
+def test_osworld_report_without_started_at_uses_the_file_name_stamp_and_a_stable_key() -> None:
+    old = _osworld_report(started_at=None)
+    first, _ = to_rows(prepare(old, {}, "20261129T101500"))
+    again, _ = to_rows(prepare(_osworld_report(started_at=None), {}, "20261129T101500"))
+    with_stamp, _ = to_rows(prepare(_osworld_report(), {}))
+    assert first["key"] == again["key"] == with_stamp["key"] == "osworld-osworld-computer_use-thin-20261129T101500Z"
+    with pytest.raises(ValueError):
+        prepare(old, {})
+
+
+def test_osworld_import_reads_the_stamp_from_the_file_name(tmp_path) -> None:
+    path = tmp_path / "osworld-20261129T101500.json"
+    path.write_text(json.dumps(_osworld_report(started_at=None)))
+    [found] = find_reports([tmp_path])
+    report = prepare(json.loads(found.read_text()), {}, found.stem.removeprefix("osworld-"))
+    assert comment_row(report)["summary"]["success"] == 1
+
+
+def test_a_claude_osworld_run_keeps_its_model_profile() -> None:
+    raw = {**_osworld_report(), "model": "claude-sonnet-5-5"}
+    run, _ = to_rows(prepare(raw, {}))
+    assert (run["model_profile"], run["model"]) == ("claude-sonnet-5-5", "claude-sonnet-5-5")
+
+
 def test_grounding_spend_is_keyed_by_the_model_and_carries_unpriced_calls() -> None:
     raw = {**_grounding_report(), "model": "gemini-3.5-flash"}
     raw["summary"] = {**raw["summary"], "unpriced_calls": 4, "unpriced_models": ["gemini-3.5-flash"]}

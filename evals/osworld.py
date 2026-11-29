@@ -397,9 +397,11 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     target = out / f"osworld-{time.strftime('%Y%m%dT%H%M%S')}.json"
+    started_at = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())  # the dashboard's run stamp (UTC)
 
     def save() -> dict[str, Any]:
         report = {"benchmark": "osworld-verified-subset", "harness": "thin", "auto_confirm": True,
+                  "started_at": started_at,
                   "model": args.model, "done_check": done_check,
                   "label": f"{MODEL_LABELS.get(args.model, 'Gemini')} · OSWorld" + (" · done check" if done_check else ""),
                   "summary": summarize(results), "results": results}

@@ -124,8 +124,16 @@ def is_grounding_report(data: object) -> bool:
     )
 
 
+def is_osworld_report(data: object) -> bool:
+    """A report from ``evals.osworld``: tasks scored by OSWorld, no ``suite`` or ``outcome`` fields."""
+    return (
+        isinstance(data, dict) and data.get("benchmark") == "osworld-verified-subset"
+        and isinstance(data.get("summary"), dict) and isinstance(data.get("results"), list)
+    )
+
+
 def is_report(data: object) -> bool:
-    if is_grounding_report(data):
+    if is_grounding_report(data) or is_osworld_report(data):
         return True
     return isinstance(data, dict) and isinstance(data.get("summary"), dict) and isinstance(data.get("results"), list)
 
@@ -206,10 +214,57 @@ def grounding_as_run(report: dict) -> dict:
     }
 
 
-def prepare(report: dict, overrides: dict[str, str | None]) -> dict:
+OSWORLD_DEFAULT_MODEL = "gemini-3.5-flash"
+
+
+def osworld_outcome(result: dict) -> str:
+    """The dashboard outcome of an OSWorld result: success, timeout, error or failure."""
+    if result.get("passed"):
+        return "success"
+    status = result.get("status")
+    return "timeout" if status == "timed_out" else "error" if status == "error" else "failure"
+
+
+def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
+    """An OSWorld report in the shape of a benchmark run (mode and suite ``osworld``).
+
+    ``stamp`` (the ``osworld-<stamp>.json`` file-name stamp, local time) stands in for reports from
+    before ``started_at`` was written. The Evals tab lists mode ``osworld`` as its own group; the
+    Gemini run is backend ``computer_use`` so the model grid counts it, Claude/GPT keep their profile."""
+    started_at = report.get("started_at") or (f"{stamp}Z" if stamp and not stamp.endswith("Z") else stamp)
+    if not started_at:
+        raise ValueError("an OSWorld report needs started_at or a file-name stamp")
+    s = report["summary"]
+    summary = {
+        **s,
+        "success": s.get("passed", 0),
+        "judge_cost_usd": 0.0,
+        "cost_per_task_usd": round(s.get("cost_usd", 0.0) / s["tasks"], 4) if s.get("tasks") else None,
+    }
+    profile = report.get("model") or None
+    config = {
+        "backend": "computer_use",
+        "model": profile or OSWORLD_DEFAULT_MODEL,
+        "harness_profile": report.get("harness") or "thin",
+        "done_check": bool(report.get("done_check")),
+        "label": report.get("label"),
+        **({"model_profile": profile} if profile else {}),
+        **(report.get("config") or {}),
+    }
+    results = []
+    for result in report["results"]:
+        task = f"{result['domain']}/{result['id']}" if result.get("domain") else result["id"]
+        results.append({**result, "task": task, "category": result.get("domain"), "outcome": osworld_outcome(result)})
+    return {"suite": "osworld", "mode": "osworld", "started_at": started_at, "judge_model": None,
+            "config": config, "summary": summary, "results": results}
+
+
+def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = None) -> dict:
     """The report as the dashboard stores it: overrides applied, runner-only fields dropped."""
     if is_grounding_report(report):
         report = grounding_as_run(report)
+    elif is_osworld_report(report):
+        report = osworld_as_run(report, stamp)
     report = dict(report)
     report.setdefault("mode", next((m for m in ("desktop", "hybrid") if report["suite"].startswith(f"{m}-")), "browser"))
     config = dict(report.get("config") or {})
@@ -611,7 +666,7 @@ def import_reports(
             data = json.loads(path.read_text(encoding="utf-8"))
             if path.name.startswith("partial-") and isinstance(data, dict):
                 data.setdefault("partial", True)  # reports from before live_bench recorded it
-            report = prepare(data, overrides)
+            report = prepare(data, overrides, path.stem.removeprefix("osworld-"))
             screens = path.with_suffix("")
             if uploader and screens.is_dir():
                 try:

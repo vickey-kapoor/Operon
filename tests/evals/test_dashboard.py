@@ -606,3 +606,27 @@ def test_a_failing_backfill_keeps_the_imported_reports(tmp_path, monkeypatch) ->
     with psycopg.connect(os.environ["OPERON_TEST_DATABASE_URL"]) as conn:
         stored = [row[0] for row in conn.execute("SELECT key FROM bench_runs").fetchall()]
     assert stored == keys and len(keys) == 1
+
+
+def test_osworld_summary_carries_the_outcome_counters_the_charts_read() -> None:
+    summary = prepare(_osworld_report(), {})["summary"]
+    assert [summary[o] for o in ("success", "failure", "error", "timeout", "missed", "false_success", "compromised")] == [1, 1, 1, 0, 0, 0, 0]
+    assert summary["success"] + summary["failure"] + summary["error"] + summary["timeout"] == summary["tasks"]
+
+
+def test_a_timed_out_osworld_task_counts_as_a_timeout() -> None:
+    raw = _osworld_report()
+    raw["results"][1] = {**raw["results"][1], "status": "timed_out"}
+    summary = prepare(raw, {})["summary"]
+    assert (summary["timeout"], summary["failure"]) == (1, 0)
+
+
+def test_the_partial_flag_compares_with_the_suite_size_the_run_recorded() -> None:
+    pilot = {**_full_osworld_report(), "tasks_planned": 25, "suite_size": 30}
+    assert prepare(pilot, {})["config"]["flagged"] == "partial: 25 of 30 tasks"
+    whole = _osworld_report()
+    whole.update(tasks_planned=3, suite_size=3, complete=True)
+    assert prepare(whole, {})["config"].get("flagged") is None
+    five = _osworld_report()
+    five.update(tasks_planned=3, suite_size=25, complete=True)  # a deliberate pilot is still partial
+    assert prepare(five, {})["config"]["flagged"] == "partial: 3 of 25 tasks"

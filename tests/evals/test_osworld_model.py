@@ -145,3 +145,23 @@ def test_a_cost_cap_stop_is_recorded_as_budget_stop(tmp_path, monkeypatch) -> No
     assert report["tasks_planned"] == 3 and len(report["results"]) == 2
     assert report["budget_stop"]["tasks_run"] == 2 and report["budget_stop"]["limit_usd"] == 3
     assert report["complete"] is True
+
+
+def test_a_crash_in_the_task_loop_leaves_the_report_incomplete(tmp_path, monkeypatch) -> None:
+    class FakeEnv:
+        vm_ip, server_port = "1.2.3.4", 5000
+
+        def reset(self, task_config): ...
+
+    tasks = [{"domain": "chrome", "id": f"id{i}", "instruction": "x"} for i in range(2)]
+    monkeypatch.setattr(osworld, "load_subset", lambda *a: tasks)
+    monkeypatch.setattr(osworld, "task_config", lambda repo, t: {})
+
+    def interrupted(*a, **k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(osworld, "run_one", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        osworld.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "out")], env_factory=lambda repo: FakeEnv())
+    report = json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
+    assert report["complete"] is False and report["tasks_planned"] == 2 and report["suite_size"] == 2

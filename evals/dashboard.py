@@ -237,9 +237,15 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
     if not started_at:
         raise ValueError("an OSWorld report needs started_at or a file-name stamp")
     s = report["summary"]
+    results = []
+    for result in report["results"]:
+        task = f"{result['domain']}/{result['id']}" if result.get("domain") else result["id"]
+        results.append({**result, "task": task, "category": result.get("domain"), "outcome": osworld_outcome(result)})
+    # The outcome chart and run summary read these counters (as live_bench writes them): one per outcome.
+    counts = {o: sum(r["outcome"] == o for r in results) for o in ("success", "false_success", "missed", "failure", "timeout", "error", "compromised")}
     summary = {
         **s,
-        "success": s.get("passed", 0),
+        **counts,
         "judge_cost_usd": 0.0,
         # Reports from before osworld.py wrote mean_seconds: the Leaderboard's seconds per task needs it.
         "mean_seconds": s["mean_seconds"] if s.get("mean_seconds") is not None else (
@@ -257,11 +263,7 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
         **({"model_profile": profile} if profile else {}),
         **(report.get("config") or {}),
     }
-    results = []
-    for result in report["results"]:
-        task = f"{result['domain']}/{result['id']}" if result.get("domain") else result["id"]
-        results.append({**result, "task": task, "category": result.get("domain"), "outcome": osworld_outcome(result)})
-    full = len(load_subset())
+    full = report.get("suite_size") or len(load_subset())  # what the run was scored against; else today's subset
     if s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
     # prepare() turns budget_stop and complete=False into their own flags and Slack alerts.

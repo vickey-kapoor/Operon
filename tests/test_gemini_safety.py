@@ -14,7 +14,6 @@ from operon.clients.gemini_computer_use import GeminiComputerUseHttpClient
 from operon.core.settings import Settings, SettingsError, check_startup_settings
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKFLOWS = ROOT / ".github" / "workflows"
 CATEGORIES = {
     "HARM_CATEGORY_HARASSMENT",
     "HARM_CATEGORY_HATE_SPEECH",

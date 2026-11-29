@@ -375,6 +375,7 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
     args = parser.parse_args(argv)
 
     tasks = load_subset()
+    suite_size = len(tasks)
     if args.only:
         tasks = [t for t in tasks if t["id"].startswith(args.only)]
     if args.limit:
@@ -410,7 +411,7 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
                   "label": f"{MODEL_LABELS.get(args.model, 'Gemini')} · OSWorld" + (" · done check" if done_check else ""),
                   "summary": summarize(results), "results": results,
                   # KAN-287: the dashboard flags a run that did not finish its planned tasks (live_bench's fields).
-                  "tasks_planned": planned, "complete": complete, "budget_stop": stopped}
+                  "tasks_planned": planned, "suite_size": suite_size, "complete": complete, "budget_stop": stopped}
         target.write_text(json.dumps(report, indent=1), encoding="utf-8")
         return report
 

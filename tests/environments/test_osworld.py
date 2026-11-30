@@ -61,22 +61,24 @@ def test_a_shift_click_snippet_holds_the_keys_and_releases_them_in_finally():
     snippet = pyautogui_snippet(AgentAction(action_type=ActionType.CLICK, x=10, y=20, modifiers=["Control", "Shift"]))
 
     assert snippet.splitlines()[2:] == [
-        "pyautogui.keyDown('ctrl')",
-        "pyautogui.keyDown('shift')",
+        "_held = []",
         "try:",
+        "    pyautogui.keyDown('ctrl'); _held.append('ctrl')",
+        "    pyautogui.keyDown('shift'); _held.append('shift')",
         "    pyautogui.click(10, 20)",
         "finally:",
-        "    pyautogui.keyUp('shift')",
-        "    pyautogui.keyUp('ctrl')",
+        "    for _k in reversed(_held): pyautogui.keyUp(_k)",
     ]
 
 
-def _run_on_fake_vm(snippet: str, *, fail: bool = False) -> list[str]:
+def _run_on_fake_vm(snippet: str, *, fail: bool = False, fail_key: str | None = None) -> list[str]:
     calls: list[str] = []
 
     def record(name):
         def call(*args, **kwargs):
             calls.append(f"{name}{args}")
+            if name == "keyDown" and args and args[0] == fail_key:
+                raise RuntimeError("X display gone")
             if fail and name in ("click", "scroll"):
                 raise RuntimeError("X display gone")
         return call
@@ -101,6 +103,14 @@ def test_a_failed_click_snippet_still_releases_its_keys():
     snippet = pyautogui_snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["Shift"]))
 
     assert _run_on_fake_vm(snippet, fail=True) == ["keyDown('shift',)", "click(1, 2)", "keyUp('shift',)"]
+
+
+def test_a_failed_second_keydown_still_releases_the_first_key():
+    snippet = pyautogui_snippet(
+        AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["Control", "Shift"]))
+
+    assert _run_on_fake_vm(snippet, fail_key="shift") == [
+        "keyDown('ctrl',)", "keyDown('shift',)", "keyUp('ctrl',)"]
 
 
 def test_a_key_the_vm_cannot_press_stops_the_snippet_before_any_click():

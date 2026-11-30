@@ -93,11 +93,13 @@ def _hold_keys(keys: list[str], body: str) -> str:
     names = [_key(k) for k in keys]
     lines = [f"for _k in {names!r}:",
              "    if _k not in pyautogui.KEYBOARD_KEYS: raise SystemExit('cannot hold key ' + repr(_k))"]
-    lines += [f"pyautogui.keyDown({k!r})" for k in names]
+    lines.append("_held = []")
     lines.append("try:")
+    for k in names:
+        lines.append(f"    pyautogui.keyDown({k!r}); _held.append({k!r})")
     lines += ["    " + line for line in body.splitlines()]
     lines.append("finally:")
-    lines += [f"    pyautogui.keyUp({k!r})" for k in reversed(names)]
+    lines.append("    for _k in reversed(_held): pyautogui.keyUp(_k)")
     return "\n".join(lines)
 
 

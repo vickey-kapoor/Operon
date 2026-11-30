@@ -239,8 +239,8 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
     read. Any other change waits if the file can't be read, is over 64 KB, has a byte-order mark or an odd control
     character, holds "!" followed by a backtick, or has a code-fence line (three or more backticks or tildes) that also
     holds "!". `SKILL.md` also waits if it has no frontmatter, a frontmatter beyond `name` (the folder name) and
-    `description`, a body line `---`, or a body line starting `hooks:` or `mcpServers:`. Any other skill `.md` file waits
-    if it starts with a frontmatter. A new skill folder needs `test_every_tracked_claude_file_is_a_safe_plain_agent_definition`
+    `description`, a body line `---`, or a body line starting `hooks:` or `mcpServers:`. A `SKILL.md` whose name is in another case (e.g. `skill.md`) waits. Any other skill `.md` file waits
+    if it starts with a frontmatter. Any new skill file other than `.claude/skills/pipeline/SKILL.md` needs `test_every_tracked_claude_file_is_a_safe_plain_agent_definition`
     changed; that test is in the merge check's tests, so that PR waits for Vickey.
   - Risky (Fable 5.2 review), not Vickey: other GitHub settings files (`dependabot.yml`, `CODEOWNERS`, issue and PR
     templates), the rules files (`CLAUDE.md`, `AGENTS.md`, `docs/CLAUDE-CODE-REFERENCE.md`, any `CLAUDE.md` or

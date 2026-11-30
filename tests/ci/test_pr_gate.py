@@ -1776,8 +1776,8 @@ def test_edits_to_ci_red_test_and_security_workflows_need_vickey() -> None:
 
 
 def test_the_skill_fence_check_is_linear() -> None:
-    """A 64 KB line of backticks used to backtrack for hours. The 1 s bound covers the whole skill_file_is_safe call
-    (both calls below; measured worst about 0.01 s)."""
+    """A 64 KB line of backticks used to backtrack for hours. The 1 s bound covers both skill_file_is_safe calls
+    below (measured worst about 0.01 s)."""
     import time
 
     big = "`" * 64000

@@ -250,6 +250,19 @@ def test_batch_fingerprints_keep_child_boundaries(monkeypatch: pytest.MonkeyPatc
     assert loop._gate_fingerprint(one) != loop._gate_fingerprint(two)
 
 
+def test_held_keys_are_part_of_the_gate_fingerprint(monkeypatch: pytest.MonkeyPatch) -> None:
+    loop, _, _ = _loop(monkeypatch, [])
+    plain = AgentAction(action_type=ActionType.CLICK, x=10, y=10, target_element_id="buy")
+    shift = plain.model_copy(update={"modifiers": [" Shift "]})
+    both = plain.model_copy(update={"modifiers": ["shift", "ctrl"]})
+
+    assert loop._gate_fingerprint(plain) == f"click|{loop._trust_gate.describe(plain)}"
+    assert loop._gate_fingerprint(shift) != loop._gate_fingerprint(plain)
+    assert loop._gate_fingerprint(shift).endswith("|held:shift")
+    assert loop._gate_fingerprint(both).endswith("|held:shift+ctrl")
+    assert loop._gate_fingerprint(_batch(plain, shift)) != loop._gate_fingerprint(_batch(plain, plain))
+
+
 async def test_batch_children_are_checked_against_the_live_page(monkeypatch: pytest.MonkeyPatch) -> None:
     """With a domain allowlist, a child that runs after an earlier one left the
     allowed site is stopped, even though the batch passed on the starting page."""

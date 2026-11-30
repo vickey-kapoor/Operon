@@ -2314,7 +2314,11 @@ class AgentLoop:
             # Approving one batch must not approve a different one.
             # JSON keeps child boundaries unambiguous whatever text the children carry.
             return "batch" + json.dumps([self._gate_fingerprint(child) for child in action.actions or []])
-        return f"{action.action_type.value}|{self._trust_gate.describe(action)}"
+        fingerprint = f"{action.action_type.value}|{self._trust_gate.describe(action)}"
+        if action.modifiers:
+            # Held keys change what a click does (shift-click, ctrl-click): a separate approval.
+            fingerprint += "|held:" + "+".join(key.strip().lower() for key in action.modifiers)
+        return fingerprint
 
     async def _gate_pause_decision(
         self, record, state, decision: PolicyDecision, *, frame: CaptureFrame | None = None

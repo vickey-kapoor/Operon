@@ -238,7 +238,7 @@ def test_start_vm_checks_the_runner_token_before_the_vm_starts_without_putting_i
 
 
 def test_start_vm_proves_the_token_works_before_the_vm_starts_and_mints_after() -> None:
-    # KAN-289: the cleanup lists and registers runners, so an expired token or one without Administration write fails
+    # KAN-289: the cleanup lists the runners and asks for a registration token (dropped unread), so an expired token or one without Administration write fails
     # before the VM starts and bills. The token is on that step and the runner step only.
     steps = _workflows()["osworld-bench.yml"]["jobs"]["start-vm"]["steps"]
     names = [s.get("name") for s in steps]

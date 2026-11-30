@@ -10,7 +10,7 @@ It runs on the Google Cloud VM `operon-osworld` (KAN-224; project `propane-cubis
 VM `operon-linux`, which was deleted.
 
 ```
-start-vm   check keys, remove leftover runners and prove the token (jit-runner.sh cleanup), start the VM
+start-vm   check keys, prove the token and remove leftover runners (jit-runner.sh cleanup), start the VM
            (gcloud compute instances start operon-osworld, ubuntu-latest, Google Cloud OIDC sign-in), mint the one-job runner
 bench      one-job runner on operon-osworld                 scripts/osworld-vm/setup.sh, then python -m evals.osworld
 stop-vm    gcloud compute instances stop operon-osworld    (always, even when the run fails); the next run's start-vm tries to remove a leftover runner

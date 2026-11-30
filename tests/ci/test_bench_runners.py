@@ -325,7 +325,7 @@ def test_cleanup_and_start_read_every_page_of_runners(stubs: dict) -> None:
 @pytest.mark.parametrize("fail", ["all", "2"])
 def test_cleanup_fails_when_the_runner_list_fails(stubs: dict, fail: str) -> None:
     # A first paging version of this script ran list_runners inside $(...), where set -e is off, so a failed page looked
-    # like an empty list and the cleanup was skipped the pre-KAN-289 script had no paging: it minted first and failed loudly at its own cleanup.
+    # like an empty list and the cleanup was skipped. (The pre-KAN-289 script had no paging: it minted first and failed loudly at its own cleanup.)
     # Now a failed page fails the cleanup, so the workflow stops before the VM starts, and nothing is deleted.
     _more_runners(stubs)
     result = _run(stubs, "cleanup", "operon-osworld", FAKE_LIST_FAIL=fail)
@@ -545,3 +545,14 @@ def test_the_old_live_bench_workflows_are_gone_and_unnamed() -> None:
             text = path.read_text(encoding="utf-8")
             for name in old:
                 assert name not in text, f"{path} names {name}"
+
+
+def test_osworld_minted_label_starts_with_the_cleanup_argument() -> None:
+    # The cleanup deletes runners by label prefix, so the label the workflow mints must start with the cleanup argument,
+    # or a leftover runner would never be found.
+    steps = [s for job in _load("osworld-bench.yml")["jobs"].values() for s in job.get("steps", [])]
+    cleanup = [s["run"] for s in steps if "jit-runner.sh cleanup" in s.get("run", "")]
+    labels = [s["run"] for s in steps if "label=operon-osworld-" in s.get("run", "")]
+    assert len(cleanup) == 1 and len(labels) == 1
+    static = cleanup[0].split()[-1]
+    assert f"label={static}-" in labels[0]

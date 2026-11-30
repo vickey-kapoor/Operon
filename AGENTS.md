@@ -263,15 +263,17 @@ Do not include unrelated generated files, temporary artifacts, or sensitive exec
 Do not commit, push, merge, or create a pull request unless the user has authorized those actions.
 
 Exception, merging (owner's rule, 2026-11-26: "Every PR can auto-merge but no paid runs without my explicit
-approval"): the full rule is the "Merging" part of the Dev workflow section in `CLAUDE.md`; follow it exactly. In short:
-a PR merges once checks are green, Codex is answered, its description has a "Real check:" line with a link to a real $0 run (KAN-298) and the fresh verifier marker is on the head; a `risky` PR also
-needs a top-model review (today Fable 5.2) in a fresh session that is not the coordinator and did not write or verify
-it; a PR touching a GitHub workflow or action file, the paid-run machinery or the merge check (`evals/**` except JSON
-recordings, `scripts/**`, price tables, model defaults and ids, model clients, settings; the exact list is in
-`CLAUDE.md`) is labelled `needs-vickey` and waits for the owner's "merge" for that PR (other GitHub settings files and
-the rules files are `risky`); the gate does the merging and agents never merge by hand except
-as `CLAUDE.md` allows; never enable GitHub's own auto-merge; and no paid run starts without the owner's explicit OK for
-that run and its cost.
+approval"): the full rule is the "Merging" part of the Dev workflow section in `CLAUDE.md`; follow it exactly. In
+short: a PR merges once checks are green, Codex is answered, its description has a "Real check:" line with a link to a
+real $0 run (KAN-298) and the fresh verifier marker is on the head; a `risky` PR also needs a top-model review (today
+Fable 5.2) in a fresh session that is not the coordinator and did not write or verify it; a PR that could start or
+change a paid run, change the merge check, or change a Claude Code config file (every workflow and action file,
+`evals/**` and `scripts/**` apart from a few offline files, price tables, model defaults and ids, model clients,
+settings; the exact list is in `CLAUDE.md`) is labelled `needs-vickey` and waits for the owner's "merge" for that PR
+(other GitHub settings files, the rules files, edits to the four offline eval modules and
+`scripts/red_test_check.py`, and safe skill files are `risky`); the gate does the merging and agents never merge by
+hand except as `CLAUDE.md` allows; never enable GitHub's own auto-merge; and no paid run starts without the owner's
+explicit OK for that run and its cost.
 
 ## 10. Definition of Done
 

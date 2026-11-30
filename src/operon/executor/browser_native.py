@@ -80,8 +80,10 @@ async def _keys_held(page, action: AgentAction) -> AsyncIterator[None]:
     try:
         for key in action.modifiers or []:
             name = held_key_playwright(key)
-            await page.keyboard.down(name)
+            # Recorded before the await: a stop that cancels it may still have pressed the key,
+            # and up() on a key that is not down is harmless.
             pressed.append(name)
+            await page.keyboard.down(name)
         yield
     finally:
         for name in reversed(pressed):

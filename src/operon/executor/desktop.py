@@ -549,6 +549,27 @@ def _with_keys_held(keys: list[str], fn: Callable[..., Any], *args: Any, **kwarg
             _release_held(pressed)
 
 
+def _drag_gesture(x: int, y: int, x_end: int, y_end: int) -> None:
+    """Press at (x, y), move to the drop point, release. Explicit mouseDown/moveTo/mouseUp is
+    reliable on Windows, where dragTo can fail under DPI scaling or focus issues. Runs in one
+    worker thread so the keys held around it are released even if the run is stopped."""
+    try:
+        pyautogui.moveTo(x, y)
+        time.sleep(0.15)
+        pyautogui.mouseDown()
+        time.sleep(0.1)
+        pyautogui.moveTo(x_end, y_end, duration=0.6)
+        time.sleep(0.1)
+        pyautogui.mouseUp()
+        time.sleep(0.3)
+    except BaseException:
+        try:
+            pyautogui.mouseUp()
+        except Exception:  # noqa: BLE001 - the original failure matters more
+            pass
+        raise
+
+
 # Releasing a lone Windows or Alt key opens the Start menu or focuses the menu bar: tapping ctrl
 # first makes it count as part of a chord. Not needed when ctrl itself is held.
 _MASKED_ON_RELEASE = ("win", "alt")
@@ -1573,21 +1594,10 @@ class DesktopExecutor(Executor):
         gate, variance = await self._click_preamble(action, "drag")
         if gate is not None:
             return gate
-        pressed: list[str] = []
         try:
-            # Use explicit mouseDown/moveTo/mouseUp for reliable drags on Windows.
-            # pyautogui.dragTo can fail when DPI scaling or focus issues occur.
-            for key in keys:
-                await asyncio.to_thread(pyautogui.keyDown, key)
-                pressed.append(key)
-            await asyncio.to_thread(pyautogui.moveTo, action.x, action.y)
-            await asyncio.sleep(0.15)
-            await asyncio.to_thread(pyautogui.mouseDown)
-            await asyncio.sleep(0.1)
-            await asyncio.to_thread(pyautogui.moveTo, action.x_end, action.y_end, duration=0.6)
-            await asyncio.sleep(0.1)
-            await asyncio.to_thread(pyautogui.mouseUp)
-            await asyncio.sleep(0.3)
+            # One worker call: keys down, drag, keys up. A run stopped mid-drag cancels only the
+            # await, never the worker thread, so its own finally still releases every key.
+            await asyncio.to_thread(_with_keys_held, keys, _drag_gesture, action.x, action.y, action.x_end, action.y_end)
             after_path = await self._capture_after()
             return self._ok(
                 action,
@@ -1595,15 +1605,7 @@ class DesktopExecutor(Executor):
                 after_path,
             ).model_copy(update={"visual_variance": variance})
         except Exception as exc:
-            # Ensure mouse is released on failure
-            try:
-                await asyncio.to_thread(pyautogui.mouseUp)
-            except Exception:
-                pass
             return self._fail(action, f"Drag failed: {exc}", FailureCategory.EXECUTION_ERROR)
-        finally:
-            if pressed:
-                await asyncio.to_thread(_release_held, pressed)
 
     async def _exec_scroll(self, action: AgentAction) -> ExecutedAction:
         if action.scroll_amount is None:

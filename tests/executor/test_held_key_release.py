@@ -170,3 +170,85 @@ async def test_a_refused_held_key_makes_no_mouse_call_and_takes_no_screenshot(tm
     assert result.success is False
     assert not (mouse.click.await_count or mouse.move.await_count or mouse.wheel.await_count)
     page.screenshot.assert_not_awaited()
+
+
+# KAN-292 round 5: a stop cancels the awaiting task, never the worker thread, so every key the
+# worker pressed must be released by the worker itself.
+
+
+@pytest.mark.asyncio
+async def test_a_drag_stopped_mid_press_still_releases_every_held_key(tmp_path) -> None:
+    import asyncio
+
+    from operon.executor.desktop import DesktopExecutor
+
+    down: list[str] = []
+    up: list[str] = []
+    in_mouse_down = threading.Event()
+    let_go = threading.Event()
+    finished = threading.Event()
+
+    def mouse_down() -> None:
+        in_mouse_down.set()
+        let_go.wait(5)
+
+    class Fake:
+        FAILSAFE = True
+        KEYBOARD_KEYS = ["shift", "ctrl", "alt", "win"]
+        keyDown = staticmethod(down.append)
+        keyUp = staticmethod(up.append)
+        moveTo = staticmethod(lambda *a, **k: None)
+        mouseDown = staticmethod(mouse_down)
+        mouseUp = staticmethod(lambda: finished.set())
+
+    with patch("operon.executor.desktop._set_dpi_awareness"):
+        executor = DesktopExecutor(artifact_dir=tmp_path)
+    executor._capture_after = AsyncMock(return_value=None)
+    executor._click_preamble = AsyncMock(return_value=(None, 1.0))
+    action = AgentAction(action_type=ActionType.DRAG, x=1, y=2, x_end=30, y_end=40, modifiers=["shift", "ctrl"])
+
+    with patch("operon.executor.desktop.pyautogui", Fake()):
+        task = asyncio.create_task(executor.execute(action))
+        assert await asyncio.to_thread(in_mouse_down.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        let_go.set()
+        assert await asyncio.to_thread(finished.wait, 5)
+        for _ in range(100):  # the worker releases the keys right after mouseUp
+            if len(up) >= 2:
+                break
+            await asyncio.sleep(0.05)
+
+    assert down == ["shift", "ctrl"]
+    assert up == ["ctrl", "shift"]
+
+
+@pytest.mark.asyncio
+async def test_a_browser_key_whose_press_is_cancelled_is_still_released(tmp_path) -> None:
+    import asyncio
+
+    from operon.executor.browser_native import _keys_held
+
+    ups: list[str] = []
+    started = asyncio.Event()
+
+    async def down(name: str) -> None:
+        started.set()
+        await asyncio.sleep(30)
+
+    async def up(name: str) -> None:
+        ups.append(name)
+
+    page = SimpleNamespace(keyboard=SimpleNamespace(down=down, up=up))
+
+    async def run() -> None:
+        async with _keys_held(page, AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["shift"])):
+            pass
+
+    task = asyncio.create_task(run())
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert ups == ["Shift"]

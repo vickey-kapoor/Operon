@@ -352,11 +352,11 @@ def skill_file_is_safe(text: str, path: str) -> bool:
     """Whether a skill file's text cannot run commands in the next session.
 
     Size cap, no odd control characters or byte-order mark, no ``!`` followed by a backtick anywhere (skill shell
-    injection). ``SKILL.md`` needs the plain frontmatter (keys ``name`` and ``description`` only, ``name`` equal to the
+    injection), no ``!`` anywhere on a code-fence line (three or more backticks or tildes, any info string). ``SKILL.md`` needs the plain frontmatter (keys ``name`` and ``description`` only, ``name`` equal to the
     folder); any other ``.md`` file must not start a frontmatter.
     """
     parts = skill_path_parts(path)
-    if parts is None or "!`" in text or "\ufeff" in text or re.search(r"(?:`{3,}|~{3,})[ \t]*!", text):
+    if parts is None or "!`" in text or "\ufeff" in text or re.search(r"^.*(?:`{3,}|~{3,}).*!", text, re.MULTILINE):
         return False
     folder, name = parts
     if name.casefold() == "skill.md":

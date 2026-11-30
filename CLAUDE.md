@@ -204,7 +204,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
 - A PR may merge once its checks are green, every Codex finding is answered, its description has a "Real check:" line with a link to a real $0 run (KAN-298), and a fresh verifier has passed on the
   head commit (the main session then posts `<!-- operon-verifier: PASS <full head sha> -->` on the PR).
 - The PR gate (`.github/workflows/pr-gate.yml`, `scripts/pr_gate.py`, KAN-216/KAN-227) labels each PR `low-risk`,
-  `risky` or `needs-vickey` (the PRs that wait for Vickey's own "merge": paid-run machinery and the merge check, see the Paid-run exception below), and merges ready `low-risk` and `risky` PRs itself when the repo variable `OPERON_AUTO_MERGE`
+  `risky` or `needs-vickey` (the PRs that wait for Vickey's own "merge": every workflow and action file, the paid-run machinery and the merge check, see the Paid-run exception below), and merges ready `low-risk` and `risky` PRs itself when the repo variable `OPERON_AUTO_MERGE`
   is `on` (it is). The gate does the merging; agents never merge by hand, except that a story thread may run
   `gh pr merge --squash --match-head-commit <sha>` only while no open `auto-work-paused` issue exists, the gate has posted its "would merge" note
   (`<!-- operon-gate-trial: <head sha> -->`) for that exact head, the PR is not labelled `needs-vickey`, the PR description has a "Real check:" line with a link, and the thread
@@ -237,7 +237,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   - Risky (Fable 5.2 review), not Vickey: other GitHub settings files (`dependabot.yml`, `CODEOWNERS`, issue and PR
     templates), the rules files (`CLAUDE.md`, `AGENTS.md`, `docs/CLAUDE-CODE-REFERENCE.md`, any `CLAUDE.md` or
     `AGENTS.md` in a subfolder), plain agent definitions `.claude/agents/<name>.md`, safe skill files, and the free
-    workflow, evals and script edits above.
+    evals and script edits above.
   - When unsure, it waits. A `low-risk` label never overrides this; keep such a PR as a draft until Vickey says "merge".
 - **No paid run without Vickey's explicit OK for that run and its cost:** no `/bench` comment, no manual start of
   `benchmark.yml`, `grounding.yml` or `osworld-bench.yml`, no local run with a real model key, and no PR whose own CI

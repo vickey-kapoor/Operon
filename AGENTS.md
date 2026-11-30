@@ -266,7 +266,7 @@ Exception, merging (owner's rule, 2026-11-26: "Every PR can auto-merge but no pa
 approval"): the full rule is the "Merging" part of the Dev workflow section in `CLAUDE.md`; follow it exactly. In short:
 a PR merges once checks are green, Codex is answered, its description has a "Real check:" line with a link to a real $0 run (KAN-298) and the fresh verifier marker is on the head; a `risky` PR also
 needs a top-model review (today Fable 5.2) in a fresh session that is not the coordinator and did not write or verify
-it; a PR that could start or change a paid run, or change the merge check (a paid or unreadable workflow, the other
+it; a PR that could start or change a paid run, or change the merge check (every workflow and action file, the other
 `evals/**` and `scripts/**` files, price tables, model defaults and ids, model clients, settings; the exact list, and the
 free edits that are only `risky`, is in `CLAUDE.md`) is labelled `needs-vickey` and waits for the owner's "merge" for
 that PR (other GitHub settings files, the rules files, edits to the four offline eval modules and `scripts/red_test_check.py`, and safe skill files are `risky`; every workflow and action file waits); the gate does the merging and agents never merge by hand except

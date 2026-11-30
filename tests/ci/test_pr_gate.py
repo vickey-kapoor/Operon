@@ -1700,7 +1700,7 @@ def _paid_eval_closure() -> set[str]:
     stack = [m for m in mods if m not in free]
     sources = [wf for wf in (ROOT / ".github" / "workflows").glob("*.yml") if wf.name not in OFFLINE_WORKFLOWS]
     sources += [p for p in (ROOT / ".github" / "actions").rglob("*") if p.is_file()]
-    sources += [p for p in (ROOT / "scripts").rglob("*") if p.is_file() and p.suffix in (".py", ".sh", ".ps1", ".yml")]
+    sources += [p for p in (ROOT / "scripts").rglob("*") if p.is_file() and p.suffix in (".py", ".sh", ".ps1", ".yml", ".yaml", "")]
     for src in sources:
         text = src.read_text(encoding="utf-8", errors="ignore")
         if re.search(r"-m\s+evals(?![\w.])", text):
@@ -1741,7 +1741,7 @@ def test_eval_modules_a_paid_job_imports_wait_for_vickey(path: str) -> None:
 
 @pytest.mark.parametrize(
     "tail",
-    ["````!\nid\n", "```  !\nid\n", "```\t!\nid\n", "~~~~ !\nid\n", "text ```!x"],
+    ["````!\nid\n", "```  !\nid\n", "```\t!\nid\n", "~~~~ !\nid\n", "text ```!x", "```bash !\nid\n", "~~~ sh -x !cmd\n"],
 )
 def test_a_skill_fence_followed_by_a_bang_is_refused(tail: str) -> None:
     assert not gate.skill_file_is_safe(SKILL_TEXT + "\n" + tail, SKILL)

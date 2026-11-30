@@ -8,7 +8,6 @@ ctrl-click. Run: ``pytest tests/browser_e2e -m browser_e2e -o addopts=""``.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -121,46 +120,3 @@ LINK_PAGE = (
     b'style="position:absolute;left:20px;top:20px;width:300px;height:80px;background:#9cf">open</a>'
     b"</body></html>"
 )
-
-
-class _LinkHandler(BaseHTTPRequestHandler):
-    def do_GET(self):  # noqa: N802
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html")
-        self.end_headers()
-        self.wfile.write(b"<!doctype html><title>second</title>second" if self.path == "/second" else LINK_PAGE)
-
-    def log_message(self, *args):
-        pass
-
-
-async def test_ctrl_click_on_a_new_tab_link_keeps_the_executor_on_the_page(tmp_path, chromium):
-    server = HTTPServer(("127.0.0.1", 0), _LinkHandler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    executor = NativeBrowserExecutor(
-        artifact_dir=tmp_path / "artifacts",
-        viewport_width=800,
-        viewport_height=600,
-        headless=True,
-        record_video=False,
-        post_action_delay=0.1,
-    )
-    executor.set_current_run_id("kan292-background-tab")
-    try:
-        await executor.execute(
-            AgentAction(action_type=ActionType.NAVIGATE, url=f"http://127.0.0.1:{server.server_port}/")
-        )
-        payload, _ = translate_claude_computer_calls(
-            [{"name": "left_click", "input": {"coordinate": [100, 60], "text": "ctrl"}}],
-            scale_x=1, scale_y=1, screen_width=800, screen_height=600,
-        )
-        executed = await executor.execute(translate_computer_use_action(payload))
-        assert executed.success, executed
-        await asyncio.sleep(1.0)  # a late popup event would have fired by now
-        page = await executor._current_page(foreground=False)
-        assert page.url.endswith(f":{server.server_port}/")
-        assert len(page.context.pages) == 2  # the tab did open, in the background
-    finally:
-        await executor.aclose()
-        server.shutdown()
-        server.server_close()

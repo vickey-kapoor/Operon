@@ -570,7 +570,7 @@ class BrowserComputerUseBackend(AgentBackend):
                     error = (
                         f"Not run: {'; '.join(hold.skipped)}. A key can be held (shift, ctrl, alt or the "
                         "Windows key) only during a click, scroll, drag or key press; hover_at, move, type, type_text_at "
-                        "and a key that is none of those four cannot run with one held, and middle_click is "
+                        "and holding any key other than shift, ctrl, alt or the Windows key cannot run with one held, and middle_click is "
                         "not supported at all; release the key (key_up) and use a plain click, hotkey or typing."
                     )
             function_response = self._build_function_response_content(

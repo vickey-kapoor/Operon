@@ -15,7 +15,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 from uuid import uuid4
 
 import cv2
@@ -100,15 +99,6 @@ async def _keys_held(page, action: AgentAction) -> AsyncIterator[None]:
                 logger.warning("could not release held key %r", name, exc_info=True)
 
 
-def _opens_background_tab(action: AgentAction) -> bool:
-    """A click holding ctrl or the OS key opens a link in a background tab.
-
-    With shift also held (ctrl+shift-click) the browser opens a foreground tab instead, which is
-    adopted like a plain click's."""
-    held = {held_key_playwright(k) for k in action.modifiers or []}
-    return bool(held & {"Control", "Meta"}) and "Shift" not in held
-
-
 @dataclass(slots=True)
 class _BrowserSession:
     playwright: object
@@ -118,9 +108,6 @@ class _BrowserSession:
     video_dir: Path | None = None
     browser_pid: int | None = None
     owns_context: bool = True   # False for CDP mode — context is the shared default, only page is ours
-    # True from a ctrl/OS-key click until the next action starts: a popup event in that window is a
-    # background tab and is never adopted, whether it fires during the click or after it returns.
-    background_click: bool = False
 
 
 class NativeBrowserExecutor(Executor):
@@ -361,9 +348,7 @@ class NativeBrowserExecutor(Executor):
         if action.action_type is ActionType.BATCH:
             return await self._execute_batch(action)
         at = action.action_type
-        self._set_background_click(False)
         secret_values: tuple[str, ...] = ()
-        background_tab = False
         try:
             if at is ActionType.NAVIGATE:
                 if action.url is None:
@@ -389,15 +374,9 @@ class NativeBrowserExecutor(Executor):
                 point = self._action_point(action)
                 if point is None:
                     return self._fail(action, "click requires x,y coordinates", FailureCategory.EXECUTION_TARGET_NOT_FOUND)
-                pages_before = self._open_pages()
-                async with _keys_held(page, action):  # refuses a bad held key before the flag is read
-                    self._set_background_click(_opens_background_tab(action))
+                async with _keys_held(page, action):
                     await page.mouse.click(*point)
-                if _opens_background_tab(action):
-                    # ctrl/win-click on a link opens a background tab: stay on this page.
-                    background_tab = await self._background_tab_opened(pages_before)
-                else:
-                    await self._adopt_new_tab_if_opened(known_pages=pages_before)
+                await self._adopt_new_tab_if_opened()
             elif at in {ActionType.DOUBLE_CLICK, ActionType.TRIPLE_CLICK, ActionType.RIGHT_CLICK}:
                 page = await self._current_page()
                 point = self._action_point(action)
@@ -407,12 +386,8 @@ class NativeBrowserExecutor(Executor):
                     _require_holdable(action)  # same check as _keys_held, here to refuse before the right-click starts
                     return await self._right_click(page, action, point)
                 else:
-                    pages_before = self._open_pages()
                     async with _keys_held(page, action):
-                        self._set_background_click(_opens_background_tab(action))
                         await page.mouse.click(*point, click_count=2 if at is ActionType.DOUBLE_CLICK else 3)
-                    if _opens_background_tab(action):
-                        background_tab = await self._background_tab_opened(pages_before)
             elif at is ActionType.HOVER:
                 page = await self._current_page()
                 point = self._action_point(action)
@@ -617,10 +592,7 @@ class NativeBrowserExecutor(Executor):
                     logger.debug("wait_for_load_state after %s did not finish: %s", at.value, exc)
             await self.settle_now(self._action_delay(at))
             after_path = await self._capture_after()
-            detail = f"Executed {at.value}{holding_phrase(action.modifiers)}"
-            if background_tab:
-                detail += "; a background tab was opened and the view stayed on the current page"
-            return self._ok(action, detail, after_path)
+            return self._ok(action, f"Executed {at.value}{holding_phrase(action.modifiers)}", after_path)
         except Exception as exc:
             return self._fail(action, redact(f"{at.value} failed: {exc}", secret_values), FailureCategory.EXECUTION_ERROR)
 
@@ -671,31 +643,8 @@ class NativeBrowserExecutor(Executor):
         }
         return delays.get(action_type, self._post_action_delay)
 
-    def _set_background_click(self, value: bool) -> None:
-        session = self._sessions.get(self._current_run_id) if self._current_run_id is not None else None
-        if session is not None:
-            session.background_click = value
-
-    async def _background_tab_opened(self, pages_before: list[Any]) -> bool:
-        """True when the click opened a page: one the context holds now that it did not hold before."""
-        if self._current_run_id is None:
-            return False
-        session = self._sessions.get(self._current_run_id)
-        if session is None:
-            return False
-        return any(p is not session.page and not any(p is q for q in pages_before) for p in session.context.pages)
-
-    def _open_pages(self) -> list[Any]:
-        """The pages the current run's context holds now (empty when there is no session)."""
-        session = self._sessions.get(self._current_run_id) if self._current_run_id is not None else None
-        return list(session.context.pages) if session is not None else []
-
-    async def _adopt_new_tab_if_opened(self, known_pages: list[Any] | None = None) -> None:
-        """Switch session.page to a newly opened tab after a click, if any.
-
-        With known_pages (the pages before the click), only a page that was not among them counts,
-        so an older background tab (from a ctrl-click) is not adopted by a later plain click.
-        """
+    async def _adopt_new_tab_if_opened(self) -> None:
+        """Switch session.page to a newly opened tab after a click, if any."""
         if self._current_run_id is None:
             return
         session = self._sessions.get(self._current_run_id)
@@ -705,13 +654,7 @@ class NativeBrowserExecutor(Executor):
         pages = session.context.pages
         if len(pages) <= 1:
             return
-        if known_pages is not None:
-            fresh = [p for p in pages if not any(p is k for k in known_pages)]
-            if not fresh:
-                return
-            new_page = fresh[-1]
-        else:
-            new_page = pages[-1]
+        new_page = pages[-1]
         try:
             await new_page.wait_for_load_state("domcontentloaded", timeout=5000)
         except Exception:
@@ -1239,8 +1182,6 @@ class NativeBrowserExecutor(Executor):
             # Follow the event as well, including popups opened by a popup.
             self._attach_page_listeners(popup, run_id, opener=page)
             session = self._sessions.get(run_id)
-            if session is not None and getattr(session, "background_click", False):
-                return  # a ctrl/OS-key click opened it: a background tab, the view stays
             if session is not None and session.page is page:
                 session.page = popup
                 self._follow_in_live_view_soon(run_id, popup)

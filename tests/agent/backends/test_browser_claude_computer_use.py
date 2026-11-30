@@ -174,6 +174,48 @@ async def test_a_failed_batch_reports_each_call_by_where_it_stopped(tmp_path: Pa
 
 
 
+async def test_an_osworld_batch_failure_is_reported_by_where_it_stopped(tmp_path: Path) -> None:
+    """KAN-291 (Nov 25 run 45c9e8a3): the real OSWorldExecutor's failed batch must carry
+    batch_failed_index, or the calls that already ran are answered 'Not executed'."""
+    import httpx
+
+    from operon.environments.osworld import OSWorldExecutor
+
+    client = ScriptedClient(
+        [
+            _reply(_call("type", "t1", text="abc"), _call("key", "t2", text="Return"), _call("key", "t3", text="Tab")),
+            _reply(_call("screenshot", "t4")),
+        ]
+    )
+    backend = _backend(client)
+    state = _state()
+    perception = await backend.perceive(_frame(tmp_path, "a.png"), state)
+    decision = await backend.choose_action(state, perception)
+    batch = decision.action
+    assert batch.action_type is ActionType.BATCH and len(batch.actions or []) == 3
+
+    posts: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            posts.append(1)
+            if len(posts) == 2:
+                return httpx.Response(200, json={"status": "error", "returncode": 1})
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0)
+    result = await executor.execute(batch)
+    assert not result.success and len(posts) == 2
+
+    state.action_history.append(result)
+    await backend.perceive(_frame(tmp_path, "b.png"), state)
+    results = {r["tool_use_id"]: r for r in client.requests[1][-1]["content"] if r["type"] == "tool_result"}
+    assert results["t1"]["content"] == [{"type": "text", "text": "OK"}] and not results["t1"].get("is_error")
+    assert results["t2"]["is_error"]
+    assert results["t3"]["is_error"] and results["t3"]["content"].startswith("Not executed")
+
+
 async def test_a_failed_batch_with_an_invented_tool_still_reports_each_call(tmp_path: Path) -> None:
     """A call to a tool that doesn't exist adds no batch action, so it must not shift
     which call the failure is pinned on."""

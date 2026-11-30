@@ -1701,6 +1701,9 @@ def _paid_eval_closure() -> set[str]:
     sources = [wf for wf in (ROOT / ".github" / "workflows").glob("*.yml") if wf.name not in OFFLINE_WORKFLOWS]
     sources += [p for p in (ROOT / ".github" / "actions").rglob("*") if p.is_file()]
     sources += [p for p in (ROOT / "scripts").rglob("*") if p.is_file() and p.suffix in (".py", ".sh", ".ps1", ".yml", ".yaml", "")]
+    sources += [p for p in (ROOT / "evals").glob("*.ps1")]
+    for folder in ("docker", "infra"):
+        sources += [p for p in (ROOT / folder).rglob("*") if p.is_file() and p.stat().st_size < 1_000_000]
     for src in sources:
         text = src.read_text(encoding="utf-8", errors="ignore")
         if re.search(r"-m\s+evals(?![\w.])", text):
@@ -1770,3 +1773,14 @@ def test_edits_to_ci_red_test_and_security_workflows_need_vickey() -> None:
     for name in OFFLINE_WORKFLOWS:
         path = f".github/workflows/{name}"
         assert gate.classify([CF(path)], False, _by_path({path: REAL_WF[name]}))[0] == "needs-vickey", name
+
+
+def test_the_skill_fence_check_is_linear() -> None:
+    """A 64 KB line of backticks used to backtrack for hours. Measured: well under 0.01 s now; the bound is 1 s."""
+    import time
+
+    big = "`" * 64000
+    start = time.perf_counter()
+    assert gate.skill_file_is_safe(SKILL_TEXT + "\n" + big + "\n", SKILL)
+    assert not gate.skill_file_is_safe(SKILL_TEXT + "\n" + big + "!\n", SKILL)
+    assert time.perf_counter() - start < 1.0

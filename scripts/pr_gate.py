@@ -126,7 +126,7 @@ DASHBOARD_STATIC: tuple[str, ...] = ("dashboard/app.js", "dashboard/readme.md")
 # workflow and action file still waits: a text check of workflow YAML kept missing tricks, so none is approved by
 # scanning its text. PAID_RUN_PATTERNS is the broad list; the exceptions below it (EVALS_FREE, SCRIPTS_FREE, safe skill
 # files) turn a modified file back into a plain risky one. Everything else, and every added, removed or renamed file in
-# these paths, waits (fail closed). A rename counts under both names.
+# these paths (except safe skill files), waits (fail closed). A rename counts under both names.
 # Same pattern syntax as RISKY_PATTERNS; every entry must match a real file (tests/ci/test_pr_gate.py). The rules files
 # (CLAUDE.md, AGENTS.md, ...) and other .github/ files (dependabot.yml, CODEOWNERS, templates) are risky, not here.
 PAID_RUN_PATTERNS: tuple[str, ...] = (
@@ -159,7 +159,6 @@ PAID_RUN_PATTERNS: tuple[str, ...] = (
 # hooks, MCP servers or permission settings (those run commands in the next Claude Code session). Only these keys.
 AGENT_FRONTMATTER_KEYS: tuple[str, ...] = ("name", "description", "model", "tools", "isolation", "color", "effort")
 AGENT_FILE_MAX_BYTES = 64 * 1024
-_AGENT_LINE_RE = re.compile(r"(" + "|".join(AGENT_FRONTMATTER_KEYS) + r"): (\S.*)")
 _AGENT_WORD_RE = re.compile(r"\w+")
 # Control characters (other than newline and tab) and Unicode line or paragraph separators: a YAML reader could treat
 # them as line breaks that this check does not see.
@@ -356,7 +355,7 @@ def skill_file_is_safe(text: str, path: str) -> bool:
     folder); any other ``.md`` file must not start a frontmatter.
     """
     parts = skill_path_parts(path)
-    if parts is None or "!`" in text or "\ufeff" in text or re.search(r"^.*(?:`{3,}|~{3,}).*!", text, re.MULTILINE):
+    if parts is None or "!`" in text or "\ufeff" in text or any(("```" in ln or "~~~" in ln) and "!" in ln for ln in text.split("\n")):
         return False
     folder, name = parts
     if name.casefold() == "skill.md":

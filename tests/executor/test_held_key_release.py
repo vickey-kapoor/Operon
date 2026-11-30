@@ -162,7 +162,7 @@ def test_overlapping_releases_never_see_the_fail_safe_off_and_both_finish() -> N
 
     checked.__wrapped__ = key_up  # type: ignore[attr-defined]
     fake.keyUp = checked
-    with patch("operon.executor.desktop.pyautogui", fake):
+    with patch("operon.executor.desktop.pyautogui", fake), patch("operon.executor.desktop._is_windows", return_value=False):
         threads = [threading.Thread(target=_with_keys_held, args=(["shift"], lambda: None)) for _ in range(2)]
         for thread in threads:
             thread.start()

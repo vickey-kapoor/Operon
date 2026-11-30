@@ -594,6 +594,7 @@ async def test_held_keys_are_released_when_the_click_raises() -> None:
         up,
         patch("operon.executor.desktop.pyautogui.click", recorder.click),
         patch.object(executor, "_region_has_content", return_value=(True, 100.0)),
+        patch("operon.executor.desktop._is_windows", return_value=False),
     ):
         result = await executor.execute(action)
 

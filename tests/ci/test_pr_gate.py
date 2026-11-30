@@ -1700,7 +1700,11 @@ def _paid_eval_closure() -> set[str]:
     stack = [m for m in mods if m not in free]
     sources = [wf for wf in (ROOT / ".github" / "workflows").glob("*.yml") if wf.name not in OFFLINE_WORKFLOWS]
     sources += [p for p in (ROOT / ".github" / "actions").rglob("*") if p.is_file()]
-    sources += [p for p in (ROOT / "scripts").rglob("*") if p.is_file() and p.suffix in (".py", ".sh", ".ps1", ".yml", ".yaml", "")]
+    # pr_gate.py is the gate itself (it names the free modules), not a paid entry point.
+    script_suffixes = (".py", ".sh", ".ps1", ".yml", ".yaml", "")
+    sources += [
+        p for p in (ROOT / "scripts").rglob("*") if p.is_file() and p.suffix in script_suffixes and p.name != "pr_gate.py"
+    ]
     sources += [p for p in (ROOT / "evals").glob("*.ps1")]
     for folder in ("docker", "infra"):
         sources += [p for p in (ROOT / folder).rglob("*") if p.is_file() and p.stat().st_size < 1_000_000]

@@ -169,11 +169,11 @@ _AGENT_ODD_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 # every eval file outside this list and of every workflow, script and action, and fails if a member is in it).
 # Every other path under evals/ (live_* runners, osworld, grounding, bench_batch, judge_check, dashboard, leaderboard/,
 # seasons, CLAUDE.md, *.ps1) and scripts/ (pr_gate.py, bench-runners/, osworld-vm/, azure-*/, edge-policies.ps1) waits.
-EVALS_FREE: tuple[str, ...] = tuple(
-    f"evals/{n}.py"
-    for n in (
-        "__main__ harness scenarios scripted_recordings"
-    ).split()
+EVALS_FREE: tuple[str, ...] = (
+    "evals/__main__.py",
+    "evals/harness.py",
+    "evals/scenarios.py",
+    "evals/scripted_recordings.py",
 )
 SCRIPTS_FREE: tuple[str, ...] = ("scripts/red_test_check.py",)
 
@@ -342,7 +342,10 @@ def agent_file_is_safe(text: str) -> bool:
 
 
 def skill_path_parts(path: str) -> tuple[str, str] | None:
-    """``(skill folder, file name)`` when ``path`` is exactly ``.claude/skills/<skill>/<file>.md`` (case-exact), else None."""
+    """``(skill folder, file name)`` when ``path`` is exactly ``.claude/skills/<skill>/<file>.md`` (case-exact).
+
+    Anything else gives None.
+    """
     m = _SKILL_PATH_RE.fullmatch(path)
     return (m.group(1), m.group(2)) if m else None
 
@@ -351,11 +354,14 @@ def skill_file_is_safe(text: str, path: str) -> bool:
     """Whether a skill file's text cannot run commands in the next session.
 
     Size cap, no odd control characters or byte-order mark, no ``!`` followed by a backtick anywhere (skill shell
-    injection), no ``!`` anywhere on a code-fence line (three or more backticks or tildes, any info string). ``SKILL.md`` needs the plain frontmatter (keys ``name`` and ``description`` only, ``name`` equal to the
-    folder); any other ``.md`` file must not start a frontmatter.
+    injection), no ``!`` anywhere on a code-fence line (three or more backticks or tildes, any info string).
+    ``SKILL.md`` needs the plain frontmatter (keys ``name`` and ``description`` only, ``name`` equal to the folder);
+    any other ``.md`` file must not start a frontmatter.
     """
     parts = skill_path_parts(path)
-    if parts is None or "!`" in text or "\ufeff" in text or any(("```" in ln or "~~~" in ln) and "!" in ln for ln in text.split("\n")):
+    if parts is None or "!`" in text or "\ufeff" in text:
+        return False
+    if any(("```" in ln or "~~~" in ln) and "!" in ln for ln in text.split("\n")):
         return False
     folder, name = parts
     if name.casefold() == "skill.md":
@@ -404,10 +410,10 @@ def head_file_reader(
 ) -> Callable[[str], str | None]:
     """A reader of a changed file's text at commit ``ref`` of ``repo``. None on any failure (fail closed).
 
-    Only these paths can be read: ``.claude/agents/<name>.md`` and ``.claude/skills/<skill>/<file>.md``. It walks the git tree (commit, then each
-    directory, then the file) so it can require every directory to be a real tree and the file a regular blob of mode
-    100644: a symlink, executable, submodule, missing or truncated entry, a case mismatch, a file over 64 KB
-    or bad base64 or UTF-8 gives None. ``fetch(endpoint)`` returns a JSON object
+    Only these paths can be read: ``.claude/agents/<name>.md`` and ``.claude/skills/<skill>/<file>.md``. It walks
+    the git tree (commit, then each directory, then the file) so it can require every directory to be a real tree
+    and the file a regular blob of mode 100644: a symlink, executable, submodule, missing or truncated entry, a
+    case mismatch, a file over 64 KB or bad base64 or UTF-8 gives None. ``fetch(endpoint)`` returns a JSON object
     (default: ``gh api``).
     """
 

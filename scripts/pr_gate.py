@@ -8,7 +8,11 @@ Stdlib only. Fail closed: anything unknown, missing or odd means "risky" / "not 
         --comments comments.json [--ignore-check NAME ...]
     python scripts/pr_gate.py paused --issues issues.json
 
-``classify`` prints ``low-risk``, ``risky`` or ``needs-vickey`` on stdout (needs-vickey beats risky beats low-risk; agent and skill files are read with ``--repo`` and ``--ref``, else they need Vickey); ``merge-ready`` prints ``ready``, ``not-ready`` or ``no-real-check`` (the only thing missing is the "Real check:" line, KAN-298; a "Who did what" line that still says pending or in progress is a ``not-ready`` reason, KAN-300); ``paused`` prints ``paused`` or ``running`` (KAN-229).
+``classify`` prints ``low-risk``, ``risky`` or ``needs-vickey`` on stdout (needs-vickey beats risky
+beats low-risk; agent and skill files are read with ``--repo`` and ``--ref``, else they need
+Vickey); ``merge-ready`` prints ``ready``, ``not-ready`` or ``no-real-check`` (the only thing
+missing is the "Real check:" line, KAN-298; a "Who did what" line that still says pending or in
+progress is a ``not-ready`` reason, KAN-300); ``paused`` prints ``paused`` or ``running`` (KAN-229).
 The reasons go to stderr and, when set, to ``$GITHUB_STEP_SUMMARY``.
 """
 
@@ -168,7 +172,7 @@ _AGENT_ODD_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 # A module is free only when no paid entry point can import it (tests/ci/test_pr_gate.py computes the import closure of
 # every eval file outside this list and of every workflow, script and action, and fails if a member is in it).
 # Every other path under evals/ (live_* runners, osworld, grounding, bench_batch, judge_check, dashboard, leaderboard/,
-# seasons, CLAUDE.md, *.ps1) and scripts/ (pr_gate.py, bench-runners/, osworld-vm/, azure-*/, edge-policies.ps1) waits.
+# seasons, CLAUDE.md, *.ps1) and everything else under scripts/ waits.
 EVALS_FREE: tuple[str, ...] = (
     "evals/__main__.py",
     "evals/harness.py",

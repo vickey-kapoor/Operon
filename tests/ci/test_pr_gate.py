@@ -1549,7 +1549,8 @@ def test_a_skill_rename_needs_both_names_to_qualify() -> None:
     text = SKILL_TEXT.replace("pipeline", "other")
     assert gate.classify([CF(new, "renamed", SKILL)], False, _by_path({new: text}))[0] == "risky"
     assert gate.classify([CF(new, "renamed", SKILL)], False, _by_path({new: SKILL_TEXT}))[0] == "needs-vickey"
-    assert gate.classify([CF(new, "renamed", ".claude/settings.json")], False, _by_path({new: text}))[0] == "needs-vickey"
+    from_settings = CF(new, "renamed", ".claude/settings.json")
+    assert gate.classify([from_settings], False, _by_path({new: text}))[0] == "needs-vickey"
     into_settings = CF(".claude/settings.json", "renamed", SKILL)
     assert gate.classify([into_settings], False, _by_path({SKILL: SKILL_TEXT}))[0] == "needs-vickey"
 
@@ -1618,7 +1619,8 @@ def test_a_skill_file_that_cannot_be_read_needs_vickey() -> None:
 )
 def test_other_claude_paths_still_need_vickey(path: str) -> None:
     for status in ("modified", "added", "removed"):
-        assert gate.classify([CF(path, status)], False, _by_path({path: SKILL_TEXT}))[0] == "needs-vickey", (path, status)
+        risk = gate.classify([CF(path, status)], False, _by_path({path: SKILL_TEXT}))[0]
+        assert risk == "needs-vickey", (path, status)
 
 
 def test_head_file_reader_reads_a_skill_file_and_rejects_odd_shapes() -> None:
@@ -1673,12 +1675,40 @@ def _evals_modules() -> dict[str, Path]:
     return {mod(p): p for p in (ROOT / "evals").rglob("*.py")}
 
 
+def _ast_evals_imports(text: str) -> set[str]:
+    import ast
+
+    out: set[str] = set()
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Import):
+            out |= {a.name for a in node.names if a.name.split(".")[0] == "evals"}
+        elif isinstance(node, ast.ImportFrom) and not node.level and (node.module or "").split(".")[0] == "evals":
+            out.add(node.module or "")
+            out |= {f"{node.module}.{a.name}" for a in node.names}
+    return out
+
+
+def _text_seeds(rel: str, text: str) -> list[str]:
+    """Eval modules a non-eval file names in text: `evals.x`, `evals/x.py` and a bare `-m evals` (which runs __main__).
+
+    The gate's own file (exactly scripts/pr_gate.py) is not text-scanned, because it names the free modules; its
+    imports are still read by `_ast_evals_imports`. A same-named file in a subfolder is scanned.
+    """
+    if rel == "scripts/pr_gate.py":
+        return []
+    seeds = re.findall(r"evals(?:\.\w+)*", text) + [f"evals.{m}" for m in re.findall(r"evals/(\w+)\.py", text)]
+    if re.search(r"-m\s+evals(?![\w.])", text):
+        seeds.append("evals.__main__")
+    return seeds
+
+
 def _evals_refs(name: str, path: Path) -> set[str]:
     import ast
 
     pkg = name if path.name == "__init__.py" else name.rpartition(".")[0]
     text = path.read_text(encoding="utf-8")
-    out: set[str] = set(re.findall(r"evals(?:\.\w+)+", text)) | {f"evals.{m}" for m in re.findall(r"evals/(\w+)\.py", text)}
+    out: set[str] = set(re.findall(r"evals(?:\.\w+)+", text))
+    out |= {f"evals.{m}" for m in re.findall(r"evals/(\w+)\.py", text)}
     for node in ast.walk(ast.parse(text)):
         if isinstance(node, ast.Import):
             out |= {a.name for a in node.names}
@@ -1693,26 +1723,26 @@ def _evals_refs(name: str, path: Path) -> set[str]:
 
 
 def _paid_eval_closure() -> set[str]:
-    """Every evals module a paid entry point can import: each eval file outside EVALS_FREE, and each evals module named
-    in a workflow other than the free ones. Importing a module also imports its parent packages."""
+    """Every evals module a paid entry point can import: each eval file outside EVALS_FREE, plus the evals modules
+    named in the other entry points. Those are the non-offline workflows, .github/actions, scripts/ (the gate's own
+    text is skipped, its imports are not), evals/*.ps1, docker/ and infra/. Importing a module also imports its
+    parent packages.
+    """
     mods = _evals_modules()
     free = {Path(p).with_suffix("").as_posix().replace("/", ".") for p in gate.EVALS_FREE}
     stack = [m for m in mods if m not in free]
     sources = [wf for wf in (ROOT / ".github" / "workflows").glob("*.yml") if wf.name not in OFFLINE_WORKFLOWS]
     sources += [p for p in (ROOT / ".github" / "actions").rglob("*") if p.is_file()]
-    # pr_gate.py is the gate itself (it names the free modules), not a paid entry point.
     script_suffixes = (".py", ".sh", ".ps1", ".yml", ".yaml", "")
-    sources += [
-        p for p in (ROOT / "scripts").rglob("*") if p.is_file() and p.suffix in script_suffixes and p.name != "pr_gate.py"
-    ]
+    sources += [p for p in (ROOT / "scripts").rglob("*") if p.is_file() and p.suffix in script_suffixes]
     sources += [p for p in (ROOT / "evals").glob("*.ps1")]
     for folder in ("docker", "infra"):
         sources += [p for p in (ROOT / folder).rglob("*") if p.is_file() and p.stat().st_size < 1_000_000]
     for src in sources:
         text = src.read_text(encoding="utf-8", errors="ignore")
-        if re.search(r"-m\s+evals(?![\w.])", text):
-            stack.append("evals.__main__")  # a bare `python -m evals` runs __main__
-        stack += re.findall(r"evals(?:\.\w+)*", text) + [f"evals.{m}" for m in re.findall(r"evals/(\w+)\.py", text)]
+        stack += _text_seeds(src.relative_to(ROOT).as_posix(), text)
+        if src.suffix == ".py":
+            stack += _ast_evals_imports(text)
     seen: set[str] = set()
     while stack:
         m = stack.pop()
@@ -1723,6 +1753,20 @@ def _paid_eval_closure() -> set[str]:
             parts = ref.split(".")
             stack += [".".join(parts[:i]) for i in range(1, len(parts) + 1) if ".".join(parts[:i]) in mods]
     return seen
+
+
+def test_the_gate_file_is_skipped_by_exact_path_only() -> None:
+    text = "python -m evals.osworld; see evals/harness.py"
+    assert _text_seeds("scripts/pr_gate.py", text) == []
+    assert "evals.osworld" in _text_seeds("scripts/sub/pr_gate.py", text)
+    assert "evals.harness" in _text_seeds("scripts/other.py", text)
+    assert _text_seeds("scripts/x.sh", "python -m evals") == ["evals", "evals.__main__"]
+    # the gate's imports are still read
+    assert _ast_evals_imports("import evals.osworld\nfrom evals import harness\nimport os\n") == {
+        "evals.osworld",
+        "evals",
+        "evals.harness",
+    }
 
 
 def test_no_free_eval_module_can_be_imported_by_a_paid_entry_point() -> None:
@@ -1740,7 +1784,14 @@ def test_the_free_script_is_not_run_by_a_paid_workflow() -> None:
 
 @pytest.mark.parametrize(
     "path",
-    ["evals/__init__.py", "evals/failure_cause.py", "evals/run_video.py", "evals/app_tasks.py", "evals/hybrid_state.py", "evals/safety_tasks.py"],
+    [
+        "evals/__init__.py",
+        "evals/failure_cause.py",
+        "evals/run_video.py",
+        "evals/app_tasks.py",
+        "evals/hybrid_state.py",
+        "evals/safety_tasks.py",
+    ],
 )
 def test_eval_modules_a_paid_job_imports_wait_for_vickey(path: str) -> None:
     assert gate.classify([CF(path)], False)[0] == "needs-vickey"
@@ -1748,7 +1799,15 @@ def test_eval_modules_a_paid_job_imports_wait_for_vickey(path: str) -> None:
 
 @pytest.mark.parametrize(
     "tail",
-    ["````!\nid\n", "```  !\nid\n", "```\t!\nid\n", "~~~~ !\nid\n", "text ```!x", "```bash !\nid\n", "~~~ sh -x !cmd\n"],
+    [
+        "````!\nid\n",
+        "```  !\nid\n",
+        "```\t!\nid\n",
+        "~~~~ !\nid\n",
+        "text ```!x",
+        "```bash !\nid\n",
+        "~~~ sh -x !cmd\n",
+    ],
 )
 def test_a_skill_fence_followed_by_a_bang_is_refused(tail: str) -> None:
     assert not gate.skill_file_is_safe(SKILL_TEXT + "\n" + tail, SKILL)
@@ -1763,7 +1822,10 @@ REAL_WF = {p.name: p.read_text(encoding="utf-8") for p in (ROOT / ".github" / "w
 
 @pytest.mark.parametrize("name", sorted(REAL_WF))
 def test_every_workflow_edit_is_needs_vickey_whatever_its_text(name: str) -> None:
-    """A text check of workflow YAML kept missing tricks over four review rounds: no workflow is approved by scanning it."""
+    """A text check of workflow YAML kept missing tricks over four review rounds.
+
+    So no workflow is approved by scanning its text.
+    """
     path = f".github/workflows/{name}"
     reader = _by_path({path: REAL_WF[name]})
     for status in ("modified", "added", "removed"):

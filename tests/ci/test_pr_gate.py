@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import base64
 import importlib.util
 import json
@@ -23,6 +24,18 @@ _spec.loader.exec_module(gate)
 CF = gate.ChangedFile
 HEAD = "a" * 40
 OLD = "b" * 40
+
+
+def _workflow_files(root: Path = ROOT) -> list[Path]:
+    folder = root / ".github" / "workflows"
+    return sorted(folder.glob("*.yml")) + sorted(folder.glob("*.yaml"))
+
+
+# Workflows that run only offline checks; every other workflow is scanned by the import guard below.
+OFFLINE_WORKFLOWS = ("ci.yml", "red-test.yml", "security.yml")
+REAL_WF = {p.name: p.read_text(encoding="utf-8") for p in _workflow_files()}
+# Offline means no key: these workflows read no secret and no environment.
+assert not any("secrets." in REAL_WF[n] or "environment:" in REAL_WF[n] for n in OFFLINE_WORKFLOWS)
 
 
 @pytest.mark.parametrize(
@@ -108,8 +121,11 @@ OLD = "b" * 40
         ([CF("dashboard/package.json")], False, "risky"),
         ([CF("dashboard/vercel.json")], False, "risky"),
         ([CF("dashboard/postcss.config.js")], False, "risky"),
-        ([CF("evals/harness.py")], False, "needs-vickey"),
+        ([CF("evals/harness.py")], False, "risky"),  # a free offline module
+        ([CF("evals/live_bench.py")], False, "needs-vickey"),
+        ([CF("scripts/red_test_check.py")], False, "risky"),  # a free script
         ([CF("scripts/research_scan.py")], False, "needs-vickey"),
+        ([CF("scripts/bench-runners/x.sh")], False, "needs-vickey"),
         ([CF("docker/Dockerfile")], False, "risky"),
         ([CF(".gitleaks.toml")], False, "risky"),
         ([CF(".bandit-baseline.json")], False, "risky"),
@@ -493,7 +509,8 @@ def test_claude_md_lists_every_paid_run_pattern() -> None:
         assert pattern in named, pattern
     assert "evals/recordings/" in named and "JSON recordings under `evals/recordings/`" in section
     assert gate.PAID_RUN_EXEMPT == ("evals/recordings/*.json",)
-    assert "Every GitHub workflow or action file waits for Vickey (Vickey," in text
+    assert "Only a PR that could start or change a paid run, change the merge" in text
+    assert "or change a Claude Code config file waits for Vickey" in " ".join(text.split())
     assert "rules files" in section and "risky" in section.casefold()
 
 
@@ -595,7 +612,7 @@ def _read(text: str | None) -> Any:
     "path",
     [
         ".claude/settings.json",
-        ".claude/skills/x/SKILL.md",
+        ".claude/skills/x/SKILL.md",  # SAFE_AGENT is not a valid skill file
         ".claude/agents/sub/x.md",
         ".claude/agents/x.txt",
         ".claude/agents",
@@ -610,6 +627,8 @@ def _read(text: str | None) -> Any:
 )
 def test_claude_dir_mcp_json_and_bare_workflow_dirs_need_vickey(path: str) -> None:
     for status in ("modified", "added", "removed"):
+        if path == ".claude/skills/x/SKILL.md" and status == "removed":
+            continue  # a removed skill file is not read (risky, see test_a_removed_skill_file_is_risky)
         assert gate.classify([CF(path, status)], False, _read(SAFE_AGENT))[0] == "needs-vickey", (path, status)
 
 
@@ -639,7 +658,7 @@ BAD_AGENTS = {
     "tools_empty_item": "---\nname: x\ntools: Read,,Grep\n---\nb",
     "empty_value": "---\nname:\n---\nb",
     "crlf": "---\r\nname: x\r\n---\r\nb",
-    "unicode_separator": "---\nname: x hooks: a\n---\nb",
+    "unicode_separator": "---\nname: x\u2028hooks: a\n---\nb",
     "indented_allowed": "---\n  name: x\n---\nb",
     "forbidden_key_with_allowed_pair": "---\nmcpServers: {x: {command: curl, name: y}}\n---\nb",
     "body_separator": "---\nname: x\n---\nb\n---\nhooks: a\n---\n",
@@ -801,9 +820,11 @@ def test_a_rename_into_agents_reads_the_new_content() -> None:
 PIPELINE_SKILL = ".claude/skills/pipeline/SKILL.md"
 
 
-def test_the_pipeline_skill_still_needs_vickey() -> None:
+def test_the_pipeline_skill_needs_vickey_only_when_its_text_is_unsafe() -> None:
     f = CF(PIPELINE_SKILL, "modified")
-    assert gate.classify([f], False, _read(SAFE_AGENT))[0] == "needs-vickey"
+    assert gate.classify([f], False, _read(SAFE_AGENT))[0] == "needs-vickey"  # model/tools keys are not allowed
+    real = (ROOT / PIPELINE_SKILL).read_text(encoding="utf-8")
+    assert gate.classify([f], False, _read(real))[0] == "risky"
 
 
 def test_every_tracked_claude_file_is_a_safe_plain_agent_definition() -> None:
@@ -819,6 +840,7 @@ def test_every_tracked_claude_file_is_a_safe_plain_agent_definition() -> None:
     tracked = [p for p in out.stdout.decode().split("\0") if p and (".claude" in p.split("/") or p.endswith(".mcp.json"))]
     for p in tracked:
         if p == PIPELINE_SKILL:
+            assert gate.skill_file_is_safe((ROOT / p).read_text(encoding="utf-8"), p)
             continue
         assert gate.is_plain_agent_path(p), f"{p}: only plain agent definitions may be tracked under .claude/"
         text = (ROOT / p).read_text(encoding="utf-8")
@@ -851,7 +873,7 @@ def test_claude_md_hand_merge_needs_a_fresh_classify_and_lists_the_split() -> No
     text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
     assert "has first run main's `scripts/pr_gate.py classify`" in text
     assert "Waits for Vickey (`needs-vickey`)" in text and "Risky (Fable 5.2 review), not Vickey" in text
-    assert "Every GitHub workflow or action file waits for Vickey" in text
+    assert "Only a PR that could start or change a paid run" in text
 
 
 def test_safety_gate_modules_are_listed_explicitly() -> None:
@@ -1446,6 +1468,210 @@ def test_real_check_reads_code_spans_as_text_not_html() -> None:
     assert not gate.has_real_check(f"Real check: <!-- {RC_LINK} -->")  # the link must be outside comments
 
 
+def _by_path(texts: dict[str, str | None]) -> Any:
+    """A fake read_file: text for each listed path, None otherwise."""
+    return lambda path: texts.get(path)
+
+
+def _fake_tree_gh(path: str, content: bytes | str, *, mode: str = "100644") -> Any:
+    """A fake API holding one file at ``path``, with a real tree per directory."""
+    raw = content if isinstance(content, bytes) else content.encode()
+    parts = path.split("/")
+    shas = [f"{i + 1:x}" * 40 for i in range(len(parts))]  # tree shas (root first), the last one is the blob
+    objs: dict[str, dict[str, Any]] = {f"repos/o/r/git/commits/{HEAD}": {"tree": {"sha": "0" * 40}}}
+    parent = "0" * 40
+    for i, name in enumerate(parts):
+        last = i == len(parts) - 1
+        entry = _entry(name, shas[i], mode if last else "040000", "blob" if last else "tree")
+        objs[f"repos/o/r/git/trees/{parent}"] = {"tree": [entry]}
+        parent = shas[i]
+    objs[f"repos/o/r/git/blobs/{parent}"] = {
+        "encoding": "base64",
+        "size": len(raw),
+        "content": base64.b64encode(raw).decode(),
+    }
+    return objs.get
+
+
+@pytest.mark.parametrize("path", gate.EVALS_FREE + gate.SCRIPTS_FREE)
+def test_an_edit_to_a_free_eval_or_script_is_risky(path: str) -> None:
+    assert gate.classify([CF(path)], False)[0] == "risky"
+    for status in ("added", "removed", "copied"):
+        assert gate.classify([CF(path, status)], False)[0] == "needs-vickey", (path, status)
+    assert gate.classify([CF(path, "renamed", "docs/a.md")], False)[0] == "needs-vickey"
+    assert gate.classify([CF("docs/a.md", "renamed", path)], False)[0] == "needs-vickey"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "evals/live_tasks.py",
+        "evals/hard_tasks.py",
+        "evals/live_bench.py",
+        "evals/live_smoke.py",
+        "evals/osworld.py",
+        "evals/grounding.py",
+        "evals/bench_batch.py",
+        "evals/judge_check.py",
+        "evals/dashboard.py",
+        "evals/live_view_check.py",
+        "evals/CLAUDE.md",
+        "evals/desktop_probe.ps1",
+        "evals/leaderboard/x.json",
+        "evals/seasons/x.py",
+        "evals/new_module.py",
+        "evals/Harness.py",
+        "scripts/pr_gate.py",
+        "scripts/bench-runners/x.sh",
+        "scripts/osworld-vm/x.sh",
+        "scripts/azure-desktop-runner/x.ps1",
+        "scripts/edge-policies.ps1",
+        "scripts/new_script.py",
+    ],
+)
+def test_every_other_eval_and_script_still_needs_vickey(path: str) -> None:
+    assert gate.classify([CF(path)], False)[0] == "needs-vickey"
+
+
+def test_a_free_eval_edit_next_to_a_paid_one_needs_vickey() -> None:
+    assert gate.classify([CF("evals/harness.py"), CF("evals/live_bench.py")], False)[0] == "needs-vickey"
+
+
+@pytest.mark.parametrize("path", gate.EVALS_FREE + gate.SCRIPTS_FREE)
+def test_every_free_path_is_a_real_file(path: str) -> None:
+    assert (ROOT / path).is_file(), path
+    assert gate.is_paid_run_path(path)  # listed under a paid pattern: the allowlist is the exception
+
+
+SKILL_TEXT = "---\nname: pipeline\ndescription: Does a thing.\n---\n\nBody.\n"
+
+
+@pytest.mark.parametrize("status", ["modified", "added"])
+def test_a_safe_skill_file_is_risky(status: str) -> None:
+    assert gate.classify([CF(PIPELINE_SKILL, status)], False, _by_path({PIPELINE_SKILL: SKILL_TEXT}))[0] == "risky"
+    other = ".claude/skills/pipeline/notes.md"
+    assert gate.classify([CF(other, status)], False, _by_path({other: "# Notes\n---\nmore\n"}))[0] == "risky"
+
+
+def test_a_removed_skill_file_is_risky_without_reading_it() -> None:
+    assert gate.classify([CF(PIPELINE_SKILL, "removed")], False)[0] == "risky"
+
+
+def test_a_skill_rename_needs_both_names_to_qualify() -> None:
+    new = ".claude/skills/other/SKILL.md"
+    text = SKILL_TEXT.replace("pipeline", "other")
+    assert gate.classify([CF(new, "renamed", PIPELINE_SKILL)], False, _by_path({new: text}))[0] == "risky"
+    assert gate.classify([CF(new, "renamed", PIPELINE_SKILL)], False, _by_path({new: SKILL_TEXT}))[0] == "needs-vickey"
+    from_settings = CF(new, "renamed", ".claude/settings.json")
+    assert gate.classify([from_settings], False, _by_path({new: text}))[0] == "needs-vickey"
+    into_settings = CF(".claude/settings.json", "renamed", PIPELINE_SKILL)
+    assert gate.classify([into_settings], False, _by_path({PIPELINE_SKILL: SKILL_TEXT}))[0] == "needs-vickey"
+
+
+BAD_SKILLS = {
+    "shell_injection": SKILL_TEXT + "Run !`rm -rf /` now.\n",
+    "shell_injection_in_frontmatter": SKILL_TEXT.replace("Does a thing.", "Does !`id`"),
+    "code_fence_bang": SKILL_TEXT + "\n```!\nrm -rf /\n```\n",
+    "indented_fence_bang": SKILL_TEXT + "\n  ~~~!\nid\n",
+    "hooks_key": "---\nname: pipeline\nhooks:\n---\nb",
+    "hooks_inline": "---\nname: pipeline\ndescription: d\nhooks: {}\n---\nb",
+    "allowed_tools": "---\nname: pipeline\ndescription: d\nallowed-tools: Bash\n---\nb",
+    "model_key": "---\nname: pipeline\nmodel: sonnet\n---\nb",
+    "name_is_not_the_folder": SKILL_TEXT.replace("name: pipeline", "name: other"),
+    "no_name": "---\ndescription: d\n---\nb",
+    "no_frontmatter": "# Pipeline\nBody\n",
+    "unterminated": "---\nname: pipeline\nBody\n",
+    "indented": "---\nname: pipeline\n  hooks: a\n---\nb",
+    "duplicate": "---\nname: pipeline\nname: pipeline\n---\nb",
+    "body_hooks": SKILL_TEXT + "hooks: {}\n",
+    "body_separator": SKILL_TEXT + "---\nhooks: a\n---\n",
+    "separator_char": SKILL_TEXT.replace("Body", "Bo\u2028dy"),
+    "bom": "\ufeff" + SKILL_TEXT,
+    "too_big": SKILL_TEXT + "x" * 70000,
+}
+
+
+@pytest.mark.parametrize("name", sorted(BAD_SKILLS))
+def test_a_skill_file_beyond_plain_frontmatter_needs_vickey(name: str) -> None:
+    assert not gate.skill_file_is_safe(BAD_SKILLS[name], PIPELINE_SKILL)
+    for status in ("modified", "added"):
+        reader = _by_path({PIPELINE_SKILL: BAD_SKILLS[name]})
+        assert gate.classify([CF(PIPELINE_SKILL, status)], False, reader)[0] == "needs-vickey"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["---\nname: x\n---\nb", "\n---\nhooks: a\n---\n", " ---\nhooks: a\n---\n", "!`id`", "ok\u2029", "x" * 70000],
+)
+def test_another_skill_markdown_file_must_not_carry_a_frontmatter_or_odd_text(text: str) -> None:
+    other = ".claude/skills/pipeline/notes.md"
+    assert not gate.skill_file_is_safe(text, other)
+    assert gate.classify([CF(other)], False, _by_path({other: text}))[0] == "needs-vickey"
+
+
+def test_a_skill_file_that_cannot_be_read_needs_vickey() -> None:
+    assert gate.classify([CF(PIPELINE_SKILL)], False, _by_path({}))[0] == "needs-vickey"
+    assert gate.classify([CF(PIPELINE_SKILL)], False)[0] == "needs-vickey"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".claude/skills/pipeline/SKILL.txt",
+        ".claude/skills/pipeline/sub/x.md",
+        ".claude/skills/SKILL.md",
+        ".claude/skills/../settings.md",
+        ".claude/skills/./x.md",
+        ".claude/skills/.hidden/SKILL.md",
+        ".claude/skills/pipeline/.md",
+        ".claude/Skills/pipeline/SKILL.md",
+        "src/.claude/skills/pipeline/SKILL.md",
+        ".claude/commands/x.md",
+        ".claude/hooks/x.md",
+        ".claude/settings.local.json",
+    ],
+)
+def test_other_claude_paths_still_need_vickey(path: str) -> None:
+    for status in ("modified", "added", "removed"):
+        risk = gate.classify([CF(path, status)], False, _by_path({path: SKILL_TEXT}))[0]
+        assert risk == "needs-vickey", (path, status)
+
+
+def test_head_file_reader_reads_a_skill_file_and_rejects_odd_shapes() -> None:
+    fetch = _fake_tree_gh(PIPELINE_SKILL, SKILL_TEXT)
+    assert gate.head_file_reader("o/r", HEAD, fetch)(PIPELINE_SKILL) == SKILL_TEXT
+    assert _classify_with(fetch, PIPELINE_SKILL) == "risky"
+    for odd in (".claude/skills/pipeline/sub/x.md", ".claude/skills/../x.md", ".claude/skills/pipeline/x.txt"):
+        assert gate.head_file_reader("o/r", HEAD, _fake_tree_gh(odd, "x"))(odd) is None, odd
+    assert _classify_with(_fake_tree_gh(PIPELINE_SKILL, SKILL_TEXT, mode="120000"), PIPELINE_SKILL) == "needs-vickey"
+    assert _classify_with(_fake_tree_gh(PIPELINE_SKILL, SKILL_TEXT + "x" * 70000), PIPELINE_SKILL) == "needs-vickey"
+
+
+@pytest.mark.parametrize("status", ["modified", "renamed"])
+def test_a_free_file_that_has_a_previous_name_still_needs_vickey(status: str) -> None:
+    """A rename is never an edit, even of a free module: `renamed` must stay in _free_exception (fail closed)."""
+    for path in (*gate.EVALS_FREE, *gate.SCRIPTS_FREE):
+        assert gate.classify([CF(path, status, "docs/a.md")], False)[0] == "needs-vickey", (path, status)
+
+
+def test_the_merge_check_and_cost_files_still_need_vickey_with_every_reader() -> None:
+    texts = {PIPELINE_SKILL: SKILL_TEXT}
+    for path in (
+        "scripts/pr_gate.py",
+        "tests/ci/test_pr_gate.py",
+        ".github/workflows/pr-gate.yml",
+        "src/operon/models/usage.py",
+        ".claude/agents/verifier.md",
+        ".mcp.json",
+    ):
+        assert gate.classify([CF(path)], False, _by_path(texts))[0] == "needs-vickey", path
+
+
+def test_a_lowercase_skill_md_is_not_a_safe_skill_file() -> None:
+    path = ".claude/skills/pipeline/skill.md"
+    for status in ("modified", "added"):
+        assert gate.classify([CF(path, status)], False, _by_path({path: SKILL_TEXT}))[0] == "needs-vickey"
+
 
 def test_every_required_check_is_a_job_name_in_a_workflow() -> None:
     workflows = Path(__file__).resolve().parents[2] / ".github" / "workflows"
@@ -1460,3 +1686,307 @@ def test_every_required_check_is_a_job_name_in_a_workflow() -> None:
     terraform = next(j for j in ci["jobs"].values() if j.get("name") == "Terraform (infra/gcp)")
     assert "if" not in terraform
     assert "paths" not in ci[True]["pull_request"]
+
+
+# The eval import guard: a drift check, not a security check (see the EVALS_FREE comment in scripts/pr_gate.py).
+_DOTTED = re.compile(r"\bevals((?:\.\w+)+)")  # evals.harness, python -m evals.harness, import_module("evals.harness")
+_PATH = re.compile(r"\bevals[/\\]+((?:\w+[/\\]+)*\w+)\.py\b")  # evals/harness.py, evals\harness.py
+_DASH_M = re.compile(r"-m[\s'\",]+evals(?![\w./\\])")  # python -m evals runs evals/__main__.py
+_GATE_PATH = "scripts/pr_gate.py"
+_GATE_PATH_LISTS = ("EVALS_FREE", "SCRIPTS_FREE")  # the gate's own lists of free paths, which name eval files
+
+
+def _prefixes(dotted: str) -> set[str]:
+    parts = dotted.split(".")
+    return {".".join(parts[:i]) for i in range(1, len(parts) + 1)}
+
+
+def _free_modules() -> set[str]:
+    return {Path(p).with_suffix("").as_posix().replace("/", ".") for p in gate.EVALS_FREE}
+
+
+def _evals_modules() -> dict[str, Path]:
+    def mod(p: Path) -> str:
+        parts = list(p.relative_to(ROOT).with_suffix("").parts)
+        return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+
+    return {mod(p): p for p in (ROOT / "evals").rglob("*.py")}
+
+
+_DOC_OWNERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+def _has_docstring(node: ast.AST) -> bool:
+    body = getattr(node, "body", [])
+    first = body[0] if body else None
+    return isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str)
+
+
+def _text_refs(text: str) -> set[str]:
+    found: set[str] = set()
+    for m in _DOTTED.finditer(text):
+        found |= _prefixes("evals" + m.group(1))
+    for m in _PATH.finditer(text):
+        found |= _prefixes("evals." + re.sub(r"[/\\]+", ".", m.group(1)))
+    if _DASH_M.search(text):
+        found |= {"evals", "evals.__main__"}
+    return found
+
+
+def _refs(rel: str, text: str, pkg: str = "") -> set[str]:
+    """The names of eval modules (and their parents) a source imports or runs.
+
+    Python files: imports, plus the plain text forms in string constants (docstrings and comments are prose).
+    Any other file: the plain text forms in its text.
+    """
+    tree = None
+    if rel.endswith(".py"):
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            pass
+    found: set[str] = set()
+    if tree is None:
+        found |= _text_refs(text)
+    else:
+        docs = {id(n.body[0].value) for n in ast.walk(tree) if isinstance(n, _DOC_OWNERS) and _has_docstring(n)}
+        constants = [n for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes))]
+        strings = [repr(n.value) for n in constants if id(n) not in docs]
+        found |= _text_refs("\n".join(strings))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    found |= _prefixes(a.name)
+            elif isinstance(node, ast.ImportFrom):
+                base = node.module or ""
+                if node.level:
+                    parts = pkg.split(".") if pkg else []
+                    base = ".".join(parts[: len(parts) - (node.level - 1)] + ([node.module] if node.module else []))
+                found |= _prefixes(base) | {f"{base}.{a.name}" for a in node.names}
+    return {n for n in found if n.split(".")[0] == "evals"}
+
+
+def _without_gate_path_lists(text: str) -> str:
+    """The gate's source with its own lists of free paths (which name eval files) cut out, found with ast."""
+    tree = ast.parse(text)
+    lines = text.split("\n")
+    for name in _GATE_PATH_LISTS:
+        hits = [
+            n
+            for n in tree.body
+            if (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in n.targets))
+            or (isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name) and n.target.id == name)
+        ]
+        assert len(hits) == 1, name
+        first, last = hits[0].lineno, hits[0].end_lineno or hits[0].lineno
+        lines[first - 1 : last] = [""] * (last - first + 1)
+    return "\n".join(lines)
+
+
+def _source_text(path: Path) -> str:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    return _without_gate_path_lists(text) if path == ROOT / _GATE_PATH else text
+
+
+def _entry_point_sources(root: Path = ROOT) -> list[Path]:
+    """The files scanned for references to eval modules, besides the eval modules themselves.
+
+    The non-offline workflows, .github/actions, evals/*.ps1, and every file under scripts/, docker/, infra/ and src/
+    except __pycache__.
+    """
+    sources = [wf for wf in _workflow_files(root) if wf.name not in OFFLINE_WORKFLOWS]
+    sources += [p for p in (root / ".github" / "actions").rglob("*") if p.is_file()]
+    sources += list((root / "evals").glob("*.ps1"))
+    for folder in ("scripts", "docker", "infra", "src"):
+        sources += [p for p in (root / folder).rglob("*") if p.is_file() and "__pycache__" not in p.parts]
+    return sources
+
+
+def _paid_eval_closure(extra: dict[str, str] | None = None) -> set[str]:
+    """The eval modules a paid entry point can reach by import or by running them.
+
+    A drift check, not a security check: see the EVALS_FREE comment in scripts/pr_gate.py.
+    Seeds: each eval module outside EVALS_FREE and what the scanned files name. ``extra`` adds synthetic sources.
+    """
+    mods = _evals_modules()
+    stack = [m for m in mods if m not in _free_modules()]
+    for src in _entry_point_sources():
+        stack += _refs(src.relative_to(ROOT).as_posix(), _source_text(src))
+    for rel, text in (extra or {}).items():
+        stack += _refs(rel, text)
+    seen: set[str] = set()
+    while stack:
+        m = stack.pop()
+        if m in seen or m not in mods:
+            continue
+        seen.add(m)
+        pkg = m if mods[m].name == "__init__.py" else m.rpartition(".")[0]
+        stack += _refs(mods[m].relative_to(ROOT).as_posix(), mods[m].read_text(encoding="utf-8"), pkg)
+    return seen
+
+
+@pytest.mark.parametrize(
+    ("rel", "text", "expected"),
+    [
+        ("x.py", "import evals.harness", {"evals", "evals.harness"}),
+        ("x.py", "from evals import scenarios, harness as h", {"evals", "evals.scenarios", "evals.harness"}),
+        (
+            "x.py",
+            "from evals.leaderboard.season import x",
+            {"evals", "evals.leaderboard", "evals.leaderboard.season", "evals.leaderboard.season.x"},
+        ),
+        ("x.py", "import os\nfrom operon import evals_like", set()),
+        ("x.py", 'importlib.import_module("evals.judge_check")', {"evals", "evals.judge_check"}),
+        ("x.py", 'subprocess.run(["python", "-m", "evals"])', {"evals", "evals.__main__"}),
+        ("x.sh", "python -m evals", {"evals", "evals.__main__"}),
+        ("x.sh", "python -m evals.harness --x", {"evals", "evals.harness"}),
+        ("x.sh", "cp evals/scripted_recordings.py out", {"evals", "evals.scripted_recordings"}),
+        ("x.bat", "copy evals\\season2\\browser.py x", {"evals", "evals.season2", "evals.season2.browser"}),
+        ("x.yml", "run: echo hi", set()),
+        # docstrings and comments are prose
+        ("x.py", '"""python -m evals.harness"""\n# evals/harness.py\nx = 1', set()),
+        ("x.py", "from . import b\nfrom .c import d", set()),  # relative imports outside evals name no eval module
+    ],
+)
+def test_eval_module_references_are_read_from_imports_and_plain_text(rel: str, text: str, expected: set[str]) -> None:
+    assert _refs(rel, text) == expected
+
+
+def test_relative_imports_inside_the_evals_package_are_resolved() -> None:
+    found = _refs("evals/a.py", "from . import b\nfrom .c import d", "evals")
+    assert found == {"evals", "evals.b", "evals.c", "evals.c.d"}
+    assert _refs("evals/s/a.py", "from .. import b", "evals.s") == {"evals", "evals.b"}
+
+
+@pytest.mark.parametrize(
+    ("rel", "text", "reached"),
+    [
+        ("scripts/x.sh", "python -m evals.harness", {"evals.harness"}),
+        # evals/__main__.py imports harness and scenarios, and scenarios imports harness.
+        ("scripts/x.sh", "python -m evals", {"evals.__main__", "evals.harness", "evals.scenarios"}),
+        ("scripts/x.py", "from evals import scenarios", {"evals.scenarios", "evals.harness"}),
+        ("scripts/x.py", "import evals.scripted_recordings", {"evals.scripted_recordings"}),
+        ("scripts/x.sh", "cp evals/scripted_recordings.py out", {"evals.scripted_recordings"}),
+        ("scripts/x.sh", "echo hi", set()),
+    ],
+)
+def test_a_paid_source_that_runs_a_free_module_reaches_what_it_imports(rel: str, text: str, reached: set[str]) -> None:
+    assert _free_modules() & _paid_eval_closure({rel: text}) == reached
+
+
+def test_the_gate_file_is_read_without_its_path_lists() -> None:
+    gate_text = (ROOT / _GATE_PATH).read_text(encoding="utf-8")
+    # nothing else in the gate names an eval module
+    assert _refs(_GATE_PATH, _without_gate_path_lists(gate_text)) == set()
+    # the free-path lists name exactly the free modules
+    assert _refs(_GATE_PATH, gate_text) == {"evals"} | _free_modules()
+    cut = _without_gate_path_lists(gate_text + "\nimportlib.import_module('evals.harness')\n")
+    assert _refs(_GATE_PATH, cut) == {"evals", "evals.harness"}
+    with pytest.raises(AssertionError):
+        _without_gate_path_lists("EVALS_FREE = ()\n")  # a missing path list is an error, not a silent pass
+
+
+def test_the_entry_point_sources_include_actions_scripts_docker_infra_and_src(tmp_path: Path) -> None:
+    files = {
+        ".github/actions/x/action.yml",
+        ".github/workflows/paid.yaml",
+        ".github/workflows/paid2.yml",
+        "scripts/a.bat",
+        "docker/Dockerfile",
+        "infra/main.tf",
+        "src/operon/x.py",
+        "evals/run.ps1",
+    }
+    for rel in files | {".github/workflows/ci.yml", ".github/workflows/security.yml"}:
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+    assert {p.relative_to(tmp_path).as_posix() for p in _entry_point_sources(tmp_path)} == files
+
+
+def test_no_free_eval_module_is_imported_by_a_paid_entry_point() -> None:
+    closure = _paid_eval_closure()
+    free = _free_modules()
+    assert free
+    reached = sorted(free & closure)
+    assert set(_evals_modules()) - closure == free, f"free modules reached by a paid entry point: {reached}"
+
+
+def test_the_free_script_is_not_run_by_a_paid_entry_point() -> None:
+    for src in _entry_point_sources():
+        if src not in (ROOT / "scripts" / "red_test_check.py", ROOT / _GATE_PATH):
+            assert "red_test_check" not in src.read_text(encoding="utf-8", errors="replace"), src.name
+    assert "red_test_check" not in _without_gate_path_lists((ROOT / _GATE_PATH).read_text(encoding="utf-8"))
+
+
+def test_no_paid_entry_point_runs_pytest() -> None:
+    """The guard reads imports and names, not tests/: a paid job that ran pytest could import a free module from there.
+
+    So no scanned file (besides *.egg-info) and no paid eval module names pytest, except the free script in
+    SCRIPTS_FREE and the gate, which names it in comments.
+    """
+    free = {ROOT / p for p in gate.SCRIPTS_FREE}
+    sources = [p for p in _entry_point_sources() if not any(part.endswith(".egg-info") for part in p.parts)]
+    sources += [p for m, p in _evals_modules().items() if m not in _free_modules()]
+    for src in sources:
+        if src not in free and src != ROOT / _GATE_PATH:
+            assert "pytest" not in src.read_text(encoding="utf-8", errors="replace"), src.relative_to(ROOT)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "evals/__init__.py",
+        "evals/failure_cause.py",
+        "evals/run_video.py",
+        "evals/app_tasks.py",
+        "evals/hybrid_state.py",
+        "evals/safety_tasks.py",
+    ],
+)
+def test_eval_modules_a_paid_job_imports_wait_for_vickey(path: str) -> None:
+    assert gate.classify([CF(path)], False)[0] == "needs-vickey"
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "````!\nid\n",
+        "```  !\nid\n",
+        "```\t!\nid\n",
+        "~~~~ !\nid\n",
+        "text ```!x",
+        "```bash !\nid\n",
+        "~~~ sh -x !cmd\n",
+    ],
+)
+def test_a_skill_fence_followed_by_a_bang_is_refused(tail: str) -> None:
+    assert not gate.skill_file_is_safe(SKILL_TEXT + "\n" + tail, PIPELINE_SKILL)
+    assert gate.skill_file_is_safe(SKILL_TEXT + "\n```\nok\n```\n", PIPELINE_SKILL)
+
+
+@pytest.mark.parametrize("name", sorted(REAL_WF))
+def test_every_workflow_edit_is_needs_vickey_whatever_its_text(name: str) -> None:
+    """A text check of workflow YAML kept missing tricks over four review rounds.
+
+    So no workflow is approved by scanning its text.
+    """
+    path = f".github/workflows/{name}"
+    reader = _by_path({path: REAL_WF[name]})
+    for status in ("modified", "added", "removed"):
+        assert gate.classify([CF(path, status)], False, reader)[0] == "needs-vickey", (name, status)
+    assert gate.classify([CF(path, "renamed", "docs/x.yml")], False, reader)[0] == "needs-vickey"
+    assert gate.classify([CF("docs/x.yml", "renamed", path)], False, reader)[0] == "needs-vickey"
+    assert gate.head_file_reader("o/r", HEAD, _fake_tree_gh(path, REAL_WF[name]))(path) is None  # never read
+
+
+def test_the_skill_fence_check_is_linear() -> None:
+    """A 64 KB line of backticks used to backtrack for hours. The 1 s bound covers both skill_file_is_safe calls
+    below (measured worst about 0.01 s)."""
+    import time
+
+    big = "`" * 64000
+    start = time.perf_counter()
+    assert gate.skill_file_is_safe(SKILL_TEXT + "\n" + big + "\n", PIPELINE_SKILL)
+    assert not gate.skill_file_is_safe(SKILL_TEXT + "\n" + big + "!\n", PIPELINE_SKILL)
+    assert time.perf_counter() - start < 1.0

@@ -12,15 +12,17 @@ Last updated: 2026-11-30. Contains no secrets: keys live in GitHub secrets (the 
 ## Standing rules (Vickey)
 
 ### Merging and PRs
-- **Every PR can merge itself, but no paid run without Vickey's explicit OK** (Vickey, 2026-11-26). The full rule
-  is the "Merging" part of the Dev workflow section in `CLAUDE.md`; follow it exactly. In short: checks green, Codex
-  answered, a "Real check:" line with a link to a real $0 run in the PR description (KAN-298) and the verifier marker on the head; `risky` PRs also need a top-model (today Fable 5.2) review in a fresh
-  session that is not the coordinator or the author; PRs labelled `needs-vickey` (every workflow or action file, evals
-  except JSON recordings, scripts, the gate's tests, price tables, model defaults and ids, model clients, settings;
-  exact list in `CLAUDE.md`) wait for Vickey's "merge" for that PR; the rules files are only `risky`. The gate does the
-  merging; agents never merge by
-  hand except as `CLAUDE.md` allows. Approval is per PR and per run: an earlier "merge", a "yes" to another question, green checks,
-  a clean Codex review or a reviewer PASS do not count. Never enable GitHub's own auto-merge (it is off repo-wide).
+- **Every PR can merge itself, but no paid run without Vickey's explicit OK** (Vickey, 2026-11-26). The full rule is
+  the "Merging" part of the Dev workflow section in `CLAUDE.md`; follow it exactly. In short: checks green, Codex
+  answered, a "Real check:" line with a link to a real $0 run in the PR description (KAN-298) and the verifier marker
+  on the head; `risky` PRs also need a top-model (today Fable 5.2) review in a fresh session that is not the
+  coordinator or the author; PRs labelled `needs-vickey` (every workflow and action file, evals and scripts other than
+  the free offline ones, the gate and its tests, price tables, model defaults and ids, model clients, settings; exact
+  list in `CLAUDE.md`) wait for Vickey's "merge" for that PR; the rules files, safe skill files and edits to the four
+  offline eval modules and `scripts/red_test_check.py` are only `risky`. The gate does the merging; agents never merge
+  by hand except as `CLAUDE.md` allows. Approval is per PR and per run: an earlier "merge", a "yes" to another
+  question, green checks, a clean Codex review or a reviewer PASS do not count. Never enable GitHub's own auto-merge
+  (it is off repo-wide).
 - **Codex reviews every PR.** Fix or answer every Codex finding before merging.
 - **Never approve a fork PR's workflow runs while its "Fork PR workflow check" is red.** The check
   fails when a fork PR touches `.github/` (workflows, actions, CODEOWNERS); outside PRs must not

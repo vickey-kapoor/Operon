@@ -206,7 +206,7 @@ may skip the scanners and coders, and the main session writes it; the fresh veri
 
 **Merging (Vickey, 2026-11-26: "Every PR can auto-merge but no paid runs without my explicit approval").** This is the
 full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
-- A PR may merge once its checks are green, every Codex finding is answered, its description has a "Real check:" line with a link to a real $0 run (KAN-298), and a fresh verifier has passed on the
+- A PR may merge once its checks are green, every Codex finding is answered (at most 3 Codex rounds, then ask Vickey; see the pipeline skill), its description has a "Real check:" line with a link to a real $0 run (KAN-298), and a fresh verifier has passed on the
   head commit (the main session then posts `<!-- operon-verifier: PASS <full head sha> -->` on the PR).
 - The PR gate (`.github/workflows/pr-gate.yml`, `scripts/pr_gate.py`, KAN-216/KAN-227) labels each PR `low-risk`,
   `risky` or `needs-vickey` (the PRs that wait for Vickey's own "merge": every workflow and action file, the paid-run machinery and the merge check, see the Paid-run exception below), and merges ready `low-risk` and `risky` PRs itself when the repo variable `OPERON_AUTO_MERGE`
@@ -224,7 +224,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   `<!-- operon-top-review: PASS <full head sha> -->` in that comment; the gate ignores a top-review marker in the same
   comment as the verifier marker. Run the review once, at the end, on the final commit, not after every fix (Vickey,
   2026-11-30). If fixing its notes needs a new commit, re-run the verifier, a Codex review (the gate needs one on the
-  head) and one more review on the new head.
+  head) and one more review on the new head. Any other new commit also needs a new review.
 - **Paid-run exception (label `needs-vickey`).** Only a PR that could start or change a paid run, change the merge
   check, or change a Claude Code config file waits for Vickey (Vickey, 2026-11-26; shrunk 2026-11-30, "Yes": script,
   eval and skill changes that cannot start or fund a paid run auto-merge after a Fable 5.2 PASS). A PR waits for

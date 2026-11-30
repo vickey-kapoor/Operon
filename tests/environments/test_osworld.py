@@ -797,3 +797,40 @@ def test_peek_frame_is_one_screenshot_and_no_input(tmp_path):
     assert (frame.width, frame.height) == (400, 300)
     assert Path(frame.artifact_path).exists()
     assert seen == [("GET", "/screenshot")]
+
+
+def test_translating_a_chord_held_for_a_click_does_not_raise():
+    assert pyautogui_snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["alt", "F4"])) is not None
+
+
+@pytest.mark.parametrize("modifiers", [["alt", "F4"], ["Enter"]])
+def test_a_non_modifier_held_key_is_refused_on_the_host_before_the_vm_is_called(tmp_path, modifiers):
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    result = asyncio.run(_executor(handler, tmp_path).execute(
+        AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=modifiers)))
+
+    assert result.success is False
+    assert "only shift, ctrl, alt or the Windows/command key can be held" in result.detail
+    assert calls == []
+
+
+@pytest.mark.parametrize("name", ["shift", "Control", "alt", "win"])
+def test_a_real_modifier_is_still_held_on_the_vm(tmp_path, name):
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/screenshot":
+            return httpx.Response(404)
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    result = asyncio.run(_executor(handler, tmp_path).execute(
+        AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=[name])))
+
+    assert result.success
+    assert "keyDown" in seen["command"][2]

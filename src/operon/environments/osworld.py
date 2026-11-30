@@ -22,6 +22,7 @@ from uuid import uuid4
 import httpx
 from PIL import Image
 
+from operon.browser.keys import held_key_refusal
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.settings import get_settings
 from operon.core.vault import SecretError, redact, resolve_text, secret_endpoint_ok
@@ -296,6 +297,9 @@ class OSWorldExecutor:
                     return _failed(action, f"launch_app: '{action.text}' is not a catalog application"), False
                 await self._shell(["bash", "-c", f"DISPLAY=:0 nohup {command} >/dev/null 2>&1 &"])
                 return ExecutedAction(action=action, success=True, detail=f"Launched {action.text}"), True
+            not_modifier = held_key_refusal(action.modifiers)
+            if not_modifier is not None:
+                return _failed(action, not_modifier), False
             if t in _SERVO_ACTIONS and action.x is not None and action.y is not None and not action.is_input_zone:
                 blank = await self._blank_target(action)
                 if blank is not None:

@@ -42,6 +42,26 @@ _PLAYWRIGHT_KEY_MAP: dict[str, str] = {
     "capslock": "CapsLock",
 }
 
+# The only keys a click or scroll may hold (KAN-292): shift, ctrl, alt and the OS key, in every
+# spelling the executors use. Anything else held would smuggle a chord (alt+F4) past the hotkey block.
+_HOLDABLE_KEYS = frozenset(
+    {"shift", "ctrl", "control", "alt", "option", "win", "windows", "super", "meta", "cmd", "command"}
+    | {f"{base}{side}" for base in ("shift", "ctrl", "control", "alt", "win", "meta", "super", "cmd") for side in ("left", "right")}
+)
+
+
+def held_key_refusal(keys: list[str] | None) -> str | None:
+    """A plain refusal naming the first key that is not a real modifier, or None when every
+    key may be held during a click or scroll."""
+    for key in keys or []:
+        if re.sub(r"[\s_-]", "", key).lower() not in _HOLDABLE_KEYS:
+            return (
+                "only shift, ctrl, alt or the Windows/command key can be held during a click; "
+                f"got {key.strip().lower()!r}"
+            )
+    return None
+
+
 _FUNCTION_KEY = re.compile(r"f([1-9]|1[0-9]|2[0-4])")
 
 

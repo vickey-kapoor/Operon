@@ -34,6 +34,7 @@ from operon.agent.perception.screen_diff import (
     reset_click_candidates,
 )
 from operon.agent.perception.settle import signature_from_rgb
+from operon.browser.keys import held_key_refusal
 from operon.core.launch_env import launch_env as _launch_env
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.settings import get_settings
@@ -519,6 +520,9 @@ def _unknown_keys(keys: list[str]) -> list[str]:
 def _held_keys(action: AgentAction) -> tuple[list[str], str | None]:
     """The pyautogui names of the keys ``action`` holds down, and a refusal naming any
     key pyautogui cannot press (KAN-292): a shift-click must never run as a plain click."""
+    not_modifier = held_key_refusal(action.modifiers)
+    if not_modifier is not None:
+        return [], not_modifier
     keys = [_normalize_key_pyautogui(key.strip()) for key in action.modifiers or []]
     unknown = _unknown_keys(keys)
     if unknown:
@@ -540,11 +544,18 @@ def _with_keys_held(keys: list[str], fn: Callable[..., Any], *args: Any, **kwarg
             pressed.append(key)
         return fn(*args, **kwargs)
     finally:
-        for key in reversed(pressed):
-            try:
-                pyautogui.keyUp(key)
-            except Exception:  # noqa: BLE001 - release the rest regardless
-                logger.warning("could not release held key %r", key, exc_info=True)
+        # keyUp runs pyautogui's fail-safe corner check first and raises with the pointer in a
+        # corner, which would leave the keys down: release with the fail-safe off, then restore it.
+        failsafe = pyautogui.FAILSAFE
+        pyautogui.FAILSAFE = False
+        try:
+            for key in reversed(pressed):
+                try:
+                    pyautogui.keyUp(key)
+                except Exception:  # noqa: BLE001 - release the rest regardless
+                    logger.warning("could not release held key %r", key, exc_info=True)
+        finally:
+            pyautogui.FAILSAFE = failsafe
 
 
 class DesktopExecutor(Executor):

@@ -616,6 +616,70 @@ async def test_a_key_the_desktop_cannot_press_fails_without_clicking() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("modifiers", [["alt", "F4"], ["Control", "f4"], ["a"], ["Enter"]])
+async def test_a_held_key_that_is_not_a_modifier_is_refused_before_anything_is_pressed(modifiers: list[str]) -> None:
+    executor = _make_executor()
+    action = AgentAction(action_type=ActionType.CLICK, x=500, y=300, modifiers=modifiers)
+    recorder, (down, up) = _held_key_mocks()
+
+    with (
+        down,
+        up,
+        patch("operon.executor.desktop.pyautogui.click", recorder.click),
+        patch.object(executor, "_region_has_content", return_value=(True, 100.0)),
+    ):
+        result = await executor.execute(action)
+
+    assert result.success is False
+    assert "only shift, ctrl, alt or the Windows/command key can be held during a click" in result.detail
+    assert recorder.mock_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["shift", "ctrl", "Control", "alt", "win", "Meta", "cmd", "super"])
+async def test_every_real_modifier_can_still_be_held(name: str) -> None:
+    executor = _make_executor()
+    action = AgentAction(action_type=ActionType.CLICK, x=500, y=300, modifiers=[name])
+    recorder, (down, up) = _held_key_mocks()
+
+    with (
+        down,
+        up,
+        patch("operon.executor.desktop.pyautogui.click", recorder.click),
+        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        patch.object(executor, "_region_has_content", return_value=(True, 100.0)),
+    ):
+        result = await executor.execute(action)
+
+    assert result.success is True
+    assert [c[0] for c in recorder.mock_calls] == ["keyDown", "click", "keyUp"]
+
+
+def test_held_keys_are_released_even_when_the_fail_safe_would_stop_the_key_up() -> None:
+    from operon.executor.desktop import _with_keys_held
+
+    class FailSafe(Exception):
+        pass
+
+    released: list[str] = []
+    fake = SimpleNamespace(FAILSAFE=True)
+
+    def key_up(key: str) -> None:
+        if fake.FAILSAFE:  # the pointer is in a corner: pyautogui checks before releasing
+            raise FailSafe("corner")
+        released.append(key)
+
+    fake.keyDown = lambda key: None
+    fake.keyUp = key_up
+
+    with patch("operon.executor.desktop.pyautogui", fake):
+        _with_keys_held(["ctrl", "shift"], lambda: None)
+
+    assert released == ["shift", "ctrl"]
+    assert fake.FAILSAFE is True  # restored for everything else
+
+
+@pytest.mark.asyncio
 async def test_a_blank_region_still_stops_a_shift_click_before_any_key_is_held() -> None:
     executor = _make_executor()
     action = AgentAction(action_type=ActionType.CLICK, x=500, y=300, modifiers=["Shift"])

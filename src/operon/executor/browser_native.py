@@ -32,7 +32,7 @@ from operon.agent.perception.screen_diff import (
     reset_click_candidates,
 )
 from operon.agent.perception.settle import frame_signature
-from operon.browser.keys import normalize_key
+from operon.browser.keys import held_key_refusal, normalize_key
 from operon.core.logging_utils import url_origin_for_log
 from operon.core.paths import browser_artifacts_dir
 from operon.core.settings import get_settings
@@ -67,6 +67,9 @@ async def _keys_held(page, action: AgentAction) -> AsyncIterator[None]:
     """Hold ``action.modifiers`` down around the block (a shift-click, KAN-292) and
     release them in reverse order even when it raises. Playwright raises for a key it
     does not know, so an unknown key fails the action instead of clicking plainly."""
+    refusal = held_key_refusal(action.modifiers)
+    if refusal is not None:
+        raise ValueError(refusal)
     pressed: list[str] = []
     try:
         for key in action.modifiers or []:

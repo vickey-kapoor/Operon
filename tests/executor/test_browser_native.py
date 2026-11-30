@@ -939,6 +939,40 @@ async def test_held_keys_are_released_when_the_click_raises(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("action_type", [ActionType.CLICK, ActionType.RIGHT_CLICK, ActionType.SCROLL])
+async def test_a_held_key_that_is_not_a_modifier_is_refused_before_anything_is_pressed(
+    tmp_path: Path, action_type: ActionType
+) -> None:
+    order: list[tuple] = []
+    page = _recording_page(order)
+    page.screenshot = AsyncMock(return_value=_png())
+    executor = _held_key_executor(tmp_path, page)
+
+    result = await executor.execute(
+        AgentAction(
+            action_type=action_type, x=10, y=20, modifiers=["Alt", "F4"],
+            **({"scroll_amount": -300} if action_type is ActionType.SCROLL else {}),
+        )
+    )
+
+    assert result.success is False
+    assert "only shift, ctrl, alt or the Windows/command key can be held" in result.detail
+    assert not [e for e in order if e[0] in ("down", "up", "click", "wheel")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["Shift", "Control", "Alt", "Meta", "win"])
+async def test_every_real_modifier_can_still_be_held(tmp_path: Path, name: str) -> None:
+    order: list[tuple] = []
+    executor = _held_key_executor(tmp_path, _recording_page(order))
+
+    result = await executor.execute(AgentAction(action_type=ActionType.CLICK, x=10, y=20, modifiers=[name]))
+
+    assert result.success is True
+    assert [e[0] for e in order] == ["down", "click", "up"]
+
+
+@pytest.mark.asyncio
 async def test_a_right_click_holds_its_keys(tmp_path: Path) -> None:
     order: list[tuple] = []
     page = _recording_page(order)

@@ -301,7 +301,7 @@ def test_workflows_run_the_script_through_bash() -> None:
             if "bench-runners/jit-runner.sh" in code and not line.lstrip().startswith("#"):
                 calls += 1
                 assert "bash scripts/bench-runners/jit-runner.sh" in line, f"{path.name}: {line.strip()}"
-    assert calls == 4
+    assert calls == 2  # osworld-bench.yml: start and stop (live-desktop-bench.yml had the other two, removed in KAN-287)
     assert os.access(JIT, os.X_OK)
 
 
@@ -315,7 +315,20 @@ def test_fork_pr_check_handles_the_files_api_limit() -> None:
 
 
 def test_runner_labels_get_a_random_suffix_per_run() -> None:
-    for name in ("osworld-bench.yml", "live-desktop-bench.yml"):
+    for name in ("osworld-bench.yml",):
         text = (WORKFLOWS / name).read_text(encoding="utf-8")
         assert "openssl rand -hex 6" in text, name
         assert "RUNNER_LABEL: ${{ steps.label.outputs.label }}" in text, name
+
+
+def test_the_old_live_bench_workflows_are_gone_and_unnamed() -> None:
+    # KAN-287: nothing called them since KAN-184; no workflow or doc under .github names them.
+    old = ("live-bench.yml", "live-desktop-bench.yml")
+    for name in old:
+        assert not (WORKFLOWS / name).exists(), name
+    github = WORKFLOWS.parent
+    for path in github.rglob("*"):
+        if path.is_file() and path.suffix in {".yml", ".yaml", ".md"}:
+            text = path.read_text(encoding="utf-8")
+            for name in old:
+                assert name not in text, f"{path} names {name}"

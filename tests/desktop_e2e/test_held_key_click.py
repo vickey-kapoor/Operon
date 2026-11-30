@@ -26,8 +26,10 @@ from operon.agent.actions.translation import (
     translate_claude_computer_calls,
     translate_computer_use_action,
 )
+from operon.environments.osworld import OSWorldExecutor
 
 from .helpers import sh
+from .test_dialog_ok_capture import DockerExecTransport
 
 pytestmark = pytest.mark.desktop_container
 
@@ -112,15 +114,20 @@ def _claude_click(point: list[int], **extra) -> dict:
     return {"name": "left_click", "input": {"coordinate": point, **extra}}
 
 
-def _run_claude_calls(desktop, calls: list[dict]):
-    """Each Claude turn goes through the real translation, then the real executor."""
+def _run_claude_calls(desktop, calls: list[dict], tmp_path=None):
+    """Each Claude turn goes through the real translation, then the real executor: the guest
+    agent's by default, the OSWorld one (``docker exec`` in place of HTTP) when ``tmp_path`` is given."""
     payload, _ = translate_claude_computer_calls(
         calls, scale_x=1, scale_y=1, screen_width=SCREEN_W, screen_height=SCREEN_H,
     )
     action = translate_computer_use_action(payload)
 
     async def run():
-        executor = desktop.build_executor()
+        if tmp_path is None:
+            executor = desktop.build_executor()
+        else:
+            executor = OSWorldExecutor("http://osworld.test", artifact_dir=tmp_path,
+                                       transport=DockerExecTransport(desktop.container))
         try:
             return await executor.execute(action)
         finally:
@@ -148,4 +155,14 @@ def test_a_claude_shift_click_selects_a_range_in_a_real_app(desktop, item_points
     assert shifted.success, shifted.detail
 
     # A plain second click would leave only item 4 selected.
+    assert _selection(desktop) == "1,2,3,4"
+
+
+def test_a_claude_shift_click_selects_a_range_through_the_osworld_executor(desktop, item_points, tmp_path):
+    """The same two Claude clicks through the real OSWorldExecutor, whose pyautogui snippet runs in the container."""
+    first = _run_claude_calls(desktop, [_claude_click(item_points[1])], tmp_path)
+    assert first.success, first.detail
+    shifted = _run_claude_calls(desktop, [_claude_click(item_points[4], text="shift")], tmp_path)
+    assert shifted.success, shifted.detail
+
     assert _selection(desktop) == "1,2,3,4"

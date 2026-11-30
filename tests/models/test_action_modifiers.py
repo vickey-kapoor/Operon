@@ -55,3 +55,13 @@ def test_a_shift_click_is_not_a_repeat_of_a_plain_click() -> None:
     shifted = AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["Shift"])
 
     assert action_signature(plain) != action_signature(shifted)
+
+
+def test_drag_and_hover_accept_held_keys_and_name_them_everywhere() -> None:
+    drag = AgentAction(action_type=ActionType.DRAG, x=1, y=2, x_end=3, y_end=4, modifiers=["Shift"])
+    hover = AgentAction(action_type=ActionType.HOVER, x=1, y=2, modifiers=["Shift"])
+
+    assert _describe_for_approval(drag).endswith("holding shift")
+    assert describe_action(hover) == "hovered (1,2) holding shift"
+    assert action_signature(drag) != action_signature(drag.model_copy(update={"modifiers": None}))
+    assert action_signature(hover) != action_signature(hover.model_copy(update={"modifiers": None}))

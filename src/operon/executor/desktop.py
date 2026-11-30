@@ -521,7 +521,7 @@ def _unknown_keys(keys: list[str]) -> list[str]:
 def _held_keys(action: AgentAction) -> tuple[list[str], str | None]:
     """The pyautogui names of the keys ``action`` holds down, and a refusal naming any
     key pyautogui cannot press (KAN-292): a shift-click must never run as a plain click."""
-    not_modifier = held_key_refusal(action.modifiers)
+    not_modifier = held_key_refusal(action.modifiers, action.action_type.value.replace("_", " "))
     if not_modifier is not None:
         return [], not_modifier
     keys = [held_key_pyautogui(key) for key in action.modifiers or []]
@@ -1566,12 +1566,20 @@ class DesktopExecutor(Executor):
         # KAN-174: the drag's start point is pressed like a click, so it gets the
         # clicks' bounds + visual-servo gate. The drop point is not gated: dropping
         # onto empty space (a blank folder, an empty canvas area) is a normal drag.
+        # KAN-292: a non-modifier is refused before anything moves; the servo runs before any key goes down.
+        keys, refusal = _held_keys(action)
+        if refusal is not None:
+            return self._fail(action, refusal, FailureCategory.EXECUTION_ERROR)
         gate, variance = await self._click_preamble(action, "drag")
         if gate is not None:
             return gate
+        pressed: list[str] = []
         try:
             # Use explicit mouseDown/moveTo/mouseUp for reliable drags on Windows.
             # pyautogui.dragTo can fail when DPI scaling or focus issues occur.
+            for key in keys:
+                await asyncio.to_thread(pyautogui.keyDown, key)
+                pressed.append(key)
             await asyncio.to_thread(pyautogui.moveTo, action.x, action.y)
             await asyncio.sleep(0.15)
             await asyncio.to_thread(pyautogui.mouseDown)
@@ -1583,7 +1591,7 @@ class DesktopExecutor(Executor):
             after_path = await self._capture_after()
             return self._ok(
                 action,
-                f"Dragged from ({action.x}, {action.y}) to ({action.x_end}, {action.y_end})",
+                f"Dragged from ({action.x}, {action.y}) to ({action.x_end}, {action.y_end}){_holding(keys)}",
                 after_path,
             ).model_copy(update={"visual_variance": variance})
         except Exception as exc:
@@ -1593,6 +1601,9 @@ class DesktopExecutor(Executor):
             except Exception:
                 pass
             return self._fail(action, f"Drag failed: {exc}", FailureCategory.EXECUTION_ERROR)
+        finally:
+            if pressed:
+                await asyncio.to_thread(_release_held, pressed)
 
     async def _exec_scroll(self, action: AgentAction) -> ExecutedAction:
         if action.scroll_amount is None:
@@ -1622,11 +1633,14 @@ class DesktopExecutor(Executor):
     async def _exec_hover(self, action: AgentAction) -> ExecutedAction:
         if action.x is None or action.y is None:
             return self._fail(action, "hover requires x, y coordinates", FailureCategory.EXECUTION_TARGET_NOT_FOUND)
+        keys, refusal = _held_keys(action)
+        if refusal is not None:
+            return self._fail(action, refusal, FailureCategory.EXECUTION_ERROR)
         try:
-            await asyncio.to_thread(pyautogui.moveTo, action.x, action.y)
+            await asyncio.to_thread(_with_keys_held, keys, pyautogui.moveTo, action.x, action.y)
             await asyncio.sleep(0.15)
             after_path = await self._capture_after()
-            return self._ok(action, f"Hovered at ({action.x}, {action.y})", after_path)
+            return self._ok(action, f"Hovered at ({action.x}, {action.y}){_holding(keys)}", after_path)
         except Exception as exc:
             return self._fail(action, f"Hover failed: {exc}", FailureCategory.EXECUTION_ERROR)
 

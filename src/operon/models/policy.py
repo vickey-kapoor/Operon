@@ -67,7 +67,7 @@ class ActionType(StrEnum):
 # Actions that can run with keys held down (``AgentAction.modifiers``).
 _MODIFIER_ACTIONS = frozenset({
     ActionType.CLICK, ActionType.DOUBLE_CLICK, ActionType.TRIPLE_CLICK, ActionType.RIGHT_CLICK,
-    ActionType.SCROLL,
+    ActionType.SCROLL, ActionType.DRAG, ActionType.HOVER,
 })
 
 
@@ -91,7 +91,7 @@ class AgentAction(StrictModel):
     # SCROLL only: True scrolls sideways (positive = right), else vertically
     # (positive = up).
     horizontal: bool | None = None
-    # CLICK, DOUBLE_CLICK, TRIPLE_CLICK, RIGHT_CLICK and SCROLL only: keys held down
+    # CLICK, DOUBLE_CLICK, TRIPLE_CLICK, RIGHT_CLICK, SCROLL, DRAG and HOVER only: keys held down
     # during the action, in press order (e.g. ["Shift"] for a shift-click, KAN-292).
     # Executors fail the action for a key they cannot press, never click plainly.
     modifiers: list[str] | None = None
@@ -112,7 +112,7 @@ class AgentAction(StrictModel):
             raise ValueError("horizontal is only valid on scroll")
         if self.modifiers is not None:
             if self.action_type not in _MODIFIER_ACTIONS:
-                raise ValueError("modifiers are only valid on click, double_click, triple_click, right_click and scroll")
+                raise ValueError("modifiers are only valid on click, double_click, triple_click, right_click, scroll, drag and hover")
             if not self.modifiers or any(not key.strip() for key in self.modifiers):
                 raise ValueError("modifiers must name one or more keys (use None for none)")
         if self.action_type is ActionType.TOOL:

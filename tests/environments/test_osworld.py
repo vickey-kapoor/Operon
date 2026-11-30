@@ -808,8 +808,18 @@ def test_translating_a_chord_held_for_a_click_does_not_raise():
     assert pyautogui_snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["alt", "F4"])) is not None
 
 
-@pytest.mark.parametrize("modifiers", [["alt", "F4"], ["Enter"]])
-def test_a_non_modifier_held_key_is_refused_on_the_host_before_the_vm_is_called(tmp_path, modifiers):
+@pytest.mark.parametrize(
+    ("action_type", "modifiers", "extra", "expected"),
+    [
+        (ActionType.CLICK, ["alt", "F4"], {}, "during a click; got 'f4'"),
+        (ActionType.SCROLL, ["Enter"], {"scroll_amount": -300}, "during a scroll; got 'enter'"),
+        (ActionType.DRAG, ["alt", "F4"], {"x_end": 5, "y_end": 6}, "during a drag; got 'f4'"),
+        (ActionType.HOVER, ["Enter"], {}, "during a hover; got 'enter'"),
+    ],
+)
+def test_a_non_modifier_held_key_is_refused_on_the_host_before_the_vm_is_called(
+    tmp_path, action_type, modifiers, extra, expected
+):
     calls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -817,15 +827,17 @@ def test_a_non_modifier_held_key_is_refused_on_the_host_before_the_vm_is_called(
         return httpx.Response(200, json={"status": "success", "returncode": 0})
 
     result = asyncio.run(_executor(handler, tmp_path).execute(
-        AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=modifiers)))
+        AgentAction(action_type=action_type, x=1, y=2, modifiers=modifiers, **extra)))
 
     assert result.success is False
-    assert "only shift, ctrl, alt or the Windows/command key can be held" in result.detail
+    assert "only shift, ctrl, alt or the Windows/command key can be held " + expected in result.detail
     assert calls == []
 
 
-@pytest.mark.parametrize("name", ["shift", "Control", "alt", "win"])
-def test_a_real_modifier_is_still_held_on_the_vm(tmp_path, name):
+@pytest.mark.parametrize(
+    ("name", "pressed"), [("shift", "shift"), ("Control", "ctrl"), ("alt", "alt"), ("win", "win"), ("Meta", "win")]
+)
+def test_a_real_modifier_is_still_held_on_the_vm(tmp_path, name, pressed):
     seen = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -838,4 +850,25 @@ def test_a_real_modifier_is_still_held_on_the_vm(tmp_path, name):
         AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=[name])))
 
     assert result.success
-    assert "keyDown" in seen["command"][2]
+    # The finally's ctrl mask tap also says keyDown, so look for the held key's own call.
+    assert f"pyautogui.keyDown({pressed!r}); _held.append({pressed!r})" in seen["command"][2]
+
+
+@pytest.mark.parametrize("action_type", [ActionType.DRAG, ActionType.HOVER])
+def test_a_drag_and_a_hover_hold_their_keys_around_the_pointer_move(tmp_path, action_type):
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/screenshot":
+            return httpx.Response(404)
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    extra = {"x_end": 30, "y_end": 40} if action_type is ActionType.DRAG else {}
+    result = asyncio.run(_executor(handler, tmp_path).execute(
+        AgentAction(action_type=action_type, x=10, y=20, modifiers=["shift"], **extra)))
+
+    assert result.success
+    code = seen["command"][2]
+    assert code.index("pyautogui.keyDown('shift'); _held.append('shift')") < code.index("pyautogui.moveTo(10, 20)")
+    assert code.index("pyautogui.moveTo(10, 20)") < code.index("finally:")

@@ -313,7 +313,7 @@ def _claude_key(text: str) -> dict[str, Any]:
 
 
 def _claude_modifiers(text: Any) -> list[str] | None:
-    """Keys a click or scroll call's ``text`` holds down (``"shift"``, ``"ctrl+shift"``),
+    """Keys a click, scroll, drag or mouse_move call's ``text`` holds down (``"shift"``, ``"ctrl+shift"``),
     in the executor's names, or None when it holds none. Odd names pass through:
     the executor fails the action for a key it cannot press (KAN-292)."""
     parts = [part.strip() for part in str(text or "").split("+") if part.strip()]
@@ -326,8 +326,8 @@ def key_action(text: str) -> dict[str, Any]:
     return _claude_key(text)
 
 
-# Every call name ``normalize_claude_computer_calls`` translates. The click calls and
-# ``scroll`` may carry ``text`` naming keys to hold during the action; it becomes
+# Every call name ``normalize_claude_computer_calls`` translates. The click calls,
+# ``left_click_drag``, ``mouse_move`` and ``scroll`` may carry ``text`` naming keys to hold during the action; it becomes
 # ``modifiers`` on the payload (KAN-292).
 CLAUDE_COMPUTER_CALLS = frozenset({
     "screenshot", "left_click", "double_click", "triple_click", "right_click", "mouse_move",
@@ -404,11 +404,17 @@ def translate_claude_computer_calls(
             actions.append(clicked)
         elif name == "mouse_move":
             x, y = point(args["coordinate"])
-            actions.append({"action_type": "hover", "x": x, "y": y})
+            hovered: dict[str, Any] = {"action_type": "hover", "x": x, "y": y}
+            if (held := _claude_modifiers(args.get("text"))) is not None:
+                hovered["modifiers"] = held
+            actions.append(hovered)
         elif name == "left_click_drag":
             x, y = point(args["start_coordinate"])
             x_end, y_end = point(args["coordinate"])
-            actions.append({"action_type": "drag", "x": x, "y": y, "x_end": x_end, "y_end": y_end})
+            dragged: dict[str, Any] = {"action_type": "drag", "x": x, "y": y, "x_end": x_end, "y_end": y_end}
+            if (held := _claude_modifiers(args.get("text"))) is not None:
+                dragged["modifiers"] = held
+            actions.append(dragged)
         elif name == "type":
             typed: dict[str, Any] = {
                 "action_type": "type",
@@ -541,6 +547,7 @@ def translate_computer_use_action(action_payload: dict[str, Any]) -> AgentAction
             y=action_payload["y"],
             x_end=action_payload["x_end"],
             y_end=action_payload["y_end"],
+            modifiers=action_payload.get("modifiers"),
         )
 
     if action_type == "wait":
@@ -554,6 +561,7 @@ def translate_computer_use_action(action_payload: dict[str, Any]) -> AgentAction
             action_type=ActionType.HOVER,
             x=action_payload["x"],
             y=action_payload["y"],
+            modifiers=action_payload.get("modifiers"),
         )
 
     if action_type == "launch_app":

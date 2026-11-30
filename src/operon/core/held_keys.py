@@ -39,13 +39,13 @@ def _held_canonical(key: str) -> str | None:
     return _HELD_CANONICAL.get(squashed)
 
 
-def held_key_refusal(keys: list[str] | None) -> str | None:
+def held_key_refusal(keys: list[str] | None, action: str = "mouse action") -> str | None:
     """A plain refusal naming the first key that is not a real modifier, or None when every
-    key may be held during a click or scroll."""
+    key may be held during the action (``action`` names it: a click, scroll, drag or hover)."""
     for key in keys or []:
         if _held_canonical(key) is None:
             return (
-                "only shift, ctrl, alt or the Windows/command key can be held during a click; "
+                f"only shift, ctrl, alt or the Windows/command key can be held during a {action}; "
                 f"got {key.strip().lower()!r}"
             )
     return None

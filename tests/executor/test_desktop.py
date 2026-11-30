@@ -1384,3 +1384,122 @@ async def test_settle_now_forwards_min_s_to_the_change_note_buffer() -> None:
     executor._change_notes = SimpleNamespace(settle=AsyncMock())
     await executor.settle_now(2.5, min_s=1.0)
     executor._change_notes.settle.assert_awaited_once_with(executor._grab_signature, 2.5, min_s=1.0)
+
+
+@pytest.mark.asyncio
+async def test_a_drag_holds_its_keys_from_before_the_press_to_after_the_release() -> None:
+    executor = _make_executor()
+    action = AgentAction(
+        action_type=ActionType.DRAG, x=100, y=100, x_end=300, y_end=200, modifiers=["Control", "Shift"]
+    )
+    recorder, (down, up) = _held_key_mocks()
+
+    with (
+        down,
+        up,
+        patch("operon.executor.desktop.pyautogui.moveTo", recorder.moveTo),
+        patch("operon.executor.desktop.pyautogui.mouseDown", recorder.mouseDown),
+        patch("operon.executor.desktop.pyautogui.mouseUp", recorder.mouseUp),
+        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        patch.object(executor, "_region_has_content") as servo,
+    ):
+        servo.side_effect = lambda *a, **k: (recorder.servo(), (True, 100.0))[1]
+        result = await executor.execute(action)
+
+    assert result.success is True
+    assert [c[0] for c in recorder.mock_calls] == [
+        "servo", "keyDown", "keyDown", "moveTo", "mouseDown", "moveTo", "mouseUp", "keyUp", "keyUp",
+    ]
+    assert [c.args[0] for c in recorder.mock_calls if c[0] in ("keyDown", "keyUp")] == ["ctrl", "shift", "shift", "ctrl"]
+    assert "holding ctrl+shift" in result.detail
+
+
+@pytest.mark.asyncio
+async def test_a_failed_drag_still_releases_its_keys() -> None:
+    executor = _make_executor()
+    action = AgentAction(action_type=ActionType.DRAG, x=100, y=100, x_end=300, y_end=200, modifiers=["Shift"])
+    recorder, (down, up) = _held_key_mocks()
+    recorder.mouseDown.side_effect = RuntimeError("display gone")
+
+    with (
+        down,
+        up,
+        patch("operon.executor.desktop.pyautogui.moveTo", recorder.moveTo),
+        patch("operon.executor.desktop.pyautogui.mouseDown", recorder.mouseDown),
+        patch("operon.executor.desktop.pyautogui.mouseUp", recorder.mouseUp),
+        patch.object(executor, "_region_has_content", return_value=(True, 100.0)),
+    ):
+        result = await executor.execute(action)
+
+    assert result.success is False
+    assert recorder.mock_calls[-1][0] == "keyUp"
+    assert "keyDown" in [c[0] for c in recorder.mock_calls]
+
+
+@pytest.mark.asyncio
+async def test_a_blank_drag_start_stops_before_any_key_goes_down() -> None:
+    executor = _make_executor()
+    action = AgentAction(action_type=ActionType.DRAG, x=100, y=100, x_end=300, y_end=200, modifiers=["Shift"])
+    recorder, (down, up) = _held_key_mocks()
+
+    with (
+        down,
+        up,
+        patch("operon.executor.desktop.pyautogui.moveTo", recorder.moveTo),
+        patch.object(executor, "_region_has_content", return_value=(False, 0.0)),
+    ):
+        result = await executor.execute(action)
+
+    assert result.success is False
+    assert recorder.mock_calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_hover_holds_its_keys_around_the_pointer_move() -> None:
+    executor = _make_executor()
+    action = AgentAction(action_type=ActionType.HOVER, x=100, y=100, modifiers=["Alt"])
+    recorder, (down, up) = _held_key_mocks()
+
+    with (
+        down,
+        up,
+        patch("operon.executor.desktop.pyautogui.moveTo", recorder.moveTo),
+        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+    ):
+        result = await executor.execute(action)
+
+    assert result.success is True
+    names = [c[0] for c in recorder.mock_calls]
+    # Releasing a lone Alt taps ctrl first (masks the menu bar), so check the ends.
+    assert names[:2] == ["keyDown", "moveTo"] and names[-1] == "keyUp"
+    assert recorder.mock_calls[0].args == ("alt",)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action_type", "extra", "word"),
+    [
+        (ActionType.DRAG, {"x_end": 5, "y_end": 6}, "a drag"),
+        (ActionType.HOVER, {}, "a hover"),
+        (ActionType.SCROLL, {"scroll_amount": -300}, "a scroll"),
+    ],
+)
+async def test_a_drag_hover_or_scroll_refuses_a_non_modifier_and_names_the_action(
+    action_type: ActionType, extra: dict, word: str
+) -> None:
+    executor = _make_executor()
+    action = AgentAction(action_type=action_type, x=100, y=100, modifiers=["alt", "F4"], **extra)
+    recorder, (down, up) = _held_key_mocks()
+
+    with (
+        down,
+        up,
+        patch("operon.executor.desktop.pyautogui.moveTo", recorder.moveTo),
+        patch("operon.executor.desktop.pyautogui.mouseDown", recorder.mouseDown),
+        patch.object(executor, "_region_has_content", return_value=(True, 100.0)),
+    ):
+        result = await executor.execute(action)
+
+    assert result.success is False
+    assert f"can be held during {word}; got 'f4'" in result.detail
+    assert recorder.mock_calls == []

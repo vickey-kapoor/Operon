@@ -65,7 +65,7 @@ def _normalize_key_playwright(key: str) -> str:
 
 def _require_holdable(action: AgentAction) -> None:
     """Refuse a held key that is not a modifier before the action touches the page at all."""
-    refusal = held_key_refusal(action.modifiers)
+    refusal = held_key_refusal(action.modifiers, action.action_type.value.replace("_", " "))
     if refusal is not None:
         raise ValueError(refusal)
 
@@ -385,7 +385,8 @@ class NativeBrowserExecutor(Executor):
                 point = self._action_point(action)
                 if point is None:
                     return self._fail(action, "hover requires x,y coordinates", FailureCategory.EXECUTION_TARGET_NOT_FOUND)
-                await page.mouse.move(*point)
+                async with _keys_held(page, action):
+                    await page.mouse.move(*point)
             elif at is ActionType.TYPE:
                 # Atomic Focus+Type (project system invariant): when coordinates
                 # are present, click then type in a single executor call so no
@@ -453,10 +454,14 @@ class NativeBrowserExecutor(Executor):
                 page = await self._current_page()
                 if None in (action.x, action.y, action.x_end, action.y_end):
                     return self._fail(action, "drag requires x,y,x_end,y_end", FailureCategory.EXECUTION_TARGET_NOT_FOUND)
+                _require_holdable(action)
                 await page.mouse.move(action.x, action.y)
-                await page.mouse.down()
-                await page.mouse.move(action.x_end, action.y_end)
-                await page.mouse.up()
+                async with _keys_held(page, action):
+                    await page.mouse.down()
+                    try:
+                        await page.mouse.move(action.x_end, action.y_end)
+                    finally:
+                        await page.mouse.up()
             elif at is ActionType.WAIT:
                 await asyncio.sleep((action.wait_ms or 1000) / 1000)
             elif at in {ActionType.STOP, ActionType.WAIT_FOR_USER}:

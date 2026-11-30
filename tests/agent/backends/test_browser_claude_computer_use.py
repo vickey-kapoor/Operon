@@ -852,3 +852,18 @@ async def test_every_zoom_turn_is_kept_and_the_raw_file_is_the_final_turn(tmp_pa
     assert len(turns) == 2
     assert raw == turns[-1]
     assert not (tmp_path / "computer_use_answers.json").exists()
+
+
+def test_a_shift_drag_and_a_held_mouse_move_keep_their_keys() -> None:
+    from operon.agent.actions.translation import translate_computer_use_action
+
+    drag = _translate(("left_click_drag", {"start_coordinate": [1, 2], "coordinate": [30, 40], "text": "shift"}))
+    move = _translate(("mouse_move", {"coordinate": [5, 6], "text": "ctrl+alt"}))
+
+    assert drag == {"action_type": "drag", "x": 1, "y": 2, "x_end": 30, "y_end": 40, "modifiers": ["Shift"]}
+    assert move == {"action_type": "hover", "x": 5, "y": 6, "modifiers": ["Control", "Alt"]}
+    assert translate_computer_use_action(drag).modifiers == ["Shift"]
+    assert translate_computer_use_action(move).modifiers == ["Control", "Alt"]
+    # No text: nothing held, and the payload carries no modifiers key.
+    assert "modifiers" not in _translate(("mouse_move", {"coordinate": [5, 6]}))
+    assert "modifiers" not in _translate(("left_click_drag", {"start_coordinate": [1, 2], "coordinate": [3, 4]}))

@@ -1070,3 +1070,52 @@ async def test_settle_grab_reads_the_open_page(tmp_path) -> None:
     signature = await executor._grab_signature()
 
     assert signature is not None and len(signature) == SIGNATURE_SIZE[0] * SIGNATURE_SIZE[1]
+
+
+@pytest.mark.asyncio
+async def test_a_drag_holds_its_keys_around_the_press_and_release(tmp_path: Path) -> None:
+    order: list[tuple] = []
+    page = _recording_page(order)
+    page.mouse.down = AsyncMock(side_effect=lambda: order.append(("mousedown",)))
+    page.mouse.up = AsyncMock(side_effect=lambda: order.append(("mouseup",)))
+    executor = _held_key_executor(tmp_path, page)
+
+    result = await executor.execute(
+        AgentAction(action_type=ActionType.DRAG, x=1, y=2, x_end=30, y_end=40, modifiers=["Shift"])
+    )
+
+    assert result.success is True
+    assert order == [
+        ("move", 1, 2), ("down", "Shift"), ("mousedown",), ("move", 30, 40), ("mouseup",), ("up", "Shift"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_hover_holds_its_keys_around_the_move(tmp_path: Path) -> None:
+    order: list[tuple] = []
+    executor = _held_key_executor(tmp_path, _recording_page(order))
+
+    result = await executor.execute(AgentAction(action_type=ActionType.HOVER, x=10, y=20, modifiers=["Alt"]))
+
+    assert result.success is True
+    assert order == [("down", "Alt"), ("move", 10, 20), ("up", "Alt")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action_type", "extra", "word"),
+    [(ActionType.DRAG, {"x_end": 5, "y_end": 6}, "a drag"), (ActionType.HOVER, {}, "a hover")],
+)
+async def test_a_drag_or_hover_refuses_a_non_modifier_before_anything_moves(
+    tmp_path: Path, action_type: ActionType, extra: dict, word: str
+) -> None:
+    order: list[tuple] = []
+    page = _recording_page(order)
+    page.mouse.down = AsyncMock(side_effect=lambda: order.append(("mousedown",)))
+    executor = _held_key_executor(tmp_path, page)
+
+    result = await executor.execute(AgentAction(action_type=action_type, x=1, y=2, modifiers=["Alt", "F4"], **extra))
+
+    assert result.success is False
+    assert f"can be held during {word}; got 'f4'" in result.detail
+    assert order == []

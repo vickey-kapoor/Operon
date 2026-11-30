@@ -191,7 +191,7 @@ its lesson here, or, if code can check it, a guard in `tests/test_invariants.py`
 - PRs 389 and 390 merged with only unit tests and reviews behind them -> every gate-merged PR needs a "Real check:" line with a real $0 run link; the gate refuses without it (KAN-298) [guarded: `tests/ci/test_pr_gate.py::test_merge_needs_a_real_check_line`].
 - PRs 389 and 390 merged still saying "Review: Fable 5.2 (pending)" -> update the "Who did what" line as each stage passes, before each marker; the gate refuses a line that still says pending or in progress (KAN-300) [guarded: `tests/ci/test_pr_gate.py::test_merge_refuses_a_pending_who_did_what_line`].
 - A text check of workflow YAML kept missing tricks (escapes, tags, fake block headers, flow mappings) over four review rounds -> every workflow file waits for Vickey; never approve workflow edits by scanning their text (#402) [guarded: `tests/ci/test_pr_gate.py::test_every_workflow_edit_is_needs_vickey_whatever_its_text`].
-- A scan of code that merges without Vickey was treated as a security check over several review rounds -> keep such tests as drift checks; gate only on what starts a paid run or sets its cost or model (#402) [guarded: `tests/ci/test_pr_gate.py::test_no_free_eval_module_is_imported_by_a_paid_entry_point`].
+- A scan of code that merges without Vickey was treated as a security check over several review rounds -> keep such tests as drift checks; gate only on what starts a paid run or sets its cost or model (#402) [drift check: `tests/ci/test_pr_gate.py::test_no_free_eval_module_is_imported_by_a_paid_entry_point`].
 - A new report type (OSWorld) was imported without what the dashboard's readers need (Evals filter, own cell per experiment arm, partial flag, outcome counters), found by Codex -> when a new run type is imported, check every reader of `bench_runs`: Evals filter, Leaderboard grouping, flags, outcome chart (KAN-287, #401).
 - The OSWorld executor's failed batch had no `batch_failed_index`, so Claude was told calls that had already run were skipped and could repeat them -> every executor that runs a BATCH sets `batch_failed_index` on a failed or stopped child, like `DesktopExecutor` (KAN-291, #404).
 
@@ -257,8 +257,8 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
     templates), the rules files (`CLAUDE.md`, `AGENTS.md`, `docs/CLAUDE-CODE-REFERENCE.md`, any `CLAUDE.md` or
     `AGENTS.md` in a subfolder), plain agent definitions `.claude/agents/<name>.md`, safe skill files, and the free
     evals and script edits above.
-  - When unsure, or when a file cannot be read, it waits. A `low-risk` label never overrides this; keep such a PR as a draft until Vickey says
-    "merge".
+  - When unsure, or when a file cannot be read, it waits. A `low-risk` label never overrides this; keep such a PR as
+    a draft until Vickey says "merge".
 - **No paid run without Vickey's explicit OK for that run and its cost:** no `/bench` comment, no manual start of
   `benchmark.yml`, `grounding.yml` or `osworld-bench.yml`, no local run with a real model key, and no PR whose own CI
   would use a model key. Approval is per PR and per run: an earlier "merge", a "yes" to another question, a green check,

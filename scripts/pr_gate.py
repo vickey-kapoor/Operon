@@ -853,7 +853,9 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("classify")
     c.add_argument("--files", required=True)
     c.add_argument("--fork", action="store_true")
-    c.add_argument("--repo", help="owner/name, to read agent definitions and skill files at --ref (without both, they need Vickey)")
+    c.add_argument(
+        "--repo", help="owner/name, to read agent definitions and skill files at --ref (without both, they need Vickey)"
+    )
     c.add_argument("--ref", help="the PR head commit sha")
     m = sub.add_parser("merge-ready")
     m.add_argument("--pr", required=True)

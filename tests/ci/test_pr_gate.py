@@ -34,7 +34,8 @@ def _workflow_files(root: Path = ROOT) -> list[Path]:
 # Workflows that run only offline checks; every other workflow is scanned by the import guard below.
 OFFLINE_WORKFLOWS = ("ci.yml", "red-test.yml", "security.yml")
 REAL_WF = {p.name: p.read_text(encoding="utf-8") for p in _workflow_files()}
-assert not any("secrets." in REAL_WF[n] or "environment:" in REAL_WF[n] for n in OFFLINE_WORKFLOWS)  # offline means no key
+# Offline means no key: these workflows read no secret and no environment.
+assert not any("secrets." in REAL_WF[n] or "environment:" in REAL_WF[n] for n in OFFLINE_WORKFLOWS)
 
 
 @pytest.mark.parametrize(
@@ -1594,7 +1595,8 @@ BAD_SKILLS = {
 def test_a_skill_file_beyond_plain_frontmatter_needs_vickey(name: str) -> None:
     assert not gate.skill_file_is_safe(BAD_SKILLS[name], PIPELINE_SKILL)
     for status in ("modified", "added"):
-        assert gate.classify([CF(PIPELINE_SKILL, status)], False, _by_path({PIPELINE_SKILL: BAD_SKILLS[name]}))[0] == "needs-vickey"
+        reader = _by_path({PIPELINE_SKILL: BAD_SKILLS[name]})
+        assert gate.classify([CF(PIPELINE_SKILL, status)], False, reader)[0] == "needs-vickey"
 
 
 @pytest.mark.parametrize(
@@ -1716,7 +1718,8 @@ _DOC_OWNERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 
 def _has_docstring(node: ast.AST) -> bool:
     body = getattr(node, "body", [])
-    return bool(body) and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str)
+    first = body[0] if body else None
+    return isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str)
 
 
 def _text_refs(text: str) -> set[str]:
@@ -1747,7 +1750,8 @@ def _refs(rel: str, text: str, pkg: str = "") -> set[str]:
         found |= _text_refs(text)
     else:
         docs = {id(n.body[0].value) for n in ast.walk(tree) if isinstance(n, _DOC_OWNERS) and _has_docstring(n)}
-        strings = [repr(n.value) for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes)) and id(n) not in docs]
+        constants = [n for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes))]
+        strings = [repr(n.value) for n in constants if id(n) not in docs]
         found |= _text_refs("\n".join(strings))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -1774,7 +1778,8 @@ def _without_gate_path_lists(text: str) -> str:
             or (isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name) and n.target.id == name)
         ]
         assert len(hits) == 1, name
-        lines[hits[0].lineno - 1 : hits[0].end_lineno] = [""] * ((hits[0].end_lineno or hits[0].lineno) - hits[0].lineno + 1)
+        first, last = hits[0].lineno, hits[0].end_lineno or hits[0].lineno
+        lines[first - 1 : last] = [""] * (last - first + 1)
     return "\n".join(lines)
 
 
@@ -1824,7 +1829,11 @@ def _paid_eval_closure(extra: dict[str, str] | None = None) -> set[str]:
     [
         ("x.py", "import evals.harness", {"evals", "evals.harness"}),
         ("x.py", "from evals import scenarios, harness as h", {"evals", "evals.scenarios", "evals.harness"}),
-        ("x.py", "from evals.leaderboard.season import x", {"evals", "evals.leaderboard", "evals.leaderboard.season", "evals.leaderboard.season.x"}),
+        (
+            "x.py",
+            "from evals.leaderboard.season import x",
+            {"evals", "evals.leaderboard", "evals.leaderboard.season", "evals.leaderboard.season.x"},
+        ),
         ("x.py", "import os\nfrom operon import evals_like", set()),
         ("x.py", 'importlib.import_module("evals.judge_check")', {"evals", "evals.judge_check"}),
         ("x.py", 'subprocess.run(["python", "-m", "evals"])', {"evals", "evals.__main__"}),
@@ -1833,16 +1842,18 @@ def _paid_eval_closure(extra: dict[str, str] | None = None) -> set[str]:
         ("x.sh", "cp evals/scripted_recordings.py out", {"evals", "evals.scripted_recordings"}),
         ("x.bat", "copy evals\\season2\\browser.py x", {"evals", "evals.season2", "evals.season2.browser"}),
         ("x.yml", "run: echo hi", set()),
-        ("x.py", '"""python -m evals.harness"""\n# evals/harness.py\nx = 1', set()),  # docstrings and comments are prose
+        # docstrings and comments are prose
+        ("x.py", '"""python -m evals.harness"""\n# evals/harness.py\nx = 1', set()),
         ("x.py", "from . import b\nfrom .c import d", set()),  # relative imports outside evals name no eval module
     ],
 )
-def test_references_to_eval_modules_are_read_from_imports_and_plain_text(rel: str, text: str, expected: set[str]) -> None:
+def test_eval_module_references_are_read_from_imports_and_plain_text(rel: str, text: str, expected: set[str]) -> None:
     assert _refs(rel, text) == expected
 
 
 def test_relative_imports_inside_the_evals_package_are_resolved() -> None:
-    assert _refs("evals/a.py", "from . import b\nfrom .c import d", "evals") == {"evals", "evals.b", "evals.c", "evals.c.d"}
+    found = _refs("evals/a.py", "from . import b\nfrom .c import d", "evals")
+    assert found == {"evals", "evals.b", "evals.c", "evals.c.d"}
     assert _refs("evals/s/a.py", "from .. import b", "evals.s") == {"evals", "evals.b"}
 
 
@@ -1858,14 +1869,16 @@ def test_relative_imports_inside_the_evals_package_are_resolved() -> None:
         ("scripts/x.sh", "echo hi", set()),
     ],
 )
-def test_a_paid_source_that_runs_a_free_module_reaches_exactly_what_it_imports(rel: str, text: str, reached: set[str]) -> None:
+def test_a_paid_source_that_runs_a_free_module_reaches_what_it_imports(rel: str, text: str, reached: set[str]) -> None:
     assert _free_modules() & _paid_eval_closure({rel: text}) == reached
 
 
 def test_the_gate_file_is_read_without_its_path_lists() -> None:
     gate_text = (ROOT / _GATE_PATH).read_text(encoding="utf-8")
-    assert _refs(_GATE_PATH, _without_gate_path_lists(gate_text)) == set()  # nothing else in the gate names an eval module
-    assert _refs(_GATE_PATH, gate_text) == {"evals"} | _free_modules()  # the free-path lists name exactly the free modules
+    # nothing else in the gate names an eval module
+    assert _refs(_GATE_PATH, _without_gate_path_lists(gate_text)) == set()
+    # the free-path lists name exactly the free modules
+    assert _refs(_GATE_PATH, gate_text) == {"evals"} | _free_modules()
     cut = _without_gate_path_lists(gate_text + "\nimportlib.import_module('evals.harness')\n")
     assert _refs(_GATE_PATH, cut) == {"evals", "evals.harness"}
     with pytest.raises(AssertionError):
@@ -1894,7 +1907,8 @@ def test_no_free_eval_module_is_imported_by_a_paid_entry_point() -> None:
     closure = _paid_eval_closure()
     free = _free_modules()
     assert free
-    assert set(_evals_modules()) - closure == free, f"free modules reached by a paid entry point: {sorted(free & closure)}"
+    reached = sorted(free & closure)
+    assert set(_evals_modules()) - closure == free, f"free modules reached by a paid entry point: {reached}"
 
 
 def test_the_free_script_is_not_run_by_a_paid_entry_point() -> None:
@@ -1905,11 +1919,17 @@ def test_the_free_script_is_not_run_by_a_paid_entry_point() -> None:
 
 
 def test_no_paid_entry_point_runs_pytest() -> None:
-    """The guard reads imports and names, not tests/: a paid job that ran pytest could import a free module from there."""
-    for src in _entry_point_sources():
-        if src.is_relative_to(ROOT / "src") or src in (ROOT / "scripts" / "red_test_check.py", ROOT / _GATE_PATH):
-            continue
-        assert "pytest" not in src.read_text(encoding="utf-8", errors="replace"), src.name
+    """The guard reads imports and names, not tests/: a paid job that ran pytest could import a free module from there.
+
+    So no scanned file (besides *.egg-info) and no paid eval module names pytest, except the free red-test script and
+    the gate, which names it in comments.
+    """
+    free = {ROOT / p for p in (*gate.EVALS_FREE, *gate.SCRIPTS_FREE)}
+    sources = [p for p in _entry_point_sources() if not any(part.endswith(".egg-info") for part in p.parts)]
+    sources += [p for m, p in _evals_modules().items() if m not in _free_modules()]
+    for src in sources:
+        if src not in free and src != ROOT / _GATE_PATH:
+            assert "pytest" not in src.read_text(encoding="utf-8", errors="replace"), src.relative_to(ROOT)
 
 
 @pytest.mark.parametrize(

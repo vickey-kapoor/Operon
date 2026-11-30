@@ -354,6 +354,26 @@ def test_batch_stops_when_the_cancellation_check_blocks(tmp_path):
     assert not result.success and result.batch_failed_index == 1 and len(calls) == 1
 
 
+def test_batch_failure_records_which_child_failed(tmp_path):
+    """KAN-291: the adapter answers the calls before the failure as OK only if it knows the index."""
+    posts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            posts.append(1)
+            if len(posts) == 2:
+                return httpx.Response(200, json={"status": "error", "returncode": 1})
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[
+        AgentAction(action_type=ActionType.PRESS_KEY, key="a"),
+        AgentAction(action_type=ActionType.PRESS_KEY, key="b"),
+        AgentAction(action_type=ActionType.PRESS_KEY, key="c")])
+    result = asyncio.run(_executor(handler, tmp_path).execute(batch))
+    assert not result.success and result.batch_failed_index == 1 and len(posts) == 2
+    assert result.detail.startswith("Batch failed on press_key:")
+
+
 def test_provider_keeps_host_tools_away(monkeypatch):
     assert OSWorldProvider(url="http://x").runs_on_host is False
     monkeypatch.setenv("OPERON_TOOLS", "on")

@@ -98,7 +98,9 @@ done
 echo "$method $url $body" >> "{calls}.api"
 case "$method $url" in
   "POST "*generate-jitconfig) echo '{{"runner": {{"id": 3}}, "encoded_jit_config": "'"${{FAKE_CONFIG}}"'"}}';;
-  "GET "*actions/runners*) cat "{tmp_path}/runners.json";;
+  "GET "*actions/runners*)
+    page=1; case "$url" in *"&page="*) page="${{url##*&page=}}"; page="${{page%%&*}}";; esac
+    jq -c --argjson p "$page" '{{runners: .runners[($p-1)*100 : $p*100]}}' "{tmp_path}/runners.json";;
 esac
 """
     az = f"""#!/bin/bash
@@ -207,6 +209,20 @@ def test_start_deletes_offline_leftovers_of_this_vm_before_it_mints_the_new_runn
     mint = next(i for i, call in enumerate(api) if "generate-jitconfig" in call)
     last_delete = max(i for i, call in enumerate(api) if call.startswith("DELETE"))
     assert last_delete < mint  # the new runner is registered offline at once and must not be deleted as a leftover
+
+
+@needs_bash
+def test_start_reads_every_page_of_runners(stubs: dict) -> None:
+    # KAN-289: GitHub lists 100 runners a page; the leftovers and this run's own runner are on page 2.
+    path = stubs["calls"].parent / "runners.json"
+    runners = json.loads(path.read_text())
+    filler = [{"id": 100 + i, "name": f"filler-{i}", "status": "online", "labels": [{"name": f"filler-{i}"}]} for i in range(100)]
+    runners["runners"] = filler + runners["runners"]
+    path.write_text(json.dumps(runners))
+    result = _run(stubs, "start", "linux", LABEL, "operon-osworld", RUNNER_ONLINE_TIMEOUT="2", RUNNER_POLL_INTERVAL="1")
+    assert result.returncode == 0, result.stderr  # wait_online found the runner on page 2 too
+    assert _deleted_ids(stubs) == ["1", "4", "5"]
+    assert any("page=2" in call for call in Path(f"{stubs['calls']}.api").read_text().splitlines())
 
 
 @needs_bash

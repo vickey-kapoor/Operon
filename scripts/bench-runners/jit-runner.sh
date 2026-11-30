@@ -44,10 +44,22 @@ api() {
   curl "${args[@]}" "https://api.github.com/repos/$GH_REPO/$path"
 }
 
+# Every registered runner, one JSON object per line: GitHub lists at most 100 a page, so read pages until a short one.
+list_runners() {
+  local page=1 out count
+  while :; do
+    out="$(api GET "actions/runners?per_page=100&page=$page")"
+    printf '%s\n' "$out" | jq -c '.runners[]'
+    count="$(printf '%s' "$out" | jq '.runners | length')"
+    if [ "$count" -lt 100 ] || [ "$page" -ge 100 ]; then return 0; fi
+    page=$((page + 1))
+  done
+}
+
 # Delete every registered runner for which the jq filter $1 (given the runner as `.`) is true.
 delete_runners_where() {
   local filter="$1" ids id
-  ids="$(api GET "actions/runners?per_page=100" | jq -r ".runners[] | select($filter) | .id")"
+  ids="$(list_runners | jq -r "select($filter) | .id")"
   for id in $ids; do
     api DELETE "actions/runners/$id" >/dev/null || echo "::warning::could not delete runner $id (busy or already gone)"
   done
@@ -58,7 +70,7 @@ delete_runners_where() {
 wait_online() {
   local label="$1" waited=0 limit="${RUNNER_ONLINE_TIMEOUT:-300}" step="${RUNNER_POLL_INTERVAL:-10}"
   while :; do
-    if [ -n "$(api GET "actions/runners?per_page=100" | jq -r ".runners[] | select(.name == \"$label\" and .status == \"online\") | .id")" ]; then
+    if [ -n "$(list_runners | jq -r "select(.name == \"$label\" and .status == \"online\") | .id")" ]; then
       echo "runner $label is online"
       return 0
     fi

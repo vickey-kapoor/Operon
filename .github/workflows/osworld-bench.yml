@@ -5,7 +5,7 @@
 # tasks and the cost cap. Steps: start the Google Cloud VM
 # operon-osworld (KAN-224, made by infra/gcp), run `python -m evals.osworld` on it (a self-hosted runner; setup is in
 # docs/osworld-runner.md), upload the report, stop the VM. The runner is a one-job (JIT) runner
-# minted by start-vm under a label unique to this run (KAN-195), so no lasting runner on the VM can pick up any other job. The bench job's timeout is sized to the
+# minted by start-vm under a label unique to this run (KAN-195), so no lasting runner stands on the VM for another job. (A runner whose job never started stays registered, offline and unusable, until the next run's start-vm removes it.) The bench job's timeout is sized to the
 # tasks chosen (`python -m evals.osworld --job-minutes`, computed in start-vm: 30 min + 35 min a task), not a flat number.
 #
 # Needs the secret RUNNER_ADMIN_TOKEN of the `paid-runs` environment (fine-grained token, this repo only, Administration
@@ -106,10 +106,13 @@ jobs:
       bench_minutes: ${{ steps.minutes.outputs.minutes }}
       runner_label: ${{ steps.label.outputs.label }}
     steps:
-      # An empty key fails here, before the VM starts and bills. The keys are in this step's env only, and a provider's
+      # An empty key (or runner token) fails here, before the VM starts and bills. The keys are in this step's env only, and a provider's
       # key is there only when the run uses that provider's model (the same gating as the bench job).
       - name: Check the model key
         env:
+          # Only whether the token is set, never its value: the runner step below is the one that reads it.
+          RUNNER_ADMIN_TOKEN_SET: ${{ secrets.RUNNER_ADMIN_TOKEN != '' }}
+          DRY_RUN: ${{ inputs.dry_run }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
           OPENAI_API_KEY: ${{ startsWith(inputs.model, 'openai') && secrets.OPENAI_API_KEY || '' }}
@@ -121,6 +124,8 @@ jobs:
             claude*) if [ -z "$ANTHROPIC_API_KEY" ]; then missing="$missing ANTHROPIC_API_KEY"; fi;;
             openai*) if [ -z "$OPENAI_API_KEY" ]; then missing="$missing OPENAI_API_KEY"; fi;;
           esac
+          # A dry run starts no runner, and gate-dryrun.yml does not pass the token, so only a real run needs it.
+          if [ "$DRY_RUN" != "true" ] && [ "$RUNNER_ADMIN_TOKEN_SET" != "true" ]; then missing="$missing RUNNER_ADMIN_TOKEN"; fi
           if [ -n "$missing" ]; then
             echo "::error::Missing from the paid-runs environment:$missing."; exit 1
           fi

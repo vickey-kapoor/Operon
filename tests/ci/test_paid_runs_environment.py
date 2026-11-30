@@ -173,6 +173,25 @@ def test_start_vm_checks_the_model_keys_before_anything_that_costs_money() -> No
     assert check < auth < start
 
 
+def test_start_vm_checks_the_runner_token_before_the_vm_starts_without_putting_its_value_in_the_step() -> None:
+    # KAN-289: a missing token must fail before the sign-in and the VM start (the VM bills), not at the runner step.
+    steps = _workflows()["osworld-bench.yml"]["jobs"]["start-vm"]["steps"]
+    check = steps[0]
+    assert check["name"] == "Check the model key"
+    # Only whether it is set reaches the step, never the value; a dry run (gate-dryrun.yml passes no token) skips it.
+    assert check["env"]["RUNNER_ADMIN_TOKEN_SET"] == "${{ secrets.RUNNER_ADMIN_TOKEN != '' }}"
+    assert check["env"]["DRY_RUN"] == "${{ inputs.dry_run }}"
+    assert '"$DRY_RUN" != "true"' in check["run"] and '"$RUNNER_ADMIN_TOKEN_SET" != "true"' in check["run"]
+    assert "Missing from the paid-runs environment:" in check["run"] and "RUNNER_ADMIN_TOKEN" in check["run"]
+    assert "${{ secrets.RUNNER_ADMIN_TOKEN }}" not in json.dumps(check)
+    auth = next(i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("google-github-actions/auth@"))
+    start = next(i for i, s in enumerate(steps) if s.get("name") == "Start the VM")
+    assert 0 < auth < start
+    # The runner step still checks the token itself.
+    runner = next(s for s in steps if s.get("name") == "Start a one-job runner on the VM")
+    assert '-z "$GH_ADMIN_TOKEN"' in runner["run"]
+
+
 def test_no_caller_inherits_secrets() -> None:
     bad = [
         f"{name}:{job_id}"

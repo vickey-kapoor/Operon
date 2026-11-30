@@ -63,8 +63,8 @@ def test_a_shift_click_snippet_holds_the_keys_and_releases_them_in_finally():
     assert snippet.splitlines()[2:] == [
         "_held = []",
         "try:",
-        "    pyautogui.keyDown('ctrl'); _held.append('ctrl')",
-        "    pyautogui.keyDown('shift'); _held.append('shift')",
+        "    _held.append('ctrl'); pyautogui.keyDown('ctrl')",
+        "    _held.append('shift'); pyautogui.keyDown('shift')",
         "    pyautogui.click(10, 20)",
         "finally:",
         "    if 'ctrl' not in _held and ('win' in _held or 'alt' in _held):",
@@ -88,7 +88,7 @@ def _run_on_fake_vm(snippet: str, *, fail: bool = False, fail_key: str | None = 
                 raise RuntimeError("X display gone")
         return call
 
-    fake = SimpleNamespace(KEYBOARD_KEYS=["ctrl", "shift", "alt", "win"],
+    fake = SimpleNamespace(KEYBOARD_KEYS=["ctrl", "shift", "alt", "win", "f4"],
                            **{n: record(n) for n in ("keyDown", "keyUp", "click", "scroll")})
     try:
         exec(snippet, {"pyautogui": fake})  # noqa: S102 - our own snippet against a fake pyautogui
@@ -114,14 +114,23 @@ def test_a_failed_second_keydown_still_releases_the_first_key():
     snippet = pyautogui_snippet(
         AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["Control", "Shift"]))
 
+    # The second key is recorded before its keyDown, so a keyDown that raised half-way is released too.
     assert _run_on_fake_vm(snippet, fail_key="shift") == [
-        "keyDown('ctrl',)", "keyDown('shift',)", "keyUp('ctrl',)"]
+        "keyDown('ctrl',)", "keyDown('shift',)", "keyUp('shift',)", "keyUp('ctrl',)"]
 
 
-def test_a_key_the_vm_cannot_press_stops_the_snippet_before_any_click():
-    snippet = pyautogui_snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["hyper"]))
+def test_a_key_that_is_no_modifier_cannot_even_build_a_snippet():
+    with pytest.raises(ValueError, match="hyper"):
+        pyautogui_snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["hyper"]))
 
-    assert _run_on_fake_vm(snippet) == []
+
+def test_the_snippet_checks_its_keys_against_the_four_modifiers_not_pyautogui_keys():
+    snippet = pyautogui_snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["alt"]))
+    # A real pyautogui has f4 in KEYBOARD_KEYS, so a check against that list would let it through.
+    tampered = snippet.replace("for _k in ['alt']", "for _k in ['f4']").replace("_held.append('alt'); pyautogui.keyDown('alt')", "_held.append('f4'); pyautogui.keyDown('f4')")
+    assert "'f4'" in tampered
+
+    assert _run_on_fake_vm(tampered) == []  # no keyDown, no click: the snippet stops first
 
 
 def test_type_clicks_clears_and_enters():
@@ -804,8 +813,9 @@ def test_peek_frame_is_one_screenshot_and_no_input(tmp_path):
     assert seen == [("GET", "/screenshot")]
 
 
-def test_translating_a_chord_held_for_a_click_does_not_raise():
-    assert pyautogui_snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["alt", "F4"])) is not None
+def test_a_chord_held_for_a_click_cannot_build_a_snippet():
+    with pytest.raises(ValueError, match="f4"):
+        pyautogui_snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["alt", "F4"]))
 
 
 @pytest.mark.parametrize(
@@ -814,7 +824,12 @@ def test_translating_a_chord_held_for_a_click_does_not_raise():
         (ActionType.CLICK, ["alt", "F4"], {}, "during a click; got 'f4'"),
         (ActionType.SCROLL, ["Enter"], {"scroll_amount": -300}, "during a scroll; got 'enter'"),
         (ActionType.DRAG, ["alt", "F4"], {"x_end": 5, "y_end": 6}, "during a drag; got 'f4'"),
-        (ActionType.HOVER, ["Enter"], {}, "during a hover; got 'enter'"),
+        (ActionType.CLICK, ["ctrl-l"], {}, "during a click; got 'ctrl-l'"),
+        (ActionType.CLICK, ["ctrl l"], {}, "during a click; got 'ctrl l'"),
+        (ActionType.CLICK, ["alt-l"], {}, "during a click; got 'alt-l'"),
+        (ActionType.CLICK, ["shift-r"], {}, "during a click; got 'shift-r'"),
+        (ActionType.CLICK, ["win-r"], {}, "during a click; got 'win-r'"),
+        (ActionType.CLICK, ["win r"], {}, "during a click; got 'win r'"),
     ],
 )
 def test_a_non_modifier_held_key_is_refused_on_the_host_before_the_vm_is_called(
@@ -851,11 +866,11 @@ def test_a_real_modifier_is_still_held_on_the_vm(tmp_path, name, pressed):
 
     assert result.success
     # The finally's ctrl mask tap also says keyDown, so look for the held key's own call.
-    assert f"pyautogui.keyDown({pressed!r}); _held.append({pressed!r})" in seen["command"][2]
+    assert f"_held.append({pressed!r}); pyautogui.keyDown({pressed!r})" in seen["command"][2]
+    assert result.detail == f"Executed click holding {pressed} on the OSWorld VM"
 
 
-@pytest.mark.parametrize("action_type", [ActionType.DRAG, ActionType.HOVER])
-def test_a_drag_and_a_hover_hold_their_keys_around_the_pointer_move(tmp_path, action_type):
+def test_a_drag_holds_its_keys_around_the_pointer_move(tmp_path):
     seen = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -864,11 +879,25 @@ def test_a_drag_and_a_hover_hold_their_keys_around_the_pointer_move(tmp_path, ac
         seen.update(json.loads(request.content))
         return httpx.Response(200, json={"status": "success", "returncode": 0})
 
-    extra = {"x_end": 30, "y_end": 40} if action_type is ActionType.DRAG else {}
     result = asyncio.run(_executor(handler, tmp_path).execute(
-        AgentAction(action_type=action_type, x=10, y=20, modifiers=["shift"], **extra)))
+        AgentAction(action_type=ActionType.DRAG, x=10, y=20, x_end=30, y_end=40, modifiers=["shift"])))
 
     assert result.success
     code = seen["command"][2]
-    assert code.index("pyautogui.keyDown('shift'); _held.append('shift')") < code.index("pyautogui.moveTo(10, 20)")
+    assert code.index("pyautogui.keyDown('shift')") < code.index("pyautogui.moveTo(10, 20)")
     assert code.index("pyautogui.moveTo(10, 20)") < code.index("finally:")
+
+
+def test_a_hover_with_held_keys_is_refused_before_the_vm_is_called(tmp_path):
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    result = asyncio.run(_executor(handler, tmp_path).execute(
+        AgentAction(action_type=ActionType.HOVER, x=10, y=20, modifiers=["shift"])))
+
+    assert result.success is False
+    assert "keys cannot be held during a hover" in result.detail
+    assert calls == []

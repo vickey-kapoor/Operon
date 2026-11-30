@@ -288,6 +288,21 @@ def test_http_get_intent_reaches_the_trust_gate(gate_loop: AgentLoop) -> None:
     assert text is not None and text.startswith("High-risk action") and "(matched 'api.weather.gov')" in text
 
 
+def test_the_high_risk_line_names_held_keys(gate_loop: AgentLoop) -> None:
+    gate_loop._trust_gate = TrustGate(enabled=True, confirm=("purchase",))
+    held = AgentAction(action_type=ActionType.CLICK, x=5, y=6, modifiers=["Control", "Shift"]).model_copy(
+        update={"target_context": SimpleNamespace(original_target=SimpleNamespace(primary_name="Complete purchase"))}
+    )
+    typed = AgentAction(action_type=ActionType.TYPE, text="purchase now", target_element_id="e")
+
+    plain = gate_loop._pre_execution_gate_text(_decision(typed), intent="x", run_id="r")
+    text = gate_loop._pre_execution_gate_text(_decision(held), intent="x", run_id="r")
+
+    assert plain is not None and plain.startswith("High-risk action needs approval: type ")
+    assert text is not None and text.startswith("High-risk action needs approval: click"), text
+    assert "holding ctrl+shift" in text
+
+
 def test_file_guard_blocks_unnamed_path(gate_loop: AgentLoop) -> None:
     unnamed = _decision(AgentAction(action_type=ActionType.READ_TEXT, selector="main", text="/etc/hosts"))
     named = _decision(AgentAction(action_type=ActionType.READ_TEXT, selector="main", text="/tmp/a.txt"))

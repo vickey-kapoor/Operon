@@ -854,16 +854,36 @@ async def test_every_zoom_turn_is_kept_and_the_raw_file_is_the_final_turn(tmp_pa
     assert not (tmp_path / "computer_use_answers.json").exists()
 
 
-def test_a_shift_drag_and_a_held_mouse_move_keep_their_keys() -> None:
+def test_a_shift_drag_keeps_its_keys() -> None:
     from operon.agent.actions.translation import translate_computer_use_action
 
     drag = _translate(("left_click_drag", {"start_coordinate": [1, 2], "coordinate": [30, 40], "text": "shift"}))
-    move = _translate(("mouse_move", {"coordinate": [5, 6], "text": "ctrl+alt"}))
 
     assert drag == {"action_type": "drag", "x": 1, "y": 2, "x_end": 30, "y_end": 40, "modifiers": ["Shift"]}
-    assert move == {"action_type": "hover", "x": 5, "y": 6, "modifiers": ["Control", "Alt"]}
     assert translate_computer_use_action(drag).modifiers == ["Shift"]
-    assert translate_computer_use_action(move).modifiers == ["Control", "Alt"]
     # No text: nothing held, and the payload carries no modifiers key.
     assert "modifiers" not in _translate(("mouse_move", {"coordinate": [5, 6]}))
     assert "modifiers" not in _translate(("left_click_drag", {"start_coordinate": [1, 2], "coordinate": [3, 4]}))
+
+
+def test_a_mouse_move_with_text_is_refused() -> None:
+    from operon.agent.backends.base import BackendCompatibilityError
+
+    with pytest.raises(BackendCompatibilityError, match="mouse_move cannot hold keys"):
+        _translate(("mouse_move", {"coordinate": [5, 6], "text": "ctrl+alt"}))
+
+
+@pytest.mark.parametrize("text", ["+", " + + "])
+def test_a_held_key_text_naming_no_key_is_refused(text) -> None:
+    from operon.agent.backends.base import BackendCompatibilityError
+
+    with pytest.raises(BackendCompatibilityError, match="name no key"):
+        _translate(("left_click", {"coordinate": [10, 20], "text": text}))
+
+
+@pytest.mark.parametrize("text", [["shift"], 5, {"key": "shift"}])
+def test_a_held_key_text_that_is_not_a_string_is_refused(text) -> None:
+    from operon.agent.backends.base import BackendCompatibilityError
+
+    with pytest.raises(BackendCompatibilityError, match="must be a string"):
+        _translate(("scroll", {"coordinate": [10, 20], "scroll_direction": "up", "text": text}))

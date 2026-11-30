@@ -118,8 +118,8 @@ async def test_a_hold_from_calls_dropped_by_a_re_look_is_dropped(tmp_path: Path)
     assert decision.action.key == "a"
 
 
-async def test_a_click_with_a_key_held_is_reported_back_and_releases_the_key(tmp_path: Path) -> None:
-    click = {"name": "click", "args": {"x": 500, "y": 500}}
+async def test_a_middle_click_with_a_key_held_is_reported_back_and_releases_the_key(tmp_path: Path) -> None:
+    click = {"name": "middle_click", "args": {"x": 500, "y": 500}}
     client = ScriptedClient([_reply(_key_down("Control"), click), _reply(_press("a"))])
     backend = _backend(client)
 
@@ -128,7 +128,7 @@ async def test_a_click_with_a_key_held_is_reported_back_and_releases_the_key(tmp
 
     answer = client.turns[-1][-1]
     errors = [part["function_response"]["response"].get("error", "") for part in answer["parts"] if "function_response" in part]
-    assert errors and all(error.startswith("Not run: click with Control held") for error in errors)
+    assert errors and all(error.startswith("Not run: middle_click with Control held") for error in errors)
     assert "release the key (key_up)" in errors[0]
     # The skipped click ended the hold, so the next press is a plain "a".
     assert decision.action.action_type is ActionType.PRESS_KEY

@@ -563,6 +563,7 @@ async def test_a_click_holds_its_keys_and_releases_them_in_reverse(action_type: 
     with (
         down,
         up,
+        patch("operon.executor.desktop._is_windows", return_value=True),
         patch(f"operon.executor.desktop.pyautogui.{pyautogui_call}", getattr(recorder, pyautogui_call)),
         patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
         patch.object(executor, "_region_has_content", return_value=(True, 100.0)) as servo,
@@ -571,8 +572,13 @@ async def test_a_click_holds_its_keys_and_releases_them_in_reverse(action_type: 
 
     assert result.success is True
     servo.assert_called_once()  # the visual servo still gates the click
-    assert [c[0] for c in recorder.mock_calls] == ["keyDown", "keyDown", pyautogui_call, "keyUp", "keyUp"]
-    assert [c.args[0] for c in recorder.mock_calls if c[0] in ("keyDown", "keyUp")] == ["ctrl", "shift", "shift", "ctrl"]
+    # ctrl+shift released together would switch the keyboard layout: a key tapped first prevents it.
+    assert [c[0] for c in recorder.mock_calls] == [
+        "keyDown", "keyDown", pyautogui_call, "keyDown", "keyUp", "keyUp", "keyUp",
+    ]
+    assert [c.args[0] for c in recorder.mock_calls if c[0] in ("keyDown", "keyUp")] == [
+        "ctrl", "shift", "f15", "f15", "shift", "ctrl",
+    ]
     assert "holding ctrl+shift" in result.detail
 
 
@@ -596,7 +602,7 @@ async def test_held_keys_are_released_when_the_click_raises() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_key_the_desktop_cannot_press_fails_without_clicking() -> None:
+async def test_a_held_key_that_is_no_modifier_fails_without_clicking() -> None:
     executor = _make_executor()
     action = AgentAction(action_type=ActionType.CLICK, x=500, y=300, modifiers=["hyper"])
     recorder, (down, up) = _held_key_mocks()
@@ -604,19 +610,25 @@ async def test_a_key_the_desktop_cannot_press_fails_without_clicking() -> None:
     with (
         down,
         up,
-        patch("operon.executor.desktop.pyautogui.KEYBOARD_KEYS", ["shift", "ctrl", "alt", "win"], create=True),
         patch("operon.executor.desktop.pyautogui.click", recorder.click),
         patch.object(executor, "_region_has_content", return_value=(True, 100.0)),
     ):
         result = await executor.execute(action)
 
     assert result.success is False
-    assert "'hyper'" in result.detail
+    assert "only shift, ctrl, alt or the Windows/command key can be held during a click; got 'hyper'" in result.detail
     assert recorder.mock_calls == []
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("modifiers", [["alt", "F4"], ["Control", "f4"], ["a"], ["Enter"]])
+@pytest.mark.parametrize(
+    "modifiers",
+    [
+        ["alt", "F4"], ["Control", "f4"], ["a"], ["Enter"],
+        # chords and typos that used to read as a bare modifier and drop the other key (KAN-292)
+        ["ctrl-l"], ["ctrl l"], ["alt-l"], ["shift-r"], ["win-r"], ["win r"],
+    ],
+)
 async def test_a_held_key_that_is_not_a_modifier_is_refused_before_anything_is_pressed(modifiers: list[str]) -> None:
     executor = _make_executor()
     action = AgentAction(action_type=ActionType.CLICK, x=500, y=300, modifiers=modifiers)
@@ -645,6 +657,7 @@ async def test_every_real_modifier_can_still_be_held(name: str) -> None:
     with (
         down,
         up,
+        patch("operon.executor.desktop._is_windows", return_value=False),
         patch("operon.executor.desktop.pyautogui.click", recorder.click),
         patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
         patch.object(executor, "_region_has_content", return_value=(True, 100.0)),
@@ -656,28 +669,107 @@ async def test_every_real_modifier_can_still_be_held(name: str) -> None:
     assert [c[0] for c in recorder.mock_calls] == ["keyDown", "click", *mask, "keyUp"]
 
 
-def test_held_keys_are_released_even_when_the_fail_safe_would_stop_the_key_up() -> None:
-    from operon.executor.desktop import _with_keys_held
+def _fail_safe_pyautogui(released: list[str]) -> SimpleNamespace:
+    """A pyautogui whose public keyUp and mouseUp run the corner check first, like the real
+    ones, and expose the undecorated function as ``__wrapped__`` (functools.wraps)."""
 
     class FailSafe(Exception):
         pass
 
-    released: list[str] = []
-    fake = SimpleNamespace(FAILSAFE=True)
+    fake = SimpleNamespace(FAILSAFE=True, writes=[])
 
-    def key_up(key: str) -> None:
-        if fake.FAILSAFE:  # the pointer is in a corner: pyautogui checks before releasing
-            raise FailSafe("corner")
-        released.append(key)
+    def checked(name: str, fn):
+        def wrapper(*args, **kwargs):
+            if fake.FAILSAFE:  # the pointer is in a corner: pyautogui checks before releasing
+                raise FailSafe("corner")
+            return fn(*args, **kwargs)
+
+        wrapper.__wrapped__ = fn
+        return wrapper
 
     fake.keyDown = lambda key: None
-    fake.keyUp = key_up
+    fake.keyUp = checked("keyUp", lambda key: released.append(key))
+    fake.mouseUp = checked("mouseUp", lambda: released.append("mouse"))
+    return fake
 
-    with patch("operon.executor.desktop.pyautogui", fake):
+
+def test_held_keys_are_released_even_when_the_fail_safe_would_stop_the_key_up() -> None:
+    from operon.executor.desktop import _with_keys_held
+
+    released: list[str] = []
+    fake = _fail_safe_pyautogui(released)
+
+    with patch("operon.executor.desktop.pyautogui", fake), patch("operon.executor.desktop._is_windows", return_value=True):
         _with_keys_held(["ctrl", "shift"], lambda: None)
 
-    assert released == ["shift", "ctrl"]
-    assert fake.FAILSAFE is True  # restored for everything else
+    # the f15 mask tap for ctrl+shift goes through the unchecked key-up too
+    assert released == ["f15", "shift", "ctrl"]
+    assert fake.FAILSAFE is True
+
+
+def test_a_release_never_writes_the_fail_safe_flag() -> None:
+    from operon.executor.desktop import _with_keys_held
+
+    writes: list[bool] = []
+
+    class Fake:
+        keyDown = staticmethod(lambda key: None)
+
+        def __setattr__(self, name, value):
+            if name == "FAILSAFE":
+                writes.append(value)
+            object.__setattr__(self, name, value)
+
+    def checked_key_up(key: str) -> None:
+        raise AssertionError("the checked keyUp must not be called by a release")
+
+    checked_key_up.__wrapped__ = lambda key: None  # type: ignore[attr-defined]
+    fake = Fake()
+    fake.FAILSAFE = True
+    fake.keyUp = checked_key_up
+    writes.clear()
+
+    with patch("operon.executor.desktop.pyautogui", fake):
+        _with_keys_held(["alt", "shift"], lambda: None)
+
+    assert writes == []
+
+
+@pytest.mark.parametrize("end", [(0, 0), (300, 200)])
+def test_a_drag_releases_the_mouse_button_even_when_it_ends_in_the_corner(end) -> None:
+    from operon.executor.desktop import _drag_gesture
+
+    released: list[str] = []
+    fake = _fail_safe_pyautogui(released)
+    events: list[str] = []
+    fake.moveTo = lambda *a, **k: events.append("move")
+    fake.mouseDown = lambda: events.append("down")
+    # moving to the corner arms the fail-safe check, as pyautogui does for the pointer's position
+    with patch("operon.executor.desktop.pyautogui", fake), patch("operon.executor.desktop.time.sleep"):
+        _drag_gesture(100, 100, *end)
+
+    assert released == ["mouse"]
+    assert events == ["move", "down", "move"]
+    assert fake.FAILSAFE is True  # never written
+
+
+def test_a_failed_drag_releases_the_mouse_button_with_the_fail_safe_check_skipped() -> None:
+    from operon.executor.desktop import _drag_gesture
+
+    released: list[str] = []
+    fake = _fail_safe_pyautogui(released)
+    fake.moveTo = lambda *a, **k: None
+
+    def boom() -> None:
+        raise RuntimeError("display gone")
+
+    fake.mouseDown = boom
+    with patch("operon.executor.desktop.pyautogui", fake), patch("operon.executor.desktop.time.sleep"):
+        with pytest.raises(RuntimeError):
+            _drag_gesture(1, 1, 0, 0)
+
+    assert released == ["mouse"]
+    assert fake.FAILSAFE is True
 
 
 @pytest.mark.asyncio
@@ -1397,6 +1489,7 @@ async def test_a_drag_holds_its_keys_from_before_the_press_to_after_the_release(
     with (
         down,
         up,
+        patch("operon.executor.desktop._is_windows", return_value=True),
         patch("operon.executor.desktop.pyautogui.moveTo", recorder.moveTo),
         patch("operon.executor.desktop.pyautogui.mouseDown", recorder.mouseDown),
         patch("operon.executor.desktop.pyautogui.mouseUp", recorder.mouseUp),
@@ -1408,9 +1501,12 @@ async def test_a_drag_holds_its_keys_from_before_the_press_to_after_the_release(
 
     assert result.success is True
     assert [c[0] for c in recorder.mock_calls] == [
-        "servo", "keyDown", "keyDown", "moveTo", "mouseDown", "moveTo", "mouseUp", "keyUp", "keyUp",
+        "servo", "keyDown", "keyDown", "moveTo", "mouseDown", "moveTo", "mouseUp",
+        "keyDown", "keyUp", "keyUp", "keyUp",  # the mask tap, then both keys
     ]
-    assert [c.args[0] for c in recorder.mock_calls if c[0] in ("keyDown", "keyUp")] == ["ctrl", "shift", "shift", "ctrl"]
+    assert [c.args[0] for c in recorder.mock_calls if c[0] in ("keyDown", "keyUp")] == [
+        "ctrl", "shift", "f15", "f15", "shift", "ctrl",
+    ]
     assert "holding ctrl+shift" in result.detail
 
 
@@ -1455,7 +1551,7 @@ async def test_a_blank_drag_start_stops_before_any_key_goes_down() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_hover_holds_its_keys_around_the_pointer_move() -> None:
+async def test_a_hover_with_held_keys_is_refused_before_anything_moves() -> None:
     executor = _make_executor()
     action = AgentAction(action_type=ActionType.HOVER, x=100, y=100, modifiers=["Alt"])
     recorder, (down, up) = _held_key_mocks()
@@ -1464,15 +1560,14 @@ async def test_a_hover_holds_its_keys_around_the_pointer_move() -> None:
         down,
         up,
         patch("operon.executor.desktop.pyautogui.moveTo", recorder.moveTo),
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png") as shot,
     ):
         result = await executor.execute(action)
 
-    assert result.success is True
-    names = [c[0] for c in recorder.mock_calls]
-    # Releasing a lone Alt taps ctrl first (masks the menu bar), so check the ends.
-    assert names[:2] == ["keyDown", "moveTo"] and names[-1] == "keyUp"
-    assert recorder.mock_calls[0].args == ("alt",)
+    assert result.success is False
+    assert "keys cannot be held during a hover" in result.detail
+    assert recorder.mock_calls == []
+    shot.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1480,7 +1575,6 @@ async def test_a_hover_holds_its_keys_around_the_pointer_move() -> None:
     ("action_type", "extra", "word"),
     [
         (ActionType.DRAG, {"x_end": 5, "y_end": 6}, "a drag"),
-        (ActionType.HOVER, {}, "a hover"),
         (ActionType.SCROLL, {"scroll_amount": -300}, "a scroll"),
     ],
 )

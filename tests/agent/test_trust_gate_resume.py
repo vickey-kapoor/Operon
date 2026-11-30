@@ -263,6 +263,40 @@ def test_held_keys_are_part_of_the_gate_fingerprint(monkeypatch: pytest.MonkeyPa
     assert loop._gate_fingerprint(_batch(plain, shift)) != loop._gate_fingerprint(_batch(plain, plain))
 
 
+@pytest.mark.parametrize("spelling", ["Control", "ctrl", "Control_L", " CONTROL_right "])
+def test_the_gate_fingerprint_holds_canonical_key_names(monkeypatch: pytest.MonkeyPatch, spelling: str) -> None:
+    loop, _, _ = _loop(monkeypatch, [])
+    plain = AgentAction(action_type=ActionType.CLICK, x=10, y=10, target_element_id="buy")
+
+    assert loop._gate_fingerprint(plain.model_copy(update={"modifiers": [spelling]})).endswith("|held:ctrl")
+
+
+def test_a_refused_held_key_does_not_count_toward_coordinate_thrash() -> None:
+    from operon.agent.loop import AgentLoop
+    from operon.models.common import FailureCategory
+    from operon.models.execution import ExecutedAction
+    from operon.models.verification import VerificationResult, VerificationStatus
+
+    state = SimpleNamespace(target_failure_counts={})
+
+    def failed(modifiers):
+        action = AgentAction(action_type=ActionType.CLICK, x=5, y=6, modifiers=modifiers)
+        return ExecutedAction(
+            action=action, success=False, detail="refused", failure_category=FailureCategory.EXECUTION_ERROR
+        )
+
+    verification = VerificationResult(
+        status=VerificationStatus.FAILURE, expected_outcome_met=False, stop_condition_met=False, reason="x"
+    )
+    for _ in range(4):
+        AgentLoop._update_target_failure_signal(state, failed(["alt", "F4"]), verification)
+    assert state.target_failure_counts == {}
+
+    # A real failure of a shift-click still counts, like a plain click's.
+    AgentLoop._update_target_failure_signal(state, failed(["shift"]), verification)
+    assert state.target_failure_counts == {"click:5:6": 1}
+
+
 async def test_batch_children_are_checked_against_the_live_page(monkeypatch: pytest.MonkeyPatch) -> None:
     """With a domain allowlist, a child that runs after an earlier one left the
     allowed site is stopped, even though the batch passed on the starting page."""

@@ -91,9 +91,10 @@ class AgentAction(StrictModel):
     # SCROLL only: True scrolls sideways (positive = right), else vertically
     # (positive = up).
     horizontal: bool | None = None
-    # CLICK, DOUBLE_CLICK, TRIPLE_CLICK, RIGHT_CLICK, SCROLL, DRAG and HOVER only: keys held down
-    # during the action, in press order (e.g. ["Shift"] for a shift-click, KAN-292).
-    # Executors fail the action for a key they cannot press, never click plainly.
+    # Clicks (CLICK, DOUBLE_CLICK, TRIPLE_CLICK, RIGHT_CLICK), SCROLL and DRAG only: keys held down
+    # during the action, in press order (e.g. ["Shift"] for a shift-click, KAN-292). Only shift,
+    # ctrl, alt and the OS key; executors fail the action for any other key, and for keys on a
+    # HOVER (released before the screen is read), never click plainly.
     modifiers: list[str] | None = None
     actions: list["AgentAction"] | None = None
     tool: str | None = Field(default=None, min_length=1)

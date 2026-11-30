@@ -1,4 +1,4 @@
-"""Keys held during a click or scroll (KAN-292): the model field and how actions are described."""
+"""Keys held during a click, scroll or drag (KAN-292): the model field and how actions are described."""
 
 from __future__ import annotations
 
@@ -40,8 +40,18 @@ def test_an_empty_list_of_held_keys_is_refused() -> None:
 def test_the_task_note_names_the_held_keys() -> None:
     action = AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["Control", "Shift"])
 
-    assert describe_action(action) == "clicked (1,2) holding control+shift"
+    assert describe_action(action) == "clicked (1,2) holding ctrl+shift"
     assert describe_action(AgentAction(action_type=ActionType.CLICK, x=1, y=2)) == "clicked (1,2)"
+
+
+@pytest.mark.parametrize("spelling", ["Control", "ctrl", "Control_L", "control_right", "CTRL"])
+def test_every_spelling_of_a_key_reads_the_same_everywhere(spelling: str) -> None:
+    action = AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=[spelling])
+    canonical = AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["ctrl"])
+
+    assert describe_action(action) == "clicked (1,2) holding ctrl"
+    assert _describe_for_approval(action) == "click at (1, 2) holding ctrl"
+    assert action_signature(action) == action_signature(canonical)
 
 
 def test_the_approval_line_names_the_held_keys() -> None:

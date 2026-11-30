@@ -12,7 +12,6 @@ import os
 import shutil
 import subprocess
 import sys
-import threading
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -35,7 +34,12 @@ from operon.agent.perception.screen_diff import (
     reset_click_candidates,
 )
 from operon.agent.perception.settle import signature_from_rgb
-from operon.core.held_keys import held_key_pyautogui, held_key_refusal
+from operon.core.held_keys import (
+    held_key_pyautogui,
+    held_key_refusal,
+    holding_phrase,
+    hover_refusal,
+)
 from operon.core.launch_env import launch_env as _launch_env
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.settings import get_settings
@@ -519,20 +523,18 @@ def _unknown_keys(keys: list[str]) -> list[str]:
 
 
 def _held_keys(action: AgentAction) -> tuple[list[str], str | None]:
-    """The pyautogui names of the keys ``action`` holds down, and a refusal naming any
-    key pyautogui cannot press (KAN-292): a shift-click must never run as a plain click."""
-    not_modifier = held_key_refusal(action.modifiers, action.action_type.value.replace("_", " "))
-    if not_modifier is not None:
-        return [], not_modifier
-    keys = [held_key_pyautogui(key) for key in action.modifiers or []]
-    unknown = _unknown_keys(keys)
-    if unknown:
-        return keys, f"cannot hold {', '.join(repr(key) for key in unknown)} during {action.action_type.value}: not a key this desktop can press"
-    return keys, None
+    """The pyautogui names of the keys ``action`` holds down, and a refusal naming any key that
+    is not a modifier (KAN-292): a shift-click must never run as a plain click. A hover holds
+    nothing, so keys on it are refused too."""
+    refusal = hover_refusal(action.modifiers) if action.action_type is ActionType.HOVER else None
+    refusal = refusal or held_key_refusal(action.modifiers, action.action_type.value.replace("_", " "))
+    if refusal is not None:
+        return [], refusal
+    return [held_key_pyautogui(key) for key in action.modifiers or []], None
 
 
 def _holding(keys: list[str]) -> str:
-    return f" holding {'+'.join(keys)}" if keys else ""
+    return holding_phrase(keys)
 
 
 def _with_keys_held(keys: list[str], fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -541,69 +543,91 @@ def _with_keys_held(keys: list[str], fn: Callable[..., Any], *args: Any, **kwarg
     pressed: list[str] = []
     try:
         for key in keys:
-            pyautogui.keyDown(key)
+            # Recorded before the press: a stop may land after the key went down but before keyDown
+            # returned, and keyUp on a key that is not down is harmless.
             pressed.append(key)
+            pyautogui.keyDown(key)
         return fn(*args, **kwargs)
     finally:
         if pressed:
             _release_held(pressed)
 
 
+def _unchecked(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """pyautogui's own ``fn`` without its fail-safe corner check. A release must run with the
+    pointer in a corner too, or the key or button stays down. ``functools.wraps`` in pyautogui's
+    decorator exposes the undecorated function as ``__wrapped__``, so the check is skipped for
+    this one call and the process-wide FAILSAFE flag is never written."""
+    return getattr(fn, "__wrapped__", fn)
+
+
+def _release_mouse() -> None:
+    _unchecked(pyautogui.mouseUp)()
+
+
 def _drag_gesture(x: int, y: int, x_end: int, y_end: int) -> None:
     """Press at (x, y), move to the drop point, release. Explicit mouseDown/moveTo/mouseUp is
     reliable on Windows, where dragTo can fail under DPI scaling or focus issues. Runs in one
-    worker thread so the keys held around it are released even if the run is stopped."""
+    worker thread so the keys held around it are released even if the run is stopped. The
+    button is released without the fail-safe check, so a drop in a screen corner (0, 0) cannot
+    leave it down."""
+    pressed = False
     try:
         pyautogui.moveTo(x, y)
         time.sleep(0.15)
+        pressed = True
         pyautogui.mouseDown()
         time.sleep(0.1)
         pyautogui.moveTo(x_end, y_end, duration=0.6)
         time.sleep(0.1)
-        pyautogui.mouseUp()
-        time.sleep(0.3)
     except BaseException:
-        try:
-            pyautogui.mouseUp()
-        except Exception:  # noqa: BLE001 - the original failure matters more
-            pass
+        if pressed:
+            try:
+                _release_mouse()
+            except Exception:  # noqa: BLE001 - the original failure matters more
+                logger.warning("could not release the mouse button", exc_info=True)
         raise
+    _release_mouse()
+    time.sleep(0.3)
 
 
-# Releasing a lone Windows or Alt key opens the Start menu or focuses the menu bar: tapping ctrl
-# first makes it count as part of a chord. Not needed when ctrl itself is held.
-_MASKED_ON_RELEASE = ("win", "alt")
+# On Windows, releasing a held key can fire a shortcut the click never meant: a lone win or alt
+# opens the Start menu or focuses the menu bar, ctrl+shift or alt+shift (released with nothing
+# in between) switches the keyboard layout, and five shift presses in a row open the Sticky Keys
+# prompt. Any other key pressed while they are still down breaks each of those.
+def _is_windows() -> bool:
+    return sys.platform == "win32"
 
 
-# pyautogui.FAILSAFE is process-global: two overlapping releases must not interleave their
-# save/restore, or one would "restore" the other's False and leave the fail-safe off for good.
-_RELEASE_LOCK = threading.Lock()
+def _mask_key(pressed: list[str]) -> str | None:
+    """The key to tap just before ``pressed`` is released, or None when no hotkey could fire.
+    With shift held on Windows an unbound function key is tapped (a ctrl tap beside shift would
+    itself be ctrl+shift); a lone win or alt gets a ctrl tap, which makes it part of a chord."""
+    held = set(pressed)
+    if "shift" in held and _is_windows():
+        return "f15"
+    if held & {"win", "alt"} and "ctrl" not in held:
+        return "ctrl"
+    return None
 
 
 def _release_held(pressed: list[str]) -> None:
-    with _RELEASE_LOCK:
-        _release_held_locked(pressed)
-
-
-def _release_held_locked(pressed: list[str]) -> None:
     # keyUp runs pyautogui's fail-safe corner check first and raises with the pointer in a
-    # corner, which would leave the keys down: release with the fail-safe off, then restore it.
-    failsafe = pyautogui.FAILSAFE
-    pyautogui.FAILSAFE = False
-    try:
-        if "ctrl" not in pressed and any(key in _MASKED_ON_RELEASE for key in pressed):
-            try:
-                pyautogui.keyDown("ctrl")
-                pyautogui.keyUp("ctrl")
-            except Exception:  # noqa: BLE001 - the release below still matters most
-                logger.warning("could not tap the mask key", exc_info=True)
-        for key in reversed(pressed):
-            try:
-                pyautogui.keyUp(key)
-            except Exception:  # noqa: BLE001 - release the rest regardless
-                logger.warning("could not release held key %r", key, exc_info=True)
-    finally:
-        pyautogui.FAILSAFE = failsafe
+    # corner, which would leave the keys down: release through the unchecked function.
+    key_up = _unchecked(pyautogui.keyUp)
+    key_down = _unchecked(pyautogui.keyDown)
+    mask = _mask_key(pressed)
+    if mask is not None:
+        try:
+            key_down(mask)
+            key_up(mask)
+        except Exception:  # noqa: BLE001 - the release below still matters most
+            logger.warning("could not tap the mask key", exc_info=True)
+    for key in reversed(pressed):
+        try:
+            key_up(key)
+        except Exception:  # noqa: BLE001 - release the rest regardless
+            logger.warning("could not release held key %r", key, exc_info=True)
 
 
 class DesktopExecutor(Executor):
@@ -1635,14 +1659,14 @@ class DesktopExecutor(Executor):
     async def _exec_hover(self, action: AgentAction) -> ExecutedAction:
         if action.x is None or action.y is None:
             return self._fail(action, "hover requires x, y coordinates", FailureCategory.EXECUTION_TARGET_NOT_FOUND)
-        keys, refusal = _held_keys(action)
+        _, refusal = _held_keys(action)
         if refusal is not None:
             return self._fail(action, refusal, FailureCategory.EXECUTION_ERROR)
         try:
-            await asyncio.to_thread(_with_keys_held, keys, pyautogui.moveTo, action.x, action.y)
+            await asyncio.to_thread(pyautogui.moveTo, action.x, action.y)
             await asyncio.sleep(0.15)
             after_path = await self._capture_after()
-            return self._ok(action, f"Hovered at ({action.x}, {action.y}){_holding(keys)}", after_path)
+            return self._ok(action, f"Hovered at ({action.x}, {action.y})", after_path)
         except Exception as exc:
             return self._fail(action, f"Hover failed: {exc}", FailureCategory.EXECUTION_ERROR)
 

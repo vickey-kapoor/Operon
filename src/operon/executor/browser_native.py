@@ -33,7 +33,12 @@ from operon.agent.perception.screen_diff import (
 )
 from operon.agent.perception.settle import frame_signature
 from operon.browser.keys import normalize_key
-from operon.core.held_keys import held_key_playwright, held_key_refusal
+from operon.core.held_keys import (
+    held_key_playwright,
+    held_key_refusal,
+    holding_phrase,
+    hover_refusal,
+)
 from operon.core.logging_utils import url_origin_for_log
 from operon.core.paths import browser_artifacts_dir
 from operon.core.settings import get_settings
@@ -65,7 +70,8 @@ def _normalize_key_playwright(key: str) -> str:
 
 def _require_holdable(action: AgentAction) -> None:
     """Refuse a held key that is not a modifier before the action touches the page at all."""
-    refusal = held_key_refusal(action.modifiers, action.action_type.value.replace("_", " "))
+    refusal = hover_refusal(action.modifiers) if action.action_type is ActionType.HOVER else None
+    refusal = refusal or held_key_refusal(action.modifiers, action.action_type.value.replace("_", " "))
     if refusal is not None:
         raise ValueError(refusal)
 
@@ -387,8 +393,8 @@ class NativeBrowserExecutor(Executor):
                 point = self._action_point(action)
                 if point is None:
                     return self._fail(action, "hover requires x,y coordinates", FailureCategory.EXECUTION_TARGET_NOT_FOUND)
-                async with _keys_held(page, action):
-                    await page.mouse.move(*point)
+                _require_holdable(action)  # keys on a hover are refused before anything moves
+                await page.mouse.move(*point)
             elif at is ActionType.TYPE:
                 # Atomic Focus+Type (project system invariant): when coordinates
                 # are present, click then type in a single executor call so no
@@ -584,7 +590,7 @@ class NativeBrowserExecutor(Executor):
                     logger.debug("wait_for_load_state after %s did not finish: %s", at.value, exc)
             await self.settle_now(self._action_delay(at))
             after_path = await self._capture_after()
-            return self._ok(action, f"Executed {at.value}", after_path)
+            return self._ok(action, f"Executed {at.value}{holding_phrase(action.modifiers)}", after_path)
         except Exception as exc:
             return self._fail(action, redact(f"{at.value} failed: {exc}", secret_values), FailureCategory.EXECUTION_ERROR)
 
@@ -613,7 +619,7 @@ class NativeBrowserExecutor(Executor):
                 FailureCategory.CLICK_NO_EFFECT,
             )
         after_path = await self._capture_after()
-        return self._ok(action, "Executed right_click", after_path)
+        return self._ok(action, f"Executed right_click{holding_phrase(action.modifiers)}", after_path)
 
     def _action_delay(self, action_type: ActionType) -> float:
         """Return the post-action settle delay appropriate for each action type."""

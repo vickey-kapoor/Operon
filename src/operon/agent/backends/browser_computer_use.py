@@ -568,7 +568,7 @@ class BrowserComputerUseBackend(AgentBackend):
                 conversation.key_hold = KeyHold(keys=hold.keys)
                 if hold.skipped:
                     error = (
-                        f"Not run: {'; '.join(hold.skipped)}. Clicking or scrolling with a key held "
+                        f"Not run: {'; '.join(hold.skipped)}. A middle-click with a key held "
                         "is not supported here; release the key (key_up) and use a hotkey or a plain click."
                     )
             function_response = self._build_function_response_content(

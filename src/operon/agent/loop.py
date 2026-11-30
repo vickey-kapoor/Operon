@@ -76,9 +76,10 @@ from operon.agent.policy.trust_gate import (
 from operon.agent.policy.verifier import VerifierService
 from operon.agent.resume_hint import RESUME_HINT_SOURCE, build_resume_hint
 from operon.agent.step_context import StepContext
-from operon.agent.task_note import build_task_note, held_keys_label
+from operon.agent.task_note import build_task_note
 from operon.clients.gemini import GeminiClient
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
+from operon.core.held_keys import held_key_refusal, held_keys_label
 from operon.core.logging_utils import url_origin_for_log
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, web_url_refusal
@@ -181,7 +182,7 @@ def _describe_for_approval(action: AgentAction) -> str:
         parts.append(f"at ({action.x}, {action.y})")
     if action.modifiers:
         # A shift-click is not the click a person approves without it (KAN-292).
-        parts.append("holding " + held_keys_label(action))
+        parts.append("holding " + held_keys_label(action.modifiers))
     return " ".join(parts)
 
 
@@ -2263,7 +2264,7 @@ class AgentLoop:
                         f"(matched '{trust.matched}'). Resume to approve, or correct/stop."
                     )
                 return (
-                    f"High-risk action needs approval: {leaf.action_type.value} "
+                    f"High-risk action needs approval: {_describe_for_approval(leaf)} "
                     f"(matched '{trust.matched}'). Resume to approve, or correct/stop."
                 )
 
@@ -2317,7 +2318,7 @@ class AgentLoop:
         fingerprint = f"{action.action_type.value}|{self._trust_gate.describe(action)}"
         if action.modifiers:
             # Held keys change what a click does (shift-click, ctrl-click): a separate approval.
-            fingerprint += "|held:" + held_keys_label(action)
+            fingerprint += "|held:" + held_keys_label(action.modifiers)
         return fingerprint
 
     async def _gate_pause_decision(
@@ -3259,6 +3260,11 @@ class AgentLoop:
             }:
                 key = f"type:{action.target_element_id}:{failure_category.value}"
                 state.target_failure_counts[key] = state.target_failure_counts.get(key, 0) + 1
+
+        # A refused held key (alt+F4 as a "held" key) is the model's mistake about the action, not
+        # an unreachable target: it must not count toward coordinate thrash (KAN-292).
+        if action.modifiers and held_key_refusal(action.modifiers, action.action_type.value.replace("_", " ")):
+            return
 
         # Track CLICK failures per coordinate pair — feeds coordinate-thrash HITL detection.
         # Visual servo failures (blank region) and target-not-found failures both count.

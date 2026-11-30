@@ -268,14 +268,14 @@ def test_held_modifier_is_added_to_a_hotkey_once() -> None:
     assert payload == {"action_type": "hotkey", "key": "Shift+Control+c"}
 
 
-def test_click_with_a_key_held_is_skipped_not_run_plain() -> None:
-    """Control-click has no executor action; it must not silently become a plain click."""
+def test_middle_click_with_a_key_held_is_skipped_not_run_plain() -> None:
+    """The executors have no middle button; it must not silently become a plain click."""
     hold = KeyHold()
 
     payload = normalize_computer_use_actions(
         [
             {"name": "key_down", "args": {"key": "Control"}},
-            {"name": "click", "args": {"x": 500, "y": 500}},
+            {"name": "middle_click", "args": {"x": 500, "y": 500}},
             {"name": "key_up", "args": {"key": "Control"}},
             {"name": "click", "args": {"x": 500, "y": 500}},
         ],
@@ -286,7 +286,7 @@ def test_click_with_a_key_held_is_skipped_not_run_plain() -> None:
 
     # The batch ends at the skipped click: nothing after it runs on the unchanged screen.
     assert [a["action_type"] for a in payload["actions"]] == ["wait", "wait"]
-    assert hold.skipped[0].startswith("click with Control held")
+    assert hold.skipped[0].startswith("middle_click with Control held")
     assert hold.keys == []
 
 
@@ -294,7 +294,7 @@ def test_calls_after_a_skipped_click_do_not_run() -> None:
     payload = normalize_computer_use_actions(
         [
             {"name": "key_down", "args": {"key": "Control"}},
-            {"name": "click", "args": {"x": 500, "y": 500}},
+            {"name": "middle_click", "args": {"x": 500, "y": 500}},
             {"name": "key_up", "args": {"key": "Control"}},
             {"name": "press_key", "args": {"key": "Delete"}},
         ],
@@ -303,6 +303,63 @@ def test_calls_after_a_skipped_click_do_not_run() -> None:
     )
 
     assert all(a["action_type"] == "wait" for a in payload["actions"])
+
+
+@pytest.mark.parametrize(
+    ("call", "action_type"),
+    [
+        ({"name": "click", "args": {"x": 500, "y": 500}}, "click"),
+        ({"name": "click_at", "args": {"x": 500, "y": 500}}, "click"),
+        ({"name": "double_click", "args": {"x": 500, "y": 500}}, "double_click"),
+        ({"name": "right_click", "args": {"x": 500, "y": 500}}, "right_click"),
+        ({"name": "scroll", "args": {"x": 500, "y": 500, "direction": "down"}}, "scroll"),
+        ({"name": "drag_and_drop", "args": {"start_x": 1, "start_y": 2, "end_x": 3, "end_y": 4}}, "drag"),
+    ],
+)
+def test_a_mouse_call_with_a_modifier_held_runs_with_it_as_modifiers(call, action_type) -> None:
+    hold = KeyHold()
+    payload = normalize_computer_use_actions(
+        [{"name": "key_down", "args": {"key": "Shift"}}, call, {"name": "key_up", "args": {"key": "Shift"}}],
+        screen_width=1000,
+        screen_height=1000,
+        key_hold=hold,
+    )
+
+    assert [a["action_type"] for a in payload["actions"]] == ["wait", action_type, "wait"]
+    assert payload["actions"][1]["modifiers"] == ["Shift"]
+    assert hold.skipped == [] and hold.keys == []
+
+
+def test_a_gemini_click_without_a_key_held_has_no_modifiers() -> None:
+    payload = normalize_computer_use_actions(
+        [{"name": "click", "args": {"x": 500, "y": 500}}], screen_width=1000, screen_height=1000
+    )
+    assert "modifiers" not in payload
+
+
+def test_a_gemini_mouse_call_holding_a_non_modifier_is_refused_loudly() -> None:
+    with pytest.raises(BackendCompatibilityError, match="only shift, ctrl, alt"):
+        normalize_computer_use_actions(
+            [{"name": "key_down", "args": {"key": "F4"}}, {"name": "click", "args": {"x": 5, "y": 5}}],
+            screen_width=1000,
+            screen_height=1000,
+        )
+
+
+def test_a_gemini_shift_click_is_not_merged_into_the_type_after_it() -> None:
+    payload = normalize_computer_use_actions(
+        [
+            {"name": "key_down", "args": {"key": "Shift"}},
+            {"name": "click", "args": {"x": 500, "y": 500}},
+            {"name": "key_up", "args": {"key": "Shift"}},
+            {"name": "type", "args": {"text": "hi"}},
+        ],
+        screen_width=1000,
+        screen_height=1000,
+    )
+    kinds = [a["action_type"] for a in payload["actions"]]
+    assert kinds == ["wait", "click", "wait", "type"]
+    assert "x" not in payload["actions"][3]
 
 
 @pytest.mark.parametrize(("direction", "sign"), [("right", 1), ("left", -1)])

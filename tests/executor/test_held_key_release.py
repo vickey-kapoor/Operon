@@ -1,5 +1,6 @@
-"""KAN-292 review notes: one canonical held-key set on every executor, a masked lone Win/Alt
-release, a plain click that touches no global state, and a release block that is thread-safe."""
+"""KAN-292 review notes: one canonical held-key set on every executor, a masked release for the
+keys that would fire a Windows hotkey, a release that never touches the global fail-safe flag,
+and overlapping releases that do not break each other."""
 
 from __future__ import annotations
 
@@ -91,12 +92,38 @@ def _fake_pyautogui(calls: list[str]) -> SimpleNamespace:
         (["win"], ["down:win", "click", "down:ctrl", "up:ctrl", "up:win"]),
         (["alt"], ["down:alt", "click", "down:ctrl", "up:ctrl", "up:alt"]),
         (["ctrl", "win"], ["down:ctrl", "down:win", "click", "up:win", "up:ctrl"]),
-        (["shift"], ["down:shift", "click", "up:shift"]),
+        (["ctrl"], ["down:ctrl", "click", "up:ctrl"]),
+        (["ctrl", "alt"], ["down:ctrl", "down:alt", "click", "up:alt", "up:ctrl"]),
+        # Windows only (Sticky Keys after five shifts, the layout switch on ctrl+shift and alt+shift):
+        # any shift gets an unbound key tapped while it is still down
+        (["shift"], ["down:shift", "click", "down:f15", "up:f15", "up:shift"]),
+        (["ctrl", "shift"], ["down:ctrl", "down:shift", "click", "down:f15", "up:f15", "up:shift", "up:ctrl"]),
+        (["alt", "shift"], ["down:alt", "down:shift", "click", "down:f15", "up:f15", "up:shift", "up:alt"]),
+        (["shift", "win"], ["down:shift", "down:win", "click", "down:f15", "up:f15", "up:win", "up:shift"]),
     ],
 )
-def test_a_lone_win_or_alt_release_is_masked_with_a_ctrl_tap(keys: list[str], expected: list[str]) -> None:
+def test_a_release_that_would_fire_a_windows_hotkey_is_masked(keys: list[str], expected: list[str]) -> None:
     calls: list[str] = []
-    with patch("operon.executor.desktop.pyautogui", _fake_pyautogui(calls)):
+    with patch("operon.executor.desktop.pyautogui", _fake_pyautogui(calls)), patch(
+        "operon.executor.desktop._is_windows", return_value=True
+    ):
+        _with_keys_held(keys, lambda: calls.append("click"))
+    assert calls == expected
+
+
+@pytest.mark.parametrize(
+    ("keys", "expected"),
+    [
+        (["shift"], ["down:shift", "click", "up:shift"]),
+        (["ctrl", "shift"], ["down:ctrl", "down:shift", "click", "up:shift", "up:ctrl"]),
+        (["alt", "shift"], ["down:alt", "down:shift", "click", "down:ctrl", "up:ctrl", "up:shift", "up:alt"]),
+    ],
+)
+def test_off_windows_only_a_lone_win_or_alt_is_masked(keys: list[str], expected: list[str]) -> None:
+    calls: list[str] = []
+    with patch("operon.executor.desktop.pyautogui", _fake_pyautogui(calls)), patch(
+        "operon.executor.desktop._is_windows", return_value=False
+    ):
         _with_keys_held(keys, lambda: calls.append("click"))
     assert calls == expected
 
@@ -119,34 +146,32 @@ def test_a_plain_click_never_writes_the_fail_safe() -> None:
     assert writes == []
 
 
-def test_overlapping_releases_leave_the_fail_safe_on() -> None:
-    gates = {"first": threading.Event(), "second": threading.Event()}
-    entered = threading.Event()
-    second_released = threading.Event()
+def test_overlapping_releases_never_see_the_fail_safe_off_and_both_finish() -> None:
+    both_in_key_up = threading.Barrier(2, timeout=5)
+    released: list[str] = []
+    fail_safe_seen: list[bool] = []
     fake = SimpleNamespace(FAILSAFE=True, keyDown=lambda k: None)
 
     def key_up(key: str) -> None:
-        if threading.current_thread().name == "first":
-            entered.set()
-        else:
-            second_released.set()
-        gates[threading.current_thread().name].wait(timeout=5)
+        fail_safe_seen.append(fake.FAILSAFE)
+        both_in_key_up.wait()  # only passes when the two releases really overlap
+        released.append(key)
 
-    fake.keyUp = key_up
+    def checked(key: str) -> None:
+        raise AssertionError("the checked keyUp must not be used by a release")
+
+    checked.__wrapped__ = key_up  # type: ignore[attr-defined]
+    fake.keyUp = checked
     with patch("operon.executor.desktop.pyautogui", fake):
-        first = threading.Thread(target=_with_keys_held, args=(["shift"], lambda: None), name="first")
-        second = threading.Thread(target=_with_keys_held, args=(["shift"], lambda: None), name="second")
-        first.start()
-        assert entered.wait(timeout=5)
-        second.start()
-        # Without the lock the second reaches keyUp at once (event-driven: it sets the event, taking
-        # well under 0.05 s here) and holds FAILSAFE=False as "the original". With the lock it waits,
-        # and this 0.3 s (several times that) is only the window in which it must stay out.
-        second_released.wait(timeout=0.3)
-        gates["first"].set()
-        first.join(timeout=5)
-        gates["second"].set()  # the second restores last
-        second.join(timeout=5)
+        threads = [threading.Thread(target=_with_keys_held, args=(["shift"], lambda: None)) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+        assert not any(thread.is_alive() for thread in threads)
+
+    assert released == ["shift", "shift"]
+    assert fail_safe_seen == [True, True]  # no release ever turned the process-wide flag off
     assert fake.FAILSAFE is True
 
 
@@ -207,7 +232,7 @@ async def test_a_drag_stopped_mid_press_still_releases_every_held_key(tmp_path) 
     executor._click_preamble = AsyncMock(return_value=(None, 1.0))
     action = AgentAction(action_type=ActionType.DRAG, x=1, y=2, x_end=30, y_end=40, modifiers=["shift", "ctrl"])
 
-    with patch("operon.executor.desktop.pyautogui", Fake()):
+    with patch("operon.executor.desktop.pyautogui", Fake()), patch("operon.executor.desktop._is_windows", return_value=True):
         task = asyncio.create_task(executor.execute(action))
         assert await asyncio.to_thread(in_mouse_down.wait, 5)
         task.cancel()
@@ -216,12 +241,12 @@ async def test_a_drag_stopped_mid_press_still_releases_every_held_key(tmp_path) 
         let_go.set()
         assert await asyncio.to_thread(finished.wait, 5)
         for _ in range(100):  # the worker releases the keys right after mouseUp
-            if len(up) >= 2:
+            if len(up) >= 3:
                 break
             await asyncio.sleep(0.05)
 
-    assert down == ["shift", "ctrl"]
-    assert up == ["ctrl", "shift"]
+    assert down == ["shift", "ctrl", "f15"]  # ctrl+shift: a tapped f15 keeps the pair from switching layout
+    assert up == ["f15", "ctrl", "shift"]
 
 
 @pytest.mark.asyncio

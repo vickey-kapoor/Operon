@@ -1,12 +1,10 @@
-"""Keys a click or scroll may hold down (KAN-292): one canonical name per allowed key and
+"""Keys a click, scroll or drag may hold down (KAN-292): one canonical name per allowed key and
 the name each kind of executor presses for it. Neutral, so the browser, desktop and OSWorld
 executors all import it from here."""
 
 from __future__ import annotations
 
-import re
-
-# The only keys a click or scroll may hold (KAN-292): shift, ctrl, alt and the OS key. Every
+# The only keys a click, scroll or drag may hold (KAN-292): shift, ctrl, alt and the OS key. Every
 # spelling the executors use (left/right variants, "option", "command", "windows") maps to one
 # canonical name, and each executor presses its own name for it, so any allowed spelling works
 # everywhere. Anything else held would smuggle a chord (alt+F4) past the hotkey block.
@@ -23,25 +21,29 @@ _HELD_CANONICAL: dict[str, str] = {
     "cmd": "os",
     "command": "os",
 }
-_SIDES = ("left", "right", "l", "r")  # "l"/"r": xdotool's Shift_L, Control_R
+# Exact suffixes only: "Shift_L", "Control_R", "ShiftLeft", "shift_left". "ctrl-l", "ctrl l" or
+# "win r" are chords or typos, not a held key, and are refused instead of read as a bare modifier.
+_SIDE_SUFFIXES = ("_left", "_right", "left", "right", "_l", "_r")
 
-# Canonical name -> the name each kind of executor presses.
+# Canonical name -> the name each kind of executor presses, and the name shown to people.
 _HELD_PLAYWRIGHT = {"shift": "Shift", "ctrl": "Control", "alt": "Alt", "os": "Meta"}
 _HELD_PYAUTOGUI = {"shift": "shift", "ctrl": "ctrl", "alt": "alt", "os": "win"}
+_HELD_LABEL = _HELD_PYAUTOGUI
 
 
 def _held_canonical(key: str) -> str | None:
-    squashed = re.sub(r"[\s_-]", "", key).lower()
-    for side in _SIDES:
-        if squashed.endswith(side) and squashed[: -len(side)] in _HELD_CANONICAL:
-            squashed = squashed[: -len(side)]
-            break
-    return _HELD_CANONICAL.get(squashed)
+    name = key.strip().lower()
+    if name in _HELD_CANONICAL:
+        return _HELD_CANONICAL[name]
+    for suffix in _SIDE_SUFFIXES:
+        if name.endswith(suffix) and name[: -len(suffix)] in _HELD_CANONICAL:
+            return _HELD_CANONICAL[name[: -len(suffix)]]
+    return None
 
 
 def held_key_refusal(keys: list[str] | None, action: str = "mouse action") -> str | None:
     """A plain refusal naming the first key that is not a real modifier, or None when every
-    key may be held during the action (``action`` names it: a click, scroll, drag or hover)."""
+    key may be held during the action (``action`` names it: a click, scroll or drag)."""
     for key in keys or []:
         if _held_canonical(key) is None:
             return (
@@ -51,12 +53,42 @@ def held_key_refusal(keys: list[str] | None, action: str = "mouse action") -> st
     return None
 
 
+def _canonical_or_raise(key: str) -> str:
+    canonical = _held_canonical(key)
+    if canonical is None:
+        raise ValueError(f"{key.strip().lower()!r} is not a key that can be held (shift, ctrl, alt or the OS key)")
+    return canonical
+
+
 def held_key_playwright(key: str) -> str:
-    """Playwright's name (Shift, Control, Alt, Meta) for an allowed held key (others pass through)."""
-    return _HELD_PLAYWRIGHT.get(_held_canonical(key) or "", key.strip())
+    """Playwright's name (Shift, Control, Alt, Meta) for an allowed held key; ValueError otherwise."""
+    return _HELD_PLAYWRIGHT[_canonical_or_raise(key)]
 
 
 def held_key_pyautogui(key: str) -> str:
     """pyautogui's name (shift, ctrl, alt, win) for an allowed held key, the same on
-    Windows, Linux and the OSWorld VM."""
-    return _HELD_PYAUTOGUI.get(_held_canonical(key) or "", key.strip().lower())
+    Windows, Linux and the OSWorld VM; ValueError otherwise."""
+    return _HELD_PYAUTOGUI[_canonical_or_raise(key)]
+
+
+def held_keys_label(keys: list[str] | None) -> str:
+    """``shift`` or ``ctrl+shift``: the keys held, by canonical name (Control, ctrl and
+    Control_L all read ``ctrl``) so a fingerprint, an approval line and a note agree. A name
+    that is no modifier is shown as written (lower-cased); an executor refuses it later."""
+    return "+".join(_HELD_LABEL.get(_held_canonical(key) or "", key.strip().lower()) for key in keys or [])
+
+
+def holding_phrase(keys: list[str] | None) -> str:
+    """`` holding ctrl+shift`` for keys held down, else ""."""
+    return f" holding {held_keys_label(keys)}" if keys else ""
+
+
+def hover_refusal(keys: list[str] | None) -> str | None:
+    """Holding keys over a hover is meaningless (they are released before the pointer settles
+    and the screen is captured), so it is refused instead of run without them."""
+    if not keys:
+        return None
+    return (
+        "keys cannot be held during a hover: they would be released before the screen is read; "
+        "drop the keys, or use a click, scroll or drag"
+    )

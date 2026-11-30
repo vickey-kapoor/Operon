@@ -333,7 +333,7 @@ jobs:
           gcloud compute instances remove-metadata "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT" --keys operon-jit-script \
             || echo "::warning::could not clear the runner script from the VM's metadata"
       # No step removes the one-job runner here: that needs RUNNER_ADMIN_TOKEN, which only start-vm (paid-runs) may
-      # read, and this job must not wait for a second Approve while the VM bills. A runner whose bench job never
+      # read, and this job must not wait for an Approve of its own (a third click) while the VM bills. A runner whose bench job never
       # started is offline (the VM is stopped) and the next run's start-vm tries to remove it (jit-runner.sh cleanup,
       # KAN-289: a failed delete only warns, but a failed listing fails start-vm before the VM starts, and so does a token that cannot register runners).
 

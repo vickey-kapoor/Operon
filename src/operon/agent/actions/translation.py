@@ -142,7 +142,10 @@ def normalize_computer_use_function_call(
     if name == "key_combination":
         keys = str(args["keys"]).strip()
         if "+" in keys:
-            return {"action_type": "hotkey", "key": keys}
+            parts = keys.split("+")
+            return {"action_type": "hotkey", "key": "+".join([*[k for k in held if k not in parts], *parts])}
+        if held:
+            return {"action_type": "hotkey", "key": "+".join([*held, keys])}
         return {"action_type": "press_key", "key": keys}
     if name == "scroll_document":
         direction = str(args["direction"]).lower()
@@ -177,6 +180,9 @@ def normalize_computer_use_function_call(
         if held and isinstance(text, str) and len(text) == 1:
             # A single character typed with a modifier held is a shortcut (Control + a).
             return {"action_type": "hotkey", "key": "+".join([*held, text])}
+        if held and isinstance(text, str) and len(text) > 1:
+            # Typing runs without the key down, so it would silently drop the held key.
+            return hold.skip(f"type with {'+'.join(held)} held")
         return {
             "action_type": "type",
             "text": args["text"],

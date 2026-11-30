@@ -638,16 +638,13 @@ def _tap(name: str, down: Callable[[], Any], up: Callable[[], Any]) -> None:
     """Press then release one key. The release is in its own ``finally``, so a stop that lands
     after the key went down (but before ``down`` returned) still lets go of it; a release that
     itself fails is logged, never raised past the held keys that still have to be released."""
-    pressed = False
     try:
-        pressed = True  # recorded before the press, like the held keys
         down()
     finally:
-        if pressed:
-            try:
-                up()
-            except Exception:  # noqa: BLE001 - the held keys are still released after this
-                logger.warning("could not release mask key %s", name, exc_info=True)
+        try:
+            up()
+        except Exception:  # noqa: BLE001 - the held keys are still released after this
+            logger.warning("could not release mask key %s", name, exc_info=True)
 
 
 def _tap_mask(mask: str, key_down: Callable[..., Any], key_up: Callable[..., Any]) -> None:

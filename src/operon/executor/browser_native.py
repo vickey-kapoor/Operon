@@ -99,6 +99,11 @@ async def _keys_held(page, action: AgentAction) -> AsyncIterator[None]:
                 logger.warning("could not release held key %r", name, exc_info=True)
 
 
+def _opens_background_tab(action: AgentAction) -> bool:
+    """A click holding ctrl or the OS key opens a link in a background tab."""
+    return any(held_key_playwright(k) in {"Control", "Meta"} for k in action.modifiers or [])
+
+
 @dataclass(slots=True)
 class _BrowserSession:
     playwright: object
@@ -349,6 +354,7 @@ class NativeBrowserExecutor(Executor):
             return await self._execute_batch(action)
         at = action.action_type
         secret_values: tuple[str, ...] = ()
+        background_tab = False
         try:
             if at is ActionType.NAVIGATE:
                 if action.url is None:
@@ -376,7 +382,11 @@ class NativeBrowserExecutor(Executor):
                     return self._fail(action, "click requires x,y coordinates", FailureCategory.EXECUTION_TARGET_NOT_FOUND)
                 async with _keys_held(page, action):
                     await page.mouse.click(*point)
-                await self._adopt_new_tab_if_opened()
+                if _opens_background_tab(action):
+                    # ctrl/win-click on a link opens a background tab: stay on this page.
+                    background_tab = await self._background_tab_opened()
+                else:
+                    await self._adopt_new_tab_if_opened()
             elif at in {ActionType.DOUBLE_CLICK, ActionType.TRIPLE_CLICK, ActionType.RIGHT_CLICK}:
                 page = await self._current_page()
                 point = self._action_point(action)
@@ -592,7 +602,10 @@ class NativeBrowserExecutor(Executor):
                     logger.debug("wait_for_load_state after %s did not finish: %s", at.value, exc)
             await self.settle_now(self._action_delay(at))
             after_path = await self._capture_after()
-            return self._ok(action, f"Executed {at.value}{holding_phrase(action.modifiers)}", after_path)
+            detail = f"Executed {at.value}{holding_phrase(action.modifiers)}"
+            if background_tab:
+                detail += "; a background tab was opened and the view stayed on the current page"
+            return self._ok(action, detail, after_path)
         except Exception as exc:
             return self._fail(action, redact(f"{at.value} failed: {exc}", secret_values), FailureCategory.EXECUTION_ERROR)
 
@@ -642,6 +655,15 @@ class NativeBrowserExecutor(Executor):
             ActionType.SELECT: 0.2,
         }
         return delays.get(action_type, self._post_action_delay)
+
+    async def _background_tab_opened(self) -> bool:
+        """True when the session's context holds a page other than the one the model is on."""
+        if self._current_run_id is None:
+            return False
+        session = self._sessions.get(self._current_run_id)
+        if session is None:
+            return False
+        return any(p is not session.page for p in session.context.pages)
 
     async def _adopt_new_tab_if_opened(self) -> None:
         """Switch session.page to a newly opened tab after a click, if any."""

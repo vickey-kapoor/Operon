@@ -461,6 +461,34 @@ def test_a_gemini_shift_click_is_not_merged_into_the_type_after_it() -> None:
     assert "x" not in payload["actions"][3]
 
 
+def test_a_gemini_type_of_text_with_a_key_held_is_skipped_not_typed_plain() -> None:
+    hold = KeyHold()
+    payload = normalize_computer_use_actions(
+        [
+            {"name": "key_down", "args": {"key": "Shift"}},
+            {"name": "type", "args": {"text": "hello"}},
+        ],
+        screen_width=1000,
+        screen_height=1000,
+        key_hold=hold,
+    )
+    kinds = [a["action_type"] for a in payload.get("actions", [payload])]
+    assert "type" not in kinds
+    assert any("type with Shift held" in note for note in hold.skipped)
+
+
+def test_a_gemini_key_combination_joins_the_held_key() -> None:
+    payload = normalize_computer_use_actions(
+        [
+            {"name": "key_down", "args": {"key": "Control"}},
+            {"name": "key_combination", "args": {"keys": "c"}},
+        ],
+        screen_width=1000,
+        screen_height=1000,
+    )
+    assert payload["actions"][-1] == {"action_type": "hotkey", "key": "Control+c"}
+
+
 @pytest.mark.parametrize(("direction", "sign"), [("right", 1), ("left", -1)])
 def test_sideways_scroll_stays_horizontal_through_to_the_action(direction, sign) -> None:
     """A "scroll right" must not reach the executor as a vertical scroll (KAN-151)."""

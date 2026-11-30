@@ -299,7 +299,21 @@ def layouts():
             user32.UnloadKeyboardLayout(ctypes.c_void_p(loaded))
 
 
-def test_a_shift_click_selects_the_range(app, executor) -> None:
+@pytest.fixture(autouse=True)
+def _no_real_mask_tap():
+    """Shadows tests/executor/conftest.py's fixture of the same name: on the runner the real
+    ``keybd_event`` must run, so the 0xE8 mask is proven and not just the F15 fallback."""
+    yield
+
+
+_MASK_WARNING = "could not tap virtual key 0xE8"
+
+
+def _assert_real_mask_was_tapped(caplog) -> None:
+    assert _MASK_WARNING not in caplog.text, "the 0xE8 tap failed and the F15 fallback was used"
+
+
+def test_a_shift_click_selects_the_range(app, executor, caplog) -> None:
     rows = app["rows"]
     _click(executor, rows, 1)
     assert _selection(app, [1]) == [1], "the plain click should select only row 1"
@@ -308,9 +322,10 @@ def test_a_shift_click_selects_the_range(app, executor) -> None:
 
     assert _selection(app, [1, 2, 3, 4]) == [1, 2, 3, 4], "a shift-click must extend the selection, not replace it"
     assert _keys_still_down() == []
+    _assert_real_mask_was_tapped(caplog)
 
 
-def test_five_shift_clicks_in_a_row_do_not_open_sticky_keys(app, executor, sticky_keys_hotkey) -> None:
+def test_five_shift_clicks_in_a_row_do_not_open_sticky_keys(app, executor, sticky_keys_hotkey, caplog) -> None:
     rows = app["rows"]
     _click(executor, rows, 0)
     assert _selection(app, [0]) == [0]
@@ -328,6 +343,7 @@ def test_five_shift_clicks_in_a_row_do_not_open_sticky_keys(app, executor, stick
     assert not _sticky_keys_flags() & SKF_STICKYKEYSON, "Sticky Keys was switched on without a prompt"
     assert _foreground_title() == WINDOW_TITLE
     assert _keys_still_down() == []
+    _assert_real_mask_was_tapped(caplog)
 
 
 def _settle() -> None:
@@ -336,8 +352,10 @@ def _settle() -> None:
     time.sleep(2.5)
 
 
-@pytest.mark.parametrize("modifiers", [("alt",), ("win",), ("alt", "shift"), ("ctrl", "shift")])
-def test_releasing_alt_or_win_opens_no_menu_and_leaves_our_window_in_front(app, executor, modifiers) -> None:
+@pytest.mark.parametrize(
+    "modifiers", [("alt",), ("win",), ("alt", "shift"), ("ctrl", "shift"), ("ctrl", "win"), ("ctrl", "alt")]
+)
+def test_releasing_alt_or_win_opens_no_menu_and_leaves_our_window_in_front(app, executor, modifiers, caplog) -> None:
     rows = app["rows"]
     _click(executor, rows, 2)
     assert _selection(app, [2]) == [2]
@@ -352,10 +370,12 @@ def test_releasing_alt_or_win_opens_no_menu_and_leaves_our_window_in_front(app, 
         f"the window in front changed after releasing {'+'.join(modifiers)}: {_foreground_title()!r}"
     )
     assert _keys_still_down() == []
+    if "shift" in modifiers:
+        _assert_real_mask_was_tapped(caplog)
 
 
 @pytest.mark.parametrize("modifiers", [("alt", "shift"), ("ctrl", "shift")])
-def test_releasing_a_layout_pair_does_not_switch_the_keyboard_layout(app, executor, layouts, modifiers) -> None:
+def test_releasing_a_layout_pair_does_not_switch_the_keyboard_layout(app, executor, layouts, modifiers, caplog) -> None:
     if len(layouts) < 2:
         pytest.skip(f"only {len(layouts)} keyboard layout is installed here, so a layout switch cannot be seen")
     rows = app["rows"]
@@ -372,6 +392,7 @@ def test_releasing_a_layout_pair_does_not_switch_the_keyboard_layout(app, execut
     )
     assert _foreground_title() == WINDOW_TITLE
     assert _keys_still_down() == []
+    _assert_real_mask_was_tapped(caplog)
 
 
 def _put_our_window_back(app, executor) -> None:
@@ -417,6 +438,49 @@ def test_without_the_mask_key_releasing_win_across_a_click_leaves_a_trace(app, e
 )
 def test_without_the_mask_key_releasing_alt_across_a_click_leaves_a_trace(app, executor, monkeypatch) -> None:
     _release_without_mask_leaves_a_trace(app, executor, monkeypatch, "alt")
+
+
+_CONTROL = pytest.mark.xfail(strict=False, reason="control: result recorded from the first CI run, then pinned")
+
+
+@_CONTROL
+def test_without_the_mask_key_five_shift_clicks_open_sticky_keys(app, executor, sticky_keys_hotkey, monkeypatch) -> None:
+    """Control for the Sticky Keys case: with no mask, does the fifth shift open the prompt?"""
+    monkeypatch.setattr("operon.executor.desktop._mask_key", lambda pressed: None)
+    rows = app["rows"]
+    _click(executor, rows, 0)
+    assert _selection(app, [0]) == [0]
+    before = [t for t in _visible_window_titles() if "sticky keys" in t.lower()]
+    try:
+        for index in (1, 2, 3, 4, 5):
+            _click(executor, rows, index, "shift")
+        time.sleep(4.0)  # the prompt shows about a second after the fifth press
+        after = [t for t in _visible_window_titles() if "sticky keys" in t.lower()]
+        assert after != before or _sticky_keys_flags() & SKF_STICKYKEYSON, "no Sticky Keys trace without the mask"
+    finally:
+        monkeypatch.undo()
+        _put_our_window_back(app, executor)
+
+
+@_CONTROL
+@pytest.mark.parametrize("modifiers", [("alt", "shift"), ("ctrl", "shift")])
+def test_without_the_mask_key_a_layout_pair_switches_the_keyboard_layout(app, executor, layouts, monkeypatch, modifiers) -> None:
+    """Control for the layout case: with no mask, does releasing the pair switch the layout?"""
+    if len(layouts) < 2:
+        pytest.skip(f"only {len(layouts)} keyboard layout is installed here, so a layout switch cannot be seen")
+    monkeypatch.setattr("operon.executor.desktop._mask_key", lambda pressed: None)
+    rows = app["rows"]
+    _click(executor, rows, 2)
+    assert _selection(app, [2]) == [2]
+    layout_before, _ = _foreground_state()
+    try:
+        _click(executor, rows, 3, *modifiers)
+        _settle()
+        layout_after, _ = _foreground_state()
+        assert layout_after != layout_before, "the layout did not change without the mask"
+    finally:
+        monkeypatch.undo()
+        _put_our_window_back(app, executor)
 
 
 def test_the_real_pyautogui_exposes_the_undecorated_release_functions() -> None:

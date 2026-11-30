@@ -39,7 +39,8 @@ integrates. It does not write the code itself, except under the light pipeline b
 ## 4. Integrate (main session)
 - Merge the coders' commits onto the story branch. Run lint, type check and the tests (commands in `CLAUDE.md`) on the
   combined result. The main session does not fix code itself: it sends any breakage back to a coder. It may only
-  resolve merge conflicts. Never open a PR with failing tests.
+  resolve merge conflicts. Under the light pipeline there is no coder, so the main session fixes it itself. Never open a
+  PR with failing tests.
 
 ## 5. Real $0 check (main session)
 - Run the change for real at $0: a real end-to-end test run, a dry run on GitHub, or a replay of real data. Never a paid run, never a real model key.
@@ -48,14 +49,16 @@ integrates. It does not write the code itself, except under the light pipeline b
 
 ## 6. Verify (Opus)
 - Start a fresh `verifier` subagent (`.claude/agents/verifier.md`, Opus) that did not write the change. It checks every
-  finding and every fix, checks the "Real check:" line and that its link shows what the line claims, and reruns lint, types and tests. Send what it finds back to a coder, then verify again on the
-  new head.
+  finding and every fix, checks the "Real check:" line and that its link shows what the line claims, and reruns lint, types and tests. Send what it finds back to a coder (light pipeline: the main session fixes it
+  itself), then verify again on the new head.
 - After APPROVE on the head commit, the main session posts `<!-- operon-verifier: PASS <full head sha> -->` on the PR.
-- Codex review: at most 3 rounds (was 8). If problems remain after round 3, ask Vickey.
+- Codex review: at most 3 rounds. If problems remain after round 3, ask Vickey.
 - A Fable 5.2 review in a fresh session is required for `risky` PRs. It is also done for `needs-vickey` PRs, which
   then still wait for Vickey's own "merge".
 - Run Fable once, at the end, on the final commit (after Codex and the verifier), not after every fix. Fix every note
-  it makes, optional ones too. If that needs a new commit, re-run only the verifier and one more Fable pass.
+  it makes, optional ones too. If that needs a new commit, run the verifier, one more Codex review (comment `@codex review`; the PR gate needs a Codex review on the head
+  commit) and one more Fable pass on the new head. If that Codex review has findings and the 3 rounds are used up, ask
+  Vickey.
 - See "Merging" in `CLAUDE.md` for the markers, the no-paid-run rule and the rule that agents never merge by hand, except as Merging allows.
 
 ## Record who did what

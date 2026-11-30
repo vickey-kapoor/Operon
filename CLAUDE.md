@@ -223,7 +223,8 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   the PR verbatim, with the marker, in its own comment. Fix what it finds; once it passes on the head, post
   `<!-- operon-top-review: PASS <full head sha> -->` in that comment; the gate ignores a top-review marker in the same
   comment as the verifier marker. Run the review once, at the end, on the final commit, not after every fix (Vickey,
-  2026-11-30). If fixing its notes needs a new commit, re-run the verifier and one more review on the new head.
+  2026-11-30). If fixing its notes needs a new commit, re-run the verifier, a Codex review (the gate needs one on the
+  head) and one more review on the new head.
 - **Paid-run exception (label `needs-vickey`).** Only a PR that could start or change a paid run, change the merge
   check, or change a Claude Code config file waits for Vickey (Vickey, 2026-11-26; shrunk 2026-11-30, "Yes": script,
   eval and skill changes that cannot start or fund a paid run auto-merge after a Fable 5.2 PASS). A PR waits for

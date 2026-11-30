@@ -1791,7 +1791,7 @@ def _source_text(path: Path) -> str:
 def _entry_point_sources(root: Path = ROOT) -> list[Path]:
     """The files scanned for references to eval modules, besides the eval modules themselves.
 
-    The non-offline workflows, .github/actions, evals/*.ps1, scripts/, docker/, infra/ and src/**/*.py.
+    The non-offline workflows, .github/actions, evals/*.ps1, scripts/, docker/, infra/ and every file under src/.
     """
     sources = [wf for wf in _workflow_files(root) if wf.name not in OFFLINE_WORKFLOWS]
     sources += [p for p in (root / ".github" / "actions").rglob("*") if p.is_file()]
@@ -1921,10 +1921,10 @@ def test_the_free_script_is_not_run_by_a_paid_entry_point() -> None:
 def test_no_paid_entry_point_runs_pytest() -> None:
     """The guard reads imports and names, not tests/: a paid job that ran pytest could import a free module from there.
 
-    So no scanned file (besides *.egg-info) and no paid eval module names pytest, except the free red-test script and
-    the gate, which names it in comments.
+    So no scanned file (besides *.egg-info) and no paid eval module names pytest, except the free script in
+    SCRIPTS_FREE and the gate, which names it in comments.
     """
-    free = {ROOT / p for p in (*gate.EVALS_FREE, *gate.SCRIPTS_FREE)}
+    free = {ROOT / p for p in gate.SCRIPTS_FREE}
     sources = [p for p in _entry_point_sources() if not any(part.endswith(".egg-info") for part in p.parts)]
     sources += [p for m, p in _evals_modules().items() if m not in _free_modules()]
     for src in sources:

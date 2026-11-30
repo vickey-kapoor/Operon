@@ -163,7 +163,8 @@ These are load-bearing — violating them silently breaks the agent.
 ## Lessons
 
 Mistakes caught in review, by Codex, or by a failed run, one line each. A PR that fixes such a mistake adds
-its lesson here, or, if code can check it, a guard in `tests/test_invariants.py`. Lines marked [guarded: ...] name that guard.
+its lesson here, or, if code can check it, a guard in `tests/test_invariants.py`. Lines marked [guarded: ...] name that
+guard; [drift check: ...] names a test that only catches honest drift.
 
 - Linux TYPE pasted with ctrl+v and terminals ignored it -> type short printable ASCII key by key; paste only what has no key (KAN-166, #280).
 - Scroll amounts are pixels but pyautogui takes wheel clicks, so pages jumped hundreds of notches -> convert with `wheel_clicks()` in `executor/scroll_units.py` (KAN-171, #346) [guarded: `test_scroll_goes_through_wheel_clicks`].

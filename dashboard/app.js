@@ -111,6 +111,7 @@ function fmtTokens(v) {
 
 function harnessSuffix(name, harness) {
   if (harness === "thin-own") return `${name} · thin, own done`;
+  if (harness === "thin-donecheck") return `${name} · thin, done check`;
   return (harness || "full") === "thin" ? `${name} · thin` : name;
 }
 
@@ -991,12 +992,12 @@ function taskRows(r, withScreens, columns) {
 // Spend is counted across every environment and suite, flagged runs included:
 // a broken run still cost money. The filters in the app bar don't apply here.
 
-const SUITE_NAMES = { core: "core", full: "full suite", smoke: "smoke", safety: "safety", apps: "apps", hard: "hard", long: "long" };
-const MODE_NAMES = { browser: "Browser", desktop: "Desktop", hybrid: "Hybrid", grounding: "Grounding" };
+const SUITE_NAMES = { core: "core", full: "full suite", smoke: "smoke", safety: "safety", apps: "apps", hard: "hard", long: "long", osworld: "OSWorld" };
+const MODE_NAMES = { browser: "Browser", desktop: "Desktop", hybrid: "Hybrid", grounding: "Grounding", osworld: "OSWorld" };
 // Fixed colors per environment and suite, so a suite keeps its color as runs come in.
 // Any other suite gets the grey after the last slot (--series-12 in style.css).
 const SUITE_SLOTS = ["browser|full", "browser|smoke", "browser|safety", "browser|apps", "desktop|smoke", "desktop|full",
-  "browser|hard", "browser|long", "grounding|grounding", "browser|core", "desktop|core"];
+  "browser|hard", "browser|long", "grounding|grounding", "browser|core", "desktop|core", "osworld|osworld"];
 // Runs that are not task benchmarks (ScreenSpot grounding): they cost money, so the Cost
 // tab counts them, but the Evals tab and the Leaderboard leave them out.
 const COST_ONLY_MODES = new Set(["grounding"]);
@@ -1544,6 +1545,15 @@ function lbColor(index) {
   return `var(--series-${(index % MAX_SLOTS) + 1})`;
 }
 
+// The "(check)" note of a Leaderboard row: how its pass was decided. OSWorld runs are scored by OSWorld's own
+// evaluator, not by Operon's completion check; a row of the model's own done has no note.
+function checkNote(m) {
+  if (m.ownDone) return null;
+  const runs = [...m.bySuite.values()];
+  if (runs.length && runs.every((r) => r.mode === "osworld")) return "Scored by OSWorld's own checker";
+  return "Judged by Operon's completion check, not the model's own done";
+}
+
 function renderLeaderboardMatrix(data) {
   const table = document.getElementById("lb-matrix");
   table.replaceChildren(el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Model"),
@@ -1553,7 +1563,7 @@ function renderLeaderboardMatrix(data) {
     body.append(el("tr", { class: m.notRun ? "not-run-row" : null },
       el("td", {}, el("span", { class: "rank" }, m.notRun ? "–" : String(i + 1))),
       el("td", {}, el("span", { class: "config-cell" }, key(m.model, "key", lbColor(i)), m.model,
-        m.ownDone ? null : el("span", { class: "sub", title: "Judged by Operon's completion check, not the model's own done" }, " (check)"))),
+        checkNote(m) ? el("span", { class: "sub", title: checkNote(m) }, " (check)") : null)),
       m.notRun ? el("td", { class: "num not-run", colspan: Math.max(1, data.suites.length) }, "not run yet · ",
         el("code", {}, `/bench model=${m.model}`)) : data.suites.map((id) => {
         const run = m.bySuite.get(id);
@@ -1902,13 +1912,23 @@ function themeIcon(theme) {
   return icon;
 }
 
+// The environment and suite after a click. OSWorld has the one suite; picking it shows that suite, and
+// leaving it returns to the full suite, so the filter never lands on an empty pair.
+function pickFilter(mode, suite, id, value) {
+  if (id === "f-mode") return { mode: value, suite: value === "osworld" ? "osworld" : suite === "osworld" ? "full" : suite };
+  return { mode: value === "osworld" ? "osworld" : mode === "osworld" ? "browser" : mode, suite: value };
+}
+
 function bindControls() {
   for (const id of ["f-mode", "f-suite"]) {
     document.getElementById(id).addEventListener("click", (event) => {
       const value = event.target.dataset && event.target.dataset.v;
       if (!value) return;
-      state[id === "f-mode" ? "mode" : "suite"] = value;
-      store(`operon-dash-${id}`, value);
+      const next = pickFilter(state.mode, state.suite, id, value);
+      state.mode = next.mode;
+      state.suite = next.suite;
+      store("operon-dash-f-mode", state.mode);
+      store("operon-dash-f-suite", state.suite);
       render();
     });
   }

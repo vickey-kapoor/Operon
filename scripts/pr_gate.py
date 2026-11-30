@@ -8,7 +8,7 @@ Stdlib only. Fail closed: anything unknown, missing or odd means "risky" / "not 
         --comments comments.json [--ignore-check NAME ...]
     python scripts/pr_gate.py paused --issues issues.json
 
-``classify`` prints ``low-risk``, ``risky`` or ``needs-vickey`` on stdout (needs-vickey beats risky beats low-risk; agent, skill and free-workflow files are read with ``--repo`` and ``--ref``, else they need Vickey); ``merge-ready`` prints ``ready``, ``not-ready`` or ``no-real-check`` (the only thing missing is the "Real check:" line, KAN-298); ``paused`` prints ``paused`` or ``running`` (KAN-229).
+``classify`` prints ``low-risk``, ``risky`` or ``needs-vickey`` on stdout (needs-vickey beats risky beats low-risk; agent, skill and free-workflow files are read with ``--repo`` and ``--ref``, else they need Vickey); ``merge-ready`` prints ``ready``, ``not-ready`` or ``no-real-check`` (the only thing missing is the "Real check:" line, KAN-298; a "Who did what" line that still says pending or in progress is a ``not-ready`` reason, KAN-300); ``paused`` prints ``paused`` or ``running`` (KAN-229).
 The reasons go to stderr and, when set, to ``$GITHUB_STEP_SUMMARY``.
 """
 
@@ -129,9 +129,9 @@ DASHBOARD_STATIC: tuple[str, ...] = ("dashboard/app.js", "dashboard/readme.md")
 # Same pattern syntax as RISKY_PATTERNS; every entry must match a real file (tests/ci/test_pr_gate.py). The rules files
 # (CLAUDE.md, AGENTS.md, ...) and other .github/ files (dependabot.yml, CODEOWNERS, templates) are risky, not here.
 PAID_RUN_PATTERNS: tuple[str, ...] = (
-    # Every workflow and action, except an edit to a FREE_WORKFLOWS file whose text passes workflow_is_free (the five
-    # paid-run workflows are benchmark.yml, live-bench.yml, live-desktop-bench.yml, grounding.yml and osworld-bench.yml;
-    # the merge check is pr-gate.yml, scripts/pr_gate.py and its tests).
+    # Every workflow and action, except an edit to a FREE_WORKFLOWS file whose text passes workflow_is_free (the three
+    # paid-run workflows are benchmark.yml, grounding.yml and osworld-bench.yml; the merge check is pr-gate.yml,
+    # scripts/pr_gate.py and its tests).
     ".github/workflows/**",
     ".github/actions/**",
     # .claude/ and .mcp.json are not listed here: see is_claude_gated (plain agent definitions and safe skill files are
@@ -198,18 +198,24 @@ _WORKFLOW_BAD_RE = re.compile(
 # An allowlist, not a denylist: the word "write" may appear only as one of these two permission lines. YAML escapes,
 # anchors, aliases and tags can hide a word from a regex, so they are refused wherever they appear.
 _WRITE_OK_RE = re.compile(r"\s+(?:issues|security-events):\s*write\s*")
-_WORKFLOW_YAML_TRICK_RE = re.compile(r"\\[xuU]|[:\-\[{,]\s*[&*!]\w")
+# Outside block scalars and full-line comments (see _yaml_tricks): a backslash (escapes, and a line continuation inside a
+# double-quoted string), an anchor or alias, a complex key, and a "!" where a value starts (a tag) outside a ${{ }} expression.
+_YAML_ANCHOR_RE = re.compile(r"(?:^\s*|[:\-\[{,?]\s*)[&*]\w")
+_YAML_COMPLEX_KEY_RE = re.compile(r"^\s*(?:-\s+)*\?")
+_YAML_TAG_RE = re.compile(r"(?:^\s*(?:-\s+)*|[:\-\[{,?]\s*)!")  # "!" where a node starts: "!=" in a plain scalar is not
+_EXPRESSION_RE = re.compile(r"\$\{\{.*?\}\}")
+_BLOCK_HEADER_RE = re.compile(r"(?:^|[:\-])\s+[|>][-+0-9]*\s*(?:#.*)?$")
 _TOP_PERMISSIONS_RE = re.compile(r"^permissions:", re.MULTILINE)
 
 # Offline eval modules and helper scripts that cannot start or fund a paid run: an edit is risky, not needs-vickey.
+# A module is free only when no paid entry point can import it (tests/ci/test_pr_gate.py computes the import closure of
+# every eval file outside this list and of every paid workflow, and fails if a member is in it).
 # Every other path under evals/ (live_* runners, osworld, grounding, bench_batch, judge_check, dashboard, leaderboard/,
 # seasons, CLAUDE.md, *.ps1) and scripts/ (pr_gate.py, bench-runners/, osworld-vm/, azure-*/, edge-policies.ps1) waits.
 EVALS_FREE: tuple[str, ...] = tuple(
     f"evals/{n}.py"
     for n in (
-        "__init__ __main__ harness scenarios scripted_recordings replay fixture_site safety_tasks categories "
-        "failure_cause desktop_state desktop_workspace dynamic_apps dynamic_tasks app_tasks local_apps hybrid_state "
-        "hybrid_tasks desktop_tasks run_video demo_gif"
+        "__main__ harness scenarios scripted_recordings"
     ).split()
 )
 SCRIPTS_FREE: tuple[str, ...] = ("scripts/red_test_check.py",)
@@ -233,6 +239,7 @@ REQUIRED_CHECKS: tuple[str, ...] = (
     "Browser end to end (Chromium)",
     "Desktop (Linux container)",
     "Tests fail without the fix",
+    "Terraform (infra/gcp)",
 )
 
 # KAN-229: while an open issue carries this label, the gate merges nothing and posts no would-merge notes.
@@ -391,7 +398,7 @@ def skill_file_is_safe(text: str, path: str) -> bool:
     folder); any other ``.md`` file must not start a frontmatter.
     """
     parts = skill_path_parts(path)
-    if parts is None or "!`" in text or "\ufeff" in text or re.search(r"^\s*(?:```|~~~)!", text, re.MULTILINE):
+    if parts is None or "!`" in text or "\ufeff" in text or re.search(r"(?:`{3,}|~{3,})[ \t]*!", text):
         return False
     folder, name = parts
     if name.casefold() == "skill.md":
@@ -406,6 +413,34 @@ def skill_file_is_safe(text: str, path: str) -> bool:
     )
 
 
+def _yaml_tricks(text: str) -> bool:
+    """Whether the YAML outside block scalars and full-line comments can hide a word from a regex (fail closed).
+
+    A line that ends in a block-scalar header (``|`` or ``>`` with indicators, then maybe a comment) starts a block
+    scalar; the lines after it that are blank or indented deeper than its key belong to it and are not checked here.
+    A header after a quote is not trusted (it may sit inside a quoted string), so it starts no block.
+    """
+    block_indent: int | None = None
+    for line in text.split("\n"):
+        body = line.lstrip(" ")
+        indent = len(line) - len(body)
+        if block_indent is not None:
+            if not body.strip() or indent > block_indent:
+                continue
+            block_indent = None
+        if body.startswith("#"):
+            continue
+        if "\\" in line or _YAML_ANCHOR_RE.search(line) or _YAML_COMPLEX_KEY_RE.match(line):
+            return True
+        if _YAML_TAG_RE.search(_EXPRESSION_RE.sub("E", line)):
+            return True
+        header = _BLOCK_HEADER_RE.search(line)
+        if header and not any(q in line[: header.start() + 1] for q in "\"'"):
+            key = re.match(r"(?:-\s+)*", body)
+            block_indent = indent + (key.end() if key else 0)
+    return False
+
+
 def workflow_is_free(text: str) -> bool:
     """Whether a workflow's text can only run free checks (see ``FREE_WORKFLOWS``). Fail closed on anything odd.
 
@@ -413,12 +448,12 @@ def workflow_is_free(text: str) -> bool:
     ``environment``, ``id-token``, ``write-all``, ``self-hosted``, ``gh workflow``, a local ``uses: ./`` or any
     ``.github/workflows/`` reference, the triggers ``workflow_run``, ``pull_request_target``, ``issue_comment``,
     ``workflow_call`` and ``repository_dispatch``, the word ``write`` anywhere but ``issues: write`` and
-    ``security-events: write``, YAML escapes (``\\x``, ``\\u``), anchors, aliases and tags, and a missing top-level
-    ``permissions:``. Case-insensitive, because GitHub expressions are.
+    ``security-events: write``, and a missing top-level ``permissions:``. Outside block scalars and full-line comments
+    also not free: any backslash, anchor, alias, tag (``!`` where a value starts, outside a ``${{ }}`` expression) or complex key. Case-insensitive, because GitHub expressions are.
     """
     if len(text.encode("utf-8", "surrogatepass")) > WORKFLOW_FILE_MAX_BYTES or _has_odd_chars(text):
         return False
-    if _WORKFLOW_BAD_RE.search(text) or _WORKFLOW_YAML_TRICK_RE.search(text) or not _TOP_PERMISSIONS_RE.search(text):
+    if _WORKFLOW_BAD_RE.search(text) or _yaml_tricks(text) or not _TOP_PERMISSIONS_RE.search(text):
         return False
     if any("write" in ln.casefold() and not _WRITE_OK_RE.fullmatch(ln) for ln in text.split("\n")):
         return False
@@ -722,6 +757,28 @@ def has_real_check(body: str | None) -> bool:
     return False
 
 
+PENDING_STEP_REASON = "the 'Who did what' line in the PR description still says pending or in progress"
+
+# After spaces, an optional list marker, quote marks, heading marks and emphasis: the words "who did what".
+_WHO_DID_WHAT_RE = re.compile(
+    r"^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]*)?(?:>[ \t]*)*(?:\#{1,6}[ \t]*)?[*_]*who[ \t]+did[ \t]+what",
+    re.IGNORECASE,
+)
+_PENDING_RE = re.compile(r"\bpending\b|\bin[ \t]+progress\b", re.IGNORECASE)
+
+
+def has_pending_step(body: str | None) -> bool:
+    """Whether a "Who did what" line in a PR description still says "pending" or "in progress" (KAN-300).
+
+    Only a line that starts with "who did what" (after spaces, a list marker, quote marks, heading marks and
+    emphasis) counts; the whole word "pending" or the words "in progress" anywhere on it is flagged, even inside an HTML comment or a code span
+    (fail closed). "Pending" on any other line (Operon has a PENDING verification state) is not flagged.
+    """
+    if not isinstance(body, str):
+        return False
+    return any(_WHO_DID_WHAT_RE.match(raw) and _PENDING_RE.search(raw) for raw in _LINE_BREAK_RE.split(body))
+
+
 def merge_ready(
     pr: dict[str, Any],
     checks: list[dict[str, Any]],
@@ -738,7 +795,8 @@ def merge_ready(
     ``risky`` PR (labelled risky, classified risky) also needs a top-review marker for the head from an owner or
     collaborator, in a comment of its own (one that does not also carry the verifier marker). Every PR also needs a
     "Real check:" line with a link in its description (``has_real_check``, KAN-298); when it is the only reason, the
-    CLI prints ``no-real-check``.
+    CLI prints ``no-real-check``. A "Who did what" line that still says pending or in progress (``has_pending_step``, KAN-300) is
+    refused.
     """
     why: list[str] = []
     head = (pr.get("head") or {}).get("sha") or ""
@@ -751,6 +809,8 @@ def merge_ready(
         return False, ["needs Vickey's merge: touches paid-run or merge-check files"]
     if not has_real_check(pr.get("body")):
         why.append(REAL_CHECK_REASON)
+    if has_pending_step(pr.get("body")):
+        why.append(PENDING_STEP_REASON)
     level = RISKY if RISKY in labels or risk == RISKY else LOW
     if len(labels & {LOW, RISKY}) != 1:
         why.append(f"not labelled exactly one of {LOW} or {RISKY}")

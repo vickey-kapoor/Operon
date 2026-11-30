@@ -526,8 +526,6 @@ def test_evals_claude_md_still_waits_because_evals_does() -> None:
     "path",
     [
         ".github/workflows/benchmark.yml",
-        ".github/workflows/live-bench.yml",
-        ".github/workflows/live-desktop-bench.yml",
         ".github/workflows/grounding.yml",
         ".github/workflows/osworld-bench.yml",
         ".github/workflows/pr-gate.yml",
@@ -1312,6 +1310,47 @@ def test_cli_prints_no_real_check_only_when_it_is_the_only_reason(tmp_path: Path
     assert _cli_verdict(tmp_path, _pr(body=""), [_codex()], capsys) == "not-ready"
 
 
+_RC = "Real check: https://github.com/vickey-kapoor/Operon/actions/runs/1 showed X"
+_WDW_389 = "Who did what: Plan: Opus · Scan: Haiku x2 · Code: Sonnet x1 · Verify: Opus · Review: Fable 5.2 (pending)"
+
+
+def test_merge_refuses_a_pending_who_did_what_line() -> None:
+    for line in (
+        _WDW_389,
+        "- **Who did what:** Plan: Opus · Review: Fable 5.2 (Pending)",
+        "who did what: verify pending",
+        "> ## _Who did what_: Review PENDING",
+        "Who did what: Plan: Opus · Verify: Opus (in progress) · Review: Fable 5.2 (In Progress)",
+        "\tWho did what: Review: pending",
+    ):
+        assert _ready(pr=_pr(body=f"{_RC}\n{line}\n")) == (False, [gate.PENDING_STEP_REASON]), line
+    assert gate.has_pending_step("Who did what: Plan: Opus <!-- pending --> `pending`")
+
+
+def test_a_finished_who_did_what_line_is_ready() -> None:
+    for done in (
+        "Who did what: Plan: Opus · Verify: Opus · Review: Fable 5.2 (PASS on 92e2157)",
+        "Who did what: Plan: Opus · Verify: Opus (PASS on d3b940b) · Review: Fable 5.2 (PASS on d3b940b)",
+    ):
+        assert _ready(pr=_pr(body=f"{_RC}\n{done}\n")) == (True, ["all gates passed"])
+
+
+def test_pending_outside_the_who_did_what_line_is_not_flagged() -> None:
+    body = f"{_RC}\nWork is in progress elsewhere\nVerification state PENDING is kept\nWho did what: Plan: Opus · Spending: none\n"
+    assert not gate.has_pending_step(body)
+    assert _ready(pr=_pr(body=body)) == (True, ["all gates passed"])
+    assert not gate.has_pending_step(None)
+    assert not gate.has_pending_step(5)  # type: ignore[arg-type]
+
+
+def test_missing_real_check_and_pending_give_both_reasons_and_not_ready(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    pr = _pr(body=_WDW_389)
+    ok, why = _ready(pr=pr)
+    assert not ok and why == [gate.REAL_CHECK_REASON, gate.PENDING_STEP_REASON]
+    assert _cli_verdict(tmp_path, pr, [_codex(), _marker()], capsys) == "not-ready"
+    assert _cli_verdict(tmp_path, _pr(body=f"{_RC}\n{_WDW_389}"), [_codex(), _marker()], capsys) == "not-ready"
+
+
 def test_sweep_notes_a_missing_real_check_once_per_head_and_never_merges_it() -> None:
     loop = _sweep_run().split("while read -r n", 1)[1]
     branch = loop.split('[ "$verdict" = no-real-check ]', 1)[1].split('[ "$verdict" = ready ] || continue', 1)[0]
@@ -1464,8 +1503,6 @@ def test_the_real_free_workflows_pass_workflow_is_free(name: str) -> None:
         "gate-dryrun-called.yml",
         "dashboard-data.yml",
         "pr-gate.yml",
-        "live-bench.yml",
-        "live-desktop-bench.yml",
         "grounding.yml",
     ],
 )
@@ -1773,3 +1810,150 @@ def test_a_lowercase_skill_md_is_not_a_safe_skill_file() -> None:
     path = ".claude/skills/pipeline/skill.md"
     for status in ("modified", "added"):
         assert gate.classify([CF(path, status)], False, _by_path({path: SKILL_TEXT}))[0] == "needs-vickey"
+
+
+def test_every_required_check_is_a_job_name_in_a_workflow() -> None:
+    workflows = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+    names: set[str] = set()
+    for path in workflows.glob("*.yml"):
+        for job in (yaml.safe_load(path.read_text(encoding="utf-8")).get("jobs") or {}).values():
+            names.add(str(job.get("name", "")))
+    assert set(gate.REQUIRED_CHECKS) <= names, set(gate.REQUIRED_CHECKS) - names
+    assert "Terraform (infra/gcp)" in gate.REQUIRED_CHECKS
+    # The job must run on every PR, or the required check would be absent on some.
+    ci = yaml.safe_load((workflows / "ci.yml").read_text(encoding="utf-8"))
+    terraform = next(j for j in ci["jobs"].values() if j.get("name") == "Terraform (infra/gcp)")
+    assert "if" not in terraform
+    assert "paths" not in ci[True]["pull_request"]
+
+
+# --- second fix round: YAML tricks, import closure, skill fences ---------------------------------------------------
+
+YAML_BYPASSES = [
+    'actions: "wri\\\n  te"',  # double-quoted line continuation
+    '? "id-to\\\n  ken"\n: x',  # complex key with a continuation
+    "actions: !!str wri",
+    "actions: !!binary d3JpdGU=",
+    "actions: ! wri",
+    "actions: !<tag:yaml.org,2002:str> wri",
+    "? &a x",
+    "? !!str x",
+    "a: [!!str x]",
+    "a: {b: !x y}",
+    "- !!str x",
+    "  b: &w x\n  c: *w",
+    "  ? complex",
+    "  - ? x",
+    "  d: ${{ x }}!!y\n  e: !t y",
+]
+
+
+@pytest.mark.parametrize("extra", YAML_BYPASSES)
+def test_yaml_tricks_outside_block_scalars_are_refused(extra: str) -> None:
+    text = FREE_WF["ci.yml"] + "\n" + extra + "\n"
+    assert gate._yaml_tricks(text), extra
+    assert not gate.workflow_is_free(text)
+    assert gate.classify([CF(CI_PATH)], False, _by_path({CI_PATH: text}))[0] == "needs-vickey"
+
+
+def test_yaml_tricks_inside_block_scalars_and_comments_are_fine_but_per_line_checks_still_apply() -> None:
+    ok = FREE_WF["ci.yml"] + "\n# a \\ comment with ! and &x\n"
+    assert gate.workflow_is_free(ok)
+    block = "\njobs:\n  j:\n    steps:\n      - run: |\n          if ! x && y; then echo \\\n   a; fi\n          cat *.md\n"
+    assert not gate._yaml_tricks(block)
+    # a block scalar ends at the first line that is not deeper than its key
+    assert gate._yaml_tricks(block + "      - run: x \\\n")
+    assert gate._yaml_tricks("a: |\n  x\nb: !!str y\n")
+    # a block header after a quote is not trusted: a quoted string may hold it
+    assert gate._yaml_tricks('a: "b: |\n  c\\\n  d"\n')
+    # the per-line checks still see block scalar lines
+    assert not gate.workflow_is_free(FREE_WF["ci.yml"] + "\n      - run: |\n          echo ${{ secrets.X }}\n")
+    assert not gate.workflow_is_free(FREE_WF["ci.yml"] + "\n      - run: |\n          write\n")
+    assert gate._yaml_tricks("x: > # c\n  ok\ny: \\z\n")
+    assert not gate._yaml_tricks("if: ${{ !cancelled() }}\nrun: a != b\n")
+
+
+def test_pyyaml_decodes_the_bypasses_to_the_bad_value() -> None:
+    """The refused YAML really does mean 'write' / 'id-token' to a parser, so refusing it is needed."""
+    assert yaml.safe_load('actions: "wri\\\n  te"') == {"actions": "write"}
+    assert yaml.safe_load('? "id-to\\\n  ken"\n: write') == {"id-token": "write"}
+    assert yaml.safe_load("actions: !!binary d3JpdGU=") == {"actions": b"write"}
+    assert yaml.safe_load("a: &w write\nb: *w") == {"a": "write", "b": "write"}
+
+
+def _evals_modules() -> dict[str, Path]:
+    def mod(p: Path) -> str:
+        parts = list(p.relative_to(ROOT).with_suffix("").parts)
+        return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+
+    return {mod(p): p for p in (ROOT / "evals").rglob("*.py")}
+
+
+def _evals_refs(name: str, path: Path) -> set[str]:
+    import ast
+
+    pkg = name if path.name == "__init__.py" else name.rpartition(".")[0]
+    text = path.read_text(encoding="utf-8")
+    out: set[str] = set(re.findall(r"evals(?:\.\w+)+", text)) | {f"evals.{m}" for m in re.findall(r"evals/(\w+)\.py", text)}
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Import):
+            out |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                parts = pkg.split(".")
+                base = ".".join(parts[: len(parts) - (node.level - 1)] + ([node.module] if node.module else []))
+            out.add(base)
+            out |= {f"{base}.{a.name}" for a in node.names}
+    return out
+
+
+def _paid_eval_closure() -> set[str]:
+    """Every evals module a paid entry point can import: each eval file outside EVALS_FREE, and each evals module named
+    in a workflow other than the free ones. Importing a module also imports its parent packages."""
+    mods = _evals_modules()
+    free = {Path(p).with_suffix("").as_posix().replace("/", ".") for p in gate.EVALS_FREE}
+    stack = [m for m in mods if m not in free]
+    for wf in (ROOT / ".github" / "workflows").glob("*.yml"):
+        if wf.name not in gate.FREE_WORKFLOWS:
+            stack += re.findall(r"evals(?:\.\w+)*", wf.read_text(encoding="utf-8"))
+    seen: set[str] = set()
+    while stack:
+        m = stack.pop()
+        if m in seen:
+            continue
+        seen.add(m)
+        for ref in _evals_refs(m, mods[m]) if m in mods else ():
+            parts = ref.split(".")
+            stack += [".".join(parts[:i]) for i in range(1, len(parts) + 1) if ".".join(parts[:i]) in mods]
+    return seen
+
+
+def test_no_free_eval_module_can_be_imported_by_a_paid_entry_point() -> None:
+    closure = _paid_eval_closure()
+    free = {Path(p).with_suffix("").as_posix().replace("/", ".") for p in gate.EVALS_FREE}
+    assert free and not (free & closure), sorted(free & closure)
+    assert "evals.osworld" in closure and "evals" in closure  # the walk really reached the paid code
+
+
+def test_the_free_script_is_not_run_by_a_paid_workflow() -> None:
+    for wf in (ROOT / ".github" / "workflows").glob("*.yml"):
+        if wf.name not in ("ci.yml", "red-test.yml"):
+            assert "red_test_check" not in wf.read_text(encoding="utf-8"), wf.name
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["evals/__init__.py", "evals/failure_cause.py", "evals/run_video.py", "evals/app_tasks.py", "evals/hybrid_state.py", "evals/safety_tasks.py"],
+)
+def test_eval_modules_a_paid_job_imports_wait_for_vickey(path: str) -> None:
+    assert gate.classify([CF(path)], False)[0] == "needs-vickey"
+
+
+@pytest.mark.parametrize(
+    "tail",
+    ["````!\nid\n", "```  !\nid\n", "```\t!\nid\n", "~~~~ !\nid\n", "text ```!x"],
+)
+def test_a_skill_fence_followed_by_a_bang_is_refused(tail: str) -> None:
+    assert not gate.skill_file_is_safe(SKILL_TEXT + "\n" + tail, SKILL)
+    assert gate.skill_file_is_safe(SKILL_TEXT + "\n```\nok\n```\n", SKILL)

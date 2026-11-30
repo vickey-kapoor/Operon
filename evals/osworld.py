@@ -328,6 +328,7 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
     return {"tasks": n, "passed": passed, "errors": errors, "timed_out": timed_out,
             "by_cause": by_cause(r.get("failure_cause") for r in results if not r["passed"]),
             "success_rate": round(passed / n, 3) if n else 0.0,
+            "mean_seconds": round(sum(r.get("seconds", 0) for r in results) / n, 2) if n else 0.0,
             "cost_usd": round(sum(r["cost_usd"] for r in results), 4),
             # KAN-177: calls run_cost could not count; evals/dashboard.py flags a run with any.
             "steps_without_usage": sum(r.get("steps_without_usage", 0) for r in results),
@@ -374,6 +375,7 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
     args = parser.parse_args(argv)
 
     tasks = load_subset()
+    suite_size = len(tasks)
     if args.only:
         tasks = [t for t in tasks if t["id"].startswith(args.only)]
     if args.limit:
@@ -397,19 +399,29 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     target = out / f"osworld-{time.strftime('%Y%m%dT%H%M%S')}.json"
+    started_at = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())  # the dashboard's run stamp (UTC)
 
-    def save() -> dict[str, Any]:
+    planned = len(tasks)
+    stopped: dict[str, Any] | None = None
+
+    def save(complete: bool = False) -> dict[str, Any]:
         report = {"benchmark": "osworld-verified-subset", "harness": "thin", "auto_confirm": True,
+                  "started_at": started_at,
                   "model": args.model, "done_check": done_check,
                   "label": f"{MODEL_LABELS.get(args.model, 'Gemini')} · OSWorld" + (" · done check" if done_check else ""),
-                  "summary": summarize(results), "results": results}
+                  "summary": summarize(results), "results": results,
+                  # KAN-287: the dashboard flags a run that did not finish its planned tasks (live_bench's fields).
+                  "tasks_planned": planned, "suite_size": suite_size, "complete": complete, "budget_stop": stopped}
         target.write_text(json.dumps(report, indent=1), encoding="utf-8")
         return report
 
+    finished = False  # True only when the loop ends by itself or at the cap; a crash or Ctrl+C leaves it False
     try:
         for task in tasks:
             if args.max_cost_usd and spent >= args.max_cost_usd:
                 print(f"cost cap ${args.max_cost_usd} reached; stopping before {task['id']}")
+                stopped = {"limit_usd": args.max_cost_usd, "spent_usd": round(spent, 6), "tasks_run": len(results),
+                           "tasks_planned": planned}
                 break
             started = time.monotonic()
             try:
@@ -428,8 +440,9 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
             label = ("ERROR" if result.get("status") == "error" else "TIMEOUT" if result.get("status") == "timed_out"
                      else "PASS" if result["passed"] else "fail")
             print(f"{label} {task['domain']} {task['id'][:8]} ${result['cost_usd']:.3f} {result['seconds']}s")
+        finished = True
     finally:
-        save()
+        save(complete=finished)
         if args.videos:
             save_task_videos(results, out, args.operon_python)
         close = getattr(env, "close", None)

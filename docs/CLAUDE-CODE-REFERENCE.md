@@ -27,7 +27,7 @@ Last updated: 2026-11-30. Contains no secrets: keys live in GitHub secrets (the 
   change `.github/`. The benchmark VM runners are one-job (JIT) runners minted per run, so nothing
   stays registered for such a workflow to use (KAN-195). One-time steps before the first run after
   KAN-195 and KAN-289 (otherwise `start-vm` fails):
-  1. `paid-runs` environment secret `RUNNER_ADMIN_TOKEN`: a fine-grained token for this repo only, Administration read and write; make a NEW token for the environment and revoke the old one (do not copy the old value, a repo secret was readable by every workflow). The next run's `start-vm` job (`jit-runner.sh cleanup`) tries to remove a one-job runner whose job never started; then delete the repo secret `RUNNER_ADMIN_TOKEN` (until then the "Approve gate check" fails on purpose).
+  1. `paid-runs` environment secret `RUNNER_ADMIN_TOKEN`: a fine-grained token for this repo only, Administration read and write; make a NEW token for the environment and revoke the old one (do not copy the old value, a repo secret was readable by every workflow). After the merge, delete the repo secret `RUNNER_ADMIN_TOKEN` (until then the "Approve gate check" fails on purpose). The next run's `start-vm` job (`jit-runner.sh cleanup`) tries to remove a one-job runner whose job never started.
   2. Delete the old persistent runners in Settings > Actions > Runners. The OSWorld VM
      `operon-osworld` (Google Cloud, KAN-224) unpacks the runner itself in its startup script.
 - Multiple PRs a day are fine. `main` is protected: PR required, Test + Lint checks

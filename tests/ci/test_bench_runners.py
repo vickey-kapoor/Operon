@@ -548,11 +548,11 @@ def test_the_old_live_bench_workflows_are_gone_and_unnamed() -> None:
 
 
 def test_osworld_minted_label_starts_with_the_cleanup_argument() -> None:
-    # The cleanup deletes runners by label prefix, so the label the workflow mints must start with the cleanup argument,
-    # or a leftover runner would never be found.
+    # The cleanup deletes leftovers whose name starts with `<cleanup argument>-`, and the minted runner's name is its
+    # label, so the label the workflow mints must start with the cleanup argument, or a leftover would never be found.
     steps = [s for job in _load("osworld-bench.yml")["jobs"].values() for s in job.get("steps", [])]
     cleanup = [s["run"] for s in steps if "jit-runner.sh cleanup" in s.get("run", "")]
-    labels = [s["run"] for s in steps if "label=operon-osworld-" in s.get("run", "")]
+    labels = [s["run"] for s in steps if s.get("id") == "label"]
     assert len(cleanup) == 1 and len(labels) == 1
     static = cleanup[0].split()[-1]
     assert f"label={static}-" in labels[0]

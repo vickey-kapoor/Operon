@@ -194,12 +194,6 @@ start() {
   wait_online "$label"
 }
 
-# The old lasting runner of earlier setups, and the offline leftovers of earlier runs on this VM. A one-job runner
-# whose job never started is offline for good (the VM is stopped after the run, and no job of a run may read the admin
-# token to remove it). An online or busy one-job leftover is never touched. The old lasting runner with the static
-# label is removed whatever its state (GitHub refuses a busy one, which only warns).
-# This is safe only because one OSWorld run is on the VM at a time (the workflow's concurrency group, the benchmark
-# matrix's max-parallel 1): a second run's live runner would look like a leftover while its job starts.
 # Right after the listing worked and before any delete, the probe proves the token can register runners
 # (Administration write), which a read-only token cannot: it fails here, before any delete and before the VM starts,
 # not at the mint after. The returned token is never read or printed.
@@ -208,6 +202,12 @@ prove_token_can_register() {
     || { echo "::error::the runner token cannot register runners (needs Administration: read and write)" >&2; exit 1; }
 }
 
+# The old lasting runner of earlier setups, and the offline leftovers of earlier runs on this VM. A one-job runner
+# whose job never started is offline for good (the VM is stopped after the run, and only start-vm may read the admin
+# token, so stop-vm cannot remove it). An online or busy one-job leftover is never touched. The old lasting runner
+# with the static label is removed whatever its state (GitHub refuses a busy one, which only warns).
+# This is safe only because one OSWorld run is on the VM at a time (the workflow's concurrency group, the benchmark
+# matrix's max-parallel 1): a second run's live runner would look like a leftover while its job starts.
 cleanup() {
   check_label "$1"
   delete_runners_where '((.labels | map(.name) | index($s)) != null)

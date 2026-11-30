@@ -12,7 +12,7 @@ VM `operon-linux`, which was deleted.
 ```
 start-vm   gcloud compute instances start operon-osworld   (ubuntu-latest, Google Cloud OIDC sign-in)
 bench      one-job runner on operon-osworld                 scripts/osworld-vm/setup.sh, then python -m evals.osworld
-stop-vm    gcloud compute instances stop operon-osworld    (always, even when the run fails), then delete the run's runner if it is still registered
+stop-vm    gcloud compute instances stop operon-osworld    (always, even when the run fails); a leftover runner is removed by the next run's start-vm
 ```
 
 The `bench` job runs on a one-job (just-in-time) runner (KAN-195). `start-vm` mints it through the GitHub API
@@ -23,7 +23,7 @@ takes that one job and is gone. As soon as the runner is online, or when it neve
 the key off the metadata again (a failed removal fails the job), and `stop-vm` clears it once more. The label
 carries a random suffix, so cells of one batch do not clash and it cannot be guessed from the public run id. No
 lasting runner stays registered, so another workflow, such as an approved fork PR's, has no standing runner to
-target on the VM. The logic is `scripts/bench-runners/jit-runner.sh` (`start` with `VM_CLOUD=gcp`, and `remove`)
+target on the VM. The logic is `scripts/bench-runners/jit-runner.sh` (`start` with `VM_CLOUD=gcp`; `remove` is kept for removing a runner by hand, no workflow calls it)
 and `scripts/bench-runners/vm-linux.sh` (runs on the VM; it hands the config to the runner in the
 `ACTIONS_RUNNER_INPUT_JITCONFIG` variable, never on its command line).
 
@@ -132,7 +132,7 @@ merge, then step 7.
    - The main-only rule on `paid-runs` itself (real mode runs on main, so it never meets the rule).
    - The admin-bypass and self-review settings.
    - The `benchmark.yml` and `/bench` paths.
-   - OSWorld's second Approve (`bench`, `stop-vm`) and the Google sign-in: a dry run stops before them.
+   - OSWorld's second Approve (`bench`) and the Google sign-in: a dry run stops before them.
    - The Anthropic and OpenAI keys inside `paid-runs` (a dry run uses the default model).
    - That an agent's token could not approve through the API: the no-approve rule covers that.
    - That `RUNNER_ADMIN_TOKEN` (a `paid-runs` environment secret with Administration write) cannot change the `paid-runs` settings: only the

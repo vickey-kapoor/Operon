@@ -15,7 +15,7 @@
 #       az vm run-command runs the VM script and prints its output. Google Cloud (VM_CLOUD=gcp, linux
 #       only): the script goes on the VM's metadata key operon-jit-script, the VM's operon-jit-watch
 #       service runs it (infra/gcp/startup.sh), and the key is always removed again afterwards.
-#   bash jit-runner.sh remove <label>
+#   bash jit-runner.sh remove <label>   (by hand; no workflow calls it)
 #       delete the runner named <label> if it is still registered (the job never started).
 #
 # Needs: GH_ADMIN_TOKEN (fine-grained token, this repo only, Administration read+write), GH_REPO

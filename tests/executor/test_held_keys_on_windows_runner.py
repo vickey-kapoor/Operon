@@ -12,8 +12,9 @@ A small Tk window holds an extended-selection Listbox and a menu bar. The cases:
 * an alt-click and a win-click leave neither the menu bar active nor the Start menu open, an
   alt+shift-click and a ctrl+shift-click leave the keyboard layout as it was (when a second layout
   is installed), the window in front is still ours, and no key is left held down;
-* with the mask key switched off the same alt-click does leave a trace (xfail when it does not
-  on the runner), which shows the assertions above can fail.
+* with the mask key switched off a win-click does leave a trace (proven on the runner), which shows
+  the assertions above can fail; the same alt-click does not on the runner (strict xfail), so the
+  alt mask is kept as a safeguard.
 
 The window is found by its rows' coordinates, which the app writes to a file once it is shown.
 Waits poll for the thing they wait for. A few cannot (they wait for something *not* to happen: a
@@ -382,31 +383,40 @@ def _put_our_window_back(app, executor) -> None:
     _wait_for(lambda: _foreground_title() == WINDOW_TITLE, "our window to be in front again", timeout=15.0)
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="written without a Windows machine to run it on: Windows may not treat alt or win held "
-    "across a mouse click as a lone press, in which case no hotkey fires without the mask either",
-)
-@pytest.mark.parametrize("modifiers", [("alt",), ("win",)])
-def test_without_the_mask_key_releasing_alt_or_win_does_leave_a_trace(app, executor, monkeypatch, modifiers) -> None:
-    """Proves the assertions above can fail: with the mask tap switched off the release is a lone
-    alt or win, and the menu bar enters menu mode or the Start menu takes the front."""
+def _release_without_mask_leaves_a_trace(app, executor, monkeypatch, modifier: str) -> None:
     monkeypatch.setattr("operon.executor.desktop._mask_key", lambda pressed: None)
     rows = app["rows"]
     _click(executor, rows, 2)
     assert _selection(app, [2]) == [2]
     try:
-        _click(executor, rows, 3, *modifiers)
+        _click(executor, rows, 3, modifier)
 
         def left_a_trace() -> bool:
             _, flags = _foreground_state()
             in_menu = flags & (GUI_INMENUMODE | GUI_SYSTEMMENUMODE | GUI_POPUPMENUMODE)
             return bool(in_menu) or _foreground_title() != WINDOW_TITLE
 
-        _wait_for(left_a_trace, f"a menu mode or another window after an unmasked {'+'.join(modifiers)} release", timeout=10.0)
+        _wait_for(left_a_trace, f"a menu mode or another window after an unmasked {modifier} release", timeout=10.0)
     finally:
         monkeypatch.undo()
         _put_our_window_back(app, executor)
+
+
+def test_without_the_mask_key_releasing_win_across_a_click_leaves_a_trace(app, executor, monkeypatch) -> None:
+    """Proves the win mask is needed (measured on the GitHub Windows runner): with the mask tap
+    switched off the release is a lone win press and the Start menu / foreground window changes."""
+    _release_without_mask_leaves_a_trace(app, executor, monkeypatch, "win")
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="on the GitHub Windows runner an injected alt held across a click did not enter menu mode "
+    "even without the mask (CI run 46413143288, job 141828952441); the alt mask is kept as a cheap "
+    "safeguard for real desktops where apps do react. Strict: if Windows starts reacting, this flips "
+    "and the mask is proven.",
+)
+def test_without_the_mask_key_releasing_alt_across_a_click_leaves_a_trace(app, executor, monkeypatch) -> None:
+    _release_without_mask_leaves_a_trace(app, executor, monkeypatch, "alt")
 
 
 def test_the_real_pyautogui_exposes_the_undecorated_release_functions() -> None:

@@ -249,8 +249,13 @@ class OSWorldExecutor:
                 any_input = any_input or child_input
                 detail.append(f"{child.action_type.value}:{'ok' if result.success else 'failed'}")
                 if not result.success:
-                    return ExecutedAction(action=action, success=False, detail=f"Batch failed: {result.detail}",
-                                          failure_category=result.failure_category), any_input
+                    # KAN-291: batch_failed_index lets the adapter answer the calls before this one as "OK".
+                    return ExecutedAction(
+                        action=action, success=False,
+                        detail=f"Batch failed on {child.action_type.value}: {result.detail}",
+                        artifact_path=result.artifact_path, execution_trace=result.execution_trace,
+                        failure_category=result.failure_category, failure_stage=result.failure_stage,
+                        batch_failed_index=index), any_input
             return ExecutedAction(action=action, success=True, detail=f"Executed batch: {', '.join(detail)}"), any_input
         t = action.action_type
         try:

@@ -13,8 +13,9 @@ A small Tk window holds an extended-selection Listbox and a menu bar. The cases:
   alt+shift-click and a ctrl+shift-click leave the keyboard layout as it was (when a second layout
   is installed), the window in front is still ours, and no key is left held down;
 * with the mask key switched off a win-click does leave a trace (proven on the runner), which shows
-  the assertions above can fail; the same alt-click does not on the runner (strict xfail), so the
-  alt mask is kept as a safeguard.
+  the assertions above can fail. Alt, the Sticky Keys count and the layout pairs left no trace on the
+  runner even without the mask (measured on CI job 141844244488), so their controls are strict
+  xfails and those masks are kept as safeguards for real desktops, not reproduced here.
 
 The window is found by its rows' coordinates, which the app writes to a file once it is shown.
 Waits poll for the thing they wait for. A few cannot (they wait for something *not* to happen: a
@@ -108,7 +109,8 @@ def _wait_for(predicate, what: str, timeout: float = 60.0):
         if value:
             return value
         time.sleep(0.25)
-    pytest.fail(f"timed out after {timeout:.0f}s waiting for {what}")
+    # AssertionError, not pytest.fail: the strict xfail controls expect exactly this (raises=AssertionError)
+    raise AssertionError(f"timed out after {timeout:.0f}s waiting for {what}")
 
 
 def _visible_window_titles() -> list[str]:
@@ -429,18 +431,22 @@ def test_without_the_mask_key_releasing_win_across_a_click_leaves_a_trace(app, e
     _release_without_mask_leaves_a_trace(app, executor, monkeypatch, "win")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="on the GitHub Windows runner an injected alt held across a click did not enter menu mode "
-    "even without the mask (CI run 46413143288, job 141828952441); the alt mask is kept as a cheap "
-    "safeguard for real desktops where apps do react. Strict: if Windows starts reacting, this flips "
-    "and the mask is proven.",
-)
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=
+    "on GitHub's Windows runner the injected input left no trace even without the mask "
+    "(measured on job 141844244488); the mask stays as a cheap safeguard for real desktops. "
+    "Strict: if Windows starts reacting, this flips and the mask is proven.")
 def test_without_the_mask_key_releasing_alt_across_a_click_leaves_a_trace(app, executor, monkeypatch) -> None:
     _release_without_mask_leaves_a_trace(app, executor, monkeypatch, "alt")
 
 
-_CONTROL = pytest.mark.xfail(strict=False, reason="control: result recorded from the first CI run, then pinned")
+_CONTROL = pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=
+    "on GitHub's Windows runner the injected input left no trace even without the mask "
+    "(measured on job 141844244488); the mask stays as a cheap safeguard for real desktops. "
+    "Strict: if Windows starts reacting, this flips and the mask is proven.",
+)
 
 
 @_CONTROL

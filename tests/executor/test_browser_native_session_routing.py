@@ -356,3 +356,55 @@ async def test_closing_an_observable_run_stops_the_screencast(executor):
         manager.stop_screencast.assert_awaited_once()
         await executor._close_session(session, observable=False)
         manager.stop_screencast.assert_awaited_once()  # batch sessions leave it alone
+
+
+def _click_action(*, modifiers=None):
+    from operon.models.policy import ActionType, AgentAction
+
+    return AgentAction(action_type=ActionType.CLICK, x=10, y=10, modifiers=modifiers)
+
+
+def _routing_page(name):
+    page = AsyncMock(name=name)
+    page.mouse = MagicMock(click=AsyncMock())
+    page.keyboard = MagicMock(down=AsyncMock(), up=AsyncMock())
+    return page
+
+
+@pytest.mark.asyncio
+async def test_a_plain_click_after_a_background_tab_stays_on_the_page(executor):
+    first, background = _routing_page("first"), _routing_page("background")
+    executor._sessions["b1"] = _session(first)
+    executor.set_current_run_id("b1")
+    executor._current_page = AsyncMock(return_value=first)
+    executor._capture_after = AsyncMock(return_value=None)
+
+    async def ctrl_click(*_a, **_k):
+        executor._sessions["b1"].context.pages = [first, background]
+
+    first.mouse.click = AsyncMock(side_effect=ctrl_click)
+    await executor.execute(_click_action(modifiers=["ctrl"]))
+    assert executor._sessions["b1"].page is first  # the background tab stays in the context
+
+    first.mouse.click = AsyncMock()  # a plain click that opens nothing
+    await executor.execute(_click_action())
+
+    assert executor._sessions["b1"].page is first
+
+
+@pytest.mark.asyncio
+async def test_a_plain_click_adopts_the_tab_it_opened_not_an_older_background_tab(executor):
+    first, background, opened = _routing_page("first"), _routing_page("background"), _routing_page("opened")
+    executor._sessions["b1"] = _session(first)
+    executor._sessions["b1"].context.pages = [first, background]
+    executor.set_current_run_id("b1")
+    executor._current_page = AsyncMock(return_value=first)
+    executor._capture_after = AsyncMock(return_value=None)
+
+    async def click_opens_tab(*_a, **_k):
+        executor._sessions["b1"].context.pages = [first, background, opened]
+
+    first.mouse.click = AsyncMock(side_effect=click_opens_tab)
+    await executor.execute(_click_action())
+
+    assert executor._sessions["b1"].page is opened

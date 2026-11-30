@@ -15,6 +15,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import cv2
@@ -380,13 +381,14 @@ class NativeBrowserExecutor(Executor):
                 point = self._action_point(action)
                 if point is None:
                     return self._fail(action, "click requires x,y coordinates", FailureCategory.EXECUTION_TARGET_NOT_FOUND)
+                pages_before = self._open_pages()
                 async with _keys_held(page, action):
                     await page.mouse.click(*point)
                 if _opens_background_tab(action):
                     # ctrl/win-click on a link opens a background tab: stay on this page.
                     background_tab = await self._background_tab_opened()
                 else:
-                    await self._adopt_new_tab_if_opened()
+                    await self._adopt_new_tab_if_opened(known_pages=pages_before)
             elif at in {ActionType.DOUBLE_CLICK, ActionType.TRIPLE_CLICK, ActionType.RIGHT_CLICK}:
                 page = await self._current_page()
                 point = self._action_point(action)
@@ -665,8 +667,17 @@ class NativeBrowserExecutor(Executor):
             return False
         return any(p is not session.page for p in session.context.pages)
 
-    async def _adopt_new_tab_if_opened(self) -> None:
-        """Switch session.page to a newly opened tab after a click, if any."""
+    def _open_pages(self) -> list[Any]:
+        """The pages the current run's context holds now (empty when there is no session)."""
+        session = self._sessions.get(self._current_run_id) if self._current_run_id is not None else None
+        return list(session.context.pages) if session is not None else []
+
+    async def _adopt_new_tab_if_opened(self, known_pages: list[Any] | None = None) -> None:
+        """Switch session.page to a newly opened tab after a click, if any.
+
+        With known_pages (the pages before the click), only a page that was not among them counts,
+        so an older background tab (from a ctrl-click) is not adopted by a later plain click.
+        """
         if self._current_run_id is None:
             return
         session = self._sessions.get(self._current_run_id)
@@ -676,7 +687,13 @@ class NativeBrowserExecutor(Executor):
         pages = session.context.pages
         if len(pages) <= 1:
             return
-        new_page = pages[-1]
+        if known_pages is not None:
+            fresh = [p for p in pages if not any(p is k for k in known_pages)]
+            if not fresh:
+                return
+            new_page = fresh[-1]
+        else:
+            new_page = pages[-1]
         try:
             await new_page.wait_for_load_state("domcontentloaded", timeout=5000)
         except Exception:

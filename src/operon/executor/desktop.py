@@ -600,8 +600,9 @@ def _drag_gesture(x: int, y: int, x_end: int, y_end: int) -> None:
 # opens the Start menu or focuses the menu bar, ctrl+shift or alt+shift (released with nothing
 # in between) switches the keyboard layout, and five shift presses in a row open the Sticky Keys
 # prompt. Any other key pressed while they are still down breaks each of those.
-# Mask proof on GitHub's Windows runner: win is proven needed; alt left no trace without it there,
-# so the alt mask is kept as a safeguard for real desktops (KAN-292).
+# On GitHub's Windows runner: the win mask is proven needed. Alt, the Sticky Keys count and the
+# layout pairs left no trace without the mask there, so those masks are kept as safeguards for real
+# desktops (not reproduced on the runner) (KAN-292).
 def _is_windows() -> bool:
     return sys.platform == "win32"
 

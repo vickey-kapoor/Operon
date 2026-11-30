@@ -169,12 +169,12 @@ _AGENT_WORD_RE = re.compile(r"\w+")
 _AGENT_ODD_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 
 # Offline eval modules and helper scripts that cannot start or fund a paid run: an edit is risky, not needs-vickey.
-# tests/ci/test_pr_gate.py computes the import closure of every eval file outside this
-# list and of what the non-offline workflows, .github/actions, scripts/, evals/*.ps1, docker/, infra/ and src/ name (the
-# files scanned are listed in that test), and fails if a member is in it. This catches honest drift: a paid entry point
-# that starts importing or running a free module. It is not a security check. Paid jobs already run src/, docker/ and
-# infra/ code, which merges without Vickey, so a free module reached by a paid job adds no new power; what waits for
-# Vickey is what starts a paid run or sets its cost or model.
+# tests/ci/test_pr_gate.py computes the import closure of every eval file outside this list and of what the non-offline
+# workflows, .github/actions, scripts/, evals/*.ps1, docker/, infra/ and src/ name (the files scanned are listed in that
+# test), and fails if a member is in it. This catches honest drift: a paid entry point that starts importing or running
+# a free module. It is not a security check. Paid jobs already run src/, docker/ and infra/ code, which merges without
+# Vickey, so a free module reached by a paid job adds no new power; what waits for Vickey is what starts a paid run or
+# sets its cost or model. Dynamic imports (import_module(f"evals.{x}")) and tests/ are not scanned.
 # Every other path under evals/ (live_* runners, osworld, grounding, bench_batch, judge_check, dashboard, leaderboard/,
 # seasons, CLAUDE.md, *.ps1) and everything else under scripts/ waits.
 EVALS_FREE: tuple[str, ...] = (
@@ -183,6 +183,8 @@ EVALS_FREE: tuple[str, ...] = (
     "evals/scenarios.py",
     "evals/scripted_recordings.py",
 )
+# The one script here is the red-test check: red-test.yml runs main's copy with a read-only token and no secrets.
+# A risky PR can weaken that required check for later PRs; agents can already skip it with the no-red-test label.
 SCRIPTS_FREE: tuple[str, ...] = ("scripts/red_test_check.py",)
 
 # Skill files (.claude/skills/<skill>/<file>.md) are read by the next Claude Code session: an injected shell command
@@ -851,7 +853,7 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("classify")
     c.add_argument("--files", required=True)
     c.add_argument("--fork", action="store_true")
-    c.add_argument("--repo", help="owner/name, to read agent definitions at --ref (without both, they need Vickey)")
+    c.add_argument("--repo", help="owner/name, to read agent definitions and skill files at --ref (without both, they need Vickey)")
     c.add_argument("--ref", help="the PR head commit sha")
     m = sub.add_parser("merge-ready")
     m.add_argument("--pr", required=True)

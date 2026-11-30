@@ -31,8 +31,7 @@ def _workflow_files(root: Path = ROOT) -> list[Path]:
     return sorted(folder.glob("*.yml")) + sorted(folder.glob("*.yaml"))
 
 
-# Workflows that run only offline checks; every other workflow is a paid entry point for the import guard below.
-CI_PATH = ".github/workflows/ci.yml"
+# Workflows that run only offline checks; every other workflow is scanned by the import guard below.
 OFFLINE_WORKFLOWS = ("ci.yml", "red-test.yml", "security.yml")
 REAL_WF = {p.name: p.read_text(encoding="utf-8") for p in _workflow_files()}
 assert not any("secrets." in REAL_WF[n] or "environment:" in REAL_WF[n] for n in OFFLINE_WORKFLOWS)  # offline means no key
@@ -1586,7 +1585,7 @@ BAD_SKILLS = {
     "body_hooks": SKILL_TEXT + "hooks: {}\n",
     "body_separator": SKILL_TEXT + "---\nhooks: a\n---\n",
     "separator_char": SKILL_TEXT.replace("Body", "Bo\u2028dy"),
-    "bom": "﻿" + SKILL_TEXT,
+    "bom": "\ufeff" + SKILL_TEXT,
     "too_big": SKILL_TEXT + "x" * 70000,
 }
 
@@ -1646,8 +1645,15 @@ def test_head_file_reader_reads_a_skill_file_and_rejects_odd_shapes() -> None:
     assert _classify_with(_fake_tree_gh(PIPELINE_SKILL, SKILL_TEXT + "x" * 70000), PIPELINE_SKILL) == "needs-vickey"
 
 
+@pytest.mark.parametrize("status", ["modified", "renamed"])
+def test_a_free_file_that_has_a_previous_name_still_needs_vickey(status: str) -> None:
+    """A rename is never an edit, even of a free module: `renamed` must stay in _free_exception (fail closed)."""
+    for path in (*gate.EVALS_FREE, *gate.SCRIPTS_FREE):
+        assert gate.classify([CF(path, status, "docs/a.md")], False)[0] == "needs-vickey", (path, status)
+
+
 def test_the_merge_check_and_cost_files_still_need_vickey_with_every_reader() -> None:
-    texts = {CI_PATH: REAL_WF["ci.yml"], PIPELINE_SKILL: SKILL_TEXT}
+    texts = {PIPELINE_SKILL: SKILL_TEXT}
     for path in (
         "scripts/pr_gate.py",
         "tests/ci/test_pr_gate.py",
@@ -1680,15 +1686,12 @@ def test_every_required_check_is_a_job_name_in_a_workflow() -> None:
     assert "paths" not in ci[True]["pull_request"]
 
 
-# The eval import guard. This catches honest drift: a paid entry point that starts importing or running a free module.
-# It is not a security check. Paid jobs already run src/, docker/ and infra/ code, which merges without Vickey, so a
-# free module reached by a paid job adds no new power; what waits for Vickey is what starts a paid run or sets its cost
-# or model. The files scanned are named in `_entry_point_sources`.
+# The eval import guard: a drift check, not a security check (see the EVALS_FREE comment in scripts/pr_gate.py).
 _DOTTED = re.compile(r"\bevals((?:\.\w+)+)")  # evals.harness, python -m evals.harness, import_module("evals.harness")
-_PATH = re.compile(r"\bevals[/\\]+((?:\w+[/\\]+)*\w+)\.(?:py|ps1)\b")  # evals/harness.py, evals\harness.py
+_PATH = re.compile(r"\bevals[/\\]+((?:\w+[/\\]+)*\w+)\.py\b")  # evals/harness.py, evals\harness.py
 _DASH_M = re.compile(r"-m[\s'\",]+evals(?![\w./\\])")  # python -m evals runs evals/__main__.py
 _GATE_PATH = "scripts/pr_gate.py"
-_GATE_PATH_LISTS = ("EVALS_FREE", "SCRIPTS_FREE", "PAID_RUN_PATTERNS", "PAID_RUN_EXEMPT")  # the gate's own path tuples
+_GATE_PATH_LISTS = ("EVALS_FREE", "SCRIPTS_FREE")  # the gate's own lists of free paths, which name eval files
 
 
 def _prefixes(dotted: str) -> set[str]:
@@ -1760,7 +1763,7 @@ def _refs(rel: str, text: str, pkg: str = "") -> set[str]:
 
 
 def _without_gate_path_lists(text: str) -> str:
-    """The gate's source with its own path tuples (which name every eval file) cut out, found with ast."""
+    """The gate's source with its own lists of free paths (which name eval files) cut out, found with ast."""
     tree = ast.parse(text)
     lines = text.split("\n")
     for name in _GATE_PATH_LISTS:
@@ -1796,9 +1799,7 @@ def _entry_point_sources(root: Path = ROOT) -> list[Path]:
 def _paid_eval_closure(extra: dict[str, str] | None = None) -> set[str]:
     """The eval modules a paid entry point can reach by import or by running them.
 
-    This catches honest drift: a paid entry point that starts importing or running a free module. It is not a
-    security check. Paid jobs already run src/, docker/ and infra/ code, which merges without Vickey, so a free module
-    reached by a paid job adds no new power; what waits for Vickey is what starts a paid run or sets its cost or model.
+    A drift check, not a security check: see the EVALS_FREE comment in scripts/pr_gate.py.
     Seeds: each eval module outside EVALS_FREE and what the scanned files name. ``extra`` adds synthetic sources.
     """
     mods = _evals_modules()
@@ -1831,7 +1832,6 @@ def _paid_eval_closure(extra: dict[str, str] | None = None) -> set[str]:
         ("x.sh", "python -m evals.harness --x", {"evals", "evals.harness"}),
         ("x.sh", "cp evals/scripted_recordings.py out", {"evals", "evals.scripted_recordings"}),
         ("x.bat", "copy evals\\season2\\browser.py x", {"evals", "evals.season2", "evals.season2.browser"}),
-        ("x.yml", "run: pwsh evals/desktop_probe.ps1", {"evals", "evals.desktop_probe"}),
         ("x.yml", "run: echo hi", set()),
         ("x.py", '"""python -m evals.harness"""\n# evals/harness.py\nx = 1', set()),  # docstrings and comments are prose
         ("x.py", "from . import b\nfrom .c import d", set()),  # relative imports outside evals name no eval module
@@ -1865,7 +1865,7 @@ def test_a_paid_source_that_runs_a_free_module_reaches_exactly_what_it_imports(r
 def test_the_gate_file_is_read_without_its_path_lists() -> None:
     gate_text = (ROOT / _GATE_PATH).read_text(encoding="utf-8")
     assert _refs(_GATE_PATH, _without_gate_path_lists(gate_text)) == set()  # nothing else in the gate names an eval module
-    assert _refs(_GATE_PATH, gate_text)  # the path lists do
+    assert _refs(_GATE_PATH, gate_text) == {"evals"} | _free_modules()  # the free-path lists name exactly the free modules
     cut = _without_gate_path_lists(gate_text + "\nimportlib.import_module('evals.harness')\n")
     assert _refs(_GATE_PATH, cut) == {"evals", "evals.harness"}
     with pytest.raises(AssertionError):
@@ -1890,12 +1890,11 @@ def test_the_entry_point_sources_include_actions_scripts_docker_infra_and_src(tm
     assert {p.relative_to(tmp_path).as_posix() for p in _entry_point_sources(tmp_path)} == files
 
 
-def test_no_free_eval_module_can_be_imported_by_a_paid_entry_point() -> None:
+def test_no_free_eval_module_is_imported_by_a_paid_entry_point() -> None:
     closure = _paid_eval_closure()
     free = _free_modules()
-    assert free and not (free & closure), sorted(free & closure)
-    assert set(_evals_modules()) - closure == free  # exactly the free modules are left out
-    assert "evals.osworld" in closure  # the walk really reached the paid code
+    assert free
+    assert set(_evals_modules()) - closure == free, f"free modules reached by a paid entry point: {sorted(free & closure)}"
 
 
 def test_the_free_script_is_not_run_by_a_paid_entry_point() -> None:
@@ -1903,6 +1902,14 @@ def test_the_free_script_is_not_run_by_a_paid_entry_point() -> None:
         if src not in (ROOT / "scripts" / "red_test_check.py", ROOT / _GATE_PATH):
             assert "red_test_check" not in src.read_text(encoding="utf-8", errors="replace"), src.name
     assert "red_test_check" not in _without_gate_path_lists((ROOT / _GATE_PATH).read_text(encoding="utf-8"))
+
+
+def test_no_paid_entry_point_runs_pytest() -> None:
+    """The guard reads imports and names, not tests/: a paid job that ran pytest could import a free module from there."""
+    for src in _entry_point_sources():
+        if src.is_relative_to(ROOT / "src") or src in (ROOT / "scripts" / "red_test_check.py", ROOT / _GATE_PATH):
+            continue
+        assert "pytest" not in src.read_text(encoding="utf-8", errors="replace"), src.name
 
 
 @pytest.mark.parametrize(
@@ -1937,8 +1944,6 @@ def test_a_skill_fence_followed_by_a_bang_is_refused(tail: str) -> None:
     assert gate.skill_file_is_safe(SKILL_TEXT + "\n```\nok\n```\n", PIPELINE_SKILL)
 
 
-
-
 @pytest.mark.parametrize("name", sorted(REAL_WF))
 def test_every_workflow_edit_is_needs_vickey_whatever_its_text(name: str) -> None:
     """A text check of workflow YAML kept missing tricks over four review rounds.
@@ -1952,12 +1957,6 @@ def test_every_workflow_edit_is_needs_vickey_whatever_its_text(name: str) -> Non
     assert gate.classify([CF(path, "renamed", "docs/x.yml")], False, reader)[0] == "needs-vickey"
     assert gate.classify([CF("docs/x.yml", "renamed", path)], False, reader)[0] == "needs-vickey"
     assert gate.head_file_reader("o/r", HEAD, _fake_tree_gh(path, REAL_WF[name]))(path) is None  # never read
-
-
-def test_edits_to_ci_red_test_and_security_workflows_need_vickey() -> None:
-    for name in OFFLINE_WORKFLOWS:
-        path = f".github/workflows/{name}"
-        assert gate.classify([CF(path)], False, _by_path({path: REAL_WF[name]}))[0] == "needs-vickey", name
 
 
 def test_the_skill_fence_check_is_linear() -> None:

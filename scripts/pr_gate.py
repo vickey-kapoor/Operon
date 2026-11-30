@@ -128,8 +128,8 @@ DASHBOARD_STATIC: tuple[str, ...] = ("dashboard/app.js", "dashboard/readme.md")
 # .github/ files (dependabot.yml, CODEOWNERS, templates) are risky, not here; evals/CLAUDE.md waits only because
 # evals/** does.
 PAID_RUN_PATTERNS: tuple[str, ...] = (
-    # Every workflow and action (the five paid-run workflows are benchmark.yml, live-bench.yml, live-desktop-bench.yml,
-    # grounding.yml and osworld-bench.yml; the merge check is pr-gate.yml, scripts/pr_gate.py and its tests).
+    # Every workflow and action (the three paid-run workflows are benchmark.yml, grounding.yml
+    # and osworld-bench.yml; the merge check is pr-gate.yml, scripts/pr_gate.py and its tests).
     ".github/workflows/**",
     ".github/actions/**",
     # .claude/ and .mcp.json are not listed here: see is_claude_gated (plain agent definitions are risky, the rest waits).
@@ -175,6 +175,7 @@ REQUIRED_CHECKS: tuple[str, ...] = (
     "Browser end to end (Chromium)",
     "Desktop (Linux container)",
     "Tests fail without the fix",
+    "Terraform (infra/gcp)",
 )
 
 # KAN-229: while an open issue carries this label, the gate merges nothing and posts no would-merge notes.

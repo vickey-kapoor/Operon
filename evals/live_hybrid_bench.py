@@ -3,7 +3,7 @@
 Same runner, grading and options as ``python -m evals.live_bench``; this only defaults
 to ``--mode hybrid``. Like the desktop benchmark it drives the real mouse and keyboard
 through the ``/desktop`` routes, so run it on a Windows session you are not using (or
-the "Run desktop test tasks (engine)" workflow with category hybrid, ``/bench hybrid``). It
+a VM; no workflow runs it, it is run by hand only). It
 serves the local site on 127.0.0.1 itself, so it must run on the machine the API drives.
 """
 

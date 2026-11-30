@@ -67,7 +67,12 @@ def test_a_shift_click_snippet_holds_the_keys_and_releases_them_in_finally():
         "    pyautogui.keyDown('shift'); _held.append('shift')",
         "    pyautogui.click(10, 20)",
         "finally:",
-        "    for _k in reversed(_held): pyautogui.keyUp(_k)",
+        "    if 'ctrl' not in _held and ('win' in _held or 'alt' in _held):",
+        "        try: pyautogui.keyDown('ctrl'); pyautogui.keyUp('ctrl')",
+        "        except Exception: pass",
+        "    for _k in reversed(_held):",
+        "        try: pyautogui.keyUp(_k)",
+        "        except Exception: pass",
     ]
 
 

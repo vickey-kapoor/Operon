@@ -652,7 +652,8 @@ async def test_every_real_modifier_can_still_be_held(name: str) -> None:
         result = await executor.execute(action)
 
     assert result.success is True
-    assert [c[0] for c in recorder.mock_calls] == ["keyDown", "click", "keyUp"]
+    mask = ["keyDown", "keyUp"] if name in ("alt", "win", "Meta", "cmd", "super") else []
+    assert [c[0] for c in recorder.mock_calls] == ["keyDown", "click", *mask, "keyUp"]
 
 
 def test_held_keys_are_released_even_when_the_fail_safe_would_stop_the_key_up() -> None:

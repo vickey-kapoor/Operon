@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -34,7 +35,7 @@ from operon.agent.perception.screen_diff import (
     reset_click_candidates,
 )
 from operon.agent.perception.settle import signature_from_rgb
-from operon.browser.keys import held_key_refusal
+from operon.browser.keys import held_key_pyautogui, held_key_refusal
 from operon.core.launch_env import launch_env as _launch_env
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.settings import get_settings
@@ -523,7 +524,7 @@ def _held_keys(action: AgentAction) -> tuple[list[str], str | None]:
     not_modifier = held_key_refusal(action.modifiers)
     if not_modifier is not None:
         return [], not_modifier
-    keys = [_normalize_key_pyautogui(key.strip()) for key in action.modifiers or []]
+    keys = [held_key_pyautogui(key) for key in action.modifiers or []]
     unknown = _unknown_keys(keys)
     if unknown:
         return keys, f"cannot hold {', '.join(repr(key) for key in unknown)} during {action.action_type.value}: not a key this desktop can press"
@@ -544,18 +545,44 @@ def _with_keys_held(keys: list[str], fn: Callable[..., Any], *args: Any, **kwarg
             pressed.append(key)
         return fn(*args, **kwargs)
     finally:
-        # keyUp runs pyautogui's fail-safe corner check first and raises with the pointer in a
-        # corner, which would leave the keys down: release with the fail-safe off, then restore it.
-        failsafe = pyautogui.FAILSAFE
-        pyautogui.FAILSAFE = False
-        try:
-            for key in reversed(pressed):
-                try:
-                    pyautogui.keyUp(key)
-                except Exception:  # noqa: BLE001 - release the rest regardless
-                    logger.warning("could not release held key %r", key, exc_info=True)
-        finally:
-            pyautogui.FAILSAFE = failsafe
+        if pressed:
+            _release_held(pressed)
+
+
+# Releasing a lone Windows or Alt key opens the Start menu or focuses the menu bar: tapping ctrl
+# first makes it count as part of a chord. Not needed when ctrl itself is held.
+_MASKED_ON_RELEASE = ("win", "alt")
+
+
+# pyautogui.FAILSAFE is process-global: two overlapping releases must not interleave their
+# save/restore, or one would "restore" the other's False and leave the fail-safe off for good.
+_RELEASE_LOCK = threading.Lock()
+
+
+def _release_held(pressed: list[str]) -> None:
+    with _RELEASE_LOCK:
+        _release_held_locked(pressed)
+
+
+def _release_held_locked(pressed: list[str]) -> None:
+    # keyUp runs pyautogui's fail-safe corner check first and raises with the pointer in a
+    # corner, which would leave the keys down: release with the fail-safe off, then restore it.
+    failsafe = pyautogui.FAILSAFE
+    pyautogui.FAILSAFE = False
+    try:
+        if "ctrl" not in pressed and any(key in _MASKED_ON_RELEASE for key in pressed):
+            try:
+                pyautogui.keyDown("ctrl")
+                pyautogui.keyUp("ctrl")
+            except Exception:  # noqa: BLE001 - the release below still matters most
+                logger.warning("could not tap the mask key", exc_info=True)
+        for key in reversed(pressed):
+            try:
+                pyautogui.keyUp(key)
+            except Exception:  # noqa: BLE001 - release the rest regardless
+                logger.warning("could not release held key %r", key, exc_info=True)
+    finally:
+        pyautogui.FAILSAFE = failsafe
 
 
 class DesktopExecutor(Executor):

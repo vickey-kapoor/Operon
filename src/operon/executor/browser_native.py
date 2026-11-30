@@ -32,7 +32,7 @@ from operon.agent.perception.screen_diff import (
     reset_click_candidates,
 )
 from operon.agent.perception.settle import frame_signature
-from operon.browser.keys import held_key_refusal, normalize_key
+from operon.browser.keys import held_key_playwright, held_key_refusal, normalize_key
 from operon.core.logging_utils import url_origin_for_log
 from operon.core.paths import browser_artifacts_dir
 from operon.core.settings import get_settings
@@ -62,18 +62,30 @@ def _normalize_key_playwright(key: str) -> str:
     return normalize_key(key)
 
 
+def _require_holdable(action: AgentAction) -> None:
+    """Refuse a held key that is not a modifier before the action touches the page at all."""
+    refusal = held_key_refusal(action.modifiers)
+    if refusal is not None:
+        raise ValueError(refusal)
+
+
+def _require_holdable(action: AgentAction) -> None:
+    """Refuse a held key that is not a modifier before the action touches the page at all."""
+    refusal = held_key_refusal(action.modifiers)
+    if refusal is not None:
+        raise ValueError(refusal)
+
+
 @asynccontextmanager
 async def _keys_held(page, action: AgentAction) -> AsyncIterator[None]:
     """Hold ``action.modifiers`` down around the block (a shift-click, KAN-292) and
     release them in reverse order even when it raises. Playwright raises for a key it
     does not know, so an unknown key fails the action instead of clicking plainly."""
-    refusal = held_key_refusal(action.modifiers)
-    if refusal is not None:
-        raise ValueError(refusal)
+    _require_holdable(action)
     pressed: list[str] = []
     try:
         for key in action.modifiers or []:
-            name = _normalize_key_playwright(key.strip())
+            name = held_key_playwright(key)
             await page.keyboard.down(name)
             pressed.append(name)
         yield
@@ -369,6 +381,7 @@ class NativeBrowserExecutor(Executor):
                 if point is None:
                     return self._fail(action, f"{at.value} requires x,y coordinates", FailureCategory.EXECUTION_TARGET_NOT_FOUND)
                 if at is ActionType.RIGHT_CLICK:
+                    _require_holdable(action)
                     return await self._right_click(page, action, point)
                 else:
                     async with _keys_held(page, action):
@@ -432,6 +445,7 @@ class NativeBrowserExecutor(Executor):
             elif at is ActionType.SCROLL:
                 page = await self._current_page()
                 amount = action.scroll_amount or 800
+                _require_holdable(action)
                 if action.x is not None and action.y is not None:
                     # The wheel scrolls whatever is under the pointer: a dialog or side
                     # panel the model pointed at, not always the page.

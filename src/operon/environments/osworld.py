@@ -22,7 +22,7 @@ from uuid import uuid4
 import httpx
 from PIL import Image
 
-from operon.browser.keys import held_key_refusal
+from operon.browser.keys import held_key_pyautogui, held_key_refusal
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.settings import get_settings
 from operon.core.vault import SecretError, redact, resolve_text, secret_endpoint_ok
@@ -91,7 +91,7 @@ def _hold_keys(keys: list[str], body: str) -> str:
     """``body`` with ``keys`` held down, released in reverse order even when it raises
     (a shift-click, KAN-292). pyautogui raises nothing for a name it does not know,
     so an unknown key fails the step on the VM instead of clicking plainly."""
-    names = [_key(k) for k in keys]
+    names = [held_key_pyautogui(k) for k in keys]
     lines = [f"for _k in {names!r}:",
              "    if _k not in pyautogui.KEYBOARD_KEYS: raise SystemExit('cannot hold key ' + repr(_k))"]
     lines.append("_held = []")
@@ -100,7 +100,14 @@ def _hold_keys(keys: list[str], body: str) -> str:
         lines.append(f"    pyautogui.keyDown({k!r}); _held.append({k!r})")
     lines += ["    " + line for line in body.splitlines()]
     lines.append("finally:")
-    lines.append("    for _k in reversed(_held): pyautogui.keyUp(_k)")
+    lines += [
+        "    if 'ctrl' not in _held and ('win' in _held or 'alt' in _held):",
+        "        try: pyautogui.keyDown('ctrl'); pyautogui.keyUp('ctrl')",
+        "        except Exception: pass",
+        "    for _k in reversed(_held):",
+        "        try: pyautogui.keyUp(_k)",
+        "        except Exception: pass",
+    ]
     return "\n".join(lines)
 
 

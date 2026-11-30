@@ -86,8 +86,30 @@ def _operon_type(text):
 """
 
 
+def _hold_keys(keys: list[str], body: str) -> str:
+    """``body`` with ``keys`` held down, released in reverse order even when it raises
+    (a shift-click, KAN-292). pyautogui raises nothing for a name it does not know,
+    so an unknown key fails the step on the VM instead of clicking plainly."""
+    names = [_key(k) for k in keys]
+    lines = [f"for _k in {names!r}:",
+             "    if _k not in pyautogui.KEYBOARD_KEYS: raise SystemExit('cannot hold key ' + repr(_k))"]
+    lines += [f"pyautogui.keyDown({k!r})" for k in names]
+    lines.append("try:")
+    lines += ["    " + line for line in body.splitlines()]
+    lines.append("finally:")
+    lines += [f"    pyautogui.keyUp({k!r})" for k in reversed(names)]
+    return "\n".join(lines)
+
+
 def pyautogui_snippet(action: AgentAction) -> str | None:
     """The pyautogui statements for one action, or None when it needs no input."""
+    snippet = _plain_snippet(action)
+    if snippet is not None and action.modifiers:
+        return _hold_keys(action.modifiers, snippet)
+    return snippet
+
+
+def _plain_snippet(action: AgentAction) -> str | None:
     t = action.action_type
     x, y = action.x, action.y
     pos = f"{int(x)}, {int(y)}" if x is not None and y is not None else ""

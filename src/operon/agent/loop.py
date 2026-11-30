@@ -179,6 +179,9 @@ def _describe_for_approval(action: AgentAction) -> str:
         parts.append(f"key {action.key}")
     if action.x is not None and action.y is not None and not name:
         parts.append(f"at ({action.x}, {action.y})")
+    if action.modifiers:
+        # A shift-click is not the click a person approves without it (KAN-292).
+        parts.append("holding " + "+".join(key.strip().lower() for key in action.modifiers))
     return " ".join(parts)
 
 

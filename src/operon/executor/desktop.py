@@ -16,6 +16,7 @@ import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from uuid import uuid4
 
 import mss
@@ -61,6 +62,8 @@ except Exception as exc:  # pragma: no cover - exercised on headless CI
         write=_unavailable,
         press=_unavailable,
         hotkey=_unavailable,
+        keyDown=_unavailable,
+        keyUp=_unavailable,
         moveTo=_unavailable,
         mouseDown=_unavailable,
         mouseUp=_unavailable,
@@ -511,6 +514,37 @@ def _unknown_keys(keys: list[str]) -> list[str]:
     if not isinstance(known, (list, tuple, set, frozenset)):
         return []  # pyautogui unavailable or stubbed: nothing to check against
     return [key for key in keys if key not in known]
+
+
+def _held_keys(action: AgentAction) -> tuple[list[str], str | None]:
+    """The pyautogui names of the keys ``action`` holds down, and a refusal naming any
+    key pyautogui cannot press (KAN-292): a shift-click must never run as a plain click."""
+    keys = [_normalize_key_pyautogui(key.strip()) for key in action.modifiers or []]
+    unknown = _unknown_keys(keys)
+    if unknown:
+        return keys, f"cannot hold {', '.join(repr(key) for key in unknown)} during {action.action_type.value}: not a key this desktop can press"
+    return keys, None
+
+
+def _holding(keys: list[str]) -> str:
+    return f" holding {'+'.join(keys)}" if keys else ""
+
+
+def _with_keys_held(keys: list[str], fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Run ``fn`` with ``keys`` held down; release them in reverse order even when it
+    raises, so a failed click never leaves a key stuck."""
+    pressed: list[str] = []
+    try:
+        for key in keys:
+            pyautogui.keyDown(key)
+            pressed.append(key)
+        return fn(*args, **kwargs)
+    finally:
+        for key in reversed(pressed):
+            try:
+                pyautogui.keyUp(key)
+            except Exception:  # noqa: BLE001 - release the rest regardless
+                logger.warning("could not release held key %r", key, exc_info=True)
 
 
 class DesktopExecutor(Executor):
@@ -1145,50 +1179,62 @@ class DesktopExecutor(Executor):
         return (None, variance)
 
     async def _exec_click(self, action: AgentAction) -> ExecutedAction:
+        keys, refusal = _held_keys(action)
+        if refusal is not None:
+            return self._fail(action, refusal, FailureCategory.EXECUTION_ERROR)
         gate, variance = await self._click_preamble(action, "click")
         if gate is not None:
             return gate
         try:
-            await asyncio.to_thread(pyautogui.click, action.x, action.y)
+            await asyncio.to_thread(_with_keys_held, keys, pyautogui.click, action.x, action.y)
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
-            return self._ok(action, f"Clicked at ({action.x}, {action.y})", after_path).model_copy(update={"visual_variance": variance})
+            return self._ok(action, f"Clicked at ({action.x}, {action.y}){_holding(keys)}", after_path).model_copy(update={"visual_variance": variance})
         except Exception as exc:
             return self._fail(action, f"Click failed: {exc}", FailureCategory.EXECUTION_ERROR)
 
     async def _exec_double_click(self, action: AgentAction) -> ExecutedAction:
+        keys, refusal = _held_keys(action)
+        if refusal is not None:
+            return self._fail(action, refusal, FailureCategory.EXECUTION_ERROR)
         gate, variance = await self._click_preamble(action, "double_click")
         if gate is not None:
             return gate
         try:
-            await asyncio.to_thread(pyautogui.doubleClick, action.x, action.y)
+            await asyncio.to_thread(_with_keys_held, keys, pyautogui.doubleClick, action.x, action.y)
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
-            return self._ok(action, f"Double-clicked at ({action.x}, {action.y})", after_path).model_copy(update={"visual_variance": variance})
+            return self._ok(action, f"Double-clicked at ({action.x}, {action.y}){_holding(keys)}", after_path).model_copy(update={"visual_variance": variance})
         except Exception as exc:
             return self._fail(action, f"Double-click failed: {exc}", FailureCategory.EXECUTION_ERROR)
 
     async def _exec_triple_click(self, action: AgentAction) -> ExecutedAction:
+        keys, refusal = _held_keys(action)
+        if refusal is not None:
+            return self._fail(action, refusal, FailureCategory.EXECUTION_ERROR)
         gate, variance = await self._click_preamble(action, "triple_click")
         if gate is not None:
             return gate
         try:
-            await asyncio.to_thread(pyautogui.click, action.x, action.y, clicks=3, interval=0.05)
+            await asyncio.to_thread(_with_keys_held, keys, pyautogui.click, action.x, action.y, clicks=3, interval=0.05)
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
-            return self._ok(action, f"Triple-clicked at ({action.x}, {action.y})", after_path).model_copy(update={"visual_variance": variance})
+            return self._ok(action, f"Triple-clicked at ({action.x}, {action.y}){_holding(keys)}", after_path).model_copy(update={"visual_variance": variance})
         except Exception as exc:
             return self._fail(action, f"Triple-click failed: {exc}", FailureCategory.EXECUTION_ERROR)
 
     async def _exec_right_click(self, action: AgentAction) -> ExecutedAction:
+        keys, refusal = _held_keys(action)
+        if refusal is not None:
+            return self._fail(action, refusal, FailureCategory.EXECUTION_ERROR)
         gate, variance = await self._click_preamble(action, "right_click")
         if gate is not None:
             return gate
         try:
-            await asyncio.to_thread(pyautogui.rightClick, action.x, action.y)
+            await asyncio.to_thread(_with_keys_held, keys, pyautogui.rightClick, action.x, action.y)
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
-            return self._ok(action, f"Right-clicked at ({action.x}, {action.y})", after_path).model_copy(update={"visual_variance": variance})
+            return self._ok(action, f"Right-clicked at ({action.x}, {action.y}){_holding(keys)}", after_path).model_copy(update={"visual_variance": variance})
         except Exception as exc:
             return self._fail(action, f"Right-click failed: {exc}", FailureCategory.EXECUTION_ERROR)
 
@@ -1515,18 +1561,21 @@ class DesktopExecutor(Executor):
             return self._fail(action, "scroll requires scroll_amount", FailureCategory.EXECUTION_ERROR)
         if action.x is None or action.y is None:
             return self._fail(action, "scroll requires x, y coordinates", FailureCategory.EXECUTION_TARGET_NOT_FOUND)
+        keys, refusal = _held_keys(action)
+        if refusal is not None:
+            return self._fail(action, refusal, FailureCategory.EXECUTION_ERROR)
         try:
             if action.horizontal:
-                await asyncio.to_thread(_hscroll, action.scroll_amount, action.x, action.y)
+                await asyncio.to_thread(_with_keys_held, keys, _hscroll, action.scroll_amount, action.x, action.y)
                 direction = "right" if action.scroll_amount > 0 else "left"
             else:
-                await asyncio.to_thread(_vscroll, action.scroll_amount, action.x, action.y)
+                await asyncio.to_thread(_with_keys_held, keys, _vscroll, action.scroll_amount, action.x, action.y)
                 direction = "up" if action.scroll_amount > 0 else "down"
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
             return self._ok(
                 action,
-                f"Scrolled {direction} by {abs(action.scroll_amount)} at ({action.x}, {action.y})",
+                f"Scrolled {direction} by {abs(action.scroll_amount)} at ({action.x}, {action.y}){_holding(keys)}",
                 after_path,
             )
         except Exception as exc:

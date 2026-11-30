@@ -11,7 +11,8 @@ import logging
 import os
 import subprocess
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
@@ -59,6 +60,26 @@ _NO_CONSOLE = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
 def _normalize_key_playwright(key: str) -> str:
     return normalize_key(key)
+
+
+@asynccontextmanager
+async def _keys_held(page, action: AgentAction) -> AsyncIterator[None]:
+    """Hold ``action.modifiers`` down around the block (a shift-click, KAN-292) and
+    release them in reverse order even when it raises. Playwright raises for a key it
+    does not know, so an unknown key fails the action instead of clicking plainly."""
+    pressed: list[str] = []
+    try:
+        for key in action.modifiers or []:
+            name = _normalize_key_playwright(key.strip())
+            await page.keyboard.down(name)
+            pressed.append(name)
+        yield
+    finally:
+        for name in reversed(pressed):
+            try:
+                await page.keyboard.up(name)
+            except Exception:  # noqa: BLE001 - release the rest regardless
+                logger.warning("could not release held key %r", name, exc_info=True)
 
 
 @dataclass(slots=True)
@@ -336,7 +357,8 @@ class NativeBrowserExecutor(Executor):
                 point = self._action_point(action)
                 if point is None:
                     return self._fail(action, "click requires x,y coordinates", FailureCategory.EXECUTION_TARGET_NOT_FOUND)
-                await page.mouse.click(*point)
+                async with _keys_held(page, action):
+                    await page.mouse.click(*point)
                 await self._adopt_new_tab_if_opened()
             elif at in {ActionType.DOUBLE_CLICK, ActionType.TRIPLE_CLICK, ActionType.RIGHT_CLICK}:
                 page = await self._current_page()
@@ -346,7 +368,8 @@ class NativeBrowserExecutor(Executor):
                 if at is ActionType.RIGHT_CLICK:
                     return await self._right_click(page, action, point)
                 else:
-                    await page.mouse.click(*point, click_count=2 if at is ActionType.DOUBLE_CLICK else 3)
+                    async with _keys_held(page, action):
+                        await page.mouse.click(*point, click_count=2 if at is ActionType.DOUBLE_CLICK else 3)
             elif at is ActionType.HOVER:
                 page = await self._current_page()
                 point = self._action_point(action)
@@ -410,10 +433,11 @@ class NativeBrowserExecutor(Executor):
                     # The wheel scrolls whatever is under the pointer: a dialog or side
                     # panel the model pointed at, not always the page.
                     await page.mouse.move(action.x, action.y)
-                if action.horizontal:
-                    await page.mouse.wheel(amount, 0)  # positive = right
-                else:
-                    await page.mouse.wheel(0, -amount)  # positive = up
+                async with _keys_held(page, action):
+                    if action.horizontal:
+                        await page.mouse.wheel(amount, 0)  # positive = right
+                    else:
+                        await page.mouse.wheel(0, -amount)  # positive = up
             elif at is ActionType.DRAG:
                 page = await self._current_page()
                 if None in (action.x, action.y, action.x_end, action.y_end):
@@ -559,7 +583,8 @@ class NativeBrowserExecutor(Executor):
         await page.mouse.move(*point)
         await asyncio.sleep(0.15)
         before = await page.screenshot(type="png")
-        await page.mouse.click(*point, button="right")
+        async with _keys_held(page, action):
+            await page.mouse.click(*point, button="right")
         await asyncio.sleep(self._action_delay(ActionType.RIGHT_CLICK))
         after = await page.screenshot(type="png")
         if not _screens_differ(before, after):

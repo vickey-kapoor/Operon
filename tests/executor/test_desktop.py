@@ -533,6 +533,126 @@ async def test_triple_click_clicks_three_times_at_the_point() -> None:
     mock_click.assert_called_once_with(500, 300, clicks=3, interval=0.05)
 
 
+# ── keys held during a click or scroll (KAN-292) ────────────────
+
+
+def _held_key_mocks():
+    """pyautogui mocks that record keyDown, click and keyUp in one call order."""
+    recorder = MagicMock()
+    return recorder, (
+        patch("operon.executor.desktop.pyautogui.keyDown", recorder.keyDown, create=True),
+        patch("operon.executor.desktop.pyautogui.keyUp", recorder.keyUp, create=True),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action_type", "pyautogui_call"),
+    [
+        (ActionType.CLICK, "click"),
+        (ActionType.DOUBLE_CLICK, "doubleClick"),
+        (ActionType.TRIPLE_CLICK, "click"),
+        (ActionType.RIGHT_CLICK, "rightClick"),
+    ],
+)
+async def test_a_click_holds_its_keys_and_releases_them_in_reverse(action_type: ActionType, pyautogui_call: str) -> None:
+    executor = _make_executor()
+    action = AgentAction(action_type=action_type, x=500, y=300, modifiers=["Control", "Shift"])
+    recorder, (down, up) = _held_key_mocks()
+
+    with (
+        down,
+        up,
+        patch(f"operon.executor.desktop.pyautogui.{pyautogui_call}", getattr(recorder, pyautogui_call)),
+        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        patch.object(executor, "_region_has_content", return_value=(True, 100.0)) as servo,
+    ):
+        result = await executor.execute(action)
+
+    assert result.success is True
+    servo.assert_called_once()  # the visual servo still gates the click
+    assert [c[0] for c in recorder.mock_calls] == ["keyDown", "keyDown", pyautogui_call, "keyUp", "keyUp"]
+    assert [c.args[0] for c in recorder.mock_calls if c[0] in ("keyDown", "keyUp")] == ["ctrl", "shift", "shift", "ctrl"]
+    assert "holding ctrl+shift" in result.detail
+
+
+@pytest.mark.asyncio
+async def test_held_keys_are_released_when_the_click_raises() -> None:
+    executor = _make_executor()
+    action = AgentAction(action_type=ActionType.CLICK, x=500, y=300, modifiers=["Shift"])
+    recorder, (down, up) = _held_key_mocks()
+    recorder.click.side_effect = RuntimeError("display gone")
+
+    with (
+        down,
+        up,
+        patch("operon.executor.desktop.pyautogui.click", recorder.click),
+        patch.object(executor, "_region_has_content", return_value=(True, 100.0)),
+    ):
+        result = await executor.execute(action)
+
+    assert result.success is False
+    assert [c[0] for c in recorder.mock_calls] == ["keyDown", "click", "keyUp"]
+
+
+@pytest.mark.asyncio
+async def test_a_key_the_desktop_cannot_press_fails_without_clicking() -> None:
+    executor = _make_executor()
+    action = AgentAction(action_type=ActionType.CLICK, x=500, y=300, modifiers=["hyper"])
+    recorder, (down, up) = _held_key_mocks()
+
+    with (
+        down,
+        up,
+        patch("operon.executor.desktop.pyautogui.KEYBOARD_KEYS", ["shift", "ctrl", "alt", "win"], create=True),
+        patch("operon.executor.desktop.pyautogui.click", recorder.click),
+        patch.object(executor, "_region_has_content", return_value=(True, 100.0)),
+    ):
+        result = await executor.execute(action)
+
+    assert result.success is False
+    assert "'hyper'" in result.detail
+    assert recorder.mock_calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_blank_region_still_stops_a_shift_click_before_any_key_is_held() -> None:
+    executor = _make_executor()
+    action = AgentAction(action_type=ActionType.CLICK, x=500, y=300, modifiers=["Shift"])
+    recorder, (down, up) = _held_key_mocks()
+
+    with (
+        down,
+        up,
+        patch("operon.executor.desktop.pyautogui.click", recorder.click),
+        patch.object(executor, "_region_has_content", return_value=(False, 5.0)),
+    ):
+        result = await executor.execute(action)
+
+    assert result.success is False and "visual servo" in result.detail
+    assert recorder.mock_calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_scroll_holds_its_keys_around_the_wheel() -> None:
+    executor = _make_executor()
+    action = AgentAction(action_type=ActionType.SCROLL, x=1, y=2, scroll_amount=300, modifiers=["Control"])
+    recorder, (down, up) = _held_key_mocks()
+
+    with (
+        down,
+        up,
+        patch("operon.executor.desktop.sys.platform", "linux"),
+        patch("operon.executor.desktop.pyautogui.scroll", recorder.scroll),
+        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+    ):
+        result = await executor.execute(action)
+
+    assert result.success is True
+    assert [c[0] for c in recorder.mock_calls] == ["keyDown", "scroll", "keyUp"]
+    recorder.scroll.assert_called_once_with(3, x=1, y=2)  # still wheel clicks
+
+
 # ── double_click tests ──────────────────────────────────────────
 
 

@@ -46,8 +46,19 @@ def _where(action: AgentAction) -> str:
     return ""
 
 
+def held_keys(action: AgentAction) -> str:
+    """`` holding shift`` (or ``ctrl+shift``...) for an action with keys held down, else ""."""
+    if not action.modifiers:
+        return ""
+    return " holding " + "+".join(key.strip().lower() for key in action.modifiers)
+
+
 def describe_action(action: AgentAction) -> str:
     """A short human-readable phrase for one action."""
+    return _describe_action(action) + held_keys(action)
+
+
+def _describe_action(action: AgentAction) -> str:
     kind = action.action_type
     where = _where(action)
     if kind in _VERBS:

@@ -57,6 +57,58 @@ def test_snippets(action, expected):
     assert pyautogui_snippet(action) == expected
 
 
+def test_a_shift_click_snippet_holds_the_keys_and_releases_them_in_finally():
+    snippet = pyautogui_snippet(AgentAction(action_type=ActionType.CLICK, x=10, y=20, modifiers=["Control", "Shift"]))
+
+    assert snippet.splitlines()[2:] == [
+        "pyautogui.keyDown('ctrl')",
+        "pyautogui.keyDown('shift')",
+        "try:",
+        "    pyautogui.click(10, 20)",
+        "finally:",
+        "    pyautogui.keyUp('shift')",
+        "    pyautogui.keyUp('ctrl')",
+    ]
+
+
+def _run_on_fake_vm(snippet: str, *, fail: bool = False) -> list[str]:
+    calls: list[str] = []
+
+    def record(name):
+        def call(*args, **kwargs):
+            calls.append(f"{name}{args}")
+            if fail and name in ("click", "scroll"):
+                raise RuntimeError("X display gone")
+        return call
+
+    fake = SimpleNamespace(KEYBOARD_KEYS=["ctrl", "shift", "alt", "win"],
+                           **{n: record(n) for n in ("keyDown", "keyUp", "click", "scroll")})
+    try:
+        exec(snippet, {"pyautogui": fake})  # noqa: S102 - our own snippet against a fake pyautogui
+    except (RuntimeError, SystemExit):
+        pass
+    return calls
+
+
+def test_a_ctrl_scroll_snippet_runs_the_wheel_with_ctrl_held():
+    snippet = pyautogui_snippet(
+        AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=-300, modifiers=["Control"]))
+
+    assert _run_on_fake_vm(snippet) == ["keyDown('ctrl',)", "scroll(-3,)", "keyUp('ctrl',)"]
+
+
+def test_a_failed_click_snippet_still_releases_its_keys():
+    snippet = pyautogui_snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["Shift"]))
+
+    assert _run_on_fake_vm(snippet, fail=True) == ["keyDown('shift',)", "click(1, 2)", "keyUp('shift',)"]
+
+
+def test_a_key_the_vm_cannot_press_stops_the_snippet_before_any_click():
+    snippet = pyautogui_snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["hyper"]))
+
+    assert _run_on_fake_vm(snippet) == []
+
+
 def test_type_clicks_clears_and_enters():
     snippet = pyautogui_snippet(AgentAction(
         action_type=ActionType.TYPE, x=3, y=4, text="hi", clear_before_typing=True, press_enter=True))

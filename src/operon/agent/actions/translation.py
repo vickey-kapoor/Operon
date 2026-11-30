@@ -312,13 +312,23 @@ def _claude_key(text: str) -> dict[str, Any]:
     }
 
 
+def _claude_modifiers(text: Any) -> list[str] | None:
+    """Keys a click or scroll call's ``text`` holds down (``"shift"``, ``"ctrl+shift"``),
+    in the executor's names, or None when it holds none. Odd names pass through:
+    the executor fails the action for a key it cannot press (KAN-292)."""
+    parts = [part.strip() for part in str(text or "").split("+") if part.strip()]
+    return [_CLAUDE_KEY_NAMES.get(part.lower(), part) for part in parts] or None
+
+
 def key_action(text: str) -> dict[str, Any]:
     """Action payload for a key or chord such as ``Return``, ``ctrl+s`` or ``Page_Down``
     (xdotool-style names map to the executor's)."""
     return _claude_key(text)
 
 
-# Every call name ``normalize_claude_computer_calls`` translates.
+# Every call name ``normalize_claude_computer_calls`` translates. The click calls and
+# ``scroll`` may carry ``text`` naming keys to hold during the action; it becomes
+# ``modifiers`` on the payload (KAN-292).
 CLAUDE_COMPUTER_CALLS = frozenset({
     "screenshot", "left_click", "double_click", "triple_click", "right_click", "mouse_move",
     "left_click_drag", "type", "key", "scroll", "wait", "navigate", "launch_app",
@@ -388,7 +398,10 @@ def translate_claude_computer_calls(
         if name in {"left_click", "double_click", "triple_click", "right_click"}:
             x, y = point(args["coordinate"]) if args.get("coordinate") else centre()
             action_type = {"left_click": "click"}.get(name, name)
-            actions.append({"action_type": action_type, "x": x, "y": y})
+            clicked: dict[str, Any] = {"action_type": action_type, "x": x, "y": y}
+            if (held := _claude_modifiers(args.get("text"))) is not None:
+                clicked["modifiers"] = held
+            actions.append(clicked)
         elif name == "mouse_move":
             x, y = point(args["coordinate"])
             actions.append({"action_type": "hover", "x": x, "y": y})
@@ -407,7 +420,9 @@ def translate_claude_computer_calls(
             # A triple-click is left as its own action: typing without coordinates
             # replaces exactly the line or paragraph it selected. Merging it into a
             # clearing TYPE would click once and Ctrl+A, wiping the whole field.
-            if previous is not None and previous["action_type"] == "click":
+            # A click with keys held (a shift-click) is its own action too: a TYPE's
+            # focus click is always plain.
+            if previous is not None and previous["action_type"] == "click" and "modifiers" not in previous:
                 # Focus and type in one atomic TYPE rather than a CLICK then a TYPE.
                 actions.pop()
                 typed.update(x=previous["x"], y=previous["y"])
@@ -419,7 +434,10 @@ def translate_claude_computer_calls(
             x, y = point(args["coordinate"]) if args.get("coordinate") else centre()
             direction = str(args.get("scroll_direction", "down")).lower()
             magnitude = max(1, int(args.get("scroll_amount", 3) or 3)) * scroll_step
-            actions.append(_scroll_payload(direction, magnitude, x, y))
+            scrolled = _scroll_payload(direction, magnitude, x, y)
+            if (held := _claude_modifiers(args.get("text"))) is not None:
+                scrolled["modifiers"] = held
+            actions.append(scrolled)
         elif name == "wait":
             seconds = min(float(args.get("duration", 1) or 1), 30.0)
             actions.append({"action_type": "wait", "wait_ms": int(seconds * 1000)})
@@ -450,6 +468,7 @@ def translate_computer_use_action(action_payload: dict[str, Any]) -> AgentAction
             action_type=ActionType.CLICK,
             x=action_payload["x"],
             y=action_payload["y"],
+            modifiers=action_payload.get("modifiers"),
         )
 
     if action_type == "right_click":
@@ -457,6 +476,7 @@ def translate_computer_use_action(action_payload: dict[str, Any]) -> AgentAction
             action_type=ActionType.RIGHT_CLICK,
             x=action_payload["x"],
             y=action_payload["y"],
+            modifiers=action_payload.get("modifiers"),
         )
 
     if action_type == "double_click":
@@ -464,6 +484,7 @@ def translate_computer_use_action(action_payload: dict[str, Any]) -> AgentAction
             action_type=ActionType.DOUBLE_CLICK,
             x=action_payload["x"],
             y=action_payload["y"],
+            modifiers=action_payload.get("modifiers"),
         )
 
     if action_type == "triple_click":
@@ -471,6 +492,7 @@ def translate_computer_use_action(action_payload: dict[str, Any]) -> AgentAction
             action_type=ActionType.TRIPLE_CLICK,
             x=action_payload["x"],
             y=action_payload["y"],
+            modifiers=action_payload.get("modifiers"),
         )
 
     if action_type == "type":
@@ -509,6 +531,7 @@ def translate_computer_use_action(action_payload: dict[str, Any]) -> AgentAction
             y=action_payload["y"],
             scroll_amount=action_payload["scroll_amount"],
             horizontal=action_payload.get("horizontal"),
+            modifiers=action_payload.get("modifiers"),
         )
 
     if action_type == "drag":

@@ -452,6 +452,75 @@ def test_a_click_then_type_becomes_one_atomic_type() -> None:
     }
 
 
+# ── KAN-292: keys held during a click or scroll ──────────────────
+
+
+def _translate(*calls: tuple[str, dict]) -> dict:
+    from operon.agent.actions.translation import translate_claude_computer_calls
+
+    payload, _ = translate_claude_computer_calls(
+        [{"name": name, "input": tool_input} for name, tool_input in calls],
+        scale_x=1, scale_y=1, screen_width=1000, screen_height=1000,
+    )
+    return payload
+
+
+def test_a_shift_left_click_holds_shift() -> None:
+    payload = _translate(("left_click", {"coordinate": [10, 20], "text": "shift"}))
+
+    assert payload == {"action_type": "click", "x": 10, "y": 20, "modifiers": ["Shift"]}
+
+
+def test_a_ctrl_shift_click_holds_both_keys_in_order() -> None:
+    payload = _translate(("left_click", {"coordinate": [10, 20], "text": "ctrl + shift"}))
+
+    assert payload["modifiers"] == ["Control", "Shift"]
+
+
+@pytest.mark.parametrize(
+    ("name", "action_type"),
+    [("double_click", "double_click"), ("triple_click", "triple_click"), ("right_click", "right_click")],
+)
+def test_other_clicks_keep_their_held_keys(name: str, action_type: str) -> None:
+    payload = _translate((name, {"coordinate": [10, 20], "text": "cmd"}))
+
+    assert payload == {"action_type": action_type, "x": 10, "y": 20, "modifiers": ["Meta"]}
+
+
+def test_a_ctrl_scroll_holds_ctrl() -> None:
+    payload = _translate(("scroll", {"coordinate": [10, 20], "scroll_direction": "up", "scroll_amount": 2, "text": "ctrl"}))
+
+    assert payload["action_type"] == "scroll" and payload["modifiers"] == ["Control"]
+    assert payload["scroll_amount"] > 0
+
+
+def test_a_modified_click_is_not_merged_into_the_next_type() -> None:
+    payload = _translate(("left_click", {"coordinate": [10, 20], "text": "shift"}), ("type", {"text": "x"}))
+
+    assert [a["action_type"] for a in payload["actions"]] == ["click", "type"]
+    assert payload["actions"][0]["modifiers"] == ["Shift"]
+    assert "x" not in payload["actions"][1]
+    # A plain click still becomes one atomic TYPE; a blank text holds nothing.
+    plain = _translate(("left_click", {"coordinate": [10, 20], "text": " "}), ("type", {"text": "x"}))
+    assert plain["action_type"] == "type" and (plain["x"], plain["y"]) == (10, 20)
+
+
+def test_held_keys_reach_the_agent_action() -> None:
+    from operon.agent.actions.translation import translate_computer_use_action
+
+    click = translate_computer_use_action(_translate(("left_click", {"coordinate": [10, 20], "text": "shift"})))
+    scroll = translate_computer_use_action(
+        _translate(("scroll", {"coordinate": [10, 20], "scroll_direction": "down", "text": "ctrl"}))
+    )
+    batch = translate_computer_use_action(
+        _translate(("right_click", {"coordinate": [1, 1], "text": "alt"}), ("triple_click", {"coordinate": [2, 2], "text": "shift"}))
+    )
+
+    assert click.action_type is ActionType.CLICK and click.modifiers == ["Shift"]
+    assert scroll.action_type is ActionType.SCROLL and scroll.modifiers == ["Control"]
+    assert [child.modifiers for child in batch.actions or []] == [["Alt"], ["Shift"]]
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [

@@ -35,28 +35,28 @@ tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 chmod 700 "$tmp"
 ( umask 077; printf 'Authorization: Bearer %s\n' "$GH_ADMIN_TOKEN" > "$tmp/headers" )
 
-# One GitHub API call: api METHOD PATH [JSON body]. -f makes an HTTP error a non-zero exit.
+# One GitHub API call: api METHOD PATH [JSON body]. -f makes an HTTP error a non-zero exit, and --max-time 30
+# ends a call that hangs (one stuck request must not use up the wait for the runner).
 api() {
   local method="$1" path="$2" body="${3:-}"
-  local args=(-fsS -X "$method" -H "@$tmp/headers"
+  local args=(-fsS --max-time 30 -X "$method" -H "@$tmp/headers"
               -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
   if [ -n "$body" ]; then args+=(-H "Content-Type: application/json" -d "$body"); fi
   curl "${args[@]}" "https://api.github.com/repos/$GH_REPO/$path"
 }
 
 # Every registered runner, one JSON object per line: GitHub lists at most 100 a page, so read pages until a short one.
-# A failed page fails the whole listing (return 1, with an ::error:: line), so a caller never works from half a list.
-# This runs inside $(...) where set -e is off, so every call's status is checked here by hand. It stops at 100 pages
-# (10000 runners) with a ::warning::.
+# Any failure fails the whole listing (return 1, with an ::error:: line): a failed call, a body with no runner list,
+# or more than 100 pages (10000 runners). A caller therefore never works from half a list.
+# This runs inside $(...) where set -e is off, so every call's status is checked here by hand.
 list_runners() {
   local page=1 out count
   while :; do
     out="$(api GET "actions/runners?per_page=100&page=$page")" || { echo "::error::could not list the runners (page $page)" >&2; return 1; }
-    count="$(printf '%s' "$out" | jq -er '.runners | length')" || { echo "::error::GitHub returned no runner list (page $page)" >&2; return 1; }
-    case "$count" in ("" | *[!0-9]*) echo "::error::GitHub returned no runner list (page $page)" >&2; return 1;; esac
-    printf '%s\n' "$out" | jq -c '.runners[]' || return 1
+    count="$(printf '%s' "$out" | jq -er '.runners | arrays | length')" || { echo "::error::GitHub returned no runner list (page $page)" >&2; return 1; }
+    printf '%s\n' "$out" | jq -c '.runners[]' || { echo "::error::could not read the runner list (page $page)" >&2; return 1; }
     if [ "$count" -lt 100 ]; then return 0; fi
-    if [ "$page" -ge 100 ]; then echo "::warning::stopped reading runners at page $page (10000 runners)" >&2; return 0; fi
+    if [ "$page" -ge 100 ]; then echo "::error::more than 10000 runners: stopped at page $page, the list is not complete" >&2; return 1; fi
     page=$((page + 1))
   done
 }
@@ -67,30 +67,36 @@ delete_runners_where() {
   # A failed listing fails this assignment (pipefail), so `start` stops before it mints anything.
   ids="$(list_runners | jq -r "select($filter) | .id")"
   for id in $ids; do
-    api DELETE "actions/runners/$id" >/dev/null || echo "::warning::could not delete runner $id (busy or already gone)"
+    api DELETE "actions/runners/$id" >/dev/null || echo "::warning::could not delete runner $id (busy or already gone)" >&2
   done
 }
 
 # Wait until the runner named $1 is online, so a runner that never came up fails here (and stop-vm
-# deallocates the VM at once) instead of the bench job queueing for hours.
+# deallocates the VM at once) instead of the bench job queueing for hours. The wait is real elapsed time ($SECONDS),
+# so slow calls cannot make it longer than the limit.
 wait_online() {
-  local label="$1" found waited=0 limit="${RUNNER_ONLINE_TIMEOUT:-300}" step="${RUNNER_POLL_INTERVAL:-10}"
+  local label="$1" found errto=/dev/stderr start="$SECONDS" elapsed sleep_for
+  local limit="${RUNNER_ONLINE_TIMEOUT:-300}" step="${RUNNER_POLL_INTERVAL:-10}"
   while :; do
     # A failed listing counts as "not online yet" for this poll (it costs one request); the timeout still ends the wait.
-    if found="$(list_runners 2>/dev/null | jq -r "select(.name == \"$label\" and .status == \"online\") | .id")"; then
+    # The reason is shown the first time only.
+    if found="$(list_runners 2>"$errto" | jq -r "select(.name == \"$label\" and .status == \"online\") | .id")"; then
       if [ -n "$found" ]; then
         echo "runner $label is online"
         return 0
       fi
     else
-      echo "::warning::could not list the runners; will try again"
+      errto=/dev/null
+      echo "::warning::could not list the runners; will try again" >&2
     fi
-    if [ "$waited" -ge "$limit" ]; then
+    elapsed=$((SECONDS - start))
+    if [ "$elapsed" -ge "$limit" ]; then
       echo "::error::runner $label did not come online within ${limit}s" >&2
       return 1
     fi
-    sleep "$step"
-    waited=$((waited + step))
+    sleep_for="$step"
+    if [ "$sleep_for" -gt $((limit - elapsed)) ]; then sleep_for=$((limit - elapsed)); fi
+    sleep "$sleep_for"
   done
 }
 
@@ -149,9 +155,9 @@ start() {
   config="$(api POST "actions/runners/generate-jitconfig" \
     "$(jq -nc --arg name "$label" '{name: $name, runner_group_id: 1, labels: [$name], work_folder: "_work"}')" \
     | jq -r .encoded_jit_config)"
-  echo "::add-mask::$config"
-  # Base64 only, so it is safe inside single quotes in the script below.
+  # Base64 only, so it is safe inside single quotes in the script below. Only a valid config is masked.
   case "$config" in ("" | null | *[!A-Za-z0-9+/=]*) echo "::error::GitHub did not return a usable JIT config" >&2; exit 1;; esac
+  echo "::add-mask::$config"
 
   # 3. The VM's script is the template with the config and label put in front of it.
   if [ "$os" = linux ]; then

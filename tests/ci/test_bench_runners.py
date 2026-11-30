@@ -100,6 +100,8 @@ case "$method $url" in
   "POST "*generate-jitconfig) touch "{tmp_path}/minted"; echo '{{"runner": {{"id": 3}}, "encoded_jit_config": "'"${{FAKE_CONFIG}}"'"}}';;
   "GET "*actions/runners*)
     page=1; case "$url" in *"&page="*) page="${{url##*&page=}}"; page="${{page%%&*}}";; esac
+    if [ -n "${{FAKE_EMPTY_BODY-}}" ]; then echo '{{}}'; exit 0; fi
+    if [ -n "${{FAKE_ALWAYS_FULL-}}" ]; then jq -nc '{{runners: [range(100) | {{id: ., name: ("x" + tostring), status: "online", labels: []}}]}}'; exit 0; fi
     if [ -e "{tmp_path}/minted" ] && [ -n "${{FAKE_FAIL_AFTER_MINT-}}" ]; then echo "curl: (22) 502" >&2; exit 22; fi
     # FAKE_LIST_FAIL: "all" fails every list call, a number fails only that page (like a 403 or 502 under curl -f).
     if [ "${{FAKE_LIST_FAIL-}}" = all ] || [ "${{FAKE_LIST_FAIL-}}" = "$page" ]; then echo "curl: (22) The requested URL returned error: 502" >&2; exit 22; fi
@@ -194,6 +196,7 @@ def test_start_windows_uses_the_powershell_template(stubs: dict) -> None:
 def test_start_rejects_a_config_that_is_not_plain_base64(stubs: dict, bad: str) -> None:
     result = _run(stubs, "start", "linux", LABEL, "operon-osworld", FAKE_CONFIG=bad)
     assert result.returncode != 0
+    assert "::add-mask::" not in result.stdout  # only a valid config is masked
     assert not stubs["script"].exists()  # nothing reached the VM
     # The cleanup runs before the mint, so it has happened; nothing else is deleted and nothing reached the VM.
     assert _deleted_ids(stubs) == ["1", "4", "5"]
@@ -241,7 +244,9 @@ def test_start_stops_before_minting_when_the_runner_list_fails(stubs: dict, fail
     filler = [{"id": 100 + i, "name": f"filler-{i}", "status": "online", "labels": [{"name": f"filler-{i}"}]} for i in range(100)]
     runners["runners"] = filler + runners["runners"]
     path.write_text(json.dumps(runners))
-    result = _run(stubs, "start", "linux", LABEL, "operon-osworld", FAKE_LIST_FAIL=fail)
+    # The short wait limits make an old script (which ignores the failed list and waits for the runner) fail in seconds.
+    result = _run(stubs, "start", "linux", LABEL, "operon-osworld", FAKE_LIST_FAIL=fail,
+                  RUNNER_ONLINE_TIMEOUT="1", RUNNER_POLL_INTERVAL="1")
     assert result.returncode != 0
     assert "could not list the runners" in result.stderr
     api = _api_calls(stubs)
@@ -253,12 +258,37 @@ def test_start_stops_before_minting_when_the_runner_list_fails(stubs: dict, fail
 
 
 @needs_bash
+def test_start_fails_before_minting_when_the_answer_has_no_runner_list(stubs: dict) -> None:
+    # A 200 answer such as {} (no "runners") is not an empty list: it fails, it does not skip the cleanup.
+    result = _run(stubs, "start", "linux", LABEL, "operon-osworld", FAKE_EMPTY_BODY="1",
+                  RUNNER_ONLINE_TIMEOUT="1", RUNNER_POLL_INTERVAL="1")
+    assert result.returncode != 0
+    assert "::error::GitHub returned no runner list (page 1)" in result.stderr
+    assert not any("generate-jitconfig" in call for call in _api_calls(stubs))
+    assert len(_get_calls(stubs)) == 1
+
+
+@needs_bash
+def test_start_fails_instead_of_working_from_a_partial_list_at_the_page_cap(stubs: dict) -> None:
+    # Every page is full: after 100 pages the list is not complete, so start stops before it deletes or mints anything.
+    result = _run(stubs, "start", "linux", LABEL, "operon-osworld", FAKE_ALWAYS_FULL="1",
+                  RUNNER_ONLINE_TIMEOUT="1", RUNNER_POLL_INTERVAL="1")
+    assert result.returncode != 0
+    assert "::error::more than 10000 runners" in result.stderr
+    assert len(_get_calls(stubs)) == 100
+    assert _deleted_ids(stubs) == []
+    assert not any("generate-jitconfig" in call for call in _api_calls(stubs))
+
+
+@needs_bash
 def test_wait_online_costs_one_request_per_poll_when_the_list_fails(stubs: dict) -> None:
     # The cleanup lists fine; after the mint every list call fails: one request per poll, not 100, and the wait ends at the timeout.
     result = _run(stubs, "start", "linux", LABEL, "operon-osworld", FAKE_FAIL_AFTER_MINT="1",
                   RUNNER_ONLINE_TIMEOUT="3", RUNNER_POLL_INTERVAL="1")
     assert result.returncode != 0
     assert "did not come online" in result.stderr
+    assert "could not list the runners (page 1)" in result.stderr  # the reason is shown (the first time)
+    assert result.stderr.count("could not list the runners (page 1)") == 1
     api = _api_calls(stubs)
     mint = next(i for i, call in enumerate(api) if "generate-jitconfig" in call)
     polls = [call for call in api[mint + 1:] if call.startswith("GET")]

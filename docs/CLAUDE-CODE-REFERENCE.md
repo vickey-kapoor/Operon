@@ -6,7 +6,7 @@ repo `C:\Users\vicke\GitHub\Operon`). Work moved here from the claude.ai project
 architecture, invariants and the Opus/Haiku/Sonnet dev workflow; this file adds the
 standing rules, infrastructure and open items that live outside the code.
 
-Last updated: 2026-11-30. Contains no secrets: keys live in GitHub secrets (the model keys in the `paid-runs` environment),
+Last updated: 2026-11-30. Contains no secrets: keys live in GitHub secrets (the model keys and the runner token in the `paid-runs` environment),
 `~/.operon` and Vickey's local `.env`.
 
 ## Standing rules (Vickey)
@@ -27,7 +27,7 @@ Last updated: 2026-11-30. Contains no secrets: keys live in GitHub secrets (the 
   change `.github/`. The benchmark VM runners are one-job (JIT) runners minted per run, so nothing
   stays registered for such a workflow to use (KAN-195). One-time steps before the first run after
   KAN-195 (otherwise `start-vm` fails):
-  1. `paid-runs` environment secret `RUNNER_ADMIN_TOKEN`: a fine-grained token for this repo only, Administration read and write. The next run's start tries to remove a leftover runner.
+  1. `paid-runs` environment secret `RUNNER_ADMIN_TOKEN`: a fine-grained token for this repo only, Administration read and write. The next run's start tries to remove a one-job runner whose job never started.
   2. Add `Microsoft.Compute/virtualMachines/runCommand/action` to the Azure role "Operon bench VM
      operator" (`az role definition update`, see `docs/azure-desktop-runner.md`).
   3. Delete the old persistent runners in Settings > Actions > Runners.
@@ -139,7 +139,7 @@ Last updated: 2026-11-30. Contains no secrets: keys live in GitHub secrets (the 
 | Paid batches | Started by hand with `cells` (Actions > Run Operon on test tasks (paid) > Run workflow). The nightly queue (`evals/nightly-queue.txt`) was removed 2026-11-18; it stays in git history. Older batch log: project file `bench-queue/queue.md`. |
 | OSWorld | `osworld-bench.yml` "Run OSWorld test tasks (own VM)": started by hand or as a batch cell (always the default branch), runs on the Google Cloud VM `operon-osworld` (KAN-224), report artifact `osworld-report` (imported to the dashboard by `dashboard-data.yml`, KAN-287). |
 | Azure Windows VM | `operon-desktop` (westus2, resource group `operon-bench`), no workflow uses it now (it was the one-job desktop bench runner, KAN-195); logged in via OIDC. Clean snapshot `operon-desktop-clean` (manual restore point; `az snapshot create` needs `-l westus2`). |
-| Google Cloud | Project `propane-cubist-479515-c5`, VM `operon-osworld` (us-central1-a, n2-standard-4, made by Terraform in `infra/gcp`, see `infra/gcp/README.md`): the OSWorld runner (a one-job runner minted per run, label `operon-osworld-<run>-<attempt>-<random>`, delivered through the metadata key `operon-jit-script`; needs the `paid-runs` environment secret `RUNNER_ADMIN_TOKEN` (only start-vm reads it; the next run's start tries to remove a leftover runner) and repo variables `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_SERVICE_ACCOUNT`; KAN-195, KAN-224). The workflow signs in with OIDC as `operon-osworld-ci`. |
+| Google Cloud | Project `propane-cubist-479515-c5`, VM `operon-osworld` (us-central1-a, n2-standard-4, made by Terraform in `infra/gcp`, see `infra/gcp/README.md`): the OSWorld runner (a one-job runner minted per run, label `operon-osworld-<run>-<attempt>-<random>`, delivered through the metadata key `operon-jit-script`; needs the `paid-runs` environment secret `RUNNER_ADMIN_TOKEN` (only start-vm reads it; the next run's start tries to remove a one-job runner whose job never started) and repo variables `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_SERVICE_ACCOUNT`; KAN-195, KAN-224). The workflow signs in with OIDC as `operon-osworld-ci`. |
 | Azure Linux VM | `operon-linux` was deleted; the OSWorld runner moved to Google Cloud (KAN-224). `operon cloud open` still points at it (separate story). |
 | Deallocate after runs | `az vm deallocate -g operon-bench -n operon-desktop`; the OSWorld VM: `gcloud compute instances stop operon-osworld --zone us-central1-a --project propane-cubist-479515-c5`. Workflows stop their VMs on their own; check by hand after manual work. |
 | az login | Needs `--tenant bae81514-1670-44ef-9e7a-c41552f64f59` (MFA). AVG antivirus HTTPS scanning breaks az certificates on Vickey's PC (workaround: temporary cert file). |

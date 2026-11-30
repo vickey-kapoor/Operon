@@ -188,7 +188,7 @@ def test_osworld_dry_run_never_signs_in_or_starts_the_vm() -> None:
     assert _triggers(wf)["workflow_dispatch"]["inputs"]["dry_run"]["default"] == "false"
     jobs = wf["jobs"]
     steps = jobs["start-vm"]["steps"]
-    assert steps[0]["name"] == "Check the keys and the runner token" and "if" not in steps[0]  # runs in a dry run too
+    assert steps[0]["name"] == "Check the keys (and the runner token outside a dry run)" and "if" not in steps[0]  # runs in a dry run too
     for step in steps[1:-1]:
         assert "inputs.dry_run != 'true'" in step["if"], step.get("name") or step.get("uses")
     assert steps[-1]["if"] == "inputs.dry_run == 'true'"

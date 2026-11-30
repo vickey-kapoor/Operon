@@ -24,7 +24,7 @@ the key off the metadata again (a failed removal fails the job), and `stop-vm` c
 carries a random suffix, so cells of one batch do not clash and it cannot be guessed from the public run id. No
 lasting runner stays registered, so another workflow, such as an approved fork PR's, has no standing runner to
 target on the VM. A runner whose job never started stays registered, offline and unusable, until the next run's
-`start-vm` tries to remove it (best effort: a failed delete only warns). The logic is `scripts/bench-runners/jit-runner.sh` (`start` with `VM_CLOUD=gcp`; `remove` is kept for removing a runner by hand, no workflow calls it)
+`start-vm` tries to remove it (a failed delete only warns, but a failed listing of the runners fails `start-vm`, after the VM is up; `stop-vm` then stops it). The logic is `scripts/bench-runners/jit-runner.sh` (`start` with `VM_CLOUD=gcp`; `remove` is kept for removing a runner by hand, no workflow calls it)
 and `scripts/bench-runners/vm-linux.sh` (runs on the VM; it hands the config to the runner in the
 `ACTIONS_RUNNER_INPUT_JITCONFIG` variable, never on its command line).
 
@@ -99,8 +99,8 @@ merge, then step 7.
 3. Untick "Allow administrators to bypass configured protection rules".
 4. Leave "Prevent self-review" off: agents start runs as her account, so it would lock her out.
 5. Deployment branches and tags: Selected branches and tags, `main` only.
-6. Add `GEMINI_API_KEY`, `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` as environment secrets.
-7. After the merge, delete the three repo secrets: while they exist, any job without the environment can read them.
+6. Add `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `RUNNER_ADMIN_TOKEN` as environment secrets.
+7. After the merge, delete the four repo secrets: while they exist, any job without the environment can read them.
 8. Check the gate at $0 with `gate-dryrun.yml` ("Approve gate check"). No model call, no machine start, no checkout.
    Only Vickey adds the label and starts the real check; agents do not.
    - Before the merge: create both test environments first, then add the label (if a job names an environment that
@@ -135,6 +135,8 @@ merge, then step 7.
    - The `benchmark.yml` and `/bench` paths.
    - OSWorld's second Approve (`bench`) and the Google sign-in: a dry run stops before them.
    - The Anthropic and OpenAI keys inside `paid-runs` (a dry run uses the default model).
+   - The runner token: a dry run skips its check (only a real run shows `RUNNER_ADMIN_TOKEN` is in `paid-runs`), and the
+     job outside the environment checks the model keys only, so nothing proves the `RUNNER_ADMIN_TOKEN` repo secret is gone.
    - That an agent's token could not approve through the API: the no-approve rule covers that.
    - That `RUNNER_ADMIN_TOKEN` (a `paid-runs` environment secret with Administration write) cannot change the `paid-runs` settings: only the
      no-change rule covers that.

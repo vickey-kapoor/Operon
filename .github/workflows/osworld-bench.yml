@@ -6,9 +6,9 @@
 # operon-osworld (KAN-224, made by infra/gcp), run `python -m evals.osworld` on it (a self-hosted runner; setup is in
 # docs/osworld-runner.md), upload the report, stop the VM. The runner is a one-job (JIT) runner
 # minted by start-vm under a label unique to this run (KAN-195), so no lasting runner stands on the VM for another job.
-# (A runner whose job never started stays registered, offline and unusable, until the next run's start-vm tries to remove it.)
-# The bench job's timeout is sized to the
-# tasks chosen (`python -m evals.osworld --job-minutes`, computed in start-vm: 30 min + 35 min a task), not a flat number.
+# (A runner whose job never started stays registered, offline and unusable, until the next run's start-vm tries to
+# remove it.) The bench job's timeout is sized to the tasks chosen (`python -m evals.osworld --job-minutes`,
+# computed in start-vm: 30 min + 35 min a task), not a flat number.
 #
 # Needs the secret RUNNER_ADMIN_TOKEN of the `paid-runs` environment (fine-grained token, this repo only, Administration
 # read+write: it mints and deletes runners; only start-vm reads it, so it waits for Vickey's Approve like the model keys; KAN-289)
@@ -47,7 +47,7 @@ on:
         default: "off"
         options: ["off", "on"]
       dry_run:
-        description: "Check the keys and stop: no VM start, no model call (KAN-282 gate check)"
+        description: "Check the model keys (not the runner token) and stop: no VM start, no model call (KAN-282 gate check)"
         type: choice
         default: "false"
         options: ["false", "true"]
@@ -111,7 +111,7 @@ jobs:
       # An empty key or runner token fails here, before the VM starts and bills. The keys are in this step's env only, and a
       # provider's key is there only when the run uses that provider's model (the same gating as the bench job). The
       # token is not in this step: it gets only a true or false.
-      - name: Check the keys and the runner token
+      - name: Check the keys (and the runner token outside a dry run)
         env:
           # Only whether the token is set, never its value: the runner step below is the one that reads it.
           RUNNER_ADMIN_TOKEN_SET: ${{ secrets.RUNNER_ADMIN_TOKEN != '' }}
@@ -169,7 +169,9 @@ jobs:
       - name: Start the VM
         if: inputs.dry_run != 'true'
         run: gcloud compute instances start "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT"
-      # Mint a runner that takes exactly this run's bench job and hand it to the VM through its metadata; first remove this VM's offline leftover runners, then mint the new one.
+      # First remove the old lasting runner and this VM's offline leftover runners (a failed delete only warns, a
+      # failed listing fails this step), then mint a runner that takes exactly this run's bench job, hand it to the VM
+      # through its metadata, and wait until it is online.
       - name: Start a one-job runner on the VM
         if: inputs.dry_run != 'true'
         # The token is on this step only (the first step gets only whether it is set), not on the checkout and sign-in actions.
@@ -188,7 +190,7 @@ jobs:
       - name: "Dry run: keys checked, nothing started"
         if: inputs.dry_run == 'true'
         run: |
-          echo "Dry run: the model keys are present in the paid-runs environment; the VM was not started and no model was called." >> "$GITHUB_STEP_SUMMARY"
+          echo "Dry run: the model keys are present in the paid-runs environment (the runner token is not checked in a dry run); the VM was not started and no model was called." >> "$GITHUB_STEP_SUMMARY"
 
   bench:
     name: Run the OSWorld tasks
@@ -320,7 +322,8 @@ jobs:
             || echo "::warning::could not clear the runner script from the VM's metadata"
       # No step removes the one-job runner here: that needs RUNNER_ADMIN_TOKEN, which only start-vm (paid-runs) may read, and
       # this job must not wait for a second Approve while the VM bills. A runner whose bench job never started is offline
-      # (the VM is stopped) and the next run's start-vm tries to remove it (jit-runner.sh start, best effort, KAN-289).
+      # (the VM is stopped) and the next run's start-vm tries to remove it (jit-runner.sh start, KAN-289: a failed delete only warns, but a failed listing fails
+      # start-vm after the VM is up, and stop-vm then stops it).
 
   # Keeps the run videos for good: workflow artifacts expire after 14 days, a prerelease does not.
   # It only downloads files and uploads them to a release; it never checks out or runs benchmarked code.

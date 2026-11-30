@@ -180,7 +180,7 @@ def test_start_vm_checks_the_runner_token_before_the_vm_starts_without_putting_i
     # KAN-289: a missing token must fail before the sign-in and the VM start (the VM bills), not at the runner step.
     steps = _workflows()["osworld-bench.yml"]["jobs"]["start-vm"]["steps"]
     check = steps[0]
-    assert check["name"] == "Check the keys and the runner token"
+    assert check["name"] == "Check the keys (and the runner token outside a dry run)"
     # Only whether it is set reaches the step, never the value; a dry run (gate-dryrun.yml passes no token) skips it.
     assert check["env"]["RUNNER_ADMIN_TOKEN_SET"] == "${{ secrets.RUNNER_ADMIN_TOKEN != '' }}"
     assert check["env"]["DRY_RUN"] == "${{ inputs.dry_run }}"
@@ -220,11 +220,21 @@ def test_the_first_step_of_start_vm_runs_as_bash_and_checks_the_token_only_outsi
         assert "::error::Missing from the paid-runs environment: RUNNER_ADMIN_TOKEN." in result.stdout
     else:
         assert "Missing" not in result.stdout
-    # A missing model key still fails, and is named together with the token.
-    both = subprocess.run(
-        ["bash", "-e", "-c", steps[0]["run"]], env={**env, "GEMINI_API_KEY": "", "DRY_RUN": "false", "RUNNER_ADMIN_TOKEN_SET": "false"},
-        capture_output=True, text=True, check=False,
-    )
+
+
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="needs a Linux bash (KAN-195)")
+def test_the_first_step_of_start_vm_names_a_missing_model_key_together_with_the_token() -> None:
+    steps = _workflows()["osworld-bench.yml"]["jobs"]["start-vm"]["steps"]
+    env = {
+        "PATH": os.environ["PATH"],
+        "GEMINI_API_KEY": "",
+        "ANTHROPIC_API_KEY": "",
+        "OPENAI_API_KEY": "",
+        "MODEL": "",
+        "RUNNER_ADMIN_TOKEN_SET": "false",
+        "DRY_RUN": "false",
+    }
+    both = subprocess.run(["bash", "-e", "-c", steps[0]["run"]], env=env, capture_output=True, text=True, check=False)
     assert both.returncode == 1
     assert "Missing from the paid-runs environment: GEMINI_API_KEY RUNNER_ADMIN_TOKEN." in both.stdout
 

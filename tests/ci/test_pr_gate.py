@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import base64
 import importlib.util
 import json
@@ -1667,17 +1668,16 @@ def test_every_required_check_is_a_job_name_in_a_workflow() -> None:
     assert "paths" not in ci[True]["pull_request"]
 
 
-def _evals_modules() -> dict[str, Path]:
-    def mod(p: Path) -> str:
-        parts = list(p.relative_to(ROOT).with_suffix("").parts)
-        return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
-
-    return {mod(p): p for p in (ROOT / "evals").rglob("*.py")}
+# How a non-eval file can name an eval module in text. One definition, shared by the text scan and the module walk.
+_EVALS_DOTTED_RE = re.compile(r"evals(?:\.\w+)*")  # evals.x, python -m evals.x, importlib.import_module("evals.x")
+_EVALS_PATH_RE = re.compile(r"evals[/\\](\w+)\.py")  # evals/x.py and evals\x.py
+_EVALS_FROM_RE = re.compile(r"from\s+(evals(?:\.\w+)*)\s+import\s+\(?([\w\s,]+)")  # from evals import a, b
+_EVALS_BARE_M_RE = re.compile(r"-m\s+evals(?![\w.])")  # a bare `python -m evals` runs __main__
+_GATE_PATH = "scripts/pr_gate.py"
+_GATE_FREE_LITERAL_RE = re.compile(r"^EVALS_FREE\b.*?^\)", re.MULTILINE | re.DOTALL)
 
 
 def _ast_evals_imports(text: str) -> set[str]:
-    import ast
-
     out: set[str] = set()
     for node in ast.walk(ast.parse(text)):
         if isinstance(node, ast.Import):
@@ -1688,27 +1688,44 @@ def _ast_evals_imports(text: str) -> set[str]:
     return out
 
 
-def _text_seeds(rel: str, text: str) -> list[str]:
-    """Eval modules a non-eval file names in text: `evals.x`, `evals/x.py` and a bare `-m evals` (which runs __main__).
+def _text_refs(text: str, *, bare_m: bool = True) -> list[str]:
+    """Eval modules named in text: dotted names, evals/x.py or evals\\x.py paths, from-imports, a bare `-m evals`.
 
-    The gate's own file (exactly scripts/pr_gate.py) is not text-scanned, because it names the free modules; its
-    imports are still read by `_ast_evals_imports`. A same-named file in a subfolder is scanned.
+    Inside an eval module a bare `python -m evals` is prose in a docstring, not a run, so the module walk passes
+    ``bare_m=False``.
     """
-    if rel == "scripts/pr_gate.py":
-        return []
-    seeds = re.findall(r"evals(?:\.\w+)*", text) + [f"evals.{m}" for m in re.findall(r"evals/(\w+)\.py", text)]
-    if re.search(r"-m\s+evals(?![\w.])", text):
-        seeds.append("evals.__main__")
-    return seeds
+    refs = _EVALS_DOTTED_RE.findall(text) + [f"evals.{m}" for m in _EVALS_PATH_RE.findall(text)]
+    for base, names in _EVALS_FROM_RE.findall(text):
+        refs += [f"{base}.{n}" for n in re.split(r"[\s,]+", names) if n.isidentifier() and n != "as"]
+    if bare_m and _EVALS_BARE_M_RE.search(text):
+        refs.append("evals.__main__")
+    return refs
+
+
+def _text_seeds(rel: str, text: str) -> list[str]:
+    """Eval modules a non-eval file names in text (see `_text_refs`).
+
+    The gate's own file (exactly scripts/pr_gate.py) is scanned with its EVALS_FREE literal removed, because that
+    literal names the free modules; everything else in it counts, so an importlib or `-m evals.x` use is caught. A
+    same-named file in a subfolder is scanned whole.
+    """
+    if rel == _GATE_PATH:
+        text = _GATE_FREE_LITERAL_RE.sub("", text)
+    return _text_refs(text)
+
+
+def _evals_modules() -> dict[str, Path]:
+    def mod(p: Path) -> str:
+        parts = list(p.relative_to(ROOT).with_suffix("").parts)
+        return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+
+    return {mod(p): p for p in (ROOT / "evals").rglob("*.py")}
 
 
 def _evals_refs(name: str, path: Path) -> set[str]:
-    import ast
-
     pkg = name if path.name == "__init__.py" else name.rpartition(".")[0]
     text = path.read_text(encoding="utf-8")
-    out: set[str] = set(re.findall(r"evals(?:\.\w+)+", text))
-    out |= {f"evals.{m}" for m in re.findall(r"evals/(\w+)\.py", text)}
+    out: set[str] = set(_text_refs(text, bare_m=False))
     for node in ast.walk(ast.parse(text)):
         if isinstance(node, ast.Import):
             out |= {a.name for a in node.names}
@@ -1724,20 +1741,22 @@ def _evals_refs(name: str, path: Path) -> set[str]:
 
 def _paid_eval_closure() -> set[str]:
     """Every evals module a paid entry point can import: each eval file outside EVALS_FREE, plus the evals modules
-    named in the other entry points. Those are the non-offline workflows, .github/actions, scripts/ (the gate's own
-    text is skipped, its imports are not), evals/*.ps1, docker/ and infra/. Importing a module also imports its
-    parent packages.
+    named in the other entry points. Those are the non-offline workflows, .github/actions, scripts/, evals/*.ps1,
+    docker/ and infra/ (every file under 1 MB, whatever its extension; the gate's own EVALS_FREE literal is removed
+    from its text, its imports are always read). Importing a module also imports its parent packages.
     """
     mods = _evals_modules()
     free = {Path(p).with_suffix("").as_posix().replace("/", ".") for p in gate.EVALS_FREE}
     stack = [m for m in mods if m not in free]
     sources = [wf for wf in (ROOT / ".github" / "workflows").glob("*.yml") if wf.name not in OFFLINE_WORKFLOWS]
     sources += [p for p in (ROOT / ".github" / "actions").rglob("*") if p.is_file()]
-    script_suffixes = (".py", ".sh", ".ps1", ".yml", ".yaml", "")
-    sources += [p for p in (ROOT / "scripts").rglob("*") if p.is_file() and p.suffix in script_suffixes]
-    sources += [p for p in (ROOT / "evals").glob("*.ps1")]
-    for folder in ("docker", "infra"):
-        sources += [p for p in (ROOT / folder).rglob("*") if p.is_file() and p.stat().st_size < 1_000_000]
+    sources += list((ROOT / "evals").glob("*.ps1"))
+    for folder in ("scripts", "docker", "infra"):
+        sources += [
+            p
+            for p in (ROOT / folder).rglob("*")
+            if p.is_file() and "__pycache__" not in p.parts and p.stat().st_size < 1_000_000
+        ]
     for src in sources:
         text = src.read_text(encoding="utf-8", errors="ignore")
         stack += _text_seeds(src.relative_to(ROOT).as_posix(), text)
@@ -1755,18 +1774,39 @@ def _paid_eval_closure() -> set[str]:
     return seen
 
 
-def test_the_gate_file_is_skipped_by_exact_path_only() -> None:
-    text = "python -m evals.osworld; see evals/harness.py"
-    assert _text_seeds("scripts/pr_gate.py", text) == []
-    assert "evals.osworld" in _text_seeds("scripts/sub/pr_gate.py", text)
-    assert "evals.harness" in _text_seeds("scripts/other.py", text)
-    assert _text_seeds("scripts/x.sh", "python -m evals") == ["evals", "evals.__main__"]
-    # the gate's imports are still read
-    assert _ast_evals_imports("import evals.osworld\nfrom evals import harness\nimport os\n") == {
-        "evals.osworld",
-        "evals",
-        "evals.harness",
-    }
+def test_the_gate_file_is_scanned_without_its_free_list() -> None:
+    gate_text = (ROOT / _GATE_PATH).read_text(encoding="utf-8")
+    assert _text_seeds(_GATE_PATH, gate_text) == _text_seeds(_GATE_PATH, gate_text + "\n")
+    assert "evals.harness" not in _text_seeds(_GATE_PATH, gate_text)  # the free list is removed
+    assert "evals.harness" in _text_refs(gate_text)  # ...and would be seen without that removal
+    text = 'importlib.import_module("evals.harness"); subprocess.run(["python", "-m", "evals.osworld"])'
+    assert {"evals.harness", "evals.osworld"} <= set(_text_seeds(_GATE_PATH, text))
+    assert "evals.harness" in _text_seeds(_GATE_PATH, '__import__("evals.harness")')
+
+
+def test_a_same_named_file_in_a_subfolder_is_scanned_whole() -> None:
+    free_literal = 'EVALS_FREE = (\n    "evals/harness.py",\n)\n'
+    assert "evals.harness" not in _text_seeds(_GATE_PATH, free_literal)
+    assert "evals.harness" in _text_seeds("scripts/sub/pr_gate.py", free_literal)
+    assert "evals.harness" in _text_seeds("scripts/other.py", "see evals/harness.py")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("python -m evals.osworld", {"evals.osworld"}),
+        ("python -m evals", {"evals.__main__"}),
+        ("from evals import harness", {"evals.harness"}),
+        ("from evals import harness, scenarios as s", {"evals.harness", "evals.scenarios"}),
+        ("from evals.osworld import run", {"evals.osworld.run"}),
+        ("from evals import (\n    harness,\n    replay,\n)", {"evals.harness", "evals.replay"}),
+        ("copy evals/harness.py x", {"evals.harness"}),
+        ("copy evals\\harness.py x", {"evals.harness"}),
+        ('importlib.import_module("evals.judge_check")', {"evals.judge_check"}),
+    ],
+)
+def test_text_refs_see_from_imports_windows_paths_and_string_imports(text: str, expected: set[str]) -> None:
+    assert expected <= set(_text_refs(text)), text
 
 
 def test_no_free_eval_module_can_be_imported_by_a_paid_entry_point() -> None:

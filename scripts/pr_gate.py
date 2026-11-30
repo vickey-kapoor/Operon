@@ -169,8 +169,9 @@ _AGENT_WORD_RE = re.compile(r"\w+")
 _AGENT_ODD_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 
 # Offline eval modules and helper scripts that cannot start or fund a paid run: an edit is risky, not needs-vickey.
-# A module is free only when no paid entry point can import it (tests/ci/test_pr_gate.py computes the import closure of
-# every eval file outside this list and of every workflow, script and action, and fails if a member is in it).
+# A module is free only when no paid entry point can import it. tests/ci/test_pr_gate.py computes the import closure
+# of every eval file outside this list and of what the non-offline workflows, .github/actions, scripts/,
+# evals/*.ps1, docker/ and infra/ name (every file under 1 MB), and fails if a member is in it.
 # Every other path under evals/ (live_* runners, osworld, grounding, bench_batch, judge_check, dashboard, leaderboard/,
 # seasons, CLAUDE.md, *.ps1) and everything else under scripts/ waits.
 EVALS_FREE: tuple[str, ...] = (

@@ -6,7 +6,7 @@
 # The repo is public, so a lasting self-hosted runner could be handed any approved fork-PR workflow
 # that asks for its label. Instead nothing lasting stays registered: each paid run mints a JIT runner
 # under a label unique to that run (with a random suffix), which takes exactly one job and is deleted
-# by GitHub when the job ends. A runner whose job never started stays registered, offline, until the next OSWorld `cleanup`.
+# by GitHub when the job ends. A runner whose job never started stays registered, offline: an OSWorld one until the next run's `cleanup operon-osworld`, any other until `remove <label>` is run by hand.
 #
 #   bash jit-runner.sh cleanup <static-label>
 #       run this BEFORE `start` (and before the VM is started: it proves the token can list and register runners).

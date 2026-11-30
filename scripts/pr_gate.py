@@ -205,7 +205,9 @@ _YAML_COMPLEX_KEY_RE = re.compile(r"^\s*(?:-\s+)*\?")
 _YAML_TAG_RE = re.compile(r"(?:^\s*(?:-\s+)*|[:\-\[{,?]\s*)!")  # "!" where a node starts: "!=" in a plain scalar is not
 _EXPRESSION_RE = re.compile(r"\$\{\{.*?\}\}")
 _BLOCK_HEADER_RE = re.compile(r"(?:^|[:\-])\s+[|>][-+0-9]*\s*(?:#.*)?$")
-_TOP_PERMISSIONS_RE = re.compile(r"^permissions:", re.MULTILINE)
+_PERMISSIONS_LINE_RE = re.compile(r"permissions:(.*)")
+_PERMISSION_ENTRY_RE = re.compile(r"  [\w-]+: (?:read|none|write)\s*")
+_PERMISSION_INLINE_RE = re.compile(r"\s*(?:read-all|\{\s*(?:[\w-]+:\s*(?:read|none|write)\s*(?:,\s*)?)*\})\s*")
 
 # Offline eval modules and helper scripts that cannot start or fund a paid run: an edit is risky, not needs-vickey.
 # A module is free only when no paid entry point can import it (tests/ci/test_pr_gate.py computes the import closure of
@@ -413,12 +415,73 @@ def skill_file_is_safe(text: str, path: str) -> bool:
     )
 
 
+def _quotes_unclosed(line: str) -> bool:
+    """Whether a quoted string opens on this line and does not close on it (a trailing `` #`` comment is not scanned).
+
+    A quote opens only at the start of a token (after a character that is not a letter, digit or underscore), so an
+    apostrophe inside a word is plain text. ``''`` inside single quotes is an escape. Backslashes never reach here.
+    """
+    quote = ""
+    prev = " "
+    i = 0
+    while i < len(line):
+        c = line[i]
+        if quote:
+            if c == quote:
+                if quote == "'" and line[i + 1 : i + 2] == "'":
+                    i += 1
+                else:
+                    quote = ""
+        elif c in "\"'" and not (prev.isalnum() or prev == "_"):
+            quote = c
+        elif c == "#" and prev in " \t":
+            break
+        prev = c
+        i += 1
+    return bool(quote)
+
+
+def _permissions_ok(text: str) -> bool:
+    """Whether every column-0 ``permissions:`` is a real block and there is at least one.
+
+    Either an inline ``read-all`` / ``{}`` / ``{key: read|none|write}`` mapping, or lines indented two spaces of the
+    form ``key: read|none|write`` (a blank line or an unindented line ends it). The ``write`` rule limits what may be
+    written.
+    """
+    lines = text.split("\n")
+    found = False
+    for i, line in enumerate(lines):
+        m = _PERMISSIONS_LINE_RE.fullmatch(re.sub(r"\s+#.*$", "", line)) if line.startswith("permissions:") else None
+        if line.startswith("permissions") and m is None:
+            return False
+        if m is None:
+            continue
+        found = True
+        if m.group(1).strip():
+            if not _PERMISSION_INLINE_RE.fullmatch(m.group(1)):
+                return False
+            continue
+        entries = 0
+        for nxt in lines[i + 1 :]:
+            if not nxt.strip() or not nxt.startswith(" "):
+                break
+            if nxt.lstrip().startswith("#"):
+                continue
+            if not _PERMISSION_ENTRY_RE.fullmatch(nxt):
+                return False
+            entries += 1
+        if not entries:
+            return False
+    return found
+
+
 def _yaml_tricks(text: str) -> bool:
     """Whether the YAML outside block scalars and full-line comments can hide a word from a regex (fail closed).
 
     A line that ends in a block-scalar header (``|`` or ``>`` with indicators, then maybe a comment) starts a block
     scalar; the lines after it that are blank or indented deeper than its key belong to it and are not checked here.
-    A header after a quote is not trusted (it may sit inside a quoted string), so it starts no block.
+    A header after a quote or a ``#`` is not trusted (it may sit inside a string or a comment), so it starts no block.
+    A quoted string that does not close on its own line is refused (a multi-line string could hide a fake line).
     """
     block_indent: int | None = None
     for line in text.split("\n"):
@@ -430,12 +493,12 @@ def _yaml_tricks(text: str) -> bool:
             block_indent = None
         if body.startswith("#"):
             continue
-        if "\\" in line or _YAML_ANCHOR_RE.search(line) or _YAML_COMPLEX_KEY_RE.match(line):
+        if "\\" in line or _YAML_ANCHOR_RE.search(line) or _YAML_COMPLEX_KEY_RE.match(line) or _quotes_unclosed(line):
             return True
         if _YAML_TAG_RE.search(_EXPRESSION_RE.sub("E", line)):
             return True
         header = _BLOCK_HEADER_RE.search(line)
-        if header and not any(q in line[: header.start() + 1] for q in "\"'"):
+        if header and not any(q in line[: header.start() + 1] for q in "\"'#"):
             key = re.match(r"(?:-\s+)*", body)
             block_indent = indent + (key.end() if key else 0)
     return False
@@ -448,12 +511,12 @@ def workflow_is_free(text: str) -> bool:
     ``environment``, ``id-token``, ``write-all``, ``self-hosted``, ``gh workflow``, a local ``uses: ./`` or any
     ``.github/workflows/`` reference, the triggers ``workflow_run``, ``pull_request_target``, ``issue_comment``,
     ``workflow_call`` and ``repository_dispatch``, the word ``write`` anywhere but ``issues: write`` and
-    ``security-events: write``, and a missing top-level ``permissions:``. Outside block scalars and full-line comments
+    ``security-events: write``, and a missing or malformed top-level ``permissions:`` block. A quoted string that does not close on its line is not free. Outside block scalars and full-line comments
     also not free: any backslash, anchor, alias, tag (``!`` where a value starts, outside a ``${{ }}`` expression) or complex key. Case-insensitive, because GitHub expressions are.
     """
     if len(text.encode("utf-8", "surrogatepass")) > WORKFLOW_FILE_MAX_BYTES or _has_odd_chars(text):
         return False
-    if _WORKFLOW_BAD_RE.search(text) or _yaml_tricks(text) or not _TOP_PERMISSIONS_RE.search(text):
+    if _WORKFLOW_BAD_RE.search(text) or _yaml_tricks(text) or not _permissions_ok(text):
         return False
     if any("write" in ln.casefold() and not _WRITE_OK_RE.fullmatch(ln) for ln in text.split("\n")):
         return False

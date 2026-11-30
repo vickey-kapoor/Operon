@@ -226,7 +226,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
     too), except an edit (not an added, removed or renamed file) to `ci.yml`, `red-test.yml` or `security.yml` whose text at the
     head is read and passes a strict check (those edits are `risky`). The gate refuses it, and sends it to Vickey, if it uses
     a secret other than `secrets.GITHUB_TOKEN`, an `environment`, `id-token`, any `write` except `issues: write` and
-    `security-events: write`, a backslash, anchor, alias, tag or complex key outside a block scalar or comment, a missing top-level `permissions:`, `self-hosted`,
+    `security-events: write`, a backslash, anchor, alias, tag, complex key or quoted string that does not close on its line, outside a block scalar or comment, a top-level `permissions:` that is missing or is not a plain block of `key: read|none|write` lines (or `read-all` or an inline mapping), `self-hosted`,
     `gh workflow`, `dispatches`, a local or reusable workflow, or the triggers `workflow_run`, `pull_request_target`,
     `issue_comment`, `workflow_call` or `repository_dispatch`. A Fable 5.2 reviewer of any workflow edit also checks that
     it cannot close the `auto-work-paused` issue, post or fake check runs, or weaken the required checks, which no regex sees; any `.claude/` folder at any depth or file in it other than a plain agent definition `.claude/agents/<name>.md`

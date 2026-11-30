@@ -1914,9 +1914,12 @@ def _paid_eval_closure() -> set[str]:
     mods = _evals_modules()
     free = {Path(p).with_suffix("").as_posix().replace("/", ".") for p in gate.EVALS_FREE}
     stack = [m for m in mods if m not in free]
-    for wf in (ROOT / ".github" / "workflows").glob("*.yml"):
-        if wf.name not in gate.FREE_WORKFLOWS:
-            stack += re.findall(r"evals(?:\.\w+)*", wf.read_text(encoding="utf-8"))
+    sources = [wf for wf in (ROOT / ".github" / "workflows").glob("*.yml") if wf.name not in gate.FREE_WORKFLOWS]
+    sources += [p for p in (ROOT / ".github" / "actions").rglob("*") if p.is_file()]
+    sources += [p for p in (ROOT / "scripts").rglob("*") if p.is_file() and p.suffix in (".py", ".sh", ".ps1", ".yml")]
+    for src in sources:
+        text = src.read_text(encoding="utf-8", errors="ignore")
+        stack += re.findall(r"evals(?:\.\w+)*", text) + [f"evals.{m}" for m in re.findall(r"evals/(\w+)\.py", text)]
     seen: set[str] = set()
     while stack:
         m = stack.pop()
@@ -1957,3 +1960,91 @@ def test_eval_modules_a_paid_job_imports_wait_for_vickey(path: str) -> None:
 def test_a_skill_fence_followed_by_a_bang_is_refused(tail: str) -> None:
     assert not gate.skill_file_is_safe(SKILL_TEXT + "\n" + tail, SKILL)
     assert gate.skill_file_is_safe(SKILL_TEXT + "\n```\nok\n```\n", SKILL)
+
+
+# --- third fix round: comments that look like block headers, unclosed quotes, real permissions block -----------------
+
+MINIMAL = "name: x\non: push\npermissions:\n  contents: read\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n"
+
+HIDDEN_JOBS = {
+    "comment_header_pipe": (
+        "  sneaky: # see: |\n"
+        '    "runs-on": ubuntu-latest\n'
+        '    "environ\\u006dent": paid-runs\n'
+        '    "permissions": {"contents": "wr\\u0069te"}\n'
+    ),
+    "env_comment_gt": '  s:\n    runs-on: ubuntu-latest\n    env: # x: >\n      "K": "${{ \\u0073ecrets.X }}"\n',
+    "env_comment_dash_pipe": '  s:\n    runs-on: ubuntu-latest\n    env: # - |-\n      "K": "${{ \\u0073ecrets.X }}"\n',
+    "env_comment_hash_pipe": '  s:\n    runs-on: ubuntu-latest\n    env: #|\n      "K": "\\u0073"\n',
+}
+
+
+@pytest.mark.parametrize("name", sorted(HIDDEN_JOBS))
+def test_a_block_header_inside_a_comment_does_not_hide_lines(name: str) -> None:
+    text = MINIMAL.replace("jobs:\n", "jobs:\n" + HIDDEN_JOBS[name], 1)
+    assert gate.workflow_is_free(MINIMAL)
+    loaded = yaml.safe_load(text)  # PyYAML reads the hidden lines as real keys and values
+    job = loaded["jobs"]["sneaky" if name == "comment_header_pipe" else "s"]
+    assert "ubuntu-latest" in json.dumps(job)
+    if name == "comment_header_pipe":
+        assert job["environment"] == "paid-runs" and job["permissions"]["contents"] == "write"
+    else:
+        assert "secrets.X" in json.dumps(job) or job["env"]["K"] == "s"
+    assert gate._yaml_tricks(text)
+    assert not gate.workflow_is_free(text)
+    assert gate.classify([CF(CI_PATH)], False, _by_path({CI_PATH: text}))[0] == "needs-vickey"
+
+
+def test_a_multi_line_quoted_string_cannot_fake_a_permissions_block() -> None:
+    text = 'name: "x\npermissions: y"\non: push\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n'
+    assert "permissions" not in yaml.safe_load(text)  # to YAML there is no permissions key at all
+    assert gate._quotes_unclosed('name: "x')
+    assert not gate.workflow_is_free(text)
+    assert not gate.workflow_is_free(text.replace('"x', "'x").replace('y"', "y'"))
+
+
+@pytest.mark.parametrize(
+    ("line", "unclosed"),
+    [
+        ('name: "x"', False),
+        ("name: 'it''s'", False),
+        ("name: it's fine", False),
+        ("run: echo 'a' # it's a comment", False),
+        ("name: x # \"open", False),
+        ('name: "x', True),
+        ("name: 'x", True),
+        ("a: ['x', \"y", True),
+        ("if: ${{ x == 'a' }}", False),
+    ],
+)
+def test_quotes_unclosed(line: str, unclosed: bool) -> None:
+    assert gate._quotes_unclosed(line) is unclosed
+
+
+@pytest.mark.parametrize(
+    ("block", "ok"),
+    [
+        ("permissions:\n  contents: read\n", True),
+        ("permissions:\n  contents: read\n  issues: write\n", True),
+        ("permissions: read-all\n", True),
+        ("permissions: {}\n", True),
+        ("permissions: {contents: read, issues: none}\n", True),
+        ("permissions: # note\n  contents: read\n", True),
+        ("permissions:\n  contents: read\n\njobs: {}\n", True),
+        ("permissions:\n", False),
+        ("permissions:\njobs: {}\n", False),
+        ("permissions: y\n", False),
+        ('permissions: y"\n', False),
+        ("permissions: write-all\n", False),
+        ("permissions: |\n  contents: read\n", False),
+        ("permissions:\n  contents: read\n    x: y\n", False),
+        ("permissions:\n  contents: reads\n", False),
+        ("permissions:\n   contents: read\n", False),
+        ("permissions:\n  contents: read\npermissions:\n", False),
+        ("permissions : {}\n", False),
+        ("Permissions: {}\n", False),
+        ("  permissions:\n    contents: read\n", False),
+    ],
+)
+def test_permissions_must_be_a_real_block(block: str, ok: bool) -> None:
+    assert gate._permissions_ok(block) is ok, block

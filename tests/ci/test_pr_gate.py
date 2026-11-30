@@ -1791,7 +1791,8 @@ def _source_text(path: Path) -> str:
 def _entry_point_sources(root: Path = ROOT) -> list[Path]:
     """The files scanned for references to eval modules, besides the eval modules themselves.
 
-    The non-offline workflows, .github/actions, evals/*.ps1, scripts/, docker/, infra/ and every file under src/.
+    The non-offline workflows, .github/actions, evals/*.ps1, and every file under scripts/, docker/, infra/ and src/
+    except __pycache__.
     """
     sources = [wf for wf in _workflow_files(root) if wf.name not in OFFLINE_WORKFLOWS]
     sources += [p for p in (root / ".github" / "actions").rglob("*") if p.is_file()]

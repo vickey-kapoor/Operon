@@ -114,6 +114,9 @@ class _BrowserSession:
     video_dir: Path | None = None
     browser_pid: int | None = None
     owns_context: bool = True   # False for CDP mode — context is the shared default, only page is ours
+    # True from a ctrl/OS-key click until the next action starts: a popup event in that window is a
+    # background tab and is never adopted, whether it fires during the click or after it returns.
+    background_click: bool = False
 
 
 class NativeBrowserExecutor(Executor):
@@ -354,6 +357,7 @@ class NativeBrowserExecutor(Executor):
         if action.action_type is ActionType.BATCH:
             return await self._execute_batch(action)
         at = action.action_type
+        self._set_background_click(False)
         secret_values: tuple[str, ...] = ()
         background_tab = False
         try:
@@ -382,7 +386,8 @@ class NativeBrowserExecutor(Executor):
                 if point is None:
                     return self._fail(action, "click requires x,y coordinates", FailureCategory.EXECUTION_TARGET_NOT_FOUND)
                 pages_before = self._open_pages()
-                async with _keys_held(page, action):
+                async with _keys_held(page, action):  # refuses a bad held key before the flag is read
+                    self._set_background_click(_opens_background_tab(action))
                     await page.mouse.click(*point)
                 if _opens_background_tab(action):
                     # ctrl/win-click on a link opens a background tab: stay on this page.
@@ -657,6 +662,11 @@ class NativeBrowserExecutor(Executor):
             ActionType.SELECT: 0.2,
         }
         return delays.get(action_type, self._post_action_delay)
+
+    def _set_background_click(self, value: bool) -> None:
+        session = self._sessions.get(self._current_run_id) if self._current_run_id is not None else None
+        if session is not None:
+            session.background_click = value
 
     async def _background_tab_opened(self) -> bool:
         """True when the session's context holds a page other than the one the model is on."""
@@ -1221,6 +1231,8 @@ class NativeBrowserExecutor(Executor):
             # Follow the event as well, including popups opened by a popup.
             self._attach_page_listeners(popup, run_id, opener=page)
             session = self._sessions.get(run_id)
+            if session is not None and getattr(session, "background_click", False):
+                return  # a ctrl/OS-key click opened it: a background tab, the view stays
             if session is not None and session.page is page:
                 session.page = popup
                 self._follow_in_live_view_soon(run_id, popup)

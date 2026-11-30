@@ -408,3 +408,84 @@ async def test_a_plain_click_adopts_the_tab_it_opened_not_an_older_background_ta
     await executor.execute(_click_action())
 
     assert executor._sessions["b1"].page is opened
+
+
+class _EmittingPage:
+    """A fake page that records its listeners, so a test can emit the popup event."""
+
+    def __init__(self, name):
+        self.name = name
+        self.listeners = {}
+        self.mouse = MagicMock(click=AsyncMock())
+        self.keyboard = MagicMock(down=AsyncMock(), up=AsyncMock())
+        self.url = "https://example.test/"
+
+    def on(self, event, handler):
+        self.listeners.setdefault(event, []).append(handler)
+
+    def emit(self, event, *args):
+        for handler in self.listeners.get(event, []):
+            handler(*args)
+
+    async def wait_for_load_state(self, *_a, **_k):
+        return None
+
+
+def _wired(executor):
+    first, tab = _EmittingPage("first"), _EmittingPage("tab")
+    executor._sessions["b1"] = _session(first)
+    executor.set_current_run_id("b1")
+    executor._attach_page_listeners(first, "b1")
+    executor._follow_in_live_view_soon = MagicMock()
+    executor._current_page = AsyncMock(return_value=first)
+    executor._capture_after = AsyncMock(return_value=None)
+    return first, tab
+
+
+@pytest.mark.asyncio
+async def test_a_popup_event_during_a_ctrl_click_is_not_adopted(executor):
+    first, tab = _wired(executor)
+
+    async def click(*_a, **_k):
+        executor._sessions["b1"].context.pages = [first, tab]
+        first.emit("popup", tab)
+
+    first.mouse.click = AsyncMock(side_effect=click)
+    result = await executor.execute(_click_action(modifiers=["ctrl"]))
+
+    assert executor._sessions["b1"].page is first
+    assert "background tab was opened" in (result.detail or "")
+
+
+@pytest.mark.asyncio
+async def test_a_popup_event_after_a_ctrl_click_returns_is_not_adopted(executor):
+    first, tab = _wired(executor)
+    await executor.execute(_click_action(modifiers=["ctrl"]))
+    executor._sessions["b1"].context.pages = [first, tab]
+    first.emit("popup", tab)  # late: the click has already returned
+
+    assert executor._sessions["b1"].page is first
+
+
+@pytest.mark.asyncio
+async def test_a_popup_event_from_a_plain_click_is_adopted(executor):
+    first, tab = _wired(executor)
+
+    async def click(*_a, **_k):
+        executor._sessions["b1"].context.pages = [first, tab]
+        first.emit("popup", tab)
+
+    first.mouse.click = AsyncMock(side_effect=click)
+    await executor.execute(_click_action())
+
+    assert executor._sessions["b1"].page is tab
+
+
+@pytest.mark.asyncio
+async def test_a_popup_after_the_next_action_starts_is_adopted_again(executor):
+    first, tab = _wired(executor)
+    await executor.execute(_click_action(modifiers=["ctrl"]))
+    await executor.execute(_click_action())  # a plain click clears the background-click window
+    first.emit("popup", tab)
+
+    assert executor._sessions["b1"].page is tab

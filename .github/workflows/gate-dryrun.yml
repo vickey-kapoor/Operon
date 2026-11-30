@@ -192,14 +192,15 @@ jobs:
       limit: "1"
       dry_run: "true"
       publish_videos: "false"
-    # No RUNNER_ADMIN_TOKEN: start-vm's first step checks that it is set only outside a dry run, and the runner step that reads
-    # it is skipped in a dry run, so a dry run needs no token.
+    # No RUNNER_ADMIN_TOKEN: start-vm's first step checks that it is set only outside a dry run, and the cleanup and
+    # runner steps that read it are skipped in a dry run, so a dry run needs no token.
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
 
-  # Asserts no model key reaches a job outside the paid-runs environment, which shows the repo secrets are deleted.
+  # Asserts no model key reaches a job outside the paid-runs environment, and the runner token is not set there
+  # (it asks only true or false, never the value), which shows the repo secrets are deleted.
   real-no-env:
     name: No environment (model keys empty)
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.target == 'real' && github.ref == 'refs/heads/main' }}
@@ -211,11 +212,13 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          RUNNER_ADMIN_TOKEN_SET: ${{ secrets.RUNNER_ADMIN_TOKEN != '' }}
         run: |
           bad=""
           if [ -n "$GEMINI_API_KEY" ]; then bad="$bad GEMINI_API_KEY"; echo "GEMINI_API_KEY: non-empty"; else echo "GEMINI_API_KEY: empty"; fi
           if [ -n "$ANTHROPIC_API_KEY" ]; then bad="$bad ANTHROPIC_API_KEY"; echo "ANTHROPIC_API_KEY: non-empty"; else echo "ANTHROPIC_API_KEY: empty"; fi
           if [ -n "$OPENAI_API_KEY" ]; then bad="$bad OPENAI_API_KEY"; echo "OPENAI_API_KEY: non-empty"; else echo "OPENAI_API_KEY: empty"; fi
+          if [ "$RUNNER_ADMIN_TOKEN_SET" = "true" ]; then bad="$bad RUNNER_ADMIN_TOKEN"; echo "RUNNER_ADMIN_TOKEN: set"; else echo "RUNNER_ADMIN_TOKEN: not set"; fi
           if [ -n "$bad" ]; then
             echo "::error::These still reach a job without the paid-runs environment, delete the repo secrets:$bad"; exit 1
           fi

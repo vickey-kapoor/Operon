@@ -136,18 +136,22 @@ def test_real_mode_runs_only_on_main_and_passes_keys_by_name() -> None:
     assert grounding["secrets"] == {"GEMINI_API_KEY": "${{ secrets.GEMINI_API_KEY }}"}
     assert osworld["uses"] == "./.github/workflows/osworld-bench.yml"
     assert osworld["with"]["dry_run"] == "true" and osworld["with"]["limit"] == "1"
-    assert set(osworld["secrets"]) == set(MODEL_KEYS)  # the runner token is only used by a step a dry run skips
+    assert set(osworld["secrets"]) == set(MODEL_KEYS)  # a dry run passes no token: the steps that use it are skipped (see gate-dryrun.yml)
     assert all(v == f"${{{{ secrets.{k} }}}}" for k, v in osworld["secrets"].items())
     batch = _wf("benchmark.yml")["jobs"]["batch-osworld"]
     assert osworld["permissions"] == batch["permissions"]  # what the called workflow's jobs ask for
-    # Only the model-key check lives outside the environment: all three keys, failing when any is non-empty,
-    # printing only the names.
+    # Only the secret check lives outside the environment: all three model keys, failing when any is non-empty, and
+    # whether the runner token is set (only true or false, never the value), failing when it is; it prints only names.
     no_env = jobs["real-no-env"]
     assert "environment" not in no_env and "uses" not in no_env
     assert len(no_env["steps"]) == 1
-    assert no_env["steps"][0]["env"] == {key: f"${{{{ secrets.{key} }}}}" for key in MODEL_KEYS}
+    assert no_env["steps"][0]["env"] == {
+        **{key: f"${{{{ secrets.{key} }}}}" for key in MODEL_KEYS},
+        "RUNNER_ADMIN_TOKEN_SET": "${{ secrets.RUNNER_ADMIN_TOKEN != '' }}",
+    }
     run = no_env["steps"][0]["run"]
     assert all(f'[ -n "${key}" ]' in run for key in MODEL_KEYS)
+    assert '[ "$RUNNER_ADMIN_TOKEN_SET" = "true" ]' in run
     assert 'echo "$' not in run and "echo $" not in run  # never echoes a value
     assert "exit 1" in run
     assert set(jobs["real-report"]["needs"]) == set(REAL_JOBS)

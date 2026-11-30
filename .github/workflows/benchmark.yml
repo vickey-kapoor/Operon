@@ -233,9 +233,9 @@ jobs:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      # Only the osworld cell: the called OSWorld job that starts the VM mints a one-job runner on the VM with it (KAN-195). Passed by name
-      # (a called job gets an empty secret otherwise); the value comes from the paid-runs environment of that job (KAN-289).
-      # The benchmarked code never gets it.
+      # Only the osworld cell: the called OSWorld job that starts the VM cleans up and mints a one-job runner on the
+      # VM with it (KAN-195). Passed by name (a called job gets an empty secret otherwise); the value comes from the
+      # paid-runs environment of that job (KAN-289). The benchmarked code never gets it.
       RUNNER_ADMIN_TOKEN: ${{ secrets.RUNNER_ADMIN_TOKEN }}
 
   grounding:

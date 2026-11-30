@@ -97,6 +97,8 @@ while [ $# -gt 0 ]; do
 done
 echo "$method $url $body" >> "{calls}.api"
 case "$method $url" in
+  "DELETE "*)
+    if [ -n "${{FAKE_DELETE_FAIL-}}" ]; then echo "curl: (22) 422" >&2; exit 22; fi;;
   "POST "*generate-jitconfig) touch "{tmp_path}/minted"; echo '{{"runner": {{"id": 3}}, "encoded_jit_config": "'"${{FAKE_CONFIG}}"'"}}';;
   "GET "*actions/runners*)
     page=1; case "$url" in *"&page="*) page="${{url##*&page=}}"; page="${{page%%&*}}";; esac
@@ -156,7 +158,7 @@ def _deleted_ids(stubs: dict) -> list[str]:
 
 
 @needs_bash
-def test_start_linux_mints_retires_the_old_runner_and_delivers_the_config(stubs: dict) -> None:
+def test_start_linux_mints_and_delivers_the_config_without_any_cleanup(stubs: dict) -> None:
     result = _run(stubs, "start", "linux", LABEL, "operon-osworld")
     assert result.returncode == 0, result.stderr
     assert TOKEN not in result.stdout + result.stderr
@@ -166,8 +168,8 @@ def test_start_linux_mints_retires_the_old_runner_and_delivers_the_config(stubs:
     mint = next(call for call in _api_calls(stubs) if "generate-jitconfig" in call)
     body = json.loads(mint.split(" ", 2)[2])
     assert body == {"name": LABEL, "runner_group_id": 1, "labels": [LABEL], "work_folder": "_work"}
-    # The runner with the old static label and the offline "<static>-*" leftovers are deleted (see the next tests).
-    assert _deleted_ids(stubs) == ["1", "4", "5"]
+    # `start` deletes nothing and lists nothing but the wait's polls: the cleanup is its own subcommand (KAN-289).
+    assert _deleted_ids(stubs) == []
 
     script = stubs["script"].read_text()
     assert script.startswith(f"JIT_CONFIG='{CONFIG}'\nRUNNER_LABEL='{LABEL}'\n")
@@ -198,108 +200,126 @@ def test_start_rejects_a_config_that_is_not_plain_base64(stubs: dict, bad: str) 
     assert result.returncode != 0
     assert "::add-mask::" not in result.stdout  # only a valid config is masked
     assert not stubs["script"].exists()  # nothing reached the VM
-    # The cleanup runs before the mint, so it has happened; nothing else is deleted and nothing reached the VM.
-    assert _deleted_ids(stubs) == ["1", "4", "5"]
+    assert _deleted_ids(stubs) == []
     assert TOKEN not in result.stdout + result.stderr
-
-
-@needs_bash
-def test_start_deletes_offline_leftovers_of_this_vm_before_it_mints_the_new_runner(stubs: dict) -> None:
-    # KAN-289: stop-vm no longer removes a runner whose job never started, so the next start does it.
-    # Not the online one (6), the busy one (7), another prefix (8, 9: "operon-osworldx-" is not "operon-osworld-"),
-    # and not the runner of this run (3, online).
-    result = _run(stubs, "start", "linux", LABEL, "operon-osworld")
-    assert result.returncode == 0, result.stderr
-    assert _deleted_ids(stubs) == ["1", "4", "5"]
-    api = _api_calls(stubs)
-    mint = next(i for i, call in enumerate(api) if "generate-jitconfig" in call)
-    last_delete = max(i for i, call in enumerate(api) if call.startswith("DELETE"))
-    assert last_delete < mint  # the new runner is registered offline at once and must not be deleted as a leftover
-
-
-@needs_bash
-def test_start_reads_every_page_of_runners(stubs: dict) -> None:
-    # KAN-289: GitHub lists 100 runners a page; the leftovers and this run's own runner are on page 2.
-    path = stubs["calls"].parent / "runners.json"
-    runners = json.loads(path.read_text())
-    filler = [{"id": 100 + i, "name": f"filler-{i}", "status": "online", "labels": [{"name": f"filler-{i}"}]} for i in range(100)]
-    runners["runners"] = filler + runners["runners"]
-    path.write_text(json.dumps(runners))
-    result = _run(stubs, "start", "linux", LABEL, "operon-osworld", RUNNER_ONLINE_TIMEOUT="2", RUNNER_POLL_INTERVAL="1")
-    assert result.returncode == 0, result.stderr  # wait_online found the runner on page 2 too
-    assert _deleted_ids(stubs) == ["1", "4", "5"]
-    assert any("page=2" in call for call in Path(f"{stubs['calls']}.api").read_text().splitlines())
 
 
 def _get_calls(stubs: dict) -> list[str]:
     return [call for call in _api_calls(stubs) if call.startswith("GET")]
 
 
-@needs_bash
-@pytest.mark.parametrize("fail", ["all", "2"])
-def test_start_stops_before_minting_when_the_runner_list_fails(stubs: dict, fail: str) -> None:
-    # KAN-289: list_runners runs inside $(...), where set -e is off; a failed page used to look like an empty list.
+def _minted(stubs: dict) -> bool:
+    return any("generate-jitconfig" in call for call in _api_calls(stubs))
+
+
+def _more_runners(stubs: dict, count: int = 100) -> None:
+    """Put `count` online filler runners in front of the list, so the real ones move to page 2."""
     path = stubs["calls"].parent / "runners.json"
     runners = json.loads(path.read_text())
-    filler = [{"id": 100 + i, "name": f"filler-{i}", "status": "online", "labels": [{"name": f"filler-{i}"}]} for i in range(100)]
+    filler = [{"id": 100 + i, "name": f"filler-{i}", "status": "online", "labels": [{"name": f"filler-{i}"}]} for i in range(count)]
     runners["runners"] = filler + runners["runners"]
     path.write_text(json.dumps(runners))
-    # The short wait limits make an old script (which ignores the failed list and waits for the runner) fail in seconds.
-    result = _run(stubs, "start", "linux", LABEL, "operon-osworld", FAKE_LIST_FAIL=fail,
-                  RUNNER_ONLINE_TIMEOUT="1", RUNNER_POLL_INTERVAL="1")
+
+
+@needs_bash
+def test_cleanup_deletes_the_old_lasting_runner_and_the_offline_leftovers_of_this_vm_with_one_listing(stubs: dict) -> None:
+    # KAN-289: the next run removes a runner whose job never started. Deleted: the lasting runner (1) and the offline,
+    # not busy "operon-osworld-*" leftovers (4, 5). Not the online one (6), the busy one (7), another prefix (8, and 9:
+    # "operon-osworldx-" is not "operon-osworld-"), nor the online runner of the run itself (3).
+    result = _run(stubs, "cleanup", "operon-osworld")
+    assert result.returncode == 0, result.stderr
+    assert _deleted_ids(stubs) == ["1", "4", "5"]
+    assert len(_get_calls(stubs)) == 1  # the runners are listed once and the list is filtered twice
+    assert not _minted(stubs)
+    assert TOKEN not in result.stdout + result.stderr
+
+
+@needs_bash
+def test_cleanup_for_another_static_label_leaves_this_vms_leftovers_alone(stubs: dict) -> None:
+    result = _run(stubs, "cleanup", "operon-desktop")
+    assert result.returncode == 0, result.stderr
+    assert _deleted_ids(stubs) == ["8"]
+
+
+@needs_bash
+def test_cleanup_warns_and_goes_on_when_a_delete_fails(stubs: dict) -> None:
+    result = _run(stubs, "cleanup", "operon-osworld", FAKE_DELETE_FAIL="1")
+    assert result.returncode == 0, result.stderr
+    assert "could not delete runner 4" in result.stderr
+    assert _deleted_ids(stubs) == ["1", "4", "5"]  # every delete was tried
+
+
+@needs_bash
+def test_cleanup_and_start_read_every_page_of_runners(stubs: dict) -> None:
+    # KAN-289: GitHub lists 100 runners a page; the leftovers and this run's own runner are on page 2.
+    _more_runners(stubs)
+    cleaned = _run(stubs, "cleanup", "operon-osworld")
+    assert cleaned.returncode == 0, cleaned.stderr
+    assert _deleted_ids(stubs) == ["1", "4", "5"]
+    assert any("page=2" in call for call in _get_calls(stubs))
+    started = _run(stubs, "start", "linux", LABEL, "operon-osworld", RUNNER_ONLINE_TIMEOUT="2", RUNNER_POLL_INTERVAL="1")
+    assert started.returncode == 0, started.stderr  # wait_online found the runner on page 2 too
+
+
+@needs_bash
+@pytest.mark.parametrize("fail", ["all", "2"])
+def test_cleanup_fails_when_the_runner_list_fails(stubs: dict, fail: str) -> None:
+    # A first paging version of this script ran list_runners inside $(...), where set -e is off, so a failed page looked
+    # like an empty list and the cleanup was skipped (main has no paging: it mints first and fails loudly at its cleanup).
+    # Now a failed page fails the cleanup, so the workflow stops before the VM starts, and nothing is deleted.
+    _more_runners(stubs)
+    result = _run(stubs, "cleanup", "operon-osworld", FAKE_LIST_FAIL=fail)
     assert result.returncode != 0
     assert "could not list the runners" in result.stderr
-    api = _api_calls(stubs)
-    assert not any("generate-jitconfig" in call for call in api)  # nothing was minted
-    assert _deleted_ids(stubs) == []  # and nothing was deleted from half a list
-    assert not stubs["script"].exists()
+    assert _deleted_ids(stubs) == []  # nothing deleted from half a list
+    assert not _minted(stubs)
     # One call on the first failing page, not a run to page 100: "all" fails page 1, "2" fails the second page.
     assert len(_get_calls(stubs)) == (1 if fail == "all" else 2)
 
 
 @needs_bash
-def test_start_fails_before_minting_when_the_answer_has_no_runner_list(stubs: dict) -> None:
+def test_cleanup_fails_when_the_answer_has_no_runner_list(stubs: dict) -> None:
     # A 200 answer such as {} (no "runners") is not an empty list: it fails, it does not skip the cleanup.
-    result = _run(stubs, "start", "linux", LABEL, "operon-osworld", FAKE_EMPTY_BODY="1",
-                  RUNNER_ONLINE_TIMEOUT="1", RUNNER_POLL_INTERVAL="1")
+    result = _run(stubs, "cleanup", "operon-osworld", FAKE_EMPTY_BODY="1")
     assert result.returncode != 0
     assert "::error::GitHub returned no runner list (page 1)" in result.stderr
-    assert not any("generate-jitconfig" in call for call in _api_calls(stubs))
+    assert _deleted_ids(stubs) == []
     assert len(_get_calls(stubs)) == 1
 
 
 @needs_bash
-def test_start_fails_instead_of_working_from_a_partial_list_at_the_page_cap(stubs: dict) -> None:
-    # Every page is full: after 100 pages the list is not complete, so start stops before it deletes or mints anything.
-    result = _run(stubs, "start", "linux", LABEL, "operon-osworld", FAKE_ALWAYS_FULL="1",
-                  RUNNER_ONLINE_TIMEOUT="1", RUNNER_POLL_INTERVAL="1")
+def test_cleanup_fails_instead_of_working_from_a_partial_list_at_the_page_cap(stubs: dict) -> None:
+    # Every page is full: after 100 pages the list may not be complete, so cleanup stops before it deletes anything.
+    result = _run(stubs, "cleanup", "operon-osworld", FAKE_ALWAYS_FULL="1")
     assert result.returncode != 0
-    assert "::error::more than 10000 runners" in result.stderr
+    assert "::error::10000 or more runners" in result.stderr
     assert len(_get_calls(stubs)) == 100
     assert _deleted_ids(stubs) == []
-    assert not any("generate-jitconfig" in call for call in _api_calls(stubs))
+
+
+@needs_bash
+def test_cleanup_needs_one_valid_label(stubs: dict) -> None:
+    assert _run(stubs, "cleanup").returncode == 2
+    assert _run(stubs, "cleanup", "Bad Label").returncode != 0
+    assert _api_calls(stubs) == []
 
 
 @needs_bash
 def test_wait_online_costs_one_request_per_poll_when_the_list_fails(stubs: dict) -> None:
-    # The cleanup lists fine; after the mint every list call fails: one request per poll, not 100, and the wait ends at the timeout.
+    # Every list call fails after the mint: one request per poll, not 100, and the wait ends at the timeout.
     result = _run(stubs, "start", "linux", LABEL, "operon-osworld", FAKE_FAIL_AFTER_MINT="1",
                   RUNNER_ONLINE_TIMEOUT="3", RUNNER_POLL_INTERVAL="1")
     assert result.returncode != 0
     assert "did not come online" in result.stderr
-    assert "could not list the runners (page 1)" in result.stderr  # the reason is shown (the first time)
+    assert "listings failed" in result.stderr
+    # The reason and the warning are shown once, not at every poll.
     assert result.stderr.count("could not list the runners (page 1)") == 1
+    assert result.stderr.count("could not list the runners; will try again") == 1
     api = _api_calls(stubs)
     mint = next(i for i, call in enumerate(api) if "generate-jitconfig" in call)
     polls = [call for call in api[mint + 1:] if call.startswith("GET")]
-    assert 3 <= len(polls) <= 5  # one failed request per poll (4 polls for a 3 s limit), never a page loop
-
-
-@needs_bash
-def test_start_for_another_static_label_leaves_this_vms_leftovers_alone(stubs: dict) -> None:
-    result = _run(stubs, "start", "windows", LABEL, "operon-desktop")
-    assert result.returncode == 0, result.stderr
-    assert _deleted_ids(stubs) == ["8"]
+    # Measured: 4 polls (t = 0, 1, 2, 3 s) on every run. The bound is 3 times that and far below the 100 of a page loop.
+    assert 3 <= len(polls) <= 12
 
 
 @needs_bash
@@ -416,9 +436,9 @@ def test_workflows_run_the_script_through_bash() -> None:
             if "bench-runners/jit-runner.sh" in code and not line.lstrip().startswith("#"):
                 calls += 1
                 assert "bash scripts/bench-runners/jit-runner.sh" in line, f"{path.name}: {line.strip()}"
-    # osworld-bench.yml: start only. stop-vm no longer removes a leftover runner (it must not read the paid-runs
-    # RUNNER_ADMIN_TOKEN, KAN-289); the next start does. live-desktop-bench.yml had two more, removed in KAN-287.
-    assert calls == 1
+    # osworld-bench.yml: cleanup and start. stop-vm no longer removes a leftover runner (it must not read the paid-runs
+    # RUNNER_ADMIN_TOKEN, KAN-289); the next run's cleanup does. live-desktop-bench.yml had two more, removed in KAN-287.
+    assert calls == 2
     assert os.access(JIT, os.X_OK)
 
 

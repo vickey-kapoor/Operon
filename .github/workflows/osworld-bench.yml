@@ -166,15 +166,24 @@ jobs:
       - name: Clear a runner script left from an earlier run
         if: inputs.dry_run != 'true'
         run: gcloud compute instances remove-metadata "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT" --keys operon-jit-script
+      # Before the VM starts and bills: remove the old lasting runner and this VM's offline leftover runners. This
+      # lists the runners, so a token that has expired or lacks Administration fails here, not after the VM is up.
+      # A failed delete only warns; a failed listing fails the step. The token is on this step and the next one only
+      # (the first step gets only whether it is set), not on the checkout and sign-in actions.
+      - name: Check the runner token and remove leftover runners
+        if: inputs.dry_run != 'true'
+        env:
+          GH_ADMIN_TOKEN: ${{ secrets.RUNNER_ADMIN_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: bash scripts/bench-runners/jit-runner.sh cleanup operon-osworld
       - name: Start the VM
         if: inputs.dry_run != 'true'
         run: gcloud compute instances start "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT"
-      # First remove the old lasting runner and this VM's offline leftover runners (a failed delete only warns, a
-      # failed listing fails this step), then mint a runner that takes exactly this run's bench job, hand it to the VM
-      # through its metadata, and wait until it is online.
+      # Mint a runner that takes exactly this run's bench job, hand it to the VM through its metadata, and wait until
+      # it is online. The cleanup above has run first: the new runner is registered offline at once and must not be
+      # taken for a leftover.
       - name: Start a one-job runner on the VM
         if: inputs.dry_run != 'true'
-        # The token is on this step only (the first step gets only whether it is set), not on the checkout and sign-in actions.
         env:
           RUNNER_LABEL: ${{ steps.label.outputs.label }}
           GH_ADMIN_TOKEN: ${{ secrets.RUNNER_ADMIN_TOKEN }}
@@ -320,10 +329,10 @@ jobs:
         run: |
           gcloud compute instances remove-metadata "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT" --keys operon-jit-script \
             || echo "::warning::could not clear the runner script from the VM's metadata"
-      # No step removes the one-job runner here: that needs RUNNER_ADMIN_TOKEN, which only start-vm (paid-runs) may read, and
-      # this job must not wait for a second Approve while the VM bills. A runner whose bench job never started is offline
-      # (the VM is stopped) and the next run's start-vm tries to remove it (jit-runner.sh start, KAN-289: a failed delete only warns, but a failed listing fails
-      # start-vm after the VM is up, and stop-vm then stops it).
+      # No step removes the one-job runner here: that needs RUNNER_ADMIN_TOKEN, which only start-vm (paid-runs) may
+      # read, and this job must not wait for a second Approve while the VM bills. A runner whose bench job never
+      # started is offline (the VM is stopped) and the next run's start-vm tries to remove it (jit-runner.sh cleanup,
+      # KAN-289: a failed delete only warns, but a failed listing fails start-vm before the VM starts).
 
   # Keeps the run videos for good: workflow artifacts expire after 14 days, a prerelease does not.
   # It only downloads files and uploads them to a release; it never checks out or runs benchmarked code.

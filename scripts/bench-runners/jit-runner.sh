@@ -7,10 +7,15 @@
 # under a label unique to that run (with a random suffix), which takes exactly one job and is deleted
 # by GitHub when the job ends.
 #
+#   bash jit-runner.sh cleanup <static-label>
+#       run this BEFORE `start` (and before the VM is started: it proves the token works). List the registered
+#       runners once, then delete the old lasting runner that carries <static-label> and the leftovers of earlier
+#       runs on this VM (name starts with "<static-label>-", offline, not busy: a one-job runner whose job never
+#       started stays registered, offline). A failed delete only warns; a failed listing fails (so does one with
+#       10000 or more runners, which cannot be read whole).
 #   bash jit-runner.sh start <linux|windows> <label> <static-label>
-#       first delete the old lasting runner that carries <static-label> and the leftovers of earlier
-#       runs on this VM (name starts with "<static-label>-", offline, not busy: a one-job runner whose
-#       job never started stays registered, offline), then mint the JIT config, hand the config to
+#       mint the JIT config (no cleanup here: `cleanup` has run first, because generate-jitconfig registers the
+#       new runner at once, offline, and it must not be taken for a leftover), hand the config to
 #       the VM, then wait until the runner is online. Azure (VM_CLOUD=azure, the default):
 #       az vm run-command runs the VM script and prints its output. Google Cloud (VM_CLOUD=gcp, linux
 #       only): the script goes on the VM's metadata key operon-jit-script, the VM's operon-jit-watch
@@ -47,7 +52,7 @@ api() {
 
 # Every registered runner, one JSON object per line: GitHub lists at most 100 a page, so read pages until a short one.
 # Any failure fails the whole listing (return 1, with an ::error:: line): a failed call, a body with no runner list,
-# or more than 100 pages (10000 runners). A caller therefore never works from half a list.
+# or 10000 or more runners (100 full pages, so there may be more). A caller therefore never works from half a list.
 # This runs inside $(...) where set -e is off, so every call's status is checked here by hand.
 list_runners() {
   local page=1 out count
@@ -56,42 +61,46 @@ list_runners() {
     count="$(printf '%s' "$out" | jq -er '.runners | arrays | length')" || { echo "::error::GitHub returned no runner list (page $page)" >&2; return 1; }
     printf '%s\n' "$out" | jq -c '.runners[]' || { echo "::error::could not read the runner list (page $page)" >&2; return 1; }
     if [ "$count" -lt 100 ]; then return 0; fi
-    if [ "$page" -ge 100 ]; then echo "::error::more than 10000 runners: stopped at page $page, the list is not complete" >&2; return 1; fi
+    if [ "$page" -ge 100 ]; then echo "::error::10000 or more runners: stopped at page $page, the list may not be complete" >&2; return 1; fi
     page=$((page + 1))
   done
 }
 
-# Delete every registered runner for which the jq filter $1 (given the runner as `.`) is true.
+# Delete every registered runner for which the jq filter $1 is true. The filter gets the runner as `.` and the
+# string $2 as $s. The runners are listed ONCE; a failed listing fails this function (and so the script).
 delete_runners_where() {
-  local filter="$1" ids id
-  # A failed listing fails this assignment (pipefail), so `start` stops before it mints anything.
-  ids="$(list_runners | jq -r "select($filter) | .id")"
+  local filter="$1" arg="$2" runners ids id
+  runners="$(list_runners)"
+  ids="$(printf '%s\n' "$runners" | jq -r --arg s "$arg" "select($filter) | .id")"
   for id in $ids; do
     api DELETE "actions/runners/$id" >/dev/null || echo "::warning::could not delete runner $id (busy or already gone)" >&2
   done
 }
 
 # Wait until the runner named $1 is online, so a runner that never came up fails here (and stop-vm
-# deallocates the VM at once) instead of the bench job queueing for hours. The wait is real elapsed time ($SECONDS),
-# so slow calls cannot make it longer than the limit.
+# stops the VM at once) instead of the bench job queueing for hours. The wait is real elapsed time ($SECONDS), so an
+# overrun is at most one poll (each call has --max-time 30).
 wait_online() {
-  local label="$1" found errto=/dev/stderr start="$SECONDS" elapsed sleep_for
+  local label="$1" found start="$SECONDS" elapsed sleep_for failed=0
   local limit="${RUNNER_ONLINE_TIMEOUT:-300}" step="${RUNNER_POLL_INTERVAL:-10}"
   while :; do
-    # A failed listing counts as "not online yet" for this poll (it costs one request); the timeout still ends the wait.
-    # The reason is shown the first time only.
-    if found="$(list_runners 2>"$errto" | jq -r "select(.name == \"$label\" and .status == \"online\") | .id")"; then
+    # A failed listing counts as "not online yet" for this poll (it stops at the failed page); the timeout still ends
+    # the wait. The reason and the warning are shown the first time only.
+    if found="$(list_runners 2>"$tmp/list.err" | jq -r "select(.name == \"$label\" and .status == \"online\") | .id")"; then
       if [ -n "$found" ]; then
         echo "runner $label is online"
         return 0
       fi
     else
-      errto=/dev/null
-      echo "::warning::could not list the runners; will try again" >&2
+      failed=$((failed + 1))
+      if [ "$failed" -eq 1 ]; then
+        cat "$tmp/list.err" >&2
+        echo "::warning::could not list the runners; will try again" >&2
+      fi
     fi
     elapsed=$((SECONDS - start))
     if [ "$elapsed" -ge "$limit" ]; then
-      echo "::error::runner $label did not come online within ${limit}s" >&2
+      echo "::error::runner $label did not come online within ${limit}s ($failed listings failed)" >&2
       return 1
     fi
     sleep_for="$step"
@@ -144,14 +153,7 @@ start() {
     *) echo "::error::os must be linux or windows" >&2; exit 1 ;;
   esac
 
-  # 1. Clean up first: generate-jitconfig registers the new runner at once, offline, and it must not be taken for a leftover.
-  #    The lasting runner of earlier setups must not stay registered under the old label.
-  delete_runners_where "(.labels | map(.name) | index(\"$static\")) != null"
-  #    A one-job runner whose job never started is offline for good (the VM is stopped after the run, and no job of a
-  #    run may read the admin token to remove it). An online or busy runner is never touched.
-  delete_runners_where "(.name | startswith(\"$static-\")) and .status == \"offline\" and ((.busy // false) | not)"
-
-  # 2. The JIT config: base64, valid for one job, tied to the unique label (runner group 1 = Default).
+  # 1. The JIT config: base64, valid for one job, tied to the unique label (runner group 1 = Default).
   config="$(api POST "actions/runners/generate-jitconfig" \
     "$(jq -nc --arg name "$label" '{name: $name, runner_group_id: 1, labels: [$name], work_folder: "_work"}')" \
     | jq -r .encoded_jit_config)"
@@ -159,7 +161,7 @@ start() {
   case "$config" in ("" | null | *[!A-Za-z0-9+/=]*) echo "::error::GitHub did not return a usable JIT config" >&2; exit 1;; esac
   echo "::add-mask::$config"
 
-  # 3. The VM's script is the template with the config and label put in front of it.
+  # 2. The VM's script is the template with the config and label put in front of it.
   if [ "$os" = linux ]; then
     printf "JIT_CONFIG='%s'\nRUNNER_LABEL='%s'\n" "$config" "$label" > "$tmp/script"
   else
@@ -178,17 +180,27 @@ start() {
   echo "$out"
   case "$out" in (*operon-jit-runner-started*) ;; (*) echo "::error::the VM did not start the runner" >&2; exit 1;; esac
 
-  # 4. Fail now if the runner does not come online.
+  # 3. Fail now if the runner does not come online.
   wait_online "$label"
+}
+
+# The old lasting runner of earlier setups, and the offline leftovers of earlier runs on this VM. A one-job runner
+# whose job never started is offline for good (the VM is stopped after the run, and no job of a run may read the admin
+# token to remove it). An online or busy runner is never touched.
+cleanup() {
+  check_label "$1"
+  delete_runners_where '((.labels | map(.name) | index($s)) != null)
+    or ((.name | startswith($s + "-")) and .status == "offline" and ((.busy // false) | not))' "$1"
 }
 
 remove() {
   check_label "$1"
-  delete_runners_where ".name == \"$1\""
+  delete_runners_where '.name == $s' "$1"
 }
 
 case "${1:-}" in
   start) [ $# -eq 4 ] || { echo "usage: $0 start <linux|windows> <label> <static-label>" >&2; exit 2; }; start "$2" "$3" "$4" ;;
+  cleanup) [ $# -eq 2 ] || { echo "usage: $0 cleanup <static-label>" >&2; exit 2; }; cleanup "$2" ;;
   remove) [ $# -eq 2 ] || { echo "usage: $0 remove <label>" >&2; exit 2; }; remove "$2" ;;
-  *) echo "usage: $0 start <linux|windows> <label> <static-label> | remove <label>" >&2; exit 2 ;;
+  *) echo "usage: $0 cleanup <static-label> | start <linux|windows> <label> <static-label> | remove <label>" >&2; exit 2 ;;
 esac

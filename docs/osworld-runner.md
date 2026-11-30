@@ -24,7 +24,9 @@ the key off the metadata again (a failed removal fails the job), and `stop-vm` c
 carries a random suffix, so cells of one batch do not clash and it cannot be guessed from the public run id. No
 lasting runner stays registered, so another workflow, such as an approved fork PR's, has no standing runner to
 target on the VM. A runner whose job never started stays registered, offline and unusable, until the next run's
-`start-vm` tries to remove it (a failed delete only warns, but a failed listing of the runners fails `start-vm`, after the VM is up; `stop-vm` then stops it). The logic is `scripts/bench-runners/jit-runner.sh` (`start` with `VM_CLOUD=gcp`; `remove` is kept for removing a runner by hand, no workflow calls it)
+`start-vm` tries to remove it (a failed delete only warns; a failed listing of the runners fails `start-vm`
+before the VM starts). The logic is `scripts/bench-runners/jit-runner.sh` (`cleanup`, then `start` with
+`VM_CLOUD=gcp`; `remove` is kept for removing a runner by hand, no workflow calls it)
 and `scripts/bench-runners/vm-linux.sh` (runs on the VM; it hands the config to the runner in the
 `ACTIONS_RUNNER_INPUT_JITCONFIG` variable, never on its command line).
 
@@ -60,9 +62,11 @@ OSWorld app catalog. Report scores as run with those.
 
 2. The `paid-runs` environment secret `RUNNER_ADMIN_TOKEN` (Settings > Environments > paid-runs, not a repo
    secret): a fine-grained personal access token for this repository only, permission Administration: read
-   and write, nothing else. Only the `start-vm` job reads it (after Approve): it deletes leftover runners and
-   mints the one-job runner. `stop-vm` and `bench` never see it. A runner whose bench job never started stays
-   registered, offline, and the next run's `start-vm` tries to remove it.
+   and write, nothing else. Only the `start-vm` job reads it (after Approve). Its step "Check the runner token and
+   remove leftover runners" runs before the VM starts: it lists the runners, so an expired token, or one without
+   Administration, fails there and the VM is never started. It deletes the old lasting runner and this VM's offline
+   leftovers; then the runner step mints the one-job runner. `stop-vm` and `bench` never see the token. A runner
+   whose bench job never started stays registered, offline, and the next run's `start-vm` tries to remove it.
 
 3. The sign-in is trusted for this repository's `main` branch and for jobs of `osworld-bench.yml` only (also
    when `benchmark.yml` calls it), so the workflow can only be run from `main`. Its service account
@@ -135,8 +139,9 @@ merge, then step 7.
    - The `benchmark.yml` and `/bench` paths.
    - OSWorld's second Approve (`bench`) and the Google sign-in: a dry run stops before them.
    - The Anthropic and OpenAI keys inside `paid-runs` (a dry run uses the default model).
-   - The runner token: a dry run skips its check (only a real run shows `RUNNER_ADMIN_TOKEN` is in `paid-runs`), and the
-     job outside the environment checks the model keys only, so nothing proves the `RUNNER_ADMIN_TOKEN` repo secret is gone.
+   - That the runner token is in `paid-runs` and works: a dry run skips that check (only a real run shows it).
+     The job outside the environment asks whether the `RUNNER_ADMIN_TOKEN` repo secret is set (true or false only)
+     and fails when it is, so it does show the repo secret is deleted.
    - That an agent's token could not approve through the API: the no-approve rule covers that.
    - That `RUNNER_ADMIN_TOKEN` (a `paid-runs` environment secret with Administration write) cannot change the `paid-runs` settings: only the
      no-change rule covers that.
@@ -163,8 +168,8 @@ and its cells run one after another.
 
 ## Notes
 
-- The runner label is different every run and is used by its one job only, and the runner is gone when that job ends; there is no lasting
-  `operon-osworld` runner and no label for another workflow to ask for. If the job never starts, the runner stays
+- The runner label is different every run and is used by its one job only, and the runner is gone when that job
+  ends; there is no lasting `operon-osworld` runner and no label for another workflow to ask for. If the job never starts, the runner stays
   registered, offline and unusable, until the next run's `start-vm` tries to remove it.
 - A self-hosted runner trusts the code it runs: never point a workflow that runs on pull requests at the VM.
 - Never approve a fork PR's workflow runs while the "Fork PR workflow check" is red (it lists changes under `.github/`).

@@ -27,7 +27,8 @@ KEY_REF = re.compile(
 )
 EXEMPT_JOBS = {
     # Reads GEMINI_API_KEY on purpose, with no environment, and fails if it is non-empty: it proves the repo secret
-    # is deleted (test_gate_dryrun.py checks it does nothing else with the key).
+    # is deleted (test_gate_dryrun.py checks it does nothing else with the key). It also asks whether the runner token
+    # is set (TOKEN_SET_EXEMPT_JOBS below allows only that true/false read).
     ("gate-dryrun.yml", "real-no-env"),
 }
 
@@ -92,28 +93,49 @@ def _is_caller(job: dict) -> bool:
 
 
 # KAN-289: the runner admin token is a secret of the paid-runs environment, so only a job that waits for Approve reads it.
+# A read is secrets.RUNNER_ADMIN_TOKEN, secrets['RUNNER_ADMIN_TOKEN'], secrets["RUNNER_ADMIN_TOKEN"], a computed index
+# (secrets[format(...)], secrets[inputs.x]: it could name the token), secrets.*, or the whole context (toJSON(secrets)).
 TOKEN_REF = re.compile(
     r"secrets\.RUNNER_ADMIN_TOKEN\b"
-    r"|secrets\[\s*\\?['\"]RUNNER_ADMIN_TOKEN\\?['\"]\s*\]"
+    r"|secrets\.\*"
+    r"|secrets\[\s*(?!\\?['\"](?!RUNNER_ADMIN_TOKEN\\?['\"]))"
     r"|toJSON\(\s*secrets\s*\)",
     re.IGNORECASE,
 )
+# The one read allowed outside the environment: gate-dryrun.yml's real-no-env job asks only whether the repo secret is
+# set (true or false, never the value) and fails when it is, which proves the repo secret is deleted.
+TOKEN_SET_CHECK = "${{ secrets.RUNNER_ADMIN_TOKEN != '' }}"
+TOKEN_SET_EXEMPT_JOBS = {("gate-dryrun.yml", "real-no-env")}
 
 
-def _reads_the_admin_token(node: dict) -> bool:
-    return bool(TOKEN_REF.search(json.dumps(node, default=str))) or node.get("secrets") == "inherit"
+def _reads_the_admin_token(node: dict, allow_set_check: bool = False) -> bool:
+    text = json.dumps(node, default=str)
+    if allow_set_check:
+        text = text.replace(TOKEN_SET_CHECK, "")
+    return bool(TOKEN_REF.search(text))
 
 
 def _token_readers_without_the_environment(name: str, wf: dict) -> list[str]:
-    # A read at workflow level (env: ...) reaches every job. A caller job only passes the secret by name; the called
-    # workflow's own jobs are checked when that file is.
+    # A read at workflow level (env: ...) reaches every job. A caller job only passes the secret by name (and
+    # _token_passed_outside_the_repo checks to whom); the called workflow's own jobs are checked when that file is.
     workflow_wide = _reads_the_admin_token({k: v for k, v in wf.items() if k != "jobs"})
     return [
         f"{name}:{job_id}"
         for job_id, job in wf["jobs"].items()
         if not _is_caller(job)
-        and (workflow_wide or _reads_the_admin_token(job))
+        and (workflow_wide or _reads_the_admin_token(job, allow_set_check=(name, job_id) in TOKEN_SET_EXEMPT_JOBS))
         and _environment_name(job) != "paid-runs"
+    ]
+
+
+def _token_passed_outside_the_repo(name: str, wf: dict) -> list[str]:
+    # A caller that hands the token to a reusable workflow outside this repo would give it away.
+    return [
+        f"{name}:{job_id}"
+        for job_id, job in wf["jobs"].items()
+        if _is_caller(job)
+        and _reads_the_admin_token({"secrets": job.get("secrets")})
+        and not str(job["uses"]).startswith("./.github/workflows/")
     ]
 
 
@@ -122,16 +144,36 @@ def test_every_job_that_reads_the_runner_admin_token_uses_the_paid_runs_environm
     assert not missing, f"jobs that read RUNNER_ADMIN_TOKEN without environment: paid-runs: {missing}"
 
 
+def test_no_caller_passes_the_runner_admin_token_outside_this_repo() -> None:
+    outside = [m for name, wf in _workflows().items() for m in _token_passed_outside_the_repo(name, wf)]
+    assert not outside, f"callers that pass RUNNER_ADMIN_TOKEN to a workflow of another repo: {outside}"
+
+
 def test_the_token_pattern_catches_every_spelling() -> None:
     for text in (
         "${{ secrets.RUNNER_ADMIN_TOKEN }}",
         "${{ secrets['RUNNER_ADMIN_TOKEN'] }}",
         '${{ secrets["RUNNER_ADMIN_TOKEN"] }}',
+        "${{ secrets[format('RUNNER_{0}', 'ADMIN_TOKEN')] }}",
+        "${{ secrets[inputs.name] }}",
+        "${{ join(secrets.*, '') }}",
         "${{ toJSON(secrets) }}",
     ):
         assert _reads_the_admin_token({"env": {"X": text}}), text
-    assert _reads_the_admin_token({"uses": "./x.yml", "secrets": "inherit"})
-    assert not _reads_the_admin_token({"env": {"X": "${{ secrets.GEMINI_API_KEY }}"}})
+    for text in ("${{ secrets.GEMINI_API_KEY }}", "${{ secrets['GEMINI_API_KEY'] }}", '${{ secrets["OPENAI_API_KEY"] }}'):
+        assert not _reads_the_admin_token({"env": {"X": text}}), text
+    # Only the exact true/false check is allowed in the exempt job, and only there.
+    check = {"env": {"X": TOKEN_SET_CHECK}}
+    assert _reads_the_admin_token(check) and not _reads_the_admin_token(check, allow_set_check=True)
+    assert _reads_the_admin_token({"env": {"X": "${{ secrets.RUNNER_ADMIN_TOKEN }}"}}, allow_set_check=True)
+    gate = {"jobs": {"real-no-env": dict(check), "other": dict(check)}}
+    assert _token_readers_without_the_environment("gate-dryrun.yml", gate) == ["gate-dryrun.yml:other"]
+    # A caller that passes the token outside this repo is flagged; one that passes it to a local workflow is not.
+    token = {"RUNNER_ADMIN_TOKEN": "${{ secrets.RUNNER_ADMIN_TOKEN }}"}
+    callers = {"jobs": {"a": {"uses": "other/repo/.github/workflows/x.yml@main", "secrets": token},
+                        "b": {"uses": "./.github/workflows/x.yml", "secrets": token},
+                        "c": {"uses": "other/repo/.github/workflows/x.yml@main", "secrets": {"GEMINI_API_KEY": "x"}}}}
+    assert _token_passed_outside_the_repo("x.yml", callers) == ["x.yml:a"]
     wf = {
         "env": {"T": "${{ secrets.RUNNER_ADMIN_TOKEN }}"},
         "jobs": {"a": {"environment": "paid-runs"}, "b": {"steps": []}, "c": {"environment": {"name": "other"}}},
@@ -143,7 +185,7 @@ def test_the_token_pattern_catches_every_spelling() -> None:
             "a": {"environment": "paid-runs", **read},
             "b": dict(read),
             "c": {"steps": []},
-            "d": {"uses": "./x.yml", "secrets": {"RUNNER_ADMIN_TOKEN": "${{ secrets.RUNNER_ADMIN_TOKEN }}"}},
+            "d": {"uses": "./x.yml", "secrets": {"RUNNER_ADMIN_TOKEN": "${{ secrets.RUNNER_ADMIN_TOKEN }}"}},  # a caller: skipped
         }
     }
     assert _token_readers_without_the_environment("x.yml", one) == ["x.yml:b"]
@@ -193,6 +235,25 @@ def test_start_vm_checks_the_runner_token_before_the_vm_starts_without_putting_i
     # The runner step still checks the token itself.
     runner = next(s for s in steps if s.get("name") == "Start a one-job runner on the VM")
     assert '-z "$GH_ADMIN_TOKEN"' in runner["run"]
+
+
+def test_start_vm_proves_the_token_works_before_the_vm_starts_and_mints_after() -> None:
+    # KAN-289: the cleanup lists the runners, so an expired token or one without Administration fails before the VM
+    # starts and bills. The token is on that step and the runner step only.
+    steps = _workflows()["osworld-bench.yml"]["jobs"]["start-vm"]["steps"]
+    names = [s.get("name") for s in steps]
+    cleanup = names.index("Check the runner token and remove leftover runners")
+    start_vm = names.index("Start the VM")
+    runner = names.index("Start a one-job runner on the VM")
+    assert cleanup < start_vm < runner
+    assert steps[cleanup]["run"] == "bash scripts/bench-runners/jit-runner.sh cleanup operon-osworld"
+    assert steps[cleanup]["if"] == "inputs.dry_run != 'true'"
+    assert steps[cleanup]["env"]["GH_ADMIN_TOKEN"] == "${{ secrets.RUNNER_ADMIN_TOKEN }}"
+    assert "jit-runner.sh start linux" in steps[runner]["run"] and "cleanup" not in steps[runner]["run"]
+    holders = [s.get("name") or s.get("uses") for s in steps if "${{ secrets.RUNNER_ADMIN_TOKEN }}" in json.dumps(s)]
+    assert holders == [names[cleanup], names[runner]]  # the first step only gets `!= ''`: true or false
+    # The checkout the script comes from is before the cleanup.
+    assert any(str(s.get("uses", "")).startswith("actions/checkout@") for s in steps[:cleanup])
 
 
 @pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="needs a Linux bash (KAN-195)")

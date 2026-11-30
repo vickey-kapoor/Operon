@@ -201,7 +201,8 @@ guard; [drift check: ...] names a test that only catches honest drift.
 For any code change, small ones too, follow the `pipeline` skill (`.claude/skills/pipeline/SKILL.md`, `/pipeline <task>`):
 Opus plans, Haiku scanners find, Sonnet coders fix in isolated worktrees, a fresh Opus verifier checks.
 The main session does not edit code, except under the light pipeline: a bug fix that changes one file (plus its test)
-may skip the scanners and coders, and the main session writes it; the fresh verifier and the real $0 check still run
+may skip the scanners and coders, and the main session writes it (a Lessons line for it here does not count as a
+second file); the red test, the fresh verifier, the real $0 check and, for a risky PR, the Fable review still run
 (Vickey, 2026-11-30, to cut token use). Each PR body names who did each step ("Who did what").
 
 **Merging (Vickey, 2026-11-26: "Every PR can auto-merge but no paid runs without my explicit approval").** This is the
@@ -224,7 +225,8 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   `<!-- operon-top-review: PASS <full head sha> -->` in that comment; the gate ignores a top-review marker in the same
   comment as the verifier marker. Run the review once, at the end, on the final commit, not after every fix (Vickey,
   2026-11-30). If fixing its notes needs a new commit, re-run the verifier, a Codex review (the gate needs one on the
-  head) and one more review on the new head. Any other new commit also needs a new review.
+  head) and one more review on the new head. If that second review or its Codex review still finds problems, ask
+  Vickey instead of starting another round. Any other new commit also needs a new review.
 - **Paid-run exception (label `needs-vickey`).** Only a PR that could start or change a paid run, change the merge
   check, or change a Claude Code config file waits for Vickey (Vickey, 2026-11-26; shrunk 2026-11-30, "Yes": script,
   eval and skill changes that cannot start or fund a paid run auto-merge after a Fable 5.2 PASS). A PR waits for

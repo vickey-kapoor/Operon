@@ -55,14 +55,14 @@ integrates. It does not write the code itself, except under the light pipeline b
   finding and every fix, checks the "Real check:" line and that its link shows what the line claims, and reruns lint, types and tests. Send what it finds back to a coder (light pipeline: the main session fixes it
   itself), then verify again on the new head.
 - After APPROVE on the head commit, the main session posts `<!-- operon-verifier: PASS <full head sha> -->` on the PR.
-- Codex review: at most 3 rounds. If problems remain after round 3, ask Vickey. Each Codex review after a Fable
+- Codex review: at most 3 rounds. If problems remain after round 3, ask Vickey. The Codex review after a Fable
   fix commit (below) does not count toward the 3.
 - A Fable 5.2 review in a fresh session is required for `risky` PRs. It is also done for `needs-vickey` PRs, which
   then still wait for Vickey's own "merge".
 - Run Fable once, at the end, on the final commit (after Codex and the verifier), not after every fix. Fix every note
   it makes, optional ones too. If that needs a new commit, run the verifier, one more Codex review (comment `@codex review`; the PR gate needs a Codex review on the head
-  commit) and one more Fable pass on the new head. If that Codex review has findings, fix them if they are small (the new
-  commit again needs the verifier, a Codex review and a Fable pass on its head), else ask Vickey.
+  commit) and one more Fable pass on the new head. That is the only extra round: if the second Fable pass or that Codex
+  review still finds problems, ask Vickey instead of starting another round.
 - See "Merging" in `CLAUDE.md` for the markers, the no-paid-run rule and the rule that agents never merge by hand, except as Merging allows.
 
 ## Record who did what

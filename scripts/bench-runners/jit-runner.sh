@@ -45,13 +45,18 @@ api() {
 }
 
 # Every registered runner, one JSON object per line: GitHub lists at most 100 a page, so read pages until a short one.
+# A failed page fails the whole listing (return 1, with an ::error:: line), so a caller never works from half a list.
+# This runs inside $(...) where set -e is off, so every call's status is checked here by hand. It stops at 100 pages
+# (10000 runners) with a ::warning::.
 list_runners() {
   local page=1 out count
   while :; do
-    out="$(api GET "actions/runners?per_page=100&page=$page")"
-    printf '%s\n' "$out" | jq -c '.runners[]'
-    count="$(printf '%s' "$out" | jq '.runners | length')"
-    if [ "$count" -lt 100 ] || [ "$page" -ge 100 ]; then return 0; fi
+    out="$(api GET "actions/runners?per_page=100&page=$page")" || { echo "::error::could not list the runners (page $page)" >&2; return 1; }
+    count="$(printf '%s' "$out" | jq -er '.runners | length')" || { echo "::error::GitHub returned no runner list (page $page)" >&2; return 1; }
+    case "$count" in ("" | *[!0-9]*) echo "::error::GitHub returned no runner list (page $page)" >&2; return 1;; esac
+    printf '%s\n' "$out" | jq -c '.runners[]' || return 1
+    if [ "$count" -lt 100 ]; then return 0; fi
+    if [ "$page" -ge 100 ]; then echo "::warning::stopped reading runners at page $page (10000 runners)" >&2; return 0; fi
     page=$((page + 1))
   done
 }
@@ -59,6 +64,7 @@ list_runners() {
 # Delete every registered runner for which the jq filter $1 (given the runner as `.`) is true.
 delete_runners_where() {
   local filter="$1" ids id
+  # A failed listing fails this assignment (pipefail), so `start` stops before it mints anything.
   ids="$(list_runners | jq -r "select($filter) | .id")"
   for id in $ids; do
     api DELETE "actions/runners/$id" >/dev/null || echo "::warning::could not delete runner $id (busy or already gone)"
@@ -68,11 +74,16 @@ delete_runners_where() {
 # Wait until the runner named $1 is online, so a runner that never came up fails here (and stop-vm
 # deallocates the VM at once) instead of the bench job queueing for hours.
 wait_online() {
-  local label="$1" waited=0 limit="${RUNNER_ONLINE_TIMEOUT:-300}" step="${RUNNER_POLL_INTERVAL:-10}"
+  local label="$1" found waited=0 limit="${RUNNER_ONLINE_TIMEOUT:-300}" step="${RUNNER_POLL_INTERVAL:-10}"
   while :; do
-    if [ -n "$(list_runners | jq -r "select(.name == \"$label\" and .status == \"online\") | .id")" ]; then
-      echo "runner $label is online"
-      return 0
+    # A failed listing counts as "not online yet" for this poll (it costs one request); the timeout still ends the wait.
+    if found="$(list_runners 2>/dev/null | jq -r "select(.name == \"$label\" and .status == \"online\") | .id")"; then
+      if [ -n "$found" ]; then
+        echo "runner $label is online"
+        return 0
+      fi
+    else
+      echo "::warning::could not list the runners; will try again"
     fi
     if [ "$waited" -ge "$limit" ]; then
       echo "::error::runner $label did not come online within ${limit}s" >&2

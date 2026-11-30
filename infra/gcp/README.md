@@ -76,7 +76,7 @@ On a PC with `gcloud auth application-default login` done for an owner of the pr
    `GCP_WORKLOAD_IDENTITY_PROVIDER` = output `workload_identity_provider`,
    `GCP_SERVICE_ACCOUNT` = output `service_account_email`. `OSWORLD_VM_NAME`, `OSWORLD_GCP_ZONE` and
    `GCP_PROJECT_ID` only when they differ from `operon-osworld`, `us-central1-a` and the project above.
-   `RUNNER_ADMIN_TOKEN` is a `paid-runs` environment secret, not a repo secret (docs/osworld-runner.md). A leftover runner is removed at the next run's start.
+   `RUNNER_ADMIN_TOKEN` is a `paid-runs` environment secret, not a repo secret (docs/osworld-runner.md). The next run's start tries to remove a leftover runner.
 
 The first run after the apply installs everything on the VM (a few minutes; `start-vm` waits up to 15 for the
 runner) and then downloads OSWorld's image (about 11 GB), so it takes longer than later runs.

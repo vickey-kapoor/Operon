@@ -192,7 +192,8 @@ jobs:
       limit: "1"
       dry_run: "true"
       publish_videos: "false"
-    # No RUNNER_ADMIN_TOKEN: only the runner step uses it, and a dry run skips that step.
+    # No RUNNER_ADMIN_TOKEN: start-vm's first step checks that it is set only outside a dry run, and the runner step that reads
+    # it is skipped in a dry run, so a dry run needs no token.
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

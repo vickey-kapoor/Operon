@@ -47,7 +47,7 @@ az vm auto-shutdown --resource-group $rg --name $vm --time 0700
 
 1. Nothing to register: the script unpacks the runner but does not register it, and needs no
    token. Create the `paid-runs` environment secret `RUNNER_ADMIN_TOKEN` (a fine-grained token for this repository only,
-   permission Administration: read and write) so each run can mint its one-job runner. A leftover runner is removed at the next run's start.
+   permission Administration: read and write) so each run can mint its one-job runner. The next run's start tries to remove a leftover runner.
 2. RDP in: `mstsc /v:$(az vm show -d -g $rg -n $vm --query publicIps -o tsv)`. Sign in as
    `.\operon`; the leading `.\` picks the VM's local account instead of your Microsoft account.
 3. Get the script onto the VM. Paste `scripts/azure-desktop-runner/setup-runner.ps1`

@@ -6,7 +6,10 @@ Offline: the workflow files are parsed as YAML; nothing calls GitHub.
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -177,7 +180,7 @@ def test_start_vm_checks_the_runner_token_before_the_vm_starts_without_putting_i
     # KAN-289: a missing token must fail before the sign-in and the VM start (the VM bills), not at the runner step.
     steps = _workflows()["osworld-bench.yml"]["jobs"]["start-vm"]["steps"]
     check = steps[0]
-    assert check["name"] == "Check the model key"
+    assert check["name"] == "Check the keys and the runner token"
     # Only whether it is set reaches the step, never the value; a dry run (gate-dryrun.yml passes no token) skips it.
     assert check["env"]["RUNNER_ADMIN_TOKEN_SET"] == "${{ secrets.RUNNER_ADMIN_TOKEN != '' }}"
     assert check["env"]["DRY_RUN"] == "${{ inputs.dry_run }}"
@@ -190,6 +193,40 @@ def test_start_vm_checks_the_runner_token_before_the_vm_starts_without_putting_i
     # The runner step still checks the token itself.
     runner = next(s for s in steps if s.get("name") == "Start a one-job runner on the VM")
     assert '-z "$GH_ADMIN_TOKEN"' in runner["run"]
+
+
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="needs a Linux bash (KAN-195)")
+@pytest.mark.parametrize(
+    ("token_set", "dry_run", "exit_code"),
+    [("true", "false", 0), ("false", "false", 1), ("true", "true", 0), ("false", "true", 0)],
+)
+def test_the_first_step_of_start_vm_runs_as_bash_and_checks_the_token_only_outside_a_dry_run(
+    token_set: str, dry_run: str, exit_code: int
+) -> None:
+    # The step's own `run` text, executed the way Actions does (bash -e): the token check and its error text really work.
+    steps = _workflows()["osworld-bench.yml"]["jobs"]["start-vm"]["steps"]
+    env = {
+        "PATH": os.environ["PATH"],
+        "GEMINI_API_KEY": "k",
+        "ANTHROPIC_API_KEY": "",
+        "OPENAI_API_KEY": "",
+        "MODEL": "",
+        "RUNNER_ADMIN_TOKEN_SET": token_set,
+        "DRY_RUN": dry_run,
+    }
+    result = subprocess.run(["bash", "-e", "-c", steps[0]["run"]], env=env, capture_output=True, text=True, check=False)
+    assert result.returncode == exit_code, result.stdout + result.stderr
+    if exit_code:
+        assert "::error::Missing from the paid-runs environment: RUNNER_ADMIN_TOKEN." in result.stdout
+    else:
+        assert "Missing" not in result.stdout
+    # A missing model key still fails, and is named together with the token.
+    both = subprocess.run(
+        ["bash", "-e", "-c", steps[0]["run"]], env={**env, "GEMINI_API_KEY": "", "DRY_RUN": "false", "RUNNER_ADMIN_TOKEN_SET": "false"},
+        capture_output=True, text=True, check=False,
+    )
+    assert both.returncode == 1
+    assert "Missing from the paid-runs environment: GEMINI_API_KEY RUNNER_ADMIN_TOKEN." in both.stdout
 
 
 def test_no_caller_inherits_secrets() -> None:

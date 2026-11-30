@@ -97,9 +97,12 @@ while [ $# -gt 0 ]; do
 done
 echo "$method $url $body" >> "{calls}.api"
 case "$method $url" in
-  "POST "*generate-jitconfig) echo '{{"runner": {{"id": 3}}, "encoded_jit_config": "'"${{FAKE_CONFIG}}"'"}}';;
+  "POST "*generate-jitconfig) touch "{tmp_path}/minted"; echo '{{"runner": {{"id": 3}}, "encoded_jit_config": "'"${{FAKE_CONFIG}}"'"}}';;
   "GET "*actions/runners*)
     page=1; case "$url" in *"&page="*) page="${{url##*&page=}}"; page="${{page%%&*}}";; esac
+    if [ -e "{tmp_path}/minted" ] && [ -n "${{FAKE_FAIL_AFTER_MINT-}}" ]; then echo "curl: (22) 502" >&2; exit 22; fi
+    # FAKE_LIST_FAIL: "all" fails every list call, a number fails only that page (like a 403 or 502 under curl -f).
+    if [ "${{FAKE_LIST_FAIL-}}" = all ] || [ "${{FAKE_LIST_FAIL-}}" = "$page" ]; then echo "curl: (22) The requested URL returned error: 502" >&2; exit 22; fi
     jq -c --argjson p "$page" '{{runners: .runners[($p-1)*100 : $p*100]}}' "{tmp_path}/runners.json";;
 esac
 """
@@ -223,6 +226,43 @@ def test_start_reads_every_page_of_runners(stubs: dict) -> None:
     assert result.returncode == 0, result.stderr  # wait_online found the runner on page 2 too
     assert _deleted_ids(stubs) == ["1", "4", "5"]
     assert any("page=2" in call for call in Path(f"{stubs['calls']}.api").read_text().splitlines())
+
+
+def _get_calls(stubs: dict) -> list[str]:
+    return [call for call in _api_calls(stubs) if call.startswith("GET")]
+
+
+@needs_bash
+@pytest.mark.parametrize("fail", ["all", "2"])
+def test_start_stops_before_minting_when_the_runner_list_fails(stubs: dict, fail: str) -> None:
+    # KAN-289: list_runners runs inside $(...), where set -e is off; a failed page used to look like an empty list.
+    path = stubs["calls"].parent / "runners.json"
+    runners = json.loads(path.read_text())
+    filler = [{"id": 100 + i, "name": f"filler-{i}", "status": "online", "labels": [{"name": f"filler-{i}"}]} for i in range(100)]
+    runners["runners"] = filler + runners["runners"]
+    path.write_text(json.dumps(runners))
+    result = _run(stubs, "start", "linux", LABEL, "operon-osworld", FAKE_LIST_FAIL=fail)
+    assert result.returncode != 0
+    assert "could not list the runners" in result.stderr
+    api = _api_calls(stubs)
+    assert not any("generate-jitconfig" in call for call in api)  # nothing was minted
+    assert _deleted_ids(stubs) == []  # and nothing was deleted from half a list
+    assert not stubs["script"].exists()
+    # One call on the first failing page, not a run to page 100: "all" fails page 1, "2" fails the second page.
+    assert len(_get_calls(stubs)) == (1 if fail == "all" else 2)
+
+
+@needs_bash
+def test_wait_online_costs_one_request_per_poll_when_the_list_fails(stubs: dict) -> None:
+    # The cleanup lists fine; after the mint every list call fails: one request per poll, not 100, and the wait ends at the timeout.
+    result = _run(stubs, "start", "linux", LABEL, "operon-osworld", FAKE_FAIL_AFTER_MINT="1",
+                  RUNNER_ONLINE_TIMEOUT="3", RUNNER_POLL_INTERVAL="1")
+    assert result.returncode != 0
+    assert "did not come online" in result.stderr
+    api = _api_calls(stubs)
+    mint = next(i for i, call in enumerate(api) if "generate-jitconfig" in call)
+    polls = [call for call in api[mint + 1:] if call.startswith("GET")]
+    assert 3 <= len(polls) <= 5  # one failed request per poll (4 polls for a 3 s limit), never a page loop
 
 
 @needs_bash

@@ -15,10 +15,9 @@ Last updated: 2026-11-28. Contains no secrets: keys live in GitHub secrets (the 
 - **Every PR can merge itself, but no paid run without Vickey's explicit OK** (Vickey, 2026-11-26). The full rule
   is the "Merging" part of the Dev workflow section in `CLAUDE.md`; follow it exactly. In short: checks green, Codex
   answered, a "Real check:" line with a link to a real $0 run in the PR description (KAN-298) and the verifier marker on the head; `risky` PRs also need a top-model (today Fable 5.2) review in a fresh
-  session that is not the coordinator or the author; PRs labelled `needs-vickey` (paid-run workflows and any other workflow
-  or action change that is not a free edit, evals and scripts other than the free offline ones, the gate and its tests,
+  session that is not the coordinator or the author; PRs labelled `needs-vickey` (every workflow and action file, evals and scripts other than the free offline ones, the gate and its tests,
   price tables, model defaults and ids, model clients, settings; exact list in `CLAUDE.md`) wait for Vickey's "merge"
-  for that PR; the rules files, skill files and free workflow, eval and script edits are only `risky`. The gate does the
+  for that PR; the rules files, safe skill files and edits to the four offline eval modules and `scripts/red_test_check.py` are only `risky`; every workflow and action file waits. The gate does the
   merging; agents never merge by
   hand except as `CLAUDE.md` allows. Approval is per PR and per run: an earlier "merge", a "yes" to another question, green checks,
   a clean Codex review or a reviewer PASS do not count. Never enable GitHub's own auto-merge (it is off repo-wide).

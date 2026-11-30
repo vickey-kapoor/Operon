@@ -1454,13 +1454,6 @@ def test_real_check_reads_code_spans_as_text_not_html() -> None:
     assert not gate.has_real_check(f"Real check: <!-- {RC_LINK} -->")  # the link must be outside comments
 
 
-
-# --- 2026-11-30 (Vickey: "Yes" to shrinking the needs-vickey list) -------------------------------------------------
-
-FREE_WF = {n: (ROOT / ".github" / "workflows" / n).read_text(encoding="utf-8") for n in gate.FREE_WORKFLOWS}
-CI_PATH = ".github/workflows/ci.yml"
-
-
 def _by_path(texts: dict[str, str | None]) -> Any:
     """A fake read_file: text for each listed path, None otherwise."""
     return lambda path: texts.get(path)
@@ -1484,156 +1477,6 @@ def _fake_tree_gh(path: str, content: bytes | str, *, mode: str = "100644") -> A
         "content": base64.b64encode(raw).decode(),
     }
     return objs.get
-
-
-@pytest.mark.parametrize("name", gate.FREE_WORKFLOWS)
-def test_the_real_free_workflows_pass_workflow_is_free(name: str) -> None:
-    assert gate.workflow_is_free(FREE_WF[name]), name
-    f = CF(f".github/workflows/{name}")
-    assert gate.classify([f], False, _by_path({f.filename: FREE_WF[name]}))[0] == "risky"
-
-
-@pytest.mark.parametrize(
-    "name",
-    [
-        "fork-pr-guard.yml",
-        "benchmark.yml",
-        "osworld-bench.yml",
-        "gate-dryrun.yml",
-        "gate-dryrun-called.yml",
-        "dashboard-data.yml",
-        "pr-gate.yml",
-        "grounding.yml",
-    ],
-)
-def test_the_real_other_workflows_fail_workflow_is_free(name: str) -> None:
-    assert not gate.workflow_is_free((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))
-    f = CF(f".github/workflows/{name}")
-    # Even if its text were somehow free, a workflow outside FREE_WORKFLOWS is never read.
-    assert gate.classify([f], False, _by_path({f.filename: FREE_WF["ci.yml"]}))[0] == "needs-vickey"
-
-
-@pytest.mark.parametrize(
-    "extra",
-    [
-        "      K: ${{ secrets.GEMINI_API_KEY }}",
-        "      K: ${{ SECRETS.X }}",
-        "      K: ${{ secrets['X'] }}",
-        "      K: ${{ toJSON(secrets) }}",
-        "      K: ${{ secrets .X }}",
-        "    secrets: inherit",
-        "    environment: paid-runs",
-        "    Environment:\n      name: x",
-        "      id-token: write",
-        "      ID-Token: write",
-        "  permissions: write-all",
-        "      actions: write",
-        "      contents: write",
-        "      deployments: write",
-        "      'contents': 'write'",
-        "    runs-on: self-hosted",
-        "  workflow_run:",
-        "      - run: gh api repos/o/r/dispatches",
-        "      - run: gh  workflow run x.yml",
-        "      - run: GH WORKFLOW run x.yml",
-        "      - uses: ./.github/actions/x",
-        "      - uses: './x'",
-        "      - uses: o/r/.github/workflows/x.yml@main",
-        "      - run: echo \u2028",
-        "  env: {W: &w write}\n  permissions: {actions: *w}",
-        '      "\\x61ctions": write',
-        '      actions: "wr\\x69te"',
-        "      actions: >-\n        write",
-        "      actions: !!str write",
-        '      "\\x65nvironment": paid-runs',
-        '      "id\\x2dtoken": write',
-        "      checks: write",
-        "      statuses: write",
-        "      pull-requests: write",
-        "  on: pull_request_target",
-        "  on: issue_comment",
-        "  on: workflow_call",
-        "  on: repository_dispatch",
-        "      K: ${{ secrets || 1 }}",
-        "      K: ${{ secrets == 1 }}",
-        "      K: ${{ secrets && 1 }}",
-    ],
-)
-def test_an_unsafe_free_workflow_edit_needs_vickey(extra: str) -> None:
-    text = FREE_WF["ci.yml"] + "\n" + extra + "\n"
-    assert not gate.workflow_is_free(text)
-    assert gate.classify([CF(CI_PATH)], False, _by_path({CI_PATH: text}))[0] == "needs-vickey"
-
-
-def test_a_free_workflow_without_top_level_permissions_needs_vickey() -> None:
-    text = FREE_WF["ci.yml"].replace("\npermissions:", "\n#permissions:", 1)
-    assert not gate.workflow_is_free(text)
-    assert not gate.workflow_is_free(FREE_WF["ci.yml"].replace("\npermissions:", "\n permissions:", 1))
-    assert gate.classify([CF(CI_PATH)], False, _by_path({CI_PATH: text}))[0] == "needs-vickey"
-
-
-def test_a_free_workflow_may_use_the_built_in_token_and_issues_write() -> None:
-    text = FREE_WF["ci.yml"] + "\n      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n      T: ${{ SECRETS.github_token }}\n"
-    assert "issues: write" in text and gate.workflow_is_free(text)
-    assert not gate.workflow_is_free(text + "      X: ${{ secrets.GITHUB_TOKEN_2 }}\n")
-    assert not gate.workflow_is_free("x" * (gate.WORKFLOW_FILE_MAX_BYTES + 1))
-
-
-@pytest.mark.parametrize(
-    ("status", "previous"),
-    [("added", None), ("removed", None), ("renamed", "docs/ci.yml"), ("renamed", ".github/workflows/ci.yml"), ("copied", None)],
-)
-def test_only_a_plain_edit_of_a_free_workflow_is_risky(status: str, previous: str | None) -> None:
-    f = CF(CI_PATH, status, previous)
-    assert gate.classify([f], False, _by_path({CI_PATH: FREE_WF["ci.yml"]}))[0] == "needs-vickey"
-    # a rename away from a free workflow is a removal of it
-    g = CF("docs/x.yml", "renamed", CI_PATH)
-    assert gate.classify([g], False, _by_path({CI_PATH: FREE_WF["ci.yml"]}))[0] == "needs-vickey"
-
-
-def test_a_free_workflow_whose_text_cannot_be_read_needs_vickey() -> None:
-    assert gate.classify([CF(CI_PATH)], False, _by_path({}))[0] == "needs-vickey"
-    assert gate.classify([CF(CI_PATH)], False)[0] == "needs-vickey"
-    assert gate.classify([CF(CI_PATH)], False, _by_path({CI_PATH: "x" * 300000}))[0] == "needs-vickey"
-
-
-def test_a_workflow_edit_next_to_another_paid_file_still_needs_vickey() -> None:
-    texts = _by_path({CI_PATH: FREE_WF["ci.yml"]})
-    assert gate.classify([CF(CI_PATH), CF(".github/workflows/benchmark.yml")], False, texts)[0] == "needs-vickey"
-    assert gate.classify([CF(CI_PATH), CF("scripts/pr_gate.py")], False, texts)[0] == "needs-vickey"
-
-
-def test_head_file_reader_reads_a_free_workflow_and_nothing_else_in_workflows() -> None:
-    fetch = _fake_tree_gh(CI_PATH, FREE_WF["ci.yml"])
-    assert gate.head_file_reader("o/r", HEAD, fetch)(CI_PATH) == FREE_WF["ci.yml"]
-    assert _classify_with(fetch, CI_PATH) == "risky"
-    for other in (
-        ".github/workflows/benchmark.yml",
-        ".github/workflows/CI.yml",
-        ".github/workflows/sub/ci.yml",
-        ".github/actions/x.yml",
-    ):
-        assert gate.head_file_reader("o/r", HEAD, _fake_tree_gh(other, "x"))(other) is None, other
-
-
-@pytest.mark.parametrize(
-    ("kind", "content", "mode"),
-    [
-        ("symlink", FREE_WF["ci.yml"], "120000"),
-        ("executable", FREE_WF["ci.yml"], "100755"),
-        ("too_big", "x" * (gate.WORKFLOW_FILE_MAX_BYTES + 1), "100644"),
-        ("bad_utf8", b"\xff\xfe", "100644"),
-    ],
-)
-def test_a_free_workflow_that_is_not_an_ordinary_blob_needs_vickey(kind: str, content: Any, mode: str) -> None:
-    assert _classify_with(_fake_tree_gh(CI_PATH, content, mode=mode), CI_PATH) == "needs-vickey", kind
-
-
-def test_a_workflow_bigger_than_an_agent_file_can_still_be_read() -> None:
-    text = FREE_WF["ci.yml"] + "#" * (gate.AGENT_FILE_MAX_BYTES + 10)
-    assert gate.head_file_reader("o/r", HEAD, _fake_tree_gh(CI_PATH, text))(CI_PATH) == text
-    big_agent = ".claude/agents/x.md"
-    assert gate.head_file_reader("o/r", HEAD, _fake_tree_gh(big_agent, text))(big_agent) is None
 
 
 @pytest.mark.parametrize("path", gate.EVALS_FREE + gate.SCRIPTS_FREE)
@@ -1684,11 +1527,6 @@ def test_a_free_eval_edit_next_to_a_paid_one_needs_vickey() -> None:
 def test_every_free_path_is_a_real_file(path: str) -> None:
     assert (ROOT / path).is_file(), path
     assert gate.is_paid_run_path(path)  # listed under a paid pattern: the allowlist is the exception
-
-
-def test_free_workflows_are_real_files() -> None:
-    for name in gate.FREE_WORKFLOWS:
-        assert (ROOT / ".github" / "workflows" / name).is_file(), name
 
 
 SKILL = ".claude/skills/pipeline/SKILL.md"
@@ -1794,7 +1632,7 @@ def test_head_file_reader_reads_a_skill_file_and_rejects_odd_shapes() -> None:
 
 
 def test_the_merge_check_and_cost_files_still_need_vickey_with_every_reader() -> None:
-    texts = {CI_PATH: FREE_WF["ci.yml"], SKILL: SKILL_TEXT}
+    texts = {CI_PATH: REAL_WF["ci.yml"], SKILL: SKILL_TEXT}
     for path in (
         "scripts/pr_gate.py",
         "tests/ci/test_pr_gate.py",
@@ -1825,60 +1663,6 @@ def test_every_required_check_is_a_job_name_in_a_workflow() -> None:
     terraform = next(j for j in ci["jobs"].values() if j.get("name") == "Terraform (infra/gcp)")
     assert "if" not in terraform
     assert "paths" not in ci[True]["pull_request"]
-
-
-# --- second fix round: YAML tricks, import closure, skill fences ---------------------------------------------------
-
-YAML_BYPASSES = [
-    'actions: "wri\\\n  te"',  # double-quoted line continuation
-    '? "id-to\\\n  ken"\n: x',  # complex key with a continuation
-    "actions: !!str wri",
-    "actions: !!binary d3JpdGU=",
-    "actions: ! wri",
-    "actions: !<tag:yaml.org,2002:str> wri",
-    "? &a x",
-    "? !!str x",
-    "a: [!!str x]",
-    "a: {b: !x y}",
-    "- !!str x",
-    "  b: &w x\n  c: *w",
-    "  ? complex",
-    "  - ? x",
-    "  d: ${{ x }}!!y\n  e: !t y",
-]
-
-
-@pytest.mark.parametrize("extra", YAML_BYPASSES)
-def test_yaml_tricks_outside_block_scalars_are_refused(extra: str) -> None:
-    text = FREE_WF["ci.yml"] + "\n" + extra + "\n"
-    assert gate._yaml_tricks(text), extra
-    assert not gate.workflow_is_free(text)
-    assert gate.classify([CF(CI_PATH)], False, _by_path({CI_PATH: text}))[0] == "needs-vickey"
-
-
-def test_yaml_tricks_inside_block_scalars_and_comments_are_fine_but_per_line_checks_still_apply() -> None:
-    ok = FREE_WF["ci.yml"] + "\n# a \\ comment with ! and &x\n"
-    assert gate.workflow_is_free(ok)
-    block = "\njobs:\n  j:\n    steps:\n      - run: |\n          if ! x && y; then echo \\\n   a; fi\n          cat *.md\n"
-    assert not gate._yaml_tricks(block)
-    # a block scalar ends at the first line that is not deeper than its key
-    assert gate._yaml_tricks(block + "      - run: x \\\n")
-    assert gate._yaml_tricks("a: |\n  x\nb: !!str y\n")
-    # a block header after a quote is not trusted: a quoted string may hold it
-    assert gate._yaml_tricks('a: "b: |\n  c\\\n  d"\n')
-    # the per-line checks still see block scalar lines
-    assert not gate.workflow_is_free(FREE_WF["ci.yml"] + "\n      - run: |\n          echo ${{ secrets.X }}\n")
-    assert not gate.workflow_is_free(FREE_WF["ci.yml"] + "\n      - run: |\n          write\n")
-    assert gate._yaml_tricks("x: > # c\n  ok\ny: \\z\n")
-    assert not gate._yaml_tricks("if: ${{ !cancelled() }}\nrun: a != b\n")
-
-
-def test_pyyaml_decodes_the_bypasses_to_the_bad_value() -> None:
-    """The refused YAML really does mean 'write' / 'id-token' to a parser, so refusing it is needed."""
-    assert yaml.safe_load('actions: "wri\\\n  te"') == {"actions": "write"}
-    assert yaml.safe_load('? "id-to\\\n  ken"\n: write') == {"id-token": "write"}
-    assert yaml.safe_load("actions: !!binary d3JpdGU=") == {"actions": b"write"}
-    assert yaml.safe_load("a: &w write\nb: *w") == {"a": "write", "b": "write"}
 
 
 def _evals_modules() -> dict[str, Path]:
@@ -1914,11 +1698,13 @@ def _paid_eval_closure() -> set[str]:
     mods = _evals_modules()
     free = {Path(p).with_suffix("").as_posix().replace("/", ".") for p in gate.EVALS_FREE}
     stack = [m for m in mods if m not in free]
-    sources = [wf for wf in (ROOT / ".github" / "workflows").glob("*.yml") if wf.name not in gate.FREE_WORKFLOWS]
+    sources = [wf for wf in (ROOT / ".github" / "workflows").glob("*.yml") if wf.name not in OFFLINE_WORKFLOWS]
     sources += [p for p in (ROOT / ".github" / "actions").rglob("*") if p.is_file()]
     sources += [p for p in (ROOT / "scripts").rglob("*") if p.is_file() and p.suffix in (".py", ".sh", ".ps1", ".yml")]
     for src in sources:
         text = src.read_text(encoding="utf-8", errors="ignore")
+        if re.search(r"-m\s+evals(?![\w.])", text):
+            stack.append("evals.__main__")  # a bare `python -m evals` runs __main__
         stack += re.findall(r"evals(?:\.\w+)*", text) + [f"evals.{m}" for m in re.findall(r"evals/(\w+)\.py", text)]
     seen: set[str] = set()
     while stack:
@@ -1962,89 +1748,25 @@ def test_a_skill_fence_followed_by_a_bang_is_refused(tail: str) -> None:
     assert gate.skill_file_is_safe(SKILL_TEXT + "\n```\nok\n```\n", SKILL)
 
 
-# --- third fix round: comments that look like block headers, unclosed quotes, real permissions block -----------------
-
-MINIMAL = "name: x\non: push\npermissions:\n  contents: read\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n"
-
-HIDDEN_JOBS = {
-    "comment_header_pipe": (
-        "  sneaky: # see: |\n"
-        '    "runs-on": ubuntu-latest\n'
-        '    "environ\\u006dent": paid-runs\n'
-        '    "permissions": {"contents": "wr\\u0069te"}\n'
-    ),
-    "env_comment_gt": '  s:\n    runs-on: ubuntu-latest\n    env: # x: >\n      "K": "${{ \\u0073ecrets.X }}"\n',
-    "env_comment_dash_pipe": '  s:\n    runs-on: ubuntu-latest\n    env: # - |-\n      "K": "${{ \\u0073ecrets.X }}"\n',
-    "env_comment_hash_pipe": '  s:\n    runs-on: ubuntu-latest\n    env: #|\n      "K": "\\u0073"\n',
-}
+# Workflows that run only offline checks; every other workflow is a paid entry point for the import closure below.
+CI_PATH = ".github/workflows/ci.yml"
+OFFLINE_WORKFLOWS = ("ci.yml", "red-test.yml", "security.yml")
+REAL_WF = {p.name: p.read_text(encoding="utf-8") for p in (ROOT / ".github" / "workflows").glob("*.yml")}
 
 
-@pytest.mark.parametrize("name", sorted(HIDDEN_JOBS))
-def test_a_block_header_inside_a_comment_does_not_hide_lines(name: str) -> None:
-    text = MINIMAL.replace("jobs:\n", "jobs:\n" + HIDDEN_JOBS[name], 1)
-    assert gate.workflow_is_free(MINIMAL)
-    loaded = yaml.safe_load(text)  # PyYAML reads the hidden lines as real keys and values
-    job = loaded["jobs"]["sneaky" if name == "comment_header_pipe" else "s"]
-    assert "ubuntu-latest" in json.dumps(job)
-    if name == "comment_header_pipe":
-        assert job["environment"] == "paid-runs" and job["permissions"]["contents"] == "write"
-    else:
-        assert "secrets.X" in json.dumps(job) or job["env"]["K"] == "s"
-    assert gate._yaml_tricks(text)
-    assert not gate.workflow_is_free(text)
-    assert gate.classify([CF(CI_PATH)], False, _by_path({CI_PATH: text}))[0] == "needs-vickey"
+@pytest.mark.parametrize("name", sorted(REAL_WF))
+def test_every_workflow_edit_is_needs_vickey_whatever_its_text(name: str) -> None:
+    """A text check of workflow YAML kept missing tricks over four review rounds: no workflow is approved by scanning it."""
+    path = f".github/workflows/{name}"
+    reader = _by_path({path: REAL_WF[name]})
+    for status in ("modified", "added", "removed"):
+        assert gate.classify([CF(path, status)], False, reader)[0] == "needs-vickey", (name, status)
+    assert gate.classify([CF(path, "renamed", "docs/x.yml")], False, reader)[0] == "needs-vickey"
+    assert gate.classify([CF("docs/x.yml", "renamed", path)], False, reader)[0] == "needs-vickey"
+    assert gate.head_file_reader("o/r", HEAD, _fake_tree_gh(path, REAL_WF[name]))(path) is None  # never read
 
 
-def test_a_multi_line_quoted_string_cannot_fake_a_permissions_block() -> None:
-    text = 'name: "x\npermissions: y"\non: push\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n'
-    assert "permissions" not in yaml.safe_load(text)  # to YAML there is no permissions key at all
-    assert gate._quotes_unclosed('name: "x')
-    assert not gate.workflow_is_free(text)
-    assert not gate.workflow_is_free(text.replace('"x', "'x").replace('y"', "y'"))
-
-
-@pytest.mark.parametrize(
-    ("line", "unclosed"),
-    [
-        ('name: "x"', False),
-        ("name: 'it''s'", False),
-        ("name: it's fine", False),
-        ("run: echo 'a' # it's a comment", False),
-        ("name: x # \"open", False),
-        ('name: "x', True),
-        ("name: 'x", True),
-        ("a: ['x', \"y", True),
-        ("if: ${{ x == 'a' }}", False),
-    ],
-)
-def test_quotes_unclosed(line: str, unclosed: bool) -> None:
-    assert gate._quotes_unclosed(line) is unclosed
-
-
-@pytest.mark.parametrize(
-    ("block", "ok"),
-    [
-        ("permissions:\n  contents: read\n", True),
-        ("permissions:\n  contents: read\n  issues: write\n", True),
-        ("permissions: read-all\n", True),
-        ("permissions: {}\n", True),
-        ("permissions: {contents: read, issues: none}\n", True),
-        ("permissions: # note\n  contents: read\n", True),
-        ("permissions:\n  contents: read\n\njobs: {}\n", True),
-        ("permissions:\n", False),
-        ("permissions:\njobs: {}\n", False),
-        ("permissions: y\n", False),
-        ('permissions: y"\n', False),
-        ("permissions: write-all\n", False),
-        ("permissions: |\n  contents: read\n", False),
-        ("permissions:\n  contents: read\n    x: y\n", False),
-        ("permissions:\n  contents: reads\n", False),
-        ("permissions:\n   contents: read\n", False),
-        ("permissions:\n  contents: read\npermissions:\n", False),
-        ("permissions : {}\n", False),
-        ("Permissions: {}\n", False),
-        ("  permissions:\n    contents: read\n", False),
-    ],
-)
-def test_permissions_must_be_a_real_block(block: str, ok: bool) -> None:
-    assert gate._permissions_ok(block) is ok, block
+def test_edits_to_ci_red_test_and_security_workflows_need_vickey() -> None:
+    for name in OFFLINE_WORKFLOWS:
+        path = f".github/workflows/{name}"
+        assert gate.classify([CF(path)], False, _by_path({path: REAL_WF[name]}))[0] == "needs-vickey", name

@@ -8,7 +8,7 @@ Stdlib only. Fail closed: anything unknown, missing or odd means "risky" / "not 
         --comments comments.json [--ignore-check NAME ...]
     python scripts/pr_gate.py paused --issues issues.json
 
-``classify`` prints ``low-risk``, ``risky`` or ``needs-vickey`` on stdout (needs-vickey beats risky beats low-risk; agent, skill and free-workflow files are read with ``--repo`` and ``--ref``, else they need Vickey); ``merge-ready`` prints ``ready``, ``not-ready`` or ``no-real-check`` (the only thing missing is the "Real check:" line, KAN-298; a "Who did what" line that still says pending or in progress is a ``not-ready`` reason, KAN-300); ``paused`` prints ``paused`` or ``running`` (KAN-229).
+``classify`` prints ``low-risk``, ``risky`` or ``needs-vickey`` on stdout (needs-vickey beats risky beats low-risk; agent and skill files are read with ``--repo`` and ``--ref``, else they need Vickey); ``merge-ready`` prints ``ready``, ``not-ready`` or ``no-real-check`` (the only thing missing is the "Real check:" line, KAN-298; a "Who did what" line that still says pending or in progress is a ``not-ready`` reason, KAN-300); ``paused`` prints ``paused`` or ``running`` (KAN-229).
 The reasons go to stderr and, when set, to ``$GITHUB_STEP_SUMMARY``.
 """
 
@@ -121,17 +121,17 @@ DASHBOARD_STATIC: tuple[str, ...] = ("dashboard/app.js", "dashboard/readme.md")
 
 # KAN-227 (Vickey, 2026-11-26: "Every PR can auto-merge but no paid runs without my explicit approval"): a PR that could
 # start a paid run, change how paid runs start or what they may spend, or change the merge check itself is never merged
-# by the gate; it waits for Vickey ("needs-vickey"). Shrunk on 2026-11-30 (Vickey: "Yes" to shrinking the list):
-# workflow and script changes that cannot start or fund a paid run now merge after a Fable 5.2 PASS like any risky PR;
-# only paid-run or merge-check changes wait. PAID_RUN_PATTERNS is the broad list; the free exceptions below it
-# (FREE_WORKFLOWS, EVALS_FREE, SCRIPTS_FREE, skill files) turn a modified file back into a plain risky one. Everything
-# else, and every added, removed or renamed file in these paths, waits (fail closed). A rename counts under both names.
+# by the gate; it waits for Vickey ("needs-vickey"). Shrunk on 2026-11-30 (Vickey: "Yes" to shrinking the list): script
+# and skill changes that cannot start or fund a paid run now merge after a Fable 5.2 PASS like any risky PR. Every
+# workflow and action file still waits: a text check of workflow YAML kept missing tricks, so none is approved by
+# scanning its text. PAID_RUN_PATTERNS is the broad list; the exceptions below it (EVALS_FREE, SCRIPTS_FREE, safe skill
+# files) turn a modified file back into a plain risky one. Everything else, and every added, removed or renamed file in
+# these paths, waits (fail closed). A rename counts under both names.
 # Same pattern syntax as RISKY_PATTERNS; every entry must match a real file (tests/ci/test_pr_gate.py). The rules files
 # (CLAUDE.md, AGENTS.md, ...) and other .github/ files (dependabot.yml, CODEOWNERS, templates) are risky, not here.
 PAID_RUN_PATTERNS: tuple[str, ...] = (
-    # Every workflow and action, except an edit to a FREE_WORKFLOWS file whose text passes workflow_is_free (the three
-    # paid-run workflows are benchmark.yml, grounding.yml and osworld-bench.yml; the merge check is pr-gate.yml,
-    # scripts/pr_gate.py and its tests).
+    # Every workflow and action (the three paid-run workflows are benchmark.yml, grounding.yml and osworld-bench.yml;
+    # the merge check is pr-gate.yml, scripts/pr_gate.py and its tests).
     ".github/workflows/**",
     ".github/actions/**",
     # .claude/ and .mcp.json are not listed here: see is_claude_gated (plain agent definitions and safe skill files are
@@ -165,53 +165,9 @@ _AGENT_WORD_RE = re.compile(r"\w+")
 # them as line breaks that this check does not see.
 _AGENT_ODD_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 
-# Workflows that only run free checks. An EDIT (modified, not renamed) to one is not needs-vickey when its head text
-# passes workflow_is_free. Every other workflow, and any added, removed or renamed one, waits for Vickey.
-FREE_WORKFLOWS: tuple[str, ...] = ("ci.yml", "red-test.yml", "security.yml")
-WORKFLOW_FILE_MAX_BYTES = 256 * 1024
-# What a free workflow must not hold: a secret other than the built-in token, an environment (the paid-runs gate), an OIDC
-# or wide token, a way to start another workflow, a self-hosted runner, a local or reusable workflow. GitHub expressions
-# are case-insensitive, so every check is too.
-_SECRETS_USE_RE = re.compile(r"secrets\s*[.\[\)\],}:=|&!]", re.IGNORECASE)
-_GITHUB_TOKEN_RE = re.compile(r"secrets\.github_token(?![\w-])", re.IGNORECASE)
-_WORKFLOW_BAD_RE = re.compile(
-    "|".join(
-        (
-            r"environment",
-            r"id-token",
-            r"write-all",
-            r"self-hosted",
-            r"workflow_run",
-            r"pull_request_target",
-            r"issue_comment",
-            r"workflow_call",
-            r"repository_dispatch",
-            r"dispatches",
-            r"\.github/workflows/",
-            r"gh\s+workflow",
-            r"uses\s*:\s*[\"']?\./",
-        )
-    ),
-    re.IGNORECASE,
-)
-
-# An allowlist, not a denylist: the word "write" may appear only as one of these two permission lines. YAML escapes,
-# anchors, aliases and tags can hide a word from a regex, so they are refused wherever they appear.
-_WRITE_OK_RE = re.compile(r"\s+(?:issues|security-events):\s*write\s*")
-# Outside block scalars and full-line comments (see _yaml_tricks): a backslash (escapes, and a line continuation inside a
-# double-quoted string), an anchor or alias, a complex key, and a "!" where a value starts (a tag) outside a ${{ }} expression.
-_YAML_ANCHOR_RE = re.compile(r"(?:^\s*|[:\-\[{,?]\s*)[&*]\w")
-_YAML_COMPLEX_KEY_RE = re.compile(r"^\s*(?:-\s+)*\?")
-_YAML_TAG_RE = re.compile(r"(?:^\s*(?:-\s+)*|[:\-\[{,?]\s*)!")  # "!" where a node starts: "!=" in a plain scalar is not
-_EXPRESSION_RE = re.compile(r"\$\{\{.*?\}\}")
-_BLOCK_HEADER_RE = re.compile(r"(?:^|[:\-])\s+[|>][-+0-9]*\s*(?:#.*)?$")
-_PERMISSIONS_LINE_RE = re.compile(r"permissions:(.*)")
-_PERMISSION_ENTRY_RE = re.compile(r"  [\w-]+: (?:read|none|write)\s*")
-_PERMISSION_INLINE_RE = re.compile(r"\s*(?:read-all|\{\s*(?:[\w-]+:\s*(?:read|none|write)\s*(?:,\s*)?)*\})\s*")
-
 # Offline eval modules and helper scripts that cannot start or fund a paid run: an edit is risky, not needs-vickey.
 # A module is free only when no paid entry point can import it (tests/ci/test_pr_gate.py computes the import closure of
-# every eval file outside this list and of every paid workflow, and fails if a member is in it).
+# every eval file outside this list and of every workflow, script and action, and fails if a member is in it).
 # Every other path under evals/ (live_* runners, osworld, grounding, bench_batch, judge_check, dashboard, leaderboard/,
 # seasons, CLAUDE.md, *.ps1) and scripts/ (pr_gate.py, bench-runners/, osworld-vm/, azure-*/, edge-policies.ps1) waits.
 EVALS_FREE: tuple[str, ...] = tuple(
@@ -415,114 +371,6 @@ def skill_file_is_safe(text: str, path: str) -> bool:
     )
 
 
-def _quotes_unclosed(line: str) -> bool:
-    """Whether a quoted string opens on this line and does not close on it (a trailing `` #`` comment is not scanned).
-
-    A quote opens only at the start of a token (after a character that is not a letter, digit or underscore), so an
-    apostrophe inside a word is plain text. ``''`` inside single quotes is an escape. Backslashes never reach here.
-    """
-    quote = ""
-    prev = " "
-    i = 0
-    while i < len(line):
-        c = line[i]
-        if quote:
-            if c == quote:
-                if quote == "'" and line[i + 1 : i + 2] == "'":
-                    i += 1
-                else:
-                    quote = ""
-        elif c in "\"'" and not (prev.isalnum() or prev == "_"):
-            quote = c
-        elif c == "#" and prev in " \t":
-            break
-        prev = c
-        i += 1
-    return bool(quote)
-
-
-def _permissions_ok(text: str) -> bool:
-    """Whether every column-0 ``permissions:`` is a real block and there is at least one.
-
-    Either an inline ``read-all`` / ``{}`` / ``{key: read|none|write}`` mapping, or lines indented two spaces of the
-    form ``key: read|none|write`` (a blank line or an unindented line ends it). The ``write`` rule limits what may be
-    written.
-    """
-    lines = text.split("\n")
-    found = False
-    for i, line in enumerate(lines):
-        m = _PERMISSIONS_LINE_RE.fullmatch(re.sub(r"\s+#.*$", "", line)) if line.startswith("permissions:") else None
-        if line.startswith("permissions") and m is None:
-            return False
-        if m is None:
-            continue
-        found = True
-        if m.group(1).strip():
-            if not _PERMISSION_INLINE_RE.fullmatch(m.group(1)):
-                return False
-            continue
-        entries = 0
-        for nxt in lines[i + 1 :]:
-            if not nxt.strip() or not nxt.startswith(" "):
-                break
-            if nxt.lstrip().startswith("#"):
-                continue
-            if not _PERMISSION_ENTRY_RE.fullmatch(nxt):
-                return False
-            entries += 1
-        if not entries:
-            return False
-    return found
-
-
-def _yaml_tricks(text: str) -> bool:
-    """Whether the YAML outside block scalars and full-line comments can hide a word from a regex (fail closed).
-
-    A line that ends in a block-scalar header (``|`` or ``>`` with indicators, then maybe a comment) starts a block
-    scalar; the lines after it that are blank or indented deeper than its key belong to it and are not checked here.
-    A header after a quote or a ``#`` is not trusted (it may sit inside a string or a comment), so it starts no block.
-    A quoted string that does not close on its own line is refused (a multi-line string could hide a fake line).
-    """
-    block_indent: int | None = None
-    for line in text.split("\n"):
-        body = line.lstrip(" ")
-        indent = len(line) - len(body)
-        if block_indent is not None:
-            if not body.strip() or indent > block_indent:
-                continue
-            block_indent = None
-        if body.startswith("#"):
-            continue
-        if "\\" in line or _YAML_ANCHOR_RE.search(line) or _YAML_COMPLEX_KEY_RE.match(line) or _quotes_unclosed(line):
-            return True
-        if _YAML_TAG_RE.search(_EXPRESSION_RE.sub("E", line)):
-            return True
-        header = _BLOCK_HEADER_RE.search(line)
-        if header and not any(q in line[: header.start() + 1] for q in "\"'#"):
-            key = re.match(r"(?:-\s+)*", body)
-            block_indent = indent + (key.end() if key else 0)
-    return False
-
-
-def workflow_is_free(text: str) -> bool:
-    """Whether a workflow's text can only run free checks (see ``FREE_WORKFLOWS``). Fail closed on anything odd.
-
-    Not free: a size over the cap, odd control characters, any ``secrets`` use other than ``secrets.GITHUB_TOKEN``,
-    ``environment``, ``id-token``, ``write-all``, ``self-hosted``, ``gh workflow``, a local ``uses: ./`` or any
-    ``.github/workflows/`` reference, the triggers ``workflow_run``, ``pull_request_target``, ``issue_comment``,
-    ``workflow_call`` and ``repository_dispatch``, the word ``write`` anywhere but ``issues: write`` and
-    ``security-events: write``, and a missing or malformed top-level ``permissions:`` block. A quoted string that does not close on its line is not free. Outside block scalars and full-line comments
-    also not free: any backslash, anchor, alias, tag (``!`` where a value starts, outside a ``${{ }}`` expression) or complex key. Case-insensitive, because GitHub expressions are.
-    """
-    if len(text.encode("utf-8", "surrogatepass")) > WORKFLOW_FILE_MAX_BYTES or _has_odd_chars(text):
-        return False
-    if _WORKFLOW_BAD_RE.search(text) or _yaml_tricks(text) or not _permissions_ok(text):
-        return False
-    if any("write" in ln.casefold() and not _WRITE_OK_RE.fullmatch(ln) for ln in text.split("\n")):
-        return False
-    return all(_GITHUB_TOKEN_RE.match(text, m.start()) for m in _SECRETS_USE_RE.finditer(text))
-
-
 def _gh_json(endpoint: str) -> dict[str, Any] | None:
     """``gh api`` JSON object for ``endpoint`` (needs GH_TOKEN), or None on any failure."""
     try:
@@ -543,14 +391,12 @@ def agent_name_matches(text: str, path: str) -> bool:
 
 
 def _readable_max_bytes(path: str) -> int | None:
-    """The size cap for a path the gate may read (an agent file, a skill file or a free workflow), else None."""
+    """The size cap for a path the gate may read (an agent file or a skill file), else None."""
     parts = path.split("/")
     if len(parts) == 3 and parts[:2] == [".claude", "agents"] and is_plain_agent_path(path):
         return AGENT_FILE_MAX_BYTES
     if skill_path_parts(path) is not None:
         return SKILL_FILE_MAX_BYTES
-    if len(parts) == 3 and parts[:2] == [".github", "workflows"] and parts[2] in FREE_WORKFLOWS:
-        return WORKFLOW_FILE_MAX_BYTES
     return None
 
 
@@ -559,11 +405,10 @@ def head_file_reader(
 ) -> Callable[[str], str | None]:
     """A reader of a changed file's text at commit ``ref`` of ``repo``. None on any failure (fail closed).
 
-    Only these paths can be read: ``.claude/agents/<name>.md``, ``.claude/skills/<skill>/<file>.md`` and
-    ``.github/workflows/<name>.yml`` for a name in ``FREE_WORKFLOWS``. It walks the git tree (commit, then each
+    Only these paths can be read: ``.claude/agents/<name>.md`` and ``.claude/skills/<skill>/<file>.md``. It walks the git tree (commit, then each
     directory, then the file) so it can require every directory to be a real tree and the file a regular blob of mode
-    100644: a symlink, executable, submodule, missing or truncated entry, a case mismatch, a file over its size cap
-    (64 KB, 256 KB for a workflow) or bad base64 or UTF-8 gives None. ``fetch(endpoint)`` returns a JSON object
+    100644: a symlink, executable, submodule, missing or truncated entry, a case mismatch, a file over 64 KB
+    or bad base64 or UTF-8 gives None. ``fetch(endpoint)`` returns a JSON object
     (default: ``gh api``).
     """
 
@@ -632,15 +477,12 @@ def is_paid_run_path(path: str) -> bool:
 def _free_exception(name: str, status: str, renamed: bool, read_file: Callable[[str], str | None] | None) -> str | None:
     """Why a path under a needs-vickey pattern is still free, or None when it waits.
 
-    Only an EDIT can be free for a workflow, an evals module or a script (``status`` modified, the file not renamed).
+    Only an EDIT can be free for an evals module or a script (``status`` modified, the file not renamed).
     A skill file can also be added or removed, and renamed when both names are skill files; its text is read at head.
     """
     if status == "modified" and not renamed:
         if name in EVALS_FREE or name in SCRIPTS_FREE:
             return "free offline module"
-        if name.startswith(".github/workflows/") and name.removeprefix(".github/workflows/") in FREE_WORKFLOWS:
-            text = read_file(name) if read_file else None
-            return "free workflow" if text is not None and workflow_is_free(text) else None
     if skill_path_parts(name) is not None:
         if status == "removed":
             return "skill file removed"
@@ -662,8 +504,8 @@ def classify(
     A PR with ``MAX_FILES`` or more files is needs-vickey: the files API may have cut its list short.
     ``read_file(path)`` returns a changed file's text at the head commit (or None); a plain agent definition
     (``.claude/agents/<name>.md``, not deleted) is risky only when it is read and ``agent_file_is_safe``, else needs-vickey.
-    The same holds for a skill file (``skill_file_is_safe``) and an edit to a ``FREE_WORKFLOWS`` file
-    (``workflow_is_free``); an edit to an ``EVALS_FREE`` or ``SCRIPTS_FREE`` file is risky without reading it.
+    The same holds for a skill file (``skill_file_is_safe``); an edit to an ``EVALS_FREE`` or ``SCRIPTS_FREE`` file is
+    risky without reading it. Workflow files are never read: they all wait.
     """
     if len(files) >= MAX_FILES:
         return PAID, [f"{len(files)} changed files reaches the API limit: the list may be incomplete"]

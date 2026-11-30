@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# One-job (just-in-time) runners for the benchmark VMs (KAN-195): the Windows desktop VM on Azure and
+# One-job (just-in-time) runners for the benchmark VMs (KAN-195): the Windows desktop VM on Azure
+# (Azure: no workflow uses it since KAN-287; `start windows` is kept for by-hand use) and
 # the OSWorld VM on Google Cloud (KAN-224).
 #
 # The repo is public, so a lasting self-hosted runner could be handed any approved fork-PR workflow
 # that asks for its label. Instead nothing lasting stays registered: each paid run mints a JIT runner
 # under a label unique to that run (with a random suffix), which takes exactly one job and is deleted
-# by GitHub when the job ends. A runner whose job never started stays registered, offline, until the next `cleanup`.
+# by GitHub when the job ends. A runner whose job never started stays registered, offline, until the next OSWorld `cleanup`.
 #
 #   bash jit-runner.sh cleanup <static-label>
 #       run this BEFORE `start` (and before the VM is started: it proves the token can list and register runners).
-#       List the registered runners once, then delete the old lasting runner that carries <static-label> and the
-#       leftovers of earlier runs on this VM (name starts with "<static-label>-", offline, not busy), then ask for a
-#       registration token (and drop it unread) to prove the token can register runners. A failed delete only warns; a
-#       failed listing fails (so does one with 10000 or more runners, which cannot be read whole), and so does a token
-#       that cannot register runners.
+#       List the registered runners once. Right after the listing worked, and before any delete, ask for a
+#       registration token (and drop it unread) to prove the token can register runners; then delete the old lasting
+#       runner that carries <static-label> and the leftovers of earlier runs on this VM (name starts with
+#       "<static-label>-", offline, not busy). A failed delete only warns; a failed listing fails (so does one with
+#       10000 or more runners, which cannot be read whole), before the probe; and a token that cannot register
+#       runners fails before any delete.
 #   bash jit-runner.sh start <linux|windows> <label>
 #       mint the JIT config (no cleanup here: `cleanup` has run first, because generate-jitconfig registers the
 #       new runner at once, offline, and it must not be taken for a leftover), hand the config to
@@ -69,13 +71,15 @@ list_runners() {
 
 # Delete every registered runner for which the jq filter $1 is true. The filter gets the runner as `.` and the
 # string $2 as $s. The runners are listed ONCE; a failed listing fails this function (and so the script).
+# An optional $3 is a command run once the list has been read and before the first delete.
 delete_runners_where() {
-  local filter="$1" arg="$2" runners ids id
+  local filter="$1" arg="$2" before="${3:-}" runners ids id
   runners="$(list_runners)"
   # A runner the filter cannot read (say, labels: null) fails here with one clear line, not a raw jq error. `jq -n` +
   # `inputs` stops at the first error (plain jq goes on to the next line and can still exit 0).
   ids="$(printf '%s\n' "$runners" | jq -nr --arg s "$arg" "inputs | select($filter) | .id" 2>/dev/null)" \
     || { echo "::error::could not read the runner list" >&2; exit 1; }
+  if [ -n "$before" ]; then "$before"; fi
   for id in $ids; do
     api DELETE "actions/runners/$id" >/dev/null || echo "::warning::could not delete runner $id (busy, already gone, or the token lacks Administration write)" >&2
   done
@@ -196,14 +200,18 @@ start() {
 # label is removed whatever its state (GitHub refuses a busy one, which only warns).
 # This is safe only because one OSWorld run is on the VM at a time (the workflow's concurrency group, the benchmark
 # matrix's max-parallel 1): a second run's live runner would look like a leftover while its job starts.
-# The last call proves the token can register runners (Administration write), which a read-only token cannot: it
-# fails here, before the VM starts, not at the mint after. The returned token is never read or printed.
+# Right after the listing worked and before any delete, the probe proves the token can register runners
+# (Administration write), which a read-only token cannot: it fails here, before any delete and before the VM starts,
+# not at the mint after. The returned token is never read or printed.
+prove_token_can_register() {
+  api POST "actions/runners/registration-token" >/dev/null \
+    || { echo "::error::the runner token cannot register runners (needs Administration: read and write)" >&2; exit 1; }
+}
+
 cleanup() {
   check_label "$1"
   delete_runners_where '((.labels | map(.name) | index($s)) != null)
-    or ((.name | startswith($s + "-")) and .status == "offline" and ((.busy // false) | not))' "$1"
-  api POST "actions/runners/registration-token" >/dev/null \
-    || { echo "::error::the runner token cannot register runners (needs Administration: read and write)" >&2; exit 1; }
+    or ((.name | startswith($s + "-")) and .status == "offline" and ((.busy // false) | not))' "$1" prove_token_can_register
 }
 
 remove() {

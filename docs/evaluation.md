@@ -366,7 +366,7 @@ that the workflow starts before the run and deallocates after. Setup is in
 
 ## Repository secrets and variables
 
-The three model keys are not repo secrets: set up the `paid-runs` environment as described in
+The three model keys and `RUNNER_ADMIN_TOKEN` are not repo secrets: set up the `paid-runs` environment as described in
 [osworld-runner.md](osworld-runner.md#paid-runs-environment-setup).
 
 | Name | Kind | Used by |

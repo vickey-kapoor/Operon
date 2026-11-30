@@ -10,7 +10,8 @@ It runs on the Google Cloud VM `operon-osworld` (KAN-224; project `propane-cubis
 VM `operon-linux`, which was deleted.
 
 ```
-start-vm   gcloud compute instances start operon-osworld   (ubuntu-latest, Google Cloud OIDC sign-in)
+start-vm   check keys, remove leftover runners and prove the token (jit-runner.sh cleanup), start the VM
+           (gcloud compute instances start operon-osworld, ubuntu-latest, Google Cloud OIDC sign-in), mint the one-job runner
 bench      one-job runner on operon-osworld                 scripts/osworld-vm/setup.sh, then python -m evals.osworld
 stop-vm    gcloud compute instances stop operon-osworld    (always, even when the run fails); the next run's start-vm tries to remove a leftover runner
 ```
@@ -25,7 +26,7 @@ carries a random suffix, so cells of one batch do not clash and it cannot be gue
 lasting runner stays registered, so another workflow, such as an approved fork PR's, has no standing runner to
 target on the VM. A runner whose job never started stays registered, offline and unusable, until the next run's
 `start-vm` tries to remove it (a failed delete only warns; a failed listing of the runners fails `start-vm`
-before the VM starts). The logic is `scripts/bench-runners/jit-runner.sh` (`cleanup`, then `start` with
+before the VM starts, and so does a token that cannot register runners). The logic is `scripts/bench-runners/jit-runner.sh` (`cleanup`, then `start` with
 `VM_CLOUD=gcp`; `remove` is kept for removing a runner by hand, no workflow calls it)
 and `scripts/bench-runners/vm-linux.sh` (runs on the VM; it hands the config to the runner in the
 `ACTIONS_RUNNER_INPUT_JITCONFIG` variable, never on its command line).

@@ -194,6 +194,7 @@ its lesson here, or, if code can check it, a guard in `tests/test_invariants.py`
 - The OSWorld executor's failed batch had no `batch_failed_index`, so Claude was told calls that had already run were skipped and could repeat them -> every executor that runs a BATCH sets `batch_failed_index` on a failed or stopped child, like `DesktopExecutor` (KAN-291, #404).
 - `jit-runner.sh` read only the first 100 runners -> the list calls that decide what to delete read every page and stop on a failed page or the page cap, and `wait_online` treats a failed listing as "not yet" for that poll (KAN-289, #403) [guarded: `tests/ci/test_bench_runners.py::test_cleanup_and_start_read_every_page_of_runners`, `test_cleanup_fails_when_the_runner_list_fails`].
 - A function run inside `$(...)` loses `set -e`, so a failed API call was silently skipped (this PR's first paging version had it; review caught it) -> in bash, check each call's status inside functions used in command substitution (`|| return 1`) (KAN-289, #403) [guarded: `tests/ci/test_bench_runners.py::test_cleanup_fails_when_the_runner_list_fails`].
+- The runner-token check proved only that the token was set and could list, so a read-only token failed after the VM was up -> before anything that bills, prove the exact permission the later step needs (cleanup asks for a registration token) (KAN-289, #403) [guarded: `tests/ci/test_bench_runners.py::test_cleanup_fails_when_the_token_cannot_register_runners`].
 
 ## Dev workflow (Opus plans, Haiku scans, Sonnet codes, Opus verifies)
 

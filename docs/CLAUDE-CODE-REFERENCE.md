@@ -28,10 +28,7 @@ Last updated: 2026-11-30. Contains no secrets: keys live in GitHub secrets (the 
   stays registered for such a workflow to use (KAN-195). One-time steps before the first run after
   KAN-195 (otherwise `start-vm` fails):
   1. `paid-runs` environment secret `RUNNER_ADMIN_TOKEN`: a fine-grained token for this repo only, Administration read and write; make a NEW token for the environment and revoke the old one (do not copy the old value, a repo secret was readable by every workflow). The next run's `start-vm` job (`jit-runner.sh cleanup`) tries to remove a one-job runner whose job never started.
-  2. Add `Microsoft.Compute/virtualMachines/runCommand/action` to the Azure role "Operon bench VM
-     operator" (`az role definition update`, see `docs/azure-desktop-runner.md`).
-  3. Delete the old persistent runners in Settings > Actions > Runners.
-  4. `operon-desktop`: re-run `setup-runner.ps1` (no token) before its next `azure` run. The OSWorld VM
+  2. Delete the old persistent runners in Settings > Actions > Runners. The OSWorld VM
      `operon-osworld` (Google Cloud, KAN-224) unpacks the runner itself in its startup script.
 - Multiple PRs a day are fine. `main` is protected: PR required, Test + Lint checks
   required, no force push.

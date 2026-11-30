@@ -214,8 +214,8 @@ def _get_calls(stubs: dict) -> list[str]:
     return [call for call in _api_calls(stubs) if call.startswith("GET")]
 
 
-def _minted(stubs: dict) -> bool:
-    return any("generate-jitconfig" in call for call in _api_calls(stubs))
+def _probed(stubs: dict) -> bool:
+    return any("registration-token" in call for call in _api_calls(stubs))
 
 
 def _more_runners(stubs: dict, count: int = 100) -> None:
@@ -236,18 +236,18 @@ def test_cleanup_deletes_the_old_lasting_runner_and_the_offline_leftovers_of_thi
     assert result.returncode == 0, result.stderr
     assert _deleted_ids(stubs) == ["1", "4", "5"]
     assert len(_get_calls(stubs)) == 1  # the runners are listed once
-    assert not _minted(stubs)
     assert TOKEN not in result.stdout + result.stderr
 
 
 @needs_bash
 def test_cleanup_proves_the_token_can_register_runners_and_never_prints_what_it_gets(stubs: dict) -> None:
-    # A read-only token lists and deletes fine but fails at the mint, after the VM started: cleanup asks for a
-    # registration token (and drops it) so that fails before the VM starts.
+    # A read-only token can list but not delete or register; without the probe it would fail at the mint, after the VM
+    # started. cleanup asks for a registration token (and drops it) first, so it fails before the VM starts.
     result = _run(stubs, "cleanup", "operon-osworld")
     assert result.returncode == 0, result.stderr
     api = _api_calls(stubs)
-    assert api[-1].startswith("POST") and api[-1].split()[1].endswith("actions/runners/registration-token"), api
+    kinds = ["list" if c.startswith("GET") else "probe" if "registration-token" in c else "delete" for c in api]
+    assert kinds == ["list", "probe", "delete", "delete", "delete"], api  # listing, then the probe, then the deletes
     assert "REGISTRATION-SECRET" not in result.stdout + result.stderr
 
 
@@ -257,7 +257,10 @@ def test_cleanup_fails_when_the_token_cannot_register_runners(stubs: dict) -> No
     assert result.returncode != 0
     assert "the runner token cannot register runners (needs Administration: read and write)" in result.stderr
     assert "REGISTRATION-SECRET" not in result.stdout + result.stderr
-    assert not _minted(stubs)
+    api = _api_calls(stubs)
+    assert [c.startswith("GET") for c in api] == [True, False] and "registration-token" in api[1], api
+    assert _deleted_ids(stubs) == []  # a read-only token: no DELETE call at all, so no 403 warnings
+    assert "could not delete" not in result.stderr
 
 
 @needs_bash
@@ -282,6 +285,7 @@ def test_cleanup_fails_with_one_clear_line_when_a_runner_cannot_be_read(stubs: d
     assert "::error::could not read the runner list" in result.stderr
     assert "jq:" not in result.stderr  # no raw jq error
     assert _deleted_ids(stubs) == []
+    assert not _probed(stubs)
 
 
 def test_one_osworld_run_is_on_the_vm_at_a_time() -> None:
@@ -321,14 +325,14 @@ def test_cleanup_and_start_read_every_page_of_runners(stubs: dict) -> None:
 @pytest.mark.parametrize("fail", ["all", "2"])
 def test_cleanup_fails_when_the_runner_list_fails(stubs: dict, fail: str) -> None:
     # A first paging version of this script ran list_runners inside $(...), where set -e is off, so a failed page looked
-    # like an empty list and the cleanup was skipped (main has no paging: it mints first and fails loudly at its cleanup).
+    # like an empty list and the cleanup was skipped the pre-KAN-289 script had no paging: it minted first and failed loudly at its own cleanup.
     # Now a failed page fails the cleanup, so the workflow stops before the VM starts, and nothing is deleted.
     _more_runners(stubs)
     result = _run(stubs, "cleanup", "operon-osworld", FAKE_LIST_FAIL=fail)
     assert result.returncode != 0
     assert "could not list the runners" in result.stderr
     assert _deleted_ids(stubs) == []  # nothing deleted from half a list
-    assert not _minted(stubs)
+    assert not _probed(stubs)  # a failed listing stops before the probe
     # One call on the first failing page, not a run to page 100: "all" fails page 1, "2" fails the second page.
     assert len(_get_calls(stubs)) == (1 if fail == "all" else 2)
 
@@ -340,6 +344,7 @@ def test_cleanup_fails_when_the_answer_has_no_runner_list(stubs: dict) -> None:
     assert result.returncode != 0
     assert "::error::GitHub returned no runner list (page 1)" in result.stderr
     assert _deleted_ids(stubs) == []
+    assert not _probed(stubs)
     assert len(_get_calls(stubs)) == 1
 
 
@@ -504,8 +509,7 @@ def test_workflows_run_the_script_through_bash() -> None:
     calls = 0
     for path in sorted(WORKFLOWS.glob("*.yml")):
         for line in path.read_text(encoding="utf-8").splitlines():
-            code = line.split("#", 1)[0] if line.lstrip().startswith("#") else line
-            if "bench-runners/jit-runner.sh" in code and not line.lstrip().startswith("#"):
+            if not line.lstrip().startswith("#") and "bench-runners/jit-runner.sh" in line:
                 calls += 1
                 assert "bash scripts/bench-runners/jit-runner.sh" in line, f"{path.name}: {line.strip()}"
     # osworld-bench.yml: cleanup and start. stop-vm no longer removes a leftover runner (it must not read the paid-runs

@@ -167,10 +167,11 @@ jobs:
       - name: Clear a runner script left from an earlier run
         if: inputs.dry_run != 'true'
         run: gcloud compute instances remove-metadata "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT" --keys operon-jit-script
-      # Before the VM starts and bills: remove the old lasting runner and this VM's offline leftover runners. This
-      # proves the token can list and register runners, so a token that has expired or lacks Administration write
-      # fails here, not after the VM is up. A failed delete only warns; a failed listing or registration fails the
-      # step. The token is on this step and the "Start a one-job runner on the VM" step only (the first step gets only
+      # Before the VM starts and bills: list the runners, prove the token can register runners (it asks for a
+      # registration token and drops it, before any delete), then remove the old lasting runner and this VM's offline
+      # leftover runners. A token that has expired or lacks Administration write fails here, not after the VM is up,
+      # and a read-only token fails before any delete. A failed delete only warns; a failed listing or registration
+      # fails the step. The token is on this step and the "Start a one-job runner on the VM" step only (the first step gets only
       # whether it is set), not on the checkout and sign-in actions.
       - name: Check the runner token and remove leftover runners
         if: inputs.dry_run != 'true'
@@ -334,7 +335,7 @@ jobs:
       # No step removes the one-job runner here: that needs RUNNER_ADMIN_TOKEN, which only start-vm (paid-runs) may
       # read, and this job must not wait for a second Approve while the VM bills. A runner whose bench job never
       # started is offline (the VM is stopped) and the next run's start-vm tries to remove it (jit-runner.sh cleanup,
-      # KAN-289: a failed delete only warns, but a failed listing fails start-vm before the VM starts).
+      # KAN-289: a failed delete only warns, but a failed listing fails start-vm before the VM starts, and so does a token that cannot register runners).
 
   # Keeps the run videos for good: workflow artifacts expire after 14 days, a prerelease does not.
   # It only downloads files and uploads them to a release; it never checks out or runs benchmarked code.

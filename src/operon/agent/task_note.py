@@ -46,11 +46,16 @@ def _where(action: AgentAction) -> str:
     return ""
 
 
+def held_keys_label(action: AgentAction) -> str:
+    """``shift`` or ``ctrl+shift``: the keys an action holds, lower-cased and joined ("" for none)."""
+    return "+".join(key.strip().lower() for key in action.modifiers or [])
+
+
 def held_keys(action: AgentAction) -> str:
     """`` holding shift`` (or ``ctrl+shift``...) for an action with keys held down, else ""."""
     if not action.modifiers:
         return ""
-    return " holding " + "+".join(key.strip().lower() for key in action.modifiers)
+    return " holding " + held_keys_label(action)
 
 
 def describe_action(action: AgentAction) -> str:

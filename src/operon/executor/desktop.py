@@ -35,7 +35,7 @@ from operon.agent.perception.screen_diff import (
     reset_click_candidates,
 )
 from operon.agent.perception.settle import signature_from_rgb
-from operon.browser.keys import held_key_pyautogui, held_key_refusal
+from operon.core.held_keys import held_key_pyautogui, held_key_refusal
 from operon.core.launch_env import launch_env as _launch_env
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.settings import get_settings

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from operon.agent.task_note import held_keys_label
 from operon.core.settings import get_settings
 from operon.models.common import FailureCategory, LoopStage, StopReason
 from operon.models.policy import ActionType, AgentAction
@@ -68,7 +69,7 @@ def action_signature(action: AgentAction) -> str:
     signature = f"{action.action_type.value}|{target}|{payload.strip().lower()}"
     if action.modifiers:
         # A shift-click and a plain click on the same spot are different actions (KAN-292).
-        signature += "|held:" + "+".join(key.strip().lower() for key in action.modifiers)
+        signature += "|held:" + held_keys_label(action)
     return signature
 
 

@@ -76,7 +76,7 @@ from operon.agent.policy.trust_gate import (
 from operon.agent.policy.verifier import VerifierService
 from operon.agent.resume_hint import RESUME_HINT_SOURCE, build_resume_hint
 from operon.agent.step_context import StepContext
-from operon.agent.task_note import build_task_note
+from operon.agent.task_note import build_task_note, held_keys_label
 from operon.clients.gemini import GeminiClient
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
 from operon.core.logging_utils import url_origin_for_log
@@ -181,7 +181,7 @@ def _describe_for_approval(action: AgentAction) -> str:
         parts.append(f"at ({action.x}, {action.y})")
     if action.modifiers:
         # A shift-click is not the click a person approves without it (KAN-292).
-        parts.append("holding " + "+".join(key.strip().lower() for key in action.modifiers))
+        parts.append("holding " + held_keys_label(action))
     return " ".join(parts)
 
 
@@ -2317,7 +2317,7 @@ class AgentLoop:
         fingerprint = f"{action.action_type.value}|{self._trust_gate.describe(action)}"
         if action.modifiers:
             # Held keys change what a click does (shift-click, ctrl-click): a separate approval.
-            fingerprint += "|held:" + "+".join(key.strip().lower() for key in action.modifiers)
+            fingerprint += "|held:" + held_keys_label(action)
         return fingerprint
 
     async def _gate_pause_decision(

@@ -521,6 +521,20 @@ def test_held_keys_reach_the_agent_action() -> None:
     assert [child.modifiers for child in batch.actions or []] == [["Alt"], ["Shift"]]
 
 
+@pytest.mark.parametrize("spelling", ["Shift_L", "shift_r", "Control_L", "Alt_R", "Super_L", "Meta_R"])
+def test_an_xdotool_style_held_key_is_accepted_and_held(spelling: str) -> None:
+    from operon.agent.actions.translation import translate_computer_use_action
+    from operon.core.held_keys import held_key_pyautogui, held_key_refusal
+
+    action = translate_computer_use_action(
+        _translate(("left_click", {"coordinate": [10, 20], "text": spelling}))
+    )
+
+    assert action.action_type is ActionType.CLICK and action.modifiers is not None
+    assert held_key_refusal(action.modifiers) is None
+    assert held_key_pyautogui(action.modifiers[0]) in {"shift", "ctrl", "alt", "win"}
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [

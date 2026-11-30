@@ -32,7 +32,8 @@ from operon.agent.perception.screen_diff import (
     reset_click_candidates,
 )
 from operon.agent.perception.settle import frame_signature
-from operon.browser.keys import held_key_playwright, held_key_refusal, normalize_key
+from operon.browser.keys import normalize_key
+from operon.core.held_keys import held_key_playwright, held_key_refusal
 from operon.core.logging_utils import url_origin_for_log
 from operon.core.paths import browser_artifacts_dir
 from operon.core.settings import get_settings
@@ -60,13 +61,6 @@ _NO_CONSOLE = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
 def _normalize_key_playwright(key: str) -> str:
     return normalize_key(key)
-
-
-def _require_holdable(action: AgentAction) -> None:
-    """Refuse a held key that is not a modifier before the action touches the page at all."""
-    refusal = held_key_refusal(action.modifiers)
-    if refusal is not None:
-        raise ValueError(refusal)
 
 
 def _require_holdable(action: AgentAction) -> None:

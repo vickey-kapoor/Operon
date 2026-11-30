@@ -22,7 +22,7 @@ from uuid import uuid4
 import httpx
 from PIL import Image
 
-from operon.browser.keys import held_key_pyautogui, held_key_refusal
+from operon.core.held_keys import held_key_pyautogui, held_key_refusal
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.settings import get_settings
 from operon.core.vault import SecretError, redact, resolve_text, secret_endpoint_ok

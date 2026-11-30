@@ -21,6 +21,12 @@ SPELLINGS = {
     "alt": ("alt", "Alt"), "option": ("alt", "Alt"), "altleft": ("alt", "Alt"),
     "win": ("win", "Meta"), "windows": ("win", "Meta"), "command": ("win", "Meta"),
     "cmd": ("win", "Meta"), "super": ("win", "Meta"), "meta": ("win", "Meta"), "winleft": ("win", "Meta"),
+    # xdotool-style names, the ones Claude's computer-use tool sends
+    "Shift_L": ("shift", "Shift"), "SHIFT_R": ("shift", "Shift"),
+    "Control_L": ("ctrl", "Control"), "control_r": ("ctrl", "Control"),
+    "Alt_L": ("alt", "Alt"), "Alt_R": ("alt", "Alt"),
+    "Super_L": ("win", "Meta"), "Super_R": ("win", "Meta"),
+    "Meta_L": ("win", "Meta"), "Meta_R": ("win", "Meta"),
 }
 
 
@@ -116,11 +122,14 @@ def test_a_plain_click_never_writes_the_fail_safe() -> None:
 def test_overlapping_releases_leave_the_fail_safe_on() -> None:
     gates = {"first": threading.Event(), "second": threading.Event()}
     entered = threading.Event()
+    second_released = threading.Event()
     fake = SimpleNamespace(FAILSAFE=True, keyDown=lambda k: None)
 
     def key_up(key: str) -> None:
         if threading.current_thread().name == "first":
             entered.set()
+        else:
+            second_released.set()
         gates[threading.current_thread().name].wait(timeout=5)
 
     fake.keyUp = key_up
@@ -130,7 +139,10 @@ def test_overlapping_releases_leave_the_fail_safe_on() -> None:
         first.start()
         assert entered.wait(timeout=5)
         second.start()
-        threading.Event().wait(0.3)  # unlocked, the second now holds FAILSAFE=False as "the original"
+        # Without the lock the second reaches keyUp at once (event-driven: it sets the event, taking
+        # well under 0.05 s here) and holds FAILSAFE=False as "the original". With the lock it waits,
+        # and this 0.3 s (several times that) is only the window in which it must stay out.
+        second_released.wait(timeout=0.3)
         gates["first"].set()
         first.join(timeout=5)
         gates["second"].set()  # the second restores last

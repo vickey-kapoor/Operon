@@ -193,6 +193,8 @@ its lesson here, or, if code can check it, a guard in `tests/test_invariants.py`
 - A new report type (OSWorld) was imported without what the dashboard's readers need (Evals filter, own cell per experiment arm, partial flag, outcome counters), found by Codex -> when a new run type is imported, check every reader of `bench_runs`: Evals filter, Leaderboard grouping, flags, outcome chart (KAN-287, #401).
 - The OSWorld executor's failed batch had no `batch_failed_index`, so Claude was told calls that had already run were skipped and could repeat them -> every executor that runs a BATCH sets `batch_failed_index` on a failed or stopped child, like `DesktopExecutor` (KAN-291, #404).
 - Claude's held-key `text` on a click or scroll was dropped, so a shift-click ran as a plain click and the selection went silently wrong -> map every field of a model's call to an action field or fail the step loudly, never drop one silently; a held key is part of what a person approves (KAN-292, #405).
+- A held key stayed down when pyautogui's fail-safe stopped keyUp -> release held keys with the fail-safe off (under a lock) and never let a key-up path raise past the rest (KAN-292, #405).
+- Held keys on a click let alt+F4 past the hotkey block -> only shift, ctrl, alt or the OS key may be held; any key path the model controls goes through the same safety checks as a hotkey (KAN-292, #405).
 
 ## Dev workflow (Opus plans, Haiku scans, Sonnet codes, Opus verifies)
 

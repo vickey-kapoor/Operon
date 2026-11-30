@@ -163,7 +163,8 @@ These are load-bearing — violating them silently breaks the agent.
 ## Lessons
 
 Mistakes caught in review, by Codex, or by a failed run, one line each. A PR that fixes such a mistake adds
-its lesson here, or, if code can check it, a guard in `tests/test_invariants.py`. Lines marked [guarded: ...] name that guard.
+its lesson here, or, if code can check it, a guard in `tests/test_invariants.py`. Lines marked [guarded: ...] name that
+guard; [drift check: ...] names a test that only catches honest drift.
 
 - Linux TYPE pasted with ctrl+v and terminals ignored it -> type short printable ASCII key by key; paste only what has no key (KAN-166, #280).
 - Scroll amounts are pixels but pyautogui takes wheel clicks, so pages jumped hundreds of notches -> convert with `wheel_clicks()` in `executor/scroll_units.py` (KAN-171, #346) [guarded: `test_scroll_goes_through_wheel_clicks`].
@@ -190,6 +191,8 @@ its lesson here, or, if code can check it, a guard in `tests/test_invariants.py`
 - A reusable workflow's job with `environment:` got an empty key because the caller didn't pass it -> callers pass environment secrets by name (never `secrets: inherit`) (KAN-282, #391) [guarded: `test_every_caller_of_a_paid_workflow_passes_the_gemini_key`, `test_no_caller_inherits_secrets`].
 - PRs 389 and 390 merged with only unit tests and reviews behind them -> every gate-merged PR needs a "Real check:" line with a real $0 run link; the gate refuses without it (KAN-298) [guarded: `tests/ci/test_pr_gate.py::test_merge_needs_a_real_check_line`].
 - PRs 389 and 390 merged still saying "Review: Fable 5.2 (pending)" -> update the "Who did what" line as each stage passes, before each marker; the gate refuses a line that still says pending or in progress (KAN-300) [guarded: `tests/ci/test_pr_gate.py::test_merge_refuses_a_pending_who_did_what_line`].
+- A text check of workflow YAML kept missing tricks (escapes, tags, fake block headers, flow mappings) over four review rounds -> every workflow file waits for Vickey; never approve workflow edits by scanning their text (#402) [guarded: `tests/ci/test_pr_gate.py::test_every_workflow_edit_is_needs_vickey_whatever_its_text`].
+- A scan of code that merges without Vickey was treated as a security check over several review rounds -> keep such tests as drift checks; gate only on what starts a paid run or sets its cost or model (#402) [drift check: `tests/ci/test_pr_gate.py::test_no_free_eval_module_is_imported_by_a_paid_entry_point`].
 - A new report type (OSWorld) was imported without what the dashboard's readers need (Evals filter, own cell per experiment arm, partial flag, outcome counters), found by Codex -> when a new run type is imported, check every reader of `bench_runs`: Evals filter, Leaderboard grouping, flags, outcome chart (KAN-287, #401).
 - The OSWorld executor's failed batch had no `batch_failed_index`, so Claude was told calls that had already run were skipped and could repeat them -> every executor that runs a BATCH sets `batch_failed_index` on a failed or stopped child, like `DesktopExecutor` (KAN-291, #404).
 
@@ -218,23 +221,45 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   the PR verbatim, with the marker, in its own comment. Fix what it finds; once it passes on the head, post
   `<!-- operon-top-review: PASS <full head sha> -->` in that comment; the gate ignores a top-review marker in the same
   comment as the verifier marker. A new commit needs a new review.
-- **Paid-run exception (label `needs-vickey`).** Every GitHub workflow or action file waits for Vickey (Vickey,
-  2026-11-26), because a workflow can start a paid run on its own; the content of a workflow is not inspected. A PR
-  waits for Vickey to write "merge" for that PR, and the other files merge after a Fable 5.2 review.
+- **Paid-run exception (label `needs-vickey`).** Only a PR that could start or change a paid run, change the merge
+  check, or change a Claude Code config file waits for Vickey (Vickey, 2026-11-26; shrunk 2026-11-30, "Yes": script,
+  eval and skill changes that cannot start or fund a paid run auto-merge after a Fable 5.2 PASS). A PR waits for
+  Vickey to write "merge" for that PR.
   - Waits for Vickey (`needs-vickey`): `.github/workflows/**` and `.github/actions/**` (a rename into or out of them
-    too); any `.claude/` folder at any depth or file in it other than a plain agent definition `.claude/agents/<name>.md`, and any `.mcp.json`; a plain agent definition also waits if it is not an ordinary file (e.g. a link), if it can't be read or is over 64 KB, if its frontmatter has anything beyond name, description, model, tools, isolation, color and effort (so no hooks or MCP servers; `tools` must be a plain comma-separated list of tool names), if its `name` is not its file name, if a body line is `---` or starts with `hooks:` or `mcpServers:`, and `.claude/agents/verifier.md` always waits (its PASS is a merge marker); the merge check (`scripts/pr_gate.py`, `tests/ci/test_pr_gate.py`); `evals/**` except
-    JSON recordings under `evals/recordings/` (so `evals/CLAUDE.md` waits too); `scripts/**` (bench runners and VM
-    scripts); cost caps, model prices, ids, defaults and settings (`src/operon/models/usage.py`,
-    `src/operon/core/settings.py`, `src/operon/agent/backends/model_adapter/registry.py`,
-    `src/operon/agent/backends/model_adapter/models.yaml`, `src/operon/api/runtime_config.py`,
-    `src/operon/api/runtime/services.py`, `src/operon/clients/**`,
+    too), every one, whatever its text (a text check of workflow YAML kept missing tricks, so none is approved by
+    scanning it); any `.claude/` folder at any depth or file in it other than a plain agent definition
+    `.claude/agents/<name>.md` or a safe skill file `.claude/skills/<skill>/<file>.md`, and any `.mcp.json`; a plain
+    agent definition also waits if it is not an ordinary file (e.g. a link), if it can't be read or is over 64 KB, if
+    its frontmatter has anything beyond name, description, model, tools, isolation, color and effort (so no hooks or
+    MCP servers; `tools` must be a plain comma-separated list of tool names), if its `name` is not its file name, if a
+    body line is `---` or starts with `hooks:` or `mcpServers:`, and `.claude/agents/verifier.md` always waits (its
+    PASS is a merge marker); the merge check (`scripts/pr_gate.py`, `tests/ci/test_pr_gate.py`); `evals/**` except
+    JSON recordings under `evals/recordings/` and an edit to an offline module (`evals/harness.py`, `scenarios.py`,
+    `scripted_recordings.py` and `__main__.py`, the four in `EVALS_FREE` in `scripts/pr_gate.py`; a module that any
+    paid entry point can import, such as `evals/__init__.py`, `failure_cause.py` or the task files, waits; the free
+    ones are `risky`), so `evals/CLAUDE.md` and every added eval file wait; `scripts/**` except an edit to
+    `scripts/red_test_check.py` (`risky`); cost caps, model prices, ids, defaults and settings
+    (`src/operon/models/usage.py`, `src/operon/core/settings.py`,
+    `src/operon/agent/backends/model_adapter/registry.py`, `src/operon/agent/backends/model_adapter/models.yaml`,
+    `src/operon/api/runtime_config.py`, `src/operon/api/runtime/services.py`, `src/operon/clients/**`,
     `src/operon/agent/backends/model_adapter/transports/**`, `src/operon/api/observer.py`); a package with the same
     name as any listed `.py` file (`usage/` next to `usage.py`); any PR with 3000 or more changed files (the file list
     may be cut short).
+  - Skill files (`.claude/skills/<skill>/<file>.md`) are read at the head commit. A removed skill file is risky
+    without a read. Any other change waits if the file can't be read, is over 64 KB, has a byte-order mark or an odd
+    control character, holds "!" followed by a backtick, or has a code-fence line (three or more backticks or tildes)
+    that also holds "!". `SKILL.md` also waits if it has no frontmatter, a frontmatter beyond `name` (the folder name)
+    and `description`, a body line `---`, or a body line starting `hooks:` or `mcpServers:`. A `SKILL.md` whose name
+    is in another case (e.g. `skill.md`) waits. Any other skill `.md` file waits if it starts with a frontmatter. Any
+    new skill file other than `.claude/skills/pipeline/SKILL.md` needs
+    `test_every_tracked_claude_file_is_a_safe_plain_agent_definition` changed; that test is in the merge check's
+    tests, so that PR waits for Vickey.
   - Risky (Fable 5.2 review), not Vickey: other GitHub settings files (`dependabot.yml`, `CODEOWNERS`, issue and PR
-    templates) and the rules files (`CLAUDE.md`, `AGENTS.md`, `docs/CLAUDE-CODE-REFERENCE.md`, any `CLAUDE.md` or
-    `AGENTS.md` in a subfolder), plain agent definitions `.claude/agents/<name>.md`.
-  - When unsure, it waits. A `low-risk` label never overrides this; keep such a PR as a draft until Vickey says "merge".
+    templates), the rules files (`CLAUDE.md`, `AGENTS.md`, `docs/CLAUDE-CODE-REFERENCE.md`, any `CLAUDE.md` or
+    `AGENTS.md` in a subfolder), plain agent definitions `.claude/agents/<name>.md`, safe skill files, and the free
+    evals and script edits above.
+  - When unsure, or when a file cannot be read, it waits. A `low-risk` label never overrides this; keep such a PR as
+    a draft until Vickey says "merge".
 - **No paid run without Vickey's explicit OK for that run and its cost:** no `/bench` comment, no manual start of
   `benchmark.yml`, `grounding.yml` or `osworld-bench.yml`, no local run with a real model key, and no PR whose own CI
   would use a model key. Approval is per PR and per run: an earlier "merge", a "yes" to another question, a green check,

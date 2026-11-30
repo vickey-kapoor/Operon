@@ -8,8 +8,9 @@
 # minted by start-vm under a label unique to this run (KAN-195), so no lasting runner on the VM can pick up any other job. The bench job's timeout is sized to the
 # tasks chosen (`python -m evals.osworld --job-minutes`, computed in start-vm: 30 min + 35 min a task), not a flat number.
 #
-# Needs repo secret RUNNER_ADMIN_TOKEN (fine-grained token, this repo only, Administration read+write: it mints and deletes
-# the one-job runner) and the repo variables GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_SERVICE_ACCOUNT (Terraform outputs of infra/gcp).
+# Needs the secret RUNNER_ADMIN_TOKEN of the `paid-runs` environment (fine-grained token, this repo only, Administration
+# read+write: it mints and deletes runners; only start-vm reads it, so it waits for Vickey's Approve like the model keys; KAN-289)
+# and the repo variables GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_SERVICE_ACCOUNT (Terraform outputs of infra/gcp).
 # The model keys GEMINI_API_KEY, ANTHROPIC_API_KEY and OPENAI_API_KEY are secrets of the `paid-runs` environment (KAN-282):
 # start-vm and bench each wait for Vickey's Approve, so a run needs two Approve clicks. After the first click the VM is up
 # and bills (about $0.20 an hour) until the second: press it right away, or Reject to stop the VM.
@@ -71,7 +72,8 @@ on:
       GEMINI_API_KEY: {required: false}
       ANTHROPIC_API_KEY: {required: false}
       OPENAI_API_KEY: {required: false}
-      # Mints the one-job runner. Only benchmark.yml's osworld cell passes it; it never reaches the bench job.
+      # Mints the one-job runner. A secret of the paid-runs environment (only start-vm reads it); benchmark.yml's osworld
+      # cell passes it by name, like the model keys. It never reaches the bench job.
       RUNNER_ADMIN_TOKEN: {required: false}
 
 permissions:
@@ -171,7 +173,7 @@ jobs:
           RUNNER_ONLINE_TIMEOUT: "900"
         run: |
           if [ -z "$GH_ADMIN_TOKEN" ]; then
-            echo "::error::Missing repository secret RUNNER_ADMIN_TOKEN (see docs/osworld-runner.md)."
+            echo "::error::Missing from the paid-runs environment: RUNNER_ADMIN_TOKEN (see docs/osworld-runner.md)."
             exit 1
           fi
           bash scripts/bench-runners/jit-runner.sh start linux "$RUNNER_LABEL" operon-osworld
@@ -279,7 +281,6 @@ jobs:
       VM_NAME: ${{ vars.OSWORLD_VM_NAME || 'operon-osworld' }}
       GCP_ZONE: ${{ vars.OSWORLD_GCP_ZONE || 'us-central1-a' }}
       GCP_PROJECT: ${{ vars.GCP_PROJECT_ID || 'propane-cubist-479515-c5' }}
-      RUNNER_LABEL: ${{ needs.start-vm.outputs.runner_label }}
       BENCH_RESULT: ${{ needs.bench.result }}
     steps:
       # OIDC sign-in to Google Cloud (workload identity federation, infra/gcp): no key exists. The identity may only
@@ -309,17 +310,9 @@ jobs:
         run: |
           gcloud compute instances remove-metadata "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT" --keys operon-jit-script \
             || echo "::warning::could not clear the runner script from the VM's metadata"
-      # The default branch's script, not anything a run produced. A one-job runner deletes itself when its job
-      # ends; this removes it when the bench job never started. Best effort.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
-      - name: Remove the one-job runner if it is still registered
-        env:
-          GH_ADMIN_TOKEN: ${{ secrets.RUNNER_ADMIN_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-        run: bash scripts/bench-runners/jit-runner.sh remove "$RUNNER_LABEL" || echo "::warning::could not check for a leftover runner"
+      # No step removes the one-job runner here: that needs RUNNER_ADMIN_TOKEN, which only start-vm (paid-runs) may read, and
+      # this job must not wait for a second Approve while the VM bills. A runner whose bench job never started is offline
+      # (the VM is stopped) and the next run's start-vm removes it (jit-runner.sh start, KAN-289).
 
   # Keeps the run videos for good: workflow artifacts expire after 14 days, a prerelease does not.
   # It only downloads files and uploads them to a release; it never checks out or runs benchmarked code.

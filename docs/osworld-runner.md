@@ -57,9 +57,11 @@ OSWorld app catalog. Report scores as run with those.
    the VM by hand: its startup script installs Docker, Python, git and the Actions runner binaries (unpacked
    only, never configured) on its first start.
 
-2. The repo secret `RUNNER_ADMIN_TOKEN`: a fine-grained personal access token for this repository only,
-   permission Administration: read and write, nothing else. The `start-vm` and `stop-vm` jobs use it to mint
-   and delete the one-job runner; the `bench` job never sees it.
+2. The `paid-runs` environment secret `RUNNER_ADMIN_TOKEN` (Settings > Environments > paid-runs, not a repo
+   secret): a fine-grained personal access token for this repository only, permission Administration: read
+   and write, nothing else. Only the `start-vm` job reads it (after Approve): it deletes leftover runners and
+   mints the one-job runner. `stop-vm` and `bench` never see it. A runner whose bench job never started stays
+   registered, offline, and the next run's `start-vm` removes it.
 
 3. The sign-in is trusted for this repository's `main` branch and for jobs of `osworld-bench.yml` only (also
    when `benchmark.yml` calls it), so the workflow can only be run from `main`. Its service account
@@ -133,7 +135,7 @@ merge, then step 7.
    - OSWorld's second Approve (`bench`, `stop-vm`) and the Google sign-in: a dry run stops before them.
    - The Anthropic and OpenAI keys inside `paid-runs` (a dry run uses the default model).
    - That an agent's token could not approve through the API: the no-approve rule covers that.
-   - That `RUNNER_ADMIN_TOKEN` (a repo secret with Administration write) cannot change the `paid-runs` settings: only the
+   - That `RUNNER_ADMIN_TOKEN` (a `paid-runs` environment secret with Administration write) cannot change the `paid-runs` settings: only the
      no-change rule covers that.
 
    Do not start real mode while a paid OSWorld run is queued: both use the shared VM lock, which can cancel the queued

@@ -73,6 +73,13 @@ def stubs(tmp_path: Path) -> dict:
             {"id": 1, "name": "old-lasting", "labels": [{"name": "self-hosted"}, {"name": "operon-osworld"}]},
             {"id": 2, "name": "other", "labels": [{"name": "operon-osworld-9-1"}]},
             {"id": 3, "name": LABEL, "status": "online", "labels": [{"name": LABEL}]},
+            # Leftovers of the same VM (KAN-289): only an offline, not busy runner named "<static>-..." is deleted.
+            {"id": 4, "name": "operon-osworld-100-1-aaa", "status": "offline", "busy": False, "labels": [{"name": "operon-osworld-100-1-aaa"}]},
+            {"id": 5, "name": "operon-osworld-101-1-bbb", "status": "offline", "labels": [{"name": "operon-osworld-101-1-bbb"}]},
+            {"id": 6, "name": "operon-osworld-102-1-ccc", "status": "online", "busy": False, "labels": [{"name": "operon-osworld-102-1-ccc"}]},
+            {"id": 7, "name": "operon-osworld-103-1-ddd", "status": "offline", "busy": True, "labels": [{"name": "operon-osworld-103-1-ddd"}]},
+            {"id": 8, "name": "operon-desktop-100-1-eee", "status": "offline", "busy": False, "labels": [{"name": "operon-desktop-100-1-eee"}]},
+            {"id": 9, "name": "operon-osworldx-1", "status": "offline", "busy": False, "labels": [{"name": "operon-osworldx-1"}]},
         ]
     }
     (tmp_path / "runners.json").write_text(json.dumps(runners))
@@ -152,8 +159,8 @@ def test_start_linux_mints_retires_the_old_runner_and_delivers_the_config(stubs:
     mint = next(call for call in _api_calls(stubs) if "generate-jitconfig" in call)
     body = json.loads(mint.split(" ", 2)[2])
     assert body == {"name": LABEL, "runner_group_id": 1, "labels": [LABEL], "work_folder": "_work"}
-    # Only the runner with the old static label is deleted.
-    assert _deleted_ids(stubs) == ["1"]
+    # The runner with the old static label and the offline "<static>-*" leftovers are deleted (see the next tests).
+    assert _deleted_ids(stubs) == ["1", "4", "5"]
 
     script = stubs["script"].read_text()
     assert script.startswith(f"JIT_CONFIG='{CONFIG}'\nRUNNER_LABEL='{LABEL}'\n")
@@ -183,8 +190,30 @@ def test_start_rejects_a_config_that_is_not_plain_base64(stubs: dict, bad: str) 
     result = _run(stubs, "start", "linux", LABEL, "operon-osworld", FAKE_CONFIG=bad)
     assert result.returncode != 0
     assert not stubs["script"].exists()  # nothing reached the VM
-    assert _deleted_ids(stubs) == []
+    # The cleanup runs before the mint, so it has happened; nothing else is deleted and nothing reached the VM.
+    assert _deleted_ids(stubs) == ["1", "4", "5"]
     assert TOKEN not in result.stdout + result.stderr
+
+
+@needs_bash
+def test_start_deletes_offline_leftovers_of_this_vm_before_it_mints_the_new_runner(stubs: dict) -> None:
+    # KAN-289: stop-vm no longer removes a runner whose job never started, so the next start does it.
+    # Not the online one (6), the busy one (7), another prefix (8, 9: "operon-osworldx-" is not "operon-osworld-"),
+    # and not the runner of this run (3, online).
+    result = _run(stubs, "start", "linux", LABEL, "operon-osworld")
+    assert result.returncode == 0, result.stderr
+    assert _deleted_ids(stubs) == ["1", "4", "5"]
+    api = _api_calls(stubs)
+    mint = next(i for i, call in enumerate(api) if "generate-jitconfig" in call)
+    last_delete = max(i for i, call in enumerate(api) if call.startswith("DELETE"))
+    assert last_delete < mint  # the new runner is registered offline at once and must not be deleted as a leftover
+
+
+@needs_bash
+def test_start_for_another_static_label_leaves_this_vms_leftovers_alone(stubs: dict) -> None:
+    result = _run(stubs, "start", "windows", LABEL, "operon-desktop")
+    assert result.returncode == 0, result.stderr
+    assert _deleted_ids(stubs) == ["8"]
 
 
 @needs_bash
@@ -301,7 +330,9 @@ def test_workflows_run_the_script_through_bash() -> None:
             if "bench-runners/jit-runner.sh" in code and not line.lstrip().startswith("#"):
                 calls += 1
                 assert "bash scripts/bench-runners/jit-runner.sh" in line, f"{path.name}: {line.strip()}"
-    assert calls == 2  # osworld-bench.yml: start and stop (live-desktop-bench.yml had the other two, removed in KAN-287)
+    # osworld-bench.yml: start only. stop-vm no longer removes a leftover runner (it must not read the paid-runs
+    # RUNNER_ADMIN_TOKEN, KAN-289); the next start does. live-desktop-bench.yml had two more, removed in KAN-287.
+    assert calls == 1
     assert os.access(JIT, os.X_OK)
 
 

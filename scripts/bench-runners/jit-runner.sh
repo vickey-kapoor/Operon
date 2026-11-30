@@ -8,8 +8,10 @@
 # by GitHub when the job ends.
 #
 #   bash jit-runner.sh start <linux|windows> <label> <static-label>
-#       mint the JIT config, delete any old lasting runner that carries <static-label>, hand the
-#       config to the VM, then wait until the runner is online. Azure (VM_CLOUD=azure, the default):
+#       first delete the old lasting runner that carries <static-label> and the leftovers of earlier
+#       runs on this VM (name starts with "<static-label>-", offline, not busy: a one-job runner whose
+#       job never started stays registered, offline), then mint the JIT config, hand the config to
+#       the VM, then wait until the runner is online. Azure (VM_CLOUD=azure, the default):
 #       az vm run-command runs the VM script and prints its output. Google Cloud (VM_CLOUD=gcp, linux
 #       only): the script goes on the VM's metadata key operon-jit-script, the VM's operon-jit-watch
 #       service runs it (infra/gcp/startup.sh), and the key is always removed again afterwards.
@@ -113,16 +115,20 @@ start() {
     *) echo "::error::os must be linux or windows" >&2; exit 1 ;;
   esac
 
-  # 1. The JIT config: base64, valid for one job, tied to the unique label (runner group 1 = Default).
+  # 1. Clean up first: generate-jitconfig registers the new runner at once, offline, and it must not be taken for a leftover.
+  #    The lasting runner of earlier setups must not stay registered under the old label.
+  delete_runners_where "(.labels | map(.name) | index(\"$static\")) != null"
+  #    A one-job runner whose job never started is offline for good (the VM is stopped after the run, and no job of a
+  #    run may read the admin token to remove it). An online or busy runner is never touched.
+  delete_runners_where "(.name | startswith(\"$static-\")) and .status == \"offline\" and ((.busy // false) | not)"
+
+  # 2. The JIT config: base64, valid for one job, tied to the unique label (runner group 1 = Default).
   config="$(api POST "actions/runners/generate-jitconfig" \
     "$(jq -nc --arg name "$label" '{name: $name, runner_group_id: 1, labels: [$name], work_folder: "_work"}')" \
     | jq -r .encoded_jit_config)"
   echo "::add-mask::$config"
   # Base64 only, so it is safe inside single quotes in the script below.
   case "$config" in ("" | null | *[!A-Za-z0-9+/=]*) echo "::error::GitHub did not return a usable JIT config" >&2; exit 1;; esac
-
-  # 2. The lasting runner of earlier setups must not stay registered under the old label.
-  delete_runners_where "(.labels | map(.name) | index(\"$static\")) != null"
 
   # 3. The VM's script is the template with the config and label put in front of it.
   if [ "$os" = linux ]; then

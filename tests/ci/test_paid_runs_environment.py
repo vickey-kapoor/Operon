@@ -88,6 +88,64 @@ def _is_caller(job: dict) -> bool:
     return "uses" in job
 
 
+# KAN-289: the runner admin token is a secret of the paid-runs environment, so only a job that waits for Approve reads it.
+TOKEN_REF = re.compile(
+    r"secrets\.RUNNER_ADMIN_TOKEN\b"
+    r"|secrets\[\s*\\?['\"]RUNNER_ADMIN_TOKEN\\?['\"]\s*\]"
+    r"|toJSON\(\s*secrets\s*\)",
+    re.IGNORECASE,
+)
+
+
+def _reads_the_admin_token(node: dict) -> bool:
+    return bool(TOKEN_REF.search(json.dumps(node, default=str))) or node.get("secrets") == "inherit"
+
+
+def _token_readers_without_the_environment(name: str, wf: dict) -> list[str]:
+    # A read at workflow level (env: ...) reaches every job. A caller job only passes the secret by name; the called
+    # workflow's own jobs are checked when that file is.
+    workflow_wide = _reads_the_admin_token({k: v for k, v in wf.items() if k != "jobs"})
+    return [
+        f"{name}:{job_id}"
+        for job_id, job in wf["jobs"].items()
+        if not _is_caller(job)
+        and (workflow_wide or _reads_the_admin_token(job))
+        and _environment_name(job) != "paid-runs"
+    ]
+
+
+def test_every_job_that_reads_the_runner_admin_token_uses_the_paid_runs_environment() -> None:
+    missing = [m for name, wf in _workflows().items() for m in _token_readers_without_the_environment(name, wf)]
+    assert not missing, f"jobs that read RUNNER_ADMIN_TOKEN without environment: paid-runs: {missing}"
+
+
+def test_the_token_pattern_catches_every_spelling() -> None:
+    for text in (
+        "${{ secrets.RUNNER_ADMIN_TOKEN }}",
+        "${{ secrets['RUNNER_ADMIN_TOKEN'] }}",
+        '${{ secrets["RUNNER_ADMIN_TOKEN"] }}',
+        "${{ toJSON(secrets) }}",
+    ):
+        assert _reads_the_admin_token({"env": {"X": text}}), text
+    assert _reads_the_admin_token({"uses": "./x.yml", "secrets": "inherit"})
+    assert not _reads_the_admin_token({"env": {"X": "${{ secrets.GEMINI_API_KEY }}"}})
+    wf = {
+        "env": {"T": "${{ secrets.RUNNER_ADMIN_TOKEN }}"},
+        "jobs": {"a": {"environment": "paid-runs"}, "b": {"steps": []}, "c": {"environment": {"name": "other"}}},
+    }
+    assert _token_readers_without_the_environment("x.yml", wf) == ["x.yml:b", "x.yml:c"]
+    read = {"env": {"T": "${{ secrets.RUNNER_ADMIN_TOKEN }}"}}
+    one = {
+        "jobs": {
+            "a": {"environment": "paid-runs", **read},
+            "b": dict(read),
+            "c": {"steps": []},
+            "d": {"uses": "./x.yml", "secrets": {"RUNNER_ADMIN_TOKEN": "${{ secrets.RUNNER_ADMIN_TOKEN }}"}},
+        }
+    }
+    assert _token_readers_without_the_environment("x.yml", one) == ["x.yml:b"]
+
+
 @pytest.mark.parametrize("callee", ["grounding.yml", "osworld-bench.yml"])
 def test_every_caller_of_a_paid_workflow_passes_the_gemini_key(callee: str) -> None:
     # A dropped key reaches the called job as an empty string, so the run would fail late (or after the VM started).

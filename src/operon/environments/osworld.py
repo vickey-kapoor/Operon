@@ -112,7 +112,11 @@ def _hold_keys(keys: list[str], body: str) -> str:
     lines.append("finally:")
     lines += [
         "    if 'ctrl' not in _held and ('win' in _held or 'alt' in _held):",
-        "        try: pyautogui.keyDown('ctrl'); pyautogui.keyUp('ctrl')",
+        "        try:",
+        "            try: pyautogui.keyDown('ctrl')",
+        "            finally:",  # the tap's own release: a key that went down is let go
+        "                try: pyautogui.keyUp('ctrl')",
+        "                except Exception: pass",
         "        except Exception: pass",
         "    for _k in reversed(_held):",
         "        try: pyautogui.keyUp(_k)",

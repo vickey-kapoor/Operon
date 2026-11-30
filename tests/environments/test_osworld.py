@@ -68,7 +68,11 @@ def test_a_shift_click_snippet_holds_the_keys_and_releases_them_in_finally():
         "    pyautogui.click(10, 20)",
         "finally:",
         "    if 'ctrl' not in _held and ('win' in _held or 'alt' in _held):",
-        "        try: pyautogui.keyDown('ctrl'); pyautogui.keyUp('ctrl')",
+        "        try:",
+        "            try: pyautogui.keyDown('ctrl')",
+        "            finally:",
+        "                try: pyautogui.keyUp('ctrl')",
+        "                except Exception: pass",
         "        except Exception: pass",
         "    for _k in reversed(_held):",
         "        try: pyautogui.keyUp(_k)",
@@ -117,6 +121,15 @@ def test_a_failed_second_keydown_still_releases_the_first_key():
     # The second key is recorded before its keyDown, so a keyDown that raised half-way is released too.
     assert _run_on_fake_vm(snippet, fail_key="shift") == [
         "keyDown('ctrl',)", "keyDown('shift',)", "keyUp('shift',)", "keyUp('ctrl',)"]
+
+
+def test_a_mask_key_whose_press_failed_halfway_is_still_released_on_the_vm():
+    snippet = pyautogui_snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["alt"]))
+
+    # keyDown('ctrl') (the mask tap before alt is released) raises after the key went down.
+    calls = _run_on_fake_vm(snippet, fail_key="ctrl")
+
+    assert calls == ["keyDown('alt',)", "click(1, 2)", "keyDown('ctrl',)", "keyUp('ctrl',)", "keyUp('alt',)"]
 
 
 def test_a_key_that_is_no_modifier_cannot_even_build_a_snippet():

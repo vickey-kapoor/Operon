@@ -79,8 +79,8 @@ def _require_holdable(action: AgentAction) -> None:
 @asynccontextmanager
 async def _keys_held(page, action: AgentAction) -> AsyncIterator[None]:
     """Hold ``action.modifiers`` down around the block (a shift-click, KAN-292) and
-    release them in reverse order even when it raises. Playwright raises for a key it
-    does not know, so an unknown key fails the action instead of clicking plainly."""
+    release them in reverse order even when it raises. ``_require_holdable`` refuses a key that
+    is not a modifier first, so an unknown key fails the action instead of clicking plainly."""
     _require_holdable(action)
     pressed: list[str] = []
     try:
@@ -383,7 +383,7 @@ class NativeBrowserExecutor(Executor):
                 if point is None:
                     return self._fail(action, f"{at.value} requires x,y coordinates", FailureCategory.EXECUTION_TARGET_NOT_FOUND)
                 if at is ActionType.RIGHT_CLICK:
-                    _require_holdable(action)
+                    _require_holdable(action)  # same check as _keys_held, here to refuse before the right-click starts
                     return await self._right_click(page, action, point)
                 else:
                     async with _keys_held(page, action):
@@ -448,7 +448,7 @@ class NativeBrowserExecutor(Executor):
             elif at is ActionType.SCROLL:
                 page = await self._current_page()
                 amount = action.scroll_amount or 800
-                _require_holdable(action)
+                _require_holdable(action)  # same check as _keys_held, here to refuse before the pointer moves
                 if action.x is not None and action.y is not None:
                     # The wheel scrolls whatever is under the pointer: a dialog or side
                     # panel the model pointed at, not always the page.
@@ -462,11 +462,13 @@ class NativeBrowserExecutor(Executor):
                 page = await self._current_page()
                 if None in (action.x, action.y, action.x_end, action.y_end):
                     return self._fail(action, "drag requires x,y,x_end,y_end", FailureCategory.EXECUTION_TARGET_NOT_FOUND)
-                _require_holdable(action)
+                _require_holdable(action)  # same check as _keys_held, here to refuse before the pointer moves
                 await page.mouse.move(action.x, action.y)
                 async with _keys_held(page, action):
-                    await page.mouse.down()
                     try:
+                        # down() is inside the try: a stop that cancels it after the button went
+                        # down must still release it (up() on a button that is up is harmless).
+                        await page.mouse.down()
                         await page.mouse.move(action.x_end, action.y_end)
                     finally:
                         await page.mouse.up()

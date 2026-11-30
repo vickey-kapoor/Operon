@@ -16,3 +16,12 @@ def _no_real_window_listing():
     with patch("operon.executor.desktop._visible_windows", return_value=None):
         with patch("operon.executor.desktop._executable_missing", return_value=False):
             yield
+
+
+@pytest.fixture(autouse=True)
+def _no_real_mask_tap():
+    """The Windows mask tap sends a real key through ``user32.keybd_event``; a test must never press
+    a key on the machine running it. Raising selects the F15 fallback, which the older tests
+    record through their fake pyautogui. Tests of the 0xE8 tap patch ``_keybd_event`` themselves."""
+    with patch("operon.executor.desktop._keybd_event", side_effect=OSError("no keybd_event in tests")):
+        yield

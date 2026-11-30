@@ -533,7 +533,7 @@ async def test_triple_click_clicks_three_times_at_the_point() -> None:
     mock_click.assert_called_once_with(500, 300, clicks=3, interval=0.05)
 
 
-# ── keys held during a click or scroll (KAN-292) ────────────────
+# ── keys held during a click, scroll or drag (KAN-292) ────────────────
 
 
 def _held_key_mocks():

@@ -9,12 +9,16 @@ A small Tk window holds an extended-selection Listbox and a menu bar. The cases:
 
 * a shift-click selects the range between two clicks (the bug: it ran as a plain click);
 * five shift-clicks in a row do not open the Sticky Keys prompt;
-* an alt-click and an alt+shift-click leave neither the menu bar active nor another keyboard
-  layout behind, and no key is left held down.
+* an alt-click and a win-click leave neither the menu bar active nor the Start menu open, an
+  alt+shift-click and a ctrl+shift-click leave the keyboard layout as it was (when a second layout
+  is installed), the window in front is still ours, and no key is left held down;
+* with the mask key switched off the same alt-click does leave a trace (xfail when it does not
+  on the runner), which shows the assertions above can fail.
 
 The window is found by its rows' coordinates, which the app writes to a file once it is shown.
-Waits are generous and every failure says what it saw: this module could not be run when it was
-written.
+Waits poll for the thing they wait for. A few cannot (they wait for something *not* to happen: a
+prompt that would appear about a second after the fifth shift) and are long on purpose, with a
+comment. Every failure says what it saw: this module could not be run when it was written.
 """
 
 from __future__ import annotations
@@ -90,6 +94,9 @@ APP_SOURCE = textwrap.dedent(
 ) % (ROWS, ROWS)
 
 VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN = 0x10, 0x11, 0x12, 0x5B, 0x5C
+SPI_GETSTICKYKEYS, SPI_SETSTICKYKEYS = 0x003A, 0x003B
+SKF_STICKYKEYSON, SKF_HOTKEYACTIVE, SKF_CONFIRMHOTKEY = 0x1, 0x4, 0x8
+WINDOW_TITLE = "Operon KAN-292 held keys"
 GUI_INMENUMODE, GUI_SYSTEMMENUMODE, GUI_POPUPMENUMODE = 0x4, 0x8, 0x10
 
 
@@ -154,7 +161,7 @@ def _keys_still_down() -> list[str]:
 
 
 @pytest.fixture(scope="module")
-def app(tmp_path_factory):
+def app(tmp_path_factory, layouts):
     out = tmp_path_factory.mktemp("held_keys_app")
     process = subprocess.Popen([sys.executable, "-c", APP_SOURCE, str(out)])  # noqa: S603 - our own source
     try:
@@ -191,54 +198,221 @@ def _click(executor, rows, index: int, *modifiers: str):
     action = AgentAction(action_type=ActionType.CLICK, x=x, y=y, modifiers=list(modifiers) or None)
     result = asyncio.run(executor.execute(action))
     assert result.success, f"click on row {index} holding {modifiers or 'nothing'} failed: {result.detail}"
-    time.sleep(0.4)
     return result
 
 
-def _selection(app) -> list[int]:
-    time.sleep(0.5)
+def _read_selection(app) -> list[int]:
     text = app["selection"].read_text() if app["selection"].exists() else ""
     return [int(part) for part in text.split(",") if part]
+
+
+def _selection(app, expected: list[int], timeout: float = 15.0) -> list[int]:
+    """The selection the app reports, polled until it is ``expected`` (the app writes the file from
+    its own event loop, a moment after the click). Returns what it last saw when the time is up, so
+    the assertion that follows says what was there instead of timing out blind."""
+    deadline = time.monotonic() + timeout
+    seen = _read_selection(app)
+    while seen != expected and time.monotonic() < deadline:
+        time.sleep(0.1)
+        seen = _read_selection(app)
+    return seen
+
+
+def _foreground_title() -> str:
+    import ctypes
+
+    user32 = ctypes.windll.user32
+    hwnd = user32.GetForegroundWindow()
+    length = user32.GetWindowTextLengthW(hwnd)
+    buffer = ctypes.create_unicode_buffer(length + 1)
+    user32.GetWindowTextW(hwnd, buffer, length + 1)
+    return buffer.value
+
+
+def _layout_handles() -> list[int]:
+    import ctypes
+
+    user32 = ctypes.windll.user32
+    count = user32.GetKeyboardLayoutList(0, None)
+    handles = (ctypes.c_void_p * max(count, 1))()
+    user32.GetKeyboardLayoutList(count, handles)
+    return [int(h or 0) for h in handles[:count]]
+
+
+def _sticky_keys_flags() -> int:
+    import ctypes
+    from ctypes import wintypes
+
+    class STICKYKEYS(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.UINT), ("dwFlags", wintypes.DWORD)]
+
+    info = STICKYKEYS()
+    info.cbSize = ctypes.sizeof(STICKYKEYS)
+    assert ctypes.windll.user32.SystemParametersInfoW(SPI_GETSTICKYKEYS, info.cbSize, ctypes.byref(info), 0)
+    return int(info.dwFlags)
+
+
+def _set_sticky_keys_flags(flags: int) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    class STICKYKEYS(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.UINT), ("dwFlags", wintypes.DWORD)]
+
+    info = STICKYKEYS(ctypes.sizeof(STICKYKEYS), flags)
+    ctypes.windll.user32.SystemParametersInfoW(SPI_SETSTICKYKEYS, info.cbSize, ctypes.byref(info), 0)
+
+
+@pytest.fixture
+def sticky_keys_hotkey():
+    """Sticky Keys' five-shift shortcut switched on for the test (it can be off on a runner image,
+    which would make the test pass for nothing), and the original setting put back after it."""
+    original = _sticky_keys_flags()
+    wanted = original | SKF_HOTKEYACTIVE | SKF_CONFIRMHOTKEY
+    try:
+        if wanted != original:
+            _set_sticky_keys_flags(wanted)
+        yield
+    finally:
+        _set_sticky_keys_flags(original)
+
+
+@pytest.fixture(scope="module")
+def layouts():
+    """A second keyboard layout (German) loaded for the module, so that the layout-switch hotkeys
+    have something to switch to; unloaded after if it was not there before. The list may still hold
+    one layout on a runner that refuses the load: the layout test then skips itself."""
+    import ctypes
+
+    user32 = ctypes.windll.user32
+    user32.LoadKeyboardLayoutW.restype = ctypes.c_void_p
+    user32.UnloadKeyboardLayout.argtypes = [ctypes.c_void_p]
+    before = _layout_handles()
+    loaded = None
+    if len(before) < 2:
+        loaded = user32.LoadKeyboardLayoutW("00000407", 0)
+    try:
+        yield _layout_handles()
+    finally:
+        if loaded and int(loaded) not in before:
+            user32.UnloadKeyboardLayout(ctypes.c_void_p(loaded))
 
 
 def test_a_shift_click_selects_the_range(app, executor) -> None:
     rows = app["rows"]
     _click(executor, rows, 1)
-    assert _selection(app) == [1], "the plain click should select only row 1"
+    assert _selection(app, [1]) == [1], "the plain click should select only row 1"
 
     _click(executor, rows, 4, "shift")
 
-    assert _selection(app) == [1, 2, 3, 4], "a shift-click must extend the selection, not replace it"
+    assert _selection(app, [1, 2, 3, 4]) == [1, 2, 3, 4], "a shift-click must extend the selection, not replace it"
     assert _keys_still_down() == []
 
 
-def test_five_shift_clicks_in_a_row_do_not_open_sticky_keys(app, executor) -> None:
+def test_five_shift_clicks_in_a_row_do_not_open_sticky_keys(app, executor, sticky_keys_hotkey) -> None:
     rows = app["rows"]
     _click(executor, rows, 0)
+    assert _selection(app, [0]) == [0]
     before = [t for t in _visible_window_titles() if "sticky keys" in t.lower()]
 
     for index in (1, 2, 3, 4, 5):  # five shift presses back to back: the Sticky Keys hotkey
         _click(executor, rows, index, "shift")
-    time.sleep(2.0)  # the prompt appears a moment after the fifth press
+    assert _selection(app, [0, 1, 2, 3, 4, 5]) == [0, 1, 2, 3, 4, 5], "the shift-clicks did not all land"
+    # An absence cannot be polled for: Windows shows the prompt about a second after the fifth press,
+    # so wait several times that before looking.
+    time.sleep(4.0)
 
     after = [t for t in _visible_window_titles() if "sticky keys" in t.lower()]
     assert after == before, f"a Sticky Keys window opened: {after}"
+    assert not _sticky_keys_flags() & SKF_STICKYKEYSON, "Sticky Keys was switched on without a prompt"
+    assert _foreground_title() == WINDOW_TITLE
     assert _keys_still_down() == []
 
 
-@pytest.mark.parametrize("modifiers", [("alt",), ("alt", "shift"), ("ctrl", "shift"), ("win",)])
-def test_releasing_alt_win_or_a_layout_pair_does_nothing_else(app, executor, modifiers) -> None:
+def _settle() -> None:
+    """Wait for a hotkey's effect to show up (the Start menu and menu mode appear a moment after the
+    key goes up). It is a wait for something not to happen, so it is long on purpose."""
+    time.sleep(2.5)
+
+
+@pytest.mark.parametrize("modifiers", [("alt",), ("win",), ("alt", "shift"), ("ctrl", "shift")])
+def test_releasing_alt_or_win_opens_no_menu_and_leaves_our_window_in_front(app, executor, modifiers) -> None:
     rows = app["rows"]
     _click(executor, rows, 2)
+    assert _selection(app, [2]) == [2]
+
+    _click(executor, rows, 3, *modifiers)
+    _settle()
+    _, flags = _foreground_state()
+
+    menu_modes = flags & (GUI_INMENUMODE | GUI_SYSTEMMENUMODE | GUI_POPUPMENUMODE)
+    assert menu_modes == 0, f"a menu is active after releasing {'+'.join(modifiers)} (GUI flags {flags:#x})"
+    assert _foreground_title() == WINDOW_TITLE, (
+        f"the window in front changed after releasing {'+'.join(modifiers)}: {_foreground_title()!r}"
+    )
+    assert _keys_still_down() == []
+
+
+@pytest.mark.parametrize("modifiers", [("alt", "shift"), ("ctrl", "shift")])
+def test_releasing_a_layout_pair_does_not_switch_the_keyboard_layout(app, executor, layouts, modifiers) -> None:
+    if len(layouts) < 2:
+        pytest.skip(f"only {len(layouts)} keyboard layout is installed here, so a layout switch cannot be seen")
+    rows = app["rows"]
+    _click(executor, rows, 2)
+    assert _selection(app, [2]) == [2]
     layout_before, _ = _foreground_state()
 
     _click(executor, rows, 3, *modifiers)
-    time.sleep(1.0)
-    layout_after, flags = _foreground_state()
+    _settle()
+    layout_after, _ = _foreground_state()
 
     assert layout_after == layout_before, (
         f"the keyboard layout changed from {layout_before:#x} to {layout_after:#x} after {'+'.join(modifiers)}"
     )
-    menu_modes = flags & (GUI_INMENUMODE | GUI_SYSTEMMENUMODE | GUI_POPUPMENUMODE)
-    assert menu_modes == 0, f"a menu is active after releasing {'+'.join(modifiers)} (GUI flags {flags:#x})"
+    assert _foreground_title() == WINDOW_TITLE
     assert _keys_still_down() == []
+
+
+def _put_our_window_back(app, executor) -> None:
+    """After a test that let a hotkey fire: close what it opened and click our window to the front."""
+    import pyautogui
+
+    pyautogui.press("esc")
+    _click(executor, app["rows"], 0)
+    _wait_for(lambda: _foreground_title() == WINDOW_TITLE, "our window to be in front again", timeout=15.0)
+
+
+@pytest.mark.xfail(
+    strict=False,
+    reason="written without a Windows machine to run it on: Windows may not treat alt or win held "
+    "across a mouse click as a lone press, in which case no hotkey fires without the mask either",
+)
+@pytest.mark.parametrize("modifiers", [("alt",), ("win",)])
+def test_without_the_mask_key_releasing_alt_or_win_does_leave_a_trace(app, executor, monkeypatch, modifiers) -> None:
+    """Proves the assertions above can fail: with the mask tap switched off the release is a lone
+    alt or win, and the menu bar enters menu mode or the Start menu takes the front."""
+    monkeypatch.setattr("operon.executor.desktop._mask_key", lambda pressed: None)
+    rows = app["rows"]
+    _click(executor, rows, 2)
+    assert _selection(app, [2]) == [2]
+    try:
+        _click(executor, rows, 3, *modifiers)
+
+        def left_a_trace() -> bool:
+            _, flags = _foreground_state()
+            in_menu = flags & (GUI_INMENUMODE | GUI_SYSTEMMENUMODE | GUI_POPUPMENUMODE)
+            return bool(in_menu) or _foreground_title() != WINDOW_TITLE
+
+        _wait_for(left_a_trace, f"a menu mode or another window after an unmasked {'+'.join(modifiers)} release", timeout=10.0)
+    finally:
+        monkeypatch.undo()
+        _put_our_window_back(app, executor)
+
+
+def test_the_real_pyautogui_exposes_the_undecorated_release_functions() -> None:
+    """The release path calls pyautogui.keyUp / keyDown / mouseUp through ``__wrapped__`` so the
+    fail-safe corner check cannot stop a release; a pyautogui that drops it would break that silently."""
+    import pyautogui
+
+    for name in ("keyUp", "keyDown", "mouseUp"):
+        assert hasattr(getattr(pyautogui, name), "__wrapped__"), f"pyautogui.{name} has no __wrapped__"

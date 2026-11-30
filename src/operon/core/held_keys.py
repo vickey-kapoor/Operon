@@ -53,6 +53,22 @@ def held_key_refusal(keys: list[str] | None, action: str = "mouse action") -> st
     return None
 
 
+def same_held_key(a: str, b: str) -> bool:
+    """True when two spellings are one key (``shift`` and ``Shift_L``)."""
+    return (_held_canonical(a) or a.strip().lower()) == (_held_canonical(b) or b.strip().lower())
+
+
+def held_key_duplicate(keys: list[str] | None) -> str | None:
+    """The canonical label of the first key named twice (``shift`` and ``Shift_L`` are one key), or None."""
+    seen: set[str] = set()
+    for key in keys or []:
+        canonical = _held_canonical(key) or key.strip().lower()
+        if canonical in seen:
+            return _HELD_LABEL.get(canonical, canonical)
+        seen.add(canonical)
+    return None
+
+
 def _canonical_or_raise(key: str) -> str:
     canonical = _held_canonical(key)
     if canonical is None:

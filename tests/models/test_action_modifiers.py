@@ -75,3 +75,13 @@ def test_drag_and_hover_accept_held_keys_and_name_them_everywhere() -> None:
     assert describe_action(hover) == "hovered (1,2) holding shift"
     assert action_signature(drag) != action_signature(drag.model_copy(update={"modifiers": None}))
     assert action_signature(hover) != action_signature(hover.model_copy(update={"modifiers": None}))
+
+
+@pytest.mark.parametrize("keys", [["shift", "Shift_L"], ["Control", "ctrl"], ["win", "Meta"], ["alt", "Option"], ["Shift", "Shift"]])
+def test_the_same_key_named_twice_is_refused(keys: list[str]) -> None:
+    with pytest.raises(ValidationError, match="modifiers name the same key twice"):
+        AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=keys)
+
+
+def test_different_keys_are_not_duplicates() -> None:
+    assert AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["Control", "Shift"]).modifiers == ["Control", "Shift"]

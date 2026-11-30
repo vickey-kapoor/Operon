@@ -5,7 +5,7 @@ from typing import Any
 
 from operon.agent import tools as _tools
 from operon.agent.backends.base import BackendCompatibilityError
-from operon.core.held_keys import held_key_refusal
+from operon.core.held_keys import held_key_duplicate, held_key_refusal, same_held_key
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
 
 
@@ -34,14 +34,16 @@ def _scroll_payload(direction: str, magnitude: int, x: int, y: int) -> dict[str,
 
 
 # Mouse calls whose meaning changes with a key held (Control-click, Shift-click,
-# Control-scroll). With a key held they run with it as ``modifiers`` (KAN-292); only a
-# call the executors cannot hold a key for (``middle_click``: they have no middle button)
-# is skipped and reported back to the model, never run as a plain click.
+# Control-scroll). With a key held they run with it as ``modifiers`` (KAN-292). A call the
+# executors cannot hold a key for is skipped and reported back to the model, never run without
+# the key: ``middle_click`` (no middle button, held or not), ``hover_at`` / ``move`` (a key
+# held over a hover is released before the screen is read) and ``type_text_at`` (its focus
+# click and typing are plain). A held key that is no modifier (alt+F4) is reported the same way.
 _MODIFIED_MOUSE_CALLS = frozenset({
     "click_at", "scroll_at", "drag_and_drop", "click", "double_click",
-    "triple_click", "right_click", "scroll",
+    "triple_click", "right_click", "scroll", "scroll_document",
 })
-_SKIPPED_WITH_HELD_KEY = frozenset({"middle_click"})
+_SKIPPED_WITH_HELD_KEY = frozenset({"middle_click", "hover_at", "move", "type_text_at"})
 
 
 @dataclass
@@ -49,14 +51,19 @@ class KeyHold:
     """Keys the model is holding down with Gemini 3.x's ``key_down`` / ``key_up``.
 
     ``keys`` join the next key press, so ``key_down Control``, ``press_key a``,
-    ``key_up Control`` is Control+a. ``skipped`` names mouse calls that were not run
-    because a key was held (see ``_MODIFIED_MOUSE_CALLS``)."""
+    ``key_up Control`` is Control+a. ``skipped`` names the calls that were not run, and why
+    (see ``_SKIPPED_WITH_HELD_KEY``); the backend reports them to the model."""
 
     keys: list[str] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
 
     def copy(self) -> KeyHold:
         return KeyHold(keys=list(self.keys))
+
+    def skip(self, what: str) -> dict[str, Any]:
+        """Record a call that is not run and return the action that stands in for it."""
+        self.skipped.append(what)
+        return {"action_type": "wait", "wait_ms": 100}
 
 
 def normalize_computer_use_function_call(
@@ -88,14 +95,17 @@ def normalize_computer_use_function_call(
     if held and name in _MODIFIED_MOUSE_CALLS:
         refusal = held_key_refusal(held, "mouse action")
         if refusal is not None:
-            raise BackendCompatibilityError(f"{name} with {'+'.join(held)} held: {refusal}")
+            # Raised, this would end the run: report it to the model like any call that cannot run.
+            return hold.skip(f"{name} with {'+'.join(held)} held ({refusal})")
         payload = normalize_computer_use_function_call(
             function_call, screen_width=screen_width, screen_height=screen_height, key_hold=KeyHold()
         )
         return {**payload, "modifiers": list(held)}
     if held and name in _SKIPPED_WITH_HELD_KEY:
-        hold.skipped.append(f"{name} with {'+'.join(held)} held")
-        return {"action_type": "wait", "wait_ms": 100}
+        return hold.skip(f"{name} with {'+'.join(held)} held")
+    if name == "middle_click":
+        # The executors have no middle button: a left click would do something else.
+        return hold.skip("middle_click (there is no middle button here)")
     if name == "open_web_browser":
         return {"action_type": "launch_app", "text": "browser"}
     if name == "wait_5_seconds":
@@ -155,8 +165,8 @@ def normalize_computer_use_function_call(
         }
     # Action set of the Gemini 3.x models' built-in computer_use tool. Every call
     # carries an ``intent`` argument, which is the model's reasoning, not a target.
-    if name in {"click", "middle_click", "double_click", "triple_click", "right_click", "move"}:
-        action_type = {"click": "click", "middle_click": "click", "move": "hover"}.get(name, name)
+    if name in {"click", "double_click", "triple_click", "right_click", "move"}:
+        action_type = {"click": "click", "move": "hover"}.get(name, name)
         return {
             "action_type": action_type,
             "x": _scale_grid_coord(args["x"], screen_width),
@@ -175,10 +185,10 @@ def normalize_computer_use_function_call(
         }
     if name in {"key_down", "key_up"}:
         key = str(args["key"])
-        if name == "key_down" and key not in held:
-            held.append(key)
-        elif name == "key_up" and key in held:
-            held.remove(key)
+        if name == "key_down" and not any(same_held_key(key, other) for other in held):
+            held.append(key)  # shift and Shift_L are one key: held once
+        elif name == "key_up":
+            held[:] = [other for other in held if not same_held_key(key, other)]
         # Nothing to run yet: the held key joins the next key press.
         return {"action_type": "wait", "wait_ms": 100}
     if name == "press_key":
@@ -325,20 +335,22 @@ def _claude_key(text: str) -> dict[str, Any]:
 
 
 def _claude_modifiers(text: Any) -> list[str] | None:
-    """Keys a click, scroll or drag call's ``text`` holds down (``"shift"``, ``"ctrl+shift"``),
-    in the executor's names, or None when it holds none. Odd names pass through: the
-    executor fails the action for a key it cannot press (KAN-292). A ``text`` that is not a
-    string, or that names no key at all (``"+"``), is refused here: dropping it would run a
-    plain click where the model asked for a held one."""
+    """Keys a click, scroll, drag or hover call's ``text`` holds down (``"shift"``,
+    ``"ctrl+shift"``), in the executor's names, or None when it holds none (no ``text``, or a
+    blank one). Odd names pass through: the executor fails the action for a key it cannot
+    press (KAN-292), and the model reads that as the tool's error. A ``text`` that cannot be
+    read as keys (not a string, an empty part as in ``"ctrl++"`` or ``"shift+"``, or one key
+    twice) is passed on whole as one key name, so the executor refuses it the same way: raising
+    here would end the run, and dropping it would run a plain click where a held one was asked."""
     if text is None:
         return None
     if not isinstance(text, str):
-        raise BackendCompatibilityError(f"the keys to hold must be a string such as 'shift' or 'ctrl+shift', got {text!r}.")
-    parts = [part.strip() for part in text.split("+") if part.strip()]
-    if not parts:
-        if text.strip():
-            raise BackendCompatibilityError(f"the keys to hold name no key: {text.strip()!r}.")
+        return [repr(text)]
+    if not text.strip():
         return None
+    parts = [part.strip() for part in text.split("+")]
+    if not all(parts) or held_key_duplicate(parts) is not None:
+        return [text.strip()]
     return [_CLAUDE_KEY_NAMES.get(part.lower(), part) for part in parts]
 
 
@@ -350,7 +362,8 @@ def key_action(text: str) -> dict[str, Any]:
 
 # Every call name ``normalize_claude_computer_calls`` translates. The click calls,
 # ``left_click_drag`` and ``scroll`` may carry ``text`` naming keys to hold during the action; it becomes
-# ``modifiers`` on the payload (KAN-292).
+# ``modifiers`` on the payload (KAN-292). On ``mouse_move`` it becomes ``modifiers`` too, and the
+# executor fails the step: a key held over a hover is released before the screen is read.
 CLAUDE_COMPUTER_CALLS = frozenset({
     "screenshot", "left_click", "double_click", "triple_click", "right_click", "mouse_move",
     "left_click_drag", "type", "key", "scroll", "wait", "navigate", "launch_app",
@@ -426,11 +439,12 @@ def translate_claude_computer_calls(
             actions.append(clicked)
         elif name == "mouse_move":
             x, y = point(args["coordinate"])
-            if args.get("text") not in (None, ""):
-                # Anthropic documents ``text`` for clicks and scroll only, and keys held over a
-                # hover would be released before the screen is read: refuse, never drop them.
-                raise BackendCompatibilityError("mouse_move cannot hold keys: use a click, scroll or drag to hold them.")
-            actions.append({"action_type": "hover", "x": x, "y": y})
+            hovered: dict[str, Any] = {"action_type": "hover", "x": x, "y": y}
+            if (held := _claude_modifiers(args.get("text"))) is not None:
+                # Keys held over a hover would be released before the screen is read, so the
+                # executor refuses the step and Claude gets the tool error; never run it plain.
+                hovered["modifiers"] = held
+            actions.append(hovered)
         elif name == "left_click_drag":
             x, y = point(args["start_coordinate"])
             x_end, y_end = point(args["coordinate"])

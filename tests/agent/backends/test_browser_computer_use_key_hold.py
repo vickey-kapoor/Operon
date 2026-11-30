@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from operon.agent.backends.browser_computer_use import BrowserComputerUseBackend
 from operon.core.paths import prompts_dir
 from operon.models.capture import CaptureFrame
@@ -133,3 +135,56 @@ async def test_a_middle_click_with_a_key_held_is_reported_back_and_releases_the_
     # The skipped click ended the hold, so the next press is a plain "a".
     assert decision.action.action_type is ActionType.PRESS_KEY
     assert decision.action.key == "a"
+
+
+def _answer_errors(client: ScriptedClient) -> list[str]:
+    answer = client.turns[-1][-1]
+    return [part["function_response"]["response"].get("error", "") for part in answer["parts"] if "function_response" in part]
+
+
+async def test_a_control_click_runs_with_control_held_and_the_hold_carries_to_the_next_turn(tmp_path: Path) -> None:
+    click = {"name": "click", "args": {"x": 500, "y": 500}}
+    client = ScriptedClient([_reply(_key_down("Control"), click), _reply(_press("a"))])
+    backend = _backend(client)
+
+    first = await _decide(backend, _frame(tmp_path, "a.png"), _state())
+    second = await _decide(backend, _frame(tmp_path, "b.png"), _state(True))
+
+    assert first.action.action_type is ActionType.BATCH
+    clicked = first.action.actions[1]
+    assert clicked.action_type is ActionType.CLICK and clicked.modifiers == ["Control"]
+    # The click ran with its key, so the model is told nothing went wrong...
+    errors = _answer_errors(client)
+    assert errors and not any(errors)
+    # ...and Control is still down for the next call: key_down Control, press a is Control+a.
+    assert second.action.action_type is ActionType.HOTKEY and second.action.key == "Control+a"
+
+
+@pytest.mark.parametrize(
+    ("held", "call", "named"),
+    [
+        ("F4", {"name": "click", "args": {"x": 500, "y": 500}}, "click with F4 held (only shift, ctrl, alt"),
+        ("F4", {"name": "scroll_document", "args": {"direction": "down"}}, "scroll_document with F4 held"),
+        ("Control", {"name": "hover_at", "args": {"x": 500, "y": 500}}, "hover_at with Control held"),
+        ("Control", {"name": "move", "args": {"x": 500, "y": 500}}, "move with Control held"),
+        ("Control", {"name": "type_text_at", "args": {"x": 5, "y": 5, "text": "hi"}}, "type_text_at with Control held"),
+        (None, {"name": "middle_click", "args": {"x": 500, "y": 500}}, "middle_click (there is no middle button"),
+    ],
+)
+async def test_a_call_that_cannot_run_with_its_key_is_reported_not_raised_and_the_run_goes_on(
+    tmp_path: Path, held: str | None, call: dict, named: str
+) -> None:
+    """These used to raise BackendCompatibilityError (ending the run) or run as a plain click, hover,
+    type or scroll. The model is told, and the next turn works."""
+    calls = ([_key_down(held)] if held else []) + [call]
+    client = ScriptedClient([_reply(*calls), _reply(_press("a"))])
+    backend = _backend(client)
+
+    first = await _decide(backend, _frame(tmp_path, "a.png"), _state())
+    second = await _decide(backend, _frame(tmp_path, "b.png"), _state(True))
+
+    assert all(child.action_type is ActionType.WAIT for child in (first.action.actions or [first.action]))
+    errors = _answer_errors(client)
+    assert errors and all(error.startswith(f"Not run: {named}") for error in errors), errors
+    assert "release the key (key_up)" in errors[0]
+    assert second.action.action_type is ActionType.PRESS_KEY and second.action.key == "a"

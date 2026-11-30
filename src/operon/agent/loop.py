@@ -2195,7 +2195,7 @@ class AgentLoop:
             self._pending_gate_approvals[run_id] = (fingerprint, "confidence", "", "")
             return (
                 f"Confidence {decision.confidence:.0%} is below your threshold {threshold:.0%}. "
-                f"Planned action: {action.action_type.value}. "
+                f"Planned action: {_describe_for_approval(action)}. "
                 "Click Proceed to approve or enter a correction hint."
             )
 
@@ -2247,7 +2247,7 @@ class AgentLoop:
                         else ""
                     )
                     return (
-                        f"Blocked by policy: {leaf.action_type.value} action "
+                        f"Blocked by policy: {_describe_for_approval(leaf)} "
                         f"({trust.reason}: '{trust.matched}').{secret_note} It will not run autonomously — "
                         "review and resume to override, or stop the run."
                     )

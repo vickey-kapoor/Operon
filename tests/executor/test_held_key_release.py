@@ -277,3 +277,188 @@ async def test_a_browser_key_whose_press_is_cancelled_is_still_released(tmp_path
     with pytest.raises(asyncio.CancelledError):
         await task
     assert ups == ["Shift"]
+
+
+# ── KAN-292 round 8: the mask tap ────────────────────────────────
+
+
+def _record_keybd(calls: list[str], *, fail_on: str | None = None):
+    def keybd_event(vk: int, scan: int, flags: int, extra: int) -> None:
+        name = f"{'up' if flags & 2 else 'down'}:vk{vk:#04x}"
+        calls.append(name)
+        if name == fail_on:
+            raise OSError("keybd_event failed")
+
+    return patch("operon.executor.desktop._keybd_event", return_value=keybd_event)
+
+
+@pytest.mark.parametrize(
+    ("keys", "expected"),
+    [
+        (["shift"], ["down:shift", "click", "down:vk0xe8", "up:vk0xe8", "up:shift"]),
+        (["ctrl", "shift"], ["down:ctrl", "down:shift", "click", "down:vk0xe8", "up:vk0xe8", "up:shift", "up:ctrl"]),
+    ],
+)
+def test_on_windows_a_shift_is_masked_with_the_unassigned_virtual_key_not_f15(keys, expected) -> None:
+    """F15 is a real key that apps and global hotkeys receive; 0xE8 is assigned to nothing."""
+    calls: list[str] = []
+    with (
+        patch("operon.executor.desktop.pyautogui", _fake_pyautogui(calls)),
+        patch("operon.executor.desktop._is_windows", return_value=True),
+        _record_keybd(calls),
+    ):
+        _with_keys_held(keys, lambda: calls.append("click"))
+    assert calls == expected
+
+
+def test_a_failed_virtual_key_tap_falls_back_to_f15(caplog) -> None:
+    calls: list[str] = []
+    with (
+        patch("operon.executor.desktop.pyautogui", _fake_pyautogui(calls)),
+        patch("operon.executor.desktop._is_windows", return_value=True),
+        _record_keybd([], fail_on="down:vk0xe8"),
+        caplog.at_level("WARNING", logger="operon.executor.desktop"),
+    ):
+        _with_keys_held(["shift"], lambda: calls.append("click"))
+    assert calls == ["down:shift", "click", "down:f15", "up:f15", "up:shift"]
+    assert "could not tap virtual key 0xE8" in caplog.text
+
+
+def test_a_virtual_key_that_went_down_is_released_even_when_its_release_event_fails(caplog) -> None:
+    calls: list[str] = []
+    keybd: list[str] = []
+    with (
+        patch("operon.executor.desktop.pyautogui", _fake_pyautogui(calls)),
+        patch("operon.executor.desktop._is_windows", return_value=True),
+        _record_keybd(keybd, fail_on="up:vk0xe8"),
+        caplog.at_level("WARNING", logger="operon.executor.desktop"),
+    ):
+        _with_keys_held(["shift"], lambda: calls.append("click"))
+    assert keybd == ["down:vk0xe8", "up:vk0xe8"]
+    assert calls == ["down:shift", "click", "up:shift"]  # the held key is let go regardless, f15 is not tapped too
+    assert "could not release mask key 0xE8" in caplog.text
+
+
+def _mask_fails(mask: str, *, on: str, error: BaseException) -> SimpleNamespace:
+    calls: list[str] = []
+
+    def down(key):
+        calls.append(f"down:{key}")
+        if on == "down" and key == mask:
+            raise error
+
+    def up(key):
+        calls.append(f"up:{key}")
+        if on == "up" and key == mask:
+            raise error
+
+    return SimpleNamespace(FAILSAFE=True, keyDown=down, keyUp=up, calls=calls)
+
+
+def test_a_mask_key_whose_press_is_interrupted_is_still_released_and_so_are_the_held_keys() -> None:
+    """A stop landing after the mask key went down must not leave it, or the held alt, down."""
+    fake = _mask_fails("ctrl", on="down", error=KeyboardInterrupt())
+    with patch("operon.executor.desktop.pyautogui", fake), patch("operon.executor.desktop._is_windows", return_value=False):
+        with pytest.raises(KeyboardInterrupt):
+            _with_keys_held(["alt"], lambda: fake.calls.append("click"))
+    assert fake.calls == ["down:alt", "click", "down:ctrl", "up:ctrl", "up:alt"]
+
+
+def test_a_mask_key_that_fails_to_release_still_lets_go_of_the_held_keys(caplog) -> None:
+    fake = _mask_fails("ctrl", on="up", error=RuntimeError("keyUp failed"))
+    with (
+        patch("operon.executor.desktop.pyautogui", fake),
+        patch("operon.executor.desktop._is_windows", return_value=False),
+        caplog.at_level("WARNING", logger="operon.executor.desktop"),
+    ):
+        _with_keys_held(["alt"], lambda: fake.calls.append("click"))
+    assert fake.calls == ["down:alt", "click", "down:ctrl", "up:ctrl", "up:alt"]
+    assert "could not release mask key ctrl" in caplog.text
+
+
+# ── KAN-292 round 8: pyautogui's undecorated release ─────────────
+
+
+def test_a_pyautogui_without_wrapped_is_noticed(caplog) -> None:
+    from operon.executor.desktop import _unchecked
+
+    def plain(key):  # no __wrapped__
+        return key
+
+    with caplog.at_level("WARNING", logger="operon.executor.desktop"):
+        assert _unchecked(plain) is plain
+    assert "pyautogui.plain has no __wrapped__" in caplog.text
+
+
+def test_the_undecorated_function_is_used_silently_when_it_exists(caplog) -> None:
+    from operon.executor.desktop import _unchecked
+
+    def inner(key):
+        return key
+
+    def outer(key):
+        return inner(key)
+
+    outer.__wrapped__ = inner
+    with caplog.at_level("WARNING", logger="operon.executor.desktop"):
+        assert _unchecked(outer) is inner
+    assert caplog.text == ""
+
+
+def test_the_installed_pyautogui_wraps_the_release_functions_with_functools_wraps() -> None:
+    """The release path depends on ``__wrapped__`` (functools.wraps in pyautogui's own decorator).
+    Importing pyautogui needs a display on Linux, so read the installed source instead: keyUp,
+    keyDown and mouseUp are decorated, and the decorator uses functools.wraps."""
+    import ast
+    import importlib.util
+
+    spec = importlib.util.find_spec("pyautogui")
+    if spec is None or spec.origin is None:
+        pytest.skip("pyautogui is not installed")
+    with open(spec.origin, encoding="utf-8") as handle:
+        tree = ast.parse(handle.read())
+    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+
+    def decorators(node: ast.AST) -> list[str]:
+        return [ast.unparse(d) for d in getattr(node, "decorator_list", [])]
+
+    for name in ("keyUp", "keyDown", "mouseUp"):
+        assert "_genericPyAutoGUIChecks" in decorators(functions[name]), f"pyautogui.{name} is no longer decorated"
+    inner = [n for n in ast.walk(functions["_genericPyAutoGUIChecks"]) if isinstance(n, ast.FunctionDef) and n.name == "wrapper"]
+    assert inner and any(d.startswith("functools.wraps") for d in decorators(inner[0]))
+
+
+@pytest.mark.asyncio
+async def test_a_browser_drag_whose_mouse_down_is_cancelled_still_releases_the_button(tmp_path) -> None:
+    """``mouse.down()`` is inside the try that calls ``mouse.up()``: a stop landing after the button
+    went down but before ``down`` returned must not leave it pressed."""
+    import asyncio
+
+    started = asyncio.Event()
+    events: list[str] = []
+
+    async def mouse_down() -> None:
+        events.append("down")
+        started.set()
+        await asyncio.sleep(30)
+
+    async def mouse_up() -> None:
+        events.append("up")
+
+    page = SimpleNamespace(
+        mouse=SimpleNamespace(move=AsyncMock(), down=mouse_down, up=mouse_up),
+        keyboard=SimpleNamespace(down=AsyncMock(), up=AsyncMock()),
+    )
+    executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True)
+    executor._current_page = AsyncMock(return_value=page)
+    executor._capture_after = AsyncMock(return_value=None)
+    action = AgentAction(action_type=ActionType.DRAG, x=1, y=2, x_end=30, y_end=40, modifiers=["shift"])
+
+    task = asyncio.create_task(executor.execute(action))
+    await asyncio.wait_for(started.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert events == ["down", "up"]
+    page.keyboard.up.assert_awaited_once_with("Shift")

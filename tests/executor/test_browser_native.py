@@ -892,7 +892,7 @@ async def test_a_right_click_that_shows_nothing_says_the_native_menu_is_invisibl
     assert "not visible in screenshots" in result.detail
 
 
-# ── keys held during a click or scroll (KAN-292) ────────────────
+# ── keys held during a click, scroll or drag (KAN-292) ────────────────
 
 
 def _recording_page(order: list[tuple], *, click_error: Exception | None = None):

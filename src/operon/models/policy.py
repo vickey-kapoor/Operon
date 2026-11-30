@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic import Field, model_validator
 
+from operon.core.held_keys import held_key_duplicate
 from operon.models.common import StrictModel
 from operon.models.selector import TargetSelectionContext
 
@@ -116,6 +117,9 @@ class AgentAction(StrictModel):
                 raise ValueError("modifiers are only valid on click, double_click, triple_click, right_click, scroll, drag and hover")
             if not self.modifiers or any(not key.strip() for key in self.modifiers):
                 raise ValueError("modifiers must name one or more keys (use None for none)")
+            if (twice := held_key_duplicate(self.modifiers)) is not None:
+                # ["shift", "Shift_L"] is one key twice: it would be pressed twice and released once.
+                raise ValueError(f"modifiers name the same key twice: {twice!r}")
         if self.action_type is ActionType.TOOL:
             if self.tool is None:
                 raise ValueError("tool requires the tool's name")

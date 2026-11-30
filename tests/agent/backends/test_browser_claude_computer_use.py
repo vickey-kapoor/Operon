@@ -452,7 +452,7 @@ def test_a_click_then_type_becomes_one_atomic_type() -> None:
     }
 
 
-# ── KAN-292: keys held during a click or scroll ──────────────────
+# ── KAN-292: keys held during a click, scroll or drag ──────────────────
 
 
 def _translate(*calls: tuple[str, dict]) -> dict:
@@ -866,24 +866,56 @@ def test_a_shift_drag_keeps_its_keys() -> None:
     assert "modifiers" not in _translate(("left_click_drag", {"start_coordinate": [1, 2], "coordinate": [3, 4]}))
 
 
-def test_a_mouse_move_with_text_is_refused() -> None:
-    from operon.agent.backends.base import BackendCompatibilityError
+def test_a_mouse_move_with_text_becomes_a_hover_the_executor_refuses() -> None:
+    """Raising would end the run; a refused step is the tool error Claude reads and answers."""
+    from operon.agent.actions.translation import translate_computer_use_action
+    from operon.core.held_keys import hover_refusal
 
-    with pytest.raises(BackendCompatibilityError, match="mouse_move cannot hold keys"):
-        _translate(("mouse_move", {"coordinate": [5, 6], "text": "ctrl+alt"}))
+    payload = _translate(("mouse_move", {"coordinate": [5, 6], "text": "ctrl+alt"}))
+    action = translate_computer_use_action(payload)
+
+    assert payload == {"action_type": "hover", "x": 5, "y": 6, "modifiers": ["Control", "Alt"]}
+    assert action.action_type is ActionType.HOVER and action.modifiers == ["Control", "Alt"]
+    assert hover_refusal(action.modifiers) is not None
 
 
-@pytest.mark.parametrize("text", ["+", " + + "])
-def test_a_held_key_text_naming_no_key_is_refused(text) -> None:
-    from operon.agent.backends.base import BackendCompatibilityError
+@pytest.mark.parametrize("call", ["left_click", "mouse_move", "scroll", "left_click_drag"])
+@pytest.mark.parametrize("text", ["", " ", "  "])
+def test_a_blank_text_holds_no_keys_on_any_call(call: str, text: str) -> None:
+    args = {
+        "left_click": {"coordinate": [5, 6]},
+        "mouse_move": {"coordinate": [5, 6]},
+        "scroll": {"coordinate": [5, 6], "scroll_direction": "down"},
+        "left_click_drag": {"start_coordinate": [1, 2], "coordinate": [3, 4]},
+    }[call]
 
-    with pytest.raises(BackendCompatibilityError, match="name no key"):
-        _translate(("left_click", {"coordinate": [10, 20], "text": text}))
+    assert "modifiers" not in _translate((call, {**args, "text": text}))
+
+
+@pytest.mark.parametrize(
+    "text", ["+", " + + ", "ctrl++", "shift+", "+shift", "ctrl++shift", "shift+Shift_L", "ctrl+Control"]
+)
+@pytest.mark.parametrize("call", ["left_click", "mouse_move"])
+def test_a_held_key_text_naming_no_key_is_refused_by_the_executor_not_dropped(text, call) -> None:
+    """An empty part ("ctrl++") or one key twice used to be dropped or end the run: now the whole text
+    goes on as one key name no executor can press, so the step fails and the model is told."""
+    from operon.agent.actions.translation import translate_computer_use_action
+    from operon.core.held_keys import held_key_refusal
+
+    payload = _translate((call, {"coordinate": [10, 20], "text": text}))
+    action = translate_computer_use_action(payload)
+
+    assert action.modifiers == [text.strip()]
+    assert held_key_refusal(action.modifiers) is not None
 
 
 @pytest.mark.parametrize("text", [["shift"], 5, {"key": "shift"}])
-def test_a_held_key_text_that_is_not_a_string_is_refused(text) -> None:
-    from operon.agent.backends.base import BackendCompatibilityError
+def test_a_held_key_text_that_is_not_a_string_is_refused_by_the_executor(text) -> None:
+    from operon.agent.actions.translation import translate_computer_use_action
+    from operon.core.held_keys import held_key_refusal
 
-    with pytest.raises(BackendCompatibilityError, match="must be a string"):
-        _translate(("scroll", {"coordinate": [10, 20], "scroll_direction": "up", "text": text}))
+    payload = _translate(("scroll", {"coordinate": [10, 20], "scroll_direction": "up", "text": text}))
+    action = translate_computer_use_action(payload)
+
+    assert action.modifiers == [repr(text)]
+    assert held_key_refusal(action.modifiers) is not None

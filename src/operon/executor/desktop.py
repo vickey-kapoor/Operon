@@ -533,10 +533,6 @@ def _held_keys(action: AgentAction) -> tuple[list[str], str | None]:
     return [held_key_pyautogui(key) for key in action.modifiers or []], None
 
 
-def _holding(keys: list[str]) -> str:
-    return holding_phrase(keys)
-
-
 def _with_keys_held(keys: list[str], fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     """Run ``fn`` with ``keys`` held down; release them in reverse order even when it
     raises, so a failed click never leaves a key stuck."""
@@ -557,8 +553,17 @@ def _unchecked(fn: Callable[..., Any]) -> Callable[..., Any]:
     """pyautogui's own ``fn`` without its fail-safe corner check. A release must run with the
     pointer in a corner too, or the key or button stays down. ``functools.wraps`` in pyautogui's
     decorator exposes the undecorated function as ``__wrapped__``, so the check is skipped for
-    this one call and the process-wide FAILSAFE flag is never written."""
-    return getattr(fn, "__wrapped__", fn)
+    this one call and the process-wide FAILSAFE flag is never written. A pyautogui without
+    ``__wrapped__`` (a newer release that dropped it) still releases, but through the checked
+    function, which can raise in a corner: that is logged so the change is noticed."""
+    wrapped = getattr(fn, "__wrapped__", None)
+    if wrapped is None:
+        logger.warning(
+            "pyautogui.%s has no __wrapped__: releasing through the fail-safe-checked function",
+            getattr(fn, "__name__", "a release function"),
+        )
+        return fn
+    return wrapped
 
 
 def _release_mouse() -> None:
@@ -599,16 +604,64 @@ def _is_windows() -> bool:
     return sys.platform == "win32"
 
 
+# The key tapped before a shift is released on Windows: virtual key 0xE8 is unassigned, so no
+# application reacts to it (AutoHotkey taps the same key as its own mask). F15 is a real key
+# that apps and global hotkeys receive, so it is only the fallback when ctypes cannot send 0xE8.
+_UNASSIGNED_VK = 0xE8
+_KEYEVENTF_KEYUP = 0x0002
+_MASK_UNASSIGNED = "vk-e8"
+_MASK_FALLBACK = "f15"
+
+
+def _keybd_event() -> Callable[..., Any]:
+    """``user32.keybd_event`` (Windows only; raises elsewhere, which selects the fallback key)."""
+    import ctypes
+
+    return ctypes.windll.user32.keybd_event  # type: ignore[attr-defined,no-any-return,unused-ignore]
+
+
 def _mask_key(pressed: list[str]) -> str | None:
     """The key to tap just before ``pressed`` is released, or None when no hotkey could fire.
-    With shift held on Windows an unbound function key is tapped (a ctrl tap beside shift would
+    With shift held on Windows an unassigned key is tapped (a ctrl tap beside shift would
     itself be ctrl+shift); a lone win or alt gets a ctrl tap, which makes it part of a chord."""
     held = set(pressed)
     if "shift" in held and _is_windows():
-        return "f15"
+        return _MASK_UNASSIGNED
     if held & {"win", "alt"} and "ctrl" not in held:
         return "ctrl"
     return None
+
+
+def _tap(name: str, down: Callable[[], Any], up: Callable[[], Any]) -> None:
+    """Press then release one key. The release is in its own ``finally``, so a stop that lands
+    after the key went down (but before ``down`` returned) still lets go of it; a release that
+    itself fails is logged, never raised past the held keys that still have to be released."""
+    pressed = False
+    try:
+        pressed = True  # recorded before the press, like the held keys
+        down()
+    finally:
+        if pressed:
+            try:
+                up()
+            except Exception:  # noqa: BLE001 - the held keys are still released after this
+                logger.warning("could not release mask key %s", name, exc_info=True)
+
+
+def _tap_mask(mask: str, key_down: Callable[..., Any], key_up: Callable[..., Any]) -> None:
+    if mask == _MASK_UNASSIGNED:
+        try:
+            keybd_event = _keybd_event()
+            _tap(
+                "0xE8",
+                lambda: keybd_event(_UNASSIGNED_VK, 0, 0, 0),
+                lambda: keybd_event(_UNASSIGNED_VK, 0, _KEYEVENTF_KEYUP, 0),
+            )
+            return
+        except Exception:  # noqa: BLE001 - fall back to a key pyautogui can press
+            logger.warning("could not tap virtual key 0xE8; using %s as the mask key", _MASK_FALLBACK, exc_info=True)
+            mask = _MASK_FALLBACK
+    _tap(mask, lambda: key_down(mask), lambda: key_up(mask))
 
 
 def _release_held(pressed: list[str]) -> None:
@@ -617,17 +670,18 @@ def _release_held(pressed: list[str]) -> None:
     key_up = _unchecked(pyautogui.keyUp)
     key_down = _unchecked(pyautogui.keyDown)
     mask = _mask_key(pressed)
-    if mask is not None:
-        try:
-            key_down(mask)
-            key_up(mask)
-        except Exception:  # noqa: BLE001 - the release below still matters most
-            logger.warning("could not tap the mask key", exc_info=True)
-    for key in reversed(pressed):
-        try:
-            key_up(key)
-        except Exception:  # noqa: BLE001 - release the rest regardless
-            logger.warning("could not release held key %r", key, exc_info=True)
+    try:
+        if mask is not None:
+            try:
+                _tap_mask(mask, key_down, key_up)
+            except Exception:  # noqa: BLE001 - the release below still matters most
+                logger.warning("could not tap the mask key", exc_info=True)
+    finally:
+        for key in reversed(pressed):
+            try:
+                key_up(key)
+            except Exception:  # noqa: BLE001 - release the rest regardless
+                logger.warning("could not release held key %r", key, exc_info=True)
 
 
 class DesktopExecutor(Executor):
@@ -1272,7 +1326,7 @@ class DesktopExecutor(Executor):
             await asyncio.to_thread(_with_keys_held, keys, pyautogui.click, action.x, action.y)
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
-            return self._ok(action, f"Clicked at ({action.x}, {action.y}){_holding(keys)}", after_path).model_copy(update={"visual_variance": variance})
+            return self._ok(action, f"Clicked at ({action.x}, {action.y}){holding_phrase(keys)}", after_path).model_copy(update={"visual_variance": variance})
         except Exception as exc:
             return self._fail(action, f"Click failed: {exc}", FailureCategory.EXECUTION_ERROR)
 
@@ -1287,7 +1341,7 @@ class DesktopExecutor(Executor):
             await asyncio.to_thread(_with_keys_held, keys, pyautogui.doubleClick, action.x, action.y)
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
-            return self._ok(action, f"Double-clicked at ({action.x}, {action.y}){_holding(keys)}", after_path).model_copy(update={"visual_variance": variance})
+            return self._ok(action, f"Double-clicked at ({action.x}, {action.y}){holding_phrase(keys)}", after_path).model_copy(update={"visual_variance": variance})
         except Exception as exc:
             return self._fail(action, f"Double-click failed: {exc}", FailureCategory.EXECUTION_ERROR)
 
@@ -1302,7 +1356,7 @@ class DesktopExecutor(Executor):
             await asyncio.to_thread(_with_keys_held, keys, pyautogui.click, action.x, action.y, clicks=3, interval=0.05)
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
-            return self._ok(action, f"Triple-clicked at ({action.x}, {action.y}){_holding(keys)}", after_path).model_copy(update={"visual_variance": variance})
+            return self._ok(action, f"Triple-clicked at ({action.x}, {action.y}){holding_phrase(keys)}", after_path).model_copy(update={"visual_variance": variance})
         except Exception as exc:
             return self._fail(action, f"Triple-click failed: {exc}", FailureCategory.EXECUTION_ERROR)
 
@@ -1317,7 +1371,7 @@ class DesktopExecutor(Executor):
             await asyncio.to_thread(_with_keys_held, keys, pyautogui.rightClick, action.x, action.y)
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
-            return self._ok(action, f"Right-clicked at ({action.x}, {action.y}){_holding(keys)}", after_path).model_copy(update={"visual_variance": variance})
+            return self._ok(action, f"Right-clicked at ({action.x}, {action.y}){holding_phrase(keys)}", after_path).model_copy(update={"visual_variance": variance})
         except Exception as exc:
             return self._fail(action, f"Right-click failed: {exc}", FailureCategory.EXECUTION_ERROR)
 
@@ -1625,7 +1679,7 @@ class DesktopExecutor(Executor):
             after_path = await self._capture_after()
             return self._ok(
                 action,
-                f"Dragged from ({action.x}, {action.y}) to ({action.x_end}, {action.y_end}){_holding(keys)}",
+                f"Dragged from ({action.x}, {action.y}) to ({action.x_end}, {action.y_end}){holding_phrase(keys)}",
                 after_path,
             ).model_copy(update={"visual_variance": variance})
         except Exception as exc:
@@ -1650,7 +1704,7 @@ class DesktopExecutor(Executor):
             after_path = await self._capture_after()
             return self._ok(
                 action,
-                f"Scrolled {direction} by {abs(action.scroll_amount)} at ({action.x}, {action.y}){_holding(keys)}",
+                f"Scrolled {direction} by {abs(action.scroll_amount)} at ({action.x}, {action.y}){holding_phrase(keys)}",
                 after_path,
             )
         except Exception as exc:

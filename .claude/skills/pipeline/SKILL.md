@@ -6,7 +6,14 @@ description: Operon's coding pipeline for any code change - Opus plans, Haiku sc
 # Pipeline: Opus plans, Haiku scans, Sonnet codes, Opus verifies
 
 Use this for every code change in Operon, small ones too. The main session (Opus) plans, hands out the work and
-integrates. It does not write the code itself.
+integrates. It does not write the code itself, except under the light pipeline below.
+
+## Light pipeline (tiny fixes)
+- A bug fix that changes one file (plus its test) may skip steps 2 and 3: the main session finds the code and writes
+  the fix and its test itself (Vickey, 2026-11-30, to cut token use).
+- Steps 1, 4, 5 and 6 still apply: the real $0 check and a fresh verifier always run.
+- Anything bigger uses the full pipeline. Name it in the "Who did what" line, for example
+  `Plan+Code: Opus (light pipeline) · Verify: Opus`.
 
 ## 1. Plan (main session, Opus)
 - Read the story and the code it touches. Write a short step-by-step plan: what to change, where, and the exact
@@ -44,8 +51,11 @@ integrates. It does not write the code itself.
   finding and every fix, checks the "Real check:" line and that its link shows what the line claims, and reruns lint, types and tests. Send what it finds back to a coder, then verify again on the
   new head.
 - After APPROVE on the head commit, the main session posts `<!-- operon-verifier: PASS <full head sha> -->` on the PR.
+- Codex review: at most 3 rounds (was 8). If problems remain after round 3, ask Vickey.
 - A Fable 5.2 review in a fresh session is required for `risky` PRs. It is also done for `needs-vickey` PRs, which
   then still wait for Vickey's own "merge".
+- Run Fable once, at the end, on the final commit (after Codex and the verifier), not after every fix. Fix every note
+  it makes, optional ones too. If that needs a new commit, re-run only the verifier and one more Fable pass.
 - See "Merging" in `CLAUDE.md` for the markers, the no-paid-run rule and the rule that agents never merge by hand, except as Merging allows.
 
 ## Record who did what

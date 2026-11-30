@@ -167,12 +167,12 @@ _AGENT_ODD_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 
 # Workflows that only run free checks. An EDIT (modified, not renamed) to one is not needs-vickey when its head text
 # passes workflow_is_free. Every other workflow, and any added, removed or renamed one, waits for Vickey.
-FREE_WORKFLOWS: tuple[str, ...] = ("ci.yml", "red-test.yml", "security.yml", "fork-pr-guard.yml")
+FREE_WORKFLOWS: tuple[str, ...] = ("ci.yml", "red-test.yml", "security.yml")
 WORKFLOW_FILE_MAX_BYTES = 256 * 1024
 # What a free workflow must not hold: a secret other than the built-in token, an environment (the paid-runs gate), an OIDC
 # or wide token, a way to start another workflow, a self-hosted runner, a local or reusable workflow. GitHub expressions
 # are case-insensitive, so every check is too.
-_SECRETS_USE_RE = re.compile(r"secrets\s*[.\[\)\],}:]", re.IGNORECASE)
+_SECRETS_USE_RE = re.compile(r"secrets\s*[.\[\)\],}:=|&!]", re.IGNORECASE)
 _GITHUB_TOKEN_RE = re.compile(r"secrets\.github_token(?![\w-])", re.IGNORECASE)
 _WORKFLOW_BAD_RE = re.compile(
     "|".join(
@@ -182,15 +182,24 @@ _WORKFLOW_BAD_RE = re.compile(
             r"write-all",
             r"self-hosted",
             r"workflow_run",
+            r"pull_request_target",
+            r"issue_comment",
+            r"workflow_call",
+            r"repository_dispatch",
             r"dispatches",
             r"\.github/workflows/",
-            r"[\"']?(?:actions|contents|deployments)[\"']?\s*:\s*[\"']?write",
             r"gh\s+workflow",
             r"uses\s*:\s*[\"']?\./",
         )
     ),
     re.IGNORECASE,
 )
+
+# An allowlist, not a denylist: the word "write" may appear only as one of these two permission lines. YAML escapes,
+# anchors, aliases and tags can hide a word from a regex, so they are refused wherever they appear.
+_WRITE_OK_RE = re.compile(r"\s+(?:issues|security-events):\s*write\s*")
+_WORKFLOW_YAML_TRICK_RE = re.compile(r"\\[xuU]|[:\-\[{,]\s*[&*!]\w")
+_TOP_PERMISSIONS_RE = re.compile(r"^permissions:", re.MULTILINE)
 
 # Offline eval modules and helper scripts that cannot start or fund a paid run: an edit is risky, not needs-vickey.
 # Every other path under evals/ (live_* runners, osworld, grounding, bench_batch, judge_check, dashboard, leaderboard/,
@@ -200,10 +209,10 @@ EVALS_FREE: tuple[str, ...] = tuple(
     for n in (
         "__init__ __main__ harness scenarios scripted_recordings replay fixture_site safety_tasks categories "
         "failure_cause desktop_state desktop_workspace dynamic_apps dynamic_tasks app_tasks local_apps hybrid_state "
-        "hybrid_tasks desktop_tasks hard_tasks live_tasks run_video demo_gif"
+        "hybrid_tasks desktop_tasks run_video demo_gif"
     ).split()
 )
-SCRIPTS_FREE: tuple[str, ...] = ("scripts/red_test_check.py", "scripts/research_scan.py")
+SCRIPTS_FREE: tuple[str, ...] = ("scripts/red_test_check.py",)
 
 # Skill files (.claude/skills/<skill>/<file>.md) are read by the next Claude Code session: an injected shell command
 # ("!`...`"), hooks or a permission key would run there. SKILL.md may carry only these frontmatter keys.
@@ -382,7 +391,7 @@ def skill_file_is_safe(text: str, path: str) -> bool:
     folder); any other ``.md`` file must not start a frontmatter.
     """
     parts = skill_path_parts(path)
-    if parts is None or "!`" in text or "\ufeff" in text:
+    if parts is None or "!`" in text or "\ufeff" in text or re.search(r"^\s*(?:```|~~~)!", text, re.MULTILINE):
         return False
     folder, name = parts
     if name.casefold() == "skill.md":
@@ -401,13 +410,17 @@ def workflow_is_free(text: str) -> bool:
     """Whether a workflow's text can only run free checks (see ``FREE_WORKFLOWS``). Fail closed on anything odd.
 
     Not free: a size over the cap, odd control characters, any ``secrets`` use other than ``secrets.GITHUB_TOKEN``,
-    ``environment``, ``id-token``, ``write-all``, ``self-hosted``, ``workflow_run``, ``dispatches``, ``gh workflow``,
-    ``actions``, ``contents`` or ``deployments`` write permission, a local ``uses: ./`` or any ``.github/workflows/``
-    reference. Case-insensitive, because GitHub expressions are.
+    ``environment``, ``id-token``, ``write-all``, ``self-hosted``, ``gh workflow``, a local ``uses: ./`` or any
+    ``.github/workflows/`` reference, the triggers ``workflow_run``, ``pull_request_target``, ``issue_comment``,
+    ``workflow_call`` and ``repository_dispatch``, the word ``write`` anywhere but ``issues: write`` and
+    ``security-events: write``, YAML escapes (``\\x``, ``\\u``), anchors, aliases and tags, and a missing top-level
+    ``permissions:``. Case-insensitive, because GitHub expressions are.
     """
     if len(text.encode("utf-8", "surrogatepass")) > WORKFLOW_FILE_MAX_BYTES or _has_odd_chars(text):
         return False
-    if _WORKFLOW_BAD_RE.search(text):
+    if _WORKFLOW_BAD_RE.search(text) or _WORKFLOW_YAML_TRICK_RE.search(text) or not _TOP_PERMISSIONS_RE.search(text):
+        return False
+    if any("write" in ln.casefold() and not _WRITE_OK_RE.fullmatch(ln) for ln in text.split("\n")):
         return False
     return all(_GITHUB_TOKEN_RE.match(text, m.start()) for m in _SECRETS_USE_RE.finditer(text))
 

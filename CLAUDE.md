@@ -220,16 +220,17 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   fund a paid run auto-merge after a Fable 5.2 PASS). A PR waits for Vickey to write "merge" for that PR. When unsure, or
   when a file cannot be read, it waits.
   - Waits for Vickey (`needs-vickey`): `.github/workflows/**` and `.github/actions/**` (a rename into or out of them
-    too), except an edit (not an added, removed or renamed file) to `ci.yml`, `red-test.yml`, `security.yml` or
-    `fork-pr-guard.yml` whose text at the head is read and has no `secrets` use other than `secrets.GITHUB_TOKEN`, no
-    `environment`, `id-token`, `write-all`, `self-hosted`, `workflow_run`, `dispatches`, `gh workflow`, local `uses: ./`
-    or `.github/workflows/` reference, and no `actions`, `contents` or `deployments` write permission (those edits are
-    `risky`); any `.claude/` folder at any depth or file in it other than a plain agent definition `.claude/agents/<name>.md`
+    too), except an edit (not an added, removed or renamed file) to `ci.yml`, `red-test.yml` or `security.yml` whose text at the
+    head is read and passes a strict check (those edits are `risky`). The gate refuses it, and sends it to Vickey, if it uses
+    a secret other than `secrets.GITHUB_TOKEN`, an `environment`, `id-token`, any `write` except `issues: write` and
+    `security-events: write`, YAML escapes, anchors or tags, a missing top-level `permissions:`, `self-hosted`,
+    `gh workflow`, `dispatches`, a local or reusable workflow, or the triggers `workflow_run`, `pull_request_target`,
+    `issue_comment`, `workflow_call` or `repository_dispatch`. A Fable 5.2 reviewer of any workflow edit also checks that
+    it cannot close the `auto-work-paused` issue, post or fake check runs, or weaken the required checks, which no regex sees; any `.claude/` folder at any depth or file in it other than a plain agent definition `.claude/agents/<name>.md`
     or a safe skill file `.claude/skills/<skill>/<file>.md`, and any `.mcp.json`; a plain agent definition also waits if it is not an ordinary file (e.g. a link), if it can't be read or is over 64 KB, if its frontmatter has anything beyond name, description, model, tools, isolation, color and effort (so no hooks or MCP servers; `tools` must be a plain comma-separated list of tool names), if its `name` is not its file name, if a body line is `---` or starts with `hooks:` or `mcpServers:`, and `.claude/agents/verifier.md` always waits (its PASS is a merge marker); a skill file waits if it can't be read or is over 64 KB, holds an odd control character or "!" followed by a backtick, or (`SKILL.md`) has a frontmatter beyond `name` (the folder name) and `description`, or (other files) starts with a frontmatter; the merge check (`scripts/pr_gate.py`, `tests/ci/test_pr_gate.py`); `evals/**` except
     JSON recordings under `evals/recordings/` and an edit to an offline module (`evals/harness.py`, `scenarios.py`,
-    `replay.py` and the other free modules listed as `EVALS_FREE` in `scripts/pr_gate.py`; those are `risky`), so
-    `evals/CLAUDE.md` and every added eval file wait; `scripts/**` except an edit to `scripts/red_test_check.py` or
-    `scripts/research_scan.py` (`risky`); cost caps, model prices, ids, defaults and settings (`src/operon/models/usage.py`,
+    `replay.py` and the other free modules listed as `EVALS_FREE` in `scripts/pr_gate.py`; `live_tasks.py` and `hard_tasks.py` are paid suites and wait; the free ones are `risky`), so
+    `evals/CLAUDE.md` and every added eval file wait; `scripts/**` except an edit to `scripts/red_test_check.py` (`risky`); cost caps, model prices, ids, defaults and settings (`src/operon/models/usage.py`,
     `src/operon/core/settings.py`, `src/operon/agent/backends/model_adapter/registry.py`,
     `src/operon/agent/backends/model_adapter/models.yaml`, `src/operon/api/runtime_config.py`,
     `src/operon/api/runtime/services.py`, `src/operon/clients/**`,

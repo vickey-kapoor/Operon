@@ -349,6 +349,17 @@ def test_cleanup_fails_when_the_answer_has_no_runner_list(stubs: dict) -> None:
 
 
 @needs_bash
+def test_cleanup_with_no_runners_still_proves_the_token_and_deletes_nothing(stubs: dict) -> None:
+    # An empty list is a valid answer: nothing to delete, but the token's permission is still proven.
+    (stubs["calls"].parent / "runners.json").write_text(json.dumps({"runners": []}))
+    result = _run(stubs, "cleanup", "operon-osworld")
+    assert result.returncode == 0, result.stderr
+    assert len(_get_calls(stubs)) == 1
+    assert sum("registration-token" in call for call in _api_calls(stubs)) == 1
+    assert _deleted_ids(stubs) == []
+
+
+@needs_bash
 def test_cleanup_fails_instead_of_working_from_a_partial_list_at_the_page_cap(stubs: dict) -> None:
     # Every page is full: after 100 pages the list may not be complete, so cleanup stops before it deletes anything.
     result = _run(stubs, "cleanup", "operon-osworld", FAKE_ALWAYS_FULL="1")

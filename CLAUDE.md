@@ -224,29 +224,40 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   fund a paid run auto-merge after a Fable 5.2 PASS). A PR waits for Vickey to write "merge" for that PR. When unsure, or
   when a file cannot be read, it waits.
   - Waits for Vickey (`needs-vickey`): `.github/workflows/**` and `.github/actions/**` (a rename into or out of them
-    too), every one, whatever its text (a text check of workflow YAML kept missing tricks, so none is approved by scanning it); any `.claude/` folder at any depth or file in it other than a plain agent definition `.claude/agents/<name>.md`
-    or a safe skill file `.claude/skills/<skill>/<file>.md`, and any `.mcp.json`; a plain agent definition also waits if it is not an ordinary file (e.g. a link), if it can't be read or is over 64 KB, if its frontmatter has anything beyond name, description, model, tools, isolation, color and effort (so no hooks or MCP servers; `tools` must be a plain comma-separated list of tool names), if its `name` is not its file name, if a body line is `---` or starts with `hooks:` or `mcpServers:`, and `.claude/agents/verifier.md` always waits (its PASS is a merge marker); the merge check (`scripts/pr_gate.py`, `tests/ci/test_pr_gate.py`); `evals/**` except
+    too), every one, whatever its text (a text check of workflow YAML kept missing tricks, so none is approved by
+    scanning it); any `.claude/` folder at any depth or file in it other than a plain agent definition
+    `.claude/agents/<name>.md` or a safe skill file `.claude/skills/<skill>/<file>.md`, and any `.mcp.json`; a plain
+    agent definition also waits if it is not an ordinary file (e.g. a link), if it can't be read or is over 64 KB, if
+    its frontmatter has anything beyond name, description, model, tools, isolation, color and effort (so no hooks or
+    MCP servers; `tools` must be a plain comma-separated list of tool names), if its `name` is not its file name, if a
+    body line is `---` or starts with `hooks:` or `mcpServers:`, and `.claude/agents/verifier.md` always waits (its
+    PASS is a merge marker); the merge check (`scripts/pr_gate.py`, `tests/ci/test_pr_gate.py`); `evals/**` except
     JSON recordings under `evals/recordings/` and an edit to an offline module (`evals/harness.py`, `scenarios.py`,
-    `scripted_recordings.py` and `__main__.py`, the four in `EVALS_FREE` in `scripts/pr_gate.py`; a module that any paid entry point can import, such as `evals/__init__.py`, `failure_cause.py` or the task files, waits; the free ones are `risky`), so
-    `evals/CLAUDE.md` and every added eval file wait; `scripts/**` except an edit to `scripts/red_test_check.py` (`risky`); cost caps, model prices, ids, defaults and settings (`src/operon/models/usage.py`,
-    `src/operon/core/settings.py`, `src/operon/agent/backends/model_adapter/registry.py`,
-    `src/operon/agent/backends/model_adapter/models.yaml`, `src/operon/api/runtime_config.py`,
-    `src/operon/api/runtime/services.py`, `src/operon/clients/**`,
+    `scripted_recordings.py` and `__main__.py`, the four in `EVALS_FREE` in `scripts/pr_gate.py`; a module that any
+    paid entry point can import, such as `evals/__init__.py`, `failure_cause.py` or the task files, waits; the free
+    ones are `risky`), so `evals/CLAUDE.md` and every added eval file wait; `scripts/**` except an edit to
+    `scripts/red_test_check.py` (`risky`); cost caps, model prices, ids, defaults and settings
+    (`src/operon/models/usage.py`, `src/operon/core/settings.py`,
+    `src/operon/agent/backends/model_adapter/registry.py`, `src/operon/agent/backends/model_adapter/models.yaml`,
+    `src/operon/api/runtime_config.py`, `src/operon/api/runtime/services.py`, `src/operon/clients/**`,
     `src/operon/agent/backends/model_adapter/transports/**`, `src/operon/api/observer.py`); a package with the same
     name as any listed `.py` file (`usage/` next to `usage.py`); any PR with 3000 or more changed files (the file list
     may be cut short).
-  - Skill files (`.claude/skills/<skill>/<file>.md`) are read at the head commit. A removed skill file is risky without a
-    read. Any other change waits if the file can't be read, is over 64 KB, has a byte-order mark or an odd control
-    character, holds "!" followed by a backtick, or has a code-fence line (three or more backticks or tildes) that also
-    holds "!". `SKILL.md` also waits if it has no frontmatter, a frontmatter beyond `name` (the folder name) and
-    `description`, a body line `---`, or a body line starting `hooks:` or `mcpServers:`. A `SKILL.md` whose name is in another case (e.g. `skill.md`) waits. Any other skill `.md` file waits
-    if it starts with a frontmatter. Any new skill file other than `.claude/skills/pipeline/SKILL.md` needs `test_every_tracked_claude_file_is_a_safe_plain_agent_definition`
-    changed; that test is in the merge check's tests, so that PR waits for Vickey.
+  - Skill files (`.claude/skills/<skill>/<file>.md`) are read at the head commit. A removed skill file is risky
+    without a read. Any other change waits if the file can't be read, is over 64 KB, has a byte-order mark or an odd
+    control character, holds "!" followed by a backtick, or has a code-fence line (three or more backticks or tildes)
+    that also holds "!". `SKILL.md` also waits if it has no frontmatter, a frontmatter beyond `name` (the folder name)
+    and `description`, a body line `---`, or a body line starting `hooks:` or `mcpServers:`. A `SKILL.md` whose name
+    is in another case (e.g. `skill.md`) waits. Any other skill `.md` file waits if it starts with a frontmatter. Any
+    new skill file other than `.claude/skills/pipeline/SKILL.md` needs
+    `test_every_tracked_claude_file_is_a_safe_plain_agent_definition` changed; that test is in the merge check's
+    tests, so that PR waits for Vickey.
   - Risky (Fable 5.2 review), not Vickey: other GitHub settings files (`dependabot.yml`, `CODEOWNERS`, issue and PR
     templates), the rules files (`CLAUDE.md`, `AGENTS.md`, `docs/CLAUDE-CODE-REFERENCE.md`, any `CLAUDE.md` or
     `AGENTS.md` in a subfolder), plain agent definitions `.claude/agents/<name>.md`, safe skill files, and the free
     evals and script edits above.
-  - When unsure, it waits. A `low-risk` label never overrides this; keep such a PR as a draft until Vickey says "merge".
+  - When unsure, it waits. A `low-risk` label never overrides this; keep such a PR as a draft until Vickey says
+    "merge".
 - **No paid run without Vickey's explicit OK for that run and its cost:** no `/bench` comment, no manual start of
   `benchmark.yml`, `grounding.yml` or `osworld-bench.yml`, no local run with a real model key, and no PR whose own CI
   would use a model key. Approval is per PR and per run: an earlier "merge", a "yes" to another question, a green check,

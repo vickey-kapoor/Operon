@@ -108,8 +108,10 @@ OLD = "b" * 40
         ([CF("dashboard/package.json")], False, "risky"),
         ([CF("dashboard/vercel.json")], False, "risky"),
         ([CF("dashboard/postcss.config.js")], False, "risky"),
-        ([CF("evals/harness.py")], False, "needs-vickey"),
-        ([CF("scripts/research_scan.py")], False, "needs-vickey"),
+        ([CF("evals/harness.py")], False, "risky"),  # a free offline module
+        ([CF("evals/live_bench.py")], False, "needs-vickey"),
+        ([CF("scripts/research_scan.py")], False, "risky"),  # a free script
+        ([CF("scripts/bench-runners/x.sh")], False, "needs-vickey"),
         ([CF("docker/Dockerfile")], False, "risky"),
         ([CF(".gitleaks.toml")], False, "risky"),
         ([CF(".bandit-baseline.json")], False, "risky"),
@@ -493,7 +495,7 @@ def test_claude_md_lists_every_paid_run_pattern() -> None:
         assert pattern in named, pattern
     assert "evals/recordings/" in named and "JSON recordings under `evals/recordings/`" in section
     assert gate.PAID_RUN_EXEMPT == ("evals/recordings/*.json",)
-    assert "Every GitHub workflow or action file waits for Vickey (Vickey," in text
+    assert "Only a PR that could start or change a paid run, or change the merge" in text
     assert "rules files" in section and "risky" in section.casefold()
 
 
@@ -597,7 +599,7 @@ def _read(text: str | None) -> Any:
     "path",
     [
         ".claude/settings.json",
-        ".claude/skills/x/SKILL.md",
+        ".claude/skills/x/SKILL.md",  # SAFE_AGENT is not a valid skill file
         ".claude/agents/sub/x.md",
         ".claude/agents/x.txt",
         ".claude/agents",
@@ -612,6 +614,8 @@ def _read(text: str | None) -> Any:
 )
 def test_claude_dir_mcp_json_and_bare_workflow_dirs_need_vickey(path: str) -> None:
     for status in ("modified", "added", "removed"):
+        if path == ".claude/skills/x/SKILL.md" and status == "removed":
+            continue  # a removed skill file is not read (risky, see test_a_removed_skill_file_is_risky)
         assert gate.classify([CF(path, status)], False, _read(SAFE_AGENT))[0] == "needs-vickey", (path, status)
 
 
@@ -803,9 +807,11 @@ def test_a_rename_into_agents_reads_the_new_content() -> None:
 PIPELINE_SKILL = ".claude/skills/pipeline/SKILL.md"
 
 
-def test_the_pipeline_skill_still_needs_vickey() -> None:
+def test_the_pipeline_skill_needs_vickey_only_when_its_text_is_unsafe() -> None:
     f = CF(PIPELINE_SKILL, "modified")
-    assert gate.classify([f], False, _read(SAFE_AGENT))[0] == "needs-vickey"
+    assert gate.classify([f], False, _read(SAFE_AGENT))[0] == "needs-vickey"  # model/tools keys are not allowed
+    real = (ROOT / PIPELINE_SKILL).read_text(encoding="utf-8")
+    assert gate.classify([f], False, _read(real))[0] == "risky"
 
 
 def test_every_tracked_claude_file_is_a_safe_plain_agent_definition() -> None:
@@ -821,6 +827,7 @@ def test_every_tracked_claude_file_is_a_safe_plain_agent_definition() -> None:
     tracked = [p for p in out.stdout.decode().split("\0") if p and (".claude" in p.split("/") or p.endswith(".mcp.json"))]
     for p in tracked:
         if p == PIPELINE_SKILL:
+            assert gate.skill_file_is_safe((ROOT / p).read_text(encoding="utf-8"), p)
             continue
         assert gate.is_plain_agent_path(p), f"{p}: only plain agent definitions may be tracked under .claude/"
         text = (ROOT / p).read_text(encoding="utf-8")
@@ -853,7 +860,7 @@ def test_claude_md_hand_merge_needs_a_fresh_classify_and_lists_the_split() -> No
     text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
     assert "has first run main's `scripts/pr_gate.py classify`" in text
     assert "Waits for Vickey (`needs-vickey`)" in text and "Risky (Fable 5.2 review), not Vickey" in text
-    assert "Every GitHub workflow or action file waits for Vickey" in text
+    assert "Only a PR that could start or change a paid run" in text
 
 
 def test_safety_gate_modules_are_listed_explicitly() -> None:
@@ -1406,3 +1413,333 @@ def test_real_check_reads_code_spans_as_text_not_html() -> None:
     assert gate.has_real_check(f"<!-- c `unmatched -->\n{line}")  # backticks inside a comment are skipped
     assert not gate.has_real_check(f"Real check: <!-- {RC_LINK} -->")  # the link must be outside comments
 
+
+
+# --- 2026-11-30 (Vickey: "Yes" to shrinking the needs-vickey list) -------------------------------------------------
+
+FREE_WF = {n: (ROOT / ".github" / "workflows" / n).read_text(encoding="utf-8") for n in gate.FREE_WORKFLOWS}
+CI_PATH = ".github/workflows/ci.yml"
+
+
+def _by_path(texts: dict[str, str | None]) -> Any:
+    """A fake read_file: text for each listed path, None otherwise."""
+    return lambda path: texts.get(path)
+
+
+def _fake_tree_gh(path: str, content: bytes | str, *, mode: str = "100644") -> Any:
+    """A fake API holding one file at ``path``, with a real tree per directory."""
+    raw = content if isinstance(content, bytes) else content.encode()
+    parts = path.split("/")
+    shas = [f"{i + 1:x}" * 40 for i in range(len(parts))]  # tree shas (root first), the last one is the blob
+    objs: dict[str, dict[str, Any]] = {f"repos/o/r/git/commits/{HEAD}": {"tree": {"sha": "0" * 40}}}
+    parent = "0" * 40
+    for i, name in enumerate(parts):
+        last = i == len(parts) - 1
+        entry = _entry(name, shas[i], mode if last else "040000", "blob" if last else "tree")
+        objs[f"repos/o/r/git/trees/{parent}"] = {"tree": [entry]}
+        parent = shas[i]
+    objs[f"repos/o/r/git/blobs/{parent}"] = {
+        "encoding": "base64",
+        "size": len(raw),
+        "content": base64.b64encode(raw).decode(),
+    }
+    return objs.get
+
+
+@pytest.mark.parametrize("name", gate.FREE_WORKFLOWS)
+def test_the_real_free_workflows_pass_workflow_is_free(name: str) -> None:
+    assert gate.workflow_is_free(FREE_WF[name]), name
+    f = CF(f".github/workflows/{name}")
+    assert gate.classify([f], False, _by_path({f.filename: FREE_WF[name]}))[0] == "risky"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "benchmark.yml",
+        "osworld-bench.yml",
+        "gate-dryrun.yml",
+        "gate-dryrun-called.yml",
+        "dashboard-data.yml",
+        "pr-gate.yml",
+        "live-bench.yml",
+        "live-desktop-bench.yml",
+        "grounding.yml",
+    ],
+)
+def test_the_real_other_workflows_fail_workflow_is_free(name: str) -> None:
+    assert not gate.workflow_is_free((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))
+    f = CF(f".github/workflows/{name}")
+    # Even if its text were somehow free, a workflow outside FREE_WORKFLOWS is never read.
+    assert gate.classify([f], False, _by_path({f.filename: FREE_WF["ci.yml"]}))[0] == "needs-vickey"
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "      K: ${{ secrets.GEMINI_API_KEY }}",
+        "      K: ${{ SECRETS.X }}",
+        "      K: ${{ secrets['X'] }}",
+        "      K: ${{ toJSON(secrets) }}",
+        "      K: ${{ secrets .X }}",
+        "    secrets: inherit",
+        "    environment: paid-runs",
+        "    Environment:\n      name: x",
+        "      id-token: write",
+        "      ID-Token: write",
+        "  permissions: write-all",
+        "      actions: write",
+        "      contents: write",
+        "      deployments: write",
+        "      'contents': 'write'",
+        "    runs-on: self-hosted",
+        "  workflow_run:",
+        "      - run: gh api repos/o/r/dispatches",
+        "      - run: gh  workflow run x.yml",
+        "      - run: GH WORKFLOW run x.yml",
+        "      - uses: ./.github/actions/x",
+        "      - uses: './x'",
+        "      - uses: o/r/.github/workflows/x.yml@main",
+        "      - run: echo  ",
+    ],
+)
+def test_an_unsafe_free_workflow_edit_needs_vickey(extra: str) -> None:
+    text = FREE_WF["ci.yml"] + "\n" + extra + "\n"
+    assert not gate.workflow_is_free(text)
+    assert gate.classify([CF(CI_PATH)], False, _by_path({CI_PATH: text}))[0] == "needs-vickey"
+
+
+def test_a_free_workflow_may_use_the_built_in_token_and_issues_write() -> None:
+    text = FREE_WF["ci.yml"] + "\n      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n      T: ${{ SECRETS.github_token }}\n"
+    assert "issues: write" in text and gate.workflow_is_free(text)
+    assert not gate.workflow_is_free(text + "      X: ${{ secrets.GITHUB_TOKEN_2 }}\n")
+    assert not gate.workflow_is_free("x" * (gate.WORKFLOW_FILE_MAX_BYTES + 1))
+
+
+@pytest.mark.parametrize(
+    ("status", "previous"),
+    [("added", None), ("removed", None), ("renamed", "docs/ci.yml"), ("renamed", ".github/workflows/ci.yml"), ("copied", None)],
+)
+def test_only_a_plain_edit_of_a_free_workflow_is_risky(status: str, previous: str | None) -> None:
+    f = CF(CI_PATH, status, previous)
+    assert gate.classify([f], False, _by_path({CI_PATH: FREE_WF["ci.yml"]}))[0] == "needs-vickey"
+    # a rename away from a free workflow is a removal of it
+    g = CF("docs/x.yml", "renamed", CI_PATH)
+    assert gate.classify([g], False, _by_path({CI_PATH: FREE_WF["ci.yml"]}))[0] == "needs-vickey"
+
+
+def test_a_free_workflow_whose_text_cannot_be_read_needs_vickey() -> None:
+    assert gate.classify([CF(CI_PATH)], False, _by_path({}))[0] == "needs-vickey"
+    assert gate.classify([CF(CI_PATH)], False)[0] == "needs-vickey"
+    assert gate.classify([CF(CI_PATH)], False, _by_path({CI_PATH: "x" * 300000}))[0] == "needs-vickey"
+
+
+def test_a_workflow_edit_next_to_another_paid_file_still_needs_vickey() -> None:
+    texts = _by_path({CI_PATH: FREE_WF["ci.yml"]})
+    assert gate.classify([CF(CI_PATH), CF(".github/workflows/benchmark.yml")], False, texts)[0] == "needs-vickey"
+    assert gate.classify([CF(CI_PATH), CF("scripts/pr_gate.py")], False, texts)[0] == "needs-vickey"
+
+
+def test_head_file_reader_reads_a_free_workflow_and_nothing_else_in_workflows() -> None:
+    fetch = _fake_tree_gh(CI_PATH, FREE_WF["ci.yml"])
+    assert gate.head_file_reader("o/r", HEAD, fetch)(CI_PATH) == FREE_WF["ci.yml"]
+    assert _classify_with(fetch, CI_PATH) == "risky"
+    for other in (
+        ".github/workflows/benchmark.yml",
+        ".github/workflows/CI.yml",
+        ".github/workflows/sub/ci.yml",
+        ".github/actions/x.yml",
+    ):
+        assert gate.head_file_reader("o/r", HEAD, _fake_tree_gh(other, "x"))(other) is None, other
+
+
+@pytest.mark.parametrize(
+    ("kind", "content", "mode"),
+    [
+        ("symlink", FREE_WF["ci.yml"], "120000"),
+        ("executable", FREE_WF["ci.yml"], "100755"),
+        ("too_big", "x" * (gate.WORKFLOW_FILE_MAX_BYTES + 1), "100644"),
+        ("bad_utf8", b"\xff\xfe", "100644"),
+    ],
+)
+def test_a_free_workflow_that_is_not_an_ordinary_blob_needs_vickey(kind: str, content: Any, mode: str) -> None:
+    assert _classify_with(_fake_tree_gh(CI_PATH, content, mode=mode), CI_PATH) == "needs-vickey", kind
+
+
+def test_a_workflow_bigger_than_an_agent_file_can_still_be_read() -> None:
+    text = FREE_WF["ci.yml"] + "#" * (gate.AGENT_FILE_MAX_BYTES + 10)
+    assert gate.head_file_reader("o/r", HEAD, _fake_tree_gh(CI_PATH, text))(CI_PATH) == text
+    big_agent = ".claude/agents/x.md"
+    assert gate.head_file_reader("o/r", HEAD, _fake_tree_gh(big_agent, text))(big_agent) is None
+
+
+@pytest.mark.parametrize("path", gate.EVALS_FREE + gate.SCRIPTS_FREE)
+def test_an_edit_to_a_free_eval_or_script_is_risky(path: str) -> None:
+    assert gate.classify([CF(path)], False)[0] == "risky"
+    for status in ("added", "removed", "copied"):
+        assert gate.classify([CF(path, status)], False)[0] == "needs-vickey", (path, status)
+    assert gate.classify([CF(path, "renamed", "docs/a.md")], False)[0] == "needs-vickey"
+    assert gate.classify([CF("docs/a.md", "renamed", path)], False)[0] == "needs-vickey"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "evals/live_bench.py",
+        "evals/live_smoke.py",
+        "evals/osworld.py",
+        "evals/grounding.py",
+        "evals/bench_batch.py",
+        "evals/judge_check.py",
+        "evals/dashboard.py",
+        "evals/live_view_check.py",
+        "evals/CLAUDE.md",
+        "evals/desktop_probe.ps1",
+        "evals/leaderboard/x.json",
+        "evals/seasons/x.py",
+        "evals/new_module.py",
+        "evals/Harness.py",
+        "scripts/pr_gate.py",
+        "scripts/bench-runners/x.sh",
+        "scripts/osworld-vm/x.sh",
+        "scripts/azure-desktop-runner/x.ps1",
+        "scripts/edge-policies.ps1",
+        "scripts/new_script.py",
+    ],
+)
+def test_every_other_eval_and_script_still_needs_vickey(path: str) -> None:
+    assert gate.classify([CF(path)], False)[0] == "needs-vickey"
+
+
+def test_a_free_eval_edit_next_to_a_paid_one_needs_vickey() -> None:
+    assert gate.classify([CF("evals/harness.py"), CF("evals/live_bench.py")], False)[0] == "needs-vickey"
+
+
+@pytest.mark.parametrize("path", gate.EVALS_FREE + gate.SCRIPTS_FREE)
+def test_every_free_path_is_a_real_file(path: str) -> None:
+    assert (ROOT / path).is_file(), path
+    assert gate.is_paid_run_path(path)  # listed under a paid pattern: the allowlist is the exception
+
+
+def test_free_workflows_are_real_files() -> None:
+    for name in gate.FREE_WORKFLOWS:
+        assert (ROOT / ".github" / "workflows" / name).is_file(), name
+
+
+SKILL = ".claude/skills/pipeline/SKILL.md"
+SKILL_TEXT = "---\nname: pipeline\ndescription: Does a thing.\n---\n\nBody.\n"
+
+
+@pytest.mark.parametrize("status", ["modified", "added"])
+def test_a_safe_skill_file_is_risky(status: str) -> None:
+    assert gate.classify([CF(SKILL, status)], False, _by_path({SKILL: SKILL_TEXT}))[0] == "risky"
+    other = ".claude/skills/pipeline/notes.md"
+    assert gate.classify([CF(other, status)], False, _by_path({other: "# Notes\n---\nmore\n"}))[0] == "risky"
+
+
+def test_a_removed_skill_file_is_risky_without_reading_it() -> None:
+    assert gate.classify([CF(SKILL, "removed")], False)[0] == "risky"
+
+
+def test_a_skill_rename_needs_both_names_to_qualify() -> None:
+    new = ".claude/skills/other/SKILL.md"
+    text = SKILL_TEXT.replace("pipeline", "other")
+    assert gate.classify([CF(new, "renamed", SKILL)], False, _by_path({new: text}))[0] == "risky"
+    assert gate.classify([CF(new, "renamed", SKILL)], False, _by_path({new: SKILL_TEXT}))[0] == "needs-vickey"
+    assert gate.classify([CF(new, "renamed", ".claude/settings.json")], False, _by_path({new: text}))[0] == "needs-vickey"
+    into_settings = CF(".claude/settings.json", "renamed", SKILL)
+    assert gate.classify([into_settings], False, _by_path({SKILL: SKILL_TEXT}))[0] == "needs-vickey"
+
+
+BAD_SKILLS = {
+    "shell_injection": SKILL_TEXT + "Run !`rm -rf /` now.\n",
+    "shell_injection_in_frontmatter": SKILL_TEXT.replace("Does a thing.", "Does !`id`"),
+    "hooks_key": "---\nname: pipeline\nhooks:\n---\nb",
+    "hooks_inline": "---\nname: pipeline\ndescription: d\nhooks: {}\n---\nb",
+    "allowed_tools": "---\nname: pipeline\ndescription: d\nallowed-tools: Bash\n---\nb",
+    "model_key": "---\nname: pipeline\nmodel: sonnet\n---\nb",
+    "name_is_not_the_folder": SKILL_TEXT.replace("name: pipeline", "name: other"),
+    "no_name": "---\ndescription: d\n---\nb",
+    "no_frontmatter": "# Pipeline\nBody\n",
+    "unterminated": "---\nname: pipeline\nBody\n",
+    "indented": "---\nname: pipeline\n  hooks: a\n---\nb",
+    "duplicate": "---\nname: pipeline\nname: pipeline\n---\nb",
+    "body_hooks": SKILL_TEXT + "hooks: {}\n",
+    "body_separator": SKILL_TEXT + "---\nhooks: a\n---\n",
+    "separator_char": SKILL_TEXT.replace("Body", "Bo dy"),
+    "bom": "﻿" + SKILL_TEXT,
+    "too_big": SKILL_TEXT + "x" * 70000,
+}
+
+
+@pytest.mark.parametrize("name", sorted(BAD_SKILLS))
+def test_a_skill_file_beyond_plain_frontmatter_needs_vickey(name: str) -> None:
+    assert not gate.skill_file_is_safe(BAD_SKILLS[name], SKILL)
+    for status in ("modified", "added"):
+        assert gate.classify([CF(SKILL, status)], False, _by_path({SKILL: BAD_SKILLS[name]}))[0] == "needs-vickey"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["---\nname: x\n---\nb", "\n---\nhooks: a\n---\n", " ---\nhooks: a\n---\n", "!`id`", "ok ", "x" * 70000],
+)
+def test_another_skill_markdown_file_must_not_carry_a_frontmatter_or_odd_text(text: str) -> None:
+    other = ".claude/skills/pipeline/notes.md"
+    assert not gate.skill_file_is_safe(text, other)
+    assert gate.classify([CF(other)], False, _by_path({other: text}))[0] == "needs-vickey"
+
+
+def test_a_skill_file_that_cannot_be_read_needs_vickey() -> None:
+    assert gate.classify([CF(SKILL)], False, _by_path({}))[0] == "needs-vickey"
+    assert gate.classify([CF(SKILL)], False)[0] == "needs-vickey"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".claude/skills/pipeline/SKILL.txt",
+        ".claude/skills/pipeline/sub/x.md",
+        ".claude/skills/SKILL.md",
+        ".claude/skills/../settings.md",
+        ".claude/skills/./x.md",
+        ".claude/skills/.hidden/SKILL.md",
+        ".claude/skills/pipeline/.md",
+        ".claude/Skills/pipeline/SKILL.md",
+        "src/.claude/skills/pipeline/SKILL.md",
+        ".claude/commands/x.md",
+        ".claude/hooks/x.md",
+        ".claude/settings.local.json",
+    ],
+)
+def test_other_claude_paths_still_need_vickey(path: str) -> None:
+    for status in ("modified", "added", "removed"):
+        assert gate.classify([CF(path, status)], False, _by_path({path: SKILL_TEXT}))[0] == "needs-vickey", (path, status)
+
+
+def test_head_file_reader_reads_a_skill_file_and_rejects_odd_shapes() -> None:
+    fetch = _fake_tree_gh(SKILL, SKILL_TEXT)
+    assert gate.head_file_reader("o/r", HEAD, fetch)(SKILL) == SKILL_TEXT
+    assert _classify_with(fetch, SKILL) == "risky"
+    for odd in (".claude/skills/pipeline/sub/x.md", ".claude/skills/../x.md", ".claude/skills/pipeline/x.txt"):
+        assert gate.head_file_reader("o/r", HEAD, _fake_tree_gh(odd, "x"))(odd) is None, odd
+    assert _classify_with(_fake_tree_gh(SKILL, SKILL_TEXT, mode="120000"), SKILL) == "needs-vickey"
+    assert _classify_with(_fake_tree_gh(SKILL, SKILL_TEXT + "x" * 70000), SKILL) == "needs-vickey"
+
+
+def test_the_merge_check_and_cost_files_still_need_vickey_with_every_reader() -> None:
+    texts = {CI_PATH: FREE_WF["ci.yml"], SKILL: SKILL_TEXT}
+    for path in (
+        "scripts/pr_gate.py",
+        "tests/ci/test_pr_gate.py",
+        ".github/workflows/pr-gate.yml",
+        "src/operon/models/usage.py",
+        ".claude/agents/verifier.md",
+        ".mcp.json",
+    ):
+        assert gate.classify([CF(path)], False, _by_path(texts))[0] == "needs-vickey", path
+
+
+def test_a_lowercase_skill_md_is_not_a_safe_skill_file() -> None:
+    path = ".claude/skills/pipeline/skill.md"
+    for status in ("modified", "added"):
+        assert gate.classify([CF(path, status)], False, _by_path({path: SKILL_TEXT}))[0] == "needs-vickey"

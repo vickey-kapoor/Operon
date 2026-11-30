@@ -12,7 +12,7 @@ integrates. It does not write the code itself.
 - Read the story and the code it touches. Write a short step-by-step plan: what to change, where, and the exact
   search patterns the scanners should use.
 - Post the plan in the thread and carry on. Stop for Vickey only where "Merging" in `CLAUDE.md` says she decides (paid
-  runs, `needs-vickey` merges).
+  runs, `needs-vickey` merges: only paid-run or merge-check changes, see the list in `CLAUDE.md`).
 
 ## 2. Scan (Haiku)
 - Start `scanner` subagents (`.claude/agents/scanner.md`, Haiku) in parallel, one per area of the plan.

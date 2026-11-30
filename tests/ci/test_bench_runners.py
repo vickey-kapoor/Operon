@@ -99,6 +99,9 @@ echo "$method $url $body" >> "{calls}.api"
 case "$method $url" in
   "DELETE "*)
     if [ -n "${{FAKE_DELETE_FAIL-}}" ]; then echo "curl: (22) 422" >&2; exit 22; fi;;
+  "POST "*registration-token)
+    if [ -n "${{FAKE_REG_FAIL-}}" ]; then echo "curl: (22) 403" >&2; exit 22; fi
+    echo '{{"token": "REGISTRATION-SECRET", "expires_at": "2099-01-01T00:00:00Z"}}';;
   "POST "*generate-jitconfig) touch "{tmp_path}/minted"; echo '{{"runner": {{"id": 3}}, "encoded_jit_config": "'"${{FAKE_CONFIG}}"'"}}';;
   "GET "*actions/runners*)
     page=1; case "$url" in *"&page="*) page="${{url##*&page=}}"; page="${{page%%&*}}";; esac
@@ -159,7 +162,7 @@ def _deleted_ids(stubs: dict) -> list[str]:
 
 @needs_bash
 def test_start_linux_mints_and_delivers_the_config_without_any_cleanup(stubs: dict) -> None:
-    result = _run(stubs, "start", "linux", LABEL, "operon-osworld")
+    result = _run(stubs, "start", "linux", LABEL)
     assert result.returncode == 0, result.stderr
     assert TOKEN not in result.stdout + result.stderr
     assert f"::add-mask::{CONFIG}" in result.stdout
@@ -170,6 +173,9 @@ def test_start_linux_mints_and_delivers_the_config_without_any_cleanup(stubs: di
     assert body == {"name": LABEL, "runner_group_id": 1, "labels": [LABEL], "work_folder": "_work"}
     # `start` deletes nothing and lists nothing but the wait's polls: the cleanup is its own subcommand (KAN-289).
     assert _deleted_ids(stubs) == []
+    api = _api_calls(stubs)
+    assert not any(call.startswith("GET") for call in api[: api.index(mint)])  # no listing before the mint
+    assert not any("registration-token" in call for call in api)
 
     script = stubs["script"].read_text()
     assert script.startswith(f"JIT_CONFIG='{CONFIG}'\nRUNNER_LABEL='{LABEL}'\n")
@@ -185,7 +191,7 @@ def test_start_linux_mints_and_delivers_the_config_without_any_cleanup(stubs: di
 @needs_bash
 def test_start_windows_uses_the_powershell_template(stubs: dict) -> None:
     label = LABEL  # the stub GitHub knows this runner (online)
-    result = _run(stubs, "start", "windows", label, "operon-desktop")
+    result = _run(stubs, "start", "windows", label)
     assert result.returncode == 0, result.stderr
     script = stubs["script"].read_text()
     assert script.startswith(f"$JitConfig = '{CONFIG}'\n$RunnerLabel = '{label}'\n")
@@ -196,7 +202,7 @@ def test_start_windows_uses_the_powershell_template(stubs: dict) -> None:
 @needs_bash
 @pytest.mark.parametrize("bad", ["abc def", "abc'def", "", "abc;rm -rf /", "null"])
 def test_start_rejects_a_config_that_is_not_plain_base64(stubs: dict, bad: str) -> None:
-    result = _run(stubs, "start", "linux", LABEL, "operon-osworld", FAKE_CONFIG=bad)
+    result = _run(stubs, "start", "linux", LABEL, FAKE_CONFIG=bad)
     assert result.returncode != 0
     assert "::add-mask::" not in result.stdout  # only a valid config is masked
     assert not stubs["script"].exists()  # nothing reached the VM
@@ -229,9 +235,59 @@ def test_cleanup_deletes_the_old_lasting_runner_and_the_offline_leftovers_of_thi
     result = _run(stubs, "cleanup", "operon-osworld")
     assert result.returncode == 0, result.stderr
     assert _deleted_ids(stubs) == ["1", "4", "5"]
-    assert len(_get_calls(stubs)) == 1  # the runners are listed once and the list is filtered twice
+    assert len(_get_calls(stubs)) == 1  # the runners are listed once
     assert not _minted(stubs)
     assert TOKEN not in result.stdout + result.stderr
+
+
+@needs_bash
+def test_cleanup_proves_the_token_can_register_runners_and_never_prints_what_it_gets(stubs: dict) -> None:
+    # A read-only token lists and deletes fine but fails at the mint, after the VM started: cleanup asks for a
+    # registration token (and drops it) so that fails before the VM starts.
+    result = _run(stubs, "cleanup", "operon-osworld")
+    assert result.returncode == 0, result.stderr
+    api = _api_calls(stubs)
+    assert api[-1].startswith("POST") and api[-1].split()[1].endswith("actions/runners/registration-token"), api
+    assert "REGISTRATION-SECRET" not in result.stdout + result.stderr
+
+
+@needs_bash
+def test_cleanup_fails_when_the_token_cannot_register_runners(stubs: dict) -> None:
+    result = _run(stubs, "cleanup", "operon-osworld", FAKE_REG_FAIL="1")
+    assert result.returncode != 0
+    assert "the runner token cannot register runners (needs Administration: read and write)" in result.stderr
+    assert "REGISTRATION-SECRET" not in result.stdout + result.stderr
+    assert not _minted(stubs)
+
+
+@needs_bash
+def test_cleanup_deletes_the_old_lasting_runner_even_when_it_is_online_and_busy(stubs: dict) -> None:
+    path = stubs["calls"].parent / "runners.json"
+    runners = json.loads(path.read_text())
+    runners["runners"][0].update(status="online", busy=True)
+    path.write_text(json.dumps(runners))
+    result = _run(stubs, "cleanup", "operon-osworld")
+    assert result.returncode == 0, result.stderr
+    assert "1" in _deleted_ids(stubs)  # GitHub refuses a busy one (the delete only warns); the script still tries
+
+
+@needs_bash
+def test_cleanup_fails_with_one_clear_line_when_a_runner_cannot_be_read(stubs: dict) -> None:
+    path = stubs["calls"].parent / "runners.json"
+    runners = json.loads(path.read_text())
+    runners["runners"][1]["labels"] = None
+    path.write_text(json.dumps(runners))
+    result = _run(stubs, "cleanup", "operon-osworld")
+    assert result.returncode != 0
+    assert "::error::could not read the runner list" in result.stderr
+    assert "jq:" not in result.stderr  # no raw jq error
+    assert _deleted_ids(stubs) == []
+
+
+def test_one_osworld_run_is_on_the_vm_at_a_time() -> None:
+    # The cleanup deletes offline leftovers by name; that is safe only while no second run is starting its own runner.
+    assert _load("osworld-bench.yml")["concurrency"] == {"group": "gcp-osworld-vm", "cancel-in-progress": False}
+    assert _load("benchmark.yml")["jobs"]["batch-osworld"]["strategy"]["max-parallel"] == 1
 
 
 @needs_bash
@@ -257,7 +313,7 @@ def test_cleanup_and_start_read_every_page_of_runners(stubs: dict) -> None:
     assert cleaned.returncode == 0, cleaned.stderr
     assert _deleted_ids(stubs) == ["1", "4", "5"]
     assert any("page=2" in call for call in _get_calls(stubs))
-    started = _run(stubs, "start", "linux", LABEL, "operon-osworld", RUNNER_ONLINE_TIMEOUT="2", RUNNER_POLL_INTERVAL="1")
+    started = _run(stubs, "start", "linux", LABEL, RUNNER_ONLINE_TIMEOUT="2", RUNNER_POLL_INTERVAL="1")
     assert started.returncode == 0, started.stderr  # wait_online found the runner on page 2 too
 
 
@@ -299,15 +355,19 @@ def test_cleanup_fails_instead_of_working_from_a_partial_list_at_the_page_cap(st
 
 @needs_bash
 def test_cleanup_needs_one_valid_label(stubs: dict) -> None:
-    assert _run(stubs, "cleanup").returncode == 2
-    assert _run(stubs, "cleanup", "Bad Label").returncode != 0
+    no_label = _run(stubs, "cleanup")
+    assert no_label.returncode == 2
+    assert "usage:" in no_label.stderr and "cleanup <static-label>" in no_label.stderr
+    bad = _run(stubs, "cleanup", "Bad Label")
+    assert bad.returncode != 0
+    assert "runner label must be lowercase letters, digits and dashes" in bad.stderr
     assert _api_calls(stubs) == []
 
 
 @needs_bash
 def test_wait_online_costs_one_request_per_poll_when_the_list_fails(stubs: dict) -> None:
     # Every list call fails after the mint: one request per poll, not 100, and the wait ends at the timeout.
-    result = _run(stubs, "start", "linux", LABEL, "operon-osworld", FAKE_FAIL_AFTER_MINT="1",
+    result = _run(stubs, "start", "linux", LABEL, FAKE_FAIL_AFTER_MINT="1",
                   RUNNER_ONLINE_TIMEOUT="3", RUNNER_POLL_INTERVAL="1")
     assert result.returncode != 0
     assert "did not come online" in result.stderr
@@ -323,9 +383,21 @@ def test_wait_online_costs_one_request_per_poll_when_the_list_fails(stubs: dict)
 
 
 @needs_bash
+def test_wait_online_counts_a_runner_found_before_a_failed_page(stubs: dict) -> None:
+    # The new runner is online on page 1 and page 2 fails: it is found, the wait does not fail.
+    path = stubs["calls"].parent / "runners.json"
+    runners = json.loads(path.read_text())
+    runners["runners"].extend({"id": 500 + i, "name": f"pad-{i}", "status": "online", "labels": []} for i in range(100))
+    path.write_text(json.dumps(runners))  # more than 100 runners: the new one (id 3) is on page 1, page 2 exists
+    result = _run(stubs, "start", "linux", LABEL, FAKE_LIST_FAIL="2", RUNNER_ONLINE_TIMEOUT="2", RUNNER_POLL_INTERVAL="1")
+    assert result.returncode == 0, result.stderr
+    assert f"runner {LABEL} is online" in result.stdout
+
+
+@needs_bash
 def test_start_rejects_a_bad_label_and_a_vm_that_did_not_start_the_runner(stubs: dict) -> None:
-    assert _run(stubs, "start", "linux", "Bad Label", "operon-osworld").returncode != 0
-    failed = _run(stubs, "start", "linux", LABEL, "operon-osworld", FAKE_AZ_OUTPUT="boom")
+    assert _run(stubs, "start", "linux", "Bad Label").returncode != 0
+    failed = _run(stubs, "start", "linux", LABEL, FAKE_AZ_OUTPUT="boom")
     assert failed.returncode != 0
     assert "did not start the runner" in failed.stderr
 
@@ -335,7 +407,7 @@ def test_start_fails_when_the_runner_never_comes_online(stubs: dict) -> None:
     runners = json.loads((stubs["calls"].parent / "runners.json").read_text())
     runners["runners"][2]["status"] = "offline"
     (stubs["calls"].parent / "runners.json").write_text(json.dumps(runners))
-    result = _run(stubs, "start", "linux", LABEL, "operon-osworld", RUNNER_ONLINE_TIMEOUT="2", RUNNER_POLL_INTERVAL="1")
+    result = _run(stubs, "start", "linux", LABEL, RUNNER_ONLINE_TIMEOUT="2", RUNNER_POLL_INTERVAL="1")
     assert result.returncode != 0
     assert "did not come online" in result.stderr
 
@@ -350,7 +422,7 @@ def _gcloud_calls(stubs: dict) -> list[str]:
 
 @needs_bash
 def test_start_on_google_cloud_delivers_the_script_through_metadata_and_removes_it(stubs: dict) -> None:
-    result = _run(stubs, "start", "linux", LABEL, "operon-osworld", **GCP)
+    result = _run(stubs, "start", "linux", LABEL, **GCP)
     assert result.returncode == 0, result.stderr
     assert "online" in result.stdout
     script = stubs["script"].read_text()
@@ -372,7 +444,7 @@ def test_start_on_google_cloud_removes_the_script_when_the_runner_never_comes_on
     runners = json.loads((stubs["calls"].parent / "runners.json").read_text())
     runners["runners"][2]["status"] = "offline"
     (stubs["calls"].parent / "runners.json").write_text(json.dumps(runners))
-    result = _run(stubs, "start", "linux", LABEL, "operon-osworld", RUNNER_ONLINE_TIMEOUT="1", RUNNER_POLL_INTERVAL="1", **GCP)
+    result = _run(stubs, "start", "linux", LABEL, RUNNER_ONLINE_TIMEOUT="1", RUNNER_POLL_INTERVAL="1", **GCP)
     assert result.returncode != 0
     assert "did not come online" in result.stderr
     assert "remove-metadata" in _gcloud_calls(stubs)[-1]
@@ -381,7 +453,7 @@ def test_start_on_google_cloud_removes_the_script_when_the_runner_never_comes_on
 @needs_bash
 @pytest.mark.parametrize("verb", ["add-metadata", "remove-metadata"])
 def test_start_on_google_cloud_fails_when_a_metadata_call_fails(stubs: dict, verb: str) -> None:
-    result = _run(stubs, "start", "linux", LABEL, "operon-osworld", FAKE_GCLOUD_FAIL=verb, **GCP)
+    result = _run(stubs, "start", "linux", LABEL, FAKE_GCLOUD_FAIL=verb, **GCP)
     assert result.returncode != 0
     # The key is taken off even when putting it on failed.
     assert "remove-metadata" in _gcloud_calls(stubs)[-1]
@@ -391,16 +463,16 @@ def test_start_on_google_cloud_fails_when_a_metadata_call_fails(stubs: dict, ver
 
 @needs_bash
 def test_start_on_google_cloud_takes_linux_only_and_needs_zone_and_project(stubs: dict) -> None:
-    assert _run(stubs, "start", "windows", LABEL, "operon-desktop", **GCP).returncode != 0
-    assert _run(stubs, "start", "linux", LABEL, "operon-osworld", **{**GCP, "GCP_ZONE": ""}).returncode != 0
-    assert _run(stubs, "start", "linux", LABEL, "operon-osworld", VM_CLOUD="aws").returncode != 0
+    assert _run(stubs, "start", "windows", LABEL, **GCP).returncode != 0
+    assert _run(stubs, "start", "linux", LABEL, **{**GCP, "GCP_ZONE": ""}).returncode != 0
+    assert _run(stubs, "start", "linux", LABEL, VM_CLOUD="aws").returncode != 0
     assert _gcloud_calls(stubs) == []
     assert not stubs["script"].exists()
 
 
 @needs_bash
 def test_start_on_azure_still_needs_the_resource_group(stubs: dict) -> None:
-    result = _run(stubs, "start", "windows", LABEL, "operon-desktop", RESOURCE_GROUP="")
+    result = _run(stubs, "start", "windows", LABEL, RESOURCE_GROUP="")
     assert result.returncode != 0
     assert "RESOURCE_GROUP" in result.stderr
 

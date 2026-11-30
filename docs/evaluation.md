@@ -372,6 +372,7 @@ The three model keys are not repo secrets: set up the `paid-runs` environment as
 | Name | Kind | Used by |
 |---|---|---|
 | `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | secrets of the `paid-runs` environment | Every model call. Every paid job waits for Vickey's Approve on that environment (KAN-282) |
+| `RUNNER_ADMIN_TOKEN` | secret of the `paid-runs` environment | OSWorld start-vm only: removes leftover runners and mints the one-job runner (KAN-195, KAN-289) |
 | `DATABASE_URL` | secret | Save run results to dashboard import (also set in the Vercel project) |
 | `BLOB_READ_WRITE_TOKEN` | secret | Screenshot and trace upload (also set in the Vercel project); optional |
 | `SLACK_WEBHOOK_URL` | secret | Critical alerts; optional |

@@ -81,7 +81,8 @@ on:
 permissions:
   contents: read
 
-# One run on the VM at a time: a finished run stops it.
+# One run on the VM at a time: a finished run stops it. The runner cleanup in start-vm relies on this too (it deletes
+# offline leftovers by name, which is safe only while no other run is starting its own runner).
 concurrency:
   group: gcp-osworld-vm
   cancel-in-progress: false
@@ -113,7 +114,7 @@ jobs:
       # token is not in this step: it gets only a true or false.
       - name: Check the keys (and the runner token outside a dry run)
         env:
-          # Only whether the token is set, never its value: the runner step below is the one that reads it.
+          # Only whether the token is set, never its value: the cleanup and runner steps below read it.
           RUNNER_ADMIN_TOKEN_SET: ${{ secrets.RUNNER_ADMIN_TOKEN != '' }}
           DRY_RUN: ${{ inputs.dry_run }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -167,9 +168,10 @@ jobs:
         if: inputs.dry_run != 'true'
         run: gcloud compute instances remove-metadata "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT" --keys operon-jit-script
       # Before the VM starts and bills: remove the old lasting runner and this VM's offline leftover runners. This
-      # lists the runners, so a token that has expired or lacks Administration fails here, not after the VM is up.
-      # A failed delete only warns; a failed listing fails the step. The token is on this step and the next one only
-      # (the first step gets only whether it is set), not on the checkout and sign-in actions.
+      # proves the token can list and register runners, so a token that has expired or lacks Administration write
+      # fails here, not after the VM is up. A failed delete only warns; a failed listing or registration fails the
+      # step. The token is on this step and the "Start a one-job runner on the VM" step only (the first step gets only
+      # whether it is set), not on the checkout and sign-in actions.
       - name: Check the runner token and remove leftover runners
         if: inputs.dry_run != 'true'
         env:
@@ -195,7 +197,7 @@ jobs:
             echo "::error::Missing from the paid-runs environment: RUNNER_ADMIN_TOKEN (see docs/osworld-runner.md)."
             exit 1
           fi
-          bash scripts/bench-runners/jit-runner.sh start linux "$RUNNER_LABEL" operon-osworld
+          bash scripts/bench-runners/jit-runner.sh start linux "$RUNNER_LABEL"
       - name: "Dry run: keys checked, nothing started"
         if: inputs.dry_run == 'true'
         run: |

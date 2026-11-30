@@ -5,15 +5,16 @@
 # The repo is public, so a lasting self-hosted runner could be handed any approved fork-PR workflow
 # that asks for its label. Instead nothing lasting stays registered: each paid run mints a JIT runner
 # under a label unique to that run (with a random suffix), which takes exactly one job and is deleted
-# by GitHub when the job ends.
+# by GitHub when the job ends. A runner whose job never started stays registered, offline, until the next `cleanup`.
 #
 #   bash jit-runner.sh cleanup <static-label>
-#       run this BEFORE `start` (and before the VM is started: it proves the token works). List the registered
-#       runners once, then delete the old lasting runner that carries <static-label> and the leftovers of earlier
-#       runs on this VM (name starts with "<static-label>-", offline, not busy: a one-job runner whose job never
-#       started stays registered, offline). A failed delete only warns; a failed listing fails (so does one with
-#       10000 or more runners, which cannot be read whole).
-#   bash jit-runner.sh start <linux|windows> <label> <static-label>
+#       run this BEFORE `start` (and before the VM is started: it proves the token can list and register runners).
+#       List the registered runners once, then delete the old lasting runner that carries <static-label> and the
+#       leftovers of earlier runs on this VM (name starts with "<static-label>-", offline, not busy), then ask for a
+#       registration token (and drop it unread) to prove the token can register runners. A failed delete only warns; a
+#       failed listing fails (so does one with 10000 or more runners, which cannot be read whole), and so does a token
+#       that cannot register runners.
+#   bash jit-runner.sh start <linux|windows> <label>
 #       mint the JIT config (no cleanup here: `cleanup` has run first, because generate-jitconfig registers the
 #       new runner at once, offline, and it must not be taken for a leftover), hand the config to
 #       the VM, then wait until the runner is online. Azure (VM_CLOUD=azure, the default):
@@ -71,27 +72,32 @@ list_runners() {
 delete_runners_where() {
   local filter="$1" arg="$2" runners ids id
   runners="$(list_runners)"
-  ids="$(printf '%s\n' "$runners" | jq -r --arg s "$arg" "select($filter) | .id")"
+  # A runner the filter cannot read (say, labels: null) fails here with one clear line, not a raw jq error. `jq -n` +
+  # `inputs` stops at the first error (plain jq goes on to the next line and can still exit 0).
+  ids="$(printf '%s\n' "$runners" | jq -nr --arg s "$arg" "inputs | select($filter) | .id" 2>/dev/null)" \
+    || { echo "::error::could not read the runner list" >&2; exit 1; }
   for id in $ids; do
-    api DELETE "actions/runners/$id" >/dev/null || echo "::warning::could not delete runner $id (busy or already gone)" >&2
+    api DELETE "actions/runners/$id" >/dev/null || echo "::warning::could not delete runner $id (busy, already gone, or the token lacks Administration write)" >&2
   done
 }
 
 # Wait until the runner named $1 is online, so a runner that never came up fails here (and stop-vm
 # stops the VM at once) instead of the bench job queueing for hours. The wait is real elapsed time ($SECONDS), so an
-# overrun is at most one poll (each call has --max-time 30).
+# overrun is at most one listing (each page call has --max-time 30).
 wait_online() {
-  local label="$1" found start="$SECONDS" elapsed sleep_for failed=0
+  local label="$1" found start="$SECONDS" elapsed sleep_for failed=0 list_rc
   local limit="${RUNNER_ONLINE_TIMEOUT:-300}" step="${RUNNER_POLL_INTERVAL:-10}"
   while :; do
     # A failed listing counts as "not online yet" for this poll (it stops at the failed page); the timeout still ends
     # the wait. The reason and the warning are shown the first time only.
-    if found="$(list_runners 2>"$tmp/list.err" | jq -r "select(.name == \"$label\" and .status == \"online\") | .id")"; then
-      if [ -n "$found" ]; then
-        echo "runner $label is online"
-        return 0
-      fi
-    else
+    # The pages read before a failed one still count: a runner found online is online.
+    list_rc=0
+    found="$(list_runners 2>"$tmp/list.err" | jq -r --arg l "$label" 'select(.name == $l and .status == "online") | .id')" || list_rc=$?
+    if [ -n "$found" ]; then
+      echo "runner $label is online"
+      return 0
+    fi
+    if [ "$list_rc" -ne 0 ]; then
       failed=$((failed + 1))
       if [ "$failed" -eq 1 ]; then
         cat "$tmp/list.err" >&2
@@ -136,8 +142,8 @@ deliver_gcp() {
 }
 
 start() {
-  local os="$1" label="$2" static="$3" cloud="${VM_CLOUD:-azure}" command_id template config out
-  check_label "$label"; check_label "$static"
+  local os="$1" label="$2" cloud="${VM_CLOUD:-azure}" command_id template config out
+  check_label "$label"
   : "${VM_NAME:?VM_NAME is required}"
   case "$cloud" in
     azure) : "${RESOURCE_GROUP:?RESOURCE_GROUP is required}" ;;
@@ -186,11 +192,18 @@ start() {
 
 # The old lasting runner of earlier setups, and the offline leftovers of earlier runs on this VM. A one-job runner
 # whose job never started is offline for good (the VM is stopped after the run, and no job of a run may read the admin
-# token to remove it). An online or busy runner is never touched.
+# token to remove it). An online or busy one-job leftover is never touched. The old lasting runner with the static
+# label is removed whatever its state (GitHub refuses a busy one, which only warns).
+# This is safe only because one OSWorld run is on the VM at a time (the workflow's concurrency group, the benchmark
+# matrix's max-parallel 1): a second run's live runner would look like a leftover while its job starts.
+# The last call proves the token can register runners (Administration write), which a read-only token cannot: it
+# fails here, before the VM starts, not at the mint after. The returned token is never read or printed.
 cleanup() {
   check_label "$1"
   delete_runners_where '((.labels | map(.name) | index($s)) != null)
     or ((.name | startswith($s + "-")) and .status == "offline" and ((.busy // false) | not))' "$1"
+  api POST "actions/runners/registration-token" >/dev/null \
+    || { echo "::error::the runner token cannot register runners (needs Administration: read and write)" >&2; exit 1; }
 }
 
 remove() {
@@ -199,8 +212,8 @@ remove() {
 }
 
 case "${1:-}" in
-  start) [ $# -eq 4 ] || { echo "usage: $0 start <linux|windows> <label> <static-label>" >&2; exit 2; }; start "$2" "$3" "$4" ;;
+  start) [ $# -eq 3 ] || { echo "usage: $0 start <linux|windows> <label>" >&2; exit 2; }; start "$2" "$3" ;;
   cleanup) [ $# -eq 2 ] || { echo "usage: $0 cleanup <static-label>" >&2; exit 2; }; cleanup "$2" ;;
   remove) [ $# -eq 2 ] || { echo "usage: $0 remove <label>" >&2; exit 2; }; remove "$2" ;;
-  *) echo "usage: $0 cleanup <static-label> | start <linux|windows> <label> <static-label> | remove <label>" >&2; exit 2 ;;
+  *) echo "usage: $0 cleanup <static-label> | start <linux|windows> <label> | remove <label>" >&2; exit 2 ;;
 esac

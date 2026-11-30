@@ -202,7 +202,7 @@ jobs:
   # Asserts no model key reaches a job outside the paid-runs environment, and the runner token is not set there
   # (it asks only true or false, never the value), which shows the repo secrets are deleted.
   real-no-env:
-    name: No environment (model keys empty)
+    name: No environment (model keys and runner token unset)
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.target == 'real' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

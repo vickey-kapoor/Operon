@@ -238,8 +238,8 @@ def test_start_vm_checks_the_runner_token_before_the_vm_starts_without_putting_i
 
 
 def test_start_vm_proves_the_token_works_before_the_vm_starts_and_mints_after() -> None:
-    # KAN-289: the cleanup lists the runners, so an expired token or one without Administration fails before the VM
-    # starts and bills. The token is on that step and the runner step only.
+    # KAN-289: the cleanup lists and registers runners, so an expired token or one without Administration write fails
+    # before the VM starts and bills. The token is on that step and the runner step only.
     steps = _workflows()["osworld-bench.yml"]["jobs"]["start-vm"]["steps"]
     names = [s.get("name") for s in steps]
     cleanup = names.index("Check the runner token and remove leftover runners")
@@ -249,7 +249,7 @@ def test_start_vm_proves_the_token_works_before_the_vm_starts_and_mints_after() 
     assert steps[cleanup]["run"] == "bash scripts/bench-runners/jit-runner.sh cleanup operon-osworld"
     assert steps[cleanup]["if"] == "inputs.dry_run != 'true'"
     assert steps[cleanup]["env"]["GH_ADMIN_TOKEN"] == "${{ secrets.RUNNER_ADMIN_TOKEN }}"
-    assert "jit-runner.sh start linux" in steps[runner]["run"] and "cleanup" not in steps[runner]["run"]
+    assert "jit-runner.sh start linux" in steps[runner]["run"] and "operon-osworld" not in steps[runner]["run"] and "cleanup" not in steps[runner]["run"]
     holders = [s.get("name") or s.get("uses") for s in steps if "${{ secrets.RUNNER_ADMIN_TOKEN }}" in json.dumps(s)]
     assert holders == [names[cleanup], names[runner]]  # the first step only gets `!= ''`: true or false
     # The checkout the script comes from is before the cleanup.

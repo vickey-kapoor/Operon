@@ -62,11 +62,14 @@ OSWorld app catalog. Report scores as run with those.
 
 2. The `paid-runs` environment secret `RUNNER_ADMIN_TOKEN` (Settings > Environments > paid-runs, not a repo
    secret): a fine-grained personal access token for this repository only, permission Administration: read
-   and write, nothing else. Only the `start-vm` job reads it (after Approve). Its step "Check the runner token and
-   remove leftover runners" runs before the VM starts: it lists the runners, so an expired token, or one without
-   Administration, fails there and the VM is never started. It deletes the old lasting runner and this VM's offline
-   leftovers; then the runner step mints the one-job runner. `stop-vm` and `bench` never see the token. A runner
-   whose bench job never started stays registered, offline, and the next run's `start-vm` tries to remove it.
+   and write, nothing else. Make a NEW token for the environment and revoke the old one; do not copy the old value
+   (as a repo secret it was readable by every workflow). Only the `start-vm` job reads it (after Approve). Its step
+   "Check the runner token and remove leftover runners" runs before the VM starts: it lists the runners and asks for a
+   registration token (dropped unread), so an expired token, or one without Administration write, fails there and
+   the VM is never started. It deletes the old lasting runner and this VM's offline leftovers; then the runner step
+   mints the one-job runner. This cleanup is safe only because one OSWorld run is on the VM at a time. `stop-vm` and
+   `bench` never see the token. A runner whose bench job never started stays registered, offline, and the next run's
+   `start-vm` tries to remove it.
 
 3. The sign-in is trusted for this repository's `main` branch and for jobs of `osworld-bench.yml` only (also
    when `benchmark.yml` calls it), so the workflow can only be run from `main`. Its service account
@@ -103,7 +106,8 @@ merge, then step 7.
 3. Untick "Allow administrators to bypass configured protection rules".
 4. Leave "Prevent self-review" off: agents start runs as her account, so it would lock her out.
 5. Deployment branches and tags: Selected branches and tags, `main` only.
-6. Add `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `RUNNER_ADMIN_TOKEN` as environment secrets.
+6. Add `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `RUNNER_ADMIN_TOKEN` as environment secrets (for
+   `RUNNER_ADMIN_TOKEN` make a new token and revoke the old one; do not copy the old value).
 7. After the merge, delete the four repo secrets: while they exist, any job without the environment can read them.
 8. Check the gate at $0 with `gate-dryrun.yml` ("Approve gate check"). No model call, no machine start, no checkout.
    Only Vickey adds the label and starts the real check; agents do not.
@@ -126,8 +130,8 @@ merge, then step 7.
      again, GitHub recreates them unprotected and the report goes red.
    - After the merge and step 7: start "Approve gate check" by hand with target `real`, from main, and Approve the
      waiting jobs. It runs the OSWorld workflow's `start-vm` job with `dry_run` true (it checks the keys, then stops
-     before any sign-in or VM start) and `grounding.yml`'s separate `dry-run` job (it checks the key and stops), and checks that a job outside `paid-runs` has none of the three model keys, which shows the repo secrets
-     are gone.
+     before any sign-in or VM start) and `grounding.yml`'s separate `dry-run` job (it checks the key and stops), and checks that a job outside `paid-runs` has none of the three model keys and that the `RUNNER_ADMIN_TOKEN` repo
+     secret is not set (true or false only), which shows the repo secrets are gone.
 
    What this does not prove:
    - That the paid grounding job has the environment: real mode runs `grounding.yml`'s separate `dry-run` job, not the

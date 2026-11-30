@@ -489,3 +489,45 @@ async def test_a_popup_after_the_next_action_starts_is_adopted_again(executor):
     first.emit("popup", tab)
 
     assert executor._sessions["b1"].page is tab
+
+
+def _popup_click(first, tab, executor):
+    async def click(*_a, **_k):
+        executor._sessions["b1"].context.pages = [first, tab]
+        first.emit("popup", tab)
+
+    first.mouse.click = AsyncMock(side_effect=click)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mods", [["ctrl", "shift"], ["meta", "shift"]])
+async def test_a_ctrl_shift_click_adopts_the_foreground_tab(executor, mods):
+    first, tab = _wired(executor)
+    _popup_click(first, tab, executor)
+    result = await executor.execute(_click_action(modifiers=mods))
+
+    assert executor._sessions["b1"].page is tab
+    assert "background tab" not in (result.detail or "")
+
+
+@pytest.mark.asyncio
+async def test_an_older_background_tab_is_not_reported_for_a_ctrl_click_that_opens_nothing(executor):
+    first, tab = _wired(executor)
+    executor._sessions["b1"].context.pages = [first, tab]  # opened by an earlier click
+    result = await executor.execute(_click_action(modifiers=["ctrl"]))
+
+    assert "background tab" not in (result.detail or "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["double_click", "triple_click"])
+async def test_a_ctrl_double_or_triple_click_does_not_adopt_its_popup(executor, kind):
+    first, tab = _wired(executor)
+    _popup_click(first, tab, executor)
+    from operon.models.policy import ActionType
+
+    action = _click_action(modifiers=["ctrl"]).model_copy(update={"action_type": ActionType(kind)})
+    result = await executor.execute(action)
+
+    assert executor._sessions["b1"].page is first
+    assert "background tab was opened" in (result.detail or "")

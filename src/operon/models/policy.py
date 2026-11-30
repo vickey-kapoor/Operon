@@ -92,7 +92,8 @@ class AgentAction(StrictModel):
     # SCROLL only: True scrolls sideways (positive = right), else vertically
     # (positive = up).
     horizontal: bool | None = None
-    # Clicks (CLICK, DOUBLE_CLICK, TRIPLE_CLICK, RIGHT_CLICK), SCROLL and DRAG only: keys held down
+    # Clicks (CLICK, DOUBLE_CLICK, TRIPLE_CLICK, RIGHT_CLICK), SCROLL, DRAG and HOVER (HOVER is
+    # accepted only so executors can refuse it loudly): keys held down
     # during the action, in press order (e.g. ["Shift"] for a shift-click, KAN-292). Only shift,
     # ctrl, alt and the OS key; executors fail the action for any other key, and for keys on a
     # HOVER (released before the screen is read), never click plainly.

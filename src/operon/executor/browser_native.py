@@ -101,8 +101,12 @@ async def _keys_held(page, action: AgentAction) -> AsyncIterator[None]:
 
 
 def _opens_background_tab(action: AgentAction) -> bool:
-    """A click holding ctrl or the OS key opens a link in a background tab."""
-    return any(held_key_playwright(k) in {"Control", "Meta"} for k in action.modifiers or [])
+    """A click holding ctrl or the OS key opens a link in a background tab.
+
+    With shift also held (ctrl+shift-click) the browser opens a foreground tab instead, which is
+    adopted like a plain click's."""
+    held = {held_key_playwright(k) for k in action.modifiers or []}
+    return bool(held & {"Control", "Meta"}) and "Shift" not in held
 
 
 @dataclass(slots=True)
@@ -391,7 +395,7 @@ class NativeBrowserExecutor(Executor):
                     await page.mouse.click(*point)
                 if _opens_background_tab(action):
                     # ctrl/win-click on a link opens a background tab: stay on this page.
-                    background_tab = await self._background_tab_opened()
+                    background_tab = await self._background_tab_opened(pages_before)
                 else:
                     await self._adopt_new_tab_if_opened(known_pages=pages_before)
             elif at in {ActionType.DOUBLE_CLICK, ActionType.TRIPLE_CLICK, ActionType.RIGHT_CLICK}:
@@ -403,8 +407,12 @@ class NativeBrowserExecutor(Executor):
                     _require_holdable(action)  # same check as _keys_held, here to refuse before the right-click starts
                     return await self._right_click(page, action, point)
                 else:
+                    pages_before = self._open_pages()
                     async with _keys_held(page, action):
+                        self._set_background_click(_opens_background_tab(action))
                         await page.mouse.click(*point, click_count=2 if at is ActionType.DOUBLE_CLICK else 3)
+                    if _opens_background_tab(action):
+                        background_tab = await self._background_tab_opened(pages_before)
             elif at is ActionType.HOVER:
                 page = await self._current_page()
                 point = self._action_point(action)
@@ -668,14 +676,14 @@ class NativeBrowserExecutor(Executor):
         if session is not None:
             session.background_click = value
 
-    async def _background_tab_opened(self) -> bool:
-        """True when the session's context holds a page other than the one the model is on."""
+    async def _background_tab_opened(self, pages_before: list[Any]) -> bool:
+        """True when the click opened a page: one the context holds now that it did not hold before."""
         if self._current_run_id is None:
             return False
         session = self._sessions.get(self._current_run_id)
         if session is None:
             return False
-        return any(p is not session.page for p in session.context.pages)
+        return any(p is not session.page and not any(p is q for q in pages_before) for p in session.context.pages)
 
     def _open_pages(self) -> list[Any]:
         """The pages the current run's context holds now (empty when there is no session)."""

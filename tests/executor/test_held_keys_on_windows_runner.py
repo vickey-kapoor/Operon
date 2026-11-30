@@ -20,7 +20,7 @@ A small Tk window holds an extended-selection Listbox and a menu bar. The cases:
 The window is found by its rows' coordinates, which the app writes to a file once it is shown.
 Waits poll for the thing they wait for. A few cannot (they wait for something *not* to happen: a
 prompt that would appear about a second after the fifth shift) and are long on purpose, with a
-comment. Every failure says what it saw: this module could not be run when it was written.
+comment. Every failure says what it saw: this module could not be run locally.
 """
 
 from __future__ import annotations

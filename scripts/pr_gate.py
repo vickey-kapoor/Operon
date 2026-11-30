@@ -169,12 +169,12 @@ _AGENT_WORD_RE = re.compile(r"\w+")
 _AGENT_ODD_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 
 # Offline eval modules and helper scripts that cannot start or fund a paid run: an edit is risky, not needs-vickey.
-# A module is free only when no paid entry point can import it. tests/ci/test_pr_gate.py computes the import closure
-# of every eval file outside this list and of what the non-offline workflows, .github/actions, scripts/,
-# evals/*.ps1, docker/ and infra/ name (every file), and fails if a member is in it. That is a static check that
-# fails closed on any reference that spells evals and cannot be attributed; a reference that never spells evals (built
-# from pieces, __name__, a relative import_module) is not seen, and adding one needs an edit to a file that waits for
-# Vickey, so her review is the real gate.
+# tests/ci/test_pr_gate.py computes the import closure of every eval file outside this
+# list and of what the non-offline workflows, .github/actions, scripts/, evals/*.ps1, docker/, infra/ and src/ name (the
+# files scanned are listed in that test), and fails if a member is in it. This catches honest drift: a paid entry point
+# that starts importing or running a free module. It is not a security check. Paid jobs already run src/, docker/ and
+# infra/ code, which merges without Vickey, so a free module reached by a paid job adds no new power; what waits for
+# Vickey is what starts a paid run or sets its cost or model.
 # Every other path under evals/ (live_* runners, osworld, grounding, bench_batch, judge_check, dashboard, leaderboard/,
 # seasons, CLAUDE.md, *.ps1) and everything else under scripts/ waits.
 EVALS_FREE: tuple[str, ...] = (

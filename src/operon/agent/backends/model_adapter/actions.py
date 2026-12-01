@@ -14,6 +14,7 @@ from typing import Any
 from operon.agent.actions.translation import key_action
 from operon.agent.backends.base import BackendCompatibilityError
 from operon.agent.backends.model_adapter.registry import CoordSpace
+from operon.core.held_keys import held_key_duplicate
 
 # Every neutral action name. ``done`` and ``fail`` end the run.
 NEUTRAL_ACTIONS = frozenset({
@@ -45,6 +46,9 @@ class InvalidAction(ValueError):
 class NeutralAction:
     name: str
     args: dict[str, Any] = field(default_factory=dict)
+    # Keys held during the action. Only a parser that validated them sets this (GPT's);
+    # ``args`` come raw from the model, so ``args["modifiers"]`` is never read.
+    held: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,10 +107,13 @@ def _xy(args: dict[str, Any], mapper: CoordinateMapper, *, required: bool) -> tu
     return mapper.point(x, y)
 
 
-def _held(payload: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
+def _held(payload: dict[str, Any], action: NeutralAction) -> dict[str, Any]:
     """``payload`` with the keys the action holds down, when it names any."""
-    if args.get("modifiers"):
-        payload["modifiers"] = list(args["modifiers"])
+    if action.held:
+        keys = list(action.held)
+        if not all(isinstance(k, str) and k.strip() for k in keys) or held_key_duplicate(keys) is not None:
+            raise InvalidAction("held keys must be distinct, non-blank key names")
+        payload["modifiers"] = keys
     return payload
 
 
@@ -130,18 +137,18 @@ def to_payload(actions: list[NeutralAction], mapper: CoordinateMapper) -> dict[s
             kind = name
             if name == "click" and button == "right":
                 kind = "right_click"
-            payloads.append(_held({"action_type": kind, "x": x, "y": y}, args))
+            payloads.append(_held({"action_type": kind, "x": x, "y": y}, action))
         elif name == "hover":
             x, y = _xy(args, mapper, required=True)
             # Held keys over a hover: the executor refuses the step, so it is never run plain.
-            payloads.append(_held({"action_type": "hover", "x": x, "y": y}, args))
+            payloads.append(_held({"action_type": "hover", "x": x, "y": y}, action))
         elif name == "drag":
             try:
                 x, y = mapper.point(args["start_x"], args["start_y"])
                 x_end, y_end = mapper.point(args["end_x"], args["end_y"])
             except KeyError as exc:
                 raise InvalidAction("drag needs start_x, start_y, end_x and end_y") from exc
-            payloads.append(_held({"action_type": "drag", "x": x, "y": y, "x_end": x_end, "y_end": y_end}, args))
+            payloads.append(_held({"action_type": "drag", "x": x, "y": y, "x_end": x_end, "y_end": y_end}, action))
         elif name == "type":
             text = args.get("text")
             if text == "" and args.get("press_enter"):
@@ -201,7 +208,7 @@ def to_payload(actions: list[NeutralAction], mapper: CoordinateMapper) -> dict[s
                 payload["scroll_amount"] = magnitude if direction == "right" else -magnitude
             else:
                 payload["scroll_amount"] = magnitude if direction == "up" else -magnitude
-            payloads.append(_held(payload, args))
+            payloads.append(_held(payload, action))
         elif name == "navigate":
             url = args.get("url")
             if not isinstance(url, str) or not url.strip():

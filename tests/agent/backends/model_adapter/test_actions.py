@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from operon.agent.backends.model_adapter.actions import (
@@ -143,14 +145,14 @@ def test_scroll_notches_are_pixels_at_the_backend_step() -> None:
 @pytest.mark.parametrize(
     ("action", "kind"),
     [
-        (NeutralAction("click", {"x": 100, "y": 50, "modifiers": ["SHIFT"]}), "click"),
-        (NeutralAction("double_click", {"x": 100, "y": 50, "modifiers": ["SHIFT"]}), "double_click"),
-        (NeutralAction("triple_click", {"x": 100, "y": 50, "modifiers": ["SHIFT"]}), "triple_click"),
-        (NeutralAction("right_click", {"x": 100, "y": 50, "modifiers": ["SHIFT"]}), "right_click"),
-        (NeutralAction("hover", {"x": 100, "y": 50, "modifiers": ["SHIFT"]}), "hover"),
-        (NeutralAction("scroll", {"x": 100, "y": 50, "modifiers": ["SHIFT"]}), "scroll"),
+        (NeutralAction("click", {"x": 100, "y": 50}, held=("SHIFT",)), "click"),
+        (NeutralAction("double_click", {"x": 100, "y": 50}, held=("SHIFT",)), "double_click"),
+        (NeutralAction("triple_click", {"x": 100, "y": 50}, held=("SHIFT",)), "triple_click"),
+        (NeutralAction("right_click", {"x": 100, "y": 50}, held=("SHIFT",)), "right_click"),
+        (NeutralAction("hover", {"x": 100, "y": 50}, held=("SHIFT",)), "hover"),
+        (NeutralAction("scroll", {"x": 100, "y": 50}, held=("SHIFT",)), "scroll"),
         (
-            NeutralAction("drag", {"start_x": 1, "start_y": 1, "end_x": 9, "end_y": 9, "modifiers": ["SHIFT"]}),
+            NeutralAction("drag", {"start_x": 1, "start_y": 1, "end_x": 9, "end_y": 9}, held=("SHIFT",)),
             "drag",
         ),
     ],
@@ -162,16 +164,38 @@ def test_modifiers_pass_through_to_the_payload(action, kind) -> None:
 
 
 def test_no_modifiers_leaves_the_payload_plain() -> None:
-    assert "modifiers" not in to_payload([NeutralAction("click", {"x": 1, "y": 1, "modifiers": []})], _mapper())
+    assert "modifiers" not in to_payload([NeutralAction("click", {"x": 1, "y": 1}, held=())], _mapper())
 
 
 def test_a_shift_click_is_not_merged_into_the_type_after_it() -> None:
     payload = to_payload(
         [
-            NeutralAction("click", {"x": 100, "y": 50, "modifiers": ["SHIFT"]}),
+            NeutralAction("click", {"x": 100, "y": 50}, held=("SHIFT",)),
             NeutralAction("type", {"text": "mug", "x": 100, "y": 50}),
         ],
         _mapper(),
     )
     assert [a["action_type"] for a in payload["actions"]] == ["click", "type"]
     assert payload["actions"][0]["modifiers"] == ["SHIFT"]
+
+
+@pytest.mark.parametrize("held", [("shift", "SHIFT"), ("",), ("  ",), (5,)])
+def test_bad_held_on_an_action_is_invalid_not_a_crash(held) -> None:
+    with pytest.raises(InvalidAction):
+        to_payload([NeutralAction("click", {"x": 1, "y": 1}, held=held)], _mapper())
+
+
+@pytest.mark.parametrize("modifiers", [["shift", "shift"], [5], 5, "ctrl+shift", ["shift"]])
+def test_a_text_format_cannot_set_held_keys_through_its_arguments(modifiers) -> None:
+    from types import SimpleNamespace
+
+    from operon.agent.backends.model_adapter.formats.neutral_tools import (
+        NeutralToolsFormat,
+    )
+
+    arguments = json.dumps({"x": 100, "y": 50, "modifiers": modifiers})
+    message = {"tool_calls": [{"id": "c1", "function": {"name": "click", "arguments": arguments}}]}
+    reply = NeutralToolsFormat().parse(message, SimpleNamespace(environment="browser"))
+    assert reply.invalid is None
+    payload = to_payload(reply.actions, _mapper())
+    assert payload == {"action_type": "click", "x": 200, "y": 100}

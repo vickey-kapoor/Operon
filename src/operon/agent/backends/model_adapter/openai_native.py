@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -100,7 +100,7 @@ def computer_actions(call: dict[str, Any]) -> list[NeutralAction]:
         if not isinstance(action, dict):
             raise InvalidAction("a computer action must be an object")
         kind = action.get("type")
-        held = _held_keys(action, kind) if kind in _HELD_KINDS else []
+        held = _held_keys(action, kind) if isinstance(kind, str) and kind in _HELD_KINDS else []
         first = len(actions)
         point = {"x": action.get("x"), "y": action.get("y")}
         if kind == "click":
@@ -143,9 +143,8 @@ def computer_actions(call: dict[str, Any]) -> list[NeutralAction]:
             actions.append(NeutralAction("screenshot"))
         else:
             raise InvalidAction(f"unknown computer action {kind!r}")
-        for made in actions[first:]:
-            if held:
-                made.args["modifiers"] = list(held)
+        if held:
+            actions[first:] = [replace(made, held=tuple(held)) for made in actions[first:]]
     return actions
 
 
@@ -163,7 +162,7 @@ def _held_keys(action: dict[str, Any], kind: str) -> list[str]:
     parts = [k.strip() for k in parts]
     if not all(parts):
         raise InvalidAction(f"{kind} keys has a blank key name")
-    if (refusal := held_key_refusal(parts, kind)) is not None:
+    if (refusal := held_key_refusal(parts, "hover" if kind == "move" else kind)) is not None:
         raise InvalidAction(refusal)
     if (dup := held_key_duplicate(parts)) is not None:
         raise InvalidAction(f"{kind} names the key {dup!r} twice")

@@ -191,6 +191,8 @@ async def test_held_keys_reach_the_action_as_modifiers(frame, action, expected, 
         {"type": "click", "x": 1, "y": 1, "keys": "ctrl+"},
         {"type": "click", "x": 1, "y": 1, "keys": 5},
         {"type": "click", "x": 1, "y": 1, "keys": [5]},
+        {"type": ["click"], "x": 1, "y": 1},
+        {"type": {"a": 1}, "x": 1, "y": 1},
         {"type": "click", "button": "back", "x": 1, "y": 1, "keys": ["SHIFT"]},
         {"type": "click", "button": "forward", "x": 1, "y": 1, "keys": ["SHIFT"]},
         {"type": "click", "button": "wheel", "x": 1, "y": 1, "keys": ["SHIFT"]},
@@ -204,6 +206,11 @@ async def test_bad_held_keys_are_reported_back_to_the_model(frame, action) -> No
     first = await _step(backend, frame, state(), "s1")
     assert first.rationale.startswith(INVALID_PREFIX)
     assert first.action.action_type is ActionType.WAIT
+
+
+def test_a_move_with_a_bad_key_is_refused_as_a_hover() -> None:
+    with pytest.raises(InvalidAction, match="hover"):
+        computer_actions({"actions": [{"type": "move", "x": 1, "y": 1, "keys": ["A"]}]})
 
 
 async def test_legacy_single_action_field_is_accepted(frame) -> None:

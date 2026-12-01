@@ -18,6 +18,7 @@ from operon.environments.osworld import (
     OSWorldExecutor,
     OSWorldProvider,
     pyautogui_snippet,
+    region_mean,
 )
 from operon.environments.registry import get_provider, provider_names
 from operon.models.common import FailureCategory
@@ -392,6 +393,30 @@ def test_click_on_a_target_that_went_blank_is_refused(tmp_path):
     result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.CLICK, x=200, y=150)))
     assert not result.success and "visual servo" in result.detail and posted == []
     assert result.failure_category is FailureCategory.EXECUTION_TARGET_NOT_FOUND
+
+
+@pytest.mark.parametrize("now", [(246, 245, 244), (60, 60, 60)])
+def test_click_on_a_blank_spot_now_covered_by_another_blank_is_refused(tmp_path, now):
+    """Blank in the model's screenshot (a white field) and blank now, but another colour (a dialog's
+    plain grey area moved over it): something new is there, so the servo still refuses."""
+    handler, posted = _screens(_png(), _png(color=now))
+    executor = _executor(handler, tmp_path)
+    asyncio.run(executor.capture())
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.CLICK, x=200, y=150)))
+    assert not result.success and "visual servo" in result.detail and posted == []
+
+
+def test_click_on_the_same_blank_with_a_little_noise_is_not_refused(tmp_path):
+    """Screenshot noise on the same white field is not a change."""
+    handler, posted = _screens(_png(), _png(color=(252, 253, 251)))
+    executor = _executor(handler, tmp_path)
+    asyncio.run(executor.capture())
+    assert asyncio.run(executor.execute(AgentAction(action_type=ActionType.CLICK, x=200, y=150))).success and posted
+
+
+def test_region_mean_reads_each_colour():
+    assert region_mean(_png(color=(10, 20, 30)), 200, 150) == (10.0, 20.0, 30.0)
+    assert region_mean(_png(), 5000, 5000) is None
 
 
 def test_drag_from_a_start_that_went_blank_is_refused(tmp_path):

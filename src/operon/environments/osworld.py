@@ -44,6 +44,10 @@ _TIMEOUT = httpx.Timeout(120.0, connect=10.0)
 _AFTER_SHOT_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
 _SERVO_RADIUS = 50
 _SERVO_THRESHOLD = 20.0  # DesktopExecutor._SERVO_THRESHOLD_DEFAULT: the uncalibrated visual-servo variance gate
+# A blank square counts as the same blank when no colour channel's mean moved more than this (0-255).
+# Within one blank square the variance gate keeps noise to a standard deviation of about 4.5, so its
+# mean barely moves; white (255) against GNOME's light grey (246) is 9 apart.
+_SERVO_SAME_COLOUR = 6.0
 _KEY_ALIASES = {
     "control": "ctrl", "return": "enter", "esc": "esc", "escape": "esc", "page_down": "pagedown",
     "page_up": "pageup", "pgdn": "pagedown", "pgup": "pageup", "del": "delete", "super": "win",
@@ -374,13 +378,19 @@ class OSWorldExecutor:
             return None
         if variance is None or variance > _SERVO_THRESHOLD:
             return None
-        seen = None
+        same_blank = False
         if self._seen_png is not None:
             try:
                 seen = region_variance(self._seen_png, x, y)
+                if seen is not None and seen <= _SERVO_THRESHOLD:
+                    # Still blank, and the same colour: a different blank thing (a dialog's plain area
+                    # over a white field) has not moved over the spot.
+                    before, now = region_mean(self._seen_png, x, y), region_mean(response.content, x, y)
+                    same_blank = (before is not None and now is not None
+                                  and max(abs(a - b) for a, b in zip(before, now)) <= _SERVO_SAME_COLOUR)
             except Exception:  # noqa: BLE001 - an unreadable earlier frame leaves the plain blank check
                 logger.debug("OSWorld visual servo: model's screenshot unreadable", exc_info=True)
-        if seen is not None and seen <= _SERVO_THRESHOLD:
+        if same_blank:
             logger.info("OSWorld visual servo: (%s, %s) was already blank in the model's screenshot; allowed", x, y)
             return None
         logger.warning("CoordDriftWarning: uniform region at (%s, %s)", action.x, action.y)
@@ -425,8 +435,8 @@ _SERVO_ACTIONS = {ActionType.CLICK, ActionType.DOUBLE_CLICK, ActionType.TRIPLE_C
                   ActionType.DRAG}
 
 
-def region_variance(png: bytes, x: int, y: int, radius: int = _SERVO_RADIUS) -> float | None:
-    """Variance of the RGB bytes in the square around (x, y), as DesktopExecutor's servo measures it."""
+def _region_bytes(png: bytes, x: int, y: int, radius: int) -> bytes | None:
+    """The RGB bytes of the square around (x, y), or None when it lies outside the image."""
     import io
 
     with Image.open(io.BytesIO(png)) as image:
@@ -434,6 +444,22 @@ def region_variance(png: bytes, x: int, y: int, radius: int = _SERVO_RADIUS) -> 
         box = (max(0, x - radius), max(0, y - radius), min(rgb.width, x + radius), min(rgb.height, y + radius))
         if box[2] <= box[0] or box[3] <= box[1]:
             return None
-        raw = rgb.crop(box).tobytes()
+        return rgb.crop(box).tobytes()
+
+
+def region_variance(png: bytes, x: int, y: int, radius: int = _SERVO_RADIUS) -> float | None:
+    """Variance of the RGB bytes in the square around (x, y), as DesktopExecutor's servo measures it."""
+    raw = _region_bytes(png, x, y, radius)
+    if raw is None:
+        return None
     mean = sum(raw) / len(raw)
     return sum((b - mean) ** 2 for b in raw) / len(raw)
+
+
+def region_mean(png: bytes, x: int, y: int, radius: int = _SERVO_RADIUS) -> tuple[float, float, float] | None:
+    """Mean red, green and blue of the square around (x, y)."""
+    raw = _region_bytes(png, x, y, radius)
+    if raw is None:
+        return None
+    n = len(raw) // 3
+    return sum(raw[0::3]) / n, sum(raw[1::3]) / n, sum(raw[2::3]) / n

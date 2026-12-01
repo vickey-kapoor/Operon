@@ -983,6 +983,27 @@ def test_batch_launch_is_not_sent_when_the_stop_check_blocks_after_the_grab(tmp_
     assert posts == [1]  # the key press only: the launch command was never sent
 
 
+def test_nested_batch_launch_is_not_sent_when_the_stop_check_blocks_after_the_grab(tmp_path, monkeypatch, sleeps):
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
+    handler, posts = _frames_handler([_png()])
+    executor = _wait_executor(handler, tmp_path, 1.5)
+    answers = iter([None, "run stopped"])  # the outer check for the inner batch, then the recheck
+
+    async def check(child):
+        return next(answers)
+
+    executor.batch_child_check = check
+    inner = AgentAction(action_type=ActionType.BATCH, actions=[_LAUNCH])
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[
+        AgentAction(action_type=ActionType.PRESS_KEY, key="enter"), inner])
+    result = asyncio.run(executor.execute(batch))
+    assert not result.success and result.batch_failed_index == 1
+    assert result.detail == "Batch failed on batch: Batch stopped before launch_app: run stopped"
+    assert result.failure_category is FailureCategory.EXECUTION_ERROR
+    assert posts == [1]  # the key press only: the launch command was never sent
+    assert sleeps == [1.5]  # the key press's post-action wait still runs
+
+
 def test_launch_in_a_nested_batch_takes_a_fresh_before_grab(tmp_path, monkeypatch, sleeps):
     monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
     monkeypatch.setattr(osworld_env, "_LAUNCH_WAIT_S", 1.0, raising=False)

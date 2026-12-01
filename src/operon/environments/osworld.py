@@ -400,8 +400,8 @@ class OSWorldExecutor:
                         before = await asyncio.wait_for(self._grab_signature(), timeout=_LAUNCH_BEFORE_S)
                     except asyncio.TimeoutError:
                         before = None
-                    # KAN-207: this grab ran after the batch's stop check (made only for a batch child),
-                    # so ask again before launching; no grab, no await, no need.
+                    # KAN-207: the fresh grab above is an await after the batch's stop check, so check again
+                    # before launching. A launch with no fresh grab has no such await and needs no recheck.
                     recheck = self.batch_child_check
                     blocked = await recheck(action) if recheck is not None else None
                     if blocked is not None:

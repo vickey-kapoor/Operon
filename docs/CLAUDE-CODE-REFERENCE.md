@@ -17,8 +17,8 @@ Last updated: 2026-11-30. Contains no secrets: keys live in GitHub secrets (the 
   answered, a "Real check:" line with a link to a real $0 run in the PR description (KAN-298) and the verifier marker
   on the head; `risky` PRs also need a top-model (today Fable 5.2) review in a fresh session that is not the
   coordinator or the author; PRs labelled `needs-vickey` (every workflow and action file, evals and scripts other than
-  the free offline ones, the gate and its tests, price tables, model defaults and ids, model clients, settings; exact
-  list in `CLAUDE.md`) wait for Vickey's "merge" for that PR; the rules files, safe skill files and edits to the four
+  the free offline ones, the gate and its tests, price tables, model defaults and ids, model clients, settings, the
+  Terraform in `infra/**`; exact list in `CLAUDE.md`) wait for Vickey's "merge" for that PR; the rules files, safe skill files and edits to the four
   offline eval modules and `scripts/red_test_check.py` are only `risky`. The gate does the merging; agents never merge
   by hand except as `CLAUDE.md` allows. Approval is per PR and per run: an earlier "merge", a "yes" to another
   question, green checks, a clean Codex review or a reviewer PASS do not count. Never enable GitHub's own auto-merge

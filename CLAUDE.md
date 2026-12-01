@@ -206,7 +206,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - Dependabot bumped CodeQL's init and analyze in separate PRs (#410, #411) and each failed CodeQL on a version mismatch -> group all action bumps into one Dependabot PR, and every `github/codeql-action` step pins the same ref (#413) [guarded: `test_codeql_action_steps_share_one_version`, `test_dependabot_groups_every_action_bump_into_one_pr`].
 - A review note quoted a Dependabot limit (no fix that needs a newer parent) that GitHub states only for other ecosystems, and a comment repeated it for npm -> read the per-ecosystem sentence in GitHub's docs before putting a docs claim in a comment (#416).
 - The alt+F4 block compared the text "alt+f4", so `altleft+f4`, `f4+alt` or `ctrl+alt+f4` closed the focused app -> a safety block on keys compares canonical key names (`held_keys_label`), in any order and with extra keys, never the raw text (KAN-315, #419).
-- Terraform in `infra/` merged without Vickey although it sets what the paid VM costs and may reach (found by the verifier on KAN-224) -> when a new folder holds code that decides paid-run cost or access, add it to the gate's needs-vickey list in the same PR (KAN-279) [guarded: `tests/ci/test_pr_gate.py::test_kan_279_terraform_infra_waits_for_vickey`].
+- Terraform in `infra/` merged without Vickey although it sets what the paid VM costs and may reach (found by the verifier on KAN-224) -> when a new folder holds code that decides paid-run cost or access, add it to the gate's needs-vickey list in the same PR (KAN-279, #420) [guarded: `tests/ci/test_pr_gate.py::test_kan_279_terraform_infra_waits_for_vickey`].
 
 ## Dev workflow (Opus plans, Haiku scans, Sonnet codes, Opus verifies)
 

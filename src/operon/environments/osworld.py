@@ -45,9 +45,10 @@ _AFTER_SHOT_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
 _SERVO_RADIUS = 50
 _SERVO_THRESHOLD = 20.0  # DesktopExecutor._SERVO_THRESHOLD_DEFAULT: the uncalibrated visual-servo variance gate
 # A blank square counts as the same blank when no colour channel's mean moved more than this (0-255).
-# Within one blank square the variance gate keeps noise to a standard deviation of about 4.5, so its
-# mean barely moves; white (255) against GNOME's light grey (246) is 9 apart.
-_SERVO_SAME_COLOUR = 6.0
+# OSWorld screenshots are lossless PNGs of the same framebuffer, so an unchanged square has exactly the
+# same mean; a caret or anti-aliased text already counts as content through the variance gate. Light
+# theme backgrounds sit close to white (Yaru's #fafafa is 5 away, Adwaita's #f6f5f4 is 9), so keep it tight.
+_SERVO_SAME_COLOUR = 2.0
 _KEY_ALIASES = {
     "control": "ctrl", "return": "enter", "esc": "esc", "escape": "esc", "page_down": "pagedown",
     "page_up": "pageup", "pgdn": "pagedown", "pgup": "pageup", "del": "delete", "super": "win",
@@ -391,7 +392,7 @@ class OSWorldExecutor:
             except Exception:  # noqa: BLE001 - an unreadable earlier frame leaves the plain blank check
                 logger.debug("OSWorld visual servo: model's screenshot unreadable", exc_info=True)
         if same_blank:
-            logger.info("OSWorld visual servo: (%s, %s) was already blank in the model's screenshot; allowed", x, y)
+            logger.info("OSWorld visual servo: (%s, %s) was the same blank in the model's screenshot; allowed", x, y)
             return None
         logger.warning("CoordDriftWarning: uniform region at (%s, %s)", action.x, action.y)
         return _failed(

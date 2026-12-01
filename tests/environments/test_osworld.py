@@ -395,7 +395,7 @@ def test_click_on_a_target_that_went_blank_is_refused(tmp_path):
     assert result.failure_category is FailureCategory.EXECUTION_TARGET_NOT_FOUND
 
 
-@pytest.mark.parametrize("now", [(246, 245, 244), (60, 60, 60)])
+@pytest.mark.parametrize("now", [(250, 250, 250), (246, 245, 244), (60, 60, 60)])
 def test_click_on_a_blank_spot_now_covered_by_another_blank_is_refused(tmp_path, now):
     """Blank in the model's screenshot (a white field) and blank now, but another colour (a dialog's
     plain grey area moved over it): something new is there, so the servo still refuses."""
@@ -408,7 +408,7 @@ def test_click_on_a_blank_spot_now_covered_by_another_blank_is_refused(tmp_path,
 
 def test_click_on_the_same_blank_with_a_little_noise_is_not_refused(tmp_path):
     """Screenshot noise on the same white field is not a change."""
-    handler, posted = _screens(_png(), _png(color=(252, 253, 251)))
+    handler, posted = _screens(_png(), _png(color=(254, 253, 255)))
     executor = _executor(handler, tmp_path)
     asyncio.run(executor.capture())
     assert asyncio.run(executor.execute(AgentAction(action_type=ActionType.CLICK, x=200, y=150))).success and posted

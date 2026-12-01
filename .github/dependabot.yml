@@ -10,6 +10,10 @@ updates:
     groups:
       github-actions:
         patterns: ["*"]
+      # Security fixes are grouped the same way, so they can't split CodeQL's steps either.
+      github-actions-security:
+        applies-to: security-updates
+        patterns: ["*"]
   # Python packages in uv.lock: one grouped PR a month, plus security fixes as they appear.
   # lockfile-only: bump uv.lock, never the minimum versions in pyproject.toml.
   - package-ecosystem: uv

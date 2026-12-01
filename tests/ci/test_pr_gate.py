@@ -547,11 +547,13 @@ def test_workflow_label_descriptions_fit_githubs_limit() -> None:
         text = wf.read_text(encoding="utf-8").replace("\\\n", " ")  # join shell line continuations
         calls = re.findall(r"gh label create[^\n]*", text)
         for call in calls:
-            m = re.search(r"""--description[ =](?:"([^"]*)"|'([^']*)')""", call)
-            assert m, (wf.name, call)  # every label gets a literal description this test can measure
+            assert call.count("--description") == 1, (wf.name, call)
+            m = re.search(r"""--description[ =](?:"([^"]*)"|'([^']*)')(?=\s|$)""", call)
+            assert m, (wf.name, call)  # every label gets one literal description this test can measure
             desc = m.group(1) if m.group(1) is not None else m.group(2)
-            # A variable or an escaped quote would hide the real length from this check.
-            assert "$" not in desc and "\\" not in desc, (wf.name, call)
+            # A variable, a command substitution, an escaped quote or a glued-on second string would hide the real
+            # length from this check.
+            assert not any(c in desc for c in "$`\\"), (wf.name, call)
             found.append(desc)
             assert len(desc) <= 100, (wf.name, len(desc), desc)
     assert len(found) >= 6, f"expected the 6 gh label create calls in the workflows, found {len(found)}"

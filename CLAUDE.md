@@ -259,7 +259,9 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
     (`src/operon/models/usage.py`, `src/operon/core/settings.py`,
     `src/operon/agent/backends/model_adapter/registry.py`, `src/operon/agent/backends/model_adapter/models.yaml`,
     `src/operon/api/runtime_config.py`, `src/operon/api/runtime/services.py`, `src/operon/clients/**`,
-    `src/operon/agent/backends/model_adapter/transports/**`, `src/operon/api/observer.py`); a package with the same
+    `src/operon/agent/backends/model_adapter/transports/**`, `src/operon/api/observer.py`); cloud infrastructure
+    (`infra/**`, the Terraform and VM startup script: merging creates nothing, but it sets what the paid machines cost and
+    may reach, KAN-279); a package with the same
     name as any listed `.py` file (`usage/` next to `usage.py`); any PR with 3000 or more changed files (the file list
     may be cut short).
   - Skill files (`.claude/skills/<skill>/<file>.md`) are read at the head commit. A removed skill file is risky

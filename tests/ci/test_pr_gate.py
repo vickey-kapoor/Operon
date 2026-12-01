@@ -499,6 +499,32 @@ def test_kan_230_paths_are_paid_run(path: str) -> None:
     assert risk == "needs-vickey"
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "infra/gcp/main.tf",
+        "infra/gcp/iam.tf",
+        "infra/gcp/startup.sh",
+        "infra/gcp/bootstrap/main.tf",
+        "infra/gcp/.terraform.lock.hcl",
+        "infra/gcp/README.md",
+        "Infra/GCP/main.tf",
+        "infra/aws/new.tf",
+    ],
+)
+def test_kan_279_terraform_infra_waits_for_vickey(path: str) -> None:
+    # A change to the cloud infrastructure (VM size, permissions, auto-stop) decides cost and access: it waits for
+    # Vickey's merge, whether the file is edited, added, removed or renamed in or out of infra/.
+    assert gate.is_paid_run_path(path), path
+    for status in ("modified", "added", "removed"):
+        risk, _ = gate.classify([CF(path, status)], is_fork=False)
+        assert risk == "needs-vickey", (path, status)
+    risk, _ = gate.classify([CF("docs/old.tf", "renamed", path)], is_fork=False)
+    assert risk == "needs-vickey"
+    risk, _ = gate.classify([CF(path, "renamed", "docs/old.tf")], is_fork=False)
+    assert risk == "needs-vickey"
+
+
 def test_claude_md_lists_every_paid_run_pattern() -> None:
     """The rule in CLAUDE.md and the gate's list must agree."""
     text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")

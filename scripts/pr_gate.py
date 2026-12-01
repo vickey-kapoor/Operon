@@ -158,6 +158,9 @@ PAID_RUN_PATTERNS: tuple[str, ...] = (
     # KAN-230: cost code in the model connections (what is sent and counted on every paid call).
     "src/operon/agent/backends/model_adapter/transports/**",
     "src/operon/api/observer.py",
+    # KAN-279: cloud infrastructure (Terraform, VM startup script). Merging creates nothing (only a terraform apply
+    # does), but this code decides what the paid machines cost and what they may reach, so Vickey sees every change.
+    "infra/**",
 )
 # Agent definitions (.claude/agents/<name>.md) can only be a plain risky change while their frontmatter carries no
 # hooks, MCP servers or permission settings (those run commands in the next Claude Code session). Only these keys.
@@ -172,8 +175,8 @@ _AGENT_ODD_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 # tests/ci/test_pr_gate.py computes the import closure of every eval file outside this list and of what the non-offline
 # workflows, .github/actions, scripts/, evals/*.ps1, docker/, infra/ and src/ name (the files scanned are listed in that
 # test), and fails if a member is in it. This catches honest drift: a paid entry point that starts importing or running
-# a free module. It is not a security check. Paid jobs already run src/, docker/ and infra/ code, which merges without
-# Vickey, so a free module reached by a paid job adds no new power; what waits for Vickey is what starts a paid run or
+# a free module. It is not a security check. Paid jobs already run src/ and docker/ code, which merges without
+# Vickey (infra/ waits for her since KAN-279), so a free module reached by a paid job adds no new power; what waits for Vickey is what starts a paid run or
 # sets its cost or model. Dynamic imports (import_module(f"evals.{x}")) and tests/ are not scanned.
 # Every other path under evals/ (live_* runners, osworld, grounding, bench_batch, judge_check, dashboard, leaderboard/,
 # seasons, CLAUDE.md, *.ps1) and everything else under scripts/ waits.

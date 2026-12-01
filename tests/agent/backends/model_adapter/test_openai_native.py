@@ -213,6 +213,12 @@ async def test_bad_held_keys_are_reported_back_to_the_model(frame, action) -> No
     assert first.action.action_type is ActionType.WAIT
 
 
+@pytest.mark.parametrize("path", [5, True, "ab", {"a": 1, "b": 2}, [[1, 1]], [{"x": 1, "y": 1}]])
+def test_an_odd_drag_path_is_invalid_not_a_crash(path) -> None:
+    with pytest.raises(InvalidAction):
+        computer_actions({"actions": [{"type": "drag", "path": path}]})
+
+
 def test_a_move_with_a_bad_key_is_refused_as_a_hover() -> None:
     with pytest.raises(InvalidAction, match="hover"):
         computer_actions({"actions": [{"type": "move", "x": 1, "y": 1, "keys": ["A"]}]})
@@ -231,7 +237,7 @@ def test_a_missing_click_button_is_a_left_click() -> None:
 
 @pytest.mark.parametrize(
     "amounts",
-    [{"scroll_y": "lots"}, {"scroll_x": ["a"]}, {"scroll_y": {"a": 1}}, {"scroll_y": True}, {"scroll_x": False, "scroll_y": 300}, {"scroll_y": "nan"}, {"scroll_x": "inf"}],
+    [{"scroll_y": "lots"}, {"scroll_x": ["a"]}, {"scroll_y": {"a": 1}}, {"scroll_y": 10**400}, {"scroll_y": True}, {"scroll_x": False, "scroll_y": 300}, {"scroll_y": "nan"}, {"scroll_x": "inf"}],
 )
 def test_a_bad_scroll_amount_is_invalid_not_a_crash(amounts) -> None:
     with pytest.raises(InvalidAction, match="scroll"):

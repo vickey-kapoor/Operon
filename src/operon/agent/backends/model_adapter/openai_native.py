@@ -131,7 +131,7 @@ def computer_actions(call: dict[str, Any]) -> list[NeutralAction]:
                 raise InvalidAction("scroll_x and scroll_y must be numbers of pixels")
             try:
                 dx, dy = float(action.get("scroll_x") or 0), float(action.get("scroll_y") or 0)
-            except (TypeError, ValueError) as exc:
+            except (TypeError, ValueError, OverflowError) as exc:
                 raise InvalidAction("scroll_x and scroll_y must be numbers of pixels") from exc
             if not (math.isfinite(dx) and math.isfinite(dy)):
                 raise InvalidAction("scroll_x and scroll_y must be finite numbers")
@@ -145,7 +145,7 @@ def computer_actions(call: dict[str, Any]) -> list[NeutralAction]:
             actions.append(NeutralAction("scroll", {**point, "direction": direction, "amount": max(1, round(amount / 100))}))
         elif kind == "drag":
             path = action.get("path") or []
-            if len(path) < 2:
+            if not isinstance(path, (list, tuple)) or len(path) < 2:
                 raise InvalidAction("drag needs a path of at least two points")
             (sx, sy), (ex, ey) = (_xy(path[0]), _xy(path[-1]))
             actions.append(NeutralAction("drag", {"start_x": sx, "start_y": sy, "end_x": ex, "end_y": ey}))

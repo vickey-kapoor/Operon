@@ -199,3 +199,9 @@ def test_a_text_format_cannot_set_held_keys_through_its_arguments(modifiers) -> 
     assert reply.invalid is None
     payload = to_payload(reply.actions, _mapper())
     assert payload == {"action_type": "click", "x": 200, "y": 100}
+
+
+@pytest.mark.parametrize("name", ["click", "hover", "scroll"])
+def test_a_huge_coordinate_is_invalid_not_a_crash(name) -> None:
+    with pytest.raises(InvalidAction):
+        to_payload([NeutralAction(name, {"x": 10**400, "y": 1})], _mapper())

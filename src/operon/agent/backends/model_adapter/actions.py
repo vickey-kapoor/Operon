@@ -70,7 +70,7 @@ class CoordinateMapper:
     def point(self, x: Any, y: Any) -> tuple[int, int]:
         try:
             fx, fy = float(x), float(y)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise InvalidAction(f"coordinates must be numbers, got ({x!r}, {y!r})") from exc
         if not (math.isfinite(fx) and math.isfinite(fy)):
             raise InvalidAction(f"coordinates must be finite numbers, got ({x!r}, {y!r})")
@@ -197,7 +197,7 @@ def to_payload(actions: list[NeutralAction], mapper: CoordinateMapper) -> dict[s
                 raise InvalidAction(f"scroll direction must be up, down, left or right, got {direction!r}")
             try:
                 notches = max(1, min(50, int(float(args.get("amount") or 3))))
-            except (TypeError, ValueError) as exc:
+            except (TypeError, ValueError, OverflowError) as exc:
                 raise InvalidAction("scroll amount must be a number of wheel notches") from exc
             magnitude = notches * mapper.scroll_step
             # Executors scroll up (or right) for a positive amount, in pixels at
@@ -222,7 +222,7 @@ def to_payload(actions: list[NeutralAction], mapper: CoordinateMapper) -> dict[s
         elif name == "wait":
             try:
                 seconds = min(max(float(args.get("seconds") or 1), 0.1), 30.0)
-            except (TypeError, ValueError) as exc:
+            except (TypeError, ValueError, OverflowError) as exc:
                 raise InvalidAction("wait seconds must be a number") from exc
             payloads.append({"action_type": "wait", "wait_ms": int(seconds * 1000)})
     if not payloads:

@@ -550,9 +550,11 @@ def test_workflow_label_descriptions_fit_githubs_limit() -> None:
             m = re.search(r"""--description[ =](?:"([^"]*)"|'([^']*)')""", call)
             assert m, (wf.name, call)  # every label gets a literal description this test can measure
             desc = m.group(1) if m.group(1) is not None else m.group(2)
+            # A variable or an escaped quote would hide the real length from this check.
+            assert "$" not in desc and "\\" not in desc, (wf.name, call)
             found.append(desc)
             assert len(desc) <= 100, (wf.name, len(desc), desc)
-    assert len(found) >= 6
+    assert len(found) >= 6, f"expected the 6 gh label create calls in the workflows, found {len(found)}"
 
 
 def test_claude_md_lists_every_paid_run_pattern() -> None:

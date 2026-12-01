@@ -405,7 +405,8 @@ def test_drag_from_a_start_that_went_blank_is_refused(tmp_path):
 
 def test_batch_child_whose_target_went_blank_is_refused(tmp_path):
     """A batch's first child changes the screen; the second aims at a spot that had content in the
-    step's screenshot and is blank now: it is refused, and the first child's input still ran."""
+    step's screenshot and is blank now: it is refused, and the first child's input still ran.
+    Passes on main too, by design: it guards that the KAN-293 change keeps refusing a real shift."""
     handler, posted = _screens(_png(noisy=True), _png(noisy=True), _png())
     executor = _executor(handler, tmp_path)
     asyncio.run(executor.capture())

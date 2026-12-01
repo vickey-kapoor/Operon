@@ -20,6 +20,7 @@ from operon.environments.osworld import (
     pyautogui_snippet,
 )
 from operon.environments.registry import get_provider, provider_names
+from operon.models.common import FailureCategory
 from operon.models.policy import ActionType, AgentAction
 
 
@@ -341,6 +342,85 @@ def test_visual_servo_allows_content_and_input_zones(tmp_path):
                              else httpx.Response(200, json={"status": "success", "returncode": 0}))
     assert asyncio.run(_executor(blank, tmp_path).execute(
         AgentAction(action_type=ActionType.CLICK, x=200, y=150, is_input_zone=True))).success
+
+
+def _screens(*pngs):
+    """A VM whose /screenshot answers each PNG in turn (the last repeats); input is recorded."""
+    shots = list(pngs)
+    posted = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, content=shots.pop(0) if len(shots) > 1 else shots[0])
+        posted.append(json.loads(request.content))
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    return handler, posted
+
+
+def test_type_into_an_empty_editor_is_not_refused(tmp_path):
+    """KAN-293: typing is not servo-gated (as on DesktopExecutor): an empty document is blank."""
+    handler, posted = _screens(_png())
+    executor = _executor(handler, tmp_path)
+    asyncio.run(executor.capture())
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.TYPE, text="hello", x=200, y=150)))
+    assert result.success and posted
+
+
+def test_type_with_no_screenshot_seen_is_not_refused(tmp_path):
+    handler, posted = _screens(_png())
+    result = asyncio.run(_executor(handler, tmp_path).execute(AgentAction(action_type=ActionType.TYPE, text="hi", x=200, y=150)))
+    assert result.success and posted
+
+
+@pytest.mark.parametrize("kind", [ActionType.CLICK, ActionType.DOUBLE_CLICK, ActionType.TRIPLE_CLICK,
+                                  ActionType.RIGHT_CLICK])
+def test_click_into_an_empty_box_the_model_saw_is_not_refused(tmp_path, kind):
+    """KAN-293 (Calc ecb0df7a): the spot was already blank in the model's screenshot, so it is the target."""
+    handler, posted = _screens(_png())
+    executor = _executor(handler, tmp_path)
+    asyncio.run(executor.capture())
+    result = asyncio.run(executor.execute(AgentAction(action_type=kind, x=200, y=150)))
+    assert result.success and posted
+
+
+def test_click_on_a_target_that_went_blank_is_refused(tmp_path):
+    """The servo still catches a real shift: content where the model looked, blank now."""
+    handler, posted = _screens(_png(noisy=True), _png())
+    executor = _executor(handler, tmp_path)
+    asyncio.run(executor.capture())
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.CLICK, x=200, y=150)))
+    assert not result.success and "visual servo" in result.detail and posted == []
+    assert result.failure_category is FailureCategory.EXECUTION_TARGET_NOT_FOUND
+
+
+def test_drag_from_a_start_that_went_blank_is_refused(tmp_path):
+    handler, posted = _screens(_png(noisy=True), _png())
+    executor = _executor(handler, tmp_path)
+    asyncio.run(executor.capture())
+    result = asyncio.run(executor.execute(
+        AgentAction(action_type=ActionType.DRAG, x=200, y=150, x_end=50, y_end=50)))
+    assert not result.success and "visual servo" in result.detail and posted == []
+
+
+def test_fresh_look_peek_does_not_replace_the_models_screenshot(tmp_path):
+    """The fresh look's extra frame is not what the model saw: a blank peek must not excuse a shifted target."""
+    handler, posted = _screens(_png(noisy=True), _png())
+    executor = _executor(handler, tmp_path)
+    asyncio.run(executor.capture())
+    assert asyncio.run(executor.peek_frame()) is not None
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.CLICK, x=200, y=150)))
+    assert not result.success and "visual servo" in result.detail and posted == []
+
+
+def test_each_step_screenshot_replaces_the_last(tmp_path):
+    """The comparison uses the newest step screenshot, not an older one."""
+    handler, posted = _screens(_png(), _png(noisy=True), _png())
+    executor = _executor(handler, tmp_path)
+    asyncio.run(executor.capture())
+    asyncio.run(executor.capture())
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.CLICK, x=200, y=150)))
+    assert not result.success and "visual servo" in result.detail and posted == []
 
 
 def _type_snippet(text):

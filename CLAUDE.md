@@ -146,7 +146,7 @@ These are load-bearing — violating them silently breaks the agent.
 - **Atomic TYPE.** The executor merges focus+type into one call. Policy must never
   emit a CLICK immediately followed by a TYPE on the same element.
 - **Visual servo.** On the desktop executors (`DesktopExecutor` and `LinuxDesktopExecutor`;
-  the browser executor has none; OSWorld runs its own fixed-threshold check), `_region_has_content()` runs before every click and every drag start with an
+  the browser executor has none; OSWorld runs its own fixed-threshold check on clicks and drag starts, and lets through a spot that was already blank in the model's screenshot), `_region_has_content()` runs before every click and every drag start with an
   adaptively calibrated threshold. Never bypass it.
 - **Verification states.** SUCCESS / FAILURE / UNCERTAIN / PENDING /
   PROGRESSING_STABLE / STABLE_WAIT. The thin harness's `OwnDoneVerifier` emits SUCCESS, FAILURE
@@ -201,6 +201,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - Claude's held-key `text` on a click or scroll was dropped, so a shift-click ran as a plain click and the selection went silently wrong -> map every field of a model's call to an action field or fail the step loudly, never drop one silently; a held key is part of what a person approves (KAN-292, #405).
 - A held key stayed down when pyautogui's fail-safe stopped keyUp -> release held keys and the mouse button through pyautogui's undecorated function (`__wrapped__`), never by writing the process-wide FAILSAFE flag, and never let a key-up path raise past the rest (KAN-292, #405).
 - Held keys on a click let alt+F4 past the hotkey block -> only shift, ctrl, alt or the OS key may be held; any key path the model controls goes through the same safety checks as a hotkey (KAN-292, #405).
+- The OSWorld servo refused typing and clicks into empty fields, so Calc ecb0df7a saved an empty list -> the OSWorld servo refuses only a click target that was not blank in the model's screenshot, and never gates typing, like DesktopExecutor (KAN-293).
 
 ## Dev workflow (Opus plans, Haiku scans, Sonnet codes, Opus verifies)
 

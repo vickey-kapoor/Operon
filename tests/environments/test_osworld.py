@@ -403,6 +403,21 @@ def test_drag_from_a_start_that_went_blank_is_refused(tmp_path):
     assert not result.success and "visual servo" in result.detail and posted == []
 
 
+def test_batch_child_whose_target_went_blank_is_refused(tmp_path):
+    """A batch's first child changes the screen; the second aims at a spot that had content in the
+    step's screenshot and is blank now: it is refused, and the first child's input still ran."""
+    handler, posted = _screens(_png(noisy=True), _png(noisy=True), _png())
+    executor = _executor(handler, tmp_path)
+    asyncio.run(executor.capture())
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[
+        AgentAction(action_type=ActionType.CLICK, x=100, y=100),
+        AgentAction(action_type=ActionType.CLICK, x=200, y=150),
+    ])
+    result = asyncio.run(executor.execute(batch))
+    assert not result.success and "visual servo" in result.detail
+    assert result.batch_failed_index == 1 and len(posted) == 1
+
+
 def test_fresh_look_peek_does_not_replace_the_models_screenshot(tmp_path):
     """The fresh look's extra frame is not what the model saw: a blank peek must not excuse a shifted target."""
     handler, posted = _screens(_png(noisy=True), _png())

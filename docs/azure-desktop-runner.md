@@ -46,8 +46,9 @@ az vm auto-shutdown --resource-group $rg --name $vm --time 0700
 ### 2. Run the setup script on the VM
 
 1. Nothing to register: the script unpacks the runner but does not register it, and needs no
-   token. Create the repo secret `RUNNER_ADMIN_TOKEN` (a fine-grained token for this repository only,
-   permission Administration: read and write) so each run can mint its one-job runner.
+   token. `live-desktop-bench.yml` (removed in KAN-287) minted a one-job runner per run with the `RUNNER_ADMIN_TOKEN`
+   secret (a fine-grained token for this repository only, permission Administration: read and write). No workflow
+   mints a runner for the Azure VM any more, so nothing here needs that token now.
 2. RDP in: `mstsc /v:$(az vm show -d -g $rg -n $vm --query publicIps -o tsv)`. Sign in as
    `.\operon`; the leading `.\` picks the VM's local account instead of your Microsoft account.
 3. Get the script onto the VM. Paste `scripts/azure-desktop-runner/setup-runner.ps1`

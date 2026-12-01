@@ -6,8 +6,8 @@ repo `C:\Users\vicke\GitHub\Operon`). Work moved here from the claude.ai project
 architecture, invariants and the Opus/Haiku/Sonnet dev workflow; this file adds the
 standing rules, infrastructure and open items that live outside the code.
 
-Last updated: 2026-11-30. Contains no secrets: keys live in GitHub secrets (the model keys in the `paid-runs`
-environment), `~/.operon` and Vickey's local `.env`.
+Last updated: 2026-11-30. Contains no secrets: keys live in GitHub secrets (the model keys and the runner token in the `paid-runs` environment),
+`~/.operon` and Vickey's local `.env`.
 
 ## Standing rules (Vickey)
 
@@ -27,13 +27,10 @@ environment), `~/.operon` and Vickey's local `.env`.
 - **Never approve a fork PR's workflow runs while its "Fork PR workflow check" is red.** The check
   fails when a fork PR touches `.github/` (workflows, actions, CODEOWNERS); outside PRs must not
   change `.github/`. The benchmark VM runners are one-job (JIT) runners minted per run, so nothing
-  stays registered for such a workflow to use (KAN-195). One-time steps before the first run after
-  KAN-195 (otherwise `start-vm` fails):
-  1. Repo secret `RUNNER_ADMIN_TOKEN`: a fine-grained token for this repo only, Administration read and write.
-  2. Add `Microsoft.Compute/virtualMachines/runCommand/action` to the Azure role "Operon bench VM
-     operator" (`az role definition update`, see `docs/azure-desktop-runner.md`).
-  3. Delete the old persistent runners in Settings > Actions > Runners.
-  4. `operon-desktop`: re-run `setup-runner.ps1` (no token) before its next `azure` run. The OSWorld VM
+  stays registered for such a workflow to use (KAN-195). One-time steps after
+  KAN-195 and KAN-289:
+  1. `paid-runs` environment secret `RUNNER_ADMIN_TOKEN`: a fine-grained token for this repo only, Administration read and write; without it `start-vm` fails; make a NEW token for the environment and revoke the old one (do not copy the old value, a repo secret was readable by every workflow). After the merge, delete the repo secret `RUNNER_ADMIN_TOKEN` (until then the "Approve gate check" fails on purpose). The next run's `start-vm` job (`jit-runner.sh cleanup`) tries to remove a one-job runner whose job never started.
+  2. Check that Settings > Actions > Runners lists no lasting runner. start-vm's `jit-runner.sh cleanup` removes the old `operon-osworld` one at the next OSWorld run; delete an old `operon-desktop` one by hand if it is still listed (no workflow removes it since KAN-287, and a lasting runner on a VM started by hand could be handed an approved fork PR's job). GitHub drops a runner that has been offline for 14 days, so it may already be gone. Before starting `operon-desktop` by hand, re-run `setup-runner.ps1` (no token) if it has not been re-run since KAN-195; it removes the old runner task and folder. The OSWorld VM
      `operon-osworld` (Google Cloud, KAN-224) unpacks the runner itself in its startup script.
 - Multiple PRs a day are fine. `main` is protected: PR required, Test + Lint checks
   required, no force push.
@@ -136,12 +133,12 @@ environment), `~/.operon` and Vickey's local `.env`.
 |---|---|
 | Jira | Site `vickeykapoor11.atlassian.net`, project **KAN**, board 1. Epics: KAN-7 (project), KAN-77 (architecture v2), KAN-113 (self-driving perception), KAN-139 (scaling stages), KAN-149 (audit). |
 | Confluence | Space **OPERON**, home page 295140 (hand-written TOC). |
-| GitHub | `vickey-kapoor/Operon`. API keys (Gemini, Anthropic, OpenAI) are secrets of the `paid-runs` environment: every paid run waits for Vickey's Approve (KAN-282). Actions: approval required for all external contributors. |
+| GitHub | `vickey-kapoor/Operon`. API keys (Gemini, Anthropic, OpenAI) and `RUNNER_ADMIN_TOKEN` (OSWorld start-vm only) are secrets of the `paid-runs` environment: every paid run waits for Vickey's Approve (KAN-282). Actions: approval required for all external contributors. |
 | Paid workflow | `benchmark.yml` "Run Operon on test tasks (paid)": manual dispatch (`cells`), `/bench grounding` or `/bench batch` PR comments. Paid runs are OSWorld and grounding only (KAN-184). Engines: `osworld-bench.yml`, `grounding.yml`. Syntax in `evals/CLAUDE.md`. |
 | Paid batches | Started by hand with `cells` (Actions > Run Operon on test tasks (paid) > Run workflow). The nightly queue (`evals/nightly-queue.txt`) was removed 2026-11-18; it stays in git history. Older batch log: project file `bench-queue/queue.md`. |
 | OSWorld | `osworld-bench.yml` "Run OSWorld test tasks (own VM)": started by hand or as a batch cell (always the default branch), runs on the Google Cloud VM `operon-osworld` (KAN-224), report artifact `osworld-report` (imported to the dashboard by `dashboard-data.yml`, KAN-287). |
 | Azure Windows VM | `operon-desktop` (westus2, resource group `operon-bench`), no workflow uses it now (it was the one-job desktop bench runner, KAN-195); logged in via OIDC. Clean snapshot `operon-desktop-clean` (manual restore point; `az snapshot create` needs `-l westus2`). |
-| Google Cloud | Project `propane-cubist-479515-c5`, VM `operon-osworld` (us-central1-a, n2-standard-4, made by Terraform in `infra/gcp`, see `infra/gcp/README.md`): the OSWorld runner (a one-job runner minted per run, label `operon-osworld-<run>-<attempt>-<random>`, delivered through the metadata key `operon-jit-script`; needs repo secret `RUNNER_ADMIN_TOKEN` and repo variables `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_SERVICE_ACCOUNT`; KAN-195, KAN-224). The workflow signs in with OIDC as `operon-osworld-ci`. |
+| Google Cloud | Project `propane-cubist-479515-c5`, VM `operon-osworld` (us-central1-a, n2-standard-4, made by Terraform in `infra/gcp`, see `infra/gcp/README.md`): the OSWorld runner (a one-job runner minted per run, label `operon-osworld-<run>-<attempt>-<random>`, delivered through the metadata key `operon-jit-script`; needs the `paid-runs` environment secret `RUNNER_ADMIN_TOKEN` (only start-vm reads it; the next run's `start-vm` job (`jit-runner.sh cleanup`) tries to remove a one-job runner whose job never started) and repo variables `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_SERVICE_ACCOUNT`; KAN-195, KAN-224). The workflow signs in with OIDC as `operon-osworld-ci`. |
 | Azure Linux VM | `operon-linux` was deleted; the OSWorld runner moved to Google Cloud (KAN-224). `operon cloud open` still points at it (separate story). |
 | Deallocate after runs | `az vm deallocate -g operon-bench -n operon-desktop`; the OSWorld VM: `gcloud compute instances stop operon-osworld --zone us-central1-a --project propane-cubist-479515-c5`. Workflows stop their VMs on their own; check by hand after manual work. |
 | az login | Needs `--tenant bae81514-1670-44ef-9e7a-c41552f64f59` (MFA). AVG antivirus HTTPS scanning breaks az certificates on Vickey's PC (workaround: temporary cert file). |

@@ -880,6 +880,31 @@ def test_launch_stops_at_the_limit_when_the_screen_never_changes(tmp_path, monke
     assert sleeps == [0.25] * 4 + [1.5]
 
 
+def test_launch_wait_is_bounded_when_the_screenshot_endpoint_hangs(tmp_path, monkeypatch):
+    import time
+
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
+    monkeypatch.setattr(osworld_env, "_LAUNCH_WAIT_S", 0.3)
+    monkeypatch.setattr(osworld_env, "_LAUNCH_POLL_S", 0.05)
+    frame = _png()
+    gets = []
+
+    class Slow(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            if request.method == "GET":
+                gets.append(1)
+                if len(gets) > 1:
+                    await asyncio.sleep(3)  # a stuck screenshot endpoint
+                return httpx.Response(200, content=frame)
+            return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=Slow(), post_action_wait_s=0)
+    start = time.monotonic()
+    result = asyncio.run(executor._execute_one(_LAUNCH))[0]
+    assert time.monotonic() - start < 1.5
+    assert result.success and "no screen change" in result.detail
+
+
 def test_launch_skips_the_wait_when_the_before_screenshot_fails(tmp_path, monkeypatch, sleeps):
     monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
     gets = []

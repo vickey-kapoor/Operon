@@ -308,11 +308,15 @@ class OSWorldExecutor:
         deadline = time.monotonic() + _LAUNCH_WAIT_S
         for _ in range(math.ceil(_LAUNCH_WAIT_S / _LAUNCH_POLL_S)):
             await asyncio.sleep(_LAUNCH_POLL_S)
-            now = await self._grab_signature()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:  # a slow screenshot endpoint must not stretch the wait past its limit
+                now = await asyncio.wait_for(self._grab_signature(), timeout=remaining)
+            except asyncio.TimeoutError:
+                break
             if now is not None and change_ratio(before, now) > QUIET_THRESHOLD:
                 return True
-            if time.monotonic() >= deadline:
-                break
         return False
 
     async def _capture_after(self) -> str | None:

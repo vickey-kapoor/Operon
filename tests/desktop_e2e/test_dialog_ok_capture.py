@@ -280,7 +280,8 @@ def test_transport_latency_is_well_under_close_delay(desktop, dialog, tmp_path):
     dialog's close delay must leave a wide margin over it."""
 
     async def sample(path: str) -> list[float]:
-        executor = make_executor(path, desktop, tmp_path)
+        # No post-action wait: this measures the transport alone (the 2 s default would swamp it).
+        executor = make_executor(path, desktop, tmp_path, post_action_wait_s=0)
         times: list[float] = []
         try:
             for _ in range(7):

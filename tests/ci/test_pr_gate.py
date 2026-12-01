@@ -517,7 +517,7 @@ def test_kan_230_paths_are_paid_run(path: str) -> None:
 )
 def test_kan_279_terraform_infra_waits_for_vickey(path: str) -> None:
     # A change to the cloud infrastructure (VM size, permissions, auto-stop) decides cost and access: it waits for
-    # Vickey's merge, whether the file is edited, added, removed or renamed in or out of infra/.
+    # Vickey's merge, whether the file is edited, added, removed, or renamed or copied in or out of infra/.
     assert gate.is_paid_run_path(path), path
     for status in ("modified", "added", "removed"):
         risk, _ = gate.classify([CF(path, status)], is_fork=False)

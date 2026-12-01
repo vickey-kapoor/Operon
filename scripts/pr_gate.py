@@ -124,15 +124,16 @@ DASHBOARD_STATIC: tuple[str, ...] = ("dashboard/app.js", "dashboard/readme.md")
 
 
 # KAN-227 (Vickey, 2026-11-26: "Every PR can auto-merge but no paid runs without my explicit approval"): a PR that could
-# start a paid run, change how paid runs start or what they may spend, or change the merge check itself is never merged
-# by the gate; it waits for Vickey ("needs-vickey"). Shrunk on 2026-11-30 (Vickey: "Yes" to shrinking the list): script
-# and skill changes that cannot start or fund a paid run now merge after a Fable 5.2 PASS like any risky PR. Every
-# workflow and action file still waits: a text check of workflow YAML kept missing tricks, so none is approved by
-# scanning its text. PAID_RUN_PATTERNS is the broad list; the exceptions below it (EVALS_FREE, SCRIPTS_FREE, safe skill
-# files) turn a modified file back into a plain risky one. Everything else, and every added, removed or renamed file in
-# these paths (except safe skill files), waits (fail closed). A rename counts under both names.
-# Same pattern syntax as RISKY_PATTERNS; every entry must match a real file (tests/ci/test_pr_gate.py). The rules files
-# (CLAUDE.md, AGENTS.md, ...) and other .github/ files (dependabot.yml, CODEOWNERS, templates) are risky, not here.
+# start a paid run, change how paid runs start or what they may spend, change the cloud infrastructure that paid runs
+# use (infra/, KAN-279), or change the merge check itself is never merged by the gate; it waits for Vickey
+# ("needs-vickey"). Shrunk on 2026-11-30 (Vickey: "Yes" to shrinking the list): script and skill changes that cannot
+# start or fund a paid run now merge after a Fable 5.2 PASS like any risky PR. Every workflow and action file still
+# waits: a text check of workflow YAML kept missing tricks, so none is approved by scanning its text. PAID_RUN_PATTERNS
+# is the broad list; the exceptions below it (EVALS_FREE, SCRIPTS_FREE, safe skill files) turn a modified file back into
+# a plain risky one. Everything else, and every added, removed or renamed file in these paths (except safe skill files),
+# waits (fail closed). A rename counts under both names. Same pattern syntax as RISKY_PATTERNS; every entry must match a
+# real file (tests/ci/test_pr_gate.py). The rules files (CLAUDE.md, AGENTS.md, ...) and other .github/ files
+# (dependabot.yml, CODEOWNERS, templates) are risky, not here.
 PAID_RUN_PATTERNS: tuple[str, ...] = (
     # Every workflow and action (the three paid-run workflows are benchmark.yml, grounding.yml and osworld-bench.yml;
     # the merge check is pr-gate.yml, scripts/pr_gate.py and its tests).
@@ -177,8 +178,8 @@ _AGENT_ODD_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 # test), and fails if a member is in it. This catches honest drift: a paid entry point that starts importing or running
 # a free module. It is not a security check. Paid jobs already run src/ and docker/ code, which merges without
 # Vickey (infra/ waits for her since KAN-279), so a free module reached by a paid job adds no new power; what waits
-# for Vickey is what starts a paid run or sets its cost or model.
-# Dynamic imports (import_module(f"evals.{x}")) and tests/ are not scanned.
+# for Vickey is what starts a paid run or sets its cost or model. Dynamic imports (import_module(f"evals.{x}")) and
+# tests/ are not scanned.
 # Every other path under evals/ (live_* runners, osworld, grounding, bench_batch, judge_check, dashboard, leaderboard/,
 # seasons, CLAUDE.md, *.ps1) and everything else under scripts/ waits.
 EVALS_FREE: tuple[str, ...] = (
@@ -477,7 +478,8 @@ def head_file_reader(
 
 
 def is_paid_run_path(path: str) -> bool:
-    """Whether ``path`` could start a paid run or change how paid runs start or what they may spend."""
+    """Whether ``path`` waits for Vickey: it could start a paid run, change how paid runs start or what they may spend,
+    or change the cloud infrastructure they use (``infra/``)."""
     raw = path.replace("\\", "/").casefold()
     path = posixpath.normpath(raw).casefold()
     if is_claude_gated(raw, path):

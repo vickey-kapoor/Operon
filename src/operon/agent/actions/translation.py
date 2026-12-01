@@ -56,13 +56,17 @@ class KeyHold:
 
     keys: list[str] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
+    skipped_while_held: bool = False
 
     def copy(self) -> KeyHold:
         return KeyHold(keys=list(self.keys))
 
-    def skip(self, what: str) -> dict[str, Any]:
-        """Record a call that is not run and return the action that stands in for it."""
+    def skip(self, what: str, *, held: bool = False) -> dict[str, Any]:
+        """Record a call that is not run and return the action that stands in for it.
+
+        ``held``: the call was skipped because a key was held (the model is told to release it)."""
         self.skipped.append(what)
+        self.skipped_while_held = self.skipped_while_held or held
         return {"action_type": "wait", "wait_ms": 100}
 
 
@@ -96,13 +100,13 @@ def normalize_computer_use_function_call(
         refusal = held_key_refusal(held, "mouse action")
         if refusal is not None:
             # Raised, this would end the run: report it to the model like any call that cannot run.
-            return hold.skip(f"{name} with {'+'.join(held)} held ({refusal})")
+            return hold.skip(f"{name} with {'+'.join(held)} held ({refusal})", held=True)
         payload = normalize_computer_use_function_call(
             function_call, screen_width=screen_width, screen_height=screen_height, key_hold=KeyHold()
         )
         return {**payload, "modifiers": list(held)}
     if held and name in _SKIPPED_WITH_HELD_KEY:
-        return hold.skip(f"{name} with {'+'.join(held)} held")
+        return hold.skip(f"{name} with {'+'.join(held)} held", held=True)
     if name == "middle_click":
         # The executors have no middle button: a left click would do something else.
         return hold.skip("middle_click (there is no middle button here)")
@@ -143,7 +147,8 @@ def normalize_computer_use_function_call(
         keys = str(args["keys"]).strip()
         if "+" in keys:
             parts = keys.split("+")
-            return {"action_type": "hotkey", "key": "+".join([*[k for k in held if k not in parts], *parts])}
+            extra = [k for k in held if not any(same_held_key(k, p) for p in parts)]
+            return {"action_type": "hotkey", "key": "+".join([*extra, *parts])}
         if held:
             return {"action_type": "hotkey", "key": "+".join([*held, keys])}
         return {"action_type": "press_key", "key": keys}
@@ -182,7 +187,7 @@ def normalize_computer_use_function_call(
             return {"action_type": "hotkey", "key": "+".join([*held, text])}
         if held and isinstance(text, str) and len(text) > 1:
             # Typing runs without the key down, so it would silently drop the held key.
-            return hold.skip(f"type with {'+'.join(held)} held")
+            return hold.skip(f"type with {'+'.join(held)} held", held=True)
         return {
             "action_type": "type",
             "text": args["text"],
@@ -205,7 +210,8 @@ def normalize_computer_use_function_call(
     if name == "hotkey":
         keys = args["keys"]
         keys = [str(k) for k in keys] if isinstance(keys, list) else str(keys).split("+")
-        return {"action_type": "hotkey", "key": "+".join([*[k for k in held if k not in keys], *keys])}
+        extra = [k for k in held if not any(same_held_key(k, p) for p in keys)]
+        return {"action_type": "hotkey", "key": "+".join([*extra, *keys])}
     if name == "wait":
         return {"action_type": "wait", "wait_ms": int(float(args.get("seconds", 1)) * 1000)}
     if name == "launch_app":

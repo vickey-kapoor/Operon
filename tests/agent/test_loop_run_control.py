@@ -327,6 +327,16 @@ def test_the_confidence_line_names_held_keys(gate_loop: AgentLoop, monkeypatch: 
     assert "holding ctrl+shift" in text
 
 
+def test_the_confidence_line_names_held_keys_of_a_batch_child(gate_loop: AgentLoop, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(current_runtime().control, "confidence_threshold", 0.8)
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[_held_click_on("Save")])
+
+    text = gate_loop._pre_execution_gate_text(_decision(batch, confidence=0.5), intent="x", run_id="r")
+
+    assert text is not None and "Planned action: batch" in text, text
+    assert "holding ctrl+shift" in text
+
+
 def test_file_guard_blocks_unnamed_path(gate_loop: AgentLoop) -> None:
     unnamed = _decision(AgentAction(action_type=ActionType.READ_TEXT, selector="main", text="/etc/hosts"))
     named = _decision(AgentAction(action_type=ActionType.READ_TEXT, selector="main", text="/tmp/a.txt"))

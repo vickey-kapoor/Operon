@@ -431,21 +431,21 @@ def test_without_the_mask_key_releasing_win_across_a_click_leaves_a_trace(app, e
     _release_without_mask_leaves_a_trace(app, executor, monkeypatch, "win")
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=
+@pytest.mark.xfail(strict=False, raises=AssertionError, reason=
     "on GitHub's Windows runner the injected input left no trace even without the mask "
     "(measured on job 141844244488); the mask stays as a cheap safeguard for real desktops. "
-    "Strict: if Windows starts reacting, this flips and the mask is proven.")
+    "Not strict, so a change in the runner image cannot break unrelated PRs: if Windows starts reacting, this XPASSes and the mask is proven.")
 def test_without_the_mask_key_releasing_alt_across_a_click_leaves_a_trace(app, executor, monkeypatch) -> None:
     _release_without_mask_leaves_a_trace(app, executor, monkeypatch, "alt")
 
 
 _CONTROL = pytest.mark.xfail(
-    strict=True,
+    strict=False,
     raises=AssertionError,
     reason=
     "on GitHub's Windows runner the injected input left no trace even without the mask "
     "(measured on job 141844244488); the mask stays as a cheap safeguard for real desktops. "
-    "Strict: if Windows starts reacting, this flips and the mask is proven.",
+    "Not strict, so a change in the runner image cannot break unrelated PRs: if Windows starts reacting, this XPASSes and the mask is proven.",
 )
 
 

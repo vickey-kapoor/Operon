@@ -489,6 +489,22 @@ def test_a_gemini_key_combination_joins_the_held_key() -> None:
     assert payload["actions"][-1] == {"action_type": "hotkey", "key": "Control+c"}
 
 
+@pytest.mark.parametrize(
+    ("held", "call", "expected"),
+    [
+        ("Control", {"name": "key_combination", "args": {"keys": "control+c"}}, "control+c"),
+        ("Shift_L", {"name": "key_combination", "args": {"keys": "shift+a"}}, "shift+a"),
+        ("Control", {"name": "hotkey", "args": {"keys": ["control", "c"]}}, "control+c"),
+        ("Shift_L", {"name": "hotkey", "args": {"keys": ["shift", "a"]}}, "shift+a"),
+    ],
+)
+def test_a_held_key_already_in_the_chord_is_not_added_twice(held, call, expected) -> None:
+    payload = normalize_computer_use_actions(
+        [{"name": "key_down", "args": {"key": held}}, call], screen_width=1000, screen_height=1000
+    )
+    assert payload["actions"][-1] == {"action_type": "hotkey", "key": expected}
+
+
 @pytest.mark.parametrize(("direction", "sign"), [("right", 1), ("left", -1)])
 def test_sideways_scroll_stays_horizontal_through_to_the_action(direction, sign) -> None:
     """A "scroll right" must not reach the executor as a vertical scroll (KAN-151)."""

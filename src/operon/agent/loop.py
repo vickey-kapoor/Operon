@@ -165,6 +165,18 @@ def _leaf_actions(action: AgentAction) -> list[AgentAction]:
     return [leaf for child in action.actions or [] for leaf in _leaf_actions(child)]
 
 
+def _held_in_batch(action: AgentAction) -> str:
+    """For a batch, name the keys its children hold ("batch" alone hides a shift-click); empty otherwise."""
+    if action.action_type is not ActionType.BATCH:
+        return ""
+    held = [
+        f"{_describe_for_approval(leaf)}"
+        for leaf in _leaf_actions(action)
+        if leaf.modifiers
+    ]
+    return f" ({'; '.join(held)})" if held else ""
+
+
 def _describe_for_approval(action: AgentAction) -> str:
     """One line a person can approve: the action type, its target and what it types."""
     parts = [action.action_type.value]
@@ -2195,7 +2207,7 @@ class AgentLoop:
             self._pending_gate_approvals[run_id] = (fingerprint, "confidence", "", "")
             return (
                 f"Confidence {decision.confidence:.0%} is below your threshold {threshold:.0%}. "
-                f"Planned action: {_describe_for_approval(action)}. "
+                f"Planned action: {_describe_for_approval(action)}{_held_in_batch(action)}. "
                 "Click Proceed to approve or enter a correction hint."
             )
 

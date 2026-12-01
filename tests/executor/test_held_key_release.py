@@ -272,7 +272,7 @@ async def test_a_browser_key_whose_press_is_cancelled_is_still_released(tmp_path
             pass
 
     task = asyncio.create_task(run())
-    await started.wait()
+    await asyncio.wait_for(started.wait(), 5)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

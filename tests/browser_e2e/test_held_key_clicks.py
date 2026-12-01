@@ -113,10 +113,3 @@ async def test_held_key_click_reaches_the_page(name, tmp_path, selection_page):
         assert json.loads(text) == expected
     finally:
         await executor.aclose()
-
-
-LINK_PAGE = (
-    b'<!doctype html><html><body style="margin:0"><a href="/second" target="_blank" '
-    b'style="position:absolute;left:20px;top:20px;width:300px;height:80px;background:#9cf">open</a>'
-    b"</body></html>"
-)

@@ -131,7 +131,7 @@ async def test_a_middle_click_with_a_key_held_is_reported_back_and_releases_the_
     answer = client.turns[-1][-1]
     errors = [part["function_response"]["response"].get("error", "") for part in answer["parts"] if "function_response" in part]
     assert errors and all(error.startswith("Not run: middle_click with Control held") for error in errors)
-    assert "release the key (key_up)" in errors[0]
+    assert "release the key (key_up)" in errors[0].lower()
     # The skipped click ended the hold, so the next press is a plain "a".
     assert decision.action.action_type is ActionType.PRESS_KEY
     assert decision.action.key == "a"
@@ -186,5 +186,6 @@ async def test_a_call_that_cannot_run_with_its_key_is_reported_not_raised_and_th
     assert all(child.action_type is ActionType.WAIT for child in (first.action.actions or [first.action]))
     errors = _answer_errors(client)
     assert errors and all(error.startswith(f"Not run: {named}") for error in errors), errors
-    assert "release the key (key_up)" in errors[0]
+    # Only a held key is worth releasing: a lone middle_click has none.
+    assert ("release the key (key_up)" in errors[0].lower()) == (held is not None)
     assert second.action.action_type is ActionType.PRESS_KEY and second.action.key == "a"

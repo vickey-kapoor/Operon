@@ -176,8 +176,8 @@ _AGENT_ODD_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 # workflows, .github/actions, scripts/, evals/*.ps1, docker/, infra/ and src/ name (the files scanned are listed in that
 # test), and fails if a member is in it. This catches honest drift: a paid entry point that starts importing or running
 # a free module. It is not a security check. Paid jobs already run src/ and docker/ code, which merges without
-# Vickey (infra/ waits for her since KAN-279), so a free module reached by a paid job adds no new power; what waits for Vickey is what starts a paid run or
-# sets its cost or model. Dynamic imports (import_module(f"evals.{x}")) and tests/ are not scanned.
+# Vickey (infra/ waits for her since KAN-279), so a free module reached by a paid job adds no new power; what waits
+# for Vickey is what starts a paid run or sets its cost or model. Dynamic imports (import_module(f"evals.{x}")) and tests/ are not scanned.
 # Every other path under evals/ (live_* runners, osworld, grounding, bench_batch, judge_check, dashboard, leaderboard/,
 # seasons, CLAUDE.md, *.ps1) and everything else under scripts/ waits.
 EVALS_FREE: tuple[str, ...] = (

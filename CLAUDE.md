@@ -206,6 +206,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - Dependabot bumped CodeQL's init and analyze in separate PRs (#410, #411) and each failed CodeQL on a version mismatch -> group all action bumps into one Dependabot PR, and every `github/codeql-action` step pins the same ref (#413) [guarded: `test_codeql_action_steps_share_one_version`, `test_dependabot_groups_every_action_bump_into_one_pr`].
 - A review note quoted a Dependabot limit (no fix that needs a newer parent) that GitHub states only for other ecosystems, and a comment repeated it for npm -> read the per-ecosystem sentence in GitHub's docs before putting a docs claim in a comment (#416).
 - The alt+F4 block compared the text "alt+f4", so `altleft+f4`, `f4+alt` or `ctrl+alt+f4` closed the focused app -> a safety block on keys compares canonical key names (`held_keys_label`), in any order and with extra keys, never the raw text (KAN-315, #419).
+- Terraform in `infra/` merged without Vickey although it sets what the paid VM costs and may reach (found by the verifier on KAN-224) -> when a new folder holds code that decides paid-run cost or access, add it to the gate's needs-vickey list in the same PR (KAN-279) [guarded: `tests/ci/test_pr_gate.py::test_kan_279_terraform_infra_waits_for_vickey`].
 
 ## Dev workflow (Opus plans, Haiku scans, Sonnet codes, Opus verifies)
 
@@ -261,9 +262,8 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
     `src/operon/api/runtime_config.py`, `src/operon/api/runtime/services.py`, `src/operon/clients/**`,
     `src/operon/agent/backends/model_adapter/transports/**`, `src/operon/api/observer.py`); cloud infrastructure
     (`infra/**`, the Terraform and VM startup script: merging creates nothing, but it sets what the paid machines cost and
-    may reach, KAN-279); a package with the same
-    name as any listed `.py` file (`usage/` next to `usage.py`); any PR with 3000 or more changed files (the file list
-    may be cut short).
+    may reach, KAN-279); a package with the same name as any listed `.py` file (`usage/` next to `usage.py`); any PR
+    with 3000 or more changed files (the file list may be cut short).
   - Skill files (`.claude/skills/<skill>/<file>.md`) are read at the head commit. A removed skill file is risky
     without a read. Any other change waits if the file can't be read, is over 64 KB, has a byte-order mark or an odd
     control character, holds "!" followed by a backtick, or has a code-fence line (three or more backticks or tildes)

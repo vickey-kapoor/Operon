@@ -34,7 +34,8 @@ updates:
   # open a PR; open-pull-requests-limit: 0 turns them off. Security fixes ignore that limit and come
   # as one grouped lockfile-only PR, once Dependabot security updates are on in the repo settings.
   # A new advisory (cross-spawn, #414) then arrives as a PR as well as a red "npm audit" check,
-  # unless its fix needs a newer parent package: then only the audit check shows it.
+  # unless its fix needs a newer version of a package pinned in package.json: then only the audit
+  # check and the Dependabot alert show it.
   # A direct package (@vercel/blob, pg, the zod override) is bumped by hand.
   - package-ecosystem: npm
     directory: /dashboard

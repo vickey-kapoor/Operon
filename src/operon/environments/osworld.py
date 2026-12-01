@@ -227,6 +227,20 @@ class OSWorldProvider(EnvironmentProvider):
         return OSWorldExecutor(self.url)
 
 
+class _StoppedBeforeLaunch(Exception):
+    """A batch's stop check blocked a launch after the launch's own screenshot; the batch loop reports it."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _batch_stopped(batch: AgentAction, child: AgentAction, index: int, reason: str) -> ExecutedAction:
+    return ExecutedAction(
+        action=batch, success=False, detail=f"Batch stopped before {child.action_type.value}: {reason}",
+        failure_category=FailureCategory.EXECUTION_ERROR, batch_failed_index=index)
+
+
 class OSWorldExecutor:
     """The executor surface the loop uses, over an OSWorld VM's HTTP server."""
 
@@ -345,11 +359,11 @@ class OSWorldExecutor:
                 if index > 0 and check is not None:
                     blocked = await check(child)
                     if blocked is not None:
-                        return ExecutedAction(
-                            action=action, success=False,
-                            detail=f"Batch stopped before {child.action_type.value}: {blocked}",
-                            failure_category=FailureCategory.EXECUTION_ERROR, batch_failed_index=index), any_input
-                result, child_input = await self._execute_one(child, in_batch=in_batch or index > 0)
+                        return _batch_stopped(action, child, index, blocked), any_input
+                try:
+                    result, child_input = await self._execute_one(child, in_batch=in_batch or index > 0)
+                except _StoppedBeforeLaunch as stop:  # a stop seen after the launch's own screenshot
+                    return _batch_stopped(action, child, index, stop.reason), any_input
                 any_input = any_input or child_input
                 detail.append(f"{child.action_type.value}:{'ok' if result.success else 'failed'}")
                 if not result.success:
@@ -377,18 +391,21 @@ class OSWorldExecutor:
                 # KAN-294: wait for the launch only when the post-action wait is on (0 turns it all off).
                 waiting = self._post_action_wait_s > 0
                 before = None
-                if waiting and not in_batch and self._seen_png is not None:
-                    before = frame_signature(self._seen_png)  # what the model saw: no extra await before the launch
+                if waiting and not in_batch:
+                    # What the model saw: no extra await before the launch. Without it, skip the wait.
+                    waiting = self._seen_png is not None
+                    before = frame_signature(self._seen_png) if self._seen_png is not None else None
                 elif waiting:  # in a batch earlier children changed the screen, so look fresh
                     try:
                         before = await asyncio.wait_for(self._grab_signature(), timeout=_LAUNCH_BEFORE_S)
                     except asyncio.TimeoutError:
                         before = None
-                    # KAN-207: the grab awaited after the batch's stop check, so ask again before launching.
+                    # KAN-207: this grab ran after the batch's stop check (made only for a batch child),
+                    # so ask again before launching; no grab, no await, no need.
                     recheck = self.batch_child_check
                     blocked = await recheck(action) if recheck is not None else None
                     if blocked is not None:
-                        return _failed(action, f"stopped before launch_app: {blocked}"), False
+                        raise _StoppedBeforeLaunch(blocked)
                 await self._shell(["bash", "-c", f"DISPLAY=:0 nohup {command} >/dev/null 2>&1 &"])
                 seen = await self._wait_for_screen_change(before) if waiting else True
                 note = "" if seen else f" (no screen change seen within {_LAUNCH_WAIT_S:g} s)"

@@ -855,16 +855,20 @@ _LAUNCH = AgentAction(action_type=ActionType.LAUNCH_APP, text="browser")
 def test_post_action_wait_follows_a_catalog_app_launch(tmp_path, monkeypatch, sleeps):
     monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
     frame_a, frame_b = _png(), _png(noisy=True)
-    handler, _ = _frames_handler([frame_a, frame_b])
-    result = asyncio.run(_wait_executor(handler, tmp_path, 1.5).execute(_LAUNCH))
+    handler, _ = _frames_handler([frame_b])
+    executor = _wait_executor(handler, tmp_path, 1.5)
+    executor._seen_png = frame_a  # what the model saw before the launch
+    result = asyncio.run(executor.execute(_LAUNCH))
     assert result.success and sleeps == [0.5, 1.5]
 
 
 def test_launch_waits_until_the_screen_changes(tmp_path, monkeypatch, sleeps):
     monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
     frame_a, frame_b = _png(), _png(noisy=True)
-    handler, posts = _frames_handler([frame_a, frame_a, frame_b])  # before, poll 1 (same), poll 2 (changed)
-    result = asyncio.run(_wait_executor(handler, tmp_path, 1.5).execute(_LAUNCH))
+    handler, posts = _frames_handler([frame_a, frame_b])  # poll 1 (same as seen), poll 2 (changed)
+    executor = _wait_executor(handler, tmp_path, 1.5)
+    executor._seen_png = frame_a
+    result = asyncio.run(executor.execute(_LAUNCH))
     assert result.success and posts == [1]
     assert sleeps == [0.5, 0.5, 1.5]
     assert "no screen change" not in result.detail
@@ -875,7 +879,9 @@ def test_launch_stops_at_the_limit_when_the_screen_never_changes(tmp_path, monke
     monkeypatch.setattr(osworld_env, "_LAUNCH_WAIT_S", 1.0, raising=False)
     monkeypatch.setattr(osworld_env, "_LAUNCH_POLL_S", 0.25, raising=False)
     handler, _ = _frames_handler([_png()])
-    result = asyncio.run(_wait_executor(handler, tmp_path, 1.5).execute(_LAUNCH))
+    executor = _wait_executor(handler, tmp_path, 1.5)
+    executor._seen_png = _png()
+    result = asyncio.run(executor.execute(_LAUNCH))
     assert result.success and "no screen change seen within 1 s" in result.detail
     assert sleeps == [0.25] * 4 + [1.5]
 
@@ -887,18 +893,16 @@ def test_launch_wait_is_bounded_when_the_screenshot_endpoint_hangs(tmp_path, mon
     monkeypatch.setattr(osworld_env, "_LAUNCH_WAIT_S", 0.3, raising=False)
     monkeypatch.setattr(osworld_env, "_LAUNCH_POLL_S", 0.05, raising=False)
     frame = _png()
-    gets = []
 
     class Slow(httpx.AsyncBaseTransport):
         async def handle_async_request(self, request):
             if request.method == "GET":
-                gets.append(1)
-                if len(gets) > 1:
-                    await asyncio.sleep(10)  # a stuck screenshot endpoint
+                await asyncio.sleep(10)  # a stuck screenshot endpoint
                 return httpx.Response(200, content=frame)
             return httpx.Response(200, json={"status": "success", "returncode": 0})
 
     executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=Slow(), post_action_wait_s=0.01)
+    executor._seen_png = frame
     start = time.monotonic()
     result = asyncio.run(executor._execute_one(_LAUNCH))[0]
     # measured 0.32-0.33 s locally, 2026-12-01 (limit 0.3 s); 3 s is several times that
@@ -974,6 +978,8 @@ def test_batch_launch_is_not_sent_when_the_stop_check_blocks_after_the_grab(tmp_
         AgentAction(action_type=ActionType.PRESS_KEY, key="enter"), _LAUNCH])
     result = asyncio.run(executor.execute(batch))
     assert not result.success and result.batch_failed_index == 1
+    assert result.detail == "Batch stopped before launch_app: run stopped"
+    assert result.failure_category is FailureCategory.EXECUTION_ERROR
     assert posts == [1]  # the key press only: the launch command was never sent
 
 
@@ -989,6 +995,21 @@ def test_launch_in_a_nested_batch_takes_a_fresh_before_grab(tmp_path, monkeypatc
         AgentAction(action_type=ActionType.PRESS_KEY, key="enter"), inner])
     result = asyncio.run(executor.execute(batch))
     assert result.success and sleeps == [0.5, 0.5, 1.5]
+
+
+def test_single_launch_with_no_seen_screenshot_skips_the_wait_and_the_grab(tmp_path, monkeypatch, sleeps):
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
+    gets = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            gets.append(1)
+            return httpx.Response(200, content=_png())
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    result = asyncio.run(_wait_executor(handler, tmp_path, 1.5).execute(_LAUNCH))
+    assert result.success and sleeps == [1.5] and len(gets) == 1  # only the after shot
+    assert "no screen change" not in result.detail
 
 
 def test_zero_post_action_wait_turns_off_the_launch_wait(tmp_path, monkeypatch, sleeps):

@@ -478,8 +478,11 @@ def head_file_reader(
 
 
 def is_paid_run_path(path: str) -> bool:
-    """Whether ``path`` waits for Vickey: it could start a paid run, change how paid runs start or what they may spend,
-    or change the cloud infrastructure they use (``infra/``)."""
+    """Whether ``path`` is under a needs-vickey pattern, before the free exceptions in ``_free_exception``.
+
+    Such a path could start a paid run, change how paid runs start or what they may spend, change the merge check or a
+    Claude Code config file, or change the cloud infrastructure paid runs use (``infra/``).
+    """
     raw = path.replace("\\", "/").casefold()
     path = posixpath.normpath(raw).casefold()
     if is_claude_gated(raw, path):

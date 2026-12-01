@@ -241,9 +241,9 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   head) and one more review on the new head. If that second review or its Codex review still finds problems, ask
   Vickey instead of starting another round. Any other new commit also needs a new review.
 - **Paid-run exception (label `needs-vickey`).** Only a PR that could start or change a paid run, change the merge
-  check, or change a Claude Code config file waits for Vickey (Vickey, 2026-11-26; shrunk 2026-11-30, "Yes": script,
-  eval and skill changes that cannot start or fund a paid run auto-merge after a Fable 5.2 PASS). A PR waits for
-  Vickey to write "merge" for that PR.
+  check, or change a Claude Code config file waits for Vickey, and so does a change to the cloud infrastructure paid
+  runs use (`infra/`) (Vickey, 2026-11-26; shrunk 2026-11-30, "Yes": script, eval and skill changes that cannot start
+  or fund a paid run auto-merge after a Fable 5.2 PASS). A PR waits for Vickey to write "merge" for that PR.
   - Waits for Vickey (`needs-vickey`): `.github/workflows/**` and `.github/actions/**` (a rename into or out of them
     too), every one, whatever its text (a text check of workflow YAML kept missing tricks, so none is approved by
     scanning it); any `.claude/` folder at any depth or file in it other than a plain agent definition

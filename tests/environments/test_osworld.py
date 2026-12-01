@@ -919,7 +919,8 @@ def test_launch_before_grab_is_bounded_too(tmp_path, monkeypatch):
         async def handle_async_request(self, request):
             if request.method == "GET":
                 gets.append(1)
-                await asyncio.sleep(10)
+                if len(gets) == 1:  # the launch child's fresh grab; the after shot answers at once
+                    await asyncio.sleep(10)
                 return httpx.Response(200, content=_png())
             sent.append(1)
             return httpx.Response(200, json={"status": "success", "returncode": 0})
@@ -927,10 +928,12 @@ def test_launch_before_grab_is_bounded_too(tmp_path, monkeypatch):
     executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=Hang(), post_action_wait_s=0.01)
     start = time.monotonic()
     # A later batch child: a fresh before grab is made (a single launch uses the screenshot the model saw).
-    result = asyncio.run(executor._execute_one(_LAUNCH, in_batch=True))[0]
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[
+        AgentAction(action_type=ActionType.PRESS_KEY, key="enter"), _LAUNCH])
+    result = asyncio.run(executor.execute(batch))
     # measured 0.20 s locally, 2026-12-01 (limit 0.2 s); 3 s is several times that
     assert time.monotonic() - start < 3
-    assert gets == [1] and result.success and sent == [1]  # the grab was tried; the launch still went out
+    assert gets and result.success and len(sent) == 2  # the grab was tried; key press and launch both went out
 
 
 def test_change_note_alone_keeps_the_fixed_post_action_sleep(tmp_path, monkeypatch, sleeps):

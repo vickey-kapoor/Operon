@@ -213,6 +213,38 @@ def test_a_move_with_a_bad_key_is_refused_as_a_hover() -> None:
         computer_actions({"actions": [{"type": "move", "x": 1, "y": 1, "keys": ["A"]}]})
 
 
+@pytest.mark.parametrize("button", [5, "side", ["left"]])
+def test_an_unknown_click_button_is_invalid_not_a_left_click(button) -> None:
+    with pytest.raises(InvalidAction, match="button"):
+        computer_actions({"actions": [{"type": "click", "x": 1, "y": 1, "button": button}]})
+
+
+def test_a_missing_click_button_is_a_left_click() -> None:
+    (action,) = computer_actions({"actions": [{"type": "click", "x": 1, "y": 1, "button": None}]})
+    assert action.name == "click"
+
+
+@pytest.mark.parametrize(
+    "amounts",
+    [{"scroll_y": "lots"}, {"scroll_x": ["a"]}, {"scroll_y": {"a": 1}}, {"scroll_y": "nan"}, {"scroll_x": "inf"}],
+)
+def test_a_bad_scroll_amount_is_invalid_not_a_crash(amounts) -> None:
+    with pytest.raises(InvalidAction, match="scroll"):
+        computer_actions({"actions": [{"type": "scroll", "x": 1, "y": 1, **amounts}]})
+
+
+async def test_a_held_key_click_pauses_for_a_safety_check_then_runs_with_its_keys(frame) -> None:
+    checks = [{"id": "sc_1", "code": "malicious_instructions", "message": "Page text looks like an instruction."}]
+    click = {"type": "click", "x": 10, "y": 10, "keys": ["SHIFT"]}
+    client = ScriptedResponses([_response("r1", _computer("c1", click, checks=checks))])
+    backend = _backend(client)
+    paused = await _step(backend, frame, state(), "s1")
+    assert paused.action.action_type is ActionType.WAIT_FOR_USER
+    resumed = await _step(backend, frame, state((ActionType.WAIT, True)), "s2")
+    assert resumed.action.action_type is ActionType.CLICK
+    assert resumed.action.modifiers == ["SHIFT"]
+
+
 async def test_legacy_single_action_field_is_accepted(frame) -> None:
     call = {"type": "computer_call", "call_id": "c", "action": {"type": "click", "x": 10, "y": 10}}
     decision = await _step(_backend(ScriptedResponses([_response("r", call)])), frame, state(), "s1")

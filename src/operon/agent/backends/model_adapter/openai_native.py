@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -105,6 +106,8 @@ def computer_actions(call: dict[str, Any]) -> list[NeutralAction]:
         point = {"x": action.get("x"), "y": action.get("y")}
         if kind == "click":
             button = str(action.get("button") or "left").lower()
+            if button not in _BUTTONS:
+                raise InvalidAction(f"unknown click button {action.get('button')!r}")
             if held and button in {"back", "forward", "middle", "wheel"}:
                 raise InvalidAction(f"keys cannot be held during a {button} click; drop the keys")
             if button == "back":
@@ -124,7 +127,12 @@ def computer_actions(call: dict[str, Any]) -> list[NeutralAction]:
             keys = action.get("keys") or []
             actions.append(NeutralAction("key", {"keys": [str(k) for k in keys] if isinstance(keys, list) else str(keys)}))
         elif kind == "scroll":
-            dx, dy = float(action.get("scroll_x") or 0), float(action.get("scroll_y") or 0)
+            try:
+                dx, dy = float(action.get("scroll_x") or 0), float(action.get("scroll_y") or 0)
+            except (TypeError, ValueError) as exc:
+                raise InvalidAction("scroll_x and scroll_y must be numbers of pixels") from exc
+            if not (math.isfinite(dx) and math.isfinite(dy)):
+                raise InvalidAction("scroll_x and scroll_y must be finite numbers")
             if abs(dy) >= abs(dx):
                 direction, amount = ("down" if dy > 0 else "up"), abs(dy)
             else:
@@ -148,6 +156,7 @@ def computer_actions(call: dict[str, Any]) -> list[NeutralAction]:
     return actions
 
 
+_BUTTONS = frozenset({"left", "right", "wheel", "middle", "back", "forward"})
 _HELD_KINDS = frozenset({"click", "double_click", "move", "scroll", "drag"})
 
 

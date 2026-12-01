@@ -529,6 +529,16 @@ def test_kan_279_terraform_infra_waits_for_vickey(path: str) -> None:
         assert risk == "needs-vickey", (path, status, "into infra")
 
 
+def test_workflow_label_descriptions_fit_githubs_limit() -> None:
+    # GitHub refuses a label description over 100 characters (HTTP 422), which failed the PR gate's "Label PR" job
+    # when KAN-279 first lengthened the needs-vickey description.
+    found = []
+    for wf in sorted((ROOT / ".github" / "workflows").glob("*.y*ml")):
+        for m in re.finditer(r'gh label create .*?--description "([^"]*)"', wf.read_text(encoding="utf-8")):
+            found.append(m.group(1))
+            assert len(m.group(1)) <= 100, (wf.name, len(m.group(1)), m.group(1))
+    assert len(found) >= 3
+
 @pytest.mark.parametrize(
     "path", ["infrastructure/main.tf", "docs/infra/main.tf", "infra.tf", "src/operon/infra/x.py", "terraform/main.tf"]
 )

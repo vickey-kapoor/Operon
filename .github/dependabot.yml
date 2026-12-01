@@ -1,4 +1,4 @@
-# Actions are pinned to commit SHAs and Python packages to uv.lock; this keeps both current.
+# Actions are pinned to commit SHAs, Python packages to uv.lock and the dashboard to package-lock.json; this keeps them current.
 version: 2
 updates:
   # All actions in one grouped PR a month: CodeQL's init and analyze steps must move together
@@ -14,7 +14,7 @@ updates:
       github-actions-security:
         applies-to: security-updates
         patterns: ["*"]
-  # Python packages in uv.lock: one grouped PR a month, plus security fixes as they appear.
+  # Python packages in uv.lock: one grouped PR a month, plus grouped security fixes once security updates are on.
   # lockfile-only: bump uv.lock, never the minimum versions in pyproject.toml.
   - package-ecosystem: uv
     directory: /
@@ -23,4 +23,24 @@ updates:
     versioning-strategy: lockfile-only
     groups:
       python-packages:
+        patterns: ["*"]
+      # Security fixes too, once security updates are on, as one PR rather than one per package.
+      python-security:
+        applies-to: security-updates
+        patterns: ["*"]
+  # The dashboard's npm lockfile: security fixes only. Version updates for npm cover only the
+  # packages named in package.json, which pins them exactly, so with lockfile-only they could never
+  # open a PR; open-pull-requests-limit: 0 turns them off. Security fixes ignore that limit and come
+  # as one grouped lockfile-only PR, once Dependabot security updates are on in the repo settings.
+  # A new advisory (cross-spawn, #414) then arrives as a PR as well as a red "npm audit" check.
+  # A direct package (@vercel/blob, pg, the zod override) is bumped by hand.
+  - package-ecosystem: npm
+    directory: /dashboard
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 0
+    versioning-strategy: lockfile-only
+    groups:
+      dashboard-security:
+        applies-to: security-updates
         patterns: ["*"]

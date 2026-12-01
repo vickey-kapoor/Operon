@@ -205,6 +205,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - A launch wait that polled a remote screenshot checked its deadline only between polls, so a hanging grab could stretch 10 s to 25 s (found by Codex) -> bound every await inside a time-limited wait by the time left (KAN-294, #408) [drift check: `test_launch_wait_is_bounded_when_the_screenshot_endpoint_hangs`, `test_launch_before_grab_is_bounded_too`].
 - Dependabot bumped CodeQL's init and analyze in separate PRs (#410, #411) and each failed CodeQL on a version mismatch -> group all action bumps into one Dependabot PR, and every `github/codeql-action` step pins the same ref (#413) [guarded: `test_codeql_action_steps_share_one_version`, `test_dependabot_groups_every_action_bump_into_one_pr`].
 - A review note quoted a Dependabot limit (no fix that needs a newer parent) that GitHub states only for other ecosystems, and a comment repeated it for npm -> read the per-ecosystem sentence in GitHub's docs before putting a docs claim in a comment (#416).
+- The alt+F4 block compared the text "alt+f4", so `altleft+f4`, `f4+alt` or `ctrl+alt+f4` closed the focused app -> a safety block on keys compares canonical key names (`held_keys_label`), in any order and with extra keys, never the raw text (KAN-315, #419).
 
 ## Dev workflow (Opus plans, Haiku scans, Sonnet codes, Opus verifies)
 

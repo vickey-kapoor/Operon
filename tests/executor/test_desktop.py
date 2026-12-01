@@ -1279,6 +1279,43 @@ async def test_hotkey_blocks_alt_f4_uppercase() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "key",
+    ["altleft+f4", "Alt_L+F4", "ALTRIGHT + F4", "option+f4", "f4+alt", "ctrl+alt+f4", "alt+fn+F4", "shift+alt_r+f4"],
+)
+async def test_hotkey_blocks_alt_f4_however_alt_is_spelled(key: str) -> None:
+    """KAN-315: the block compares the keys, not the text, so another spelling of alt, another
+    order or extra keys around alt+F4 never reach pyautogui."""
+    executor = _make_executor()
+    action = AgentAction(action_type=ActionType.HOTKEY, key=key)
+
+    with patch("operon.executor.desktop.pyautogui.hotkey") as mock_hotkey:
+        result = await executor.execute(action)
+
+    assert result.success is False
+    assert "alt+f4 is blocked" in result.detail.lower()
+    mock_hotkey.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["alt+f5", "ctrl+f4", "alt+tab"])
+async def test_hotkey_block_leaves_near_misses_alone(key: str) -> None:
+    """Only alt together with F4 is blocked: ctrl+F4 (close a tab) and other alt shortcuts still run."""
+    executor = _make_executor()
+    action = AgentAction(action_type=ActionType.HOTKEY, key=key)
+
+    with (
+        patch("operon.executor.desktop.pyautogui.hotkey") as mock_hotkey,
+        patch.object(executor, "_capture_after", new=AsyncMock(return_value=None)),
+        patch.object(executor, "settle_now", new=AsyncMock()),
+    ):
+        result = await executor.execute(action)
+
+    assert result.success is True, result.detail
+    mock_hotkey.assert_called_once()
+
+
+@pytest.mark.asyncio
 async def test_hotkey_allows_other_hotkeys() -> None:
     """Non-dangerous hotkeys like ctrl+c should still work."""
     executor = _make_executor()

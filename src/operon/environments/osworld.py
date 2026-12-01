@@ -334,7 +334,7 @@ class OSWorldExecutor:
             logger.debug("OSWorld after screenshot skipped", exc_info=True)
             return None
 
-    async def _execute_one(self, action: AgentAction) -> tuple[ExecutedAction, bool]:
+    async def _execute_one(self, action: AgentAction, *, in_batch: bool = False) -> tuple[ExecutedAction, bool]:
         """Run one action; the flag says whether it sent input to the VM (so a post-action wait applies).
         A failed single action sent no input; a part-failed batch reports its earlier children's input."""
         if action.action_type is ActionType.BATCH:
@@ -349,7 +349,7 @@ class OSWorldExecutor:
                             action=action, success=False,
                             detail=f"Batch stopped before {child.action_type.value}: {blocked}",
                             failure_category=FailureCategory.EXECUTION_ERROR, batch_failed_index=index), any_input
-                result, child_input = await self._execute_one(child)
+                result, child_input = await self._execute_one(child, in_batch=index > 0)
                 any_input = any_input or child_input
                 detail.append(f"{child.action_type.value}:{'ok' if result.success else 'failed'}")
                 if not result.success:
@@ -374,12 +374,18 @@ class OSWorldExecutor:
                 command = launch_targets().get((action.text or "").strip().lower())
                 if command is None:
                     return _failed(action, f"launch_app: '{action.text}' is not a catalog application"), False
-                try:
-                    before = await asyncio.wait_for(self._grab_signature(), timeout=_LAUNCH_BEFORE_S)
-                except asyncio.TimeoutError:
-                    before = None
+                # KAN-294: wait for the launch only when the post-action wait is on (0 turns it all off).
+                waiting = self._post_action_wait_s > 0
+                before = None
+                if waiting and not in_batch and self._seen_png is not None:
+                    before = frame_signature(self._seen_png)  # what the model saw: no extra await before the launch
+                elif waiting:  # in a batch earlier children changed the screen, so look fresh
+                    try:
+                        before = await asyncio.wait_for(self._grab_signature(), timeout=_LAUNCH_BEFORE_S)
+                    except asyncio.TimeoutError:
+                        before = None
                 await self._shell(["bash", "-c", f"DISPLAY=:0 nohup {command} >/dev/null 2>&1 &"])
-                seen = await self._wait_for_screen_change(before)
+                seen = await self._wait_for_screen_change(before) if waiting else True
                 note = "" if seen else f" (no screen change seen within {_LAUNCH_WAIT_S:g} s)"
                 return ExecutedAction(action=action, success=True, detail=f"Launched {action.text}{note}"), True
             not_modifier = hover_refusal(action.modifiers) if t is ActionType.HOVER else None

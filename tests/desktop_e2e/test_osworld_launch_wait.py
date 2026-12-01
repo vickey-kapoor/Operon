@@ -5,7 +5,7 @@ right after showed the old screen and the model launched the app again or gave u
 
 This test uses the free Linux desktop container. The real ``OSWorldExecutor`` (HTTP swapped for
 ``docker exec``) launches a catalog app and the screenshot it saves right after ``execute()`` must
-differ from the one before. The post-action wait is set to 0, so only the launch wait can explain it.
+differ from the one before. The post-action wait is a token 0.01 s (0 would turn the launch wait off too), so only the launch wait can explain it.
 The container is Debian/XFCE, not the OSWorld Ubuntu machine, so the test points the OSWorld catalog
 entry at Mousepad, which the container has (``env DISPLAY=:1`` because the executor's command sets
 ``DISPLAY=:0``, the OSWorld machine's display).
@@ -54,7 +54,7 @@ def test_launch_returns_after_the_new_window_shows(desktop, mousepad_catalog, tm
 
     async def launch():
         executor = OSWorldExecutor("http://osworld.test", artifact_dir=tmp_path,
-                                   transport=DockerExecTransport(desktop.container), post_action_wait_s=0)
+                                   transport=DockerExecTransport(desktop.container), post_action_wait_s=0.01)
         try:
             before = await executor.capture()
             result = await executor.execute(AgentAction(action_type=ActionType.LAUNCH_APP, text="text editor"))

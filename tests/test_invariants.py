@@ -433,73 +433,126 @@ def test_http_client_guard_detects_violations() -> None:
 # CodeQL's init and analyze steps must run the same action version, or analyze fails ("Loaded a configuration file
 # for version X, but running version Y"). Dependabot split them into two PRs (#410, #411) and each failed CodeQL, so
 # action bumps are grouped into one Dependabot PR and every codeql-action pin must share one ref (#413).
-CODEQL_USES_RE = re.compile(r"uses:\s*['\"]?github/codeql-action(?:/[\w./-]+)?@([^\s'\"#]+)", re.IGNORECASE)
+CODEQL_REF_RE = re.compile(r"^github/codeql-action(?:/[\w./-]+)?@(.+)$", re.IGNORECASE)
+# The "# vX.Y.Z" comment after a codeql-action pin, read from the raw text (YAML drops comments).
+CODEQL_COMMENT_RE = re.compile(r"github/codeql-action(?:/[\w./-]+)?@\S+\s+#\s*(v[\w.-]+)", re.IGNORECASE)
 # A Dependabot group key that narrows what it covers; any of these could let a CodeQL bump split again.
 NARROWING_GROUP_KEYS = {"exclude-patterns", "update-types", "dependency-type"}
 
 
+def _uses_values(node: object) -> list[str]:
+    """Every ``uses:`` value in a parsed workflow or action file (steps and reusable-workflow jobs)."""
+    if isinstance(node, dict):
+        found = [v for k, v in node.items() if k == "uses" and isinstance(v, str)]
+        return found + [u for v in node.values() for u in _uses_values(v)]
+    if isinstance(node, list):
+        return [u for v in node for u in _uses_values(v)]
+    return []
+
+
 def _codeql_refs(texts: list[str]) -> set[str]:
-    """Every ref a ``github/codeql-action`` step pins, ignoring commented-out lines."""
-    live = ["\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#")) for text in texts]
-    return {m.group(1) for text in live for m in CODEQL_USES_RE.finditer(text)}
+    """Every ref a ``github/codeql-action`` step pins. Parses the YAML, so comments, quoted keys and
+    ``run:`` blocks that merely mention the action are handled the way GitHub reads them."""
+    import yaml
+
+    refs = set()
+    for text in texts:
+        for uses in _uses_values(yaml.safe_load(text)):
+            m = CODEQL_REF_RE.match(uses.strip())
+            if m:
+                refs.add(m.group(1))
+    return refs
+
+
+def _codeql_comment_versions(texts: list[str]) -> set[str]:
+    live = ("\n".join(ln for ln in t.splitlines() if not ln.lstrip().startswith("#")) for t in texts)
+    return {m.group(1).lower() for t in live for m in CODEQL_COMMENT_RE.finditer(t)}
+
+
+def _workflow_and_action_files() -> list[Path]:
+    github = REPO / ".github"
+    return sorted(github.glob("workflows/*.y*ml")) + sorted(github.glob("actions/**/*.y*ml"))
 
 
 def test_codeql_action_steps_share_one_version() -> None:
-    github = REPO / ".github"
-    files = sorted(github.glob("workflows/*.y*ml")) + sorted(github.glob("actions/**/*.y*ml"))
-    refs = _codeql_refs([p.read_text(encoding="utf-8") for p in files])
+    texts = [p.read_text(encoding="utf-8") for p in _workflow_and_action_files()]
+    refs = _codeql_refs(texts)
     assert len(refs) <= 1, f"github/codeql-action steps pin different refs: {sorted(refs)}"
+    versions = _codeql_comment_versions(texts)
+    assert len(versions) <= 1, f"github/codeql-action pins carry different version comments: {sorted(versions)}"
 
 
 def test_codeql_guard_detects_violations() -> None:
-    split = "- uses: github/codeql-action/init@aaa # v1\n- uses: github/codeql-action/analyze@bbb # v2\n"
+    split = "steps:\n- uses: github/codeql-action/init@aaa # v1\n- uses: github/codeql-action/analyze@bbb # v2\n"
     assert _codeql_refs([split]) == {"aaa", "bbb"}
-    assert len(_codeql_refs(["- uses: github/codeql-action/init@aaa\n- uses: github/codeql-action/analyze@aaa\n"])) == 1
-    assert _codeql_refs(["- uses: 'GitHub/CodeQL-Action/upload-sarif@ccc'\n- uses: \"github/codeql-action@ddd\""]) == {"ccc", "ddd"}
-    assert _codeql_refs(["# - uses: github/codeql-action/init@old\n- uses: github/codeql-action/init@new\n"]) == {"new"}
+    assert _codeql_comment_versions([split]) == {"v1", "v2"}
+    same = "steps:\n- uses: github/codeql-action/init@aaa\n- uses: github/codeql-action/analyze@aaa\n"
+    assert _codeql_refs([same]) == {"aaa"}
+    odd = "steps:\n- 'uses': 'GitHub/CodeQL-Action/upload-sarif@ccc'\n- \"uses\": \"github/codeql-action@ddd\"\n"
+    assert _codeql_refs([odd]) == {"ccc", "ddd"}
+    commented = "steps:\n# - uses: github/codeql-action/init@old # v0\n- uses: github/codeql-action/init@new # v9\n"
+    assert _codeql_refs([commented]) == {"new"}
+    assert _codeql_comment_versions([commented]) == {"v9"}
+    in_run = "steps:\n- run: |\n    echo uses: github/codeql-action/init@zzz\n    # uses: github/codeql-action/init@yyy\n"
+    assert _codeql_refs([in_run]) == set()
 
 
 def _all_actions_grouped(entry: dict, applies_to: str) -> bool:
     """Whether one group of this entry catches every action, for version or for security updates."""
     for group in (entry.get("groups") or {}).values():
-        if group.get("applies-to", "version-updates") != applies_to:
+        if not isinstance(group, dict) or group.get("applies-to", "version-updates") != applies_to:
             continue
-        if group.get("patterns") == ["*"] and not NARROWING_GROUP_KEYS & group.keys():
+        if "*" in (group.get("patterns") or []) and not NARROWING_GROUP_KEYS & group.keys():
             return True
     return False
 
 
-def _dependabot_problems(config: dict) -> list[str]:
+def _covers_local_actions(entry: dict) -> bool:
+    dirs = [entry.get("directory")] + list(entry.get("directories") or [])
+    return any(isinstance(d, str) and d.rstrip("/").startswith("/.github/actions") for d in dirs)
+
+
+def _dependabot_problems(config: dict, has_local_actions: bool = False) -> list[str]:
     entries = [u for u in config.get("updates") or [] if u.get("package-ecosystem") == "github-actions"]
     if not entries:
         return ["dependabot.yml has no github-actions entry"]
-    return [
+    problems = [
         f"the github-actions entry needs one group with patterns ['*'] and nothing narrowing it for {kind}"
         for entry in entries
         for kind in ("version-updates", "security-updates")
         if not _all_actions_grouped(entry, kind)
     ]
+    if has_local_actions and not any(_covers_local_actions(e) for e in entries):
+        problems.append("no github-actions entry covers .github/actions (add it to `directories`)")
+    return problems
 
 
 def test_dependabot_groups_every_action_bump_into_one_pr() -> None:
     import yaml
 
     config = yaml.safe_load((REPO / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
-    problems = _dependabot_problems(config)
+    problems = _dependabot_problems(config, has_local_actions=(REPO / ".github" / "actions").is_dir())
     assert not problems, "; ".join(problems) + " (so CodeQL's init and analyze bumps land together)"
 
 
 def test_dependabot_guard_detects_violations() -> None:
-    def entry(*groups: dict) -> dict:
-        return {"updates": [{"package-ecosystem": "github-actions", "groups": {f"g{i}": g for i, g in enumerate(groups)}}]}
+    def entry(*groups: object, **extra: object) -> dict:
+        actions = {"package-ecosystem": "github-actions", "directory": "/", **extra}
+        actions["groups"] = {f"g{i}": g for i, g in enumerate(groups)}
+        return {"updates": [actions]}
 
-    good = entry({"patterns": ["*"]}, {"applies-to": "security-updates", "patterns": ["*"]})
-    assert _dependabot_problems(good) == []
+    sec = {"applies-to": "security-updates", "patterns": ["*"]}
+    assert _dependabot_problems(entry({"patterns": ["*"]}, sec)) == []
+    assert _dependabot_problems(entry({"patterns": ["*", "actions/*"]}, sec)) == []
     assert len(_dependabot_problems(entry({"patterns": ["*"]}))) == 1  # no security-updates group
-    assert len(_dependabot_problems(entry({"applies-to": "security-updates", "patterns": ["*"]}))) == 1
+    assert len(_dependabot_problems(entry(sec))) == 1
+    assert len(_dependabot_problems(entry(None, sec))) == 1  # an empty group fails cleanly
     narrowed = entry(
         {"patterns": ["*"], "exclude-patterns": ["github/codeql-action*"]},
         {"applies-to": "security-updates", "patterns": ["*"], "update-types": ["patch"]},
     )
     assert len(_dependabot_problems(narrowed)) == 2
     assert _dependabot_problems({"updates": []}) == ["dependabot.yml has no github-actions entry"]
+    assert len(_dependabot_problems(entry({"patterns": ["*"]}, sec), has_local_actions=True)) == 1
+    covered = entry({"patterns": ["*"]}, sec, directories=["/", "/.github/actions/*"])
+    assert _dependabot_problems(covered, has_local_actions=True) == []

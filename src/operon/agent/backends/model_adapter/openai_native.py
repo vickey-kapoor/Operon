@@ -45,7 +45,7 @@ from operon.agent.backends.model_adapter.formats.base import PromptContext
 from operon.agent.backends.model_adapter.images import SentImage, prepare_image
 from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
-from operon.core.held_keys import held_key_duplicate, held_key_refusal
+from operon.core.held_keys import held_key_duplicate, held_key_refusal, holding_phrase
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import PageHint, ScreenPerception
@@ -175,7 +175,7 @@ def _held_keys(action: dict[str, Any], kind: str) -> list[str]:
     parts = [k.strip() for k in parts]
     if not all(parts):
         raise InvalidAction(f"{kind} keys has a blank key name")
-    if (refusal := held_key_refusal(parts, "hover" if kind == "move" else kind)) is not None:
+    if (refusal := held_key_refusal(parts, "hover" if kind == "move" else kind.replace("_", " "))) is not None:
         raise InvalidAction(refusal)
     if (dup := held_key_duplicate(parts)) is not None:
         raise InvalidAction(f"{kind} names the key {dup!r} twice")
@@ -337,7 +337,7 @@ class OpenAIComputerUseBackend(AgentBackend):
                     "action": to_payload(actions, mapper),
                     "rationale": text or self.profile.name,
                     "confidence": 0.7,
-                    "active_subgoal": "; ".join(f"{a.name} {a.args}" for a in actions)[:500],
+                    "active_subgoal": "; ".join(f"{a.name} {a.args}{holding_phrase(list(a.held))}" for a in actions)[:500],
                 })
         except InvalidAction as exc:
             # Nothing of this reply runs, so nothing is held for approval either.

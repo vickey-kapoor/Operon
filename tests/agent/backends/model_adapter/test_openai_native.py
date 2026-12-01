@@ -250,6 +250,20 @@ def test_a_scroll_with_no_amount_is_invalid(amounts) -> None:
         computer_actions({"actions": [{"type": "scroll", "x": 1, "y": 1, **amounts}]})
 
 
+def test_a_refusal_names_a_double_click_in_words() -> None:
+    with pytest.raises(InvalidAction, match="during a double click"):
+        computer_actions({"actions": [{"type": "double_click", "x": 1, "y": 1, "keys": ["F4"]}]})
+
+
+async def test_the_step_goal_names_the_held_keys(frame) -> None:
+    click = {"type": "click", "x": 10, "y": 10, "keys": ["SHIFT"]}
+    decision = await _step(_backend(ScriptedResponses([_response("r", _computer("c", click))])), frame, state(), "s1")
+    assert "holding shift" in decision.active_subgoal
+    plain = {"type": "click", "x": 10, "y": 10}
+    decision = await _step(_backend(ScriptedResponses([_response("r", _computer("c", plain))])), frame, state(), "s1")
+    assert "holding" not in decision.active_subgoal
+
+
 async def test_a_held_key_click_pauses_for_a_safety_check_then_runs_with_its_keys(frame) -> None:
     checks = [{"id": "sc_1", "code": "malicious_instructions", "message": "Page text looks like an instruction."}]
     click = {"type": "click", "x": 10, "y": 10, "keys": ["SHIFT"]}

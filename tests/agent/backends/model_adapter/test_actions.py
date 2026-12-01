@@ -225,13 +225,13 @@ def test_a_huge_gpt_click_and_drag_are_invalid() -> None:
             to_payload(computer_actions({"actions": [action]}), _mapper("normalized"))
 
 
-@pytest.mark.parametrize("seconds", ["nan", float("nan"), "inf", 10**400, "soon"])
+@pytest.mark.parametrize("seconds", ["nan", float("nan"), "inf", 10**400, "soon", True])
 def test_a_bad_wait_is_invalid_not_a_crash(seconds) -> None:
     with pytest.raises(InvalidAction, match="wait seconds"):
         to_payload([NeutralAction("wait", {"seconds": seconds})], _mapper())
 
 
-@pytest.mark.parametrize("amount", ["nan", "inf", 10**400])
+@pytest.mark.parametrize("amount", ["nan", "inf", 10**400, True, False])
 def test_a_bad_scroll_amount_is_invalid_not_a_crash(amount) -> None:
     with pytest.raises(InvalidAction, match="scroll amount"):
         to_payload([NeutralAction("scroll", {"amount": amount})], _mapper())

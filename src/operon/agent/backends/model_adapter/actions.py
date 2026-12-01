@@ -197,6 +197,8 @@ def to_payload(actions: list[NeutralAction], mapper: CoordinateMapper) -> dict[s
             direction = str(args.get("direction") or "down").lower()
             if direction not in {"up", "down", "left", "right"}:
                 raise InvalidAction(f"scroll direction must be up, down, left or right, got {direction!r}")
+            if isinstance(args.get("amount"), bool):
+                raise InvalidAction("scroll amount must be a number of wheel notches")
             try:
                 notches = max(1, min(50, int(float(args.get("amount") or 3))))
             except (TypeError, ValueError, OverflowError) as exc:
@@ -222,6 +224,8 @@ def to_payload(actions: list[NeutralAction], mapper: CoordinateMapper) -> dict[s
                 raise InvalidAction("launch_app needs an app name")
             payloads.append({"action_type": "launch_app", "text": app.strip()})
         elif name == "wait":
+            if isinstance(args.get("seconds"), bool):
+                raise InvalidAction("wait seconds must be a number")
             try:
                 raw_seconds = float(args.get("seconds") or 1)
             except (TypeError, ValueError, OverflowError) as exc:

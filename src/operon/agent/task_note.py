@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from operon.core.held_keys import holding_phrase
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
 from operon.models.verification import VerificationResult, VerificationStatus
@@ -48,6 +49,10 @@ def _where(action: AgentAction) -> str:
 
 def describe_action(action: AgentAction) -> str:
     """A short human-readable phrase for one action."""
+    return _describe_action(action) + holding_phrase(action.modifiers)
+
+
+def _describe_action(action: AgentAction) -> str:
     kind = action.action_type
     where = _where(action)
     if kind in _VERBS:

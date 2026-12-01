@@ -208,11 +208,11 @@ async def test_a_key_down_that_never_ran_is_not_held(tmp_path: Path) -> None:
     assert second.action.action_type is ActionType.TYPE and second.action.text == "x"
 
 
-async def test_a_click_with_a_key_held_is_reported_to_the_model(tmp_path: Path) -> None:
+async def test_a_middle_click_with_a_key_held_is_reported_to_the_model(tmp_path: Path) -> None:
     client = ScriptedClient([
         {**_call_reply("key_down", {"key": "Control"}), "function_calls": [
             {"name": "key_down", "args": {"key": "Control"}},
-            {"name": "click", "args": {"x": 500, "y": 500}},
+            {"name": "middle_click", "args": {"x": 500, "y": 500}},
         ]},
         _call_reply("key_up", {"key": "Control"}),
     ])
@@ -224,4 +224,24 @@ async def test_a_click_with_a_key_held_is_reported_to_the_model(tmp_path: Path) 
     await backend.choose_action(state, await backend.perceive(_frame(tmp_path, "2.png"), state))
 
     assert first.action.action_type is ActionType.BATCH
-    assert "click with Control held" in client.function_responses[0]["response"]["error"]
+    assert "middle_click with Control held" in client.function_responses[0]["response"]["error"]
+
+
+async def test_a_click_with_a_key_held_reaches_the_executor_with_the_modifier(tmp_path: Path) -> None:
+    client = ScriptedClient([
+        _call_reply("key_down", {"key": "Control"}),
+        _call_reply("click", {"x": 500, "y": 500}),
+        _call_reply("key_up", {"key": "Control"}),
+    ])
+    backend = _backend(client)
+
+    state = _state()
+    first = await backend.choose_action(state, await backend.perceive(_frame(tmp_path, "1.png"), state))
+    state = _state(first.action)
+    second = await backend.choose_action(state, await backend.perceive(_frame(tmp_path, "2.png"), state))
+    state = _state(first.action, second.action)
+    await backend.choose_action(state, await backend.perceive(_frame(tmp_path, "3.png"), state))
+
+    assert second.action.action_type is ActionType.CLICK
+    assert second.action.modifiers == ["Control"]
+    assert all("error" not in r["response"] for r in client.function_responses)

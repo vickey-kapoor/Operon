@@ -268,14 +268,14 @@ def test_held_modifier_is_added_to_a_hotkey_once() -> None:
     assert payload == {"action_type": "hotkey", "key": "Shift+Control+c"}
 
 
-def test_click_with_a_key_held_is_skipped_not_run_plain() -> None:
-    """Control-click has no executor action; it must not silently become a plain click."""
+def test_middle_click_with_a_key_held_is_skipped_not_run_plain() -> None:
+    """The executors have no middle button; it must not silently become a plain click."""
     hold = KeyHold()
 
     payload = normalize_computer_use_actions(
         [
             {"name": "key_down", "args": {"key": "Control"}},
-            {"name": "click", "args": {"x": 500, "y": 500}},
+            {"name": "middle_click", "args": {"x": 500, "y": 500}},
             {"name": "key_up", "args": {"key": "Control"}},
             {"name": "click", "args": {"x": 500, "y": 500}},
         ],
@@ -286,7 +286,7 @@ def test_click_with_a_key_held_is_skipped_not_run_plain() -> None:
 
     # The batch ends at the skipped click: nothing after it runs on the unchanged screen.
     assert [a["action_type"] for a in payload["actions"]] == ["wait", "wait"]
-    assert hold.skipped[0].startswith("click with Control held")
+    assert hold.skipped[0].startswith("middle_click with Control held")
     assert hold.keys == []
 
 
@@ -294,7 +294,7 @@ def test_calls_after_a_skipped_click_do_not_run() -> None:
     payload = normalize_computer_use_actions(
         [
             {"name": "key_down", "args": {"key": "Control"}},
-            {"name": "click", "args": {"x": 500, "y": 500}},
+            {"name": "middle_click", "args": {"x": 500, "y": 500}},
             {"name": "key_up", "args": {"key": "Control"}},
             {"name": "press_key", "args": {"key": "Delete"}},
         ],
@@ -303,6 +303,210 @@ def test_calls_after_a_skipped_click_do_not_run() -> None:
     )
 
     assert all(a["action_type"] == "wait" for a in payload["actions"])
+
+
+@pytest.mark.parametrize(
+    ("call", "action_type"),
+    [
+        ({"name": "click", "args": {"x": 500, "y": 500}}, "click"),
+        ({"name": "click_at", "args": {"x": 500, "y": 500}}, "click"),
+        ({"name": "double_click", "args": {"x": 500, "y": 500}}, "double_click"),
+        ({"name": "right_click", "args": {"x": 500, "y": 500}}, "right_click"),
+        ({"name": "scroll", "args": {"x": 500, "y": 500, "direction": "down"}}, "scroll"),
+        ({"name": "drag_and_drop", "args": {"start_x": 1, "start_y": 2, "end_x": 3, "end_y": 4}}, "drag"),
+    ],
+)
+def test_a_mouse_call_with_a_modifier_held_runs_with_it_as_modifiers(call, action_type) -> None:
+    hold = KeyHold()
+    payload = normalize_computer_use_actions(
+        [{"name": "key_down", "args": {"key": "Shift"}}, call, {"name": "key_up", "args": {"key": "Shift"}}],
+        screen_width=1000,
+        screen_height=1000,
+        key_hold=hold,
+    )
+
+    assert [a["action_type"] for a in payload["actions"]] == ["wait", action_type, "wait"]
+    assert payload["actions"][1]["modifiers"] == ["Shift"]
+    assert hold.skipped == [] and hold.keys == []
+
+
+def test_a_gemini_click_without_a_key_held_has_no_modifiers() -> None:
+    payload = normalize_computer_use_actions(
+        [{"name": "click", "args": {"x": 500, "y": 500}}], screen_width=1000, screen_height=1000
+    )
+    assert "modifiers" not in payload
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        {"name": "click", "args": {"x": 5, "y": 5}},
+        {"name": "click_at", "args": {"x": 5, "y": 5}},
+        {"name": "scroll_document", "args": {"direction": "down"}},
+    ],
+)
+def test_a_gemini_mouse_call_holding_a_non_modifier_is_skipped_not_raised(call) -> None:
+    """Raising ends the run (terminal in the perceive stage); a skipped call is told to the model."""
+    hold = KeyHold()
+
+    payload = normalize_computer_use_actions(
+        [{"name": "key_down", "args": {"key": "F4"}}, call],
+        screen_width=1000,
+        screen_height=1000,
+        key_hold=hold,
+    )
+
+    assert [a["action_type"] for a in payload["actions"]] == ["wait", "wait"]
+    assert len(hold.skipped) == 1
+    assert hold.skipped[0].startswith(f"{call['name']} with F4 held (only shift, ctrl, alt")
+    assert hold.keys == []
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        {"name": "hover_at", "args": {"x": 5, "y": 5}},
+        {"name": "move", "args": {"x": 5, "y": 5}},
+        {"name": "type_text_at", "args": {"x": 5, "y": 5, "text": "hello"}},
+    ],
+)
+def test_a_hover_or_a_type_with_a_key_held_is_skipped_not_run_plain(call) -> None:
+    hold = KeyHold()
+
+    payload = normalize_computer_use_actions(
+        [{"name": "key_down", "args": {"key": "Control"}}, call],
+        screen_width=1000,
+        screen_height=1000,
+        key_hold=hold,
+    )
+
+    assert [a["action_type"] for a in payload["actions"]] == ["wait", "wait"]
+    assert hold.skipped[0].startswith(f"{call['name']} with Control held")
+    assert hold.keys == []
+
+
+@pytest.mark.parametrize(
+    ("call", "action_type"),
+    [
+        ({"name": "hover_at", "args": {"x": 5, "y": 5}}, "hover"),
+        ({"name": "move", "args": {"x": 5, "y": 5}}, "hover"),
+        ({"name": "type_text_at", "args": {"x": 5, "y": 5, "text": "hi"}}, "type"),
+    ],
+)
+def test_a_hover_or_a_type_with_no_key_held_still_runs(call, action_type) -> None:
+    hold = KeyHold()
+
+    payload = normalize_computer_use_actions([call], screen_width=1000, screen_height=1000, key_hold=hold)
+
+    assert payload["action_type"] == action_type and "modifiers" not in payload
+    assert hold.skipped == []
+
+
+def test_a_gemini_scroll_document_with_a_key_held_carries_it() -> None:
+    payload = normalize_computer_use_actions(
+        [{"name": "key_down", "args": {"key": "Control"}}, {"name": "scroll_document", "args": {"direction": "down"}}],
+        screen_width=1000,
+        screen_height=800,
+    )
+
+    scroll = payload["actions"][1]
+    assert scroll["action_type"] == "scroll" and scroll["modifiers"] == ["Control"]
+    assert scroll["scroll_amount"] < 0 and (scroll["x"], scroll["y"]) == (500, 400)
+
+
+def test_a_middle_click_with_no_key_held_is_skipped_not_run_as_a_left_click() -> None:
+    hold = KeyHold()
+
+    payload = normalize_computer_use_actions(
+        [{"name": "middle_click", "args": {"x": 500, "y": 500}}], screen_width=1000, screen_height=1000, key_hold=hold
+    )
+
+    assert payload["action_type"] == "wait"
+    assert hold.skipped and hold.skipped[0].startswith("middle_click")
+
+
+def test_the_same_key_in_two_spellings_is_held_once_and_released_by_either() -> None:
+    hold = KeyHold()
+    for key in ("Shift", "Shift_L"):
+        normalize_computer_use_actions(
+            [{"name": "key_down", "args": {"key": key}}], screen_width=1000, screen_height=1000, key_hold=hold
+        )
+    assert hold.keys == ["Shift"]
+
+    click = normalize_computer_use_actions(
+        [{"name": "click", "args": {"x": 5, "y": 5}}], screen_width=1000, screen_height=1000, key_hold=hold
+    )
+    assert click["modifiers"] == ["Shift"]  # one key, so the click's action passes the duplicate check
+    assert build_policy_decision({"action": click}).action.modifiers == ["Shift"]
+
+    normalize_computer_use_actions(
+        [{"name": "key_up", "args": {"key": "shift_right"}}], screen_width=1000, screen_height=1000, key_hold=hold
+    )
+    assert hold.keys == []
+
+
+def test_a_gemini_shift_click_is_not_merged_into_the_type_after_it() -> None:
+    payload = normalize_computer_use_actions(
+        [
+            {"name": "key_down", "args": {"key": "Shift"}},
+            {"name": "click", "args": {"x": 500, "y": 500}},
+            {"name": "key_up", "args": {"key": "Shift"}},
+            {"name": "type", "args": {"text": "hi"}},
+        ],
+        screen_width=1000,
+        screen_height=1000,
+    )
+    kinds = [a["action_type"] for a in payload["actions"]]
+    assert kinds == ["wait", "click", "wait", "type"]
+    assert "x" not in payload["actions"][3]
+
+
+def test_a_gemini_type_of_text_with_a_key_held_is_skipped_not_typed_plain() -> None:
+    hold = KeyHold()
+    payload = normalize_computer_use_actions(
+        [
+            {"name": "key_down", "args": {"key": "Shift"}},
+            {"name": "type", "args": {"text": "hello"}},
+        ],
+        screen_width=1000,
+        screen_height=1000,
+        key_hold=hold,
+    )
+    kinds = [a["action_type"] for a in payload.get("actions", [payload])]
+    assert "type" not in kinds
+    assert any("type with Shift held" in note for note in hold.skipped)
+
+
+def test_a_gemini_key_combination_joins_the_held_key() -> None:
+    payload = normalize_computer_use_actions(
+        [
+            {"name": "key_down", "args": {"key": "Control"}},
+            {"name": "key_combination", "args": {"keys": "c"}},
+        ],
+        screen_width=1000,
+        screen_height=1000,
+    )
+    assert payload["actions"][-1] == {"action_type": "hotkey", "key": "Control+c"}
+
+
+@pytest.mark.parametrize(
+    ("held", "call", "expected"),
+    [
+        ("Control", {"name": "key_combination", "args": {"keys": "control+c"}}, "control+c"),
+        ("Shift_L", {"name": "key_combination", "args": {"keys": "shift+a"}}, "shift+a"),
+        ("Control", {"name": "hotkey", "args": {"keys": ["control", "c"]}}, "control+c"),
+        ("Shift_L", {"name": "hotkey", "args": {"keys": ["shift", "a"]}}, "shift+a"),
+        ("Control", {"name": "key_combination", "args": {"keys": "Control"}}, "Control"),
+        ("Control", {"name": "key_combination", "args": {"keys": "control"}}, "control"),
+        ("Control", {"name": "press_key", "args": {"key": "control"}}, "control"),
+        ("Shift_L", {"name": "press_key", "args": {"key": "Shift"}}, "Shift"),
+    ],
+)
+def test_a_held_key_already_in_the_chord_is_not_added_twice(held, call, expected) -> None:
+    payload = normalize_computer_use_actions(
+        [{"name": "key_down", "args": {"key": held}}, call], screen_width=1000, screen_height=1000
+    )
+    assert payload["actions"][-1] == {"action_type": "hotkey", "key": expected}
 
 
 @pytest.mark.parametrize(("direction", "sign"), [("right", 1), ("left", -1)])

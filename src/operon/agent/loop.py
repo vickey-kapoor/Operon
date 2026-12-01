@@ -79,6 +79,7 @@ from operon.agent.step_context import StepContext
 from operon.agent.task_note import build_task_note
 from operon.clients.gemini import GeminiClient
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
+from operon.core.held_keys import held_key_refusal, held_keys_label
 from operon.core.logging_utils import url_origin_for_log
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, web_url_refusal
@@ -164,6 +165,18 @@ def _leaf_actions(action: AgentAction) -> list[AgentAction]:
     return [leaf for child in action.actions or [] for leaf in _leaf_actions(child)]
 
 
+def _held_in_batch(action: AgentAction) -> str:
+    """For a batch, name the keys its children hold ("batch" alone hides a shift-click); empty otherwise."""
+    if action.action_type is not ActionType.BATCH:
+        return ""
+    held = [
+        _describe_for_approval(leaf)
+        for leaf in _leaf_actions(action)
+        if leaf.modifiers
+    ]
+    return f" ({'; '.join(held)})" if held else ""
+
+
 def _describe_for_approval(action: AgentAction) -> str:
     """One line a person can approve: the action type, its target and what it types."""
     parts = [action.action_type.value]
@@ -179,6 +192,9 @@ def _describe_for_approval(action: AgentAction) -> str:
         parts.append(f"key {action.key}")
     if action.x is not None and action.y is not None and not name:
         parts.append(f"at ({action.x}, {action.y})")
+    if action.modifiers:
+        # A shift-click is not the click a person approves without it (KAN-292).
+        parts.append("holding " + held_keys_label(action.modifiers))
     return " ".join(parts)
 
 
@@ -2191,7 +2207,7 @@ class AgentLoop:
             self._pending_gate_approvals[run_id] = (fingerprint, "confidence", "", "")
             return (
                 f"Confidence {decision.confidence:.0%} is below your threshold {threshold:.0%}. "
-                f"Planned action: {action.action_type.value}. "
+                f"Planned action: {_describe_for_approval(action)}{_held_in_batch(action)}. "
                 "Click Proceed to approve or enter a correction hint."
             )
 
@@ -2243,7 +2259,7 @@ class AgentLoop:
                         else ""
                     )
                     return (
-                        f"Blocked by policy: {leaf.action_type.value} action "
+                        f"Blocked by policy: {_describe_for_approval(leaf)} "
                         f"({trust.reason}: '{trust.matched}').{secret_note} It will not run autonomously — "
                         "review and resume to override, or stop the run."
                     )
@@ -2260,7 +2276,7 @@ class AgentLoop:
                         f"(matched '{trust.matched}'). Resume to approve, or correct/stop."
                     )
                 return (
-                    f"High-risk action needs approval: {leaf.action_type.value} "
+                    f"High-risk action needs approval: {_describe_for_approval(leaf)} "
                     f"(matched '{trust.matched}'). Resume to approve, or correct/stop."
                 )
 
@@ -2311,7 +2327,11 @@ class AgentLoop:
             # Approving one batch must not approve a different one.
             # JSON keeps child boundaries unambiguous whatever text the children carry.
             return "batch" + json.dumps([self._gate_fingerprint(child) for child in action.actions or []])
-        return f"{action.action_type.value}|{self._trust_gate.describe(action)}"
+        fingerprint = f"{action.action_type.value}|{self._trust_gate.describe(action)}"
+        if action.modifiers:
+            # Held keys change what a click does (shift-click, ctrl-click): a separate approval.
+            fingerprint += "|held:" + held_keys_label(action.modifiers)
+        return fingerprint
 
     async def _gate_pause_decision(
         self, record, state, decision: PolicyDecision, *, frame: CaptureFrame | None = None
@@ -3252,6 +3272,11 @@ class AgentLoop:
             }:
                 key = f"type:{action.target_element_id}:{failure_category.value}"
                 state.target_failure_counts[key] = state.target_failure_counts.get(key, 0) + 1
+
+        # A refused held key (alt+F4 as a "held" key) is the model's mistake about the action, not
+        # an unreachable target: it must not count toward coordinate thrash (KAN-292).
+        if action.modifiers and held_key_refusal(action.modifiers, action.action_type.value.replace("_", " ")):
+            return
 
         # Track CLICK failures per coordinate pair — feeds coordinate-thrash HITL detection.
         # Visual servo failures (blank region) and target-not-found failures both count.

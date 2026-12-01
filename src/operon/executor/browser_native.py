@@ -11,7 +11,8 @@ import logging
 import os
 import subprocess
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
@@ -32,6 +33,12 @@ from operon.agent.perception.screen_diff import (
 )
 from operon.agent.perception.settle import frame_signature
 from operon.browser.keys import normalize_key
+from operon.core.held_keys import (
+    held_key_playwright,
+    held_key_refusal,
+    holding_phrase,
+    hover_refusal,
+)
 from operon.core.logging_utils import url_origin_for_log
 from operon.core.paths import browser_artifacts_dir
 from operon.core.settings import get_settings
@@ -59,6 +66,37 @@ _NO_CONSOLE = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
 def _normalize_key_playwright(key: str) -> str:
     return normalize_key(key)
+
+
+def _require_holdable(action: AgentAction) -> None:
+    """Refuse a held key that is not a modifier before the action touches the page at all."""
+    refusal = hover_refusal(action.modifiers) if action.action_type is ActionType.HOVER else None
+    refusal = refusal or held_key_refusal(action.modifiers, action.action_type.value.replace("_", " "))
+    if refusal is not None:
+        raise ValueError(refusal)
+
+
+@asynccontextmanager
+async def _keys_held(page, action: AgentAction) -> AsyncIterator[None]:
+    """Hold ``action.modifiers`` down around the block (a shift-click, KAN-292) and
+    release them in reverse order even when it raises. ``_require_holdable`` refuses a key that
+    is not a modifier first, so an unknown key fails the action instead of clicking plainly."""
+    _require_holdable(action)
+    pressed: list[str] = []
+    try:
+        for key in action.modifiers or []:
+            name = held_key_playwright(key)
+            # Recorded before the await: a stop that cancels it may still have pressed the key,
+            # and up() on a key that is not down is harmless.
+            pressed.append(name)
+            await page.keyboard.down(name)
+        yield
+    finally:
+        for name in reversed(pressed):
+            try:
+                await page.keyboard.up(name)
+            except Exception:  # noqa: BLE001 - release the rest regardless
+                logger.warning("could not release held key %r", name, exc_info=True)
 
 
 @dataclass(slots=True)
@@ -336,7 +374,8 @@ class NativeBrowserExecutor(Executor):
                 point = self._action_point(action)
                 if point is None:
                     return self._fail(action, "click requires x,y coordinates", FailureCategory.EXECUTION_TARGET_NOT_FOUND)
-                await page.mouse.click(*point)
+                async with _keys_held(page, action):
+                    await page.mouse.click(*point)
                 await self._adopt_new_tab_if_opened()
             elif at in {ActionType.DOUBLE_CLICK, ActionType.TRIPLE_CLICK, ActionType.RIGHT_CLICK}:
                 page = await self._current_page()
@@ -344,14 +383,17 @@ class NativeBrowserExecutor(Executor):
                 if point is None:
                     return self._fail(action, f"{at.value} requires x,y coordinates", FailureCategory.EXECUTION_TARGET_NOT_FOUND)
                 if at is ActionType.RIGHT_CLICK:
+                    _require_holdable(action)  # same check as _keys_held, here to refuse before the right-click starts
                     return await self._right_click(page, action, point)
                 else:
-                    await page.mouse.click(*point, click_count=2 if at is ActionType.DOUBLE_CLICK else 3)
+                    async with _keys_held(page, action):
+                        await page.mouse.click(*point, click_count=2 if at is ActionType.DOUBLE_CLICK else 3)
             elif at is ActionType.HOVER:
                 page = await self._current_page()
                 point = self._action_point(action)
                 if point is None:
                     return self._fail(action, "hover requires x,y coordinates", FailureCategory.EXECUTION_TARGET_NOT_FOUND)
+                _require_holdable(action)  # keys on a hover are refused before anything moves
                 await page.mouse.move(*point)
             elif at is ActionType.TYPE:
                 # Atomic Focus+Type (project system invariant): when coordinates
@@ -406,22 +448,30 @@ class NativeBrowserExecutor(Executor):
             elif at is ActionType.SCROLL:
                 page = await self._current_page()
                 amount = action.scroll_amount or 800
+                _require_holdable(action)  # same check as _keys_held, here to refuse before the pointer moves
                 if action.x is not None and action.y is not None:
                     # The wheel scrolls whatever is under the pointer: a dialog or side
                     # panel the model pointed at, not always the page.
                     await page.mouse.move(action.x, action.y)
-                if action.horizontal:
-                    await page.mouse.wheel(amount, 0)  # positive = right
-                else:
-                    await page.mouse.wheel(0, -amount)  # positive = up
+                async with _keys_held(page, action):
+                    if action.horizontal:
+                        await page.mouse.wheel(amount, 0)  # positive = right
+                    else:
+                        await page.mouse.wheel(0, -amount)  # positive = up
             elif at is ActionType.DRAG:
                 page = await self._current_page()
                 if None in (action.x, action.y, action.x_end, action.y_end):
                     return self._fail(action, "drag requires x,y,x_end,y_end", FailureCategory.EXECUTION_TARGET_NOT_FOUND)
+                _require_holdable(action)  # same check as _keys_held, here to refuse before the pointer moves
                 await page.mouse.move(action.x, action.y)
-                await page.mouse.down()
-                await page.mouse.move(action.x_end, action.y_end)
-                await page.mouse.up()
+                async with _keys_held(page, action):
+                    try:
+                        # down() is inside the try: a stop that cancels it after the button went
+                        # down must still release it (up() on a button that is up is harmless).
+                        await page.mouse.down()
+                        await page.mouse.move(action.x_end, action.y_end)
+                    finally:
+                        await page.mouse.up()
             elif at is ActionType.WAIT:
                 await asyncio.sleep((action.wait_ms or 1000) / 1000)
             elif at in {ActionType.STOP, ActionType.WAIT_FOR_USER}:
@@ -542,7 +592,7 @@ class NativeBrowserExecutor(Executor):
                     logger.debug("wait_for_load_state after %s did not finish: %s", at.value, exc)
             await self.settle_now(self._action_delay(at))
             after_path = await self._capture_after()
-            return self._ok(action, f"Executed {at.value}", after_path)
+            return self._ok(action, f"Executed {at.value}{holding_phrase(action.modifiers)}", after_path)
         except Exception as exc:
             return self._fail(action, redact(f"{at.value} failed: {exc}", secret_values), FailureCategory.EXECUTION_ERROR)
 
@@ -559,7 +609,8 @@ class NativeBrowserExecutor(Executor):
         await page.mouse.move(*point)
         await asyncio.sleep(0.15)
         before = await page.screenshot(type="png")
-        await page.mouse.click(*point, button="right")
+        async with _keys_held(page, action):
+            await page.mouse.click(*point, button="right")
         await asyncio.sleep(self._action_delay(ActionType.RIGHT_CLICK))
         after = await page.screenshot(type="png")
         if not _screens_differ(before, after):
@@ -570,7 +621,7 @@ class NativeBrowserExecutor(Executor):
                 FailureCategory.CLICK_NO_EFFECT,
             )
         after_path = await self._capture_after()
-        return self._ok(action, "Executed right_click", after_path)
+        return self._ok(action, f"Executed right_click{holding_phrase(action.modifiers)}", after_path)
 
     def _action_delay(self, action_type: ActionType) -> float:
         """Return the post-action settle delay appropriate for each action type."""

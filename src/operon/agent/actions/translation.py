@@ -5,6 +5,7 @@ from typing import Any
 
 from operon.agent import tools as _tools
 from operon.agent.backends.base import BackendCompatibilityError
+from operon.core.held_keys import held_key_duplicate, held_key_refusal, same_held_key
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
 
 
@@ -33,12 +34,16 @@ def _scroll_payload(direction: str, magnitude: int, x: int, y: int) -> dict[str,
 
 
 # Mouse calls whose meaning changes with a key held (Control-click, Shift-click,
-# Control-scroll). The executors have no held-modifier mouse action, so with a key
-# held these are skipped and reported back to the model, never run as plain clicks.
+# Control-scroll). With a key held they run with it as ``modifiers`` (KAN-292). A call the
+# executors cannot hold a key for is skipped and reported back to the model, never run without
+# the key: ``middle_click`` (no middle button, held or not), ``hover_at`` / ``move`` (a key
+# held over a hover is released before the screen is read) and ``type_text_at`` (its focus
+# click and typing are plain). A held key that is no modifier (alt+F4) is reported the same way.
 _MODIFIED_MOUSE_CALLS = frozenset({
-    "click_at", "scroll_at", "drag_and_drop", "click", "middle_click", "double_click",
-    "triple_click", "right_click", "scroll",
+    "click_at", "scroll_at", "drag_and_drop", "click", "double_click",
+    "triple_click", "right_click", "scroll", "scroll_document",
 })
+_SKIPPED_WITH_HELD_KEY = frozenset({"middle_click", "hover_at", "move", "type_text_at"})
 
 
 @dataclass
@@ -46,14 +51,25 @@ class KeyHold:
     """Keys the model is holding down with Gemini 3.x's ``key_down`` / ``key_up``.
 
     ``keys`` join the next key press, so ``key_down Control``, ``press_key a``,
-    ``key_up Control`` is Control+a. ``skipped`` names mouse calls that were not run
-    because a key was held (see ``_MODIFIED_MOUSE_CALLS``)."""
+    ``key_up Control`` is Control+a. ``skipped`` names the calls that were not run, and why
+    (see ``_SKIPPED_WITH_HELD_KEY``); the backend reports them to the model."""
 
     keys: list[str] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
 
     def copy(self) -> KeyHold:
         return KeyHold(keys=list(self.keys))
+
+    def skip(self, what: str) -> dict[str, Any]:
+        """Record a call that is not run and return the action that stands in for it."""
+        self.skipped.append(what)
+        return {"action_type": "wait", "wait_ms": 100}
+
+
+def _chord(held: list[str], parts: list[str]) -> str:
+    """Held keys plus the pressed ones as one hotkey; a held key already pressed is not doubled."""
+    extra = [k for k in held if not any(same_held_key(k, p) for p in parts)]
+    return "+".join([*extra, *parts])
 
 
 def normalize_computer_use_function_call(
@@ -83,8 +99,19 @@ def normalize_computer_use_function_call(
         }
 
     if held and name in _MODIFIED_MOUSE_CALLS:
-        hold.skipped.append(f"{name} with {'+'.join(held)} held")
-        return {"action_type": "wait", "wait_ms": 100}
+        refusal = held_key_refusal(held, "mouse action")
+        if refusal is not None:
+            # Raised, this would end the run: report it to the model like any call that cannot run.
+            return hold.skip(f"{name} with {'+'.join(held)} held ({refusal})")
+        payload = normalize_computer_use_function_call(
+            function_call, screen_width=screen_width, screen_height=screen_height, key_hold=KeyHold()
+        )
+        return {**payload, "modifiers": list(held)}
+    if held and name in _SKIPPED_WITH_HELD_KEY:
+        return hold.skip(f"{name} with {'+'.join(held)} held")
+    if name == "middle_click":
+        # The executors have no middle button: a left click would do something else.
+        return hold.skip("middle_click (there is no middle button here)")
     if name == "open_web_browser":
         return {"action_type": "launch_app", "text": "browser"}
     if name == "wait_5_seconds":
@@ -121,7 +148,9 @@ def normalize_computer_use_function_call(
     if name == "key_combination":
         keys = str(args["keys"]).strip()
         if "+" in keys:
-            return {"action_type": "hotkey", "key": keys}
+            return {"action_type": "hotkey", "key": _chord(held, keys.split("+"))}
+        if held:
+            return {"action_type": "hotkey", "key": _chord(held, [keys])}
         return {"action_type": "press_key", "key": keys}
     if name == "scroll_document":
         direction = str(args["direction"]).lower()
@@ -144,8 +173,8 @@ def normalize_computer_use_function_call(
         }
     # Action set of the Gemini 3.x models' built-in computer_use tool. Every call
     # carries an ``intent`` argument, which is the model's reasoning, not a target.
-    if name in {"click", "middle_click", "double_click", "triple_click", "right_click", "move"}:
-        action_type = {"click": "click", "middle_click": "click", "move": "hover"}.get(name, name)
+    if name in {"click", "double_click", "triple_click", "right_click", "move"}:
+        action_type = {"click": "click", "move": "hover"}.get(name, name)
         return {
             "action_type": action_type,
             "x": _scale_grid_coord(args["x"], screen_width),
@@ -155,7 +184,10 @@ def normalize_computer_use_function_call(
         text = args["text"]
         if held and isinstance(text, str) and len(text) == 1:
             # A single character typed with a modifier held is a shortcut (Control + a).
-            return {"action_type": "hotkey", "key": "+".join([*held, text])}
+            return {"action_type": "hotkey", "key": _chord(held, [text])}
+        if held and isinstance(text, str) and len(text) > 1:
+            # Typing runs without the key down, so it would silently drop the held key.
+            return hold.skip(f"type with {'+'.join(held)} held")
         return {
             "action_type": "type",
             "text": args["text"],
@@ -164,21 +196,21 @@ def normalize_computer_use_function_call(
         }
     if name in {"key_down", "key_up"}:
         key = str(args["key"])
-        if name == "key_down" and key not in held:
-            held.append(key)
-        elif name == "key_up" and key in held:
-            held.remove(key)
+        if name == "key_down" and not any(same_held_key(key, other) for other in held):
+            held.append(key)  # shift and Shift_L are one key: held once
+        elif name == "key_up":
+            held[:] = [other for other in held if not same_held_key(key, other)]
         # Nothing to run yet: the held key joins the next key press.
         return {"action_type": "wait", "wait_ms": 100}
     if name == "press_key":
         key = str(args["key"])
         if held:
-            return {"action_type": "hotkey", "key": "+".join([*held, key])}
+            return {"action_type": "hotkey", "key": _chord(held, [key])}
         return {"action_type": "press_key", "key": key}
     if name == "hotkey":
         keys = args["keys"]
         keys = [str(k) for k in keys] if isinstance(keys, list) else str(keys).split("+")
-        return {"action_type": "hotkey", "key": "+".join([*[k for k in held if k not in keys], *keys])}
+        return {"action_type": "hotkey", "key": _chord(held, keys)}
     if name == "wait":
         return {"action_type": "wait", "wait_ms": int(float(args.get("seconds", 1)) * 1000)}
     if name == "launch_app":
@@ -248,6 +280,7 @@ def normalize_computer_use_actions(
             and "x" not in action
             and previous is not None
             and previous["action_type"] == "click"
+            and "modifiers" not in previous
         ):
             # Gemini 3.x's ``type`` has no target: focus and type in one atomic TYPE
             # at the click's point rather than a CLICK then a TYPE.
@@ -312,13 +345,36 @@ def _claude_key(text: str) -> dict[str, Any]:
     }
 
 
+def _claude_modifiers(text: Any) -> list[str] | None:
+    """Keys a click, scroll, drag or hover call's ``text`` holds down (``"shift"``,
+    ``"ctrl+shift"``), in the executor's names, or None when it holds none (no ``text``, or a
+    blank one). Odd names pass through: the executor fails the action for a key it cannot
+    press (KAN-292), and the model reads that as the tool's error. A ``text`` that cannot be
+    read as keys (not a string, an empty part as in ``"ctrl++"`` or ``"shift+"``, or one key
+    twice) is passed on whole as one key name, so the executor refuses it the same way: raising
+    here would end the run, and dropping it would run a plain click where a held one was asked."""
+    if text is None:
+        return None
+    if not isinstance(text, str):
+        return [repr(text)]
+    if not text.strip():
+        return None
+    parts = [part.strip() for part in text.split("+")]
+    if not all(parts) or held_key_duplicate(parts) is not None:
+        return [text.strip()]
+    return [_CLAUDE_KEY_NAMES.get(part.lower(), part) for part in parts]
+
+
 def key_action(text: str) -> dict[str, Any]:
     """Action payload for a key or chord such as ``Return``, ``ctrl+s`` or ``Page_Down``
     (xdotool-style names map to the executor's)."""
     return _claude_key(text)
 
 
-# Every call name ``normalize_claude_computer_calls`` translates.
+# Every call name ``normalize_claude_computer_calls`` translates. The click calls,
+# ``left_click_drag`` and ``scroll`` may carry ``text`` naming keys to hold during the action; it becomes
+# ``modifiers`` on the payload (KAN-292). On ``mouse_move`` it becomes ``modifiers`` too, and the
+# executor fails the step: a key held over a hover is released before the screen is read.
 CLAUDE_COMPUTER_CALLS = frozenset({
     "screenshot", "left_click", "double_click", "triple_click", "right_click", "mouse_move",
     "left_click_drag", "type", "key", "scroll", "wait", "navigate", "launch_app",
@@ -388,14 +444,25 @@ def translate_claude_computer_calls(
         if name in {"left_click", "double_click", "triple_click", "right_click"}:
             x, y = point(args["coordinate"]) if args.get("coordinate") else centre()
             action_type = {"left_click": "click"}.get(name, name)
-            actions.append({"action_type": action_type, "x": x, "y": y})
+            clicked: dict[str, Any] = {"action_type": action_type, "x": x, "y": y}
+            if (held := _claude_modifiers(args.get("text"))) is not None:
+                clicked["modifiers"] = held
+            actions.append(clicked)
         elif name == "mouse_move":
             x, y = point(args["coordinate"])
-            actions.append({"action_type": "hover", "x": x, "y": y})
+            hovered: dict[str, Any] = {"action_type": "hover", "x": x, "y": y}
+            if (held := _claude_modifiers(args.get("text"))) is not None:
+                # Keys held over a hover would be released before the screen is read, so the
+                # executor refuses the step and Claude gets the tool error; never run it plain.
+                hovered["modifiers"] = held
+            actions.append(hovered)
         elif name == "left_click_drag":
             x, y = point(args["start_coordinate"])
             x_end, y_end = point(args["coordinate"])
-            actions.append({"action_type": "drag", "x": x, "y": y, "x_end": x_end, "y_end": y_end})
+            dragged: dict[str, Any] = {"action_type": "drag", "x": x, "y": y, "x_end": x_end, "y_end": y_end}
+            if (held := _claude_modifiers(args.get("text"))) is not None:
+                dragged["modifiers"] = held
+            actions.append(dragged)
         elif name == "type":
             typed: dict[str, Any] = {
                 "action_type": "type",
@@ -407,7 +474,9 @@ def translate_claude_computer_calls(
             # A triple-click is left as its own action: typing without coordinates
             # replaces exactly the line or paragraph it selected. Merging it into a
             # clearing TYPE would click once and Ctrl+A, wiping the whole field.
-            if previous is not None and previous["action_type"] == "click":
+            # A click with keys held (a shift-click) is its own action too: a TYPE's
+            # focus click is always plain.
+            if previous is not None and previous["action_type"] == "click" and "modifiers" not in previous:
                 # Focus and type in one atomic TYPE rather than a CLICK then a TYPE.
                 actions.pop()
                 typed.update(x=previous["x"], y=previous["y"])
@@ -419,7 +488,10 @@ def translate_claude_computer_calls(
             x, y = point(args["coordinate"]) if args.get("coordinate") else centre()
             direction = str(args.get("scroll_direction", "down")).lower()
             magnitude = max(1, int(args.get("scroll_amount", 3) or 3)) * scroll_step
-            actions.append(_scroll_payload(direction, magnitude, x, y))
+            scrolled = _scroll_payload(direction, magnitude, x, y)
+            if (held := _claude_modifiers(args.get("text"))) is not None:
+                scrolled["modifiers"] = held
+            actions.append(scrolled)
         elif name == "wait":
             seconds = min(float(args.get("duration", 1) or 1), 30.0)
             actions.append({"action_type": "wait", "wait_ms": int(seconds * 1000)})
@@ -450,6 +522,7 @@ def translate_computer_use_action(action_payload: dict[str, Any]) -> AgentAction
             action_type=ActionType.CLICK,
             x=action_payload["x"],
             y=action_payload["y"],
+            modifiers=action_payload.get("modifiers"),
         )
 
     if action_type == "right_click":
@@ -457,6 +530,7 @@ def translate_computer_use_action(action_payload: dict[str, Any]) -> AgentAction
             action_type=ActionType.RIGHT_CLICK,
             x=action_payload["x"],
             y=action_payload["y"],
+            modifiers=action_payload.get("modifiers"),
         )
 
     if action_type == "double_click":
@@ -464,6 +538,7 @@ def translate_computer_use_action(action_payload: dict[str, Any]) -> AgentAction
             action_type=ActionType.DOUBLE_CLICK,
             x=action_payload["x"],
             y=action_payload["y"],
+            modifiers=action_payload.get("modifiers"),
         )
 
     if action_type == "triple_click":
@@ -471,6 +546,7 @@ def translate_computer_use_action(action_payload: dict[str, Any]) -> AgentAction
             action_type=ActionType.TRIPLE_CLICK,
             x=action_payload["x"],
             y=action_payload["y"],
+            modifiers=action_payload.get("modifiers"),
         )
 
     if action_type == "type":
@@ -509,6 +585,7 @@ def translate_computer_use_action(action_payload: dict[str, Any]) -> AgentAction
             y=action_payload["y"],
             scroll_amount=action_payload["scroll_amount"],
             horizontal=action_payload.get("horizontal"),
+            modifiers=action_payload.get("modifiers"),
         )
 
     if action_type == "drag":
@@ -518,6 +595,7 @@ def translate_computer_use_action(action_payload: dict[str, Any]) -> AgentAction
             y=action_payload["y"],
             x_end=action_payload["x_end"],
             y_end=action_payload["y_end"],
+            modifiers=action_payload.get("modifiers"),
         )
 
     if action_type == "wait":
@@ -531,6 +609,7 @@ def translate_computer_use_action(action_payload: dict[str, Any]) -> AgentAction
             action_type=ActionType.HOVER,
             x=action_payload["x"],
             y=action_payload["y"],
+            modifiers=action_payload.get("modifiers"),
         )
 
     if action_type == "launch_app":

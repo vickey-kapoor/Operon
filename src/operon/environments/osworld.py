@@ -22,6 +22,12 @@ from uuid import uuid4
 import httpx
 from PIL import Image
 
+from operon.core.held_keys import (
+    held_key_pyautogui,
+    held_key_refusal,
+    holding_phrase,
+    hover_refusal,
+)
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.settings import get_settings
 from operon.core.vault import SecretError, redact, resolve_text, secret_endpoint_ok
@@ -86,8 +92,48 @@ def _operon_type(text):
 """
 
 
+_HOLDABLE = ("shift", "ctrl", "alt", "win")
+
+
+def _hold_keys(keys: list[str], body: str) -> str:
+    """``body`` with ``keys`` held down, released in reverse order even when it raises
+    (a shift-click, KAN-292). ``held_key_pyautogui`` raises for anything but a modifier, and the
+    snippet checks its names against the fixed tuple of the four it may press, so a key that is
+    not a modifier fails the step on the VM instead of clicking plainly (or pressing alt+F4)."""
+    names = [held_key_pyautogui(k) for k in keys]
+    lines = [f"for _k in {names!r}:",
+             f"    if _k not in {_HOLDABLE!r}: raise SystemExit('cannot hold key ' + repr(_k))"]
+    lines.append("_held = []")
+    lines.append("try:")
+    for k in names:
+        # Recorded before the press: a key-up on a key that is not down is harmless.
+        lines.append(f"    _held.append({k!r}); pyautogui.keyDown({k!r})")
+    lines += ["    " + line for line in body.splitlines()]
+    lines.append("finally:")
+    lines += [
+        "    if 'ctrl' not in _held and ('win' in _held or 'alt' in _held):",
+        "        try:",
+        "            try: pyautogui.keyDown('ctrl')",
+        "            finally:",  # the tap's own release: a key that went down is let go
+        "                try: pyautogui.keyUp('ctrl')",
+        "                except Exception: pass",
+        "        except Exception: pass",
+        "    for _k in reversed(_held):",
+        "        try: pyautogui.keyUp(_k)",
+        "        except Exception: pass",
+    ]
+    return "\n".join(lines)
+
+
 def pyautogui_snippet(action: AgentAction) -> str | None:
     """The pyautogui statements for one action, or None when it needs no input."""
+    snippet = _plain_snippet(action)
+    if snippet is not None and action.modifiers:
+        return _hold_keys(action.modifiers, snippet)
+    return snippet
+
+
+def _plain_snippet(action: AgentAction) -> str | None:
     t = action.action_type
     x, y = action.x, action.y
     pos = f"{int(x)}, {int(y)}" if x is not None and y is not None else ""
@@ -272,6 +318,10 @@ class OSWorldExecutor:
                     return _failed(action, f"launch_app: '{action.text}' is not a catalog application"), False
                 await self._shell(["bash", "-c", f"DISPLAY=:0 nohup {command} >/dev/null 2>&1 &"])
                 return ExecutedAction(action=action, success=True, detail=f"Launched {action.text}"), True
+            not_modifier = hover_refusal(action.modifiers) if t is ActionType.HOVER else None
+            not_modifier = not_modifier or held_key_refusal(action.modifiers, t.value.replace("_", " "))
+            if not_modifier is not None:
+                return _failed(action, not_modifier), False
             if t in _SERVO_ACTIONS and action.x is not None and action.y is not None and not action.is_input_zone:
                 blank = await self._blank_target(action)
                 if blank is not None:
@@ -297,7 +347,7 @@ class OSWorldExecutor:
             reply = await self._shell(["python3", "-c", script])
             if reply.get("status") == "error" or reply.get("returncode", 0) not in (0, None):
                 return _failed(action, redact(f"VM refused {t.value}: {json.dumps(reply)[:300]}", secret_values)), False
-            return ExecutedAction(action=action, success=True, detail=f"Executed {t.value} on the OSWorld VM"), True
+            return ExecutedAction(action=action, success=True, detail=f"Executed {t.value}{holding_phrase(action.modifiers)} on the OSWorld VM"), True
         except httpx.HTTPError as exc:
             return _failed(action, f"OSWorld VM unreachable: {exc}"), False
 

@@ -53,6 +53,7 @@ _AFTER_SHOT_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
 # KAN-294: after a launch, poll the screen this often, for at most this long, for it to change.
 _LAUNCH_WAIT_S = 10.0
 _LAUNCH_POLL_S = 0.5
+_LAUNCH_BEFORE_S = 5.0  # the grab before a launch gets at most this long; none means no wait
 _SERVO_RADIUS = 50
 _SERVO_THRESHOLD = 20.0  # DesktopExecutor._SERVO_THRESHOLD_DEFAULT: the uncalibrated visual-servo variance gate
 # A blank square counts as the same blank when no colour channel's mean moved more than this (0-255).
@@ -281,7 +282,10 @@ class OSWorldExecutor:
             # The VM replies before the app has finished reacting (a dialog still closing, an app
             # still opening), so let it settle before the loop's next screenshot. Once per action,
             # once per batch; also after a batch that failed part-way, since its earlier input ran.
-            await settle_after_action(self._grab_signature, self._post_action_wait_s)
+            if get_settings().settle_detect:
+                await settle_after_action(self._grab_signature, self._post_action_wait_s)
+            else:  # change notes (OPERON_CHANGE_NOTE) are not made here, so only settle detect switches it
+                await asyncio.sleep(self._post_action_wait_s)
         if did_input:
             # The loop moves this file to the step's after.png. A failed capture never fails the action.
             after = await self._capture_after()
@@ -370,7 +374,10 @@ class OSWorldExecutor:
                 command = launch_targets().get((action.text or "").strip().lower())
                 if command is None:
                     return _failed(action, f"launch_app: '{action.text}' is not a catalog application"), False
-                before = await self._grab_signature()
+                try:
+                    before = await asyncio.wait_for(self._grab_signature(), timeout=_LAUNCH_BEFORE_S)
+                except asyncio.TimeoutError:
+                    before = None
                 await self._shell(["bash", "-c", f"DISPLAY=:0 nohup {command} >/dev/null 2>&1 &"])
                 seen = await self._wait_for_screen_change(before)
                 note = "" if seen else f" (no screen change seen within {_LAUNCH_WAIT_S:g} s)"

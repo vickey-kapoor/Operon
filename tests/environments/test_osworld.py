@@ -872,8 +872,8 @@ def test_launch_waits_until_the_screen_changes(tmp_path, monkeypatch, sleeps):
 
 def test_launch_stops_at_the_limit_when_the_screen_never_changes(tmp_path, monkeypatch, sleeps):
     monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
-    monkeypatch.setattr(osworld_env, "_LAUNCH_WAIT_S", 1.0)
-    monkeypatch.setattr(osworld_env, "_LAUNCH_POLL_S", 0.25)
+    monkeypatch.setattr(osworld_env, "_LAUNCH_WAIT_S", 1.0, raising=False)
+    monkeypatch.setattr(osworld_env, "_LAUNCH_POLL_S", 0.25, raising=False)
     handler, _ = _frames_handler([_png()])
     result = asyncio.run(_wait_executor(handler, tmp_path, 1.5).execute(_LAUNCH))
     assert result.success and "no screen change seen within 1 s" in result.detail
@@ -884,8 +884,8 @@ def test_launch_wait_is_bounded_when_the_screenshot_endpoint_hangs(tmp_path, mon
     import time
 
     monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
-    monkeypatch.setattr(osworld_env, "_LAUNCH_WAIT_S", 0.3)
-    monkeypatch.setattr(osworld_env, "_LAUNCH_POLL_S", 0.05)
+    monkeypatch.setattr(osworld_env, "_LAUNCH_WAIT_S", 0.3, raising=False)
+    monkeypatch.setattr(osworld_env, "_LAUNCH_POLL_S", 0.05, raising=False)
     frame = _png()
     gets = []
 
@@ -901,8 +901,39 @@ def test_launch_wait_is_bounded_when_the_screenshot_endpoint_hangs(tmp_path, mon
     executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=Slow(), post_action_wait_s=0)
     start = time.monotonic()
     result = asyncio.run(executor._execute_one(_LAUNCH))[0]
+    # measured 0.32-0.33 s locally, 2026-12-01 (limit 0.3 s); 1.5 s is several times that
     assert time.monotonic() - start < 1.5
     assert result.success and "no screen change" in result.detail
+
+
+def test_launch_before_grab_is_bounded_too(tmp_path, monkeypatch):
+    import time
+
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
+    monkeypatch.setattr(osworld_env, "_LAUNCH_BEFORE_S", 0.2, raising=False)
+    sent = []
+
+    class Hang(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            if request.method == "GET":
+                await asyncio.sleep(3)
+                return httpx.Response(200, content=_png())
+            sent.append(1)
+            return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=Hang(), post_action_wait_s=0)
+    start = time.monotonic()
+    result = asyncio.run(executor._execute_one(_LAUNCH))[0]
+    # measured 0.20 s locally, 2026-12-01 (limit 0.2 s); 1.5 s is several times that
+    assert time.monotonic() - start < 1.5
+    assert result.success and sent == [1]
+
+
+def test_change_note_alone_keeps_the_fixed_post_action_sleep(tmp_path, monkeypatch, sleeps):
+    monkeypatch.setenv("OPERON_CHANGE_NOTE", "true")
+    monkeypatch.setenv("OPERON_SETTLE_DETECT", "false")
+    asyncio.run(_wait_executor(_ok_handler, tmp_path, 2.0).execute(_INPUT_ACTIONS[0]))
+    assert sleeps == [2.0]
 
 
 def test_launch_skips_the_wait_when_the_before_screenshot_fails(tmp_path, monkeypatch, sleeps):

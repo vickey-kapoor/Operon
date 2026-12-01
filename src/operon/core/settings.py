@@ -187,7 +187,8 @@ class Settings(BaseModel):
     # "" : no OSWorld VM (KAN-169). Otherwise its server URL, e.g. http://127.0.0.1:5000.
     osworld_url: str = _env_field("OPERON_OSWORLD_URL", "")
     # Seconds the OSWorld executor waits after each input action or app launch, before the next screenshot
-    # (0 = off; default 2 like OSWorld's own runner; with OPERON_SETTLE_DETECT on it ends early once the screen is still).
+    # (0 = off; default 2 like OSWorld's own runner; with OPERON_SETTLE_DETECT on it ends early once the screen is still,
+    # which can be ~0.15 s while an app is busy without drawing; a launch with no visible change waits the full 10 s).
     osworld_post_action_wait_s: float = _env_field("OPERON_OSWORLD_POST_ACTION_WAIT_S", 2.0)
     browser_width: int = _env_field("BROWSER_WIDTH", 1920)
     browser_height: int = _env_field("BROWSER_HEIGHT", 1080)

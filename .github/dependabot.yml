@@ -1,4 +1,4 @@
-# Actions are pinned to commit SHAs and Python packages to uv.lock; this keeps both current.
+# Actions are pinned to commit SHAs, Python packages to uv.lock and the dashboard to package-lock.json; this keeps them current.
 version: 2
 updates:
   # All actions in one grouped PR a month: CodeQL's init and analyze steps must move together

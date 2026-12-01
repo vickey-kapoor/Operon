@@ -15,6 +15,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
+import time
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -22,6 +24,12 @@ from uuid import uuid4
 import httpx
 from PIL import Image
 
+from operon.agent.perception.settle import (
+    QUIET_THRESHOLD,
+    change_ratio,
+    frame_signature,
+    settle_after_action,
+)
 from operon.core.held_keys import (
     held_key_pyautogui,
     held_key_refusal,
@@ -42,6 +50,10 @@ logger = logging.getLogger(__name__)
 _TIMEOUT = httpx.Timeout(120.0, connect=10.0)
 # The after-action screenshot is a best-effort record: a stuck VM must not hold the action this long.
 _AFTER_SHOT_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
+# KAN-294: after a launch, poll the screen this often, for at most this long, for it to change.
+_LAUNCH_WAIT_S = 10.0
+_LAUNCH_POLL_S = 0.5
+_LAUNCH_BEFORE_S = 5.0  # the grab before a launch gets at most this long; none means no wait
 _SERVO_RADIUS = 50
 _SERVO_THRESHOLD = 20.0  # DesktopExecutor._SERVO_THRESHOLD_DEFAULT: the uncalibrated visual-servo variance gate
 # A blank square counts as the same blank when no colour channel's mean moved more than this (0-255).
@@ -215,6 +227,20 @@ class OSWorldProvider(EnvironmentProvider):
         return OSWorldExecutor(self.url)
 
 
+class _StoppedBeforeLaunch(Exception):
+    """A batch's stop check blocked a launch after the launch's own screenshot; the batch loop reports it."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _batch_stopped(batch: AgentAction, child: AgentAction, index: int, reason: str) -> ExecutedAction:
+    return ExecutedAction(
+        action=batch, success=False, detail=f"Batch stopped before {child.action_type.value}: {reason}",
+        failure_category=FailureCategory.EXECUTION_ERROR, batch_failed_index=index)
+
+
 class OSWorldExecutor:
     """The executor surface the loop uses, over an OSWorld VM's HTTP server."""
 
@@ -270,13 +296,46 @@ class OSWorldExecutor:
             # The VM replies before the app has finished reacting (a dialog still closing, an app
             # still opening), so let it settle before the loop's next screenshot. Once per action,
             # once per batch; also after a batch that failed part-way, since its earlier input ran.
-            await asyncio.sleep(self._post_action_wait_s)
+            if get_settings().settle_detect:
+                await settle_after_action(self._grab_signature, self._post_action_wait_s)
+            else:  # change notes (OPERON_CHANGE_NOTE) are not made here, so only settle detect switches it
+                await asyncio.sleep(self._post_action_wait_s)
         if did_input:
             # The loop moves this file to the step's after.png. A failed capture never fails the action.
             after = await self._capture_after()
             if after is not None:
                 result = result.model_copy(update={"artifact_path": after})
         return result
+
+    async def _grab_signature(self) -> bytes | None:
+        """A screen signature for settle detection and the launch wait; None on any error (never raises)."""
+        try:
+            response = await self._http().get("/screenshot", timeout=_AFTER_SHOT_TIMEOUT)
+            response.raise_for_status()
+            return frame_signature(response.content)
+        except Exception:  # noqa: BLE001 - a lost grab only ends the wait early
+            logger.debug("OSWorld signature grab skipped", exc_info=True)
+            return None
+
+    async def _wait_for_screen_change(self, before: bytes | None) -> bool:
+        """After a launch: poll the screen until it differs from ``before`` or the limit passes.
+        True if a change was seen (or no wait was possible), False if the limit ran out."""
+        if before is None:
+            logger.debug("OSWorld launch wait skipped: the before screenshot failed")
+            return True
+        deadline = time.monotonic() + _LAUNCH_WAIT_S
+        for _ in range(math.ceil(_LAUNCH_WAIT_S / _LAUNCH_POLL_S)):
+            await asyncio.sleep(_LAUNCH_POLL_S)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:  # a slow screenshot endpoint must not stretch the wait past its limit
+                now = await asyncio.wait_for(self._grab_signature(), timeout=remaining)
+            except asyncio.TimeoutError:
+                break
+            if now is not None and change_ratio(before, now) > QUIET_THRESHOLD:
+                return True
+        return False
 
     async def _capture_after(self) -> str | None:
         try:
@@ -289,7 +348,7 @@ class OSWorldExecutor:
             logger.debug("OSWorld after screenshot skipped", exc_info=True)
             return None
 
-    async def _execute_one(self, action: AgentAction) -> tuple[ExecutedAction, bool]:
+    async def _execute_one(self, action: AgentAction, *, in_batch: bool = False) -> tuple[ExecutedAction, bool]:
         """Run one action; the flag says whether it sent input to the VM (so a post-action wait applies).
         A failed single action sent no input; a part-failed batch reports its earlier children's input."""
         if action.action_type is ActionType.BATCH:
@@ -300,11 +359,11 @@ class OSWorldExecutor:
                 if index > 0 and check is not None:
                     blocked = await check(child)
                     if blocked is not None:
-                        return ExecutedAction(
-                            action=action, success=False,
-                            detail=f"Batch stopped before {child.action_type.value}: {blocked}",
-                            failure_category=FailureCategory.EXECUTION_ERROR, batch_failed_index=index), any_input
-                result, child_input = await self._execute_one(child)
+                        return _batch_stopped(action, child, index, blocked), any_input
+                try:
+                    result, child_input = await self._execute_one(child, in_batch=in_batch or index > 0)
+                except _StoppedBeforeLaunch as stop:  # a stop seen after the launch's own screenshot
+                    return _batch_stopped(action, child, index, stop.reason), any_input
                 any_input = any_input or child_input
                 detail.append(f"{child.action_type.value}:{'ok' if result.success else 'failed'}")
                 if not result.success:
@@ -329,8 +388,28 @@ class OSWorldExecutor:
                 command = launch_targets().get((action.text or "").strip().lower())
                 if command is None:
                     return _failed(action, f"launch_app: '{action.text}' is not a catalog application"), False
+                # KAN-294: wait for the launch only when the post-action wait is on (0 turns it all off).
+                waiting = self._post_action_wait_s > 0
+                before = None
+                if waiting and not in_batch:
+                    # What the model saw: no extra await before the launch. Without it, skip the wait.
+                    waiting = self._seen_png is not None
+                    before = frame_signature(self._seen_png) if self._seen_png is not None else None
+                elif waiting:  # in a batch earlier children changed the screen, so look fresh
+                    try:
+                        before = await asyncio.wait_for(self._grab_signature(), timeout=_LAUNCH_BEFORE_S)
+                    except asyncio.TimeoutError:
+                        before = None
+                    # KAN-207: the fresh grab above is an await after the batch's stop check, so check again
+                    # before launching. A launch with no fresh grab has no such await and needs no recheck.
+                    recheck = self.batch_child_check
+                    blocked = await recheck(action) if recheck is not None else None
+                    if blocked is not None:
+                        raise _StoppedBeforeLaunch(blocked)
                 await self._shell(["bash", "-c", f"DISPLAY=:0 nohup {command} >/dev/null 2>&1 &"])
-                return ExecutedAction(action=action, success=True, detail=f"Launched {action.text}"), True
+                seen = await self._wait_for_screen_change(before) if waiting else True
+                note = "" if seen else f" (no screen change seen within {_LAUNCH_WAIT_S:g} s)"
+                return ExecutedAction(action=action, success=True, detail=f"Launched {action.text}{note}"), True
             not_modifier = hover_refusal(action.modifiers) if t is ActionType.HOVER else None
             not_modifier = not_modifier or held_key_refusal(action.modifiers, t.value.replace("_", " "))
             if not_modifier is not None:

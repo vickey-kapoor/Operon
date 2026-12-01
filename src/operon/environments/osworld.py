@@ -44,6 +44,11 @@ _TIMEOUT = httpx.Timeout(120.0, connect=10.0)
 _AFTER_SHOT_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
 _SERVO_RADIUS = 50
 _SERVO_THRESHOLD = 20.0  # DesktopExecutor._SERVO_THRESHOLD_DEFAULT: the uncalibrated visual-servo variance gate
+# A blank square counts as the same blank when no colour channel's mean moved more than this (0-255).
+# OSWorld screenshots are lossless PNGs of the same framebuffer, so an unchanged square has exactly the
+# same mean; a caret or anti-aliased text already counts as content through the variance gate. Light
+# theme backgrounds sit close to white (Yaru's #fafafa is 5 away, Adwaita's #f6f5f4 is 9), so keep it tight.
+_SERVO_SAME_COLOUR = 2.0
 _KEY_ALIASES = {
     "control": "ctrl", "return": "enter", "esc": "esc", "escape": "esc", "page_down": "pagedown",
     "page_up": "pageup", "pgdn": "pagedown", "pgup": "pageup", "del": "delete", "super": "win",
@@ -223,6 +228,8 @@ class OSWorldExecutor:
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
         self.batch_child_check = None
+        # The screenshot the model last saw (KAN-293): the servo compares the target square with it.
+        self._seen_png: bytes | None = None
         self._post_action_wait_s = (get_settings().osworld_post_action_wait_s
                                     if post_action_wait_s is None else max(0.0, post_action_wait_s))
 
@@ -238,18 +245,24 @@ class OSWorldExecutor:
         return response.json()
 
     async def capture(self) -> CaptureFrame:
+        frame, png = await self._grab()
+        self._seen_png = png  # the step's screenshot, the one the model decides on
+        return frame
+
+    async def peek_frame(self) -> CaptureFrame | None:
+        """The fresh look's extra screenshot (KAN-267): one GET /screenshot, which OSWorld
+        answers with no side effects. It is not what the model saw, so the servo keeps the step's."""
+        frame, _ = await self._grab()
+        return frame
+
+    async def _grab(self) -> tuple[CaptureFrame, bytes]:
         response = await self._http().get("/screenshot")
         response.raise_for_status()
         path = self._dir / f"osworld_{uuid4().hex[:8]}.png"
         path.write_bytes(response.content)
         with Image.open(path) as image:
             width, height = image.size
-        return CaptureFrame(artifact_path=str(path), width=width, height=height)
-
-    async def peek_frame(self) -> CaptureFrame | None:
-        """The fresh look's extra screenshot (KAN-267): one GET /screenshot, which OSWorld
-        answers with no side effects, so it is the same as capture()."""
-        return await self.capture()
+        return CaptureFrame(artifact_path=str(path), width=width, height=height), response.content
 
     async def execute(self, action: AgentAction) -> ExecutedAction:
         result, did_input = await self._execute_one(action)
@@ -353,15 +366,33 @@ class OSWorldExecutor:
 
     async def _blank_target(self, action: AgentAction) -> ExecutedAction | None:
         """Visual servo (an invariant: every click goes through it): refuse a click whose
-        target region of the VM's screen is uniform, so stale coordinates do not spend the action."""
+        target region of the VM's screen is uniform now but was not in the screenshot the model
+        saw, so stale coordinates do not spend the action. A spot that was already blank when the
+        model chose it (an empty text box or document, KAN-293) is what the model meant to click."""
+        x, y = int(action.x or 0), int(action.y or 0)
         try:
             response = await self._http().get("/screenshot")
             response.raise_for_status()
-            variance = region_variance(response.content, int(action.x or 0), int(action.y or 0))
+            variance = region_variance(response.content, x, y)
         except Exception:  # noqa: BLE001 - a screenshot that cannot be read must not block the action
             logger.debug("OSWorld visual servo skipped", exc_info=True)
             return None
         if variance is None or variance > _SERVO_THRESHOLD:
+            return None
+        same_blank = False
+        if self._seen_png is not None:
+            try:
+                seen = region_variance(self._seen_png, x, y)
+                if seen is not None and seen <= _SERVO_THRESHOLD:
+                    # Still blank, and the same colour: a different blank thing (a dialog's plain area
+                    # over a white field) has not moved over the spot.
+                    before, now = region_mean(self._seen_png, x, y), region_mean(response.content, x, y)
+                    same_blank = (before is not None and now is not None
+                                  and max(abs(a - b) for a, b in zip(before, now)) <= _SERVO_SAME_COLOUR)
+            except Exception:  # noqa: BLE001 - an unreadable earlier frame leaves the plain blank check
+                logger.debug("OSWorld visual servo: model's screenshot unreadable", exc_info=True)
+        if same_blank:
+            logger.info("OSWorld visual servo: (%s, %s) was the same blank in the model's screenshot; allowed", x, y)
             return None
         logger.warning("CoordDriftWarning: uniform region at (%s, %s)", action.x, action.y)
         return _failed(
@@ -399,13 +430,14 @@ def _failed(action: AgentAction, detail: str,
     return ExecutedAction(action=action, success=False, detail=detail, failure_category=category)
 
 
-# DRAG is gated on its start point (x, y), which is pressed like a click (KAN-174).
+# DRAG is gated on its start point (x, y), which is pressed like a click (KAN-174). TYPE is not
+# gated, as on DesktopExecutor: typing goes into an empty editor or field, which is blank (KAN-293).
 _SERVO_ACTIONS = {ActionType.CLICK, ActionType.DOUBLE_CLICK, ActionType.TRIPLE_CLICK, ActionType.RIGHT_CLICK,
-                  ActionType.TYPE, ActionType.DRAG}
+                  ActionType.DRAG}
 
 
-def region_variance(png: bytes, x: int, y: int, radius: int = _SERVO_RADIUS) -> float | None:
-    """Variance of the RGB bytes in the square around (x, y), as DesktopExecutor's servo measures it."""
+def _region_bytes(png: bytes, x: int, y: int, radius: int) -> bytes | None:
+    """The RGB bytes of the square around (x, y), or None when it lies outside the image."""
     import io
 
     with Image.open(io.BytesIO(png)) as image:
@@ -413,6 +445,22 @@ def region_variance(png: bytes, x: int, y: int, radius: int = _SERVO_RADIUS) -> 
         box = (max(0, x - radius), max(0, y - radius), min(rgb.width, x + radius), min(rgb.height, y + radius))
         if box[2] <= box[0] or box[3] <= box[1]:
             return None
-        raw = rgb.crop(box).tobytes()
+        return rgb.crop(box).tobytes()
+
+
+def region_variance(png: bytes, x: int, y: int, radius: int = _SERVO_RADIUS) -> float | None:
+    """Variance of the RGB bytes in the square around (x, y), as DesktopExecutor's servo measures it."""
+    raw = _region_bytes(png, x, y, radius)
+    if raw is None:
+        return None
     mean = sum(raw) / len(raw)
     return sum((b - mean) ** 2 for b in raw) / len(raw)
+
+
+def region_mean(png: bytes, x: int, y: int, radius: int = _SERVO_RADIUS) -> tuple[float, float, float] | None:
+    """Mean red, green and blue of the square around (x, y)."""
+    raw = _region_bytes(png, x, y, radius)
+    if raw is None:
+        return None
+    n = len(raw) // 3
+    return sum(raw[0::3]) / n, sum(raw[1::3]) / n, sum(raw[2::3]) / n

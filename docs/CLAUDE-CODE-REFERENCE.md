@@ -23,7 +23,7 @@ Last updated: 2026-11-30. Contains no secrets: keys live in GitHub secrets (the 
   by hand except as `CLAUDE.md` allows. Approval is per PR and per run: an earlier "merge", a "yes" to another
   question, green checks, a clean Codex review or a reviewer PASS do not count. Never enable GitHub's own auto-merge
   (it is off repo-wide).
-- **Codex reviews every PR.** Fix or answer every Codex finding before merging.
+- **Codex reviews every PR.** Fix or answer every Codex finding before merging. At most 3 Codex rounds, then ask Vickey; the Codex review after a Fable fix commit does not count (pipeline skill, 2026-11-30).
 - **Never approve a fork PR's workflow runs while its "Fork PR workflow check" is red.** The check
   fails when a fork PR touches `.github/` (workflows, actions, CODEOWNERS); outside PRs must not
   change `.github/`. The benchmark VM runners are one-job (JIT) runners minted per run, so nothing

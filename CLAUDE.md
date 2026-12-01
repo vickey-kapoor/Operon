@@ -203,11 +203,14 @@ guard; [drift check: ...] names a test that only catches honest drift.
 
 For any code change, small ones too, follow the `pipeline` skill (`.claude/skills/pipeline/SKILL.md`, `/pipeline <task>`):
 Opus plans, Haiku scanners find, Sonnet coders fix in isolated worktrees, a fresh Opus verifier checks.
-The main session does not edit code. Each PR body names who did each step ("Who did what").
+The main session does not edit code, except under the light pipeline: a bug fix that changes one file (plus its test)
+may skip the scanners and coders, and the main session writes it (a Lessons line for it here does not count as a
+second file); the red test, the fresh verifier, the real $0 check and, for a risky PR, the Fable review still run
+(Vickey, 2026-11-30, to cut token use). Each PR body names who did each step ("Who did what").
 
 **Merging (Vickey, 2026-11-26: "Every PR can auto-merge but no paid runs without my explicit approval").** This is the
 full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
-- A PR may merge once its checks are green, every Codex finding is answered, its description has a "Real check:" line with a link to a real $0 run (KAN-298), and a fresh verifier has passed on the
+- A PR may merge once its checks are green, every Codex finding is answered (at most 3 Codex rounds, then ask Vickey; the Codex review after a Fable fix commit does not count; see the pipeline skill), its description has a "Real check:" line with a link to a real $0 run (KAN-298), and a fresh verifier has passed on the
   head commit (the main session then posts `<!-- operon-verifier: PASS <full head sha> -->` on the PR).
 - The PR gate (`.github/workflows/pr-gate.yml`, `scripts/pr_gate.py`, KAN-216/KAN-227) labels each PR `low-risk`,
   `risky` or `needs-vickey` (the PRs that wait for Vickey's own "merge": every workflow and action file, the paid-run machinery and the merge check, see the Paid-run exception below), and merges ready `low-risk` and `risky` PRs itself when the repo variable `OPERON_AUTO_MERGE`
@@ -223,7 +226,10 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   not the coordinator and did not write or verify the change, so someone checks on Vickey's behalf. Post its verdict on
   the PR verbatim, with the marker, in its own comment. Fix what it finds; once it passes on the head, post
   `<!-- operon-top-review: PASS <full head sha> -->` in that comment; the gate ignores a top-review marker in the same
-  comment as the verifier marker. A new commit needs a new review.
+  comment as the verifier marker. Run the review once, at the end, on the final commit, not after every fix (Vickey,
+  2026-11-30). If fixing its notes needs a new commit, re-run the verifier, a Codex review (the gate needs one on the
+  head) and one more review on the new head. If that second review or its Codex review still finds problems, ask
+  Vickey instead of starting another round. Any other new commit also needs a new review.
 - **Paid-run exception (label `needs-vickey`).** Only a PR that could start or change a paid run, change the merge
   check, or change a Claude Code config file waits for Vickey (Vickey, 2026-11-26; shrunk 2026-11-30, "Yes": script,
   eval and skill changes that cannot start or fund a paid run auto-merge after a Fable 5.2 PASS). A PR waits for

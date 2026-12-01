@@ -205,3 +205,33 @@ def test_a_text_format_cannot_set_held_keys_through_its_arguments(modifiers) -> 
 def test_a_huge_coordinate_is_invalid_not_a_crash(name) -> None:
     with pytest.raises(InvalidAction):
         to_payload([NeutralAction(name, {"x": 10**400, "y": 1})], _mapper())
+
+
+@pytest.mark.parametrize("space", ["pixels", "normalized"])
+def test_a_huge_finite_coordinate_is_invalid_not_clamped(space) -> None:
+    with pytest.raises(InvalidAction, match="finite"):
+        _mapper(space).point(1e308, 1)
+    with pytest.raises(InvalidAction, match="finite"):
+        _mapper(space).point(1, -1e308)
+
+
+def test_a_huge_gpt_click_and_drag_are_invalid() -> None:
+    from operon.agent.backends.model_adapter.openai_native import computer_actions
+
+    click = {"type": "click", "x": 1e308, "y": 1}
+    drag = {"type": "drag", "path": [[1, 1], [1e308, 1e308]]}
+    for action in (click, drag):
+        with pytest.raises(InvalidAction):
+            to_payload(computer_actions({"actions": [action]}), _mapper("normalized"))
+
+
+@pytest.mark.parametrize("seconds", ["nan", float("nan"), "inf", 10**400, "soon"])
+def test_a_bad_wait_is_invalid_not_a_crash(seconds) -> None:
+    with pytest.raises(InvalidAction, match="wait seconds"):
+        to_payload([NeutralAction("wait", {"seconds": seconds})], _mapper())
+
+
+@pytest.mark.parametrize("amount", ["nan", "inf", 10**400])
+def test_a_bad_scroll_amount_is_invalid_not_a_crash(amount) -> None:
+    with pytest.raises(InvalidAction, match="scroll amount"):
+        to_payload([NeutralAction("scroll", {"amount": amount})], _mapper())

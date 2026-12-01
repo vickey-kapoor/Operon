@@ -81,6 +81,8 @@ class CoordinateMapper:
         else:
             sx = fx * self.screen_width / (self.sent_width or self.screen_width)
             sy = fy * self.screen_height / (self.sent_height or self.screen_height)
+        if not (math.isfinite(sx) and math.isfinite(sy)):
+            raise InvalidAction(f"coordinates must be finite numbers, got ({x!r}, {y!r})")
         return (
             max(0, min(self.screen_width - 1, round(sx))),
             max(0, min(self.screen_height - 1, round(sy))),
@@ -221,9 +223,12 @@ def to_payload(actions: list[NeutralAction], mapper: CoordinateMapper) -> dict[s
             payloads.append({"action_type": "launch_app", "text": app.strip()})
         elif name == "wait":
             try:
-                seconds = min(max(float(args.get("seconds") or 1), 0.1), 30.0)
+                raw_seconds = float(args.get("seconds") or 1)
             except (TypeError, ValueError, OverflowError) as exc:
                 raise InvalidAction("wait seconds must be a number") from exc
+            if not math.isfinite(raw_seconds):
+                raise InvalidAction("wait seconds must be a number")
+            seconds = min(max(raw_seconds, 0.1), 30.0)
             payloads.append({"action_type": "wait", "wait_ms": int(seconds * 1000)})
     if not payloads:
         return {"action_type": "wait", "wait_ms": 250}

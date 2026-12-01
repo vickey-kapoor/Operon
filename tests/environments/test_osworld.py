@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import time
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -887,8 +888,6 @@ def test_launch_stops_at_the_limit_when_the_screen_never_changes(tmp_path, monke
 
 
 def test_launch_wait_is_bounded_when_the_screenshot_endpoint_hangs(tmp_path, monkeypatch):
-    import time
-
     monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
     monkeypatch.setattr(osworld_env, "_LAUNCH_WAIT_S", 0.3, raising=False)
     monkeypatch.setattr(osworld_env, "_LAUNCH_POLL_S", 0.05, raising=False)
@@ -911,15 +910,15 @@ def test_launch_wait_is_bounded_when_the_screenshot_endpoint_hangs(tmp_path, mon
 
 
 def test_launch_before_grab_is_bounded_too(tmp_path, monkeypatch):
-    import time
-
     monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
     monkeypatch.setattr(osworld_env, "_LAUNCH_BEFORE_S", 0.2, raising=False)
     sent = []
+    gets = []
 
     class Hang(httpx.AsyncBaseTransport):
         async def handle_async_request(self, request):
             if request.method == "GET":
+                gets.append(1)
                 await asyncio.sleep(10)
                 return httpx.Response(200, content=_png())
             sent.append(1)
@@ -927,10 +926,11 @@ def test_launch_before_grab_is_bounded_too(tmp_path, monkeypatch):
 
     executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=Hang(), post_action_wait_s=0.01)
     start = time.monotonic()
-    result = asyncio.run(executor._execute_one(_LAUNCH))[0]
+    # A later batch child: a fresh before grab is made (a single launch uses the screenshot the model saw).
+    result = asyncio.run(executor._execute_one(_LAUNCH, in_batch=True))[0]
     # measured 0.20 s locally, 2026-12-01 (limit 0.2 s); 3 s is several times that
     assert time.monotonic() - start < 3
-    assert result.success and sent == [1]
+    assert gets == [1] and result.success and sent == [1]  # the grab was tried; the launch still went out
 
 
 def test_change_note_alone_keeps_the_fixed_post_action_sleep(tmp_path, monkeypatch, sleeps):
@@ -1051,17 +1051,23 @@ def test_zero_post_action_wait_turns_off_the_launch_wait(tmp_path, monkeypatch, 
 def test_launch_skips_the_wait_when_the_before_screenshot_fails(tmp_path, monkeypatch, sleeps):
     monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
     gets = []
+    posts = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.method == "GET":
             gets.append(1)
-            if len(gets) == 1:
+            if len(gets) == 1:  # the fresh grab of the batch's launch child
                 return httpx.Response(500)
             return httpx.Response(200, content=_png())
+        posts.append(1)
         return httpx.Response(200, json={"status": "success", "returncode": 0})
 
-    result = asyncio.run(_wait_executor(handler, tmp_path, 1.5).execute(_LAUNCH))
-    assert result.success and sleeps == [1.5] and "no screen change" not in result.detail
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[
+        AgentAction(action_type=ActionType.PRESS_KEY, key="enter"), _LAUNCH])
+    result = asyncio.run(_wait_executor(handler, tmp_path, 1.5).execute(batch))
+    assert result.success and "no screen change" not in result.detail
+    assert len(posts) == 2  # key press and launch
+    assert sleeps == [1.5]  # no 0.5 s polls: the wait was skipped; only the batch's fixed wait
 
 
 def test_no_post_action_wait_after_an_unknown_app_launch(tmp_path, monkeypatch, sleeps):

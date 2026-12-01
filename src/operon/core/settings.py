@@ -188,7 +188,8 @@ class Settings(BaseModel):
     osworld_url: str = _env_field("OPERON_OSWORLD_URL", "")
     # Seconds the OSWorld executor waits after each input action or app launch, before the next screenshot
     # (0 = off; default 2 like OSWorld's own runner; with OPERON_SETTLE_DETECT on it ends early once the screen
-    # is still, which can be ~0.15 s while an app is busy without drawing, or run up to OPERON_SETTLE_MAX_S
+    # is still: it can end as soon as a few screenshots match (about 1-3 s on OSWorld), even while an app
+    # is busy without drawing, or run up to OPERON_SETTLE_MAX_S
     # while the screen keeps moving; OPERON_CHANGE_NOTE has no effect here; 0 also turns off the launch wait;
     # a launch with no visible change waits the full 10 s).
     osworld_post_action_wait_s: float = _env_field("OPERON_OSWORLD_POST_ACTION_WAIT_S", 2.0)

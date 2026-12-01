@@ -1,10 +1,15 @@
 # Actions are pinned to commit SHAs and Python packages to uv.lock; this keeps both current.
 version: 2
 updates:
+  # All actions in one grouped PR a month: CodeQL's init and analyze steps must move together
+  # (split PRs #410/#411 failed CodeQL on a version mismatch), and one PR means one "merge" from Vickey.
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: monthly
+    groups:
+      github-actions:
+        patterns: ["*"]
   # Python packages in uv.lock: one grouped PR a month, plus security fixes as they appear.
   # lockfile-only: bump uv.lock, never the minimum versions in pyproject.toml.
   - package-ecosystem: uv

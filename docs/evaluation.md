@@ -366,12 +366,13 @@ that the workflow starts before the run and deallocates after. Setup is in
 
 ## Repository secrets and variables
 
-The three model keys are not repo secrets: set up the `paid-runs` environment as described in
+The three model keys and `RUNNER_ADMIN_TOKEN` are not repo secrets: set up the `paid-runs` environment as described in
 [osworld-runner.md](osworld-runner.md#paid-runs-environment-setup).
 
 | Name | Kind | Used by |
 |---|---|---|
 | `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | secrets of the `paid-runs` environment | Every model call. Every paid job waits for Vickey's Approve on that environment (KAN-282) |
+| `RUNNER_ADMIN_TOKEN` | secret of the `paid-runs` environment | OSWorld start-vm only: removes leftover runners and mints the one-job runner (KAN-195, KAN-289) |
 | `DATABASE_URL` | secret | Save run results to dashboard import (also set in the Vercel project) |
 | `BLOB_READ_WRITE_TOKEN` | secret | Screenshot and trace upload (also set in the Vercel project); optional |
 | `SLACK_WEBHOOK_URL` | secret | Critical alerts; optional |

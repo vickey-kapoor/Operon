@@ -5,6 +5,7 @@ Offline: the workflow files, the Terraform files and the shell scripts are read 
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -73,8 +74,10 @@ def test_stop_vm_always_stops_the_vm_and_clears_the_runner_script() -> None:
     runs = [step.get("run", "") for step in job["steps"]]
     stop = next(i for i, run in enumerate(runs) if "gcloud compute instances stop" in run)
     clear = next(i for i, run in enumerate(runs) if "remove-metadata" in run)
-    checkout = next(i for i, step in enumerate(job["steps"]) if step.get("uses", "").startswith("actions/checkout@"))
-    assert stop < clear < checkout  # stopping comes before anything that is only cleanup
+    assert stop < clear  # stopping comes before anything that is only cleanup
+    # KAN-289: no checkout and no runner removal here; the admin token is a paid-runs secret that only start-vm reads.
+    assert not any(step.get("uses", "").startswith("actions/checkout@") for step in job["steps"])
+    assert "RUNNER_ADMIN_TOKEN" not in json.dumps(job) and "jit-runner.sh" not in json.dumps(job)
     assert "suspend" not in "\n".join(runs)
     # The memory log is shown only for a failed bench, never fails the job, and only shows tagged lines.
     memlog = next(step for step in job["steps"] if "get-serial-port-output" in step.get("run", ""))

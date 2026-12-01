@@ -70,6 +70,12 @@ class KeyHold:
         return {"action_type": "wait", "wait_ms": 100}
 
 
+def _chord(held: list[str], parts: list[str]) -> str:
+    """Held keys plus the pressed ones as one hotkey; a held key already pressed is not doubled."""
+    extra = [k for k in held if not any(same_held_key(k, p) for p in parts)]
+    return "+".join([*extra, *parts])
+
+
 def normalize_computer_use_function_call(
     function_call: dict[str, Any],
     *,
@@ -146,11 +152,9 @@ def normalize_computer_use_function_call(
     if name == "key_combination":
         keys = str(args["keys"]).strip()
         if "+" in keys:
-            parts = keys.split("+")
-            extra = [k for k in held if not any(same_held_key(k, p) for p in parts)]
-            return {"action_type": "hotkey", "key": "+".join([*extra, *parts])}
+            return {"action_type": "hotkey", "key": _chord(held, keys.split("+"))}
         if held:
-            return {"action_type": "hotkey", "key": "+".join([*held, keys])}
+            return {"action_type": "hotkey", "key": _chord(held, [keys])}
         return {"action_type": "press_key", "key": keys}
     if name == "scroll_document":
         direction = str(args["direction"]).lower()
@@ -184,7 +188,7 @@ def normalize_computer_use_function_call(
         text = args["text"]
         if held and isinstance(text, str) and len(text) == 1:
             # A single character typed with a modifier held is a shortcut (Control + a).
-            return {"action_type": "hotkey", "key": "+".join([*held, text])}
+            return {"action_type": "hotkey", "key": _chord(held, [text])}
         if held and isinstance(text, str) and len(text) > 1:
             # Typing runs without the key down, so it would silently drop the held key.
             return hold.skip(f"type with {'+'.join(held)} held", held=True)
@@ -205,13 +209,12 @@ def normalize_computer_use_function_call(
     if name == "press_key":
         key = str(args["key"])
         if held:
-            return {"action_type": "hotkey", "key": "+".join([*held, key])}
+            return {"action_type": "hotkey", "key": _chord(held, [key])}
         return {"action_type": "press_key", "key": key}
     if name == "hotkey":
         keys = args["keys"]
         keys = [str(k) for k in keys] if isinstance(keys, list) else str(keys).split("+")
-        extra = [k for k in held if not any(same_held_key(k, p) for p in keys)]
-        return {"action_type": "hotkey", "key": "+".join([*extra, *keys])}
+        return {"action_type": "hotkey", "key": _chord(held, keys)}
     if name == "wait":
         return {"action_type": "wait", "wait_ms": int(float(args.get("seconds", 1)) * 1000)}
     if name == "launch_app":

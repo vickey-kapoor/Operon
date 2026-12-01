@@ -496,6 +496,10 @@ def test_a_gemini_key_combination_joins_the_held_key() -> None:
         ("Shift_L", {"name": "key_combination", "args": {"keys": "shift+a"}}, "shift+a"),
         ("Control", {"name": "hotkey", "args": {"keys": ["control", "c"]}}, "control+c"),
         ("Shift_L", {"name": "hotkey", "args": {"keys": ["shift", "a"]}}, "shift+a"),
+        ("Control", {"name": "key_combination", "args": {"keys": "Control"}}, "Control"),
+        ("Control", {"name": "key_combination", "args": {"keys": "control"}}, "control"),
+        ("Control", {"name": "press_key", "args": {"key": "control"}}, "control"),
+        ("Shift_L", {"name": "press_key", "args": {"key": "Shift"}}, "Shift"),
     ],
 )
 def test_a_held_key_already_in_the_chord_is_not_added_twice(held, call, expected) -> None:

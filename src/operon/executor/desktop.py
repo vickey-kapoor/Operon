@@ -596,8 +596,9 @@ def _drag_gesture(x: int, y: int, x_end: int, y_end: int) -> None:
     time.sleep(0.3)
 
 
-# Releasing a held key can fire a shortcut the click never meant. On every platform a lone win or
-# alt opens the Start menu or focuses the menu bar, so `_mask_key` taps ctrl first. Only the shift
+# Releasing a held key can fire a shortcut the click never meant. On Windows a lone win or alt
+# opens the Start menu or focuses the menu bar, and other desktops may also react to a lone tap
+# of those keys, so `_mask_key` taps ctrl first on every platform. Only the shift
 # cases are Windows-only: ctrl+shift or alt+shift (released with nothing in between) switches the
 # keyboard layout, and five shift presses in a row open the Sticky Keys prompt. Any other key
 # pressed while they are still down breaks each of those.

@@ -131,7 +131,9 @@ async def test_a_middle_click_with_a_key_held_is_reported_back_and_releases_the_
     answer = client.turns[-1][-1]
     errors = [part["function_response"]["response"].get("error", "") for part in answer["parts"] if "function_response" in part]
     assert errors and all(error.startswith("Not run: middle_click with Control held") for error in errors)
-    assert "release the key (key_up)" in errors[0].lower()
+    # The skipped click ended the hold in the same turn, so there is no key to release.
+    assert "release the key" not in errors[0].lower()
+    assert "no key is held now" in errors[0]
     # The skipped click ended the hold, so the next press is a plain "a".
     assert decision.action.action_type is ActionType.PRESS_KEY
     assert decision.action.key == "a"
@@ -186,6 +188,63 @@ async def test_a_call_that_cannot_run_with_its_key_is_reported_not_raised_and_th
     assert all(child.action_type is ActionType.WAIT for child in (first.action.actions or [first.action]))
     errors = _answer_errors(client)
     assert errors and all(error.startswith(f"Not run: {named}") for error in errors), errors
-    # Only a held key is worth releasing: a lone middle_click has none.
-    assert ("release the key (key_up)" in errors[0].lower()) == (held is not None)
+    # A skipped call ends the hold, so no key is left to release.
+    assert "release the key" not in errors[0].lower()
     assert second.action.action_type is ActionType.PRESS_KEY and second.action.key == "a"
+
+
+async def test_a_key_still_held_at_the_end_of_the_turn_is_told_to_be_released(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When a call was skipped with a key held and the key is still down, the model is told to key_up."""
+    from operon.agent.backends import browser_computer_use as module
+
+    real = module.normalize_computer_use_actions
+
+    def keep_the_key(function_calls, *, screen_width, screen_height, key_hold=None):
+        action = real(function_calls, screen_width=screen_width, screen_height=screen_height, key_hold=key_hold)
+        key_hold.keys[:] = ["Control"]  # the skip left the key down
+        return action
+
+    monkeypatch.setattr(module, "normalize_computer_use_actions", keep_the_key)
+    hover = {"name": "hover_at", "args": {"x": 10, "y": 10}}
+    client = ScriptedClient([_reply(_key_down("Control"), hover), _reply(_press("a"))])
+    backend = _backend(client)
+    await _decide(backend, _frame(tmp_path, "a.png"), _state())
+    await _decide(backend, _frame(tmp_path, "b.png"), _state(True))
+    errors = _answer_errors(client)
+    assert errors[0].startswith("Not run: hover_at with Control held")
+    assert "Release the key (key_up)" in errors[0]
+
+
+async def test_a_cleared_hold_is_not_told_to_be_released(tmp_path: Path) -> None:
+    """key_down, hover_at (skipped with it held), key_up: the batch stops at the skip, the hold is cleared."""
+    hover = {"name": "hover_at", "args": {"x": 10, "y": 10}}
+    key_up = {"name": "key_up", "args": {"key": "Control"}}
+    client = ScriptedClient([_reply(_key_down("Control"), hover, key_up), _reply(_press("a"))])
+    backend = _backend(client)
+    await _decide(backend, _frame(tmp_path, "a.png"), _state())
+    await _decide(backend, _frame(tmp_path, "b.png"), _state(True))
+    errors = _answer_errors(client)
+    assert errors[0].startswith("Not run: hover_at with Control held")
+    assert "no key is held now" in errors[0]
+    assert "Release the key" not in errors[0]
+
+
+@pytest.mark.parametrize(
+    ("calls", "expected"),
+    [
+        ([_key_down("Control"), _press("Control")], "Control"),
+        ([_key_down("Control"), {"name": "key_combination", "args": {"keys": "Control"}}], "Control"),
+        ([_key_down("Control"), {"name": "key_combination", "args": {"keys": "control"}}], "Control"),
+        ([_key_down("Control"), {"name": "hotkey", "args": {"keys": ["Control"]}}], "Control"),
+        ([_key_down("Control"), {"name": "key_combination", "args": {"keys": "Control+a"}}], "Control+a"),
+        ([_key_down("Control"), {"name": "type", "args": {"text": "a"}}], "Control+a"),
+    ],
+)
+async def test_a_held_key_is_not_doubled_when_pressed_again(tmp_path: Path, calls: list[dict], expected: str) -> None:
+    backend = _backend(ScriptedClient([_reply(*calls)]))
+    decision = await _decide(backend, _frame(tmp_path, "a.png"), _state())
+    last = decision.action.actions[-1]
+    assert last.action_type is ActionType.HOTKEY
+    assert last.key.lower() == expected.lower()

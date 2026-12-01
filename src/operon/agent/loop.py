@@ -170,7 +170,7 @@ def _held_in_batch(action: AgentAction) -> str:
     if action.action_type is not ActionType.BATCH:
         return ""
     held = [
-        f"{_describe_for_approval(leaf)}"
+        _describe_for_approval(leaf)
         for leaf in _leaf_actions(action)
         if leaf.modifiers
     ]

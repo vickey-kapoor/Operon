@@ -24,3 +24,17 @@ updates:
     groups:
       python-packages:
         patterns: ["*"]
+  # The dashboard's npm lockfile: one grouped PR a month, plus grouped security fixes, so a new
+  # advisory (cross-spawn, #414) arrives as a PR instead of a red "npm audit" check on main.
+  # lockfile-only: bump package-lock.json, never the ranges in package.json.
+  - package-ecosystem: npm
+    directory: /dashboard
+    schedule:
+      interval: monthly
+    versioning-strategy: lockfile-only
+    groups:
+      dashboard-packages:
+        patterns: ["*"]
+      dashboard-security:
+        applies-to: security-updates
+        patterns: ["*"]

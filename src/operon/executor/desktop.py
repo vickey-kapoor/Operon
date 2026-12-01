@@ -516,18 +516,18 @@ def _normalize_key_pyautogui(key: str) -> str:
 
 
 # Shortcuts the model may never press (KAN-315): alt+F4 closes the focused app (VS Code, the
-# browser, Operon's own window). Each is a set of canonical key names, matched against the keys of
-# a hotkey however they are spelled or ordered (alt, Alt_L, altleft, option are all alt), and with
-# any extra keys around them (ctrl+alt+F4, alt+fn+F4).
-_BLOCKED_CHORDS: tuple[frozenset[str], ...] = (frozenset({"alt", "f4"}),)
+# browser, Operon's own window). Each is a chord of canonical key names, modifiers first as people
+# write it, matched against the keys of a hotkey however they are spelled or ordered (alt, altleft,
+# altright and option are all alt), and with any extra keys around them (ctrl+alt+F4, alt+fn+F4).
+_BLOCKED_CHORDS: tuple[tuple[str, ...], ...] = (("alt", "f4"),)
 
 
 def _blocked_chord(key: str) -> str | None:
     """The blocked shortcut (``alt+f4``) that hotkey ``key`` contains, else None."""
     names = {held_keys_label([part]) for part in key.split("+") if part.strip()}
     for chord in _BLOCKED_CHORDS:
-        if chord <= names:
-            return "+".join(sorted(chord))
+        if set(chord) <= names:
+            return "+".join(chord)
     return None
 
 

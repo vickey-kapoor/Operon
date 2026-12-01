@@ -539,24 +539,86 @@ def test_kan_279_only_the_infra_folder_waits(path: str) -> None:
     assert risk != "needs-vickey", path
 
 
+def _label_description_problem(call: str) -> str | None:
+    """Why this ``gh label create|edit`` call's description can't be shown to fit GitHub's 100 limit, or None."""
+    if re.search(r"(?<!\S)-d(?=[\s=])", call):
+        return "short -d flag (gh uses the last description, which this check would not measure)"
+    count = call.count("--description")
+    if count == 0:
+        # An edit that leaves the description alone is fine; a create must set one this check can measure.
+        return None if call.startswith("gh label edit") else "no --description"
+    if count > 1:
+        return "more than one --description"
+    # The lookahead refuses a glued-on second string ("a""b", "a"b), whose real length this regex would not see.
+    m = re.search(r"""--description[ =](?:"([^"]*)"|'([^']*)')(?=\s|$)""", call)
+    if not m:
+        return "description is not one quoted literal"
+    desc = m.group(1) if m.group(1) is not None else m.group(2)
+    # A variable, a command substitution or an escaped quote would hide the real length.
+    if any(c in desc for c in "$`\\"):
+        return "description is not a plain literal"
+    if len(desc) > 100:
+        return f"description is {len(desc)} characters, over GitHub's 100"
+    return None
+
+
+def _label_calls(text: str) -> list[str]:
+    text = text.replace("\\\n", " ")  # join shell line continuations
+    return re.findall(r"gh label (?:create|edit)[^\n]*", text)
+
+
 def test_workflow_label_descriptions_fit_githubs_limit() -> None:
     # GitHub refuses a label description over 100 characters (HTTP 422), which failed the PR gate's "Label PR" job
-    # when KAN-279 first lengthened the needs-vickey description.
-    found = []
+    # when KAN-279 first lengthened the needs-vickey description. Labels made through `gh api .../labels` are not
+    # covered; the workflows make labels only with `gh label`.
+    found = 0
     for wf in sorted((ROOT / ".github" / "workflows").glob("*.y*ml")):
-        text = wf.read_text(encoding="utf-8").replace("\\\n", " ")  # join shell line continuations
-        calls = re.findall(r"gh label create[^\n]*", text)
-        for call in calls:
-            assert call.count("--description") == 1, (wf.name, call)
-            m = re.search(r"""--description[ =](?:"([^"]*)"|'([^']*)')(?=\s|$)""", call)
-            assert m, (wf.name, call)  # every label gets one literal description this test can measure
-            desc = m.group(1) if m.group(1) is not None else m.group(2)
-            # A variable, a command substitution, an escaped quote or a glued-on second string would hide the real
-            # length from this check.
-            assert not any(c in desc for c in "$`\\"), (wf.name, call)
-            found.append(desc)
-            assert len(desc) <= 100, (wf.name, len(desc), desc)
-    assert len(found) >= 6, f"expected the 6 gh label create calls in the workflows, found {len(found)}"
+        text = wf.read_text(encoding="utf-8")
+        assert not re.search(r"gh api[^\n]*/labels", text), (wf.name, "labels made through gh api are not measured")
+        for call in _label_calls(text):
+            assert _label_description_problem(call) is None, (wf.name, _label_description_problem(call), call)
+            found += 1
+    assert found >= 6, f"expected the 6 gh label create calls in the workflows, found {found}"
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        'gh label create x --description "' + "a" * 101 + '" --force',
+        "gh label create x --description '" + "a" * 101 + "'",
+        'gh label create x --description="' + "a" * 101 + '"',
+        'gh label create x --description "a" -d "' + "a" * 101 + '"',
+        'gh label create x -d "' + "a" * 101 + '"',
+        'gh label create x --description "a" --description "' + "a" * 101 + '"',
+        'gh label create x --description "$DESC"',
+        'gh label create x --description "`cat f`"',
+        'gh label create x --description "a\\"b"',
+        'gh label create x --description "a""' + "a" * 101 + '"',
+        'gh label create x --description "a"' + "a" * 101,
+        'gh label create x --color B60205',
+        'gh label edit x --description "' + "a" * 101 + '"',
+        'gh label edit x -d "' + "a" * 101 + '"',
+    ],
+)
+def test_label_description_check_refuses_what_it_cannot_measure(call: str) -> None:
+    assert _label_description_problem(call) is not None, call
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        'gh label create x --repo "$REPO" --color B60205 --description "' + "a" * 100 + '" --force',
+        "gh label create x --description='short'",
+        'gh label edit x --color B60205',
+    ],
+)
+def test_label_description_check_accepts_a_plain_short_literal(call: str) -> None:
+    assert _label_description_problem(call) is None, call
+
+
+def test_label_calls_join_line_continuations() -> None:
+    calls = _label_calls('gh label create x \\\n  --description "a"\ngh label edit y -d "b"\n')
+    assert len(calls) == 2 and "--description" in calls[0], calls
 
 
 def test_claude_md_lists_every_paid_run_pattern() -> None:

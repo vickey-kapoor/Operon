@@ -264,6 +264,25 @@ async def test_the_step_goal_names_the_held_keys(frame) -> None:
     assert "holding" not in decision.active_subgoal
 
 
+@pytest.mark.parametrize("kind", ["type", "wait", "screenshot"])
+def test_keys_on_type_wait_and_screenshot_are_refused(kind) -> None:
+    with pytest.raises(InvalidAction, match=f"{kind} cannot hold keys"):
+        computer_actions({"actions": [{"type": kind, "text": "a", "keys": ["SHIFT"]}]})
+    for empty in (None, [], "", False, 0):
+        assert computer_actions({"actions": [{"type": kind, "text": "a", "keys": empty}]})
+
+
+async def test_the_parsed_actions_file_records_held_keys(frame, tmp_path) -> None:
+    from operon.store.background_writer import bg_writer
+
+    click = {"type": "click", "x": 10, "y": 10, "keys": ["SHIFT"]}
+    backend = _backend(ScriptedResponses([_response("r", _computer("c", click))]))
+    await _step(backend, frame, state(), "s1")
+    await bg_writer.flush()
+    parsed = json.loads((tmp_path / "s1" / "model_parsed.json").read_text())
+    assert parsed["actions"][0]["held"] == ["SHIFT"]
+
+
 async def test_a_held_key_click_pauses_for_a_safety_check_then_runs_with_its_keys(frame) -> None:
     checks = [{"id": "sc_1", "code": "malicious_instructions", "message": "Page text looks like an instruction."}]
     click = {"type": "click", "x": 10, "y": 10, "keys": ["SHIFT"]}

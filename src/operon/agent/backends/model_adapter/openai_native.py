@@ -102,6 +102,8 @@ def computer_actions(call: dict[str, Any]) -> list[NeutralAction]:
             raise InvalidAction("a computer action must be an object")
         kind = action.get("type")
         held = _held_keys(action, kind) if isinstance(kind, str) and kind in _HELD_KINDS else []
+        if isinstance(kind, str) and kind in _NO_KEY_KINDS and not _no_keys(action.get("keys")):
+            raise InvalidAction(f"{kind} cannot hold keys")
         first = len(actions)
         point = {"x": action.get("x"), "y": action.get("y")}
         if kind == "click":
@@ -164,10 +166,18 @@ _BUTTONS = frozenset({"left", "right", "wheel", "middle", "back", "forward"})
 _HELD_KINDS = frozenset({"click", "double_click", "move", "scroll", "drag"})
 
 
+_NO_KEY_KINDS = frozenset({"type", "wait", "screenshot"})
+
+
+def _no_keys(keys: Any) -> bool:
+    """True when ``keys`` names nothing: missing, empty, false or zero."""
+    return keys is None or keys is False or keys == [] or keys == "" or (type(keys) in (int, float) and keys == 0)
+
+
 def _held_keys(action: dict[str, Any], kind: str) -> list[str]:
     """The keys an action holds down: a list of names, or one string split on "+"."""
     keys = action.get("keys")
-    if keys is None or keys is False or keys == [] or keys == "" or (type(keys) in (int, float) and keys == 0):
+    if _no_keys(keys):
         return []
     parts = keys.split("+") if isinstance(keys, str) else keys
     if not isinstance(parts, list) or not all(isinstance(k, str) for k in parts):
@@ -381,7 +391,7 @@ class OpenAIComputerUseBackend(AgentBackend):
             "invalid_reason": conv.invalid,
             "invalid_replies": conv.invalid_replies,
             "replies": conv.replies,
-            "actions": [{"name": a.name, "args": a.args} for a in actions],
+            "actions": [{"name": a.name, "args": a.args, "held": list(a.held)} for a in actions],
             "sent_image": [image.width, image.height],
             "screen": [screenshot.width, screenshot.height],
             "decision": decision.model_dump(mode="json"),

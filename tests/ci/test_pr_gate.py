@@ -510,6 +510,9 @@ def test_kan_230_paths_are_paid_run(path: str) -> None:
         "infra/gcp/README.md",
         "Infra/GCP/main.tf",
         "infra/aws/new.tf",
+        "infra",
+        "docs/../infra/x.tf",
+        "infra\\gcp\\main.tf",
     ],
 )
 def test_kan_279_terraform_infra_waits_for_vickey(path: str) -> None:
@@ -519,10 +522,21 @@ def test_kan_279_terraform_infra_waits_for_vickey(path: str) -> None:
     for status in ("modified", "added", "removed"):
         risk, _ = gate.classify([CF(path, status)], is_fork=False)
         assert risk == "needs-vickey", (path, status)
-    risk, _ = gate.classify([CF("docs/old.tf", "renamed", path)], is_fork=False)
-    assert risk == "needs-vickey"
-    risk, _ = gate.classify([CF(path, "renamed", "docs/old.tf")], is_fork=False)
-    assert risk == "needs-vickey"
+    for status in ("renamed", "copied"):
+        risk, _ = gate.classify([CF("docs/old.tf", status, path)], is_fork=False)
+        assert risk == "needs-vickey", (path, status, "out of infra")
+        risk, _ = gate.classify([CF(path, status, "docs/old.tf")], is_fork=False)
+        assert risk == "needs-vickey", (path, status, "into infra")
+
+
+@pytest.mark.parametrize(
+    "path", ["infrastructure/main.tf", "docs/infra/main.tf", "infra.tf", "src/operon/infra/x.py", "terraform/main.tf"]
+)
+def test_kan_279_only_the_infra_folder_waits(path: str) -> None:
+    # The infra/** pattern must not catch look-alike paths outside the folder.
+    assert not gate.is_paid_run_path(path), path
+    risk, _ = gate.classify([CF(path)], is_fork=False)
+    assert risk != "needs-vickey", path
 
 
 def test_claude_md_lists_every_paid_run_pattern() -> None:

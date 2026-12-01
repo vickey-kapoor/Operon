@@ -177,7 +177,8 @@ _AGENT_ODD_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 # test), and fails if a member is in it. This catches honest drift: a paid entry point that starts importing or running
 # a free module. It is not a security check. Paid jobs already run src/ and docker/ code, which merges without
 # Vickey (infra/ waits for her since KAN-279), so a free module reached by a paid job adds no new power; what waits
-# for Vickey is what starts a paid run or sets its cost or model. Dynamic imports (import_module(f"evals.{x}")) and tests/ are not scanned.
+# for Vickey is what starts a paid run or sets its cost or model.
+# Dynamic imports (import_module(f"evals.{x}")) and tests/ are not scanned.
 # Every other path under evals/ (live_* runners, osworld, grounding, bench_batch, judge_check, dashboard, leaderboard/,
 # seasons, CLAUDE.md, *.ps1) and everything else under scripts/ waits.
 EVALS_FREE: tuple[str, ...] = (
@@ -539,7 +540,7 @@ def classify(
             if is_plain_agent_path(name) and name.replace("\\", "/").casefold().endswith("/verifier.md"):
                 paid.append(f"needs Vickey's merge (the verifier's PASS is a merge marker): {name}")
             if is_paid_run_path(name) and _free_exception(name, status, bool(f.previous_filename), read_file) is None:
-                paid.append(f"needs Vickey's merge (paid-run or merge-check file): {name}")
+                paid.append(f"needs Vickey's merge (paid-run, merge-check or infrastructure file): {name}")
             if is_risky_path(name, status):
                 reasons.append(f"risky path: {name}" + (f" ({status})" if status != "modified" else ""))
         if is_plain_agent_path(f.filename) and f.status != "removed" and not is_paid_run_path(f.filename):
@@ -729,7 +730,7 @@ def merge_ready(
         return False, ["PR is from a fork"]
     labels = {(x.get("name") if isinstance(x, dict) else x) for x in pr.get("labels") or []}
     if PAID in labels or LEGACY_PAID in labels or risk == PAID:
-        return False, ["needs Vickey's merge: touches paid-run or merge-check files"]
+        return False, ["needs Vickey's merge: touches paid-run, merge-check or infrastructure files"]
     if not has_real_check(pr.get("body")):
         why.append(REAL_CHECK_REASON)
     if has_pending_step(pr.get("body")):

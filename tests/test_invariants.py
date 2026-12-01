@@ -428,3 +428,39 @@ def test_http_client_guard_detects_violations() -> None:
     assert len(_http_client_violations("httpx.get(url)\n", "a.py")[1]) == 1
     good = "httpx.AsyncClient(timeout=5, trust_env=False, follow_redirects=False)\n"
     assert _http_client_violations(good, "a.py")[1] == []
+
+
+# CodeQL's init and analyze steps must run the same action version, or analyze fails ("Loaded a configuration file
+# for version X, but running version Y"). Dependabot split them into two PRs (#410, #411) and each failed CodeQL, so
+# action bumps are grouped into one Dependabot PR and every codeql-action pin must share one ref (#413).
+CODEQL_USES_RE = re.compile(r"uses:\s*['\"]?github/codeql-action/[\w-]+@([^\s'\"#]+)")
+
+
+def _codeql_refs(texts: list[str]) -> set[str]:
+    return {m.group(1) for text in texts for m in CODEQL_USES_RE.finditer(text)}
+
+
+def test_codeql_action_steps_share_one_version() -> None:
+    workflows = sorted((REPO / ".github" / "workflows").glob("*.y*ml"))
+    refs = _codeql_refs([p.read_text(encoding="utf-8") for p in workflows])
+    assert len(refs) <= 1, f"github/codeql-action steps pin different refs: {sorted(refs)}"
+
+
+def test_codeql_guard_detects_violations() -> None:
+    split = "- uses: github/codeql-action/init@aaa # v1\n- uses: github/codeql-action/analyze@bbb # v2\n"
+    assert _codeql_refs([split]) == {"aaa", "bbb"}
+    assert len(_codeql_refs(["- uses: github/codeql-action/init@aaa\n- uses: github/codeql-action/analyze@aaa\n"])) == 1
+
+
+def test_dependabot_groups_every_action_bump_into_one_pr() -> None:
+    import yaml
+
+    config = yaml.safe_load((REPO / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+    entries = [u for u in config["updates"] if u.get("package-ecosystem") == "github-actions"]
+    assert entries, "dependabot.yml has no github-actions entry"
+    for entry in entries:
+        groups = entry.get("groups") or {}
+        assert any("*" in (g.get("patterns") or []) for g in groups.values()), (
+            "the github-actions entry in dependabot.yml must group all actions (patterns: ['*']), "
+            "so CodeQL's init and analyze bumps land together"
+        )

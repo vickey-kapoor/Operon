@@ -156,7 +156,8 @@ def test_type_clicks_clears_and_enters():
 
 
 def _executor(handler, tmp_path):
-    return OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler))
+    return OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                           post_action_wait_s=0)
 
 
 def test_execute_posts_python_to_vm(tmp_path):
@@ -751,9 +752,32 @@ _INPUT_ACTIONS = [
 ]
 
 
-def test_post_action_wait_is_off_by_default(tmp_path, sleeps):
+def test_post_action_wait_defaults_to_two_seconds(tmp_path, sleeps):
+    assert get_settings().osworld_post_action_wait_s == 2.0
     result = asyncio.run(_wait_executor(_ok_handler, tmp_path, None).execute(_INPUT_ACTIONS[0]))
+    assert result.success and sleeps == [2.0]
+
+
+def test_post_action_wait_ends_early_once_the_screen_is_still(tmp_path, monkeypatch, sleeps):
+    from operon.agent.perception import settle
+
+    monkeypatch.setenv("OPERON_SETTLE_DETECT", "true")
+    now = [0.0]
+
+    async def fake_sleep(seconds):
+        now[0] += seconds
+
+    monkeypatch.setattr(settle, "_sleep", fake_sleep)
+    monkeypatch.setattr(settle, "_clock", lambda: now[0])
+    result = asyncio.run(_wait_executor(_ok_handler, tmp_path, 2.0).execute(_INPUT_ACTIONS[0]))
     assert result.success and sleeps == []
+    assert 0 < now[0] < 1.0  # the screen never changed: well short of the fixed 2 s
+
+
+def test_post_action_wait_is_the_fixed_sleep_with_settle_detect_off(tmp_path, monkeypatch, sleeps):
+    monkeypatch.setenv("OPERON_SETTLE_DETECT", "false")
+    asyncio.run(_wait_executor(_ok_handler, tmp_path, 2.0).execute(_INPUT_ACTIONS[0]))
+    assert sleeps == [2.0]
 
 
 @pytest.mark.parametrize("action", _INPUT_ACTIONS, ids=lambda a: a.action_type.value)
@@ -811,11 +835,65 @@ def _vm_error_after_first(request: httpx.Request) -> httpx.Response:
     return httpx.Response(200, json={"status": "error", "returncode": 1})
 
 
+def _frames_handler(frames):
+    """GET /screenshot answers the given PNGs in order, then the last one for ever."""
+    queue = list(frames)
+    posts: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, content=queue.pop(0) if len(queue) > 1 else queue[0])
+        posts.append(1)
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    return handler, posts
+
+
+_LAUNCH = AgentAction(action_type=ActionType.LAUNCH_APP, text="browser")
+
+
 def test_post_action_wait_follows_a_catalog_app_launch(tmp_path, monkeypatch, sleeps):
     monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
-    result = asyncio.run(_wait_executor(_ok_handler, tmp_path, 1.5).execute(
-        AgentAction(action_type=ActionType.LAUNCH_APP, text="browser")))
-    assert result.success and sleeps == [1.5]
+    frame_a, frame_b = _png(), _png(noisy=True)
+    handler, _ = _frames_handler([frame_a, frame_b])
+    result = asyncio.run(_wait_executor(handler, tmp_path, 1.5).execute(_LAUNCH))
+    assert result.success and sleeps == [0.5, 1.5]
+
+
+def test_launch_waits_until_the_screen_changes(tmp_path, monkeypatch, sleeps):
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
+    frame_a, frame_b = _png(), _png(noisy=True)
+    handler, posts = _frames_handler([frame_a, frame_a, frame_b])  # before, poll 1 (same), poll 2 (changed)
+    result = asyncio.run(_wait_executor(handler, tmp_path, 1.5).execute(_LAUNCH))
+    assert result.success and posts == [1]
+    assert sleeps == [0.5, 0.5, 1.5]
+    assert "no screen change" not in result.detail
+
+
+def test_launch_stops_at_the_limit_when_the_screen_never_changes(tmp_path, monkeypatch, sleeps):
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
+    monkeypatch.setattr(osworld_env, "_LAUNCH_WAIT_S", 1.0)
+    monkeypatch.setattr(osworld_env, "_LAUNCH_POLL_S", 0.25)
+    handler, _ = _frames_handler([_png()])
+    result = asyncio.run(_wait_executor(handler, tmp_path, 1.5).execute(_LAUNCH))
+    assert result.success and "no screen change seen within 1 s" in result.detail
+    assert sleeps == [0.25] * 4 + [1.5]
+
+
+def test_launch_skips_the_wait_when_the_before_screenshot_fails(tmp_path, monkeypatch, sleeps):
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
+    gets = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            gets.append(1)
+            if len(gets) == 1:
+                return httpx.Response(500)
+            return httpx.Response(200, content=_png())
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    result = asyncio.run(_wait_executor(handler, tmp_path, 1.5).execute(_LAUNCH))
+    assert result.success and sleeps == [1.5] and "no screen change" not in result.detail
 
 
 def test_no_post_action_wait_after_an_unknown_app_launch(tmp_path, monkeypatch, sleeps):

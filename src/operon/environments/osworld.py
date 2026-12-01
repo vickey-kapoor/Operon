@@ -15,6 +15,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
+import time
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -22,6 +24,12 @@ from uuid import uuid4
 import httpx
 from PIL import Image
 
+from operon.agent.perception.settle import (
+    QUIET_THRESHOLD,
+    change_ratio,
+    frame_signature,
+    settle_after_action,
+)
 from operon.core.held_keys import (
     held_key_pyautogui,
     held_key_refusal,
@@ -42,6 +50,9 @@ logger = logging.getLogger(__name__)
 _TIMEOUT = httpx.Timeout(120.0, connect=10.0)
 # The after-action screenshot is a best-effort record: a stuck VM must not hold the action this long.
 _AFTER_SHOT_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
+# KAN-294: after a launch, poll the screen this often, for at most this long, for it to change.
+_LAUNCH_WAIT_S = 10.0
+_LAUNCH_POLL_S = 0.5
 _SERVO_RADIUS = 50
 _SERVO_THRESHOLD = 20.0  # DesktopExecutor._SERVO_THRESHOLD_DEFAULT: the uncalibrated visual-servo variance gate
 # A blank square counts as the same blank when no colour channel's mean moved more than this (0-255).
@@ -270,13 +281,39 @@ class OSWorldExecutor:
             # The VM replies before the app has finished reacting (a dialog still closing, an app
             # still opening), so let it settle before the loop's next screenshot. Once per action,
             # once per batch; also after a batch that failed part-way, since its earlier input ran.
-            await asyncio.sleep(self._post_action_wait_s)
+            await settle_after_action(self._grab_signature, self._post_action_wait_s)
         if did_input:
             # The loop moves this file to the step's after.png. A failed capture never fails the action.
             after = await self._capture_after()
             if after is not None:
                 result = result.model_copy(update={"artifact_path": after})
         return result
+
+    async def _grab_signature(self) -> bytes | None:
+        """A screen signature for settle detection and the launch wait; None on any error (never raises)."""
+        try:
+            response = await self._http().get("/screenshot", timeout=_AFTER_SHOT_TIMEOUT)
+            response.raise_for_status()
+            return frame_signature(response.content)
+        except Exception:  # noqa: BLE001 - a lost grab only ends the wait early
+            logger.debug("OSWorld signature grab skipped", exc_info=True)
+            return None
+
+    async def _wait_for_screen_change(self, before: bytes | None) -> bool:
+        """After a launch: poll the screen until it differs from ``before`` or the limit passes.
+        True if a change was seen (or no wait was possible), False if the limit ran out."""
+        if before is None:
+            logger.debug("OSWorld launch wait skipped: the before screenshot failed")
+            return True
+        deadline = time.monotonic() + _LAUNCH_WAIT_S
+        for _ in range(math.ceil(_LAUNCH_WAIT_S / _LAUNCH_POLL_S)):
+            await asyncio.sleep(_LAUNCH_POLL_S)
+            now = await self._grab_signature()
+            if now is not None and change_ratio(before, now) > QUIET_THRESHOLD:
+                return True
+            if time.monotonic() >= deadline:
+                break
+        return False
 
     async def _capture_after(self) -> str | None:
         try:
@@ -329,8 +366,11 @@ class OSWorldExecutor:
                 command = launch_targets().get((action.text or "").strip().lower())
                 if command is None:
                     return _failed(action, f"launch_app: '{action.text}' is not a catalog application"), False
+                before = await self._grab_signature()
                 await self._shell(["bash", "-c", f"DISPLAY=:0 nohup {command} >/dev/null 2>&1 &"])
-                return ExecutedAction(action=action, success=True, detail=f"Launched {action.text}"), True
+                seen = await self._wait_for_screen_change(before)
+                note = "" if seen else f" (no screen change seen within {_LAUNCH_WAIT_S:g} s)"
+                return ExecutedAction(action=action, success=True, detail=f"Launched {action.text}{note}"), True
             not_modifier = hover_refusal(action.modifiers) if t is ActionType.HOVER else None
             not_modifier = not_modifier or held_key_refusal(action.modifiers, t.value.replace("_", " "))
             if not_modifier is not None:

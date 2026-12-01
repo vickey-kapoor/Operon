@@ -1,4 +1,5 @@
-# Actions are pinned to commit SHAs, Python packages to uv.lock and the dashboard to package-lock.json; this keeps them current.
+# Actions are pinned to commit SHAs, Python packages to uv.lock and the dashboard to package-lock.json.
+# This keeps actions and Python packages current and the dashboard lockfile patched.
 version: 2
 updates:
   # All actions in one grouped PR a month: CodeQL's init and analyze steps must move together
@@ -32,7 +33,9 @@ updates:
   # packages named in package.json, which pins them exactly, so with lockfile-only they could never
   # open a PR; open-pull-requests-limit: 0 turns them off. Security fixes ignore that limit and come
   # as one grouped lockfile-only PR, once Dependabot security updates are on in the repo settings.
-  # A new advisory (cross-spawn, #414) then arrives as a PR as well as a red "npm audit" check.
+  # A new advisory (cross-spawn, #414) then arrives as a PR as well as a red "npm audit" check,
+  # unless its fix needs a newer version of a package pinned in package.json: then only the audit
+  # check and the Dependabot alert show it.
   # A direct package (@vercel/blob, pg, the zod override) is bumped by hand.
   - package-ecosystem: npm
     directory: /dashboard

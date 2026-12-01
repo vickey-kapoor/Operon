@@ -18,6 +18,8 @@ from operon.agent.actions.translation import (
     translate_claude_computer_calls,
     translate_computer_use_action,
 )
+from operon.agent.backends.model_adapter.actions import CoordinateMapper, to_payload
+from operon.agent.backends.model_adapter.openai_native import computer_actions
 from operon.executor.browser_native import NativeBrowserExecutor
 from operon.models.policy import ActionType, AgentAction
 
@@ -84,9 +86,35 @@ CASES = {
 }
 
 
-@pytest.mark.parametrize("name", list(CASES))
+def gpt_click(i: int, keys: list[str] | None = None) -> dict:
+    action: dict = {"type": "click", "x": 200, "y": y(i)}
+    if keys:
+        action["keys"] = keys
+    return action
+
+
+# The same cases as GPT computer_call actions (KAN-312): `keys` on the click.
+GPT_CASES = {
+    "gpt shift-click selects a range": ([gpt_click(1), gpt_click(4, ["SHIFT"])], [1, 2, 3, 4]),
+    "gpt ctrl-click adds one item": ([gpt_click(0), gpt_click(3, ["CTRL"])], [0, 3]),
+    "gpt plain click selects one item": ([gpt_click(2, [])], [2]),
+}
+
+
+def _gpt_payload(action: dict) -> dict:
+    mapper = CoordinateMapper(space="pixels", sent_width=800, sent_height=600, screen_width=800, screen_height=600)
+    return to_payload(computer_actions({"actions": [action]}), mapper)
+
+
+def _claude_payload(one: dict) -> dict:
+    payload, _ = translate_claude_computer_calls([one], scale_x=1, scale_y=1, screen_width=800, screen_height=600)
+    return payload
+
+
+@pytest.mark.parametrize("name", list(CASES) + list(GPT_CASES))
 async def test_held_key_click_reaches_the_page(name, tmp_path, selection_page):
-    calls, expected = CASES[name]
+    gpt = name in GPT_CASES
+    calls, expected = GPT_CASES[name] if gpt else CASES[name]
     executor = NativeBrowserExecutor(
         artifact_dir=tmp_path / "artifacts",
         viewport_width=800,
@@ -100,11 +128,9 @@ async def test_held_key_click_reaches_the_page(name, tmp_path, selection_page):
         await executor.execute(AgentAction(action_type=ActionType.NAVIGATE, url=selection_page))
         # Each call is its own model turn: the first sets the anchor, the second is the held-key click.
         for one in calls:
-            payload, _ = translate_claude_computer_calls(
-                [one], scale_x=1, scale_y=1, screen_width=800, screen_height=600
-            )
+            payload = _gpt_payload(one) if gpt else _claude_payload(one)
             executed = await executor.execute(translate_computer_use_action(payload))
-            assert executed.success, executed
+            assert executed.success, executed.detail
         page = await executor._current_page(foreground=False)
         assert page is not None
         # Test-only verification outside the agent path: reads the page's own selection state.

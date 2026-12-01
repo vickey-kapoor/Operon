@@ -103,6 +103,13 @@ def _xy(args: dict[str, Any], mapper: CoordinateMapper, *, required: bool) -> tu
     return mapper.point(x, y)
 
 
+def _held(payload: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
+    """``payload`` with the keys the action holds down, when it names any."""
+    if args.get("modifiers"):
+        payload["modifiers"] = list(args["modifiers"])
+    return payload
+
+
 def to_payload(actions: list[NeutralAction], mapper: CoordinateMapper) -> dict[str, Any]:
     """The executor payload for one turn's non-terminal actions (a batch when several)."""
     payloads: list[dict[str, Any]] = []
@@ -123,17 +130,18 @@ def to_payload(actions: list[NeutralAction], mapper: CoordinateMapper) -> dict[s
             kind = name
             if name == "click" and button == "right":
                 kind = "right_click"
-            payloads.append({"action_type": kind, "x": x, "y": y})
+            payloads.append(_held({"action_type": kind, "x": x, "y": y}, args))
         elif name == "hover":
             x, y = _xy(args, mapper, required=True)
-            payloads.append({"action_type": "hover", "x": x, "y": y})
+            # Held keys over a hover: the executor refuses the step, so it is never run plain.
+            payloads.append(_held({"action_type": "hover", "x": x, "y": y}, args))
         elif name == "drag":
             try:
                 x, y = mapper.point(args["start_x"], args["start_y"])
                 x_end, y_end = mapper.point(args["end_x"], args["end_y"])
             except KeyError as exc:
                 raise InvalidAction("drag needs start_x, start_y, end_x and end_y") from exc
-            payloads.append({"action_type": "drag", "x": x, "y": y, "x_end": x_end, "y_end": y_end})
+            payloads.append(_held({"action_type": "drag", "x": x, "y": y, "x_end": x_end, "y_end": y_end}, args))
         elif name == "type":
             text = args.get("text")
             if text == "" and args.get("press_enter"):
@@ -153,6 +161,7 @@ def to_payload(actions: list[NeutralAction], mapper: CoordinateMapper) -> dict[s
             clicked_here = (
                 previous is not None
                 and previous["action_type"] == "click"
+                and "modifiers" not in previous
                 and (point is None or (abs(point[0] - previous["x"]) <= 2 and abs(point[1] - previous["y"]) <= 2))
             )
             if clicked_here:
@@ -192,7 +201,7 @@ def to_payload(actions: list[NeutralAction], mapper: CoordinateMapper) -> dict[s
                 payload["scroll_amount"] = magnitude if direction == "right" else -magnitude
             else:
                 payload["scroll_amount"] = magnitude if direction == "up" else -magnitude
-            payloads.append(payload)
+            payloads.append(_held(payload, args))
         elif name == "navigate":
             url = args.get("url")
             if not isinstance(url, str) or not url.strip():

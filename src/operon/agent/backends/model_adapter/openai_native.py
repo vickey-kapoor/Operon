@@ -44,6 +44,7 @@ from operon.agent.backends.model_adapter.formats.base import PromptContext
 from operon.agent.backends.model_adapter.images import SentImage, prepare_image
 from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
+from operon.core.held_keys import held_key_duplicate, held_key_refusal
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import PageHint, ScreenPerception
@@ -99,11 +100,13 @@ def computer_actions(call: dict[str, Any]) -> list[NeutralAction]:
         if not isinstance(action, dict):
             raise InvalidAction("a computer action must be an object")
         kind = action.get("type")
-        if action.get("keys") and kind in {"click", "double_click", "move", "scroll", "drag"}:
-            raise InvalidAction(f"{kind} with held keys is not supported; press the keys as a keypress")
+        held = _held_keys(action, kind) if kind in _HELD_KINDS else []
+        first = len(actions)
         point = {"x": action.get("x"), "y": action.get("y")}
         if kind == "click":
             button = str(action.get("button") or "left").lower()
+            if held and button in {"back", "forward", "middle", "wheel"}:
+                raise InvalidAction(f"keys cannot be held during a {button} click; drop the keys")
             if button == "back":
                 actions.append(NeutralAction("key", {"keys": "alt+Left"}))
             elif button == "forward":
@@ -140,7 +143,31 @@ def computer_actions(call: dict[str, Any]) -> list[NeutralAction]:
             actions.append(NeutralAction("screenshot"))
         else:
             raise InvalidAction(f"unknown computer action {kind!r}")
+        for made in actions[first:]:
+            if held:
+                made.args["modifiers"] = list(held)
     return actions
+
+
+_HELD_KINDS = frozenset({"click", "double_click", "move", "scroll", "drag"})
+
+
+def _held_keys(action: dict[str, Any], kind: str) -> list[str]:
+    """The keys an action holds down: a list of names, or one string split on "+"."""
+    keys = action.get("keys")
+    if keys is None or keys == [] or keys == "":
+        return []
+    parts = keys.split("+") if isinstance(keys, str) else keys
+    if not isinstance(parts, list) or not all(isinstance(k, str) for k in parts):
+        raise InvalidAction(f"{kind} keys must be a list of key names")
+    parts = [k.strip() for k in parts]
+    if not all(parts):
+        raise InvalidAction(f"{kind} keys has a blank key name")
+    if (refusal := held_key_refusal(parts, kind)) is not None:
+        raise InvalidAction(refusal)
+    if (dup := held_key_duplicate(parts)) is not None:
+        raise InvalidAction(f"{kind} names the key {dup!r} twice")
+    return parts
 
 
 def _xy(point: Any) -> tuple[Any, Any]:

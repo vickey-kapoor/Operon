@@ -138,3 +138,40 @@ def test_scroll_notches_are_pixels_at_the_backend_step() -> None:
     payload = to_payload([NeutralAction("scroll", {"x": 5, "y": 5, "direction": "down", "amount": 3})], mapper)
     assert SCROLL_STEP_PX == 100
     assert payload["scroll_amount"] == -300  # pixels on every environment, 100 a notch
+
+
+@pytest.mark.parametrize(
+    ("action", "kind"),
+    [
+        (NeutralAction("click", {"x": 100, "y": 50, "modifiers": ["SHIFT"]}), "click"),
+        (NeutralAction("double_click", {"x": 100, "y": 50, "modifiers": ["SHIFT"]}), "double_click"),
+        (NeutralAction("triple_click", {"x": 100, "y": 50, "modifiers": ["SHIFT"]}), "triple_click"),
+        (NeutralAction("right_click", {"x": 100, "y": 50, "modifiers": ["SHIFT"]}), "right_click"),
+        (NeutralAction("hover", {"x": 100, "y": 50, "modifiers": ["SHIFT"]}), "hover"),
+        (NeutralAction("scroll", {"x": 100, "y": 50, "modifiers": ["SHIFT"]}), "scroll"),
+        (
+            NeutralAction("drag", {"start_x": 1, "start_y": 1, "end_x": 9, "end_y": 9, "modifiers": ["SHIFT"]}),
+            "drag",
+        ),
+    ],
+)
+def test_modifiers_pass_through_to_the_payload(action, kind) -> None:
+    payload = to_payload([action], _mapper())
+    assert payload["action_type"] == kind
+    assert payload["modifiers"] == ["SHIFT"]
+
+
+def test_no_modifiers_leaves_the_payload_plain() -> None:
+    assert "modifiers" not in to_payload([NeutralAction("click", {"x": 1, "y": 1, "modifiers": []})], _mapper())
+
+
+def test_a_shift_click_is_not_merged_into_the_type_after_it() -> None:
+    payload = to_payload(
+        [
+            NeutralAction("click", {"x": 100, "y": 50, "modifiers": ["SHIFT"]}),
+            NeutralAction("type", {"text": "mug", "x": 100, "y": 50}),
+        ],
+        _mapper(),
+    )
+    assert [a["action_type"] for a in payload["actions"]] == ["click", "type"]
+    assert payload["actions"][0]["modifiers"] == ["SHIFT"]

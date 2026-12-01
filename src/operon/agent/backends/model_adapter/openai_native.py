@@ -127,6 +127,8 @@ def computer_actions(call: dict[str, Any]) -> list[NeutralAction]:
             keys = action.get("keys") or []
             actions.append(NeutralAction("key", {"keys": [str(k) for k in keys] if isinstance(keys, list) else str(keys)}))
         elif kind == "scroll":
+            if isinstance(action.get("scroll_x"), bool) or isinstance(action.get("scroll_y"), bool):
+                raise InvalidAction("scroll_x and scroll_y must be numbers of pixels")
             try:
                 dx, dy = float(action.get("scroll_x") or 0), float(action.get("scroll_y") or 0)
             except (TypeError, ValueError) as exc:

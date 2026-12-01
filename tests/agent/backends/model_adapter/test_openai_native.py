@@ -194,6 +194,7 @@ async def test_held_keys_reach_the_action_as_modifiers(frame, action, expected, 
         {"type": "click", "x": 1, "y": 1, "keys": 5},
         {"type": "click", "x": 1, "y": 1, "keys": True},
         {"type": "click", "x": 1, "y": 1, "keys": {"a": 1}},
+        {"type": "click", "x": 1, "y": 1, "keys": {}},
         {"type": "click", "x": 1, "y": 1, "keys": [5]},
         {"type": ["click"], "x": 1, "y": 1},
         {"type": {"a": 1}, "x": 1, "y": 1},
@@ -230,7 +231,7 @@ def test_a_missing_click_button_is_a_left_click() -> None:
 
 @pytest.mark.parametrize(
     "amounts",
-    [{"scroll_y": "lots"}, {"scroll_x": ["a"]}, {"scroll_y": {"a": 1}}, {"scroll_y": "nan"}, {"scroll_x": "inf"}],
+    [{"scroll_y": "lots"}, {"scroll_x": ["a"]}, {"scroll_y": {"a": 1}}, {"scroll_y": True}, {"scroll_x": False, "scroll_y": 300}, {"scroll_y": "nan"}, {"scroll_x": "inf"}],
 )
 def test_a_bad_scroll_amount_is_invalid_not_a_crash(amounts) -> None:
     with pytest.raises(InvalidAction, match="scroll"):

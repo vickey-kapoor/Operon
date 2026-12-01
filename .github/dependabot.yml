@@ -24,9 +24,11 @@ updates:
     groups:
       python-packages:
         patterns: ["*"]
-  # The dashboard's npm lockfile: one grouped PR a month, plus grouped security fixes, so a new
-  # advisory (cross-spawn, #414) arrives as a PR instead of a red "npm audit" check on main.
-  # lockfile-only: bump package-lock.json, never the ranges in package.json.
+  # The dashboard's npm lockfile: one grouped PR a month. The security group only acts once
+  # Dependabot security updates are on in the repo settings; then a new advisory (cross-spawn, #414)
+  # arrives as a PR instead of a red "npm audit" check on main.
+  # lockfile-only: bump package-lock.json, never package.json. The direct packages and the zod
+  # override are pinned exactly there, so only transitive packages move; bump a direct one by hand.
   - package-ecosystem: npm
     directory: /dashboard
     schedule:

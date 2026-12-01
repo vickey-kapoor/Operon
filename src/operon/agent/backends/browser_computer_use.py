@@ -573,11 +573,7 @@ class BrowserComputerUseBackend(AgentBackend):
                         "hotkey, and that hotkey must pass the same safety checks as any other; "
                         "hover_at, move, type_text_at and typing more than one character cannot run with a key held, "
                         "and middle_click is not supported at all. "
-                        + (
-                            "Release the key (key_up) and use a plain click, hotkey or typing."
-                            if hold.skipped_while_held and hold.keys
-                            else "Use a plain click, hotkey or typing instead."
-                        )
+                        "Use a plain click, hotkey or typing instead."
                     )
             function_response = self._build_function_response_content(
                 function_names=conversation.pending_function_names,

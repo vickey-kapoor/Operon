@@ -193,30 +193,6 @@ async def test_a_call_that_cannot_run_with_its_key_is_reported_not_raised_and_th
     assert second.action.action_type is ActionType.PRESS_KEY and second.action.key == "a"
 
 
-async def test_a_key_still_held_at_the_end_of_the_turn_is_told_to_be_released(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """When a call was skipped with a key held and the key is still down, the model is told to key_up."""
-    from operon.agent.backends import browser_computer_use as module
-
-    real = module.normalize_computer_use_actions
-
-    def keep_the_key(function_calls, *, screen_width, screen_height, key_hold=None):
-        action = real(function_calls, screen_width=screen_width, screen_height=screen_height, key_hold=key_hold)
-        key_hold.keys[:] = ["Control"]  # the skip left the key down
-        return action
-
-    monkeypatch.setattr(module, "normalize_computer_use_actions", keep_the_key)
-    hover = {"name": "hover_at", "args": {"x": 10, "y": 10}}
-    client = ScriptedClient([_reply(_key_down("Control"), hover), _reply(_press("a"))])
-    backend = _backend(client)
-    await _decide(backend, _frame(tmp_path, "a.png"), _state())
-    await _decide(backend, _frame(tmp_path, "b.png"), _state(True))
-    errors = _answer_errors(client)
-    assert errors[0].startswith("Not run: hover_at with Control held")
-    assert "Release the key (key_up)" in errors[0]
-
-
 async def test_a_cleared_hold_is_not_told_to_be_released(tmp_path: Path) -> None:
     """key_down, hover_at (skipped with it held), key_up: the batch stops at the skip, the hold is cleared."""
     hover = {"name": "hover_at", "args": {"x": 10, "y": 10}}

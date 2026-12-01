@@ -202,7 +202,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - A held key stayed down when pyautogui's fail-safe stopped keyUp -> release held keys and the mouse button through pyautogui's undecorated function (`__wrapped__`), never by writing the process-wide FAILSAFE flag, and never let a key-up path raise past the rest (KAN-292, #405).
 - Held keys on a click let alt+F4 past the hotkey block -> only shift, ctrl, alt or the OS key may be held; any key path the model controls goes through the same safety checks as a hotkey (KAN-292, #405).
 - The OSWorld servo refused typing and clicks into empty fields, so Calc ecb0df7a saved an empty list -> the OSWorld servo refuses only a click target that was not the same blank in the model's screenshot, and never gates typing, like DesktopExecutor (KAN-293, #407).
-- A launch wait that polled a remote screenshot checked its deadline only between polls, so a hanging grab could stretch 10 s to 25 s (found by Codex) -> bound every await inside a time-limited wait by the time left (KAN-294, #408) [guarded: `test_launch_wait_is_bounded_when_the_screenshot_endpoint_hangs`].
+- A launch wait that polled a remote screenshot checked its deadline only between polls, so a hanging grab could stretch 10 s to 25 s (found by Codex) -> bound every await inside a time-limited wait by the time left (KAN-294, #408) [drift check: `test_launch_wait_is_bounded_when_the_screenshot_endpoint_hangs`].
 
 ## Dev workflow (Opus plans, Haiku scans, Sonnet codes, Opus verifies)
 

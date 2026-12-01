@@ -349,7 +349,7 @@ class OSWorldExecutor:
                             action=action, success=False,
                             detail=f"Batch stopped before {child.action_type.value}: {blocked}",
                             failure_category=FailureCategory.EXECUTION_ERROR, batch_failed_index=index), any_input
-                result, child_input = await self._execute_one(child, in_batch=index > 0)
+                result, child_input = await self._execute_one(child, in_batch=in_batch or index > 0)
                 any_input = any_input or child_input
                 detail.append(f"{child.action_type.value}:{'ok' if result.success else 'failed'}")
                 if not result.success:
@@ -384,6 +384,11 @@ class OSWorldExecutor:
                         before = await asyncio.wait_for(self._grab_signature(), timeout=_LAUNCH_BEFORE_S)
                     except asyncio.TimeoutError:
                         before = None
+                    # KAN-207: the grab awaited after the batch's stop check, so ask again before launching.
+                    recheck = self.batch_child_check
+                    blocked = await recheck(action) if recheck is not None else None
+                    if blocked is not None:
+                        return _failed(action, f"stopped before launch_app: {blocked}"), False
                 await self._shell(["bash", "-c", f"DISPLAY=:0 nohup {command} >/dev/null 2>&1 &"])
                 seen = await self._wait_for_screen_change(before) if waiting else True
                 note = "" if seen else f" (no screen change seen within {_LAUNCH_WAIT_S:g} s)"

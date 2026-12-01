@@ -174,6 +174,8 @@ async def test_each_computer_action_maps(frame, action, expected) -> None:
         ({"type": "move", "x": 10, "y": 10, "keys": ["SHIFT"]}, ActionType.HOVER, ["SHIFT"]),
         ({"type": "click", "x": 10, "y": 10, "keys": []}, ActionType.CLICK, None),
         ({"type": "click", "x": 10, "y": 10, "keys": None}, ActionType.CLICK, None),
+        ({"type": "click", "x": 10, "y": 10, "keys": False}, ActionType.CLICK, None),
+        ({"type": "click", "x": 10, "y": 10, "keys": 0}, ActionType.CLICK, None),
     ],
 )
 async def test_held_keys_reach_the_action_as_modifiers(frame, action, expected, held) -> None:
@@ -190,6 +192,8 @@ async def test_held_keys_reach_the_action_as_modifiers(frame, action, expected, 
         {"type": "click", "x": 1, "y": 1, "keys": ["shift", "SHIFT"]},
         {"type": "click", "x": 1, "y": 1, "keys": "ctrl+"},
         {"type": "click", "x": 1, "y": 1, "keys": 5},
+        {"type": "click", "x": 1, "y": 1, "keys": True},
+        {"type": "click", "x": 1, "y": 1, "keys": {"a": 1}},
         {"type": "click", "x": 1, "y": 1, "keys": [5]},
         {"type": ["click"], "x": 1, "y": 1},
         {"type": {"a": 1}, "x": 1, "y": 1},
@@ -230,6 +234,12 @@ def test_a_missing_click_button_is_a_left_click() -> None:
 )
 def test_a_bad_scroll_amount_is_invalid_not_a_crash(amounts) -> None:
     with pytest.raises(InvalidAction, match="scroll"):
+        computer_actions({"actions": [{"type": "scroll", "x": 1, "y": 1, **amounts}]})
+
+
+@pytest.mark.parametrize("amounts", [{}, {"scroll_x": 0, "scroll_y": 0}, {"scroll_y": None}])
+def test_a_scroll_with_no_amount_is_invalid(amounts) -> None:
+    with pytest.raises(InvalidAction, match="non-zero"):
         computer_actions({"actions": [{"type": "scroll", "x": 1, "y": 1, **amounts}]})
 
 

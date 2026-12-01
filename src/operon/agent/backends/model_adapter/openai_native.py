@@ -133,6 +133,8 @@ def computer_actions(call: dict[str, Any]) -> list[NeutralAction]:
                 raise InvalidAction("scroll_x and scroll_y must be numbers of pixels") from exc
             if not (math.isfinite(dx) and math.isfinite(dy)):
                 raise InvalidAction("scroll_x and scroll_y must be finite numbers")
+            if dx == 0 and dy == 0:
+                raise InvalidAction("scroll needs a non-zero scroll_x or scroll_y")
             if abs(dy) >= abs(dx):
                 direction, amount = ("down" if dy > 0 else "up"), abs(dy)
             else:
@@ -163,7 +165,7 @@ _HELD_KINDS = frozenset({"click", "double_click", "move", "scroll", "drag"})
 def _held_keys(action: dict[str, Any], kind: str) -> list[str]:
     """The keys an action holds down: a list of names, or one string split on "+"."""
     keys = action.get("keys")
-    if keys is None or keys == [] or keys == "":
+    if keys is None or keys is False or keys == [] or keys == "" or (type(keys) in (int, float) and keys == 0):
         return []
     parts = keys.split("+") if isinstance(keys, str) else keys
     if not isinstance(parts, list) or not all(isinstance(k, str) for k in parts):

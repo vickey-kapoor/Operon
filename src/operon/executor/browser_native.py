@@ -772,6 +772,10 @@ class NativeBrowserExecutor(Executor):
                 await new_page.wait_for_load_state("domcontentloaded", timeout=5000)
             except Exception:  # noqa: BLE001 - a slow page is still the page to work in
                 pass
+            if self._page_closed(new_page):
+                # It closed itself while loading (an OAuth or payment popup): the close handler has
+                # already put the run back, so stay there and claim nothing.
+                return None
             if session.page is not new_page:
                 session.page = new_page
                 logger.info("New tab detected after click — switched session to %s", url_origin_for_log(getattr(new_page, "url", None)))
@@ -1066,10 +1070,15 @@ class NativeBrowserExecutor(Executor):
         else the most recently opened page that is. None when no page is left."""
         if opener is not None and opener is not session.page and not self._page_closed(opener):
             return opener
-        for candidate in reversed(list(session.context.pages)):  # type: ignore[attr-defined]
-            if candidate is not session.page and not self._page_closed(candidate):
+        open_pages = [
+            p for p in reversed(list(session.context.pages))  # type: ignore[attr-defined]
+            if p is not session.page and not self._page_closed(p)
+        ]
+        # A tab a ctrl-click left in the background is the last choice: the run never moved there.
+        for candidate in open_pages:
+            if candidate not in self._background_pages:
                 return candidate
-        return None
+        return open_pages[0] if open_pages else None
 
     async def _ensure_open_page(self, run_id: str, session: _BrowserSession) -> None:
         """Make session.page an open page: a popup that closed itself (OAuth, payment)
@@ -1308,6 +1317,8 @@ class NativeBrowserExecutor(Executor):
             # Chromium can emit the popup after mouse.click() has returned, so
             # the immediate context.pages check in execute() can miss it.
             # Follow the event as well, including popups opened by a popup.
+            if page in self._background_pages:
+                self._background_pages.add(popup)  # opened by a background tab: background too
             self._attach_page_listeners(popup, run_id, opener=page)
             session = self._sessions.get(run_id)
             if session is not None and (getattr(session, "background_click", False) or popup in self._background_pages):

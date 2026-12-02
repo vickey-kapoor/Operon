@@ -342,3 +342,56 @@ async def test_a_held_key_double_click_that_opens_two_tabs_wires_both(executor, 
     assert session.page is page
     assert "2 new background tabs" in result.detail
     assert "dialog" in first.handlers and "dialog" in second.handlers
+
+
+async def test_a_popup_that_closes_while_loading_leaves_the_run_on_the_clicked_page(executor, not_mac):
+    """Round-2 verifier: a self-closing popup (OAuth, payment) must not pull the run back onto it."""
+    page, background, popup = _page("page"), _page("background"), _page("popup")
+    session = _session(executor, page, opens=background)
+    await executor.execute(_click("ctrl"))  # leaves a background tab
+    executor.pop_change_note()
+
+    async def closes_while_loading(*_args, **_kwargs):
+        popup.closed = True
+        session.context.pages.remove(popup)
+        popup.handlers["close"](popup)
+
+    popup.wait_for_load_state = AsyncMock(side_effect=closes_while_loading)
+
+    async def click(*_args, **_kwargs):
+        session.context.pages.append(popup)
+        page.handlers["popup"](popup)
+
+    page.mouse.click = AsyncMock(side_effect=click)
+
+    result = await executor.execute(_click("shift"))
+
+    assert session.page is page
+    assert "tab" not in result.detail
+    assert executor.pop_change_note() is None
+
+
+async def test_when_the_run_page_closes_a_background_tab_is_the_last_choice(executor, not_mac):
+    page, other, background = _page("page"), _page("other"), _page("background")
+    session = _session(executor, page)
+    session.context.pages.append(other)
+    session.context.pages.append(background)
+    executor._background_pages.add(background)
+
+    assert executor._open_page_after_close(session) is other
+    session.context.pages.remove(other)
+    assert executor._open_page_after_close(session) is background  # still better than no page
+
+
+async def test_a_popup_from_a_background_tab_is_background_too(executor, not_mac):
+    page, tab, grandchild = _page("page"), _page("tab"), _page("grandchild")
+    session = _session(executor, page, opens=tab)
+    await executor.execute(_click("ctrl"))
+
+    tab.handlers["popup"](grandchild)
+    dialog = SimpleNamespace(type="confirm", message="Stay?", accept=AsyncMock(), dismiss=AsyncMock())
+    await grandchild.handlers["dialog"](dialog)
+
+    assert session.page is page
+    dialog.dismiss.assert_awaited_once()
+    assert executor._dialog_pending() is False

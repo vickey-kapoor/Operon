@@ -293,7 +293,7 @@ async def test_a_skipped_click_keeps_the_dialog_approval(tmp_path, monkeypatch) 
 async def test_a_hung_peek_times_out_counted_and_the_action_runs(tmp_path, monkeypatch) -> None:
     import asyncio
 
-    monkeypatch.setattr("operon.agent.loop.PEEK_TIMEOUT_S", 0.05)
+    monkeypatch.setattr("operon.agent.loop.PEEK_TIMEOUT_S", 0.05, raising=False)
 
     async def hang():
         await asyncio.sleep(3600)

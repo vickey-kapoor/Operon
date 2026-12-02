@@ -53,6 +53,7 @@ PROFILE = ModelProfile(name="qwen3-vl-32b", adapter="openai_compat", model="Qwen
         ("failed", "max_step_limit_reached", "max_steps"),
         ("failed", "completion_unverified", "model_gave_up"),
         ("failed", "model_blocked", "model_blocked"),
+        ("failed", "model_only_talked", "model_only_talked"),
         ("failed", "pre_step_perception_failed", "perception_failed"),
         ("failed", "perception_low_quality", "perception_failed"),
         ("failed", "repeated_failure_loop", "other"),
@@ -104,6 +105,19 @@ def test_note_failure_never_overwrites() -> None:
     note_failure(state, cause=RunFailureCause.API_ERROR, detail="second")
     assert state.failure_cause is RunFailureCause.MODEL_GAVE_UP
     assert state.failure_detail is not None and state.failure_detail.startswith("first") and len(state.failure_detail) <= 500
+
+
+def test_note_failure_maps_the_model_only_talked_stop_reason() -> None:
+    state = AgentState(run_id="r", intent="t", status=RunStatus.FAILED, stop_reason=StopReason.MODEL_ONLY_TALKED)
+    note_failure(state)
+    assert state.failure_cause is RunFailureCause.MODEL_ONLY_TALKED
+
+
+def test_every_cause_that_is_also_a_stop_reason_derives_to_itself() -> None:
+    shared = {c.value for c in RunFailureCause} & {r.value for r in StopReason}
+    assert "model_only_talked" in shared
+    for value in shared:
+        assert cause_from_state("failed", value) == value, value
 
 
 # --- real loop, scripted model ($0) ------------------------------------------------------

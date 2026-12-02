@@ -277,7 +277,7 @@ jobs:
         # inputs are type: string and callers pass the quoted "true"/"false", which actionlint reads as bool.
         # 2: osworld-bench.yml offers "" as its intended "empty = Gemini" choice, which GitHub accepts and runs.
         run: >-
-          uvx --from actionlint-py==1.7.12.25 actionlint
+          uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1 actionlint -shellcheck shellcheck
           -ignore 'input "(dry_run|publish_videos)" is typed as string by reusable workflow .* bool value cannot be assigned'
           -ignore 'string should not be empty'
 

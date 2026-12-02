@@ -74,7 +74,7 @@ $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m evals
 
 # Workflow lint (KAN-319; CI job "Workflow lint", a required check): actionlint over every workflow, then the
 # gate's workflow drift tests (the five non-paid workflows name no paid-run environment or model key)
-uvx --from actionlint-py==1.7.12.25 actionlint -ignore '<the two known misreadings in ci.yml>'
+uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1 actionlint -shellcheck shellcheck -ignore '<the two known misreadings in ci.yml>'
 $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m pytest tests/ci/test_pr_gate.py -q -k "workflow"
 
 # Security checks (the Security workflow, KAN-34); each is a CI check on every PR

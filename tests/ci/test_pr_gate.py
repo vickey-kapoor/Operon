@@ -2245,7 +2245,8 @@ def test_workflow_lint_is_a_required_check_and_runs_on_every_pr() -> None:
     steps = job["steps"]
     assert steps[0]["with"]["persist-credentials"] is False
     runs = " ".join(str(s.get("run", "")) for s in steps)
-    assert "uvx --from actionlint-py==1.7.12.25 actionlint" in runs
+    # shellcheck is pinned and passed explicitly, so a runner without it fails the job instead of skipping the check.
+    assert "uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1 actionlint -shellcheck shellcheck" in runs
     # Exactly these two ignores (KAN-319): widening the list is a change to this test, which waits for Vickey.
     ignores = re.findall(r"-ignore '([^']*)'", runs)
     assert ignores == [

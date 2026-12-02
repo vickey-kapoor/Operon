@@ -101,8 +101,14 @@ def test_nightly_run_is_not_cancelled_by_a_push() -> None:
 def test_manual_run_has_its_own_group() -> None:
     """A manual run must not cancel the scheduled nightly, and the nightly must not cancel it."""
     group = CI["concurrency"]["group"]
-    assert "'nightly-dispatch'" in group and "'nightly'" in group
+    assert "'nightly-dispatch-{0}'" in group and "'nightly'" in group
     assert group.index("'nightly'") < group.index("workflow_dispatch")
+
+
+def test_manual_run_on_another_branch_cannot_cancel_mains_post_merge_run() -> None:
+    """KAN-304: a cancelled post-merge run reports nothing, so a dispatch elsewhere must not share its group."""
+    group = CI["concurrency"]["group"]
+    assert "format('nightly-dispatch-{0}', github.ref)" in group
 
 
 def test_issue_close_is_one_loud_call() -> None:

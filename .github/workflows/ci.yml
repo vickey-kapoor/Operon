@@ -17,8 +17,9 @@ permissions:
   contents: read
 
 # A newer push to the same PR or branch cancels the run it replaces.
+# A hand-started run is grouped by its branch, so one on another branch cannot cancel main's post-merge run (KAN-304).
 concurrency:
-  group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && 'nightly-dispatch' || github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && format('nightly-dispatch-{0}', github.ref) || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:

@@ -305,6 +305,8 @@ class AgentLoop:
         # The action a fresh-look skip kept a dialog approval for (KAN-266): only that action may use it.
         self._dialog_skipped_fp: dict[str, str] = {}
         # Peeks that timed out and may still finish: held so they are not collected early.
+        # Per loop on purpose, not per run: one screen, so a stuck grab makes every run on this
+        # loop skip its look (fails open, counted on the run that noticed) instead of piling up.
         self._late_peeks: set[asyncio.Future] = set()
         self._stuck_reported: weakref.WeakSet[asyncio.Future] = weakref.WeakSet()
         # KAN-158: errors the loop recovered from, per run and site, not yet saved
@@ -1357,8 +1359,8 @@ class AgentLoop:
                 raise
             if not same:
                 self._dialog_approved.pop(ctx.run_id, None)
-        self._set_dialog_policy(ctx)
         try:
+            self._set_dialog_policy(ctx)
             await self._execute_attempt(ctx)
         finally:
             self._disarm_dialog_accept(ctx.run_id)  # first, so nothing below can leave it armed
@@ -1431,11 +1433,9 @@ class AgentLoop:
             new = [task for task in stuck if task not in self._stuck_reported]
             if new:
                 self._stuck_reported.update(new)
+                # Logged and counted once per stuck screenshot.
                 why = TimeoutError("an earlier extra screenshot is still running; the look is skipped")
-                if "fresh_look_stuck" in self._recovered_errors.get(ctx.run_id, {}):
-                    logger.warning("fresh look: %s", why)  # already counted this run; each stuck screenshot is logged once
-                else:
-                    self._recovered(ctx.run_id, "fresh_look_stuck", why)
+                self._recovered(ctx.run_id, "fresh_look_stuck", why)
             return None
         fresh = None
         result_taken = False
@@ -1450,7 +1450,9 @@ class AgentLoop:
                 # executors give their request a slightly shorter timeout (per phase, not a total);
                 # this bound is the real limit, and the local desktop relies on it alone.
                 # A grab thread that truly hangs is never reclaimed (Python cannot kill a thread):
-                # its peek stays in _late_peeks until the thread ends.
+                # its peek stays in _late_peeks until the thread ends. Meanwhile the late grab may
+                # overlap the action and its after-screenshot; that is expected (each grab opens its
+                # own capture context, so they share no state).
                 raise TimeoutError(f"the extra screenshot took longer than {PEEK_TIMEOUT_S} s")
             result_taken = True
             fresh = peek_task.result()

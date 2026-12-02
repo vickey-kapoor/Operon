@@ -531,7 +531,7 @@ async def test_a_late_peek_still_running_skips_the_next_look_and_the_action_runs
     assert ctx.executed_action.success
 
 
-async def test_a_stuck_peek_is_logged_once_and_counted_once_per_run(tmp_path, monkeypatch, caplog) -> None:
+async def test_a_stuck_peek_is_logged_and_counted_once_per_stuck_screenshot(tmp_path, monkeypatch, caplog) -> None:
     peek = AsyncMock()
     loop, ctx, execute, _ = _setup(tmp_path, monkeypatch, flag=True, action=CLICK, peek=peek)
     stuck = asyncio.ensure_future(asyncio.sleep(3600))
@@ -543,13 +543,13 @@ async def test_a_stuck_peek_is_logged_once_and_counted_once_per_run(tmp_path, mo
                 assert await loop._fresh_look_stale(ctx) is None
         assert len([r for r in caplog.records if "fresh_look_stuck" in r.getMessage()]) == 1
         assert loop._recovered_errors["r1"] == {"fresh_look_stuck": 1}
-        # A second stuck peek is logged, but the run's count stays one.
+        # A second stuck screenshot is logged and counted once more.
         loop._late_peeks.add(other)
         with caplog.at_level("WARNING", logger="operon.agent.loop"):
             await loop._fresh_look_stale(ctx)
             await loop._fresh_look_stale(ctx)
         assert len([r for r in caplog.records if "earlier extra screenshot" in r.getMessage()]) == 2
-        assert loop._recovered_errors["r1"] == {"fresh_look_stuck": 1}
+        assert loop._recovered_errors["r1"] == {"fresh_look_stuck": 2}
     finally:
         stuck.cancel()
         other.cancel()
@@ -619,6 +619,30 @@ async def test_a_raise_in_the_kept_key_before_the_action_drops_the_approval(tmp_
     loop._execute_attempt.assert_not_awaited()
     assert "r1" not in loop._dialog_approved
     assert "r1" not in loop._dialog_skipped_fp
+
+
+async def test_a_raise_while_arming_still_drops_the_approval(tmp_path, monkeypatch) -> None:
+    loop, ctx, _ = _stage_loop(tmp_path, monkeypatch)
+    loop._dialog_skipped_fp["r1"] = loop._kept_approval_key(CLICK)  # same action: the kept key matches
+    loop._set_dialog_policy = Mock(side_effect=RuntimeError("boom"))  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        await loop._execute_and_verify_stage(ctx)
+    loop._disarm_dialog_accept.assert_called_with("r1")
+    assert "r1" not in loop._dialog_approved
+
+
+async def test_in_ask_mode_the_look_never_runs(tmp_path, monkeypatch) -> None:
+    from operon.agent.policy.trust_gate import PermissionMode
+
+    peek, _ = _peek_returning(tmp_path, popup=True)
+    loop, ctx, execute, _ = _setup(tmp_path, monkeypatch, flag=True, action=CLICK, peek=peek)
+    ctx.state.permission_mode = PermissionMode.ASK
+    ctx.perception = ctx.perception_debug = ctx.policy_debug = ctx.before_artifact_path = None
+    paused = object()
+    loop._pause_for_user = AsyncMock(return_value=paused)  # type: ignore[method-assign]
+    assert await loop._gate_stage(ctx) is paused  # ask mode pauses every action before the look
+    peek.assert_not_awaited()
+    execute.assert_not_awaited()
 
 
 async def test_the_click_text_stop_saves_efficiency(tmp_path, monkeypatch) -> None:

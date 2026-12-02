@@ -135,11 +135,12 @@ def compact_action(action: dict | None) -> dict | None:
         from operon.core.held_keys import held_keys_label
 
         held = out.pop("modifiers")
-        held = [held] if isinstance(held, str) else held  # a hand-edited "Shift" is one key, not five
-        if not isinstance(held, list):
-            raise RecordingError(f"modifiers must be a list of key names, not {held!r}")
+        if isinstance(held, str):  # a hand-edited "Shift" is one key, not five; "" is none
+            held = [held] if held else []
+        if not isinstance(held, list) or not all(isinstance(k, str) and k.strip() and "+" not in k for k in held):
+            raise RecordingError(f"modifiers must be a list of key names, one key each, not {held!r}")
         if held:  # a hand-edited [] holds no key, like a replay with none
-            out["modifiers"] = sorted(held_keys_label([str(key)]) for key in held)
+            out["modifiers"] = sorted({held_keys_label([key]) for key in held})  # Shift and Shift_L are one key
     if action.get("actions"):
         out["actions"] = [compact_action(a) for a in action["actions"]]
     return out

@@ -42,6 +42,7 @@ def _markdown_item(reason: str) -> str:
     """One reason as a Markdown list item; the lines after the first go in a fenced block, so each
     test row or output line keeps its own line in the job summary."""
     head, _, rest = reason.partition("\n")
+    rest = rest.strip("\n")
     if not rest:
         return f"- {head}"
     fence = "~" * max(4, 1 + max((len(run) for run in re.findall(r"~+", rest)), default=0))  # longer than any ~ run inside
@@ -99,6 +100,7 @@ def _outcomes(xml_path: Path) -> tuple[int, int] | None:
 
 Case = tuple[str, str, str]  # (test name, failed|error|passed|skipped, one-line reason)
 REASON_CHARS = 200
+NAME_CHARS = 300  # a long parametrised test id is trimmed too
 
 
 def _cases(xml_path: Path) -> list[Case] | None:
@@ -134,11 +136,11 @@ def _format_cases(module: str, cases: list[Case] | None) -> str | None:
 
     def row(case: Case) -> str:
         name, status, reason = case
-        return f"  {status}: {name}" + (f" - {reason}" if reason else "")
+        return f"  {status}: {name[:NAME_CHARS]}" + (f" - {reason}" if reason else "")
 
     rows = [row(case) for case in other[:FAILED_ROWS]]
     if len(other) > FAILED_ROWS:
-        rows.append(f"  ... and {len(other) - FAILED_ROWS} more failed or skipped")
+        rows.append(f"  ... and {len(other) - FAILED_ROWS} more failed, error or skipped")
     rows += [row(case) for case in passed[:PASSED_ROWS]]
     if len(passed) > PASSED_ROWS:
         rows.append(f"  ... and {len(passed) - PASSED_ROWS} more passed")

@@ -111,7 +111,7 @@ known-first-party = ["operon", "evals", "tests"]
 # other module (and every new one) is checked. Tighten by fixing a module and
 # deleting it from the list.
 python_version = "3.14"
-files = ["src/operon", "evals/replay.py", "scripts/red_test_check.py"]  # plus the two eval tools KAN-313 changed
+files = ["src/operon", "evals/replay.py", "scripts/red_test_check.py"]  # plus the two tools KAN-313 changed
 ignore_missing_imports = true
 warn_unused_configs = true
 

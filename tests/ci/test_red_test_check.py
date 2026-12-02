@@ -386,7 +386,7 @@ def test_case_list_counts_failed_tests_past_the_limit() -> None:
     cases = [(f"t::bad{i}", "failed", "boom") for i in range(rtc.FAILED_ROWS + 7)] + [("t::ok", "passed", "")]
     rows = (rtc._format_cases("t.py", cases) or "").splitlines()[1:]
     assert len(rows) == rtc.FAILED_ROWS + 2
-    assert rows[-2] == "  ... and 7 more failed or skipped" and rows[-1] == "  passed: t::ok"
+    assert rows[-2] == "  ... and 7 more failed, error or skipped" and rows[-1] == "  passed: t::ok"
 
 
 def test_job_summary_keeps_each_case_row_on_its_own_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -403,6 +403,12 @@ def test_job_summary_fence_outlasts_tildes_in_the_output() -> None:
     fence = item.split("\n")[2]
     assert fence == "  " + "~" * 6 and item.endswith("\n" + fence)
     assert "\n  ~~~~~\n" in item  # the output's own tildes stay inside, indented with the block
+    assert "\n\n" not in rtc._markdown_item("tail:\nlast line\n\n").split("\n", 2)[2]  # no blank lines before the closing fence
+
+
+def test_case_list_trims_a_long_test_name() -> None:
+    rows = (rtc._format_cases("t.py", [("t::" + "x" * 1000, "failed", "boom")]) or "").splitlines()[1:]
+    assert rows == ["  failed: " + ("t::" + "x" * 1000)[: rtc.NAME_CHARS] + " - boom"]
 
 
 def test_missing_or_unreadable_junit_gives_no_case_list(tmp_path: Path) -> None:

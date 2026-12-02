@@ -14,7 +14,7 @@ There are two kinds:
   change alters what the loop does, re-record from the next paid run instead of editing
   the expected actions by hand. A recording made before KAN-313 (PR 427) did not save the
   keys held during a click, so if it has a shift-click or another held key, re-record it:
-  it now fails with "now does click modifiers=['shift']".
+  it now fails with "this code now does click at (x, y) modifiers=['shift']".
 - **Scripted runs** (`scripted_*`, `"source": "scripted"`): fixed Gemini-shaped answers in
   `evals/scripted_recordings.py`, run once through the real loop, so the desktop and
   hybrid paths are covered without a paid run. Regenerate them for $0 with

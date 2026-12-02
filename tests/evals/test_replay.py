@@ -566,12 +566,18 @@ def test_a_hand_edited_spelling_of_the_same_held_key_still_matches(tmp_path):
         assert result.ok, result.message
 
 
-def test_an_empty_held_key_list_reads_as_no_held_key():
+@pytest.mark.parametrize("empty", [[], ""])
+def test_an_empty_held_key_list_reads_as_no_held_key(empty):
     plain = {"action_type": "click", "x": 1, "y": 2}
-    assert rp.compact_action({**plain, "modifiers": []}) == rp.compact_action(plain)
+    assert rp.compact_action({**plain, "modifiers": empty}) == rp.compact_action(plain)
 
 
-@pytest.mark.parametrize("bad", [3, True, {"shift": True}])
+@pytest.mark.parametrize("bad", [3, True, {"shift": True}, [None], [["shift"]], [""], "ctrl+shift", ["ctrl+shift"]])
 def test_a_held_key_value_that_is_not_a_list_is_a_recording_error(bad):
     with pytest.raises(rp.RecordingError, match="modifiers must be a list"):
         rp.compact_action({"action_type": "click", "x": 1, "y": 2, "modifiers": bad})
+
+
+def test_the_same_held_key_spelled_twice_is_one_key():
+    click = {"action_type": "click", "x": 1, "y": 2}
+    assert rp.compact_action({**click, "modifiers": ["Shift", "shift_l"]}) == rp.compact_action({**click, "modifiers": ["shift"]})

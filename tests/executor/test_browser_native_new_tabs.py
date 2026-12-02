@@ -264,3 +264,81 @@ async def test_the_loop_hands_the_tab_note_to_the_model(executor, not_mac, wrap_
     hints, = loop.perception_service.add_advisory_hints.call_args.args
     assert len(hints) == 1 and "new background tab" in hints[0]
     assert loop.perception_service.add_advisory_hints.call_args.kwargs == {"source": "change_note", "run_id": RUN}
+
+
+@pytest.mark.parametrize("person", ["takeover", "input"])
+async def test_the_persons_popup_after_a_ctrl_click_is_followed(executor, not_mac, person):
+    """Codex on #426: the background flag must not outlive the ctrl-click into the person's own input."""
+    page, tab, popup = _page("page"), _page("tab"), _page("popup")
+    session = _session(executor, page, opens=tab)
+    await executor.execute(_click("ctrl"))
+    session.background_click = True  # as if the person acted while the click was still being handled
+
+    if person == "takeover":
+        executor.set_person_driving(RUN, True)
+    else:
+        executor._user_input = AsyncMock(return_value=True)
+        await executor.user_input(RUN, input_type="click", x_ratio=0.1, y_ratio=0.1)
+    page.handlers["popup"](popup)
+
+    assert session.page is popup
+
+
+async def test_the_background_flag_ends_with_the_click(executor, not_mac):
+    page, tab, popup = _page("page"), _page("tab"), _page("popup")
+    session = _session(executor, page, opens=tab)
+    await executor.execute(_click("ctrl"))
+
+    assert session.background_click is False
+    page.handlers["popup"](popup)  # a real popup the page opens later, before the next action
+    assert session.page is popup
+
+
+async def test_a_late_popup_event_for_the_background_tab_is_still_not_adopted(executor, not_mac):
+    page, tab = _page("page"), _page("tab")
+    session = _session(executor, page, opens=tab)
+    await executor.execute(_click("ctrl"))
+
+    page.handlers["popup"](tab)
+
+    assert session.page is page
+
+
+async def test_a_dialog_in_a_background_tab_is_cancelled_quietly(executor, not_mac):
+    page, tab = _page("page"), _page("tab")
+    _session(executor, page, opens=tab)
+    await executor.execute(_click("ctrl"))
+    dialog = SimpleNamespace(type="confirm", message="Leave?", accept=AsyncMock(), dismiss=AsyncMock())
+
+    await tab.handlers["dialog"](dialog)
+
+    dialog.dismiss.assert_awaited_once()
+    dialog.accept.assert_not_called()
+    assert executor._dialog_pending() is False
+
+
+async def test_a_dialog_on_a_followed_tab_still_goes_to_the_gate(executor, not_mac):
+    page, tab = _page("page"), _page("tab")
+    _session(executor, page, opens=tab)
+    await executor.execute(_click("shift"))
+    dialog = SimpleNamespace(type="confirm", message="Leave?", accept=AsyncMock(), dismiss=AsyncMock())
+
+    await tab.handlers["dialog"](dialog)
+
+    assert executor._dialog_pending() is True
+
+
+async def test_a_held_key_double_click_that_opens_two_tabs_wires_both(executor, not_mac):
+    page, first, second = _page("page"), _page("first"), _page("second")
+    session = _session(executor, page)
+
+    async def click(*_args, **_kwargs):
+        session.context.pages.extend([first, second])
+
+    page.mouse.click = AsyncMock(side_effect=click)
+
+    result = await executor.execute(_click("ctrl", at=ActionType.DOUBLE_CLICK))
+
+    assert session.page is page
+    assert "2 new background tabs" in result.detail
+    assert "dialog" in first.handlers and "dialog" in second.handlers

@@ -104,7 +104,9 @@ async def _keys_held(page, action: AgentAction) -> AsyncIterator[None]:
 # Chromium adds the page a held-key click opens (ctrl-click: background tab; shift-click: new window;
 # ctrl+shift-click: foreground tab) 11-30 ms after mouse.click() returns, and sends no popup event for
 # it (measured with headless Chromium on Linux, 2026-12-02). After a held-key click the executor waits
-# up to this long for such a page: over 15 times the slowest sample.
+# up to this long for such a page: over 15 times the slowest sample. Not measured headed or on Windows,
+# where a shift-click makes a real OS window: a page that comes later still is left where the browser put
+# it, the run stays on the clicked page and the model is told nothing (as before KAN-314).
 _NEW_PAGE_WAIT_S = 0.5
 _NEW_PAGE_POLL_S = 0.02
 
@@ -132,8 +134,9 @@ class _BrowserSession:
     video_dir: Path | None = None
     browser_pid: int | None = None
     owns_context: bool = True   # False for CDP mode — context is the shared default, only page is ours
-    # True from a background-tab click (ctrl-click) until the next action starts: a popup event in
-    # that window is the background tab and is never adopted, during the click or after it returns.
+    # True only while a background-tab click (ctrl-click) runs and waits for its tab: a popup event
+    # in that window is the background tab and is never adopted. Cleared when the click is handled,
+    # and again before every action and every input from the person.
     background_click: bool = False
 
 
@@ -174,6 +177,9 @@ class NativeBrowserExecutor(Executor):
         # Pages that already have the run's listeners, so a tab found both by a popup event and by
         # the after-click check never gets a second dialog handler.
         self._listened_pages: weakref.WeakSet[Any] = weakref.WeakSet()
+        # Tabs a background-tab click opened: never adopted by a popup event, and their dialogs are
+        # dismissed quietly while the run is not on them (the screenshot does not show them).
+        self._background_pages: weakref.WeakSet[Any] = weakref.WeakSet()
         self._current_run_id: str | None = None
         # What the last context_reset/session_reset pressed, clicked or skipped (for the run trace).
         self.last_reset_actions: list[str] = []
@@ -326,6 +332,7 @@ class NativeBrowserExecutor(Executor):
         """The person's input (see ``_user_input``); a dialog it raises is accepted (KAN-172)."""
         was_input = run_id in self._person_input
         self._person_input.add(run_id)
+        self._clear_background_click(run_id)  # a popup the person's click opens is theirs to follow
         try:
             return await self._user_input(
                 run_id, input_type=input_type, x_ratio=x_ratio, y_ratio=y_ratio, text=text, key=key, delta_y=delta_y
@@ -337,6 +344,7 @@ class NativeBrowserExecutor(Executor):
     def set_person_driving(self, run_id: str, driving: bool) -> None:
         """The loop's takeover state: while the person drives, their dialogs are accepted."""
         (self._person_driving.add if driving else self._person_driving.discard)(run_id)
+        self._clear_background_click(run_id)
 
     async def _user_input(
         self,
@@ -410,11 +418,14 @@ class NativeBrowserExecutor(Executor):
                 if point is None:
                     return self._fail(action, "click requires x,y coordinates", FailureCategory.EXECUTION_TARGET_NOT_FOUND)
                 pages_before = self._open_pages()
-                async with _keys_held(page, action):  # refuses a bad held key before the flag is read
-                    background = _opens_background_tab(action)
-                    self._set_background_click(background)
-                    await page.mouse.click(*point)
-                tab_note = await self._follow_click_tabs(action, page, pages_before, background)
+                try:
+                    async with _keys_held(page, action):  # refuses a bad held key before the flag is read
+                        background = _opens_background_tab(action)
+                        self._set_background_click(background)
+                        await page.mouse.click(*point)
+                    tab_note = await self._follow_click_tabs(action, page, pages_before, background)
+                finally:
+                    self._set_background_click(False)
             elif at in {ActionType.DOUBLE_CLICK, ActionType.TRIPLE_CLICK, ActionType.RIGHT_CLICK}:
                 page = await self._current_page()
                 point = self._action_point(action)
@@ -425,14 +436,17 @@ class NativeBrowserExecutor(Executor):
                     return await self._right_click(page, action, point)
                 else:
                     pages_before = self._open_pages()
-                    async with _keys_held(page, action):
-                        background = _opens_background_tab(action)
-                        self._set_background_click(background)
-                        await page.mouse.click(*point, click_count=2 if at is ActionType.DOUBLE_CLICK else 3)
-                    if action.modifiers:
-                        # A plain double-click opens no tab of its own (main never followed one); a
-                        # held-key one can, like a held-key click.
-                        tab_note = await self._follow_click_tabs(action, page, pages_before, background)
+                    try:
+                        async with _keys_held(page, action):
+                            background = _opens_background_tab(action)
+                            self._set_background_click(background)
+                            await page.mouse.click(*point, click_count=2 if at is ActionType.DOUBLE_CLICK else 3)
+                        if action.modifiers:
+                            # A plain double-click opens no tab of its own (main never followed one); a
+                            # held-key one can, like a held-key click.
+                            tab_note = await self._follow_click_tabs(action, page, pages_before, background)
+                    finally:
+                        self._set_background_click(False)
             elif at is ActionType.HOVER:
                 page = await self._current_page()
                 point = self._action_point(action)
@@ -691,6 +705,11 @@ class NativeBrowserExecutor(Executor):
         }
         return delays.get(action_type, self._post_action_delay)
 
+    def _clear_background_click(self, run_id: str) -> None:
+        session = self._sessions.get(run_id)
+        if session is not None:
+            session.background_click = False
+
     def _set_background_click(self, value: bool) -> None:
         session = self._sessions.get(self._current_run_id) if self._current_run_id is not None else None
         if session is not None:
@@ -735,12 +754,16 @@ class NativeBrowserExecutor(Executor):
                 fresh = self._fresh_pages(session, pages_before)
         if not fresh:
             return None
+        if background:
+            self._background_pages.update(fresh)
+        for opened in fresh:  # a held-key double-click can open two
+            self._attach_page_listeners(opened, run_id, opener=clicked_page)
         new_page = fresh[-1]
-        self._attach_page_listeners(new_page, run_id, opener=clicked_page)
         held = holding_phrase(action.modifiers)
+        tabs = "a new background tab" if len(fresh) == 1 else f"{len(fresh)} new background tabs"
         if background:
             note = (
-                f"The click{held} opened the link in a new background tab; "
+                f"The click{held} opened the link in {tabs}; "
                 "the screen still shows the page that was clicked."
             )
             logger.info("Click%s opened a background tab at %s; staying on the current page", held, url_origin_for_log(getattr(new_page, "url", None)))
@@ -753,7 +776,10 @@ class NativeBrowserExecutor(Executor):
                 session.page = new_page
                 logger.info("New tab detected after click — switched session to %s", url_origin_for_log(getattr(new_page, "url", None)))
                 await self._follow_in_live_view(run_id, new_page)
-            note = f"The click{held} opened a new tab or window, and the screen now shows it." if held else None
+            opened_what = "a new tab or window, and the screen now shows it" if len(fresh) == 1 else (
+                f"{len(fresh)} new tabs or windows, and the screen now shows the newest"
+            )
+            note = f"The click{held} opened {opened_what}." if held else None
         if note is not None:
             self._tab_notes.setdefault(run_id, []).append(note)
         return note
@@ -1284,7 +1310,7 @@ class NativeBrowserExecutor(Executor):
             # Follow the event as well, including popups opened by a popup.
             self._attach_page_listeners(popup, run_id, opener=page)
             session = self._sessions.get(run_id)
-            if session is not None and getattr(session, "background_click", False):
+            if session is not None and (getattr(session, "background_click", False) or popup in self._background_pages):
                 return  # a ctrl-click (Command on a Mac) opened it: a background tab, the run stays
             if session is not None and session.page is page:
                 session.page = popup
@@ -1315,6 +1341,13 @@ class NativeBrowserExecutor(Executor):
         async def _on_dialog(dialog) -> None:
             kind = dialog.type
             msg = redact(dialog.message or "", self._run_secret_values.get(run_id, ()))
+            session = self._sessions.get(run_id)
+            if page in self._background_pages and (session is None or session.page is not page):
+                # A tab a ctrl-click left in the background: the screenshot does not show it, so its
+                # question is not put to the person or the model. Cancelled, as before KAN-314.
+                logger.info("BROWSER_DIALOG [%s] in a background tab cancelled: %s", kind, msg)
+                await dialog.dismiss()
+                return
             if kind == "alert" or run_id in self._person_input or run_id in self._person_driving:
                 accept = True  # it only informs, or the person is driving and answers it themselves
             elif self._dialog_accept_next.get(run_id) == (kind, msg):

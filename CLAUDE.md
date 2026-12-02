@@ -201,6 +201,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - Claude's held-key `text` on a click or scroll was dropped, so a shift-click ran as a plain click and the selection went silently wrong -> map every field of a model's call to an action field or fail the step loudly, never drop one silently; a held key is part of what a person approves (KAN-292, #405).
 - A held key stayed down when pyautogui's fail-safe stopped keyUp -> release held keys and the mouse button through pyautogui's undecorated function (`__wrapped__`), never by writing the process-wide FAILSAFE flag, and never let a key-up path raise past the rest (KAN-292, #405).
 - Held keys on a click let alt+F4 past the hotkey block -> only shift, ctrl, alt or the OS key may be held; any key path the model controls goes through the same safety checks as a hotkey (KAN-292, #405).
+- After a click the browser took the newest tab in the list and the popup listener adopted background tabs, so a ctrl-click's tab hijacked later clicks (Codex, #405) -> follow only a page this action opened, wait briefly for it after a held-key click (Chromium adds it late with no popup event), and every path that moves the run's page honours the background-tab check (KAN-314, #426).
 
 ## Dev workflow (Opus plans, Haiku scans, Sonnet codes, Opus verifies)
 

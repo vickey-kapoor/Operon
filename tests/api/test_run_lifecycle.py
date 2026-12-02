@@ -12,13 +12,7 @@ from operon.api import ws_stream
 from operon.api.runtime import tasks
 from operon.core.runtime import current_runtime
 from operon.models.common import RunResponse, RunStatus
-
-
-def _queued_hint(run_id: str) -> str | None:
-    """The note queued for the run's next step, read without taking it."""
-    context = current_runtime().peek_run(run_id)
-    return None if context is None else context.override_hint
-
+from tests.fixtures.override_hint import queued_hint
 
 
 class _FakeStore:
@@ -212,4 +206,46 @@ async def test_ws_resume_and_override_during_takeover_return_an_error(
 
     assert "hand it back" in events[-1]["error"]
     assert scheduled == []  # nothing was restarted
-    assert _queued_hint("run-1") is None  # a refused correction leaves no note
+    assert queued_hint("run-1") is None  # a refused correction leaves no note
+
+
+async def test_a_refused_empty_override_puts_back_the_earlier_note(
+    tmp_path, events, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _FakeStore(tmp_path, status=RunStatus.WAITING_FOR_USER)
+    loop = _FakeLoop(store, [])
+
+    async def refuse(run_id: str, *, approve_gated_action: bool = True):
+        raise ValueError("Run is not paused")
+
+    loop.resume_run = refuse
+    monkeypatch.setattr(current_runtime(), "browser_loop", loop)
+    monkeypatch.setattr(current_runtime().stream, "active_run_id", "run-1")
+    monkeypatch.setattr(current_runtime(), "runs", OrderedDict())
+    control.set_override_hint("run-1", "earlier note")
+
+    await ws_stream._handle_control({"type": "override", "hint": "  "})
+
+    assert "error" in events[-1]
+    assert queued_hint("run-1") == "earlier note"  # the empty message cleared it, the refusal put it back
+
+
+async def test_a_failure_after_the_resume_was_accepted_keeps_the_correction(
+    tmp_path, events, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _FakeStore(tmp_path, status=RunStatus.WAITING_FOR_USER)
+    loop = _FakeLoop(store, [])
+
+    def fail_to_schedule(_loop, run_id: str, max_steps: int) -> None:
+        raise RuntimeError("could not schedule")
+
+    monkeypatch.setattr(tasks, "schedule_auto_run", fail_to_schedule)
+    monkeypatch.setattr(current_runtime(), "browser_loop", loop)
+    monkeypatch.setattr(current_runtime().stream, "active_run_id", "run-1")
+    monkeypatch.setattr(current_runtime(), "runs", OrderedDict())
+
+    await ws_stream._handle_control({"type": "override", "hint": "click Next"})
+
+    assert loop.resumed == ["run-1"]  # the resume itself was accepted
+    assert "could not schedule" in events[-1]["error"]
+    assert queued_hint("run-1") == "click Next"

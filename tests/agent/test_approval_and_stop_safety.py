@@ -24,13 +24,7 @@ from tests.agent.backends.test_browser_computer_use_completion import (
     _state,
 )
 from tests.agent.test_trust_gate_resume import PURCHASE, _executed_types, _loop
-
-
-def _queued_hint(run_id: str) -> str | None:
-    """The note queued for the run's next step, read without taking it."""
-    context = current_runtime().peek_run(run_id)
-    return None if context is None else context.override_hint
-
+from tests.fixtures.override_hint import queued_hint
 
 SAFE = AgentAction(action_type=ActionType.TYPE, text="hello", target_element_id="box")
 
@@ -571,11 +565,11 @@ async def test_a_refused_decline_while_the_start_page_opens_leaves_no_declined_n
 
     with pytest.raises(frontdoor.FrontDoorError, match="start page is opening"):
         await frontdoor.decline("run-1")
-    assert _queued_hint("run-1") is None
+    assert queued_hint("run-1") is None
 
     finish.set()
     await approving
-    assert _queued_hint("run-1") is None
+    assert queued_hint("run-1") is None
     assert [c.args[0].url for c in execute.call_args_list] == [CHECKOUT_URL]
 
 
@@ -591,7 +585,7 @@ async def test_a_refused_decline_puts_back_the_note_that_was_queued_before(
     with pytest.raises(frontdoor.FrontDoorError):
         await frontdoor.decline("run-1", "other")
 
-    assert _queued_hint("run-1") == "earlier note"
+    assert queued_hint("run-1") == "earlier note"
     finish.set()
     await approving
 
@@ -608,11 +602,11 @@ async def test_a_refused_override_message_leaves_no_stale_note(monkeypatch: pyte
 
     await ws_stream._handle_control({"type": "override", "hint": "go elsewhere"})
     assert "error" in events[-1]
-    assert _queued_hint("run-1") is None
+    assert queued_hint("run-1") is None
 
     run_control.set_override_hint("run-1", "earlier note")
     await ws_stream._handle_control({"type": "override", "hint": "again"})
-    assert _queued_hint("run-1") == "earlier note"
+    assert queued_hint("run-1") == "earlier note"
 
     finish.set()
     await approving

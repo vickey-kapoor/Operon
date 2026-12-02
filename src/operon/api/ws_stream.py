@@ -203,18 +203,19 @@ async def _handle_control(msg: dict) -> None:
     elif msg_type == "override":
         # Store the correction hint and resume the paused run in one shot.
         hint = msg.get("hint", "").strip()
+        run_id = _stream().active_run_id
         previous = None
-        if _stream().active_run_id is not None:
-            previous = _control.peek_override_hint(_stream().active_run_id)
-            _control.set_override_hint(_stream().active_run_id, hint)
-        if _control_loop() is not None and _stream().active_run_id is not None:
+        if run_id is not None:
+            previous = _control.peek_override_hint(run_id)
+            _control.set_override_hint(run_id, hint)
+        if _control_loop() is not None and run_id is not None:
             try:
                 # A correction, not an approval: the paused action stays gated.
                 await _resume_active_run(approve_gated_action=False)
             except Exception as exc:
-                # A refused resume must not leave this message's note queued (KAN-308).
-                run_id = _stream().active_run_id
-                if run_id is not None and hint and _control.peek_override_hint(run_id) == hint:
+                # A refused resume (ValueError) must not leave this message's note queued (KAN-308);
+                # a failure after the resume was accepted keeps it. An empty hint clears the queue.
+                if isinstance(exc, ValueError) and _control.peek_override_hint(run_id) == (hint or None):
                     _control.set_override_hint(run_id, previous)
                 publish_event({"type": "control_ack", "action": "override", "hint": hint, "error": str(exc)})
                 return

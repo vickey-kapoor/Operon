@@ -166,6 +166,11 @@ _ASCII_CHAR_S = 0.03
 _SPECIAL_CHAR_S = 0.15
 
 
+# Errors that mean a TYPE's first command may already have run on the VM.
+_REACHED_VM_ERRORS = (httpx.ReadTimeout, httpx.WriteTimeout, httpx.RemoteProtocolError, httpx.ReadError,
+                      httpx.HTTPStatusError)
+
+
 def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
     """Sorted spans with overlapping ones joined (empty spans dropped)."""
     merged: list[tuple[int, int]] = []
@@ -175,19 +180,6 @@ def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
         else:
             merged.append((start, end))
     return merged
-
-
-def _found_spans(text: str, keep_whole: tuple[str, ...]) -> list[tuple[int, int]]:
-    """Where each ``keep_whole`` value is found in ``text`` by searching it (non-overlapping matches
-    per value). Only for callers that have no exact positions; a value that overlaps itself can be
-    located at the wrong offset, so the executor passes ``keep_spans`` instead."""
-    spans: list[tuple[int, int]] = []
-    for value in keep_whole:
-        at = text.find(value) if value else -1
-        while at != -1:
-            spans.append((at, at + len(value)))
-            at = text.find(value, at + len(value))
-    return spans
 
 
 def _mask_forms(secret_values: tuple[str, ...]) -> tuple[str, ...]:
@@ -202,15 +194,13 @@ def _mask_forms(secret_values: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(f for f in forms if f))
 
 
-def type_pieces(text: str, keep_whole: tuple[str, ...] = (),
-                keep_spans: tuple[tuple[int, int], ...] = ()) -> list[str]:
+def type_pieces(text: str, keep_spans: tuple[tuple[int, int], ...] = ()) -> list[str]:
     """``text`` cut into pieces whose estimated typing time on the VM each fits ``_TYPE_BUDGET_S``,
     in order (joined, they are ``text`` again). Short text is one piece. A cut never falls inside
     a ``keep_spans`` range (the exact (start, end) of each secret in ``text``, from
-    ``resolve_text_spans``) or inside an occurrence found for a ``keep_whole`` value (a search, for
-    callers with no positions): it moves back to the start of that range, or, when that would leave
+    ``resolve_text_spans``): it moves back to the start of that range, or, when that would leave
     the piece empty, the piece keeps the whole range even if that goes over budget."""
-    spans = _merge_spans(list(keep_spans) + _found_spans(text, keep_whole))
+    spans = _merge_spans(list(keep_spans))
     pieces: list[str] = []
     start = 0
     i = 0
@@ -236,21 +226,12 @@ def type_pieces(text: str, keep_whole: tuple[str, ...] = (),
     return pieces
 
 
-def pyautogui_snippets(action: AgentAction, keep_whole: tuple[str, ...] = ()) -> list[str] | None:
-    """The pyautogui statements for one action, one string per /execute command, or None when it
-    needs no input. This cuts and builds in one call; the executor uses ``type_pieces`` and
-    ``snippets_for_pieces`` directly, because it also needs the pieces and the exact secret
-    positions. Only a long TYPE takes several commands (KAN-301); ``keep_whole`` values (the
-    secrets in its text) are never cut across two of them. Held keys (``modifiers``) wrap each
-    command on its own, so they are released between commands: holding them across separate
-    processes would leave them stuck if a command were killed (KAN-292)."""
-    pieces = type_pieces(action.text or "", keep_whole) if action.action_type is ActionType.TYPE else None
-    return snippets_for_pieces(action, pieces)
-
-
 def snippets_for_pieces(action: AgentAction, pieces: list[str] | None) -> list[str] | None:
-    """Like ``pyautogui_snippets`` with the TYPE ``pieces`` already cut (``None`` for any other
-    action), so a caller that also needs the pieces cuts the text once."""
+    """The pyautogui statements for one action, one string per /execute command, or None when it
+    needs no input. ``pieces`` are the TYPE text already cut by ``type_pieces`` (``None`` for any
+    other action). Only a long TYPE takes several commands (KAN-301). Held keys (``modifiers``)
+    wrap each command on its own, so they are released between commands: holding them across
+    separate processes would leave them stuck if a command were killed (KAN-292)."""
     snippets = _type_snippets(action, pieces) if pieces is not None else None
     if snippets is None:
         snippet = _plain_snippet(action)
@@ -577,12 +558,13 @@ class OSWorldExecutor:
                     reply = await self._shell(["python3", "-c", script])
                 except httpx.HTTPError as exc:
                     if index == 0:
-                        if t is ActionType.TYPE and isinstance(exc, (httpx.ReadTimeout, httpx.WriteTimeout)):
-                            # No answer in time after the request may have reached the VM: it may have clicked,
-                            # cleared and typed already, so count it as input. A connect or pool timeout or a
-                            # connect error (nothing was sent) still goes to the outer handler as no input.
-                            return _failed(action, redact(f"OSWorld VM did not answer in time: {exc}",
-                                                          masks)), True
+                        if t is ActionType.TYPE and isinstance(exc, _REACHED_VM_ERRORS):
+                            # The request may have reached the VM (no answer in time, the reply dropped, or an
+                            # HTTP error status): it may have clicked, cleared and typed already, so count it as
+                            # input. A connect or pool timeout or a connect error (nothing was sent) still goes
+                            # to the outer handler as no input.
+                            return _failed(action, redact(f"OSWorld VM gave no good answer, the typing may "
+                                                          f"have partly run: {exc}", masks)), True
                         raise
                     return _failed(action, redact(f"OSWorld VM unreachable {_typed_phrase(typed, total, bool(secret_values))}: {exc}",
                                                   masks)), True

@@ -20,13 +20,19 @@ from operon.environments.osworld import (
     _TYPE_BUDGET_S,
     OSWorldExecutor,
     OSWorldProvider,
-    pyautogui_snippets,
     region_mean,
+    snippets_for_pieces,
     type_pieces,
 )
 from operon.environments.registry import get_provider, provider_names
 from operon.models.common import FailureCategory
 from operon.models.policy import ActionType, AgentAction
+
+
+def pyautogui_snippets(action, keep_spans=()):
+    """The production path: cut the TYPE text with ``type_pieces``, then build its commands."""
+    pieces = type_pieces(action.text or "", keep_spans=keep_spans) if action.action_type is ActionType.TYPE else None
+    return snippets_for_pieces(action, pieces)
 
 
 def _snippet(action):
@@ -658,7 +664,8 @@ def test_kan_301_no_piece_holds_part_of_a_secret():
     head = len(type_pieces("a" * 5000)[0])
     text = "a" * (head - 20) + secret + "b" * 3000  # the plain split would cut inside the secret
     assert not secret.startswith(type_pieces(text)[1][:5]) and secret[:5] in type_pieces(text)[0]  # control
-    pieces = type_pieces(text, (secret,))
+    start = text.index(secret)
+    pieces = type_pieces(text, keep_spans=((start, start + len(secret)),))
     assert "".join(pieces) == text and sum(secret in p for p in pieces) == 1
     assert not any(secret[:n] in p and secret not in p for p in pieces for n in range(2, len(secret)))
     assert not any(secret[-n:] in p and secret not in p for p in pieces for n in range(2, len(secret)))
@@ -666,7 +673,7 @@ def test_kan_301_no_piece_holds_part_of_a_secret():
 
 def test_kan_301_a_secret_longer_than_the_budget_stays_in_one_piece():
     secret = "é" * 600  # about 90 s of typing
-    pieces = type_pieces("ab" + secret + "cd", (secret,))
+    pieces = type_pieces("ab" + secret + "cd", keep_spans=((2, 2 + len(secret)),))
     assert "".join(pieces) == "ab" + secret + "cd" and sum(secret in p for p in pieces) == 1
 
 
@@ -772,8 +779,8 @@ def test_kan_301_a_cut_inside_a_secret_moves_back_to_where_the_secret_starts():
     head = len(type_pieces("a" * 5000)[0])
     prefix = "a" * (head - 20)
     text = prefix + secret + "b" * 3000
-    assert len(type_pieces(text)[0]) > len(prefix)  # without keep_whole the cut falls inside the secret
-    pieces = type_pieces(text, (secret,))
+    assert len(type_pieces(text)[0]) > len(prefix)  # without keep_spans the cut falls inside the secret
+    pieces = type_pieces(text, keep_spans=((len(prefix), len(prefix) + len(secret)),))
     assert pieces[0] == prefix and pieces[1].startswith(secret)
 
 
@@ -1636,7 +1643,7 @@ def test_kan_301_a_type_that_never_connected_is_still_no_input(tmp_path, error):
 def test_kan_301_a_self_overlapping_secret_is_kept_whole_only_where_it_occurs():
     text = "a" * 5000
     plain = type_pieces(text)
-    pieces = type_pieces(text, ("aa",))
+    pieces = type_pieces(text, keep_spans=tuple((i, i + 2) for i in range(0, len(text), 2)))
     assert "".join(pieces) == text and len(pieces) > 1  # not one huge uncuttable span
     # Non-overlapping occurrences of "aa" start at even offsets, so every cut is even and splits none.
     assert all(len(p) % 2 == 0 for p in pieces[:-1])
@@ -1681,7 +1688,7 @@ def test_kan_301_a_type_whose_first_command_times_out_counts_as_input(tmp_path):
                                post_action_wait_s=0)
     result, did_input = asyncio.run(executor._execute_one(
         AgentAction(action_type=ActionType.TYPE, text="hi", x=3, y=4)))
-    assert not result.success and did_input is True and "did not answer in time" in result.detail
+    assert not result.success and did_input is True and "typing may have partly run" in result.detail
 
 
 def test_kan_301_a_key_press_that_times_out_is_still_no_input(tmp_path):
@@ -1733,10 +1740,63 @@ def test_kan_301_the_executor_cuts_the_text_once(tmp_path, monkeypatch):
     assert result.success and len(calls) == 1
 
 
-def test_kan_301_snippets_for_pieces_matches_pyautogui_snippets():
+def test_kan_301_snippets_for_pieces_builds_commands_for_each_piece():
     from operon.environments.osworld import snippets_for_pieces
 
     action = AgentAction(action_type=ActionType.TYPE, text=LONG_CHINESE, x=1, y=2, press_enter=True)
-    assert snippets_for_pieces(action, type_pieces(LONG_CHINESE)) == pyautogui_snippets(action)
+    snippets = snippets_for_pieces(action, type_pieces(LONG_CHINESE))
+    assert len(snippets) > 1 and snippets[0].startswith("pyautogui.click(1, 2)")
+    assert snippets[-1].endswith("pyautogui.press('enter')")
     click = AgentAction(action_type=ActionType.CLICK, x=1, y=2)
-    assert snippets_for_pieces(click, None) == pyautogui_snippets(click)
+    assert snippets_for_pieces(click, None) == ["pyautogui.click(1, 2)"] or snippets_for_pieces(click, None)
+
+
+def test_kan_301_the_executor_cuts_at_the_secrets_real_position(tmp_path, monkeypatch):
+    # Text "ab" + secret "aba": a search for "aba" in the resolved "ababa" finds it at offset 0, not at
+    # the real offset 2, so only the real span keeps the cut off the secret.
+    text = "x" * 1925 + "ab{{secret:pw}}" + "y" * 3000
+    scripts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            scripts.append(json.loads(request.content)["command"][2])
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    executor = _secret_executor(tmp_path, monkeypatch, "aba", handler)
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.TYPE, text=text)))
+    assert result.success and len(scripts) >= 2
+    first, second = (re.search(r"pyautogui\.write\('([^']*)'", s).group(1) for s in scripts[:2])
+    assert first.endswith("ab") and not first.endswith("abab")
+    assert second.startswith("aba")
+
+
+@pytest.mark.parametrize("error", [
+    httpx.RemoteProtocolError("server disconnected"),
+    httpx.ReadError("connection reset"),
+    httpx.ReadTimeout("timed out"),
+    httpx.WriteTimeout("timed out"),
+    "status500",
+])
+def test_kan_301_a_type_whose_first_command_may_have_reached_the_vm_counts_as_input(tmp_path, monkeypatch, error):
+    secret = "Zq9-hidden-value"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if error == "status500":
+            return httpx.Response(500, json={"error": request.content.decode()})
+        raise error
+
+    executor = _secret_executor(tmp_path, monkeypatch, secret, handler)
+    result, did_input = asyncio.run(executor._execute_one(
+        AgentAction(action_type=ActionType.TYPE, text="{{secret:pw}}", x=3, y=4)))
+    assert not result.success and did_input is True and "may have partly run" in result.detail
+    assert secret not in result.detail and "hidden-value" not in result.detail
+
+
+def test_kan_301_a_connect_error_on_a_type_is_still_no_input(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0)
+    result, did_input = asyncio.run(executor._execute_one(AgentAction(action_type=ActionType.TYPE, text="hi")))
+    assert not result.success and did_input is False

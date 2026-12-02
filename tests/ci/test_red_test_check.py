@@ -369,6 +369,12 @@ def test_case_reason_is_trimmed(tmp_path: Path) -> None:
     assert len(reason) == rtc.REASON_CHARS
 
 
+def test_case_list_puts_failures_first() -> None:
+    cases = [("t::ok", "passed", ""), ("t::later", "skipped", ""), ("t::bad", "failed", "boom"), ("t::err", "error", "oops")]
+    rows = (rtc._format_cases("t.py", cases) or "").splitlines()[1:]
+    assert [row.split(":", 1)[0].strip() for row in rows] == ["failed", "error", "skipped", "passed"]
+
+
 def test_missing_or_unreadable_junit_gives_no_case_list(tmp_path: Path) -> None:
     assert rtc._cases(tmp_path / "nope.xml") is None
     bad = tmp_path / "bad.xml"

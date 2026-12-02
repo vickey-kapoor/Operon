@@ -491,6 +491,9 @@ def test_a_shift_click_that_becomes_a_plain_click_fails(tmp_path, monkeypatch):
     clicks = [s for s in recording["steps"] if s["action"]["action_type"] == "click"]
     assert len(clicks) == 1 and (clicks[0]["action"]["x"], clicks[0]["action"]["y"]) == (640, 400)
     assert asyncio.run(rp.replay(json.loads(json.dumps(recording)))).ok
+    respelled = json.loads(json.dumps(recording))
+    next(s for s in respelled["steps"] if s["action"]["action_type"] == "click")["action"]["modifiers"] = ["Shift_L"]
+    assert asyncio.run(rp.replay(respelled)).ok  # a hand-edited spelling of the same key still matches
 
     from operon.agent.actions import translation
 

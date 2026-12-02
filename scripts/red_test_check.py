@@ -112,7 +112,10 @@ def _format_cases(module: str, cases: list[Case] | None) -> str | None:
     """A report block listing each test of a module with its result on the base, or None without a junit file."""
     if cases is None:
         return None
-    rows = [f"  {status}: {name}" + (f" - {reason}" if reason else "") for name, status, reason in cases]
+    # Failures and errors first: they are what proves the fix; passing tests follow.
+    order = {"failed": 0, "error": 0, "skipped": 1, "passed": 2}
+    ranked = sorted(cases, key=lambda case: order.get(case[1], 1))
+    rows = [f"  {status}: {name}" + (f" - {reason}" if reason else "") for name, status, reason in ranked]
     return f"tests of {module} on base:\n" + ("\n".join(rows) if rows else "  (no test cases in the junit file)")
 
 
@@ -137,8 +140,9 @@ def classify(code: int | None, output: str, counts: tuple[int, int] | None) -> s
 
 
 def run_on_base(repo: Path, base: str, head: str, tests: list[str], test_modules: list[str]) -> list[tuple[str, int | None, str, tuple[int, int] | None, list[Case] | None]]:
-    """Run each changed test module on the base code. Returns (module, exit code or None on timeout, output, (passed, failed))."""
-    results: list[tuple[str, int | None, str, tuple[int, int] | None]] = []
+    """Run each changed test module on the base code. Returns (module, exit code or None on timeout, output,
+    (passed, failed), each test case or None without a junit file)."""
+    results: list[tuple[str, int | None, str, tuple[int, int] | None, list[Case] | None]] = []
     with tempfile.TemporaryDirectory(prefix="red-test-", ignore_cleanup_errors=True) as tmp:
         wt = Path(tmp) / "wt"
         _git(repo, "worktree", "add", "--detach", str(wt), base)

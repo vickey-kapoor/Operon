@@ -676,7 +676,8 @@ async def replay(recording: dict) -> ReplayResult:
     loop_mode(recording["mode"])
     _require_gemini(recording.get("settings") or {}, recording["mode"])
     task = recording["task"]
-    recorded = [s["action"] for s in recording["steps"]]
+    # Compacted again, so a hand-edited recording ("Shift" for "shift") compares like a recorded one.
+    recorded = [compact_action(s["action"]) for s in recording["steps"]]
     screen = recording["screen"]
     # The real run's own step budget, so a run that ran out of steps ends the same way.
     max_steps = int(recording.get("max_steps") or len(recorded) + 3)

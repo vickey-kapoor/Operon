@@ -1029,9 +1029,11 @@ def test_observer_labels_an_unchecked_done_like_operon_run(monkeypatch) -> None:
     assert snapshot["run"]["outcome"] == "Done"
     assert snapshot["run"]["done_checked"] is None
     event = next(e for e in snapshot["event_log"] if e["event"] == "run_succeeded")
+    assert event["outcome"] == "Done"
     assert event["detail"] == StopReason.FORM_SUBMITTED_SUCCESS.value
 
     usage_runs = {run["run_id"]: run for run in client.get("/observer/api/usage").json()["runs"]}
     assert usage_runs["run-unchecked"]["outcome"] == "Model says done"
     assert usage_runs["run-unchecked"]["done_checked"] is False
     assert usage_runs["run-checked"]["outcome"] == "Done"
+    assert usage_runs["run-checked"]["done_checked"] is True

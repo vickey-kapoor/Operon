@@ -50,7 +50,8 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
 - **Observer.** `GET /observer/api/runs`, `GET /observer/api/run/{run_id}` (under `run`) and
   `GET /observer/api/usage` carry the same `outcome` and `done_checked`, and the run's closing
   `run_succeeded` or `run_aborted` event in `event_log` has the `outcome` too; for an unchecked
-  done the event's `detail` reads "Model says done (<stop reason>)" (KAN-237).
+  done the event's `detail` reads "Model says done (<stop reason>)". A `run_aborted` event for a
+  step that failed before it ran is a step event, not the run's end, so it has no `outcome` (KAN-237).
 
 The live stream uses a short-lived token from `POST /app/api/stream-token` instead of the key.
 The token is sent as the subprotocol pair `["x-stream-token", token]` and expires after

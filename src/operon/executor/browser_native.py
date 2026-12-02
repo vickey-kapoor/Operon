@@ -11,10 +11,12 @@ import logging
 import os
 import subprocess
 import sys
+import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import cv2
@@ -99,6 +101,28 @@ async def _keys_held(page, action: AgentAction) -> AsyncIterator[None]:
                 logger.warning("could not release held key %r", name, exc_info=True)
 
 
+# Chromium adds the page a held-key click opens (ctrl-click: background tab; shift-click: new window;
+# ctrl+shift-click: foreground tab) 11-30 ms after mouse.click() returns, and sends no popup event for
+# it (measured with headless Chromium on Linux, 2026-12-02). After a held-key click the executor waits
+# up to this long for such a page: over 15 times the slowest sample.
+_NEW_PAGE_WAIT_S = 0.5
+_NEW_PAGE_POLL_S = 0.02
+
+
+def _new_tab_key() -> str:
+    """Playwright's name for the key that opens a link in a background tab: Command on Mac,
+    Control elsewhere (a ctrl-click on a Mac is a right-click)."""
+    return "Meta" if sys.platform == "darwin" else "Control"
+
+
+def _opens_background_tab(action: AgentAction) -> bool:
+    """A click holding the new-tab key opens a link in a background tab. With shift also held
+    (ctrl+shift-click) the browser opens a foreground tab instead, which the run follows.
+    Only called after ``_require_holdable`` passed, so every held key has a Playwright name."""
+    held = {held_key_playwright(k) for k in action.modifiers or []}
+    return _new_tab_key() in held and "Shift" not in held
+
+
 @dataclass(slots=True)
 class _BrowserSession:
     playwright: object
@@ -108,6 +132,9 @@ class _BrowserSession:
     video_dir: Path | None = None
     browser_pid: int | None = None
     owns_context: bool = True   # False for CDP mode — context is the shared default, only page is ours
+    # True from a background-tab click (ctrl-click) until the next action starts: a popup event in
+    # that window is the background tab and is never adopted, during the click or after it returns.
+    background_click: bool = False
 
 
 class NativeBrowserExecutor(Executor):
@@ -141,6 +168,12 @@ class NativeBrowserExecutor(Executor):
         self._record_video = record_video
         self._post_action_delay = post_action_delay
         self._change_notes = ChangeNoteBuffer()
+        # Per run: what the model should hear about tabs its clicks opened (KAN-314), handed to it
+        # with the change notes at the next step.
+        self._tab_notes: dict[str, list[str]] = {}
+        # Pages that already have the run's listeners, so a tab found both by a popup event and by
+        # the after-click check never gets a second dialog handler.
+        self._listened_pages: weakref.WeakSet[Any] = weakref.WeakSet()
         self._current_run_id: str | None = None
         # What the last context_reset/session_reset pressed, clicked or skipped (for the run trace).
         self.last_reset_actions: list[str] = []
@@ -348,7 +381,9 @@ class NativeBrowserExecutor(Executor):
         if action.action_type is ActionType.BATCH:
             return await self._execute_batch(action)
         at = action.action_type
+        self._set_background_click(False)
         secret_values: tuple[str, ...] = ()
+        tab_note: str | None = None
         try:
             if at is ActionType.NAVIGATE:
                 if action.url is None:
@@ -374,9 +409,12 @@ class NativeBrowserExecutor(Executor):
                 point = self._action_point(action)
                 if point is None:
                     return self._fail(action, "click requires x,y coordinates", FailureCategory.EXECUTION_TARGET_NOT_FOUND)
-                async with _keys_held(page, action):
+                pages_before = self._open_pages()
+                async with _keys_held(page, action):  # refuses a bad held key before the flag is read
+                    background = _opens_background_tab(action)
+                    self._set_background_click(background)
                     await page.mouse.click(*point)
-                await self._adopt_new_tab_if_opened()
+                tab_note = await self._follow_click_tabs(action, page, pages_before, background)
             elif at in {ActionType.DOUBLE_CLICK, ActionType.TRIPLE_CLICK, ActionType.RIGHT_CLICK}:
                 page = await self._current_page()
                 point = self._action_point(action)
@@ -386,8 +424,15 @@ class NativeBrowserExecutor(Executor):
                     _require_holdable(action)  # same check as _keys_held, here to refuse before the right-click starts
                     return await self._right_click(page, action, point)
                 else:
+                    pages_before = self._open_pages()
                     async with _keys_held(page, action):
+                        background = _opens_background_tab(action)
+                        self._set_background_click(background)
                         await page.mouse.click(*point, click_count=2 if at is ActionType.DOUBLE_CLICK else 3)
+                    if action.modifiers:
+                        # A plain double-click opens no tab of its own (main never followed one); a
+                        # held-key one can, like a held-key click.
+                        tab_note = await self._follow_click_tabs(action, page, pages_before, background)
             elif at is ActionType.HOVER:
                 page = await self._current_page()
                 point = self._action_point(action)
@@ -592,7 +637,10 @@ class NativeBrowserExecutor(Executor):
                     logger.debug("wait_for_load_state after %s did not finish: %s", at.value, exc)
             await self.settle_now(self._action_delay(at))
             after_path = await self._capture_after()
-            return self._ok(action, f"Executed {at.value}{holding_phrase(action.modifiers)}", after_path)
+            detail = f"Executed {at.value}{holding_phrase(action.modifiers)}"
+            if tab_note is not None:
+                detail += f". {tab_note}"
+            return self._ok(action, detail, after_path)
         except Exception as exc:
             return self._fail(action, redact(f"{at.value} failed: {exc}", secret_values), FailureCategory.EXECUTION_ERROR)
 
@@ -643,27 +691,72 @@ class NativeBrowserExecutor(Executor):
         }
         return delays.get(action_type, self._post_action_delay)
 
-    async def _adopt_new_tab_if_opened(self) -> None:
-        """Switch session.page to a newly opened tab after a click, if any."""
+    def _set_background_click(self, value: bool) -> None:
+        session = self._sessions.get(self._current_run_id) if self._current_run_id is not None else None
+        if session is not None:
+            session.background_click = value
+
+    def _open_pages(self) -> list[Any]:
+        """The pages the current run's context holds now (empty when there is no session)."""
+        session = self._sessions.get(self._current_run_id) if self._current_run_id is not None else None
+        return list(session.context.pages) if session is not None else []  # type: ignore[attr-defined]
+
+    def _fresh_pages(self, session: _BrowserSession, pages_before: list[Any]) -> list[Any]:
+        """Open pages the context holds now that it did not hold before the click."""
+        return [
+            p for p in session.context.pages  # type: ignore[attr-defined]
+            if not any(p is q for q in pages_before) and not self._page_closed(p)
+        ]
+
+    async def _follow_click_tabs(
+        self, action: AgentAction, clicked_page: object, pages_before: list[Any], background: bool
+    ) -> str | None:
+        """Handle a page the click just opened, as a person's browser does (KAN-314), and return
+        what the model should be told, or None.
+
+        Only a page that was not open before the click counts, so an older background tab is never
+        taken for this click's. After a held-key click it waits briefly for that page (Chromium adds
+        it after the click returns, with no popup event). A background-tab click (ctrl-click; Command
+        on a Mac) leaves the new tab behind and the run stays; any other click moves to the new page
+        (shift-click opens a window, ctrl+shift-click a foreground tab, a plain click a popup).
+        """
         if self._current_run_id is None:
-            return
-        session = self._sessions.get(self._current_run_id)
+            return None
+        run_id = self._current_run_id
+        session = self._sessions.get(run_id)
         if session is None:
-            return
-        await self._ensure_open_page(self._current_run_id, session)
-        pages = session.context.pages
-        if len(pages) <= 1:
-            return
-        new_page = pages[-1]
-        try:
-            await new_page.wait_for_load_state("domcontentloaded", timeout=5000)
-        except Exception:
-            pass
-        if new_page is session.page:
-            return
-        session.page = new_page
-        logger.info("New tab detected after click — switched session to %s", url_origin_for_log(new_page.url))
-        await self._follow_in_live_view(self._current_run_id, new_page)
+            return None
+        await self._ensure_open_page(run_id, session)
+        fresh = self._fresh_pages(session, pages_before)
+        if action.modifiers:
+            deadline = asyncio.get_running_loop().time() + _NEW_PAGE_WAIT_S
+            while not fresh and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(_NEW_PAGE_POLL_S)
+                fresh = self._fresh_pages(session, pages_before)
+        if not fresh:
+            return None
+        new_page = fresh[-1]
+        self._attach_page_listeners(new_page, run_id, opener=clicked_page)
+        held = holding_phrase(action.modifiers)
+        if background:
+            note = (
+                f"The click{held} opened the link in a new background tab; "
+                "the screen still shows the page that was clicked."
+            )
+            logger.info("Click%s opened a background tab at %s; staying on the current page", held, url_origin_for_log(getattr(new_page, "url", None)))
+        else:
+            try:
+                await new_page.wait_for_load_state("domcontentloaded", timeout=5000)
+            except Exception:  # noqa: BLE001 - a slow page is still the page to work in
+                pass
+            if session.page is not new_page:
+                session.page = new_page
+                logger.info("New tab detected after click — switched session to %s", url_origin_for_log(getattr(new_page, "url", None)))
+                await self._follow_in_live_view(run_id, new_page)
+            note = f"The click{held} opened a new tab or window, and the screen now shows it." if held else None
+        if note is not None:
+            self._tab_notes.setdefault(run_id, []).append(note)
+        return note
 
     @staticmethod
     def _action_point(action: AgentAction) -> tuple[int, int] | None:
@@ -782,6 +875,7 @@ class NativeBrowserExecutor(Executor):
         self._run_secret_values.pop(run_id, None)
         self._person_input.discard(run_id)
         self._person_driving.discard(run_id)
+        self._tab_notes.pop(run_id, None)
 
     async def get_current_url(self) -> str | None:
         page = await self._current_page()
@@ -798,8 +892,12 @@ class NativeBrowserExecutor(Executor):
         await self._change_notes.settle(self._grab_signature, fallback_delay, min_s=min_s)
 
     def pop_change_note(self) -> str | None:
-        """The change notes collected since the last call (OPERON_CHANGE_NOTE), or None."""
-        return self._change_notes.pop()
+        """The change notes collected since the last call (OPERON_CHANGE_NOTE) and the current run's
+        notes about tabs its clicks opened (KAN-314, always on), or None."""
+        notes = [n for n in (self._change_notes.pop(),) if n]
+        if self._current_run_id is not None:
+            notes.extend(self._tab_notes.pop(self._current_run_id, []))
+        return " ".join(notes) or None
 
     async def _grab_signature(self) -> bytes | None:
         """One small grayscale frame of the page, for settle detection.
@@ -1176,12 +1274,18 @@ class NativeBrowserExecutor(Executor):
 
         ``opener`` is the page that opened this one (a popup), where the run goes back to
         when this page closes itself."""
+        if page in self._listened_pages:
+            return  # found both by a popup event and by the after-click check: one set of listeners
+        self._listened_pages.add(page)
+
         def _on_popup(popup) -> None:
             # Chromium can emit the popup after mouse.click() has returned, so
             # the immediate context.pages check in execute() can miss it.
             # Follow the event as well, including popups opened by a popup.
             self._attach_page_listeners(popup, run_id, opener=page)
             session = self._sessions.get(run_id)
+            if session is not None and getattr(session, "background_click", False):
+                return  # a ctrl-click (Command on a Mac) opened it: a background tab, the run stays
             if session is not None and session.page is page:
                 session.page = popup
                 self._follow_in_live_view_soon(run_id, popup)

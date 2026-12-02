@@ -1,0 +1,266 @@
+"""KAN-314: a held-key click that opens a tab or window is handled as a person's browser does.
+
+Chromium adds the page a ctrl-, shift- or ctrl+shift-click opens shortly after ``mouse.click()``
+returns and sends no popup event for it. The fakes here add the page the same way, a little after
+the click, so these tests fail on code that only looks right after the click."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from operon.executor import browser_native
+from operon.models.policy import ActionType, AgentAction
+
+RUN = "tabs"
+
+
+def _page(name: str) -> MagicMock:
+    page = MagicMock(name=name)
+    page.url = f"http://example.test/{name}"
+    page.closed = False
+    page.is_closed = lambda: page.closed
+    page.handlers = {}
+    page.on = lambda event, fn: page.handlers.setdefault(event, fn)
+    page.wait_for_load_state = AsyncMock()
+    page.keyboard = SimpleNamespace(down=AsyncMock(), up=AsyncMock(), press=AsyncMock())
+    return page
+
+
+@pytest.fixture()
+def executor(tmp_path):
+    os.environ["OPERON_TEST_SAFE_MODE"] = "true"
+    ex = browser_native.NativeBrowserExecutor(artifact_dir=tmp_path, headless=True, post_action_delay=0)
+    ex._capture_after = AsyncMock(return_value=None)
+    ex.settle_now = AsyncMock()
+    ex.set_current_run_id(RUN)
+    return ex
+
+
+def _session(executor, page, *, opens: MagicMock | None = None, delay: float = 0.03):
+    """A run whose page, when clicked, opens ``opens`` ``delay`` seconds after the click returns."""
+    session = browser_native._BrowserSession(
+        playwright=None, browser=None, context=SimpleNamespace(pages=[page]), page=page
+    )
+    executor._sessions[RUN] = session
+    executor._attach_page_listeners(page, RUN)
+
+    async def click(*_args, **_kwargs):
+        if opens is not None:
+            asyncio.get_running_loop().call_later(delay, session.context.pages.append, opens)
+
+    page.mouse = SimpleNamespace(click=AsyncMock(side_effect=click), move=AsyncMock())
+    return session
+
+
+def _click(*keys: str, at: ActionType = ActionType.CLICK) -> AgentAction:
+    return AgentAction(action_type=at, x=10, y=10, modifiers=list(keys) or None)
+
+
+@pytest.fixture()
+def not_mac(monkeypatch):
+    monkeypatch.setattr(browser_native.sys, "platform", "linux")
+
+
+async def test_a_ctrl_click_leaves_a_background_tab_and_tells_the_model(executor, not_mac):
+    page, tab = _page("page"), _page("tab")
+    session = _session(executor, page, opens=tab)
+
+    result = await executor.execute(_click("ctrl"))
+
+    assert result.success, result.detail
+    assert session.page is page
+    assert tab in session.context.pages
+    assert "background tab" in result.detail
+    note = executor.pop_change_note()
+    assert note is not None and "new background tab" in note and "holding ctrl" in note
+    assert executor.pop_change_note() is None  # told once
+
+
+@pytest.mark.parametrize("keys", [("shift",), ("ctrl", "shift")])
+async def test_a_shift_or_ctrl_shift_click_moves_to_the_new_page(executor, not_mac, keys):
+    page, tab = _page("page"), _page("tab")
+    session = _session(executor, page, opens=tab)
+
+    result = await executor.execute(_click(*keys))
+
+    assert result.success, result.detail
+    assert session.page is tab
+    note = executor.pop_change_note()
+    assert note is not None and "the screen now shows it" in note
+
+
+async def test_a_held_key_double_click_that_opens_a_window_is_followed(executor, not_mac):
+    page, tab = _page("page"), _page("tab")
+    session = _session(executor, page, opens=tab)
+
+    result = await executor.execute(_click("shift", at=ActionType.DOUBLE_CLICK))
+
+    assert result.success, result.detail
+    assert session.page is tab
+
+
+async def test_a_shift_click_that_opens_nothing_reports_nothing_and_waits_briefly(executor, not_mac):
+    page = _page("page")
+    session = _session(executor, page)
+
+    started = time.monotonic()
+    result = await executor.execute(_click("shift"))
+    elapsed = time.monotonic() - started
+
+    assert result.success
+    assert session.page is page
+    assert "tab" not in result.detail
+    assert executor.pop_change_note() is None
+    assert elapsed < browser_native._NEW_PAGE_WAIT_S + 1.0
+
+
+async def test_a_plain_click_never_takes_an_older_background_tab(executor, not_mac):
+    page, background = _page("page"), _page("background")
+    session = _session(executor, page)
+    session.context.pages.append(background)  # left by an earlier ctrl-click
+
+    result = await executor.execute(_click())
+
+    assert result.success
+    assert session.page is page
+
+
+async def test_a_plain_click_still_follows_a_tab_it_opened_at_once(executor, not_mac):
+    page, background, popup = _page("page"), _page("background"), _page("popup")
+    session = _session(executor, page)
+    session.context.pages.append(background)
+
+    async def click(*_args, **_kwargs):
+        session.context.pages.append(popup)
+
+    page.mouse.click = AsyncMock(side_effect=click)
+
+    await executor.execute(_click())
+
+    assert session.page is popup
+
+
+async def test_a_ctrl_click_on_a_mac_is_not_a_background_click(executor, monkeypatch):
+    """Command opens a background tab on a Mac; a ctrl-click there is a right-click."""
+    monkeypatch.setattr(browser_native.sys, "platform", "darwin")
+    page, tab = _page("page"), _page("tab")
+    session = _session(executor, page, opens=tab)
+
+    await executor.execute(_click("ctrl"))
+    assert session.page is tab  # not held back as a background tab
+
+    page2, tab2 = _page("page2"), _page("tab2")
+    session = _session(executor, page2, opens=tab2)
+    result = await executor.execute(_click("cmd"))
+    assert session.page is page2
+    assert "background tab" in result.detail
+
+
+def test_the_new_tab_key_is_command_on_a_mac_and_control_elsewhere(monkeypatch):
+    monkeypatch.setattr(browser_native.sys, "platform", "darwin")
+    assert browser_native._new_tab_key() == "Meta"
+    assert browser_native._opens_background_tab(_click("cmd")) is True
+    assert browser_native._opens_background_tab(_click("ctrl")) is False
+    monkeypatch.setattr(browser_native.sys, "platform", "win32")
+    assert browser_native._new_tab_key() == "Control"
+    assert browser_native._opens_background_tab(_click("ctrl")) is True
+    assert browser_native._opens_background_tab(_click("ctrl", "shift")) is False
+    assert browser_native._opens_background_tab(_click("shift")) is False
+    assert browser_native._opens_background_tab(_click("win")) is False
+
+
+async def test_a_popup_event_from_a_ctrl_click_is_not_adopted(executor, not_mac):
+    page, tab = _page("page"), _page("tab")
+    session = _session(executor, page)
+
+    async def click(*_args, **_kwargs):
+        session.context.pages.append(tab)
+        page.handlers["popup"](tab)  # a popup event during the click
+
+    page.mouse.click = AsyncMock(side_effect=click)
+
+    await executor.execute(_click("ctrl"))
+
+    assert session.page is page
+    # Even if it fires late, after the click returned, it is not adopted while that click is the last action.
+    page.handlers["popup"](tab)
+    assert session.page is page
+
+
+async def test_a_popup_after_the_next_action_starts_is_adopted_again(executor, not_mac):
+    page, tab, popup = _page("page"), _page("tab"), _page("popup")
+    session = _session(executor, page, opens=tab)
+    await executor.execute(_click("ctrl"))
+
+    await executor.execute(AgentAction(action_type=ActionType.WAIT, wait_ms=1))
+    page.handlers["popup"](popup)
+
+    assert session.page is popup
+
+
+async def test_a_page_found_twice_gets_one_set_of_listeners(executor, not_mac):
+    page, tab = _page("page"), _page("tab")
+    tab.on = MagicMock()
+    session = _session(executor, page)
+
+    async def click(*_args, **_kwargs):
+        session.context.pages.append(tab)
+        page.handlers["popup"](tab)
+
+    page.mouse.click = AsyncMock(side_effect=click)
+
+    await executor.execute(_click("shift"))
+
+    assert session.page is tab
+    dialog_handlers = [c for c in tab.on.call_args_list if c.args[0] == "dialog"]
+    assert len(dialog_handlers) == 1
+
+
+async def test_a_tab_the_run_moved_to_returns_to_the_clicked_page_when_it_closes(executor, not_mac):
+    page, tab = _page("page"), _page("tab")
+    session = _session(executor, page, opens=tab)
+    await executor.execute(_click("shift"))
+    assert session.page is tab
+
+    tab.closed = True
+    session.context.pages.remove(tab)
+    tab.handlers["close"](tab)
+
+    assert session.page is page
+
+
+async def test_tab_notes_belong_to_their_run(executor, not_mac):
+    page, tab = _page("page"), _page("tab")
+    _session(executor, page, opens=tab)
+    await executor.execute(_click("ctrl"))
+
+    executor._forget_run_dialogs(RUN)  # the run's session closed
+
+    assert executor.pop_change_note() is None
+
+
+@pytest.mark.parametrize("wrap_in_tools", [False, True])
+async def test_the_loop_hands_the_tab_note_to_the_model(executor, not_mac, wrap_in_tools):
+    """The note rides the change-note path every browser backend already reads (AgentLoop
+    ``_pass_on_change_note``), with or without the tools wrapper around the executor."""
+    from operon.agent.loop import AgentLoop
+    from operon.executor.tools import ToolExecutor
+
+    page, tab = _page("page"), _page("tab")
+    _session(executor, page, opens=tab)
+    await executor.execute(_click("ctrl"))
+
+    loop = AgentLoop.__new__(AgentLoop)
+    loop.executor = ToolExecutor(executor, ()) if wrap_in_tools else executor
+    loop.perception_service = MagicMock()
+    loop._pass_on_change_note(SimpleNamespace(run_id=RUN))
+
+    hints, = loop.perception_service.add_advisory_hints.call_args.args
+    assert len(hints) == 1 and "new background tab" in hints[0]
+    assert loop.perception_service.add_advisory_hints.call_args.kwargs == {"source": "change_note", "run_id": RUN}

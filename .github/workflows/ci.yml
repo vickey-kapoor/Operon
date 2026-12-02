@@ -356,7 +356,12 @@ jobs:
     # Two runs on the same head (say the post-merge run and the nightly) are in different groups, so a flaky
     # test can open the issue in one and close it in the other: the issue keeps both runs' links. A commit
     # pushed with [skip ci], or a newest run cancelled by hand, starts no run that reports; the story pickup's
-    # main check still sees that main's newest run is not on its head and starts a fresh one.
+    # main check still sees that main's newest run is not on its head and starts a fresh one; the same holds
+    # if the gate's "Start tests on main" job fails to start the post-merge run, until the nightly or the pickup.
+    # cancelled() is true only when the whole workflow run was cancelled (GitHub docs: "Returns true if the
+    # workflow was cancelled"), not when a needed job ends on its timeout-minutes.
+    # One report at a time on main, so two runs on the same head cannot both find no issue and open two. A
+    # waiting report can be replaced by a newer one; that newer run is on the same or a newer head, so it reports.
     name: Nightly report
     needs: [test, test-windows, desktop, lint, terraform, typecheck, browser-e2e, evals]
     if: >-
@@ -364,6 +369,9 @@ jobs:
       && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    concurrency:
+      group: ci-nightly-report
+      cancel-in-progress: false
     permissions:
       contents: read
       issues: write

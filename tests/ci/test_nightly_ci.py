@@ -64,6 +64,10 @@ def test_no_report_off_main_on_a_pull_request_or_when_cancelled() -> None:
     assert "always()" not in REPORT["if"]
 
 
+def test_reports_run_one_at_a_time_so_two_cannot_open_two_issues() -> None:
+    assert REPORT["concurrency"] == {"group": "ci-nightly-report", "cancel-in-progress": False}
+
+
 def test_report_job_only_writes_issues() -> None:
     assert REPORT["permissions"] == {"contents": "read", "issues": "write"}
     assert CI["permissions"] == {"contents": "read"}

@@ -568,6 +568,7 @@ def _build_event_log(
             for line in retry_log.splitlines():
                 if line.strip():
                     events.append({"step_index": entry.step_index, "event": "perception_retry", "detail": line})
+        # A step that failed before it ran: a step event, not the run's end, so no run outcome here.
         events.append({"step_index": entry.step_index, "event": "run_aborted", "detail": entry.error_message})
     if partial_current_step is not None:
         events.extend(_partial_step_events(partial_current_step))
@@ -576,7 +577,7 @@ def _build_event_log(
         done = _done_fields(state)
         if done["done_checked"] is False:
             # KAN-237: nothing checked the model's "done", so say so on the event too.
-            detail = f"{done['outcome']}, not checked ({detail})"
+            detail = f"{done['outcome']} ({detail})"
         events.append({"step_index": state.step_count, "event": "run_succeeded", "detail": detail, "outcome": done["outcome"]})
     elif state.status.value == "failed":
         events.append({"step_index": state.step_count, "event": "run_aborted", "detail": state.stop_reason.value if state.stop_reason else "failed", "outcome": _done_fields(state)["outcome"]})
@@ -713,6 +714,7 @@ def usage_dashboard(limit: int = 50) -> dict[str, Any]:
                 "run_id": state.run_id,
                 "intent": state.intent,
                 "status": state.status.value,
+                **_done_fields(state),
                 "step_count": state.step_count,
                 "updated_at": state_path.stat().st_mtime,
                 "usage": usage.model_dump(mode="json"),

@@ -1002,7 +1002,7 @@ def test_observer_labels_an_unchecked_done_like_operon_run(monkeypatch) -> None:
     assert unchecked["run"]["done_checked"] is False
     event = next(e for e in unchecked["event_log"] if e["event"] == "run_succeeded")
     assert event["outcome"] == "Model says done"
-    assert event["detail"].startswith("Model says done, not checked")
+    assert event["detail"] == "Model says done (form_submitted_success)"
 
     checked = client.get("/observer/api/run/run-checked").json()
     assert checked["run"]["outcome"] == "Done"
@@ -1020,3 +1020,18 @@ def test_observer_labels_an_unchecked_done_like_operon_run(monkeypatch) -> None:
     event = next(e for e in snapshot["event_log"] if e["event"] == "run_aborted")
     assert event["outcome"] == "Failed"
     assert event["detail"] == StopReason.EXECUTION_NO_PROGRESS.value
+
+    # A run saved with no verdict at all (older runs) keeps the plain success.
+    _write_state(root_dir / "run-no-verdict", _finished_state("run-no-verdict", unchecked=True).model_copy(
+        update={"verification_history": []}
+    ))
+    snapshot = client.get("/observer/api/run/run-no-verdict").json()
+    assert snapshot["run"]["outcome"] == "Done"
+    assert snapshot["run"]["done_checked"] is None
+    event = next(e for e in snapshot["event_log"] if e["event"] == "run_succeeded")
+    assert event["detail"] == StopReason.FORM_SUBMITTED_SUCCESS.value
+
+    usage_runs = {run["run_id"]: run for run in client.get("/observer/api/usage").json()["runs"]}
+    assert usage_runs["run-unchecked"]["outcome"] == "Model says done"
+    assert usage_runs["run-unchecked"]["done_checked"] is False
+    assert usage_runs["run-checked"]["outcome"] == "Done"

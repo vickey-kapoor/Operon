@@ -47,6 +47,10 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   `succeeded` either way, so `operon run` still exits 0. The run list and run status carry the
   same `outcome` and `done_checked`. Benchmarks score with their own checker, so this label
   does not change any score (KAN-206).
+- **Observer.** `GET /observer/api/runs`, `GET /observer/api/run/{run_id}` (under `run`) and
+  `GET /observer/api/usage` carry the same `outcome` and `done_checked`, and the run's closing
+  `run_succeeded` or `run_aborted` event in `event_log` has the `outcome` too; for an unchecked
+  done the event's `detail` reads "Model says done (<stop reason>)" (KAN-237).
 
 The live stream uses a short-lived token from `POST /app/api/stream-token` instead of the key.
 The token is sent as the subprotocol pair `["x-stream-token", token]` and expires after

@@ -994,15 +994,16 @@ def _session_with_page_events(executor, page, late, delay):
 
 
 async def test_a_late_page_that_came_inside_the_watch_counts_however_late_the_run_looks(executor, not_mac, monkeypatch):
-    """The page comes 0.15 s after the click; the model thinks past the 0.4 s watch and the next
-    action looks at 1.0 s. The page arrived in time, so it is still this click's (Fable 5.2)."""
+    """The page comes 0.5 s after the click (0.45 s after the 0.05 s wait), the model thinks past the
+    1.5 s watch, and the next action looks at 2.5 s: about 1 s of margin on every side, many times
+    the ~30 ms a new page takes here (Fable 5.2)."""
     monkeypatch.setattr(browser_native, "_NEW_PAGE_WAIT_S", 0.05)
-    monkeypatch.setattr(browser_native, "_LATE_PAGE_WATCH_S", 0.4)
+    monkeypatch.setattr(browser_native, "_LATE_PAGE_WATCH_S", 1.5)
     page, late = _page("page"), _page("late")
-    session = _session_with_page_events(executor, page, late, delay=0.15)
+    session = _session_with_page_events(executor, page, late, delay=0.5)
     await executor.execute(_click("shift"))
     assert executor.pop_change_note() is None  # not there yet: the loop's check right after the click
-    await asyncio.sleep(1.0)
+    await asyncio.sleep(2.5)
 
     page.mouse.click = AsyncMock()
     await executor.execute(_click())

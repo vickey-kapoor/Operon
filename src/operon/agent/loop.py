@@ -2505,7 +2505,16 @@ class AgentLoop:
         """Have the executor check before each of a batch's later children: that the
         run wasn't stopped meanwhile, and, with a domain allowlist, the live page
         (an earlier child may have opened one the pre-execution check never saw)."""
-        if action.action_type is not ActionType.BATCH or not hasattr(self.executor, "batch_child_check"):
+        if not hasattr(self.executor, "batch_child_check"):
+            return
+        if action.action_type is ActionType.TYPE:
+            # A long TYPE may run as several commands (KAN-301): between them, only a stop is checked.
+            async def stop_check(_child: AgentAction) -> str | None:
+                return "the run was stopped" if await self._run_cancelled(run_id) else None
+
+            self.executor.batch_child_check = stop_check
+            return
+        if action.action_type is not ActionType.BATCH:
             return
         check_domains = bool(
             self._trust_gate.enabled and self._trust_gate.allow_domains and not self._trust_approved.get(run_id)

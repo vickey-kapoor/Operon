@@ -34,6 +34,21 @@ from pathlib import Path, PurePosixPath
 TIMEOUT_S = 5 * 60
 TAIL_LINES = 40
 CODE_DIRS = ("src", "scripts", "evals", ".github")
+PASSED_ROWS = 30  # passing tests listed by name per module; the rest are counted
+FAILED_ROWS = 100  # failed, error and skipped tests listed by name per module, so a huge parametrised module keeps the summary small
+
+
+def _markdown_item(reason: str) -> str:
+    """One reason as a Markdown list item; the lines after the first go in a fenced block, so each
+    test row or output line keeps its own line in the job summary."""
+    head, _, rest = reason.partition("\n")
+    rest = rest.strip("\n")
+    if not rest:
+        return f"- {head}"
+    fence = "~" * max(4, 1 + max((len(run) for run in re.findall(r"~+", rest)), default=0))  # longer than any ~ run inside
+    # Indented under the "- " so the block stays inside its list item (CommonMark).
+    body = "\n".join(f"  {line}" if line else "" for line in rest.split("\n"))
+    return f"- {head}\n\n  {fence}\n{body}\n  {fence}"
 
 
 def _report(verdict: str, reasons: list[str], title: str = "Red test") -> None:
@@ -41,8 +56,9 @@ def _report(verdict: str, reasons: list[str], title: str = "Red test") -> None:
     print(f"{title}: {verdict}\n{text}", file=sys.stderr)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
+        markdown = "\n".join(_markdown_item(r) for r in reasons)
         with open(summary, "a", encoding="utf-8") as fh:
-            fh.write(f"### {title}: {verdict}\n\n{text}\n\n")
+            fh.write(f"### {title}: {verdict}\n\n{markdown}\n\n")
 
 
 def _git(repo: Path, *args: str) -> bytes:
@@ -82,6 +98,55 @@ def _outcomes(xml_path: Path) -> tuple[int, int] | None:
     return passed, failed
 
 
+Case = tuple[str, str, str]  # (test name, failed|error|passed|skipped, one-line reason)
+REASON_CHARS = 200
+NAME_CHARS = 300  # a long parametrised test id is trimmed too
+
+
+def _cases(xml_path: Path) -> list[Case] | None:
+    """Every test case of a pytest junit file with its result, or None if the file is missing or unreadable (KAN-317)."""
+    try:
+        root = ET.parse(xml_path).getroot()
+    except (OSError, ET.ParseError):
+        return None
+    cases: list[Case] = []
+    for tc in root.iter("testcase"):
+        name = "::".join(p for p in (tc.get("classname", ""), tc.get("name", "")) if p)
+        status, reason = "passed", ""
+        for tag, label in (("failure", "failed"), ("error", "error"), ("skipped", "skipped")):
+            el = tc.find(tag)
+            if el is not None:
+                status = label
+                lines = (el.get("message") or "").strip().splitlines()
+                reason = lines[0].strip()[:REASON_CHARS] if lines else ""
+                break
+        cases.append((name, status, reason))
+    return cases
+
+
+def _format_cases(module: str, cases: list[Case] | None) -> str | None:
+    """A report block listing each test of a module with its result on the base, or None without a junit file."""
+    if cases is None:
+        return None
+    # Failures and errors first: they are what proves the fix; skipped next; passing tests last.
+    # Passing tests prove nothing alone, so a few are named and the rest counted; failed ones are capped too.
+    order = {"failed": 0, "error": 0, "skipped": 1}
+    other = sorted((case for case in cases if case[1] != "passed"), key=lambda case: order.get(case[1], 1))
+    passed = [case for case in cases if case[1] == "passed"]
+
+    def row(case: Case) -> str:
+        name, status, reason = case
+        return f"  {status}: {name[:NAME_CHARS]}" + (f" - {reason}" if reason else "")
+
+    rows = [row(case) for case in other[:FAILED_ROWS]]
+    if len(other) > FAILED_ROWS:
+        rows.append(f"  ... and {len(other) - FAILED_ROWS} more failed, error or skipped")
+    rows += [row(case) for case in passed[:PASSED_ROWS]]
+    if len(passed) > PASSED_ROWS:
+        rows.append(f"  ... and {len(passed) - PASSED_ROWS} more passed")
+    return f"tests of {module} on base:\n" + ("\n".join(rows) if rows else "  (no test cases in the junit file)")
+
+
 CONFTEST_IMPORT = re.compile(r"while loading conftest[\s\S]*?(ImportError|ModuleNotFoundError|AttributeError)")
 
 
@@ -102,9 +167,10 @@ def classify(code: int | None, output: str, counts: tuple[int, int] | None) -> s
     return "other"
 
 
-def run_on_base(repo: Path, base: str, head: str, tests: list[str], test_modules: list[str]) -> list[tuple[str, int | None, str, tuple[int, int] | None]]:
-    """Run each changed test module on the base code. Returns (module, exit code or None on timeout, output, (passed, failed))."""
-    results: list[tuple[str, int | None, str, tuple[int, int] | None]] = []
+def run_on_base(repo: Path, base: str, head: str, tests: list[str], test_modules: list[str]) -> list[tuple[str, int | None, str, tuple[int, int] | None, list[Case] | None]]:
+    """Run each changed test module on the base code. Returns (module, exit code or None on timeout, output,
+    (passed, failed), each test case or None without a junit file)."""
+    results: list[tuple[str, int | None, str, tuple[int, int] | None, list[Case] | None]] = []
     with tempfile.TemporaryDirectory(prefix="red-test-", ignore_cleanup_errors=True) as tmp:
         wt = Path(tmp) / "wt"
         _git(repo, "worktree", "add", "--detach", str(wt), base)
@@ -123,9 +189,9 @@ def run_on_base(repo: Path, base: str, head: str, tests: list[str], test_modules
                     proc = subprocess.run(cmd, cwd=wt, env=env, capture_output=True, text=True, timeout=TIMEOUT_S)
                 except subprocess.TimeoutExpired as exc:
                     out = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout or b"").decode("utf-8", "replace")
-                    results.append((module, None, out, None))
+                    results.append((module, None, out, None, None))
                     continue
-                results.append((module, proc.returncode, proc.stdout + proc.stderr, _outcomes(xml_path)))
+                results.append((module, proc.returncode, proc.stdout + proc.stderr, _outcomes(xml_path), _cases(xml_path)))
         finally:
             subprocess.run(["git", "worktree", "remove", "--force", str(wt)], cwd=repo, capture_output=True)
     return results
@@ -171,7 +237,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     results = run_on_base(repo, a.base, a.head, tests, test_modules)
-    kinds = [(m, c, o, classify(c, o, n)) for m, c, o, n in results]
+    kinds = [(m, c, o, classify(c, o, n)) for m, c, o, n, _ in results]
+    case_blocks = [b for m, _, _, _, cs in results if (b := _format_cases(m, cs))]
     red = [m for m, _, _, k in kinds if k == "red"]
     notrun = [m for m, _, _, k in kinds if k == "notrun"]
     other = [(m, c, o) for m, c, o, k in kinds if k in ("passed", "other")]
@@ -186,11 +253,11 @@ def main(argv: list[str] | None = None) -> int:
     if notrun:
         lines.append("not run on base (nothing collected, or every test skipped): " + ", ".join(notrun))
     if not red and not other:
-        _report("skipped", ["no changed test module ran on the base (nothing collected, or every test skipped)", *lines])
+        _report("skipped", ["no changed test module ran on the base (nothing collected, or every test skipped)", *lines, *case_blocks])
         return 0
     if red:
         first = next(o for m, _, o, k in kinds if k == "red")
-        _report("pass", ["at least one changed test fails without the fix, good", *lines, f"base pytest output of {red[0]} (tail):\n{_tail(first)}"])
+        _report("pass", ["at least one changed test fails without the fix, good", *lines, *case_blocks, f"base pytest output of {red[0]} (tail):\n{_tail(first)}"])
         return 0
     errors = [f"{m}: {_describe(c)}" for m, c, _ in other if c != 0]
     detail = [f"base pytest output of {m} (tail):\n{_tail(o)}" for m, _, o in other]
@@ -200,6 +267,7 @@ def main(argv: list[str] | None = None) -> int:
             "no changed test fails without the fix, so they don't prove it",
             *lines,
             *errors,
+            *case_blocks,
             "make a test that fails without the fix; for a refactor that keeps behaviour the same, or when the "
             "changed tests pass on base by design (e.g. a new guard in tests/test_invariants.py), add label "
             "`no-red-test`, say why in the PR body, and re-run this job",

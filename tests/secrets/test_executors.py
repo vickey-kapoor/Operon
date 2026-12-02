@@ -453,6 +453,57 @@ def test_osworld_refuses_a_non_loopback_vm_for_secrets(stored, tmp_path, url) ->
     assert asyncio.run(executor.execute(AgentAction(action_type=ActionType.TYPE, text="hello"))).success
 
 
+def test_osworld_secret_with_a_special_character_fails_with_a_true_reason(vault_dir, tmp_path) -> None:
+    """KAN-301: since KAN-290 no clipboard is involved; the secret is refused because the
+    character has no key, and it would go through a remapped key instead of pyautogui.write."""
+    vault.set_secret("pw", "pä$$wörd")
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    executor = OSWorldExecutor("http://127.0.0.1:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0)
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.TYPE, text="{{secret:pw}}")))
+    assert not result.success and calls == []
+    assert "has a character with no key on this keyboard" in result.detail and "clipboard" not in result.detail
+    assert "pä$$wörd" not in result.detail
+
+
+def test_osworld_ascii_secret_next_to_special_text_is_refused(vault_dir, tmp_path) -> None:
+    """KAN-301: text that holds a secret and any character with no key fails closed, even when the
+    secret itself is ASCII: nothing is sent and the message says what to do."""
+    vault.set_secret("pw", "abc-123")
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    executor = OSWorldExecutor("http://127.0.0.1:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0)
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.TYPE, text="café {{secret:pw}}")))
+    assert not result.success and calls == []
+    assert "can't also hold a character with no key on this keyboard; type the secret on its own" in result.detail
+    assert "abc-123" not in result.detail
+
+
+def test_osworld_secret_with_a_special_character_next_to_plain_text_is_still_refused(vault_dir, tmp_path) -> None:
+    vault.set_secret("pw", "pä$$")
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    executor = OSWorldExecutor("http://127.0.0.1:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0)
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.TYPE, text="user {{secret:pw}}")))
+    assert not result.success and calls == []
+    assert "this secret has a character with no key on this keyboard" in result.detail
+
+
 def test_osworld_trusted_host_is_allowed(stored, tmp_path) -> None:
     handler = lambda request: httpx.Response(200, json={"status": "success", "returncode": 0})  # noqa: E731
     executor = OSWorldExecutor(

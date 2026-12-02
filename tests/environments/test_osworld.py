@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 import time
 import types
@@ -16,14 +17,28 @@ import pytest
 from evals import osworld
 from operon.core.settings import get_settings
 from operon.environments.osworld import (
+    _TYPE_BUDGET_S,
     OSWorldExecutor,
     OSWorldProvider,
-    pyautogui_snippet,
     region_mean,
+    snippets_for_pieces,
+    type_pieces,
 )
 from operon.environments.registry import get_provider, provider_names
 from operon.models.common import FailureCategory
 from operon.models.policy import ActionType, AgentAction
+
+
+def pyautogui_snippets(action, keep_spans=()):
+    """The production path: cut the TYPE text with ``type_pieces``, then build its commands."""
+    pieces = type_pieces(action.text or "", keep_spans=keep_spans) if action.action_type is ActionType.TYPE else None
+    return snippets_for_pieces(action, pieces)
+
+
+def _snippet(action):
+    """All of an action's commands as one script, or None when it needs no input."""
+    snippets = pyautogui_snippets(action)
+    return None if snippets is None else "\n".join(snippets)
 
 
 def test_registered_and_linux():
@@ -57,11 +72,11 @@ def test_setting_read(monkeypatch):
     ],
 )
 def test_snippets(action, expected):
-    assert pyautogui_snippet(action) == expected
+    assert _snippet(action) == expected
 
 
 def test_a_shift_click_snippet_holds_the_keys_and_releases_them_in_finally():
-    snippet = pyautogui_snippet(AgentAction(action_type=ActionType.CLICK, x=10, y=20, modifiers=["Control", "Shift"]))
+    snippet = _snippet(AgentAction(action_type=ActionType.CLICK, x=10, y=20, modifiers=["Control", "Shift"]))
 
     assert snippet.splitlines()[2:] == [
         "_held = []",
@@ -105,20 +120,20 @@ def _run_on_fake_vm(snippet: str, *, fail: bool = False, fail_key: str | None = 
 
 
 def test_a_ctrl_scroll_snippet_runs_the_wheel_with_ctrl_held():
-    snippet = pyautogui_snippet(
+    snippet = _snippet(
         AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=-300, modifiers=["Control"]))
 
     assert _run_on_fake_vm(snippet) == ["keyDown('ctrl',)", "scroll(-3,)", "keyUp('ctrl',)"]
 
 
 def test_a_failed_click_snippet_still_releases_its_keys():
-    snippet = pyautogui_snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["Shift"]))
+    snippet = _snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["Shift"]))
 
     assert _run_on_fake_vm(snippet, fail=True) == ["keyDown('shift',)", "click(1, 2)", "keyUp('shift',)"]
 
 
 def test_a_failed_second_keydown_still_releases_the_first_key():
-    snippet = pyautogui_snippet(
+    snippet = _snippet(
         AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["Control", "Shift"]))
 
     # The second key is recorded before its keyDown, so a keyDown that raised half-way is released too.
@@ -127,7 +142,7 @@ def test_a_failed_second_keydown_still_releases_the_first_key():
 
 
 def test_a_mask_key_whose_press_failed_halfway_is_still_released_on_the_vm():
-    snippet = pyautogui_snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["alt"]))
+    snippet = _snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["alt"]))
 
     # keyDown('ctrl') (the mask tap before alt is released) raises after the key went down.
     calls = _run_on_fake_vm(snippet, fail_key="ctrl")
@@ -137,11 +152,11 @@ def test_a_mask_key_whose_press_failed_halfway_is_still_released_on_the_vm():
 
 def test_a_key_that_is_no_modifier_cannot_even_build_a_snippet():
     with pytest.raises(ValueError, match="hyper"):
-        pyautogui_snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["hyper"]))
+        _snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["hyper"]))
 
 
 def test_the_snippet_checks_its_keys_against_the_four_modifiers_not_pyautogui_keys():
-    snippet = pyautogui_snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["alt"]))
+    snippet = _snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["alt"]))
     # A real pyautogui has f4 in KEYBOARD_KEYS, so a check against that list would let it through.
     tampered = snippet.replace("for _k in ['alt']", "for _k in ['f4']").replace("_held.append('alt'); pyautogui.keyDown('alt')", "_held.append('f4'); pyautogui.keyDown('f4')")
     assert "'f4'" in tampered
@@ -150,7 +165,7 @@ def test_the_snippet_checks_its_keys_against_the_four_modifiers_not_pyautogui_ke
 
 
 def test_type_clicks_clears_and_enters():
-    snippet = pyautogui_snippet(AgentAction(
+    snippet = _snippet(AgentAction(
         action_type=ActionType.TYPE, x=3, y=4, text="hi", clear_before_typing=True, press_enter=True))
     assert snippet.splitlines()[0] == "pyautogui.click(3, 4)"
     assert "write('hi'" in snippet and snippet.endswith("pyautogui.press('enter')")
@@ -467,7 +482,7 @@ def test_each_step_screenshot_replaces_the_last(tmp_path):
 
 
 def _type_snippet(text):
-    return pyautogui_snippet(AgentAction(action_type=ActionType.TYPE, text=text))
+    return _snippet(AgentAction(action_type=ActionType.TYPE, text=text))
 
 
 def test_ascii_type_snippet_is_unchanged():
@@ -484,7 +499,7 @@ def test_non_ascii_snippet_has_no_clipboard_and_no_fallback(text):
 class _FakeX:
     """Fake pyautogui and Xlib modules that record what the VM script does."""
 
-    def __init__(self, monkeypatch, *, xlib=True):
+    def __init__(self, monkeypatch, *, xlib=True, spare=True):
         self.calls = []
         calls = self.calls
         pyautogui = SimpleNamespace(write=lambda text, interval=0: calls.append(("write", text)), FAILSAFE=True)
@@ -492,7 +507,7 @@ class _FakeX:
         if not xlib:
             monkeypatch.setitem(sys.modules, "Xlib", None)
             return
-        rows = [(0, 0), (97, 65), (0, 0)]  # keycodes 8..10; 8 is spare
+        rows = [(0, 0), (97, 65), (0, 0)] if spare else [(98, 66), (97, 65), (99, 67)]  # keycodes 8..10; 8 is spare
 
         class Display:
             display = SimpleNamespace(info=SimpleNamespace(min_keycode=8, max_keycode=10))
@@ -544,6 +559,287 @@ def test_missing_xlib_fails_instead_of_dropping_characters(monkeypatch):
     with pytest.raises(ImportError):
         fake.run(_type_snippet("252–272"), monkeypatch)
     assert fake.calls == []
+
+
+def _typing_seconds(piece: str) -> float:
+    """What the VM script sleeps for ``piece``: pyautogui's 0.1 s pause after each write call plus
+    0.02 s a key, and two 0.05 s sleeps for each character with no key."""
+    runs = re.findall(r"[\x00-\x7f]+", piece)
+    return sum(0.1 + 0.02 * len(run) for run in runs) + 0.1 * sum(not c.isascii() for c in piece)
+
+
+LONG_CHINESE = "东京是日本的首都，人口很多。" * 120  # 1680 characters, none with a key
+
+
+def test_kan_301_long_special_text_is_split_into_commands_that_fit_the_time_limit():
+    pieces = type_pieces(LONG_CHINESE)
+    assert len(pieces) > 1 and "".join(pieces) == LONG_CHINESE
+    # Real cost per piece (sleeps only) stays well inside the 120 s request limit.
+    assert max(_typing_seconds(p) for p in pieces) < _TYPE_BUDGET_S < 120
+
+
+@pytest.mark.parametrize("text", ["", "hi there", "252–272", "café " * 50])
+def test_kan_301_short_text_stays_one_command(text):
+    assert type_pieces(text) == [text]
+
+
+@pytest.mark.parametrize("text", ["a" * 5000, "a–" * 1500, "x" * 1999 + "é" * 700 + "y" * 3000])
+def test_kan_301_every_mix_of_text_fits_the_budget_and_round_trips(text):
+    pieces = type_pieces(text)
+    assert "".join(pieces) == text and all(pieces)
+    assert max(_typing_seconds(p) for p in pieces) < _TYPE_BUDGET_S
+
+
+def test_kan_301_click_and_clear_come_first_and_enter_comes_last():
+    snippets = pyautogui_snippets(AgentAction(action_type=ActionType.TYPE, x=3, y=4, text=LONG_CHINESE,
+                                              clear_before_typing=True, press_enter=True))
+    assert len(snippets) > 1
+    assert snippets[0].startswith("pyautogui.click(3, 4)\npyautogui.hotkey('ctrl', 'a')")
+    assert all("pyautogui.click" not in s and "hotkey" not in s for s in snippets[1:])
+    assert snippets[-1].endswith("pyautogui.press('enter')")
+    assert all("enter" not in s for s in snippets[:-1])
+    for snippet in snippets:
+        compile(snippet, "<snippet>", "exec")
+
+
+def test_kan_301_each_command_types_its_piece_and_restores_the_key(monkeypatch):
+    text = "ab–" * 600
+    typed = []
+    for snippet in pyautogui_snippets(AgentAction(action_type=ActionType.TYPE, text=text)):
+        fake = _FakeX(monkeypatch)
+        fake.run(snippet, monkeypatch)
+        assert fake.calls[-1] == ("map", 8, (0, 0))  # every command gives the borrowed key back
+        typed += [c[1] if c[0] == "write" else "–" for c in fake.calls if c[0] == "write" or c[:2] == ("xtest", 2)]
+    assert "".join(typed) == text
+
+
+def test_kan_301_executor_sends_one_command_per_piece(tmp_path):
+    scripts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        scripts.append(json.loads(request.content)["command"][2])
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    result = asyncio.run(_executor(handler, tmp_path).execute(
+        AgentAction(action_type=ActionType.TYPE, text=LONG_CHINESE)))
+    assert result.success and len(scripts) == len(type_pieces(LONG_CHINESE)) > 1
+
+
+def test_kan_301_a_later_piece_failing_says_how_much_was_typed(tmp_path):
+    posts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        posts.append(1)
+        if len(posts) == 2:
+            return httpx.Response(200, json={"status": "error", "returncode": 1})
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    result = asyncio.run(_executor(handler, tmp_path).execute(
+        AgentAction(action_type=ActionType.TYPE, text=LONG_CHINESE)))
+    first = len(type_pieces(LONG_CHINESE)[0])
+    assert not result.success and len(posts) == 2
+    assert f"after typing at least {first} of {len(LONG_CHINESE)} characters" in result.detail
+
+
+@pytest.mark.parametrize("bad", ["decoding", "not_json"])
+def test_kan_301_an_unreadable_reply_to_a_later_piece_fails_the_step_as_input(tmp_path, bad):
+    posts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        posts.append(1)
+        if len(posts) == 2:
+            if bad == "decoding":
+                raise httpx.DecodingError("bad gzip")
+            return httpx.Response(200, content=b"<html>")
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    result, did_input = asyncio.run(_executor(handler, tmp_path)._execute_one(
+        AgentAction(action_type=ActionType.TYPE, text=LONG_CHINESE)))
+    assert not result.success and did_input is True and "after typing at least" in result.detail and len(posts) == 2
+
+
+def test_kan_301_a_later_piece_unreachable_says_how_much_was_typed(tmp_path):
+    posts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        posts.append(1)
+        if len(posts) == 2:
+            raise httpx.ReadTimeout("timed out")
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    result = asyncio.run(_executor(handler, tmp_path).execute(
+        AgentAction(action_type=ActionType.TYPE, text=LONG_CHINESE)))
+    assert not result.success and "unreachable after typing at least" in result.detail and len(posts) == 2
+
+
+def test_kan_301_no_piece_holds_part_of_a_secret():
+    secret = "S3cr3t-" + "k" * 40
+    head = len(type_pieces("a" * 5000)[0])
+    text = "a" * (head - 20) + secret + "b" * 3000  # the plain split would cut inside the secret
+    assert not secret.startswith(type_pieces(text)[1][:5]) and secret[:5] in type_pieces(text)[0]  # control
+    start = text.index(secret)
+    pieces = type_pieces(text, keep_spans=((start, start + len(secret)),))
+    assert "".join(pieces) == text and sum(secret in p for p in pieces) == 1
+    assert not any(secret[:n] in p and secret not in p for p in pieces for n in range(2, len(secret)))
+    assert not any(secret[-n:] in p and secret not in p for p in pieces for n in range(2, len(secret)))
+
+
+def test_kan_301_a_secret_longer_than_the_budget_stays_in_one_piece():
+    secret = "é" * 600  # about 90 s of typing
+    pieces = type_pieces("ab" + secret + "cd", keep_spans=((2, 2 + len(secret)),))
+    assert "".join(pieces) == "ab" + secret + "cd" and sum(secret in p for p in pieces) == 1
+
+
+def test_kan_301_the_executor_never_splits_a_secret_and_a_failing_piece_names_none_of_it(tmp_path, monkeypatch):
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("OPERON_SECRETS", "on")
+
+    secret = "Zq9!-" + "w" * 60
+    vault.set_secret("pw", secret)
+    head = len(type_pieces("a" * 4000)[0])
+    text = "a" * (head - 20) + "{{secret:pw}}" + "b" * 3000
+    scripts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        script = json.loads(request.content)["command"][2]
+        scripts.append(script)
+        if len(scripts) == 2:  # the error text echoes the script, as a Python traceback can
+            return httpx.Response(200, json={"status": "error", "returncode": 1, "error": script})
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    executor = OSWorldExecutor("http://127.0.0.1:5000", artifact_dir=tmp_path,
+                               transport=httpx.MockTransport(handler), post_action_wait_s=0)
+    result = asyncio.run(executor.execute(
+        AgentAction(action_type=ActionType.TYPE, text=text)))
+    assert not result.success and len(scripts) == 2
+    assert secret in scripts[0] or secret in scripts[1]
+    assert not any(secret[:n] in result.detail for n in (6, 20, len(secret)))
+
+
+def _secret_executor(tmp_path, monkeypatch, secret, handler):
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("OPERON_SECRETS", "on")
+    vault.set_secret("pw", secret)
+    return OSWorldExecutor("http://127.0.0.1:5000", artifact_dir=tmp_path,
+                           transport=httpx.MockTransport(handler), post_action_wait_s=0)
+
+
+def test_kan_301_a_refusal_echoing_the_script_shows_no_part_of_a_secret_at_the_cut(tmp_path, monkeypatch):
+    secret = "Zq9" + "w" * 80 + "TAIL"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        script = json.loads(request.content)["command"][2]
+        return httpx.Response(200, json={"status": "error", "returncode": 1, "error": script})
+
+    executor = _secret_executor(tmp_path, monkeypatch, secret, handler)
+    result = asyncio.run(executor.execute(
+        AgentAction(action_type=ActionType.TYPE, text="a" * 150 + "{{secret:pw}}")))
+    assert not result.success and "VM refused" in result.detail
+    assert "Zq9w" not in result.detail and "wwTAIL" not in result.detail and "TAIL" not in result.detail
+
+
+def test_kan_301_a_secret_with_quote_and_backslash_is_masked_in_a_refusal(tmp_path, monkeypatch):
+    secret = 'pa"ss\\word-9'
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        return httpx.Response(200, json={"status": "error", "returncode": 1, "error": "bad: " + secret,
+                                         "more": ["x " + secret]})
+
+    executor = _secret_executor(tmp_path, monkeypatch, secret, handler)
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.TYPE, text="{{secret:pw}}")))
+    assert not result.success and "VM refused" in result.detail
+    assert "word-9" not in result.detail and 'pa"ss' not in result.detail and "pa\\\"ss" not in result.detail
+
+
+def test_kan_301_with_a_secret_the_progress_phrase_has_no_counts(tmp_path, monkeypatch):
+    secret = "k" * 30
+    head = len(type_pieces("a" * 5000)[0])
+    posts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        posts.append(1)
+        if len(posts) == 2:
+            return httpx.Response(200, json={"status": "error", "returncode": 1})
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    executor = _secret_executor(tmp_path, monkeypatch, secret, handler)
+    result = asyncio.run(executor.execute(AgentAction(
+        action_type=ActionType.TYPE, text="a" * (head + 100) + "{{secret:pw}}" + "b" * 3000)))
+    assert not result.success and len(posts) == 2
+    assert "after typing part of the text" in result.detail and "characters" not in result.detail
+
+
+def test_kan_301_type_has_no_single_script_snippet():
+    from operon.environments.osworld import _plain_snippet
+
+    assert _plain_snippet(AgentAction(action_type=ActionType.TYPE, text="hi")) is None
+
+
+def test_kan_301_a_cut_inside_a_secret_moves_back_to_where_the_secret_starts():
+    secret = "S3cr3t-" + "k" * 40
+    head = len(type_pieces("a" * 5000)[0])
+    prefix = "a" * (head - 20)
+    text = prefix + secret + "b" * 3000
+    assert len(type_pieces(text)[0]) > len(prefix)  # without keep_spans the cut falls inside the secret
+    pieces = type_pieces(text, keep_spans=((len(prefix), len(prefix) + len(secret)),))
+    assert pieces[0] == prefix and pieces[1].startswith(secret)
+
+
+def test_kan_301_a_cut_never_splits_the_real_position_of_a_self_overlapping_secret(tmp_path, monkeypatch):
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("OPERON_SECRETS", "on")
+    vault.set_secret("pw", "aa")
+    # A search of "a" + "aa" finds "aa" at (0, 2); the real secret is at (1, 3).
+    assert vault.resolve_text_spans("a{{secret:pw}}") == ("aaa", ("aa",), ((1, 3),))
+    assert vault.resolve_text("a{{secret:pw}}") == ("aaa", ("aa",))
+    head = len(type_pieces("a" * 5000)[0])
+    text, values, spans = vault.resolve_text_spans("a" * (head - 1) + "{{secret:pw}}" + "b" * 3000)
+    assert spans == ((head - 1, head + 1),) and values == ("aa",)
+    assert len(type_pieces(text)[0]) == head  # control: the plain cut falls inside the secret
+    pieces = type_pieces(text, keep_spans=spans)
+    assert "".join(pieces) == text and len(pieces[0]) == head - 1 and pieces[1].startswith("aab")
+
+
+def test_kan_301_a_stop_between_pieces_ends_the_typing(tmp_path):
+    posts, asked = [], []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            posts.append(1)
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    executor = _executor(handler, tmp_path)
+
+    async def check(action):
+        asked.append(action.action_type)
+        return "the run was stopped"
+
+    executor.batch_child_check = check
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.TYPE, text=LONG_CHINESE)))
+    first = len(type_pieces(LONG_CHINESE)[0])
+    assert len(posts) == 1 and asked == [ActionType.TYPE]
+    assert not result.success
+    assert result.detail == f"Stopped after typing at least {first} of {len(LONG_CHINESE)} characters: the run was stopped"
 
 
 def test_batch_stops_when_the_cancellation_check_blocks(tmp_path):
@@ -1219,7 +1515,7 @@ def test_peek_uses_its_own_short_timeout_not_the_shared_one(tmp_path):
 
 def test_a_chord_held_for_a_click_cannot_build_a_snippet():
     with pytest.raises(ValueError, match="f4"):
-        pyautogui_snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["alt", "F4"]))
+        _snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["alt", "F4"]))
 
 
 @pytest.mark.parametrize(
@@ -1305,3 +1601,334 @@ def test_a_hover_with_held_keys_is_refused_before_the_vm_is_called(tmp_path):
     assert result.success is False
     assert "keys cannot be held during a hover" in result.detail
     assert calls == []
+
+
+# -- KAN-301 review notes ------------------------------------------------------------------------
+
+
+def test_kan_301_with_no_spare_keycode_the_key_is_restored_after_each_special_character(monkeypatch):
+    fake = _FakeX(monkeypatch, spare=False)
+    fake.run(_type_snippet("a–b—c"), monkeypatch)
+    kinds = [c[0] for c in fake.calls if c[0] in ("write", "map")]
+    # Highest keycode (10) is borrowed; every special character is followed by a restore before the next write.
+    assert kinds == ["write", "map", "map", "write", "map", "map", "write", "map"]
+    maps = [c for c in fake.calls if c[0] == "map"]
+    assert [m[1] for m in maps] == [10] * 5
+    assert [m[2] for m in maps] == [(0x1002013,) * 2, (99, 67), (0x1002014,) * 2, (99, 67), (99, 67)]
+
+
+def test_kan_301_with_a_spare_keycode_the_key_is_restored_once_at_the_end(monkeypatch):
+    fake = _FakeX(monkeypatch)
+    fake.run(_type_snippet("a–b—c"), monkeypatch)
+    maps = [c for c in fake.calls if c[0] == "map"]
+    assert len(maps) == 3 and maps[-1] == ("map", 8, (0, 0)) and fake.calls[-1] == maps[-1]
+
+
+def _vm_refusal_executor(tmp_path, posts_before_refusal=0):
+    posts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        posts.append(1)
+        if len(posts) > posts_before_refusal:
+            return httpx.Response(200, json={"status": "error", "returncode": 1})
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    return OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                           post_action_wait_s=0)
+
+
+def test_kan_301_a_refused_type_on_the_first_command_still_counts_as_input(tmp_path):
+    executor = _vm_refusal_executor(tmp_path)
+    result, did_input = asyncio.run(executor._execute_one(
+        AgentAction(action_type=ActionType.TYPE, text="café", x=3, y=4, clear_before_typing=True)))
+    assert not result.success and "VM refused" in result.detail and did_input is True
+
+
+def test_kan_301_a_refused_key_press_is_still_no_input(tmp_path):
+    executor = _vm_refusal_executor(tmp_path)
+    result, did_input = asyncio.run(executor._execute_one(
+        AgentAction(action_type=ActionType.PRESS_KEY, key="enter")))
+    assert not result.success and did_input is False
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectTimeout("no connect"), httpx.PoolTimeout("no connection free")])
+def test_kan_301_a_type_that_never_connected_is_still_no_input(tmp_path, error):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise error
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0)
+    result, did_input = asyncio.run(executor._execute_one(AgentAction(action_type=ActionType.TYPE, text="hi", x=3, y=4)))
+    assert not result.success and did_input is False
+
+
+def test_kan_301_a_self_overlapping_secret_is_kept_whole_only_where_it_occurs():
+    text = "a" * 5000
+    plain = type_pieces(text)
+    pieces = type_pieces(text, keep_spans=tuple((i, i + 2) for i in range(0, len(text), 2)))
+    assert "".join(pieces) == text and len(pieces) > 1  # not one huge uncuttable span
+    # Non-overlapping occurrences of "aa" start at even offsets, so every cut is even and splits none.
+    assert all(len(p) % 2 == 0 for p in pieces[:-1])
+    assert max(len(p) for p in pieces) <= len(plain[0])  # each piece stays within the plain budget
+
+
+@pytest.mark.parametrize("secret", ['zq"X9\\kv7w', "zq\tX9kv7w", "zqX'9kv7w"], ids=["quote-backslash", "tab", "apostrophe"])
+def test_kan_301_a_secrets_repr_form_is_masked_in_a_refusal(tmp_path, monkeypatch, secret):
+    import json
+
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("OPERON_SECRETS", "on")
+    vault.set_secret("pw", secret)
+    # A traceback's source line shows the literal as Python writes it: the repr, with its quotes.
+    source_line = f"  pyautogui.write({secret!r}, interval=0.02)"
+    forms = [repr(secret), repr(secret)[1:-1]]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        return httpx.Response(200, json={"status": "error", "returncode": 1,
+                                         "error": f'File "<string>", line 2\n{source_line}'})
+
+    executor = OSWorldExecutor("http://127.0.0.1:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0)
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.TYPE, text="{{secret:pw}}")))
+    detail = result.detail
+    assert not result.success and "VM refused" in detail
+    for form in forms + [secret]:
+        assert form not in detail and json.dumps(form)[1:-1] not in detail
+    assert vault.REDACTED in detail
+    assert not any(secret[i:i + 4] in detail for i in range(len(secret) - 3))
+
+
+def test_kan_301_a_type_whose_first_command_times_out_counts_as_input(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out")
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0)
+    result, did_input = asyncio.run(executor._execute_one(
+        AgentAction(action_type=ActionType.TYPE, text="hi", x=3, y=4)))
+    assert not result.success and did_input is True and "type may have partly run" in result.detail
+
+
+def test_kan_301_a_key_press_that_times_out_counts_as_input(tmp_path):
+    # The key may have been pressed before the answer was lost, like any action's command.
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out")
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0)
+    result, did_input = asyncio.run(executor._execute_one(AgentAction(action_type=ActionType.PRESS_KEY, key="enter")))
+    assert not result.success and did_input is True and "press_key may have partly run" in result.detail
+
+
+def test_kan_301_the_after_screenshot_follows_a_refused_type(tmp_path):
+    shots = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            shots.append(1)
+            return httpx.Response(200, content=_png())
+        return httpx.Response(200, json={"status": "error", "returncode": 1})
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0)
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.TYPE, text="x")))
+    assert not result.success and result.artifact_path and shots
+
+
+def test_kan_301_the_budget_counts_each_commands_fixed_cost():
+    from operon.environments.osworld import (
+        _ASCII_CHAR_S,
+        _ASCII_RUN_S,
+        _COMMAND_FIXED_S,
+    )
+
+    first = type_pieces("a" * 5000)[0]
+    assert _COMMAND_FIXED_S + _ASCII_RUN_S + _ASCII_CHAR_S * len(first) <= _TYPE_BUDGET_S
+    assert _COMMAND_FIXED_S + _ASCII_RUN_S + _ASCII_CHAR_S * (len(first) + 2) > _TYPE_BUDGET_S  # near the edge
+
+
+def test_kan_301_the_executor_cuts_the_text_once(tmp_path, monkeypatch):
+    from operon.environments import osworld as module
+
+    calls = []
+    real = module.type_pieces
+    monkeypatch.setattr(module, "type_pieces", lambda *a, **k: calls.append(1) or real(*a, **k))
+    handler = lambda request: httpx.Response(200, json={"status": "success", "returncode": 0})  # noqa: E731
+    result = asyncio.run(_executor(handler, tmp_path).execute(
+        AgentAction(action_type=ActionType.TYPE, text=LONG_CHINESE)))
+    assert result.success and len(calls) == 1
+
+
+def test_kan_301_snippets_for_pieces_builds_commands_for_each_piece():
+    from operon.environments.osworld import snippets_for_pieces
+
+    action = AgentAction(action_type=ActionType.TYPE, text=LONG_CHINESE, x=1, y=2, press_enter=True)
+    snippets = snippets_for_pieces(action, type_pieces(LONG_CHINESE))
+    assert len(snippets) > 1 and snippets[0].startswith("pyautogui.click(1, 2)")
+    assert snippets[-1].endswith("pyautogui.press('enter')")
+    click = AgentAction(action_type=ActionType.CLICK, x=1, y=2)
+    click_snippets = snippets_for_pieces(click, None)
+    assert click_snippets == ["pyautogui.click(1, 2)"]
+
+
+def test_kan_301_the_executor_cuts_at_the_secrets_real_position(tmp_path, monkeypatch):
+    # Text "ab" + secret "aba": a search for "aba" in the resolved "ababa" finds it at offset 0, not at
+    # the real offset 2, so only the real span keeps the cut off the secret.
+    text = "x" * 1925 + "ab{{secret:pw}}" + "y" * 3000
+    scripts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            scripts.append(json.loads(request.content)["command"][2])
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    executor = _secret_executor(tmp_path, monkeypatch, "aba", handler)
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.TYPE, text=text)))
+    assert result.success and len(scripts) >= 2
+    first, second = (re.search(r"pyautogui\.write\('([^']*)'", s).group(1) for s in scripts[:2])
+    assert first.endswith("ab") and not first.endswith("abab")
+    assert second.startswith("aba")
+
+
+@pytest.mark.parametrize("error", [
+    httpx.RemoteProtocolError("server disconnected"),
+    httpx.ReadError("connection reset"),
+    httpx.ReadTimeout("timed out"),
+    httpx.WriteTimeout("timed out"),
+    httpx.DecodingError("bad gzip"),
+    "status500",
+    "not_json",
+    "json_list",
+])
+def test_kan_301_a_type_whose_first_command_may_have_reached_the_vm_counts_as_input(tmp_path, monkeypatch, error):
+    secret = "Zq9-hidden-value"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if error == "status500":
+            return httpx.Response(500, json={"error": request.content.decode()})
+        if error == "not_json":
+            return httpx.Response(200, content=b"<html>" + request.content + b"</html>")
+        if error == "json_list":
+            return httpx.Response(200, json=["ok"])
+        raise error
+
+    executor = _secret_executor(tmp_path, monkeypatch, secret, handler)
+    result, did_input = asyncio.run(executor._execute_one(
+        AgentAction(action_type=ActionType.TYPE, text="{{secret:pw}}", x=3, y=4)))
+    assert not result.success and did_input is True and "may have partly run" in result.detail
+    assert secret not in result.detail and "hidden-value" not in result.detail
+
+
+@pytest.mark.parametrize("status", [None, 404])
+def test_kan_301_a_connect_error_on_a_type_is_still_no_input(tmp_path, status):
+    # A connect error, or a 4xx such as a missing /execute endpoint: the command never ran.
+    def handler(request: httpx.Request) -> httpx.Response:
+        if status is not None:
+            return httpx.Response(status, json={"error": "not found"})
+        raise httpx.ConnectError("refused")
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0)
+    result, did_input = asyncio.run(executor._execute_one(AgentAction(action_type=ActionType.TYPE, text="hi")))
+    assert not result.success and did_input is False
+
+
+def test_kan_301_a_long_type_can_never_hold_keys_across_its_commands():
+    # Only a TYPE takes several commands, and a TYPE cannot carry held keys, so no key is ever held
+    # across separate processes (it would stay down if one command were killed, KAN-292).
+    with pytest.raises(ValueError, match="modifiers are only valid"):
+        AgentAction(action_type=ActionType.TYPE, text=LONG_CHINESE, x=1, y=2, modifiers=["shift"])
+
+
+def test_kan_301_a_no_input_error_is_masked_too(tmp_path, monkeypatch):
+    # The outer handler (nothing ran) masks a secret like every other path, should an error ever name it.
+    secret = "Zq9-hidden-value"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"refused while sending {secret}")
+
+    executor = _secret_executor(tmp_path, monkeypatch, secret, handler)
+    result, did_input = asyncio.run(executor._execute_one(
+        AgentAction(action_type=ActionType.TYPE, text="{{secret:pw}}", x=3, y=4)))
+    assert not result.success and did_input is False and "unreachable" in result.detail
+    assert secret not in result.detail and "hidden-value" not in result.detail
+
+
+@pytest.mark.parametrize("body", [b"<html>", b'["ok"]', "timeout", "status500"])
+@pytest.mark.parametrize("action", [
+    AgentAction(action_type=ActionType.CLICK, x=3, y=4),
+    AgentAction(action_type=ActionType.LAUNCH_APP, text="__first__"),
+])
+def test_kan_301_a_reply_that_may_follow_any_actions_command_fails_it_as_input(tmp_path, monkeypatch, body, action):
+    # The command ran before the reply came back unreadable: fail the step, never crash it.
+    if action.action_type is ActionType.LAUNCH_APP:
+        from operon.agent import app_catalog
+
+        name = next(iter(app_catalog.launch_targets()))
+        action = action.model_copy(update={"text": name})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        if body == "timeout":
+            raise httpx.ReadTimeout("timed out")
+        if body == "status500":
+            return httpx.Response(500, json={"error": "boom"})
+        return httpx.Response(200, content=body)
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0)
+    result, did_input = asyncio.run(executor._execute_one(action))
+    assert not result.success and did_input is True and "may have" in result.detail
+
+
+@pytest.mark.parametrize("failure", ["status404", "connect"])
+@pytest.mark.parametrize("action", [
+    AgentAction(action_type=ActionType.CLICK, x=3, y=4),
+    AgentAction(action_type=ActionType.PRESS_KEY, key="enter"),
+    AgentAction(action_type=ActionType.LAUNCH_APP, text="__first__"),
+])
+def test_kan_301_an_action_that_never_reached_the_vm_is_no_input(tmp_path, action, failure):
+    if action.action_type is ActionType.LAUNCH_APP:
+        from operon.agent import app_catalog
+
+        action = action.model_copy(update={"text": next(iter(app_catalog.launch_targets()))})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        if failure == "connect":
+            raise httpx.ConnectError("refused")
+        return httpx.Response(404, json={"error": "no such endpoint"})
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0)
+    result, did_input = asyncio.run(executor._execute_one(action))
+    assert not result.success and did_input is False and "unreachable" in result.detail
+
+
+def test_kan_301_the_stop_check_between_pieces_never_sees_a_secrets_value(tmp_path, monkeypatch):
+    # The check gets the model's action (with the placeholder), never the text with the value filled in.
+    secret = "Zq9-hidden-value"
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    executor = _secret_executor(tmp_path, monkeypatch, secret, handler)
+
+    async def check(child):
+        seen.append(child.text)
+        return None
+
+    executor.batch_child_check = check
+    text = "x" * 3000 + "{{secret:pw}}" + "y" * 3000
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.TYPE, text=text)))
+    assert result.success and seen
+    assert all(t == text and secret not in t for t in seen)

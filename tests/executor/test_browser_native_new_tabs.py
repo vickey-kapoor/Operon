@@ -837,3 +837,51 @@ async def test_the_late_page_watch_survives_a_note_check_before_the_page_comes(e
     assert "after a delay, left in the background" in (executor.pop_change_note() or "")
     assert late in executor._background_pages
     assert session.late_watch is None
+
+
+async def test_a_popup_the_new_page_opens_during_its_load_wait_keeps_the_run(executor, not_mac):
+    """The click's popup opens its own popup while loading; the run follows it and stays there (Codex)."""
+    page, first, child = _page("page"), _page("first"), _page("child")
+    session = _session(executor, page)
+
+    async def click(*_args, **_kwargs):  # the popup comes with a popup event, which moves the run
+        session.context.pages.append(first)
+        page.handlers["popup"](first)
+
+    async def first_loads(*_args, **_kwargs):
+        session.context.pages.append(child)
+        first.handlers["popup"](child)
+
+    page.mouse.click = AsyncMock(side_effect=click)
+    first.wait_for_load_state = AsyncMock(side_effect=first_loads)
+
+    await executor.execute(_click("shift", at=ActionType.DOUBLE_CLICK))
+
+    assert session.page is child
+
+
+async def test_the_loops_own_dialog_policy_call_does_not_end_the_late_page_watch(executor, not_mac, monkeypatch):
+    """Before every action the loop calls set_person_driving(run, False); the person did nothing (Codex)."""
+    monkeypatch.setattr(browser_native, "_NEW_PAGE_WAIT_S", 0.05)
+    page, late = _page("page"), _page("late")
+    _session(executor, page, opens=late, delay=0.6)
+    await executor.execute(_click("ctrl"))
+    assert executor.pop_change_note() is None
+    await asyncio.sleep(0.9)
+
+    executor.set_person_driving(RUN, False)  # the loop, before its next action
+    page.mouse.click = AsyncMock()
+    await executor.execute(_click())
+
+    assert "after a delay, left in the background" in (executor.pop_change_note() or "")
+
+
+async def test_a_takeover_still_ends_the_late_page_watch(executor, not_mac, monkeypatch):
+    monkeypatch.setattr(browser_native, "_NEW_PAGE_WAIT_S", 0.05)
+    page, late = _page("page"), _page("late")
+    _session(executor, page, opens=late, delay=0.6)
+    await executor.execute(_click("ctrl"))
+    executor.set_person_driving(RUN, True)  # the person takes over; a late page may be theirs
+    await asyncio.sleep(0.9)
+
+    assert executor.pop_change_note() is None

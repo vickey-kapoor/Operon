@@ -384,8 +384,11 @@ class NativeBrowserExecutor(Executor):
 
     def set_person_driving(self, run_id: str, driving: bool) -> None:
         """The loop's takeover state: while the person drives, their dialogs are accepted."""
+        was_driving = run_id in self._person_driving
         (self._person_driving.add if driving else self._person_driving.discard)(run_id)
-        self._clear_background_click(run_id)
+        # The loop calls this with False before every action of its own: only a takeover, or its end,
+        # is the person acting.
+        self._clear_background_click(run_id, person_acted=driving or was_driving)
 
     async def _user_input(
         self,
@@ -779,11 +782,12 @@ class NativeBrowserExecutor(Executor):
         }
         return delays.get(action_type, self._post_action_delay)
 
-    def _clear_background_click(self, run_id: str) -> None:
+    def _clear_background_click(self, run_id: str, *, person_acted: bool = True) -> None:
         session = self._sessions.get(run_id)
         if session is not None:
             session.background_click = False
-            session.click_person_acted = True
+            if person_acted:
+                session.click_person_acted = True
 
     def _set_background_click(self, value: bool, run_id: str | None = None) -> None:
         """Set the background-click flag on ``run_id``'s session (the current run when not given).
@@ -877,10 +881,19 @@ class NativeBrowserExecutor(Executor):
             )
             logger.info("Click%s opened a background tab at %s; staying on the current page", held, url_origin_for_log(getattr(new_page, "url", None)))
         else:
+            page_before_load = session.page
             try:
                 await new_page.wait_for_load_state("domcontentloaded", timeout=5000)
             except Exception:  # noqa: BLE001 - a slow page is still the page to work in
                 pass
+            moved_on = session.page
+            if (
+                moved_on is not page_before_load and not self._page_closed(moved_on)
+                and not any(moved_on is p for p in fresh) and moved_on not in self._background_pages
+            ):
+                # A popup event moved the run during the load wait (the new page opened its own popup):
+                # the run is on that child now, so keep it there.
+                new_page = moved_on
             still_open = [p for p in fresh if not self._page_closed(p)]
             if not still_open:
                 # Every page it opened closed itself while loading (an OAuth or payment popup): the

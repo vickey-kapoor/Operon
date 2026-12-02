@@ -207,6 +207,9 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - A review note quoted a Dependabot limit (no fix that needs a newer parent) that GitHub states only for other ecosystems, and a comment repeated it for npm -> read the per-ecosystem sentence in GitHub's docs before putting a docs claim in a comment (#416).
 - The alt+F4 block compared the text "alt+f4", so `altleft+f4`, `f4+alt` or `ctrl+alt+f4` closed the focused app -> a safety block on keys compares canonical key names (`held_keys_label`), in any order and with extra keys, never the raw text (KAN-315, #419).
 - A takeover cancelled a paused run's approval but kept its question, so after a restart the page asked "Approve opening the start page?" and a yes did nothing -> when an approval is cancelled, drop its saved question with it (KAN-236, #421).
+- A skipped action wrote its trace and hint before the stop check -> record a skip only after the cancel recheck (KAN-266, #424).
+- Reading an approval to check it deleted it when the model moved on -> a read-only check never consumes or drops an approval (KAN-266, #424).
+- The fresh look's extra screenshot inherited the 120 s guest timeout (30 s in the browser), holding a click that long -> every extra I/O call before an action gets its own short bound (KAN-266, #424).
 
 ## Dev workflow (Opus plans, Haiku scans, Sonnet codes, Opus verifies)
 

@@ -302,6 +302,8 @@ class AgentLoop:
         # The (type, message) of a dialog the person approved, until its replay has run
         # (kept across a gate pause on the replay, which re-arms the executor on approval).
         self._dialog_approved: dict[str, tuple[str, str]] = {}
+        # The action a fresh-look skip kept a dialog approval for (KAN-266): only that action may use it.
+        self._dialog_skipped_fp: dict[str, str] = {}
         # KAN-158: errors the loop recovered from, per run and site, not yet saved
         # into the run's state (``AgentState.recovered_errors``). Drained by
         # ``_flush_recovered_errors`` when a step, start or resume ends.
@@ -769,6 +771,7 @@ class AgentLoop:
         )
         dialog_pause = self._dialog_pauses.pop(run_id, None)
         approved_dialog = self._dialog_approved.pop(run_id, None)
+        self._dialog_skipped_fp.pop(run_id, None)
         self._disarm_dialog_accept(run_id)  # nothing stays armed across a resume
         if dialog_pause is not None:
             self._answer_dialog_pause(run_id, dialog_pause, approved=approve_gated_action)
@@ -1310,6 +1313,7 @@ class AgentLoop:
             stale = await self._fresh_look_stale(ctx)
             if ctx.fresh_look_ran and await self._run_cancelled(ctx.run_id):
                 _trace("  3 POLICY -> CANCELLED", "run was stopped during the fresh look")
+                await self._save_efficiency(ctx.record)
                 return self._cancelled_response(ctx.record)
             # Only now, with the run still going: write the trace and tell the model.
             ctx.fresh_look_stale = self._finish_fresh_look_skip(ctx, stale) if stale is not None else None
@@ -1333,6 +1337,10 @@ class AgentLoop:
         if hasattr(self.executor, "set_current_run_id"):
             self.executor.set_current_run_id(ctx.run_id)
         self._drop_stale_dialog(ctx)
+        # An approval kept after a fresh-look skip belongs to the skipped action only.
+        skipped_fp = self._dialog_skipped_fp.pop(ctx.run_id, None)
+        if skipped_fp is not None and skipped_fp != self._gate_fingerprint(ctx.decision.action):
+            self._dialog_approved.pop(ctx.run_id, None)
         self._set_dialog_policy(ctx)
         try:
             await self._execute_attempt(ctx)
@@ -1341,6 +1349,8 @@ class AgentLoop:
             # except an action the fresh look skipped: that click never ran.
             if ctx.fresh_look_stale is None:
                 self._dialog_approved.pop(ctx.run_id, None)
+            elif ctx.run_id in self._dialog_approved:
+                self._dialog_skipped_fp[ctx.run_id] = self._gate_fingerprint(ctx.decision.action)
             self._disarm_dialog_accept(ctx.run_id)
         self._absorb_dialog_message(ctx)
         self._note_cancelled_dialog(ctx)
@@ -1395,8 +1405,16 @@ class AgentLoop:
             return None
         fresh = None
         ctx.fresh_look_ran = True
+        peek_task = asyncio.ensure_future(peek())
         try:
-            fresh = await asyncio.wait_for(peek(), PEEK_TIMEOUT_S)  # a timeout fails open below
+            # A timeout fails open below; a peek that finishes late must not leave its file behind.
+            done, _ = await asyncio.wait({peek_task}, timeout=PEEK_TIMEOUT_S)
+            if not done:
+                # Not cancelled: a desktop capture runs in a thread that still writes its file when
+                # the await is cancelled, and the result is then lost. Executors bound their own request.
+                peek_task.add_done_callback(self._discard_late_peek)
+                raise TimeoutError(f"the extra screenshot took longer than {PEEK_TIMEOUT_S} s")
+            fresh = peek_task.result()
             if fresh is None:
                 return None
             left = int(getattr(ctx.frame, "monitor_left", 0) or 0)
@@ -1429,6 +1447,18 @@ class AgentLoop:
             failure_category=FailureCategory.STALE_TARGET_BEFORE_ACTION,
         )
 
+    @staticmethod
+    def _discard_late_peek(task: asyncio.Future) -> None:
+        """A peek that timed out may still finish in a thread: delete its frame, drop its error."""
+        if task.cancelled():
+            return
+        try:
+            frame = task.result()
+            if frame is not None:
+                Path(frame.artifact_path).unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001 - nothing is waiting on this result
+            pass
+
     def _finish_fresh_look_skip(self, ctx: StepContext, executed: ExecutedAction) -> ExecutedAction:
         """Record a skipped action: no-progress count, execution trace and the hint for the model.
 
@@ -1436,8 +1466,7 @@ class AgentLoop:
         """
         action = ctx.decision.action
         point = pointer_point(action)
-        assert point is not None  # a skip only follows a pointer point
-        px, py = point
+        where = f"({point[0]}, {point[1]})" if point is not None else "the target"
         name = action.action_type.value
         executed = self._apply_no_progress_detection(ctx.state, executed)
         executed = self._persist_execution_trace(ctx.run_id, ctx.step_index, executed)
@@ -1445,7 +1474,7 @@ class AgentLoop:
         if callable(add_hints):
             add_hints(
                 [
-                    f"Note from Operon: the screen changed at ({px}, {py}) while you were deciding, so your {name} "
+                    f"Note from Operon: the screen changed at {where} while you were deciding, so your {name} "
                     "was not done. This is the current screen: look again and decide."
                 ],
                 source="fresh_look",
@@ -2914,6 +2943,7 @@ class AgentLoop:
         self._secret_site_approved.pop(run_id, None)
         self._dialog_pauses.pop(run_id, None)
         self._dialog_approved.pop(run_id, None)
+        self._dialog_skipped_fp.pop(run_id, None)
         services = {id(s): s for s in (self.perception_service, self.policy_service)}.values()
         for service in services:
             for target in (service, getattr(service, "delegate", None)):

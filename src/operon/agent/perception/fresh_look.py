@@ -35,6 +35,10 @@ CHANGED_THRESHOLD = 0.10
 # a hung guest or page must not hold the click, so a timeout fails open (the action runs).
 PEEK_TIMEOUT_S = 3.0
 
+# The loop's PEEK_TIMEOUT_S is the real limit. Executors give their own request a slightly
+# shorter timeout, so their clearer error wins and the request is tidied up.
+PEEK_REQUEST_TIMEOUT_S = 2.5
+
 _POINTER_ACTIONS = frozenset(
     {
         ActionType.CLICK,

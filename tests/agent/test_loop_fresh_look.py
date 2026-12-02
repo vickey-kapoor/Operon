@@ -304,3 +304,101 @@ async def test_a_hung_peek_times_out_counted_and_the_action_runs(tmp_path, monke
     execute.assert_awaited_once()
     assert ctx.executed_action.success
     assert loop._recovered_errors["r1"] == {"fresh_look": 1}
+
+
+async def test_a_peek_that_finishes_after_the_bound_leaves_no_file(tmp_path, monkeypatch) -> None:
+    import asyncio
+
+    monkeypatch.setattr("operon.agent.loop.PEEK_TIMEOUT_S", 0.05, raising=False)
+    late = tmp_path / "late.png"
+
+    async def slow_peek():
+        await asyncio.sleep(0.3)  # about 6x the bound
+        _save(late)
+        return _frame(str(late))
+
+    loop, ctx, execute, _ = _setup(tmp_path, monkeypatch, flag=True, action=CLICK, peek=slow_peek)
+    await _run(loop, ctx)
+    execute.assert_awaited_once()
+    await asyncio.sleep(1.0)  # the peek finishes about 0.25 s after the bound; 1 s is 4x that
+    assert not late.exists()
+
+
+async def test_the_fresh_look_stop_saves_efficiency(tmp_path, monkeypatch) -> None:
+    from operon.models.common import RunStatus
+
+    loop, ctx, _, _ = _setup(tmp_path, monkeypatch, flag=True, action=CLICK, peek=None)
+    state = {"stopped": False}
+
+    async def stopped(run_id):
+        return state["stopped"]
+
+    async def peek_then_stop():
+        state["stopped"] = True
+        return _frame(_save(tmp_path / "peek3.png"))
+
+    loop.executor.peek_frame = peek_then_stop
+    loop._run_cancelled = stopped  # type: ignore[method-assign]
+    loop._cancelled_response = lambda record: SimpleNamespace(status=RunStatus.CANCELLED)  # type: ignore[method-assign]
+    loop._save_efficiency = AsyncMock()  # type: ignore[method-assign]
+
+    early = await loop._gate_stage(ctx)
+
+    assert early.status is RunStatus.CANCELLED
+    loop._save_efficiency.assert_awaited_once_with(ctx.record)
+
+
+async def test_three_skipped_clicks_at_one_point_pause_the_run_next_time(tmp_path, monkeypatch) -> None:
+    """A fresh-look skip feeds the same counter the coordinate-thrash gate reads."""
+    loop, ctx, _, _ = _setup(tmp_path, monkeypatch, flag=True, action=CLICK, peek=None)
+    verification = SimpleNamespace(failure_category=None)
+    skipped = ExecutedAction(
+        action=CLICK, success=False, detail="screen_changed: x", failure_category=FailureCategory.STALE_TARGET_BEFORE_ACTION
+    )
+    assert not loop._coordinate_thrash_detected(ctx.state, CLICK)
+    for _ in range(3):
+        loop._update_target_failure_signal(ctx.state, skipped, verification)
+    assert loop._coordinate_thrash_detected(ctx.state, CLICK)
+    # A different point is not affected.
+    assert not loop._coordinate_thrash_detected(ctx.state, AgentAction(action_type=ActionType.CLICK, x=10, y=10))
+
+
+def _stage_loop(tmp_path, monkeypatch):
+    loop, ctx, _, _ = _setup(tmp_path, monkeypatch, flag=True, action=CLICK, peek=None)
+    loop._dialog_approved["r1"] = ("accept", "Delete?")  # type: ignore[assignment]
+    loop._drop_stale_dialog = lambda ctx: None  # type: ignore[method-assign]
+    armed: list = []
+    loop._set_dialog_policy = lambda ctx: armed.append(loop._dialog_approved.get("r1"))  # type: ignore[method-assign]
+    loop._disarm_dialog_accept = Mock()  # type: ignore[method-assign]
+    loop._execute_attempt = AsyncMock()  # type: ignore[method-assign]
+    for name in ("_absorb_dialog_message", "_note_cancelled_dialog", "_pass_on_change_note"):
+        setattr(loop, name, lambda ctx: None)
+    loop._verify_attempt = AsyncMock()  # type: ignore[method-assign]
+    loop._check_done_claim = AsyncMock()  # type: ignore[method-assign]
+    loop._check_expected_change = lambda ctx: None  # type: ignore[method-assign]
+    return loop, ctx, armed
+
+
+async def test_a_kept_dialog_approval_is_armed_for_the_same_action_only(tmp_path, monkeypatch) -> None:
+    loop, ctx, armed = _stage_loop(tmp_path, monkeypatch)
+    ctx.fresh_look_stale = ExecutedAction(action=CLICK, success=False, detail="screen_changed: x")
+    await loop._execute_and_verify_stage(ctx)
+    assert loop._dialog_approved["r1"] == ("accept", "Delete?")
+
+    ctx.fresh_look_stale = None  # same action next step: armed, then used up
+    await loop._execute_and_verify_stage(ctx)
+    assert armed[-1] == ("accept", "Delete?")
+    assert "r1" not in loop._dialog_approved
+
+
+async def test_a_kept_dialog_approval_is_dropped_when_the_model_picks_another_action(tmp_path, monkeypatch) -> None:
+    loop, ctx, armed = _stage_loop(tmp_path, monkeypatch)
+    ctx.fresh_look_stale = ExecutedAction(action=CLICK, success=False, detail="screen_changed: x")
+    await loop._execute_and_verify_stage(ctx)
+
+    other = AgentAction(action_type=ActionType.DOUBLE_CLICK, x=200, y=150)
+    ctx.decision = PolicyDecision(action=other, rationale="r", confidence=0.9, active_subgoal="s")
+    ctx.fresh_look_stale = None
+    await loop._execute_and_verify_stage(ctx)
+    assert armed[-1] is None
+    assert "r1" not in loop._dialog_approved

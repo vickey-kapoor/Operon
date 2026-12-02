@@ -54,8 +54,6 @@ async def test_peek_frame_without_a_session_returns_none_and_launches_nothing(tm
 
 async def test_peek_frame_screenshot_has_a_short_timeout(tmp_path) -> None:
     """KAN-266: a hung page must not hold the click for Playwright's default 30 s."""
-    from operon.agent.perception.fresh_look import PEEK_TIMEOUT_S
-
     executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True, record_video=False)
     seen: dict = {}
 
@@ -73,4 +71,4 @@ async def test_peek_frame_screenshot_has_a_short_timeout(tmp_path) -> None:
     frame = await executor.peek_frame()
 
     assert frame is not None
-    assert seen["timeout"] == PEEK_TIMEOUT_S * 1000
+    assert seen["timeout"] == 2500

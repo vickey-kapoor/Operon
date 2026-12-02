@@ -18,7 +18,7 @@ from uuid import uuid4
 
 import httpx
 
-from operon.agent.perception.fresh_look import PEEK_TIMEOUT_S
+from operon.agent.perception.fresh_look import PEEK_REQUEST_TIMEOUT_S
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.vault import SecretError, redact, resolve_text, secret_endpoint_ok
 from operon.environments.guest import FILE_FIELDS
@@ -117,7 +117,7 @@ class RemoteDesktopExecutor:
         """The fresh look's extra screenshot from the guest (KAN-267). None when the guest has
         no ``peek_frame`` (204) or is an older guest without the route (404)."""
         try:
-            response = await self._http().post("/peek", json={}, timeout=PEEK_TIMEOUT_S)
+            response = await self._http().post("/peek", json={}, timeout=PEEK_REQUEST_TIMEOUT_S)
         except httpx.HTTPError as exc:
             raise GuestUnavailableError(f"guest agent at {self.base_url} did not answer /peek: {exc}") from exc
         if response.status_code in (204, 404):

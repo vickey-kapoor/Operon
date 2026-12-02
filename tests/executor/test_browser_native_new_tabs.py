@@ -414,7 +414,8 @@ async def test_a_background_tab_the_run_falls_back_to_is_followed_like_any_page(
     assert session.page is popup
 
 
-async def test_a_popup_from_a_background_tab_during_a_shift_click_wait_is_not_this_clicks(executor, not_mac):
+@pytest.mark.parametrize("keys", [("shift",), ("ctrl",)])
+async def test_a_popup_from_a_background_tab_during_a_held_key_click_wait_is_not_this_clicks(executor, not_mac, keys):
     page, background, its_popup = _page("page"), _page("background"), _page("its_popup")
     session = _session(executor, page, opens=background)
     await executor.execute(_click("ctrl"))
@@ -426,7 +427,7 @@ async def test_a_popup_from_a_background_tab_during_a_shift_click_wait_is_not_th
 
     page.mouse.click = AsyncMock(side_effect=click)
 
-    result = await executor.execute(_click("shift"))
+    result = await executor.execute(_click(*keys))
 
     assert session.page is page
     assert "tab" not in result.detail
@@ -466,3 +467,44 @@ async def test_a_capture_error_on_an_open_page_still_fails(executor, not_mac):
 
     with pytest.raises(RuntimeError, match="disk full"):
         await browser_native.NativeBrowserExecutor._capture_after(executor)
+
+
+async def test_a_followed_tab_another_page_opened_returns_to_that_page_when_it_closes(executor, not_mac):
+    page, other, tab = _page("page"), _page("other"), _page("tab")
+    session = _session(executor, page, opens=tab)
+    session.context.pages.append(other)
+    executor._attach_page_listeners(other, RUN, opener=page)
+    tab.opener = AsyncMock(return_value=other)  # the browser knows another page opened it
+    await executor.execute(_click("shift"))
+    assert session.page is tab
+
+    tab.closed = True
+    session.context.pages.remove(tab)
+    tab.handlers["close"](tab)
+
+    assert session.page is other
+
+
+async def test_a_ctrl_click_clears_its_own_runs_flag_when_another_run_becomes_current(executor, not_mac):
+    page, tab = _page("page"), _page("tab")
+    session = _session(executor, page, opens=tab)
+    other = browser_native._BrowserSession(
+        playwright=None, browser=None, context=SimpleNamespace(pages=[_page("other")]), page=None
+    )
+    other.background_click = True  # marks whether this click touched the other run's flag
+    executor._sessions["other-run"] = other
+    clicked = page.mouse.click.side_effect
+
+    async def click_then_switch(*args, **kwargs):
+        await clicked(*args, **kwargs)
+        executor.set_current_run_id("other-run")  # the API moves on to another run during the wait
+
+    page.mouse.click = AsyncMock(side_effect=click_then_switch)
+
+    await executor.execute(_click("ctrl"))
+
+    assert session.background_click is False
+    assert other.background_click is True
+    assert session.page is page
+    executor.set_current_run_id(RUN)
+    assert "background tab" in (executor.pop_change_note() or "")

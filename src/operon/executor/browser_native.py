@@ -417,15 +417,16 @@ class NativeBrowserExecutor(Executor):
                 point = self._action_point(action)
                 if point is None:
                     return self._fail(action, "click requires x,y coordinates", FailureCategory.EXECUTION_TARGET_NOT_FOUND)
+                click_run = self._current_run_id  # taken once: another run may become current during the wait
                 pages_before = self._open_pages()
                 try:
                     async with _keys_held(page, action):  # refuses a bad held key before the flag is read
                         background = _opens_background_tab(action)
-                        self._set_background_click(background)
+                        self._set_background_click(background, click_run)
                         await page.mouse.click(*point)
-                    tab_note = await self._follow_click_tabs(action, page, pages_before, background)
+                    tab_note = await self._follow_click_tabs(action, page, pages_before, background, click_run)
                 finally:
-                    self._set_background_click(False)
+                    self._set_background_click(False, click_run)
             elif at in {ActionType.DOUBLE_CLICK, ActionType.TRIPLE_CLICK, ActionType.RIGHT_CLICK}:
                 page = await self._current_page()
                 point = self._action_point(action)
@@ -435,18 +436,19 @@ class NativeBrowserExecutor(Executor):
                     _require_holdable(action)  # same check as _keys_held, here to refuse before the right-click starts
                     return await self._right_click(page, action, point)
                 else:
+                    click_run = self._current_run_id
                     pages_before = self._open_pages()
                     try:
                         async with _keys_held(page, action):
                             background = _opens_background_tab(action)
-                            self._set_background_click(background)
+                            self._set_background_click(background, click_run)
                             await page.mouse.click(*point, click_count=2 if at is ActionType.DOUBLE_CLICK else 3)
                         if action.modifiers:
                             # A plain double-click opens no tab of its own (main never followed one); a
                             # held-key one can, like a held-key click.
-                            tab_note = await self._follow_click_tabs(action, page, pages_before, background)
+                            tab_note = await self._follow_click_tabs(action, page, pages_before, background, click_run)
                     finally:
-                        self._set_background_click(False)
+                        self._set_background_click(False, click_run)
             elif at is ActionType.HOVER:
                 page = await self._current_page()
                 point = self._action_point(action)
@@ -652,6 +654,8 @@ class NativeBrowserExecutor(Executor):
             await self.settle_now(self._action_delay(at))
             after_path = await self._capture_after()
             detail = f"Executed {at.value}{holding_phrase(action.modifiers)}"
+            # The detail is the run record; the model hears about the tab through pop_change_note (a
+            # successful action's detail reaches it only when the agent ran another action than proposed).
             if tab_note is not None:
                 detail += f". {tab_note}"
             return self._ok(action, detail, after_path)
@@ -710,8 +714,11 @@ class NativeBrowserExecutor(Executor):
         if session is not None:
             session.background_click = False
 
-    def _set_background_click(self, value: bool) -> None:
-        session = self._sessions.get(self._current_run_id) if self._current_run_id is not None else None
+    def _set_background_click(self, value: bool, run_id: str | None = None) -> None:
+        """Set the background-click flag on ``run_id``'s session (the current run when not given)."""
+        if run_id is None:
+            run_id = self._current_run_id
+        session = self._sessions.get(run_id) if run_id is not None else None
         if session is not None:
             session.background_click = value
 
@@ -720,17 +727,19 @@ class NativeBrowserExecutor(Executor):
         session = self._sessions.get(self._current_run_id) if self._current_run_id is not None else None
         return list(session.context.pages) if session is not None else []  # type: ignore[attr-defined]
 
-    def _fresh_pages(self, session: _BrowserSession, pages_before: list[Any], *, skip_background: bool = False) -> list[Any]:
-        """Open pages the context holds now that it did not hold before the click. With
-        ``skip_background``, a page a background tab opened meanwhile is not this click's."""
+    def _fresh_pages(self, session: _BrowserSession, pages_before: list[Any]) -> list[Any]:
+        """Open pages the context holds now that it did not hold before the click. A page a background
+        tab opened meanwhile is never this click's, whatever keys were held (the clicked page is the
+        run's page, so it and its popups are never background)."""
         return [
             p for p in session.context.pages  # type: ignore[attr-defined]
             if not any(p is q for q in pages_before) and not self._page_closed(p)
-            and not (skip_background and p in self._background_pages)
+            and p not in self._background_pages
         ]
 
     async def _follow_click_tabs(
-        self, action: AgentAction, clicked_page: object, pages_before: list[Any], background: bool
+        self, action: AgentAction, clicked_page: object, pages_before: list[Any], background: bool,
+        run_id: str | None = None,
     ) -> str | None:
         """Handle a page the click just opened, as a person's browser does (KAN-314), and return
         what the model should be told, or None.
@@ -741,25 +750,26 @@ class NativeBrowserExecutor(Executor):
         on a Mac) leaves the new tab behind and the run stays; any other click moves to the new page
         (shift-click opens a window, ctrl+shift-click a foreground tab, a plain click a popup).
         """
-        if self._current_run_id is None:
+        if run_id is None:
+            run_id = self._current_run_id
+        if run_id is None:
             return None
-        run_id = self._current_run_id
         session = self._sessions.get(run_id)
         if session is None:
             return None
         await self._ensure_open_page(run_id, session)
-        fresh = self._fresh_pages(session, pages_before, skip_background=not background)
+        fresh = self._fresh_pages(session, pages_before)
         if action.modifiers:
             deadline = asyncio.get_running_loop().time() + _NEW_PAGE_WAIT_S
             while not fresh and asyncio.get_running_loop().time() < deadline:
                 await asyncio.sleep(_NEW_PAGE_POLL_S)
-                fresh = self._fresh_pages(session, pages_before, skip_background=not background)
+                fresh = self._fresh_pages(session, pages_before)
         if not fresh:
             return None
         if background:
             self._background_pages.update(fresh)
         for opened in fresh:  # a held-key double-click can open two
-            self._attach_page_listeners(opened, run_id, opener=clicked_page)
+            self._attach_page_listeners(opened, run_id, opener=await self._real_opener(session, opened, clicked_page))
         new_page = fresh[-1]
         held = holding_phrase(action.modifiers)
         tabs = "a new background tab" if len(fresh) == 1 else f"{len(fresh)} new background tabs"
@@ -789,6 +799,18 @@ class NativeBrowserExecutor(Executor):
         if note is not None:
             self._tab_notes.setdefault(run_id, []).append(note)
         return note
+
+    @staticmethod
+    async def _real_opener(session: _BrowserSession, opened: Any, clicked_page: object) -> object:
+        """The page that really opened ``opened`` when the browser knows it and it is still one of this
+        run's pages; otherwise the clicked page (a link opened with noopener has no opener)."""
+        try:
+            opener = await opened.opener()
+        except Exception:  # noqa: BLE001 - a closed page or an old driver: fall back to the clicked page
+            return clicked_page
+        if opener is not None and any(opener is p for p in session.context.pages):  # type: ignore[attr-defined]
+            return opener
+        return clicked_page
 
     @staticmethod
     def _action_point(action: AgentAction) -> tuple[int, int] | None:

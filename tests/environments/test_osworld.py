@@ -1748,7 +1748,8 @@ def test_kan_301_snippets_for_pieces_builds_commands_for_each_piece():
     assert len(snippets) > 1 and snippets[0].startswith("pyautogui.click(1, 2)")
     assert snippets[-1].endswith("pyautogui.press('enter')")
     click = AgentAction(action_type=ActionType.CLICK, x=1, y=2)
-    assert snippets_for_pieces(click, None) == ["pyautogui.click(1, 2)"] or snippets_for_pieces(click, None)
+    click_snippets = snippets_for_pieces(click, None)
+    assert click_snippets == ["pyautogui.click(1, 2)"]
 
 
 def test_kan_301_the_executor_cuts_at_the_secrets_real_position(tmp_path, monkeypatch):

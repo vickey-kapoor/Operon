@@ -1314,6 +1314,7 @@ class AgentLoop:
             # meanwhile must still keep this action from running.
             if getattr(self, "_click_reader", None) is not None and await self._run_cancelled(ctx.run_id):
                 _trace("  3 POLICY -> CANCELLED", "run was stopped while the gate read the click text")
+                await self._save_efficiency(ctx.record)
                 return self._cancelled_response(ctx.record)
             # The fresh look (KAN-207) takes a screenshot, so a stop that came in meanwhile
             # must keep the action from running too.
@@ -1352,13 +1353,13 @@ class AgentLoop:
         try:
             await self._execute_attempt(ctx)
         finally:
+            self._disarm_dialog_accept(ctx.run_id)  # first, so nothing below can leave it armed
             # A person's yes covers the one action it was given for, whatever happened to it,
             # except an action the fresh look skipped: that click never ran.
             if ctx.fresh_look_stale is None:
                 self._dialog_approved.pop(ctx.run_id, None)
             elif ctx.run_id in self._dialog_approved:
                 self._dialog_skipped_fp[ctx.run_id] = self._kept_approval_key(ctx.decision.action)
-            self._disarm_dialog_accept(ctx.run_id)
         self._absorb_dialog_message(ctx)
         self._note_cancelled_dialog(ctx)
         self._pass_on_change_note(ctx)
@@ -1410,6 +1411,10 @@ class AgentLoop:
         if ctx.approved_gates:
             # A person approved this action at a pause: it runs as approved, never skipped again.
             return None
+        if any(not task.done() for task in self._late_peeks):
+            # An earlier look is still stuck in a thread: don't pile another on it. The action runs.
+            logger.debug("fresh look: an earlier extra screenshot is still running; skipping the look")
+            return None
         fresh = None
         result_taken = False
         ctx.fresh_look_ran = True
@@ -1420,7 +1425,8 @@ class AgentLoop:
             if not done:
                 # Not cancelled: a desktop capture runs in a thread that still writes its file when
                 # the await is cancelled, and the result is then lost. The guest, browser and OSWorld
-                # executors bound their own request; the local desktop relies on this bound.
+                # executors give their request a slightly shorter timeout (per phase, not a total);
+                # this bound is the real limit, and the local desktop relies on it alone.
                 # A grab thread that truly hangs is never reclaimed (Python cannot kill a thread):
                 # its peek stays in _late_peeks until the thread ends.
                 raise TimeoutError(f"the extra screenshot took longer than {PEEK_TIMEOUT_S} s")
@@ -1457,8 +1463,6 @@ class AgentLoop:
         if changed is None or changed <= CHANGED_THRESHOLD:
             return None
         px, py = point
-        name = action.action_type.value
-        logger.info("fresh look: spot (%s, %s) changed (%.0f%%); %s not run", px, py, changed * 100, name)
         return ExecutedAction(
             action=action,
             success=False,
@@ -1487,6 +1491,7 @@ class AgentLoop:
         point = pointer_point(action)
         where = f"({point[0]}, {point[1]})" if point is not None else "the target"
         name = action.action_type.value
+        logger.info("fresh look: spot %s changed; %s not run", where, name)
         executed = self._apply_no_progress_detection(ctx.state, executed)
         executed = self._persist_execution_trace(ctx.run_id, ctx.step_index, executed)
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)
@@ -2393,15 +2398,15 @@ class AgentLoop:
     def _kept_approval_key(action: AgentAction) -> str:
         """The whole action a kept dialog approval belongs to: every field, child and end point.
 
-        Only what the loop adds after the model chose (the servo flag, the attached context) is left out.
+        Only what the loop adds after the model chose (the servo flag, the attached context) is left out,
+        on the action and each batch child, never inside other dicts such as tool_args.
         """
 
-        def strip(value: Any) -> Any:
-            if isinstance(value, dict):
-                return {k: strip(v) for k, v in value.items() if k not in ("is_input_zone", "target_context")}
-            if isinstance(value, list):
-                return [strip(v) for v in value]
-            return value
+        def strip(value: dict[str, Any]) -> dict[str, Any]:
+            kept = {k: v for k, v in value.items() if k not in ("is_input_zone", "target_context")}
+            if isinstance(kept.get("actions"), list):
+                kept["actions"] = [strip(child) for child in kept["actions"]]
+            return kept
 
         return json.dumps(strip(action.model_dump(mode="json")), sort_keys=True)
 

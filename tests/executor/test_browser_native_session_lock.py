@@ -72,3 +72,24 @@ async def test_peek_frame_screenshot_has_a_short_timeout(tmp_path) -> None:
 
     assert frame is not None
     assert seen["timeout"] == 2500
+
+
+async def test_peek_frame_page_lookup_is_bounded_too(tmp_path, monkeypatch) -> None:
+    """KAN-266: a hung page lookup must not hold the click either."""
+    monkeypatch.setattr("operon.executor.browser_native.PEEK_REQUEST_TIMEOUT_S", 0.05)
+    executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True, record_video=False)
+
+    async def hung_page(*, foreground=True):
+        await asyncio.sleep(3600)
+
+    executor._current_run_id = "r1"
+    executor._sessions["r1"] = SimpleNamespace(page=None)
+    executor._current_page = hung_page
+
+    # Margin: 30 s is hundreds of times the 0.05 s bound, and far inside the 3600 s hang.
+    task = asyncio.ensure_future(executor.peek_frame())
+    done, _ = await asyncio.wait({task}, timeout=30)
+    if not done:
+        task.cancel()
+    assert done, "peek_frame did not stop on its own bound"
+    assert isinstance(task.exception(), asyncio.TimeoutError)

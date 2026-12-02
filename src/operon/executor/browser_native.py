@@ -264,9 +264,13 @@ class NativeBrowserExecutor(Executor):
         run_id = self._current_run_id
         if run_id is None or run_id not in self._sessions:
             return None
-        page = await self._current_page(foreground=False)
         filepath = self._artifact_dir / f"browser_{uuid4().hex[:8]}.png"
-        await page.screenshot(path=str(filepath), timeout=PEEK_REQUEST_TIMEOUT_S * 1000)
+
+        async def shoot() -> None:
+            page = await self._current_page(foreground=False)
+            await page.screenshot(path=str(filepath), timeout=PEEK_REQUEST_TIMEOUT_S * 1000)
+
+        await asyncio.wait_for(shoot(), PEEK_REQUEST_TIMEOUT_S)
         return CaptureFrame(
             artifact_path=str(filepath),
             width=self._viewport_width,

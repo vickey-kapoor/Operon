@@ -282,11 +282,8 @@ class OSWorldExecutor:
         frame, _ = await self._grab(timeout=PEEK_REQUEST_TIMEOUT_S)
         return frame
 
-    async def _grab(self, timeout: float | None = None) -> tuple[CaptureFrame, bytes]:
-        if timeout is None:
-            response = await self._http().get("/screenshot")
-        else:
-            response = await self._http().get("/screenshot", timeout=timeout)
+    async def _grab(self, timeout: Any = httpx.USE_CLIENT_DEFAULT) -> tuple[CaptureFrame, bytes]:
+        response = await self._http().get("/screenshot", timeout=timeout)
         response.raise_for_status()
         path = self._dir / f"osworld_{uuid4().hex[:8]}.png"
         path.write_bytes(response.content)

@@ -515,3 +515,74 @@ async def test_a_step_cancelled_as_the_peek_finishes_still_cleans_up_its_frame(t
         await loop._gate_stage(ctx)
     await asyncio.sleep(0)
     assert not done_file.exists()
+
+
+async def test_a_late_peek_still_running_skips_the_next_look_and_the_action_runs(tmp_path, monkeypatch) -> None:
+    peek = AsyncMock()
+    loop, ctx, execute, _ = _setup(tmp_path, monkeypatch, flag=True, action=CLICK, peek=peek)
+    stuck = asyncio.ensure_future(asyncio.sleep(3600))
+    loop._late_peeks.add(stuck)
+    try:
+        await _run(loop, ctx)
+    finally:
+        stuck.cancel()
+    peek.assert_not_awaited()
+    execute.assert_awaited_once()
+    assert ctx.executed_action.success
+
+
+def _with_context(action: AgentAction, **fields) -> AgentAction:
+    return action.model_copy(update=fields)
+
+
+def test_the_kept_approval_key_ignores_loop_added_fields_but_not_tool_args() -> None:
+    from operon.models.selector import TargetSelectionContext
+
+    key = AgentLoop._kept_approval_key
+    context = TargetSelectionContext.model_construct(top_candidates=[], original_matched_signals=[])
+    child = AgentAction(action_type=ActionType.CLICK, x=10, y=10)
+    plain = AgentAction(action_type=ActionType.BATCH, actions=[child])
+    decorated = _with_context(
+        plain,
+        actions=[_with_context(child, is_input_zone=True, target_context=context)],
+        is_input_zone=True,
+        target_context=context,
+    )
+    assert key(plain) == key(decorated)
+
+    a = AgentAction(action_type=ActionType.TOOL, tool="t", tool_args={"target_context": 1})
+    b = AgentAction(action_type=ActionType.TOOL, tool="t", tool_args={"target_context": 2})
+    assert key(a) != key(b)
+
+
+async def test_a_repeat_with_changed_input_zone_still_matches_the_kept_approval(tmp_path, monkeypatch) -> None:
+    repeat = AgentAction.model_validate(_BATCH.model_dump())
+    repeat = _with_context(
+        repeat, is_input_zone=True, actions=[_with_context(c, is_input_zone=True) for c in repeat.actions or []]
+    )
+    assert await _kept_then(tmp_path, monkeypatch, repeat) == ("accept", "Delete?")
+
+
+async def test_a_raise_in_the_kept_key_leaves_no_accept_armed(tmp_path, monkeypatch) -> None:
+    loop, ctx, _ = _stage_loop(tmp_path, monkeypatch)
+    ctx.fresh_look_stale = ExecutedAction(action=CLICK, success=False, detail="screen_changed: x")
+    monkeypatch.setattr(AgentLoop, "_kept_approval_key", staticmethod(Mock(side_effect=RuntimeError("boom"))))
+    with pytest.raises(RuntimeError):
+        await loop._execute_and_verify_stage(ctx)
+    loop._disarm_dialog_accept.assert_called_with("r1")
+
+
+async def test_the_click_text_stop_saves_efficiency(tmp_path, monkeypatch) -> None:
+    from operon.models.common import RunStatus
+
+    loop, ctx, _, _ = _setup(tmp_path, monkeypatch, flag=False, action=CLICK, peek=None)
+    loop._click_reader = object()  # type: ignore[attr-defined]
+    calls = iter([False, True])  # not stopped at the first check, stopped after the click text
+    loop._run_cancelled = AsyncMock(side_effect=lambda run_id: next(calls))  # type: ignore[method-assign]
+    loop._cancelled_response = lambda record: SimpleNamespace(status=RunStatus.CANCELLED)  # type: ignore[method-assign]
+    loop._save_efficiency = AsyncMock()  # type: ignore[method-assign]
+
+    early = await loop._gate_stage(ctx)
+
+    assert early.status is RunStatus.CANCELLED
+    loop._save_efficiency.assert_awaited_once_with(ctx.record)

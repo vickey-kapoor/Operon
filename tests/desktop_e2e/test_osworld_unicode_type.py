@@ -128,3 +128,46 @@ def test_non_ascii_text_arrives_intact(desktop, entry_point, tmp_path):
             break
         time.sleep(0.3)
     assert typed == TEXT
+
+
+# KAN-301: about 0.1 s a character, so this would take well over the 120 s limit as one command.
+LONG_TEXT = ("东京是日本的首都，人口很多，天气也很好。 252–272 “café” " * 60)[:1500]
+OSWORLD_COMMAND_LIMIT_S = 120.0  # OSWorld's server stops a command after 120 s, and the client waits as long
+
+
+def test_long_non_ascii_text_arrives_intact_within_the_command_limit(desktop, entry_point, tmp_path):
+    """A long special-character text is split across commands, each well inside the limit."""
+    x, y = entry_point
+    seen = []
+
+    class TimedTransport(DockerExecTransport):
+        async def handle_async_request(self, request):
+            started = time.monotonic()
+            response = await super().handle_async_request(request)
+            if request.method == "POST":
+                seen.append(time.monotonic() - started)
+            return response
+
+    async def scenario():
+        executor = OSWorldExecutor("http://osworld.test", artifact_dir=tmp_path,
+                                   transport=TimedTransport(desktop.container, timeout=OSWORLD_COMMAND_LIMIT_S))
+        try:
+            return await executor.execute(AgentAction(
+                action_type=ActionType.TYPE, text=LONG_TEXT, x=x, y=y, press_enter=True))
+        finally:
+            await executor.aclose()
+
+    result = asyncio.run(scenario())
+    print(f"KAN-301: {len(LONG_TEXT)} characters in {len(seen)} commands, seconds each: "
+          + ", ".join(f"{s:.1f}" for s in seen))
+    assert result.success, result.detail
+    assert len(seen) > 1 and max(seen) < OSWORLD_COMMAND_LIMIT_S / 2
+    deadline = time.monotonic() + 10
+    typed = ""
+    while time.monotonic() < deadline:
+        proc = sh(desktop, f"cat {TYPED_FILE}")
+        if proc.returncode == 0:
+            typed = proc.stdout
+            break
+        time.sleep(0.3)
+    assert typed == LONG_TEXT

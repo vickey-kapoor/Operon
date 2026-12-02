@@ -77,6 +77,14 @@ def summarize_run_usage(run_id: str) -> UsageAggregate:
     return aggregate
 
 
+def _done_fields(state: AgentState) -> dict[str, Any]:
+    """The run's outcome label and whether its "done" was checked (KAN-237), as the observer shows them.
+    Imported here: the front door pulls in the live stream and loops, which must not load at import time."""
+    from operon.api.frontdoor import done_checked, outcome_label
+
+    return {"outcome": outcome_label(state), "done_checked": done_checked(state)}
+
+
 def usage_dashboard(limit: int = 50) -> dict[str, Any]:
     root = _runs_root()
     overall = UsageAggregate()
@@ -99,6 +107,7 @@ def usage_dashboard(limit: int = 50) -> dict[str, Any]:
                 "run_id": state.run_id,
                 "intent": state.intent,
                 "status": state.status.value,
+                **_done_fields(state),
                 "step_count": state.step_count,
                 "updated_at": state_path.stat().st_mtime,
                 "usage": usage.model_dump(mode="json"),

@@ -33,6 +33,17 @@ def browser_artifacts_root() -> Path:
     return browser_artifacts_dir().resolve()
 
 
+def _done_fields(state: AgentState) -> dict[str, Any]:
+    """The run's outcome in words and whether its "done" was checked, the same way ``operon run``
+    labels it (KAN-206, KAN-237): a succeeded run whose last saved verdict nobody checked reads
+    "Model says done", not a plain success."""
+    # Imported here: the front door pulls in the live stream and loops, which the observer
+    # helpers must not load at import time.
+    from operon.api.frontdoor import done_checked, outcome_label
+
+    return {"outcome": outcome_label(state), "done_checked": done_checked(state)}
+
+
 def list_runs(limit: int = 20) -> list[dict[str, Any]]:
     """Return recent runs ordered by state file timestamp."""
     root = runs_root()
@@ -53,6 +64,7 @@ def list_runs(limit: int = 20) -> list[dict[str, Any]]:
                 "run_id": state.run_id,
                 "intent": state.intent,
                 "status": state.status.value,
+                **_done_fields(state),
                 "step_count": state.step_count,
                 "stop_reason": state.stop_reason.value if state.stop_reason is not None else None,
                 "failure_cause": state.failure_cause.value if state.failure_cause is not None else None,
@@ -102,6 +114,7 @@ def load_run_snapshot(run_id: str) -> dict[str, Any]:
             "run_id": state.run_id,
             "intent": state.intent,
             "status": state.status.value,
+            **_done_fields(state),
             "step_count": state.step_count,
             "headless": state.headless,
             "stop_reason": state.stop_reason.value if state.stop_reason is not None else None,
@@ -555,13 +568,19 @@ def _build_event_log(
             for line in retry_log.splitlines():
                 if line.strip():
                     events.append({"step_index": entry.step_index, "event": "perception_retry", "detail": line})
+        # A step that failed before it ran: a step event, not the run's end, so no run outcome here.
         events.append({"step_index": entry.step_index, "event": "run_aborted", "detail": entry.error_message})
     if partial_current_step is not None:
         events.extend(_partial_step_events(partial_current_step))
     if state.status.value == "succeeded":
-        events.append({"step_index": state.step_count, "event": "run_succeeded", "detail": state.stop_reason.value if state.stop_reason else "succeeded"})
+        detail = state.stop_reason.value if state.stop_reason else "succeeded"
+        done = _done_fields(state)
+        if done["done_checked"] is False:
+            # KAN-237: nothing checked the model's "done", so say so on the event too.
+            detail = f"{done['outcome']} ({detail})"
+        events.append({"step_index": state.step_count, "event": "run_succeeded", "detail": detail, "outcome": done["outcome"]})
     elif state.status.value == "failed":
-        events.append({"step_index": state.step_count, "event": "run_aborted", "detail": state.stop_reason.value if state.stop_reason else "failed"})
+        events.append({"step_index": state.step_count, "event": "run_aborted", "detail": state.stop_reason.value if state.stop_reason else "failed", "outcome": _done_fields(state)["outcome"]})
     return sorted(events, key=lambda item: item["step_index"])
 
 

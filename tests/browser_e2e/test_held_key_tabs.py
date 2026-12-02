@@ -200,6 +200,10 @@ async def test_a_followed_window_that_closes_returns_the_run_to_the_clicked_page
     assert window is not start
 
     await window.close()
-    await asyncio.sleep(0.2)  # the close event reaches the executor
+    # The close event reaches the executor within milliseconds; poll up to 5 s so a loaded CI
+    # runner has a wide margin (Fable 5.2).
+    deadline = asyncio.get_running_loop().time() + 5.0
+    while _session(executor).page is not start and asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(0.05)
 
     assert _session(executor).page is start

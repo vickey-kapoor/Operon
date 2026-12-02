@@ -964,3 +964,61 @@ async def test_a_plain_click_that_opens_two_sibling_popups_takes_the_newest(exec
     await executor.execute(_click())
 
     assert session.page is second
+
+
+class _Context:
+    """A context that sends a page event when a page is added, like Playwright's."""
+
+    def __init__(self, pages):
+        self.pages = pages
+        self.handlers = {}
+
+    def on(self, event, fn):
+        self.handlers[event] = fn
+
+    def add(self, page):
+        self.pages.append(page)
+        if "page" in self.handlers:
+            self.handlers["page"](page)
+
+
+def _session_with_page_events(executor, page, late, delay):
+    session = _session(executor, page)
+    session.context = _Context([page])
+
+    async def click(*_args, **_kwargs):
+        asyncio.get_running_loop().call_later(delay, session.context.add, late)
+
+    page.mouse.click = AsyncMock(side_effect=click)
+    return session
+
+
+async def test_a_late_page_that_came_inside_the_watch_counts_however_late_the_run_looks(executor, not_mac, monkeypatch):
+    """The page comes 0.15 s after the click; the model thinks past the 0.4 s watch and the next
+    action looks at 1.0 s. The page arrived in time, so it is still this click's (Fable 5.2)."""
+    monkeypatch.setattr(browser_native, "_NEW_PAGE_WAIT_S", 0.05)
+    monkeypatch.setattr(browser_native, "_LATE_PAGE_WATCH_S", 0.4)
+    page, late = _page("page"), _page("late")
+    session = _session_with_page_events(executor, page, late, delay=0.15)
+    await executor.execute(_click("shift"))
+    assert executor.pop_change_note() is None  # not there yet: the loop's check right after the click
+    await asyncio.sleep(1.0)
+
+    page.mouse.click = AsyncMock()
+    await executor.execute(_click())
+
+    assert "after a delay, left in the background" in (executor.pop_change_note() or "")
+    assert session.page is page
+    assert late in executor._background_pages
+
+
+async def test_a_page_that_came_after_the_watch_is_not_claimed_even_with_its_arrival_known(executor, not_mac, monkeypatch):
+    monkeypatch.setattr(browser_native, "_NEW_PAGE_WAIT_S", 0.05)
+    monkeypatch.setattr(browser_native, "_LATE_PAGE_WATCH_S", 0.1)
+    page, late = _page("page"), _page("late")
+    _session_with_page_events(executor, page, late, delay=0.6)  # 0.5 s after the 0.1 s watch ends
+    await executor.execute(_click("shift"))
+    await asyncio.sleep(0.9)
+
+    assert executor.pop_change_note() is None
+    assert late not in executor._background_pages

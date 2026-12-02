@@ -179,6 +179,8 @@ class _BrowserSession:
     # A held-key click that opened nothing within the page wait: (pages before it, its held-key phrase,
     # until when a late page still counts as its own). Checked at the next note and the next action.
     late_watch: tuple[list[Any], str, float] | None = None
+    # The context's page event is wired to record when each new page arrived (for the late-page watch).
+    arrivals_wired: bool = False
 
 
 class NativeBrowserExecutor(Executor):
@@ -221,6 +223,9 @@ class NativeBrowserExecutor(Executor):
         # Tabs a background-tab click opened: never adopted by a popup event, and their dialogs are
         # dismissed quietly while the run is not on them (the screenshot does not show them).
         self._background_pages: weakref.WeakSet[Any] = weakref.WeakSet()
+        # When each page a watched context opened arrived, so a late page counts by when it came,
+        # not by when the run next looked (a model turn can outlast the watch).
+        self._page_arrivals: weakref.WeakKeyDictionary[Any, float] = weakref.WeakKeyDictionary()
         self._current_run_id: str | None = None
         # What the last context_reset/session_reset pressed, clicked or skipped (for the run trace).
         self.last_reset_actions: list[str] = []
@@ -861,6 +866,7 @@ class NativeBrowserExecutor(Executor):
                 fresh = self._fresh_pages(session, pages_before)
         if not fresh:
             if action.modifiers and not getattr(session, "click_person_acted", False):
+                self._record_page_arrivals(session)
                 session.late_watch = (
                     list(pages_before), holding_phrase(action.modifiers),
                     (clicked_at if clicked_at is not None else time.monotonic()) + _LATE_PAGE_WATCH_S,
@@ -1081,26 +1087,51 @@ class NativeBrowserExecutor(Executor):
         """Wait for the page to settle (OPERON_SETTLE_DETECT), else sleep ``fallback_delay``."""
         await self._change_notes.settle(self._grab_signature, fallback_delay, min_s=min_s)
 
+    def _record_page_arrivals(self, session: _BrowserSession) -> None:
+        """Note when each new page of the session's context arrives (once per session)."""
+        if session.arrivals_wired:
+            return
+        on = getattr(session.context, "on", None)
+        if on is None:
+            return
+        arrivals = self._page_arrivals
+
+        def _arrived(page: Any) -> None:
+            try:
+                arrivals[page] = time.monotonic()
+            except TypeError:  # a page that cannot be weakly referenced: counted from when it is seen
+                pass
+
+        try:
+            on("page", _arrived)
+        except Exception:  # noqa: BLE001 - no page event: late pages count from when they are seen
+            return
+        session.arrivals_wired = True
+
     def _collect_late_pages(self, run_id: str, *, final: bool = False) -> None:
         """A held-key click's page that came after its wait (no popup event moved the run onto it) is
-        a background tab: mark it so, wire it, and queue a note. The watch ends once it finds a page,
-        at its deadline, when the person acts, or at the next action (``final``); a check that finds
+        a background tab: mark it so, wire it, and queue a note. A page counts if it arrived before the
+        watch's deadline, however late the run looks (a model turn can outlast the watch); a page whose
+        arrival was not recorded counts from when it is seen. The watch ends once it finds a page, at
+        its deadline, when the person acts, or at the next action (``final``); a check that finds
         nothing before then keeps it (the loop asks for notes right after the click returns)."""
         session = self._sessions.get(run_id)
         watch = getattr(session, "late_watch", None) if session is not None else None
         if session is None or watch is None:
             return
         pages_before, held, until = watch
-        if time.monotonic() > until or getattr(session, "click_person_acted", False):
+        if getattr(session, "click_person_acted", False):
             session.late_watch = None
             return
+        now = time.monotonic()
         late = [
             p for p in session.context.pages  # type: ignore[attr-defined]
             if not any(p is q for q in pages_before) and not self._page_closed(p)
             and p is not session.page and p not in self._background_pages
+            and self._page_arrivals.get(p, now) <= until
         ]
         if not late:
-            if final:
+            if final or now > until:
                 session.late_watch = None
             return
         session.late_watch = None

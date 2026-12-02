@@ -352,6 +352,10 @@ jobs:
     # !cancelled(): a run cancelled by a newer one on main reports nothing (a job's own timeout still counts
     # as a failure). Only a run on main's current head reports, so an older run finishing late cannot close
     # or open the issue for a newer commit; every move of main starts a newer run that reports instead.
+    # Two runs on the same head (say the post-merge run and the nightly) are in different groups, so a flaky
+    # test can open the issue in one and close it in the other: the issue keeps both runs' links. A commit
+    # pushed with [skip ci], or a newest run cancelled by hand, starts no run that reports; the story pickup's
+    # main check still sees that main's newest run is not on its head and starts a fresh one.
     name: Nightly report
     needs: [test, test-windows, desktop, lint, terraform, typecheck, browser-e2e, evals]
     if: >-

@@ -1873,14 +1873,23 @@ def test_kan_301_a_reply_that_may_follow_any_actions_command_fails_it_as_input(t
     assert not result.success and did_input is True and "may have" in result.detail
 
 
+@pytest.mark.parametrize("failure", ["status404", "connect"])
 @pytest.mark.parametrize("action", [
     AgentAction(action_type=ActionType.CLICK, x=3, y=4),
     AgentAction(action_type=ActionType.PRESS_KEY, key="enter"),
+    AgentAction(action_type=ActionType.LAUNCH_APP, text="__first__"),
 ])
-def test_kan_301_an_action_that_never_reached_the_vm_is_no_input(tmp_path, action):
+def test_kan_301_an_action_that_never_reached_the_vm_is_no_input(tmp_path, action, failure):
+    if action.action_type is ActionType.LAUNCH_APP:
+        from operon.agent import app_catalog
+
+        action = action.model_copy(update={"text": next(iter(app_catalog.launch_targets()))})
+
     def handler(request: httpx.Request) -> httpx.Response:
         if request.method != "POST":
             return httpx.Response(200, content=b"")
+        if failure == "connect":
+            raise httpx.ConnectError("refused")
         return httpx.Response(404, json={"error": "no such endpoint"})
 
     executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),

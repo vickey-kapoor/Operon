@@ -463,9 +463,11 @@ class OSWorldExecutor:
 
     async def _execute_one(self, action: AgentAction, *, in_batch: bool = False) -> tuple[ExecutedAction, bool]:
         """Run one action; the flag says whether it sent input to the VM (so a post-action wait applies).
-        A failed single action sent no input, except a refused or timed-out TYPE (the VM may have clicked,
-        cleared or typed before it failed) and a TYPE that failed after its first command; a part-failed
-        batch reports its earlier children's input."""
+        A failed single action counts as input when its command may have reached the VM (no answer in time,
+        a dropped or unreadable reply, a server error), when a TYPE was refused (it may have clicked or
+        cleared first) and when a TYPE failed after its first command. One that never reached the VM (a
+        connect error or timeout, no free connection, a 4xx) sent none; a part-failed batch reports its
+        earlier children's input."""
         if action.action_type is ActionType.BATCH:
             detail: list[str] = []
             any_input = False

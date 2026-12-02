@@ -961,3 +961,51 @@ def test_run_usage_flags_steps_without_usage_and_unreadable_files(monkeypatch, t
     (run / "step_2" / "model_usage.json").write_text("{bad", encoding="utf-8")
     aggregate = observer.summarize_run_usage("run-1")
     assert aggregate.steps_without_usage == 1 and aggregate.unreadable_usage_files == 1
+
+
+def _finished_state(run_id: str, *, unchecked: bool) -> AgentState:
+    return AgentState(
+        run_id=run_id,
+        intent="Say done",
+        status=RunStatus.SUCCEEDED,
+        step_count=1,
+        stop_reason=StopReason.FORM_SUBMITTED_SUCCESS,
+        verification_history=[
+            VerificationResult(
+                status=VerificationStatus.SUCCESS,
+                expected_outcome_met=True,
+                stop_condition_met=True,
+                reason="done",
+                unchecked=unchecked,
+            )
+        ],
+    )
+
+
+def test_observer_labels_an_unchecked_done_like_operon_run(monkeypatch) -> None:
+    """KAN-237: the observer's run list, run view and "run succeeded" event say "Model says done"
+    when nothing checked the model's done, the same label ``operon run`` shows."""
+    root_dir = _local_test_dir("test-observer-unchecked-done") / "runs"
+    _write_state(root_dir / "run-unchecked", _finished_state("run-unchecked", unchecked=True))
+    _write_state(root_dir / "run-checked", _finished_state("run-checked", unchecked=False))
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(root_dir))
+    client = TestClient(app)
+
+    runs = {run["run_id"]: run for run in client.get("/observer/api/runs?limit=10").json()["runs"]}
+    assert runs["run-unchecked"]["outcome"] == "Model says done"
+    assert runs["run-unchecked"]["done_checked"] is False
+    assert runs["run-checked"]["outcome"] == "Done"
+    assert runs["run-checked"]["done_checked"] is True
+
+    unchecked = client.get("/observer/api/run/run-unchecked").json()
+    assert unchecked["run"]["outcome"] == "Model says done"
+    assert unchecked["run"]["done_checked"] is False
+    event = next(e for e in unchecked["event_log"] if e["event"] == "run_succeeded")
+    assert event["outcome"] == "Model says done"
+    assert event["detail"].startswith("Model says done, not checked")
+
+    checked = client.get("/observer/api/run/run-checked").json()
+    assert checked["run"]["outcome"] == "Done"
+    event = next(e for e in checked["event_log"] if e["event"] == "run_succeeded")
+    assert event["outcome"] == "Done"
+    assert event["detail"] == StopReason.FORM_SUBMITTED_SUCCESS.value

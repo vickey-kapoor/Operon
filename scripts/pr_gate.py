@@ -60,6 +60,7 @@ RISKY_PATTERNS: tuple[str, ...] = (
     "src/operon/agent/hitl.py",  # human-in-the-loop notifier
     "src/operon/core/paths.py",  # where every artifact directory resolves
     "src/operon/api/observer.py",
+    "src/operon/api/run_outcome.py",  # the done/outcome label the observer and usage dashboard show; risky like observer.py
     "src/operon/api/run_usage.py",  # run cost totals, split out of observer.py (KAN-319)
     "src/operon/api/dependencies.py",
     "src/operon/store/checkpoints.py",

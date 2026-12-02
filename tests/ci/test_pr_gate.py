@@ -80,6 +80,7 @@ assert not any("secrets." in REAL_WF[n] or "environment:" in REAL_WF[n] for n in
         ([CF("docs/claude-notes.md")], False, "low-risk"),
         ([CF("src/operon/core/paths.py")], False, "risky"),
         ([CF("src/operon/api/observer.py")], False, "risky"),  # KAN-319: the cost code moved to run_usage.py
+        ([CF("src/operon/api/run_outcome.py")], False, "risky"),  # KAN-319: split out of observer.py, stays risky
         ([CF("src/operon/api/run_usage.py")], False, "needs-vickey"),
         ([CF("src/operon/api/run_usage/__init__.py", "added")], False, "needs-vickey"),  # package shadows run_usage.py
         ([CF("evals/replay.py")], False, "risky"),

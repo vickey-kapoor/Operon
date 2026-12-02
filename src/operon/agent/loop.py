@@ -306,6 +306,7 @@ class AgentLoop:
         self._dialog_skipped_fp: dict[str, str] = {}
         # Peeks that timed out and may still finish: held so they are not collected early.
         self._late_peeks: set[asyncio.Future] = set()
+        self._stuck_reported: weakref.WeakSet[asyncio.Future] = weakref.WeakSet()
         # KAN-158: errors the loop recovered from, per run and site, not yet saved
         # into the run's state (``AgentState.recovered_errors``). Drained by
         # ``_flush_recovered_errors`` when a step, start or resume ends.
@@ -1359,7 +1360,13 @@ class AgentLoop:
             if ctx.fresh_look_stale is None:
                 self._dialog_approved.pop(ctx.run_id, None)
             elif ctx.run_id in self._dialog_approved:
-                self._dialog_skipped_fp[ctx.run_id] = self._kept_approval_key(ctx.decision.action)
+                try:
+                    self._dialog_skipped_fp[ctx.run_id] = self._kept_approval_key(ctx.decision.action)
+                except BaseException:
+                    # No key: no approval, so it cannot be armed for the next action.
+                    self._dialog_approved.pop(ctx.run_id, None)
+                    self._dialog_skipped_fp.pop(ctx.run_id, None)
+                    raise
         self._absorb_dialog_message(ctx)
         self._note_cancelled_dialog(ctx)
         self._pass_on_change_note(ctx)
@@ -1411,9 +1418,17 @@ class AgentLoop:
         if ctx.approved_gates:
             # A person approved this action at a pause: it runs as approved, never skipped again.
             return None
-        if any(not task.done() for task in self._late_peeks):
+        stuck = [task for task in self._late_peeks if not task.done()]
+        if stuck:
             # An earlier look is still stuck in a thread: don't pile another on it. The action runs.
-            logger.debug("fresh look: an earlier extra screenshot is still running; skipping the look")
+            new = [task for task in stuck if task not in self._stuck_reported]
+            if new:
+                self._stuck_reported.update(new)
+                why = TimeoutError("an earlier extra screenshot is still running; the look is skipped")
+                if "fresh_look_stuck" in self._recovered_errors.get(ctx.run_id, {}):
+                    logger.warning("fresh look: %s", why)  # counted once per run
+                else:
+                    self._recovered(ctx.run_id, "fresh_look_stuck", why)
             return None
         fresh = None
         result_taken = False
@@ -1443,6 +1458,7 @@ class AgentLoop:
                 changed = await asyncio.to_thread(
                     spot_changed, ctx.frame.artifact_path, fresh.artifact_path, point[0] - left, point[1] - top
                 )
+            ctx.fresh_look_changed = changed
         except Exception as exc:  # noqa: BLE001 - the fresh look must never fail a step
             self._recovered(ctx.run_id, "fresh_look", exc)
             return None
@@ -1491,7 +1507,9 @@ class AgentLoop:
         point = pointer_point(action)
         where = f"({point[0]}, {point[1]})" if point is not None else "the target"
         name = action.action_type.value
-        logger.info("fresh look: spot %s changed; %s not run", where, name)
+        changed = getattr(ctx, "fresh_look_changed", None)
+        pct = f" ({changed:.0%} of it)" if changed is not None else ""
+        logger.info("fresh look: spot %s changed%s; %s not run", where, pct, name)
         executed = self._apply_no_progress_detection(ctx.state, executed)
         executed = self._persist_execution_trace(ctx.run_id, ctx.step_index, executed)
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)

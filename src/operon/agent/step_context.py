@@ -78,6 +78,7 @@ class StepContext:
     # result that replaces the action when its target spot changed.
     fresh_look_ran: bool = False
     fresh_look_stale: ExecutedAction | None = None
+    fresh_look_changed: float | None = None
 
     # Execute / verify.
     executed_action: ExecutedAction | None = None

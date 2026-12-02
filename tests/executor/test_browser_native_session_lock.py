@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 
 from operon.executor.browser_native import NativeBrowserExecutor
@@ -60,6 +61,7 @@ async def test_peek_frame_screenshot_has_a_short_timeout(tmp_path) -> None:
     class FakePage:
         async def screenshot(self, **kwargs):
             seen.update(kwargs)
+            return b"png"
 
     async def fake_page(*, foreground=True):
         return FakePage()
@@ -93,3 +95,58 @@ async def test_peek_frame_page_lookup_is_bounded_too(tmp_path, monkeypatch) -> N
         task.cancel()
     assert done, "peek_frame did not stop on its own bound"
     assert isinstance(task.exception(), asyncio.TimeoutError)
+
+
+async def test_a_peek_past_the_bound_leaves_no_file_even_if_playwright_writes_late(tmp_path, monkeypatch) -> None:
+    """KAN-266: peek_frame asks for bytes, not a path, so a cancelled shot has no thread writing a file."""
+    import threading
+
+    monkeypatch.setattr("operon.executor.browser_native.PEEK_REQUEST_TIMEOUT_S", 0.05)
+    executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True, record_video=False)
+    writers: list[threading.Timer] = []
+
+    class SlowPage:
+        async def screenshot(self, path=None, **kwargs):
+            if path is not None:  # the old call: a thread writes the file after the cancel
+                t = threading.Timer(0.3, lambda: open(path, "wb").write(b"late"))
+                t.start()
+                writers.append(t)
+            await asyncio.sleep(3600)
+
+    async def fake_page(*, foreground=True):
+        return SlowPage()
+
+    executor._current_run_id = "r1"
+    executor._sessions["r1"] = SimpleNamespace(page=None)
+    executor._current_page = fake_page
+
+    try:
+        await executor.peek_frame()
+    except asyncio.TimeoutError:
+        pass
+    else:
+        raise AssertionError("expected a timeout")
+    for t in writers:
+        t.join()
+    assert list(tmp_path.iterdir()) == []
+
+
+async def test_a_normal_peek_writes_the_bytes_to_its_file(tmp_path) -> None:
+    executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True, record_video=False)
+
+    class Page:
+        async def screenshot(self, **kwargs):
+            assert "path" not in kwargs
+            return b"PNGDATA"
+
+    async def fake_page(*, foreground=True):
+        return Page()
+
+    executor._current_run_id = "r1"
+    executor._sessions["r1"] = SimpleNamespace(page=None)
+    executor._current_page = fake_page
+
+    frame = await executor.peek_frame()
+
+    assert frame is not None
+    assert Path(frame.artifact_path).read_bytes() == b"PNGDATA"

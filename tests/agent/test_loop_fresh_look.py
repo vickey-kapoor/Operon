@@ -531,6 +531,41 @@ async def test_a_late_peek_still_running_skips_the_next_look_and_the_action_runs
     assert ctx.executed_action.success
 
 
+async def test_a_stuck_peek_is_logged_once_and_counted_once_per_run(tmp_path, monkeypatch, caplog) -> None:
+    peek = AsyncMock()
+    loop, ctx, execute, _ = _setup(tmp_path, monkeypatch, flag=True, action=CLICK, peek=peek)
+    stuck = asyncio.ensure_future(asyncio.sleep(3600))
+    loop._late_peeks.add(stuck)
+    other = asyncio.ensure_future(asyncio.sleep(3600))
+    try:
+        with caplog.at_level("WARNING", logger="operon.agent.loop"):
+            for _ in range(3):
+                assert await loop._fresh_look_stale(ctx) is None
+        assert len([r for r in caplog.records if "fresh_look_stuck" in r.getMessage()]) == 1
+        assert loop._recovered_errors["r1"] == {"fresh_look_stuck": 1}
+        # A second stuck peek is logged, but the run's count stays one.
+        loop._late_peeks.add(other)
+        with caplog.at_level("WARNING", logger="operon.agent.loop"):
+            await loop._fresh_look_stale(ctx)
+            await loop._fresh_look_stale(ctx)
+        assert len([r for r in caplog.records if "earlier extra screenshot" in r.getMessage()]) == 2
+        assert loop._recovered_errors["r1"] == {"fresh_look_stuck": 1}
+    finally:
+        stuck.cancel()
+        other.cancel()
+    peek.assert_not_awaited()
+
+
+async def test_the_skip_log_keeps_the_changed_percentage(tmp_path, monkeypatch, caplog) -> None:
+    async def peek():
+        return _frame(_save(tmp_path / "fresh.png", popup=True))
+
+    loop, ctx, _, _ = _setup(tmp_path, monkeypatch, flag=True, action=CLICK, peek=peek)
+    with caplog.at_level("INFO", logger="operon.agent.loop"):
+        await loop._gate_stage(ctx)
+    assert any("changed (" in r.getMessage() and "%" in r.getMessage() for r in caplog.records)
+
+
 def _with_context(action: AgentAction, **fields) -> AgentAction:
     return action.model_copy(update=fields)
 
@@ -570,6 +605,8 @@ async def test_a_raise_in_the_kept_key_leaves_no_accept_armed(tmp_path, monkeypa
     with pytest.raises(RuntimeError):
         await loop._execute_and_verify_stage(ctx)
     loop._disarm_dialog_accept.assert_called_with("r1")
+    assert "r1" not in loop._dialog_approved
+    assert "r1" not in loop._dialog_skipped_fp
 
 
 async def test_the_click_text_stop_saves_efficiency(tmp_path, monkeypatch) -> None:

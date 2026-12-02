@@ -266,11 +266,17 @@ class NativeBrowserExecutor(Executor):
             return None
         filepath = self._artifact_dir / f"browser_{uuid4().hex[:8]}.png"
 
-        async def shoot() -> None:
+        async def shoot() -> bytes:
             page = await self._current_page(foreground=False)
-            await page.screenshot(path=str(filepath), timeout=PEEK_REQUEST_TIMEOUT_S * 1000)
+            # No path: Playwright writes a file in a thread that a cancel cannot stop.
+            return await page.screenshot(timeout=PEEK_REQUEST_TIMEOUT_S * 1000)
 
-        await asyncio.wait_for(shoot(), PEEK_REQUEST_TIMEOUT_S)
+        data = await asyncio.wait_for(shoot(), PEEK_REQUEST_TIMEOUT_S)
+        try:
+            filepath.write_bytes(data)
+        except BaseException:
+            filepath.unlink(missing_ok=True)
+            raise
         return CaptureFrame(
             artifact_path=str(filepath),
             width=self._viewport_width,

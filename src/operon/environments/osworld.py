@@ -151,7 +151,9 @@ def _hold_keys(keys: list[str], body: str) -> str:
 # also stops a command after 120 s). The estimated time per command stays under this budget. It counts
 # a fixed cost per command (python3 start, the pyautogui import, Display() and the keymap read, the 0.2 s
 # closing sleep), pyautogui's 0.1 s pause after each write call and 0.02 s per key, and for a character
-# with no key two 0.05 s sleeps plus the keymap round trips. The estimates are rounded up.
+# with no key two 0.05 s sleeps plus the keymap round trips. The estimates are rounded up. The first
+# command's click, field clear and Enter, and the extra keymap round trip for each special character with no
+# spare keycode, are covered by the rounded-up per-character cost and the 2 s fixed cost.
 _TYPE_BUDGET_S = 60.0
 _COMMAND_FIXED_S = 2.0
 _ASCII_RUN_S = 0.1
@@ -541,6 +543,11 @@ class OSWorldExecutor:
                     reply = await self._shell(["python3", "-c", script])
                 except httpx.HTTPError as exc:
                     if index == 0:
+                        if t is ActionType.TYPE and isinstance(exc, httpx.TimeoutException):
+                            # No answer in time: the VM may have clicked, cleared and typed already, so count it
+                            # as input. A connect error (nothing was sent) still goes to the outer handler.
+                            return _failed(action, redact(f"OSWorld VM did not answer in time: {exc}",
+                                                          secret_values)), True
                         raise
                     return _failed(action, redact(f"OSWorld VM unreachable {_typed_phrase(typed, total, bool(secret_values))}: {exc}",
                                                   secret_values)), True

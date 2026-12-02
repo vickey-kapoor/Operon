@@ -133,6 +133,9 @@ def test_non_ascii_text_arrives_intact(desktop, entry_point, tmp_path):
 # KAN-301: about 0.1 s a character, so this would take well over the 120 s limit as one command.
 LONG_TEXT = ("东京是日本的首都，人口很多，天气也很好。 252–272 “café” " * 60)[:1500]
 OSWORLD_COMMAND_LIMIT_S = 120.0  # OSWorld's server stops a command after 120 s, and the client waits as long
+# Measured (KAN-301, KAN-211): the slowest command took 41.5 to 43.2 s on this container. A slow CI runner may take twice
+# that, so the margin is a command under 100 s: about 2.3x the measurement, and still short of the 120 s limit.
+COMMAND_SLOW_RUNNER_MAX_S = 100.0
 
 
 def test_long_non_ascii_text_arrives_intact_within_the_command_limit(desktop, entry_point, tmp_path):
@@ -161,7 +164,7 @@ def test_long_non_ascii_text_arrives_intact_within_the_command_limit(desktop, en
     print(f"KAN-301: {len(LONG_TEXT)} characters in {len(seen)} commands, seconds each: "
           + ", ".join(f"{s:.1f}" for s in seen))
     assert result.success, result.detail
-    assert len(seen) > 1 and max(seen) < OSWORLD_COMMAND_LIMIT_S / 2
+    assert len(seen) > 1 and max(seen) < COMMAND_SLOW_RUNNER_MAX_S
     deadline = time.monotonic() + 10
     typed = ""
     while time.monotonic() < deadline:
@@ -177,27 +180,26 @@ def test_long_non_ascii_text_arrives_intact_within_the_command_limit(desktop, en
 # its text area, types TEXT, then selects all and copies it with HOTKEY actions, and the clipboard is read
 # back in the container and compared exactly.
 PAD_FILE = "/tmp/kan301_pad.txt"
-PAD_PATTERN = "mousepa[d] /tmp/kan301_pad.txt"  # the [d] keeps pkill from matching itself
 FIND_WINDOW = '''\
 import json
 from Xlib import X, display
 
 d = display.Display()
 root = d.screen().root
-best = None
+found = []
 
 
 def walk(win):
-    global best
     try:
         cls = win.get_wm_class()
         attrs = win.get_attributes()
         if cls and "mousepad" in "".join(cls).lower() and attrs.map_state == X.IsViewable:
             geo = win.get_geometry()
             origin = win.translate_coords(root, 0, 0)
-            area = geo.width * geo.height
-            if best is None or area > best[0]:
-                best = (area, -origin.x, -origin.y, geo.width, geo.height)
+            name = win.get_wm_name()
+            if isinstance(name, bytes):
+                name = name.decode("utf-8", "replace")
+            found.append([name or "", -origin.x, -origin.y, geo.width, geo.height])
         for child in win.query_tree().children:
             walk(child)
     except Exception:
@@ -205,37 +207,49 @@ def walk(win):
 
 
 walk(root)
-print(json.dumps(best))
+print(json.dumps(found))
 '''
+
+# A fresh Mousepad: its own config, data and cache folders (no saved session or window state from an
+# earlier test) and its own process (--disable-server, so it does not hand the file to one already running).
+PAD_DIRS = "/tmp/kan301_cfg /tmp/kan301_data /tmp/kan301_cache"
+PAD_ENV = ["-e", "XDG_CONFIG_HOME=/tmp/kan301_cfg", "-e", "XDG_DATA_HOME=/tmp/kan301_data",
+           "-e", "XDG_CACHE_HOME=/tmp/kan301_cache"]
 
 
 def _pad_stop(container: str) -> None:
-    docker_exec(container, ["pkill", "-f", PAD_PATTERN], timeout=30)
-    docker_exec(container, ["rm", "-f", PAD_FILE, "/tmp/kan301_find.py"], timeout=30)
+    # Every Mousepad, not just ours: an earlier test may have left one open (untitled, or with a dialog).
+    docker_exec(container, ["pkill", "-f", "[m]ousepad"], timeout=30)
+    docker_exec(container, ["sh", "-c", f"rm -rf {PAD_FILE} /tmp/kan301_find.py {PAD_DIRS}"], timeout=30)
+
+
+def _pad_windows(container: str) -> list:
+    """Every viewable Mousepad window as [title, x, y, width, height]."""
+    proc = docker_exec(container, ["python3", "/tmp/kan301_find.py"], timeout=30)
+    if proc.returncode != 0:
+        return []
+    lines = proc.stdout.decode().strip().splitlines()  # Xlib may print a warning first
+    return json.loads(lines[-1]) if lines else []
 
 
 def _pad_window(container: str):
-    """(x, y, width, height) of Mousepad's biggest viewable window, or None."""
-    proc = docker_exec(container, ["python3", "/tmp/kan301_find.py"], timeout=30)
-    if proc.returncode != 0:
-        return None
-    lines = proc.stdout.decode().strip().splitlines()  # Xlib may print a warning first
-    found = json.loads(lines[-1] if lines else "null")
-    return None if found is None else tuple(found[1:])
+    """(x, y, width, height) of the window that holds our file (its title names kan301_pad.txt), or None."""
+    ours = [w for w in _pad_windows(container) if "kan301_pad.txt" in w[0]]
+    return tuple(max(ours, key=lambda w: w[3] * w[4])[1:]) if ours else None
 
 
 @pytest.fixture
 def mousepad_point(desktop):
-    """Open Mousepad on an empty file and return the centre of its text area."""
+    """Open a clean Mousepad on an empty file and return the centre of its text area."""
     container = desktop.container
     _pad_stop(container)
     try:
         time.sleep(0.5)
-        written = docker_exec(container, ["sh", "-c", f"cat > /tmp/kan301_find.py && : > {PAD_FILE}"],
+        written = docker_exec(container, ["sh", "-c", f"cat > /tmp/kan301_find.py && : > {PAD_FILE} && mkdir -p {PAD_DIRS}"],
                               stdin=FIND_WINDOW, timeout=30)
         assert written.returncode == 0, written.stderr.decode(errors="replace")
         started = subprocess.run(
-            ["docker", "exec", "-d", "-e", "DISPLAY=:1", container, "mousepad", PAD_FILE],
+            ["docker", "exec", "-d", "-e", "DISPLAY=:1", *PAD_ENV, container, "mousepad", "--disable-server", PAD_FILE],
             capture_output=True, timeout=30, check=False)
         assert started.returncode == 0, started.stderr.decode(errors="replace")
         # Poll until the window exists and its size has stopped changing for two looks in a row.
@@ -248,7 +262,8 @@ def mousepad_point(desktop):
             if stable >= 2:
                 break
             time.sleep(1.0)
-        assert stable >= 2, f"Mousepad's window never settled (last seen: {last})"
+        assert stable >= 2, (f"Mousepad's window never settled (ours: {last}; every Mousepad window, "
+                             f"as [title, x, y, width, height]: {_pad_windows(container)})")
         x, y, width, height = last
         time.sleep(1.0)  # the toolbar and text view finish drawing after the window maps
         yield x + width // 2, y + int(height * 0.6)

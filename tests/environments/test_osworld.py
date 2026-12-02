@@ -1605,6 +1605,27 @@ def test_kan_301_a_type_whose_first_command_is_unreachable_is_still_no_input(tmp
     assert not result.success and did_input is False
 
 
+def test_kan_301_a_type_whose_first_command_times_out_counts_as_input(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out")
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0)
+    result, did_input = asyncio.run(executor._execute_one(
+        AgentAction(action_type=ActionType.TYPE, text="hi", x=3, y=4)))
+    assert not result.success and did_input is True and "did not answer in time" in result.detail
+
+
+def test_kan_301_a_click_that_times_out_is_still_no_input(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out")
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0)
+    result, did_input = asyncio.run(executor._execute_one(AgentAction(action_type=ActionType.PRESS_KEY, key="enter")))
+    assert not result.success and did_input is False
+
+
 def test_kan_301_the_after_screenshot_follows_a_refused_type(tmp_path):
     shots = []
 

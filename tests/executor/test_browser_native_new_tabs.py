@@ -508,3 +508,45 @@ async def test_a_ctrl_click_clears_its_own_runs_flag_when_another_run_becomes_cu
     assert session.page is page
     executor.set_current_run_id(RUN)
     assert "background tab" in (executor.pop_change_note() or "")
+
+
+async def test_the_settle_wait_counts_toward_the_new_page_wait(executor, not_mac):
+    """Picking list rows with ctrl-clicks opens nothing: each click must not pay the settle wait
+    and the whole page wait one after the other."""
+    settle_s = 0.45  # old order: >= 0.95 s per click; now about 0.5 s (local runs: 0.50-0.52 s)
+
+    async def settle(*_args, **_kwargs):
+        await asyncio.sleep(settle_s)
+
+    executor.settle_now = AsyncMock(side_effect=settle)
+    page = _page("page")
+    session = _session(executor, page)
+
+    started = time.monotonic()
+    result = await executor.execute(_click("ctrl"))
+    elapsed = time.monotonic() - started
+
+    assert result.success
+    assert session.page is page
+    assert executor.pop_change_note() is None
+    assert elapsed < settle_s + browser_native._NEW_PAGE_WAIT_S - 0.15
+
+
+async def test_a_new_page_found_after_the_settle_wait_is_settled_before_the_screenshot(executor, not_mac):
+    page, tab = _page("page"), _page("tab")
+    session = _session(executor, page, opens=tab)
+
+    await executor.execute(_click("shift"))
+
+    assert session.page is tab
+    assert executor.settle_now.await_count == 2  # once for the click, once for the page it moved to
+    assert executor._capture_after.await_count == 1
+
+
+async def test_a_ctrl_click_settles_once(executor, not_mac):
+    page, tab = _page("page"), _page("tab")
+    _session(executor, page, opens=tab)
+
+    await executor.execute(_click("ctrl"))
+
+    assert executor.settle_now.await_count == 1

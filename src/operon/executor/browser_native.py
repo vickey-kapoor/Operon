@@ -104,11 +104,25 @@ async def _keys_held(page, action: AgentAction) -> AsyncIterator[None]:
 # Chromium adds the page a held-key click opens (ctrl-click: background tab; shift-click: new window;
 # ctrl+shift-click: foreground tab) 11-30 ms after mouse.click() returns, and sends no popup event for
 # it (measured with headless Chromium on Linux, 2026-12-02). After a held-key click the executor waits
-# up to this long for such a page: over 15 times the slowest sample. Not measured headed or on Windows,
+# up to this long for such a page, counted from the click (the settle wait counts toward it): over 15
+# times the slowest sample. Any new page in that time that no background tab opened is taken for the
+# click's, including one the clicked page opens on its own then (rare; no event tells them apart, as a
+# held-key click's page can also come with a popup event). Not measured headed or on Windows,
 # where a shift-click makes a real OS window: a page that comes later still is left where the browser put
 # it, the run stays on the clicked page and the model is told nothing (as before KAN-314).
 _NEW_PAGE_WAIT_S = 0.5
 _NEW_PAGE_POLL_S = 0.02
+
+
+@dataclass(frozen=True)
+class _PendingTabs:
+    """A held-key click whose new page is looked for after the settle wait (KAN-314)."""
+
+    clicked_page: Any
+    pages_before: list[Any]
+    background: bool
+    run_id: str | None
+    clicked_at: float
 
 
 def _new_tab_key() -> str:
@@ -392,6 +406,9 @@ class NativeBrowserExecutor(Executor):
         self._set_background_click(False)
         secret_values: tuple[str, ...] = ()
         tab_note: str | None = None
+        # A held-key click looks for its new page after the settle wait, which then counts toward the
+        # page wait, so a ctrl-click that opens nothing (picking list rows) costs little extra time.
+        pending_tabs: _PendingTabs | None = None
         try:
             if at is ActionType.NAVIGATE:
                 if action.url is None:
@@ -424,9 +441,13 @@ class NativeBrowserExecutor(Executor):
                         background = _opens_background_tab(action)
                         self._set_background_click(background, click_run)
                         await page.mouse.click(*point)
-                    tab_note = await self._follow_click_tabs(action, page, pages_before, background, click_run)
+                    if action.modifiers:
+                        pending_tabs = _PendingTabs(page, pages_before, background, click_run, asyncio.get_running_loop().time())
+                    else:
+                        tab_note = await self._follow_click_tabs(action, page, pages_before, background, click_run)
                 finally:
-                    self._set_background_click(False, click_run)
+                    if pending_tabs is None:
+                        self._set_background_click(False, click_run)
             elif at in {ActionType.DOUBLE_CLICK, ActionType.TRIPLE_CLICK, ActionType.RIGHT_CLICK}:
                 page = await self._current_page()
                 point = self._action_point(action)
@@ -446,9 +467,10 @@ class NativeBrowserExecutor(Executor):
                         if action.modifiers:
                             # A plain double-click opens no tab of its own (main never followed one); a
                             # held-key one can, like a held-key click.
-                            tab_note = await self._follow_click_tabs(action, page, pages_before, background, click_run)
+                            pending_tabs = _PendingTabs(page, pages_before, background, click_run, asyncio.get_running_loop().time())
                     finally:
-                        self._set_background_click(False, click_run)
+                        if pending_tabs is None:
+                            self._set_background_click(False, click_run)
             elif at is ActionType.HOVER:
                 page = await self._current_page()
                 point = self._action_point(action)
@@ -652,6 +674,15 @@ class NativeBrowserExecutor(Executor):
                     # click: the verifier judges the outcome from the screen.
                     logger.debug("wait_for_load_state after %s did not finish: %s", at.value, exc)
             await self.settle_now(self._action_delay(at))
+            if pending_tabs is not None:
+                run_page = self._sessions[pending_tabs.run_id].page if pending_tabs.run_id in self._sessions else None
+                tab_note = await self._follow_click_tabs(
+                    action, pending_tabs.clicked_page, pending_tabs.pages_before, pending_tabs.background,
+                    pending_tabs.run_id, clicked_at=pending_tabs.clicked_at,
+                )
+                session = self._sessions.get(pending_tabs.run_id) if pending_tabs.run_id is not None else None
+                if session is not None and session.page is not run_page:
+                    await self.settle_now(self._action_delay(at))  # the run moved to the new page: let it settle too
             after_path = await self._capture_after()
             detail = f"Executed {at.value}{holding_phrase(action.modifiers)}"
             # The detail is the run record; the model hears about the tab through pop_change_note (a
@@ -661,6 +692,9 @@ class NativeBrowserExecutor(Executor):
             return self._ok(action, detail, after_path)
         except Exception as exc:
             return self._fail(action, redact(f"{at.value} failed: {exc}", secret_values), FailureCategory.EXECUTION_ERROR)
+        finally:
+            if pending_tabs is not None:
+                self._set_background_click(False, pending_tabs.run_id)
 
     async def _right_click(self, page, action: AgentAction, point: tuple[int, int]) -> ExecutedAction:
         """Right-click, and fail when nothing visible appeared.
@@ -739,7 +773,7 @@ class NativeBrowserExecutor(Executor):
 
     async def _follow_click_tabs(
         self, action: AgentAction, clicked_page: object, pages_before: list[Any], background: bool,
-        run_id: str | None = None,
+        run_id: str | None = None, *, clicked_at: float | None = None,
     ) -> str | None:
         """Handle a page the click just opened, as a person's browser does (KAN-314), and return
         what the model should be told, or None.
@@ -760,7 +794,8 @@ class NativeBrowserExecutor(Executor):
         await self._ensure_open_page(run_id, session)
         fresh = self._fresh_pages(session, pages_before)
         if action.modifiers:
-            deadline = asyncio.get_running_loop().time() + _NEW_PAGE_WAIT_S
+            # Counted from the click, so time already spent settling counts toward the wait.
+            deadline = (clicked_at if clicked_at is not None else asyncio.get_running_loop().time()) + _NEW_PAGE_WAIT_S
             while not fresh and asyncio.get_running_loop().time() < deadline:
                 await asyncio.sleep(_NEW_PAGE_POLL_S)
                 fresh = self._fresh_pages(session, pages_before)

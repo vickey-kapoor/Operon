@@ -609,6 +609,18 @@ async def test_a_raise_in_the_kept_key_leaves_no_accept_armed(tmp_path, monkeypa
     assert "r1" not in loop._dialog_skipped_fp
 
 
+async def test_a_raise_in_the_kept_key_before_the_action_drops_the_approval(tmp_path, monkeypatch) -> None:
+    loop, ctx, armed = _stage_loop(tmp_path, monkeypatch)
+    loop._dialog_skipped_fp["r1"] = "kept"
+    monkeypatch.setattr(AgentLoop, "_kept_approval_key", staticmethod(Mock(side_effect=RuntimeError("boom"))))
+    with pytest.raises(RuntimeError):
+        await loop._execute_and_verify_stage(ctx)
+    assert armed == []
+    loop._execute_attempt.assert_not_awaited()
+    assert "r1" not in loop._dialog_approved
+    assert "r1" not in loop._dialog_skipped_fp
+
+
 async def test_the_click_text_stop_saves_efficiency(tmp_path, monkeypatch) -> None:
     from operon.models.common import RunStatus
 

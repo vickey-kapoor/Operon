@@ -1348,8 +1348,15 @@ class AgentLoop:
         self._drop_stale_dialog(ctx)
         # An approval kept after a fresh-look skip belongs to the skipped action only.
         skipped_fp = self._dialog_skipped_fp.pop(ctx.run_id, None)
-        if skipped_fp is not None and skipped_fp != self._kept_approval_key(ctx.decision.action):
-            self._dialog_approved.pop(ctx.run_id, None)
+        if skipped_fp is not None:
+            try:
+                same = skipped_fp == self._kept_approval_key(ctx.decision.action)
+            except BaseException:
+                # No key to compare: drop the approval so it cannot be armed for this action.
+                self._dialog_approved.pop(ctx.run_id, None)
+                raise
+            if not same:
+                self._dialog_approved.pop(ctx.run_id, None)
         self._set_dialog_policy(ctx)
         try:
             await self._execute_attempt(ctx)
@@ -1426,7 +1433,7 @@ class AgentLoop:
                 self._stuck_reported.update(new)
                 why = TimeoutError("an earlier extra screenshot is still running; the look is skipped")
                 if "fresh_look_stuck" in self._recovered_errors.get(ctx.run_id, {}):
-                    logger.warning("fresh look: %s", why)  # counted once per run
+                    logger.warning("fresh look: %s", why)  # already counted this run; each stuck screenshot is logged once
                 else:
                     self._recovered(ctx.run_id, "fresh_look_stuck", why)
             return None
@@ -1507,7 +1514,7 @@ class AgentLoop:
         point = pointer_point(action)
         where = f"({point[0]}, {point[1]})" if point is not None else "the target"
         name = action.action_type.value
-        changed = getattr(ctx, "fresh_look_changed", None)
+        changed = ctx.fresh_look_changed
         pct = f" ({changed:.0%} of it)" if changed is not None else ""
         logger.info("fresh look: spot %s changed%s; %s not run", where, pct, name)
         executed = self._apply_no_progress_detection(ctx.state, executed)

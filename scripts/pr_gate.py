@@ -183,9 +183,10 @@ _AGENT_ODD_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 # for Vickey is what starts a paid run or sets its cost or model. Dynamic imports (import_module(f"evals.{x}")) and
 # tests/ are not scanned.
 # KAN-319: offline modules, and the old own-suite runners no paid workflow runs (since KAN-184 paid runs are OSWorld and
-# grounding only); running one locally with a real key still needs Vickey's OK. Every other path under evals/ (live_bench,
-# osworld, grounding, bench_batch, judge_check, live_desktop_bench (scripts/azure-desktop-runner runs it by hand), dashboard, leaderboard/, seasons, *.ps1) and everything else under
-# scripts/ waits, except the report helpers and Markdown files below.
+# grounding only); running one locally with a real key still needs Vickey's OK. Every other path under evals/
+# (live_bench, osworld, grounding, bench_batch, judge_check, live_desktop_bench (scripts/azure-desktop-runner runs it by
+# hand), dashboard, leaderboard/, seasons, *.ps1) and everything else under scripts/ waits, except the report helpers
+# and Markdown files below.
 EVALS_FREE: tuple[str, ...] = (
     "evals/__main__.py",
     "evals/harness.py",
@@ -519,8 +520,10 @@ def _free_exception(name: str, status: str, renamed: bool, read_file: Callable[[
     A skill file can also be added or removed, and renamed when both names are skill files; its text is read at head.
     """
     folded = posixpath.normpath(name.replace("\\", "/")).casefold()
-    if folded.endswith(".md") and folded.startswith(DOCS_FREE_FOLDERS):
-        return "docs only"
+    in_dot_folder = any(part.startswith(".") for part in folded.split("/"))  # nested .claude/, any dot folder
+    if folded.endswith(".md") and folded.startswith(DOCS_FREE_FOLDERS) and not in_dot_folder:
+        if not is_claude_gated(name.replace("\\", "/").casefold(), folded):
+            return "docs only"
     if status == "modified" and not renamed:
         if name in EVALS_FREE or name in SCRIPTS_FREE or name in EVALS_REPORT_HELPERS:
             return "free offline module"

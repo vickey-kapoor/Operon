@@ -258,17 +258,19 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
     PASS is a merge marker); the merge check (`scripts/pr_gate.py`, `tests/ci/test_pr_gate.py`); `evals/**` except
     JSON recordings under `evals/recordings/`, an edit to a free module (`EVALS_FREE` in `scripts/pr_gate.py`: the
     offline `evals/harness.py`, `scenarios.py`, `scripted_recordings.py`, `__main__.py`, and the old own-suite runners
-    no paid workflow runs, `live_hybrid_bench.py`, `live_smoke.py`, `live_view_check.py`;
-    `live_desktop_bench.py` waits, a runner script runs it by hand; running one with a real key still needs Vickey's OK) and an edit to a report helper (`evals/replay.py`,
-    `evals/failure_cause.py`; paid eval modules import them but they set no cost or model); the free ones are `risky`;
+    no paid workflow runs, `live_hybrid_bench.py`, `live_smoke.py`, `live_view_check.py`; `live_desktop_bench.py`
+    waits, a runner script runs it by hand; running one with a real key still needs Vickey's OK) and an edit to a
+    report helper (`evals/replay.py`, `evals/failure_cause.py`; paid eval modules import them but they set no cost or
+    model); the free ones are `risky`;
     any other eval module (`evals/__init__.py`, the task files, `live_bench.py`, OSWorld, grounding) and every added
     eval file waits; `scripts/**` except an edit to `scripts/red_test_check.py` (`risky`); a Markdown file (`.md`) under
     `evals/`, `infra/` or `scripts/` is `risky` whatever the change (it cannot run; for a rename both names must be
-    Markdown); cost caps, model prices, ids, defaults and settings
+    Markdown, and not in a dot folder such as a nested `.claude/`); cost caps, model prices, ids, defaults and settings
     (`src/operon/models/usage.py`, `src/operon/core/settings.py`,
     `src/operon/agent/backends/model_adapter/registry.py`, `src/operon/agent/backends/model_adapter/models.yaml`,
     `src/operon/api/runtime_config.py`, `src/operon/api/runtime/services.py`, `src/operon/clients/**`,
-    `src/operon/agent/backends/model_adapter/transports/**`, `src/operon/api/run_usage.py`, the run cost totals; `observer.py` is `risky`); cloud infrastructure
+    `src/operon/agent/backends/model_adapter/transports/**`, `src/operon/api/run_usage.py`, the run cost totals; `observer.py` is `risky`, as it only shows the totals
+    `run_usage.py` computes and cannot change them); cloud infrastructure
     (`infra/**`, the Terraform and VM startup script: merging creates nothing, but it sets what the paid machines cost
     and may reach, KAN-279); a package with the same name as any listed `.py` file (`usage/` next to `usage.py`); any
     PR with 3000 or more changed files (the file list may be cut short).

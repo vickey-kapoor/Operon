@@ -65,7 +65,9 @@ def test_no_report_off_main_on_a_pull_request_or_when_cancelled() -> None:
 
 
 def test_reports_run_one_at_a_time_so_two_cannot_open_two_issues() -> None:
-    assert REPORT["concurrency"] == {"group": "ci-nightly-report", "cancel-in-progress": False}
+    # Per commit: only a run on main's head reports, so the race is between runs on one commit, and a report
+    # waiting in the queue can never be replaced by an older commit's report (which would skip).
+    assert REPORT["concurrency"] == {"group": "ci-nightly-report-${{ github.sha }}", "cancel-in-progress": False}
 
 
 def test_report_job_only_writes_issues() -> None:

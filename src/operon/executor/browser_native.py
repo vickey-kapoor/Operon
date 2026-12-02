@@ -462,7 +462,9 @@ class NativeBrowserExecutor(Executor):
                         self._set_background_click(background, click_run)
                         await page.mouse.click(*point)
                     if action.modifiers:
-                        pending_tabs = _PendingTabs(page, pages_before, background, click_run, time.monotonic())
+                        clicked_at = time.monotonic()
+                        self._start_page_wait(click_run, clicked_at)
+                        pending_tabs = _PendingTabs(page, pages_before, background, click_run, clicked_at)
                     else:
                         tab_note = await self._follow_click_tabs(action, page, pages_before, background, click_run)
                 finally:
@@ -487,7 +489,9 @@ class NativeBrowserExecutor(Executor):
                         if action.modifiers:
                             # A plain double-click opens no tab of its own (main never followed one); a
                             # held-key one can, like a held-key click.
-                            pending_tabs = _PendingTabs(page, pages_before, background, click_run, time.monotonic())
+                            clicked_at = time.monotonic()
+                            self._start_page_wait(click_run, clicked_at)
+                            pending_tabs = _PendingTabs(page, pages_before, background, click_run, clicked_at)
                     finally:
                         if pending_tabs is None:
                             self._set_background_click(False, click_run)
@@ -774,7 +778,8 @@ class NativeBrowserExecutor(Executor):
 
     def _set_background_click(self, value: bool, run_id: str | None = None) -> None:
         """Set the background-click flag on ``run_id``'s session (the current run when not given).
-        Setting or clearing it starts or ends a click; a set flag lasts ``_NEW_PAGE_WAIT_S`` for popups."""
+        Setting or clearing it starts or ends a click; once the click returns, a set flag claims popup
+        events for ``_NEW_PAGE_WAIT_S`` more."""
         if run_id is None:
             run_id = self._current_run_id
         session = self._sessions.get(run_id) if run_id is not None else None
@@ -782,7 +787,15 @@ class NativeBrowserExecutor(Executor):
             session.background_click = value
             session.click_popups = []
             session.click_person_acted = False
-            session.background_click_until = time.monotonic() + _NEW_PAGE_WAIT_S if value else 0.0
+            # Open-ended while the press runs (a busy page can hold mouse.click for a long time); the
+            # page wait's end is set when the click returns (_start_page_wait).
+            session.background_click_until = float("inf") if value else 0.0
+
+    def _start_page_wait(self, run_id: str | None, clicked_at: float) -> None:
+        """The click returned: a popup event counts as its background tab until the page wait ends."""
+        session = self._sessions.get(run_id) if run_id is not None else None
+        if session is not None and session.background_click:
+            session.background_click_until = clicked_at + _NEW_PAGE_WAIT_S
 
     def _open_pages(self) -> list[Any]:
         """The pages the current run's context holds now (empty when there is no session)."""

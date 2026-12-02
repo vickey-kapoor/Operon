@@ -703,3 +703,27 @@ async def test_when_one_of_two_new_pages_closes_while_loading_the_run_takes_the_
 
     assert session.page is first
     assert "opened a new tab or window, and the screen now shows it" in result.detail
+
+
+async def test_a_ctrl_click_held_up_by_a_busy_page_still_keeps_its_tab_in_the_background(executor, not_mac, monkeypatch):
+    """A busy page holds mouse.click() longer than the page wait; the tab's popup event comes after."""
+    monkeypatch.setattr(browser_native, "_NEW_PAGE_WAIT_S", 0.1)
+    page, tab = _page("page"), _page("tab")
+    session = _session(executor, page)
+
+    async def slow_click(*_args, **_kwargs):
+        await asyncio.sleep(0.3)  # three times the page wait
+
+        def opens():
+            session.context.pages.append(tab)
+            page.handlers["popup"](tab)
+
+        asyncio.get_running_loop().call_later(0.02, opens)
+
+    page.mouse.click = AsyncMock(side_effect=slow_click)
+
+    await executor.execute(_click("ctrl"))
+
+    assert session.page is page
+    assert tab in executor._background_pages
+    assert "new background tab" in (executor.pop_change_note() or "")

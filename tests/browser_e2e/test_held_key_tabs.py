@@ -29,6 +29,8 @@ START = (
     b'<p id=sel style="height:100px;margin:0">Plain text, no link</p>'
     b'<button onclick="window.open(\'/target\')" style="display:block;width:400px;height:100px">Open by script</button>'
     b'<a href="/asks" style="display:block;width:400px;height:100px">Open a page that asks</a>'
+    b'<button onmousedown="const t=Date.now();while(Date.now()-t<800){}" onclick="window.open(\'/target\')"'
+    b' style="display:block;width:400px;height:100px">Busy, then open by script</button>'
     b"</body></html>"
 )
 TARGET = b"<!doctype html><html><body><h1>Target page</h1></body></html>"
@@ -38,6 +40,7 @@ LINK = (100, 50)
 TEXT = (100, 150)
 BUTTON = (100, 250)
 ASKING_LINK = (100, 350)
+BUSY_BUTTON = (100, 450)
 
 pytestmark = pytest.mark.skipif(sys.platform == "darwin", reason="ctrl-click on a Mac is a right-click")
 
@@ -156,6 +159,19 @@ async def test_a_ctrl_click_on_a_button_that_opens_a_window_by_script_leaves_a_b
     start = _session(executor).page
 
     await _claude_click(executor, BUTTON, "ctrl")
+
+    session = _session(executor)
+    assert session.page is start
+    assert len(session.context.pages) == 2
+    note = executor.pop_change_note()
+    assert note is not None and "new background tab" in note
+
+
+async def test_a_ctrl_click_on_a_busy_page_still_leaves_a_background_tab(executor):
+    """The page is busy for 0.8 s on the press, longer than the page wait, so the click itself returns late."""
+    start = _session(executor).page
+
+    await _claude_click(executor, BUSY_BUTTON, "ctrl")
 
     session = _session(executor)
     assert session.page is start

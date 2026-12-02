@@ -482,8 +482,17 @@ def test_a_failed_vercel_status_does_not_block_a_pr_that_changes_no_dashboard_fi
         gate.ChangedFile("vercel.json", "added"),
         gate.ChangedFile(".vercelignore", "added"),
         gate.ChangedFile("x/.vercel/project.json", "added"),
+        gate.ChangedFile("dashboard", "added"),
     ],
-    ids=["dashboard", "dashboard-case", "renamed-out-of-dashboard", "root-vercel-json", "vercelignore", "dot-vercel"],
+    ids=[
+        "dashboard",
+        "dashboard-case",
+        "renamed-out-of-dashboard",
+        "root-vercel-json",
+        "vercelignore",
+        "dot-vercel",
+        "dashboard-itself",
+    ],
 )
 def test_a_failed_vercel_status_still_blocks_a_dashboard_pr(changed: Any) -> None:
     ok, why = _ready(status=_status(RATE_LIMITED_VERCEL), files=[*NO_DASHBOARD, changed])

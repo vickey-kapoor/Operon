@@ -238,7 +238,7 @@ DASHBOARD_DIR = "dashboard/"
 
 
 def touches_dashboard(files: Iterable[ChangedFile]) -> bool:
-    """Whether any changed file (or the old name of a renamed one) is under ``dashboard/`` or is a Vercel config
+    """Whether any changed file (or the old name of a renamed one) is ``dashboard`` itself, is under it, or is a Vercel config
     file anywhere (``vercel.json``, ``.vercelignore``, a ``.vercel/`` folder), compared without case."""
     for f in files:
         for name in (f.filename, f.previous_filename):
@@ -246,7 +246,7 @@ def touches_dashboard(files: Iterable[ChangedFile]) -> bool:
                 continue
             low = name.replace("\\", "/").casefold()
             parts = low.split("/")
-            if low.startswith(DASHBOARD_DIR) or parts[-1] in ("vercel.json", ".vercelignore") or ".vercel" in parts:
+            if low == DASHBOARD_DIR.rstrip("/") or low.startswith(DASHBOARD_DIR) or parts[-1] in ("vercel.json", ".vercelignore") or ".vercel" in parts:
                 return True
     return False
 

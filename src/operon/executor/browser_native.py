@@ -890,6 +890,7 @@ class NativeBrowserExecutor(Executor):
             if (
                 moved_on is not page_before_load and not self._page_closed(moved_on)
                 and not any(moved_on is p for p in fresh) and moved_on not in self._background_pages
+                and not any(moved_on is p for p in pages_before)  # a close handler sending it back is not a child
             ):
                 # A popup event moved the run during the load wait (the new page opened its own popup):
                 # the run is on that child now, so keep it there.

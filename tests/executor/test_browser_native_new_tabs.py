@@ -885,3 +885,26 @@ async def test_a_takeover_still_ends_the_late_page_watch(executor, not_mac, monk
     await asyncio.sleep(0.9)
 
     assert executor.pop_change_note() is None
+
+
+async def test_when_the_followed_page_closes_while_loading_the_run_takes_the_other_new_page(executor, not_mac):
+    """The close handler sends the run back to the clicked page; that is not a child popup (verifier)."""
+    page, first, second = _page("page"), _page("first"), _page("second")
+    session = _session(executor, page)
+
+    async def click(*_args, **_kwargs):
+        session.context.pages.extend([first, second])
+        page.handlers["popup"](second)  # the run moves onto second
+
+    async def second_closes(*_args, **_kwargs):  # an OAuth page that closes itself while loading
+        second.closed = True
+        session.context.pages.remove(second)
+        second.handlers["close"](second)
+
+    page.mouse.click = AsyncMock(side_effect=click)
+    second.wait_for_load_state = AsyncMock(side_effect=second_closes)
+
+    result = await executor.execute(_click("shift", at=ActionType.DOUBLE_CLICK))
+
+    assert session.page is first
+    assert "the screen now shows it" in result.detail

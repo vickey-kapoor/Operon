@@ -5,6 +5,9 @@ Terraform for the VM that runs the OSWorld benchmark (`.github/workflows/osworld
 Terraform 1.10 or newer (CI uses 1.17.2), provider `hashicorp/google` 8.12.0 (pinned; `.terraform.lock.hcl` is committed
 for Linux and Windows).
 
+Every change under `infra/` waits for Vickey's own "merge": the PR gate labels it `needs-vickey` (KAN-279). Merging
+creates nothing; only a `terraform apply` does.
+
 | Folder | What it makes | State |
 |---|---|---|
 | `bootstrap/` | the versioned bucket `operon-tfstate-<project>` that holds the state of `infra/gcp` | local, in `bootstrap/terraform.tfstate` (gitignored) |

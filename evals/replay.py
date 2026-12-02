@@ -59,11 +59,18 @@ _SETTINGS_SKIPPED = re.compile(
     r"(KEY|KEYS|TOKEN|ROOT|DIR|URL|BUNDLE|IMAGE|HOSTS|ORIGINS|VERTEX|TRACE|"
     r"TEST_SAFE_MODE|STRICT_ERRORS|ALLOW_UNAUTHENTICATED|ENVIRONMENT|TIMEOUT|RETAIN_DAYS|TTL_S)$|VERTEX"
 )
-# The action fields compared between the recording and the replay.
+# The action fields compared between the recording and the replay. ``modifiers`` are the keys
+# held during a click, scroll or drag (KAN-292): a shift-click that turns into a plain click is a
+# change in behavior (KAN-313). They are compared by canonical name in any order ("Shift" and
+# "shift", ctrl+shift and shift+ctrl read the same), like the executors' own key checks (KAN-315).
 _ACTION_FIELDS = (
     "action_type", "x", "y", "x_end", "y_end", "text", "key", "url", "press_enter",
-    "clear_before_typing", "scroll_amount", "horizontal", "wait_ms", "tool", "tool_args",
+    "clear_before_typing", "scroll_amount", "horizontal", "modifiers", "wait_ms", "tool", "tool_args",
+    "target_element_id", "selector",
 )
+# AgentAction fields left out of the comparison: ``actions`` is compared child by child in
+# ``compact_action``, and the loop fills in ``target_context`` and ``is_input_zone``.
+_ACTION_FIELDS_NOT_COMPARED = frozenset({"target_context", "is_input_zone", "actions"})
 _NO_MODEL_CALL = "No model call"
 _WINDOWS_PATH = re.compile(r"^[A-Za-z]:[\\/]")
 
@@ -124,6 +131,16 @@ def compact_action(action: dict | None) -> dict | None:
     if action is None:
         return None
     out = {k: action[k] for k in _ACTION_FIELDS if action.get(k) is not None}
+    if "modifiers" in out:
+        from operon.core.held_keys import held_keys_label
+
+        held = out.pop("modifiers")
+        if isinstance(held, str):  # a hand-edited "Shift" is one key, not five; "" is none
+            held = [held] if held else []
+        if not isinstance(held, list) or not all(isinstance(k, str) and k.strip() and "+" not in k for k in held):
+            raise RecordingError(f"modifiers must be a list of key names, one key each, not {held!r}")
+        if held:  # a hand-edited [] holds no key, like a replay with none
+            out["modifiers"] = sorted({held_keys_label([key]) for key in held})  # Shift and Shift_L are one key
     if action.get("actions"):
         out["actions"] = [compact_action(a) for a in action["actions"]]
     return out
@@ -394,12 +411,38 @@ def _describe(action: dict | None) -> str:
     parts = [str(action.get("action_type"))]
     if "x" in action and "y" in action:
         parts.append(f"at ({action['x']}, {action['y']})")
-    for key in ("text", "key", "url", "tool"):
+    for key in ("text", "key", "url", "tool", "modifiers"):
         if key in action:
             parts.append(f"{key}={action[key]!r}")
     if action.get("actions"):
         parts.append("[" + "; ".join(_describe(a) for a in action["actions"]) + "]")
     return " ".join(parts)
+
+
+def _field_changes(want: dict, got: dict, prefix: str = "") -> list[str]:
+    """The fields that differ, a batch child's by its 1-based position (``actions[2].press_enter``)."""
+    names = []
+    for key in sorted(want.keys() | got.keys()):
+        a, b = want.get(key), got.get(key)
+        if a == b:
+            continue
+        if key == "actions" and isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
+            for i, (x, y) in enumerate(zip(a, b), 1):
+                if isinstance(x, dict) and isinstance(y, dict):
+                    names += _field_changes(x, y, f"{prefix}actions[{i}].")
+                elif x != y:
+                    names.append(f"{prefix}actions[{i}]")
+        else:
+            names.append(prefix + key)
+    return names
+
+
+def _differing_fields(want: dict | None, got: dict | None) -> str:
+    """`` (differs in press_enter)`` when the two descriptions read the same, else ""."""
+    if want is None or got is None or _describe(want) != _describe(got):
+        return ""
+    names = _field_changes(want, got)
+    return f" (differs in {', '.join(names)})" if names else ""
 
 
 def compare(task: str, recorded: list[dict | None], replayed: list[dict | None], *, extra_turns: int = 0,
@@ -409,7 +452,7 @@ def compare(task: str, recorded: list[dict | None], replayed: list[dict | None],
             return ReplayResult(
                 task, False,
                 f"{task}: step {index}: the real run did {_describe(want)}, but this code now does "
-                f"{_describe(got)} with the same Gemini answer.",
+                f"{_describe(got)} with the same Gemini answer{_differing_fields(want, got)}.",
                 status, recorded, replayed,
             )
     if len(replayed) < len(recorded):
@@ -496,9 +539,11 @@ async def run_turns(turns: list[dict], *, mode: str, intent: str, width: int, he
 
     mode = loop_mode(mode)
     (root / "frames").mkdir(parents=True, exist_ok=True)
-    executor = ReplayExecutor(width, height, root / "frames", outcomes, gate_urls)
+    # The replay client and executor stand in for the real ones by shape, not by type.
+    executor: Any = ReplayExecutor(width, height, root / "frames", outcomes, gate_urls)
     tools = enabled_tools()
     backend: Any
+    client: Any
     if mode == "browser":
         client = ReplayClient(turns, environment="ENVIRONMENT_BROWSER", function_declarations=function_declarations(tools))
         backend = BrowserComputerUseBackend(
@@ -637,7 +682,8 @@ async def replay(recording: dict) -> ReplayResult:
     loop_mode(recording["mode"])
     _require_gemini(recording.get("settings") or {}, recording["mode"])
     task = recording["task"]
-    recorded = [s["action"] for s in recording["steps"]]
+    # Compacted again, so a hand-edited recording ("Shift" for "shift") compares like a recorded one.
+    recorded = [compact_action(s["action"]) for s in recording["steps"]]
     screen = recording["screen"]
     # The real run's own step budget, so a run that ran out of steps ends the same way.
     max_steps = int(recording.get("max_steps") or len(recorded) + 3)

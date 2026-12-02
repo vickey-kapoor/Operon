@@ -128,3 +128,178 @@ def test_non_ascii_text_arrives_intact(desktop, entry_point, tmp_path):
             break
         time.sleep(0.3)
     assert typed == TEXT
+
+
+# KAN-301: about 0.1 s a character, so this would take well over the 120 s limit as one command.
+LONG_TEXT = ("东京是日本的首都，人口很多，天气也很好。 252–272 “café” " * 60)[:1500]
+OSWORLD_COMMAND_LIMIT_S = 120.0  # OSWorld's server stops a command after 120 s, and the client waits as long
+# Measured (KAN-301, KAN-211): the slowest command took 41.5 to 43.2 s on this container, so the real limit above
+# is about 2.8x the measurement; the transport enforces it, and each command must finish under it.
+
+
+def test_long_non_ascii_text_arrives_intact_within_the_command_limit(desktop, entry_point, tmp_path):
+    """A long special-character text is split across commands, each well inside the limit."""
+    x, y = entry_point
+    seen = []
+
+    class TimedTransport(DockerExecTransport):
+        async def handle_async_request(self, request):
+            started = time.monotonic()
+            response = await super().handle_async_request(request)
+            if request.method == "POST":
+                seen.append(time.monotonic() - started)
+            return response
+
+    async def scenario():
+        executor = OSWorldExecutor("http://osworld.test", artifact_dir=tmp_path,
+                                   transport=TimedTransport(desktop.container, timeout=OSWORLD_COMMAND_LIMIT_S))
+        try:
+            return await executor.execute(AgentAction(
+                action_type=ActionType.TYPE, text=LONG_TEXT, x=x, y=y, press_enter=True))
+        finally:
+            await executor.aclose()
+
+    result = asyncio.run(scenario())
+    print(f"KAN-301: {len(LONG_TEXT)} characters in {len(seen)} commands, seconds each: "
+          + ", ".join(f"{s:.1f}" for s in seen))
+    assert result.success, result.detail
+    assert len(seen) > 1 and max(seen) < OSWORLD_COMMAND_LIMIT_S
+    deadline = time.monotonic() + 10
+    typed = ""
+    while time.monotonic() < deadline:
+        proc = sh(desktop, f"cat {TYPED_FILE}")
+        if proc.returncode == 0:
+            typed = proc.stdout
+            break
+        time.sleep(0.3)
+    assert typed == LONG_TEXT
+
+
+# KAN-301: the same text in a real, slower editor. Mousepad opens an empty file; the executor clicks into
+# its text area, types TEXT, then selects all and copies it with HOTKEY actions, and the clipboard is read
+# back in the container and compared exactly.
+PAD_FILE = "/tmp/kan301_pad.txt"
+FIND_WINDOW = '''\
+import json
+from Xlib import X, display
+
+d = display.Display()
+root = d.screen().root
+found = []
+
+
+def walk(win):
+    try:
+        cls = win.get_wm_class()
+        attrs = win.get_attributes()
+        if cls and "mousepad" in "".join(cls).lower() and attrs.map_state == X.IsViewable:
+            geo = win.get_geometry()
+            origin = win.translate_coords(root, 0, 0)
+            name = win.get_wm_name()
+            if isinstance(name, bytes):
+                name = name.decode("utf-8", "replace")
+            found.append([name or "", -origin.x, -origin.y, geo.width, geo.height])
+        for child in win.query_tree().children:
+            walk(child)
+    except Exception:
+        pass
+
+
+walk(root)
+print(json.dumps(found))
+'''
+
+# A fresh Mousepad: its own config, data and cache folders (no saved session or window state from an
+# earlier test) and its own process (--disable-server, so it does not hand the file to one already running).
+PAD_DIRS = "/tmp/kan301_cfg /tmp/kan301_data /tmp/kan301_cache"
+PAD_ENV = ["-e", "XDG_CONFIG_HOME=/tmp/kan301_cfg", "-e", "XDG_DATA_HOME=/tmp/kan301_data",
+           "-e", "XDG_CACHE_HOME=/tmp/kan301_cache"]
+
+
+def _pad_stop(container: str) -> None:
+    # Every Mousepad, not just ours: an earlier test may have left one open (untitled, or with a dialog).
+    docker_exec(container, ["pkill", "-f", "[m]ousepad"], timeout=30)
+    docker_exec(container, ["sh", "-c", f"rm -rf {PAD_FILE} /tmp/kan301_find.py {PAD_DIRS}"], timeout=30)
+
+
+def _pad_windows(container: str) -> list:
+    """Every viewable Mousepad window as [title, x, y, width, height]."""
+    proc = docker_exec(container, ["python3", "/tmp/kan301_find.py"], timeout=30)
+    if proc.returncode != 0:
+        return []
+    lines = proc.stdout.decode().strip().splitlines()  # Xlib may print a warning first
+    return json.loads(lines[-1]) if lines else []
+
+
+def _pad_window(container: str):
+    """(x, y, width, height) of the window that holds our file (its title names kan301_pad.txt), or None."""
+    ours = [w for w in _pad_windows(container) if "kan301_pad.txt" in w[0]]
+    return tuple(max(ours, key=lambda w: w[3] * w[4])[1:]) if ours else None
+
+
+@pytest.fixture
+def mousepad_point(desktop):
+    """Open a clean Mousepad on an empty file and return the centre of its text area."""
+    container = desktop.container
+    _pad_stop(container)
+    try:
+        time.sleep(0.5)
+        written = docker_exec(container, ["sh", "-c", f"cat > /tmp/kan301_find.py && : > {PAD_FILE} && mkdir -p {PAD_DIRS}"],
+                              stdin=FIND_WINDOW, timeout=30)
+        assert written.returncode == 0, written.stderr.decode(errors="replace")
+        started = subprocess.run(
+            ["docker", "exec", "-d", "-e", "DISPLAY=:1", *PAD_ENV, container, "mousepad", "--disable-server", PAD_FILE],
+            capture_output=True, timeout=30, check=False)
+        assert started.returncode == 0, started.stderr.decode(errors="replace")
+        # Poll until the window exists and its size has stopped changing for two looks in a row.
+        deadline = time.monotonic() + 45
+        last, stable = None, 0
+        while time.monotonic() < deadline:
+            now = _pad_window(container)
+            stable = stable + 1 if now is not None and now == last and now[2] > 200 and now[3] > 150 else 0
+            last = now
+            if stable >= 2:
+                break
+            time.sleep(1.0)
+        assert stable >= 2, (f"Mousepad's window never settled (ours: {last}; every Mousepad window, "
+                             f"as [title, x, y, width, height]: {_pad_windows(container)})")
+        x, y, width, height = last
+        time.sleep(1.0)  # the toolbar and text view finish drawing after the window maps
+        yield x + width // 2, y + int(height * 0.6)
+    finally:
+        _pad_stop(container)
+
+
+def test_non_ascii_text_arrives_intact_in_a_real_editor(desktop, mousepad_point, tmp_path):
+    x, y = mousepad_point
+    container = desktop.container
+    docker_exec(container, ["sh", "-c", "echo -n sentinel | xclip -selection clipboard"], timeout=30)
+
+    async def scenario():
+        executor = OSWorldExecutor("http://osworld.test", artifact_dir=tmp_path,
+                                   transport=DockerExecTransport(container, timeout=120))
+        try:
+            typed = await executor.execute(AgentAction(action_type=ActionType.TYPE, text=TEXT, x=x, y=y))
+            await asyncio.sleep(1.0)
+            select = await executor.execute(AgentAction(action_type=ActionType.HOTKEY, key="ctrl+a"))
+            copy = await executor.execute(AgentAction(action_type=ActionType.HOTKEY, key="ctrl+c"))
+            return typed, select, copy
+        finally:
+            await executor.aclose()
+
+    typed, select, copy = asyncio.run(scenario())
+    assert typed.success, typed.detail
+    assert select.success and copy.success
+    deadline = time.monotonic() + 10
+    clip = ""
+    while time.monotonic() < deadline:
+        proc = docker_exec(container, ["xclip", "-o", "-selection", "clipboard"], timeout=30)
+        if proc.returncode != 0:  # not read yet (nothing owns the selection, or xclip failed): try again
+            clip = ""
+            time.sleep(0.3)
+            continue
+        clip = proc.stdout.decode(errors="replace")
+        if clip != "sentinel":
+            break
+        time.sleep(0.3)
+    assert clip == TEXT

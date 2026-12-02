@@ -38,7 +38,12 @@ from operon.core.held_keys import (
 )
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.settings import get_settings
-from operon.core.vault import SecretError, redact, resolve_text, secret_endpoint_ok
+from operon.core.vault import (
+    SecretError,
+    redact,
+    resolve_text_spans,
+    secret_endpoint_ok,
+)
 from operon.environments.base import EnvironmentProvider, ProviderCheck
 from operon.executor.scroll_units import wheel_clicks
 from operon.models.capture import CaptureFrame
@@ -102,6 +107,11 @@ def _operon_type(text):
             xtest.fake_input(d, X.KeyRelease, kc)
             d.sync()
             time.sleep(0.05)  # sync() only waits for the server: let the app read the key first
+            if not spare:
+                # The borrowed key is the highest real keycode: give it back before anything else is
+                # typed, or an ASCII character that lives only on it would mistype (KAN-301).
+                d.change_keyboard_mapping(kc, [tuple(saved)])
+                d.sync()
         time.sleep(0.2)
     finally:
         d.change_keyboard_mapping(kc, [tuple(saved)])
@@ -142,12 +152,128 @@ def _hold_keys(keys: list[str], body: str) -> str:
     return "\n".join(lines)
 
 
-def pyautogui_snippet(action: AgentAction) -> str | None:
-    """The pyautogui statements for one action, or None when it needs no input."""
-    snippet = _plain_snippet(action)
-    if snippet is not None and action.modifiers:
-        return _hold_keys(action.modifiers, snippet)
-    return snippet
+# KAN-301: one /execute command must finish well inside the 120 s request limit (OSWorld's server
+# also stops a command after 120 s). The estimated time per command stays under this budget. It counts
+# a fixed cost per command (python3 start, the pyautogui import, Display() and the keymap read, the 0.2 s
+# closing sleep), pyautogui's 0.1 s pause after each write call and 0.02 s per key, and for a character
+# with no key two 0.05 s sleeps plus the keymap round trips. The estimates are rounded up. The first
+# command's click, field clear and Enter, and the extra keymap round trip for each special character with no
+# spare keycode, are covered by the rounded-up per-character cost and the 2 s fixed cost.
+_TYPE_BUDGET_S = 60.0
+_COMMAND_FIXED_S = 2.0
+_ASCII_RUN_S = 0.1
+_ASCII_CHAR_S = 0.03
+_SPECIAL_CHAR_S = 0.15
+
+
+# Errors that mean an action's first command may already have run on the VM: no answer in time, the reply
+# dropped or unreadable, or a server error status (OSWorld's server answers 500 on its own exceptions,
+# its command timeout included). A 4xx (say, no /execute endpoint) means the command never ran.
+_REACHED_VM_ERRORS = (httpx.ReadTimeout, httpx.WriteTimeout, httpx.RemoteProtocolError, httpx.ReadError,
+                      httpx.DecodingError)
+
+
+def _may_have_run(exc: Exception) -> bool:
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code >= 500
+    # A reply that is not JSON came back after the command ran. This holds only because nothing before
+    # the send can raise ValueError: the script is built from repr() of the text and int coordinates,
+    # so encoding the request never fails. Keep it that way, or check before the send instead.
+    return isinstance(exc, (*_REACHED_VM_ERRORS, ValueError))
+
+
+def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Sorted spans with overlapping ones joined (empty spans dropped)."""
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(s for s in spans if s[1] > s[0]):
+        if merged and start < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _mask_forms(secret_values: tuple[str, ...]) -> tuple[str, ...]:
+    """Each secret as raw text and as Python shows it inside a quoted string literal (either quote
+    style): a ``python3 -c`` traceback on Python 3.13+ can show the source line, where
+    ``pa"ss\\word`` appears as ``pa"ss\\\\word``."""
+    forms: list[str] = []
+    for value in secret_values:
+        forms.append(value)
+        for quote in ("'", '"'):
+            forms.append("".join("\\" + c if c == quote else repr(c)[1:-1] for c in value))
+    return tuple(dict.fromkeys(f for f in forms if f))
+
+
+def type_pieces(text: str, keep_spans: tuple[tuple[int, int], ...] = ()) -> list[str]:
+    """``text`` cut into pieces whose estimated typing time on the VM each fits ``_TYPE_BUDGET_S``,
+    in order (joined, they are ``text`` again). Short text is one piece. A cut never falls inside
+    a ``keep_spans`` range (the exact (start, end) of each secret in ``text``, from
+    ``resolve_text_spans``): it moves back to the start of that range, or, when that would leave
+    the piece empty, the piece keeps the whole range even if that goes over budget."""
+    spans = _merge_spans(list(keep_spans))
+    pieces: list[str] = []
+    start = 0
+    i = 0
+    cost = _COMMAND_FIXED_S
+    previous_ascii: bool | None = None
+    while i < len(text):
+        is_ascii = text[i].isascii()
+        step = _SPECIAL_CHAR_S if not is_ascii else _ASCII_CHAR_S + (_ASCII_RUN_S if previous_ascii is not True else 0.0)
+        if i > start and cost + step > _TYPE_BUDGET_S:
+            cut = i
+            for span_start, span_end in spans:
+                if span_start < cut < span_end:
+                    cut = span_start if span_start > start else span_end
+            pieces.append(text[start:cut])
+            start = i = cut
+            cost, previous_ascii = _COMMAND_FIXED_S, None
+            continue
+        cost += step
+        previous_ascii = is_ascii
+        i += 1
+    if start < len(text) or not pieces:
+        pieces.append(text[start:])
+    return pieces
+
+
+def snippets_for_pieces(action: AgentAction, pieces: list[str] | None) -> list[str] | None:
+    """The pyautogui statements for one action, one string per /execute command, or None when it
+    needs no input. ``pieces`` are the TYPE text already cut by ``type_pieces`` (``None`` for any
+    other action). Only a long TYPE takes several commands (KAN-301), and a TYPE never has held
+    keys (``AgentAction`` refuses ``modifiers`` on it), so no key is held across separate processes,
+    where it would stay down if a command were killed (KAN-292). Held keys wrap the one command of
+    the actions that may have them."""
+    snippets = _type_snippets(action, pieces) if pieces is not None else None
+    if snippets is None:
+        snippet = _plain_snippet(action)
+        snippets = None if snippet is None else [snippet]
+    if snippets is not None and action.modifiers:
+        return [_hold_keys(action.modifiers, s) for s in snippets]
+    return snippets
+
+
+def _type_snippets(action: AgentAction, pieces: list[str]) -> list[str]:
+    x, y = action.x, action.y
+    snippets = []
+    for index, piece in enumerate(pieces):
+        lines = []
+        if index == 0:
+            if x is not None and y is not None:
+                lines.append(f"pyautogui.click({int(x)}, {int(y)})")
+            if action.clear_before_typing:
+                lines.append("pyautogui.hotkey('ctrl', 'a'); pyautogui.press('delete')")
+        if piece.isascii():
+            lines.append(f"pyautogui.write({piece!r}, interval=0.02)")
+        else:
+            # pyautogui.write drops characters X11 has no key for (en dash, curly quotes, accents).
+            # Type them with XTest on a temporarily remapped keycode (what `xdotool type` does):
+            # no clipboard, and no fallback, so a VM that cannot do it fails the step.
+            lines.append(_UNICODE_TYPER + f"_operon_type({piece!r})")
+        if index == len(pieces) - 1 and action.press_enter:
+            lines.append("pyautogui.press('enter')")
+        snippets.append("\n".join(lines))
+    return snippets
 
 
 def _plain_snippet(action: AgentAction) -> str | None:
@@ -164,23 +290,6 @@ def _plain_snippet(action: AgentAction) -> str | None:
         return f"pyautogui.rightClick({pos})"
     if t is ActionType.HOVER:
         return f"pyautogui.moveTo({pos})"
-    if t is ActionType.TYPE:
-        lines = []
-        if pos:
-            lines.append(f"pyautogui.click({pos})")
-        if action.clear_before_typing:
-            lines.append("pyautogui.hotkey('ctrl', 'a'); pyautogui.press('delete')")
-        text = action.text or ""
-        if text.isascii():
-            lines.append(f"pyautogui.write({text!r}, interval=0.02)")
-        else:
-            # pyautogui.write drops characters X11 has no key for (en dash, curly quotes, accents).
-            # Type them with XTest on a temporarily remapped keycode (what `xdotool type` does):
-            # no clipboard, and no fallback, so a VM that cannot do it fails the step.
-            lines.append(_UNICODE_TYPER + f"_operon_type({text!r})")
-        if action.press_enter:
-            lines.append("pyautogui.press('enter')")
-        return "\n".join(lines)
     if t is ActionType.PRESS_KEY:
         return f"pyautogui.press({_key(action.key or '')!r})"
     if t is ActionType.HOTKEY:
@@ -268,7 +377,11 @@ class OSWorldExecutor:
     async def _shell(self, argv: list[str]) -> dict[str, Any]:
         response = await self._http().post("/execute", json={"command": argv, "shell": False})
         response.raise_for_status()
-        return response.json()
+        reply = response.json()
+        if not isinstance(reply, dict):
+            # Valid JSON but not OSWorld's object: the command ran, the answer is unreadable.
+            raise ValueError(f"OSWorld VM answered with a JSON {type(reply).__name__}, not an object")
+        return reply
 
     async def capture(self) -> CaptureFrame:
         frame, png = await self._grab()
@@ -350,7 +463,11 @@ class OSWorldExecutor:
 
     async def _execute_one(self, action: AgentAction, *, in_batch: bool = False) -> tuple[ExecutedAction, bool]:
         """Run one action; the flag says whether it sent input to the VM (so a post-action wait applies).
-        A failed single action sent no input; a part-failed batch reports its earlier children's input."""
+        A failed single action counts as input when its command may have reached the VM (no answer in time,
+        a dropped or unreadable reply, a server error), when a TYPE was refused (it may have clicked or
+        cleared first) and when a TYPE failed after its first command. One that never reached the VM (a
+        connect error or timeout, no free connection, a 4xx) sent none; a part-failed batch reports its
+        earlier children's input."""
         if action.action_type is ActionType.BATCH:
             detail: list[str] = []
             any_input = False
@@ -376,6 +493,7 @@ class OSWorldExecutor:
                         batch_failed_index=index), any_input
             return ExecutedAction(action=action, success=True, detail=f"Executed batch: {', '.join(detail)}"), any_input
         t = action.action_type
+        masks = _mask_forms(())  # replaced once the text is resolved, so every error below is masked
         try:
             if t in (ActionType.STOP, ActionType.WAIT_FOR_USER):
                 return ExecutedAction(action=action, success=True, detail=f"{t.value}: nothing to do"), False
@@ -406,7 +524,12 @@ class OSWorldExecutor:
                     blocked = await recheck(action) if recheck is not None else None
                     if blocked is not None:
                         raise _StoppedBeforeLaunch(blocked)
-                await self._shell(["bash", "-c", f"DISPLAY=:0 nohup {command} >/dev/null 2>&1 &"])
+                try:
+                    await self._shell(["bash", "-c", f"DISPLAY=:0 nohup {command} >/dev/null 2>&1 &"])
+                except (httpx.HTTPError, ValueError) as exc:
+                    if not _may_have_run(exc):
+                        raise  # nothing ran: the outer handler reports it as no input
+                    return _failed(action, f"OSWorld VM gave no good answer, the launch may have run: {exc}"), True
                 seen = await self._wait_for_screen_change(before) if waiting else True
                 note = "" if seen else f" (no screen change seen within {_LAUNCH_WAIT_S:g} s)"
                 return ExecutedAction(action=action, success=True, detail=f"Launched {action.text}{note}"), True
@@ -420,28 +543,66 @@ class OSWorldExecutor:
                     return blank, False
             # KAN-103: the value goes only into the snippet sent to the VM, never into `action`.
             secret_values: tuple[str, ...] = ()
+            secret_spans: tuple[tuple[int, int], ...] = ()
             to_type = action
             if t is ActionType.TYPE and action.text:
                 try:
-                    resolved, secret_values = resolve_text(action.text)
+                    resolved, secret_values, secret_spans = resolve_text_spans(action.text)
                 except SecretError as exc:
                     return _failed(action, f"type failed: {exc}"), False
                 if secret_values and not secret_endpoint_ok(self.base_url, self._trusted_host):
                     return _failed(action, "type failed: the OSWorld VM is not at a loopback address"), False
                 if secret_values and not resolved.isascii():
-                    # Non-ASCII text goes through a remapped keycode, not pyautogui.write: keep a secret out of it.
-                    return _failed(action, "type failed: this secret has a character that cannot be typed without the clipboard"), False
+                    # A character with no key goes through a remapped keycode, not pyautogui.write: keep a
+                    # secret out of that path, and out of any text that also uses it (fail closed).
+                    if any(not value.isascii() for value in secret_values):
+                        return _failed(action, "type failed: this secret has a character with no key on this keyboard"), False
+                    return _failed(action, "type failed: text with a secret can't also hold a character with no key "
+                                           "on this keyboard; type the secret on its own"), False
                 to_type = action.model_copy(update={"text": resolved})
-            snippet = pyautogui_snippet(to_type)
-            if snippet is None:
+            pieces = type_pieces(to_type.text or "", keep_spans=secret_spans) if t is ActionType.TYPE else None
+            masks = _mask_forms(secret_values)
+            snippets = snippets_for_pieces(to_type, pieces)
+            if snippets is None:
                 return _failed(action, f"{t.value} is not supported on an OSWorld machine"), False
-            script = "import pyautogui; pyautogui.FAILSAFE = False\n" + snippet
-            reply = await self._shell(["python3", "-c", script])
-            if reply.get("status") == "error" or reply.get("returncode", 0) not in (0, None):
-                return _failed(action, redact(f"VM refused {t.value}: {json.dumps(reply)[:300]}", secret_values)), False
+            typed = 0
+            total = len(to_type.text or "")
+            for index, snippet in enumerate(snippets):
+                check = self.batch_child_check
+                if index > 0 and check is not None:
+                    # Inside a BATCH this is the batch's full check; a top-level TYPE gets a stop-only
+                    # check (loop.py `_install_batch_child_check`).
+                    # `action`, not `to_type`: the check never sees a secret's value.
+                    reason = await check(action)
+                    if reason is not None:
+                        return _failed(action, redact(f"Stopped {_typed_phrase(typed, total, bool(secret_values))}: {reason}",
+                                                      masks)), True
+                script = "import pyautogui; pyautogui.FAILSAFE = False\n" + snippet
+                try:
+                    reply = await self._shell(["python3", "-c", script])
+                except (httpx.HTTPError, ValueError) as exc:
+                    if index == 0:
+                        if _may_have_run(exc):
+                            # The request may have reached the VM (no answer in time, the reply dropped or
+                            # unreadable, or a server error): whatever the action, it may have clicked, pressed,
+                            # cleared or typed already, so count it as input. A connect or pool timeout, a connect error or a 4xx
+                            # (nothing ran) still goes to the outer handler as no input.
+                            return _failed(action, redact(f"OSWorld VM gave no good answer, the {t.value} may "
+                                                          f"have partly run: {exc}", masks)), True
+                        raise
+                    return _failed(action, redact(f"OSWorld VM unreachable {_typed_phrase(typed, total, bool(secret_values))}: {exc}",
+                                                  masks)), True
+                if reply.get("status") == "error" or reply.get("returncode", 0) not in (0, None):
+                    so_far = f" {_typed_phrase(typed, total, bool(secret_values))}" if index else ""
+                    shown = json.dumps(redact(reply, masks))[:300]
+                    # A refused TYPE may have clicked and cleared the field before the typer raised: count it as input.
+                    return _failed(action, redact(f"VM refused {t.value}{so_far}: {shown}",
+                                                  masks)), index > 0 or t is ActionType.TYPE
+                if pieces is not None:
+                    typed += len(pieces[index])
             return ExecutedAction(action=action, success=True, detail=f"Executed {t.value}{holding_phrase(action.modifiers)} on the OSWorld VM"), True
         except httpx.HTTPError as exc:
-            return _failed(action, f"OSWorld VM unreachable: {exc}"), False
+            return _failed(action, redact(f"OSWorld VM unreachable: {exc}", masks)), False
 
     async def _blank_target(self, action: AgentAction) -> ExecutedAction | None:
         """Visual servo (an invariant: every click goes through it): refuse a click whose
@@ -502,6 +663,14 @@ class OSWorldExecutor:
         if self._client is not None:
             await self._client.aclose()
             self._client = None
+
+
+def _typed_phrase(typed: int, total: int, secret: bool = False) -> str:
+    """How far a multi-command TYPE got: a piece that failed may have typed part of itself.
+    With a secret in the text no counts are given: they would reveal the secret's length."""
+    if secret:
+        return "after typing part of the text"
+    return f"after typing at least {typed} of {total} characters"
 
 
 def _failed(action: AgentAction, detail: str,

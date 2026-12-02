@@ -38,7 +38,12 @@ from operon.core.held_keys import (
 )
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.settings import get_settings
-from operon.core.vault import SecretError, redact, resolve_text, secret_endpoint_ok
+from operon.core.vault import (
+    SecretError,
+    redact,
+    resolve_text_spans,
+    secret_endpoint_ok,
+)
 from operon.environments.base import EnvironmentProvider, ProviderCheck
 from operon.executor.scroll_units import wheel_clicks
 from operon.models.capture import CaptureFrame
@@ -161,26 +166,28 @@ _ASCII_CHAR_S = 0.03
 _SPECIAL_CHAR_S = 0.15
 
 
-def _whole_spans(text: str, keep_whole: tuple[str, ...]) -> list[tuple[int, int]]:
-    """Where each ``keep_whole`` value occurs in ``text``, as (start, end). Occurrences of one value
-    do not overlap (the search resumes at the end of each match), so a value that overlaps itself
-    (``aa`` in a run of ``a``) is kept whole only where it really occurs; spans of different values
-    that overlap are merged."""
-    spans: list[tuple[int, int]] = []
-    for value in keep_whole:
-        if not value:
-            continue
-        at = text.find(value)
-        while at != -1:
-            spans.append((at, at + len(value)))
-            at = text.find(value, at + len(value))
+def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Sorted spans with overlapping ones joined (empty spans dropped)."""
     merged: list[tuple[int, int]] = []
-    for start, end in sorted(spans):
+    for start, end in sorted(s for s in spans if s[1] > s[0]):
         if merged and start < merged[-1][1]:
             merged[-1] = (merged[-1][0], max(merged[-1][1], end))
         else:
             merged.append((start, end))
     return merged
+
+
+def _found_spans(text: str, keep_whole: tuple[str, ...]) -> list[tuple[int, int]]:
+    """Where each ``keep_whole`` value is found in ``text`` by searching it (non-overlapping matches
+    per value). Only for callers that have no exact positions; a value that overlaps itself can be
+    located at the wrong offset, so the executor passes ``keep_spans`` instead."""
+    spans: list[tuple[int, int]] = []
+    for value in keep_whole:
+        at = text.find(value) if value else -1
+        while at != -1:
+            spans.append((at, at + len(value)))
+            at = text.find(value, at + len(value))
+    return spans
 
 
 def _mask_forms(secret_values: tuple[str, ...]) -> tuple[str, ...]:
@@ -195,13 +202,15 @@ def _mask_forms(secret_values: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(f for f in forms if f))
 
 
-def type_pieces(text: str, keep_whole: tuple[str, ...] = ()) -> list[str]:
+def type_pieces(text: str, keep_whole: tuple[str, ...] = (),
+                keep_spans: tuple[tuple[int, int], ...] = ()) -> list[str]:
     """``text`` cut into pieces whose estimated typing time on the VM each fits ``_TYPE_BUDGET_S``,
     in order (joined, they are ``text`` again). Short text is one piece. A cut never falls inside
-    an occurrence of a ``keep_whole`` value (a secret): it moves back to the start of that
-    occurrence, or, when that would leave the piece empty, the piece keeps the whole occurrence
-    even if that goes over budget."""
-    spans = _whole_spans(text, keep_whole)
+    a ``keep_spans`` range (the exact (start, end) of each secret in ``text``, from
+    ``resolve_text_spans``) or inside an occurrence found for a ``keep_whole`` value (a search, for
+    callers with no positions): it moves back to the start of that range, or, when that would leave
+    the piece empty, the piece keeps the whole range even if that goes over budget."""
+    spans = _merge_spans(list(keep_spans) + _found_spans(text, keep_whole))
     pieces: list[str] = []
     start = 0
     i = 0
@@ -229,8 +238,9 @@ def type_pieces(text: str, keep_whole: tuple[str, ...] = ()) -> list[str]:
 
 def pyautogui_snippets(action: AgentAction, keep_whole: tuple[str, ...] = ()) -> list[str] | None:
     """The pyautogui statements for one action, one string per /execute command, or None when it
-    needs no input. The executor itself uses ``type_pieces`` and ``snippets_for_pieces``; this stays as
-    the public helper that cuts and builds in one call, and only tests call it now. Only a long TYPE takes several commands (KAN-301); ``keep_whole`` values (the
+    needs no input. This cuts and builds in one call; the executor uses ``type_pieces`` and
+    ``snippets_for_pieces`` directly, because it also needs the pieces and the exact secret
+    positions. Only a long TYPE takes several commands (KAN-301); ``keep_whole`` values (the
     secrets in its text) are never cut across two of them. Held keys (``modifiers``) wrap each
     command on its own, so they are released between commands: holding them across separate
     processes would leave them stuck if a command were killed (KAN-292)."""
@@ -528,10 +538,11 @@ class OSWorldExecutor:
                     return blank, False
             # KAN-103: the value goes only into the snippet sent to the VM, never into `action`.
             secret_values: tuple[str, ...] = ()
+            secret_spans: tuple[tuple[int, int], ...] = ()
             to_type = action
             if t is ActionType.TYPE and action.text:
                 try:
-                    resolved, secret_values = resolve_text(action.text)
+                    resolved, secret_values, secret_spans = resolve_text_spans(action.text)
                 except SecretError as exc:
                     return _failed(action, f"type failed: {exc}"), False
                 if secret_values and not secret_endpoint_ok(self.base_url, self._trusted_host):
@@ -544,7 +555,7 @@ class OSWorldExecutor:
                     return _failed(action, "type failed: text with a secret can't also hold a character with no key "
                                            "on this keyboard; type the secret on its own"), False
                 to_type = action.model_copy(update={"text": resolved})
-            pieces = type_pieces(to_type.text or "", secret_values) if t is ActionType.TYPE else None
+            pieces = type_pieces(to_type.text or "", keep_spans=secret_spans) if t is ActionType.TYPE else None
             masks = _mask_forms(secret_values)
             snippets = snippets_for_pieces(to_type, pieces)
             if snippets is None:

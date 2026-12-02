@@ -777,6 +777,23 @@ def test_kan_301_a_cut_inside_a_secret_moves_back_to_where_the_secret_starts():
     assert pieces[0] == prefix and pieces[1].startswith(secret)
 
 
+def test_kan_301_a_cut_never_splits_the_real_position_of_a_self_overlapping_secret(tmp_path, monkeypatch):
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("OPERON_SECRETS", "on")
+    vault.set_secret("pw", "aa")
+    # A search of "a" + "aa" finds "aa" at (0, 2); the real secret is at (1, 3).
+    assert vault.resolve_text_spans("a{{secret:pw}}") == ("aaa", ("aa",), ((1, 3),))
+    assert vault.resolve_text("a{{secret:pw}}") == ("aaa", ("aa",))
+    head = len(type_pieces("a" * 5000)[0])
+    text, values, spans = vault.resolve_text_spans("a" * (head - 1) + "{{secret:pw}}" + "b" * 3000)
+    assert spans == ((head - 1, head + 1),) and values == ("aa",)
+    assert len(type_pieces(text)[0]) == head  # control: the plain cut falls inside the secret
+    pieces = type_pieces(text, keep_spans=spans)
+    assert "".join(pieces) == text and len(pieces[0]) == head - 1 and pieces[1].startswith("aab")
+
+
 def test_kan_301_a_stop_between_pieces_ends_the_typing(tmp_path):
     posts, asked = [], []
 
@@ -1626,27 +1643,34 @@ def test_kan_301_a_self_overlapping_secret_is_kept_whole_only_where_it_occurs():
     assert max(len(p) for p in pieces) <= len(plain[0])  # each piece stays within the plain budget
 
 
-def test_kan_301_a_secrets_repr_form_is_masked_in_a_refusal(tmp_path, monkeypatch):
+@pytest.mark.parametrize("secret", ['zq"X9\\kv7w', "zq\tX9kv7w", "zqX'9kv7w"], ids=["quote-backslash", "tab", "apostrophe"])
+def test_kan_301_a_secrets_repr_form_is_masked_in_a_refusal(tmp_path, monkeypatch, secret):
+    import json
+
     from operon.core import vault
 
     monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("OPERON_SECRETS", "on")
-    secret = 'pa"ss\\word'
     vault.set_secret("pw", secret)
-    shown = repr(secret)[1:-1]  # the backslash doubled, as a traceback's source line shows it
-    assert shown != secret
+    # A traceback's source line shows the literal as Python writes it: the repr, with its quotes.
+    source_line = f"  pyautogui.write({secret!r}, interval=0.02)"
+    forms = [repr(secret), repr(secret)[1:-1]]
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.method != "POST":
             return httpx.Response(200, content=b"")
         return httpx.Response(200, json={"status": "error", "returncode": 1,
-                                         "error": f'File "<string>", line 2\n  pyautogui.write("{shown}")'})
+                                         "error": f'File "<string>", line 2\n{source_line}'})
 
     executor = OSWorldExecutor("http://127.0.0.1:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
                                post_action_wait_s=0)
     result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.TYPE, text="{{secret:pw}}")))
-    assert not result.success and "VM refused" in result.detail
-    assert shown not in result.detail and secret not in result.detail
+    detail = result.detail
+    assert not result.success and "VM refused" in detail
+    for form in forms + [secret]:
+        assert form not in detail and json.dumps(form)[1:-1] not in detail
+    assert vault.REDACTED in detail
+    assert not any(secret[i:i + 4] in detail for i in range(len(secret) - 3))
 
 
 def test_kan_301_a_type_whose_first_command_times_out_counts_as_input(tmp_path):

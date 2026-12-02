@@ -336,3 +336,114 @@ def test_py_moved_out_of_src_without_test_fails(repo: Path) -> None:
     _git(repo, "mv", "src/toy/x.py", "docs/x.py")
     _git(repo, "commit", "-m", "move")
     assert _run(repo, base) == 1
+
+
+JUNIT_TWO_CASES = (
+    '<?xml version="1.0"?><testsuites><testsuite name="pytest" tests="3" failures="1" errors="0" skipped="1">'
+    '<testcase classname="tests.test_add" name="test_add" time="0.1">'
+    '<failure message="assert 0 == 4&#10;  where 0 = add(2, 2)">traceback</failure></testcase>'
+    '<testcase classname="tests.test_add" name="test_ok" time="0.1"/>'
+    '<testcase classname="tests.test_add" name="test_later" time="0.1"><skipped message="later"/></testcase>'
+    "</testsuite></testsuites>"
+)
+
+
+def test_cases_read_each_result_and_first_line_of_reason(tmp_path: Path) -> None:
+    xml = tmp_path / "junit.xml"
+    xml.write_text(JUNIT_TWO_CASES, encoding="utf-8")
+    assert rtc._cases(xml) == [
+        ("tests.test_add::test_add", "failed", "assert 0 == 4"),
+        ("tests.test_add::test_ok", "passed", ""),
+        ("tests.test_add::test_later", "skipped", "later"),
+    ]
+
+
+def test_case_reason_is_trimmed(tmp_path: Path) -> None:
+    xml = tmp_path / "junit.xml"
+    xml.write_text(
+        f'<testsuite tests="1" errors="1"><testcase classname="t" name="x"><error message="{"y" * 500}"/></testcase></testsuite>',
+        encoding="utf-8",
+    )
+    ((_, status, reason),) = rtc._cases(xml) or []
+    assert status == "error"
+    assert len(reason) == rtc.REASON_CHARS
+
+
+def test_case_list_puts_failures_first() -> None:
+    cases = [("t::ok", "passed", ""), ("t::later", "skipped", ""), ("t::bad", "failed", "boom"), ("t::err", "error", "oops")]
+    rows = (rtc._format_cases("t.py", cases) or "").splitlines()[1:]
+    assert [row.split(":", 1)[0].strip() for row in rows] == ["failed", "error", "skipped", "passed"]
+
+
+def test_case_list_counts_passed_tests_past_the_limit() -> None:
+    cases = [(f"t::ok{i}", "passed", "") for i in range(rtc.PASSED_ROWS + 5)] + [("t::bad", "failed", "boom")]
+    rows = (rtc._format_cases("t.py", cases) or "").splitlines()[1:]
+    assert rows[0] == "  failed: t::bad - boom"
+    assert len(rows) == 1 + rtc.PASSED_ROWS + 1 and rows[-1] == "  ... and 5 more passed"
+
+
+def test_case_list_counts_failed_tests_past_the_limit() -> None:
+    cases = [(f"t::bad{i}", "failed", "boom") for i in range(rtc.FAILED_ROWS + 7)] + [("t::ok", "passed", "")]
+    rows = (rtc._format_cases("t.py", cases) or "").splitlines()[1:]
+    assert len(rows) == rtc.FAILED_ROWS + 2
+    assert rows[-2] == "  ... and 7 more failed, error or skipped" and rows[-1] == "  passed: t::ok"
+
+
+def test_job_summary_keeps_each_case_row_on_its_own_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    rtc._report("pass", ["good", "tests of t.py on base:\n  failed: t::a - x\n  passed: t::b"])
+    text = summary.read_text(encoding="utf-8")
+    assert "- good\n" in text
+    assert "- tests of t.py on base:\n\n  ~~~~\n    failed: t::a - x\n    passed: t::b\n  ~~~~" in text
+
+
+def test_job_summary_fence_outlasts_tildes_in_the_output() -> None:
+    item = rtc._markdown_item("tail:\n~~~~~\nmore")
+    fence = item.split("\n")[2]
+    assert fence == "  " + "~" * 6 and item.endswith("\n" + fence)
+    assert "\n  ~~~~~\n" in item  # the output's own tildes stay inside, indented with the block
+    assert "\n\n" not in rtc._markdown_item("tail:\nlast line\n\n").split("\n", 2)[2]  # no blank lines before the closing fence
+
+
+def test_case_list_trims_a_long_test_name() -> None:
+    rows = (rtc._format_cases("t.py", [("t::" + "x" * 1000, "failed", "boom")]) or "").splitlines()[1:]
+    assert rows == ["  failed: " + ("t::" + "x" * 1000)[: rtc.NAME_CHARS] + " - boom"]
+
+
+def test_missing_or_unreadable_junit_gives_no_case_list(tmp_path: Path) -> None:
+    assert rtc._cases(tmp_path / "nope.xml") is None
+    bad = tmp_path / "bad.xml"
+    bad.write_text("<not xml", encoding="utf-8")
+    assert rtc._cases(bad) is None
+    assert rtc._format_cases("tests/test_x.py", None) is None
+
+
+@needs_git
+def test_report_lists_each_test_result_and_reason(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {"src/toy/mod.py": FIXED, "tests/test_add.py": TEST_ADD + "\n\ndef test_fine():\n    assert True\n"})
+    assert _run(repo, base) == 0
+    err = capsys.readouterr().err
+    assert "tests of tests/test_add.py on base:" in err
+    assert "failed: tests.test_add::test_add - " in err
+    assert "assert" in err.split("failed: tests.test_add::test_add - ", 1)[1].splitlines()[0]
+    assert "passed: tests.test_add::test_fine" in err
+    assert "(tail):" in err  # the existing pytest tail stays
+
+
+@needs_git
+def test_weak_test_failure_report_lists_passed_tests(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {"src/toy/mod.py": FIXED, "tests/test_weak.py": "def test_trivial():\n    assert True\n"})
+    assert _run(repo, base) == 1
+    assert "passed: tests.test_weak::test_trivial" in capsys.readouterr().err
+
+
+@needs_git
+def test_report_without_junit_file_is_as_before(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(rtc, "_cases", lambda _p: None)
+    base = _pr(repo, {"src/toy/mod.py": FIXED, "tests/test_add.py": TEST_ADD})
+    assert _run(repo, base) == 0
+    err = capsys.readouterr().err
+    assert "on base:" not in err
+    assert "red on base (fail without the fix): tests/test_add.py" in err
+    assert "(tail):" in err

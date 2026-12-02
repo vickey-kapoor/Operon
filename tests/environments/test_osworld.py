@@ -20,7 +20,6 @@ from operon.environments.osworld import (
     _TYPE_BUDGET_S,
     OSWorldExecutor,
     OSWorldProvider,
-    pyautogui_snippet,
     pyautogui_snippets,
     region_mean,
     type_pieces,
@@ -28,6 +27,12 @@ from operon.environments.osworld import (
 from operon.environments.registry import get_provider, provider_names
 from operon.models.common import FailureCategory
 from operon.models.policy import ActionType, AgentAction
+
+
+def _snippet(action):
+    """All of an action's commands as one script, or None when it needs no input."""
+    snippets = pyautogui_snippets(action)
+    return None if snippets is None else "\n".join(snippets)
 
 
 def test_registered_and_linux():
@@ -61,11 +66,11 @@ def test_setting_read(monkeypatch):
     ],
 )
 def test_snippets(action, expected):
-    assert pyautogui_snippet(action) == expected
+    assert _snippet(action) == expected
 
 
 def test_a_shift_click_snippet_holds_the_keys_and_releases_them_in_finally():
-    snippet = pyautogui_snippet(AgentAction(action_type=ActionType.CLICK, x=10, y=20, modifiers=["Control", "Shift"]))
+    snippet = _snippet(AgentAction(action_type=ActionType.CLICK, x=10, y=20, modifiers=["Control", "Shift"]))
 
     assert snippet.splitlines()[2:] == [
         "_held = []",
@@ -109,20 +114,20 @@ def _run_on_fake_vm(snippet: str, *, fail: bool = False, fail_key: str | None = 
 
 
 def test_a_ctrl_scroll_snippet_runs_the_wheel_with_ctrl_held():
-    snippet = pyautogui_snippet(
+    snippet = _snippet(
         AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=-300, modifiers=["Control"]))
 
     assert _run_on_fake_vm(snippet) == ["keyDown('ctrl',)", "scroll(-3,)", "keyUp('ctrl',)"]
 
 
 def test_a_failed_click_snippet_still_releases_its_keys():
-    snippet = pyautogui_snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["Shift"]))
+    snippet = _snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["Shift"]))
 
     assert _run_on_fake_vm(snippet, fail=True) == ["keyDown('shift',)", "click(1, 2)", "keyUp('shift',)"]
 
 
 def test_a_failed_second_keydown_still_releases_the_first_key():
-    snippet = pyautogui_snippet(
+    snippet = _snippet(
         AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["Control", "Shift"]))
 
     # The second key is recorded before its keyDown, so a keyDown that raised half-way is released too.
@@ -131,7 +136,7 @@ def test_a_failed_second_keydown_still_releases_the_first_key():
 
 
 def test_a_mask_key_whose_press_failed_halfway_is_still_released_on_the_vm():
-    snippet = pyautogui_snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["alt"]))
+    snippet = _snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["alt"]))
 
     # keyDown('ctrl') (the mask tap before alt is released) raises after the key went down.
     calls = _run_on_fake_vm(snippet, fail_key="ctrl")
@@ -141,11 +146,11 @@ def test_a_mask_key_whose_press_failed_halfway_is_still_released_on_the_vm():
 
 def test_a_key_that_is_no_modifier_cannot_even_build_a_snippet():
     with pytest.raises(ValueError, match="hyper"):
-        pyautogui_snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["hyper"]))
+        _snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["hyper"]))
 
 
 def test_the_snippet_checks_its_keys_against_the_four_modifiers_not_pyautogui_keys():
-    snippet = pyautogui_snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["alt"]))
+    snippet = _snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["alt"]))
     # A real pyautogui has f4 in KEYBOARD_KEYS, so a check against that list would let it through.
     tampered = snippet.replace("for _k in ['alt']", "for _k in ['f4']").replace("_held.append('alt'); pyautogui.keyDown('alt')", "_held.append('f4'); pyautogui.keyDown('f4')")
     assert "'f4'" in tampered
@@ -154,7 +159,7 @@ def test_the_snippet_checks_its_keys_against_the_four_modifiers_not_pyautogui_ke
 
 
 def test_type_clicks_clears_and_enters():
-    snippet = pyautogui_snippet(AgentAction(
+    snippet = _snippet(AgentAction(
         action_type=ActionType.TYPE, x=3, y=4, text="hi", clear_before_typing=True, press_enter=True))
     assert snippet.splitlines()[0] == "pyautogui.click(3, 4)"
     assert "write('hi'" in snippet and snippet.endswith("pyautogui.press('enter')")
@@ -471,7 +476,7 @@ def test_each_step_screenshot_replaces_the_last(tmp_path):
 
 
 def _type_snippet(text):
-    return pyautogui_snippet(AgentAction(action_type=ActionType.TYPE, text=text))
+    return _snippet(AgentAction(action_type=ActionType.TYPE, text=text))
 
 
 def test_ascii_type_snippet_is_unchanged():
@@ -629,7 +634,7 @@ def test_kan_301_a_later_piece_failing_says_how_much_was_typed(tmp_path):
         AgentAction(action_type=ActionType.TYPE, text=LONG_CHINESE)))
     first = len(type_pieces(LONG_CHINESE)[0])
     assert not result.success and len(posts) == 2
-    assert f"after typing {first} of {len(LONG_CHINESE)} characters" in result.detail
+    assert f"after typing at least {first} of {len(LONG_CHINESE)} characters" in result.detail
 
 
 def test_kan_301_a_later_piece_unreachable_says_how_much_was_typed(tmp_path):
@@ -645,7 +650,76 @@ def test_kan_301_a_later_piece_unreachable_says_how_much_was_typed(tmp_path):
 
     result = asyncio.run(_executor(handler, tmp_path).execute(
         AgentAction(action_type=ActionType.TYPE, text=LONG_CHINESE)))
-    assert not result.success and "unreachable after typing" in result.detail and len(posts) == 2
+    assert not result.success and "unreachable after typing at least" in result.detail and len(posts) == 2
+
+
+def test_kan_301_no_piece_holds_part_of_a_secret():
+    secret = "S3cr3t-" + "k" * 40
+    head = len(type_pieces("a" * 5000)[0])
+    text = "a" * (head - 20) + secret + "b" * 3000  # the plain split would cut inside the secret
+    assert not secret.startswith(type_pieces(text)[1][:5]) and secret[:5] in type_pieces(text)[0]  # control
+    pieces = type_pieces(text, (secret,))
+    assert "".join(pieces) == text and sum(secret in p for p in pieces) == 1
+    assert not any(secret[:n] in p and secret not in p for p in pieces for n in range(2, len(secret)))
+    assert not any(secret[-n:] in p and secret not in p for p in pieces for n in range(2, len(secret)))
+
+
+def test_kan_301_a_secret_longer_than_the_budget_stays_in_one_piece():
+    secret = "é" * 600  # about 90 s of typing
+    pieces = type_pieces("ab" + secret + "cd", (secret,))
+    assert "".join(pieces) == "ab" + secret + "cd" and sum(secret in p for p in pieces) == 1
+
+
+def test_kan_301_the_executor_never_splits_a_secret_and_a_failing_piece_names_none_of_it(tmp_path, monkeypatch):
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("OPERON_SECRETS", "on")
+
+    secret = "Zq9!-" + "w" * 60
+    vault.set_secret("pw", secret)
+    head = len(type_pieces("a" * 4000)[0])
+    text = "a" * (head - 20) + "{{secret:pw}}" + "b" * 3000
+    scripts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        script = json.loads(request.content)["command"][2]
+        scripts.append(script)
+        if len(scripts) == 2:  # the error text echoes the script, as a Python traceback can
+            return httpx.Response(200, json={"status": "error", "returncode": 1, "error": script})
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    executor = OSWorldExecutor("http://127.0.0.1:5000", artifact_dir=tmp_path,
+                               transport=httpx.MockTransport(handler), post_action_wait_s=0)
+    result = asyncio.run(executor.execute(
+        AgentAction(action_type=ActionType.TYPE, text=text)))
+    assert not result.success and len(scripts) == 2
+    assert secret in scripts[0] or secret in scripts[1]
+    assert not any(secret[:n] in result.detail for n in (6, 20, len(secret)))
+
+
+def test_kan_301_a_stop_between_pieces_ends_the_typing(tmp_path):
+    posts, asked = [], []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            posts.append(1)
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    executor = _executor(handler, tmp_path)
+
+    async def check(action):
+        asked.append(action.action_type)
+        return "the run was stopped"
+
+    executor.batch_child_check = check
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.TYPE, text=LONG_CHINESE)))
+    first = len(type_pieces(LONG_CHINESE)[0])
+    assert len(posts) == 1 and asked == [ActionType.TYPE]
+    assert not result.success
+    assert result.detail == f"Stopped after typing at least {first} of {len(LONG_CHINESE)} characters: the run was stopped"
 
 
 def test_batch_stops_when_the_cancellation_check_blocks(tmp_path):
@@ -1306,7 +1380,7 @@ def test_peek_frame_is_one_screenshot_and_no_input(tmp_path):
 
 def test_a_chord_held_for_a_click_cannot_build_a_snippet():
     with pytest.raises(ValueError, match="f4"):
-        pyautogui_snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["alt", "F4"]))
+        _snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["alt", "F4"]))
 
 
 @pytest.mark.parametrize(

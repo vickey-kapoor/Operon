@@ -152,32 +152,64 @@ _ASCII_CHAR_S = 0.03
 _SPECIAL_CHAR_S = 0.15
 
 
-def type_pieces(text: str) -> list[str]:
+def _whole_spans(text: str, keep_whole: tuple[str, ...]) -> list[tuple[int, int]]:
+    """Where each ``keep_whole`` value occurs in ``text`` (overlapping ones merged), as (start, end)."""
+    spans: list[tuple[int, int]] = []
+    for value in keep_whole:
+        if not value:
+            continue
+        at = text.find(value)
+        while at != -1:
+            spans.append((at, at + len(value)))
+            at = text.find(value, at + 1)
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(spans):
+        if merged and start < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def type_pieces(text: str, keep_whole: tuple[str, ...] = ()) -> list[str]:
     """``text`` cut into pieces whose estimated typing time on the VM each fits ``_TYPE_BUDGET_S``,
-    in order (joined, they are ``text`` again). Short text is one piece."""
+    in order (joined, they are ``text`` again). Short text is one piece. A cut never falls inside
+    an occurrence of a ``keep_whole`` value (a secret): it moves back to the start of that
+    occurrence, or, when that would leave the piece empty, the piece keeps the whole occurrence
+    even if that goes over budget."""
+    spans = _whole_spans(text, keep_whole)
     pieces: list[str] = []
-    current: list[str] = []
+    start = 0
+    i = 0
     cost = 0.0
     previous_ascii: bool | None = None
-    for char in text:
-        is_ascii = char.isascii()
+    while i < len(text):
+        is_ascii = text[i].isascii()
         step = _SPECIAL_CHAR_S if not is_ascii else _ASCII_CHAR_S + (_ASCII_RUN_S if previous_ascii is not True else 0.0)
-        if current and cost + step > _TYPE_BUDGET_S:
-            pieces.append("".join(current))
-            current, cost = [], 0.0
-            step = _SPECIAL_CHAR_S if not is_ascii else _ASCII_CHAR_S + _ASCII_RUN_S
-        current.append(char)
+        if i > start and cost + step > _TYPE_BUDGET_S:
+            cut = i
+            for span_start, span_end in spans:
+                if span_start < cut < span_end:
+                    cut = span_start if span_start > start else span_end
+            pieces.append(text[start:cut])
+            start = i = cut
+            cost, previous_ascii = 0.0, None
+            continue
         cost += step
         previous_ascii = is_ascii
-    if current or not pieces:
-        pieces.append("".join(current))
+        i += 1
+    if start < len(text) or not pieces:
+        pieces.append(text[start:])
     return pieces
 
 
-def pyautogui_snippets(action: AgentAction) -> list[str] | None:
+def pyautogui_snippets(action: AgentAction, keep_whole: tuple[str, ...] = ()) -> list[str] | None:
     """The pyautogui statements for one action, one string per /execute command, or None when it
-    needs no input. Only a long TYPE takes several commands (KAN-301)."""
-    snippets = _type_snippets(action) if action.action_type is ActionType.TYPE else None
+    needs no input. Only a long TYPE takes several commands (KAN-301); ``keep_whole`` values (the
+    secrets in its text) are never cut across two of them. Held keys (``modifiers``) wrap each
+    command on its own, so they are released between commands: holding them across separate
+    processes would leave them stuck if a command were killed (KAN-292)."""
+    snippets = _type_snippets(action, keep_whole) if action.action_type is ActionType.TYPE else None
     if snippets is None:
         snippet = _plain_snippet(action)
         snippets = None if snippet is None else [snippet]
@@ -186,16 +218,9 @@ def pyautogui_snippets(action: AgentAction) -> list[str] | None:
     return snippets
 
 
-def pyautogui_snippet(action: AgentAction) -> str | None:
-    """The pyautogui statements for one action as one script, or None when it needs no input.
-    The executor sends ``pyautogui_snippets`` instead, so a long TYPE is split across commands."""
-    snippets = pyautogui_snippets(action)
-    return None if snippets is None else "\n".join(snippets)
-
-
-def _type_snippets(action: AgentAction) -> list[str]:
+def _type_snippets(action: AgentAction, keep_whole: tuple[str, ...] = ()) -> list[str]:
     x, y = action.x, action.y
-    pieces = type_pieces(action.text or "")
+    pieces = type_pieces(action.text or "", keep_whole)
     snippets = []
     for index, piece in enumerate(pieces):
         lines = []
@@ -484,22 +509,30 @@ class OSWorldExecutor:
                     # Non-ASCII text goes through a remapped keycode, not pyautogui.write: keep a secret out of it.
                     return _failed(action, "type failed: this secret has a character with no key on this keyboard"), False
                 to_type = action.model_copy(update={"text": resolved})
-            snippets = pyautogui_snippets(to_type)
+            snippets = pyautogui_snippets(to_type, secret_values)
             if snippets is None:
                 return _failed(action, f"{t.value} is not supported on an OSWorld machine"), False
             typed = 0
-            pieces = type_pieces(to_type.text or "") if t is ActionType.TYPE else []
+            total = len(to_type.text or "")
+            pieces = type_pieces(to_type.text or "", secret_values) if t is ActionType.TYPE else []
             for index, snippet in enumerate(snippets):
+                check = self.batch_child_check
+                if index > 0 and check is not None:
+                    # `action`, not `to_type`: the check never sees a secret's value.
+                    reason = await check(action)
+                    if reason is not None:
+                        return _failed(action, redact(f"Stopped {_typed_phrase(typed, total)}: {reason}",
+                                                      secret_values)), True
                 script = "import pyautogui; pyautogui.FAILSAFE = False\n" + snippet
                 try:
                     reply = await self._shell(["python3", "-c", script])
                 except httpx.HTTPError as exc:
                     if index == 0:
                         raise
-                    return _failed(action, redact(f"OSWorld VM unreachable after typing {typed} of "
-                                                  f"{len(to_type.text or '')} characters: {exc}", secret_values)), True
+                    return _failed(action, redact(f"OSWorld VM unreachable {_typed_phrase(typed, total)}: {exc}",
+                                                  secret_values)), True
                 if reply.get("status") == "error" or reply.get("returncode", 0) not in (0, None):
-                    so_far = f" after typing {typed} of {len(to_type.text or '')} characters" if index else ""
+                    so_far = f" {_typed_phrase(typed, total)}" if index else ""
                     return _failed(action, redact(f"VM refused {t.value}{so_far}: {json.dumps(reply)[:300]}",
                                                   secret_values)), index > 0
                 if pieces:
@@ -567,6 +600,11 @@ class OSWorldExecutor:
         if self._client is not None:
             await self._client.aclose()
             self._client = None
+
+
+def _typed_phrase(typed: int, total: int) -> str:
+    """How far a multi-command TYPE got: a piece that failed may have typed part of itself."""
+    return f"after typing at least {typed} of {total} characters"
 
 
 def _failed(action: AgentAction, detail: str,

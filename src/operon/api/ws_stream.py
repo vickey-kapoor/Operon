@@ -152,7 +152,7 @@ async def _restore_override_note_if_still_waiting(run_id: str, hint: str, previo
 
     try:
         record = await _control_loop().run_store.get_run(run_id)
-    except Exception:  # noqa: BLE001 - on doubt keep the note
+    except Exception:  # on doubt keep the note
         return
     if (
         record is not None
@@ -228,7 +228,7 @@ async def _handle_control(msg: dict) -> None:
             try:
                 # A correction, not an approval: the paused action stays gated.
                 await _resume_active_run(approve_gated_action=False)
-            except BaseException as exc:  # noqa: BLE001 - CancelledError restores, then re-raises
+            except BaseException as exc:  # CancelledError restores, then re-raises
                 # Any failure before the resume was accepted (the run is still waiting) must not leave
                 # this message's note queued (KAN-308); after acceptance the note stays. An empty hint
                 # clears the queue.

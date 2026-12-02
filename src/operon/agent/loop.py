@@ -737,7 +737,7 @@ class AgentLoop:
         record.force_fresh_perception = True
         try:
             return await self.resume_run(run_id, approve_gated_action=False)
-        except BaseException:  # noqa: BLE001 - includes CancelledError; always re-raised
+        except BaseException:  # includes CancelledError; always re-raised
             # An error or cancel before the resume is accepted (still waiting) leaves the person in control
             # and no "handed back" note behind (KAN-308). The rollback covers only the note, the
             # takeover and the fresh-look flag, not loop state resume_run may already have used

@@ -530,7 +530,7 @@ def is_paid_run_path(path: str) -> bool:
     for pattern in PAID_RUN_PATTERNS:
         if _matches(pattern, path):
             return True
-        # KAN-230: a package named like a listed module (observer/ next to observer.py) would shadow it.
+        # KAN-230: a package named like a listed module (run_usage/ next to run_usage.py) would shadow it.
         if pattern.endswith(".py") and "*" not in pattern and _matches(pattern[:-3] + "/**", path):
             return True
     return False
@@ -572,7 +572,7 @@ def classify(
     ``read_file(path)`` returns a changed file's text at the head commit (or None); a plain agent definition
     (``.claude/agents/<name>.md``, not deleted) is risky only when it is read and ``agent_file_is_safe``, else needs-vickey.
     The same holds for a skill file (``skill_file_is_safe``); an edit to an ``EVALS_FREE``, ``EVALS_REPORT_HELPERS``, ``SCRIPTS_FREE`` or ``WORKFLOWS_FREE`` file, or any Markdown file under evals/, infra/ or scripts/, is
-    risky without reading it. Workflow files are never read: they all wait.
+    risky without reading it. Workflow files are never read; they all wait except an edit to a ``WORKFLOWS_FREE`` file.
     """
     if len(files) >= MAX_FILES:
         return PAID, [f"{len(files)} changed files reaches the API limit: the list may be incomplete"]

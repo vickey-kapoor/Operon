@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from operon.api.run_outcome import done_fields
 from operon.core.paths import runs_dir
 from operon.models.logs import PreStepFailureLog, StepLog
 from operon.models.state import AgentState
@@ -21,6 +22,7 @@ def _runs_root() -> Path:
     return runs_dir().resolve()
 
 
+# These two stay here, not in run_outcome.py: summarize_run_usage and usage_dashboard read cost through them.
 def load_state_from_path(path: Path) -> AgentState:
     return AgentState.model_validate_json(path.read_text(encoding="utf-8"))
 
@@ -75,14 +77,6 @@ def summarize_run_usage(run_id: str) -> UsageAggregate:
             if step_usage is not None:
                 _merge_usage(aggregate, step_usage)
     return aggregate
-
-
-def done_fields(state: AgentState) -> dict[str, Any]:
-    """The run's outcome label and whether its "done" was checked (KAN-237), as the observer shows them.
-    Imported here: the front door pulls in the live stream and loops, which must not load at import time."""
-    from operon.api.frontdoor import done_checked, outcome_label
-
-    return {"outcome": outcome_label(state), "done_checked": done_checked(state)}
 
 
 def usage_dashboard(limit: int = 50) -> dict[str, Any]:

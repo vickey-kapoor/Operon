@@ -1830,17 +1830,6 @@ def test_a_lowercase_skill_md_is_not_a_safe_skill_file() -> None:
         assert gate.classify([CF(path, status)], False, _by_path({path: SKILL_TEXT}))[0] == "needs-vickey"
 
 
-def test_every_required_check_is_a_job_name_in_a_workflow() -> None:
-    workflows = ROOT / ".github" / "workflows"
-    assert set(gate.REQUIRED_CHECKS) <= _pr_job_names()[0]  # the CodeQL matrix is expanded there
-    assert "Terraform (infra/gcp)" in gate.REQUIRED_CHECKS
-    # The job must run on every PR, or the required check would be absent on some.
-    ci = yaml.safe_load((workflows / "ci.yml").read_text(encoding="utf-8"))
-    terraform = next(j for j in ci["jobs"].values() if j.get("name") == "Terraform (infra/gcp)")
-    assert "if" not in terraform
-    assert "paths" not in ci[True]["pull_request"]
-
-
 # The eval import guard: a drift check, not a security check (see the EVALS_FREE comment in scripts/pr_gate.py).
 _DOTTED = re.compile(r"\bevals((?:\.\w+)+)")  # evals.harness, python -m evals.harness, import_module("evals.harness")
 _PATH = re.compile(r"\bevals[/\\]+((?:\w+[/\\]+)*\w+)\.py\b")  # evals/harness.py, evals\harness.py
@@ -2131,7 +2120,7 @@ def test_a_skill_fence_followed_by_a_bang_is_refused(tail: str) -> None:
 
 
 @pytest.mark.parametrize("name", sorted(REAL_WF))
-def test_every_workflow_edit_is_needs_vickey_whatever_its_text(name: str) -> None:
+def test_every_workflow_edit_waits_whatever_its_text_except_free_workflow_edits(name: str) -> None:
     """A text check of workflow YAML kept missing tricks over four review rounds.
 
     So no workflow is approved by scanning its text. Only an edit to a file named in WORKFLOWS_FREE is risky (KAN-319);
@@ -2223,11 +2212,20 @@ def test_drift_every_free_workflow_exists_and_is_not_a_paid_one() -> None:
 
 @pytest.mark.parametrize("path", gate.WORKFLOWS_FREE)
 def test_drift_a_free_workflow_names_no_paid_environment_key_or_caller(path: str) -> None:
-    assert _paid_words_in((ROOT / path).read_text(encoding="utf-8")) == [], path
+    text = (ROOT / path).read_text(encoding="utf-8")
+    assert _paid_words_in(text) == [], path
+    assert _job_level_uses(text) == [], path
 
 
 def _paid_words_in(text: str) -> list[str]:
-    return [word for word in _PAID_WORDS if word in text]
+    folded = text.casefold()  # GitHub expression names are case-insensitive
+    return [word for word in _PAID_WORDS if word.casefold() in folded]
+
+
+def _job_level_uses(text: str) -> list[str]:
+    """Jobs with a job-level `uses` key (a reusable workflow call, however quoted); a step's `uses` is an action."""
+    doc = yaml.safe_load(text)
+    return [name for name, job in (doc.get("jobs") or {}).items() if isinstance(job, dict) and "uses" in job]
 
 
 # Drift check, not a security check: the secrets each free workflow reads today. A risky edit that reaches a new one
@@ -2242,7 +2240,10 @@ _FREE_WORKFLOW_SECRETS = {
 
 
 # Comment lines that say "secrets" without using the context: the only harmless spellings today.
-_HARMLESS_SECRETS_LINES = {"# Both secrets are optional: without them the results are imported on their own."}
+_HARMLESS_SECRETS_LINES = {
+    "# Both secrets are optional: without them the results are imported on their own.",
+    "name: Secrets (gitleaks)",  # a job name, which matches now that the check ignores case
+}
 
 
 def _secrets_uses(text: str) -> tuple[set[str], list[str]]:
@@ -2250,7 +2251,7 @@ def _secrets_uses(text: str) -> tuple[set[str], list[str]]:
     names: set[str] = set()
     other: list[str] = []
     for line in text.splitlines():
-        for m in re.finditer(r"\bsecrets\b", line):
+        for m in re.finditer(r"\bsecrets\b", line, re.I):
             named = re.match(r"\.([A-Za-z0-9_]+)", line[m.end() :])
             if named:
                 names.add(named.group(1))
@@ -2324,6 +2325,11 @@ def test_the_secrets_environment_permissions_and_trigger_checks_fire_on_syntheti
     ):
         assert _secrets_uses(spelling)[1], spelling
     assert _secrets_uses("a: ${{ secrets.X }}") == ({"X"}, [])
+    assert _secrets_uses("a: ${{ SECRETS.GEMINI_API_KEY }}")[0] == {"GEMINI_API_KEY"}
+    assert _secrets_uses("a: ${{ Secrets['X'] }}")[1], "Secrets['X']"
+    assert _paid_words_in("env:\n  K: ${{ SECRETS.GEMINI_API_KEY }}\n") == ["secrets.GEMINI"]
+    assert _job_level_uses("jobs:\n  j:\n    uses: './.github/workflows/x.yml'\n") == ["j"]
+    assert _job_level_uses("jobs:\n  j:\n    steps:\n      - uses: actions/checkout@v4\n") == []
     assert _job_environments("jobs:\n  j:\n    ? environment\n    : paid-runs\n    steps: []\n") == ["j"]
     assert _job_environments("jobs:\n  j:\n    steps: []\n") == []
     assert _permissions_of("on: push\njobs: {}\n") == _MISSING

@@ -9,8 +9,8 @@ from typing import Any
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from operon.agent.failure_cause import note_failure
+from operon.api.run_outcome import done_fields
 from operon.api.run_usage import (
-    done_fields,
     latest_step_dir,
     load_state_from_path,
     summarize_run_usage,

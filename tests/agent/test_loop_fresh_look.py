@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import pytest
 from PIL import Image, ImageDraw
 
 from operon.agent.loop import AgentLoop
@@ -312,16 +315,44 @@ async def test_a_peek_that_finishes_after_the_bound_leaves_no_file(tmp_path, mon
     monkeypatch.setattr("operon.agent.loop.PEEK_TIMEOUT_S", 0.05, raising=False)
     late = tmp_path / "late.png"
 
-    async def slow_peek():
-        await asyncio.sleep(0.3)  # about 6x the bound
+    def slow_capture():
+        time.sleep(0.3)  # about 6x the bound; a thread, so a cancel could not stop it
         _save(late)
         return _frame(str(late))
+
+    async def slow_peek():
+        return await asyncio.to_thread(slow_capture)
 
     loop, ctx, execute, _ = _setup(tmp_path, monkeypatch, flag=True, action=CLICK, peek=slow_peek)
     await _run(loop, ctx)
     execute.assert_awaited_once()
-    await asyncio.sleep(1.0)  # the peek finishes about 0.25 s after the bound; 1 s is 4x that
+    await asyncio.sleep(1.5)  # the file lands about 0.25 s after the bound; 1.5 s is 6x that
     assert not late.exists()
+    assert not loop._late_peeks
+
+
+async def test_a_step_cancelled_while_waiting_on_the_peek_still_cleans_up_the_late_frame(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("operon.agent.loop.PEEK_TIMEOUT_S", 30, raising=False)
+    late = tmp_path / "late2.png"
+
+    def slow_capture():
+        time.sleep(0.3)
+        _save(late)
+        return _frame(str(late))
+
+    async def slow_peek():
+        return await asyncio.to_thread(slow_capture)
+
+    loop, ctx, execute, _ = _setup(tmp_path, monkeypatch, flag=True, action=CLICK, peek=slow_peek)
+    step = asyncio.ensure_future(_run(loop, ctx))
+    await asyncio.sleep(0.05)
+    step.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await step
+    assert len(loop._late_peeks) == 1  # held until it finishes
+    await asyncio.sleep(1.5)
+    assert not late.exists()
+    assert not loop._late_peeks
 
 
 async def test_the_fresh_look_stop_saves_efficiency(tmp_path, monkeypatch) -> None:
@@ -398,6 +429,19 @@ async def test_a_kept_dialog_approval_is_dropped_when_the_model_picks_another_ac
 
     other = AgentAction(action_type=ActionType.DOUBLE_CLICK, x=200, y=150)
     ctx.decision = PolicyDecision(action=other, rationale="r", confidence=0.9, active_subgoal="s")
+    ctx.fresh_look_stale = None
+    await loop._execute_and_verify_stage(ctx)
+    assert armed[-1] is None
+    assert "r1" not in loop._dialog_approved
+
+
+async def test_a_kept_dialog_approval_is_dropped_for_a_click_at_another_point(tmp_path, monkeypatch) -> None:
+    loop, ctx, armed = _stage_loop(tmp_path, monkeypatch)
+    ctx.fresh_look_stale = ExecutedAction(action=CLICK, success=False, detail="screen_changed: x")
+    await loop._execute_and_verify_stage(ctx)
+
+    elsewhere = AgentAction(action_type=ActionType.CLICK, x=CLICK.x + 40, y=CLICK.y + 40)
+    ctx.decision = PolicyDecision(action=elsewhere, rationale="r", confidence=0.9, active_subgoal="s")
     ctx.fresh_look_stale = None
     await loop._execute_and_verify_stage(ctx)
     assert armed[-1] is None

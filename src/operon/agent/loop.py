@@ -303,7 +303,9 @@ class AgentLoop:
         # (kept across a gate pause on the replay, which re-arms the executor on approval).
         self._dialog_approved: dict[str, tuple[str, str]] = {}
         # The action a fresh-look skip kept a dialog approval for (KAN-266): only that action may use it.
-        self._dialog_skipped_fp: dict[str, str] = {}
+        self._dialog_skipped_fp: dict[str, tuple[str, tuple[int, int] | None]] = {}
+        # Peeks that timed out and may still finish: held so they are not collected early.
+        self._late_peeks: set[asyncio.Future] = set()
         # KAN-158: errors the loop recovered from, per run and site, not yet saved
         # into the run's state (``AgentState.recovered_errors``). Drained by
         # ``_flush_recovered_errors`` when a step, start or resume ends.
@@ -1339,7 +1341,7 @@ class AgentLoop:
         self._drop_stale_dialog(ctx)
         # An approval kept after a fresh-look skip belongs to the skipped action only.
         skipped_fp = self._dialog_skipped_fp.pop(ctx.run_id, None)
-        if skipped_fp is not None and skipped_fp != self._gate_fingerprint(ctx.decision.action):
+        if skipped_fp is not None and skipped_fp != self._kept_approval_key(ctx.decision.action):
             self._dialog_approved.pop(ctx.run_id, None)
         self._set_dialog_policy(ctx)
         try:
@@ -1350,7 +1352,7 @@ class AgentLoop:
             if ctx.fresh_look_stale is None:
                 self._dialog_approved.pop(ctx.run_id, None)
             elif ctx.run_id in self._dialog_approved:
-                self._dialog_skipped_fp[ctx.run_id] = self._gate_fingerprint(ctx.decision.action)
+                self._dialog_skipped_fp[ctx.run_id] = self._kept_approval_key(ctx.decision.action)
             self._disarm_dialog_accept(ctx.run_id)
         self._absorb_dialog_message(ctx)
         self._note_cancelled_dialog(ctx)
@@ -1411,8 +1413,8 @@ class AgentLoop:
             done, _ = await asyncio.wait({peek_task}, timeout=PEEK_TIMEOUT_S)
             if not done:
                 # Not cancelled: a desktop capture runs in a thread that still writes its file when
-                # the await is cancelled, and the result is then lost. Executors bound their own request.
-                peek_task.add_done_callback(self._discard_late_peek)
+                # the await is cancelled, and the result is then lost. The guest, browser and OSWorld
+                # executors bound their own request; the local desktop relies on this bound.
                 raise TimeoutError(f"the extra screenshot took longer than {PEEK_TIMEOUT_S} s")
             fresh = peek_task.result()
             if fresh is None:
@@ -1430,6 +1432,11 @@ class AgentLoop:
             self._recovered(ctx.run_id, "fresh_look", exc)
             return None
         finally:
+            if not peek_task.done():
+                # Timed out, or this step was cancelled while waiting: clean up the late frame.
+                self._late_peeks.add(peek_task)
+                peek_task.add_done_callback(self._late_peeks.discard)
+                peek_task.add_done_callback(self._discard_late_peek)
             if fresh is not None:
                 try:
                     Path(fresh.artifact_path).unlink(missing_ok=True)
@@ -2369,6 +2376,10 @@ class AgentLoop:
                 del self._approved_gate_actions[run_id]  # the policy moved on
             return frozenset()
         return prior[1]
+
+    def _kept_approval_key(self, action: AgentAction) -> tuple[str, tuple[int, int] | None]:
+        """The exact action a kept dialog approval belongs to: its fingerprint and pointer point."""
+        return self._gate_fingerprint(action), pointer_point(action)
 
     def _gate_fingerprint(self, action: AgentAction) -> str:
         """What a human approves at a gate pause: the action's type plus the text, URL

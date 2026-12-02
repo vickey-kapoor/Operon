@@ -50,6 +50,8 @@ logger = logging.getLogger(__name__)
 _TIMEOUT = httpx.Timeout(120.0, connect=10.0)
 # The after-action screenshot is a best-effort record: a stuck VM must not hold the action this long.
 _AFTER_SHOT_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
+# The fresh look's extra screenshot holds a click, so it gets a short bound of its own (KAN-266).
+PEEK_REQUEST_TIMEOUT_S = 2.5
 # KAN-294: after a launch, poll the screen this often, for at most this long, for it to change.
 _LAUNCH_WAIT_S = 10.0
 _LAUNCH_POLL_S = 0.5
@@ -278,11 +280,14 @@ class OSWorldExecutor:
     async def peek_frame(self) -> CaptureFrame | None:
         """The fresh look's extra screenshot (KAN-267): one GET /screenshot, which OSWorld
         answers with no side effects. It is not what the model saw, so the servo keeps the step's."""
-        frame, _ = await self._grab()
+        frame, _ = await self._grab(timeout=PEEK_REQUEST_TIMEOUT_S)
         return frame
 
-    async def _grab(self) -> tuple[CaptureFrame, bytes]:
-        response = await self._http().get("/screenshot")
+    async def _grab(self, timeout: float | None = None) -> tuple[CaptureFrame, bytes]:
+        if timeout is None:
+            response = await self._http().get("/screenshot")
+        else:
+            response = await self._http().get("/screenshot", timeout=timeout)
         response.raise_for_status()
         path = self._dir / f"osworld_{uuid4().hex[:8]}.png"
         path.write_bytes(response.content)

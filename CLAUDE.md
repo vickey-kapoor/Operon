@@ -207,6 +207,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - A review note quoted a Dependabot limit (no fix that needs a newer parent) that GitHub states only for other ecosystems, and a comment repeated it for npm -> read the per-ecosystem sentence in GitHub's docs before putting a docs claim in a comment (#416).
 - The alt+F4 block compared the text "alt+f4", so `altleft+f4`, `f4+alt` or `ctrl+alt+f4` closed the focused app -> a safety block on keys compares canonical key names (`held_keys_label`), in any order and with extra keys, never the raw text (KAN-315, #419).
 - A takeover cancelled a paused run's approval but kept its question, so after a restart the page asked "Approve opening the start page?" and a yes did nothing -> when an approval is cancelled, drop its saved question with it (KAN-236, #421).
+- KAN-206 labelled an unchecked done "Model says done" in `operon run` and the front door, but the observer view still showed a plain success (found by Fable 5.2 in #377) -> when a run's outcome label changes, update every view of a run (front door, observer, reports) through the one helper, `outcome_label` (KAN-237, #422) [drift check: `tests/api/test_observer.py::test_observer_labels_an_unchecked_done_like_operon_run`].
 
 ## Dev workflow (Opus plans, Haiku scans, Sonnet codes, Opus verifies)
 

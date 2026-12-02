@@ -66,14 +66,11 @@ _SETTINGS_SKIPPED = re.compile(
 _ACTION_FIELDS = (
     "action_type", "x", "y", "x_end", "y_end", "text", "key", "url", "press_enter",
     "clear_before_typing", "scroll_amount", "horizontal", "modifiers", "wait_ms", "tool", "tool_args",
-    "target_element_id",
+    "target_element_id", "selector",
 )
 # AgentAction fields left out of the comparison: ``actions`` is compared child by child in
-# ``compact_action``; the loop fills in ``target_context`` and ``is_input_zone``, and ``selector``
-# is not used by Gemini computer use or the default vision-only path.
-_ACTION_FIELDS_NOT_COMPARED = frozenset({
-    "selector", "target_context", "is_input_zone", "actions",
-})
+# ``compact_action``, and the loop fills in ``target_context`` and ``is_input_zone``.
+_ACTION_FIELDS_NOT_COMPARED = frozenset({"target_context", "is_input_zone", "actions"})
 _NO_MODEL_CALL = "No model call"
 _WINDOWS_PATH = re.compile(r"^[A-Za-z]:[\\/]")
 
@@ -134,12 +131,15 @@ def compact_action(action: dict | None) -> dict | None:
     if action is None:
         return None
     out = {k: action[k] for k in _ACTION_FIELDS if action.get(k) is not None}
-    if out.get("modifiers"):
+    if "modifiers" in out:
         from operon.core.held_keys import held_keys_label
 
-        held = out["modifiers"]
+        held = out.pop("modifiers")
         held = [held] if isinstance(held, str) else held  # a hand-edited "Shift" is one key, not five
-        out["modifiers"] = sorted(held_keys_label([str(key)]) for key in held)
+        if not isinstance(held, list):
+            raise RecordingError(f"modifiers must be a list of key names, not {held!r}")
+        if held:  # a hand-edited [] holds no key, like a replay with none
+            out["modifiers"] = sorted(held_keys_label([str(key)]) for key in held)
     if action.get("actions"):
         out["actions"] = [compact_action(a) for a in action["actions"]]
     return out
@@ -538,9 +538,11 @@ async def run_turns(turns: list[dict], *, mode: str, intent: str, width: int, he
 
     mode = loop_mode(mode)
     (root / "frames").mkdir(parents=True, exist_ok=True)
-    executor = ReplayExecutor(width, height, root / "frames", outcomes, gate_urls)
+    # The replay client and executor stand in for the real ones by shape, not by type.
+    executor: Any = ReplayExecutor(width, height, root / "frames", outcomes, gate_urls)
     tools = enabled_tools()
     backend: Any
+    client: Any
     if mode == "browser":
         client = ReplayClient(turns, environment="ENVIRONMENT_BROWSER", function_declarations=function_declarations(tools))
         backend = BrowserComputerUseBackend(

@@ -564,3 +564,14 @@ def test_a_hand_edited_spelling_of_the_same_held_key_still_matches(tmp_path):
         click["action"]["modifiers"] = spelling
         result = asyncio.run(rp.replay(json.loads(json.dumps(recording))))
         assert result.ok, result.message
+
+
+def test_an_empty_held_key_list_reads_as_no_held_key():
+    plain = {"action_type": "click", "x": 1, "y": 2}
+    assert rp.compact_action({**plain, "modifiers": []}) == rp.compact_action(plain)
+
+
+@pytest.mark.parametrize("bad", [3, True, {"shift": True}])
+def test_a_held_key_value_that_is_not_a_list_is_a_recording_error(bad):
+    with pytest.raises(rp.RecordingError, match="modifiers must be a list"):
+        rp.compact_action({"action_type": "click", "x": 1, "y": 2, "modifiers": bad})

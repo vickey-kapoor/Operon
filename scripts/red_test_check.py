@@ -35,6 +35,7 @@ TIMEOUT_S = 5 * 60
 TAIL_LINES = 40
 CODE_DIRS = ("src", "scripts", "evals", ".github")
 PASSED_ROWS = 30  # passing tests listed by name per module; the rest are counted
+FAILED_ROWS = 100  # failed, error and skipped tests listed by name per module, so a huge parametrised module keeps the summary small
 
 
 def _markdown_item(reason: str) -> str:
@@ -44,7 +45,9 @@ def _markdown_item(reason: str) -> str:
     if not rest:
         return f"- {head}"
     fence = "~" * max(4, 1 + max((len(run) for run in re.findall(r"~+", rest)), default=0))  # longer than any ~ run inside
-    return f"- {head}\n\n{fence}\n{rest}\n{fence}"
+    # Indented under the "- " so the block stays inside its list item (CommonMark).
+    body = "\n".join(f"  {line}" if line else "" for line in rest.split("\n"))
+    return f"- {head}\n\n  {fence}\n{body}\n  {fence}"
 
 
 def _report(verdict: str, reasons: list[str], title: str = "Red test") -> None:
@@ -112,9 +115,8 @@ def _cases(xml_path: Path) -> list[Case] | None:
             el = tc.find(tag)
             if el is not None:
                 status = label
-                if label != "skipped":
-                    lines = (el.get("message") or "").strip().splitlines()
-                    reason = lines[0].strip()[:REASON_CHARS] if lines else ""
+                lines = (el.get("message") or "").strip().splitlines()
+                reason = lines[0].strip()[:REASON_CHARS] if lines else ""
                 break
         cases.append((name, status, reason))
     return cases
@@ -124,13 +126,22 @@ def _format_cases(module: str, cases: list[Case] | None) -> str | None:
     """A report block listing each test of a module with its result on the base, or None without a junit file."""
     if cases is None:
         return None
-    # Failures and errors first: they are what proves the fix; passing tests follow.
-    order = {"failed": 0, "error": 0, "skipped": 1, "passed": 2}
-    ranked = sorted(cases, key=lambda case: order.get(case[1], 1))
-    rows = [f"  {status}: {name}" + (f" - {reason}" if reason else "") for name, status, reason in ranked]
-    passed = sum(1 for _, status, _ in ranked if status == "passed")
-    if passed > PASSED_ROWS:  # passing tests prove nothing alone: name a few, count the rest
-        rows = rows[: len(rows) - passed + PASSED_ROWS] + [f"  ... and {passed - PASSED_ROWS} more passed"]
+    # Failures and errors first: they are what proves the fix; skipped next; passing tests last.
+    # Passing tests prove nothing alone, so a few are named and the rest counted; failed ones are capped too.
+    order = {"failed": 0, "error": 0, "skipped": 1}
+    other = sorted((case for case in cases if case[1] != "passed"), key=lambda case: order.get(case[1], 1))
+    passed = [case for case in cases if case[1] == "passed"]
+
+    def row(case: Case) -> str:
+        name, status, reason = case
+        return f"  {status}: {name}" + (f" - {reason}" if reason else "")
+
+    rows = [row(case) for case in other[:FAILED_ROWS]]
+    if len(other) > FAILED_ROWS:
+        rows.append(f"  ... and {len(other) - FAILED_ROWS} more failed or skipped")
+    rows += [row(case) for case in passed[:PASSED_ROWS]]
+    if len(passed) > PASSED_ROWS:
+        rows.append(f"  ... and {len(passed) - PASSED_ROWS} more passed")
     return f"tests of {module} on base:\n" + ("\n".join(rows) if rows else "  (no test cases in the junit file)")
 
 

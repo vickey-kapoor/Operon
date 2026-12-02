@@ -354,7 +354,7 @@ def test_cases_read_each_result_and_first_line_of_reason(tmp_path: Path) -> None
     assert rtc._cases(xml) == [
         ("tests.test_add::test_add", "failed", "assert 0 == 4"),
         ("tests.test_add::test_ok", "passed", ""),
-        ("tests.test_add::test_later", "skipped", ""),
+        ("tests.test_add::test_later", "skipped", "later"),
     ]
 
 
@@ -382,19 +382,27 @@ def test_case_list_counts_passed_tests_past_the_limit() -> None:
     assert len(rows) == 1 + rtc.PASSED_ROWS + 1 and rows[-1] == "  ... and 5 more passed"
 
 
+def test_case_list_counts_failed_tests_past_the_limit() -> None:
+    cases = [(f"t::bad{i}", "failed", "boom") for i in range(rtc.FAILED_ROWS + 7)] + [("t::ok", "passed", "")]
+    rows = (rtc._format_cases("t.py", cases) or "").splitlines()[1:]
+    assert len(rows) == rtc.FAILED_ROWS + 2
+    assert rows[-2] == "  ... and 7 more failed or skipped" and rows[-1] == "  passed: t::ok"
+
+
 def test_job_summary_keeps_each_case_row_on_its_own_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     rtc._report("pass", ["good", "tests of t.py on base:\n  failed: t::a - x\n  passed: t::b"])
     text = summary.read_text(encoding="utf-8")
     assert "- good\n" in text
-    assert "- tests of t.py on base:\n\n~~~~\n  failed: t::a - x\n  passed: t::b\n~~~~" in text
+    assert "- tests of t.py on base:\n\n  ~~~~\n    failed: t::a - x\n    passed: t::b\n  ~~~~" in text
 
 
 def test_job_summary_fence_outlasts_tildes_in_the_output() -> None:
     item = rtc._markdown_item("tail:\n~~~~~\nmore")
     fence = item.split("\n")[2]
-    assert set(fence) == {"~"} and len(fence) == 6 and item.endswith("\n" + fence)
+    assert fence == "  " + "~" * 6 and item.endswith("\n" + fence)
+    assert "\n  ~~~~~\n" in item  # the output's own tildes stay inside, indented with the block
 
 
 def test_missing_or_unreadable_junit_gives_no_case_list(tmp_path: Path) -> None:

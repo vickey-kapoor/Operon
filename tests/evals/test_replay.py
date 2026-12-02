@@ -489,7 +489,7 @@ def test_a_shift_click_that_becomes_a_plain_click_fails(tmp_path, monkeypatch):
     """KAN-313: the keys held during a click are compared, so code that drops them is caught."""
     recording = real_run(tmp_path, SHIFT_CLICK_TURNS)
     clicks = [s for s in recording["steps"] if s["action"]["action_type"] == "click"]
-    assert len(clicks) == 1
+    assert len(clicks) == 1 and (clicks[0]["action"]["x"], clicks[0]["action"]["y"]) == (640, 400)
     assert asyncio.run(rp.replay(json.loads(json.dumps(recording)))).ok
 
     from operon.agent.actions import translation
@@ -505,7 +505,7 @@ def test_a_shift_click_that_becomes_a_plain_click_fails(tmp_path, monkeypatch):
     result = asyncio.run(rp.replay(recording))
     assert not result.ok
     assert f"step {clicks[0]['step']}" in result.message
-    assert result.message.index("modifiers=['Shift']") < result.message.index("this code now does")
+    assert result.message.index("modifiers=['shift']") < result.message.index("this code now does")
 
 
 def test_a_change_the_description_does_not_show_names_the_field():
@@ -543,3 +543,15 @@ def test_a_hidden_change_inside_a_batch_names_the_child_field():
                                                 {"action_type": "type", "text": "hi"}]}
     result = rp.compare("t", [want], [got])
     assert not result.ok and "(differs in actions[2].press_enter)" in result.message
+
+
+def test_held_keys_compare_by_canonical_name_in_any_order():
+    """A respelling or reordering of the same held keys is the same action; another key is not."""
+    def held(*keys):
+        return rp.compact_action({"action_type": "click", "x": 1, "y": 2, "modifiers": list(keys)})
+
+    assert held("Shift", "Control") == held("ctrl", "shift_l") == held("shift", "ctrl")
+    assert held("Shift")["modifiers"] == ["shift"]
+    assert held("Shift") != held("Control")
+    assert rp.compact_action({"action_type": "batch", "actions": [{"action_type": "click", "modifiers": ["Shift_R"]}]}) == {
+        "action_type": "batch", "actions": [{"action_type": "click", "modifiers": ["shift"]}]}

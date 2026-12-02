@@ -61,16 +61,17 @@ _SETTINGS_SKIPPED = re.compile(
 )
 # The action fields compared between the recording and the replay. ``modifiers`` are the keys
 # held during a click, scroll or drag (KAN-292): a shift-click that turns into a plain click is a
-# change in behavior (KAN-313). They are compared as written, so a change that only respells or
-# reorders them ("Shift" to "shift") also fails an older recording: the action itself did change.
+# change in behavior (KAN-313). They are compared by canonical name in any order ("Shift" and
+# "shift", ctrl+shift and shift+ctrl read the same), like the executors' own key checks (KAN-315).
 _ACTION_FIELDS = (
     "action_type", "x", "y", "x_end", "y_end", "text", "key", "url", "press_enter",
     "clear_before_typing", "scroll_amount", "horizontal", "modifiers", "wait_ms", "tool", "tool_args",
+    "target_element_id",
 )
 # AgentAction fields left out of the comparison: ``actions`` is compared child by child in
-# ``compact_action``, and the others are not set by the model's call in the thin harness.
+# ``compact_action``; the loop and perception fill in the others, never the model's call.
 _ACTION_FIELDS_NOT_COMPARED = frozenset({
-    "selector", "target_element_id", "target_context", "is_input_zone", "actions",
+    "selector", "target_context", "is_input_zone", "actions",
 })
 _NO_MODEL_CALL = "No model call"
 _WINDOWS_PATH = re.compile(r"^[A-Za-z]:[\\/]")
@@ -132,6 +133,10 @@ def compact_action(action: dict | None) -> dict | None:
     if action is None:
         return None
     out = {k: action[k] for k in _ACTION_FIELDS if action.get(k) is not None}
+    if out.get("modifiers"):
+        from operon.core.held_keys import held_keys_label
+
+        out["modifiers"] = sorted(held_keys_label([key]) for key in out["modifiers"])
     if action.get("actions"):
         out["actions"] = [compact_action(a) for a in action["actions"]]
     return out

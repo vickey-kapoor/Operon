@@ -1009,3 +1009,14 @@ def test_observer_labels_an_unchecked_done_like_operon_run(monkeypatch) -> None:
     event = next(e for e in checked["event_log"] if e["event"] == "run_succeeded")
     assert event["outcome"] == "Done"
     assert event["detail"] == StopReason.FORM_SUBMITTED_SUCCESS.value
+
+    failed = _finished_state("run-failed", unchecked=True).model_copy(
+        update={"status": RunStatus.FAILED, "stop_reason": StopReason.EXECUTION_NO_PROGRESS}
+    )
+    _write_state(root_dir / "run-failed", failed)
+    snapshot = client.get("/observer/api/run/run-failed").json()
+    assert snapshot["run"]["outcome"] == "Failed"
+    assert snapshot["run"]["done_checked"] is None
+    event = next(e for e in snapshot["event_log"] if e["event"] == "run_aborted")
+    assert event["outcome"] == "Failed"
+    assert event["detail"] == StopReason.EXECUTION_NO_PROGRESS.value

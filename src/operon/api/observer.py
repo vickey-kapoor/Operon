@@ -579,7 +579,7 @@ def _build_event_log(
             detail = f"{done['outcome']}, not checked ({detail})"
         events.append({"step_index": state.step_count, "event": "run_succeeded", "detail": detail, "outcome": done["outcome"]})
     elif state.status.value == "failed":
-        events.append({"step_index": state.step_count, "event": "run_aborted", "detail": state.stop_reason.value if state.stop_reason else "failed"})
+        events.append({"step_index": state.step_count, "event": "run_aborted", "detail": state.stop_reason.value if state.stop_reason else "failed", "outcome": _done_fields(state)["outcome"]})
     return sorted(events, key=lambda item: item["step_index"])
 
 

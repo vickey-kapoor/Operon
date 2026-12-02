@@ -334,8 +334,16 @@ async def decline(run_id: str, hint: str | None = None) -> dict[str, Any]:
     if hint and hint.strip():
         text += f" Instead: {hint.strip()}"
     _check_environment(loop, record)  # before the hint: a refusal must leave nothing behind
+    previous = run_control.peek_override_hint(run_id)
     run_control.set_override_hint(run_id, text)
-    await _resume(loop, record, approve=False)
+    try:
+        await _resume(loop, record, approve=False)
+    except FrontDoorError:
+        # A refused decline (e.g. the approved start page is still opening) must not leave a
+        # "declined" note for an approved action (KAN-308): put the earlier note back.
+        if run_control.peek_override_hint(run_id) == text:
+            run_control.set_override_hint(run_id, previous)
+        raise
     _ws_stream.publish_event({"type": "control_ack", "action": "decline", "run_id": run_id})
     return await run_status(run_id)
 

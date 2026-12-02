@@ -210,6 +210,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - A longer `needs-vickey` label description (KAN-279's first try) hit GitHub's 100-character limit and failed the PR gate's "Label PR" job with HTTP 422 -> keep every `gh label create` or `gh label edit` description at 100 characters or fewer (#420) [guarded: `tests/ci/test_pr_gate.py::test_workflow_label_descriptions_fit_githubs_limit`, proved to fire by `test_label_description_check_refuses_what_it_cannot_measure`].
 - A takeover cancelled a paused run's approval but kept its question, so after a restart the page asked "Approve opening the start page?" and a yes did nothing -> when an approval is cancelled, drop its saved question with it (KAN-236, #421).
 - The OSWorld secret error still named the clipboard after KAN-290 removed it, and typing a long special-character text in one command outlasted OSWorld's 120 s limit -> when a mechanism changes, update every message that names it, and keep each remote command's estimated time under a budget well inside the server's limit (KAN-301, #425).
+- A decline, a live-view correction and a hand back queued their note (and a hand back flipped `in_takeover`) before the resume, so a refused resume (start page still opening, run stopped during a takeover) left a "declined" or "handed back" note for the wrong state -> queue a note only for a resume that is accepted; on a refusal put back the earlier note and the earlier state (KAN-308, #TBD).
 
 ## Dev workflow (Opus plans, Haiku scans, Sonnet codes, Opus verifies)
 

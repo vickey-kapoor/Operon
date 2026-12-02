@@ -42,6 +42,12 @@ def set_override_hint(run_id: str, hint: str | None) -> None:
         context.override_hint = None
 
 
+def peek_override_hint(run_id: str) -> str | None:
+    """Return the pending override hint for ``run_id`` without popping it (None: no run context)."""
+    context = current_runtime().peek_run(run_id)
+    return None if context is None else context.override_hint
+
+
 def consume_override_hint(run_id: str) -> str | None:
     """Pop and return the pending override hint for ``run_id`` (one-shot)."""
     context = current_runtime().peek_run(run_id)

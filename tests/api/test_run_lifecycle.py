@@ -205,3 +205,4 @@ async def test_ws_resume_and_override_during_takeover_return_an_error(
 
     assert "hand it back" in events[-1]["error"]
     assert scheduled == []  # nothing was restarted
+    assert control.peek_override_hint("run-1") is None  # a refused correction leaves no note

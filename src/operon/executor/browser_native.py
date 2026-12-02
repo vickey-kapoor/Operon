@@ -22,6 +22,7 @@ import numpy as np
 from PIL import Image
 
 from operon.agent.perception.change_note import ChangeNoteBuffer
+from operon.agent.perception.fresh_look import PEEK_TIMEOUT_S
 from operon.agent.perception.screen_diff import (
     BLANK_REGION_RADIUS,
     WIDE_REGION_RADIUS,
@@ -265,7 +266,7 @@ class NativeBrowserExecutor(Executor):
             return None
         page = await self._current_page(foreground=False)
         filepath = self._artifact_dir / f"browser_{uuid4().hex[:8]}.png"
-        await page.screenshot(path=str(filepath))
+        await page.screenshot(path=str(filepath), timeout=PEEK_TIMEOUT_S * 1000)
         return CaptureFrame(
             artifact_path=str(filepath),
             width=self._viewport_width,

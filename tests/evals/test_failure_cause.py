@@ -167,7 +167,7 @@ def test_the_bench_helpers_import_without_operon() -> None:
     subprocess.run([sys.executable, "-c", code], cwd=root, check=True)
 
 
-def test_model_only_talked_is_its_own_cause():
+def test_model_only_talked_is_its_own_cause() -> None:
     assert state_cause_value("failed", "model_only_talked") == "model_only_talked"
     kw = {"passed": False, "bench_error": False, "run_status": "failed", "stop_reason": "model_only_talked"}
     assert bench_cause(**kw) == "model_only_talked"

@@ -391,6 +391,12 @@ def test_job_summary_keeps_each_case_row_on_its_own_line(tmp_path: Path, monkeyp
     assert "- tests of t.py on base:\n\n~~~~\n  failed: t::a - x\n  passed: t::b\n~~~~" in text
 
 
+def test_job_summary_fence_outlasts_tildes_in_the_output() -> None:
+    item = rtc._markdown_item("tail:\n~~~~~\nmore")
+    fence = item.split("\n")[2]
+    assert set(fence) == {"~"} and len(fence) == 6 and item.endswith("\n" + fence)
+
+
 def test_missing_or_unreadable_junit_gives_no_case_list(tmp_path: Path) -> None:
     assert rtc._cases(tmp_path / "nope.xml") is None
     bad = tmp_path / "bad.xml"

@@ -41,7 +41,10 @@ def _markdown_item(reason: str) -> str:
     """One reason as a Markdown list item; the lines after the first go in a fenced block, so each
     test row or output line keeps its own line in the job summary."""
     head, _, rest = reason.partition("\n")
-    return f"- {head}\n\n~~~~\n{rest}\n~~~~" if rest else f"- {head}"
+    if not rest:
+        return f"- {head}"
+    fence = "~" * max(4, 1 + max((len(run) for run in re.findall(r"~+", rest)), default=0))  # longer than any ~ run inside
+    return f"- {head}\n\n{fence}\n{rest}\n{fence}"
 
 
 def _report(verdict: str, reasons: list[str], title: str = "Red test") -> None:

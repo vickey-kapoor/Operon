@@ -69,7 +69,8 @@ _ACTION_FIELDS = (
     "target_element_id",
 )
 # AgentAction fields left out of the comparison: ``actions`` is compared child by child in
-# ``compact_action``; the loop and perception fill in the others, never the model's call.
+# ``compact_action``; the loop fills in ``target_context`` and ``is_input_zone``, and ``selector``
+# is not used by Gemini computer use or the default vision-only path.
 _ACTION_FIELDS_NOT_COMPARED = frozenset({
     "selector", "target_context", "is_input_zone", "actions",
 })

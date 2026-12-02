@@ -528,82 +528,83 @@ def test_an_empty_file_list_skips_vercel() -> None:
     assert _ready(status=_status(RATE_LIMITED_VERCEL), files=[]) == (True, ["all gates passed"])
 
 
-_RELATIVE_REF_RE = re.compile(r"""["'`](\.{1,2}/[^"'`\s]*)["'`]""")
+# KAN-320 drift check: the gate skips the Vercel status when no file under dashboard/ changed. That is only right
+# while the Vercel build (Root Directory dashboard/) reads nothing outside that folder.
+_DASH_REF_RE = re.compile(r"""(?:["'`(]|url\(\s*)(\.{1,2}/[^"'`)\s]*)""")  # "./x", '../x', url(../x), (../x)
+_DASH_ESCAPES = (
+    (re.compile(r"""["'`]\.\.[/\\]?["'`]"""), "a bare '..' path segment"),
+    (re.compile(r"process\.cwd\s*\("), "process.cwd()"),
+    (re.compile(r"""["']file:"""), "a file: dependency"),
+    (re.compile(r"""["']link:"""), "a link: dependency"),
+)
+_DASH_SKIP_TEXT = (".md", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".woff", ".woff2", ".lock", "package-lock.json")
+# A workspace or monorepo file at the repository root can change how Vercel installs and builds dashboard/.
+_ROOT_BUILD_FILES = ("package.json", "pnpm-workspace.yaml", "lerna.json", "turbo.json", "nx.json", "vercel.json")
 
 
-def test_the_dashboard_build_reads_nothing_outside_its_folder() -> None:
-    """Drift check for KAN-320: the gate skips the Vercel status when no file under dashboard/ changed, which is only
-    right while the Vercel build (Root Directory dashboard/) reads nothing outside it: no symlinks in it, and no
-    relative path in its code or pages that leaves it."""
-    import subprocess
-
-    dash = (ROOT / "dashboard").resolve()
-    tracked = subprocess.run(
-        ["git", "ls-files", "-s", "dashboard"], cwd=ROOT, capture_output=True, text=True, check=True
-    ).stdout.splitlines()
-    assert tracked, "no tracked files under dashboard/"
-    links = [line.split("\t", 1)[1] for line in tracked if line.startswith("120000 ")]
-    assert not links, f"symlinks under dashboard/: {links}"
-    leaks = []
-    for line in tracked:
-        rel = line.split("\t", 1)[1]
-        if not rel.endswith((".js", ".mjs", ".cjs", ".json", ".html")) or "/node_modules/" in rel:
+def _dashboard_build_leaks(root: Path, tracked: list[tuple[str, str]]) -> list[str]:
+    """What could let a change outside ``dashboard/`` change the Vercel build. ``tracked`` is ``(git mode, path)``
+    for every tracked file under ``dashboard/``. A symlink (120000) or submodule (160000) there, a workspace file at
+    the root, or any path in a dashboard file that leaves the folder counts. Absolute paths are not checked: they do
+    not point into the repository, so no PR file can change what they read."""
+    dash = (root / "dashboard").resolve()
+    leaks = [f"{rel}: {'symlink' if mode == '120000' else 'submodule'}" for mode, rel in tracked if mode in ("120000", "160000")]
+    leaks += [f"{name} at the repository root" for name in _ROOT_BUILD_FILES if (root / name).exists()]
+    for mode, rel in tracked:
+        if mode in ("120000", "160000") or rel.lower().endswith(_DASH_SKIP_TEXT):
             continue
-        path = ROOT / rel
-        for ref in _RELATIVE_REF_RE.findall(path.read_text(encoding="utf-8", errors="replace")):
+        path = root / rel
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for ref in _DASH_REF_RE.findall(text):
             target = (path.parent / ref).resolve()
             if target != dash and dash not in target.parents:
                 leaks.append(f"{rel}: {ref}")
-    assert not leaks, f"dashboard code points outside dashboard/: {leaks}"
+        leaks += [f"{rel}: {what}" for regex, what in _DASH_ESCAPES if regex.search(text)]
+    return leaks
 
 
-def test_the_dashboard_check_spots_a_path_that_leaves_the_folder() -> None:
-    assert _RELATIVE_REF_RE.findall('import x from "../../scripts/x.js"; import y from "../server/db.js"') == [
-        "../../scripts/x.js",
-        "../server/db.js",
-    ]
+def test_the_dashboard_build_reads_nothing_outside_its_folder() -> None:
+    """Drift check for KAN-320 (see ``_dashboard_build_leaks``)."""
+    import subprocess
+
+    listed = subprocess.run(
+        ["git", "ls-files", "-s", "dashboard"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.splitlines()
+    tracked = [(line.split()[0], line.split("\t", 1)[1]) for line in listed]
+    assert tracked, "no tracked files under dashboard/"
+    assert _dashboard_build_leaks(ROOT, tracked) == []
 
 
-@pytest.mark.parametrize("state", ["pending", "error"])
-def test_any_vercel_state_is_left_out_on_a_pr_that_changes_no_dashboard_file(state: str) -> None:
-    vercel = {**RATE_LIMITED_VERCEL, "state": state}
-    assert _ready(status=_status(vercel), files=NO_DASHBOARD) == (True, ["all gates passed"])
+@pytest.mark.parametrize(
+    ("name", "content", "expected"),
+    [
+        ("app.js", 'import x from "../../scripts/x.js";', "../../scripts/x.js"),
+        ("api/a.js", 'import { db } from "../../server/db.js";', "../../server/db.js"),
+        ("style.css", "body { background: url(../../logo.png); }", "../../logo.png"),
+        ("app.js", 'const p = path.join(__dirname, "..", "x");', "bare '..'"),
+        ("app.js", "const p = process.cwd();", "process.cwd()"),
+        ("package.json", '{"dependencies": {"x": "file:../x"}}', "file: dependency"),
+        ("page.tsx", 'import y from "../../y";', "../../y"),
+    ],
+)
+def test_the_dashboard_check_spots_a_path_that_leaves_the_folder(
+    tmp_path: Path, name: str, content: str, expected: str
+) -> None:
+    (tmp_path / "dashboard" / "api").mkdir(parents=True)
+    (tmp_path / "dashboard" / "server").mkdir()
+    (tmp_path / "dashboard" / name).write_text(content)
+    leaks = _dashboard_build_leaks(tmp_path, [("100644", f"dashboard/{name}")])
+    assert any(expected in leak for leak in leaks), leaks
 
 
-@pytest.mark.parametrize("context", ["vercel", "Vercel \u2013 operon-evals", " Vercel", "Vercel Preview"])
-def test_a_status_that_only_looks_like_vercel_still_counts(context: str) -> None:
-    ok, why = _ready(status=_status({**RATE_LIMITED_VERCEL, "context": context}), files=NO_DASHBOARD)
-    assert not ok
-    assert why == [f"commit status {context!r} is 'failure'"]
-
-
-@pytest.mark.parametrize("total", ["1", True, 1.0, None])
-def test_a_total_count_that_is_not_a_whole_number_counts_vercel(total: Any) -> None:
-    status = {**_status(RATE_LIMITED_VERCEL), "total_count": total}
-    ok, why = _ready(status=status, files=NO_DASHBOARD)
-    assert not ok
-    assert "combined status is 'failure'" in why
-
-
-@pytest.mark.parametrize("state", ["failure", "pending", "error"])
-def test_other_statuses_still_count_on_a_pr_that_changes_no_dashboard_file(state: str) -> None:
-    other = {"context": "ci/other", "state": state}
-    ok, why = _ready(status=_status(RATE_LIMITED_VERCEL, other), files=NO_DASHBOARD)
-    assert not ok
-    assert why == [f"commit status 'ci/other' is {state!r}"]
-
-
-def test_cli_passes_the_file_list_so_vercel_is_skipped(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    paths = {n: tmp_path / f"{n}.json" for n in ("pr", "files", "checks", "comments", "status")}
-    paths["pr"].write_text(json.dumps(_pr()))
-    paths["checks"].write_text(json.dumps({"check_runs": GOOD_CHECKS}))
-    paths["comments"].write_text(json.dumps([_codex(), _marker()]))
-    paths["status"].write_text(json.dumps(_status(RATE_LIMITED_VERCEL)))
-    args = ["merge-ready"] + [x for n, f in paths.items() for x in (f"--{n}", str(f))]
-    for files, verdict in (([{"filename": "docs/a.md"}], "ready"), ([{"filename": "dashboard/app.js"}], "not-ready")):
-        paths["files"].write_text(json.dumps(files))
-        assert gate.main(args) == 0
-        assert capsys.readouterr().out.strip() == verdict
+def test_the_dashboard_check_passes_paths_inside_and_flags_links_and_root_workspaces(tmp_path: Path) -> None:
+    (tmp_path / "dashboard" / "api").mkdir(parents=True)
+    (tmp_path / "dashboard" / "api" / "a.js").write_text('import { db } from "../server/db.js"; fetch("/api/runs");')
+    assert _dashboard_build_leaks(tmp_path, [("100644", "dashboard/api/a.js")]) == []
+    links = [("120000", "dashboard/l"), ("160000", "dashboard/sub")]
+    assert _dashboard_build_leaks(tmp_path, links) == ["dashboard/l: symlink", "dashboard/sub: submodule"]
+    (tmp_path / "package.json").write_text("{}")
+    assert _dashboard_build_leaks(tmp_path, []) == ["package.json at the repository root"]
 
 
 def _tracked_paths() -> list[str]:

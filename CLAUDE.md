@@ -284,7 +284,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
     `src/operon/agent/backends/model_adapter/registry.py`, `src/operon/agent/backends/model_adapter/models.yaml`,
     `src/operon/api/runtime_config.py`, `src/operon/api/runtime/services.py`, `src/operon/clients/**`,
     `src/operon/agent/backends/model_adapter/transports/**`, `src/operon/api/run_usage.py`, the run cost totals; `observer.py` is `risky`, as it only shows the totals
-    `run_usage.py` computes and cannot change them); cloud infrastructure
+    `run_usage.py` computes and cannot change them, and so is `run_outcome.py`, the done label it shows); cloud infrastructure
     (`infra/**`, the Terraform and VM startup script: merging creates nothing, but it sets what the paid machines cost
     and may reach, KAN-279); a package with the same name as any listed `.py` file (`usage/` next to `usage.py`); any
     PR with 3000 or more changed files (the file list may be cut short).

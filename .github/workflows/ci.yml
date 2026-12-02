@@ -272,7 +272,14 @@ jobs:
         run: uv sync --locked --extra dev
 
       - name: Run actionlint (pinned) on every workflow
-        run: uvx --from actionlint-py==1.7.7.23 actionlint
+        # Two known misreadings are ignored, nothing else (tests/ci/test_pr_gate.py pins this list; widening it
+        # needs a merge-check change, which waits for Vickey). 1: the reusable workflows' dry_run and publish_videos
+        # inputs are type: string and callers pass the quoted "true"/"false", which actionlint reads as bool.
+        # 2: osworld-bench.yml offers "" as its intended "empty = Gemini" choice, which GitHub accepts and runs.
+        run: >-
+          uvx --from actionlint-py==1.7.12.25 actionlint
+          -ignore 'input "(dry_run|publish_videos)" is typed as string by reusable workflow .* bool value cannot be assigned'
+          -ignore 'string should not be empty'
 
       - name: Check the non-paid workflows stay non-paid (pr-gate drift tests)
         env:

@@ -2245,7 +2245,14 @@ def test_workflow_lint_is_a_required_check_and_runs_on_every_pr() -> None:
     steps = job["steps"]
     assert steps[0]["with"]["persist-credentials"] is False
     runs = " ".join(str(s.get("run", "")) for s in steps)
-    assert re.search(r"actionlint-py==\d+\.\d+\.\d+\.\d+", runs)
+    assert "uvx --from actionlint-py==1.7.12.25 actionlint" in runs
+    # Exactly these two ignores (KAN-319): widening the list is a change to this test, which waits for Vickey.
+    ignores = re.findall(r"-ignore '([^']*)'", runs)
+    assert ignores == [
+        'input "(dry_run|publish_videos)" is typed as string by reusable workflow .* bool value cannot be assigned',
+        "string should not be empty",
+    ]
+    assert runs.count("-ignore") == 2
     assert "tests/ci/test_pr_gate.py" in runs and '-k "workflow"' in runs
 
 

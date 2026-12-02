@@ -31,6 +31,10 @@ REGION_RADIUS = 40
 # count as changed. A blinking caret in an 80x80 square is well under this.
 CHANGED_THRESHOLD = 0.10
 
+# Longest the extra look may hold a click. It measured about 0.2-0.5 s on the local desktop;
+# a hung guest or page must not hold the click, so a timeout fails open (the action runs).
+PEEK_TIMEOUT_S = 3.0
+
 _POINTER_ACTIONS = frozenset(
     {
         ActionType.CLICK,

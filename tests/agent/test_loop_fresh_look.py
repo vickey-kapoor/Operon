@@ -220,3 +220,87 @@ async def test_a_stop_during_the_fresh_look_keeps_the_action_from_running(tmp_pa
     assert early.status is RunStatus.CANCELLED
     execute.assert_not_awaited()
     assert ctx.executed_action is None
+
+
+async def test_a_stop_during_the_look_writes_no_trace_hint_or_no_progress_update(tmp_path, monkeypatch) -> None:
+    """The spot changed AND the run was stopped meanwhile: nothing is recorded."""
+    from operon.models.common import RunStatus
+
+    loop, ctx, execute, hints = _setup(tmp_path, monkeypatch, flag=True, action=CLICK, peek=None)
+    state = {"stopped": False}
+
+    async def stopped(run_id):
+        return state["stopped"]
+
+    async def peek_changed_then_stop():
+        state["stopped"] = True
+        return _frame(_save(tmp_path / "peek2.png", popup=True))
+
+    loop.executor.peek_frame = peek_changed_then_stop
+    loop._run_cancelled = stopped  # type: ignore[method-assign]
+    loop._cancelled_response = lambda record: SimpleNamespace(status=RunStatus.CANCELLED)  # type: ignore[method-assign]
+    trace = Mock()
+    no_progress = Mock()
+    loop._persist_execution_trace = trace  # type: ignore[method-assign]
+    loop._apply_no_progress_detection = no_progress  # type: ignore[method-assign]
+
+    early = await _run(loop, ctx)
+
+    assert early.status is RunStatus.CANCELLED
+    trace.assert_not_called()
+    no_progress.assert_not_called()
+    hints.assert_not_called()
+    execute.assert_not_awaited()
+    assert ctx.fresh_look_stale is None
+
+
+async def test_flag_on_the_gate_stage_leaves_a_stored_approval_alone(tmp_path, monkeypatch) -> None:
+    wait = AgentAction(action_type=ActionType.WAIT_FOR_USER, text="help")
+    loop, ctx, _, _ = _setup(tmp_path, monkeypatch, flag=True, action=wait, peek=None)
+    stored = (loop._gate_fingerprint(CLICK), frozenset({"trust"}))
+    loop._approved_gate_actions["r1"] = stored
+    loop._pause_for_user = AsyncMock(return_value="paused")  # type: ignore[method-assign]
+    ctx.perception = ctx.perception_debug = ctx.policy_debug = ctx.before_artifact_path = None
+
+    await loop._gate_stage(ctx)
+
+    assert loop._approved_gate_actions["r1"] == stored
+
+
+async def test_a_skipped_click_keeps_the_dialog_approval(tmp_path, monkeypatch) -> None:
+    loop, ctx, execute, _ = _setup(tmp_path, monkeypatch, flag=True, action=CLICK, peek=None)
+    loop._dialog_approved["r1"] = ("accept", "Delete?")  # type: ignore[assignment]
+    loop._drop_stale_dialog = lambda ctx: None  # type: ignore[method-assign]
+    loop._set_dialog_policy = lambda ctx: None  # type: ignore[method-assign]
+    loop._disarm_dialog_accept = Mock()  # type: ignore[method-assign]
+    loop._execute_attempt = AsyncMock()  # type: ignore[method-assign]
+    for name in ("_absorb_dialog_message", "_note_cancelled_dialog", "_pass_on_change_note"):
+        setattr(loop, name, lambda ctx: None)
+    loop._verify_attempt = AsyncMock()  # type: ignore[method-assign]
+    loop._check_done_claim = AsyncMock()  # type: ignore[method-assign]
+    loop._check_expected_change = lambda ctx: None  # type: ignore[method-assign]
+
+    ctx.fresh_look_stale = ExecutedAction(action=CLICK, success=False, detail="screen_changed: x")
+    await loop._execute_and_verify_stage(ctx)
+    assert loop._dialog_approved["r1"] == ("accept", "Delete?")
+    loop._disarm_dialog_accept.assert_called_with("r1")
+
+    ctx.fresh_look_stale = None  # a click that ran uses the approval up
+    await loop._execute_and_verify_stage(ctx)
+    assert "r1" not in loop._dialog_approved
+
+
+async def test_a_hung_peek_times_out_counted_and_the_action_runs(tmp_path, monkeypatch) -> None:
+    import asyncio
+
+    monkeypatch.setattr("operon.agent.loop.PEEK_TIMEOUT_S", 0.05)
+
+    async def hang():
+        await asyncio.sleep(3600)
+
+    loop, ctx, execute, _ = _setup(tmp_path, monkeypatch, flag=True, action=CLICK, peek=hang)
+    # Margin: 30 s is hundreds of times the 0.05 s limit and far inside the 3600 s hang.
+    await asyncio.wait_for(_run(loop, ctx), 30)
+    execute.assert_awaited_once()
+    assert ctx.executed_action.success
+    assert loop._recovered_errors["r1"] == {"fresh_look": 1}

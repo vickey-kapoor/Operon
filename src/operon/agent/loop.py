@@ -45,6 +45,7 @@ from operon.agent.perception.expect_check import (
 )
 from operon.agent.perception.fresh_look import (
     CHANGED_THRESHOLD,
+    PEEK_TIMEOUT_S,
     pointer_point,
     spot_changed,
 )
@@ -1294,9 +1295,9 @@ class AgentLoop:
         # Human-in-the-loop, coordinate thrash and pre-execution gates: a blocked
         # action never runs; the run pauses for a human instead.
         # The gate stage uses a person's approval up, so later checks read this copy.
-        # Read only with OPERON_FRESH_LOOK on: reading drops a stored approval whose action changed.
+        # Read only with OPERON_FRESH_LOOK on, and without dropping: the gate pause decision does that.
         if get_settings().fresh_look:
-            ctx.approved_gates = self._approved_gates(ctx.run_id, ctx.decision.action)
+            ctx.approved_gates = self._approved_gates(ctx.run_id, ctx.decision.action, drop=False)
         pause_decision = await self._gate_pause_decision(ctx.record, ctx.state, ctx.decision, frame=ctx.frame)
         if pause_decision is None:
             # Reading the click text (KAN-163) waits on OCR: a stop that came in
@@ -1306,10 +1307,12 @@ class AgentLoop:
                 return self._cancelled_response(ctx.record)
             # The fresh look (KAN-207) takes a screenshot, so a stop that came in meanwhile
             # must keep the action from running too.
-            ctx.fresh_look_stale = await self._fresh_look_stale(ctx)
+            stale = await self._fresh_look_stale(ctx)
             if ctx.fresh_look_ran and await self._run_cancelled(ctx.run_id):
                 _trace("  3 POLICY -> CANCELLED", "run was stopped during the fresh look")
                 return self._cancelled_response(ctx.record)
+            # Only now, with the run still going: write the trace and tell the model.
+            ctx.fresh_look_stale = self._finish_fresh_look_skip(ctx, stale) if stale is not None else None
             return None
         self._disarm_dialog_accept(ctx.run_id)  # a gate pause never leaves an accept armed
         return await self._pause_for_user(
@@ -1334,8 +1337,10 @@ class AgentLoop:
         try:
             await self._execute_attempt(ctx)
         finally:
-            # A person's yes covers the one action it was given for, whatever happened to it.
-            self._dialog_approved.pop(ctx.run_id, None)
+            # A person's yes covers the one action it was given for, whatever happened to it,
+            # except an action the fresh look skipped: that click never ran.
+            if ctx.fresh_look_stale is None:
+                self._dialog_approved.pop(ctx.run_id, None)
             self._disarm_dialog_accept(ctx.run_id)
         self._absorb_dialog_message(ctx)
         self._note_cancelled_dialog(ctx)
@@ -1391,7 +1396,7 @@ class AgentLoop:
         fresh = None
         ctx.fresh_look_ran = True
         try:
-            fresh = await peek()
+            fresh = await asyncio.wait_for(peek(), PEEK_TIMEOUT_S)  # a timeout fails open below
             if fresh is None:
                 return None
             left = int(getattr(ctx.frame, "monitor_left", 0) or 0)
@@ -1417,12 +1422,23 @@ class AgentLoop:
         px, py = point
         name = action.action_type.value
         logger.info("fresh look: spot (%s, %s) changed (%.0f%%); %s not run", px, py, changed * 100, name)
-        executed = ExecutedAction(
+        return ExecutedAction(
             action=action,
             success=False,
             detail=f"screen_changed: the screen at ({px}, {py}) changed while the model was deciding; nothing was clicked",
             failure_category=FailureCategory.STALE_TARGET_BEFORE_ACTION,
         )
+
+    def _finish_fresh_look_skip(self, ctx: StepContext, executed: ExecutedAction) -> ExecutedAction:
+        """Record a skipped action: no-progress count, execution trace and the hint for the model.
+
+        Called once the run is known not to be stopped, so a stop leaves nothing written.
+        """
+        action = ctx.decision.action
+        point = pointer_point(action)
+        assert point is not None  # a skip only follows a pointer point
+        px, py = point
+        name = action.action_type.value
         executed = self._apply_no_progress_detection(ctx.state, executed)
         executed = self._persist_execution_trace(ctx.run_id, ctx.step_index, executed)
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)
@@ -2311,13 +2327,17 @@ class AgentLoop:
         self._approved_gate_actions.pop(run_id, None)  # approval used: the action runs now
         return None
 
-    def _approved_gates(self, run_id: str, action: AgentAction) -> frozenset[str]:
-        """Gates a human already approved for this exact action (see resume_run)."""
+    def _approved_gates(self, run_id: str, action: AgentAction, *, drop: bool = True) -> frozenset[str]:
+        """Gates a human already approved for this exact action (see resume_run).
+
+        ``drop=False`` reads without deleting an approval stored for another action.
+        """
         prior = self._approved_gate_actions.get(run_id)
         if prior is None:
             return frozenset()
         if prior[0] != self._gate_fingerprint(action):
-            del self._approved_gate_actions[run_id]  # the policy moved on
+            if drop:
+                del self._approved_gate_actions[run_id]  # the policy moved on
             return frozenset()
         return prior[1]
 

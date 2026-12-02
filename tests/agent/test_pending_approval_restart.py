@@ -212,7 +212,8 @@ async def test_a_takeover_forgets_the_old_question_across_a_restart(
     loop, _, _ = _restart(monkeypatch, tmp_path)
     await loop.take_over(run_id)
     await bg_writer.flush()
-    assert _on_disk(tmp_path, run_id).pending_approval.reason is None
+    saved = _on_disk(tmp_path, run_id)
+    assert saved.pending_approval.reason is None and saved.hitl_message is None
 
     monkeypatch.setenv("OPERON_CHECKPOINTS", "on")
     assert mark_interrupted_runs(tmp_path) == [run_id]

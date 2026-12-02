@@ -698,6 +698,7 @@ class AgentLoop:
             # (KAN-236).
             if record.pending_approval is not None:
                 record.pending_approval = PendingApproval(start_url=record.pending_approval.start_url)
+            record.hitl_message = None  # the same cancelled question, as the status API shows it
             await self.run_store.save_state(record)
         self._set_person_driving(run_id, True)
         return record

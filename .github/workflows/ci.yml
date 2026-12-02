@@ -272,7 +272,7 @@ jobs:
         run: uv sync --locked --extra dev
 
       - name: Run actionlint (pinned) on every workflow
-        # Two known misreadings are ignored, per file, in .github/actionlint.yaml (read automatically); nothing else.
+        # Two kinds of known actionlint misreading are ignored, per file, in .github/actionlint.yaml (read automatically); nothing else.
         # tests/ci/test_pr_gate.py pins that file; widening it needs a merge-check change, which waits for Vickey.
         run: uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1 actionlint -shellcheck shellcheck
 

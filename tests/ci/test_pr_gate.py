@@ -2241,14 +2241,96 @@ _FREE_WORKFLOW_SECRETS = {
 }
 
 
+# Comment lines that say "secrets" without using the context: the only harmless spellings today.
+_HARMLESS_SECRETS_LINES = {"# Both secrets are optional: without them the results are imported on their own."}
+
+
+def _secrets_uses(text: str) -> tuple[set[str], list[str]]:
+    """Every `secrets` word in the text: the names read as `secrets.NAME`, and each other spelling as its line."""
+    names: set[str] = set()
+    other: list[str] = []
+    for line in text.splitlines():
+        for m in re.finditer(r"\bsecrets\b", line):
+            named = re.match(r"\.([A-Za-z0-9_]+)", line[m.end() :])
+            if named:
+                names.add(named.group(1))
+            elif line.strip() not in _HARMLESS_SECRETS_LINES:
+                other.append(line.strip())
+    return names, other
+
+
 def _secrets_in(text: str) -> set[str]:
-    return set(re.findall(r"secrets\.([A-Za-z0-9_]+)", text))
+    return _secrets_uses(text)[0]
+
+
+def _job_environments(text: str) -> list[str]:
+    """Jobs with an `environment` key in the parsed YAML (catches the complex-key spelling `? environment`)."""
+    doc = yaml.safe_load(text)
+    return [name for name, job in (doc.get("jobs") or {}).items() if isinstance(job, dict) and "environment" in job]
 
 
 @pytest.mark.parametrize("path", gate.WORKFLOWS_FREE)
 def test_drift_a_free_workflow_reads_only_the_secrets_it_reads_today(path: str) -> None:
     assert path in _FREE_WORKFLOW_SECRETS
-    assert _secrets_in((ROOT / path).read_text(encoding="utf-8")) == _FREE_WORKFLOW_SECRETS[path]
+    text = (ROOT / path).read_text(encoding="utf-8")
+    assert _secrets_uses(text) == (_FREE_WORKFLOW_SECRETS[path], []), path
+    assert _job_environments(text) == [], path
+
+
+# Drift check: the top-level permissions and the trigger set each free workflow has today. Deleting the block (which
+# would default the token wide) or adding a trigger such as pull_request_target or workflow_run changes this.
+_MISSING = "<missing>"
+_FREE_WORKFLOW_PERMISSIONS: dict[str, object] = {
+    ".github/workflows/ci.yml": {"contents": "read"},
+    ".github/workflows/security.yml": {"contents": "read"},
+    ".github/workflows/red-test.yml": {"contents": "read"},
+    ".github/workflows/fork-pr-guard.yml": {},
+    ".github/workflows/dashboard-data.yml": {"contents": "read", "actions": "read", "pull-requests": "write"},
+}
+_FREE_WORKFLOW_TRIGGERS = {
+    ".github/workflows/ci.yml": {"push", "pull_request", "schedule", "workflow_dispatch"},
+    ".github/workflows/security.yml": {"push", "pull_request", "schedule", "workflow_dispatch"},
+    ".github/workflows/red-test.yml": {"pull_request"},
+    ".github/workflows/fork-pr-guard.yml": {"pull_request_target"},
+    ".github/workflows/dashboard-data.yml": {"workflow_run", "workflow_dispatch"},
+}
+
+
+def _permissions_of(text: str) -> object:
+    return yaml.safe_load(text).get("permissions", _MISSING)
+
+
+def _triggers_of(text: str) -> set[str]:
+    doc = yaml.safe_load(text)
+    on = doc[True] if True in doc else doc.get("on")  # PyYAML reads the key `on` as True
+    if isinstance(on, (dict, list)):
+        return {str(k) for k in on}
+    return {str(on)}
+
+
+@pytest.mark.parametrize("path", gate.WORKFLOWS_FREE)
+def test_drift_a_free_workflow_keeps_its_permissions_and_triggers(path: str) -> None:
+    text = (ROOT / path).read_text(encoding="utf-8")
+    assert _permissions_of(text) == _FREE_WORKFLOW_PERMISSIONS[path], path
+    assert _triggers_of(text) == _FREE_WORKFLOW_TRIGGERS[path], path
+
+
+def test_the_secrets_environment_permissions_and_trigger_checks_fire_on_synthetic_yaml() -> None:
+    for spelling in (
+        "a: ${{ secrets['GEMINI_API_KEY'] }}",
+        "a: ${{ toJSON(secrets) }}",
+        "    secrets: inherit",
+        "# a comment naming secrets",
+    ):
+        assert _secrets_uses(spelling)[1], spelling
+    assert _secrets_uses("a: ${{ secrets.X }}") == ({"X"}, [])
+    assert _job_environments("jobs:\n  j:\n    ? environment\n    : paid-runs\n    steps: []\n") == ["j"]
+    assert _job_environments("jobs:\n  j:\n    steps: []\n") == []
+    assert _permissions_of("on: push\njobs: {}\n") == _MISSING
+    assert _permissions_of("permissions: {}\njobs: {}\n") == {}
+    assert _triggers_of("on:\n  push:\n  workflow_run:\n    types: [completed]\njobs: {}\n") == {"push", "workflow_run"}
+    assert _triggers_of("on: [push, pull_request_target]\njobs: {}\n") == {"push", "pull_request_target"}
+    assert _triggers_of("on: push\njobs: {}\n") == {"push"}
 
 
 @pytest.mark.parametrize(

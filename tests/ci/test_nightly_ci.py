@@ -45,7 +45,8 @@ def _report_runs(event: str, ref: str = "refs/heads/main", cancelled: bool = Fal
         .replace("github.event_name", "EVENT")
         .replace("github.ref", "REF")
     )
-    assert re.fullmatch(r"[\sA-Za-z_()'=/.-]+", expr), expr
+    # Fails closed: anything else (!=, contains(), github.ref_name, ...) needs this helper extended first.
+    assert re.fullmatch(r"[\sA-Za-z_()'=/.-]+", expr), f"if: uses something _report_runs does not model: {expr}"
     return bool(eval(expr, {"__builtins__": {}}, {"EVENT": event, "REF": ref, "CANCELLED": cancelled}))
 
 

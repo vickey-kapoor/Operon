@@ -348,21 +348,20 @@ jobs:
 
   nightly-report:
     # KAN-228: opens (or comments on) one issue when a job failed on main, closes it when all pass.
-    # KAN-304: every run on main reports, not only the nightly: the run the PR gate starts after a merge
-    # (workflow_dispatch, KAN-283) and a push to main too, so a red main is seen right after the merge.
-    # !cancelled(): a run cancelled by a newer one on main reports nothing (a job ended by its own timeout
-    # has a result other than success, so it counts as failed). Only a run on main's current head reports, so
-    # an older run finishing late cannot close or open the issue for a newer commit; every move of main starts
-    # a newer run that reports instead.
-    # Two runs on the same head (say the post-merge run and the nightly) are in different groups, so a flaky
-    # test can open the issue in one and close it in the other: the issue keeps both runs' links. A commit
-    # pushed with [skip ci], or a newest run cancelled by hand, starts no run that reports; the story pickup's
-    # main check still sees that main's newest run is not on its head and starts a fresh one; the same holds
-    # if the gate's "Start tests on main" job fails to start the post-merge run, until the nightly or the pickup.
-    # cancelled() is true only when the whole workflow run was cancelled (GitHub docs: "Returns true if the
-    # workflow was cancelled"), not when a needed job ends on its timeout-minutes.
-    # One report at a time per commit, so two runs on the same head cannot both find no issue and open two.
-    # Grouped by commit, a waiting report can only be replaced by another run's report on the same commit.
+    # KAN-304: every run on main reports, not only the nightly: the gate's post-merge run (workflow_dispatch,
+    # KAN-283) and a push to main too, so a red main is seen right after the merge.
+    # - !cancelled() is true unless the whole run was cancelled (GitHub docs: "Returns true if the workflow was
+    #   cancelled"), so a run cancelled by a newer one reports nothing, while a job ended by its own timeout
+    #   has a result other than success and counts as failed.
+    # - Only a run on main's current head reports, so a late run on an older commit cannot open or close the
+    #   issue for a newer one; every move of main starts a newer run that reports instead.
+    # - One report at a time per commit, so two runs on one head cannot both find no issue and open two. A
+    #   waiting report can only be replaced by a newer report on the same commit; the latest run on a head wins,
+    #   so with three runs on one commit a red middle one can go unreported if the last is green.
+    # - Runs on one head in different groups (post-merge and nightly) can open and close the issue in turn on a
+    #   flaky test; the issue keeps both links.
+    # - No run reports for a head after a [skip ci] push, a newest run cancelled by hand, or a failed "Start
+    #   tests on main" job; the nightly or the story pickup's main check (which starts a fresh run) covers it.
     name: Nightly report
     needs: [test, test-windows, desktop, lint, terraform, typecheck, browser-e2e, evals]
     if: >-

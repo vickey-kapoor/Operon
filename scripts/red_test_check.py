@@ -82,6 +82,40 @@ def _outcomes(xml_path: Path) -> tuple[int, int] | None:
     return passed, failed
 
 
+Case = tuple[str, str, str]  # (test name, failed|error|passed|skipped, one-line reason)
+REASON_CHARS = 200
+
+
+def _cases(xml_path: Path) -> list[Case] | None:
+    """Every test case of a pytest junit file with its result, or None if the file is missing or unreadable (KAN-317)."""
+    try:
+        root = ET.parse(xml_path).getroot()
+    except (OSError, ET.ParseError):
+        return None
+    cases: list[Case] = []
+    for tc in root.iter("testcase"):
+        name = "::".join(p for p in (tc.get("classname", ""), tc.get("name", "")) if p)
+        status, reason = "passed", ""
+        for tag, label in (("failure", "failed"), ("error", "error"), ("skipped", "skipped")):
+            el = tc.find(tag)
+            if el is not None:
+                status = label
+                if label != "skipped":
+                    lines = (el.get("message") or "").strip().splitlines()
+                    reason = lines[0].strip()[:REASON_CHARS] if lines else ""
+                break
+        cases.append((name, status, reason))
+    return cases
+
+
+def _format_cases(module: str, cases: list[Case] | None) -> str | None:
+    """A report block listing each test of a module with its result on the base, or None without a junit file."""
+    if cases is None:
+        return None
+    rows = [f"  {status}: {name}" + (f" - {reason}" if reason else "") for name, status, reason in cases]
+    return f"tests of {module} on base:\n" + ("\n".join(rows) if rows else "  (no test cases in the junit file)")
+
+
 CONFTEST_IMPORT = re.compile(r"while loading conftest[\s\S]*?(ImportError|ModuleNotFoundError|AttributeError)")
 
 
@@ -102,7 +136,7 @@ def classify(code: int | None, output: str, counts: tuple[int, int] | None) -> s
     return "other"
 
 
-def run_on_base(repo: Path, base: str, head: str, tests: list[str], test_modules: list[str]) -> list[tuple[str, int | None, str, tuple[int, int] | None]]:
+def run_on_base(repo: Path, base: str, head: str, tests: list[str], test_modules: list[str]) -> list[tuple[str, int | None, str, tuple[int, int] | None, list[Case] | None]]:
     """Run each changed test module on the base code. Returns (module, exit code or None on timeout, output, (passed, failed))."""
     results: list[tuple[str, int | None, str, tuple[int, int] | None]] = []
     with tempfile.TemporaryDirectory(prefix="red-test-", ignore_cleanup_errors=True) as tmp:
@@ -123,9 +157,9 @@ def run_on_base(repo: Path, base: str, head: str, tests: list[str], test_modules
                     proc = subprocess.run(cmd, cwd=wt, env=env, capture_output=True, text=True, timeout=TIMEOUT_S)
                 except subprocess.TimeoutExpired as exc:
                     out = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout or b"").decode("utf-8", "replace")
-                    results.append((module, None, out, None))
+                    results.append((module, None, out, None, None))
                     continue
-                results.append((module, proc.returncode, proc.stdout + proc.stderr, _outcomes(xml_path)))
+                results.append((module, proc.returncode, proc.stdout + proc.stderr, _outcomes(xml_path), _cases(xml_path)))
         finally:
             subprocess.run(["git", "worktree", "remove", "--force", str(wt)], cwd=repo, capture_output=True)
     return results
@@ -171,7 +205,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     results = run_on_base(repo, a.base, a.head, tests, test_modules)
-    kinds = [(m, c, o, classify(c, o, n)) for m, c, o, n in results]
+    kinds = [(m, c, o, classify(c, o, n)) for m, c, o, n, _ in results]
+    case_blocks = [b for m, _, _, _, cs in results if (b := _format_cases(m, cs))]
     red = [m for m, _, _, k in kinds if k == "red"]
     notrun = [m for m, _, _, k in kinds if k == "notrun"]
     other = [(m, c, o) for m, c, o, k in kinds if k in ("passed", "other")]
@@ -186,11 +221,11 @@ def main(argv: list[str] | None = None) -> int:
     if notrun:
         lines.append("not run on base (nothing collected, or every test skipped): " + ", ".join(notrun))
     if not red and not other:
-        _report("skipped", ["no changed test module ran on the base (nothing collected, or every test skipped)", *lines])
+        _report("skipped", ["no changed test module ran on the base (nothing collected, or every test skipped)", *lines, *case_blocks])
         return 0
     if red:
         first = next(o for m, _, o, k in kinds if k == "red")
-        _report("pass", ["at least one changed test fails without the fix, good", *lines, f"base pytest output of {red[0]} (tail):\n{_tail(first)}"])
+        _report("pass", ["at least one changed test fails without the fix, good", *lines, *case_blocks, f"base pytest output of {red[0]} (tail):\n{_tail(first)}"])
         return 0
     errors = [f"{m}: {_describe(c)}" for m, c, _ in other if c != 0]
     detail = [f"base pytest output of {m} (tail):\n{_tail(o)}" for m, _, o in other]
@@ -200,6 +235,7 @@ def main(argv: list[str] | None = None) -> int:
             "no changed test fails without the fix, so they don't prove it",
             *lines,
             *errors,
+            *case_blocks,
             "make a test that fails without the fix; for a refactor that keeps behaviour the same, or when the "
             "changed tests pass on base by design (e.g. a new guard in tests/test_invariants.py), add label "
             "`no-red-test`, say why in the PR body, and re-run this job",

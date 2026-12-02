@@ -256,8 +256,6 @@ def _plain_snippet(action: AgentAction) -> str | None:
         return f"pyautogui.rightClick({pos})"
     if t is ActionType.HOVER:
         return f"pyautogui.moveTo({pos})"
-    if t is ActionType.TYPE:
-        return "\n".join(_type_snippets(action))
     if t is ActionType.PRESS_KEY:
         return f"pyautogui.press({_key(action.key or '')!r})"
     if t is ActionType.HOTKEY:
@@ -521,7 +519,7 @@ class OSWorldExecutor:
                     # `action`, not `to_type`: the check never sees a secret's value.
                     reason = await check(action)
                     if reason is not None:
-                        return _failed(action, redact(f"Stopped {_typed_phrase(typed, total)}: {reason}",
+                        return _failed(action, redact(f"Stopped {_typed_phrase(typed, total, bool(secret_values))}: {reason}",
                                                       secret_values)), True
                 script = "import pyautogui; pyautogui.FAILSAFE = False\n" + snippet
                 try:
@@ -529,11 +527,12 @@ class OSWorldExecutor:
                 except httpx.HTTPError as exc:
                     if index == 0:
                         raise
-                    return _failed(action, redact(f"OSWorld VM unreachable {_typed_phrase(typed, total)}: {exc}",
+                    return _failed(action, redact(f"OSWorld VM unreachable {_typed_phrase(typed, total, bool(secret_values))}: {exc}",
                                                   secret_values)), True
                 if reply.get("status") == "error" or reply.get("returncode", 0) not in (0, None):
-                    so_far = f" {_typed_phrase(typed, total)}" if index else ""
-                    return _failed(action, redact(f"VM refused {t.value}{so_far}: {json.dumps(reply)[:300]}",
+                    so_far = f" {_typed_phrase(typed, total, bool(secret_values))}" if index else ""
+                    shown = json.dumps(redact(reply, secret_values))[:300]
+                    return _failed(action, redact(f"VM refused {t.value}{so_far}: {shown}",
                                                   secret_values)), index > 0
                 if pieces:
                     typed += len(pieces[index])
@@ -602,8 +601,11 @@ class OSWorldExecutor:
             self._client = None
 
 
-def _typed_phrase(typed: int, total: int) -> str:
-    """How far a multi-command TYPE got: a piece that failed may have typed part of itself."""
+def _typed_phrase(typed: int, total: int, secret: bool = False) -> str:
+    """How far a multi-command TYPE got: a piece that failed may have typed part of itself.
+    With a secret in the text no counts are given: they would reveal the secret's length."""
+    if secret:
+        return "after typing part of the text"
     return f"after typing at least {typed} of {total} characters"
 
 

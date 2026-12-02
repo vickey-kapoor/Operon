@@ -700,6 +700,83 @@ def test_kan_301_the_executor_never_splits_a_secret_and_a_failing_piece_names_no
     assert not any(secret[:n] in result.detail for n in (6, 20, len(secret)))
 
 
+def _secret_executor(tmp_path, monkeypatch, secret, handler):
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("OPERON_SECRETS", "on")
+    vault.set_secret("pw", secret)
+    return OSWorldExecutor("http://127.0.0.1:5000", artifact_dir=tmp_path,
+                           transport=httpx.MockTransport(handler), post_action_wait_s=0)
+
+
+def test_kan_301_a_refusal_echoing_the_script_shows_no_part_of_a_secret_at_the_cut(tmp_path, monkeypatch):
+    secret = "Zq9" + "w" * 80 + "TAIL"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        script = json.loads(request.content)["command"][2]
+        return httpx.Response(200, json={"status": "error", "returncode": 1, "error": script})
+
+    executor = _secret_executor(tmp_path, monkeypatch, secret, handler)
+    result = asyncio.run(executor.execute(
+        AgentAction(action_type=ActionType.TYPE, text="a" * 150 + "{{secret:pw}}")))
+    assert not result.success and "VM refused" in result.detail
+    assert "Zq9w" not in result.detail and "wwTAIL" not in result.detail and "TAIL" not in result.detail
+
+
+def test_kan_301_a_secret_with_quote_and_backslash_is_masked_in_a_refusal(tmp_path, monkeypatch):
+    secret = 'pa"ss\\word-9'
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        return httpx.Response(200, json={"status": "error", "returncode": 1, "error": "bad: " + secret,
+                                         "more": ["x " + secret]})
+
+    executor = _secret_executor(tmp_path, monkeypatch, secret, handler)
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.TYPE, text="{{secret:pw}}")))
+    assert not result.success and "VM refused" in result.detail
+    assert "word-9" not in result.detail and 'pa"ss' not in result.detail and "pa\\\"ss" not in result.detail
+
+
+def test_kan_301_with_a_secret_the_progress_phrase_has_no_counts(tmp_path, monkeypatch):
+    secret = "k" * 30
+    head = len(type_pieces("a" * 5000)[0])
+    posts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        posts.append(1)
+        if len(posts) == 2:
+            return httpx.Response(200, json={"status": "error", "returncode": 1})
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    executor = _secret_executor(tmp_path, monkeypatch, secret, handler)
+    result = asyncio.run(executor.execute(AgentAction(
+        action_type=ActionType.TYPE, text="a" * (head + 100) + "{{secret:pw}}" + "b" * 3000)))
+    assert not result.success and len(posts) == 2
+    assert "after typing part of the text" in result.detail and "characters" not in result.detail
+
+
+def test_kan_301_type_has_no_single_script_snippet():
+    from operon.environments.osworld import _plain_snippet
+
+    assert _plain_snippet(AgentAction(action_type=ActionType.TYPE, text="hi")) is None
+
+
+def test_kan_301_a_cut_inside_a_secret_moves_back_to_where_the_secret_starts():
+    secret = "S3cr3t-" + "k" * 40
+    head = len(type_pieces("a" * 5000)[0])
+    prefix = "a" * (head - 20)
+    text = prefix + secret + "b" * 3000
+    assert len(type_pieces(text)[0]) > len(prefix)  # without keep_whole the cut falls inside the secret
+    pieces = type_pieces(text, (secret,))
+    assert pieces[0] == prefix and pieces[1].startswith(secret)
+
+
 def test_kan_301_a_stop_between_pieces_ends_the_typing(tmp_path):
     posts, asked = [], []
 

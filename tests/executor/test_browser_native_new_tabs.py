@@ -994,16 +994,16 @@ def _session_with_page_events(executor, page, late, delay):
 
 
 async def test_a_late_page_that_came_inside_the_watch_counts_however_late_the_run_looks(executor, not_mac, monkeypatch):
-    """The page comes 0.5 s after the click (0.45 s after the 0.05 s wait), the model thinks past the
-    1.5 s watch, and the next action looks at 2.5 s: about 1 s of margin on every side, many times
-    the ~30 ms a new page takes here (Fable 5.2)."""
+    """The page comes 1.0 s after the click, the model thinks past the 2.0 s watch, and the next
+    action looks at 3.0 s. The click returns about 0.07 s after it is made here, so every step has
+    about 1 s of margin, many times the measured sample (Fable 5.2)."""
     monkeypatch.setattr(browser_native, "_NEW_PAGE_WAIT_S", 0.05)
-    monkeypatch.setattr(browser_native, "_LATE_PAGE_WATCH_S", 1.5)
+    monkeypatch.setattr(browser_native, "_LATE_PAGE_WATCH_S", 2.0)
     page, late = _page("page"), _page("late")
-    session = _session_with_page_events(executor, page, late, delay=0.5)
+    session = _session_with_page_events(executor, page, late, delay=1.0)
     await executor.execute(_click("shift"))
     assert executor.pop_change_note() is None  # not there yet: the loop's check right after the click
-    await asyncio.sleep(2.5)
+    await asyncio.sleep(3.0)
 
     page.mouse.click = AsyncMock()
     await executor.execute(_click())
@@ -1023,3 +1023,23 @@ async def test_a_page_that_came_after_the_watch_is_not_claimed_even_with_its_arr
 
     assert executor.pop_change_note() is None
     assert late not in executor._background_pages
+
+
+async def test_the_late_page_watch_never_credits_the_click_with_another_pages_popup(executor, not_mac, monkeypatch):
+    """The run followed popup B from page A, shift-clicked in B (nothing opened), and A's script then
+    opened a window: that window is A's, not the click's, so no note claims it (Fable 5.2)."""
+    monkeypatch.setattr(browser_native, "_NEW_PAGE_WAIT_S", 0.05)
+    a, b, theirs = _page("a"), _page("b"), _page("theirs")
+    session = _session(executor, a)
+    session.context.pages.append(b)
+    executor._attach_page_listeners(b, RUN)
+    session.page = b
+    b.mouse = SimpleNamespace(click=AsyncMock(), move=AsyncMock())
+    await executor.execute(_click("shift"))
+    assert session.late_watch is not None
+
+    session.context.pages.append(theirs)
+    a.handlers["popup"](theirs)  # A's script opens a window, with a popup event from A
+
+    assert executor.pop_change_note() is None
+    assert session.page is b

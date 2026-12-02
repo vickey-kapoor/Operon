@@ -177,8 +177,9 @@ class _BrowserSession:
     # The person acted (input or takeover) while this click was being handled, so a new page may be theirs.
     click_person_acted: bool = False
     # A held-key click that opened nothing within the page wait: (pages before it, its held-key phrase,
-    # until when a late page still counts as its own). Checked at the next note and the next action.
-    late_watch: tuple[list[Any], str, float] | None = None
+    # until when a late page still counts as its own, the clicked page). Checked at the next note and
+    # the next action.
+    late_watch: tuple[list[Any], str, float, Any] | None = None
     # The context's page event is wired to record when each new page arrived (for the late-page watch).
     arrivals_wired: bool = False
 
@@ -226,6 +227,9 @@ class NativeBrowserExecutor(Executor):
         # When each page a watched context opened arrived, so a late page counts by when it came,
         # not by when the run next looked (a model turn can outlast the watch).
         self._page_arrivals: weakref.WeakKeyDictionary[Any, float] = weakref.WeakKeyDictionary()
+        # The page whose popup event announced each popup, so the late-page watch never credits a
+        # held-key click with a popup another page opened.
+        self._popup_openers: weakref.WeakKeyDictionary[Any, Any] = weakref.WeakKeyDictionary()
         self._current_run_id: str | None = None
         # What the last context_reset/session_reset pressed, clicked or skipped (for the run trace).
         self.last_reset_actions: list[str] = []
@@ -870,6 +874,7 @@ class NativeBrowserExecutor(Executor):
                 session.late_watch = (
                     list(pages_before), holding_phrase(action.modifiers),
                     (clicked_at if clicked_at is not None else time.monotonic()) + _LATE_PAGE_WATCH_S,
+                    clicked_page,
                 )
             return None
         if background and any(p is session.page for p in fresh):
@@ -1099,7 +1104,7 @@ class NativeBrowserExecutor(Executor):
         def _arrived(page: Any) -> None:
             try:
                 arrivals[page] = time.monotonic()
-            except TypeError:  # a page that cannot be weakly referenced: counted from when it is seen
+            except TypeError:  # a page that cannot be weakly referenced is not recorded (see _weak_get)
                 pass
 
         try:
@@ -1108,18 +1113,27 @@ class NativeBrowserExecutor(Executor):
             return
         session.arrivals_wired = True
 
+    @staticmethod
+    def _weak_get(table: weakref.WeakKeyDictionary[Any, Any], page: Any, default: Any) -> Any:
+        """``table.get(page, default)``, with ``default`` for a page that cannot be weakly referenced."""
+        try:
+            return table.get(page, default)
+        except TypeError:
+            return default
+
     def _collect_late_pages(self, run_id: str, *, final: bool = False) -> None:
         """A held-key click's page that came after its wait (no popup event moved the run onto it) is
         a background tab: mark it so, wire it, and queue a note. A page counts if it arrived before the
         watch's deadline, however late the run looks (a model turn can outlast the watch); a page whose
         arrival was not recorded counts from when it is seen. The watch ends once it finds a page, at
         its deadline, when the person acts, or at the next action (``final``); a check that finds
-        nothing before then keeps it (the loop asks for notes right after the click returns)."""
+        nothing before then keeps it (the loop asks for notes right after the click returns). A popup
+        another page announced is never the click's, so it is left as it is."""
         session = self._sessions.get(run_id)
         watch = getattr(session, "late_watch", None) if session is not None else None
         if session is None or watch is None:
             return
-        pages_before, held, until = watch
+        pages_before, held, until, clicked_page = watch
         if getattr(session, "click_person_acted", False):
             session.late_watch = None
             return
@@ -1128,7 +1142,8 @@ class NativeBrowserExecutor(Executor):
             p for p in session.context.pages  # type: ignore[attr-defined]
             if not any(p is q for q in pages_before) and not self._page_closed(p)
             and p is not session.page and p not in self._background_pages
-            and self._page_arrivals.get(p, now) <= until
+            and self._weak_get(self._page_arrivals, p, now) <= until
+            and self._weak_get(self._popup_openers, p, clicked_page) is clicked_page
         ]
         if not late:
             if final or now > until:
@@ -1557,6 +1572,10 @@ class NativeBrowserExecutor(Executor):
             if page in self._background_pages and (session is None or session.page is not page):
                 self._background_pages.add(popup)  # opened by a tab the run is not on: background too
             self._attach_page_listeners(popup, run_id, opener=page)
+            try:
+                self._popup_openers[popup] = page
+            except TypeError:  # a page that cannot be weakly referenced is not recorded
+                pass
             in_click = session is not None and _in_background_click(session)
             if session is not None and in_click and popup not in self._background_pages:
                 # This ctrl-click's own tab: background from the first moment, before the click's

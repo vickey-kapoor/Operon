@@ -476,6 +476,7 @@ def test_variables_of_the_removed_full_harness_in_an_old_recording_are_not_appli
         assert "OPERON_HARNESS_PROFILE" not in os.environ and "OPERON_CRITIC" not in os.environ
 
 
+# Gemini points on a 0-999 grid: (500, 500) is recorded as (640, 400) on the 1280x800 screen.
 SHIFT_CLICK_TURNS = [
     call("key_down", key="Shift"),
     call("click_at", x=500, y=500),

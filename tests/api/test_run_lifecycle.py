@@ -249,3 +249,25 @@ async def test_a_failure_after_the_resume_was_accepted_keeps_the_correction(
     assert loop.resumed == ["run-1"]  # the resume itself was accepted
     assert "could not schedule" in events[-1]["error"]
     assert queued_hint("run-1") == "click Next"
+
+
+async def test_any_error_before_the_resume_was_accepted_puts_back_the_earlier_note(
+    tmp_path, events, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _FakeStore(tmp_path, status=RunStatus.WAITING_FOR_USER)
+    loop = _FakeLoop(store, [])
+
+    async def explode(run_id: str, *, approve_gated_action: bool = True):
+        raise RuntimeError("failed before acceptance")  # the run is still waiting
+
+    loop.resume_run = explode
+    monkeypatch.setattr(current_runtime(), "browser_loop", loop)
+    monkeypatch.setattr(current_runtime().stream, "active_run_id", "run-1")
+    monkeypatch.setattr(current_runtime(), "runs", OrderedDict())
+    control.set_override_hint("run-1", "earlier note")
+
+    await ws_stream._handle_control({"type": "override", "hint": "click Next"})
+
+    assert "failed before acceptance" in events[-1]["error"]
+    assert queued_hint("run-1") == "earlier note"
+    control.set_override_hint("run-1", None)

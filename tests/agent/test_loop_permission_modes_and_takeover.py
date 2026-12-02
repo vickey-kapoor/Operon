@@ -338,3 +338,28 @@ async def test_an_error_after_the_resume_was_accepted_does_not_restore_the_takeo
     assert state.in_takeover is False
     assert queued_hint(run_id) is not None
     control.set_override_hint(run_id, None)
+
+
+async def test_a_hand_back_cancelled_before_acceptance_restores_the_note_and_the_takeover(
+    monkeypatch, tmp_path
+) -> None:
+    import asyncio
+
+    loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
+    run_id = await _start(loop, "auto")
+    await loop.take_over(run_id)
+    control.set_override_hint(run_id, "earlier note")
+
+    def cancelled(*_args, **_kwargs):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(loop, "restore_pending_approval", cancelled)
+    driving = _track_driving(loop)
+    with pytest.raises(asyncio.CancelledError):
+        await loop.hand_back(run_id, "done")
+
+    state = await loop.run_store.get_run(run_id)
+    assert state.in_takeover is True
+    assert driving[run_id] is True
+    assert queued_hint(run_id) == "earlier note"
+    control.set_override_hint(run_id, None)

@@ -707,12 +707,14 @@ async def test_when_one_of_two_new_pages_closes_while_loading_the_run_takes_the_
 
 async def test_a_ctrl_click_held_up_by_a_busy_page_still_keeps_its_tab_in_the_background(executor, not_mac, monkeypatch):
     """A busy page holds mouse.click() longer than the page wait; the tab's popup event comes after."""
-    monkeypatch.setattr(browser_native, "_NEW_PAGE_WAIT_S", 0.1)
+    # The popup comes 0.02 s after the click returns, 0.48 s inside the 0.5 s window; the click
+    # itself takes three times the window, so a window counted from the press has long closed.
+    monkeypatch.setattr(browser_native, "_NEW_PAGE_WAIT_S", 0.5)
     page, tab = _page("page"), _page("tab")
     session = _session(executor, page)
 
     async def slow_click(*_args, **_kwargs):
-        await asyncio.sleep(0.3)  # three times the page wait
+        await asyncio.sleep(1.5)
 
         def opens():
             session.context.pages.append(tab)
@@ -727,3 +729,34 @@ async def test_a_ctrl_click_held_up_by_a_busy_page_still_keeps_its_tab_in_the_ba
     assert session.page is page
     assert tab in executor._background_pages
     assert "new background tab" in (executor.pop_change_note() or "")
+
+
+async def test_a_plain_clicks_popup_gets_a_note_only_when_the_person_also_acted(executor, not_mac):
+    page, popup = _page("page"), _page("popup")
+    session = _session(executor, page)
+
+    async def click(*_args, **_kwargs):  # the person sends input while the click runs; a popup opens
+        executor._clear_background_click(RUN)
+        session.context.pages.append(popup)
+        page.handlers["popup"](popup)
+
+    page.mouse.click = AsyncMock(side_effect=click)
+
+    await executor.execute(_click())
+
+    assert session.page is popup
+    assert "while the person was also acting" in (executor.pop_change_note() or "")
+
+    plain, its_popup = _page("plain"), _page("its_popup")
+    session = _session(executor, plain)
+
+    async def plain_click(*_args, **_kwargs):  # the same popup, the person not acting: no note, as before
+        session.context.pages.append(its_popup)
+        plain.handlers["popup"](its_popup)
+
+    plain.mouse.click = AsyncMock(side_effect=plain_click)
+
+    await executor.execute(_click())
+
+    assert session.page is its_popup
+    assert executor.pop_change_note() is None

@@ -34,7 +34,7 @@ START = (
     b"</body></html>"
 )
 TARGET = b"<!doctype html><html><body><h1>Target page</h1></body></html>"
-ASKS = b"<!doctype html><html><body><h1>Asks</h1><script>confirm('Leave?')</script></body></html>"
+ASKS = b"<!doctype html><html><body><h1>Asks</h1><script>window.answer = confirm('Leave?')</script></body></html>"
 
 LINK = (100, 50)
 TEXT = (100, 150)
@@ -184,12 +184,13 @@ async def test_a_background_tabs_question_is_not_put_to_the_person(executor):
     start = _session(executor).page
 
     await _claude_click(executor, ASKING_LINK, "ctrl")
-    await asyncio.sleep(0.5)  # the background tab loads and asks
-
     session = _session(executor)
+    asks = next(p for p in session.context.pages if p is not start)
+    await asks.wait_for_load_state("load")  # its script ran, so the question was asked
+
     assert session.page is start
     assert executor._dialog_pending() is False
-    assert any(p.url.endswith("/asks") for p in session.context.pages)
+    assert await asks.evaluate("window.answer") is False  # asked, and cancelled quietly
 
 
 async def test_a_followed_window_that_closes_returns_the_run_to_the_clicked_page(executor):

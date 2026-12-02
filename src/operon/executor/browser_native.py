@@ -824,6 +824,9 @@ class NativeBrowserExecutor(Executor):
         it after the click returns, with no popup event). A background-tab click (ctrl-click; Command
         on a Mac) leaves the new tab behind and the run stays; any other click moves to the new page
         (shift-click opens a window, ctrl+shift-click a foreground tab, a plain click a popup).
+        The model is told about a held-key click's page, and about any click's page when the person
+        also acted meanwhile (the page may be theirs, so the note says what the screen shows, not who
+        opened it); a plain click's own popup gets no note, as before.
         """
         if run_id is None:
             run_id = self._current_run_id

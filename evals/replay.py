@@ -61,13 +61,14 @@ _SETTINGS_SKIPPED = re.compile(
 )
 # The action fields compared between the recording and the replay. ``modifiers`` are the keys
 # held during a click, scroll or drag (KAN-292): a shift-click that turns into a plain click is a
-# change in behavior (KAN-313).
+# change in behavior (KAN-313). They are compared as written, so a change that only respells or
+# reorders them ("Shift" to "shift") also fails an older recording: the action itself did change.
 _ACTION_FIELDS = (
     "action_type", "x", "y", "x_end", "y_end", "text", "key", "url", "press_enter",
     "clear_before_typing", "scroll_amount", "horizontal", "modifiers", "wait_ms", "tool", "tool_args",
 )
-# AgentAction fields left out of the comparison: what the loop or perception fills in, not what
-# the model asked for (``actions`` is compared child by child in ``compact_action``).
+# AgentAction fields left out of the comparison: none is set by the model's call in the thin
+# harness (``actions`` is compared child by child in ``compact_action``).
 _ACTION_FIELDS_NOT_COMPARED = frozenset({
     "selector", "target_element_id", "target_context", "is_input_zone", "actions",
 })

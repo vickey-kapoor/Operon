@@ -853,7 +853,10 @@ class NativeBrowserExecutor(Executor):
         if action.modifiers:
             # Counted from the click, so time already spent settling counts toward the wait.
             deadline = (clicked_at if clicked_at is not None else time.monotonic()) + _NEW_PAGE_WAIT_S
-            while not fresh and time.monotonic() < deadline:
+            # A double or triple click can open a page per click, on separate polls: keep collecting
+            # until the wait ends (Codex). A single click stops at its page.
+            multi = action.action_type in {ActionType.DOUBLE_CLICK, ActionType.TRIPLE_CLICK}
+            while (multi or not fresh) and time.monotonic() < deadline:
                 await asyncio.sleep(_NEW_PAGE_POLL_S)
                 fresh = self._fresh_pages(session, pages_before)
         if not fresh:
@@ -882,13 +885,17 @@ class NativeBrowserExecutor(Executor):
             logger.info("Click%s opened a background tab at %s; staying on the current page", held, url_origin_for_log(getattr(new_page, "url", None)))
         else:
             page_before_load = session.page
+            if session.page is not new_page and not self._page_closed(new_page):
+                # Adopt it before its load wait, so a popup it opens while loading moves the run on
+                # (its popup handler follows only from the run's page) and its closing sends the run back.
+                session.page = new_page
             try:
                 await new_page.wait_for_load_state("domcontentloaded", timeout=5000)
             except Exception:  # noqa: BLE001 - a slow page is still the page to work in
                 pass
             moved_on = session.page
             if (
-                moved_on is not page_before_load and not self._page_closed(moved_on)
+                moved_on is not new_page and not self._page_closed(moved_on)
                 and not any(moved_on is p for p in fresh) and moved_on not in self._background_pages
                 and not any(moved_on is p for p in pages_before)  # a close handler sending it back is not a child
             ):
@@ -900,11 +907,13 @@ class NativeBrowserExecutor(Executor):
                 # Every page it opened closed itself while loading (an OAuth or payment popup): the
                 # run is where it was (the clicked page, or where the close handler put it), so stay
                 # there and claim nothing.
+                if self._page_closed(session.page) and not self._page_closed(page_before_load):
+                    session.page = page_before_load  # the close event has not come yet
                 return None
             if self._page_closed(new_page):
                 new_page = still_open[-1]  # a held-key double-click opened two and one closed: take the other
-            if session.page is not new_page:
-                session.page = new_page
+            session.page = new_page
+            if new_page is not page_before_load:
                 logger.info("New tab detected after click — switched session to %s", url_origin_for_log(getattr(new_page, "url", None)))
                 await self._follow_in_live_view(run_id, new_page)
             if getattr(session, "click_person_acted", False):

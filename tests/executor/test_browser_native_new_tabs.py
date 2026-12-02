@@ -908,3 +908,41 @@ async def test_when_the_followed_page_closes_while_loading_the_run_takes_the_oth
 
     assert session.page is first
     assert "the screen now shows it" in result.detail
+
+
+async def test_a_window_with_no_popup_event_that_opens_a_popup_while_loading_hands_the_run_to_it(executor, not_mac):
+    """Chromium adds a shift-click's window with no popup event; its own popup during the load wait
+    is still followed (Codex)."""
+    page, window, child = _page("page"), _page("window"), _page("child")
+    session = _session(executor, page, opens=window)
+
+    async def window_loads(*_args, **_kwargs):
+        session.context.pages.append(child)
+        window.handlers["popup"](child)
+
+    window.wait_for_load_state = AsyncMock(side_effect=window_loads)
+
+    result = await executor.execute(_click("shift"))
+
+    assert session.page is child
+    assert "the screen now shows it" in result.detail
+
+
+async def test_a_held_key_double_click_keeps_collecting_pages_that_come_on_separate_polls(executor, not_mac):
+    """Each click of a double-click opens its own tab, the second one poll later (Codex)."""
+    page, first, second = _page("page"), _page("first"), _page("second")
+    session = _session(executor, page)
+
+    async def click(*_args, **_kwargs):
+        loop = asyncio.get_running_loop()
+        loop.call_later(0.03, session.context.pages.append, first)
+        loop.call_later(0.15, session.context.pages.append, second)  # a later poll, well inside the 0.5 s wait
+
+    page.mouse.click = AsyncMock(side_effect=click)
+
+    result = await executor.execute(_click("ctrl", at=ActionType.DOUBLE_CLICK))
+
+    assert session.page is page
+    assert "2 new background tabs" in result.detail
+    assert first in executor._background_pages and second in executor._background_pages
+    assert "dialog" in first.handlers and "dialog" in second.handlers

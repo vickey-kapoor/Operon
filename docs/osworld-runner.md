@@ -6,8 +6,8 @@ It is manual only: it spends Gemini credits (about $0.06 a task; the 5-task pilo
 $0.31), so you pick how many tasks and the cost cap each time.
 
 It runs on the Google Cloud VM `operon-osworld` (KAN-224; project `propane-cubist-479515-c5`, zone
-`us-central1-a`), made with Terraform in `infra/gcp` (see `infra/gcp/README.md`). It used to run on the Azure
-VM `operon-linux`, which was deleted.
+`us-central1-a`), made with Terraform in `infra/gcp` (see `infra/gcp/README.md`; a change there waits for Vickey's
+"merge", KAN-279). It used to run on the Azure VM `operon-linux`, which was deleted.
 
 ```
 start-vm   check keys, prove the token and remove leftover runners (jit-runner.sh cleanup), start the VM

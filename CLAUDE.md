@@ -210,6 +210,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - A longer `needs-vickey` label description (KAN-279's first try) hit GitHub's 100-character limit and failed the PR gate's "Label PR" job with HTTP 422 -> keep every `gh label create` or `gh label edit` description at 100 characters or fewer (#420) [guarded: `tests/ci/test_pr_gate.py::test_workflow_label_descriptions_fit_githubs_limit`, proved to fire by `test_label_description_check_refuses_what_it_cannot_measure`].
 - A takeover cancelled a paused run's approval but kept its question, so after a restart the page asked "Approve opening the start page?" and a yes did nothing -> when an approval is cancelled, drop its saved question with it (KAN-236, #421).
 - The OSWorld secret error still named the clipboard after KAN-290 removed it, and typing a long special-character text in one command outlasted OSWorld's 120 s limit -> when a mechanism changes, update every message that names it, and keep each remote command's estimated time under a budget well inside the server's limit (KAN-301, #425).
+- The replay check compared a fixed list of action fields and missed the held keys added in KAN-292, so a shift-click turning into a plain click replayed as "the same" -> every `AgentAction` field is compared by `evals/replay.py` or named there as not compared (KAN-313, #427) [guarded: `tests/evals/test_replay.py::test_every_action_field_is_compared_or_named_as_not_compared`].
 
 ## Dev workflow (Opus plans, Haiku scans, Sonnet codes, Opus verifies)
 

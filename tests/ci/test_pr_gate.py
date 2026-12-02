@@ -484,6 +484,9 @@ def test_a_failed_vercel_status_does_not_block_a_pr_that_changes_no_dashboard_fi
         gate.ChangedFile(".vercelignore", "added"),
         gate.ChangedFile("x/.vercel/project.json", "added"),
         gate.ChangedFile("dashboard", "added"),
+        gate.ChangedFile("docs/vercel.json", "added"),
+        gate.ChangedFile("x/.vercelignore", "added"),
+        gate.ChangedFile("dashboard\\app.js"),
     ],
     ids=[
         "dashboard",
@@ -493,6 +496,9 @@ def test_a_failed_vercel_status_does_not_block_a_pr_that_changes_no_dashboard_fi
         "vercelignore",
         "dot-vercel",
         "dashboard-itself",
+        "nested-vercel-json",
+        "nested-vercelignore",
+        "backslash-path",
     ],
 )
 def test_a_failed_vercel_status_still_blocks_a_dashboard_pr(changed: Any) -> None:
@@ -578,6 +584,7 @@ _DASH_REF_RE = re.compile(r"""(?:["'`(]|url\(\s*|=)(\.{1,2}/[^"'`)\s>]*)""")
 _DASH_ESCAPES = (
     (re.compile(r"""["'`]\.\.[/\\]?["'`]"""), "a bare '..' path segment"),
     (re.compile(r"process\.cwd\s*\("), "process.cwd()"),
+    # Also flags a harmless "file:..." string in dashboard code; rename it rather than loosening this.
     (re.compile(r"""["']file:"""), "a file: dependency"),
     (re.compile(r"""["']link:"""), "a link: dependency"),
 )
@@ -589,10 +596,15 @@ _ROOT_BUILD_FILES = (
     "lerna.json",
     "turbo.json",
     "nx.json",
-    "vercel.json",
     ".npmrc",
     ".nvmrc",
     ".node-version",
+    ".tool-versions",
+    ".yarnrc.yml",
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "bun.lockb",
 )
 
 
@@ -621,6 +633,8 @@ def _dashboard_build_leaks(root: Path, tracked: list[tuple[str, str]]) -> list[s
 
 def test_the_dashboard_build_reads_nothing_outside_its_folder() -> None:
     """Drift check for KAN-320 (see ``_dashboard_build_leaks``)."""
+    if not (ROOT / ".git").exists():
+        pytest.skip("needs a git checkout to list the tracked dashboard files")
     listed = subprocess.run(
         ["git", "ls-files", "-s", "-z", "dashboard"], cwd=ROOT, capture_output=True, text=True, check=True
     ).stdout.split("\0")

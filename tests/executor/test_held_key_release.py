@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from operon.environments.osworld import pyautogui_snippet
+from operon.environments.osworld import snippets_for_pieces
 from operon.executor.browser_native import NativeBrowserExecutor
 from operon.executor.desktop import _held_keys, _with_keys_held
 from operon.models.policy import ActionType, AgentAction
@@ -35,6 +35,10 @@ def _click(*mods: str) -> AgentAction:
     return AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=list(mods))
 
 
+def _snippets(action):
+    return snippets_for_pieces(action, None)
+
+
 @pytest.mark.parametrize("spelling", sorted(SPELLINGS))
 def test_every_allowed_spelling_is_pressed_with_a_name_the_desktop_has(spelling: str) -> None:
     keys, refusal = _held_keys(_click(spelling))
@@ -44,7 +48,7 @@ def test_every_allowed_spelling_is_pressed_with_a_name_the_desktop_has(spelling:
 
 @pytest.mark.parametrize("spelling", sorted(SPELLINGS))
 def test_every_allowed_spelling_is_pressed_with_a_name_the_vm_has(spelling: str) -> None:
-    snippet = pyautogui_snippet(_click(spelling))
+    snippet = "\n".join(_snippets(_click(spelling)))
     assert f"pyautogui.keyDown({SPELLINGS[spelling][0]!r})" in snippet
 
 
@@ -73,7 +77,7 @@ async def test_every_allowed_spelling_is_pressed_with_a_name_playwright_has(tmp_
 
 
 def test_the_vm_snippet_releases_each_key_in_its_own_try() -> None:
-    snippet = pyautogui_snippet(_click("Control", "Shift"))
+    snippet = "\n".join(_snippets(_click("Control", "Shift")))
     assert "        try: pyautogui.keyUp(_k)" in snippet
     assert "        except Exception: pass" in snippet
 

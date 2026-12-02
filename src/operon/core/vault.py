@@ -183,25 +183,42 @@ def resolve_text(text: str) -> tuple[str, tuple[str, ...]]:
     Text without a placeholder comes back unchanged. Raises :class:`SecretError` when
     ``OPERON_SECRETS`` is off or a name is not in the vault, so the caller types nothing.
     """
+    resolved, values, _spans = resolve_text_spans(text)
+    return resolved, values
+
+
+def resolve_text_spans(text: str) -> tuple[str, tuple[str, ...], tuple[tuple[int, int], ...]]:
+    """Like :func:`resolve_text`, plus the exact ``(start, end)`` of each inserted value in the
+    resolved text, in order (one per value). The spans come from where the placeholders sat, not
+    from searching the text, so a value that also occurs next to plain text is located correctly."""
     if not has_placeholder(text):
-        return text, ()
+        return text, (), ()
     if not secrets_enabled():
         raise SecretError("secrets are off: set OPERON_SECRETS=on to type {{secret:NAME}} placeholders")
     if not get_settings().trust_gate:
         raise SecretError("secrets need the trust gate on (OPERON_TRUST_GATE)")
     values: list[str] = []
-
-    def swap(match: re.Match[str]) -> str:
+    spans: list[tuple[int, int]] = []
+    parts: list[str] = []
+    at = 0  # next unread offset in text
+    length = 0  # length of the resolved text so far
+    for match in _PLACEHOLDER.finditer(text):
         name = match.group(1)
         if not valid_name(name):
             raise SecretError(f"invalid secret name {name!r}")
         value = get_secret(name)
         if value is None:
             raise SecretError(f"unknown secret {name}")
+        before = text[at:match.start()]
+        parts.append(before)
+        length += len(before)
+        spans.append((length, length + len(value)))
+        parts.append(value)
+        length += len(value)
         values.append(value)
-        return value
-
-    return _PLACEHOLDER.sub(swap, text), tuple(values)
+        at = match.end()
+    parts.append(text[at:])
+    return "".join(parts), tuple(values), tuple(spans)
 
 
 def resolve_for_type(text: str) -> tuple[str, tuple[str, ...]]:

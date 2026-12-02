@@ -236,14 +236,15 @@ class DockerExecTransport(httpx.AsyncBaseTransport):
     """Stands in for OSWorld's HTTP server: /execute runs the command as a fresh process in
     the container, /screenshot returns a PNG of its screen."""
 
-    def __init__(self, container: str) -> None:
+    def __init__(self, container: str, *, timeout: float = 60.0) -> None:
         self.container = container
+        self.timeout = timeout
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if request.method == "POST" and path == "/execute":
             argv = json.loads(request.content)["command"]
-            proc = await asyncio.to_thread(docker_exec, self.container, argv)
+            proc = await asyncio.to_thread(docker_exec, self.container, argv, timeout=self.timeout)
             return httpx.Response(200, json={
                 "status": "success" if proc.returncode == 0 else "error",
                 "output": proc.stdout.decode(errors="replace"),

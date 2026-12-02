@@ -346,40 +346,55 @@ jobs:
         run: uv run python -m evals
 
   nightly-report:
-    # KAN-228: only on the nightly run. Opens (or comments on) one issue when a job failed, closes it when all pass.
+    # KAN-228: opens (or comments on) one issue when a job failed on main, closes it when all pass.
+    # KAN-304: every run on main reports, not only the nightly: the run the PR gate starts after a merge
+    # (workflow_dispatch, KAN-283) and a push to main too, so a red main is seen right after the merge.
+    # !cancelled(): a run cancelled by a newer one on main reports nothing (a job's own timeout still counts
+    # as a failure). Only a run on main's current head reports, so an older run finishing late cannot close
+    # or open the issue for a newer commit; every move of main starts a newer run that reports instead.
     name: Nightly report
     needs: [test, test-windows, desktop, lint, terraform, typecheck, browser-e2e, evals]
-    if: always() && github.event_name == 'schedule'
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main'
+      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      contents: read
       issues: write
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       RESULTS: ${{ join(needs.*.result, ' ') }}
+      EVENT: ${{ github.event_name }}
+      RUN_SHA: ${{ github.sha }}
     steps:
       - name: Open, update or close the nightly-failure issue
         run: |
           set -euo pipefail
-          gh label create nightly-failure --repo "$REPO" --color B60205 --description "The nightly tests on main failed (KAN-228)" --force
+          main_sha=$(gh api "repos/$REPO/commits/main" --jq .sha)
+          if [ "$main_sha" != "$RUN_SHA" ]; then
+            printf 'Main moved on (%s, this run tested %s): the run on the newer commit reports instead.\n' "$main_sha" "$RUN_SHA"
+            exit 0
+          fi
+          gh label create nightly-failure --repo "$REPO" --color B60205 --description "The tests on main failed (KAN-228, KAN-304)" --force
           open_issues=$(gh issue list --repo "$REPO" --label nightly-failure --state open --limit 100 --json number --jq '.[].number')
           existing=$(printf '%s\n' "$open_issues" | head -n 1)
           failed=no
           for r in $RESULTS; do
             [ "$r" = success ] || failed=yes
           done
-          printf 'Run: %s\n' "$RUN_URL" > body.md
+          printf 'Run: %s\nStarted by: %s\nCommit: %s\n' "$RUN_URL" "$EVENT" "$RUN_SHA" > body.md
           if [ "$failed" = yes ]; then
             printf '\nJob results: %s\n' "$RESULTS" >> body.md
             if [ -n "$existing" ]; then
               gh issue comment "$existing" --repo "$REPO" --body-file body.md
             else
-              gh issue create --repo "$REPO" --title "Nightly tests failed on main" --label nightly-failure --body-file body.md
+              gh issue create --repo "$REPO" --title "Tests failed on main" --label nightly-failure --body-file body.md
             fi
           else
-            printf 'The nightly tests passed again.\n\n' | cat - body.md > comment.md
+            printf 'The tests on main passed again.\n\n' | cat - body.md > comment.md
             for n in $open_issues; do
               gh issue close "$n" --repo "$REPO" --comment "$(cat comment.md)"
             done

@@ -238,6 +238,7 @@ def _ready(**kw: Any) -> tuple[bool, list[str]]:
         kw.get("ignore", ()),
         risk=kw.get("risk", "low-risk"),
         status=kw.get("status", GOOD_STATUS),
+        **({"files": kw["files"]} if "files" in kw else {}),
     )
 
 
@@ -448,6 +449,80 @@ def test_cli_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     comments.write_text(json.dumps([_codex()]))
     gate.main([*args, "--comments", str(comments)])
     assert capsys.readouterr().out.strip() == "not-ready"
+
+
+# KAN-320: the real status PR 424 (no dashboard file) got on 2026-12-02 when Vercel's free plan hit its daily limit.
+RATE_LIMITED_VERCEL = {
+    "context": "Vercel",
+    "state": "failure",
+    "description": "Deployment rate limited \u2014 retry in 24 hours.",
+    "target_url": "https://vercel.com/vickey-kapoors-projects?upgradeToPro=build-rate-limit",
+}
+
+
+def _status(*statuses: dict[str, Any], total: int | None = None) -> dict[str, Any]:
+    states = {s["state"] for s in statuses}
+    state = "success" if states <= {"success"} else "pending" if "pending" in states else "failure"
+    return {"state": state, "statuses": list(statuses), "total_count": len(statuses) if total is None else total}
+
+
+NO_DASHBOARD = [gate.ChangedFile("src/operon/agent/loop.py"), gate.ChangedFile("docs/a.md")]
+
+
+def test_a_failed_vercel_status_does_not_block_a_pr_that_changes_no_dashboard_file() -> None:
+    assert _ready(status=_status(RATE_LIMITED_VERCEL), files=NO_DASHBOARD) == (True, ["all gates passed"])
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        gate.ChangedFile("dashboard/app.js"),
+        gate.ChangedFile("Dashboard/api/runs.js"),
+        gate.ChangedFile("docs/moved.md", "renamed", "dashboard/old.md"),
+        gate.ChangedFile("vercel.json", "added"),
+        gate.ChangedFile(".vercelignore", "added"),
+        gate.ChangedFile("x/.vercel/project.json", "added"),
+    ],
+    ids=["dashboard", "dashboard-case", "renamed-out-of-dashboard", "root-vercel-json", "vercelignore", "dot-vercel"],
+)
+def test_a_failed_vercel_status_still_blocks_a_dashboard_pr(changed: Any) -> None:
+    ok, why = _ready(status=_status(RATE_LIMITED_VERCEL), files=[*NO_DASHBOARD, changed])
+    assert not ok
+    assert "combined status is 'failure'" in why
+
+
+def test_the_vercel_status_counts_when_the_file_list_is_not_given() -> None:
+    ok, why = _ready(status=_status(RATE_LIMITED_VERCEL))
+    assert not ok
+    assert "combined status is 'failure'" in why
+
+
+def test_the_vercel_status_counts_when_the_status_list_may_be_cut_short() -> None:
+    for status in (_status(RATE_LIMITED_VERCEL, total=2), {"state": "failure", "statuses": [RATE_LIMITED_VERCEL]}):
+        ok, why = _ready(status=status, files=NO_DASHBOARD)
+        assert not ok
+        assert "combined status is 'failure'" in why
+
+
+@pytest.mark.parametrize("state", ["failure", "pending", "error"])
+def test_other_statuses_still_count_on_a_pr_that_changes_no_dashboard_file(state: str) -> None:
+    other = {"context": "ci/other", "state": state}
+    ok, why = _ready(status=_status(RATE_LIMITED_VERCEL, other), files=NO_DASHBOARD)
+    assert not ok
+    assert why == [f"commit status 'ci/other' is {state!r}"]
+
+
+def test_cli_passes_the_file_list_so_vercel_is_skipped(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    paths = {n: tmp_path / f"{n}.json" for n in ("pr", "files", "checks", "comments", "status")}
+    paths["pr"].write_text(json.dumps(_pr()))
+    paths["checks"].write_text(json.dumps({"check_runs": GOOD_CHECKS}))
+    paths["comments"].write_text(json.dumps([_codex(), _marker()]))
+    paths["status"].write_text(json.dumps(_status(RATE_LIMITED_VERCEL)))
+    args = ["merge-ready"] + [x for n, f in paths.items() for x in (f"--{n}", str(f))]
+    for files, verdict in (([{"filename": "docs/a.md"}], "ready"), ([{"filename": "dashboard/app.js"}], "not-ready")):
+        paths["files"].write_text(json.dumps(files))
+        assert gate.main(args) == 0
+        assert capsys.readouterr().out.strip() == verdict
 
 
 def _tracked_paths() -> list[str]:

@@ -3,24 +3,24 @@
 from __future__ import annotations
 
 import json
-import re
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from operon.agent.failure_cause import note_failure
-from operon.api.run_usage import summarize_run_usage
+from operon.api.run_usage import (
+    _done_fields,
+    _latest_step_dir,
+    _load_state_from_path,
+    summarize_run_usage,
+)
 from operon.core.paths import browser_artifacts_dir, desktop_artifacts_dir, runs_dir
 from operon.models.common import RunFailureCause, RunStatus, StopReason
 from operon.models.logs import ModelDebugArtifacts, PreStepFailureLog, StepLog
 from operon.models.state import AgentState
 from operon.store.approval_audit import read_events
 from operon.store.replay import load_run_replay
-
-
-def _load_state_from_path(path: Path) -> AgentState:
-    return AgentState.model_validate_json(path.read_text(encoding="utf-8"))
 
 
 def runs_root() -> Path:
@@ -31,17 +31,6 @@ def runs_root() -> Path:
 def browser_artifacts_root() -> Path:
     """Return the root directory used for browser session recordings."""
     return browser_artifacts_dir().resolve()
-
-
-def _done_fields(state: AgentState) -> dict[str, Any]:
-    """The run's outcome in words and whether its "done" was checked, the same way ``operon run``
-    labels it (KAN-206, KAN-237): a succeeded run whose last saved verdict nobody checked reads
-    "Model says done", not a plain success."""
-    # Imported here: the front door pulls in the live stream and loops, which the observer
-    # helpers must not load at import time.
-    from operon.api.frontdoor import done_checked, outcome_label
-
-    return {"outcome": outcome_label(state), "done_checked": done_checked(state)}
 
 
 def list_runs(limit: int = 20) -> list[dict[str, Any]]:
@@ -309,20 +298,6 @@ def _latest_partial_step_payload(run_dir: Path) -> dict[str, Any] | None:
     if latest_step_dir is None:
         return None
     return _partial_step_payload(latest_step_dir)
-
-
-def _latest_step_dir(run_dir: Path) -> Path | None:
-    candidates: list[tuple[int, Path]] = []
-    for child in run_dir.iterdir():
-        if not child.is_dir():
-            continue
-        match = re.fullmatch(r"step_(\d+)", child.name)
-        if match is None:
-            continue
-        candidates.append((int(match.group(1)), child))
-    if not candidates:
-        return None
-    return max(candidates, key=lambda item: item[0])[1]
 
 
 def _partial_step_payload(step_dir: Path) -> dict[str, Any] | None:

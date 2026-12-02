@@ -73,8 +73,8 @@ $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m evals
 .venv\Scripts\mypy
 
 # Workflow lint (KAN-319; CI job "Workflow lint", a required check): actionlint over every workflow, then the
-# gate's workflow drift tests (the five non-paid workflows name no paid-run environment or model key)
-uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1 actionlint -shellcheck shellcheck -ignore '<the two known misreadings in ci.yml>'
+# gate's workflow drift tests (the five non-paid workflows name no paid-run environment or model key; the two known actionlint misreadings are ignored per file in `.github/actionlint.yaml`)
+uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1 actionlint -shellcheck shellcheck
 $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m pytest tests/ci/test_pr_gate.py -q -k "workflow"
 
 # Security checks (the Security workflow, KAN-34); each is a CI check on every PR
@@ -217,6 +217,8 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - The OSWorld secret error still named the clipboard after KAN-290 removed it, and typing a long special-character text in one command outlasted OSWorld's 120 s limit -> when a mechanism changes, update every message that names it, and keep each remote command's estimated time under a budget well inside the server's limit (KAN-301, #425).
 - The replay check compared a fixed list of action fields and missed the held keys added in KAN-292, so a shift-click turning into a plain click replayed as "the same" -> every `AgentAction` field is compared by `evals/replay.py` or named there as not compared (KAN-313, #427) [guarded: `tests/evals/test_replay.py::test_every_action_field_is_compared_or_named_as_not_compared`].
 - KAN-206 labelled an unchecked done "Model says done" in `operon run` and the front door, but the observer view still showed a plain success (found by Fable 5.2 in #377) -> when a run's outcome label changes, update every view of a run (the front door's list and report, the observer) through the one helper, `outcome_label` (KAN-237, #422) [drift check: `tests/api/test_observer.py::test_observer_labels_an_unchecked_done_like_operon_run`].
+- A new free exception (docs under evals/, infra/, scripts/) let a nested `.claude/` file through as risky (found by Codex) -> every new exception in the gate first excludes dot folders and `is_claude_gated` paths (KAN-319, #429) [guarded: `test_classify` rows for `scripts/.claude/...`].
+- Local actionlint had no shellcheck, so the new Workflow lint passed locally and failed on CI -> pin shellcheck in the command and pass `-shellcheck` explicitly (KAN-319, #429) [guarded: `test_workflow_lint_is_a_required_check_and_runs_on_every_pr`].
 
 ## Dev workflow (Opus plans, Haiku scans, Sonnet codes, Opus verifies)
 

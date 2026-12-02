@@ -2247,13 +2247,16 @@ def test_workflow_lint_is_a_required_check_and_runs_on_every_pr() -> None:
     runs = " ".join(str(s.get("run", "")) for s in steps)
     # shellcheck is pinned and passed explicitly, so a runner without it fails the job instead of skipping the check.
     assert "uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1 actionlint -shellcheck shellcheck" in runs
-    # Exactly these two ignores (KAN-319): widening the list is a change to this test, which waits for Vickey.
-    ignores = re.findall(r"-ignore '([^']*)'", runs)
-    assert ignores == [
-        'input "(dry_run|publish_videos)" is typed as string by reusable workflow .* bool value cannot be assigned',
-        "string should not be empty",
-    ]
-    assert runs.count("-ignore") == 2
+    assert "-ignore" not in runs  # the ignores live in .github/actionlint.yaml, per file
+    config = yaml.safe_load((ROOT / ".github" / "actionlint.yaml").read_text(encoding="utf-8"))
+    dry_run = 'input "(dry_run|publish_videos)" is typed as string by reusable workflow .* bool value cannot be assigned'
+    assert config == {
+        "paths": {
+            ".github/workflows/benchmark.yml": {"ignore": [dry_run]},
+            ".github/workflows/gate-dryrun.yml": {"ignore": [dry_run]},
+            ".github/workflows/osworld-bench.yml": {"ignore": ["string should not be empty"]},
+        }
+    }
     assert "tests/ci/test_pr_gate.py" in runs and '-k "workflow"' in runs
 
 
@@ -2294,3 +2297,32 @@ def test_no_required_job_has_a_path_filter_or_skipping_condition() -> None:
         for job in doc["jobs"].values():
             if job["name"] != "Nightly report":
                 assert "if" not in job, (wf, job["name"])
+
+
+# The write grants these workflows already had when KAN-319 made their edits risky: any other write fails the drift test.
+_FREE_WORKFLOW_WRITES = {
+    ".github/workflows/ci.yml": {("nightly-report", "issues")},  # the nightly failure issue
+    ".github/workflows/security.yml": {("codeql", "security-events")},  # CodeQL results
+    ".github/workflows/dashboard-data.yml": {("<workflow>", "pull-requests")},  # the /bench results comment
+}
+
+
+def _writes(level: object, where: str) -> set[tuple[str, str]]:
+    if level in ("write-all",) or level == "write":
+        return {(where, "*")}
+    if isinstance(level, dict):
+        return {(where, str(k)) for k, v in level.items() if v == "write"}
+    return set()
+
+
+@pytest.mark.parametrize("path", gate.WORKFLOWS_FREE)
+def test_drift_a_free_workflow_grants_no_new_write_permission(path: str) -> None:
+    """KAN-319: a workflow edit that merges after review must not widen a token to write (workflow or job level).
+
+    Only the grants in _FREE_WORKFLOW_WRITES exist; a new one changes this test, which waits for Vickey.
+    """
+    doc = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
+    found = _writes(doc.get("permissions"), "<workflow>")
+    for name, job in doc["jobs"].items():
+        found |= _writes(job.get("permissions"), name)
+    assert found == _FREE_WORKFLOW_WRITES.get(path, set()), (path, found)

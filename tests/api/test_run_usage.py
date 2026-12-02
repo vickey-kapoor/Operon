@@ -236,3 +236,20 @@ def test_observer_reports_the_same_usage_as_run_usage(monkeypatch, tmp_path) -> 
     assert expected["request_count"] == 1
     assert observer.load_run_snapshot("run-1")["usage"] == expected
     assert [run["usage"] for run in observer.list_runs() if run["run_id"] == "run-1"] == [expected]
+
+
+def test_usage_dashboard_rows_carry_the_outcome_and_whether_done_was_checked(monkeypatch, tmp_path) -> None:
+    """KAN-237: an unchecked done reads "Model says done" with done_checked False; a checked one reads "Done"."""
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path))
+
+    def verdict(unchecked: bool) -> VerificationResult:
+        return VerificationResult(
+            status=VerificationStatus.SUCCESS, expected_outcome_met=True, stop_condition_met=True, reason="ok", unchecked=unchecked
+        )
+
+    for run_id, unchecked in (("run-unchecked", True), ("run-checked", False)):
+        state = AgentState(run_id=run_id, intent="x", status=RunStatus.SUCCEEDED, step_count=1, verification_history=[verdict(unchecked)])
+        _write_state(tmp_path / run_id, state)
+    rows = {row["run_id"]: row for row in run_usage.usage_dashboard()["runs"]}
+    assert rows["run-unchecked"]["outcome"] == "Model says done" and rows["run-unchecked"]["done_checked"] is False
+    assert rows["run-checked"]["done_checked"] is True and rows["run-checked"]["outcome"] != "Model says done"

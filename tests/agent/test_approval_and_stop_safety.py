@@ -11,6 +11,7 @@ import pytest
 from operon.agent.actions.translation import normalize_computer_use_actions
 from operon.agent.loop import StartUrlBlockedError
 from operon.agent.policy.trust_gate import TrustGate
+from operon.core.runtime import current_runtime
 from operon.models.common import RunStatus, RunTaskRequest, StepRequest
 from operon.models.execution import ExecutedAction
 from operon.models.perception import ScreenPerception
@@ -23,6 +24,13 @@ from tests.agent.backends.test_browser_computer_use_completion import (
     _state,
 )
 from tests.agent.test_trust_gate_resume import PURCHASE, _executed_types, _loop
+
+
+def _queued_hint(run_id: str) -> str | None:
+    """The note queued for the run's next step, read without taking it."""
+    context = current_runtime().peek_run(run_id)
+    return None if context is None else context.override_hint
+
 
 SAFE = AgentAction(action_type=ActionType.TYPE, text="hello", target_element_id="box")
 
@@ -557,18 +565,17 @@ async def _approve_with_slow_open(monkeypatch: pytest.MonkeyPatch):
 async def test_a_refused_decline_while_the_start_page_opens_leaves_no_declined_note(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from operon.agent import control as run_control
     from operon.api import frontdoor
 
     _, execute, finish, approving = await _approve_with_slow_open(monkeypatch)
 
     with pytest.raises(frontdoor.FrontDoorError, match="start page is opening"):
         await frontdoor.decline("run-1")
-    assert run_control.peek_override_hint("run-1") is None
+    assert _queued_hint("run-1") is None
 
     finish.set()
     await approving
-    assert run_control.peek_override_hint("run-1") is None
+    assert _queued_hint("run-1") is None
     assert [c.args[0].url for c in execute.call_args_list] == [CHECKOUT_URL]
 
 
@@ -584,7 +591,7 @@ async def test_a_refused_decline_puts_back_the_note_that_was_queued_before(
     with pytest.raises(frontdoor.FrontDoorError):
         await frontdoor.decline("run-1", "other")
 
-    assert run_control.peek_override_hint("run-1") == "earlier note"
+    assert _queued_hint("run-1") == "earlier note"
     finish.set()
     await approving
 
@@ -592,7 +599,6 @@ async def test_a_refused_decline_puts_back_the_note_that_was_queued_before(
 async def test_a_refused_override_message_leaves_no_stale_note(monkeypatch: pytest.MonkeyPatch) -> None:
     from operon.agent import control as run_control
     from operon.api import ws_stream
-    from operon.core.runtime import current_runtime
 
     loop, _, finish, approving = await _approve_with_slow_open(monkeypatch)
     events: list[dict] = []
@@ -602,11 +608,11 @@ async def test_a_refused_override_message_leaves_no_stale_note(monkeypatch: pyte
 
     await ws_stream._handle_control({"type": "override", "hint": "go elsewhere"})
     assert "error" in events[-1]
-    assert run_control.peek_override_hint("run-1") is None
+    assert _queued_hint("run-1") is None
 
     run_control.set_override_hint("run-1", "earlier note")
     await ws_stream._handle_control({"type": "override", "hint": "again"})
-    assert run_control.peek_override_hint("run-1") == "earlier note"
+    assert _queued_hint("run-1") == "earlier note"
 
     finish.set()
     await approving

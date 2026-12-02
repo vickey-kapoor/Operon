@@ -8,9 +8,17 @@ import pytest
 
 from operon.agent import control
 from operon.agent.policy.trust_gate import TrustGate
+from operon.core.runtime import current_runtime
 from operon.models.common import RunStatus, RunTaskRequest, StepRequest
 from operon.models.policy import ActionType
 from tests.fixtures.frontdoor import CLICK_SAVE, PURCHASE, build_loop
+
+
+def _queued_hint(run_id: str) -> str | None:
+    """The note queued for the run's next step, read without taking it."""
+    context = current_runtime().peek_run(run_id)
+    return None if context is None else context.override_hint
+
 
 
 async def _start(loop, mode: str | None = None, max_steps: int = 10) -> str:
@@ -224,7 +232,7 @@ async def test_hand_back_after_a_stop_during_the_takeover_is_refused_and_changes
 
     state = await loop.run_store.get_run(run_id)
     assert state.in_takeover is True
-    assert control.peek_override_hint(run_id) is None
+    assert _queued_hint(run_id) is None
 
 
 async def test_a_hand_back_whose_resume_is_refused_restores_the_earlier_note_and_the_takeover(
@@ -244,4 +252,4 @@ async def test_a_hand_back_whose_resume_is_refused_restores_the_earlier_note_and
 
     state = await loop.run_store.get_run(run_id)
     assert state.in_takeover is True
-    assert control.peek_override_hint(run_id) == "earlier note"
+    assert _queued_hint(run_id) == "earlier note"

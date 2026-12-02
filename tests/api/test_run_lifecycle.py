@@ -14,6 +14,13 @@ from operon.core.runtime import current_runtime
 from operon.models.common import RunResponse, RunStatus
 
 
+def _queued_hint(run_id: str) -> str | None:
+    """The note queued for the run's next step, read without taking it."""
+    context = current_runtime().peek_run(run_id)
+    return None if context is None else context.override_hint
+
+
+
 class _FakeStore:
     def __init__(self, root_dir, status: RunStatus = RunStatus.RUNNING, max_steps: int = 7) -> None:
         self.root_dir = root_dir
@@ -205,4 +212,4 @@ async def test_ws_resume_and_override_during_takeover_return_an_error(
 
     assert "hand it back" in events[-1]["error"]
     assert scheduled == []  # nothing was restarted
-    assert control.peek_override_hint("run-1") is None  # a refused correction leaves no note
+    assert _queued_hint("run-1") is None  # a refused correction leaves no note

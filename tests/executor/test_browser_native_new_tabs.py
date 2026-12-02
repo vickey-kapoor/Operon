@@ -817,3 +817,23 @@ async def test_a_late_page_after_the_watch_or_after_the_person_acted_gets_no_not
     await asyncio.sleep(0.9)
     assert executor.pop_change_note() is None
     assert session.page is page2
+
+
+@pytest.mark.parametrize("next_step", ["note_check", "next_click"])
+async def test_the_late_page_watch_survives_a_note_check_before_the_page_comes(executor, not_mac, monkeypatch, next_step):
+    """The loop asks for notes right after the click returns, before a late page exists (Codex,
+    verifier); the page comes while the model thinks, and the next note or next action finds it."""
+    monkeypatch.setattr(browser_native, "_NEW_PAGE_WAIT_S", 0.05)
+    page, late = _page("page"), _page("late")
+    session = _session(executor, page, opens=late, delay=0.6)
+    await executor.execute(_click("ctrl"))
+
+    assert executor.pop_change_note() is None  # the page is not there yet
+    await asyncio.sleep(0.9)
+    if next_step == "next_click":
+        page.mouse.click = AsyncMock()
+        await executor.execute(_click())
+
+    assert "after a delay, left in the background" in (executor.pop_change_note() or "")
+    assert late in executor._background_pages
+    assert session.late_watch is None

@@ -431,7 +431,7 @@ class NativeBrowserExecutor(Executor):
             return await self._execute_batch(action)
         at = action.action_type
         if self._current_run_id is not None:
-            self._collect_late_pages(self._current_run_id)  # before this action's own pages and flags
+            self._collect_late_pages(self._current_run_id, final=True)  # before this action's own pages and flags
         self._set_background_click(False)
         secret_values: tuple[str, ...] = ()
         tab_note: str | None = None
@@ -1058,16 +1058,18 @@ class NativeBrowserExecutor(Executor):
         """Wait for the page to settle (OPERON_SETTLE_DETECT), else sleep ``fallback_delay``."""
         await self._change_notes.settle(self._grab_signature, fallback_delay, min_s=min_s)
 
-    def _collect_late_pages(self, run_id: str) -> None:
+    def _collect_late_pages(self, run_id: str, *, final: bool = False) -> None:
         """A held-key click's page that came after its wait (no popup event moved the run onto it) is
-        a background tab: mark it so, wire it, and queue a note. Ends the watch either way."""
+        a background tab: mark it so, wire it, and queue a note. The watch ends once it finds a page,
+        at its deadline, when the person acts, or at the next action (``final``); a check that finds
+        nothing before then keeps it (the loop asks for notes right after the click returns)."""
         session = self._sessions.get(run_id)
         watch = getattr(session, "late_watch", None) if session is not None else None
         if session is None or watch is None:
             return
-        session.late_watch = None
         pages_before, held, until = watch
         if time.monotonic() > until or getattr(session, "click_person_acted", False):
+            session.late_watch = None
             return
         late = [
             p for p in session.context.pages  # type: ignore[attr-defined]
@@ -1075,7 +1077,10 @@ class NativeBrowserExecutor(Executor):
             and p is not session.page and p not in self._background_pages
         ]
         if not late:
+            if final:
+                session.late_watch = None
             return
+        session.late_watch = None
         self._background_pages.update(late)
         for page in late:
             self._attach_page_listeners(page, run_id)

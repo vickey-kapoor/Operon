@@ -608,3 +608,25 @@ async def test_the_background_flag_is_cleared_when_the_wait_fails(executor, not_
 
     assert result.success is False
     assert session.background_click is False
+
+
+async def test_a_ctrl_clicks_tab_the_run_moved_to_after_the_person_acted_is_not_background(executor, not_mac):
+    page, tab = _page("page"), _page("tab")
+    session = _session(executor, page)
+
+    async def click(*_args, **_kwargs):
+        session.context.pages.append(tab)
+
+    async def settle(*_args, **_kwargs):  # the person clicks in the live view, then the tab's popup event comes
+        executor._clear_background_click(RUN)
+        page.handlers["popup"](tab)
+
+    page.mouse.click = AsyncMock(side_effect=click)
+    executor.settle_now = AsyncMock(side_effect=settle)
+
+    await executor.execute(_click("ctrl"))
+
+    assert session.page is tab
+    assert tab not in executor._background_pages
+    note = executor.pop_change_note() or ""
+    assert "the screen now shows it" in note and "background" not in note

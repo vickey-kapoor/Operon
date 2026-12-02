@@ -720,11 +720,13 @@ class NativeBrowserExecutor(Executor):
         session = self._sessions.get(self._current_run_id) if self._current_run_id is not None else None
         return list(session.context.pages) if session is not None else []  # type: ignore[attr-defined]
 
-    def _fresh_pages(self, session: _BrowserSession, pages_before: list[Any]) -> list[Any]:
-        """Open pages the context holds now that it did not hold before the click."""
+    def _fresh_pages(self, session: _BrowserSession, pages_before: list[Any], *, skip_background: bool = False) -> list[Any]:
+        """Open pages the context holds now that it did not hold before the click. With
+        ``skip_background``, a page a background tab opened meanwhile is not this click's."""
         return [
             p for p in session.context.pages  # type: ignore[attr-defined]
             if not any(p is q for q in pages_before) and not self._page_closed(p)
+            and not (skip_background and p in self._background_pages)
         ]
 
     async def _follow_click_tabs(
@@ -746,12 +748,12 @@ class NativeBrowserExecutor(Executor):
         if session is None:
             return None
         await self._ensure_open_page(run_id, session)
-        fresh = self._fresh_pages(session, pages_before)
+        fresh = self._fresh_pages(session, pages_before, skip_background=not background)
         if action.modifiers:
             deadline = asyncio.get_running_loop().time() + _NEW_PAGE_WAIT_S
             while not fresh and asyncio.get_running_loop().time() < deadline:
                 await asyncio.sleep(_NEW_PAGE_POLL_S)
-                fresh = self._fresh_pages(session, pages_before)
+                fresh = self._fresh_pages(session, pages_before, skip_background=not background)
         if not fresh:
             return None
         if background:
@@ -1043,7 +1045,17 @@ class NativeBrowserExecutor(Executor):
             self.last_reset_actions.insert(0, "navigation failed")
 
     async def _capture_after(self) -> str:
-        frame = await self.capture()
+        session = self._sessions.get(self._current_run_id) if self._current_run_id is not None else None
+        shot_page = session.page if session is not None else None
+        try:
+            frame = await self.capture()
+        except Exception:
+            # The page the run had moved to (a popup) closed itself while it was being captured.
+            # The action ran, so capture the page the run is back on instead of failing the step.
+            current = session.page if session is not None else None
+            if not any(p is not None and self._page_closed(p) for p in (shot_page, current)):
+                raise
+            frame = await self.capture()  # _current_page moves the run off a closed page first
         return frame.artifact_path
 
     async def _current_page(self, *, foreground: bool = True):
@@ -1092,6 +1104,7 @@ class NativeBrowserExecutor(Executor):
                 "(for example a popup that closed itself)."
             )
         session.page = replacement
+        self._background_pages.discard(replacement)  # the run is on it now: no longer background
         logger.info("The current tab was closed — switched session to %s", url_origin_for_log(getattr(replacement, "url", None)))
         await self._follow_in_live_view(run_id, replacement)
 
@@ -1317,10 +1330,10 @@ class NativeBrowserExecutor(Executor):
             # Chromium can emit the popup after mouse.click() has returned, so
             # the immediate context.pages check in execute() can miss it.
             # Follow the event as well, including popups opened by a popup.
-            if page in self._background_pages:
-                self._background_pages.add(popup)  # opened by a background tab: background too
-            self._attach_page_listeners(popup, run_id, opener=page)
             session = self._sessions.get(run_id)
+            if page in self._background_pages and (session is None or session.page is not page):
+                self._background_pages.add(popup)  # opened by a tab the run is not on: background too
+            self._attach_page_listeners(popup, run_id, opener=page)
             if session is not None and (getattr(session, "background_click", False) or popup in self._background_pages):
                 return  # a ctrl-click (Command on a Mac) opened it: a background tab, the run stays
             if session is not None and session.page is page:
@@ -1339,6 +1352,7 @@ class NativeBrowserExecutor(Executor):
                 logger.warning("The run's last open page closed")
                 return
             session.page = replacement
+            self._background_pages.discard(replacement)  # the run is on it now: no longer background
             logger.info("The current tab closed — switched session to %s", url_origin_for_log(getattr(replacement, "url", None)))
             self._follow_in_live_view_soon(run_id, replacement)
 

@@ -395,3 +395,74 @@ async def test_a_popup_from_a_background_tab_is_background_too(executor, not_mac
     assert session.page is page
     dialog.dismiss.assert_awaited_once()
     assert executor._dialog_pending() is False
+
+
+async def test_a_background_tab_the_run_falls_back_to_is_followed_like_any_page(executor, not_mac):
+    """Codex round 3: once the run is on a former background tab, that tab's popups are followed."""
+    page, background, popup = _page("page"), _page("background"), _page("popup")
+    session = _session(executor, page, opens=background)
+    await executor.execute(_click("ctrl"))
+
+    page.closed = True
+    session.context.pages.remove(page)
+    page.handlers["close"](page)
+    assert session.page is background
+
+    executor.set_person_driving(RUN, True)
+    background.handlers["popup"](popup)  # the person's own OAuth popup
+
+    assert session.page is popup
+
+
+async def test_a_popup_from_a_background_tab_during_a_shift_click_wait_is_not_this_clicks(executor, not_mac):
+    page, background, its_popup = _page("page"), _page("background"), _page("its_popup")
+    session = _session(executor, page, opens=background)
+    await executor.execute(_click("ctrl"))
+    executor.pop_change_note()
+
+    async def click(*_args, **_kwargs):  # a shift-click that opens nothing; the background tab opens a popup
+        asyncio.get_running_loop().call_later(0.03, session.context.pages.append, its_popup)
+        background.handlers["popup"](its_popup)
+
+    page.mouse.click = AsyncMock(side_effect=click)
+
+    result = await executor.execute(_click("shift"))
+
+    assert session.page is page
+    assert "tab" not in result.detail
+    assert executor.pop_change_note() is None
+
+
+async def test_a_popup_closing_during_the_after_screenshot_does_not_fail_the_click(executor, not_mac):
+    """Round-3 verifier (on main too): a plain click's popup that closes itself mid-capture."""
+    page, popup = _page("page"), _page("popup")
+    session = _session(executor, page)
+    session.page = popup  # the popup event already moved the run there
+
+    calls = []
+
+    async def capture():
+        calls.append(session.page)
+        if len(calls) == 1:
+            popup.closed = True  # closes while being captured
+            session.context.pages.append(popup)
+            raise RuntimeError("Page.screenshot: Target page, context or browser has been closed")
+        return SimpleNamespace(artifact_path="after.png")
+
+    executor.capture = capture
+
+    assert await browser_native.NativeBrowserExecutor._capture_after(executor) == "after.png"
+    assert len(calls) == 2
+
+
+async def test_a_capture_error_on_an_open_page_still_fails(executor, not_mac):
+    page = _page("page")
+    _session(executor, page)
+
+    async def capture():
+        raise RuntimeError("disk full")
+
+    executor.capture = capture
+
+    with pytest.raises(RuntimeError, match="disk full"):
+        await browser_native.NativeBrowserExecutor._capture_after(executor)

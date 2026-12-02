@@ -258,8 +258,8 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
     PASS is a merge marker); the merge check (`scripts/pr_gate.py`, `tests/ci/test_pr_gate.py`); `evals/**` except
     JSON recordings under `evals/recordings/`, an edit to a free module (`EVALS_FREE` in `scripts/pr_gate.py`: the
     offline `evals/harness.py`, `scenarios.py`, `scripted_recordings.py`, `__main__.py`, and the old own-suite runners
-    no paid workflow runs, `live_desktop_bench.py`, `live_hybrid_bench.py`, `live_smoke.py`, `live_view_check.py`;
-    running one with a real key still needs Vickey's OK) and an edit to a report helper (`evals/replay.py`,
+    no paid workflow runs, `live_hybrid_bench.py`, `live_smoke.py`, `live_view_check.py`;
+    `live_desktop_bench.py` waits, a runner script runs it by hand; running one with a real key still needs Vickey's OK) and an edit to a report helper (`evals/replay.py`,
     `evals/failure_cause.py`; paid eval modules import them but they set no cost or model); the free ones are `risky`;
     any other eval module (`evals/__init__.py`, the task files, `live_bench.py`, OSWorld, grounding) and every added
     eval file waits; `scripts/**` except an edit to `scripts/red_test_check.py` (`risky`); a Markdown file (`.md`) under

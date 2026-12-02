@@ -1647,6 +1647,7 @@ def test_an_edit_to_a_free_eval_or_script_is_risky(path: str) -> None:
         "evals/hard_tasks.py",
         "evals/live_bench.py",
         "evals/osworld.py",
+        "evals/live_desktop_bench.py",
         "evals/grounding.py",
         "evals/bench_batch.py",
         "evals/judge_check.py",
@@ -1840,8 +1841,9 @@ def _free_modules() -> set[str]:
     return {Path(p).with_suffix("").as_posix().replace("/", ".") for p in gate.EVALS_FREE}
 
 
-# Eval modules no entry point reaches that still wait for Vickey: judge_check calls the paid judge model, run by hand.
-_UNREACHED_BUT_WAITING = {"evals.judge_check"}
+# Eval modules that still wait for Vickey: judge_check calls the paid judge model, and live_desktop_bench is run by
+# hand by scripts/azure-desktop-runner/setup-runner.ps1 (its comment names it; the drift check reads that).
+_UNREACHED_BUT_WAITING = {"evals.judge_check", "evals.live_desktop_bench"}
 
 
 def _helper_modules() -> set[str]:
@@ -2054,8 +2056,9 @@ def test_no_free_eval_module_is_imported_by_a_paid_entry_point() -> None:
     reached = sorted(free & closure)
     unreached = set(_evals_modules()) - closure
     # equality: a newly unreached module shows up here too, and the free list must name it (or it is reached)
-    expected = free | _UNREACHED_BUT_WAITING
-    assert unreached == expected, f"reached free modules: {reached}; unreached, not free: {sorted(unreached - expected)}"
+    waiting = unreached & _UNREACHED_BUT_WAITING  # reached or not, these must never be free
+    assert not free & _UNREACHED_BUT_WAITING
+    assert unreached - waiting == free, f"reached free modules: {reached}; unreached, not free: {sorted(unreached - waiting - free)}"
 
 
 def test_the_free_script_is_not_run_by_a_paid_entry_point() -> None:
@@ -2161,7 +2164,7 @@ def test_every_eval_report_helper_is_a_real_file_under_a_paid_pattern() -> None:
 
 
 def test_the_closure_seeds_only_from_entry_points() -> None:
-    assert _paid_eval_closure() == set(_evals_modules()) - _free_modules() - _UNREACHED_BUT_WAITING
+    assert _paid_eval_closure() == set(_evals_modules()) - _free_modules() - (_UNREACHED_BUT_WAITING & {"evals.judge_check"})
     assert "evals.live_bench" in _paid_eval_closure({"scripts/x.sh": "python -m evals.live_bench"})
 
 

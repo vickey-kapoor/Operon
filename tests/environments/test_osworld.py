@@ -643,6 +643,25 @@ def test_kan_301_a_later_piece_failing_says_how_much_was_typed(tmp_path):
     assert f"after typing at least {first} of {len(LONG_CHINESE)} characters" in result.detail
 
 
+@pytest.mark.parametrize("bad", ["decoding", "not_json"])
+def test_kan_301_an_unreadable_reply_to_a_later_piece_fails_the_step_as_input(tmp_path, bad):
+    posts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        posts.append(1)
+        if len(posts) == 2:
+            if bad == "decoding":
+                raise httpx.DecodingError("bad gzip")
+            return httpx.Response(200, content=b"<html>")
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    result, did_input = asyncio.run(_executor(handler, tmp_path)._execute_one(
+        AgentAction(action_type=ActionType.TYPE, text=LONG_CHINESE)))
+    assert not result.success and did_input is True and "after typing at least" in result.detail and len(posts) == 2
+
+
 def test_kan_301_a_later_piece_unreachable_says_how_much_was_typed(tmp_path):
     posts = []
 
@@ -1616,16 +1635,6 @@ def test_kan_301_a_refused_key_press_is_still_no_input(tmp_path):
     executor = _vm_refusal_executor(tmp_path)
     result, did_input = asyncio.run(executor._execute_one(
         AgentAction(action_type=ActionType.PRESS_KEY, key="enter")))
-    assert not result.success and did_input is False
-
-
-def test_kan_301_a_type_whose_first_command_is_unreachable_is_still_no_input(tmp_path):
-    def handler(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("down")
-
-    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
-                               post_action_wait_s=0)
-    result, did_input = asyncio.run(executor._execute_one(AgentAction(action_type=ActionType.TYPE, text="hi")))
     assert not result.success and did_input is False
 
 

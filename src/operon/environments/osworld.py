@@ -176,7 +176,9 @@ _REACHED_VM_ERRORS = (httpx.ReadTimeout, httpx.WriteTimeout, httpx.RemoteProtoco
 def _may_have_run(exc: Exception) -> bool:
     if isinstance(exc, httpx.HTTPStatusError):
         return exc.response.status_code >= 500
-    # A reply that is not JSON came back after the command ran.
+    # A reply that is not JSON came back after the command ran. This holds only because nothing before
+    # the send can raise ValueError: the script is built from repr() of the text and int coordinates,
+    # so encoding the request never fails. Keep it that way, or check before the send instead.
     return isinstance(exc, (*_REACHED_VM_ERRORS, ValueError))
 
 

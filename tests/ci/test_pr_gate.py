@@ -513,6 +513,27 @@ def test_the_vercel_status_counts_when_the_status_list_may_be_cut_short() -> Non
         assert "combined status is 'failure'" in why
 
 
+@pytest.mark.parametrize("state", ["pending", "error"])
+def test_any_vercel_state_is_left_out_on_a_pr_that_changes_no_dashboard_file(state: str) -> None:
+    vercel = {**RATE_LIMITED_VERCEL, "state": state}
+    assert _ready(status=_status(vercel), files=NO_DASHBOARD) == (True, ["all gates passed"])
+
+
+@pytest.mark.parametrize("context", ["vercel", "Vercel \u2013 operon-evals", " Vercel", "Vercel Preview"])
+def test_a_status_that_only_looks_like_vercel_still_counts(context: str) -> None:
+    ok, why = _ready(status=_status({**RATE_LIMITED_VERCEL, "context": context}), files=NO_DASHBOARD)
+    assert not ok
+    assert why == [f"commit status {context!r} is 'failure'"]
+
+
+@pytest.mark.parametrize("total", ["1", True, 1.0, None])
+def test_a_total_count_that_is_not_a_whole_number_counts_vercel(total: Any) -> None:
+    status = {**_status(RATE_LIMITED_VERCEL), "total_count": total}
+    ok, why = _ready(status=status, files=NO_DASHBOARD)
+    assert not ok
+    assert "combined status is 'failure'" in why
+
+
 @pytest.mark.parametrize("state", ["failure", "pending", "error"])
 def test_other_statuses_still_count_on_a_pr_that_changes_no_dashboard_file(state: str) -> None:
     other = {"context": "ci/other", "state": state}

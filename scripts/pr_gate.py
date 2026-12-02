@@ -804,9 +804,9 @@ def merge_ready(
     if status is None:
         why.append("combined status not read")
     elif status.get("statuses"):
-        statuses = status.get("statuses") or []
+        statuses = status["statuses"]
         skip_vercel = files is not None and not touches_dashboard(files)
-        shown_all = isinstance(status.get("total_count"), int) and status["total_count"] <= len(statuses)
+        shown_all = type(status.get("total_count")) is int and status["total_count"] <= len(statuses)
         if not (skip_vercel and shown_all):
             # Fail closed: without the file list, or when the list of statuses may be cut short, the
             # combined state counts as before.

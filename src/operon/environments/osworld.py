@@ -522,7 +522,10 @@ class OSWorldExecutor:
                     blocked = await recheck(action) if recheck is not None else None
                     if blocked is not None:
                         raise _StoppedBeforeLaunch(blocked)
-                await self._shell(["bash", "-c", f"DISPLAY=:0 nohup {command} >/dev/null 2>&1 &"])
+                try:
+                    await self._shell(["bash", "-c", f"DISPLAY=:0 nohup {command} >/dev/null 2>&1 &"])
+                except ValueError as exc:  # an unreadable reply came after the launch command ran
+                    return _failed(action, f"OSWorld VM gave no good answer, the launch may have run: {exc}"), True
                 seen = await self._wait_for_screen_change(before) if waiting else True
                 note = "" if seen else f" (no screen change seen within {_LAUNCH_WAIT_S:g} s)"
                 return ExecutedAction(action=action, success=True, detail=f"Launched {action.text}{note}"), True
@@ -575,12 +578,13 @@ class OSWorldExecutor:
                     reply = await self._shell(["python3", "-c", script])
                 except (httpx.HTTPError, ValueError) as exc:
                     if index == 0:
-                        if t is ActionType.TYPE and _may_have_run(exc):
+                        # An unreadable reply (ValueError) came after any action's command ran.
+                        if isinstance(exc, ValueError) or (t is ActionType.TYPE and _may_have_run(exc)):
                             # The request may have reached the VM (no answer in time, the reply dropped or
                             # unreadable, or a server error): it may have clicked, cleared and typed already,
                             # so count it as input. A connect or pool timeout, a connect error or a 4xx
                             # (nothing ran) still goes to the outer handler as no input.
-                            return _failed(action, redact(f"OSWorld VM gave no good answer, the typing may "
+                            return _failed(action, redact(f"OSWorld VM gave no good answer, the {t.value} may "
                                                           f"have partly run: {exc}", masks)), True
                         raise
                     return _failed(action, redact(f"OSWorld VM unreachable {_typed_phrase(typed, total, bool(secret_values))}: {exc}",

@@ -1697,7 +1697,7 @@ def test_kan_301_a_type_whose_first_command_times_out_counts_as_input(tmp_path):
                                post_action_wait_s=0)
     result, did_input = asyncio.run(executor._execute_one(
         AgentAction(action_type=ActionType.TYPE, text="hi", x=3, y=4)))
-    assert not result.success and did_input is True and "typing may have partly run" in result.detail
+    assert not result.success and did_input is True and "type may have partly run" in result.detail
 
 
 def test_kan_301_a_key_press_that_times_out_is_still_no_input(tmp_path):
@@ -1842,3 +1842,27 @@ def test_kan_301_a_no_input_error_is_masked_too(tmp_path, monkeypatch):
         AgentAction(action_type=ActionType.TYPE, text="{{secret:pw}}", x=3, y=4)))
     assert not result.success and did_input is False and "unreachable" in result.detail
     assert secret not in result.detail and "hidden-value" not in result.detail
+
+
+@pytest.mark.parametrize("body", [b"<html>", b'["ok"]'])
+@pytest.mark.parametrize("action", [
+    AgentAction(action_type=ActionType.CLICK, x=3, y=4),
+    AgentAction(action_type=ActionType.LAUNCH_APP, text="__first__"),
+])
+def test_kan_301_an_unreadable_reply_to_any_action_fails_it_as_input(tmp_path, monkeypatch, body, action):
+    # The command ran before the reply came back unreadable: fail the step, never crash it.
+    if action.action_type is ActionType.LAUNCH_APP:
+        from operon.agent import app_catalog
+
+        name = next(iter(app_catalog.launch_targets()))
+        action = action.model_copy(update={"text": name})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        return httpx.Response(200, content=body)
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0)
+    result, did_input = asyncio.run(executor._execute_one(action))
+    assert not result.success and did_input is True and "may have" in result.detail

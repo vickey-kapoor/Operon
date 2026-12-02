@@ -95,6 +95,16 @@ assert not any("secrets." in REAL_WF[n] or "environment:" in REAL_WF[n] for n in
         ([CF("evals/y.md", "renamed", "evals/x.md")], False, "risky"),
         ([CF("evals/x.py", "renamed", "evals/x.md")], False, "needs-vickey"),
         ([CF("evals/x.md")], False, "risky"),
+        ([CF(".github/workflows/ci.yml")], False, "risky"),
+        ([CF(".github/workflows/ci.yml", "added")], False, "needs-vickey"),
+        ([CF(".github/workflows/ci.yml", "removed")], False, "needs-vickey"),
+        ([CF(".github/workflows/ci2.yml", "renamed", ".github/workflows/ci.yml")], False, "needs-vickey"),
+        ([CF(".github/workflows/ci.yml", "renamed", ".github/workflows/ci2.yml")], False, "needs-vickey"),
+        ([CF(".github/workflows/CI.yml")], False, "needs-vickey"),
+        ([CF(".github/workflows/benchmark.yml")], False, "needs-vickey"),
+        ([CF(".github/workflows/pr-gate.yml")], False, "needs-vickey"),
+        ([CF(".github/workflows/gate-dryrun-called.yml")], False, "needs-vickey"),
+        ([CF(".github/actions/x/action.yml")], False, "needs-vickey"),
         ([CF("scripts/.claude/commands/x.md")], False, "needs-vickey"),
         ([CF("evals/.claude/agents/x.md")], False, "needs-vickey"),
         ([CF("infra/.claude/skills/a/SKILL.md")], False, "needs-vickey"),
@@ -168,7 +178,6 @@ assert not any("secrets." in REAL_WF[n] or "environment:" in REAL_WF[n] for n in
         ([CF("src/operon/clients/gemini.py")], False, "needs-vickey"),
         ([CF("src/operon/cli.py")], False, "risky"),
         ([CF("src/operon/agent/actions/selector.py")], False, "low-risk"),
-        ([CF(".github/workflows/ci.yml")], False, "needs-vickey"),
         ([CF("docs/a.md"), CF("src/operon/executor/desktop.py")], False, "risky"),
         ([CF("src/operon/core/settings.py")], False, "needs-vickey"),
         ([CF("src/operon/agent/policy/trust_gate.py")], False, "risky"),
@@ -689,8 +698,7 @@ def test_evals_claude_md_is_risky_as_docs_and_a_rules_file() -> None:
         ".github/workflows/grounding.yml",
         ".github/workflows/osworld-bench.yml",
         ".github/workflows/pr-gate.yml",
-        ".github/workflows/ci.yml",
-        ".github/workflows/security.yml",
+        ".github/workflows/gate-dryrun-called.yml",
         ".github/workflows/brand-new.yml",
         ".github/actions/foo/action.yml",
         ".github/actions/foo/run.sh",
@@ -707,11 +715,16 @@ def test_every_workflow_and_action_file_and_the_merge_check_need_vickey(path: st
         assert gate.classify([CF(path, status)], is_fork=False)[0] == "needs-vickey", (path, status)
 
 
-def test_a_ci_change_needs_vickey_with_or_without_secrets(tmp_path: Path) -> None:
-    """The content of the workflow does not matter: no regex can see gh workflow run, a reusable workflow or a wider token."""
+def test_a_ci_change_is_risky_whatever_its_text_and_a_paid_workflow_change_waits(tmp_path: Path) -> None:
+    """The content of the workflow does not matter: no regex can see gh workflow run, a reusable workflow or a wider token.
+
+    A free workflow (WORKFLOWS_FREE) is risky by its file name; the patch text is never read (KAN-319).
+    """
     for patch in ("+  K: ${{ secrets.GEMINI_API_KEY }}", "+      - run: echo hello", "+  run: gh workflow run osworld-bench.yml"):
         f = tmp_path / "files.json"
         f.write_text(json.dumps([{"filename": ".github/workflows/ci.yml", "status": "modified", "patch": patch}]))
+        assert gate.classify(gate._files(str(f)), False)[0] == "risky"
+        f.write_text(json.dumps([{"filename": ".github/workflows/pr-gate.yml", "status": "modified", "patch": patch}]))
         assert gate.classify(gate._files(str(f)), False)[0] == "needs-vickey"
 
 
@@ -1818,12 +1831,8 @@ def test_a_lowercase_skill_md_is_not_a_safe_skill_file() -> None:
 
 
 def test_every_required_check_is_a_job_name_in_a_workflow() -> None:
-    workflows = Path(__file__).resolve().parents[2] / ".github" / "workflows"
-    names: set[str] = set()
-    for path in workflows.glob("*.yml"):
-        for job in (yaml.safe_load(path.read_text(encoding="utf-8")).get("jobs") or {}).values():
-            names.add(str(job.get("name", "")))
-    assert set(gate.REQUIRED_CHECKS) <= names, set(gate.REQUIRED_CHECKS) - names
+    workflows = ROOT / ".github" / "workflows"
+    assert set(gate.REQUIRED_CHECKS) <= _pr_job_names()[0]  # the CodeQL matrix is expanded there
     assert "Terraform (infra/gcp)" in gate.REQUIRED_CHECKS
     # The job must run on every PR, or the required check would be absent on some.
     ci = yaml.safe_load((workflows / "ci.yml").read_text(encoding="utf-8"))
@@ -2125,12 +2134,17 @@ def test_a_skill_fence_followed_by_a_bang_is_refused(tail: str) -> None:
 def test_every_workflow_edit_is_needs_vickey_whatever_its_text(name: str) -> None:
     """A text check of workflow YAML kept missing tricks over four review rounds.
 
-    So no workflow is approved by scanning its text.
+    So no workflow is approved by scanning its text. Only an edit to a file named in WORKFLOWS_FREE is risky (KAN-319);
+    adding, removing or renaming even those waits.
     """
     path = f".github/workflows/{name}"
     reader = _by_path({path: REAL_WF[name]})
-    for status in ("modified", "added", "removed"):
+    edit_expected = "risky" if path in gate.WORKFLOWS_FREE else "needs-vickey"
+    assert gate.classify([CF(path)], False, reader)[0] == edit_expected, name
+    for status in ("added", "removed"):
         assert gate.classify([CF(path, status)], False, reader)[0] == "needs-vickey", (name, status)
+    assert gate.classify([CF(path, "renamed", path.replace(".yml", "2.yml"))], False, reader)[0] == "needs-vickey"
+    assert gate.classify([CF(path.replace(".yml", "2.yml"), "renamed", path)], False, reader)[0] == "needs-vickey"
     assert gate.classify([CF(path, "renamed", "docs/x.yml")], False, reader)[0] == "needs-vickey"
     assert gate.classify([CF("docs/x.yml", "renamed", path)], False, reader)[0] == "needs-vickey"
     assert gate.head_file_reader("o/r", HEAD, _fake_tree_gh(path, REAL_WF[name]))(path) is None  # never read
@@ -2184,3 +2198,91 @@ def test_a_docs_rename_waits_when_either_name_is_not_docs() -> None:
         [CF("scripts/a.md", "renamed", "scripts/pr_gate.py")],
     ):
         assert gate.classify(files, False)[0] == "needs-vickey", files
+
+
+# Drift checks for WORKFLOWS_FREE (KAN-319): honest drift, not a security check. The list is by file name; these
+# only notice a listed workflow starting to look like a paid one.
+_PAID_WORKFLOWS = ("benchmark.yml", "grounding.yml", "osworld-bench.yml", "gate-dryrun.yml", "gate-dryrun-called.yml")
+_PAID_WORDS = (
+    "paid-runs",
+    "environment:",
+    "secrets.GEMINI",
+    "secrets.OPENAI",
+    "secrets.ANTHROPIC",
+    "uses: ./.github/workflows/",
+    "secrets: inherit",
+)
+
+
+def test_drift_every_free_workflow_exists_and_is_not_a_paid_one() -> None:
+    for path in gate.WORKFLOWS_FREE:
+        assert (ROOT / path).is_file(), path
+        assert gate.is_paid_run_path(path)  # listed under a paid pattern: the allowlist is the exception
+        assert Path(path).name not in _PAID_WORKFLOWS, path
+
+
+@pytest.mark.parametrize("path", gate.WORKFLOWS_FREE)
+def test_drift_a_free_workflow_names_no_paid_environment_key_or_caller(path: str) -> None:
+    text = (ROOT / path).read_text(encoding="utf-8")
+    for word in _PAID_WORDS:
+        assert word not in text, (path, word)
+
+
+def test_drift_no_paid_workflow_calls_a_free_workflow() -> None:
+    for name in _PAID_WORKFLOWS:
+        text = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+        for path in gate.WORKFLOWS_FREE:
+            assert f"uses: ./{path}" not in text, (name, path)
+
+
+def test_workflow_lint_is_a_required_check_and_runs_on_every_pr() -> None:
+    """KAN-319: the job exists with the exact name, no path filter, read-only token, a pinned actionlint."""
+    ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    job = next(j for j in ci["jobs"].values() if j.get("name") == "Workflow lint")
+    assert "Workflow lint" in gate.REQUIRED_CHECKS
+    assert "if" not in job and "paths" not in ci[True]["pull_request"]
+    assert "permissions" not in job and ci["permissions"] == {"contents": "read"}
+    steps = job["steps"]
+    assert steps[0]["with"]["persist-credentials"] is False
+    runs = " ".join(str(s.get("run", "")) for s in steps)
+    assert re.search(r"actionlint-py==\d+\.\d+\.\d+\.\d+", runs)
+    assert "tests/ci/test_pr_gate.py" in runs and '-k "workflow"' in runs
+
+
+def _pr_job_names() -> tuple[set[str], set[str]]:
+    """(every job name in ci.yml, security.yml and red-test.yml with the CodeQL matrix expanded, those that run on a PR)."""
+    allnames: set[str] = set()
+    on_pr: set[str] = set()
+    for wf in ("ci.yml", "security.yml", "red-test.yml"):
+        doc = yaml.safe_load((ROOT / ".github" / "workflows" / wf).read_text(encoding="utf-8"))
+        for job in doc["jobs"].values():
+            name = str(job["name"])
+            langs = (job.get("strategy") or {}).get("matrix", {}).get("language")
+            names = {name.replace("${{ matrix.language }}", lang) for lang in langs} if langs else {name}
+            allnames |= names
+            if "schedule" not in str(job.get("if", "")):  # the schedule-only nightly report is the one exception
+                on_pr |= names
+    return allnames, on_pr
+
+
+def test_every_required_check_is_a_job_name_in_ci_security_or_red_test() -> None:
+    allnames, _ = _pr_job_names()
+    assert set(gate.REQUIRED_CHECKS) <= allnames, sorted(set(gate.REQUIRED_CHECKS) - allnames)
+
+
+def test_every_pr_job_in_ci_and_security_is_a_required_check() -> None:
+    """KAN-319 (Vickey: every automated check is required): a new check cannot be forgotten."""
+    _, on_pr = _pr_job_names()
+    assert on_pr - set(gate.REQUIRED_CHECKS) == set(), sorted(on_pr - set(gate.REQUIRED_CHECKS))
+    assert "Nightly report" not in on_pr and "Nightly report" not in gate.REQUIRED_CHECKS
+
+
+def test_no_required_job_has_a_path_filter_or_skipping_condition() -> None:
+    """A required check that is skipped or missing blocks every merge: only the nightly report may have an if."""
+    for wf in ("ci.yml", "security.yml", "red-test.yml"):
+        doc = yaml.safe_load((ROOT / ".github" / "workflows" / wf).read_text(encoding="utf-8"))
+        for trigger in ("pull_request",):
+            assert "paths" not in doc[True][trigger] and "paths-ignore" not in doc[True][trigger], wf
+        for job in doc["jobs"].values():
+            if job["name"] != "Nightly report":
+                assert "if" not in job, (wf, job["name"])

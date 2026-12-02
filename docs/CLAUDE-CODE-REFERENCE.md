@@ -16,7 +16,7 @@ Last updated: 2026-12-01. Contains no secrets: keys live in GitHub secrets (the 
   the "Merging" part of the Dev workflow section in `CLAUDE.md`; follow it exactly. In short: checks green, Codex
   answered, a "Real check:" line with a link to a real $0 run in the PR description (KAN-298) and the verifier marker
   on the head; `risky` PRs also need a top-model (today Fable 5.2) review in a fresh session that is not the
-  coordinator or the author; PRs labelled `needs-vickey` (every workflow and action file, evals and scripts other than
+  coordinator or the author; PRs labelled `needs-vickey` (every workflow and action file except an edit to the five non-paid workflows, evals and scripts other than
   the free offline ones, the gate and its tests, price tables, model defaults and ids, model clients, settings, the
   Terraform in `infra/**`; exact list in `CLAUDE.md`) wait for Vickey's "merge" for that PR; the rules files, safe skill
   files, edits to the free eval modules and report helpers, `scripts/red_test_check.py` and Markdown files under `evals/`, `infra/` and `scripts/` are only `risky`. The gate does the

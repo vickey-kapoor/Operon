@@ -245,6 +245,40 @@ jobs:
           terraform -chdir=infra/gcp init -backend=false -input=false -lockfile=readonly
           terraform -chdir=infra/gcp validate
 
+  workflow-lint:
+    # KAN-319: auto-merged PRs need an automatic pass or fail. actionlint reads every workflow; the pr-gate tests named
+    # "workflow" check that the five non-paid workflows (WORKFLOWS_FREE in scripts/pr_gate.py) name no paid-run
+    # environment, model key or paid caller. CI runs the PR head's tests, so a PR that breaks that fails here.
+    # No path filter: the name is a required check and must exist on every PR.
+    name: Workflow lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Token scope: the workflow-level contents: read; no job-level permissions (tests/ci/test_nightly_ci.py).
+    env:
+      UV_PYTHON: "3.14"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv (packages cached between runs, keyed on uv.lock)
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev
+
+      - name: Run actionlint (pinned) on every workflow
+        run: uvx --from actionlint-py==1.7.7.23 actionlint
+
+      - name: Check the non-paid workflows stay non-paid (pr-gate drift tests)
+        env:
+          GEMINI_API_KEY: fake-test-key
+        run: uv run pytest tests/ci/test_pr_gate.py -q -k "workflow"
+
   typecheck:
     # KAN-159. mypy over src/operon; settings and the starting baseline (modules
     # still allowed to have errors) are in [tool.mypy] in pyproject.toml.
@@ -348,7 +382,7 @@ jobs:
   nightly-report:
     # KAN-228: only on the nightly run. Opens (or comments on) one issue when a job failed, closes it when all pass.
     name: Nightly report
-    needs: [test, test-windows, desktop, lint, terraform, typecheck, browser-e2e, evals]
+    needs: [test, test-windows, desktop, lint, terraform, workflow-lint, typecheck, browser-e2e, evals]
     if: always() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5

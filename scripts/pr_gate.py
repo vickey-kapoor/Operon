@@ -129,7 +129,7 @@ DASHBOARD_STATIC: tuple[str, ...] = ("dashboard/app.js", "dashboard/readme.md")
 # use (infra/, KAN-279), or change the merge check itself is never merged by the gate; it waits for Vickey
 # ("needs-vickey"). Shrunk on 2026-11-30 (Vickey: "Yes" to shrinking the list): script and skill changes that cannot
 # start or fund a paid run now merge after a Fable 5.2 PASS like any risky PR. Every workflow and action file still
-# waits: a text check of workflow YAML kept missing tricks, so none is approved by scanning its text. PAID_RUN_PATTERNS
+# waits, except an edit to a WORKFLOWS_FREE file: a text check of workflow YAML kept missing tricks, so none is approved by scanning its text. PAID_RUN_PATTERNS
 # is the broad list; the exceptions below it (EVALS_FREE, SCRIPTS_FREE, safe skill files) turn a modified file back into
 # a plain risky one. Everything else, and every added, removed or renamed file in these paths (except safe skill files),
 # waits (fail closed). A rename counts under both names. Same pattern syntax as RISKY_PATTERNS; every entry must match a
@@ -200,6 +200,18 @@ EVALS_FREE: tuple[str, ...] = (
 # no cost, model or start of a run: an edit is risky. Added, removed or renamed still waits. Drift tests check that no
 # entry point runs them and that they import no eval module besides each other.
 EVALS_REPORT_HELPERS: tuple[str, ...] = ("evals/failure_cause.py", "evals/replay.py")
+# KAN-319 (Vickey, 2026-12-02 decision card): these workflows run no paid job. Model keys live only in the paid-runs
+# environment, whose every job waits for Vickey's Approve in GitHub, so that Approve button is the stop for any paid run.
+# So an edit (modified, exact raw path, case-sensitive) to one of these is risky. Added, removed or renamed (either
+# name), every other workflow and all of .github/actions/** still wait. This is a list of file names, not a text scan
+# of YAML. tests/ci/test_pr_gate.py has drift checks that none of them names a paid-run environment or key.
+WORKFLOWS_FREE: tuple[str, ...] = (
+    ".github/workflows/ci.yml",
+    ".github/workflows/security.yml",
+    ".github/workflows/red-test.yml",
+    ".github/workflows/fork-pr-guard.yml",
+    ".github/workflows/dashboard-data.yml",
+)
 # KAN-319: a Markdown file under these folders cannot run; modified, added, removed or renamed (both names are checked),
 # it is risky. .github/ and .claude/ keep their own rules.
 DOCS_FREE_FOLDERS: tuple[str, ...] = ("evals/", "infra/", "scripts/")
@@ -227,6 +239,17 @@ REQUIRED_CHECKS: tuple[str, ...] = (
     "Desktop (Linux container)",
     "Tests fail without the fix",
     "Terraform (infra/gcp)",
+    "Workflow lint",  # KAN-319: actionlint and the WORKFLOWS_FREE drift tests
+    # KAN-319 (Vickey: every automated check is required): scripted evals and every Security workflow job.
+    "Scripted evals",
+    "Secrets (gitleaks)",
+    "Python dependencies (pip-audit)",
+    "Dashboard dependencies (npm audit)",
+    "Python code (bandit)",
+    "Workflows (zizmor)",
+    "CodeQL (python)",
+    "CodeQL (javascript-typescript)",
+    "CodeQL (actions)",
 )
 
 # KAN-229: while an open issue carries this label, the gate merges nothing and posts no would-merge notes.
@@ -525,7 +548,7 @@ def _free_exception(name: str, status: str, renamed: bool, read_file: Callable[[
         if not is_claude_gated(name.replace("\\", "/").casefold(), folded):
             return "docs only"
     if status == "modified" and not renamed:
-        if name in EVALS_FREE or name in SCRIPTS_FREE or name in EVALS_REPORT_HELPERS:
+        if name in EVALS_FREE or name in SCRIPTS_FREE or name in EVALS_REPORT_HELPERS or name in WORKFLOWS_FREE:
             return "free offline module"
     if skill_path_parts(name) is not None:
         if status == "removed":
@@ -548,7 +571,7 @@ def classify(
     A PR with ``MAX_FILES`` or more files is needs-vickey: the files API may have cut its list short.
     ``read_file(path)`` returns a changed file's text at the head commit (or None); a plain agent definition
     (``.claude/agents/<name>.md``, not deleted) is risky only when it is read and ``agent_file_is_safe``, else needs-vickey.
-    The same holds for a skill file (``skill_file_is_safe``); an edit to an ``EVALS_FREE``, ``EVALS_REPORT_HELPERS`` or ``SCRIPTS_FREE`` file, or any Markdown file under evals/, infra/ or scripts/, is
+    The same holds for a skill file (``skill_file_is_safe``); an edit to an ``EVALS_FREE``, ``EVALS_REPORT_HELPERS``, ``SCRIPTS_FREE`` or ``WORKFLOWS_FREE`` file, or any Markdown file under evals/, infra/ or scripts/, is
     risky without reading it. Workflow files are never read: they all wait.
     """
     if len(files) >= MAX_FILES:

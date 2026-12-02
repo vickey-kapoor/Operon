@@ -142,12 +142,79 @@ def _hold_keys(keys: list[str], body: str) -> str:
     return "\n".join(lines)
 
 
+# KAN-301: one /execute command must finish well inside the 120 s request limit (OSWorld's server
+# also stops a command after 120 s). Estimated typing time per command stays under this budget:
+# pyautogui pauses 0.1 s after each write call and waits 0.02 s per key, and a character with no
+# key takes two 0.05 s sleeps plus the keymap round trips. The estimates are rounded up.
+_TYPE_BUDGET_S = 60.0
+_ASCII_RUN_S = 0.1
+_ASCII_CHAR_S = 0.03
+_SPECIAL_CHAR_S = 0.15
+
+
+def type_pieces(text: str) -> list[str]:
+    """``text`` cut into pieces whose estimated typing time on the VM each fits ``_TYPE_BUDGET_S``,
+    in order (joined, they are ``text`` again). Short text is one piece."""
+    pieces: list[str] = []
+    current: list[str] = []
+    cost = 0.0
+    previous_ascii: bool | None = None
+    for char in text:
+        is_ascii = char.isascii()
+        step = _SPECIAL_CHAR_S if not is_ascii else _ASCII_CHAR_S + (_ASCII_RUN_S if previous_ascii is not True else 0.0)
+        if current and cost + step > _TYPE_BUDGET_S:
+            pieces.append("".join(current))
+            current, cost = [], 0.0
+            step = _SPECIAL_CHAR_S if not is_ascii else _ASCII_CHAR_S + _ASCII_RUN_S
+        current.append(char)
+        cost += step
+        previous_ascii = is_ascii
+    if current or not pieces:
+        pieces.append("".join(current))
+    return pieces
+
+
+def pyautogui_snippets(action: AgentAction) -> list[str] | None:
+    """The pyautogui statements for one action, one string per /execute command, or None when it
+    needs no input. Only a long TYPE takes several commands (KAN-301)."""
+    snippets = _type_snippets(action) if action.action_type is ActionType.TYPE else None
+    if snippets is None:
+        snippet = _plain_snippet(action)
+        snippets = None if snippet is None else [snippet]
+    if snippets is not None and action.modifiers:
+        return [_hold_keys(action.modifiers, s) for s in snippets]
+    return snippets
+
+
 def pyautogui_snippet(action: AgentAction) -> str | None:
-    """The pyautogui statements for one action, or None when it needs no input."""
-    snippet = _plain_snippet(action)
-    if snippet is not None and action.modifiers:
-        return _hold_keys(action.modifiers, snippet)
-    return snippet
+    """The pyautogui statements for one action as one script, or None when it needs no input.
+    The executor sends ``pyautogui_snippets`` instead, so a long TYPE is split across commands."""
+    snippets = pyautogui_snippets(action)
+    return None if snippets is None else "\n".join(snippets)
+
+
+def _type_snippets(action: AgentAction) -> list[str]:
+    x, y = action.x, action.y
+    pieces = type_pieces(action.text or "")
+    snippets = []
+    for index, piece in enumerate(pieces):
+        lines = []
+        if index == 0:
+            if x is not None and y is not None:
+                lines.append(f"pyautogui.click({int(x)}, {int(y)})")
+            if action.clear_before_typing:
+                lines.append("pyautogui.hotkey('ctrl', 'a'); pyautogui.press('delete')")
+        if piece.isascii():
+            lines.append(f"pyautogui.write({piece!r}, interval=0.02)")
+        else:
+            # pyautogui.write drops characters X11 has no key for (en dash, curly quotes, accents).
+            # Type them with XTest on a temporarily remapped keycode (what `xdotool type` does):
+            # no clipboard, and no fallback, so a VM that cannot do it fails the step.
+            lines.append(_UNICODE_TYPER + f"_operon_type({piece!r})")
+        if index == len(pieces) - 1 and action.press_enter:
+            lines.append("pyautogui.press('enter')")
+        snippets.append("\n".join(lines))
+    return snippets
 
 
 def _plain_snippet(action: AgentAction) -> str | None:
@@ -165,22 +232,7 @@ def _plain_snippet(action: AgentAction) -> str | None:
     if t is ActionType.HOVER:
         return f"pyautogui.moveTo({pos})"
     if t is ActionType.TYPE:
-        lines = []
-        if pos:
-            lines.append(f"pyautogui.click({pos})")
-        if action.clear_before_typing:
-            lines.append("pyautogui.hotkey('ctrl', 'a'); pyautogui.press('delete')")
-        text = action.text or ""
-        if text.isascii():
-            lines.append(f"pyautogui.write({text!r}, interval=0.02)")
-        else:
-            # pyautogui.write drops characters X11 has no key for (en dash, curly quotes, accents).
-            # Type them with XTest on a temporarily remapped keycode (what `xdotool type` does):
-            # no clipboard, and no fallback, so a VM that cannot do it fails the step.
-            lines.append(_UNICODE_TYPER + f"_operon_type({text!r})")
-        if action.press_enter:
-            lines.append("pyautogui.press('enter')")
-        return "\n".join(lines)
+        return "\n".join(_type_snippets(action))
     if t is ActionType.PRESS_KEY:
         return f"pyautogui.press({_key(action.key or '')!r})"
     if t is ActionType.HOTKEY:
@@ -430,15 +482,28 @@ class OSWorldExecutor:
                     return _failed(action, "type failed: the OSWorld VM is not at a loopback address"), False
                 if secret_values and not resolved.isascii():
                     # Non-ASCII text goes through a remapped keycode, not pyautogui.write: keep a secret out of it.
-                    return _failed(action, "type failed: this secret has a character that cannot be typed without the clipboard"), False
+                    return _failed(action, "type failed: this secret has a character with no key on this keyboard"), False
                 to_type = action.model_copy(update={"text": resolved})
-            snippet = pyautogui_snippet(to_type)
-            if snippet is None:
+            snippets = pyautogui_snippets(to_type)
+            if snippets is None:
                 return _failed(action, f"{t.value} is not supported on an OSWorld machine"), False
-            script = "import pyautogui; pyautogui.FAILSAFE = False\n" + snippet
-            reply = await self._shell(["python3", "-c", script])
-            if reply.get("status") == "error" or reply.get("returncode", 0) not in (0, None):
-                return _failed(action, redact(f"VM refused {t.value}: {json.dumps(reply)[:300]}", secret_values)), False
+            typed = 0
+            pieces = type_pieces(to_type.text or "") if t is ActionType.TYPE else []
+            for index, snippet in enumerate(snippets):
+                script = "import pyautogui; pyautogui.FAILSAFE = False\n" + snippet
+                try:
+                    reply = await self._shell(["python3", "-c", script])
+                except httpx.HTTPError as exc:
+                    if index == 0:
+                        raise
+                    return _failed(action, redact(f"OSWorld VM unreachable after typing {typed} of "
+                                                  f"{len(to_type.text or '')} characters: {exc}", secret_values)), True
+                if reply.get("status") == "error" or reply.get("returncode", 0) not in (0, None):
+                    so_far = f" after typing {typed} of {len(to_type.text or '')} characters" if index else ""
+                    return _failed(action, redact(f"VM refused {t.value}{so_far}: {json.dumps(reply)[:300]}",
+                                                  secret_values)), index > 0
+                if pieces:
+                    typed += len(pieces[index])
             return ExecutedAction(action=action, success=True, detail=f"Executed {t.value}{holding_phrase(action.modifiers)} on the OSWorld VM"), True
         except httpx.HTTPError as exc:
             return _failed(action, f"OSWorld VM unreachable: {exc}"), False

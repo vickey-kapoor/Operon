@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 import time
 import types
@@ -16,10 +17,13 @@ import pytest
 from evals import osworld
 from operon.core.settings import get_settings
 from operon.environments.osworld import (
+    _TYPE_BUDGET_S,
     OSWorldExecutor,
     OSWorldProvider,
     pyautogui_snippet,
+    pyautogui_snippets,
     region_mean,
+    type_pieces,
 )
 from operon.environments.registry import get_provider, provider_names
 from operon.models.common import FailureCategory
@@ -544,6 +548,104 @@ def test_missing_xlib_fails_instead_of_dropping_characters(monkeypatch):
     with pytest.raises(ImportError):
         fake.run(_type_snippet("252–272"), monkeypatch)
     assert fake.calls == []
+
+
+def _typing_seconds(piece: str) -> float:
+    """What the VM script sleeps for ``piece``: pyautogui's 0.1 s pause after each write call plus
+    0.02 s a key, and two 0.05 s sleeps for each character with no key."""
+    runs = re.findall(r"[\x00-\x7f]+", piece)
+    return sum(0.1 + 0.02 * len(run) for run in runs) + 0.1 * sum(not c.isascii() for c in piece)
+
+
+LONG_CHINESE = "东京是日本的首都，人口很多。" * 120  # 1680 characters, none with a key
+
+
+def test_kan_301_long_special_text_is_split_into_commands_that_fit_the_time_limit():
+    pieces = type_pieces(LONG_CHINESE)
+    assert len(pieces) > 1 and "".join(pieces) == LONG_CHINESE
+    # Real cost per piece (sleeps only) stays well inside the 120 s request limit.
+    assert max(_typing_seconds(p) for p in pieces) < _TYPE_BUDGET_S < 120
+
+
+@pytest.mark.parametrize("text", ["", "hi there", "252–272", "café " * 50])
+def test_kan_301_short_text_stays_one_command(text):
+    assert type_pieces(text) == [text]
+
+
+@pytest.mark.parametrize("text", ["a" * 5000, "a–" * 1500, "x" * 1999 + "é" * 700 + "y" * 3000])
+def test_kan_301_every_mix_of_text_fits_the_budget_and_round_trips(text):
+    pieces = type_pieces(text)
+    assert "".join(pieces) == text and all(pieces)
+    assert max(_typing_seconds(p) for p in pieces) < _TYPE_BUDGET_S
+
+
+def test_kan_301_click_and_clear_come_first_and_enter_comes_last():
+    snippets = pyautogui_snippets(AgentAction(action_type=ActionType.TYPE, x=3, y=4, text=LONG_CHINESE,
+                                              clear_before_typing=True, press_enter=True))
+    assert len(snippets) > 1
+    assert snippets[0].startswith("pyautogui.click(3, 4)\npyautogui.hotkey('ctrl', 'a')")
+    assert all("pyautogui.click" not in s and "hotkey" not in s for s in snippets[1:])
+    assert snippets[-1].endswith("pyautogui.press('enter')")
+    assert all("enter" not in s for s in snippets[:-1])
+    for snippet in snippets:
+        compile(snippet, "<snippet>", "exec")
+
+
+def test_kan_301_each_command_types_its_piece_and_restores_the_key(monkeypatch):
+    text = "ab–" * 600
+    typed = []
+    for snippet in pyautogui_snippets(AgentAction(action_type=ActionType.TYPE, text=text)):
+        fake = _FakeX(monkeypatch)
+        fake.run(snippet, monkeypatch)
+        assert fake.calls[-1] == ("map", 8, (0, 0))  # every command gives the borrowed key back
+        typed += [c[1] if c[0] == "write" else "–" for c in fake.calls if c[0] == "write" or c[:2] == ("xtest", 2)]
+    assert "".join(typed) == text
+
+
+def test_kan_301_executor_sends_one_command_per_piece(tmp_path):
+    scripts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        scripts.append(json.loads(request.content)["command"][2])
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    result = asyncio.run(_executor(handler, tmp_path).execute(
+        AgentAction(action_type=ActionType.TYPE, text=LONG_CHINESE)))
+    assert result.success and len(scripts) == len(type_pieces(LONG_CHINESE)) > 1
+
+
+def test_kan_301_a_later_piece_failing_says_how_much_was_typed(tmp_path):
+    posts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        posts.append(1)
+        if len(posts) == 2:
+            return httpx.Response(200, json={"status": "error", "returncode": 1})
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    result = asyncio.run(_executor(handler, tmp_path).execute(
+        AgentAction(action_type=ActionType.TYPE, text=LONG_CHINESE)))
+    first = len(type_pieces(LONG_CHINESE)[0])
+    assert not result.success and len(posts) == 2
+    assert f"after typing {first} of {len(LONG_CHINESE)} characters" in result.detail
+
+
+def test_kan_301_a_later_piece_unreachable_says_how_much_was_typed(tmp_path):
+    posts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        posts.append(1)
+        if len(posts) == 2:
+            raise httpx.ReadTimeout("timed out")
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    result = asyncio.run(_executor(handler, tmp_path).execute(
+        AgentAction(action_type=ActionType.TYPE, text=LONG_CHINESE)))
+    assert not result.success and "unreachable after typing" in result.detail and len(posts) == 2
 
 
 def test_batch_stops_when_the_cancellation_check_blocks(tmp_path):

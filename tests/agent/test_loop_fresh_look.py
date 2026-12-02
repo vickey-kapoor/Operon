@@ -446,3 +446,72 @@ async def test_a_kept_dialog_approval_is_dropped_for_a_click_at_another_point(tm
     await loop._execute_and_verify_stage(ctx)
     assert armed[-1] is None
     assert "r1" not in loop._dialog_approved
+
+
+async def _kept_then(tmp_path, monkeypatch, next_action: AgentAction):
+    loop, ctx, armed = _stage_loop(tmp_path, monkeypatch)
+    ctx.decision = PolicyDecision(action=_BATCH, rationale="r", confidence=0.9, active_subgoal="s")
+    ctx.fresh_look_stale = ExecutedAction(action=_BATCH, success=False, detail="screen_changed: x")
+    await loop._execute_and_verify_stage(ctx)
+    assert loop._dialog_approved["r1"] == ("accept", "Delete?")
+    ctx.decision = PolicyDecision(action=next_action, rationale="r", confidence=0.9, active_subgoal="s")
+    ctx.fresh_look_stale = None
+    await loop._execute_and_verify_stage(ctx)
+    return armed[-1]
+
+
+_BATCH = AgentAction(
+    action_type=ActionType.BATCH,
+    actions=[
+        AgentAction(action_type=ActionType.CLICK, x=10, y=10),
+        AgentAction(action_type=ActionType.CLICK, x=200, y=150),
+    ],
+)
+
+
+async def test_a_kept_approval_is_dropped_when_only_a_later_batch_child_moves(tmp_path, monkeypatch) -> None:
+    moved = AgentAction(
+        action_type=ActionType.BATCH,
+        actions=[
+            AgentAction(action_type=ActionType.CLICK, x=10, y=10),
+            AgentAction(action_type=ActionType.CLICK, x=300, y=250),
+        ],
+    )
+    assert await _kept_then(tmp_path, monkeypatch, moved) is None
+
+
+async def test_a_kept_approval_is_armed_for_an_identical_batch(tmp_path, monkeypatch) -> None:
+    same = AgentAction.model_validate(_BATCH.model_dump())
+    assert await _kept_then(tmp_path, monkeypatch, same) == ("accept", "Delete?")
+
+
+async def test_a_kept_approval_is_dropped_when_only_a_drag_end_point_moves(tmp_path, monkeypatch) -> None:
+    drag = AgentAction(action_type=ActionType.DRAG, x=10, y=10, x_end=100, y_end=100)
+    loop, ctx, armed = _stage_loop(tmp_path, monkeypatch)
+    ctx.decision = PolicyDecision(action=drag, rationale="r", confidence=0.9, active_subgoal="s")
+    ctx.fresh_look_stale = ExecutedAction(action=drag, success=False, detail="screen_changed: x")
+    await loop._execute_and_verify_stage(ctx)
+    other = AgentAction(action_type=ActionType.DRAG, x=10, y=10, x_end=400, y_end=300)
+    ctx.decision = PolicyDecision(action=other, rationale="r", confidence=0.9, active_subgoal="s")
+    ctx.fresh_look_stale = None
+    await loop._execute_and_verify_stage(ctx)
+    assert armed[-1] is None
+
+
+async def test_a_step_cancelled_as_the_peek_finishes_still_cleans_up_its_frame(tmp_path, monkeypatch) -> None:
+    done_file = tmp_path / "done.png"
+
+    async def quick_peek():
+        return _frame(_save(done_file))
+
+    loop, ctx, _, _ = _setup(tmp_path, monkeypatch, flag=True, action=CLICK, peek=quick_peek)
+
+    async def cancelled_wait(tasks, timeout=None):
+        await asyncio.gather(*tasks)  # the peek has finished, then the step is cancelled
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("operon.agent.loop.asyncio.wait", cancelled_wait)
+    with pytest.raises(asyncio.CancelledError):
+        await loop._gate_stage(ctx)
+    await asyncio.sleep(0)
+    assert not done_file.exists()

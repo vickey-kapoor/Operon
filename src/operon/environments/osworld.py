@@ -24,6 +24,7 @@ from uuid import uuid4
 import httpx
 from PIL import Image
 
+from operon.agent.perception.fresh_look import PEEK_REQUEST_TIMEOUT_S
 from operon.agent.perception.settle import (
     QUIET_THRESHOLD,
     change_ratio,
@@ -50,8 +51,6 @@ logger = logging.getLogger(__name__)
 _TIMEOUT = httpx.Timeout(120.0, connect=10.0)
 # The after-action screenshot is a best-effort record: a stuck VM must not hold the action this long.
 _AFTER_SHOT_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
-# The fresh look's extra screenshot holds a click, so it gets a short bound of its own (KAN-266).
-PEEK_REQUEST_TIMEOUT_S = 2.5
 # KAN-294: after a launch, poll the screen this often, for at most this long, for it to change.
 _LAUNCH_WAIT_S = 10.0
 _LAUNCH_POLL_S = 0.5

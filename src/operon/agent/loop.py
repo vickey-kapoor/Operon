@@ -303,7 +303,7 @@ class AgentLoop:
         # (kept across a gate pause on the replay, which re-arms the executor on approval).
         self._dialog_approved: dict[str, tuple[str, str]] = {}
         # The action a fresh-look skip kept a dialog approval for (KAN-266): only that action may use it.
-        self._dialog_skipped_fp: dict[str, tuple[str, tuple[int, int] | None]] = {}
+        self._dialog_skipped_fp: dict[str, str] = {}
         # Peeks that timed out and may still finish: held so they are not collected early.
         self._late_peeks: set[asyncio.Future] = set()
         # KAN-158: errors the loop recovered from, per run and site, not yet saved
@@ -773,11 +773,16 @@ class AgentLoop:
         )
         dialog_pause = self._dialog_pauses.pop(run_id, None)
         approved_dialog = self._dialog_approved.pop(run_id, None)
-        self._dialog_skipped_fp.pop(run_id, None)
+        kept_after_skip = self._dialog_skipped_fp.pop(run_id, None) is not None
         self._disarm_dialog_accept(run_id)  # nothing stays armed across a resume
         if dialog_pause is not None:
             self._answer_dialog_pause(run_id, dialog_pause, approved=approve_gated_action)
-        elif approved_dialog is not None and approve_gated_action and run_id in self._pending_gate_approvals:
+        elif (
+            approved_dialog is not None
+            and approve_gated_action
+            and not kept_after_skip  # that approval was kept for the skipped action only: never re-arm it
+            and run_id in self._pending_gate_approvals
+        ):
             # The replay of an approved dialog was gate-paused and the gate is approved now.
             self._approve_dialog(run_id, approved_dialog)
         elif not approve_gated_action:
@@ -1406,6 +1411,7 @@ class AgentLoop:
             # A person approved this action at a pause: it runs as approved, never skipped again.
             return None
         fresh = None
+        result_taken = False
         ctx.fresh_look_ran = True
         peek_task = asyncio.ensure_future(peek())
         try:
@@ -1415,7 +1421,10 @@ class AgentLoop:
                 # Not cancelled: a desktop capture runs in a thread that still writes its file when
                 # the await is cancelled, and the result is then lost. The guest, browser and OSWorld
                 # executors bound their own request; the local desktop relies on this bound.
+                # A grab thread that truly hangs is never reclaimed (Python cannot kill a thread):
+                # its peek stays in _late_peeks until the thread ends.
                 raise TimeoutError(f"the extra screenshot took longer than {PEEK_TIMEOUT_S} s")
+            result_taken = True
             fresh = peek_task.result()
             if fresh is None:
                 return None
@@ -1437,6 +1446,9 @@ class AgentLoop:
                 self._late_peeks.add(peek_task)
                 peek_task.add_done_callback(self._late_peeks.discard)
                 peek_task.add_done_callback(self._discard_late_peek)
+            elif not result_taken:
+                # Cancelled just as the peek finished: nobody read it, so clean up here.
+                self._discard_late_peek(peek_task)
             if fresh is not None:
                 try:
                     Path(fresh.artifact_path).unlink(missing_ok=True)
@@ -2377,9 +2389,21 @@ class AgentLoop:
             return frozenset()
         return prior[1]
 
-    def _kept_approval_key(self, action: AgentAction) -> tuple[str, tuple[int, int] | None]:
-        """The exact action a kept dialog approval belongs to: its fingerprint and pointer point."""
-        return self._gate_fingerprint(action), pointer_point(action)
+    @staticmethod
+    def _kept_approval_key(action: AgentAction) -> str:
+        """The whole action a kept dialog approval belongs to: every field, child and end point.
+
+        Only what the loop adds after the model chose (the servo flag, the attached context) is left out.
+        """
+
+        def strip(value: Any) -> Any:
+            if isinstance(value, dict):
+                return {k: strip(v) for k, v in value.items() if k not in ("is_input_zone", "target_context")}
+            if isinstance(value, list):
+                return [strip(v) for v in value]
+            return value
+
+        return json.dumps(strip(action.model_dump(mode="json")), sort_keys=True)
 
     def _gate_fingerprint(self, action: AgentAction) -> str:
         """What a human approves at a gate pause: the action's type plus the text, URL

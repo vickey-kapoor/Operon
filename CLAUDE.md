@@ -212,7 +212,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - A skipped action wrote its trace and hint before the stop check -> record a skip only after the cancel recheck (KAN-266, #424).
 - Reading an approval to check it deleted it when the model moved on -> a read-only check never consumes or drops an approval (KAN-266, #424).
 - The fresh look's extra screenshot inherited the 120 s guest timeout (30 s in the browser), holding a click that long -> every extra I/O call before an action gets its own short bound (KAN-266, #424).
-- A dialog approval kept after a skipped click was armed for whatever action came next -> bind a kept approval to that exact action, coordinates included (KAN-266, #424).
+- A dialog approval kept after a skipped click was armed for whatever action came next -> the whole action is the key to a kept approval (every field, every batch child, a drag's end point), and a pause and resume must not re-arm it (KAN-266, #424).
 - Cancelling an await on a thread (`asyncio.to_thread`) does not stop the thread, so a late screenshot leaked -> don't cancel thread-backed I/O; clean up its late result, and keep per-call state local, not on a shared flag (KAN-266, #424).
 
 ## Dev workflow (Opus plans, Haiku scans, Sonnet codes, Opus verifies)

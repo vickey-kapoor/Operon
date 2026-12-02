@@ -325,3 +325,16 @@ async def test_the_live_check_judges_a_nested_batch_by_its_next_action(monkeypat
     loop._install_batch_child_check("run-1", batch)
 
     assert await loop.executor.batch_child_check(back) is None
+
+
+async def test_resume_does_not_rearm_an_approval_kept_after_a_skip(monkeypatch: pytest.MonkeyPatch) -> None:
+    loop, execute, _ = _loop(monkeypatch, [PURCHASE])
+    loop.executor.arm_accept_next_dialog = lambda *a, **k: None  # type: ignore[attr-defined]
+
+    await loop.step_run(StepRequest(run_id="run-1"))  # gate pause
+    loop._dialog_approved["run-1"] = ("accept", "Delete?")
+    loop._dialog_skipped_fp["run-1"] = "kept"
+    await loop.resume_run("run-1")
+
+    assert "run-1" not in loop._dialog_approved
+    assert "run-1" not in loop._dialog_skipped_fp

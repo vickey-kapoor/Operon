@@ -271,3 +271,28 @@ async def test_any_error_before_the_resume_was_accepted_puts_back_the_earlier_no
     assert "failed before acceptance" in events[-1]["error"]
     assert queued_hint("run-1") == "earlier note"
     control.set_override_hint("run-1", None)
+
+
+async def test_a_cancelled_override_before_acceptance_puts_back_the_earlier_note_and_sends_no_ack(
+    tmp_path, events, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    store = _FakeStore(tmp_path, status=RunStatus.WAITING_FOR_USER)
+    loop = _FakeLoop(store, [])
+
+    async def cancelled(run_id: str, *, approve_gated_action: bool = True):
+        raise asyncio.CancelledError  # the run is still waiting
+
+    loop.resume_run = cancelled
+    monkeypatch.setattr(current_runtime(), "browser_loop", loop)
+    monkeypatch.setattr(current_runtime().stream, "active_run_id", "run-1")
+    monkeypatch.setattr(current_runtime(), "runs", OrderedDict())
+    control.set_override_hint("run-1", "earlier note")
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await ws_stream._handle_control({"type": "override", "hint": "click Next"})
+        assert queued_hint("run-1") == "earlier note"
+        assert not any(e.get("action") == "override" for e in events)
+    finally:
+        control.set_override_hint("run-1", None)

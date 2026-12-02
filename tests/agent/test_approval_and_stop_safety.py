@@ -591,6 +591,67 @@ async def test_a_refused_decline_puts_back_the_note_that_was_queued_before(
     await approving
 
 
+async def _note_after_decline_fails_before_acceptance(
+    monkeypatch: pytest.MonkeyPatch, error: BaseException
+) -> str | None:
+    """Decline while the resume fails before acceptance; returns the note left queued (then clears it)."""
+    from operon.agent import control as run_control
+    from operon.api import frontdoor, ws_stream
+
+    run_control.set_override_hint("run-1", None)
+    loop, _, _, _, _ = await _start_paused(monkeypatch)
+    monkeypatch.setattr(frontdoor, "_loop_of", lambda rid: loop)
+    monkeypatch.setattr(ws_stream, "publish_event", lambda event: None)
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(loop, "restore_pending_approval", fail)
+    run_control.set_override_hint("run-1", "earlier note")
+    try:
+        with pytest.raises(type(error)):
+            await frontdoor.decline("run-1", "other")
+        return queued_hint("run-1")
+    finally:
+        run_control.set_override_hint("run-1", None)
+
+
+async def test_a_decline_that_fails_before_acceptance_puts_back_the_earlier_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert await _note_after_decline_fails_before_acceptance(monkeypatch, RuntimeError("boom")) == "earlier note"
+
+
+async def test_a_decline_cancelled_before_acceptance_puts_back_the_earlier_note_and_reraises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert await _note_after_decline_fails_before_acceptance(monkeypatch, asyncio.CancelledError()) == "earlier note"
+
+
+async def test_a_decline_failing_after_acceptance_keeps_the_declined_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from operon.agent import control as run_control
+    from operon.api import frontdoor, ws_stream
+    from operon.api.runtime import tasks
+
+    run_control.set_override_hint("run-1", None)
+    loop, _, _, _, _ = await _start_paused(monkeypatch)
+    monkeypatch.setattr(frontdoor, "_loop_of", lambda rid: loop)
+    monkeypatch.setattr(ws_stream, "publish_event", lambda event: None)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("could not schedule")
+
+    monkeypatch.setattr(tasks, "schedule_auto_run", fail)
+    try:
+        with pytest.raises(RuntimeError, match="could not schedule"):
+            await frontdoor.decline("run-1", "other")
+        assert "declined" in (queued_hint("run-1") or "")
+    finally:
+        run_control.set_override_hint("run-1", None)
+
+
 async def test_a_refused_override_message_leaves_no_stale_note(monkeypatch: pytest.MonkeyPatch) -> None:
     from operon.agent import control as run_control
     from operon.api import ws_stream

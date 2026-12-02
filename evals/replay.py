@@ -410,7 +410,7 @@ def _describe(action: dict | None) -> str:
 
 
 def _field_changes(want: dict, got: dict, prefix: str = "") -> list[str]:
-    """The fields that differ, a batch child's by position (``actions[2].press_enter``)."""
+    """The fields that differ, a batch child's by its 1-based position (``actions[2].press_enter``)."""
     names = []
     for key in sorted(want.keys() | got.keys()):
         a, b = want.get(key), got.get(key)

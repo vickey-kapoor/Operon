@@ -31,6 +31,10 @@ REGION_RADIUS = 40
 # count as changed. A blinking caret in an 80x80 square is well under this.
 CHANGED_THRESHOLD = 0.10
 
+# How long the fresh look waits for its extra screenshot. Measured about 0.2-0.5 s on the local
+# desktop; a hung guest or page must not hold the click longer than this.
+PEEK_TIMEOUT_S = 3.0
+
 _POINTER_ACTIONS = frozenset(
     {
         ActionType.CLICK,

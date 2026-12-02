@@ -1588,7 +1588,7 @@ def test_kan_301_a_refused_type_on_the_first_command_still_counts_as_input(tmp_p
     assert not result.success and "VM refused" in result.detail and did_input is True
 
 
-def test_kan_301_a_refused_click_is_still_no_input(tmp_path):
+def test_kan_301_a_refused_key_press_is_still_no_input(tmp_path):
     executor = _vm_refusal_executor(tmp_path)
     result, did_input = asyncio.run(executor._execute_one(
         AgentAction(action_type=ActionType.PRESS_KEY, key="enter")))
@@ -1605,6 +1605,50 @@ def test_kan_301_a_type_whose_first_command_is_unreachable_is_still_no_input(tmp
     assert not result.success and did_input is False
 
 
+@pytest.mark.parametrize("error", [httpx.ConnectTimeout("no connect"), httpx.PoolTimeout("no connection free")])
+def test_kan_301_a_type_that_never_connected_is_still_no_input(tmp_path, error):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise error
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0)
+    result, did_input = asyncio.run(executor._execute_one(AgentAction(action_type=ActionType.TYPE, text="hi", x=3, y=4)))
+    assert not result.success and did_input is False
+
+
+def test_kan_301_a_self_overlapping_secret_is_kept_whole_only_where_it_occurs():
+    text = "a" * 5000
+    plain = type_pieces(text)
+    pieces = type_pieces(text, ("aa",))
+    assert "".join(pieces) == text and len(pieces) > 1  # not one huge uncuttable span
+    # Non-overlapping occurrences of "aa" start at even offsets, so every cut is even and splits none.
+    assert all(len(p) % 2 == 0 for p in pieces[:-1])
+    assert max(len(p) for p in pieces) <= len(plain[0])  # each piece stays within the plain budget
+
+
+def test_kan_301_a_secrets_repr_form_is_masked_in_a_refusal(tmp_path, monkeypatch):
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("OPERON_SECRETS", "on")
+    secret = 'pa"ss\\word'
+    vault.set_secret("pw", secret)
+    shown = repr(secret)[1:-1]  # the backslash doubled, as a traceback's source line shows it
+    assert shown != secret
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        return httpx.Response(200, json={"status": "error", "returncode": 1,
+                                         "error": f'File "<string>", line 2\n  pyautogui.write("{shown}")'})
+
+    executor = OSWorldExecutor("http://127.0.0.1:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0)
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.TYPE, text="{{secret:pw}}")))
+    assert not result.success and "VM refused" in result.detail
+    assert shown not in result.detail and secret not in result.detail
+
+
 def test_kan_301_a_type_whose_first_command_times_out_counts_as_input(tmp_path):
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout("timed out")
@@ -1616,7 +1660,7 @@ def test_kan_301_a_type_whose_first_command_times_out_counts_as_input(tmp_path):
     assert not result.success and did_input is True and "did not answer in time" in result.detail
 
 
-def test_kan_301_a_click_that_times_out_is_still_no_input(tmp_path):
+def test_kan_301_a_key_press_that_times_out_is_still_no_input(tmp_path):
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout("timed out")
 

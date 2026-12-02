@@ -133,9 +133,8 @@ def test_non_ascii_text_arrives_intact(desktop, entry_point, tmp_path):
 # KAN-301: about 0.1 s a character, so this would take well over the 120 s limit as one command.
 LONG_TEXT = ("东京是日本的首都，人口很多，天气也很好。 252–272 “café” " * 60)[:1500]
 OSWORLD_COMMAND_LIMIT_S = 120.0  # OSWorld's server stops a command after 120 s, and the client waits as long
-# Measured (KAN-301, KAN-211): the slowest command took 41.5 to 43.2 s on this container. A slow CI runner may take twice
-# that, so the margin is a command under 100 s: about 2.3x the measurement, and still short of the 120 s limit.
-COMMAND_SLOW_RUNNER_MAX_S = 100.0
+# Measured (KAN-301, KAN-211): the slowest command took 41.5 to 43.2 s on this container, so the real limit above
+# is about 2.8x the measurement; the transport enforces it, and each command must finish under it.
 
 
 def test_long_non_ascii_text_arrives_intact_within_the_command_limit(desktop, entry_point, tmp_path):
@@ -164,7 +163,7 @@ def test_long_non_ascii_text_arrives_intact_within_the_command_limit(desktop, en
     print(f"KAN-301: {len(LONG_TEXT)} characters in {len(seen)} commands, seconds each: "
           + ", ".join(f"{s:.1f}" for s in seen))
     assert result.success, result.detail
-    assert len(seen) > 1 and max(seen) < COMMAND_SLOW_RUNNER_MAX_S
+    assert len(seen) > 1 and max(seen) < OSWORLD_COMMAND_LIMIT_S
     deadline = time.monotonic() + 10
     typed = ""
     while time.monotonic() < deadline:
@@ -295,7 +294,11 @@ def test_non_ascii_text_arrives_intact_in_a_real_editor(desktop, mousepad_point,
     clip = ""
     while time.monotonic() < deadline:
         proc = docker_exec(container, ["xclip", "-o", "-selection", "clipboard"], timeout=30)
-        clip = proc.stdout.decode(errors="replace") if proc.returncode == 0 else ""
+        if proc.returncode != 0:  # not read yet (nothing owns the selection, or xclip failed): try again
+            clip = ""
+            time.sleep(0.3)
+            continue
+        clip = proc.stdout.decode(errors="replace")
         if clip != "sentinel":
             break
         time.sleep(0.3)

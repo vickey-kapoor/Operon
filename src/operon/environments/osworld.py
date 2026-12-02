@@ -162,7 +162,10 @@ _SPECIAL_CHAR_S = 0.15
 
 
 def _whole_spans(text: str, keep_whole: tuple[str, ...]) -> list[tuple[int, int]]:
-    """Where each ``keep_whole`` value occurs in ``text`` (overlapping ones merged), as (start, end)."""
+    """Where each ``keep_whole`` value occurs in ``text``, as (start, end). Occurrences of one value
+    do not overlap (the search resumes at the end of each match), so a value that overlaps itself
+    (``aa`` in a run of ``a``) is kept whole only where it really occurs; spans of different values
+    that overlap are merged."""
     spans: list[tuple[int, int]] = []
     for value in keep_whole:
         if not value:
@@ -170,7 +173,7 @@ def _whole_spans(text: str, keep_whole: tuple[str, ...]) -> list[tuple[int, int]
         at = text.find(value)
         while at != -1:
             spans.append((at, at + len(value)))
-            at = text.find(value, at + 1)
+            at = text.find(value, at + len(value))
     merged: list[tuple[int, int]] = []
     for start, end in sorted(spans):
         if merged and start < merged[-1][1]:
@@ -178,6 +181,18 @@ def _whole_spans(text: str, keep_whole: tuple[str, ...]) -> list[tuple[int, int]
         else:
             merged.append((start, end))
     return merged
+
+
+def _mask_forms(secret_values: tuple[str, ...]) -> tuple[str, ...]:
+    """Each secret as raw text and as Python shows it inside a quoted string literal (either quote
+    style): a ``python3 -c`` traceback on Python 3.13+ can show the source line, where
+    ``pa"ss\\word`` appears as ``pa"ss\\\\word``."""
+    forms: list[str] = []
+    for value in secret_values:
+        forms.append(value)
+        for quote in ("'", '"'):
+            forms.append("".join("\\" + c if c == quote else repr(c)[1:-1] for c in value))
+    return tuple(dict.fromkeys(f for f in forms if f))
 
 
 def type_pieces(text: str, keep_whole: tuple[str, ...] = ()) -> list[str]:
@@ -214,7 +229,8 @@ def type_pieces(text: str, keep_whole: tuple[str, ...] = ()) -> list[str]:
 
 def pyautogui_snippets(action: AgentAction, keep_whole: tuple[str, ...] = ()) -> list[str] | None:
     """The pyautogui statements for one action, one string per /execute command, or None when it
-    needs no input. Only a long TYPE takes several commands (KAN-301); ``keep_whole`` values (the
+    needs no input. The executor itself uses ``type_pieces`` and ``snippets_for_pieces``; this stays as
+    the public helper that cuts and builds in one call, and only tests call it now. Only a long TYPE takes several commands (KAN-301); ``keep_whole`` values (the
     secrets in its text) are never cut across two of them. Held keys (``modifiers``) wrap each
     command on its own, so they are released between commands: holding them across separate
     processes would leave them stuck if a command were killed (KAN-292)."""
@@ -440,7 +456,9 @@ class OSWorldExecutor:
 
     async def _execute_one(self, action: AgentAction, *, in_batch: bool = False) -> tuple[ExecutedAction, bool]:
         """Run one action; the flag says whether it sent input to the VM (so a post-action wait applies).
-        A failed single action sent no input; a part-failed batch reports its earlier children's input."""
+        A failed single action sent no input, except a refused or timed-out TYPE (the VM may have clicked,
+        cleared or typed before it failed) and a TYPE that failed after its first command; a part-failed
+        batch reports its earlier children's input."""
         if action.action_type is ActionType.BATCH:
             detail: list[str] = []
             any_input = False
@@ -518,13 +536,16 @@ class OSWorldExecutor:
                     return _failed(action, f"type failed: {exc}"), False
                 if secret_values and not secret_endpoint_ok(self.base_url, self._trusted_host):
                     return _failed(action, "type failed: the OSWorld VM is not at a loopback address"), False
-                if any(not value.isascii() for value in secret_values):
+                if secret_values and not resolved.isascii():
                     # A character with no key goes through a remapped keycode, not pyautogui.write: keep a
-                    # secret out of it. Non-ASCII text around an ASCII secret is fine: the typer sends every
-                    # ASCII run, the secret's characters included, through pyautogui.write.
-                    return _failed(action, "type failed: this secret has a character with no key on this keyboard"), False
+                    # secret out of that path, and out of any text that also uses it (fail closed).
+                    if any(not value.isascii() for value in secret_values):
+                        return _failed(action, "type failed: this secret has a character with no key on this keyboard"), False
+                    return _failed(action, "type failed: text with a secret can't also hold a character with no key "
+                                           "on this keyboard; type the secret on its own"), False
                 to_type = action.model_copy(update={"text": resolved})
             pieces = type_pieces(to_type.text or "", secret_values) if t is ActionType.TYPE else None
+            masks = _mask_forms(secret_values)
             snippets = snippets_for_pieces(to_type, pieces)
             if snippets is None:
                 return _failed(action, f"{t.value} is not supported on an OSWorld machine"), False
@@ -533,30 +554,33 @@ class OSWorldExecutor:
             for index, snippet in enumerate(snippets):
                 check = self.batch_child_check
                 if index > 0 and check is not None:
+                    # Inside a BATCH this is the batch's full check; a top-level TYPE gets a stop-only
+                    # check (loop.py `_install_batch_child_check`).
                     # `action`, not `to_type`: the check never sees a secret's value.
                     reason = await check(action)
                     if reason is not None:
                         return _failed(action, redact(f"Stopped {_typed_phrase(typed, total, bool(secret_values))}: {reason}",
-                                                      secret_values)), True
+                                                      masks)), True
                 script = "import pyautogui; pyautogui.FAILSAFE = False\n" + snippet
                 try:
                     reply = await self._shell(["python3", "-c", script])
                 except httpx.HTTPError as exc:
                     if index == 0:
-                        if t is ActionType.TYPE and isinstance(exc, httpx.TimeoutException):
-                            # No answer in time: the VM may have clicked, cleared and typed already, so count it
-                            # as input. A connect error (nothing was sent) still goes to the outer handler.
+                        if t is ActionType.TYPE and isinstance(exc, (httpx.ReadTimeout, httpx.WriteTimeout)):
+                            # No answer in time after the request may have reached the VM: it may have clicked,
+                            # cleared and typed already, so count it as input. A connect or pool timeout or a
+                            # connect error (nothing was sent) still goes to the outer handler as no input.
                             return _failed(action, redact(f"OSWorld VM did not answer in time: {exc}",
-                                                          secret_values)), True
+                                                          masks)), True
                         raise
                     return _failed(action, redact(f"OSWorld VM unreachable {_typed_phrase(typed, total, bool(secret_values))}: {exc}",
-                                                  secret_values)), True
+                                                  masks)), True
                 if reply.get("status") == "error" or reply.get("returncode", 0) not in (0, None):
                     so_far = f" {_typed_phrase(typed, total, bool(secret_values))}" if index else ""
-                    shown = json.dumps(redact(reply, secret_values))[:300]
+                    shown = json.dumps(redact(reply, masks))[:300]
                     # A refused TYPE may have clicked and cleared the field before the typer raised: count it as input.
                     return _failed(action, redact(f"VM refused {t.value}{so_far}: {shown}",
-                                                  secret_values)), index > 0 or t is ActionType.TYPE
+                                                  masks)), index > 0 or t is ActionType.TYPE
                 if pieces is not None:
                     typed += len(pieces[index])
             return ExecutedAction(action=action, success=True, detail=f"Executed {t.value}{holding_phrase(action.modifiers)} on the OSWorld VM"), True

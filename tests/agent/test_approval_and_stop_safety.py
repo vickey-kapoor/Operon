@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -292,6 +293,19 @@ async def test_the_loop_installs_a_stop_check_for_every_batch(monkeypatch: pytes
     assert await loop.executor.batch_child_check(SAFE) is None
     state.status = RunStatus.CANCELLED
     assert await loop.executor.batch_child_check(SAFE) == "the run was stopped"
+
+
+async def test_the_loop_installs_a_cancel_only_check_for_a_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    loop, _, state = _loop(monkeypatch, [SAFE])
+    loop.executor.batch_child_check = None
+    typing = AgentAction(action_type=ActionType.TYPE, text="{{secret:pw}}", x=1, y=1)
+    loop._trust_gate = MagicMock()  # the trust gate must not be consulted for a TYPE's pieces
+
+    loop._install_batch_child_check("run-1", typing)
+    assert await loop.executor.batch_child_check(typing) is None
+    state.status = RunStatus.CANCELLED
+    assert await loop.executor.batch_child_check(typing) == "the run was stopped"
+    assert loop._trust_gate.mock_calls == []
 
 
 async def test_a_correction_reaches_gemini_with_the_decline(tmp_path: Path) -> None:

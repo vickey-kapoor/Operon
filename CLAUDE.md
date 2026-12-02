@@ -208,6 +208,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - The alt+F4 block compared the text "alt+f4", so `altleft+f4`, `f4+alt` or `ctrl+alt+f4` closed the focused app -> a safety block on keys compares canonical key names (`held_keys_label`), in any order and with extra keys, never the raw text (KAN-315, #419).
 - `infra/` (KAN-224) was added without being put on the gate's needs-vickey list, so a later infra-only PR could have merged without Vickey although it sets what the paid VM costs and may reach (a KAN-224 verifier note, see KAN-279) -> when a new folder holds code that decides paid-run cost or access, add it to the gate's needs-vickey list in the same PR (KAN-279, #420) [guarded for `infra/`: `tests/ci/test_pr_gate.py::test_kan_279_terraform_infra_waits_for_vickey`].
 - A longer `needs-vickey` label description (KAN-279's first try) hit GitHub's 100-character limit and failed the PR gate's "Label PR" job with HTTP 422 -> keep every `gh label create` or `gh label edit` description at 100 characters or fewer (#420) [guarded: `tests/ci/test_pr_gate.py::test_workflow_label_descriptions_fit_githubs_limit`, proved to fire by `test_label_description_check_refuses_what_it_cannot_measure`].
+- A takeover cancelled a paused run's approval but kept its question, so after a restart the page asked "Approve opening the start page?" and a yes did nothing -> when an approval is cancelled, drop its saved question with it (KAN-236, #421).
 
 ## Dev workflow (Opus plans, Haiku scans, Sonnet codes, Opus verifies)
 

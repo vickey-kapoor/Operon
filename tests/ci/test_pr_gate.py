@@ -506,11 +506,62 @@ def test_the_vercel_status_counts_when_the_file_list_is_not_given() -> None:
     assert "combined status is 'failure'" in why
 
 
-def test_the_vercel_status_counts_when_the_status_list_may_be_cut_short() -> None:
-    for status in (_status(RATE_LIMITED_VERCEL, total=2), {"state": "failure", "statuses": [RATE_LIMITED_VERCEL]}):
-        ok, why = _ready(status=status, files=NO_DASHBOARD)
-        assert not ok
-        assert "combined status is 'failure'" in why
+@pytest.mark.parametrize(
+    "status",
+    [_status(RATE_LIMITED_VERCEL, total=2), {"state": "failure", "statuses": [RATE_LIMITED_VERCEL]}],
+    ids=["total-count-larger-than-the-list", "no-total-count"],
+)
+def test_the_vercel_status_counts_when_the_status_list_may_be_cut_short(status: dict[str, Any]) -> None:
+    ok, why = _ready(status=status, files=NO_DASHBOARD)
+    assert not ok
+    assert "combined status is 'failure'" in why
+
+
+def test_a_total_count_smaller_than_the_list_still_skips_vercel() -> None:
+    """GitHub never sends it, but a list longer than its count is complete, so nothing is hidden."""
+    status = _status(RATE_LIMITED_VERCEL, {"context": "ci/other", "state": "success"}, total=1)
+    assert _ready(status=status, files=NO_DASHBOARD) == (True, ["all gates passed"])
+
+
+def test_an_empty_file_list_skips_vercel() -> None:
+    """A PR with no changed files cannot change the dashboard build."""
+    assert _ready(status=_status(RATE_LIMITED_VERCEL), files=[]) == (True, ["all gates passed"])
+
+
+_RELATIVE_REF_RE = re.compile(r"""["'`](\.{1,2}/[^"'`\s]*)["'`]""")
+
+
+def test_the_dashboard_build_reads_nothing_outside_its_folder() -> None:
+    """Drift check for KAN-320: the gate skips the Vercel status when no file under dashboard/ changed, which is only
+    right while the Vercel build (Root Directory dashboard/) reads nothing outside it: no symlinks in it, and no
+    relative path in its code or pages that leaves it."""
+    import subprocess
+
+    dash = (ROOT / "dashboard").resolve()
+    tracked = subprocess.run(
+        ["git", "ls-files", "-s", "dashboard"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.splitlines()
+    assert tracked, "no tracked files under dashboard/"
+    links = [line.split("\t", 1)[1] for line in tracked if line.startswith("120000 ")]
+    assert not links, f"symlinks under dashboard/: {links}"
+    leaks = []
+    for line in tracked:
+        rel = line.split("\t", 1)[1]
+        if not rel.endswith((".js", ".mjs", ".cjs", ".json", ".html")) or "/node_modules/" in rel:
+            continue
+        path = ROOT / rel
+        for ref in _RELATIVE_REF_RE.findall(path.read_text(encoding="utf-8", errors="replace")):
+            target = (path.parent / ref).resolve()
+            if target != dash and dash not in target.parents:
+                leaks.append(f"{rel}: {ref}")
+    assert not leaks, f"dashboard code points outside dashboard/: {leaks}"
+
+
+def test_the_dashboard_check_spots_a_path_that_leaves_the_folder() -> None:
+    assert _RELATIVE_REF_RE.findall('import x from "../../scripts/x.js"; import y from "../server/db.js"') == [
+        "../../scripts/x.js",
+        "../server/db.js",
+    ]
 
 
 @pytest.mark.parametrize("state", ["pending", "error"])

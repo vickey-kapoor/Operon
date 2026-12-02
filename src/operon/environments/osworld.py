@@ -102,6 +102,11 @@ def _operon_type(text):
             xtest.fake_input(d, X.KeyRelease, kc)
             d.sync()
             time.sleep(0.05)  # sync() only waits for the server: let the app read the key first
+            if not spare:
+                # The borrowed key is the highest real keycode: give it back before anything else is
+                # typed, or an ASCII character that lives only on it would mistype (KAN-301).
+                d.change_keyboard_mapping(kc, [tuple(saved)])
+                d.sync()
         time.sleep(0.2)
     finally:
         d.change_keyboard_mapping(kc, [tuple(saved)])
@@ -143,10 +148,12 @@ def _hold_keys(keys: list[str], body: str) -> str:
 
 
 # KAN-301: one /execute command must finish well inside the 120 s request limit (OSWorld's server
-# also stops a command after 120 s). Estimated typing time per command stays under this budget:
-# pyautogui pauses 0.1 s after each write call and waits 0.02 s per key, and a character with no
-# key takes two 0.05 s sleeps plus the keymap round trips. The estimates are rounded up.
+# also stops a command after 120 s). The estimated time per command stays under this budget. It counts
+# a fixed cost per command (python3 start, the pyautogui import, Display() and the keymap read, the 0.2 s
+# closing sleep), pyautogui's 0.1 s pause after each write call and 0.02 s per key, and for a character
+# with no key two 0.05 s sleeps plus the keymap round trips. The estimates are rounded up.
 _TYPE_BUDGET_S = 60.0
+_COMMAND_FIXED_S = 2.0
 _ASCII_RUN_S = 0.1
 _ASCII_CHAR_S = 0.03
 _SPECIAL_CHAR_S = 0.15
@@ -181,7 +188,7 @@ def type_pieces(text: str, keep_whole: tuple[str, ...] = ()) -> list[str]:
     pieces: list[str] = []
     start = 0
     i = 0
-    cost = 0.0
+    cost = _COMMAND_FIXED_S
     previous_ascii: bool | None = None
     while i < len(text):
         is_ascii = text[i].isascii()
@@ -193,7 +200,7 @@ def type_pieces(text: str, keep_whole: tuple[str, ...] = ()) -> list[str]:
                     cut = span_start if span_start > start else span_end
             pieces.append(text[start:cut])
             start = i = cut
-            cost, previous_ascii = 0.0, None
+            cost, previous_ascii = _COMMAND_FIXED_S, None
             continue
         cost += step
         previous_ascii = is_ascii
@@ -209,7 +216,14 @@ def pyautogui_snippets(action: AgentAction, keep_whole: tuple[str, ...] = ()) ->
     secrets in its text) are never cut across two of them. Held keys (``modifiers``) wrap each
     command on its own, so they are released between commands: holding them across separate
     processes would leave them stuck if a command were killed (KAN-292)."""
-    snippets = _type_snippets(action, keep_whole) if action.action_type is ActionType.TYPE else None
+    pieces = type_pieces(action.text or "", keep_whole) if action.action_type is ActionType.TYPE else None
+    return snippets_for_pieces(action, pieces)
+
+
+def snippets_for_pieces(action: AgentAction, pieces: list[str] | None) -> list[str] | None:
+    """Like ``pyautogui_snippets`` with the TYPE ``pieces`` already cut (``None`` for any other
+    action), so a caller that also needs the pieces cuts the text once."""
+    snippets = _type_snippets(action, pieces) if pieces is not None else None
     if snippets is None:
         snippet = _plain_snippet(action)
         snippets = None if snippet is None else [snippet]
@@ -218,9 +232,8 @@ def pyautogui_snippets(action: AgentAction, keep_whole: tuple[str, ...] = ()) ->
     return snippets
 
 
-def _type_snippets(action: AgentAction, keep_whole: tuple[str, ...] = ()) -> list[str]:
+def _type_snippets(action: AgentAction, pieces: list[str]) -> list[str]:
     x, y = action.x, action.y
-    pieces = type_pieces(action.text or "", keep_whole)
     snippets = []
     for index, piece in enumerate(pieces):
         lines = []
@@ -503,16 +516,18 @@ class OSWorldExecutor:
                     return _failed(action, f"type failed: {exc}"), False
                 if secret_values and not secret_endpoint_ok(self.base_url, self._trusted_host):
                     return _failed(action, "type failed: the OSWorld VM is not at a loopback address"), False
-                if secret_values and not resolved.isascii():
-                    # Non-ASCII text goes through a remapped keycode, not pyautogui.write: keep a secret out of it.
+                if any(not value.isascii() for value in secret_values):
+                    # A character with no key goes through a remapped keycode, not pyautogui.write: keep a
+                    # secret out of it. Non-ASCII text around an ASCII secret is fine: the typer sends every
+                    # ASCII run, the secret's characters included, through pyautogui.write.
                     return _failed(action, "type failed: this secret has a character with no key on this keyboard"), False
                 to_type = action.model_copy(update={"text": resolved})
-            snippets = pyautogui_snippets(to_type, secret_values)
+            pieces = type_pieces(to_type.text or "", secret_values) if t is ActionType.TYPE else None
+            snippets = snippets_for_pieces(to_type, pieces)
             if snippets is None:
                 return _failed(action, f"{t.value} is not supported on an OSWorld machine"), False
             typed = 0
             total = len(to_type.text or "")
-            pieces = type_pieces(to_type.text or "", secret_values) if t is ActionType.TYPE else []
             for index, snippet in enumerate(snippets):
                 check = self.batch_child_check
                 if index > 0 and check is not None:
@@ -532,9 +547,10 @@ class OSWorldExecutor:
                 if reply.get("status") == "error" or reply.get("returncode", 0) not in (0, None):
                     so_far = f" {_typed_phrase(typed, total, bool(secret_values))}" if index else ""
                     shown = json.dumps(redact(reply, secret_values))[:300]
+                    # A refused TYPE may have clicked and cleared the field before the typer raised: count it as input.
                     return _failed(action, redact(f"VM refused {t.value}{so_far}: {shown}",
-                                                  secret_values)), index > 0
-                if pieces:
+                                                  secret_values)), index > 0 or t is ActionType.TYPE
+                if pieces is not None:
                     typed += len(pieces[index])
             return ExecutedAction(action=action, success=True, detail=f"Executed {t.value}{holding_phrase(action.modifiers)} on the OSWorld VM"), True
         except httpx.HTTPError as exc:

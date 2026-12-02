@@ -471,6 +471,75 @@ def test_osworld_secret_with_a_special_character_fails_with_a_true_reason(vault_
     assert "pä$$wörd" not in result.detail
 
 
+def test_osworld_ascii_secret_next_to_special_text_goes_only_through_pyautogui_write(vault_dir, tmp_path, monkeypatch) -> None:
+    """KAN-301: only a secret's own non-ASCII character is refused. An ASCII secret beside an accented
+    word is typed by pyautogui.write; the remapped key sees only the accented character."""
+    import sys
+    import types
+    from types import SimpleNamespace
+
+    vault.set_secret("pw", "abc-123")
+    scripts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            scripts.append(json.loads(request.content)["command"][2])
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    executor = OSWorldExecutor("http://127.0.0.1:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0)
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.TYPE, text="café {{secret:pw}}")))
+    assert result.success and len(scripts) == 1
+
+    calls: list[tuple] = []
+    gui = SimpleNamespace(write=lambda text, interval=0: calls.append(("write", text)), FAILSAFE=True)
+
+    class Display:
+        display = SimpleNamespace(info=SimpleNamespace(min_keycode=8, max_keycode=9))
+
+        def get_keyboard_mapping(self, first, count):
+            return [(0, 0), (97, 65)][first - 8:first - 8 + count]
+
+        def change_keyboard_mapping(self, kc, mapping):
+            calls.append(("map", kc, mapping[0]))
+
+        def sync(self):
+            pass
+
+    pkg = types.ModuleType("Xlib")
+    mods = {"X": SimpleNamespace(KeyPress=2, KeyRelease=3), "display": SimpleNamespace(Display=Display),
+            "ext": types.ModuleType("Xlib.ext")}
+    xtest = SimpleNamespace(fake_input=lambda d, kind, kc: calls.append(("xtest", kind, kc)))
+    for name, mod in mods.items():
+        setattr(pkg, name, mod)
+        monkeypatch.setitem(sys.modules, f"Xlib.{name}", mod)
+    pkg.ext.xtest = xtest
+    monkeypatch.setitem(sys.modules, "Xlib", pkg)
+    monkeypatch.setitem(sys.modules, "Xlib.ext.xtest", xtest)
+    monkeypatch.setitem(sys.modules, "pyautogui", gui)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    exec(scripts[0], {})
+    written = "".join(c[1] for c in calls if c[0] == "write")
+    assert written == "caf abc-123"  # the secret, whole, reached only pyautogui.write
+    keymap = [c[2] for c in calls if c[0] == "map"]
+    assert keymap == [(0xE9, 0xE9), (0, 0)]  # the key was remapped to e-acute and back, nothing else
+
+
+def test_osworld_secret_with_a_special_character_next_to_plain_text_is_still_refused(vault_dir, tmp_path) -> None:
+    vault.set_secret("pw", "pä$$")
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    executor = OSWorldExecutor("http://127.0.0.1:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0)
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.TYPE, text="user {{secret:pw}}")))
+    assert not result.success and calls == []
+    assert "this secret has a character with no key on this keyboard" in result.detail
+
+
 def test_osworld_trusted_host_is_allowed(stored, tmp_path) -> None:
     handler = lambda request: httpx.Response(200, json={"status": "success", "returncode": 0})  # noqa: E731
     executor = OSWorldExecutor(

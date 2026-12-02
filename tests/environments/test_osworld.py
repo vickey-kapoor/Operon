@@ -493,7 +493,7 @@ def test_non_ascii_snippet_has_no_clipboard_and_no_fallback(text):
 class _FakeX:
     """Fake pyautogui and Xlib modules that record what the VM script does."""
 
-    def __init__(self, monkeypatch, *, xlib=True):
+    def __init__(self, monkeypatch, *, xlib=True, spare=True):
         self.calls = []
         calls = self.calls
         pyautogui = SimpleNamespace(write=lambda text, interval=0: calls.append(("write", text)), FAILSAFE=True)
@@ -501,7 +501,7 @@ class _FakeX:
         if not xlib:
             monkeypatch.setitem(sys.modules, "Xlib", None)
             return
-        rows = [(0, 0), (97, 65), (0, 0)]  # keycodes 8..10; 8 is spare
+        rows = [(0, 0), (97, 65), (0, 0)] if spare else [(98, 66), (97, 65), (99, 67)]  # keycodes 8..10; 8 is spare
 
         class Display:
             display = SimpleNamespace(info=SimpleNamespace(min_keycode=8, max_keycode=10))
@@ -1543,3 +1543,111 @@ def test_a_hover_with_held_keys_is_refused_before_the_vm_is_called(tmp_path):
     assert result.success is False
     assert "keys cannot be held during a hover" in result.detail
     assert calls == []
+
+
+# -- KAN-301 review notes ------------------------------------------------------------------------
+
+
+def test_kan_301_with_no_spare_keycode_the_key_is_restored_after_each_special_character(monkeypatch):
+    fake = _FakeX(monkeypatch, spare=False)
+    fake.run(_type_snippet("a–b—c"), monkeypatch)
+    kinds = [c[0] for c in fake.calls if c[0] in ("write", "map")]
+    # Highest keycode (10) is borrowed; every special character is followed by a restore before the next write.
+    assert kinds == ["write", "map", "map", "write", "map", "map", "write", "map"]
+    maps = [c for c in fake.calls if c[0] == "map"]
+    assert [m[1] for m in maps] == [10] * 5
+    assert [m[2] for m in maps] == [(0x1002013,) * 2, (99, 67), (0x1002014,) * 2, (99, 67), (99, 67)]
+
+
+def test_kan_301_with_a_spare_keycode_the_key_is_restored_once_at_the_end(monkeypatch):
+    fake = _FakeX(monkeypatch)
+    fake.run(_type_snippet("a–b—c"), monkeypatch)
+    maps = [c for c in fake.calls if c[0] == "map"]
+    assert len(maps) == 3 and maps[-1] == ("map", 8, (0, 0)) and fake.calls[-1] == maps[-1]
+
+
+def _vm_refusal_executor(tmp_path, posts_before_refusal=0):
+    posts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        posts.append(1)
+        if len(posts) > posts_before_refusal:
+            return httpx.Response(200, json={"status": "error", "returncode": 1})
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    return OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                           post_action_wait_s=0)
+
+
+def test_kan_301_a_refused_type_on_the_first_command_still_counts_as_input(tmp_path):
+    executor = _vm_refusal_executor(tmp_path)
+    result, did_input = asyncio.run(executor._execute_one(
+        AgentAction(action_type=ActionType.TYPE, text="café", x=3, y=4, clear_before_typing=True)))
+    assert not result.success and "VM refused" in result.detail and did_input is True
+
+
+def test_kan_301_a_refused_click_is_still_no_input(tmp_path):
+    executor = _vm_refusal_executor(tmp_path)
+    result, did_input = asyncio.run(executor._execute_one(
+        AgentAction(action_type=ActionType.PRESS_KEY, key="enter")))
+    assert not result.success and did_input is False
+
+
+def test_kan_301_a_type_whose_first_command_is_unreachable_is_still_no_input(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down")
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0)
+    result, did_input = asyncio.run(executor._execute_one(AgentAction(action_type=ActionType.TYPE, text="hi")))
+    assert not result.success and did_input is False
+
+
+def test_kan_301_the_after_screenshot_follows_a_refused_type(tmp_path):
+    shots = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            shots.append(1)
+            return httpx.Response(200, content=_png())
+        return httpx.Response(200, json={"status": "error", "returncode": 1})
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0)
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.TYPE, text="x")))
+    assert not result.success and result.artifact_path and shots
+
+
+def test_kan_301_the_budget_counts_each_commands_fixed_cost():
+    from operon.environments.osworld import (
+        _ASCII_CHAR_S,
+        _ASCII_RUN_S,
+        _COMMAND_FIXED_S,
+    )
+
+    first = type_pieces("a" * 5000)[0]
+    assert _COMMAND_FIXED_S + _ASCII_RUN_S + _ASCII_CHAR_S * len(first) <= _TYPE_BUDGET_S
+    assert _COMMAND_FIXED_S + _ASCII_RUN_S + _ASCII_CHAR_S * (len(first) + 2) > _TYPE_BUDGET_S  # near the edge
+
+
+def test_kan_301_the_executor_cuts_the_text_once(tmp_path, monkeypatch):
+    from operon.environments import osworld as module
+
+    calls = []
+    real = module.type_pieces
+    monkeypatch.setattr(module, "type_pieces", lambda *a, **k: calls.append(1) or real(*a, **k))
+    handler = lambda request: httpx.Response(200, json={"status": "success", "returncode": 0})  # noqa: E731
+    result = asyncio.run(_executor(handler, tmp_path).execute(
+        AgentAction(action_type=ActionType.TYPE, text=LONG_CHINESE)))
+    assert result.success and len(calls) == 1
+
+
+def test_kan_301_snippets_for_pieces_matches_pyautogui_snippets():
+    from operon.environments.osworld import snippets_for_pieces
+
+    action = AgentAction(action_type=ActionType.TYPE, text=LONG_CHINESE, x=1, y=2, press_enter=True)
+    assert snippets_for_pieces(action, type_pieces(LONG_CHINESE)) == pyautogui_snippets(action)
+    click = AgentAction(action_type=ActionType.CLICK, x=1, y=2)
+    assert snippets_for_pieces(click, None) == pyautogui_snippets(click)

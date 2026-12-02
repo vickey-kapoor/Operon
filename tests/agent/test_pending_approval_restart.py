@@ -204,6 +204,32 @@ async def test_a_plain_approve_after_a_takeover_restart_cannot_open_the_page(
     assert any("did not approve opening the start page" in h for h in hints)
 
 
+async def test_a_takeover_forgets_the_old_question_across_a_restart(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """KAN-236: the takeover cancelled the approval, so a restart must not ask it again."""
+    run_id = await _paused_on_start_url(monkeypatch, tmp_path)
+    loop, _, _ = _restart(monkeypatch, tmp_path)
+    await loop.take_over(run_id)
+    await bg_writer.flush()
+    assert _on_disk(tmp_path, run_id).pending_approval.reason is None
+
+    monkeypatch.setenv("OPERON_CHECKPOINTS", "on")
+    assert mark_interrupted_runs(tmp_path) == [run_id]
+    again, executor, _ = _restart(monkeypatch, tmp_path)
+
+    waiting = _waiting(again, await again.run_store.get_run(run_id))
+    assert waiting is not None and waiting["gate"] is None
+    assert URL not in waiting["reason"]
+
+    kept = await again.resume_interrupted(run_id)
+
+    assert kept.status is RunStatus.WAITING_FOR_USER
+    record = await again.run_store.get_run(run_id)
+    assert record.pause_reason == "Resumed after a restart. Approve to continue from the current screen."
+    assert executor.executed == []
+
+
 def _end_takeover_on_disk(root: Path, run_id: str) -> None:
     record = _on_disk(root, run_id)
     record.in_takeover = False  # a restart ends the takeover (checkpoints)

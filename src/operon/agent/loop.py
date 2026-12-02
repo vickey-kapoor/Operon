@@ -692,12 +692,12 @@ class AgentLoop:
             record.in_takeover = True
             record.takeover_count = getattr(record, "takeover_count", 0) + 1
             # A restart during a takeover must not turn a plain resume into an approval: keep
-            # only the start page and reason (hand back then tells the model it was not
-            # opened); the gate, dialog and audit request go.
+            # only the start page (hand back then tells the model it was not opened); the gate,
+            # dialog, audit request and the question asked go, so a restart shows the plain
+            # "continue from the current screen" instead of a question a yes no longer answers
+            # (KAN-236).
             if record.pending_approval is not None:
-                record.pending_approval = PendingApproval(
-                    start_url=record.pending_approval.start_url, reason=record.pending_approval.reason
-                )
+                record.pending_approval = PendingApproval(start_url=record.pending_approval.start_url)
             await self.run_store.save_state(record)
         self._set_person_driving(run_id, True)
         return record

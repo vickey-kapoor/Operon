@@ -474,3 +474,42 @@ def test_variables_of_the_removed_full_harness_in_an_old_recording_are_not_appli
     with rp.loop_environment(stale):
         assert os.environ["OPERON_ZOOM"] == "off"
         assert "OPERON_HARNESS_PROFILE" not in os.environ and "OPERON_CRITIC" not in os.environ
+
+
+SHIFT_CLICK_TURNS = [
+    call("key_down", key="Shift"),
+    call("click_at", x=500, y=500),
+    call("key_up", key="Shift"),
+    done(),
+]
+
+
+def test_a_shift_click_that_becomes_a_plain_click_fails(tmp_path):
+    """KAN-313: the keys held during a click are compared, so losing them is caught."""
+    recording = real_run(tmp_path, SHIFT_CLICK_TURNS)
+    clicks = [s for s in recording["steps"] if s["action"]["action_type"] == "click"]
+    assert len(clicks) == 1 and clicks[0]["action"]["modifiers"] == ["Shift"]
+    assert asyncio.run(rp.replay(json.loads(json.dumps(recording)))).ok
+
+    del clicks[0]["action"]["modifiers"]  # what the code "used to" do: a plain click
+    result = asyncio.run(rp.replay(recording))
+    assert not result.ok
+    assert f"step {clicks[0]['step']}" in result.message and "modifiers=['Shift']" in result.message
+
+
+def test_a_change_the_description_does_not_show_names_the_field():
+    """Two actions that read the same in the message still say which field changed."""
+    want = {"action_type": "type", "x": 1, "y": 2, "text": "hi", "press_enter": True}
+    got = {"action_type": "type", "x": 1, "y": 2, "text": "hi"}
+    result = rp.compare("t", [want], [got])
+    assert not result.ok and "(differs in press_enter)" in result.message
+
+
+def test_every_action_field_is_compared_or_named_as_not_compared():
+    """A new AgentAction field must be compared by the replay, or left out on purpose."""
+    from operon.models.policy import AgentAction
+
+    fields = set(AgentAction.model_fields)
+    compared = set(rp._ACTION_FIELDS)
+    assert not compared & rp._ACTION_FIELDS_NOT_COMPARED
+    assert fields == compared | rp._ACTION_FIELDS_NOT_COMPARED

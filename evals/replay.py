@@ -59,11 +59,18 @@ _SETTINGS_SKIPPED = re.compile(
     r"(KEY|KEYS|TOKEN|ROOT|DIR|URL|BUNDLE|IMAGE|HOSTS|ORIGINS|VERTEX|TRACE|"
     r"TEST_SAFE_MODE|STRICT_ERRORS|ALLOW_UNAUTHENTICATED|ENVIRONMENT|TIMEOUT|RETAIN_DAYS|TTL_S)$|VERTEX"
 )
-# The action fields compared between the recording and the replay.
+# The action fields compared between the recording and the replay. ``modifiers`` are the keys
+# held during a click, scroll or drag (KAN-292): a shift-click that turns into a plain click is a
+# change in behavior (KAN-313).
 _ACTION_FIELDS = (
     "action_type", "x", "y", "x_end", "y_end", "text", "key", "url", "press_enter",
-    "clear_before_typing", "scroll_amount", "horizontal", "wait_ms", "tool", "tool_args",
+    "clear_before_typing", "scroll_amount", "horizontal", "modifiers", "wait_ms", "tool", "tool_args",
 )
+# AgentAction fields left out of the comparison: what the loop or perception fills in, not what
+# the model asked for (``actions`` is compared child by child in ``compact_action``).
+_ACTION_FIELDS_NOT_COMPARED = frozenset({
+    "selector", "target_element_id", "target_context", "is_input_zone", "actions",
+})
 _NO_MODEL_CALL = "No model call"
 _WINDOWS_PATH = re.compile(r"^[A-Za-z]:[\\/]")
 
@@ -394,12 +401,20 @@ def _describe(action: dict | None) -> str:
     parts = [str(action.get("action_type"))]
     if "x" in action and "y" in action:
         parts.append(f"at ({action['x']}, {action['y']})")
-    for key in ("text", "key", "url", "tool"):
+    for key in ("text", "key", "url", "tool", "modifiers"):
         if key in action:
             parts.append(f"{key}={action[key]!r}")
     if action.get("actions"):
         parts.append("[" + "; ".join(_describe(a) for a in action["actions"]) + "]")
     return " ".join(parts)
+
+
+def _differing_fields(want: dict | None, got: dict | None) -> str:
+    """`` (differs in press_enter)`` when the two descriptions read the same, else ""."""
+    if want is None or got is None or _describe(want) != _describe(got):
+        return ""
+    names = sorted(k for k in want.keys() | got.keys() if want.get(k) != got.get(k))
+    return f" (differs in {', '.join(names)})" if names else ""
 
 
 def compare(task: str, recorded: list[dict | None], replayed: list[dict | None], *, extra_turns: int = 0,
@@ -409,7 +424,7 @@ def compare(task: str, recorded: list[dict | None], replayed: list[dict | None],
             return ReplayResult(
                 task, False,
                 f"{task}: step {index}: the real run did {_describe(want)}, but this code now does "
-                f"{_describe(got)} with the same Gemini answer.",
+                f"{_describe(got)} with the same Gemini answer{_differing_fields(want, got)}.",
                 status, recorded, replayed,
             )
     if len(replayed) < len(recorded):

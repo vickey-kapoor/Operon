@@ -208,7 +208,8 @@ async def _handle_control(msg: dict) -> None:
         if run_id is not None:
             previous = _control.peek_override_hint(run_id)
             _control.set_override_hint(run_id, hint)
-        if _control_loop() is not None and run_id is not None:
+        loop = _control_loop()
+        if loop is not None and run_id is not None:
             try:
                 # A correction, not an approval: the paused action stays gated.
                 await _resume_active_run(approve_gated_action=False)
@@ -218,7 +219,7 @@ async def _handle_control(msg: dict) -> None:
                 # clears the queue. The rollback covers only the note, not loop state resume_run may
                 # already have used (held actions, the pending gate approval).
                 await _control.restore_override_hint_if_still_waiting(
-                    _control_loop().run_store, run_id, hint or None, previous
+                    loop.run_store, run_id, hint or None, previous
                 )
                 if not isinstance(exc, Exception):
                     raise

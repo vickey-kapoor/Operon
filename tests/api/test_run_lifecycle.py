@@ -273,6 +273,29 @@ async def test_any_error_before_the_resume_was_accepted_puts_back_the_earlier_no
     control.set_override_hint("run-1", None)
 
 
+async def test_a_loop_gone_during_the_resume_still_puts_back_the_earlier_note(
+    tmp_path, events, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _FakeStore(tmp_path, status=RunStatus.WAITING_FOR_USER)
+    loop = _FakeLoop(store, [])
+
+    async def explode(run_id: str, *, approve_gated_action: bool = True):
+        current_runtime().browser_loop = None  # the control loop went away while resuming
+        raise RuntimeError("failed before acceptance")
+
+    loop.resume_run = explode
+    monkeypatch.setattr(current_runtime(), "browser_loop", loop)
+    monkeypatch.setattr(current_runtime().stream, "active_run_id", "run-1")
+    monkeypatch.setattr(current_runtime(), "runs", OrderedDict())
+    control.set_override_hint("run-1", "earlier note")
+
+    await ws_stream._handle_control({"type": "override", "hint": "click Next"})
+
+    assert "failed before acceptance" in events[-1]["error"]  # the real error, not an AttributeError
+    assert queued_hint("run-1") == "earlier note"
+    control.set_override_hint("run-1", None)
+
+
 async def test_a_cancelled_override_before_acceptance_puts_back_the_earlier_note_and_sends_no_ack(
     tmp_path, events, monkeypatch: pytest.MonkeyPatch
 ) -> None:

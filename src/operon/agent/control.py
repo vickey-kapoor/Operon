@@ -16,7 +16,10 @@ session settings on ``current_runtime().control``, a run's hint on its ``RunCont
 
 from __future__ import annotations
 
+from typing import Any
+
 from operon.core.runtime import current_runtime
+from operon.models.common import RunStatus
 
 
 def get_confidence_threshold() -> float:
@@ -46,6 +49,29 @@ def peek_override_hint(run_id: str) -> str | None:
     """Return the pending override hint for ``run_id`` without popping it (None: no run context)."""
     context = current_runtime().peek_run(run_id)
     return None if context is None else context.override_hint
+
+
+async def restore_override_hint_if_still_waiting(
+    run_store: Any, run_id: str, ours: str | None, previous: str | None
+) -> None:
+    """Put ``previous`` back when a refused or failed resume left the run still waiting (KAN-308).
+
+    Call it after a resume that raised: ``ours`` is the note this request queued. The earlier note is
+    restored only if the run is still WAITING_FOR_USER and the queued note is still ``ours`` (a newer
+    note stays). The status re-check relies on ``run_store.get_run`` returning the cached record
+    without yielding (FileBackedRunStore), so nothing can accept the resume between the failure and
+    the check. On any read error the note is kept.
+    """
+    try:
+        record = await run_store.get_run(run_id)
+    except Exception:  # on doubt keep the note
+        return
+    if (
+        record is not None
+        and record.status is RunStatus.WAITING_FOR_USER
+        and peek_override_hint(run_id) == ours
+    ):
+        set_override_hint(run_id, previous)
 
 
 def consume_override_hint(run_id: str) -> str | None:

@@ -323,19 +323,6 @@ def interrupted_runs() -> list[dict[str, Any]]:
     ]
 
 
-async def _restore_declined_note(loop, run_id: str, text: str, previous: str | None) -> None:
-    try:
-        record = await loop.run_store.get_run(run_id)
-    except Exception:  # on doubt keep the note
-        return
-    if (
-        record is not None
-        and record.status is RunStatus.WAITING_FOR_USER
-        and run_control.peek_override_hint(run_id) == text
-    ):
-        run_control.set_override_hint(run_id, previous)
-
-
 async def decline(run_id: str, hint: str | None = None) -> dict[str, Any]:
     """Refuse the paused action; the model gets the person's correction instead."""
     loop, record = await _require_run(run_id)
@@ -354,8 +341,9 @@ async def decline(run_id: str, hint: str | None = None) -> dict[str, Any]:
     except BaseException:  # CancelledError restores too, then re-raises
         # Any failure before the resume was accepted (the run is still waiting) must not leave this
         # decline's note queued for an action that was not declined (KAN-308); after acceptance the
-        # note stays.
-        await _restore_declined_note(loop, run_id, text, previous)
+        # note stays. The rollback covers only the note, not loop state resume_run may already have
+        # used (held actions, the pending gate approval).
+        await run_control.restore_override_hint_if_still_waiting(loop.run_store, run_id, text, previous)
         raise
     _ws_stream.publish_event({"type": "control_ack", "action": "decline", "run_id": run_id})
     return await run_status(run_id)

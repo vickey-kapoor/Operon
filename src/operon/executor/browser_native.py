@@ -110,11 +110,15 @@ async def _keys_held(page, action: AgentAction) -> AsyncIterator[None]:
 # the slowest sample. Any new page in that time that no background tab opened is taken for the click's,
 # including one the clicked page opens on its own then (rare; no event tells them apart, as a held-key
 # click's page can also come with a popup event). A popup event after the wait is the page's own and is
-# followed. Not measured on Windows: a page that comes later still is left where the browser put it, the
-# run stays on the clicked page and the model is told nothing (as before KAN-314); if the run's page
-# then closes and the run falls back to it, it gets its listeners then.
+# followed. Not measured on Windows or a Mac: a page that comes later still (with no popup event) is
+# claimed for the click by the late-page watch below, as a background tab the model is told about at
+# its next step; the run stays on the clicked page.
 _NEW_PAGE_WAIT_S = 0.5
 _NEW_PAGE_POLL_S = 0.02
+# A held-key click that found no page in the wait still claims one that comes later, up to this long
+# after the click (an unmeasured platform, such as headed Windows, may add it later): such a page is
+# treated as a background tab the click opened, and the model is told at its next step.
+_LATE_PAGE_WATCH_S = 5.0
 
 
 @dataclass(frozen=True)
@@ -172,6 +176,9 @@ class _BrowserSession:
     background_click_until: float = 0.0
     # The person acted (input or takeover) while this click was being handled, so a new page may be theirs.
     click_person_acted: bool = False
+    # A held-key click that opened nothing within the page wait: (pages before it, its held-key phrase,
+    # until when a late page still counts as its own). Checked at the next note and the next action.
+    late_watch: tuple[list[Any], str, float] | None = None
 
 
 class NativeBrowserExecutor(Executor):
@@ -423,6 +430,8 @@ class NativeBrowserExecutor(Executor):
         if action.action_type is ActionType.BATCH:
             return await self._execute_batch(action)
         at = action.action_type
+        if self._current_run_id is not None:
+            self._collect_late_pages(self._current_run_id)  # before this action's own pages and flags
         self._set_background_click(False)
         secret_values: tuple[str, ...] = ()
         tab_note: str | None = None
@@ -844,6 +853,11 @@ class NativeBrowserExecutor(Executor):
                 await asyncio.sleep(_NEW_PAGE_POLL_S)
                 fresh = self._fresh_pages(session, pages_before)
         if not fresh:
+            if action.modifiers and not getattr(session, "click_person_acted", False):
+                session.late_watch = (
+                    list(pages_before), holding_phrase(action.modifiers),
+                    (clicked_at if clicked_at is not None else time.monotonic()) + _LATE_PAGE_WATCH_S,
+                )
             return None
         if background and any(p is session.page for p in fresh):
             # The run is already on this click's page (the person's input cleared the background flag
@@ -1044,11 +1058,39 @@ class NativeBrowserExecutor(Executor):
         """Wait for the page to settle (OPERON_SETTLE_DETECT), else sleep ``fallback_delay``."""
         await self._change_notes.settle(self._grab_signature, fallback_delay, min_s=min_s)
 
+    def _collect_late_pages(self, run_id: str) -> None:
+        """A held-key click's page that came after its wait (no popup event moved the run onto it) is
+        a background tab: mark it so, wire it, and queue a note. Ends the watch either way."""
+        session = self._sessions.get(run_id)
+        watch = getattr(session, "late_watch", None) if session is not None else None
+        if session is None or watch is None:
+            return
+        session.late_watch = None
+        pages_before, held, until = watch
+        if time.monotonic() > until or getattr(session, "click_person_acted", False):
+            return
+        late = [
+            p for p in session.context.pages  # type: ignore[attr-defined]
+            if not any(p is q for q in pages_before) and not self._page_closed(p)
+            and p is not session.page and p not in self._background_pages
+        ]
+        if not late:
+            return
+        self._background_pages.update(late)
+        for page in late:
+            self._attach_page_listeners(page, run_id)
+        what = "a new tab or window" if len(late) == 1 else f"{len(late)} new tabs or windows"
+        self._tab_notes.setdefault(run_id, []).append(
+            f"An earlier click{held} opened {what} after a delay, left in the background; "
+            "the screen still shows the page the run was on."
+        )
+
     def pop_change_note(self) -> str | None:
         """The change notes collected since the last call (OPERON_CHANGE_NOTE) and the current run's
         notes about tabs its clicks opened (KAN-314, always on), or None."""
         notes = [n for n in (self._change_notes.pop(),) if n]
         if self._current_run_id is not None:
+            self._collect_late_pages(self._current_run_id)
             notes.extend(self._tab_notes.pop(self._current_run_id, []))
         return " ".join(notes) or None
 

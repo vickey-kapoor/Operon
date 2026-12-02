@@ -652,7 +652,9 @@ async def test_a_script_popup_after_a_ctrl_clicks_page_wait_is_followed(executor
 
     assert session.page is popup
     assert popup not in executor._background_pages
-    assert "background" not in (executor.pop_change_note() or "")
+    note = executor.pop_change_note() or ""
+    assert "background" not in note
+    assert "the screen now shows it" in note  # what the model is told matches the screen
 
 
 async def test_a_page_with_no_listeners_gets_them_when_the_run_falls_back_to_it(executor, not_mac):
@@ -760,3 +762,58 @@ async def test_a_plain_clicks_popup_gets_a_note_only_when_the_person_also_acted(
 
     assert session.page is its_popup
     assert executor.pop_change_note() is None
+
+
+@pytest.mark.parametrize("keys", [("shift",), ("ctrl",)])
+async def test_a_page_that_comes_after_the_wait_is_a_background_tab_and_the_model_is_told(executor, not_mac, monkeypatch, keys):
+    """A slower platform adds the page after the page wait, with no popup event. The page comes
+    0.55 s after the 0.05 s wait ends and is looked for 0.3 s after it comes: wide margins both ways."""
+    monkeypatch.setattr(browser_native, "_NEW_PAGE_WAIT_S", 0.05)
+    page, late = _page("page"), _page("late")
+    session = _session(executor, page, opens=late, delay=0.6)
+
+    result = await executor.execute(_click(*keys))
+    assert result.success and "tab" not in result.detail
+    await asyncio.sleep(0.9)  # the page arrives
+
+    note = executor.pop_change_note() or ""
+    assert "after a delay, left in the background" in note
+    assert session.page is page
+    assert late in executor._background_pages
+    assert {"dialog", "popup", "close"} <= set(late.handlers)
+
+
+async def test_a_late_page_is_not_claimed_for_the_next_click(executor, not_mac, monkeypatch):
+    monkeypatch.setattr(browser_native, "_NEW_PAGE_WAIT_S", 0.05)
+    page, late = _page("page"), _page("late")
+    session = _session(executor, page, opens=late, delay=0.6)
+    await executor.execute(_click("shift"))
+    await asyncio.sleep(0.9)
+    page.mouse.click = AsyncMock()  # the next click opens nothing
+
+    result = await executor.execute(_click("shift"))
+
+    assert session.page is page
+    assert "tab" not in result.detail
+    assert "after a delay" in (executor.pop_change_note() or "")  # told once, about the earlier click
+    assert executor.pop_change_note() is None
+
+
+async def test_a_late_page_after_the_watch_or_after_the_person_acted_gets_no_note(executor, not_mac, monkeypatch):
+    monkeypatch.setattr(browser_native, "_NEW_PAGE_WAIT_S", 0.05)
+    monkeypatch.setattr(browser_native, "_LATE_PAGE_WATCH_S", 0.1)
+    page, late = _page("page"), _page("late")
+    session = _session(executor, page, opens=late, delay=0.6)  # 0.5 s after the 0.1 s watch ends
+    await executor.execute(_click("shift"))
+    await asyncio.sleep(0.9)
+    assert executor.pop_change_note() is None
+    assert late not in executor._background_pages
+
+    monkeypatch.setattr(browser_native, "_LATE_PAGE_WATCH_S", 5.0)
+    page2, theirs = _page("page2"), _page("theirs")
+    session = _session(executor, page2, opens=theirs, delay=0.6)
+    await executor.execute(_click("shift"))
+    executor._clear_background_click(RUN)  # the person acts; the late page may be theirs
+    await asyncio.sleep(0.9)
+    assert executor.pop_change_note() is None
+    assert session.page is page2

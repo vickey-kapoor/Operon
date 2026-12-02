@@ -1043,3 +1043,30 @@ async def test_the_late_page_watch_never_credits_the_click_with_another_pages_po
 
     assert executor.pop_change_note() is None
     assert session.page is b
+
+
+async def test_a_background_tab_the_run_falls_back_to_after_a_closed_popup_is_no_longer_background(executor, not_mac):
+    """A ctrl double-click's first tab is background; the person acts, a second popup moves the run and
+    closes itself while loading, so the run lands on the first tab: it is not background any more (Fable 5.2)."""
+    page, first, second = _page("page"), _page("first"), _page("second")
+    session = _session(executor, page)
+
+    async def click(*_args, **_kwargs):
+        session.context.pages.append(first)
+        page.handlers["popup"](first)  # inside the click: a background tab
+        executor._clear_background_click(RUN)  # the person sends input
+        session.context.pages.append(second)
+        page.handlers["popup"](second)  # moves the run
+
+    async def second_closes(*_args, **_kwargs):
+        second.closed = True
+        session.context.pages.remove(second)
+        second.handlers["close"](second)
+
+    page.mouse.click = AsyncMock(side_effect=click)
+    second.wait_for_load_state = AsyncMock(side_effect=second_closes)
+
+    await executor.execute(_click("ctrl", at=ActionType.DOUBLE_CLICK))
+
+    assert session.page is first
+    assert first not in executor._background_pages

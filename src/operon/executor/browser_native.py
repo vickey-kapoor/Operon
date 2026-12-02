@@ -923,6 +923,7 @@ class NativeBrowserExecutor(Executor):
                 return None
             if self._page_closed(new_page):
                 new_page = still_open[-1]  # a held-key double-click opened two and one closed: take the other
+            self._background_pages.discard(new_page)  # the run is on it now: no longer a background tab
             session.page = new_page
             if new_page is not page_before_load:
                 logger.info("New tab detected after click — switched session to %s", url_origin_for_log(getattr(new_page, "url", None)))

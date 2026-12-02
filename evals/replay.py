@@ -136,7 +136,9 @@ def compact_action(action: dict | None) -> dict | None:
     if out.get("modifiers"):
         from operon.core.held_keys import held_keys_label
 
-        out["modifiers"] = sorted(held_keys_label([key]) for key in out["modifiers"])
+        held = out["modifiers"]
+        held = [held] if isinstance(held, str) else held  # a hand-edited "Shift" is one key, not five
+        out["modifiers"] = sorted(held_keys_label([str(key)]) for key in held)
     if action.get("actions"):
         out["actions"] = [compact_action(a) for a in action["actions"]]
     return out

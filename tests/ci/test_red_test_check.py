@@ -375,6 +375,22 @@ def test_case_list_puts_failures_first() -> None:
     assert [row.split(":", 1)[0].strip() for row in rows] == ["failed", "error", "skipped", "passed"]
 
 
+def test_case_list_counts_passed_tests_past_the_limit() -> None:
+    cases = [(f"t::ok{i}", "passed", "") for i in range(rtc.PASSED_ROWS + 5)] + [("t::bad", "failed", "boom")]
+    rows = (rtc._format_cases("t.py", cases) or "").splitlines()[1:]
+    assert rows[0] == "  failed: t::bad - boom"
+    assert len(rows) == 1 + rtc.PASSED_ROWS + 1 and rows[-1] == "  ... and 5 more passed"
+
+
+def test_job_summary_keeps_each_case_row_on_its_own_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    rtc._report("pass", ["good", "tests of t.py on base:\n  failed: t::a - x\n  passed: t::b"])
+    text = summary.read_text(encoding="utf-8")
+    assert "- good\n" in text
+    assert "- tests of t.py on base:\n\n~~~~\n  failed: t::a - x\n  passed: t::b\n~~~~" in text
+
+
 def test_missing_or_unreadable_junit_gives_no_case_list(tmp_path: Path) -> None:
     assert rtc._cases(tmp_path / "nope.xml") is None
     bad = tmp_path / "bad.xml"

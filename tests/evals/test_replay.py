@@ -491,9 +491,6 @@ def test_a_shift_click_that_becomes_a_plain_click_fails(tmp_path, monkeypatch):
     clicks = [s for s in recording["steps"] if s["action"]["action_type"] == "click"]
     assert len(clicks) == 1 and (clicks[0]["action"]["x"], clicks[0]["action"]["y"]) == (640, 400)
     assert asyncio.run(rp.replay(json.loads(json.dumps(recording)))).ok
-    respelled = json.loads(json.dumps(recording))
-    next(s for s in respelled["steps"] if s["action"]["action_type"] == "click")["action"]["modifiers"] = ["Shift_L"]
-    assert asyncio.run(rp.replay(respelled)).ok  # a hand-edited spelling of the same key still matches
 
     from operon.agent.actions import translation
 
@@ -558,3 +555,12 @@ def test_held_keys_compare_by_canonical_name_in_any_order():
     assert held("Shift") != held("Control")
     assert rp.compact_action({"action_type": "batch", "actions": [{"action_type": "click", "modifiers": ["Shift_R"]}]}) == {
         "action_type": "batch", "actions": [{"action_type": "click", "modifiers": ["shift"]}]}
+
+
+def test_a_hand_edited_spelling_of_the_same_held_key_still_matches(tmp_path):
+    recording = real_run(tmp_path, SHIFT_CLICK_TURNS)
+    click = next(s for s in recording["steps"] if s["action"]["action_type"] == "click")
+    for spelling in (["Shift_L"], "Shift"):
+        click["action"]["modifiers"] = spelling
+        result = asyncio.run(rp.replay(json.loads(json.dumps(recording))))
+        assert result.ok, result.message

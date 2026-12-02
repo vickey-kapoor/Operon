@@ -34,6 +34,14 @@ from pathlib import Path, PurePosixPath
 TIMEOUT_S = 5 * 60
 TAIL_LINES = 40
 CODE_DIRS = ("src", "scripts", "evals", ".github")
+PASSED_ROWS = 30  # passing tests listed by name per module; the rest are counted
+
+
+def _markdown_item(reason: str) -> str:
+    """One reason as a Markdown list item; the lines after the first go in a fenced block, so each
+    test row or output line keeps its own line in the job summary."""
+    head, _, rest = reason.partition("\n")
+    return f"- {head}\n\n~~~~\n{rest}\n~~~~" if rest else f"- {head}"
 
 
 def _report(verdict: str, reasons: list[str], title: str = "Red test") -> None:
@@ -41,8 +49,9 @@ def _report(verdict: str, reasons: list[str], title: str = "Red test") -> None:
     print(f"{title}: {verdict}\n{text}", file=sys.stderr)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
+        markdown = "\n".join(_markdown_item(r) for r in reasons)
         with open(summary, "a", encoding="utf-8") as fh:
-            fh.write(f"### {title}: {verdict}\n\n{text}\n\n")
+            fh.write(f"### {title}: {verdict}\n\n{markdown}\n\n")
 
 
 def _git(repo: Path, *args: str) -> bytes:
@@ -116,6 +125,9 @@ def _format_cases(module: str, cases: list[Case] | None) -> str | None:
     order = {"failed": 0, "error": 0, "skipped": 1, "passed": 2}
     ranked = sorted(cases, key=lambda case: order.get(case[1], 1))
     rows = [f"  {status}: {name}" + (f" - {reason}" if reason else "") for name, status, reason in ranked]
+    passed = sum(1 for _, status, _ in ranked if status == "passed")
+    if passed > PASSED_ROWS:  # passing tests prove nothing alone: name a few, count the rest
+        rows = rows[: len(rows) - passed + PASSED_ROWS] + [f"  ... and {passed - PASSED_ROWS} more passed"]
     return f"tests of {module} on base:\n" + ("\n".join(rows) if rows else "  (no test cases in the junit file)")
 
 

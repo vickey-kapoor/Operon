@@ -206,6 +206,8 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - Dependabot bumped CodeQL's init and analyze in separate PRs (#410, #411) and each failed CodeQL on a version mismatch -> group all action bumps into one Dependabot PR, and every `github/codeql-action` step pins the same ref (#413) [guarded: `test_codeql_action_steps_share_one_version`, `test_dependabot_groups_every_action_bump_into_one_pr`].
 - A review note quoted a Dependabot limit (no fix that needs a newer parent) that GitHub states only for other ecosystems, and a comment repeated it for npm -> read the per-ecosystem sentence in GitHub's docs before putting a docs claim in a comment (#416).
 - The alt+F4 block compared the text "alt+f4", so `altleft+f4`, `f4+alt` or `ctrl+alt+f4` closed the focused app -> a safety block on keys compares canonical key names (`held_keys_label`), in any order and with extra keys, never the raw text (KAN-315, #419).
+- `infra/` (KAN-224) was added without being put on the gate's needs-vickey list, so a later infra-only PR could have merged without Vickey although it sets what the paid VM costs and may reach (a KAN-224 verifier note, see KAN-279) -> when a new folder holds code that decides paid-run cost or access, add it to the gate's needs-vickey list in the same PR (KAN-279, #420) [guarded for `infra/`: `tests/ci/test_pr_gate.py::test_kan_279_terraform_infra_waits_for_vickey`].
+- A longer `needs-vickey` label description (KAN-279's first try) hit GitHub's 100-character limit and failed the PR gate's "Label PR" job with HTTP 422 -> keep every `gh label create` or `gh label edit` description at 100 characters or fewer (#420) [guarded: `tests/ci/test_pr_gate.py::test_workflow_label_descriptions_fit_githubs_limit`, proved to fire by `test_label_description_check_refuses_what_it_cannot_measure`].
 - A takeover cancelled a paused run's approval but kept its question, so after a restart the page asked "Approve opening the start page?" and a yes did nothing -> when an approval is cancelled, drop its saved question with it (KAN-236, #421).
 - A skipped action wrote its trace and hint before the stop check -> record a skip only after the cancel recheck (KAN-266, #424).
 - Reading an approval to check it deleted it when the model moved on -> a read-only check never consumes or drops an approval (KAN-266, #424).
@@ -225,7 +227,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
 - A PR may merge once its checks are green, every Codex finding is answered (at most 3 Codex rounds, then ask Vickey; the Codex review after a Fable fix commit does not count; see the pipeline skill), its description has a "Real check:" line with a link to a real $0 run (KAN-298), and a fresh verifier has passed on the
   head commit (the main session then posts `<!-- operon-verifier: PASS <full head sha> -->` on the PR).
 - The PR gate (`.github/workflows/pr-gate.yml`, `scripts/pr_gate.py`, KAN-216/KAN-227) labels each PR `low-risk`,
-  `risky` or `needs-vickey` (the PRs that wait for Vickey's own "merge": every workflow and action file, the paid-run machinery and the merge check, see the Paid-run exception below), and merges ready `low-risk` and `risky` PRs itself when the repo variable `OPERON_AUTO_MERGE`
+  `risky` or `needs-vickey` (the PRs that wait for Vickey's own "merge": every workflow and action file, the paid-run machinery, the merge check and the Terraform in `infra/`, see the Paid-run exception below), and merges ready `low-risk` and `risky` PRs itself when the repo variable `OPERON_AUTO_MERGE`
   is `on` (it is). The gate does the merging; agents never merge by hand, except that a story thread may run
   `gh pr merge --squash --match-head-commit <sha>` only while no open `auto-work-paused` issue exists, the gate has posted its "would merge" note
   (`<!-- operon-gate-trial: <head sha> -->`) for that exact head, the PR is not labelled `needs-vickey`, the PR description has a "Real check:" line with a link, and the thread
@@ -243,9 +245,9 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   head) and one more review on the new head. If that second review or its Codex review still finds problems, ask
   Vickey instead of starting another round. Any other new commit also needs a new review.
 - **Paid-run exception (label `needs-vickey`).** Only a PR that could start or change a paid run, change the merge
-  check, or change a Claude Code config file waits for Vickey (Vickey, 2026-11-26; shrunk 2026-11-30, "Yes": script,
-  eval and skill changes that cannot start or fund a paid run auto-merge after a Fable 5.2 PASS). A PR waits for
-  Vickey to write "merge" for that PR.
+  check, or change a Claude Code config file waits for Vickey, and so does a change to the cloud infrastructure paid
+  runs use (`infra/`) (Vickey, 2026-11-26; shrunk 2026-11-30, "Yes": script, eval and skill changes that cannot start
+  or fund a paid run auto-merge after a Fable 5.2 PASS). A PR waits for Vickey to write "merge" for that PR.
   - Waits for Vickey (`needs-vickey`): `.github/workflows/**` and `.github/actions/**` (a rename into or out of them
     too), every one, whatever its text (a text check of workflow YAML kept missing tricks, so none is approved by
     scanning it); any `.claude/` folder at any depth or file in it other than a plain agent definition
@@ -263,9 +265,10 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
     (`src/operon/models/usage.py`, `src/operon/core/settings.py`,
     `src/operon/agent/backends/model_adapter/registry.py`, `src/operon/agent/backends/model_adapter/models.yaml`,
     `src/operon/api/runtime_config.py`, `src/operon/api/runtime/services.py`, `src/operon/clients/**`,
-    `src/operon/agent/backends/model_adapter/transports/**`, `src/operon/api/observer.py`); a package with the same
-    name as any listed `.py` file (`usage/` next to `usage.py`); any PR with 3000 or more changed files (the file list
-    may be cut short).
+    `src/operon/agent/backends/model_adapter/transports/**`, `src/operon/api/observer.py`); cloud infrastructure
+    (`infra/**`, the Terraform and VM startup script: merging creates nothing, but it sets what the paid machines cost
+    and may reach, KAN-279); a package with the same name as any listed `.py` file (`usage/` next to `usage.py`); any
+    PR with 3000 or more changed files (the file list may be cut short).
   - Skill files (`.claude/skills/<skill>/<file>.md`) are read at the head commit. A removed skill file is risky
     without a read. Any other change waits if the file can't be read, is over 64 KB, has a byte-order mark or an odd
     control character, holds "!" followed by a backtick, or has a code-fence line (three or more backticks or tildes)

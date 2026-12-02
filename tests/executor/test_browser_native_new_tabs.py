@@ -513,7 +513,7 @@ async def test_a_ctrl_click_clears_its_own_runs_flag_when_another_run_becomes_cu
 async def test_the_settle_wait_counts_toward_the_new_page_wait(executor, not_mac):
     """Picking list rows with ctrl-clicks opens nothing: each click must not pay the settle wait
     and the whole page wait one after the other."""
-    settle_s = 0.45  # old order: >= 0.95 s per click; now about 0.5 s (local runs: 0.50-0.52 s)
+    settle_s = 0.5  # old order: >= 1.0 s per click (fixed sleeps); now about 0.5 s (local runs: 0.50-0.53 s)
 
     async def settle(*_args, **_kwargs):
         await asyncio.sleep(settle_s)
@@ -550,3 +550,61 @@ async def test_a_ctrl_click_settles_once(executor, not_mac):
     await executor.execute(_click("ctrl"))
 
     assert executor.settle_now.await_count == 1
+
+
+async def test_a_dialog_from_a_ctrl_clicks_popup_during_the_page_wait_is_cancelled_quietly(executor, not_mac):
+    page, tab = _page("page"), _page("tab")
+    session = _session(executor, page)
+    dialog = SimpleNamespace(type="confirm", message="Leave?", accept=AsyncMock(), dismiss=AsyncMock())
+
+    async def click(*_args, **_kwargs):  # a script opens the tab: it comes with a popup event
+        session.context.pages.append(tab)
+        page.handlers["popup"](tab)
+
+    async def settle(*_args, **_kwargs):  # the new tab asks something before the click is handled
+        await tab.handlers["dialog"](dialog)
+
+    page.mouse.click = AsyncMock(side_effect=click)
+    executor.settle_now = AsyncMock(side_effect=settle)
+
+    await executor.execute(_click("ctrl"))
+
+    dialog.dismiss.assert_awaited_once()
+    assert executor._dialog_pending() is False
+    assert session.page is page
+    assert "new background tab" in (executor.pop_change_note() or "")
+
+
+async def test_a_popup_event_that_moves_the_run_during_the_settle_gets_its_own_settle(executor, not_mac):
+    page, window = _page("page"), _page("window")
+    session = _session(executor, page)
+    page.mouse.click = AsyncMock()
+    calls = []
+
+    async def settle(*_args, **_kwargs):
+        calls.append(session.page)
+        if len(calls) == 1:  # the shift-click's window arrives with a popup event during the settle
+            session.context.pages.append(window)
+            page.handlers["popup"](window)
+
+    executor.settle_now = AsyncMock(side_effect=settle)
+
+    await executor.execute(_click("shift"))
+
+    assert session.page is window
+    assert calls == [page, window]
+
+
+@pytest.mark.parametrize("fails", ["settle", "follow"])
+async def test_the_background_flag_is_cleared_when_the_wait_fails(executor, not_mac, fails):
+    page, tab = _page("page"), _page("tab")
+    session = _session(executor, page, opens=tab)
+    if fails == "settle":
+        executor.settle_now = AsyncMock(side_effect=RuntimeError("settle broke"))
+    else:
+        executor._follow_click_tabs = AsyncMock(side_effect=RuntimeError("follow broke"))
+
+    result = await executor.execute(_click("ctrl"))
+
+    assert result.success is False
+    assert session.background_click is False

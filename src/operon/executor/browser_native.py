@@ -14,7 +14,7 @@ import sys
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -152,6 +152,9 @@ class _BrowserSession:
     # in that window is the background tab and is never adopted. Cleared when the click is handled,
     # and again before every action and every input from the person.
     background_click: bool = False
+    # Pages a popup event brought while background_click was set: this click's own background tabs,
+    # marked background at once (so their dialogs stay quiet) and still counted as this click's.
+    click_popups: list[Any] = field(default_factory=list)
 
 
 class NativeBrowserExecutor(Executor):
@@ -673,9 +676,12 @@ class NativeBrowserExecutor(Executor):
                     # A slow page (or a popup that closed itself) is not a failed
                     # click: the verifier judges the outcome from the screen.
                     logger.debug("wait_for_load_state after %s did not finish: %s", at.value, exc)
+            run_page = (
+                self._sessions[pending_tabs.run_id].page
+                if pending_tabs is not None and pending_tabs.run_id in self._sessions else None
+            )  # read before the settle, so a popup event that moves the run during it also counts
             await self.settle_now(self._action_delay(at))
             if pending_tabs is not None:
-                run_page = self._sessions[pending_tabs.run_id].page if pending_tabs.run_id in self._sessions else None
                 tab_note = await self._follow_click_tabs(
                     action, pending_tabs.clicked_page, pending_tabs.pages_before, pending_tabs.background,
                     pending_tabs.run_id, clicked_at=pending_tabs.clicked_at,
@@ -755,6 +761,7 @@ class NativeBrowserExecutor(Executor):
         session = self._sessions.get(run_id) if run_id is not None else None
         if session is not None:
             session.background_click = value
+            session.click_popups = []
 
     def _open_pages(self) -> list[Any]:
         """The pages the current run's context holds now (empty when there is no session)."""
@@ -768,7 +775,7 @@ class NativeBrowserExecutor(Executor):
         return [
             p for p in session.context.pages  # type: ignore[attr-defined]
             if not any(p is q for q in pages_before) and not self._page_closed(p)
-            and p not in self._background_pages
+            and (p not in self._background_pages or any(p is q for q in session.click_popups))
         ]
 
     async def _follow_click_tabs(
@@ -1391,6 +1398,11 @@ class NativeBrowserExecutor(Executor):
             if page in self._background_pages and (session is None or session.page is not page):
                 self._background_pages.add(popup)  # opened by a tab the run is not on: background too
             self._attach_page_listeners(popup, run_id, opener=page)
+            if session is not None and getattr(session, "background_click", False) and popup not in self._background_pages:
+                # This ctrl-click's own tab: background from the first moment, before the click's
+                # page wait ends, so a dialog it shows at once is not put to the person.
+                self._background_pages.add(popup)
+                session.click_popups.append(popup)
             if session is not None and (getattr(session, "background_click", False) or popup in self._background_pages):
                 return  # a ctrl-click (Command on a Mac) opened it: a background tab, the run stays
             if session is not None and session.page is page:

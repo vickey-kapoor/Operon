@@ -699,6 +699,7 @@ class AgentLoop:
             if record.pending_approval is not None:
                 record.pending_approval = PendingApproval(start_url=record.pending_approval.start_url)
             record.hitl_message = None  # the same cancelled question, as the status API shows it
+            record.pause_reason = None  # and as a run report's last word if the run is stopped now
             await self.run_store.save_state(record)
         self._set_person_driving(run_id, True)
         return record

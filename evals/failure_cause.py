@@ -19,6 +19,7 @@ _CAUSE_BY_STOP_REASON = {
     "pre_step_perception_failed": "perception_failed",
     "perception_low_quality": "perception_failed",
     "interrupted": "interrupted",
+    "model_only_talked": "model_only_talked",
 }
 
 

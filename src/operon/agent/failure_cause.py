@@ -35,6 +35,8 @@ _CAUSE_BY_STOP_REASON: dict[str, RunFailureCause] = {
     StopReason.PRE_STEP_PERCEPTION_FAILED.value: RunFailureCause.PERCEPTION_FAILED,
     StopReason.PERCEPTION_LOW_QUALITY.value: RunFailureCause.PERCEPTION_FAILED,
     StopReason.INTERRUPTED.value: RunFailureCause.INTERRUPTED,
+    # KAN-204/KAN-253: the model replied with words only.
+    StopReason.MODEL_ONLY_TALKED.value: RunFailureCause.MODEL_ONLY_TALKED,
 }
 
 # Names of the model-client exception types (matched by class name along the MRO, so this

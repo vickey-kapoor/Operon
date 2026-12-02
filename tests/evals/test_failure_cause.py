@@ -10,7 +10,12 @@ from types import SimpleNamespace
 import httpx
 
 from evals import live_bench, osworld
-from evals.failure_cause import bench_cause, by_cause, final_screenshot
+from evals.failure_cause import (
+    bench_cause,
+    by_cause,
+    final_screenshot,
+    state_cause_value,
+)
 from evals.harness import run_scenario
 from evals.live_tasks import TASKS
 
@@ -160,3 +165,9 @@ def test_the_bench_helpers_import_without_operon() -> None:
     )
     root = Path(__file__).resolve().parents[2]
     subprocess.run([sys.executable, "-c", code], cwd=root, check=True)
+
+
+def test_model_only_talked_is_its_own_cause():
+    assert state_cause_value("failed", "model_only_talked") == "model_only_talked"
+    kw = {"passed": False, "bench_error": False, "run_status": "failed", "stop_reason": "model_only_talked"}
+    assert bench_cause(**kw) == "model_only_talked"

@@ -874,7 +874,7 @@ class NativeBrowserExecutor(Executor):
             self._background_pages.update(fresh)
         for opened in fresh:  # a held-key double-click can open two
             self._attach_page_listeners(opened, run_id, opener=await self._real_opener(session, opened, clicked_page))
-        new_page = next((p for p in fresh if p is session.page), fresh[-1])
+        new_page = fresh[-1]  # the newest, as main did (sibling popups: the run takes the last one; Codex)
         held = holding_phrase(action.modifiers)
         if background:
             tabs = "a new background tab" if len(fresh) == 1 else f"{len(fresh)} new background tabs"

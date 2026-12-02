@@ -946,3 +946,21 @@ async def test_a_held_key_double_click_keeps_collecting_pages_that_come_on_separ
     assert "2 new background tabs" in result.detail
     assert first in executor._background_pages and second in executor._background_pages
     assert "dialog" in first.handlers and "dialog" in second.handlers
+
+
+async def test_a_plain_click_that_opens_two_sibling_popups_takes_the_newest(executor, not_mac):
+    """The first popup event moves the run; the second cannot (its opener is no longer the run's
+    page), but the run still ends on the newest window, as before this change (Codex)."""
+    page, first, second = _page("page"), _page("first"), _page("second")
+    session = _session(executor, page)
+
+    async def click(*_args, **_kwargs):
+        session.context.pages.extend([first, second])
+        page.handlers["popup"](first)
+        page.handlers["popup"](second)
+
+    page.mouse.click = AsyncMock(side_effect=click)
+
+    await executor.execute(_click())
+
+    assert session.page is second

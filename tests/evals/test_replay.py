@@ -581,3 +581,10 @@ def test_a_held_key_value_that_is_not_a_list_is_a_recording_error(bad):
 def test_the_same_held_key_spelled_twice_is_one_key():
     click = {"action_type": "click", "x": 1, "y": 2}
     assert rp.compact_action({**click, "modifiers": ["Shift", "shift_l"]}) == rp.compact_action({**click, "modifiers": ["shift"]})
+
+
+def test_a_held_key_that_is_not_a_modifier_is_kept_as_written():
+    # Not a recording error: the executor refuses it when it runs, and the replay compares it as written.
+    click = {"action_type": "click", "x": 1, "y": 2}
+    assert rp.compact_action({**click, "modifiers": ["X"]})["modifiers"] == ["x"]
+    assert rp.compact_action({**click, "modifiers": ["x"]}) != rp.compact_action(click)

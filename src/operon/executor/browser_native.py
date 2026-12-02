@@ -273,7 +273,7 @@ class NativeBrowserExecutor(Executor):
 
         data = await asyncio.wait_for(shoot(), PEEK_REQUEST_TIMEOUT_S)
         try:
-            await asyncio.to_thread(filepath.write_bytes, data)
+            filepath.write_bytes(data)  # small and synchronous: no thread left to write after a cancel
         except BaseException:
             filepath.unlink(missing_ok=True)
             raise

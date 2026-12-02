@@ -632,6 +632,7 @@ async def test_a_raise_while_arming_still_drops_the_approval(tmp_path, monkeypat
 
 
 async def test_in_ask_mode_the_look_never_runs(tmp_path, monkeypatch) -> None:
+    # The pause half; after the approval, test_an_approved_action_runs_without_a_peek covers the run.
     from operon.agent.policy.trust_gate import PermissionMode
 
     peek, _ = _peek_returning(tmp_path, popup=True)

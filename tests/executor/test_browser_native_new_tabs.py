@@ -510,10 +510,13 @@ async def test_a_ctrl_click_clears_its_own_runs_flag_when_another_run_becomes_cu
     assert "background tab" in (executor.pop_change_note() or "")
 
 
-async def test_the_settle_wait_counts_toward_the_new_page_wait(executor, not_mac):
+async def test_the_settle_wait_counts_toward_the_new_page_wait(executor, not_mac, monkeypatch):
     """Picking list rows with ctrl-clicks opens nothing: each click must not pay the settle wait
     and the whole page wait one after the other."""
-    settle_s = 0.5  # old order: >= 1.0 s per click (fixed sleeps); now about 0.5 s (local runs: 0.50-0.53 s)
+    # Long waits so the gap is wide: the old order sleeps >= 3.0 s (fixed sleeps, so never less); now
+    # about 1.5 s (local runs: 0.00-0.03 s over). The limit sits 0.75 s from each, over 20 times the overhead.
+    monkeypatch.setattr(browser_native, "_NEW_PAGE_WAIT_S", 1.5)
+    settle_s = 1.5
 
     async def settle(*_args, **_kwargs):
         await asyncio.sleep(settle_s)
@@ -529,7 +532,7 @@ async def test_the_settle_wait_counts_toward_the_new_page_wait(executor, not_mac
     assert result.success
     assert session.page is page
     assert executor.pop_change_note() is None
-    assert elapsed < settle_s + browser_native._NEW_PAGE_WAIT_S - 0.15
+    assert elapsed < settle_s + 0.75
 
 
 async def test_a_new_page_found_after_the_settle_wait_is_settled_before_the_screenshot(executor, not_mac):
@@ -630,3 +633,73 @@ async def test_a_ctrl_clicks_tab_the_run_moved_to_after_the_person_acted_is_not_
     assert tab not in executor._background_pages
     note = executor.pop_change_note() or ""
     assert "the screen now shows it" in note and "background" not in note
+
+
+async def test_a_script_popup_after_a_ctrl_clicks_page_wait_is_followed(executor, not_mac, monkeypatch):
+    """A slow page opens a sign-in popup by script after the click's page wait: it is the page's own popup."""
+    monkeypatch.setattr(browser_native, "_NEW_PAGE_WAIT_S", 0.05)
+    page, popup = _page("page"), _page("popup")
+    session = _session(executor, page)
+
+    async def settle(*_args, **_kwargs):
+        await asyncio.sleep(0.15)  # well past the page wait, the click still being handled
+        session.context.pages.append(popup)
+        page.handlers["popup"](popup)
+
+    executor.settle_now = AsyncMock(side_effect=settle)
+
+    await executor.execute(_click("ctrl"))
+
+    assert session.page is popup
+    assert popup not in executor._background_pages
+    assert "background" not in (executor.pop_change_note() or "")
+
+
+async def test_a_page_with_no_listeners_gets_them_when_the_run_falls_back_to_it(executor, not_mac):
+    page, late = _page("page"), _page("late")  # late: came after its click's wait, never wired
+    session = _session(executor, page)
+    session.context.pages.append(late)
+
+    page.closed = True
+    session.context.pages.remove(page)
+    page.handlers["close"](page)
+
+    assert session.page is late
+    assert {"dialog", "popup", "close"} <= set(late.handlers)
+
+
+async def test_the_person_s_popup_during_a_shift_click_wait_is_not_claimed_for_the_click(executor, not_mac):
+    page, window, theirs = _page("page"), _page("window"), _page("theirs")
+    session = _session(executor, page, opens=window)
+
+    async def settle(*_args, **_kwargs):  # the person clicks in the live view and opens a popup
+        executor._clear_background_click(RUN)
+        session.context.pages.append(theirs)
+        page.handlers["popup"](theirs)
+
+    executor.settle_now = AsyncMock(side_effect=settle)
+
+    await executor.execute(_click("shift"))
+
+    note = executor.pop_change_note() or ""
+    assert "person" in note and "The click holding shift" not in note
+
+
+async def test_when_one_of_two_new_pages_closes_while_loading_the_run_takes_the_other(executor, not_mac):
+    page, first, second = _page("page"), _page("first"), _page("second")
+    session = _session(executor, page)
+
+    async def click(*_args, **_kwargs):
+        session.context.pages.extend([first, second])
+
+    async def closes_while_loading(*_args, **_kwargs):
+        second.closed = True
+        session.context.pages.remove(second)
+
+    page.mouse.click = AsyncMock(side_effect=click)
+    second.wait_for_load_state = AsyncMock(side_effect=closes_while_loading)
+
+    result = await executor.execute(_click("shift", at=ActionType.DOUBLE_CLICK))
+
+    assert session.page is first
+    assert "opened a new tab or window, and the screen now shows it" in result.detail

@@ -9,6 +9,7 @@ ctrl+shift-click move the run to the new window or tab. Run:
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -25,13 +26,18 @@ from operon.models.policy import ActionType, AgentAction
 START = (
     b'<!doctype html><html><body style="margin:0;font:30px sans-serif">'
     b'<a href="/target" style="display:block;width:400px;height:100px">Open the target</a>'
-    b'<p id=sel style="height:100px">Plain text, no link</p>'
+    b'<p id=sel style="height:100px;margin:0">Plain text, no link</p>'
+    b'<button onclick="window.open(\'/target\')" style="display:block;width:400px;height:100px">Open by script</button>'
+    b'<a href="/asks" style="display:block;width:400px;height:100px">Open a page that asks</a>'
     b"</body></html>"
 )
 TARGET = b"<!doctype html><html><body><h1>Target page</h1></body></html>"
+ASKS = b"<!doctype html><html><body><h1>Asks</h1><script>confirm('Leave?')</script></body></html>"
 
 LINK = (100, 50)
 TEXT = (100, 150)
+BUTTON = (100, 250)
+ASKING_LINK = (100, 350)
 
 pytestmark = pytest.mark.skipif(sys.platform == "darwin", reason="ctrl-click on a Mac is a right-click")
 
@@ -41,7 +47,12 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
-        self.wfile.write(TARGET if self.path.startswith("/target") else START)
+        if self.path.startswith("/target"):
+            self.wfile.write(TARGET)
+        elif self.path.startswith("/asks"):
+            self.wfile.write(ASKS)
+        else:
+            self.wfile.write(START)
 
     def log_message(self, *args):
         pass
@@ -138,3 +149,40 @@ async def test_a_shift_click_on_plain_text_opens_and_reports_nothing(executor):
     assert session.page is start
     assert len(session.context.pages) == 1
     assert executor.pop_change_note() is None
+
+
+async def test_a_ctrl_click_on_a_button_that_opens_a_window_by_script_leaves_a_background_tab(executor):
+    """The popup-event path: window.open from the click comes with a popup event."""
+    start = _session(executor).page
+
+    await _claude_click(executor, BUTTON, "ctrl")
+
+    session = _session(executor)
+    assert session.page is start
+    assert len(session.context.pages) == 2
+    note = executor.pop_change_note()
+    assert note is not None and "new background tab" in note
+
+
+async def test_a_background_tabs_question_is_not_put_to_the_person(executor):
+    start = _session(executor).page
+
+    await _claude_click(executor, ASKING_LINK, "ctrl")
+    await asyncio.sleep(0.5)  # the background tab loads and asks
+
+    session = _session(executor)
+    assert session.page is start
+    assert executor._dialog_pending() is False
+    assert any(p.url.endswith("/asks") for p in session.context.pages)
+
+
+async def test_a_followed_window_that_closes_returns_the_run_to_the_clicked_page(executor):
+    start = _session(executor).page
+    await _claude_click(executor, LINK, "shift")
+    window = _session(executor).page
+    assert window is not start
+
+    await window.close()
+    await asyncio.sleep(0.2)  # the close event reaches the executor
+
+    assert _session(executor).page is start

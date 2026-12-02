@@ -474,3 +474,117 @@ def test_variables_of_the_removed_full_harness_in_an_old_recording_are_not_appli
     with rp.loop_environment(stale):
         assert os.environ["OPERON_ZOOM"] == "off"
         assert "OPERON_HARNESS_PROFILE" not in os.environ and "OPERON_CRITIC" not in os.environ
+
+
+# Gemini points on a 0-999 grid: (500, 500) is recorded as (640, 400) on the 1280x800 screen.
+SHIFT_CLICK_TURNS = [
+    call("key_down", key="Shift"),
+    call("click_at", x=500, y=500),
+    call("key_up", key="Shift"),
+    done(),
+]
+
+
+def test_a_shift_click_that_becomes_a_plain_click_fails(tmp_path, monkeypatch):
+    """KAN-313: the keys held during a click are compared, so code that drops them is caught."""
+    recording = real_run(tmp_path, SHIFT_CLICK_TURNS)
+    clicks = [s for s in recording["steps"] if s["action"]["action_type"] == "click"]
+    assert len(clicks) == 1 and (clicks[0]["action"]["x"], clicks[0]["action"]["y"]) == (640, 400)
+    assert asyncio.run(rp.replay(json.loads(json.dumps(recording)))).ok
+
+    from operon.agent.actions import translation
+
+    real_normalize = translation.normalize_computer_use_function_call
+
+    def plain_clicks(*args, **kwargs):  # a regression: the held key is lost, the click runs plain
+        payload = real_normalize(*args, **kwargs)
+        payload.pop("modifiers", None)
+        return payload
+
+    monkeypatch.setattr(translation, "normalize_computer_use_function_call", plain_clicks)
+    result = asyncio.run(rp.replay(recording))
+    assert not result.ok
+    assert f"step {clicks[0]['step']}" in result.message
+    assert result.message.index("modifiers=['shift']") < result.message.index("this code now does")
+
+
+def test_a_change_the_description_does_not_show_names_the_field():
+    """Two actions that read the same in the message still say which field changed."""
+    want = {"action_type": "type", "x": 1, "y": 2, "text": "hi", "press_enter": True}
+    got = {"action_type": "type", "x": 1, "y": 2, "text": "hi"}
+    result = rp.compare("t", [want], [got])
+    assert not result.ok and "(differs in press_enter)" in result.message
+
+
+def _uncovered_action_fields(fields: set[str]) -> set[str]:
+    """Action fields the replay neither compares nor names as left out on purpose."""
+    return fields - set(rp._ACTION_FIELDS) - rp._ACTION_FIELDS_NOT_COMPARED
+
+
+def test_every_action_field_is_compared_or_named_as_not_compared():
+    """A new AgentAction field must be compared by the replay, or left out on purpose."""
+    from operon.models.policy import AgentAction
+
+    fields = set(AgentAction.model_fields)
+    assert not set(rp._ACTION_FIELDS) & rp._ACTION_FIELDS_NOT_COMPARED
+    assert _uncovered_action_fields(fields) == set()
+    assert (set(rp._ACTION_FIELDS) | rp._ACTION_FIELDS_NOT_COMPARED) <= fields  # no stale names
+
+
+def test_the_field_check_catches_a_new_field():
+    """The check above fails for a field nobody listed (here, a made-up one)."""
+    assert _uncovered_action_fields({"action_type", "modifiers", "new_field"}) == {"new_field"}
+
+
+def test_a_hidden_change_inside_a_batch_names_the_child_field():
+    want = {"action_type": "batch", "actions": [{"action_type": "click", "x": 1, "y": 2},
+                                                 {"action_type": "type", "text": "hi", "press_enter": True}]}
+    got = {"action_type": "batch", "actions": [{"action_type": "click", "x": 1, "y": 2},
+                                                {"action_type": "type", "text": "hi"}]}
+    result = rp.compare("t", [want], [got])
+    assert not result.ok and "(differs in actions[2].press_enter)" in result.message
+
+
+def test_held_keys_compare_by_canonical_name_in_any_order():
+    """A respelling or reordering of the same held keys is the same action; another key is not."""
+    def held(*keys):
+        return rp.compact_action({"action_type": "click", "x": 1, "y": 2, "modifiers": list(keys)})
+
+    assert held("Shift", "Control") == held("ctrl", "shift_l") == held("shift", "ctrl")
+    assert held("Shift")["modifiers"] == ["shift"]
+    assert held("Shift") != held("Control")
+    assert rp.compact_action({"action_type": "batch", "actions": [{"action_type": "click", "modifiers": ["Shift_R"]}]}) == {
+        "action_type": "batch", "actions": [{"action_type": "click", "modifiers": ["shift"]}]}
+
+
+def test_a_hand_edited_spelling_of_the_same_held_key_still_matches(tmp_path):
+    recording = real_run(tmp_path, SHIFT_CLICK_TURNS)
+    click = next(s for s in recording["steps"] if s["action"]["action_type"] == "click")
+    for spelling in (["Shift_L"], "Shift"):
+        click["action"]["modifiers"] = spelling
+        result = asyncio.run(rp.replay(json.loads(json.dumps(recording))))
+        assert result.ok, result.message
+
+
+@pytest.mark.parametrize("empty", [[], ""])
+def test_an_empty_held_key_list_reads_as_no_held_key(empty):
+    plain = {"action_type": "click", "x": 1, "y": 2}
+    assert rp.compact_action({**plain, "modifiers": empty}) == rp.compact_action(plain)
+
+
+@pytest.mark.parametrize("bad", [3, True, {"shift": True}, [None], [["shift"]], [""], "ctrl+shift", ["ctrl+shift"]])
+def test_a_held_key_value_that_is_not_a_list_is_a_recording_error(bad):
+    with pytest.raises(rp.RecordingError, match="modifiers must be a list"):
+        rp.compact_action({"action_type": "click", "x": 1, "y": 2, "modifiers": bad})
+
+
+def test_the_same_held_key_spelled_twice_is_one_key():
+    click = {"action_type": "click", "x": 1, "y": 2}
+    assert rp.compact_action({**click, "modifiers": ["Shift", "shift_l"]}) == rp.compact_action({**click, "modifiers": ["shift"]})
+
+
+def test_a_held_key_that_is_not_a_modifier_is_kept_as_written():
+    # Not a recording error: the executor refuses it when it runs, and the replay compares it as written.
+    click = {"action_type": "click", "x": 1, "y": 2}
+    assert rp.compact_action({**click, "modifiers": ["X"]})["modifiers"] == ["x"]
+    assert rp.compact_action({**click, "modifiers": ["x"]}) != rp.compact_action(click)

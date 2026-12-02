@@ -737,13 +737,18 @@ class AgentLoop:
         record.force_fresh_perception = True
         try:
             return await self.resume_run(run_id, approve_gated_action=False)
-        except ValueError:
-            # A refused resume leaves the person in control and no "handed back" note behind (KAN-308).
-            if run_control.peek_override_hint(run_id) == hint:
-                run_control.set_override_hint(run_id, previous_hint)
-            record.in_takeover = True
-            self._set_person_driving(run_id, True)
-            record.force_fresh_perception = previous_fresh
+        except Exception:
+            # An error before the resume is accepted (still waiting) leaves the person in control
+            # and no "handed back" note behind (KAN-308). The rollback covers only the note, the
+            # takeover and the fresh-look flag, not loop state resume_run may already have used
+            # (dialog pauses, held actions, pending gate approval).
+            # set_status updates this same cached record, so RUNNING here means it was accepted.
+            if record.status is RunStatus.WAITING_FOR_USER:
+                if run_control.peek_override_hint(run_id) == hint:
+                    run_control.set_override_hint(run_id, previous_hint)
+                record.in_takeover = True
+                self._set_person_driving(run_id, True)
+                record.force_fresh_perception = previous_fresh
             raise
 
     async def resume_run(self, run_id: str, *, approve_gated_action: bool = True) -> RunResponse:

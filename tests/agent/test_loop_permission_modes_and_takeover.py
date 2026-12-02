@@ -228,6 +228,19 @@ async def test_hand_back_after_a_stop_during_the_takeover_is_refused_and_changes
     assert queued_hint(run_id) is None
 
 
+def _track_driving(loop) -> dict[str, bool]:
+    """Record the person-driving flag the loop last set for each run."""
+    seen: dict[str, bool] = {}
+    real = loop._set_person_driving
+
+    def record(run_id: str, driving: bool) -> None:
+        seen[run_id] = driving
+        real(run_id, driving)
+
+    loop._set_person_driving = record
+    return seen
+
+
 async def test_a_hand_back_whose_resume_is_refused_restores_the_earlier_note_and_the_takeover(
     monkeypatch, tmp_path
 ) -> None:
@@ -240,12 +253,17 @@ async def test_a_hand_back_whose_resume_is_refused_restores_the_earlier_note_and
         raise ValueError("refused")
 
     monkeypatch.setattr(loop, "resume_run", refuse)
+    driving = _track_driving(loop)
+    fresh_before = (await loop.run_store.get_run(run_id)).force_fresh_perception
     with pytest.raises(ValueError, match="refused"):
         await loop.hand_back(run_id, "done")
 
     state = await loop.run_store.get_run(run_id)
     assert state.in_takeover is True
+    assert state.force_fresh_perception is fresh_before
+    assert driving[run_id] is True
     assert queued_hint(run_id) == "earlier note"
+    control.set_override_hint(run_id, None)
 
 
 async def test_a_hand_back_refused_late_inside_resume_restores_the_note_and_the_takeover(
@@ -263,9 +281,60 @@ async def test_a_hand_back_refused_late_inside_resume_restores_the_note_and_the_
 
     # resume_run's own early checks pass; its later path refuses with a ValueError subclass.
     monkeypatch.setattr(loop, "restore_pending_approval", owned)
+    driving = _track_driving(loop)
+    fresh_before = (await loop.run_store.get_run(run_id)).force_fresh_perception
     with pytest.raises(RunOwnedError):
         await loop.hand_back(run_id, "done")
 
     state = await loop.run_store.get_run(run_id)
     assert state.in_takeover is True
+    assert state.force_fresh_perception is fresh_before
+    assert driving[run_id] is True
     assert queued_hint(run_id) == "earlier note"
+    control.set_override_hint(run_id, None)
+
+
+async def test_a_hand_back_refused_by_any_error_restores_the_note_and_the_takeover(
+    monkeypatch, tmp_path
+) -> None:
+    loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
+    run_id = await _start(loop, "auto")
+    await loop.take_over(run_id)
+    control.set_override_hint(run_id, "earlier note")
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("not a ValueError")
+
+    monkeypatch.setattr(loop, "restore_pending_approval", boom)
+    driving = _track_driving(loop)
+    fresh_before = (await loop.run_store.get_run(run_id)).force_fresh_perception
+    with pytest.raises(RuntimeError):
+        await loop.hand_back(run_id, "done")
+
+    state = await loop.run_store.get_run(run_id)
+    assert state.in_takeover is True
+    assert state.force_fresh_perception is fresh_before
+    assert driving[run_id] is True
+    assert queued_hint(run_id) == "earlier note"
+    control.set_override_hint(run_id, None)
+
+
+async def test_an_error_after_the_resume_was_accepted_does_not_restore_the_takeover(
+    monkeypatch, tmp_path
+) -> None:
+    loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
+    run_id = await _start(loop, "auto")
+    await loop.take_over(run_id)
+
+    async def boom(*_args, **_kwargs):
+        raise RuntimeError("after accept")
+
+    monkeypatch.setattr(loop, "_flush_recovered_errors", boom)  # runs after set_status(RUNNING)
+    with pytest.raises(RuntimeError, match="after accept"):
+        await loop.hand_back(run_id, "done")
+
+    state = await loop.run_store.get_run(run_id)
+    assert state.status is RunStatus.RUNNING
+    assert state.in_takeover is False
+    assert queued_hint(run_id) is not None
+    control.set_override_hint(run_id, None)

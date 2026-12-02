@@ -586,6 +586,7 @@ async def test_a_refused_decline_puts_back_the_note_that_was_queued_before(
         await frontdoor.decline("run-1", "other")
 
     assert queued_hint("run-1") == "earlier note"
+    run_control.set_override_hint("run-1", None)
     finish.set()
     await approving
 

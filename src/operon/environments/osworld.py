@@ -15,6 +15,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
+import time
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -22,6 +24,12 @@ from uuid import uuid4
 import httpx
 from PIL import Image
 
+from operon.agent.perception.settle import (
+    QUIET_THRESHOLD,
+    change_ratio,
+    frame_signature,
+    settle_after_action,
+)
 from operon.core.held_keys import (
     held_key_pyautogui,
     held_key_refusal,
@@ -42,8 +50,17 @@ logger = logging.getLogger(__name__)
 _TIMEOUT = httpx.Timeout(120.0, connect=10.0)
 # The after-action screenshot is a best-effort record: a stuck VM must not hold the action this long.
 _AFTER_SHOT_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
+# KAN-294: after a launch, poll the screen this often, for at most this long, for it to change.
+_LAUNCH_WAIT_S = 10.0
+_LAUNCH_POLL_S = 0.5
+_LAUNCH_BEFORE_S = 5.0  # the grab before a launch gets at most this long; none means no wait
 _SERVO_RADIUS = 50
 _SERVO_THRESHOLD = 20.0  # DesktopExecutor._SERVO_THRESHOLD_DEFAULT: the uncalibrated visual-servo variance gate
+# A blank square counts as the same blank when no colour channel's mean moved more than this (0-255).
+# OSWorld screenshots are lossless PNGs of the same framebuffer, so an unchanged square has exactly the
+# same mean; a caret or anti-aliased text already counts as content through the variance gate. Light
+# theme backgrounds sit close to white (Yaru's #fafafa is 5 away, Adwaita's #f6f5f4 is 9), so keep it tight.
+_SERVO_SAME_COLOUR = 2.0
 _KEY_ALIASES = {
     "control": "ctrl", "return": "enter", "esc": "esc", "escape": "esc", "page_down": "pagedown",
     "page_up": "pageup", "pgdn": "pagedown", "pgup": "pageup", "del": "delete", "super": "win",
@@ -210,6 +227,20 @@ class OSWorldProvider(EnvironmentProvider):
         return OSWorldExecutor(self.url)
 
 
+class _StoppedBeforeLaunch(Exception):
+    """A batch's stop check blocked a launch after the launch's own screenshot; the batch loop reports it."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _batch_stopped(batch: AgentAction, child: AgentAction, index: int, reason: str) -> ExecutedAction:
+    return ExecutedAction(
+        action=batch, success=False, detail=f"Batch stopped before {child.action_type.value}: {reason}",
+        failure_category=FailureCategory.EXECUTION_ERROR, batch_failed_index=index)
+
+
 class OSWorldExecutor:
     """The executor surface the loop uses, over an OSWorld VM's HTTP server."""
 
@@ -223,6 +254,8 @@ class OSWorldExecutor:
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
         self.batch_child_check = None
+        # The screenshot the model last saw (KAN-293): the servo compares the target square with it.
+        self._seen_png: bytes | None = None
         self._post_action_wait_s = (get_settings().osworld_post_action_wait_s
                                     if post_action_wait_s is None else max(0.0, post_action_wait_s))
 
@@ -238,18 +271,24 @@ class OSWorldExecutor:
         return response.json()
 
     async def capture(self) -> CaptureFrame:
+        frame, png = await self._grab()
+        self._seen_png = png  # the step's screenshot, the one the model decides on
+        return frame
+
+    async def peek_frame(self) -> CaptureFrame | None:
+        """The fresh look's extra screenshot (KAN-267): one GET /screenshot, which OSWorld
+        answers with no side effects. It is not what the model saw, so the servo keeps the step's."""
+        frame, _ = await self._grab()
+        return frame
+
+    async def _grab(self) -> tuple[CaptureFrame, bytes]:
         response = await self._http().get("/screenshot")
         response.raise_for_status()
         path = self._dir / f"osworld_{uuid4().hex[:8]}.png"
         path.write_bytes(response.content)
         with Image.open(path) as image:
             width, height = image.size
-        return CaptureFrame(artifact_path=str(path), width=width, height=height)
-
-    async def peek_frame(self) -> CaptureFrame | None:
-        """The fresh look's extra screenshot (KAN-267): one GET /screenshot, which OSWorld
-        answers with no side effects, so it is the same as capture()."""
-        return await self.capture()
+        return CaptureFrame(artifact_path=str(path), width=width, height=height), response.content
 
     async def execute(self, action: AgentAction) -> ExecutedAction:
         result, did_input = await self._execute_one(action)
@@ -257,13 +296,46 @@ class OSWorldExecutor:
             # The VM replies before the app has finished reacting (a dialog still closing, an app
             # still opening), so let it settle before the loop's next screenshot. Once per action,
             # once per batch; also after a batch that failed part-way, since its earlier input ran.
-            await asyncio.sleep(self._post_action_wait_s)
+            if get_settings().settle_detect:
+                await settle_after_action(self._grab_signature, self._post_action_wait_s)
+            else:  # change notes (OPERON_CHANGE_NOTE) are not made here, so only settle detect switches it
+                await asyncio.sleep(self._post_action_wait_s)
         if did_input:
             # The loop moves this file to the step's after.png. A failed capture never fails the action.
             after = await self._capture_after()
             if after is not None:
                 result = result.model_copy(update={"artifact_path": after})
         return result
+
+    async def _grab_signature(self) -> bytes | None:
+        """A screen signature for settle detection and the launch wait; None on any error (never raises)."""
+        try:
+            response = await self._http().get("/screenshot", timeout=_AFTER_SHOT_TIMEOUT)
+            response.raise_for_status()
+            return frame_signature(response.content)
+        except Exception:  # noqa: BLE001 - a lost grab only ends the wait early
+            logger.debug("OSWorld signature grab skipped", exc_info=True)
+            return None
+
+    async def _wait_for_screen_change(self, before: bytes | None) -> bool:
+        """After a launch: poll the screen until it differs from ``before`` or the limit passes.
+        True if a change was seen (or no wait was possible), False if the limit ran out."""
+        if before is None:
+            logger.debug("OSWorld launch wait skipped: the before screenshot failed")
+            return True
+        deadline = time.monotonic() + _LAUNCH_WAIT_S
+        for _ in range(math.ceil(_LAUNCH_WAIT_S / _LAUNCH_POLL_S)):
+            await asyncio.sleep(_LAUNCH_POLL_S)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:  # a slow screenshot endpoint must not stretch the wait past its limit
+                now = await asyncio.wait_for(self._grab_signature(), timeout=remaining)
+            except asyncio.TimeoutError:
+                break
+            if now is not None and change_ratio(before, now) > QUIET_THRESHOLD:
+                return True
+        return False
 
     async def _capture_after(self) -> str | None:
         try:
@@ -276,7 +348,7 @@ class OSWorldExecutor:
             logger.debug("OSWorld after screenshot skipped", exc_info=True)
             return None
 
-    async def _execute_one(self, action: AgentAction) -> tuple[ExecutedAction, bool]:
+    async def _execute_one(self, action: AgentAction, *, in_batch: bool = False) -> tuple[ExecutedAction, bool]:
         """Run one action; the flag says whether it sent input to the VM (so a post-action wait applies).
         A failed single action sent no input; a part-failed batch reports its earlier children's input."""
         if action.action_type is ActionType.BATCH:
@@ -287,11 +359,11 @@ class OSWorldExecutor:
                 if index > 0 and check is not None:
                     blocked = await check(child)
                     if blocked is not None:
-                        return ExecutedAction(
-                            action=action, success=False,
-                            detail=f"Batch stopped before {child.action_type.value}: {blocked}",
-                            failure_category=FailureCategory.EXECUTION_ERROR, batch_failed_index=index), any_input
-                result, child_input = await self._execute_one(child)
+                        return _batch_stopped(action, child, index, blocked), any_input
+                try:
+                    result, child_input = await self._execute_one(child, in_batch=in_batch or index > 0)
+                except _StoppedBeforeLaunch as stop:  # a stop seen after the launch's own screenshot
+                    return _batch_stopped(action, child, index, stop.reason), any_input
                 any_input = any_input or child_input
                 detail.append(f"{child.action_type.value}:{'ok' if result.success else 'failed'}")
                 if not result.success:
@@ -316,8 +388,28 @@ class OSWorldExecutor:
                 command = launch_targets().get((action.text or "").strip().lower())
                 if command is None:
                     return _failed(action, f"launch_app: '{action.text}' is not a catalog application"), False
+                # KAN-294: wait for the launch only when the post-action wait is on (0 turns it all off).
+                waiting = self._post_action_wait_s > 0
+                before = None
+                if waiting and not in_batch:
+                    # What the model saw: no extra await before the launch. Without it, skip the wait.
+                    waiting = self._seen_png is not None
+                    before = frame_signature(self._seen_png) if self._seen_png is not None else None
+                elif waiting:  # in a batch earlier children changed the screen, so look fresh
+                    try:
+                        before = await asyncio.wait_for(self._grab_signature(), timeout=_LAUNCH_BEFORE_S)
+                    except asyncio.TimeoutError:
+                        before = None
+                    # KAN-207: the fresh grab above is an await after the batch's stop check, so check again
+                    # before launching. A launch with no fresh grab has no such await and needs no recheck.
+                    recheck = self.batch_child_check
+                    blocked = await recheck(action) if recheck is not None else None
+                    if blocked is not None:
+                        raise _StoppedBeforeLaunch(blocked)
                 await self._shell(["bash", "-c", f"DISPLAY=:0 nohup {command} >/dev/null 2>&1 &"])
-                return ExecutedAction(action=action, success=True, detail=f"Launched {action.text}"), True
+                seen = await self._wait_for_screen_change(before) if waiting else True
+                note = "" if seen else f" (no screen change seen within {_LAUNCH_WAIT_S:g} s)"
+                return ExecutedAction(action=action, success=True, detail=f"Launched {action.text}{note}"), True
             not_modifier = hover_refusal(action.modifiers) if t is ActionType.HOVER else None
             not_modifier = not_modifier or held_key_refusal(action.modifiers, t.value.replace("_", " "))
             if not_modifier is not None:
@@ -353,15 +445,33 @@ class OSWorldExecutor:
 
     async def _blank_target(self, action: AgentAction) -> ExecutedAction | None:
         """Visual servo (an invariant: every click goes through it): refuse a click whose
-        target region of the VM's screen is uniform, so stale coordinates do not spend the action."""
+        target region of the VM's screen is uniform now but was not in the screenshot the model
+        saw, so stale coordinates do not spend the action. A spot that was already blank when the
+        model chose it (an empty text box or document, KAN-293) is what the model meant to click."""
+        x, y = int(action.x or 0), int(action.y or 0)
         try:
             response = await self._http().get("/screenshot")
             response.raise_for_status()
-            variance = region_variance(response.content, int(action.x or 0), int(action.y or 0))
+            variance = region_variance(response.content, x, y)
         except Exception:  # noqa: BLE001 - a screenshot that cannot be read must not block the action
             logger.debug("OSWorld visual servo skipped", exc_info=True)
             return None
         if variance is None or variance > _SERVO_THRESHOLD:
+            return None
+        same_blank = False
+        if self._seen_png is not None:
+            try:
+                seen = region_variance(self._seen_png, x, y)
+                if seen is not None and seen <= _SERVO_THRESHOLD:
+                    # Still blank, and the same colour: a different blank thing (a dialog's plain area
+                    # over a white field) has not moved over the spot.
+                    before, now = region_mean(self._seen_png, x, y), region_mean(response.content, x, y)
+                    same_blank = (before is not None and now is not None
+                                  and max(abs(a - b) for a, b in zip(before, now)) <= _SERVO_SAME_COLOUR)
+            except Exception:  # noqa: BLE001 - an unreadable earlier frame leaves the plain blank check
+                logger.debug("OSWorld visual servo: model's screenshot unreadable", exc_info=True)
+        if same_blank:
+            logger.info("OSWorld visual servo: (%s, %s) was the same blank in the model's screenshot; allowed", x, y)
             return None
         logger.warning("CoordDriftWarning: uniform region at (%s, %s)", action.x, action.y)
         return _failed(
@@ -399,13 +509,14 @@ def _failed(action: AgentAction, detail: str,
     return ExecutedAction(action=action, success=False, detail=detail, failure_category=category)
 
 
-# DRAG is gated on its start point (x, y), which is pressed like a click (KAN-174).
+# DRAG is gated on its start point (x, y), which is pressed like a click (KAN-174). TYPE is not
+# gated, as on DesktopExecutor: typing goes into an empty editor or field, which is blank (KAN-293).
 _SERVO_ACTIONS = {ActionType.CLICK, ActionType.DOUBLE_CLICK, ActionType.TRIPLE_CLICK, ActionType.RIGHT_CLICK,
-                  ActionType.TYPE, ActionType.DRAG}
+                  ActionType.DRAG}
 
 
-def region_variance(png: bytes, x: int, y: int, radius: int = _SERVO_RADIUS) -> float | None:
-    """Variance of the RGB bytes in the square around (x, y), as DesktopExecutor's servo measures it."""
+def _region_bytes(png: bytes, x: int, y: int, radius: int) -> bytes | None:
+    """The RGB bytes of the square around (x, y), or None when it lies outside the image."""
     import io
 
     with Image.open(io.BytesIO(png)) as image:
@@ -413,6 +524,22 @@ def region_variance(png: bytes, x: int, y: int, radius: int = _SERVO_RADIUS) -> 
         box = (max(0, x - radius), max(0, y - radius), min(rgb.width, x + radius), min(rgb.height, y + radius))
         if box[2] <= box[0] or box[3] <= box[1]:
             return None
-        raw = rgb.crop(box).tobytes()
+        return rgb.crop(box).tobytes()
+
+
+def region_variance(png: bytes, x: int, y: int, radius: int = _SERVO_RADIUS) -> float | None:
+    """Variance of the RGB bytes in the square around (x, y), as DesktopExecutor's servo measures it."""
+    raw = _region_bytes(png, x, y, radius)
+    if raw is None:
+        return None
     mean = sum(raw) / len(raw)
     return sum((b - mean) ** 2 for b in raw) / len(raw)
+
+
+def region_mean(png: bytes, x: int, y: int, radius: int = _SERVO_RADIUS) -> tuple[float, float, float] | None:
+    """Mean red, green and blue of the square around (x, y)."""
+    raw = _region_bytes(png, x, y, radius)
+    if raw is None:
+        return None
+    n = len(raw) // 3
+    return sum(raw[0::3]) / n, sum(raw[1::3]) / n, sum(raw[2::3]) / n

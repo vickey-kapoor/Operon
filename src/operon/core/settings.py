@@ -186,8 +186,12 @@ class Settings(BaseModel):
     container_ca_bundle: str = _env_field("OPERON_CONTAINER_CA_BUNDLE", "")
     # "" : no OSWorld VM (KAN-169). Otherwise its server URL, e.g. http://127.0.0.1:5000.
     osworld_url: str = _env_field("OPERON_OSWORLD_URL", "")
-    # 0 = off. Seconds the OSWorld executor waits after each input action or app launch, before the next screenshot.
-    osworld_post_action_wait_s: float = _env_field("OPERON_OSWORLD_POST_ACTION_WAIT_S", 0.0)
+    # Seconds the OSWorld executor waits after each input action or app launch, before the next screenshot
+    # (0 = off; default 2 like OSWorld's own runner). With OPERON_SETTLE_DETECT on it can end as soon as a few
+    # screenshots match, about 1-3 s on OSWorld (an estimate), even while an app is busy without drawing, and
+    # it runs up to OPERON_SETTLE_MAX_S while the screen keeps moving. OPERON_CHANGE_NOTE has no effect here.
+    # 0 also turns off the launch wait; a launch with no visible change waits the full 10 s.
+    osworld_post_action_wait_s: float = _env_field("OPERON_OSWORLD_POST_ACTION_WAIT_S", 2.0)
     browser_width: int = _env_field("BROWSER_WIDTH", 1920)
     browser_height: int = _env_field("BROWSER_HEIGHT", 1080)
     browser_headless: bool = _env_field("BROWSER_HEADLESS", False)
@@ -447,7 +451,7 @@ class _Parser:
             container_ca_bundle=self.text("OPERON_CONTAINER_CA_BUNDLE").strip(),
             osworld_url=self.text("OPERON_OSWORLD_URL").strip(),
             osworld_post_action_wait_s=min(
-                10.0, max(0.0, self.number("OPERON_OSWORLD_POST_ACTION_WAIT_S", "0", float, fatal=False))),
+                10.0, max(0.0, self.number("OPERON_OSWORLD_POST_ACTION_WAIT_S", "2", float, fatal=False))),
             browser_width=self.number("BROWSER_WIDTH", "1920", int, fatal=True),
             browser_height=self.number("BROWSER_HEIGHT", "1080", int, fatal=True),
             browser_headless=self.text("BROWSER_HEADLESS", "false").lower() == "true",

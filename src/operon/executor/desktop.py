@@ -37,6 +37,7 @@ from operon.agent.perception.settle import signature_from_rgb
 from operon.core.held_keys import (
     held_key_pyautogui,
     held_key_refusal,
+    held_keys_label,
     holding_phrase,
     hover_refusal,
 )
@@ -512,6 +513,22 @@ _PYAUTOGUI_KEY_MAP: dict[str, str] = {
 
 def _normalize_key_pyautogui(key: str) -> str:
     return _PYAUTOGUI_KEY_MAP.get(key.lower(), key.lower())
+
+
+# Shortcuts the model may never press (KAN-315): alt+F4 closes the focused app (VS Code, the
+# browser, Operon's own window). Each is a chord of canonical key names, modifiers first as people
+# write it, matched against the keys of a hotkey however they are spelled or ordered (alt, altleft,
+# altright and option are all alt), and with any extra keys around them (ctrl+alt+F4, alt+fn+F4).
+_BLOCKED_CHORDS: tuple[tuple[str, ...], ...] = (("alt", "f4"),)
+
+
+def _blocked_chord(key: str) -> str | None:
+    """The blocked shortcut (``alt+f4``) that hotkey ``key`` contains, else None."""
+    names = {held_keys_label([part]) for part in key.split("+") if part.strip()}
+    for chord in _BLOCKED_CHORDS:
+        if set(chord) <= names:
+            return "+".join(chord)
+    return None
 
 
 def _unknown_keys(keys: list[str]) -> list[str]:
@@ -1500,12 +1517,11 @@ class DesktopExecutor(Executor):
     async def _exec_hotkey(self, action: AgentAction) -> ExecutedAction:
         if action.key is None:
             return self._fail(action, "hotkey requires key", FailureCategory.EXECUTION_ERROR)
-        normalised = action.key.lower().replace(" ", "")
-        # Block alt+f4 — it can close VS Code, the browser, or any focused app
-        if normalised in ("alt+f4", "alt+fn+f4"):
+        blocked = _blocked_chord(action.key)
+        if blocked is not None:
             return self._fail(
                 action,
-                "alt+f4 is blocked for safety — use the stop action instead of closing windows",
+                f"{blocked} is blocked for safety — use the stop action instead of closing windows",
                 FailureCategory.EXECUTION_ERROR,
             )
         keys = [_normalize_key_pyautogui(k.strip()) for k in action.key.split("+")]

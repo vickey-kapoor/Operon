@@ -8,8 +8,12 @@ import httpx
 import pytest
 
 from operon.agent.backends.base import BackendCompatibilityError
+from operon.agent.backends.model_adapter.actions import InvalidAction
 from operon.agent.backends.model_adapter.backend import INVALID_PREFIX
-from operon.agent.backends.model_adapter.openai_native import OpenAIComputerUseBackend
+from operon.agent.backends.model_adapter.openai_native import (
+    OpenAIComputerUseBackend,
+    computer_actions,
+)
 from operon.agent.backends.model_adapter.registry import (
     ModelProfile,
     Pricing,
@@ -156,6 +160,139 @@ async def test_each_computer_action_maps(frame, action, expected) -> None:
     assert decision.action.action_type is expected
     if expected is ActionType.SCROLL:
         assert decision.action.scroll_amount == -300
+
+
+@pytest.mark.parametrize(
+    ("action", "expected", "held"),
+    [
+        ({"type": "click", "x": 10, "y": 10, "keys": ["SHIFT"]}, ActionType.CLICK, ["SHIFT"]),
+        ({"type": "click", "x": 10, "y": 10, "keys": "ctrl+shift"}, ActionType.CLICK, ["ctrl", "shift"]),
+        ({"type": "click", "button": "right", "x": 10, "y": 10, "keys": ["CTRL"]}, ActionType.RIGHT_CLICK, ["CTRL"]),
+        ({"type": "double_click", "x": 10, "y": 10, "keys": ["CTRL"]}, ActionType.DOUBLE_CLICK, ["CTRL"]),
+        ({"type": "scroll", "x": 10, "y": 10, "scroll_y": 300, "keys": ["CTRL"]}, ActionType.SCROLL, ["CTRL"]),
+        ({"type": "drag", "path": [[1, 1], [9, 9]], "keys": ["SHIFT"]}, ActionType.DRAG, ["SHIFT"]),
+        ({"type": "move", "x": 10, "y": 10, "keys": ["SHIFT"]}, ActionType.HOVER, ["SHIFT"]),
+        ({"type": "click", "x": 10, "y": 10, "keys": []}, ActionType.CLICK, None),
+        ({"type": "click", "x": 10, "y": 10, "keys": None}, ActionType.CLICK, None),
+        ({"type": "click", "x": 10, "y": 10, "keys": False}, ActionType.CLICK, None),
+        ({"type": "click", "x": 10, "y": 10, "keys": 0}, ActionType.CLICK, None),
+    ],
+)
+async def test_held_keys_reach_the_action_as_modifiers(frame, action, expected, held) -> None:
+    decision = await _step(_backend(ScriptedResponses([_response("r", _computer("c", action))])), frame, state(), "s1")
+    assert decision.action.action_type is expected
+    assert decision.action.modifiers == held
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"type": "click", "x": 1, "y": 1, "keys": ["A"]},
+        {"type": "click", "x": 1, "y": 1, "keys": ["F4"]},
+        {"type": "click", "x": 1, "y": 1, "keys": ["shift", "SHIFT"]},
+        {"type": "click", "x": 1, "y": 1, "keys": "ctrl+"},
+        {"type": "click", "x": 1, "y": 1, "keys": 5},
+        {"type": "click", "x": 1, "y": 1, "keys": True},
+        {"type": "click", "x": 1, "y": 1, "keys": {"a": 1}},
+        {"type": "click", "x": 1, "y": 1, "keys": {}},
+        {"type": "click", "x": 1, "y": 1, "keys": [5]},
+        {"type": ["click"], "x": 1, "y": 1},
+        {"type": {"a": 1}, "x": 1, "y": 1},
+        {"type": "click", "button": "back", "x": 1, "y": 1, "keys": ["SHIFT"]},
+        {"type": "click", "button": "forward", "x": 1, "y": 1, "keys": ["SHIFT"]},
+        {"type": "click", "button": "wheel", "x": 1, "y": 1, "keys": ["SHIFT"]},
+    ],
+)
+async def test_bad_held_keys_are_reported_back_to_the_model(frame, action) -> None:
+    with pytest.raises(InvalidAction):
+        computer_actions({"actions": [action]})
+    client = ScriptedResponses([_response("r1", _computer("c1", action)), _response("r2", _message("ok"))])
+    backend = _backend(client)
+    first = await _step(backend, frame, state(), "s1")
+    assert first.rationale.startswith(INVALID_PREFIX)
+    assert first.action.action_type is ActionType.WAIT
+
+
+@pytest.mark.parametrize("path", [5, True, "ab", {"a": 1, "b": 2}, [[1, 1]], [{"x": 1, "y": 1}]])
+def test_an_odd_drag_path_is_invalid_not_a_crash(path) -> None:
+    with pytest.raises(InvalidAction):
+        computer_actions({"actions": [{"type": "drag", "path": path}]})
+
+
+def test_a_move_with_a_bad_key_is_refused_as_a_hover() -> None:
+    with pytest.raises(InvalidAction, match="hover"):
+        computer_actions({"actions": [{"type": "move", "x": 1, "y": 1, "keys": ["A"]}]})
+
+
+@pytest.mark.parametrize("button", [5, "side", ["left"]])
+def test_an_unknown_click_button_is_invalid_not_a_left_click(button) -> None:
+    with pytest.raises(InvalidAction, match="button"):
+        computer_actions({"actions": [{"type": "click", "x": 1, "y": 1, "button": button}]})
+
+
+def test_a_missing_click_button_is_a_left_click() -> None:
+    (action,) = computer_actions({"actions": [{"type": "click", "x": 1, "y": 1, "button": None}]})
+    assert action.name == "click"
+
+
+@pytest.mark.parametrize(
+    "amounts",
+    [{"scroll_y": "lots"}, {"scroll_x": ["a"]}, {"scroll_y": {"a": 1}}, {"scroll_y": 10**400}, {"scroll_y": True}, {"scroll_x": False, "scroll_y": 300}, {"scroll_y": "nan"}, {"scroll_x": "inf"}],
+)
+def test_a_bad_scroll_amount_is_invalid_not_a_crash(amounts) -> None:
+    with pytest.raises(InvalidAction, match="scroll"):
+        computer_actions({"actions": [{"type": "scroll", "x": 1, "y": 1, **amounts}]})
+
+
+@pytest.mark.parametrize("amounts", [{}, {"scroll_x": 0, "scroll_y": 0}, {"scroll_y": None}])
+def test_a_scroll_with_no_amount_is_invalid(amounts) -> None:
+    with pytest.raises(InvalidAction, match="non-zero"):
+        computer_actions({"actions": [{"type": "scroll", "x": 1, "y": 1, **amounts}]})
+
+
+def test_a_refusal_names_a_double_click_in_words() -> None:
+    with pytest.raises(InvalidAction, match="during a double click"):
+        computer_actions({"actions": [{"type": "double_click", "x": 1, "y": 1, "keys": ["F4"]}]})
+
+
+async def test_the_step_goal_names_the_held_keys(frame) -> None:
+    click = {"type": "click", "x": 10, "y": 10, "keys": ["SHIFT"]}
+    decision = await _step(_backend(ScriptedResponses([_response("r", _computer("c", click))])), frame, state(), "s1")
+    assert "holding shift" in decision.active_subgoal
+    plain = {"type": "click", "x": 10, "y": 10}
+    decision = await _step(_backend(ScriptedResponses([_response("r", _computer("c", plain))])), frame, state(), "s1")
+    assert "holding" not in decision.active_subgoal
+
+
+@pytest.mark.parametrize("kind", ["type", "wait", "screenshot"])
+def test_keys_on_type_wait_and_screenshot_are_refused(kind) -> None:
+    with pytest.raises(InvalidAction, match=f"{kind} cannot hold keys"):
+        computer_actions({"actions": [{"type": kind, "text": "a", "keys": ["SHIFT"]}]})
+    for empty in (None, [], "", False, 0):
+        assert computer_actions({"actions": [{"type": kind, "text": "a", "keys": empty}]})
+
+
+async def test_the_parsed_actions_file_records_held_keys(frame, tmp_path) -> None:
+    from operon.store.background_writer import bg_writer
+
+    click = {"type": "click", "x": 10, "y": 10, "keys": ["SHIFT"]}
+    backend = _backend(ScriptedResponses([_response("r", _computer("c", click))]))
+    await _step(backend, frame, state(), "s1")
+    await bg_writer.flush()
+    parsed = json.loads((tmp_path / "s1" / "model_parsed.json").read_text())
+    assert parsed["actions"][0]["held"] == ["SHIFT"]
+
+
+async def test_a_held_key_click_pauses_for_a_safety_check_then_runs_with_its_keys(frame) -> None:
+    checks = [{"id": "sc_1", "code": "malicious_instructions", "message": "Page text looks like an instruction."}]
+    click = {"type": "click", "x": 10, "y": 10, "keys": ["SHIFT"]}
+    client = ScriptedResponses([_response("r1", _computer("c1", click, checks=checks))])
+    backend = _backend(client)
+    paused = await _step(backend, frame, state(), "s1")
+    assert paused.action.action_type is ActionType.WAIT_FOR_USER
+    resumed = await _step(backend, frame, state((ActionType.WAIT, True)), "s2")
+    assert resumed.action.action_type is ActionType.CLICK
+    assert resumed.action.modifiers == ["SHIFT"]
 
 
 async def test_legacy_single_action_field_is_accepted(frame) -> None:

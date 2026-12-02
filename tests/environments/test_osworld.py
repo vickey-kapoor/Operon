@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import time
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,8 +19,10 @@ from operon.environments.osworld import (
     OSWorldExecutor,
     OSWorldProvider,
     pyautogui_snippet,
+    region_mean,
 )
 from operon.environments.registry import get_provider, provider_names
+from operon.models.common import FailureCategory
 from operon.models.policy import ActionType, AgentAction
 
 
@@ -154,7 +157,8 @@ def test_type_clicks_clears_and_enters():
 
 
 def _executor(handler, tmp_path):
-    return OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler))
+    return OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                           post_action_wait_s=0)
 
 
 def test_execute_posts_python_to_vm(tmp_path):
@@ -341,6 +345,125 @@ def test_visual_servo_allows_content_and_input_zones(tmp_path):
                              else httpx.Response(200, json={"status": "success", "returncode": 0}))
     assert asyncio.run(_executor(blank, tmp_path).execute(
         AgentAction(action_type=ActionType.CLICK, x=200, y=150, is_input_zone=True))).success
+
+
+def _screens(*pngs):
+    """A VM whose /screenshot answers each PNG in turn (the last repeats); input is recorded."""
+    shots = list(pngs)
+    posted = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, content=shots.pop(0) if len(shots) > 1 else shots[0])
+        posted.append(json.loads(request.content))
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    return handler, posted
+
+
+def test_type_into_an_empty_editor_is_not_refused(tmp_path):
+    """KAN-293: typing is not servo-gated (as on DesktopExecutor): an empty document is blank."""
+    handler, posted = _screens(_png())
+    executor = _executor(handler, tmp_path)
+    asyncio.run(executor.capture())
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.TYPE, text="hello", x=200, y=150)))
+    assert result.success and posted
+
+
+def test_type_with_no_screenshot_seen_is_not_refused(tmp_path):
+    handler, posted = _screens(_png())
+    result = asyncio.run(_executor(handler, tmp_path).execute(AgentAction(action_type=ActionType.TYPE, text="hi", x=200, y=150)))
+    assert result.success and posted
+
+
+@pytest.mark.parametrize("kind", [ActionType.CLICK, ActionType.DOUBLE_CLICK, ActionType.TRIPLE_CLICK,
+                                  ActionType.RIGHT_CLICK])
+def test_click_into_an_empty_box_the_model_saw_is_not_refused(tmp_path, kind):
+    """KAN-293 (Calc ecb0df7a): the spot was already blank in the model's screenshot, so it is the target."""
+    handler, posted = _screens(_png())
+    executor = _executor(handler, tmp_path)
+    asyncio.run(executor.capture())
+    result = asyncio.run(executor.execute(AgentAction(action_type=kind, x=200, y=150)))
+    assert result.success and posted
+
+
+def test_click_on_a_target_that_went_blank_is_refused(tmp_path):
+    """The servo still catches a real shift: content where the model looked, blank now."""
+    handler, posted = _screens(_png(noisy=True), _png())
+    executor = _executor(handler, tmp_path)
+    asyncio.run(executor.capture())
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.CLICK, x=200, y=150)))
+    assert not result.success and "visual servo" in result.detail and posted == []
+    assert result.failure_category is FailureCategory.EXECUTION_TARGET_NOT_FOUND
+
+
+@pytest.mark.parametrize("now", [(250, 250, 250), (246, 245, 244), (60, 60, 60)])
+def test_click_on_a_blank_spot_now_covered_by_another_blank_is_refused(tmp_path, now):
+    """Blank in the model's screenshot (a white field) and blank now, but another colour (a dialog's
+    plain grey area moved over it): something new is there, so the servo still refuses."""
+    handler, posted = _screens(_png(), _png(color=now))
+    executor = _executor(handler, tmp_path)
+    asyncio.run(executor.capture())
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.CLICK, x=200, y=150)))
+    assert not result.success and "visual servo" in result.detail and posted == []
+
+
+def test_click_on_the_same_blank_with_a_little_noise_is_not_refused(tmp_path):
+    """Screenshot noise on the same white field is not a change."""
+    handler, posted = _screens(_png(), _png(color=(254, 253, 255)))
+    executor = _executor(handler, tmp_path)
+    asyncio.run(executor.capture())
+    assert asyncio.run(executor.execute(AgentAction(action_type=ActionType.CLICK, x=200, y=150))).success and posted
+
+
+def test_region_mean_reads_each_colour():
+    assert region_mean(_png(color=(10, 20, 30)), 200, 150) == (10.0, 20.0, 30.0)
+    assert region_mean(_png(), 5000, 5000) is None
+
+
+def test_drag_from_a_start_that_went_blank_is_refused(tmp_path):
+    handler, posted = _screens(_png(noisy=True), _png())
+    executor = _executor(handler, tmp_path)
+    asyncio.run(executor.capture())
+    result = asyncio.run(executor.execute(
+        AgentAction(action_type=ActionType.DRAG, x=200, y=150, x_end=50, y_end=50)))
+    assert not result.success and "visual servo" in result.detail and posted == []
+
+
+def test_batch_child_whose_target_went_blank_is_refused(tmp_path):
+    """A batch's first child changes the screen; the second aims at a spot that had content in the
+    step's screenshot and is blank now: it is refused, and the first child's input still ran.
+    Passes on main too, by design: it guards that the KAN-293 change keeps refusing a real shift."""
+    handler, posted = _screens(_png(noisy=True), _png(noisy=True), _png())
+    executor = _executor(handler, tmp_path)
+    asyncio.run(executor.capture())
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[
+        AgentAction(action_type=ActionType.CLICK, x=100, y=100),
+        AgentAction(action_type=ActionType.CLICK, x=200, y=150),
+    ])
+    result = asyncio.run(executor.execute(batch))
+    assert not result.success and "visual servo" in result.detail
+    assert result.batch_failed_index == 1 and len(posted) == 1
+
+
+def test_fresh_look_peek_does_not_replace_the_models_screenshot(tmp_path):
+    """The fresh look's extra frame is not what the model saw: a blank peek must not excuse a shifted target."""
+    handler, posted = _screens(_png(noisy=True), _png())
+    executor = _executor(handler, tmp_path)
+    asyncio.run(executor.capture())
+    assert asyncio.run(executor.peek_frame()) is not None
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.CLICK, x=200, y=150)))
+    assert not result.success and "visual servo" in result.detail and posted == []
+
+
+def test_each_step_screenshot_replaces_the_last(tmp_path):
+    """The comparison uses the newest step screenshot, not an older one."""
+    handler, posted = _screens(_png(), _png(noisy=True), _png())
+    executor = _executor(handler, tmp_path)
+    asyncio.run(executor.capture())
+    asyncio.run(executor.capture())
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.CLICK, x=200, y=150)))
+    assert not result.success and "visual servo" in result.detail and posted == []
 
 
 def _type_snippet(text):
@@ -630,9 +753,32 @@ _INPUT_ACTIONS = [
 ]
 
 
-def test_post_action_wait_is_off_by_default(tmp_path, sleeps):
+def test_post_action_wait_defaults_to_two_seconds(tmp_path, sleeps):
+    assert get_settings().osworld_post_action_wait_s == 2.0
     result = asyncio.run(_wait_executor(_ok_handler, tmp_path, None).execute(_INPUT_ACTIONS[0]))
+    assert result.success and sleeps == [2.0]
+
+
+def test_post_action_wait_ends_early_once_the_screen_is_still(tmp_path, monkeypatch, sleeps):
+    from operon.agent.perception import settle
+
+    monkeypatch.setenv("OPERON_SETTLE_DETECT", "true")
+    now = [0.0]
+
+    async def fake_sleep(seconds):
+        now[0] += seconds
+
+    monkeypatch.setattr(settle, "_sleep", fake_sleep)
+    monkeypatch.setattr(settle, "_clock", lambda: now[0])
+    result = asyncio.run(_wait_executor(_ok_handler, tmp_path, 2.0).execute(_INPUT_ACTIONS[0]))
     assert result.success and sleeps == []
+    assert 0 < now[0] < 1.0  # the screen never changed: well short of the fixed 2 s
+
+
+def test_post_action_wait_is_the_fixed_sleep_with_settle_detect_off(tmp_path, monkeypatch, sleeps):
+    monkeypatch.setenv("OPERON_SETTLE_DETECT", "false")
+    asyncio.run(_wait_executor(_ok_handler, tmp_path, 2.0).execute(_INPUT_ACTIONS[0]))
+    assert sleeps == [2.0]
 
 
 @pytest.mark.parametrize("action", _INPUT_ACTIONS, ids=lambda a: a.action_type.value)
@@ -690,11 +836,241 @@ def _vm_error_after_first(request: httpx.Request) -> httpx.Response:
     return httpx.Response(200, json={"status": "error", "returncode": 1})
 
 
+def _frames_handler(frames):
+    """GET /screenshot answers the given PNGs in order, then the last one for ever."""
+    queue = list(frames)
+    posts: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, content=queue.pop(0) if len(queue) > 1 else queue[0])
+        posts.append(1)
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    return handler, posts
+
+
+_LAUNCH = AgentAction(action_type=ActionType.LAUNCH_APP, text="browser")
+
+
 def test_post_action_wait_follows_a_catalog_app_launch(tmp_path, monkeypatch, sleeps):
     monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
-    result = asyncio.run(_wait_executor(_ok_handler, tmp_path, 1.5).execute(
-        AgentAction(action_type=ActionType.LAUNCH_APP, text="browser")))
-    assert result.success and sleeps == [1.5]
+    frame_a, frame_b = _png(), _png(noisy=True)
+    handler, _ = _frames_handler([frame_b])
+    executor = _wait_executor(handler, tmp_path, 1.5)
+    executor._seen_png = frame_a  # what the model saw before the launch
+    result = asyncio.run(executor.execute(_LAUNCH))
+    assert result.success and sleeps == [0.5, 1.5]
+
+
+def test_launch_waits_until_the_screen_changes(tmp_path, monkeypatch, sleeps):
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
+    frame_a, frame_b = _png(), _png(noisy=True)
+    handler, posts = _frames_handler([frame_a, frame_b])  # poll 1 (same as seen), poll 2 (changed)
+    executor = _wait_executor(handler, tmp_path, 1.5)
+    executor._seen_png = frame_a
+    result = asyncio.run(executor.execute(_LAUNCH))
+    assert result.success and posts == [1]
+    assert sleeps == [0.5, 0.5, 1.5]
+    assert "no screen change" not in result.detail
+
+
+def test_launch_stops_at_the_limit_when_the_screen_never_changes(tmp_path, monkeypatch, sleeps):
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
+    monkeypatch.setattr(osworld_env, "_LAUNCH_WAIT_S", 1.0, raising=False)
+    monkeypatch.setattr(osworld_env, "_LAUNCH_POLL_S", 0.25, raising=False)
+    handler, _ = _frames_handler([_png()])
+    executor = _wait_executor(handler, tmp_path, 1.5)
+    executor._seen_png = _png()
+    result = asyncio.run(executor.execute(_LAUNCH))
+    assert result.success and "no screen change seen within 1 s" in result.detail
+    assert sleeps == [0.25] * 4 + [1.5]
+
+
+def test_launch_wait_is_bounded_when_the_screenshot_endpoint_hangs(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
+    monkeypatch.setattr(osworld_env, "_LAUNCH_WAIT_S", 0.3, raising=False)
+    monkeypatch.setattr(osworld_env, "_LAUNCH_POLL_S", 0.05, raising=False)
+    frame = _png()
+
+    class Slow(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            if request.method == "GET":
+                await asyncio.sleep(10)  # a stuck screenshot endpoint
+                return httpx.Response(200, content=frame)
+            return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=Slow(), post_action_wait_s=0.01)
+    executor._seen_png = frame
+    start = time.monotonic()
+    result = asyncio.run(executor._execute_one(_LAUNCH))[0]
+    # measured 0.32-0.33 s locally, 2026-12-01 (limit 0.3 s); 3 s is several times that
+    assert time.monotonic() - start < 3
+    assert result.success and "no screen change" in result.detail
+
+
+def test_launch_before_grab_is_bounded_too(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
+    monkeypatch.setattr(osworld_env, "_LAUNCH_BEFORE_S", 0.2, raising=False)
+    sent = []
+    gets = []
+
+    class Hang(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            if request.method == "GET":
+                gets.append(1)
+                if len(gets) == 1:  # the launch child's fresh grab; the after shot answers at once
+                    await asyncio.sleep(10)
+                return httpx.Response(200, content=_png())
+            sent.append(1)
+            return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=Hang(), post_action_wait_s=0.01)
+    start = time.monotonic()
+    # A later batch child: a fresh before grab is made (a single launch uses the screenshot the model saw).
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[
+        AgentAction(action_type=ActionType.PRESS_KEY, key="enter"), _LAUNCH])
+    result = asyncio.run(executor.execute(batch))
+    # measured 0.20 s locally, 2026-12-01 (limit 0.2 s); 3 s is several times that
+    assert time.monotonic() - start < 3
+    assert gets and result.success and len(sent) == 2  # the grab was tried; key press and launch both went out
+
+
+def test_change_note_alone_keeps_the_fixed_post_action_sleep(tmp_path, monkeypatch, sleeps):
+    monkeypatch.setenv("OPERON_CHANGE_NOTE", "true")
+    monkeypatch.setenv("OPERON_SETTLE_DETECT", "false")
+    asyncio.run(_wait_executor(_ok_handler, tmp_path, 2.0).execute(_INPUT_ACTIONS[0]))
+    assert sleeps == [2.0]
+
+
+def test_launch_uses_the_screenshot_the_model_saw_as_the_before_frame(tmp_path, monkeypatch, sleeps):
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
+    frame_a, frame_b = _png(), _png(noisy=True)
+    handler, _ = _frames_handler([frame_b])  # the screen already differs from what the model saw
+    executor = _wait_executor(handler, tmp_path, 1.5)
+    executor._seen_png = frame_a
+    result = asyncio.run(executor.execute(_LAUNCH))
+    assert result.success and "no screen change" not in result.detail
+    assert sleeps == [0.5, 1.5]  # first poll saw the change: no fresh pre-launch grab was compared
+
+
+def test_launch_in_a_batch_takes_a_fresh_before_grab(tmp_path, monkeypatch, sleeps):
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
+    monkeypatch.setattr(osworld_env, "_LAUNCH_WAIT_S", 1.0, raising=False)
+    monkeypatch.setattr(osworld_env, "_LAUNCH_POLL_S", 0.5, raising=False)
+    handler, _ = _frames_handler([_png(noisy=True)])  # a fresh grab equals every later poll
+    executor = _wait_executor(handler, tmp_path, 1.5)
+    executor._seen_png = _png()  # stale: earlier children changed the screen
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[
+        AgentAction(action_type=ActionType.PRESS_KEY, key="enter"), _LAUNCH])
+    result = asyncio.run(executor.execute(batch))
+    assert result.success and sleeps == [0.5, 0.5, 1.5]  # no change vs the fresh frame: ran to the limit
+
+
+def test_batch_launch_is_not_sent_when_the_stop_check_blocks_after_the_grab(tmp_path, monkeypatch, sleeps):
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
+    handler, posts = _frames_handler([_png()])
+    executor = _wait_executor(handler, tmp_path, 1.5)
+    answers = iter([None, "run stopped"])
+
+    async def check(child):
+        return next(answers)
+
+    executor.batch_child_check = check
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[
+        AgentAction(action_type=ActionType.PRESS_KEY, key="enter"), _LAUNCH])
+    result = asyncio.run(executor.execute(batch))
+    assert not result.success and result.batch_failed_index == 1
+    assert result.detail == "Batch stopped before launch_app: run stopped"
+    assert result.failure_category is FailureCategory.EXECUTION_ERROR
+    assert posts == [1]  # the key press only: the launch command was never sent
+
+
+def test_nested_batch_launch_is_not_sent_when_the_stop_check_blocks_after_the_grab(tmp_path, monkeypatch, sleeps):
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
+    handler, posts = _frames_handler([_png()])
+    executor = _wait_executor(handler, tmp_path, 1.5)
+    answers = iter([None, "run stopped"])  # the outer check for the inner batch, then the recheck
+
+    async def check(child):
+        return next(answers)
+
+    executor.batch_child_check = check
+    inner = AgentAction(action_type=ActionType.BATCH, actions=[_LAUNCH])
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[
+        AgentAction(action_type=ActionType.PRESS_KEY, key="enter"), inner])
+    result = asyncio.run(executor.execute(batch))
+    assert not result.success and result.batch_failed_index == 1
+    assert result.detail == "Batch failed on batch: Batch stopped before launch_app: run stopped"
+    assert result.failure_category is FailureCategory.EXECUTION_ERROR
+    assert posts == [1]  # the key press only: the launch command was never sent
+    assert sleeps == [1.5]  # the key press's post-action wait still runs
+
+
+def test_launch_in_a_nested_batch_takes_a_fresh_before_grab(tmp_path, monkeypatch, sleeps):
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
+    monkeypatch.setattr(osworld_env, "_LAUNCH_WAIT_S", 1.0, raising=False)
+    monkeypatch.setattr(osworld_env, "_LAUNCH_POLL_S", 0.5, raising=False)
+    handler, _ = _frames_handler([_png(noisy=True)])
+    executor = _wait_executor(handler, tmp_path, 1.5)
+    executor._seen_png = _png()  # stale after the key press
+    inner = AgentAction(action_type=ActionType.BATCH, actions=[_LAUNCH])
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[
+        AgentAction(action_type=ActionType.PRESS_KEY, key="enter"), inner])
+    result = asyncio.run(executor.execute(batch))
+    assert result.success and sleeps == [0.5, 0.5, 1.5]
+
+
+def test_single_launch_with_no_seen_screenshot_skips_the_wait_and_the_grab(tmp_path, monkeypatch, sleeps):
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
+    gets = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            gets.append(1)
+            return httpx.Response(200, content=_png())
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    result = asyncio.run(_wait_executor(handler, tmp_path, 1.5).execute(_LAUNCH))
+    assert result.success and sleeps == [1.5] and len(gets) == 1  # only the after shot
+    assert "no screen change" not in result.detail
+
+
+def test_zero_post_action_wait_turns_off_the_launch_wait(tmp_path, monkeypatch, sleeps):
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
+    gets = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            gets.append(1)
+            return httpx.Response(200, content=_png())
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    result = asyncio.run(_wait_executor(handler, tmp_path, 0).execute(_LAUNCH))
+    assert result.success and sleeps == [] and len(gets) == 1  # only the after shot
+    assert "no screen change" not in result.detail
+
+
+def test_launch_skips_the_wait_when_the_before_screenshot_fails(tmp_path, monkeypatch, sleeps):
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
+    gets = []
+    posts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            gets.append(1)
+            if len(gets) == 1:  # the fresh grab of the batch's launch child
+                return httpx.Response(500)
+            return httpx.Response(200, content=_png())
+        posts.append(1)
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[
+        AgentAction(action_type=ActionType.PRESS_KEY, key="enter"), _LAUNCH])
+    result = asyncio.run(_wait_executor(handler, tmp_path, 1.5).execute(batch))
+    assert result.success and "no screen change" not in result.detail
+    assert len(posts) == 2  # key press and launch
+    assert sleeps == [1.5]  # no 0.5 s polls: the wait was skipped; only the batch's fixed wait
 
 
 def test_no_post_action_wait_after_an_unknown_app_launch(tmp_path, monkeypatch, sleeps):

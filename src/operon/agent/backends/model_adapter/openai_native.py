@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass, field
+import math
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -44,6 +45,7 @@ from operon.agent.backends.model_adapter.formats.base import PromptContext
 from operon.agent.backends.model_adapter.images import SentImage, prepare_image
 from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
+from operon.core.held_keys import held_key_duplicate, held_key_refusal, holding_phrase
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import PageHint, ScreenPerception
@@ -99,11 +101,17 @@ def computer_actions(call: dict[str, Any]) -> list[NeutralAction]:
         if not isinstance(action, dict):
             raise InvalidAction("a computer action must be an object")
         kind = action.get("type")
-        if action.get("keys") and kind in {"click", "double_click", "move", "scroll", "drag"}:
-            raise InvalidAction(f"{kind} with held keys is not supported; press the keys as a keypress")
+        held = _held_keys(action, kind) if isinstance(kind, str) and kind in _HELD_KINDS else []
+        if isinstance(kind, str) and kind in _NO_KEY_KINDS and not _no_keys(action.get("keys")):
+            raise InvalidAction(f"{kind} cannot hold keys")
+        first = len(actions)
         point = {"x": action.get("x"), "y": action.get("y")}
         if kind == "click":
             button = str(action.get("button") or "left").lower()
+            if button not in _BUTTONS:
+                raise InvalidAction(f"unknown click button {action.get('button')!r}")
+            if held and button in {"back", "forward", "middle", "wheel"}:
+                raise InvalidAction(f"keys cannot be held during a {button} click; drop the keys")
             if button == "back":
                 actions.append(NeutralAction("key", {"keys": "alt+Left"}))
             elif button == "forward":
@@ -121,7 +129,16 @@ def computer_actions(call: dict[str, Any]) -> list[NeutralAction]:
             keys = action.get("keys") or []
             actions.append(NeutralAction("key", {"keys": [str(k) for k in keys] if isinstance(keys, list) else str(keys)}))
         elif kind == "scroll":
-            dx, dy = float(action.get("scroll_x") or 0), float(action.get("scroll_y") or 0)
+            if isinstance(action.get("scroll_x"), bool) or isinstance(action.get("scroll_y"), bool):
+                raise InvalidAction("scroll_x and scroll_y must be numbers of pixels")
+            try:
+                dx, dy = float(action.get("scroll_x") or 0), float(action.get("scroll_y") or 0)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise InvalidAction("scroll_x and scroll_y must be numbers of pixels") from exc
+            if not (math.isfinite(dx) and math.isfinite(dy)):
+                raise InvalidAction("scroll_x and scroll_y must be finite numbers")
+            if dx == 0 and dy == 0:
+                raise InvalidAction("scroll needs a non-zero scroll_x or scroll_y")
             if abs(dy) >= abs(dx):
                 direction, amount = ("down" if dy > 0 else "up"), abs(dy)
             else:
@@ -130,7 +147,7 @@ def computer_actions(call: dict[str, Any]) -> list[NeutralAction]:
             actions.append(NeutralAction("scroll", {**point, "direction": direction, "amount": max(1, round(amount / 100))}))
         elif kind == "drag":
             path = action.get("path") or []
-            if len(path) < 2:
+            if not isinstance(path, (list, tuple)) or len(path) < 2:
                 raise InvalidAction("drag needs a path of at least two points")
             (sx, sy), (ex, ey) = (_xy(path[0]), _xy(path[-1]))
             actions.append(NeutralAction("drag", {"start_x": sx, "start_y": sy, "end_x": ex, "end_y": ey}))
@@ -140,7 +157,39 @@ def computer_actions(call: dict[str, Any]) -> list[NeutralAction]:
             actions.append(NeutralAction("screenshot"))
         else:
             raise InvalidAction(f"unknown computer action {kind!r}")
+        if held:
+            actions[first:] = [replace(made, held=tuple(held)) for made in actions[first:]]
     return actions
+
+
+_BUTTONS = frozenset({"left", "right", "wheel", "middle", "back", "forward"})
+_HELD_KINDS = frozenset({"click", "double_click", "move", "scroll", "drag"})
+
+
+_NO_KEY_KINDS = frozenset({"type", "wait", "screenshot"})
+
+
+def _no_keys(keys: Any) -> bool:
+    """True when ``keys`` names nothing: missing, empty, false or zero."""
+    return keys is None or keys is False or keys == [] or keys == "" or (type(keys) in (int, float) and keys == 0)
+
+
+def _held_keys(action: dict[str, Any], kind: str) -> list[str]:
+    """The keys an action holds down: a list of names, or one string split on "+"."""
+    keys = action.get("keys")
+    if _no_keys(keys):
+        return []
+    parts = keys.split("+") if isinstance(keys, str) else keys
+    if not isinstance(parts, list) or not all(isinstance(k, str) for k in parts):
+        raise InvalidAction(f"{kind} keys must be a list of key names")
+    parts = [k.strip() for k in parts]
+    if not all(parts):
+        raise InvalidAction(f"{kind} keys has a blank key name")
+    if (refusal := held_key_refusal(parts, "hover" if kind == "move" else kind.replace("_", " "))) is not None:
+        raise InvalidAction(refusal)
+    if (dup := held_key_duplicate(parts)) is not None:
+        raise InvalidAction(f"{kind} names the key {dup!r} twice")
+    return parts
 
 
 def _xy(point: Any) -> tuple[Any, Any]:
@@ -298,7 +347,7 @@ class OpenAIComputerUseBackend(AgentBackend):
                     "action": to_payload(actions, mapper),
                     "rationale": text or self.profile.name,
                     "confidence": 0.7,
-                    "active_subgoal": "; ".join(f"{a.name} {a.args}" for a in actions)[:500],
+                    "active_subgoal": "; ".join(f"{a.name} {a.args}{holding_phrase(list(a.held))}" for a in actions)[:500],
                 })
         except InvalidAction as exc:
             # Nothing of this reply runs, so nothing is held for approval either.
@@ -342,7 +391,7 @@ class OpenAIComputerUseBackend(AgentBackend):
             "invalid_reason": conv.invalid,
             "invalid_replies": conv.invalid_replies,
             "replies": conv.replies,
-            "actions": [{"name": a.name, "args": a.args} for a in actions],
+            "actions": [{"name": a.name, "args": a.args, "held": list(a.held)} for a in actions],
             "sent_image": [image.width, image.height],
             "screen": [screenshot.width, screenshot.height],
             "decision": decision.model_dump(mode="json"),

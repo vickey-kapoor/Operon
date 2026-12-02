@@ -11,6 +11,7 @@ import pytest
 from operon.agent.actions.translation import normalize_computer_use_actions
 from operon.agent.loop import StartUrlBlockedError
 from operon.agent.policy.trust_gate import TrustGate
+from operon.core.runtime import current_runtime
 from operon.models.common import RunStatus, RunTaskRequest, StepRequest
 from operon.models.execution import ExecutedAction
 from operon.models.perception import ScreenPerception
@@ -23,6 +24,7 @@ from tests.agent.backends.test_browser_computer_use_completion import (
     _state,
 )
 from tests.agent.test_trust_gate_resume import PURCHASE, _executed_types, _loop
+from tests.fixtures.override_hint import queued_hint
 
 SAFE = AgentAction(action_type=ActionType.TYPE, text="hello", target_element_id="box")
 
@@ -471,15 +473,11 @@ async def test_a_takeover_while_the_approval_waits_never_navigates_under_the_per
         await asyncio.sleep(0.01)
         assert not taking_over.done()
     await approving
-    try:
-        await taking_over
-    except ValueError:
-        pass  # the approval already handed the run back to the agent
+    await taking_over  # completes without error: the takeover wins over the approval's resume
 
-    if state.in_takeover:
-        assert state.status is RunStatus.WAITING_FOR_USER
-    else:
-        assert execute.call_count == 1
+    assert state.in_takeover is True
+    assert state.status is RunStatus.WAITING_FOR_USER
+    assert [c.args[0].url for c in execute.call_args_list] == [CHECKOUT_URL]
 
 
 @pytest.mark.parametrize("fails", ["result", "raise"])
@@ -533,3 +531,144 @@ async def test_a_takeover_while_the_start_url_loads_keeps_the_person_in_control(
     assert state.status is RunStatus.WAITING_FOR_USER
     # The agent did not step: the only action ever executed is the start page itself.
     assert [c.args[0].url for c in execute.call_args_list] == [CHECKOUT_URL]
+
+
+async def _approve_with_slow_open(monkeypatch: pytest.MonkeyPatch):
+    """Approve the start page and leave it loading; returns what a test needs to answer meanwhile."""
+    from operon.agent import control as run_control
+    from operon.api import frontdoor, ws_stream
+
+    run_control.set_override_hint("run-1", None)  # a note left by an earlier test would show here
+    loop, execute, state, _, _ = await _start_paused(monkeypatch)
+    monkeypatch.setattr(frontdoor, "_loop_of", lambda rid: loop)
+    monkeypatch.setattr(ws_stream, "publish_event", lambda event: None)
+    loading = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def slow_open(action: AgentAction) -> ExecutedAction:
+        loading.set()
+        await finish.wait()
+        return ExecutedAction(action=action, success=True, detail="ok")
+
+    execute.side_effect = slow_open
+    approving = asyncio.create_task(loop.resume_run("run-1"))
+    await loading.wait()
+    return loop, execute, finish, approving
+
+
+async def test_a_refused_decline_while_the_start_page_opens_leaves_no_declined_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from operon.api import frontdoor
+
+    _, execute, finish, approving = await _approve_with_slow_open(monkeypatch)
+
+    with pytest.raises(frontdoor.FrontDoorError, match="start page is opening"):
+        await frontdoor.decline("run-1")
+    assert queued_hint("run-1") is None
+
+    finish.set()
+    await approving
+    assert queued_hint("run-1") is None
+    assert [c.args[0].url for c in execute.call_args_list] == [CHECKOUT_URL]
+
+
+async def test_a_refused_decline_puts_back_the_note_that_was_queued_before(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from operon.agent import control as run_control
+    from operon.api import frontdoor
+
+    _, _, finish, approving = await _approve_with_slow_open(monkeypatch)
+    run_control.set_override_hint("run-1", "earlier note")
+
+    with pytest.raises(frontdoor.FrontDoorError):
+        await frontdoor.decline("run-1", "other")
+
+    assert queued_hint("run-1") == "earlier note"
+    run_control.set_override_hint("run-1", None)
+    finish.set()
+    await approving
+
+
+async def _note_after_decline_fails_before_acceptance(
+    monkeypatch: pytest.MonkeyPatch, error: BaseException
+) -> str | None:
+    """Decline while the resume fails before acceptance; returns the note left queued (then clears it)."""
+    from operon.agent import control as run_control
+    from operon.api import frontdoor, ws_stream
+
+    run_control.set_override_hint("run-1", None)
+    loop, _, _, _, _ = await _start_paused(monkeypatch)
+    monkeypatch.setattr(frontdoor, "_loop_of", lambda rid: loop)
+    monkeypatch.setattr(ws_stream, "publish_event", lambda event: None)
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(loop, "restore_pending_approval", fail)
+    run_control.set_override_hint("run-1", "earlier note")
+    try:
+        with pytest.raises(type(error)):
+            await frontdoor.decline("run-1", "other")
+        return queued_hint("run-1")
+    finally:
+        run_control.set_override_hint("run-1", None)
+
+
+async def test_a_decline_that_fails_before_acceptance_puts_back_the_earlier_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert await _note_after_decline_fails_before_acceptance(monkeypatch, RuntimeError("boom")) == "earlier note"
+
+
+async def test_a_decline_cancelled_before_acceptance_puts_back_the_earlier_note_and_reraises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert await _note_after_decline_fails_before_acceptance(monkeypatch, asyncio.CancelledError()) == "earlier note"
+
+
+async def test_a_decline_failing_after_acceptance_keeps_the_declined_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from operon.agent import control as run_control
+    from operon.api import frontdoor, ws_stream
+    from operon.api.runtime import tasks
+
+    run_control.set_override_hint("run-1", None)
+    loop, _, _, _, _ = await _start_paused(monkeypatch)
+    monkeypatch.setattr(frontdoor, "_loop_of", lambda rid: loop)
+    monkeypatch.setattr(ws_stream, "publish_event", lambda event: None)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("could not schedule")
+
+    monkeypatch.setattr(tasks, "schedule_auto_run", fail)
+    try:
+        with pytest.raises(RuntimeError, match="could not schedule"):
+            await frontdoor.decline("run-1", "other")
+        assert "declined" in (queued_hint("run-1") or "")
+    finally:
+        run_control.set_override_hint("run-1", None)
+
+
+async def test_a_refused_override_message_leaves_no_stale_note(monkeypatch: pytest.MonkeyPatch) -> None:
+    from operon.agent import control as run_control
+    from operon.api import ws_stream
+
+    loop, _, finish, approving = await _approve_with_slow_open(monkeypatch)
+    events: list[dict] = []
+    monkeypatch.setattr(ws_stream, "publish_event", events.append)
+    monkeypatch.setattr(current_runtime(), "browser_loop", loop)
+    monkeypatch.setattr(current_runtime().stream, "active_run_id", "run-1")
+
+    await ws_stream._handle_control({"type": "override", "hint": "go elsewhere"})
+    assert "error" in events[-1]
+    assert queued_hint("run-1") is None
+
+    run_control.set_override_hint("run-1", "earlier note")
+    await ws_stream._handle_control({"type": "override", "hint": "again"})
+    assert queued_hint("run-1") == "earlier note"
+
+    finish.set()
+    await approving

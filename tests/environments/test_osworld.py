@@ -1776,7 +1776,9 @@ def test_kan_301_the_executor_cuts_at_the_secrets_real_position(tmp_path, monkey
     httpx.ReadError("connection reset"),
     httpx.ReadTimeout("timed out"),
     httpx.WriteTimeout("timed out"),
+    httpx.DecodingError("bad gzip"),
     "status500",
+    "not_json",
 ])
 def test_kan_301_a_type_whose_first_command_may_have_reached_the_vm_counts_as_input(tmp_path, monkeypatch, error):
     secret = "Zq9-hidden-value"
@@ -1784,6 +1786,8 @@ def test_kan_301_a_type_whose_first_command_may_have_reached_the_vm_counts_as_in
     def handler(request: httpx.Request) -> httpx.Response:
         if error == "status500":
             return httpx.Response(500, json={"error": request.content.decode()})
+        if error == "not_json":
+            return httpx.Response(200, content=b"<html>" + request.content + b"</html>")
         raise error
 
     executor = _secret_executor(tmp_path, monkeypatch, secret, handler)
@@ -1793,11 +1797,22 @@ def test_kan_301_a_type_whose_first_command_may_have_reached_the_vm_counts_as_in
     assert secret not in result.detail and "hidden-value" not in result.detail
 
 
-def test_kan_301_a_connect_error_on_a_type_is_still_no_input(tmp_path):
+@pytest.mark.parametrize("status", [None, 404])
+def test_kan_301_a_connect_error_on_a_type_is_still_no_input(tmp_path, status):
+    # A connect error, or a 4xx such as a missing /execute endpoint: the command never ran.
     def handler(request: httpx.Request) -> httpx.Response:
+        if status is not None:
+            return httpx.Response(status, json={"error": "not found"})
         raise httpx.ConnectError("refused")
 
     executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
                                post_action_wait_s=0)
     result, did_input = asyncio.run(executor._execute_one(AgentAction(action_type=ActionType.TYPE, text="hi")))
     assert not result.success and did_input is False
+
+
+def test_kan_301_a_long_type_can_never_hold_keys_across_its_commands():
+    # Only a TYPE takes several commands, and a TYPE cannot carry held keys, so no key is ever held
+    # across separate processes (it would stay down if one command were killed, KAN-292).
+    with pytest.raises(ValueError, match="modifiers are only valid"):
+        AgentAction(action_type=ActionType.TYPE, text=LONG_CHINESE, x=1, y=2, modifiers=["shift"])

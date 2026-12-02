@@ -166,9 +166,18 @@ _ASCII_CHAR_S = 0.03
 _SPECIAL_CHAR_S = 0.15
 
 
-# Errors that mean a TYPE's first command may already have run on the VM.
+# Errors that mean a TYPE's first command may already have run on the VM: no answer in time, the reply
+# dropped or unreadable, or a server error status (OSWorld's server answers 500 on its own exceptions,
+# its command timeout included). A 4xx (say, no /execute endpoint) means the command never ran.
 _REACHED_VM_ERRORS = (httpx.ReadTimeout, httpx.WriteTimeout, httpx.RemoteProtocolError, httpx.ReadError,
-                      httpx.HTTPStatusError)
+                      httpx.DecodingError)
+
+
+def _may_have_run(exc: Exception) -> bool:
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code >= 500
+    # A reply that is not JSON came back after the command ran.
+    return isinstance(exc, (*_REACHED_VM_ERRORS, ValueError))
 
 
 def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -229,9 +238,10 @@ def type_pieces(text: str, keep_spans: tuple[tuple[int, int], ...] = ()) -> list
 def snippets_for_pieces(action: AgentAction, pieces: list[str] | None) -> list[str] | None:
     """The pyautogui statements for one action, one string per /execute command, or None when it
     needs no input. ``pieces`` are the TYPE text already cut by ``type_pieces`` (``None`` for any
-    other action). Only a long TYPE takes several commands (KAN-301). Held keys (``modifiers``)
-    wrap each command on its own, so they are released between commands: holding them across
-    separate processes would leave them stuck if a command were killed (KAN-292)."""
+    other action). Only a long TYPE takes several commands (KAN-301), and a TYPE never has held
+    keys (``AgentAction`` refuses ``modifiers`` on it), so no key is held across separate processes,
+    where it would stay down if a command were killed (KAN-292). Held keys wrap the one command of
+    the actions that may have them."""
     snippets = _type_snippets(action, pieces) if pieces is not None else None
     if snippets is None:
         snippet = _plain_snippet(action)
@@ -556,13 +566,13 @@ class OSWorldExecutor:
                 script = "import pyautogui; pyautogui.FAILSAFE = False\n" + snippet
                 try:
                     reply = await self._shell(["python3", "-c", script])
-                except httpx.HTTPError as exc:
+                except (httpx.HTTPError, ValueError) as exc:
                     if index == 0:
-                        if t is ActionType.TYPE and isinstance(exc, _REACHED_VM_ERRORS):
-                            # The request may have reached the VM (no answer in time, the reply dropped, or an
-                            # HTTP error status): it may have clicked, cleared and typed already, so count it as
-                            # input. A connect or pool timeout or a connect error (nothing was sent) still goes
-                            # to the outer handler as no input.
+                        if t is ActionType.TYPE and _may_have_run(exc):
+                            # The request may have reached the VM (no answer in time, the reply dropped or
+                            # unreadable, or a server error): it may have clicked, cleared and typed already,
+                            # so count it as input. A connect or pool timeout, a connect error or a 4xx
+                            # (nothing ran) still goes to the outer handler as no input.
                             return _failed(action, redact(f"OSWorld VM gave no good answer, the typing may "
                                                           f"have partly run: {exc}", masks)), True
                         raise

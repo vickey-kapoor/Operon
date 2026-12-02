@@ -246,3 +246,26 @@ async def test_a_hand_back_whose_resume_is_refused_restores_the_earlier_note_and
     state = await loop.run_store.get_run(run_id)
     assert state.in_takeover is True
     assert queued_hint(run_id) == "earlier note"
+
+
+async def test_a_hand_back_refused_late_inside_resume_restores_the_note_and_the_takeover(
+    monkeypatch, tmp_path
+) -> None:
+    from operon.store.owner import RunOwnedError
+
+    loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
+    run_id = await _start(loop, "auto")
+    await loop.take_over(run_id)
+    control.set_override_hint(run_id, "earlier note")
+
+    def owned(*_args, **_kwargs):
+        raise RunOwnedError("another process owns this run")
+
+    # resume_run's own early checks pass; its later path refuses with a ValueError subclass.
+    monkeypatch.setattr(loop, "restore_pending_approval", owned)
+    with pytest.raises(RunOwnedError):
+        await loop.hand_back(run_id, "done")
+
+    state = await loop.run_store.get_run(run_id)
+    assert state.in_takeover is True
+    assert queued_hint(run_id) == "earlier note"

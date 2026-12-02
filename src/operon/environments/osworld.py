@@ -166,7 +166,7 @@ _ASCII_CHAR_S = 0.03
 _SPECIAL_CHAR_S = 0.15
 
 
-# Errors that mean a TYPE's first command may already have run on the VM: no answer in time, the reply
+# Errors that mean an action's first command may already have run on the VM: no answer in time, the reply
 # dropped or unreadable, or a server error status (OSWorld's server answers 500 on its own exceptions,
 # its command timeout included). A 4xx (say, no /execute endpoint) means the command never ran.
 _REACHED_VM_ERRORS = (httpx.ReadTimeout, httpx.WriteTimeout, httpx.RemoteProtocolError, httpx.ReadError,
@@ -524,7 +524,9 @@ class OSWorldExecutor:
                         raise _StoppedBeforeLaunch(blocked)
                 try:
                     await self._shell(["bash", "-c", f"DISPLAY=:0 nohup {command} >/dev/null 2>&1 &"])
-                except ValueError as exc:  # an unreadable reply came after the launch command ran
+                except (httpx.HTTPError, ValueError) as exc:
+                    if not _may_have_run(exc):
+                        raise  # nothing ran: the outer handler reports it as no input
                     return _failed(action, f"OSWorld VM gave no good answer, the launch may have run: {exc}"), True
                 seen = await self._wait_for_screen_change(before) if waiting else True
                 note = "" if seen else f" (no screen change seen within {_LAUNCH_WAIT_S:g} s)"
@@ -578,11 +580,10 @@ class OSWorldExecutor:
                     reply = await self._shell(["python3", "-c", script])
                 except (httpx.HTTPError, ValueError) as exc:
                     if index == 0:
-                        # An unreadable reply (ValueError) came after any action's command ran.
-                        if isinstance(exc, ValueError) or (t is ActionType.TYPE and _may_have_run(exc)):
+                        if _may_have_run(exc):
                             # The request may have reached the VM (no answer in time, the reply dropped or
-                            # unreadable, or a server error): it may have clicked, cleared and typed already,
-                            # so count it as input. A connect or pool timeout, a connect error or a 4xx
+                            # unreadable, or a server error): whatever the action, it may have clicked, pressed,
+                            # cleared or typed already, so count it as input. A connect or pool timeout, a connect error or a 4xx
                             # (nothing ran) still goes to the outer handler as no input.
                             return _failed(action, redact(f"OSWorld VM gave no good answer, the {t.value} may "
                                                           f"have partly run: {exc}", masks)), True

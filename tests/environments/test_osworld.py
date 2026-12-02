@@ -1700,14 +1700,15 @@ def test_kan_301_a_type_whose_first_command_times_out_counts_as_input(tmp_path):
     assert not result.success and did_input is True and "type may have partly run" in result.detail
 
 
-def test_kan_301_a_key_press_that_times_out_is_still_no_input(tmp_path):
+def test_kan_301_a_key_press_that_times_out_counts_as_input(tmp_path):
+    # The key may have been pressed before the answer was lost, like any action's command.
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout("timed out")
 
     executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
                                post_action_wait_s=0)
     result, did_input = asyncio.run(executor._execute_one(AgentAction(action_type=ActionType.PRESS_KEY, key="enter")))
-    assert not result.success and did_input is False
+    assert not result.success and did_input is True and "press_key may have partly run" in result.detail
 
 
 def test_kan_301_the_after_screenshot_follows_a_refused_type(tmp_path):
@@ -1844,12 +1845,12 @@ def test_kan_301_a_no_input_error_is_masked_too(tmp_path, monkeypatch):
     assert secret not in result.detail and "hidden-value" not in result.detail
 
 
-@pytest.mark.parametrize("body", [b"<html>", b'["ok"]'])
+@pytest.mark.parametrize("body", [b"<html>", b'["ok"]', "timeout", "status500"])
 @pytest.mark.parametrize("action", [
     AgentAction(action_type=ActionType.CLICK, x=3, y=4),
     AgentAction(action_type=ActionType.LAUNCH_APP, text="__first__"),
 ])
-def test_kan_301_an_unreadable_reply_to_any_action_fails_it_as_input(tmp_path, monkeypatch, body, action):
+def test_kan_301_a_reply_that_may_follow_any_actions_command_fails_it_as_input(tmp_path, monkeypatch, body, action):
     # The command ran before the reply came back unreadable: fail the step, never crash it.
     if action.action_type is ActionType.LAUNCH_APP:
         from operon.agent import app_catalog
@@ -1860,9 +1861,29 @@ def test_kan_301_an_unreadable_reply_to_any_action_fails_it_as_input(tmp_path, m
     def handler(request: httpx.Request) -> httpx.Response:
         if request.method != "POST":
             return httpx.Response(200, content=b"")
+        if body == "timeout":
+            raise httpx.ReadTimeout("timed out")
+        if body == "status500":
+            return httpx.Response(500, json={"error": "boom"})
         return httpx.Response(200, content=body)
 
     executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
                                post_action_wait_s=0)
     result, did_input = asyncio.run(executor._execute_one(action))
     assert not result.success and did_input is True and "may have" in result.detail
+
+
+@pytest.mark.parametrize("action", [
+    AgentAction(action_type=ActionType.CLICK, x=3, y=4),
+    AgentAction(action_type=ActionType.PRESS_KEY, key="enter"),
+])
+def test_kan_301_an_action_that_never_reached_the_vm_is_no_input(tmp_path, action):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        return httpx.Response(404, json={"error": "no such endpoint"})
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0)
+    result, did_input = asyncio.run(executor._execute_one(action))
+    assert not result.success and did_input is False and "unreachable" in result.detail

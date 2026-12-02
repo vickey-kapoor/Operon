@@ -10,9 +10,9 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from operon.agent.failure_cause import note_failure
 from operon.api.run_usage import (
-    _done_fields,
-    _latest_step_dir,
-    _load_state_from_path,
+    done_fields,
+    latest_step_dir,
+    load_state_from_path,
     summarize_run_usage,
 )
 from operon.core.paths import browser_artifacts_dir, desktop_artifacts_dir, runs_dir
@@ -45,7 +45,7 @@ def list_runs(limit: int = 20) -> list[dict[str, Any]]:
         if not state_path.exists():
             continue
         try:
-            state = _load_state_from_path(state_path)
+            state = load_state_from_path(state_path)
         except Exception:
             continue
         runs.append(
@@ -53,7 +53,7 @@ def list_runs(limit: int = 20) -> list[dict[str, Any]]:
                 "run_id": state.run_id,
                 "intent": state.intent,
                 "status": state.status.value,
-                **_done_fields(state),
+                **done_fields(state),
                 "step_count": state.step_count,
                 "stop_reason": state.stop_reason.value if state.stop_reason is not None else None,
                 "failure_cause": state.failure_cause.value if state.failure_cause is not None else None,
@@ -73,7 +73,7 @@ def load_run_snapshot(run_id: str) -> dict[str, Any]:
     if not state_path.exists():
         raise FileNotFoundError(f"Run state not found: {state_path}")
 
-    state = _load_state_from_path(state_path)
+    state = load_state_from_path(state_path)
     try:
         entries = load_run_replay(run_id, root_dir=root)
     except FileNotFoundError:
@@ -103,7 +103,7 @@ def load_run_snapshot(run_id: str) -> dict[str, Any]:
             "run_id": state.run_id,
             "intent": state.intent,
             "status": state.status.value,
-            **_done_fields(state),
+            **done_fields(state),
             "step_count": state.step_count,
             "headless": state.headless,
             "stop_reason": state.stop_reason.value if state.stop_reason is not None else None,
@@ -150,7 +150,7 @@ def build_run_bundle(run_id: str) -> bytes:
             if path.is_file():
                 bundle.write(path, arcname=str(Path("runs") / run_id / path.relative_to(run_dir)))
 
-        state = _load_state_from_path(run_dir / "state.json")
+        state = load_state_from_path(run_dir / "state.json")
         session_video = _session_video_path(state)
         if session_video:
             try:
@@ -171,7 +171,7 @@ def reconcile_orphaned_browser_run(run_id: str, *, has_live_session: bool) -> Ag
     state_path = runs_root() / run_id / "state.json"
     if not state_path.exists():
         return None
-    state = _load_state_from_path(state_path)
+    state = load_state_from_path(state_path)
     if state.status is not RunStatus.RUNNING:
         return state
     if has_live_session or not _looks_like_browser_run(state):
@@ -294,10 +294,10 @@ def _pre_step_payload(entry: PreStepFailureLog) -> dict[str, Any]:
 
 
 def _latest_partial_step_payload(run_dir: Path) -> dict[str, Any] | None:
-    latest_step_dir = _latest_step_dir(run_dir)
-    if latest_step_dir is None:
+    step_dir = latest_step_dir(run_dir)
+    if step_dir is None:
         return None
-    return _partial_step_payload(latest_step_dir)
+    return _partial_step_payload(step_dir)
 
 
 def _partial_step_payload(step_dir: Path) -> dict[str, Any] | None:
@@ -549,13 +549,13 @@ def _build_event_log(
         events.extend(_partial_step_events(partial_current_step))
     if state.status.value == "succeeded":
         detail = state.stop_reason.value if state.stop_reason else "succeeded"
-        done = _done_fields(state)
+        done = done_fields(state)
         if done["done_checked"] is False:
             # KAN-237: nothing checked the model's "done", so say so on the event too.
             detail = f"{done['outcome']} ({detail})"
         events.append({"step_index": state.step_count, "event": "run_succeeded", "detail": detail, "outcome": done["outcome"]})
     elif state.status.value == "failed":
-        events.append({"step_index": state.step_count, "event": "run_aborted", "detail": state.stop_reason.value if state.stop_reason else "failed", "outcome": _done_fields(state)["outcome"]})
+        events.append({"step_index": state.step_count, "event": "run_aborted", "detail": state.stop_reason.value if state.stop_reason else "failed", "outcome": done_fields(state)["outcome"]})
     return sorted(events, key=lambda item: item["step_index"])
 
 

@@ -2223,9 +2223,57 @@ def test_drift_every_free_workflow_exists_and_is_not_a_paid_one() -> None:
 
 @pytest.mark.parametrize("path", gate.WORKFLOWS_FREE)
 def test_drift_a_free_workflow_names_no_paid_environment_key_or_caller(path: str) -> None:
-    text = (ROOT / path).read_text(encoding="utf-8")
-    for word in _PAID_WORDS:
-        assert word not in text, (path, word)
+    assert _paid_words_in((ROOT / path).read_text(encoding="utf-8")) == [], path
+
+
+def _paid_words_in(text: str) -> list[str]:
+    return [word for word in _PAID_WORDS if word in text]
+
+
+# Drift check, not a security check: the secrets each free workflow reads today. A risky edit that reaches a new one
+# (dashboard-data gaining RUNNER_ADMIN_TOKEN, say) fails here and so needs this test changed, which waits for Vickey.
+_FREE_WORKFLOW_SECRETS = {
+    ".github/workflows/ci.yml": set(),
+    ".github/workflows/security.yml": set(),
+    ".github/workflows/red-test.yml": set(),
+    ".github/workflows/fork-pr-guard.yml": set(),
+    ".github/workflows/dashboard-data.yml": {"BLOB_READ_WRITE_TOKEN", "DATABASE_URL", "SLACK_WEBHOOK_URL"},
+}
+
+
+def _secrets_in(text: str) -> set[str]:
+    return set(re.findall(r"secrets\.([A-Za-z0-9_]+)", text))
+
+
+@pytest.mark.parametrize("path", gate.WORKFLOWS_FREE)
+def test_drift_a_free_workflow_reads_only_the_secrets_it_reads_today(path: str) -> None:
+    assert path in _FREE_WORKFLOW_SECRETS
+    assert _secrets_in((ROOT / path).read_text(encoding="utf-8")) == _FREE_WORKFLOW_SECRETS[path]
+
+
+@pytest.mark.parametrize(
+    ("text", "word"),
+    [
+        ("environment: paid-runs\n", "paid-runs"),
+        ("jobs:\n  j:\n    environment:\n      name: x\n", "environment:"),
+        ("env:\n  K: ${{ secrets.GEMINI_API_KEY }}\n", "secrets.GEMINI"),
+        ("env:\n  K: ${{ secrets.OPENAI_API_KEY }}\n", "secrets.OPENAI"),
+        ("env:\n  K: ${{ secrets.ANTHROPIC_API_KEY }}\n", "secrets.ANTHROPIC"),
+        ("    secrets: inherit\n", "secrets: inherit"),
+        ("    uses: ./.github/workflows/osworld-bench.yml\n", "uses: ./.github/workflows/"),
+    ],
+)
+def test_the_paid_word_check_fires_on_each_violation(text: str, word: str) -> None:
+    assert word in _paid_words_in(text)
+
+
+def test_the_secret_pin_and_write_check_fire_on_synthetic_violations() -> None:
+    assert _secrets_in("a: ${{ secrets.RUNNER_ADMIN_TOKEN }}") == {"RUNNER_ADMIN_TOKEN"}
+    assert _writes({"contents": "write"}, "j") == {("j", "contents")}
+    assert _writes("write-all", "j") == {("j", "*")}
+    assert _writes({"contents": "read"}, "j") == set()
+    doc = yaml.safe_load("jobs:\n  j:\n    permissions:\n      contents: write\n    steps: []\n")
+    assert _writes(doc["jobs"]["j"]["permissions"], "j") == {("j", "contents")}
 
 
 def test_drift_no_paid_workflow_calls_a_free_workflow() -> None:
@@ -2243,11 +2291,35 @@ def test_workflow_lint_is_a_required_check_and_runs_on_every_pr() -> None:
     assert "if" not in job and "paths" not in ci[True]["pull_request"]
     assert "permissions" not in job and ci["permissions"] == {"contents": "read"}
     steps = job["steps"]
-    assert steps[0]["with"]["persist-credentials"] is False
-    runs = " ".join(str(s.get("run", "")) for s in steps)
+    # The whole job, pinned: any change to a step is a change to this test, which waits for Vickey (KAN-319).
     # shellcheck is pinned and passed explicitly, so a runner without it fails the job instead of skipping the check.
-    assert "uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1 actionlint -shellcheck shellcheck" in runs
-    assert "-ignore" not in runs  # the ignores live in .github/actionlint.yaml, per file
+    assert [(s.get("uses"), s.get("run"), s.get("with"), s.get("env")) for s in steps] == [
+        (
+            "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            None,
+            {"persist-credentials": False},
+            None,
+        ),
+        (
+            "astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d",
+            None,
+            {"enable-cache": True, "cache-dependency-glob": "uv.lock"},
+            None,
+        ),
+        (None, "uv sync --locked --extra dev", None, None),
+        (
+            None,
+            "uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1 actionlint -shellcheck shellcheck",
+            None,
+            None,
+        ),
+        (None, 'uv run pytest tests/ci/test_pr_gate.py -q -k "workflow"', None, {"GEMINI_API_KEY": "fake-test-key"}),
+    ]
+    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    job_text = text[text.index("  workflow-lint:") : text.index("  typecheck:")]
+    for banned in ("continue-on-error", "|| true", "-config-file", "-ignore", "if:"):
+        assert banned not in job_text, banned
+    assert job.get("continue-on-error") is None and not any("continue-on-error" in s for s in steps)
     config = yaml.safe_load((ROOT / ".github" / "actionlint.yaml").read_text(encoding="utf-8"))
     dry_run = 'input "(dry_run|publish_videos)" is typed as string by reusable workflow .* bool value cannot be assigned'
     assert config == {
@@ -2257,7 +2329,6 @@ def test_workflow_lint_is_a_required_check_and_runs_on_every_pr() -> None:
             ".github/workflows/osworld-bench.yml": {"ignore": ["string should not be empty"]},
         }
     }
-    assert "tests/ci/test_pr_gate.py" in runs and '-k "workflow"' in runs
 
 
 def _pr_job_names() -> tuple[set[str], set[str]]:
@@ -2326,3 +2397,13 @@ def test_drift_a_free_workflow_grants_no_new_write_permission(path: str) -> None
     for name, job in doc["jobs"].items():
         found |= _writes(job.get("permissions"), name)
     assert found == _FREE_WORKFLOW_WRITES.get(path, set()), (path, found)
+
+
+def test_no_required_check_job_may_continue_on_error() -> None:
+    """A required job that cannot fail the run is no check (KAN-319)."""
+    for wf in ("ci.yml", "security.yml", "red-test.yml"):
+        doc = yaml.safe_load((ROOT / ".github" / "workflows" / wf).read_text(encoding="utf-8"))
+        for job in doc["jobs"].values():
+            if job["name"] != "Nightly report":  # every other job is in REQUIRED_CHECKS (tested above)
+                assert "continue-on-error" not in job, (wf, job["name"])
+                assert not any("continue-on-error" in step for step in job.get("steps", [])), (wf, job["name"])

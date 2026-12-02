@@ -21,11 +21,11 @@ def _runs_root() -> Path:
     return runs_dir().resolve()
 
 
-def _load_state_from_path(path: Path) -> AgentState:
+def load_state_from_path(path: Path) -> AgentState:
     return AgentState.model_validate_json(path.read_text(encoding="utf-8"))
 
 
-def _latest_step_dir(run_dir: Path) -> Path | None:
+def latest_step_dir(run_dir: Path) -> Path | None:
     candidates: list[tuple[int, Path]] = []
     for child in run_dir.iterdir():
         if not child.is_dir():
@@ -65,7 +65,7 @@ def summarize_run_usage(run_id: str) -> UsageAggregate:
         for path in run_dir.glob("step_*/*_usage.json"):
             if _usage_from_path(path) is None:
                 aggregate.unreadable_usage_files += 1
-    step_dir = _latest_step_dir(run_dir) if run_dir.exists() else None
+    step_dir = latest_step_dir(run_dir) if run_dir.exists() else None
     if step_dir is not None:
         step_index = int(step_dir.name.split("_", 1)[1])
         if step_index <= latest_logged_step_index:
@@ -77,7 +77,7 @@ def summarize_run_usage(run_id: str) -> UsageAggregate:
     return aggregate
 
 
-def _done_fields(state: AgentState) -> dict[str, Any]:
+def done_fields(state: AgentState) -> dict[str, Any]:
     """The run's outcome label and whether its "done" was checked (KAN-237), as the observer shows them.
     Imported here: the front door pulls in the live stream and loops, which must not load at import time."""
     from operon.api.frontdoor import done_checked, outcome_label
@@ -97,7 +97,7 @@ def usage_dashboard(limit: int = 50) -> dict[str, Any]:
         if not state_path.exists():
             continue
         try:
-            state = _load_state_from_path(state_path)
+            state = load_state_from_path(state_path)
         except Exception:
             continue
         usage = summarize_run_usage(state.run_id)
@@ -107,7 +107,7 @@ def usage_dashboard(limit: int = 50) -> dict[str, Any]:
                 "run_id": state.run_id,
                 "intent": state.intent,
                 "status": state.status.value,
-                **_done_fields(state),
+                **done_fields(state),
                 "step_count": state.step_count,
                 "updated_at": state_path.stat().st_mtime,
                 "usage": usage.model_dump(mode="json"),

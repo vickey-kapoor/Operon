@@ -496,7 +496,7 @@ def _final_message(steps: list[dict[str, Any]], record) -> str | None:
 
 def _usage_cost(run_id: str) -> float | None:
     try:
-        from operon.api.observer import summarize_run_usage
+        from operon.api.run_usage import summarize_run_usage
 
         return round(summarize_run_usage(run_id).estimated_cost_usd, 4)
     except Exception:  # noqa: BLE001 - a report without cost beats no report

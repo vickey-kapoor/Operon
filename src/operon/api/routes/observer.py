@@ -17,8 +17,8 @@ from operon.api.observer import (
     list_runs,
     load_run_snapshot,
     reconcile_orphaned_browser_run,
-    usage_dashboard,
 )
+from operon.api.run_usage import usage_dashboard
 from operon.api.runtime import loops as _loops
 from operon.models.common import RunStatus
 

@@ -1896,3 +1896,24 @@ def test_kan_301_an_action_that_never_reached_the_vm_is_no_input(tmp_path, actio
                                post_action_wait_s=0)
     result, did_input = asyncio.run(executor._execute_one(action))
     assert not result.success and did_input is False and "unreachable" in result.detail
+
+
+def test_kan_301_the_stop_check_between_pieces_never_sees_a_secrets_value(tmp_path, monkeypatch):
+    # The check gets the model's action (with the placeholder), never the text with the value filled in.
+    secret = "Zq9-hidden-value"
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    executor = _secret_executor(tmp_path, monkeypatch, secret, handler)
+
+    async def check(child):
+        seen.append(child.text)
+        return None
+
+    executor.batch_child_check = check
+    text = "x" * 3000 + "{{secret:pw}}" + "y" * 3000
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.TYPE, text=text)))
+    assert result.success and seen
+    assert all(t == text and secret not in t for t in seen)

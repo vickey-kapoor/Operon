@@ -377,7 +377,11 @@ class OSWorldExecutor:
     async def _shell(self, argv: list[str]) -> dict[str, Any]:
         response = await self._http().post("/execute", json={"command": argv, "shell": False})
         response.raise_for_status()
-        return response.json()
+        reply = response.json()
+        if not isinstance(reply, dict):
+            # Valid JSON but not OSWorld's object: the command ran, the answer is unreadable.
+            raise ValueError(f"OSWorld VM answered with a JSON {type(reply).__name__}, not an object")
+        return reply
 
     async def capture(self) -> CaptureFrame:
         frame, png = await self._grab()
@@ -487,6 +491,7 @@ class OSWorldExecutor:
                         batch_failed_index=index), any_input
             return ExecutedAction(action=action, success=True, detail=f"Executed batch: {', '.join(detail)}"), any_input
         t = action.action_type
+        masks = _mask_forms(())  # replaced once the text is resolved, so every error below is masked
         try:
             if t in (ActionType.STOP, ActionType.WAIT_FOR_USER):
                 return ExecutedAction(action=action, success=True, detail=f"{t.value}: nothing to do"), False
@@ -590,7 +595,7 @@ class OSWorldExecutor:
                     typed += len(pieces[index])
             return ExecutedAction(action=action, success=True, detail=f"Executed {t.value}{holding_phrase(action.modifiers)} on the OSWorld VM"), True
         except httpx.HTTPError as exc:
-            return _failed(action, f"OSWorld VM unreachable: {exc}"), False
+            return _failed(action, redact(f"OSWorld VM unreachable: {exc}", masks)), False
 
     async def _blank_target(self, action: AgentAction) -> ExecutedAction | None:
         """Visual servo (an invariant: every click goes through it): refuse a click whose

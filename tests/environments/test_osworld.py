@@ -1788,6 +1788,7 @@ def test_kan_301_the_executor_cuts_at_the_secrets_real_position(tmp_path, monkey
     httpx.DecodingError("bad gzip"),
     "status500",
     "not_json",
+    "json_list",
 ])
 def test_kan_301_a_type_whose_first_command_may_have_reached_the_vm_counts_as_input(tmp_path, monkeypatch, error):
     secret = "Zq9-hidden-value"
@@ -1797,6 +1798,8 @@ def test_kan_301_a_type_whose_first_command_may_have_reached_the_vm_counts_as_in
             return httpx.Response(500, json={"error": request.content.decode()})
         if error == "not_json":
             return httpx.Response(200, content=b"<html>" + request.content + b"</html>")
+        if error == "json_list":
+            return httpx.Response(200, json=["ok"])
         raise error
 
     executor = _secret_executor(tmp_path, monkeypatch, secret, handler)
@@ -1825,3 +1828,17 @@ def test_kan_301_a_long_type_can_never_hold_keys_across_its_commands():
     # across separate processes (it would stay down if one command were killed, KAN-292).
     with pytest.raises(ValueError, match="modifiers are only valid"):
         AgentAction(action_type=ActionType.TYPE, text=LONG_CHINESE, x=1, y=2, modifiers=["shift"])
+
+
+def test_kan_301_a_no_input_error_is_masked_too(tmp_path, monkeypatch):
+    # The outer handler (nothing ran) masks a secret like every other path, should an error ever name it.
+    secret = "Zq9-hidden-value"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"refused while sending {secret}")
+
+    executor = _secret_executor(tmp_path, monkeypatch, secret, handler)
+    result, did_input = asyncio.run(executor._execute_one(
+        AgentAction(action_type=ActionType.TYPE, text="{{secret:pw}}", x=3, y=4)))
+    assert not result.success and did_input is False and "unreachable" in result.detail
+    assert secret not in result.detail and "hidden-value" not in result.detail

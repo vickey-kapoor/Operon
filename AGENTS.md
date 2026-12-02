@@ -270,8 +270,8 @@ Fable 5.2) in a fresh session that is not the coordinator and did not write or v
 change a paid run, change the merge check, or change a Claude Code config file (every workflow and action file,
 `evals/**` and `scripts/**` apart from a few offline files, price tables, model defaults and ids, model clients,
 settings, the Terraform in `infra/**`; the exact list is in `CLAUDE.md`) is labelled `needs-vickey` and waits for the
-owner's "merge" for that PR (other GitHub settings files, the rules files, edits to the four offline eval modules and
-`scripts/red_test_check.py`, and safe skill files are `risky`); the gate does the merging and agents never merge by
+owner's "merge" for that PR (other GitHub settings files, the rules files, edits to the free eval modules and report helpers,
+`scripts/red_test_check.py`, Markdown files under `evals/`, `infra/` and `scripts/`, and safe skill files are `risky`); the gate does the merging and agents never merge by
 hand except as `CLAUDE.md` allows; never enable GitHub's own auto-merge; and no paid run starts without the owner's
 explicit OK for that run and its cost.
 

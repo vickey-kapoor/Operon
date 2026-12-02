@@ -19,7 +19,7 @@ Last updated: 2026-12-01. Contains no secrets: keys live in GitHub secrets (the 
   coordinator or the author; PRs labelled `needs-vickey` (every workflow and action file, evals and scripts other than
   the free offline ones, the gate and its tests, price tables, model defaults and ids, model clients, settings, the
   Terraform in `infra/**`; exact list in `CLAUDE.md`) wait for Vickey's "merge" for that PR; the rules files, safe skill
-  files and edits to the four offline eval modules and `scripts/red_test_check.py` are only `risky`. The gate does the
+  files, edits to the free eval modules and report helpers, `scripts/red_test_check.py` and Markdown files under `evals/`, `infra/` and `scripts/` are only `risky`. The gate does the
   merging; agents never merge by hand except as `CLAUDE.md` allows. Approval is per PR and per run: an earlier "merge",
   a "yes" to another question, green checks, a clean Codex review or a reviewer PASS do not count. Never enable GitHub's
   own auto-merge (it is off repo-wide).

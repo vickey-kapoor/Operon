@@ -79,7 +79,23 @@ assert not any("secrets." in REAL_WF[n] or "environment:" in REAL_WF[n] for n in
         ([CF(".windsurfrules")], False, "risky"),
         ([CF("docs/claude-notes.md")], False, "low-risk"),
         ([CF("src/operon/core/paths.py")], False, "risky"),
-        ([CF("src/operon/api/observer.py")], False, "needs-vickey"),
+        ([CF("src/operon/api/observer.py")], False, "risky"),  # KAN-319: the cost code moved to run_usage.py
+        ([CF("src/operon/api/run_usage.py")], False, "needs-vickey"),
+        ([CF("src/operon/api/run_usage/__init__.py", "added")], False, "needs-vickey"),  # package shadows run_usage.py
+        ([CF("evals/replay.py")], False, "risky"),
+        ([CF("evals/failure_cause.py")], False, "risky"),
+        ([CF("evals/replay.py", "added")], False, "needs-vickey"),
+        ([CF("evals/failure_cause.py", "removed")], False, "needs-vickey"),
+        ([CF("evals/live_smoke.py")], False, "risky"),
+        ([CF("evals/CLAUDE.md")], False, "risky"),
+        ([CF("infra/gcp/README.md")], False, "risky"),
+        ([CF("scripts/bench-runners/notes.md")], False, "risky"),
+        ([CF("scripts/bench-runners/NOTES.MD", "added")], False, "risky"),
+        ([CF("evals/old.md", "removed")], False, "risky"),
+        ([CF("evals/y.md", "renamed", "evals/x.md")], False, "risky"),
+        ([CF("evals/x.py", "renamed", "evals/x.md")], False, "needs-vickey"),
+        ([CF("evals/x.md", "renamed", "evals/x.py")], False, "needs-vickey"),
+        ([CF("evals/x.md", "renamed", "evals/live_bench.py")], False, "needs-vickey"),
         ([CF("src/operon/api/dependencies.py")], False, "risky"),
         ([CF("src/operon/store/checkpoints.py")], False, "risky"),
         ([CF("docs/a.md", "renamed", "src/operon/core/paths.py")], False, "risky"),
@@ -150,7 +166,8 @@ assert not any("secrets." in REAL_WF[n] or "environment:" in REAL_WF[n] for n in
         ([CF("src/operon/agent/policy/trust_gate.py")], False, "risky"),
         ([CF("src/operon/core/urls.py")], False, "risky"),
         ([CF("CLAUDE.md")], False, "risky"),
-        ([CF("evals/live_smoke.py")], False, "needs-vickey"),
+        ([CF("evals/live_smoke.py")], False, "risky"),  # an old runner no paid workflow runs (KAN-319)
+        ([CF("evals/live_bench.py")], False, "needs-vickey"),
         ([CF("tests/test_old.py", "removed")], False, "risky"),
         ([CF("docs/x.md", "renamed", "tests/test_old.py")], False, "risky"),
         ([CF("src/operon/agent/actions/zoom.py", "renamed", "src/operon/executor/x.py")], False, "risky"),
@@ -158,7 +175,7 @@ assert not any("secrets." in REAL_WF[n] or "environment:" in REAL_WF[n] for n in
         ([CF("src/operon/agent/actions/selector.py")], True, "risky"),
         ([CF("scripts/x.py")], True, "needs-vickey"),
         ([CF("evals/recordings/x.json")], False, "risky"),  # not needs-vickey, but outside the low-risk kinds
-        ([CF("evals/recordings/README.md")], False, "needs-vickey"),
+        ([CF("evals/recordings/README.md")], False, "risky"),  # docs (KAN-319)
         ([CF("src/operon/api/runtime_config.py")], False, "needs-vickey"),
         ([CF("src/operon/agent/backends/model_adapter/models.yaml")], False, "needs-vickey"),
         ([CF("src/operon/api/runtime/services.py")], False, "needs-vickey"),
@@ -482,8 +499,8 @@ def test_every_paid_run_pattern_matches_a_real_file(pattern: str) -> None:
     [
         "src/operon/agent/backends/model_adapter/transports/openai_compat.py",
         "src/operon/agent/backends/model_adapter/transports/new_transport.py",
-        "src/operon/api/observer.py",
-        "src/operon/api/observer/__init__.py",
+        "src/operon/api/run_usage.py",
+        "src/operon/api/run_usage/__init__.py",
         "src/operon/models/usage/__init__.py",
         "src/operon/core/settings/__init__.py",
         "src/operon/api/runtime_config/__init__.py",
@@ -507,7 +524,6 @@ def test_kan_230_paths_are_paid_run(path: str) -> None:
         "infra/gcp/startup.sh",
         "infra/gcp/bootstrap/main.tf",
         "infra/gcp/.terraform.lock.hcl",
-        "infra/gcp/README.md",
         "Infra/GCP/main.tf",
         "infra/aws/new.tf",
         "infra",
@@ -654,8 +670,8 @@ def test_rules_files_are_risky_not_needs_vickey(path: str) -> None:
     assert gate.classify([CF(path)], is_fork=False)[0] == "risky"
 
 
-def test_evals_claude_md_still_waits_because_evals_does() -> None:
-    assert gate.classify([CF("evals/CLAUDE.md")], is_fork=False)[0] == "needs-vickey"
+def test_evals_claude_md_is_risky_as_docs_and_a_rules_file() -> None:
+    assert gate.classify([CF("evals/CLAUDE.md")], is_fork=False)[0] == "risky"
 
 
 @pytest.mark.parametrize(
@@ -1630,14 +1646,11 @@ def test_an_edit_to_a_free_eval_or_script_is_risky(path: str) -> None:
         "evals/live_tasks.py",
         "evals/hard_tasks.py",
         "evals/live_bench.py",
-        "evals/live_smoke.py",
         "evals/osworld.py",
         "evals/grounding.py",
         "evals/bench_batch.py",
         "evals/judge_check.py",
         "evals/dashboard.py",
-        "evals/live_view_check.py",
-        "evals/CLAUDE.md",
         "evals/desktop_probe.ps1",
         "evals/leaderboard/x.json",
         "evals/seasons/x.py",
@@ -1815,7 +1828,7 @@ _DOTTED = re.compile(r"\bevals((?:\.\w+)+)")  # evals.harness, python -m evals.h
 _PATH = re.compile(r"\bevals[/\\]+((?:\w+[/\\]+)*\w+)\.py\b")  # evals/harness.py, evals\harness.py
 _DASH_M = re.compile(r"-m[\s'\",]+evals(?![\w./\\])")  # python -m evals runs evals/__main__.py
 _GATE_PATH = "scripts/pr_gate.py"
-_GATE_PATH_LISTS = ("EVALS_FREE", "SCRIPTS_FREE")  # the gate's own lists of free paths, which name eval files
+_GATE_PATH_LISTS = ("EVALS_FREE", "EVALS_REPORT_HELPERS", "SCRIPTS_FREE")  # the gate's own lists of free paths, which name eval files
 
 
 def _prefixes(dotted: str) -> set[str]:
@@ -1825,6 +1838,14 @@ def _prefixes(dotted: str) -> set[str]:
 
 def _free_modules() -> set[str]:
     return {Path(p).with_suffix("").as_posix().replace("/", ".") for p in gate.EVALS_FREE}
+
+
+# Eval modules no entry point reaches that still wait for Vickey: judge_check calls the paid judge model, run by hand.
+_UNREACHED_BUT_WAITING = {"evals.judge_check"}
+
+
+def _helper_modules() -> set[str]:
+    return {Path(p).with_suffix("").as_posix().replace("/", ".") for p in gate.EVALS_REPORT_HELPERS}
 
 
 def _evals_modules() -> dict[str, Path]:
@@ -1928,10 +1949,10 @@ def _paid_eval_closure(extra: dict[str, str] | None = None) -> set[str]:
     """The eval modules a paid entry point can reach by import or by running them.
 
     A drift check, not a security check: see the EVALS_FREE comment in scripts/pr_gate.py.
-    Seeds: each eval module outside EVALS_FREE and what the scanned files name. ``extra`` adds synthetic sources.
+    Seeds: only what the scanned entry-point files name (KAN-319). ``extra`` adds synthetic sources.
     """
     mods = _evals_modules()
-    stack = [m for m in mods if m not in _free_modules()]
+    stack: list[str] = []
     for src in _entry_point_sources():
         stack += _refs(src.relative_to(ROOT).as_posix(), _source_text(src))
     for rel, text in (extra or {}).items():
@@ -2001,7 +2022,7 @@ def test_the_gate_file_is_read_without_its_path_lists() -> None:
     # nothing else in the gate names an eval module
     assert _refs(_GATE_PATH, _without_gate_path_lists(gate_text)) == set()
     # the free-path lists name exactly the free modules
-    assert _refs(_GATE_PATH, gate_text) == {"evals"} | _free_modules()
+    assert _refs(_GATE_PATH, gate_text) == {"evals"} | _free_modules() | _helper_modules()
     cut = _without_gate_path_lists(gate_text + "\nimportlib.import_module('evals.harness')\n")
     assert _refs(_GATE_PATH, cut) == {"evals", "evals.harness"}
     with pytest.raises(AssertionError):
@@ -2031,7 +2052,10 @@ def test_no_free_eval_module_is_imported_by_a_paid_entry_point() -> None:
     free = _free_modules()
     assert free
     reached = sorted(free & closure)
-    assert set(_evals_modules()) - closure == free, f"free modules reached by a paid entry point: {reached}"
+    unreached = set(_evals_modules()) - closure
+    # equality: a newly unreached module shows up here too, and the free list must name it (or it is reached)
+    expected = free | _UNREACHED_BUT_WAITING
+    assert unreached == expected, f"reached free modules: {reached}; unreached, not free: {sorted(unreached - expected)}"
 
 
 def test_the_free_script_is_not_run_by_a_paid_entry_point() -> None:
@@ -2049,7 +2073,7 @@ def test_no_paid_entry_point_runs_pytest() -> None:
     """
     free = {ROOT / p for p in gate.SCRIPTS_FREE}
     sources = [p for p in _entry_point_sources() if not any(part.endswith(".egg-info") for part in p.parts)]
-    sources += [p for m, p in _evals_modules().items() if m not in _free_modules()]
+    sources += [p for m, p in _evals_modules().items() if m not in _free_modules() | _helper_modules()]
     for src in sources:
         if src not in free and src != ROOT / _GATE_PATH:
             assert "pytest" not in src.read_text(encoding="utf-8", errors="replace"), src.relative_to(ROOT)
@@ -2059,7 +2083,6 @@ def test_no_paid_entry_point_runs_pytest() -> None:
     "path",
     [
         "evals/__init__.py",
-        "evals/failure_cause.py",
         "evals/run_video.py",
         "evals/app_tasks.py",
         "evals/hybrid_state.py",
@@ -2112,3 +2135,41 @@ def test_the_skill_fence_check_is_linear() -> None:
     assert gate.skill_file_is_safe(SKILL_TEXT + "\n" + big + "\n", PIPELINE_SKILL)
     assert not gate.skill_file_is_safe(SKILL_TEXT + "\n" + big + "!\n", PIPELINE_SKILL)
     assert time.perf_counter() - start < 1.0
+
+
+def test_no_entry_point_runs_an_eval_report_helper_directly() -> None:
+    """The helpers are risky edits because paid eval modules only read reports with them (KAN-319): drift check."""
+    sources = [p for p in _entry_point_sources() if not any(part.endswith(".egg-info") for part in p.parts)]
+    for src in sources:
+        refs = _refs(src.relative_to(ROOT).as_posix(), _source_text(src))
+        assert not refs & _helper_modules(), src.relative_to(ROOT)
+
+
+def test_an_eval_report_helper_imports_no_eval_module_but_another_helper() -> None:
+    helpers = _helper_modules()
+    assert helpers
+    for rel in gate.EVALS_REPORT_HELPERS:
+        refs = _refs(rel, (ROOT / rel).read_text(encoding="utf-8"), "evals")
+        assert refs - helpers - {"evals"} == set(), (rel, sorted(refs - helpers))
+
+
+def test_every_eval_report_helper_is_a_real_file_under_a_paid_pattern() -> None:
+    for path in gate.EVALS_REPORT_HELPERS:
+        assert (ROOT / path).is_file(), path
+        assert gate.is_paid_run_path(path)
+        assert path not in gate.EVALS_FREE
+
+
+def test_the_closure_seeds_only_from_entry_points() -> None:
+    assert _paid_eval_closure() == set(_evals_modules()) - _free_modules() - _UNREACHED_BUT_WAITING
+    assert "evals.live_bench" in _paid_eval_closure({"scripts/x.sh": "python -m evals.live_bench"})
+
+
+def test_a_docs_rename_waits_when_either_name_is_not_docs() -> None:
+    for files in (
+        [CF("evals/x.py", "renamed", "evals/x.md")],
+        [CF("evals/x.md", "renamed", "evals/x.py")],
+        [CF("infra/a.md", "renamed", "infra/main.tf")],
+        [CF("scripts/a.md", "renamed", "scripts/pr_gate.py")],
+    ):
+        assert gate.classify(files, False)[0] == "needs-vickey", files

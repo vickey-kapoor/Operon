@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
 Turns a fresh Azure Windows VM into the self-hosted runner for the live desktop
-benchmark (the workflow was removed in KAN-287; now only for running evals.live_desktop_bench by hand).
+benchmark (the workflow was removed in KAN-287; now only for running the live desktop benchmark by hand).
 
 .DESCRIPTION
 Run once, in an elevated PowerShell, while signed in over RDP as the VM's admin

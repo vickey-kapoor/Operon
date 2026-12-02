@@ -484,17 +484,27 @@ SHIFT_CLICK_TURNS = [
 ]
 
 
-def test_a_shift_click_that_becomes_a_plain_click_fails(tmp_path):
-    """KAN-313: the keys held during a click are compared, so losing them is caught."""
+def test_a_shift_click_that_becomes_a_plain_click_fails(tmp_path, monkeypatch):
+    """KAN-313: the keys held during a click are compared, so code that drops them is caught."""
     recording = real_run(tmp_path, SHIFT_CLICK_TURNS)
     clicks = [s for s in recording["steps"] if s["action"]["action_type"] == "click"]
-    assert len(clicks) == 1 and clicks[0]["action"]["modifiers"] == ["Shift"]
+    assert len(clicks) == 1
     assert asyncio.run(rp.replay(json.loads(json.dumps(recording)))).ok
 
-    del clicks[0]["action"]["modifiers"]  # what the code "used to" do: a plain click
+    from operon.agent.actions import translation
+
+    real_normalize = translation.normalize_computer_use_function_call
+
+    def plain_clicks(*args, **kwargs):  # a regression: the held key is lost, the click runs plain
+        payload = real_normalize(*args, **kwargs)
+        payload.pop("modifiers", None)
+        return payload
+
+    monkeypatch.setattr(translation, "normalize_computer_use_function_call", plain_clicks)
     result = asyncio.run(rp.replay(recording))
     assert not result.ok
-    assert f"step {clicks[0]['step']}" in result.message and "modifiers=['Shift']" in result.message
+    assert f"step {clicks[0]['step']}" in result.message
+    assert result.message.index("modifiers=['Shift']") < result.message.index("this code now does")
 
 
 def test_a_change_the_description_does_not_show_names_the_field():
@@ -505,11 +515,30 @@ def test_a_change_the_description_does_not_show_names_the_field():
     assert not result.ok and "(differs in press_enter)" in result.message
 
 
+def _uncovered_action_fields(fields: set[str]) -> set[str]:
+    """Action fields the replay neither compares nor names as left out on purpose."""
+    return fields - set(rp._ACTION_FIELDS) - rp._ACTION_FIELDS_NOT_COMPARED
+
+
 def test_every_action_field_is_compared_or_named_as_not_compared():
     """A new AgentAction field must be compared by the replay, or left out on purpose."""
     from operon.models.policy import AgentAction
 
     fields = set(AgentAction.model_fields)
-    compared = set(rp._ACTION_FIELDS)
-    assert not compared & rp._ACTION_FIELDS_NOT_COMPARED
-    assert fields == compared | rp._ACTION_FIELDS_NOT_COMPARED
+    assert not set(rp._ACTION_FIELDS) & rp._ACTION_FIELDS_NOT_COMPARED
+    assert _uncovered_action_fields(fields) == set()
+    assert (set(rp._ACTION_FIELDS) | rp._ACTION_FIELDS_NOT_COMPARED) <= fields  # no stale names
+
+
+def test_the_field_check_catches_a_new_field():
+    """The check above fails for a field nobody listed (here, a made-up one)."""
+    assert _uncovered_action_fields({"action_type", "modifiers", "new_field"}) == {"new_field"}
+
+
+def test_a_hidden_change_inside_a_batch_names_the_child_field():
+    want = {"action_type": "batch", "actions": [{"action_type": "click", "x": 1, "y": 2},
+                                                 {"action_type": "type", "text": "hi", "press_enter": True}]}
+    got = {"action_type": "batch", "actions": [{"action_type": "click", "x": 1, "y": 2},
+                                                {"action_type": "type", "text": "hi"}]}
+    result = rp.compare("t", [want], [got])
+    assert not result.ok and "(differs in actions[2].press_enter)" in result.message

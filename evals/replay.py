@@ -409,11 +409,29 @@ def _describe(action: dict | None) -> str:
     return " ".join(parts)
 
 
+def _field_changes(want: dict, got: dict, prefix: str = "") -> list[str]:
+    """The fields that differ, a batch child's by position (``actions[2].press_enter``)."""
+    names = []
+    for key in sorted(want.keys() | got.keys()):
+        a, b = want.get(key), got.get(key)
+        if a == b:
+            continue
+        if key == "actions" and isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
+            for i, (x, y) in enumerate(zip(a, b), 1):
+                if isinstance(x, dict) and isinstance(y, dict):
+                    names += _field_changes(x, y, f"{prefix}actions[{i}].")
+                elif x != y:
+                    names.append(f"{prefix}actions[{i}]")
+        else:
+            names.append(prefix + key)
+    return names
+
+
 def _differing_fields(want: dict | None, got: dict | None) -> str:
     """`` (differs in press_enter)`` when the two descriptions read the same, else ""."""
     if want is None or got is None or _describe(want) != _describe(got):
         return ""
-    names = sorted(k for k in want.keys() | got.keys() if want.get(k) != got.get(k))
+    names = _field_changes(want, got)
     return f" (differs in {', '.join(names)})" if names else ""
 
 

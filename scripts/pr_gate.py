@@ -270,6 +270,31 @@ class ChangedFile:
     previous_filename: str | None = None
 
 
+# The Vercel project's Root Directory is dashboard/ (CLAUDE.md: don't move it). Its commit status only says
+# something about a PR that changes a file there (KAN-320).
+VERCEL_CONTEXT = "Vercel"
+DASHBOARD_DIR = "dashboard/"
+
+
+# Root build files (a root package.json, .npmrc, lockfiles) are deliberately not counted here: none exists, and
+# tests/ci/test_pr_gate.py::test_the_dashboard_build_reads_nothing_outside_its_folder fails in the CI of any PR that adds
+# one, so such a PR cannot pass the gate without changing that test, which makes it needs-vickey.
+def touches_dashboard(files: Iterable[ChangedFile]) -> bool:
+    """Whether any changed file (or the old name of a renamed one) is ``dashboard`` itself, is under it, or is a
+    Vercel config file anywhere (``vercel.json``, ``.vercelignore``, a ``.vercel/`` folder), compared without case."""
+    for f in files:
+        for name in (f.filename, f.previous_filename):
+            if not name:
+                continue
+            low = name.replace("\\", "/").casefold()
+            parts = low.split("/")
+            in_dashboard = low == DASHBOARD_DIR.rstrip("/") or low.startswith(DASHBOARD_DIR)
+            vercel_config = parts[-1] in ("vercel.json", ".vercelignore") or ".vercel" in parts
+            if in_dashboard or vercel_config:
+                return True
+    return False
+
+
 def _matches(pattern: str, path: str) -> bool:
     pattern, path = pattern.casefold(), path.casefold()
     if pattern.endswith("/**"):
@@ -764,6 +789,7 @@ def merge_ready(
     *,
     risk: str,
     status: dict[str, Any] | None = None,
+    files: Iterable[ChangedFile] | None = None,
 ) -> tuple[bool, list[str]]:
     """Whether the gate may merge ``pr``. ``pr`` is a pulls API object; ``checks`` the head's check runs;
     ``status`` the head's combined status (the older status API, which check runs do not cover).
@@ -774,6 +800,10 @@ def merge_ready(
     "Real check:" line with a link in its description (``has_real_check``, KAN-298); when it is the only reason, the
     CLI prints ``no-real-check``. A "Who did what" line that still says pending or in progress (``has_pending_step``, KAN-300) is
     refused.
+
+    ``files`` are the PR's changed files. When they are given and none can change the Vercel dashboard
+    (``touches_dashboard``), the Vercel commit status is left out (KAN-320): Vercel builds every push, and on its free
+    plan's daily deploy limit it fails that status on PRs that change no dashboard file. Without ``files`` it counts.
     """
     why: list[str] = []
     head = (pr.get("head") or {}).get("sha") or ""
@@ -824,8 +854,21 @@ def merge_ready(
 
     if status is None:
         why.append("combined status not read")
-    elif status.get("statuses") and status.get("state") != "success":
-        why.append(f"combined status is {status.get('state')!r}")
+    elif status.get("statuses"):
+        statuses = status["statuses"]
+        skip_vercel = files is not None and not touches_dashboard(files)
+        shown_all = type(status.get("total_count")) is int and status["total_count"] <= len(statuses)
+        if not (skip_vercel and shown_all):
+            # Fail closed: without the file list, or when the list of statuses may be cut short, the
+            # combined state counts as before.
+            if status.get("state") != "success":
+                why.append(f"combined status is {status.get('state')!r}")
+        else:
+            for s in statuses:
+                if s.get("context") == VERCEL_CONTEXT:
+                    continue
+                if s.get("state") != "success":
+                    why.append(f"commit status {s.get('context')!r} is {s.get('state')!r}")
 
     state = _find_codex_state(comments)
     if state is None:
@@ -939,7 +982,8 @@ def main(argv: list[str] | None = None) -> int:
     pr = _load(a.pr)
     base_repo = ((pr.get("base") or {}).get("repo") or {}).get("full_name") or ""
     reader = head_file_reader(base_repo, (pr.get("head") or {}).get("sha") or "")
-    risk, _ = classify(_files(a.files), is_fork_pr(pr), reader)
+    files = _files(a.files)
+    risk, _ = classify(files, is_fork_pr(pr), reader)
     checks = _load(a.checks)
     ok, why = merge_ready(
         pr,
@@ -948,6 +992,7 @@ def main(argv: list[str] | None = None) -> int:
         a.ignore_check,
         risk=risk,
         status=_load(a.status),
+        files=files,
     )
     verdict = "ready" if ok else "no-real-check" if why == [REAL_CHECK_REASON] else "not-ready"
     _report(verdict, why, f"Merge gate for #{pr.get('number')}")

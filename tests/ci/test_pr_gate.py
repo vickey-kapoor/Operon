@@ -7,6 +7,7 @@ import base64
 import importlib.util
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -273,6 +274,7 @@ def _ready(**kw: Any) -> tuple[bool, list[str]]:
         kw.get("ignore", ()),
         risk=kw.get("risk", "low-risk"),
         status=kw.get("status", GOOD_STATUS),
+        **({"files": kw["files"]} if "files" in kw else {}),
     )
 
 
@@ -483,6 +485,235 @@ def test_cli_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     comments.write_text(json.dumps([_codex()]))
     gate.main([*args, "--comments", str(comments)])
     assert capsys.readouterr().out.strip() == "not-ready"
+
+
+# KAN-320: the real status PR 424 (no dashboard file) got on 2026-12-02 when Vercel's free plan hit its daily limit.
+RATE_LIMITED_VERCEL = {
+    "context": "Vercel",
+    "state": "failure",
+    "description": "Deployment rate limited \u2014 retry in 24 hours.",
+    "target_url": "https://vercel.com/vickey-kapoors-projects?upgradeToPro=build-rate-limit",
+}
+
+
+def _status(*statuses: dict[str, Any], total: int | None = None) -> dict[str, Any]:
+    states = {s["state"] for s in statuses}
+    state = "success" if states <= {"success"} else "pending" if "pending" in states else "failure"
+    return {"state": state, "statuses": list(statuses), "total_count": len(statuses) if total is None else total}
+
+
+NO_DASHBOARD = [gate.ChangedFile("src/operon/agent/loop.py"), gate.ChangedFile("docs/a.md")]
+
+
+def test_a_failed_vercel_status_does_not_block_a_pr_that_changes_no_dashboard_file() -> None:
+    assert _ready(status=_status(RATE_LIMITED_VERCEL), files=NO_DASHBOARD) == (True, ["all gates passed"])
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        gate.ChangedFile("dashboard/app.js"),
+        gate.ChangedFile("Dashboard/api/runs.js"),
+        gate.ChangedFile("docs/moved.md", "renamed", "dashboard/old.md"),
+        gate.ChangedFile("vercel.json", "added"),
+        gate.ChangedFile(".vercelignore", "added"),
+        gate.ChangedFile("x/.vercel/project.json", "added"),
+        gate.ChangedFile("dashboard", "added"),
+        gate.ChangedFile("docs/vercel.json", "added"),
+        gate.ChangedFile("x/.vercelignore", "added"),
+        gate.ChangedFile("dashboard\\app.js"),
+    ],
+    ids=[
+        "dashboard",
+        "dashboard-case",
+        "renamed-out-of-dashboard",
+        "root-vercel-json",
+        "vercelignore",
+        "dot-vercel",
+        "dashboard-itself",
+        "nested-vercel-json",
+        "nested-vercelignore",
+        "backslash-path",
+    ],
+)
+def test_a_failed_vercel_status_still_blocks_a_dashboard_pr(changed: Any) -> None:
+    ok, why = _ready(status=_status(RATE_LIMITED_VERCEL), files=[*NO_DASHBOARD, changed])
+    assert not ok
+    assert "combined status is 'failure'" in why
+
+
+def test_the_vercel_status_counts_when_the_file_list_is_not_given() -> None:
+    ok, why = _ready(status=_status(RATE_LIMITED_VERCEL))
+    assert not ok
+    assert "combined status is 'failure'" in why
+
+
+@pytest.mark.parametrize(
+    "status",
+    [_status(RATE_LIMITED_VERCEL, total=2), {"state": "failure", "statuses": [RATE_LIMITED_VERCEL]}],
+    ids=["total-count-larger-than-the-list", "no-total-count"],
+)
+def test_the_vercel_status_counts_when_the_status_list_may_be_cut_short(status: dict[str, Any]) -> None:
+    ok, why = _ready(status=status, files=NO_DASHBOARD)
+    assert not ok
+    assert "combined status is 'failure'" in why
+
+
+def test_a_total_count_smaller_than_the_list_still_skips_vercel() -> None:
+    """GitHub never sends it, but a list longer than its count is complete, so nothing is hidden."""
+    status = _status(RATE_LIMITED_VERCEL, {"context": "ci/other", "state": "success"}, total=1)
+    assert _ready(status=status, files=NO_DASHBOARD) == (True, ["all gates passed"])
+
+
+def test_an_empty_file_list_skips_vercel() -> None:
+    """A PR with no changed files cannot change the dashboard build."""
+    assert _ready(status=_status(RATE_LIMITED_VERCEL), files=[]) == (True, ["all gates passed"])
+
+
+@pytest.mark.parametrize("state", ["pending", "error"])
+def test_any_vercel_state_is_left_out_on_a_pr_that_changes_no_dashboard_file(state: str) -> None:
+    vercel = {**RATE_LIMITED_VERCEL, "state": state}
+    assert _ready(status=_status(vercel), files=NO_DASHBOARD) == (True, ["all gates passed"])
+
+
+@pytest.mark.parametrize("context", ["vercel", "Vercel \u2013 operon-evals", " Vercel", "Vercel Preview"])
+def test_a_status_that_only_looks_like_vercel_still_counts(context: str) -> None:
+    ok, why = _ready(status=_status({**RATE_LIMITED_VERCEL, "context": context}), files=NO_DASHBOARD)
+    assert not ok
+    assert why == [f"commit status {context!r} is 'failure'"]
+
+
+@pytest.mark.parametrize("total", ["1", True, 1.0, None])
+def test_a_total_count_that_is_not_a_whole_number_counts_vercel(total: Any) -> None:
+    status = {**_status(RATE_LIMITED_VERCEL), "total_count": total}
+    ok, why = _ready(status=status, files=NO_DASHBOARD)
+    assert not ok
+    assert "combined status is 'failure'" in why
+
+
+@pytest.mark.parametrize("state", ["failure", "pending", "error"])
+def test_other_statuses_still_count_on_a_pr_that_changes_no_dashboard_file(state: str) -> None:
+    other = {"context": "ci/other", "state": state}
+    ok, why = _ready(status=_status(RATE_LIMITED_VERCEL, other), files=NO_DASHBOARD)
+    assert not ok
+    assert why == [f"commit status 'ci/other' is {state!r}"]
+
+
+def test_cli_passes_the_file_list_so_vercel_is_skipped(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    paths = {n: tmp_path / f"{n}.json" for n in ("pr", "files", "checks", "comments", "status")}
+    paths["pr"].write_text(json.dumps(_pr()))
+    paths["checks"].write_text(json.dumps({"check_runs": GOOD_CHECKS}))
+    paths["comments"].write_text(json.dumps([_codex(), _marker()]))
+    paths["status"].write_text(json.dumps(_status(RATE_LIMITED_VERCEL)))
+    args = ["merge-ready"] + [x for n, f in paths.items() for x in (f"--{n}", str(f))]
+    for files, verdict in (([{"filename": "docs/a.md"}], "ready"), ([{"filename": "dashboard/app.js"}], "not-ready")):
+        paths["files"].write_text(json.dumps(files))
+        assert gate.main(args) == 0
+        assert capsys.readouterr().out.strip() == verdict
+
+
+# KAN-320 drift check: the gate skips the Vercel status when no file under dashboard/ changed. That is only right
+# while the Vercel build (Root Directory dashboard/) reads nothing outside that folder.
+# "./x", '../x', url(../x), (../x), src=../x
+_DASH_REF_RE = re.compile(r"""(?:["'`(]|url\(\s*|=)(\.{1,2}/[^"'`)\s>]*)""")
+_DASH_ESCAPES = (
+    (re.compile(r"""["'`]\.\.[/\\]?["'`]"""), "a bare '..' path segment"),
+    (re.compile(r"process\.cwd\s*\("), "process.cwd()"),
+    # Also flags a harmless "file:..." string in dashboard code; rename it rather than loosening this.
+    (re.compile(r"""["']file:"""), "a file: dependency"),
+    (re.compile(r"""["']link:"""), "a link: dependency"),
+)
+_DASH_SKIP_TEXT = (".md", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".woff", ".woff2")
+# A workspace or monorepo file at the repository root can change how Vercel installs and builds dashboard/.
+_ROOT_BUILD_FILES = (
+    "package.json",
+    "pnpm-workspace.yaml",
+    "lerna.json",
+    "turbo.json",
+    "nx.json",
+    ".npmrc",
+    ".nvmrc",
+    ".node-version",
+    ".tool-versions",
+    ".yarnrc.yml",
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "bun.lockb",
+)
+
+
+def _dashboard_build_leaks(root: Path, tracked: list[tuple[str, str]]) -> list[str]:
+    """What could let a change outside ``dashboard/`` change the Vercel build. ``tracked`` is ``(git mode, path)``
+    for every tracked file under ``dashboard/``. A symlink (120000) or submodule (160000) there, a workspace file at
+    the root, or any path in a dashboard file that leaves the folder counts. Absolute paths are not checked: they do
+    not point into the repository, so no PR file can change what they read. It is a drift check for honest
+    changes: a backslash path or one built from pieces at run time is not caught."""
+    dash = (root / "dashboard").resolve()
+    kinds = {"120000": "symlink", "160000": "submodule"}
+    leaks = [f"{rel}: {kinds[mode]}" for mode, rel in tracked if mode in kinds]
+    leaks += [f"{name} at the repository root" for name in _ROOT_BUILD_FILES if (root / name).exists()]
+    for mode, rel in tracked:
+        if mode in kinds or rel.lower().endswith(_DASH_SKIP_TEXT):
+            continue
+        path = root / rel
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for ref in _DASH_REF_RE.findall(text):
+            target = (path.parent / ref).resolve()
+            if target != dash and dash not in target.parents:
+                leaks.append(f"{rel}: {ref}")
+        leaks += [f"{rel}: {what}" for regex, what in _DASH_ESCAPES if regex.search(text)]
+    return leaks
+
+
+def test_the_dashboard_build_reads_nothing_outside_its_folder() -> None:
+    """Drift check for KAN-320 (see ``_dashboard_build_leaks``)."""
+    if not (ROOT / ".git").exists():
+        pytest.skip("needs a git checkout to list the tracked dashboard files")
+    listed = subprocess.run(
+        ["git", "ls-files", "-s", "-z", "dashboard"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.split("\0")
+    tracked = [(entry.split()[0], entry.split("\t", 1)[1]) for entry in listed if entry]
+    assert tracked, "no tracked files under dashboard/"
+    assert _dashboard_build_leaks(ROOT, tracked) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "expected"),
+    [
+        ("app.js", 'import x from "../../scripts/x.js";', "../../scripts/x.js"),
+        ("api/a.js", 'import { db } from "../../server/db.js";', "../../server/db.js"),
+        ("style.css", "body { background: url(../../logo.png); }", "../../logo.png"),
+        ("app.js", 'const p = path.join(__dirname, "..", "x");', "bare '..'"),
+        ("app.js", "const p = process.cwd();", "process.cwd()"),
+        ("package.json", '{"dependencies": {"x": "file:../x"}}', "file: dependency"),
+        ("page.tsx", 'import y from "../../y";', "../../y"),
+        ("index.html", "<script src=../../x.js></script>", "../../x.js"),
+        ("package-lock.json", '{"packages": {"x": {"resolved": "file:../x"}}}', "file: dependency"),
+    ],
+)
+def test_the_dashboard_check_spots_a_path_that_leaves_the_folder(
+    tmp_path: Path, name: str, content: str, expected: str
+) -> None:
+    (tmp_path / "dashboard" / "api").mkdir(parents=True)
+    (tmp_path / "dashboard" / "server").mkdir()
+    (tmp_path / "dashboard" / name).write_text(content)
+    leaks = _dashboard_build_leaks(tmp_path, [("100644", f"dashboard/{name}")])
+    assert any(expected in leak for leak in leaks), leaks
+
+
+def test_the_dashboard_check_passes_paths_inside_and_flags_links_and_root_workspaces(tmp_path: Path) -> None:
+    (tmp_path / "dashboard" / "api").mkdir(parents=True)
+    (tmp_path / "dashboard" / "api" / "a.js").write_text('import { db } from "../server/db.js"; fetch("/api/runs");')
+    assert _dashboard_build_leaks(tmp_path, [("100644", "dashboard/api/a.js")]) == []
+    links = [("120000", "dashboard/l"), ("160000", "dashboard/sub")]
+    assert _dashboard_build_leaks(tmp_path, links) == ["dashboard/l: symlink", "dashboard/sub: submodule"]
+    (tmp_path / "package.json").write_text("{}")
+    (tmp_path / ".npmrc").write_text("")
+    assert _dashboard_build_leaks(tmp_path, []) == [
+        "package.json at the repository root",
+        ".npmrc at the repository root",
+    ]
 
 
 def _tracked_paths() -> list[str]:

@@ -60,6 +60,8 @@ RISKY_PATTERNS: tuple[str, ...] = (
     "src/operon/agent/hitl.py",  # human-in-the-loop notifier
     "src/operon/core/paths.py",  # where every artifact directory resolves
     "src/operon/api/observer.py",
+    "src/operon/api/run_outcome.py",  # the done/outcome label the observer and usage dashboard show; risky like observer.py
+    "src/operon/api/run_usage.py",  # run cost totals, split out of observer.py (KAN-319)
     "src/operon/api/dependencies.py",
     "src/operon/store/checkpoints.py",
     "src/operon/agent/perception/**",  # vision-only: what the model sees
@@ -128,7 +130,7 @@ DASHBOARD_STATIC: tuple[str, ...] = ("dashboard/app.js", "dashboard/readme.md")
 # use (infra/, KAN-279), or change the merge check itself is never merged by the gate; it waits for Vickey
 # ("needs-vickey"). Shrunk on 2026-11-30 (Vickey: "Yes" to shrinking the list): script and skill changes that cannot
 # start or fund a paid run now merge after a Fable 5.2 PASS like any risky PR. Every workflow and action file still
-# waits: a text check of workflow YAML kept missing tricks, so none is approved by scanning its text. PAID_RUN_PATTERNS
+# waits, except an edit to a WORKFLOWS_FREE file: a text check of workflow YAML kept missing tricks, so none is approved by scanning its text. PAID_RUN_PATTERNS
 # is the broad list; the exceptions below it (EVALS_FREE, SCRIPTS_FREE, safe skill files) turn a modified file back into
 # a plain risky one. Everything else, and every added, removed or renamed file in these paths (except safe skill files),
 # waits (fail closed). A rename counts under both names. Same pattern syntax as RISKY_PATTERNS; every entry must match a
@@ -158,7 +160,7 @@ PAID_RUN_PATTERNS: tuple[str, ...] = (
     "src/operon/clients/**",  # model ids
     # KAN-230: cost code in the model connections (what is sent and counted on every paid call).
     "src/operon/agent/backends/model_adapter/transports/**",
-    "src/operon/api/observer.py",
+    "src/operon/api/run_usage.py",  # run cost totals, split out of observer.py by KAN-319
     # KAN-279: cloud infrastructure (Terraform, VM startup script). Merging creates nothing (only a terraform apply
     # does), but this code decides what the paid machines cost and what they may reach, so Vickey sees every change.
     "infra/**",
@@ -172,22 +174,48 @@ _AGENT_WORD_RE = re.compile(r"\w+")
 # them as line breaks that this check does not see.
 _AGENT_ODD_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 
-# Offline eval modules and helper scripts that cannot start or fund a paid run: an edit is risky, not needs-vickey.
-# tests/ci/test_pr_gate.py computes the import closure of every eval file outside this list and of what the non-offline
-# workflows, .github/actions, scripts/, evals/*.ps1, docker/, infra/ and src/ name (the files scanned are listed in that
-# test), and fails if a member is in it. This catches honest drift: a paid entry point that starts importing or running
-# a free module. It is not a security check. Paid jobs already run src/ and docker/ code, which merges without
+# Offline eval modules, old own-suite runners and helper scripts that cannot start or fund a paid run: an edit is risky,
+# not needs-vickey. tests/ci/test_pr_gate.py computes the import closure of what the non-offline workflows,
+# .github/actions, scripts/, evals/*.ps1, docker/, infra/ and src/ name (the files scanned are listed in that test),
+# following imports (lazy ones too), and requires that the eval modules it does not reach are exactly this list. This
+# catches honest drift: a paid entry point that starts importing or running a free module, or a new module no paid
+# entry point reaches. It is not a security check. Paid jobs already run src/ and docker/ code, which merges without
 # Vickey (infra/ waits for her since KAN-279), so a free module reached by a paid job adds no new power; what waits
 # for Vickey is what starts a paid run or sets its cost or model. Dynamic imports (import_module(f"evals.{x}")) and
 # tests/ are not scanned.
-# Every other path under evals/ (live_* runners, osworld, grounding, bench_batch, judge_check, dashboard, leaderboard/,
-# seasons, CLAUDE.md, *.ps1) and everything else under scripts/ waits.
+# KAN-319: offline modules, and the old own-suite runners no paid workflow runs (since KAN-184 paid runs are OSWorld and
+# grounding only); running one locally with a real key still needs Vickey's OK. Every other path under evals/
+# (live_bench, osworld, grounding, bench_batch, judge_check, live_desktop_bench (scripts/azure-desktop-runner runs it by
+# hand), dashboard, leaderboard/, seasons, *.ps1) and everything else under scripts/ waits, except the report helpers
+# and Markdown files below.
 EVALS_FREE: tuple[str, ...] = (
     "evals/__main__.py",
     "evals/harness.py",
     "evals/scenarios.py",
     "evals/scripted_recordings.py",
+    "evals/live_hybrid_bench.py",
+    "evals/live_smoke.py",
+    "evals/live_view_check.py",
 )
+# KAN-319: report readers that paid eval modules (live_bench, osworld) import, so they are not in EVALS_FREE. They set
+# no cost, model or start of a run: an edit is risky. Added, removed or renamed still waits. Drift tests check that no
+# entry point runs them and that they import no eval module besides each other.
+EVALS_REPORT_HELPERS: tuple[str, ...] = ("evals/failure_cause.py", "evals/replay.py")
+# KAN-319 (Vickey, 2026-12-02 decision card): these workflows run no paid job. Model keys live only in the paid-runs
+# environment, whose every job waits for Vickey's Approve in GitHub, so that Approve button is the stop for any paid run.
+# So an edit (modified, exact raw path, case-sensitive) to one of these is risky. Added, removed or renamed (either
+# name), every other workflow and all of .github/actions/** still wait. This is a list of file names, not a text scan
+# of YAML. tests/ci/test_pr_gate.py has drift checks that none of them names a paid-run environment or key.
+WORKFLOWS_FREE: tuple[str, ...] = (
+    ".github/workflows/ci.yml",
+    ".github/workflows/security.yml",
+    ".github/workflows/red-test.yml",
+    ".github/workflows/fork-pr-guard.yml",
+    ".github/workflows/dashboard-data.yml",
+)
+# KAN-319: a Markdown file under these folders cannot run; modified, added, removed or renamed (both names are checked),
+# it is risky. .github/ and .claude/ keep their own rules.
+DOCS_FREE_FOLDERS: tuple[str, ...] = ("evals/", "infra/", "scripts/")
 # The one script here is the red-test check: red-test.yml runs main's copy with a read-only token and no secrets.
 # A risky PR can weaken that required check for later PRs; agents can already skip it with the no-red-test label.
 SCRIPTS_FREE: tuple[str, ...] = ("scripts/red_test_check.py",)
@@ -212,6 +240,17 @@ REQUIRED_CHECKS: tuple[str, ...] = (
     "Desktop (Linux container)",
     "Tests fail without the fix",
     "Terraform (infra/gcp)",
+    "Workflow lint",  # KAN-319: actionlint and the WORKFLOWS_FREE drift tests
+    # KAN-319 (Vickey: every automated check is required): scripted evals and every Security workflow job.
+    "Scripted evals",
+    "Secrets (gitleaks)",
+    "Python dependencies (pip-audit)",
+    "Dashboard dependencies (npm audit)",
+    "Python code (bandit)",
+    "Workflows (zizmor)",
+    "CodeQL (python)",
+    "CodeQL (javascript-typescript)",
+    "CodeQL (actions)",
 )
 
 # KAN-229: while an open issue carries this label, the gate merges nothing and posts no would-merge notes.
@@ -239,7 +278,8 @@ DASHBOARD_DIR = "dashboard/"
 
 # Root build files (a root package.json, .npmrc, lockfiles) are deliberately not counted here: none exists, and
 # tests/ci/test_pr_gate.py::test_the_dashboard_build_reads_nothing_outside_its_folder fails in the CI of any PR that adds
-# one, so such a PR cannot pass the gate without changing that test, which makes it needs-vickey.
+# one, so such a PR cannot pass the gate without changing that test (needs-vickey) or the CI that runs it (an edit to
+# a free workflow: risky, so a Fable review reads it). This is a drift check, not a guard.
 def touches_dashboard(files: Iterable[ChangedFile]) -> bool:
     """Whether any changed file (or the old name of a renamed one) is ``dashboard`` itself, is under it, or is a
     Vercel config file anywhere (``vercel.json``, ``.vercelignore``, a ``.vercel/`` folder), compared without case."""
@@ -517,7 +557,7 @@ def is_paid_run_path(path: str) -> bool:
     for pattern in PAID_RUN_PATTERNS:
         if _matches(pattern, path):
             return True
-        # KAN-230: a package named like a listed module (observer/ next to observer.py) would shadow it.
+        # KAN-230: a package named like a listed module (run_usage/ next to run_usage.py) would shadow it.
         if pattern.endswith(".py") and "*" not in pattern and _matches(pattern[:-3] + "/**", path):
             return True
     return False
@@ -529,8 +569,13 @@ def _free_exception(name: str, status: str, renamed: bool, read_file: Callable[[
     Only an EDIT can be free for an evals module or a script (``status`` modified, the file not renamed).
     A skill file can also be added or removed, and renamed when both names are skill files; its text is read at head.
     """
+    folded = posixpath.normpath(name.replace("\\", "/")).casefold()
+    in_dot_folder = any(part.startswith(".") for part in folded.split("/"))  # nested .claude/, any dot folder
+    if folded.endswith(".md") and folded.startswith(DOCS_FREE_FOLDERS) and not in_dot_folder:
+        if not is_claude_gated(name.replace("\\", "/").casefold(), folded):
+            return "docs only"
     if status == "modified" and not renamed:
-        if name in EVALS_FREE or name in SCRIPTS_FREE:
+        if name in EVALS_FREE or name in SCRIPTS_FREE or name in EVALS_REPORT_HELPERS or name in WORKFLOWS_FREE:
             return "free offline module"
     if skill_path_parts(name) is not None:
         if status == "removed":
@@ -553,8 +598,8 @@ def classify(
     A PR with ``MAX_FILES`` or more files is needs-vickey: the files API may have cut its list short.
     ``read_file(path)`` returns a changed file's text at the head commit (or None); a plain agent definition
     (``.claude/agents/<name>.md``, not deleted) is risky only when it is read and ``agent_file_is_safe``, else needs-vickey.
-    The same holds for a skill file (``skill_file_is_safe``); an edit to an ``EVALS_FREE`` or ``SCRIPTS_FREE`` file is
-    risky without reading it. Workflow files are never read: they all wait.
+    The same holds for a skill file (``skill_file_is_safe``); an edit to an ``EVALS_FREE``, ``EVALS_REPORT_HELPERS``, ``SCRIPTS_FREE`` or ``WORKFLOWS_FREE`` file, or any Markdown file under evals/, infra/ or scripts/, is
+    risky without reading it. Workflow files are never read; they all wait except an edit to a ``WORKFLOWS_FREE`` file.
     """
     if len(files) >= MAX_FILES:
         return PAID, [f"{len(files)} changed files reaches the API limit: the list may be incomplete"]
@@ -569,8 +614,12 @@ def classify(
         for name, status in names:
             if is_plain_agent_path(name) and name.replace("\\", "/").casefold().endswith("/verifier.md"):
                 paid.append(f"needs Vickey's merge (the verifier's PASS is a merge marker): {name}")
-            if is_paid_run_path(name) and _free_exception(name, status, bool(f.previous_filename), read_file) is None:
-                paid.append(f"needs Vickey's merge (paid-run, merge-check or infrastructure file): {name}")
+            if is_paid_run_path(name):
+                why = _free_exception(name, status, bool(f.previous_filename), read_file)
+                if why is None:
+                    paid.append(f"needs Vickey's merge (paid-run, merge-check or infrastructure file): {name}")
+                elif why == "docs only":
+                    reasons.append(f"risky path (docs under evals/, infra/ or scripts/): {name}")
             if is_risky_path(name, status):
                 reasons.append(f"risky path: {name}" + (f" ({status})" if status != "modified" else ""))
         if is_plain_agent_path(f.filename) and f.status != "removed" and not is_paid_run_path(f.filename):

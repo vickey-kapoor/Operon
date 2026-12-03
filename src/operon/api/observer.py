@@ -3,24 +3,24 @@
 from __future__ import annotations
 
 import json
-import re
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from operon.agent.failure_cause import note_failure
+from operon.api.run_outcome import done_fields
+from operon.api.run_usage import (
+    latest_step_dir,
+    load_state_from_path,
+    summarize_run_usage,
+)
 from operon.core.paths import browser_artifacts_dir, desktop_artifacts_dir, runs_dir
 from operon.models.common import RunFailureCause, RunStatus, StopReason
 from operon.models.logs import ModelDebugArtifacts, PreStepFailureLog, StepLog
 from operon.models.state import AgentState
-from operon.models.usage import ModelUsage, UsageAggregate, step_missing_usage
 from operon.store.approval_audit import read_events
 from operon.store.replay import load_run_replay
-
-
-def _load_state_from_path(path: Path) -> AgentState:
-    return AgentState.model_validate_json(path.read_text(encoding="utf-8"))
 
 
 def runs_root() -> Path:
@@ -31,17 +31,6 @@ def runs_root() -> Path:
 def browser_artifacts_root() -> Path:
     """Return the root directory used for browser session recordings."""
     return browser_artifacts_dir().resolve()
-
-
-def _done_fields(state: AgentState) -> dict[str, Any]:
-    """The run's outcome in words and whether its "done" was checked, the same way ``operon run``
-    labels it (KAN-206, KAN-237): a succeeded run whose last saved verdict nobody checked reads
-    "Model says done", not a plain success."""
-    # Imported here: the front door pulls in the live stream and loops, which the observer
-    # helpers must not load at import time.
-    from operon.api.frontdoor import done_checked, outcome_label
-
-    return {"outcome": outcome_label(state), "done_checked": done_checked(state)}
 
 
 def list_runs(limit: int = 20) -> list[dict[str, Any]]:
@@ -56,7 +45,7 @@ def list_runs(limit: int = 20) -> list[dict[str, Any]]:
         if not state_path.exists():
             continue
         try:
-            state = _load_state_from_path(state_path)
+            state = load_state_from_path(state_path)
         except Exception:
             continue
         runs.append(
@@ -64,7 +53,7 @@ def list_runs(limit: int = 20) -> list[dict[str, Any]]:
                 "run_id": state.run_id,
                 "intent": state.intent,
                 "status": state.status.value,
-                **_done_fields(state),
+                **done_fields(state),
                 "step_count": state.step_count,
                 "stop_reason": state.stop_reason.value if state.stop_reason is not None else None,
                 "failure_cause": state.failure_cause.value if state.failure_cause is not None else None,
@@ -84,7 +73,7 @@ def load_run_snapshot(run_id: str) -> dict[str, Any]:
     if not state_path.exists():
         raise FileNotFoundError(f"Run state not found: {state_path}")
 
-    state = _load_state_from_path(state_path)
+    state = load_state_from_path(state_path)
     try:
         entries = load_run_replay(run_id, root_dir=root)
     except FileNotFoundError:
@@ -114,7 +103,7 @@ def load_run_snapshot(run_id: str) -> dict[str, Any]:
             "run_id": state.run_id,
             "intent": state.intent,
             "status": state.status.value,
-            **_done_fields(state),
+            **done_fields(state),
             "step_count": state.step_count,
             "headless": state.headless,
             "stop_reason": state.stop_reason.value if state.stop_reason is not None else None,
@@ -161,7 +150,7 @@ def build_run_bundle(run_id: str) -> bytes:
             if path.is_file():
                 bundle.write(path, arcname=str(Path("runs") / run_id / path.relative_to(run_dir)))
 
-        state = _load_state_from_path(run_dir / "state.json")
+        state = load_state_from_path(run_dir / "state.json")
         session_video = _session_video_path(state)
         if session_video:
             try:
@@ -182,7 +171,7 @@ def reconcile_orphaned_browser_run(run_id: str, *, has_live_session: bool) -> Ag
     state_path = runs_root() / run_id / "state.json"
     if not state_path.exists():
         return None
-    state = _load_state_from_path(state_path)
+    state = load_state_from_path(state_path)
     if state.status is not RunStatus.RUNNING:
         return state
     if has_live_session or not _looks_like_browser_run(state):
@@ -305,24 +294,10 @@ def _pre_step_payload(entry: PreStepFailureLog) -> dict[str, Any]:
 
 
 def _latest_partial_step_payload(run_dir: Path) -> dict[str, Any] | None:
-    latest_step_dir = _latest_step_dir(run_dir)
-    if latest_step_dir is None:
+    step_dir = latest_step_dir(run_dir)
+    if step_dir is None:
         return None
-    return _partial_step_payload(latest_step_dir)
-
-
-def _latest_step_dir(run_dir: Path) -> Path | None:
-    candidates: list[tuple[int, Path]] = []
-    for child in run_dir.iterdir():
-        if not child.is_dir():
-            continue
-        match = re.fullmatch(r"step_(\d+)", child.name)
-        if match is None:
-            continue
-        candidates.append((int(match.group(1)), child))
-    if not candidates:
-        return None
-    return max(candidates, key=lambda item: item[0])[1]
+    return _partial_step_payload(step_dir)
 
 
 def _partial_step_payload(step_dir: Path) -> dict[str, Any] | None:
@@ -574,13 +549,13 @@ def _build_event_log(
         events.extend(_partial_step_events(partial_current_step))
     if state.status.value == "succeeded":
         detail = state.stop_reason.value if state.stop_reason else "succeeded"
-        done = _done_fields(state)
+        done = done_fields(state)
         if done["done_checked"] is False:
             # KAN-237: nothing checked the model's "done", so say so on the event too.
             detail = f"{done['outcome']} ({detail})"
         events.append({"step_index": state.step_count, "event": "run_succeeded", "detail": detail, "outcome": done["outcome"]})
     elif state.status.value == "failed":
-        events.append({"step_index": state.step_count, "event": "run_aborted", "detail": state.stop_reason.value if state.stop_reason else "failed", "outcome": _done_fields(state)["outcome"]})
+        events.append({"step_index": state.step_count, "event": "run_aborted", "detail": state.stop_reason.value if state.stop_reason else "failed", "outcome": done_fields(state)["outcome"]})
     return sorted(events, key=lambda item: item["step_index"])
 
 
@@ -654,75 +629,6 @@ def _partial_step_phase(step_dir: Path) -> str:
     return "capture"
 
 
-def summarize_run_usage(run_id: str) -> UsageAggregate:
-    root = runs_root()
-    run_dir = root / run_id
-    aggregate = UsageAggregate()
-    try:
-        entries = load_run_replay(run_id, root_dir=root)
-    except FileNotFoundError:
-        entries = []
-    latest_logged_step_index = 0
-    for entry in entries:
-        if not isinstance(entry, (StepLog, PreStepFailureLog)):
-            continue  # KAN-175: a run_end row carries no model usage
-        latest_logged_step_index = max(latest_logged_step_index, entry.step_index)
-        for usage in _entry_usages(entry):
-            _merge_usage(aggregate, usage)
-    # The one-shot planner's call belongs to no step (KAN-112).
-    planner_usage = _usage_from_path(run_dir / "planner_usage.json") if run_dir.exists() else None
-    if planner_usage is not None:
-        _merge_usage(aggregate, planner_usage)
-    if run_dir.exists():
-        for step in sorted(run_dir.glob("step_*")):
-            if step_missing_usage(step):
-                aggregate.steps_without_usage += 1
-        for path in run_dir.glob("step_*/*_usage.json"):
-            if _usage_from_path(path) is None:
-                aggregate.unreadable_usage_files += 1
-    step_dir = _latest_step_dir(run_dir) if run_dir.exists() else None
-    if step_dir is not None:
-        step_index = int(step_dir.name.split("_", 1)[1])
-        if step_index <= latest_logged_step_index:
-            return aggregate
-        for filename in ("combined_usage.json", "computer_use_usage.json", "model_usage.json", "perception_usage.json", "policy_usage.json", "verification_usage.json", "final_check_usage.json"):
-            usage = _usage_from_path(step_dir / filename)
-            if usage is not None:
-                _merge_usage(aggregate, usage)
-    return aggregate
-
-
-def usage_dashboard(limit: int = 50) -> dict[str, Any]:
-    root = runs_root()
-    overall = UsageAggregate()
-    runs: list[dict[str, Any]] = []
-    if not root.exists():
-        return {"summary": overall.model_dump(mode="json"), "runs": runs}
-    candidates = sorted((path for path in root.iterdir() if path.is_dir()), key=lambda path: path.stat().st_mtime, reverse=True)
-    for run_dir in candidates[:limit]:
-        state_path = run_dir / "state.json"
-        if not state_path.exists():
-            continue
-        try:
-            state = _load_state_from_path(state_path)
-        except Exception:
-            continue
-        usage = summarize_run_usage(state.run_id)
-        _merge_aggregate(overall, usage)
-        runs.append(
-            {
-                "run_id": state.run_id,
-                "intent": state.intent,
-                "status": state.status.value,
-                **_done_fields(state),
-                "step_count": state.step_count,
-                "updated_at": state_path.stat().st_mtime,
-                "usage": usage.model_dump(mode="json"),
-            }
-        )
-    return {"summary": overall.model_dump(mode="json"), "runs": runs}
-
-
 def _partial_step_events(step: dict[str, Any]) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
     step_index = step["step_index"]
@@ -754,64 +660,6 @@ def _partial_step_events(step: dict[str, Any]) -> list[dict[str, Any]]:
     if isinstance(progress, dict) and progress.get("blocked_as_redundant"):
         events.append({"step_index": step_index, "event": "progress_blocked_action", "detail": progress.get("redundancy_reason")})
     return events
-
-
-def _entry_usages(entry: StepLog | PreStepFailureLog) -> list[ModelUsage]:
-    usages: list[ModelUsage] = []
-    seen_keys: set[str] = set()
-    if _perception_debug(entry).usage is not None:
-        key = _perception_debug(entry).usage_artifact_path or f"{_perception_debug(entry).usage.provider}:{_perception_debug(entry).usage.model}:{_perception_debug(entry).usage.request_kind}:{_perception_debug(entry).usage.total_tokens}"
-        seen_keys.add(key)
-        usages.append(_perception_debug(entry).usage)
-    if isinstance(entry, StepLog):
-        for debug in [entry.policy_debug, entry.verification_debug]:
-            if debug is None or debug.usage is None:
-                continue
-            key = debug.usage_artifact_path or f"{debug.usage.provider}:{debug.usage.model}:{debug.usage.request_kind}:{debug.usage.total_tokens}"
-            if key not in seen_keys:
-                seen_keys.add(key)
-                usages.append(debug.usage)
-    return usages
-
-
-def _usage_from_path(path: Path) -> ModelUsage | None:
-    try:
-        payload = _load_json(str(path))
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(payload, dict):
-        return None
-    try:
-        return ModelUsage.model_validate(payload)
-    except Exception:
-        return None
-
-
-def _merge_usage(aggregate: UsageAggregate, usage: ModelUsage) -> None:
-    for bucket in (aggregate, aggregate.by_model.setdefault(usage.model, UsageAggregate())):
-        bucket.request_count += 1
-        bucket.input_tokens += usage.input_tokens or 0
-        bucket.output_tokens += usage.output_tokens or 0
-        bucket.total_tokens += usage.total_tokens or 0
-        bucket.cache_creation_input_tokens += usage.cache_creation_input_tokens or 0
-        bucket.cache_read_input_tokens += usage.cache_read_input_tokens or 0
-        bucket.estimated_cost_usd = round(bucket.estimated_cost_usd + (usage.estimated_cost_usd or 0.0), 8)
-
-
-def _merge_aggregate(target: UsageAggregate, source: UsageAggregate) -> None:
-    pairs = [(target, source)] + [
-        (target.by_model.setdefault(model, UsageAggregate()), bucket) for model, bucket in source.by_model.items()
-    ]
-    for into, src in pairs:
-        into.request_count += src.request_count
-        into.input_tokens += src.input_tokens
-        into.output_tokens += src.output_tokens
-        into.total_tokens += src.total_tokens
-        into.cache_creation_input_tokens += src.cache_creation_input_tokens
-        into.cache_read_input_tokens += src.cache_read_input_tokens
-        into.estimated_cost_usd = round(into.estimated_cost_usd + src.estimated_cost_usd, 8)
-        into.steps_without_usage += src.steps_without_usage
-        into.unreadable_usage_files += src.unreadable_usage_files
 
 
 def _image_dimensions(path_value: str | None) -> dict[str, int] | None:

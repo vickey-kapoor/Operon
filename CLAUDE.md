@@ -72,6 +72,11 @@ $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m evals
 # pyproject.toml: fix one, delete it from the list. Coverage: add --cov to the pytest command.
 .venv\Scripts\mypy
 
+# Workflow lint (KAN-319; CI job "Workflow lint", a required check): actionlint over every workflow, then the
+# gate's workflow drift tests (the five non-paid workflows name no paid-run environment or model key; two kinds of known actionlint misreading, ignored per file in `.github/actionlint.yaml`)
+uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1 actionlint -shellcheck shellcheck
+$env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m pytest tests/ci/test_pr_gate.py -q -k "workflow"
+
 # Security checks (the Security workflow, KAN-34); each is a CI check on every PR
 uvx zizmor==1.32.0 --offline --no-progress --min-severity medium .github/workflows
 uv export --locked --all-extras --no-hashes --no-emit-project -o $env:TEMP\requirements.txt   # then:
@@ -191,7 +196,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - A reusable workflow's job with `environment:` got an empty key because the caller didn't pass it -> callers pass environment secrets by name (never `secrets: inherit`) (KAN-282, #391) [guarded: `test_every_caller_of_a_paid_workflow_passes_the_gemini_key`, `test_no_caller_inherits_secrets`].
 - PRs 389 and 390 merged with only unit tests and reviews behind them -> every gate-merged PR needs a "Real check:" line with a real $0 run link; the gate refuses without it (KAN-298) [guarded: `tests/ci/test_pr_gate.py::test_merge_needs_a_real_check_line`].
 - PRs 389 and 390 merged still saying "Review: Fable 5.2 (pending)" -> update the "Who did what" line as each stage passes, before each marker; the gate refuses a line that still says pending or in progress (KAN-300) [guarded: `tests/ci/test_pr_gate.py::test_merge_refuses_a_pending_who_did_what_line`].
-- A text check of workflow YAML kept missing tricks (escapes, tags, fake block headers, flow mappings) over four review rounds -> every workflow file waits for Vickey; never approve workflow edits by scanning their text (#402) [guarded: `tests/ci/test_pr_gate.py::test_every_workflow_edit_is_needs_vickey_whatever_its_text`].
+- A text check of workflow YAML kept missing tricks (escapes, tags, fake block headers, flow mappings) over four review rounds -> every workflow file except the five non-paid ones waits for Vickey; never approve workflow edits by scanning their text (#402) [guarded: `tests/ci/test_pr_gate.py::test_every_workflow_edit_waits_whatever_its_text_except_free_workflow_edits`].
 - A scan of code that merges without Vickey was treated as a security check over several review rounds -> keep such tests as drift checks; gate only on what starts a paid run or sets its cost or model (#402) [drift check: `tests/ci/test_pr_gate.py::test_no_free_eval_module_is_imported_by_a_paid_entry_point`].
 - A new report type (OSWorld) was imported without what the dashboard's readers need (Evals filter, own cell per experiment arm, partial flag, outcome counters), found by Codex -> when a new run type is imported, check every reader of `bench_runs`: Evals filter, Leaderboard grouping, flags, outcome chart (KAN-287, #401).
 - The OSWorld executor's failed batch had no `batch_failed_index`, so Claude was told calls that had already run were skipped and could repeat them -> every executor that runs a BATCH sets `batch_failed_index` on a failed or stopped child, like `DesktopExecutor` (KAN-291, #404).
@@ -215,6 +220,8 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - KAN-206 labelled an unchecked done "Model says done" in `operon run` and the front door, but the observer view still showed a plain success (found by Fable 5.2 in #377) -> when a run's outcome label changes, update every view of a run (the front door's list and report, the observer) through the one helper, `outcome_label` (KAN-237, #422) [drift check: `tests/api/test_observer.py::test_observer_labels_an_unchecked_done_like_operon_run`].
 - Vercel's free plan hit 100 deploys a day and failed its commit status on PRs that change no dashboard file, so the gate refused them for a day (PRs 424 and 426) -> the gate leaves out the `Vercel` status when no changed file can affect the dashboard build, failing closed (KAN-320, #430) [guarded: `tests/ci/test_pr_gate.py::test_a_failed_vercel_status_still_blocks_a_dashboard_pr`] [drift check: `tests/ci/test_pr_gate.py::test_the_dashboard_build_reads_nothing_outside_its_folder`].
 - A new stop reason (`model_only_talked`, KAN-204) was added without its entry in the two stop-reason -> cause tables, so a run file with no saved cause read "other" (found by Fable 5.2 on #378) -> when a stop reason that can end a failed run is added, add it to `src/operon/agent/failure_cause.py` and `evals/failure_cause.py` (KAN-253, #423) [guarded only for a stop reason whose value is also a failure cause: `tests/agent/test_failure_cause.py::test_every_cause_that_is_also_a_stop_reason_derives_to_itself`; the two tables matching: `tests/evals/test_failure_cause.py::test_the_bench_cause_table_matches_operons_own`].
+- A new free exception (docs under evals/, infra/, scripts/) let a nested `.claude/` file through as risky (found by Codex) -> every new exception in the gate first excludes dot folders and `is_claude_gated` paths (KAN-319, #429) [guarded: `test_classify` rows for `scripts/.claude/...`].
+- Local actionlint had no shellcheck, so the new Workflow lint passed locally and failed on CI -> pin shellcheck in the command and pass `-shellcheck` explicitly (KAN-319, #429) [guarded: `test_workflow_lint_is_a_required_check_and_runs_on_every_pr`].
 
 ## Dev workflow (Opus plans, Haiku scans, Sonnet codes, Opus verifies)
 
@@ -227,10 +234,11 @@ second file); the red test, the fresh verifier, the real $0 check and, for a ris
 
 **Merging (Vickey, 2026-11-26: "Every PR can auto-merge but no paid runs without my explicit approval").** This is the
 full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
-- A PR may merge once its checks are green, every Codex finding is answered (at most 3 Codex rounds, then ask Vickey; the Codex review after a Fable fix commit does not count; see the pipeline skill), its description has a "Real check:" line with a link to a real $0 run (KAN-298), and a fresh verifier has passed on the
+- A PR may merge once every automated check is green (`REQUIRED_CHECKS` in `scripts/pr_gate.py`: every job in `ci.yml`,
+  `security.yml` and `red-test.yml` except the schedule-only "Nightly report"; a test keeps the list complete), every Codex finding is answered (at most 3 Codex rounds, then ask Vickey; the Codex review after a Fable fix commit does not count; see the pipeline skill), its description has a "Real check:" line with a link to a real $0 run (KAN-298), and a fresh verifier has passed on the
   head commit (the main session then posts `<!-- operon-verifier: PASS <full head sha> -->` on the PR).
 - The PR gate (`.github/workflows/pr-gate.yml`, `scripts/pr_gate.py`, KAN-216/KAN-227) labels each PR `low-risk`,
-  `risky` or `needs-vickey` (the PRs that wait for Vickey's own "merge": every workflow and action file, the paid-run machinery, the merge check and the Terraform in `infra/`, see the Paid-run exception below), and merges ready `low-risk` and `risky` PRs itself when the repo variable `OPERON_AUTO_MERGE`
+  `risky` or `needs-vickey` (the PRs that wait for Vickey's own "merge": every workflow and action file except an edit to the five non-paid workflows, the paid-run machinery, the merge check and the Terraform in `infra/`, see the Paid-run exception below), and merges ready `low-risk` and `risky` PRs itself when the repo variable `OPERON_AUTO_MERGE`
   is `on` (it is). It leaves out the `Vercel` commit status on a PR that changes no file under `dashboard/` and no Vercel config file, and counts it when it cannot see the whole file or status list (KAN-320). The gate does the merging; agents never merge by hand, except that a story thread may run
   `gh pr merge --squash --match-head-commit <sha>` only while no open `auto-work-paused` issue exists, the gate has posted its "would merge" note
   (`<!-- operon-gate-trial: <head sha> -->`) for that exact head, the PR is not labelled `needs-vickey`, the PR description has a "Real check:" line with a link, and the thread
@@ -253,22 +261,31 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   or fund a paid run auto-merge after a Fable 5.2 PASS). A PR waits for Vickey to write "merge" for that PR.
   - Waits for Vickey (`needs-vickey`): `.github/workflows/**` and `.github/actions/**` (a rename into or out of them
     too), every one, whatever its text (a text check of workflow YAML kept missing tricks, so none is approved by
-    scanning it); any `.claude/` folder at any depth or file in it other than a plain agent definition
+    scanning it), except an edit to the five non-paid workflows (`ci.yml`, `security.yml`, `red-test.yml`,
+    `fork-pr-guard.yml`, `dashboard-data.yml`, `WORKFLOWS_FREE` in `scripts/pr_gate.py`), which is risky (Vickey,
+    2026-12-02: they run no paid job, and every paid job waits for her Approve in the `paid-runs` environment; adding,
+    removing or renaming one still waits); any `.claude/` folder at any depth or file in it other than a plain agent definition
     `.claude/agents/<name>.md` or a safe skill file `.claude/skills/<skill>/<file>.md`, and any `.mcp.json`; a plain
     agent definition also waits if it is not an ordinary file (e.g. a link), if it can't be read or is over 64 KB, if
     its frontmatter has anything beyond name, description, model, tools, isolation, color and effort (so no hooks or
     MCP servers; `tools` must be a plain comma-separated list of tool names), if its `name` is not its file name, if a
     body line is `---` or starts with `hooks:` or `mcpServers:`, and `.claude/agents/verifier.md` always waits (its
     PASS is a merge marker); the merge check (`scripts/pr_gate.py`, `tests/ci/test_pr_gate.py`); `evals/**` except
-    JSON recordings under `evals/recordings/` and an edit to an offline module (`evals/harness.py`, `scenarios.py`,
-    `scripted_recordings.py` and `__main__.py`, the four in `EVALS_FREE` in `scripts/pr_gate.py`; a module that any
-    paid entry point can import, such as `evals/__init__.py`, `failure_cause.py` or the task files, waits; the free
-    ones are `risky`), so `evals/CLAUDE.md` and every added eval file wait; `scripts/**` except an edit to
-    `scripts/red_test_check.py` (`risky`); cost caps, model prices, ids, defaults and settings
+    JSON recordings under `evals/recordings/`, an edit to a free module (`EVALS_FREE` in `scripts/pr_gate.py`: the
+    offline `evals/harness.py`, `scenarios.py`, `scripted_recordings.py`, `__main__.py`, and the old own-suite runners
+    no paid workflow runs, `live_hybrid_bench.py`, `live_smoke.py`, `live_view_check.py`; `live_desktop_bench.py`
+    waits, a runner script runs it by hand; running one with a real key still needs Vickey's OK) and an edit to a
+    report helper (`evals/replay.py`, `evals/failure_cause.py`; paid eval modules import them but they set no cost or
+    model); the free ones are `risky`;
+    any other eval module (`evals/__init__.py`, the task files, `live_bench.py`, OSWorld, grounding) and every added
+    eval file waits; `scripts/**` except an edit to `scripts/red_test_check.py` (`risky`); a Markdown file (`.md`) under
+    `evals/`, `infra/` or `scripts/` is `risky` whatever the change (it cannot run; for a rename both names must be
+    Markdown, and not in a dot folder such as a nested `.claude/`); cost caps, model prices, ids, defaults and settings
     (`src/operon/models/usage.py`, `src/operon/core/settings.py`,
     `src/operon/agent/backends/model_adapter/registry.py`, `src/operon/agent/backends/model_adapter/models.yaml`,
     `src/operon/api/runtime_config.py`, `src/operon/api/runtime/services.py`, `src/operon/clients/**`,
-    `src/operon/agent/backends/model_adapter/transports/**`, `src/operon/api/observer.py`); cloud infrastructure
+    `src/operon/agent/backends/model_adapter/transports/**`, `src/operon/api/run_usage.py`, the run cost totals; `observer.py` is `risky`, as it only shows the totals
+    `run_usage.py` computes and cannot change them, and so is `run_outcome.py`, the done label it shows); cloud infrastructure
     (`infra/**`, the Terraform and VM startup script: merging creates nothing, but it sets what the paid machines cost
     and may reach, KAN-279); a package with the same name as any listed `.py` file (`usage/` next to `usage.py`); any
     PR with 3000 or more changed files (the file list may be cut short).

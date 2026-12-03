@@ -32,6 +32,7 @@ from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.state import AgentState
 
 from .model_adapter.conftest import ScriptedChat, chat_reply, tool_call
+from .word_only_clients import ClaudeClient, GeminiClient, ResponsesClient
 
 
 def _state(*actions: ActionType) -> AgentState:
@@ -74,20 +75,6 @@ def test_build_policy_decision_passes_the_field_through() -> None:
 
 
 # --- Gemini ---------------------------------------------------------------------------------
-
-
-class GeminiClient:
-    def __init__(self, reply: dict) -> None:
-        self.reply = reply
-
-    async def generate_turn(self, *, contents: list[dict]) -> dict:
-        return self.reply
-
-    async def run_step(self, *, prompt: str, screenshot_path: str) -> dict:
-        return self.reply
-
-    def build_function_response_content(self, *, function_name, screenshot_path, current_url, error=None) -> dict:
-        return {"role": "user", "parts": []}
 
 
 def _gemini_text(*texts: str, finish: str | None = "STOP") -> dict:
@@ -185,17 +172,6 @@ async def test_gemini_step_with_no_model_turn_is_not_marked(tmp_path: Path) -> N
 # --- Claude computer use --------------------------------------------------------------------
 
 
-class ClaudeClient:
-    def __init__(self, reply: dict) -> None:
-        self.reply = reply
-
-    async def generate_turn(self, *, system: str, messages: list[dict]) -> dict:
-        return self.reply
-
-    def latest_usage(self):
-        return None
-
-
 def _claude(*blocks: dict, stop_reason: str = "end_turn") -> BrowserClaudeComputerUseBackend:
     reply = {"content": list(blocks), "stop_reason": stop_reason, "usage": {"input_tokens": 1, "output_tokens": 1}}
     return BrowserClaudeComputerUseBackend(
@@ -235,17 +211,6 @@ async def test_claude_action_and_invented_tool_are_not_marked(tmp_path: Path) ->
 
 
 # --- OpenAI native --------------------------------------------------------------------------
-
-
-class ResponsesClient:
-    def __init__(self, reply: dict) -> None:
-        self.reply = reply
-
-    async def create(self, **kwargs) -> dict:
-        return self.reply
-
-    def latest_usage(self):
-        return None
 
 
 def _openai(*items: dict, status: str | None = "completed") -> OpenAIComputerUseBackend:

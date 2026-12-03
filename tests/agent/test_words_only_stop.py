@@ -11,10 +11,15 @@ import pytest
 from PIL import Image
 
 from operon.agent import control as run_control
+from operon.agent.backends.browser_claude_computer_use import (
+    BrowserClaudeComputerUseBackend,
+)
+from operon.agent.backends.browser_computer_use import BrowserComputerUseBackend
 from operon.agent.backends.model_adapter.backend import (
     GAVE_UP_PREFIX,
     ModelAdapterBackend,
 )
+from operon.agent.backends.model_adapter.openai_native import OpenAIComputerUseBackend
 from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.loop import AgentLoop
 from operon.agent.policy.thin import (
@@ -23,6 +28,7 @@ from operon.agent.policy.thin import (
     ThinPolicy,
     ThinRecovery,
 )
+from operon.agent.policy.trust_gate import TrustGate
 from operon.core.paths import prompts_dir
 from operon.models.capture import CaptureFrame
 from operon.models.common import (
@@ -41,6 +47,14 @@ from operon.models.verification import VerificationResult, VerificationStatus
 from operon.store.run_store import FileBackedRunStore
 
 from .backends.model_adapter.conftest import ScriptedChat, chat_reply, tool_call
+from .backends.word_only_clients import (
+    ClaudeClient,
+    GeminiClient,
+    ResponsesClient,
+    claude_text_reply,
+    gemini_text_reply,
+    responses_text_reply,
+)
 
 PROFILE = ModelProfile(name="qwen3-vl-32b", adapter="openai_compat", model="Qwen/Qwen3-VL-32B-Instruct", coords="relative_1000")
 
@@ -108,14 +122,8 @@ async def test_recovery_message_trims_long_words_and_names_empty_ones() -> None:
 # --- the real loop with a scripted model ($0) -------------------------------------------------
 
 
-def _model_loop(tmp_path: Path, replies) -> tuple[AgentLoop, FileBackedRunStore]:
+def _loop_with_backend(tmp_path: Path, backend) -> tuple[AgentLoop, FileBackedRunStore]:
     run_store = FileBackedRunStore(root_dir=tmp_path / "runs")
-    backend = ModelAdapterBackend(
-        profile=PROFILE,
-        client=ScriptedChat(replies),
-        environment="browser",
-        task_prompt_path=prompts_dir() / "model_adapter_task_prompt.txt",
-    )
 
     async def capture(record) -> CaptureFrame:
         path = tmp_path / "frames" / f"{record.run_id}-{record.step_count + 1}.png"
@@ -138,6 +146,16 @@ def _model_loop(tmp_path: Path, replies) -> tuple[AgentLoop, FileBackedRunStore]
         recovery_manager=ThinRecovery(),
     )
     return loop, run_store
+
+
+def _model_loop(tmp_path: Path, replies) -> tuple[AgentLoop, FileBackedRunStore]:
+    backend = ModelAdapterBackend(
+        profile=PROFILE,
+        client=ScriptedChat(replies),
+        environment="browser",
+        task_prompt_path=prompts_dir() / "model_adapter_task_prompt.txt",
+    )
+    return _loop_with_backend(tmp_path, backend)
 
 
 def _rows(run_store: FileBackedRunStore, run_id: str) -> list[dict]:
@@ -165,6 +183,84 @@ async def test_three_word_only_replies_end_the_run_failed(tmp_path: Path) -> Non
     last = _rows(run_store, run.run_id)[-1]
     assert last["failure"]["category"] == FailureCategory.MODEL_ONLY_TALKED.value
     assert last["failure"]["terminal"] is True
+
+
+@pytest.mark.parametrize("backend_name", ["gemini", "claude", "gpt"])
+async def test_native_backend_word_only_replies_end_the_real_run_failed(tmp_path: Path, backend_name: str) -> None:
+    if backend_name == "gemini":
+        backend = BrowserComputerUseBackend(
+            client=GeminiClient(gemini_text_reply(TALK)),
+            prompt_path=prompts_dir() / "browser_computer_use_prompt.txt",
+        )
+    elif backend_name == "claude":
+        backend = BrowserClaudeComputerUseBackend(
+            client=ClaudeClient(claude_text_reply(TALK)),
+            prompt_path=prompts_dir() / "browser_claude_computer_use_prompt.txt",
+        )
+    else:
+        backend = OpenAIComputerUseBackend(
+            profile=ModelProfile(name="openai-computer-use", adapter="openai_native", model="gpt-6.1-sol"),
+            client=ResponsesClient(responses_text_reply(TALK)),
+            environment="browser",
+            task_prompt_path=prompts_dir() / "model_adapter_task_prompt.txt",
+        )
+    loop, run_store = _loop_with_backend(tmp_path, backend)
+    run = await _start(loop)
+
+    statuses = [(await loop.step_run(StepRequest(run_id=run.run_id))).status for _ in range(3)]
+
+    state = await run_store.get_run(run.run_id)
+    assert statuses == [RunStatus.RUNNING, RunStatus.RUNNING, RunStatus.FAILED]
+    assert state is not None and state.status is RunStatus.FAILED and state.step_count == 3
+    assert state.stop_reason is StopReason.MODEL_ONLY_TALKED
+    assert state.failure_cause is RunFailureCause.MODEL_ONLY_TALKED
+
+
+async def test_run_report_names_model_only_talked_and_last_words(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from operon.api import frontdoor
+
+    loop, _ = _model_loop(tmp_path, [_talk()])
+    run = await _start(loop)
+    for _ in range(3):
+        await loop.step_run(StepRequest(run_id=run.run_id))
+    monkeypatch.setattr(frontdoor, "_loop_of", lambda run_id: loop)
+    monkeypatch.setattr(frontdoor, "_environment_of", lambda run_id: "browser")
+    monkeypatch.setattr(frontdoor, "_usage_cost", lambda run_id: None)
+
+    report = await frontdoor.build_report(run.run_id)
+    rendered = frontdoor.format_report(report)
+
+    assert report["stop_reason"] == StopReason.MODEL_ONLY_TALKED.value
+    assert TALK in report["failure_detail"]
+    assert "stop reason model_only_talked" in rendered
+    assert TALK in rendered
+
+
+async def test_an_approved_trust_gate_action_restarts_the_streak(tmp_path: Path) -> None:
+    approved_click = chat_reply(
+        content="I will purchase now.",
+        tool_calls=[tool_call("click", x=500, y=100)],
+    )
+    loop, run_store = _model_loop(tmp_path, [_talk(), _talk(), approved_click, approved_click, _talk()])
+    loop._trust_gate = TrustGate(enabled=True, confirm=("purchase",))
+    run = await _start(loop)
+    await loop.step_run(StepRequest(run_id=run.run_id))
+    await loop.step_run(StepRequest(run_id=run.run_id))
+    waiting = await loop.step_run(StepRequest(run_id=run.run_id))
+    assert waiting.status is RunStatus.WAITING_FOR_USER
+    assert loop.pending_gate(run.run_id) == "trust"
+
+    state = await run_store.get_run(run.run_id)
+    assert state is not None
+    state.words_only_streak = 2  # A pending approval must clear any prior talk streak.
+    await loop.resume_run(run.run_id, approve_gated_action=True)
+    assert state.words_only_streak == 0
+    await loop.step_run(StepRequest(run_id=run.run_id))
+    response = await loop.step_run(StepRequest(run_id=run.run_id))
+
+    state = await run_store.get_run(run.run_id)
+    assert response.status is RunStatus.RUNNING
+    assert state is not None and state.words_only_streak == 1
 
 
 async def test_a_reply_that_takes_an_action_breaks_the_streak(tmp_path: Path) -> None:

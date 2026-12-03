@@ -2,7 +2,10 @@
 
 Every fix PR adds a test, but nothing proved the test would have caught the bug. This runs each changed
 test module against the base commit's code. It passes if at least one changed test fails without the fix, and it
-lists which modules were red and which passed on base. Stdlib only, $0.
+lists which modules were red and which passed on base. An import or collection error
+alone is not proof: that module must pass at least one test on the PR's code. This
+check cannot judge how strong a test's assertions are; a passing test on the PR's
+code is the bar. Stdlib only, $0.
 
     python scripts/red_test_check.py --base SHA [--head REF] [--repo PATH] [--opt-out]
 
@@ -11,8 +14,10 @@ fails on the base (good), or the check is skipped (no code change, nothing colle
 changes only under scripts/, evals/ or .github/, or ``--opt-out`` for a PR labelled ``no-red-test``). A PR that
 changes a Python file under src/ (src/**/*.py, deleted or moved out too: the diff runs with --no-renames) but adds or edits no tests/**/test_*.py module fails (exit 1). A src change with no Python file (prompt text, yaml, data) is skipped. A module whose tests are all skipped on the base counts as
 "not run" (like nothing collected), not as passed. A changed ``tests/conftest.py`` that fails to import (it uses
-something only the PR adds) counts as red. Exit 1: every module that ran passes on the base, or pytest failed in
-some other way. The reasons go to stderr and, when set, to
+something only the PR adds) counts as red only when the module passes at least one
+test on the PR's code. A real test failure (pytest exit 1) or timeout on base counts
+as red directly. Exit 1: no module meets that rule, every module that ran passes on
+the base, or pytest failed in some other way. The reasons go to stderr and, when set, to
 ``$GITHUB_STEP_SUMMARY``.
 
 CI runs main's copy of this file, so a change here takes effect for other PRs only after merge.
@@ -151,20 +156,41 @@ CONFTEST_IMPORT = re.compile(r"while loading conftest[\s\S]*?(ImportError|Module
 
 
 def classify(code: int | None, output: str, counts: tuple[int, int] | None) -> str:
-    """One of red, passed, notrun, other for a module's base run."""
+    """One of red, importonly, passed, notrun, other for a module's base run."""
     if code is None:
         return "red"  # timed out on base: a hang the fix removes is proof too
-    if code in (1, 2):
+    if code == 1:
         return "red"
+    if code == 2:
+        return "importonly"
     if code == 5:
         return "notrun"
     if code == 4 and CONFTEST_IMPORT.search(output):
-        return "red"
+        return "importonly"
     if code == 0:
         if counts is not None and counts[0] == 0 and counts[1] == 0:
             return "notrun"
         return "passed"
     return "other"
+
+
+def run_on_head(repo: Path, module: str) -> tuple[int | None, str, tuple[int, int] | None]:
+    """Run an import-only module against the PR checkout; return code, output and (passed, failed)."""
+    fd, name = tempfile.mkstemp(prefix="red-test-head-", suffix=".xml")
+    os.close(fd)
+    xml_path = Path(name)
+    try:
+        env = dict(os.environ)
+        env["PYTHONPATH"] = os.pathsep.join(p for p in (str(repo / "src"), env.get("PYTHONPATH", "")) if p)
+        cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={xml_path}", module]
+        try:
+            proc = subprocess.run(cmd, cwd=repo, env=env, capture_output=True, text=True, timeout=TIMEOUT_S)
+        except subprocess.TimeoutExpired as exc:
+            out = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout or b"").decode("utf-8", "replace")
+            return None, out, None
+        return proc.returncode, proc.stdout + proc.stderr, _outcomes(xml_path)
+    finally:
+        xml_path.unlink(missing_ok=True)
 
 
 def run_on_base(repo: Path, base: str, head: str, tests: list[str], test_modules: list[str]) -> list[tuple[str, int | None, str, tuple[int, int] | None, list[Case] | None]]:
@@ -199,6 +225,16 @@ def run_on_base(repo: Path, base: str, head: str, tests: list[str], test_modules
 
 def _describe(code: int | None) -> str:
     return "timed out" if code is None else f"pytest exited {code}"
+
+
+def _head_passed(result: tuple[int | None, str, tuple[int, int] | None]) -> bool:
+    code, _, counts = result
+    return code == 0 and counts is not None and counts[0] > 0
+
+
+def _head_ran_none(result: tuple[int | None, str, tuple[int, int] | None]) -> bool:
+    code, _, counts = result
+    return code == 0 and counts is not None and counts[0] == 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -237,26 +273,32 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     results = run_on_base(repo, a.base, a.head, tests, test_modules)
-    kinds = [(m, c, o, classify(c, o, n)) for m, c, o, n, _ in results]
+    kinds = [(m, c, o, classify(c, o, n), n) for m, c, o, n, _ in results]
+    import_only = [m for m, _, _, k, _ in kinds if k == "importonly"]
+    head_results = {m: run_on_head(repo, m) for m in import_only}
+    kinds = [(m, c, o, "red" if k == "importonly" and _head_passed(head_results[m]) else "importfailed" if k == "importonly" else k, n) for m, c, o, k, n in kinds]
     case_blocks = [b for m, _, _, _, cs in results if (b := _format_cases(m, cs))]
-    red = [m for m, _, _, k in kinds if k == "red"]
-    notrun = [m for m, _, _, k in kinds if k == "notrun"]
-    other = [(m, c, o) for m, c, o, k in kinds if k in ("passed", "other")]
-    passed = [m for m, _, _, k in kinds if k == "passed"]
+    red = [m for m, _, _, k, _ in kinds if k == "red"]
+    notrun = [m for m, _, _, k, _ in kinds if k == "notrun"]
+    importfailed = [m for m, _, _, k, _ in kinds if k == "importfailed"]
+    other = [(m, c, o) for m, c, o, k, _ in kinds if k in ("passed", "other")]
+    passed = [m for m, _, _, k, _ in kinds if k == "passed"]
     lines = []
     if red:
-        timed_out = {m for m, c, _, k in kinds if k == "red" and c is None}
+        timed_out = {m for m, c, _, k, _ in kinds if k == "red" and c is None}
         names = [f"{m} (timed out on base (counted as red))" if m in timed_out else m for m in red]
         lines.append("red on base (fail without the fix): " + ", ".join(names))
     if passed:
         lines.append("passed on base (prove nothing alone): " + ", ".join(passed))
+    if importfailed:
+        lines.extend(f"{m} fails on base only because it cannot import, and on the PR's code " + ("it ran no passing test" if _head_ran_none(head_results[m]) else "it failed") for m in importfailed)
     if notrun:
         lines.append("not run on base (nothing collected, or every test skipped): " + ", ".join(notrun))
-    if not red and not other:
+    if not red and not other and not importfailed:
         _report("skipped", ["no changed test module ran on the base (nothing collected, or every test skipped)", *lines, *case_blocks])
         return 0
     if red:
-        first = next(o for m, _, o, k in kinds if k == "red")
+        first = next(o for m, _, o, k, _ in kinds if k == "red")
         _report("pass", ["at least one changed test fails without the fix, good", *lines, *case_blocks, f"base pytest output of {red[0]} (tail):\n{_tail(first)}"])
         return 0
     errors = [f"{m}: {_describe(c)}" for m, c, _ in other if c != 0]

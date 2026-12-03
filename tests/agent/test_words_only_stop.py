@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -185,25 +186,38 @@ async def test_three_word_only_replies_end_the_run_failed(tmp_path: Path) -> Non
     assert last["failure"]["terminal"] is True
 
 
-@pytest.mark.parametrize("backend_name", ["gemini", "claude", "gpt"])
-async def test_native_backend_word_only_replies_end_the_real_run_failed(tmp_path: Path, backend_name: str) -> None:
-    if backend_name == "gemini":
-        backend = BrowserComputerUseBackend(
-            client=GeminiClient(gemini_text_reply(TALK)),
-            prompt_path=prompts_dir() / "browser_computer_use_prompt.txt",
-        )
-    elif backend_name == "claude":
-        backend = BrowserClaudeComputerUseBackend(
-            client=ClaudeClient(claude_text_reply(TALK)),
-            prompt_path=prompts_dir() / "browser_claude_computer_use_prompt.txt",
-        )
-    else:
-        backend = OpenAIComputerUseBackend(
-            profile=ModelProfile(name="openai-computer-use", adapter="openai_native", model="gpt-6.1-sol"),
-            client=ResponsesClient(responses_text_reply(TALK)),
-            environment="browser",
-            task_prompt_path=prompts_dir() / "model_adapter_task_prompt.txt",
-        )
+@pytest.mark.parametrize(
+    "backend_factory",
+    [
+        pytest.param(
+            lambda: BrowserComputerUseBackend(
+                client=GeminiClient(gemini_text_reply(TALK)),
+                prompt_path=prompts_dir() / "browser_computer_use_prompt.txt",
+            ),
+            id="gemini",
+        ),
+        pytest.param(
+            lambda: BrowserClaudeComputerUseBackend(
+                client=ClaudeClient(claude_text_reply(TALK)),
+                prompt_path=prompts_dir() / "browser_claude_computer_use_prompt.txt",
+            ),
+            id="claude",
+        ),
+        pytest.param(
+            lambda: OpenAIComputerUseBackend(
+                profile=ModelProfile(name="openai-computer-use", adapter="openai_native", model="gpt-6.1-sol"),
+                client=ResponsesClient(responses_text_reply(TALK)),
+                environment="browser",
+                task_prompt_path=prompts_dir() / "model_adapter_task_prompt.txt",
+            ),
+            id="gpt",
+        ),
+    ],
+)
+async def test_native_backend_word_only_replies_end_the_real_run_failed(
+    tmp_path: Path, backend_factory: Callable[[], object]
+) -> None:
+    backend = backend_factory()
     loop, run_store = _loop_with_backend(tmp_path, backend)
     run = await _start(loop)
 
@@ -241,7 +255,7 @@ async def test_an_approved_trust_gate_action_restarts_the_streak(tmp_path: Path)
         content="I will purchase now.",
         tool_calls=[tool_call("click", x=500, y=100)],
     )
-    loop, run_store = _model_loop(tmp_path, [_talk(), _talk(), approved_click, approved_click, _talk()])
+    loop, run_store = _model_loop(tmp_path, [_talk(), _talk(), approved_click, approved_click, _talk(), _talk()])
     loop._trust_gate = TrustGate(enabled=True, confirm=("purchase",))
     run = await _start(loop)
     await loop.step_run(StepRequest(run_id=run.run_id))
@@ -252,15 +266,20 @@ async def test_an_approved_trust_gate_action_restarts_the_streak(tmp_path: Path)
 
     state = await run_store.get_run(run.run_id)
     assert state is not None
-    state.words_only_streak = 2  # A pending approval must clear any prior talk streak.
+    assert state.words_only_streak == 0
+    assert all(call.args[0].action_type is not ActionType.CLICK for call in loop.executor.execute.await_args_list)
     await loop.resume_run(run.run_id, approve_gated_action=True)
     assert state.words_only_streak == 0
-    await loop.step_run(StepRequest(run_id=run.run_id))
+    approved = await loop.step_run(StepRequest(run_id=run.run_id))
+    assert approved.status is RunStatus.RUNNING
+    assert loop.executor.execute.await_args_list[-1].args[0].action_type is ActionType.CLICK
+    first_talk = await loop.step_run(StepRequest(run_id=run.run_id))
     response = await loop.step_run(StepRequest(run_id=run.run_id))
 
     state = await run_store.get_run(run.run_id)
+    assert first_talk.status is RunStatus.RUNNING
     assert response.status is RunStatus.RUNNING
-    assert state is not None and state.words_only_streak == 1
+    assert state is not None and state.words_only_streak == 2
 
 
 async def test_a_reply_that_takes_an_action_breaks_the_streak(tmp_path: Path) -> None:

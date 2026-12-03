@@ -729,17 +729,35 @@ class AgentLoop:
         if not getattr(record, "in_takeover", False):
             raise ValueError(f"Run {run_id!r} is not under the user's control")
         self.check_resume_environment(record)  # before the hint and in_takeover change
+        if record.status is not RunStatus.WAITING_FOR_USER:  # e.g. a stop ended the run during the takeover
+            raise ValueError(f"Run {run_id!r} is {record.status.value}, not waiting_for_user")
         hint = (
             "The user took control of the screen and has now handed it back. The screen "
             "may have changed: look at it again before acting."
         )
         if note and note.strip():
             hint += f" The user says: {note.strip()}"
+        previous_hint = run_control.peek_override_hint(run_id)
+        previous_fresh = record.force_fresh_perception
         run_control.set_override_hint(run_id, hint)
         record.in_takeover = False
         self._set_person_driving(run_id, False)
         record.force_fresh_perception = True
-        return await self.resume_run(run_id, approve_gated_action=False)
+        try:
+            return await self.resume_run(run_id, approve_gated_action=False)
+        except BaseException:  # includes CancelledError; always re-raised
+            # An error or cancel before the resume is accepted (still waiting) leaves the person in control
+            # and no "handed back" note behind (KAN-308). The rollback covers only the note, the
+            # takeover and the fresh-look flag, not loop state resume_run may already have used
+            # (dialog pauses, held actions, pending gate approval).
+            # set_status updates this same cached record, so RUNNING here means it was accepted.
+            if record.status is RunStatus.WAITING_FOR_USER:
+                if run_control.peek_override_hint(run_id) == hint:
+                    run_control.set_override_hint(run_id, previous_hint)
+                record.in_takeover = True
+                self._set_person_driving(run_id, True)
+                record.force_fresh_perception = previous_fresh
+            raise
 
     async def resume_run(self, run_id: str, *, approve_gated_action: bool = True) -> RunResponse:
         """Resume a run that was paused waiting for user input.

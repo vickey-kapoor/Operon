@@ -12,6 +12,7 @@ from operon.api import ws_stream
 from operon.api.runtime import tasks
 from operon.core.runtime import current_runtime
 from operon.models.common import RunResponse, RunStatus
+from tests.fixtures.override_hint import queued_hint
 
 
 class _FakeStore:
@@ -205,3 +206,116 @@ async def test_ws_resume_and_override_during_takeover_return_an_error(
 
     assert "hand it back" in events[-1]["error"]
     assert scheduled == []  # nothing was restarted
+    assert queued_hint("run-1") is None  # a refused correction leaves no note
+
+
+async def test_a_refused_empty_override_puts_back_the_earlier_note(
+    tmp_path, events, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _FakeStore(tmp_path, status=RunStatus.WAITING_FOR_USER)
+    loop = _FakeLoop(store, [])
+
+    async def refuse(run_id: str, *, approve_gated_action: bool = True):
+        raise ValueError("Run is not paused")
+
+    loop.resume_run = refuse
+    monkeypatch.setattr(current_runtime(), "browser_loop", loop)
+    monkeypatch.setattr(current_runtime().stream, "active_run_id", "run-1")
+    monkeypatch.setattr(current_runtime(), "runs", OrderedDict())
+    control.set_override_hint("run-1", "earlier note")
+
+    await ws_stream._handle_control({"type": "override", "hint": "  "})
+
+    assert "error" in events[-1]
+    assert queued_hint("run-1") == "earlier note"  # the empty message cleared it, the refusal put it back
+
+
+async def test_a_failure_after_the_resume_was_accepted_keeps_the_correction(
+    tmp_path, events, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _FakeStore(tmp_path, status=RunStatus.WAITING_FOR_USER)
+    loop = _FakeLoop(store, [])
+
+    def fail_to_schedule(_loop, run_id: str, max_steps: int) -> None:
+        raise RuntimeError("could not schedule")
+
+    monkeypatch.setattr(tasks, "schedule_auto_run", fail_to_schedule)
+    monkeypatch.setattr(current_runtime(), "browser_loop", loop)
+    monkeypatch.setattr(current_runtime().stream, "active_run_id", "run-1")
+    monkeypatch.setattr(current_runtime(), "runs", OrderedDict())
+
+    await ws_stream._handle_control({"type": "override", "hint": "click Next"})
+
+    assert loop.resumed == ["run-1"]  # the resume itself was accepted
+    assert "could not schedule" in events[-1]["error"]
+    assert queued_hint("run-1") == "click Next"
+
+
+async def test_any_error_before_the_resume_was_accepted_puts_back_the_earlier_note(
+    tmp_path, events, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _FakeStore(tmp_path, status=RunStatus.WAITING_FOR_USER)
+    loop = _FakeLoop(store, [])
+
+    async def explode(run_id: str, *, approve_gated_action: bool = True):
+        raise RuntimeError("failed before acceptance")  # the run is still waiting
+
+    loop.resume_run = explode
+    monkeypatch.setattr(current_runtime(), "browser_loop", loop)
+    monkeypatch.setattr(current_runtime().stream, "active_run_id", "run-1")
+    monkeypatch.setattr(current_runtime(), "runs", OrderedDict())
+    control.set_override_hint("run-1", "earlier note")
+
+    await ws_stream._handle_control({"type": "override", "hint": "click Next"})
+
+    assert "failed before acceptance" in events[-1]["error"]
+    assert queued_hint("run-1") == "earlier note"
+    control.set_override_hint("run-1", None)
+
+
+async def test_a_loop_gone_during_the_resume_still_puts_back_the_earlier_note(
+    tmp_path, events, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _FakeStore(tmp_path, status=RunStatus.WAITING_FOR_USER)
+    loop = _FakeLoop(store, [])
+
+    async def explode(run_id: str, *, approve_gated_action: bool = True):
+        current_runtime().browser_loop = None  # the control loop went away while resuming
+        raise RuntimeError("failed before acceptance")
+
+    loop.resume_run = explode
+    monkeypatch.setattr(current_runtime(), "browser_loop", loop)
+    monkeypatch.setattr(current_runtime().stream, "active_run_id", "run-1")
+    monkeypatch.setattr(current_runtime(), "runs", OrderedDict())
+    control.set_override_hint("run-1", "earlier note")
+
+    await ws_stream._handle_control({"type": "override", "hint": "click Next"})
+
+    assert "failed before acceptance" in events[-1]["error"]  # the real error, not an AttributeError
+    assert queued_hint("run-1") == "earlier note"
+    control.set_override_hint("run-1", None)
+
+
+async def test_a_cancelled_override_before_acceptance_puts_back_the_earlier_note_and_sends_no_ack(
+    tmp_path, events, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    store = _FakeStore(tmp_path, status=RunStatus.WAITING_FOR_USER)
+    loop = _FakeLoop(store, [])
+
+    async def cancelled(run_id: str, *, approve_gated_action: bool = True):
+        raise asyncio.CancelledError  # the run is still waiting
+
+    loop.resume_run = cancelled
+    monkeypatch.setattr(current_runtime(), "browser_loop", loop)
+    monkeypatch.setattr(current_runtime().stream, "active_run_id", "run-1")
+    monkeypatch.setattr(current_runtime(), "runs", OrderedDict())
+    control.set_override_hint("run-1", "earlier note")
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await ws_stream._handle_control({"type": "override", "hint": "click Next"})
+        assert queued_hint("run-1") == "earlier note"
+        assert not any(e.get("action") == "override" for e in events)
+    finally:
+        control.set_override_hint("run-1", None)

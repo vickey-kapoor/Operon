@@ -22,6 +22,7 @@ import numpy as np
 from PIL import Image
 
 from operon.agent.perception.change_note import ChangeNoteBuffer
+from operon.agent.perception.fresh_look import PEEK_REQUEST_TIMEOUT_S
 from operon.agent.perception.screen_diff import (
     BLANK_REGION_RADIUS,
     WIDE_REGION_RADIUS,
@@ -263,9 +264,19 @@ class NativeBrowserExecutor(Executor):
         run_id = self._current_run_id
         if run_id is None or run_id not in self._sessions:
             return None
-        page = await self._current_page(foreground=False)
         filepath = self._artifact_dir / f"browser_{uuid4().hex[:8]}.png"
-        await page.screenshot(path=str(filepath))
+
+        async def shoot() -> bytes:
+            page = await self._current_page(foreground=False)
+            # No path: Playwright writes a file in a thread that a cancel cannot stop.
+            return await page.screenshot(timeout=PEEK_REQUEST_TIMEOUT_S * 1000)
+
+        data = await asyncio.wait_for(shoot(), PEEK_REQUEST_TIMEOUT_S)
+        try:
+            filepath.write_bytes(data)  # small and synchronous: no thread left to write after a cancel
+        except BaseException:
+            filepath.unlink(missing_ok=True)
+            raise
         return CaptureFrame(
             artifact_path=str(filepath),
             width=self._viewport_width,

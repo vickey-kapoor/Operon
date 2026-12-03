@@ -228,6 +228,7 @@ async def test_native_backend_word_only_replies_end_the_real_run_failed(
     assert state is not None and state.status is RunStatus.FAILED and state.step_count == 3
     assert state.stop_reason is StopReason.MODEL_ONLY_TALKED
     assert state.failure_cause is RunFailureCause.MODEL_ONLY_TALKED
+    assert TALK in (state.failure_detail or "")
 
 
 async def test_run_report_names_model_only_talked_and_last_words(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -250,7 +251,7 @@ async def test_run_report_names_model_only_talked_and_last_words(tmp_path: Path,
     assert TALK in rendered
 
 
-async def test_an_approved_trust_gate_action_restarts_the_streak(tmp_path: Path) -> None:
+async def test_a_gated_then_approved_action_restarts_the_streak(tmp_path: Path) -> None:
     approved_click = chat_reply(
         content="I will purchase now.",
         tool_calls=[tool_call("click", x=500, y=100)],
@@ -266,9 +267,12 @@ async def test_an_approved_trust_gate_action_restarts_the_streak(tmp_path: Path)
 
     state = await run_store.get_run(run.run_id)
     assert state is not None
+    # The gated action decision itself resets the streak; resume_run also resets it.
     assert state.words_only_streak == 0
     assert all(call.args[0].action_type is not ActionType.CLICK for call in loop.executor.execute.await_args_list)
     await loop.resume_run(run.run_id, approve_gated_action=True)
+    state = await run_store.get_run(run.run_id)
+    assert state is not None
     assert state.words_only_streak == 0
     approved = await loop.step_run(StepRequest(run_id=run.run_id))
     assert approved.status is RunStatus.RUNNING

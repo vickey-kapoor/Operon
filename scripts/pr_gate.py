@@ -278,7 +278,8 @@ DASHBOARD_DIR = "dashboard/"
 
 # Root build files (a root package.json, .npmrc, lockfiles) are deliberately not counted here: none exists, and
 # tests/ci/test_pr_gate.py::test_the_dashboard_build_reads_nothing_outside_its_folder fails in the CI of any PR that adds
-# one, so such a PR cannot pass the gate without changing that test, which makes it needs-vickey.
+# one, so such a PR cannot pass the gate without changing that test (needs-vickey) or the CI that runs it (an edit to
+# a free workflow: risky, so a Fable review reads it). This is a drift check, not a guard.
 def touches_dashboard(files: Iterable[ChangedFile]) -> bool:
     """Whether any changed file (or the old name of a renamed one) is ``dashboard`` itself, is under it, or is a
     Vercel config file anywhere (``vercel.json``, ``.vercelignore``, a ``.vercel/`` folder), compared without case."""

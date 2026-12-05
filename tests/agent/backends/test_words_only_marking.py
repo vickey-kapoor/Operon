@@ -32,6 +32,14 @@ from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.state import AgentState
 
 from .model_adapter.conftest import ScriptedChat, chat_reply, tool_call
+from .word_only_clients import (
+    ClaudeClient,
+    GeminiClient,
+    ResponsesClient,
+    claude_reply,
+    gemini_text_reply,
+    responses_reply,
+)
 
 
 def _state(*actions: ActionType) -> AgentState:
@@ -76,36 +84,6 @@ def test_build_policy_decision_passes_the_field_through() -> None:
 # --- Gemini ---------------------------------------------------------------------------------
 
 
-class GeminiClient:
-    def __init__(self, reply: dict) -> None:
-        self.reply = reply
-
-    async def generate_turn(self, *, contents: list[dict]) -> dict:
-        return self.reply
-
-    async def run_step(self, *, prompt: str, screenshot_path: str) -> dict:
-        return self.reply
-
-    def build_function_response_content(self, *, function_name, screenshot_path, current_url, error=None) -> dict:
-        return {"role": "user", "parts": []}
-
-
-def _gemini_text(*texts: str, finish: str | None = "STOP") -> dict:
-    summary = " ".join(texts).strip() or "Computer Use step evaluated."
-    raw: dict = {"text_parts": list(texts), "had_function_call": False}
-    if finish is not None:
-        raw["finish_reason"] = finish
-    return {
-        "perception": {"summary": summary, "page_hint": "unknown", "visible_elements": [], "confidence": 0.5},
-        "action": {"action_type": "wait", "wait_ms": 1000},
-        "rationale": summary,
-        "confidence": 0.4,
-        "active_subgoal": "gather more browser context",
-        "model_content": {"parts": [{"text": t} for t in texts]},
-        "raw_candidate": raw,
-    }
-
-
 def _gemini_call(name: str = "click_at", **args) -> dict:
     call = {"name": name, "args": args or {"x": 500, "y": 500}}
     return {
@@ -125,34 +103,34 @@ def _gemini(reply: dict) -> BrowserComputerUseBackend:
 
 
 async def test_gemini_text_only_reply_before_acting_is_marked(tmp_path: Path) -> None:
-    decision = await _decide(_gemini(_gemini_text("Which", "account?")), tmp_path, _state())
+    decision = await _decide(_gemini(gemini_text_reply("Which", "account?")), tmp_path, _state())
     assert decision.action.action_type is ActionType.WAIT
     assert decision.words_only == "Which account?"
 
 
 async def test_gemini_reply_with_no_text_is_marked_with_empty_words(tmp_path: Path) -> None:
-    decision = await _decide(_gemini(_gemini_text()), tmp_path, _state())
+    decision = await _decide(_gemini(gemini_text_reply()), tmp_path, _state())
     assert decision.words_only == ""
 
 
 async def test_gemini_text_only_reply_after_waiting_only_is_marked(tmp_path: Path) -> None:
-    decision = await _decide(_gemini(_gemini_text("I cannot do that.")), tmp_path, _state(ActionType.WAIT))
+    decision = await _decide(_gemini(gemini_text_reply("I cannot do that.")), tmp_path, _state(ActionType.WAIT))
     assert decision.words_only == "I cannot do that."
 
 
 async def test_gemini_long_words_are_capped(tmp_path: Path) -> None:
-    decision = await _decide(_gemini(_gemini_text("x" * 5000)), tmp_path, _state())
+    decision = await _decide(_gemini(gemini_text_reply("x" * 5000)), tmp_path, _state())
     assert decision.words_only is not None and len(decision.words_only) == 2000
 
 
 @pytest.mark.parametrize("finish", ["MAX_TOKENS", "MALFORMED_FUNCTION_CALL", "SAFETY"])
 async def test_gemini_cut_off_reply_is_not_marked(tmp_path: Path, finish: str) -> None:
-    decision = await _decide(_gemini(_gemini_text("Let me", finish=finish)), tmp_path, _state())
+    decision = await _decide(_gemini(gemini_text_reply("Let me", finish=finish)), tmp_path, _state())
     assert decision.words_only is None
 
 
 async def test_gemini_text_after_acting_is_done_not_marked(tmp_path: Path) -> None:
-    decision = await _decide(_gemini(_gemini_text("All done.")), tmp_path, _state(ActionType.CLICK))
+    decision = await _decide(_gemini(gemini_text_reply("All done.")), tmp_path, _state(ActionType.CLICK))
     assert decision.action.action_type is ActionType.STOP
     assert decision.words_only is None
 
@@ -171,7 +149,7 @@ async def test_gemini_model_chosen_wait_is_not_marked(tmp_path: Path) -> None:
 
 
 async def test_gemini_step_with_no_model_turn_is_not_marked(tmp_path: Path) -> None:
-    backend = _gemini(_gemini_text("Which account?"))
+    backend = _gemini(gemini_text_reply("Which account?"))
     state = _state()
     perception = await backend.perceive(_frame(tmp_path, "a"), state)
     await backend.choose_action(state, perception)
@@ -185,21 +163,10 @@ async def test_gemini_step_with_no_model_turn_is_not_marked(tmp_path: Path) -> N
 # --- Claude computer use --------------------------------------------------------------------
 
 
-class ClaudeClient:
-    def __init__(self, reply: dict) -> None:
-        self.reply = reply
-
-    async def generate_turn(self, *, system: str, messages: list[dict]) -> dict:
-        return self.reply
-
-    def latest_usage(self):
-        return None
-
-
 def _claude(*blocks: dict, stop_reason: str = "end_turn") -> BrowserClaudeComputerUseBackend:
-    reply = {"content": list(blocks), "stop_reason": stop_reason, "usage": {"input_tokens": 1, "output_tokens": 1}}
     return BrowserClaudeComputerUseBackend(
-        client=ClaudeClient(reply), prompt_path=prompts_dir() / "browser_claude_computer_use_prompt.txt"
+        client=ClaudeClient(claude_reply(*blocks, stop_reason=stop_reason)),
+        prompt_path=prompts_dir() / "browser_claude_computer_use_prompt.txt",
     )
 
 
@@ -237,24 +204,10 @@ async def test_claude_action_and_invented_tool_are_not_marked(tmp_path: Path) ->
 # --- OpenAI native --------------------------------------------------------------------------
 
 
-class ResponsesClient:
-    def __init__(self, reply: dict) -> None:
-        self.reply = reply
-
-    async def create(self, **kwargs) -> dict:
-        return self.reply
-
-    def latest_usage(self):
-        return None
-
-
 def _openai(*items: dict, status: str | None = "completed") -> OpenAIComputerUseBackend:
-    reply: dict = {"id": "resp_1", "output": list(items), "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}
-    if status is not None:
-        reply["status"] = status
     return OpenAIComputerUseBackend(
         profile=ModelProfile(name="openai-computer-use", adapter="openai_native", model="gpt-6.1-sol"),
-        client=ResponsesClient(reply),
+        client=ResponsesClient(responses_reply(*items, status=status)),
         environment="browser",
         task_prompt_path=prompts_dir() / "model_adapter_task_prompt.txt",
     )

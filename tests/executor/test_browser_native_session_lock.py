@@ -63,12 +63,8 @@ async def test_peek_frame_screenshot_has_a_short_timeout(tmp_path) -> None:
             seen.update(kwargs)
             return b"png"
 
-    async def fake_page(*, foreground=True):
-        return FakePage()
-
     executor._current_run_id = "r1"
     executor._sessions["r1"] = SimpleNamespace(page=FakePage())
-    executor._current_page = fake_page
 
     frame = await executor.peek_frame()
 
@@ -76,17 +72,20 @@ async def test_peek_frame_screenshot_has_a_short_timeout(tmp_path) -> None:
     assert seen["timeout"] == 2500
 
 
-async def test_peek_frame_page_lookup_is_bounded_too(tmp_path, monkeypatch) -> None:
-    """KAN-266: a hung page lookup must not hold the click either."""
+async def test_peek_frame_screenshot_is_bounded_too(tmp_path, monkeypatch) -> None:
+    """KAN-266: a hung screenshot must not hold the click either."""
     monkeypatch.setattr("operon.executor.browser_native.PEEK_REQUEST_TIMEOUT_S", 0.05)
     executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True, record_video=False)
 
-    async def hung_page(*, foreground=True):
-        await asyncio.sleep(3600)
+    class HungPage:
+        def is_closed(self):
+            return False
+
+        async def screenshot(self, **kwargs):
+            await asyncio.sleep(3600)
 
     executor._current_run_id = "r1"
-    executor._sessions["r1"] = SimpleNamespace(page=None)
-    executor._current_page = hung_page
+    executor._sessions["r1"] = SimpleNamespace(page=HungPage())
 
     # Margin: 30 s is hundreds of times the 0.05 s bound, and far inside the 3600 s hang.
     task = asyncio.ensure_future(executor.peek_frame())
@@ -95,6 +94,41 @@ async def test_peek_frame_page_lookup_is_bounded_too(tmp_path, monkeypatch) -> N
         task.cancel()
     assert done, "peek_frame did not stop on its own bound"
     assert isinstance(task.exception(), asyncio.TimeoutError)
+
+
+async def test_peek_frame_shoots_the_runs_own_tab_and_never_moves_it(tmp_path) -> None:
+    """KAN-266 with KAN-314: the peek shoots the tab the run is on, never a background tab, and
+    never brings a tab to front or moves the run; a closed run page skips the look."""
+    executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True, record_video=False)
+    shot: list[str] = []
+
+    class Page:
+        def __init__(self, name, closed=False):
+            self.name, self.closed = name, closed
+
+        def is_closed(self):
+            return self.closed
+
+        async def bring_to_front(self):
+            raise AssertionError("the peek must not bring a tab to front")
+
+        async def screenshot(self, **kwargs):
+            shot.append(self.name)
+            return b"png"
+
+    followed, background = Page("followed"), Page("background")
+    executor._background_pages.add(background)
+    session = SimpleNamespace(page=followed, context=SimpleNamespace(pages=[followed, background]))
+    executor._current_run_id = "r1"
+    executor._sessions["r1"] = session
+
+    assert await executor.peek_frame() is not None
+    assert shot == ["followed"]
+
+    followed.closed = True  # the run's tab closed: no peek, and the run stays where it was
+    assert await executor.peek_frame() is None
+    assert session.page is followed
+    assert shot == ["followed"]
 
 
 async def test_a_peek_past_the_bound_leaves_no_file_even_if_playwright_writes_late(tmp_path, monkeypatch) -> None:
@@ -106,6 +140,9 @@ async def test_a_peek_past_the_bound_leaves_no_file_even_if_playwright_writes_la
     writers: list[threading.Timer] = []
 
     class SlowPage:
+        def is_closed(self):
+            return False
+
         async def screenshot(self, path=None, **kwargs):
             if path is not None:  # the old call: a thread writes the file after the cancel
                 t = threading.Timer(0.3, lambda: open(path, "wb").write(b"late"))
@@ -113,12 +150,8 @@ async def test_a_peek_past_the_bound_leaves_no_file_even_if_playwright_writes_la
                 writers.append(t)
             await asyncio.sleep(3600)
 
-    async def fake_page(*, foreground=True):
-        return SlowPage()
-
     executor._current_run_id = "r1"
-    executor._sessions["r1"] = SimpleNamespace(page=None)
-    executor._current_page = fake_page
+    executor._sessions["r1"] = SimpleNamespace(page=SlowPage())
 
     try:
         await executor.peek_frame()
@@ -139,12 +172,8 @@ async def test_a_normal_peek_writes_the_bytes_to_its_file(tmp_path) -> None:
             assert "path" not in kwargs
             return b"PNGDATA"
 
-    async def fake_page(*, foreground=True):
-        return Page()
-
     executor._current_run_id = "r1"
-    executor._sessions["r1"] = SimpleNamespace(page=None)
-    executor._current_page = fake_page
+    executor._sessions["r1"] = SimpleNamespace(page=Page())
 
     frame = await executor.peek_frame()
 

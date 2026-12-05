@@ -1,4 +1,4 @@
-﻿"""Checkpoint and resume (KAN-80, OPERON_CHECKPOINTS): a run a restart interrupted is
+"""Checkpoint and resume (KAN-80, OPERON_CHECKPOINTS): a run a restart interrupted is
 flagged at startup, never resumed by itself, and continues from the current screen when asked."""
 
 from __future__ import annotations

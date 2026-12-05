@@ -9,8 +9,14 @@ A real run is one of:
 - a GitHub dry run of the workflow or script you changed;
 - a replay of real data (a saved run, a recording) through the changed code.
 
-It is never a paid run. Unit tests and reviews alone do not count. The gate checks only that the line and a link
-are there; the verifier opens the link and checks that the run really shows the change.
+It is never a paid run. Unit tests and reviews alone do not count. The gate checks the line, then checks the link
+against GitHub: it must be a successful workflow run or job of the pull request's head commit, or a comment that
+embeds one. A commit URL does not count. A run or job of an older commit does not count, even when the line also
+links the head. When the link names a job, that job is what counts, including when the workflow run was cancelled
+(a cancelled run can contain a failed job). A comment that only describes a replay, with no run or job URL in it,
+does not count. If the run, the job or the mergeable state cannot be read, the gate does not merge. The verifier
+still opens the link and checks that the run really shows the change. A branch that conflicts with main
+(`mergeable_state` dirty) is not merged either.
 
 ## Where to put it
 
@@ -36,6 +42,9 @@ Real check: https://github.com/vickey-kapoor/Operon/actions/runs/12345678902 (dr
   so a line after it is never seen. Move it above.
 - A line wrapped in backticks. The backtick before "Real" breaks the match.
 - A leftover placeholder such as `<id>` in the link. A bare `<word>` reads as raw HTML and stops the scan.
+- A link to a commit, for example `https://github.com/vickey-kapoor/Operon/commit/<sha>`. That is not a run.
+- A workflow run or job of an older commit than the pull request's head.
+- A comment whose embedded runs are of an older commit, or that embeds no workflow run at all.
 
 ## If it is missing
 

@@ -14,8 +14,8 @@ Last updated: 2026-12-02. Contains no secrets: keys live in GitHub secrets (the 
 ### Merging and PRs
 - **Every PR can merge itself, but no paid run without Vickey's explicit OK** (Vickey, 2026-11-26). The full rule is
   the "Merging" part of the Dev workflow section in `CLAUDE.md`; follow it exactly. In short: checks green, Codex
-  answered, a "Real check:" line in the PR description whose link is a successful $0 workflow run or job of the head commit (KAN-298, #436) and the verifier marker
-  on the head; `risky` PRs also need a top-model (today Fable 5.2) review in a fresh session that is not the
+  answered, a "Real check:" line in the PR description whose link is a successful workflow run or job of the head
+  commit, or a comment that embeds one (the run must cost $0; KAN-298, #436), and the verifier marker on the head; `risky` PRs also need a top-model (today Fable 5.2) review in a fresh session that is not the
   coordinator or the author; PRs labelled `needs-vickey` (every workflow and action file except an edit to the five non-paid workflows, evals and scripts other than
   the free offline ones, the gate and its tests, price tables, model defaults and ids, model clients, settings, the
   Terraform in `infra/**`; exact list in `CLAUDE.md`) wait for Vickey's "merge" for that PR; the rules files, safe skill

@@ -8,7 +8,7 @@
 
 ## Real check
 
-Real check: <!-- Required for every PR the gate merges (KAN-298). A link to a successful $0 workflow run or job of this PR's head commit (a commit URL or a run of an older commit does not count) and what it showed: a real end-to-end test run, a GitHub dry run, or a replay of real data. Never a paid run. Unit tests and reviews alone do not count. Put it on its own top-level line, before any code block, quote or HTML. -->
+Real check: <!-- Required for every PR the gate merges (KAN-298). A link to a successful workflow run or job of this PR's head commit, or a comment that embeds one (a commit URL or a run of another commit does not count), and what it showed. The run must cost $0: a real end-to-end test run, a GitHub dry run, or a replay of real data. Never a paid run. Unit tests and reviews alone do not count. Put it on its own top-level line, before any code block, quote or HTML. -->
 
 ## Risk?
 

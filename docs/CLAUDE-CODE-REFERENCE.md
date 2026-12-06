@@ -124,7 +124,7 @@ Last updated: 2026-12-01. Contains no secrets: keys live in GitHub secrets (the 
   (delete, deallocate) after the step that could fail.
 - On Vickey's PC, Smart App Control can block `.venv\Scripts\pip.exe` / `operon.exe`:
   use `.venv\Scripts\python.exe -m pip` and `-m operon.cli`.
-- Vickey's PC has 4 GB RAM: no local Docker until it is upgraded; the desktop
+- Vickey's PC has 8 GB RAM: no local Docker until it is upgraded; the desktop
   e2e container test and Docker Linux env stay off the PC for now.
 
 ## Infrastructure

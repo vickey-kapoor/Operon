@@ -15,6 +15,7 @@ changes a Python file under src/ (src/**/*.py, deleted or moved out too: the dif
 "not run" (like nothing collected), not as passed. The import-error rule also applies to the changed test module when
 ``tests/conftest.py`` fails to import something only the PR adds. A real test failure (pytest exit 1) or timeout on base counts
 as red directly. Exit 1: no module is red and the check is not skipped (no module ran on base means skipped, exit 0),
+a Python file under src/ changed without an added or edited tests/**/test_*.py module,
 or a git command fails. The reasons go to stderr and, when set, to
 ``$GITHUB_STEP_SUMMARY``.
 
@@ -55,14 +56,18 @@ def _markdown_item(reason: str) -> str:
     return f"- {head}\n\n  {fence}\n{body}\n  {fence}"
 
 
+def _append_summary(text: str) -> None:
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as fh:
+            fh.write(text)
+
+
 def _report(verdict: str, reasons: list[str], title: str = "Red test") -> None:
     text = "\n".join(f"- {r}" for r in reasons)
     print(f"{title}: {verdict}\n{text}", file=sys.stderr)
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary:
-        markdown = "\n".join(_markdown_item(r) for r in reasons)
-        with open(summary, "a", encoding="utf-8") as fh:
-            fh.write(f"### {title}: {verdict}\n\n{markdown}\n\n")
+    markdown = "\n".join(_markdown_item(r) for r in reasons)
+    _append_summary(f"### {title}: {verdict}\n\n{markdown}\n\n")
 
 
 def _git(repo: Path, *args: str) -> bytes:
@@ -180,13 +185,15 @@ def _remove_worktree(repo: Path, wt: Path) -> None:
             return
     except OSError:
         pass
-    print(f"warning: could not remove worktree {wt}", file=sys.stderr)
+    warning = f"warning: could not remove worktree {wt}"
+    print(warning, file=sys.stderr)
     # Prune can only remove the registration once the worktree directory is gone.
     shutil.rmtree(wt, ignore_errors=True)
     try:
         subprocess.run(["git", "worktree", "prune"], cwd=repo, capture_output=True)
     except OSError:
         pass  # cleanup is best effort; preserve the test verdict
+    _append_summary(f"{_markdown_item(warning)}\n\n")
 
 
 def run_on_head(repo: Path, head: str, modules: list[str]) -> dict[str, tuple[int | None, str, tuple[int, int] | None]]:
@@ -263,10 +270,10 @@ def _head_failure_reason(result: tuple[int | None, str, tuple[int, int] | None])
     return "on the PR's code it failed"
 
 
-def _resolve_kind(kind: str, head_result: tuple[int | None, str, tuple[int, int] | None] | None) -> str:
+def _resolve_kind(kind: str, head_result: tuple[int | None, str, tuple[int, int] | None]) -> str:
     if kind != "importonly":
         return kind
-    if head_result is not None and _head_passed(head_result):
+    if _head_passed(head_result):
         return "red"
     return "importfailed"
 
@@ -322,7 +329,8 @@ def main(argv: list[str] | None = None) -> int:
         head_results = run_on_head(repo, a.head, import_only) if import_only else {}
     except subprocess.CalledProcessError as exc:
         return _report_git_failure(exc)
-    kinds = [(m, c, o, _resolve_kind(k, head_results.get(m)), n) for m, c, o, k, n in kinds]
+    missing_head_result = (1, "missing head result", None)
+    kinds = [(m, c, o, _resolve_kind(k, head_results.get(m, missing_head_result)), n) for m, c, o, k, n in kinds]
     case_blocks = [b for m, _, _, _, cs in results if (b := _format_cases(m, cs))]
     red = [m for m, _, _, k, _ in kinds if k == "red"]
     notrun = [m for m, _, _, k, _ in kinds if k == "notrun"]
@@ -337,8 +345,9 @@ def main(argv: list[str] | None = None) -> int:
     if passed:
         lines.append("passed on base (prove nothing alone): " + ", ".join(passed))
     for m in importfailed:
-        lines.append(f"{m} fails on base only because it cannot import, and {_head_failure_reason(head_results[m])}")
-        lines.append(f"head pytest output of {m} (tail):\n{_tail(head_results[m][1])}")
+        head_result = head_results.get(m, missing_head_result)
+        lines.append(f"{m} fails on base only because it cannot import, and {_head_failure_reason(head_result)}")
+        lines.append(f"head pytest output of {m} (tail):\n{_tail(head_result[1])}")
     if notrun:
         lines.append("not run on base (nothing collected, or every test skipped): " + ", ".join(notrun))
     if not red and not other and not importfailed:

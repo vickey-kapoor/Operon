@@ -201,12 +201,14 @@ def test_worktree_add_failure_reports_git_error(repo: Path, monkeypatch: pytest.
 @needs_git
 @pytest.mark.parametrize("head_passes", [True, False])
 @pytest.mark.parametrize("cleanup", ["prune-succeeds", "prune-fails", "oserror"])
-def test_worktree_remove_failure_keeps_verdict(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], head_passes: bool, cleanup: str) -> None:
+def test_worktree_remove_failure_keeps_verdict(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, head_passes: bool, cleanup: str) -> None:
     base = _pr(repo, {
         "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
         "tests/test_mul.py": "from toy.mod import mul\n\ndef test_mul():\n    assert mul(2, 3) == " + ("6" if head_passes else "7") + "\n",
     })
     real_run = subprocess.run
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     removed: list[str] = []
     pruned: list[str] = []
 
@@ -233,6 +235,11 @@ def test_worktree_remove_failure_keeps_verdict(repo: Path, monkeypatch: pytest.M
         f"warning: could not remove worktree {path}" for path in removed
     ]
     assert f"Red test: {'pass' if head_passes else 'FAIL'}" in err
+    report = summary.read_text(encoding="utf-8")
+    assert [line for line in report.splitlines() if line.startswith("- warning:")] == [
+        f"- warning: could not remove worktree {path}" for path in removed
+    ]
+    assert f"Red test: {'pass' if head_passes else 'FAIL'}" in report
     if cleanup == "prune-succeeds":
         assert _worktrees(repo) == 1
 
@@ -252,7 +259,14 @@ def test_import_only_on_base_but_head_times_out(repo: Path, monkeypatch: pytest.
         "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
         "tests/test_mul.py": "import time\nfrom toy.mod import mul\n\n\ndef test_mul():\n    time.sleep(60)\n",
     })
-    monkeypatch.setattr(rtc, "TIMEOUT_S", 3)
+    real_run_on_head = rtc.run_on_head
+
+    def run_on_head_with_timeout(*args: Any) -> Any:
+        # Base measured locally at ~0.4 s; keep its default timeout for slow CI.
+        monkeypatch.setattr(rtc, "TIMEOUT_S", 3)
+        return real_run_on_head(*args)
+
+    monkeypatch.setattr(rtc, "run_on_head", run_on_head_with_timeout)
     assert _run(repo, base) == 1
     err = capsys.readouterr().err
     assert "it timed out on the PR's code" in err
@@ -299,6 +313,34 @@ def test_import_only_on_base_but_test_fails_on_head_is_not_red(repo: Path, capsy
     assert "head pytest output of tests/test_mul.py (tail):" in err
     assert "assert 6 == 7" in err
     assert _worktrees(repo) == 1
+
+
+@needs_git
+def test_import_only_on_base_but_head_has_mixed_results_is_not_red(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": "from toy.mod import mul\n\n\ndef test_pass():\n    assert mul(2, 3) == 6\n\n\ndef test_fail():\n    assert mul(2, 3) == 7\n",
+    })
+    head = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "--detach", base)
+    assert _run(repo, base, "--head", head) == 1
+    err = capsys.readouterr().err
+    assert "Red test: FAIL" in err
+    assert "red on base (fail without the fix)" not in err
+    assert "on the PR's code it failed" in err
+    assert "1 failed, 1 passed" in err
+    assert _worktrees(repo) == 1
+
+
+@needs_git
+def test_missing_head_result_is_not_red(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": "from toy.mod import mul\n\ndef test_mul():\n    assert mul(2, 3) == 6\n",
+    })
+    monkeypatch.setattr(rtc, "run_on_head", lambda *_args: {})
+    assert _run(repo, base) == 1
+    assert "it gave no result on the PR's code" in capsys.readouterr().err
 
 
 @needs_git

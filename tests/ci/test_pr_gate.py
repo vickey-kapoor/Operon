@@ -201,7 +201,8 @@ def _pr(**over: Any) -> dict[str, Any]:
         "labels": [{"name": "low-risk"}],
         "head": {"sha": HEAD, "repo": {"full_name": "o/r"}},
         "base": {"ref": "main", "repo": {"full_name": "o/r"}},
-        "body": "Real check: https://github.com/vickey-kapoor/Operon/actions/runs/1 showed X",
+        "mergeable_state": "clean",
+        "body": "Real check: https://github.com/o/r/actions/runs/1 showed X",
     }
     pr.update(over)
     return pr
@@ -229,6 +230,19 @@ GOOD_CHECKS = [
     {"name": n, "status": "completed", "conclusion": "success", "app": ACTIONS} for n in gate.REQUIRED_CHECKS
 ]
 GOOD_STATUS = {"state": "pending", "statuses": []}  # no statuses at all
+GOOD_PROOF = {
+    "runs": {
+        "1": {
+            "head_sha": HEAD,
+            "conclusion": "success",
+            "status": "completed",
+            "jobs_complete": True,
+            "jobs": [{"id": 10, "name": "Desktop (Linux container)", "conclusion": "success", "head_sha": HEAD}],
+        }
+    },
+    "comments": {},
+    "unreadable": {},
+}
 
 
 def _ready(**kw: Any) -> tuple[bool, list[str]]:
@@ -239,6 +253,7 @@ def _ready(**kw: Any) -> tuple[bool, list[str]]:
         kw.get("ignore", ()),
         risk=kw.get("risk", "low-risk"),
         status=kw.get("status", GOOD_STATUS),
+        proof=kw["proof"] if "proof" in kw else GOOD_PROOF,
         **({"files": kw["files"]} if "files" in kw else {}),
     )
 
@@ -319,7 +334,8 @@ def _real_codex() -> dict[str, Any]:
 
 def test_real_codex_comment_ready_when_sha_matches() -> None:
     pr = _pr(head={"sha": REAL_SHA, "repo": {"full_name": "o/r"}})
-    assert _ready(pr=pr, comments=[_real_codex(), _marker(sha=REAL_SHA)]) == (True, ["all gates passed"])
+    proof = {"runs": {"1": _one_run(REAL_SHA)}, "comments": {}, "unreadable": {}}
+    assert _ready(pr=pr, comments=[_real_codex(), _marker(sha=REAL_SHA)], proof=proof) == (True, ["all gates passed"])
 
 
 def test_real_codex_comment_stale_sha_is_not_ready() -> None:
@@ -419,8 +435,9 @@ def test_merge_ready_requires_a_risk() -> None:
 
 def test_cli_low_risk_label_with_a_workflow_file_is_not_ready(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """The label says low-risk, but the fresh classification of the files (a workflow) says needs-vickey."""
-    paths = {n: tmp_path / f"{n}.json" for n in ("pr", "files", "checks", "comments", "status")}
+    paths = {n: tmp_path / f"{n}.json" for n in ("pr", "files", "checks", "comments", "status", "proof")}
     paths["pr"].write_text(json.dumps(_pr()))
+    paths["proof"].write_text(json.dumps(GOOD_PROOF))
     paths["files"].write_text(json.dumps([{"filename": "docs/a.md"}, {"filename": ".github/workflows/x.yml", "status": "added"}]))
     paths["checks"].write_text(json.dumps({"check_runs": GOOD_CHECKS}))
     paths["comments"].write_text(json.dumps([_codex(), _marker(), _top()]))
@@ -443,8 +460,10 @@ def test_cli_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     assert capsys.readouterr().out.strip() == "low-risk"
     status = tmp_path / "status.json"
     status.write_text(json.dumps({"state": "success", "statuses": [{"state": "success"}]}))
+    proof = tmp_path / "proof.json"
+    proof.write_text(json.dumps(GOOD_PROOF))
     args = ["merge-ready", "--pr", str(pr), "--files", str(files), "--checks", str(checks)]
-    args += ["--status", str(status)]
+    args += ["--status", str(status), "--proof", str(proof)]
     assert gate.main([*args, "--comments", str(comments)]) == 0
     assert capsys.readouterr().out.strip() == "ready"
     comments.write_text(json.dumps([_codex()]))
@@ -565,8 +584,9 @@ def test_other_statuses_still_count_on_a_pr_that_changes_no_dashboard_file(state
 
 
 def test_cli_passes_the_file_list_so_vercel_is_skipped(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    paths = {n: tmp_path / f"{n}.json" for n in ("pr", "files", "checks", "comments", "status")}
+    paths = {n: tmp_path / f"{n}.json" for n in ("pr", "files", "checks", "comments", "status", "proof")}
     paths["pr"].write_text(json.dumps(_pr()))
+    paths["proof"].write_text(json.dumps(GOOD_PROOF))
     paths["checks"].write_text(json.dumps({"check_runs": GOOD_CHECKS}))
     paths["comments"].write_text(json.dumps([_codex(), _marker()]))
     paths["status"].write_text(json.dumps(_status(RATE_LIMITED_VERCEL)))
@@ -1406,7 +1426,9 @@ def test_sweep_checks_the_pause_before_it_merges_or_notes() -> None:
     assert "Auto-work is paused" in run
     assert "|| echo paused" in run and "rm -f" in run  # fail closed
     assert _wf()["jobs"]["sweep"]["permissions"]["issues"] == "read"
-    assert "actions" not in _wf()["jobs"]["sweep"]["permissions"]  # least privilege: start-main-ci holds it (KAN-283)
+    # Reading a workflow run needs actions: read. Write stays on start-main-ci, which is what starts ci.yml (KAN-283).
+    assert _wf()["jobs"]["sweep"]["permissions"]["actions"] == "read"
+    assert _wf()["jobs"]["start-main-ci"]["permissions"] == {"actions": "write"}
 
 
 def test_sweep_starts_from_events_and_keeps_the_timers() -> None:
@@ -1664,7 +1686,7 @@ def _cli_verdict(tmp_path: Path, pr: dict[str, Any], comments: list[dict[str, An
     argv = [
         "merge-ready", "--pr", w("pr.json", pr), "--files", w("files.json", [{"filename": "docs/a.md"}]),
         "--checks", w("checks.json", GOOD_CHECKS), "--comments", w("comments.json", comments),
-        "--status", w("status.json", GOOD_STATUS),
+        "--status", w("status.json", GOOD_STATUS), "--proof", w("proof.json", GOOD_PROOF),
     ]  # fmt: skip
     assert gate.main(argv) == 0
     return capsys.readouterr().out.strip()
@@ -1677,7 +1699,7 @@ def test_cli_prints_no_real_check_only_when_it_is_the_only_reason(tmp_path: Path
     assert _cli_verdict(tmp_path, _pr(body=""), [_codex()], capsys) == "not-ready"
 
 
-_RC = "Real check: https://github.com/vickey-kapoor/Operon/actions/runs/1 showed X"
+_RC = "Real check: https://github.com/o/r/actions/runs/1 showed X"
 _WDW_389 = "Who did what: Plan: Opus · Scan: Haiku x2 · Code: Sonnet x1 · Verify: Opus · Review: Fable 5.2 (pending)"
 
 
@@ -2343,3 +2365,314 @@ def test_the_skill_fence_check_is_linear() -> None:
     assert gate.skill_file_is_safe(SKILL_TEXT + "\n" + big + "\n", PIPELINE_SKILL)
     assert not gate.skill_file_is_safe(SKILL_TEXT + "\n" + big + "!\n", PIPELINE_SKILL)
     assert time.perf_counter() - start < 1.0
+
+
+def _one_run(sha: str, conclusion: str = "success", jobs: list[dict[str, Any]] | None = None, complete: bool = True) -> dict[str, Any]:
+    if jobs is None:
+        jobs = [{"id": 1, "name": "Test", "conclusion": "success", "head_sha": sha}]
+    return {"head_sha": sha, "conclusion": conclusion, "status": "completed", "jobs_complete": complete, "jobs": jobs}
+
+
+def _proof_of(runs: dict[str, Any], comments: dict[str, str] | None = None) -> dict[str, Any]:
+    return {"runs": runs, "comments": comments or {}, "unreadable": {"runs": {}, "comments": {}}}
+
+
+def test_sweep_fetches_the_real_check_and_rereads_an_unknown_mergeable_state() -> None:
+    run = _sweep_run()
+    assert run.index("pr_gate.py fetch-proof") < run.index("pr_gate.py merge-ready")
+    assert '--proof "$d/proof.json"' in run
+    assert 'if [ "$ms" = unknown ]' in run
+    assert 'gh api "repos/$REPO/pulls/$n" > "$d/pr.json.tmp"' in run
+    assert "could not be fetched" in run  # a failed fetch still reaches merge-ready
+
+
+@pytest.mark.parametrize("risk", ["low-risk", "risky"])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Who did what: Plan: Opus · Scan: Haiku x2 · Code: Sonnet x1 · Verify: Opus · Review: Fable 5.2 (pending)",
+        "Who did what: Plan: Opus · Scan: Haiku x2 · Code: Sonnet x1 · Integrate: Opus · Verify: Opus (fresh) · Review: Fable 5.2 (pending)",
+    ],
+    ids=["pr-389", "pr-390"],
+)
+def test_prs_389_and_390_stay_blocked_with_a_later_pass_comment(risk: str, line: str) -> None:
+    """#389 and #390 auto-merged as risky with no Real check and Fable still pending. A later PASS does not clear it."""
+    comments = [_codex(), _marker(), _top()]
+    ok, why = _ready(pr=_pr(body=line, labels=[{"name": risk}]), risk=risk, comments=comments)
+    assert not ok
+    assert gate.REAL_CHECK_REASON in why and gate.PENDING_STEP_REASON in why
+
+
+def test_a_dirty_branch_is_refused_with_no_new_argument() -> None:
+    """main's merge_ready ignores mergeable_state and returns ready. The assertion fails there."""
+    pr = _pr(mergeable_state="dirty")
+    ok, why = gate.merge_ready(pr, GOOD_CHECKS, [_codex(), _marker()], risk="low-risk", status=GOOD_STATUS)
+    assert not ok and any("mergeable_state dirty" in w for w in why), why
+
+
+def test_a_commit_url_is_refused_with_no_fetched_proof() -> None:
+    """main's merge_ready treats any link as a Real check and returns ready. The assertion fails there."""
+    sha = "e" * 40
+    pr = _pr(body=f"Real check: https://github.com/o/r/commit/{sha} only")
+    ok, why = gate.merge_ready(pr, GOOD_CHECKS, [_codex(), _marker()], risk="low-risk", status=GOOD_STATUS)
+    assert not ok and any(f"links a commit ({sha})" in w for w in why), why
+
+
+def test_a_commit_url_is_not_a_real_check_of_the_head() -> None:
+    """#434 linked commit 34575f0, and its Codex review was for an older SHA than the head."""
+    sha = "c" * 40
+    body = f"Real check: https://github.com/o/r/commit/{sha} replayed the introducing blob"
+    ok, why = _ready(pr=_pr(body=body), proof=None)
+    assert not ok
+    assert any(f"links a commit ({sha})" in w for w in why), why
+    assert gate.PROOF_UNREAD_REASON not in why  # a commit URL needs no fetch
+    head = "1f9c66533591624af02453c0775227bf3d4d1b72"
+    older = "44a2e11dae87ce69b0523ab48f71fb71b29ce0c1"
+    pr = _pr(body=body, head={"sha": head, "repo": {"full_name": "o/r"}})
+    ok, why = _ready(pr=pr, comments=[_codex(sha=older), _marker(sha=head)], proof=None)
+    assert not ok
+    assert any("links a commit" in w for w in why), why
+    assert any("Codex review is for another commit" in w for w in why), why
+
+
+def test_a_stale_run_blocks_even_when_the_line_also_links_the_head() -> None:
+    """#431's line links a replay comment, run 46951767591 of an older SHA, and the head's own CI run."""
+    head = "db7b943eedcd5d5a231f959a67cda3cd55de9b4c"
+    older = "249370d24afd23ea14b87e11a8fcafa03f8e311f"
+    body = (
+        "Real check: https://github.com/o/r/pull/431#issuecomment-7356005336 replay "
+        "https://github.com/o/r/actions/runs/46951767591 on 249370d and "
+        "https://github.com/o/r/actions/runs/46954764018 on the head"
+    )
+    stale_jobs = [
+        {"id": 101, "name": "Lint", "conclusion": "success", "head_sha": older},
+        {"id": 102, "name": "Test", "conclusion": "success", "head_sha": older},
+    ]
+    proof = _proof_of({"46951767591": _one_run(older, jobs=stale_jobs), "46954764018": _one_run(head)})
+    comments = [
+        _codex(sha=head),
+        _marker(sha=head),
+        {"id": 7356005336, "user": {"login": "someone", "type": "User"}, "author_association": "OWNER",
+         "body": "replay on 60a3200. run 46617283020 was on main"},
+    ]
+    pr = _pr(body=body, head={"sha": head, "repo": {"full_name": "o/r"}})
+    ok, why = _ready(pr=pr, comments=comments, proof=proof)
+    assert not ok
+    assert any("46951767591" in w and older in w for w in why), why
+    assert sum("46951767591" in w for w in why) == 1  # one line, not one per job of that same commit
+
+
+def test_a_comment_that_embeds_only_older_runs_does_not_count() -> None:
+    """#429's comment embeds a failed job in a cancelled run and a green job, both of older SHAs."""
+    head = "cf1002dde74b7269c98c2b0001d75d112488b008"
+    failed_sha = "b46660dbafb4403b6e9881f7fae57d8f952a09f9"
+    passed_sha = "857f86ea0fd1cf22bb8e4b7d5fd57429e7cf5929"
+    body = "Real check: https://github.com/o/r/pull/429#issuecomment-7346106023 replays seventy PRs"
+    comment = (
+        "lint failed (https://github.com/o/r/actions/runs/46873845414/job/143434752596) "
+        "and passed (https://github.com/o/r/actions/runs/46876781991/job/143444955498)"
+    )
+    proof = _proof_of({
+        "46873845414": _one_run(failed_sha, "cancelled", [{
+            "id": 143434752596, "name": "Workflow lint", "conclusion": "failure", "head_sha": failed_sha,
+        }]),
+        "46876781991": _one_run(passed_sha, jobs=[{
+            "id": 143444955498, "name": "Workflow lint", "conclusion": "success", "head_sha": passed_sha,
+        }]),
+    })
+    comments = [
+        _codex(sha=head), _marker(sha=head),
+        {"id": 7346106023, "user": {"login": "someone", "type": "User"}, "author_association": "OWNER", "body": comment},
+    ]
+    pr = _pr(body=body, head={"sha": head, "repo": {"full_name": "o/r"}})
+    ok, why = _ready(pr=pr, comments=comments, proof=proof)
+    assert not ok
+    text = "\n".join(why)
+    assert "143434752596" in text and "failure" in text
+    assert passed_sha in text
+
+
+def test_a_failed_job_in_a_cancelled_run_does_not_count() -> None:
+    job = {"id": 9, "name": "Workflow lint", "conclusion": "failure", "head_sha": HEAD}
+    proof = _proof_of({"5": _one_run(HEAD, "cancelled", [job])})
+    ok, why = _ready(pr=_pr(body="Real check: https://github.com/o/r/actions/runs/5/job/9 broke"), proof=proof)
+    assert not ok and any("job 9 (Workflow lint) conclusion is failure" in w for w in why), why
+    ok, why = _ready(pr=_pr(body="Real check: https://github.com/o/r/actions/runs/5 broke"), proof=proof)
+    assert not ok
+    assert any("run 5 was cancelled and job Workflow lint (9) conclusion is failure" in w for w in why), why
+
+
+def test_a_successful_job_in_a_cancelled_run_counts() -> None:
+    """The linked job is the proof. A cancelled sibling must not hide a green job, or a good run never merges."""
+    job = {"id": 9, "name": "Browser end to end (Chromium)", "conclusion": "success", "head_sha": HEAD}
+    proof = _proof_of({"5": _one_run(HEAD, "cancelled", [job], complete=False)})
+    body = "Real check: https://github.com/o/r/actions/runs/5/job/9 passed"
+    assert _ready(pr=_pr(body=body), proof=proof) == (True, ["all gates passed"])
+
+
+@pytest.mark.parametrize("risk", ["low-risk", "risky"])
+def test_dirty_blocks_low_risk_and_risky(risk: str) -> None:
+    pr = _pr(labels=[{"name": risk}], mergeable_state="dirty")
+    ok, why = _ready(pr=pr, risk=risk, comments=[_codex(), _marker(), _top()])
+    assert why == ["branch conflicts with main (mergeable_state dirty)"]
+    assert not ok
+
+
+@pytest.mark.parametrize("state", [None, "unknown"])
+def test_unknown_mergeable_state_fails_closed(state: str | None) -> None:
+    pr = _pr(mergeable_state=state)
+    ok, why = _ready(pr=pr)
+    assert not ok and any("mergeable state was not read" in w for w in why), why
+
+
+def test_a_missing_mergeable_state_fails_closed() -> None:
+    pr = _pr()
+    del pr["mergeable_state"]
+    ok, why = _ready(pr=pr)
+    assert not ok and any("mergeable state was not read (missing)" in w for w in why), why
+
+
+def test_a_branch_behind_main_can_still_be_ready() -> None:
+    assert _ready(pr=_pr(mergeable_state="behind")) == (True, ["all gates passed"])
+
+
+def test_a_prose_comment_alone_is_not_a_run_of_the_head() -> None:
+    body = "Real check: https://github.com/o/r/pull/428#issuecomment-7344155100 (the replay)"
+    comments = [_codex(), _marker(), {
+        "id": 7344155100, "user": {"login": "someone", "type": "User"}, "author_association": "OWNER",
+        "body": "local replay, no actions URL",
+    }]
+    ok, why = _ready(pr=_pr(body=body), comments=comments, proof=_proof_of({}))
+    assert not ok and gate.NO_PROOF_REASON in why
+
+
+def test_a_job_log_fragment_is_still_that_job() -> None:
+    """A link to a log step names the same job. The fragment and a query must not hide it."""
+    body = "Real check: https://github.com/o/r/actions/runs/1/job/10?pr=7#step:3:1 showed the typing"
+    assert _ready(pr=_pr(body=body)) == (True, ["all gates passed"])
+
+
+def test_a_job_from_an_earlier_attempt_still_counts() -> None:
+    """A rerun keeps the head and drops the old job id from the latest list. The linked id is still the proof."""
+    latest = _one_run(HEAD, jobs=[{"id": 99, "name": "Browser end to end (Chromium)", "conclusion": "failure", "head_sha": HEAD}])
+    proof = _proof_of({"1": latest})
+    proof["linked_jobs"] = {
+        "10": {"id": 10, "name": "Browser end to end (Chromium)", "conclusion": "success", "head_sha": HEAD, "status": "completed", "run_id": "1"},
+    }
+    body = "Real check: https://github.com/o/r/actions/runs/1/job/10#step:3:1 passed"
+    assert _ready(pr=_pr(body=body), proof=proof) == (True, ["all gates passed"])
+    proof["linked_jobs"]["10"]["run_id"] = "2"
+    ok, why = _ready(pr=_pr(body=body), proof=proof)
+    assert not ok and any("belongs to run 2, not 1" in w for w in why), why
+
+
+def test_fetch_proof_reads_the_linked_job_by_id() -> None:
+    calls: list[str] = []
+
+    def fetch(endpoint: str) -> dict[str, Any] | None:
+        calls.append(endpoint)
+        if endpoint == "repos/o/r/actions/jobs/10":
+            return {"id": 10, "run_id": 1, "name": "Browser end to end (Chromium)", "conclusion": "success", "head_sha": HEAD, "status": "completed"}
+        if endpoint.endswith("/jobs?per_page=100"):
+            return {"total_count": 1, "jobs": [{"id": 99, "name": "Browser end to end (Chromium)", "conclusion": "failure", "head_sha": HEAD}]}
+        return {"head_sha": HEAD, "conclusion": "success", "status": "completed"}
+
+    body = "Real check: https://github.com/o/r/actions/runs/1/job/10#step:3:1 passed"
+    proof = gate.fetch_proof(_pr(body=body), [], fetch=fetch)
+    assert "repos/o/r/actions/jobs/10" in calls
+    assert proof["linked_jobs"]["10"]["run_id"] == "1"
+    assert _ready(pr=_pr(body=body), proof=proof) == (True, ["all gates passed"])
+
+
+def test_a_markdown_job_link_of_the_head_is_ready() -> None:
+    body = "Real check: [Browser end to end](https://github.com/o/r/actions/runs/1/job/10) typed the text"
+    assert _ready(pr=_pr(body=body)) == (True, ["all gates passed"])
+
+
+def test_a_prose_comment_beside_a_job_of_the_head_is_ready() -> None:
+    """#432 links the head's job and a comment that only holds the log. The job is the proof."""
+    body = (
+        "Real check: [CI](https://github.com/o/r/actions/runs/1/job/10) and the "
+        "[log](https://github.com/o/r/pull/7#issuecomment-4)"
+    )
+    comments = [_codex(), _marker(), {
+        "id": 4, "user": {"login": "someone", "type": "User"}, "author_association": "OWNER",
+        "body": "mutation output, no url",
+    }]
+    assert _ready(pr=_pr(body=body), comments=comments) == (True, ["all gates passed"])
+
+
+def test_an_unreadable_run_fails_closed() -> None:
+    proof = {"runs": {}, "comments": {}, "unreadable": {"runs": {"1": "not read"}, "comments": {}}}
+    ok, why = _ready(proof=proof)
+    assert not ok and any("real check run 1 could not be read" in w for w in why), why
+
+
+def test_missing_proof_fails_closed() -> None:
+    ok, why = _ready(proof=None)
+    assert not ok and gate.PROOF_UNREAD_REASON in why
+
+
+def test_a_real_check_link_in_another_repo_does_not_count() -> None:
+    ok, why = _ready(pr=_pr(body="Real check: https://github.com/evil/repo/actions/runs/1"))
+    assert not ok and any("evil/repo" in w for w in why), why
+
+
+def test_a_run_whose_job_list_was_cut_short_fails_closed() -> None:
+    ok, why = _ready(proof=_proof_of({"1": _one_run(HEAD, complete=False)}))
+    assert not ok and any("jobs were not read" in w for w in why), why
+
+
+def test_fetch_proof_uses_only_parsed_ids() -> None:
+    calls: list[str] = []
+
+    def fetch(endpoint: str) -> dict[str, Any] | None:
+        calls.append(endpoint)
+        if endpoint.endswith("/jobs?per_page=100"):
+            return {"total_count": 1, "jobs": [{"id": 10, "name": "T", "conclusion": "success", "head_sha": HEAD}]}
+        if "/comments/" in endpoint:
+            return {"body": "embedded https://github.com/o/r/actions/runs/2 and a commit is just text"}
+        return {"head_sha": HEAD, "conclusion": "success", "status": "completed"}
+
+    body = (
+        "Real check: https://github.com/o/r/commit/" + "d" * 40
+        + " https://github.com/o/r/actions/runs/1 https://github.com/o/r/pull/7#issuecomment-99"
+    )
+    proof = gate.fetch_proof(_pr(body=body), [], fetch=fetch)
+    assert "repos/o/r/actions/runs/1" in calls
+    assert "repos/o/r/actions/runs/1/jobs?per_page=100" in calls
+    assert "repos/o/r/issues/comments/99" in calls
+    assert "repos/o/r/actions/runs/2" in calls
+    assert all("/commit/" not in c for c in calls)
+    assert proof["runs"]["1"]["jobs_complete"] is True
+    assert proof["runs"]["2"]["head_sha"] == HEAD
+
+
+def test_fetch_proof_records_a_failed_read_and_a_short_job_list() -> None:
+    def fetch(endpoint: str) -> dict[str, Any] | None:
+        if endpoint.endswith("/jobs?per_page=100"):
+            return {"total_count": 5, "jobs": [{"id": 1, "name": "T", "conclusion": "success", "head_sha": HEAD}]}
+        if endpoint.endswith("/runs/3"):
+            return {"head_sha": HEAD, "conclusion": "success", "status": "completed"}
+        return None
+
+    body = "Real check: https://github.com/o/r/actions/runs/1 and https://github.com/o/r/actions/runs/3"
+    proof = gate.fetch_proof(_pr(body=body), [], fetch=fetch)
+    assert "1" in proof["unreadable"]["runs"]
+    assert proof["runs"]["3"]["jobs_complete"] is False
+
+
+def test_fetch_proof_reuses_a_comment_it_already_has() -> None:
+    calls: list[str] = []
+
+    def fetch(endpoint: str) -> dict[str, Any]:
+        calls.append(endpoint)
+        if endpoint.endswith("/jobs?per_page=100"):
+            return {"total_count": 0, "jobs": []}
+        return {"head_sha": HEAD, "conclusion": "success", "status": "completed"}
+
+    body = "Real check: https://github.com/o/r/pull/7#issuecomment-5"
+    proof = gate.fetch_proof(_pr(body=body), [{"id": 5, "body": "https://github.com/o/r/actions/runs/8"}], fetch=fetch)
+    assert not any("comments/5" in c for c in calls)
+    assert "repos/o/r/actions/runs/8" in calls
+    assert proof["comments"]["5"].startswith("https://github.com/o/r/actions/runs/8")

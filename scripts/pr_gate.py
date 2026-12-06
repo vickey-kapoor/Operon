@@ -11,9 +11,10 @@ Stdlib only. Fail closed: anything unknown, missing or odd means "risky" / "not 
 ``classify`` prints ``low-risk``, ``risky`` or ``needs-vickey`` on stdout (needs-vickey beats risky
 beats low-risk; agent and skill files are read with ``--repo`` and ``--ref``, else they need
 Vickey); ``merge-ready`` prints ``ready``, ``not-ready`` or ``no-real-check`` (the only thing
-missing is the "Real check:" line, KAN-298; a "Who did what" line that still says pending or in
-progress is a ``not-ready`` reason, KAN-300); ``paused`` prints ``paused`` or ``running`` (KAN-229).
-The reasons go to stderr and, when set, to ``$GITHUB_STEP_SUMMARY``.
+missing is the "Real check:" line, KAN-298; a stale or unreadable proof, a "Who did what" line
+that still says pending or in progress, or a branch that conflicts with main is ``not-ready``).
+``fetch-proof`` reads the workflow run or job behind that line. ``paused`` prints ``paused`` or
+``running`` (KAN-229). The reasons go to stderr and, when set, to ``$GITHUB_STEP_SUMMARY``.
 """
 
 from __future__ import annotations
@@ -683,6 +684,28 @@ def _scan_line(line: str, in_comment: bool) -> tuple[str, bool, bool]:
     return "".join(out), in_comment, False
 
 
+def real_check_rest(body: str | None) -> str | None:
+    """The visible text after "Real check:" on the line ``has_real_check`` accepts, or None.
+
+    Same scan as the docstring on ``has_real_check``: the first top-level line that matches as written, with the link
+    outside comments, and nothing before it that stops the scan.
+    """
+    if not isinstance(body, str):
+        return None
+    in_comment = False
+    for raw in _LINE_BREAK_RE.split(body):
+        if _FENCE_LIKE_RE.match(raw):
+            return None
+        line, in_comment, stop = _scan_line(raw, in_comment)
+        if stop or _FENCE_LIKE_RE.match(line) or _QUOTE_START_RE.match(line):
+            return None
+        m_raw = _REAL_CHECK_LINE_RE.match(raw)
+        m = _REAL_CHECK_LINE_RE.match(line)
+        if m_raw and m and _LINK_RE.search(m.group("rest")):
+            return m.group("rest")
+    return None
+
+
 def has_real_check(body: str | None) -> bool:
     """Whether a PR description has a "Real check:" line with a link on the same line (KAN-298).
 
@@ -695,20 +718,7 @@ def has_real_check(body: str | None) -> bool:
     tag, ``<?`` or ``<!`` (other than a comment), starts with a quote mark, or leaves a backtick run unmatched. Text
     inside a matched code span is literal. This is not a Markdown parser.
     """
-    if not isinstance(body, str):
-        return False
-    in_comment = False
-    for raw in _LINE_BREAK_RE.split(body):
-        if _FENCE_LIKE_RE.match(raw):
-            return False
-        line, in_comment, stop = _scan_line(raw, in_comment)
-        if stop or _FENCE_LIKE_RE.match(line) or _QUOTE_START_RE.match(line):
-            return False
-        m_raw = _REAL_CHECK_LINE_RE.match(raw)
-        m = _REAL_CHECK_LINE_RE.match(line)
-        if m_raw and m and _LINK_RE.search(m.group("rest")):
-            return True
-    return False
+    return real_check_rest(body) is not None
 
 
 PENDING_STEP_REASON = "the 'Who did what' line in the PR description still says pending or in progress"
@@ -733,6 +743,428 @@ def has_pending_step(body: str | None) -> bool:
     return any(_WHO_DID_WHAT_RE.match(raw) and _PENDING_RE.search(raw) for raw in _LINE_BREAK_RE.split(body))
 
 
+# A Real check link is a claim until GitHub says the run is this head. Commit URLs never count.
+_URL_RE = re.compile(r"https?://[^\s<>)\]]+")
+_RUN_URL_RE = re.compile(
+    r"^https?://github\.com/(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)"
+    r"/actions/runs/(?P<run>[0-9]+)(?:/job/(?P<job>[0-9]+))?/?$"
+)
+_COMMENT_URL_RE = re.compile(
+    r"^https?://github\.com/(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)"
+    r"/(?:pull|issues)/[0-9]+#issuecomment-(?P<id>[0-9]+)/?$"
+)
+_COMMIT_URL_RE = re.compile(
+    r"^https?://github\.com/(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)/commit/(?P<sha>[0-9a-fA-F]+)/?$"
+)
+_FAILED_JOBS = frozenset({"failure", "timed_out", "startup_failure"})
+# "behind" is not a conflict: a squash merge still applies. "unknown" is GitHub still computing it.
+_MERGEABLE_OK = frozenset({"clean", "unstable", "blocked", "behind", "draft", "has_hooks"})
+NO_PROOF_REASON = "real check does not point at a workflow run or job of the head"
+PROOF_UNREAD_REASON = "real check evidence was not read"
+
+
+def _urls_in(text: str) -> list[str]:
+    """http(s) URLs in ``text``, without a trailing bracket or ``.,;:``."""
+    return [m.group().rstrip(".,;:") for m in _URL_RE.finditer(text)]
+
+
+def _classify_url(url: str) -> tuple[str, str, str, str, str | None] | None:
+    """``(kind, owner, repo, primary, job_id)`` for a run, job, comment or commit URL, else None.
+
+    A query string is ignored. A fragment is ignored on a run or job URL (a log link ends in ``#step:3:1`` and still
+    names that job) and kept for a comment URL, which is identified by ``#issuecomment-<id>``.
+    """
+    no_query = url.split("?", 1)[0]
+    comment = _COMMENT_URL_RE.match(no_query)
+    if comment is not None:
+        return ("comment", comment.group("owner"), comment.group("repo"), comment.group("id"), None)
+    path = no_query.split("#", 1)[0]
+    run = _RUN_URL_RE.match(path)
+    if run is not None:
+        job = run.group("job")
+        return ("job" if job else "run", run.group("owner"), run.group("repo"), run.group("run"), job)
+    commit = _COMMIT_URL_RE.match(path)
+    if commit is not None:
+        return ("commit", commit.group("owner"), commit.group("repo"), commit.group("sha"), None)
+    return None
+
+
+def _pr_repo(pr: dict[str, Any]) -> str:
+    name = ((pr.get("base") or {}).get("repo") or {}).get("full_name")
+    return name if isinstance(name, str) else ""
+
+
+def _same_repo(owner: str, repo: str, full: str) -> bool:
+    return f"{owner}/{repo}".casefold() == full.casefold() and bool(full)
+
+
+def _id_str(value: object) -> str:
+    """A GitHub id as digits. Bool is an int in Python and is never an id."""
+    if type(value) is int:
+        return str(value)
+    if isinstance(value, str) and value.isdigit():
+        return value
+    return ""
+
+
+def _sha_is(sha: object, head: str) -> bool:
+    return isinstance(sha, str) and bool(head) and sha.lower() == head.lower()
+
+
+def _proof_maps(proof: dict[str, Any] | None) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    if not isinstance(proof, dict):
+        return {}, {}, {}
+    runs = proof.get("runs") if isinstance(proof.get("runs"), dict) else {}
+    comments = proof.get("comments") if isinstance(proof.get("comments"), dict) else {}
+    unread = proof.get("unreadable") if isinstance(proof.get("unreadable"), dict) else {}
+    return runs, comments, unread
+
+
+def _comment_text(
+    cid: str, comments: list[dict[str, Any]], extra: dict[str, Any], unread: dict[str, Any]
+) -> tuple[str | None, str | None]:
+    """``(body, problem)``. ``problem`` is set when the comment was not available."""
+    for c in comments:
+        if isinstance(c, dict) and _id_str(c.get("id")) == cid and isinstance(c.get("body"), str):
+            return c["body"], None
+    body = extra.get(cid)
+    if isinstance(body, str):
+        return body, None
+    bag = unread.get("comments") if isinstance(unread.get("comments"), dict) else {}
+    if cid in bag:
+        return None, f"real check comment {cid} could not be read"
+    return None, f"real check comment {cid} was not read"
+
+
+def _job_named(job: dict[str, Any], job_id: str) -> str:
+    name = job.get("name")
+    return name if isinstance(name, str) and name else job_id
+
+
+def _judge_job(
+    run_id: str,
+    job_id: str,
+    head: str,
+    runs: dict[str, Any],
+    unread_runs: dict[str, Any],
+    linked: dict[str, Any] | None = None,
+    unread_jobs: dict[str, Any] | None = None,
+) -> tuple[list[str], bool]:
+    """Reasons a job URL is not proof of ``head``, and whether it qualifies.
+
+    The parent run's conclusion is ignored: a cancelled run can still hold the job that is the proof, and it can
+    also hold a failed job that the run conclusion (cancelled, not failure) would hide. A job fetched by its own id
+    (``linked``) counts even when a later attempt of the same run no longer lists that id. Its ``run_id`` must be
+    the run in the URL.
+    """
+    direct = linked.get(job_id) if isinstance(linked, dict) and isinstance(linked.get(job_id), dict) else None
+    if direct is not None:
+        got = _id_str(direct.get("run_id"))
+        if got and got != run_id:
+            return [f"real check job {job_id} belongs to run {got}, not {run_id}"], False
+        job: dict[str, Any] | None = direct
+    elif isinstance(unread_jobs, dict) and job_id in unread_jobs:
+        return [f"real check job {job_id} could not be read"], False
+    else:
+        if run_id in unread_runs:
+            return [f"real check run {run_id} could not be read"], False
+        run = runs.get(run_id)
+        if not isinstance(run, dict):
+            return [f"real check run {run_id} was not read"], False
+        jobs = run.get("jobs") if isinstance(run.get("jobs"), list) else None
+        job = next((j for j in jobs or [] if isinstance(j, dict) and _id_str(j.get("id")) == job_id), None)
+        if jobs is None or job is None:
+            return [f"real check job {job_id} was not in run {run_id}"], False
+    reasons: list[str] = []
+    sha = job.get("head_sha")
+    if not isinstance(sha, str) or not sha:
+        reasons.append(f"real check job {job_id} has no head sha")
+    elif not _sha_is(sha, head):
+        reasons.append(f"real check job {job_id} is for {sha}, not the head")
+    name = _job_named(job, job_id)
+    conclusion = job.get("conclusion")
+    if conclusion != "success":
+        shown = conclusion if isinstance(conclusion, str) else "missing"
+        reasons.append(f"real check job {job_id} ({name}) conclusion is {shown}")
+    elif job.get("status") not in (None, "completed"):
+        reasons.append(f"real check job {job_id} ({name}) is not completed")
+    return reasons, not reasons
+
+
+def _judge_run(run_id: str, head: str, runs: dict[str, Any], unread_runs: dict[str, Any]) -> tuple[list[str], bool]:
+    """Reasons a run URL is not proof of ``head``. A failed job blocks even when the run was cancelled."""
+    if run_id in unread_runs:
+        return [f"real check run {run_id} could not be read"], False
+    run = runs.get(run_id)
+    if not isinstance(run, dict):
+        return [f"real check run {run_id} was not read"], False
+    reasons: list[str] = []
+    sha = run.get("head_sha")
+    if not isinstance(sha, str) or not sha:
+        reasons.append(f"real check run {run_id} has no head sha")
+    elif not _sha_is(sha, head):
+        reasons.append(f"real check run {run_id} is for {sha}, not the head")
+    jobs = run.get("jobs") if isinstance(run.get("jobs"), list) else None
+    if jobs is None or run.get("jobs_complete") is not True:
+        reasons.append(f"real check run {run_id} jobs were not read")
+        jobs = [] if jobs is None else jobs
+    failed: tuple[str, str, str] | None = None
+    run_sha_wrong = isinstance(sha, str) and bool(sha) and not _sha_is(sha, head)
+    for job in jobs:
+        if not isinstance(job, dict):
+            continue
+        jid = _id_str(job.get("id")) or "?"
+        jsha = job.get("head_sha")
+        # A run of another commit has that same sha on every job. Say it once, on the run.
+        if isinstance(jsha, str) and jsha and not _sha_is(jsha, head):
+            if not (run_sha_wrong and jsha.lower() == sha.lower()):
+                reasons.append(f"real check run {run_id} job {jid} is for {jsha}, not the head")
+        conclusion = job.get("conclusion")
+        if failed is None and isinstance(conclusion, str) and conclusion in _FAILED_JOBS:
+            failed = (_job_named(job, jid), jid, conclusion)
+    if failed is not None:
+        name, jid, conclusion = failed
+        if run.get("conclusion") == "cancelled":
+            reasons.append(f"real check run {run_id} was cancelled and job {name} ({jid}) conclusion is {conclusion}")
+        else:
+            reasons.append(f"real check run {run_id} has a failed job ({name}: {conclusion})")
+    else:
+        conclusion = run.get("conclusion")
+        if conclusion != "success" or run.get("status") not in (None, "completed"):
+            shown = conclusion if isinstance(conclusion, str) else "missing"
+            reasons.append(f"real check run {run_id} conclusion is {shown}")
+    return reasons, not reasons
+
+
+def _judge_embedded(
+    body: str,
+    head: str,
+    repo: str,
+    runs: dict[str, Any],
+    unread: dict[str, Any],
+    linked: dict[str, Any] | None = None,
+) -> tuple[list[str], bool]:
+    """Run and job URLs inside a comment. No embedded run means the comment is not proof and not a problem."""
+    unread_runs = unread.get("runs") if isinstance(unread.get("runs"), dict) else {}
+    unread_jobs = unread.get("jobs") if isinstance(unread.get("jobs"), dict) else {}
+    reasons: list[str] = []
+    qualified = False
+    found = False
+    for url in _urls_in(body):
+        parsed = _classify_url(url)
+        if parsed is None or parsed[0] not in ("run", "job"):
+            if parsed is not None and parsed[0] == "commit":
+                found = True
+                reasons.append(f"real check links a commit ({parsed[3]}), not a workflow run of the head")
+            continue
+        found = True
+        kind, owner, name, run_id, job_id = parsed
+        if not _same_repo(owner, name, repo):
+            reasons.append(f"real check link is for {owner}/{name}, not {repo or 'this repo'}")
+            continue
+        part, ok = (
+            _judge_job(run_id, job_id or "", head, runs, unread_runs, linked, unread_jobs)
+            if kind == "job"
+            else _judge_run(run_id, head, runs, unread_runs)
+        )
+        reasons.extend(part)
+        qualified = qualified or ok
+    if not found:
+        return [], False
+    return reasons, qualified and not reasons
+
+
+def proof_problems(
+    pr: dict[str, Any], comments: list[dict[str, Any]], proof: dict[str, Any] | None
+) -> list[str]:
+    """Why the Real check line is not a successful run or job of the head. Empty when it is.
+
+    The line is a claim. A workflow run or job URL counts when the fetched object is this head and succeeded; a
+    comment counts only when it embeds such a URL. One stale or failed link on the line blocks it, even if another
+    link is the head. A prose comment with no run URL does not block a line that also has a good job link.
+    ``proof is None`` fail-closes when a run, job or comment has to be read. A commit URL fails with no fetch.
+    """
+    head = (pr.get("head") or {}).get("sha") or ""
+    head = head if isinstance(head, str) else ""
+    repo = _pr_repo(pr)
+    rest = real_check_rest(pr.get("body"))
+    if rest is None:
+        return []
+    links = _urls_in(rest)
+    if not links:
+        return ["real check link could not be read"]
+    runs, extra, unread = _proof_maps(proof)
+    unread_runs = unread.get("runs") if isinstance(unread.get("runs"), dict) else {}
+    unread_jobs = unread.get("jobs") if isinstance(unread.get("jobs"), dict) else {}
+    linked = proof.get("linked_jobs") if isinstance(proof, dict) and isinstance(proof.get("linked_jobs"), dict) else {}
+    blocking: list[str] = []
+    qualified = False
+    needs_evidence = False
+    for url in links:
+        parsed = _classify_url(url)
+        if parsed is None:
+            continue
+        kind, owner, name, primary, job_id = parsed
+        if kind == "commit":
+            blocking.append(f"real check links a commit ({primary}), not a workflow run of the head")
+            continue
+        if not _same_repo(owner, name, repo):
+            blocking.append(f"real check link is for {owner}/{name}, not {repo or 'this repo'}")
+            continue
+        if proof is None:
+            needs_evidence = True
+            continue
+        if kind == "comment":
+            body, problem = _comment_text(primary, comments, extra, unread)
+            if problem:
+                blocking.append(problem)
+                continue
+            part, ok = _judge_embedded(body or "", head, repo, runs, unread, linked)
+        elif kind == "job":
+            part, ok = _judge_job(primary, job_id or "", head, runs, unread_runs, linked, unread_jobs)
+        else:
+            part, ok = _judge_run(primary, head, runs, unread_runs)
+        blocking.extend(part)
+        qualified = qualified or ok
+    blocking = list(dict.fromkeys(blocking))
+    if proof is None and needs_evidence:
+        blocking.append(PROOF_UNREAD_REASON)
+        return blocking
+    if blocking:
+        return blocking
+    if not qualified:
+        return [NO_PROOF_REASON]
+    return []
+
+
+def mergeable_problem(pr: dict[str, Any]) -> str | None:
+    """A conflicting branch, or a mergeable state that was not read. ``behind`` is not a conflict."""
+    if "mergeable_state" not in pr or pr.get("mergeable_state") is None:
+        return "mergeable state was not read (missing)"
+    state = pr.get("mergeable_state")
+    if state == "dirty":
+        return "branch conflicts with main (mergeable_state dirty)"
+    if isinstance(state, str) and state in _MERGEABLE_OK:
+        return None
+    return f"mergeable state was not read ({state!r})"
+
+
+def _normalize_run(data: dict[str, Any], jobs_payload: dict[str, Any] | None) -> dict[str, Any]:
+    jobs: list[Any] = []
+    complete = False
+    if isinstance(jobs_payload, dict) and isinstance(jobs_payload.get("jobs"), list):
+        jobs = [j for j in jobs_payload["jobs"] if isinstance(j, dict)]
+        total = jobs_payload.get("total_count")
+        complete = type(total) is int and total <= len(jobs_payload["jobs"])
+    return {
+        "head_sha": data.get("head_sha") if isinstance(data.get("head_sha"), str) else "",
+        "conclusion": data.get("conclusion"),
+        "status": data.get("status"),
+        "jobs": [
+            {
+                "id": j.get("id"),
+                "name": j.get("name") if isinstance(j.get("name"), str) else "",
+                "conclusion": j.get("conclusion"),
+                "head_sha": j.get("head_sha") if isinstance(j.get("head_sha"), str) else "",
+                "status": j.get("status"),
+            }
+            for j in jobs
+        ],
+        "jobs_complete": complete,
+    }
+
+
+def fetch_proof(
+    pr: dict[str, Any],
+    comments: list[Any],
+    *,
+    fetch: Callable[[str], dict[str, Any] | None] = _gh_json,
+) -> dict[str, Any]:
+    """The runs and comments named on the Real check line, fetched from this PR's repo.
+
+    Endpoints are built from the repo full name and digit ids only. A commit URL is not fetched. Comment bodies
+    already in ``comments`` are reused; a comment on the line that is missing is fetched once, and run URLs inside
+    it are fetched. Comment URLs inside that body are not followed. A linked job is also read by its own id
+    (``actions/jobs/<id>``), because a rerun of the same head drops the earlier job from the run's latest job list.
+    A failed read is recorded under ``unreadable`` and does not raise.
+    """
+    proof: dict[str, Any] = {
+        "runs": {},
+        "comments": {},
+        "linked_jobs": {},
+        "unreadable": {"runs": {}, "comments": {}, "jobs": {}},
+    }
+    repo = _pr_repo(pr)
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+        return proof
+    rest = real_check_rest(pr.get("body"))
+    if rest is None:
+        return proof
+    run_ids: list[str] = []
+    comment_ids: list[str] = []
+    job_links: list[tuple[str, str]] = []
+
+    def consider(url: str, allow_comments: bool) -> None:
+        parsed = _classify_url(url)
+        if parsed is None or parsed[0] == "commit":
+            return
+        kind, owner, name, primary, job_id = parsed
+        if not _same_repo(owner, name, repo):
+            return
+        if kind == "comment":
+            if allow_comments:
+                comment_ids.append(primary)
+        else:
+            run_ids.append(primary)
+            if kind == "job" and job_id:
+                job_links.append((primary, job_id))
+
+    for url in _urls_in(rest):
+        consider(url, True)
+    have: dict[str, str] = {}
+    for c in comments:
+        if isinstance(c, dict) and isinstance(c.get("body"), str) and _id_str(c.get("id")):
+            have[_id_str(c.get("id"))] = c["body"]
+    for cid in dict.fromkeys(comment_ids):
+        if cid in have:
+            proof["comments"][cid] = have[cid]
+        else:
+            data = fetch(f"repos/{repo}/issues/comments/{cid}")
+            body = data.get("body") if isinstance(data, dict) else None
+            if isinstance(body, str):
+                proof["comments"][cid] = body
+            else:
+                proof["unreadable"]["comments"][cid] = "not read"
+                continue
+        for url in _urls_in(proof["comments"][cid]):
+            consider(url, False)
+    for run_id in dict.fromkeys(run_ids):
+        data = fetch(f"repos/{repo}/actions/runs/{run_id}")
+        if not isinstance(data, dict) or "head_sha" not in data and "conclusion" not in data:
+            proof["unreadable"]["runs"][run_id] = "not read"
+            continue
+        jobs_payload = fetch(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100")
+        proof["runs"][run_id] = _normalize_run(data, jobs_payload if isinstance(jobs_payload, dict) else None)
+    for run_id, job_id in dict.fromkeys(job_links):
+        data = fetch(f"repos/{repo}/actions/jobs/{job_id}")
+        if not isinstance(data, dict) or ("head_sha" not in data and "conclusion" not in data):
+            proof["unreadable"]["jobs"][job_id] = "not read"
+            continue
+        got_run = _id_str(data.get("run_id"))
+        if not got_run:
+            proof["unreadable"]["jobs"][job_id] = "no run id"
+            continue
+        proof["linked_jobs"][job_id] = {
+            "id": data.get("id") if data.get("id") is not None else job_id,
+            "name": data.get("name") if isinstance(data.get("name"), str) else "",
+            "conclusion": data.get("conclusion"),
+            "head_sha": data.get("head_sha") if isinstance(data.get("head_sha"), str) else "",
+            "status": data.get("status"),
+            "run_id": got_run,
+        }
+    return proof
+
+
 def merge_ready(
     pr: dict[str, Any],
     checks: list[dict[str, Any]],
@@ -742,6 +1174,7 @@ def merge_ready(
     risk: str,
     status: dict[str, Any] | None = None,
     files: Iterable[ChangedFile] | None = None,
+    proof: dict[str, Any] | None = None,
 ) -> tuple[bool, list[str]]:
     """Whether the gate may merge ``pr``. ``pr`` is a pulls API object; ``checks`` the head's check runs;
     ``status`` the head's combined status (the older status API, which check runs do not cover).
@@ -750,8 +1183,11 @@ def merge_ready(
     ``risky`` PR (labelled risky, classified risky) also needs a top-review marker for the head from an owner or
     collaborator, in a comment of its own (one that does not also carry the verifier marker). Every PR also needs a
     "Real check:" line with a link in its description (``has_real_check``, KAN-298); when it is the only reason, the
-    CLI prints ``no-real-check``. A "Who did what" line that still says pending or in progress (``has_pending_step``, KAN-300) is
-    refused.
+    CLI prints ``no-real-check``. The link is then checked against ``proof`` (``proof_problems``): it must be a
+    successful workflow run or job of this head, or a comment that embeds one. A commit URL, a run of another commit,
+    a failed job (including inside a cancelled run) or proof that was not read is ``not-ready``. A "Who did what" line
+    that still says pending or in progress (``has_pending_step``, KAN-300) is refused even when a later comment says
+    PASS. ``mergeable_state`` ``dirty`` refuses too; a state that is missing or ``unknown`` fails closed.
 
     ``files`` are the PR's changed files. When they are given and none can change the Vercel dashboard
     (``touches_dashboard``), the Vercel commit status is left out (KAN-320): Vercel builds every push, and on its free
@@ -768,8 +1204,13 @@ def merge_ready(
         return False, ["needs Vickey's merge: touches paid-run, merge-check or infrastructure files"]
     if not has_real_check(pr.get("body")):
         why.append(REAL_CHECK_REASON)
+    else:
+        why.extend(proof_problems(pr, comments, proof))
     if has_pending_step(pr.get("body")):
         why.append(PENDING_STEP_REASON)
+    conflict = mergeable_problem(pr)
+    if conflict:
+        why.append(conflict)
     level = RISKY if RISKY in labels or risk == RISKY else LOW
     if len(labels & {LOW, RISKY}) != 1:
         why.append(f"not labelled exactly one of {LOW} or {RISKY}")
@@ -833,6 +1274,10 @@ def merge_ready(
         if state.get("has_unresolved_findings") is not False:
             why.append("Codex review has unresolved findings")
 
+    # Verifier and top-review passes are comment markers for this head SHA. #388 (KAN-260) replaces these
+    # markers with check runs from the operon-verifier app; that change must keep this rule (the pass is for
+    # this head, and a check from another app cannot satisfy it). The proof and mergeable checks above do not
+    # depend on which of the two carries the pass.
     def marked(regex: re.Pattern[str], alone: bool = False) -> bool:
         """A comment from an owner or collaborator carries ``regex``'s marker for the head; with ``alone``,
         the comment must not also carry a verifier marker (the top review is posted in its own comment)."""
@@ -915,7 +1360,12 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--checks", required=True)
     m.add_argument("--comments", required=True)
     m.add_argument("--status", required=True)
+    m.add_argument("--proof", required=True)
     m.add_argument("--ignore-check", action="append", default=[])
+    f = sub.add_parser("fetch-proof")
+    f.add_argument("--pr", required=True)
+    f.add_argument("--comments", required=True)
+    f.add_argument("--out", required=True)
     p = sub.add_parser("paused")
     p.add_argument("--issues", required=True)
     a = ap.parse_args(argv)
@@ -931,12 +1381,33 @@ def main(argv: list[str] | None = None) -> int:
         _report(risk, reasons, "PR risk")
         print(risk)
         return 0
+    if a.cmd == "fetch-proof":
+        try:
+            pr = _load(a.pr)
+            comments = _load(a.comments)
+        except (OSError, ValueError):
+            pr, comments = {}, []
+        if not isinstance(pr, dict):
+            pr = {}
+        if not isinstance(comments, list):
+            comments = []
+        try:
+            Path(a.out).write_text(json.dumps(fetch_proof(pr, comments)), encoding="utf-8")
+        except OSError:
+            return 1
+        return 0
     pr = _load(a.pr)
     base_repo = ((pr.get("base") or {}).get("repo") or {}).get("full_name") or ""
     reader = head_file_reader(base_repo, (pr.get("head") or {}).get("sha") or "")
     files = _files(a.files)
     risk, _ = classify(files, is_fork_pr(pr), reader)
     checks = _load(a.checks)
+    try:
+        proof = _load(a.proof)
+    except (OSError, ValueError):
+        proof = None
+    if not isinstance(proof, dict):
+        proof = None
     ok, why = merge_ready(
         pr,
         checks.get("check_runs", []) if isinstance(checks, dict) else checks,
@@ -945,6 +1416,7 @@ def main(argv: list[str] | None = None) -> int:
         risk=risk,
         status=_load(a.status),
         files=files,
+        proof=proof,
     )
     verdict = "ready" if ok else "no-real-check" if why == [REAL_CHECK_REASON] else "not-ready"
     _report(verdict, why, f"Merge gate for #{pr.get('number')}")

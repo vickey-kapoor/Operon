@@ -2,7 +2,9 @@
 
 Every fix PR adds a test, but nothing proved the test would have caught the bug. This runs each changed
 test module against the base commit's code. It passes if at least one changed test fails without the fix, and it
-lists which modules were red and which passed on base. Stdlib only, $0.
+lists which modules were red and which passed on base. An import or collection error
+alone is not proof: that module must pass at least one test on the PR's code. This
+check cannot judge how strong a test's assertions are. Stdlib only, $0.
 
     python scripts/red_test_check.py --base SHA [--head REF] [--repo PATH] [--opt-out]
 
@@ -10,9 +12,10 @@ Code means a changed (or deleted) file under src/, scripts/, evals/ or .github/.
 fails on the base (good), or the check is skipped (no code change, nothing collected, no changed test with
 changes only under scripts/, evals/ or .github/, or ``--opt-out`` for a PR labelled ``no-red-test``). A PR that
 changes a Python file under src/ (src/**/*.py, deleted or moved out too: the diff runs with --no-renames) but adds or edits no tests/**/test_*.py module fails (exit 1). A src change with no Python file (prompt text, yaml, data) is skipped. A module whose tests are all skipped on the base counts as
-"not run" (like nothing collected), not as passed. A changed ``tests/conftest.py`` that fails to import (it uses
-something only the PR adds) counts as red. Exit 1: every module that ran passes on the base, or pytest failed in
-some other way. The reasons go to stderr and, when set, to
+"not run" (like nothing collected), not as passed. The import-error rule also applies to the changed test module when
+``tests/conftest.py`` fails to import something only the PR adds. A real test failure (pytest exit 1) or timeout on base counts
+as red directly. Otherwise, exit 1 if no module is red and the check is not skipped,
+or if a git command fails. The reasons go to stderr and, when set, to
 ``$GITHUB_STEP_SUMMARY``.
 
 CI runs main's copy of this file, so a change here takes effect for other PRs only after merge.
@@ -25,6 +28,7 @@ import argparse
 import fnmatch
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -51,14 +55,18 @@ def _markdown_item(reason: str) -> str:
     return f"- {head}\n\n  {fence}\n{body}\n  {fence}"
 
 
+def _append_summary(text: str) -> None:
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as fh:
+            fh.write(text)
+
+
 def _report(verdict: str, reasons: list[str], title: str = "Red test") -> None:
     text = "\n".join(f"- {r}" for r in reasons)
     print(f"{title}: {verdict}\n{text}", file=sys.stderr)
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary:
-        markdown = "\n".join(_markdown_item(r) for r in reasons)
-        with open(summary, "a", encoding="utf-8") as fh:
-            fh.write(f"### {title}: {verdict}\n\n{markdown}\n\n")
+    markdown = "\n".join(_markdown_item(r) for r in reasons)
+    _append_summary(f"### {title}: {verdict}\n\n{markdown}\n\n")
 
 
 def _git(repo: Path, *args: str) -> bytes:
@@ -151,15 +159,17 @@ CONFTEST_IMPORT = re.compile(r"while loading conftest[\s\S]*?(ImportError|Module
 
 
 def classify(code: int | None, output: str, counts: tuple[int, int] | None) -> str:
-    """One of red, passed, notrun, other for a module's base run."""
+    """One of red, importonly, passed, notrun, other for a module's base run."""
     if code is None:
         return "red"  # timed out on base: a hang the fix removes is proof too
-    if code in (1, 2):
+    if code == 1:
         return "red"
+    if code == 2:
+        return "importonly"
     if code == 5:
         return "notrun"
     if code == 4 and CONFTEST_IMPORT.search(output):
-        return "red"
+        return "importonly"
     if code == 0:
         if counts is not None and counts[0] == 0 and counts[1] == 0:
             return "notrun"
@@ -167,7 +177,49 @@ def classify(code: int | None, output: str, counts: tuple[int, int] | None) -> s
     return "other"
 
 
-def run_on_base(repo: Path, base: str, head: str, tests: list[str], test_modules: list[str]) -> list[tuple[str, int | None, str, tuple[int, int] | None, list[Case] | None]]:
+def _remove_worktree(repo: Path, wt: Path, cleanup_warnings: list[str]) -> None:
+    try:
+        proc = subprocess.run(["git", "worktree", "remove", "--force", str(wt)], cwd=repo, capture_output=True)
+        if proc.returncode == 0:
+            return
+    except OSError:
+        pass
+    warning = f"warning: could not remove worktree {wt}"
+    print(warning, file=sys.stderr)
+    # Prune can only remove the registration once the worktree directory is gone.
+    shutil.rmtree(wt, ignore_errors=True)
+    try:
+        subprocess.run(["git", "worktree", "prune"], cwd=repo, capture_output=True)
+    except OSError:
+        pass  # cleanup is best effort; preserve the test verdict
+    cleanup_warnings.append(warning)
+
+
+def run_on_head(repo: Path, head: str, modules: list[str], cleanup_warnings: list[str]) -> dict[str, tuple[int | None, str, tuple[int, int] | None]]:
+    """Run import-only modules in one worktree at the requested PR revision."""
+    results: dict[str, tuple[int | None, str, tuple[int, int] | None]] = {}
+    with tempfile.TemporaryDirectory(prefix="red-test-head-", ignore_cleanup_errors=True) as tmp:
+        wt = Path(tmp) / "wt"
+        _git(repo, "worktree", "add", "--detach", str(wt), head)
+        try:
+            env = dict(os.environ)
+            env["PYTHONPATH"] = os.pathsep.join(p for p in (str(wt / "src"), env.get("PYTHONPATH", "")) if p)
+            for i, module in enumerate(modules):
+                xml_path = Path(tmp) / f"junit-{i}.xml"
+                cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={xml_path}", module]
+                try:
+                    proc = subprocess.run(cmd, cwd=wt, env=env, capture_output=True, text=True, timeout=TIMEOUT_S)
+                except subprocess.TimeoutExpired as exc:
+                    out = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout or b"").decode("utf-8", "replace")
+                    results[module] = (None, out, None)
+                    continue
+                results[module] = (proc.returncode, proc.stdout + proc.stderr, _outcomes(xml_path))
+        finally:
+            _remove_worktree(repo, wt, cleanup_warnings)
+    return results
+
+
+def run_on_base(repo: Path, base: str, head: str, tests: list[str], test_modules: list[str], cleanup_warnings: list[str]) -> list[tuple[str, int | None, str, tuple[int, int] | None, list[Case] | None]]:
     """Run each changed test module on the base code. Returns (module, exit code or None on timeout, output,
     (passed, failed), each test case or None without a junit file)."""
     results: list[tuple[str, int | None, str, tuple[int, int] | None, list[Case] | None]] = []
@@ -193,12 +245,42 @@ def run_on_base(repo: Path, base: str, head: str, tests: list[str], test_modules
                     continue
                 results.append((module, proc.returncode, proc.stdout + proc.stderr, _outcomes(xml_path), _cases(xml_path)))
         finally:
-            subprocess.run(["git", "worktree", "remove", "--force", str(wt)], cwd=repo, capture_output=True)
+            _remove_worktree(repo, wt, cleanup_warnings)
     return results
 
 
 def _describe(code: int | None) -> str:
     return "timed out" if code is None else f"pytest exited {code}"
+
+
+def _head_passed(result: tuple[int | None, str, tuple[int, int] | None]) -> bool:
+    code, _, counts = result
+    return code == 0 and counts is not None and counts[0] > 0
+
+
+def _head_failure_reason(result: tuple[int | None, str, tuple[int, int] | None]) -> str:
+    code, _, counts = result
+    if code is None:
+        return "it timed out on the PR's code"
+    if counts is None:
+        return "it gave no result on the PR's code"
+    if code == 0 and counts[0] == 0:
+        return "on the PR's code it ran no passing test"
+    return "on the PR's code it failed"
+
+
+def _resolve_kind(kind: str, head_result: tuple[int | None, str, tuple[int, int] | None]) -> str:
+    if kind != "importonly":
+        return kind
+    if _head_passed(head_result):
+        return "red"
+    return "importfailed"
+
+
+def _report_git_failure(exc: subprocess.CalledProcessError, cleanup_warnings: list[str]) -> int:
+    stderr = exc.stderr.decode("utf-8", "replace").strip()
+    _report("FAIL", [f"{' '.join(exc.cmd)} failed (exit {exc.returncode}):\n{stderr}", *cleanup_warnings])
+    return 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -213,8 +295,12 @@ def main(argv: list[str] | None = None) -> int:
         _report("skipped", ["skipped: label no-red-test"])
         return 0
     repo = Path(a.repo).resolve()
-    deleted = set(changed_files(repo, a.base, a.head, "D"))
-    tests, test_modules, code = split_files(changed_files(repo, a.base, a.head))
+    cleanup_warnings: list[str] = []
+    try:
+        deleted = set(changed_files(repo, a.base, a.head, "D"))
+        tests, test_modules, code = split_files(changed_files(repo, a.base, a.head))
+    except subprocess.CalledProcessError as exc:
+        return _report_git_failure(exc, cleanup_warnings)
     # A deleted test file has nothing to copy to the base worktree and nothing to run: only code counts for it.
     tests = [f for f in tests if f not in deleted]
     test_modules = [f for f in test_modules if f not in deleted]
@@ -236,28 +322,40 @@ def main(argv: list[str] | None = None) -> int:
         _report("skipped", ["no changed code file under src/, scripts/, evals/ or .github/"])
         return 0
 
-    results = run_on_base(repo, a.base, a.head, tests, test_modules)
-    kinds = [(m, c, o, classify(c, o, n)) for m, c, o, n, _ in results]
+    try:
+        results = run_on_base(repo, a.base, a.head, tests, test_modules, cleanup_warnings)
+        kinds = [(m, c, o, classify(c, o, n), n) for m, c, o, n, _ in results]
+        import_only = [m for m, _, _, k, _ in kinds if k == "importonly"]
+        head_results = run_on_head(repo, a.head, import_only, cleanup_warnings) if import_only else {}
+    except subprocess.CalledProcessError as exc:
+        return _report_git_failure(exc, cleanup_warnings)
+    missing_head_result = (1, "missing head result", None)
+    kinds = [(m, c, o, _resolve_kind(k, head_results.get(m, missing_head_result)), n) for m, c, o, k, n in kinds]
     case_blocks = [b for m, _, _, _, cs in results if (b := _format_cases(m, cs))]
-    red = [m for m, _, _, k in kinds if k == "red"]
-    notrun = [m for m, _, _, k in kinds if k == "notrun"]
-    other = [(m, c, o) for m, c, o, k in kinds if k in ("passed", "other")]
-    passed = [m for m, _, _, k in kinds if k == "passed"]
+    red = [m for m, _, _, k, _ in kinds if k == "red"]
+    notrun = [m for m, _, _, k, _ in kinds if k == "notrun"]
+    importfailed = [m for m, _, _, k, _ in kinds if k == "importfailed"]
+    other = [(m, c, o) for m, c, o, k, _ in kinds if k in ("passed", "other")]
+    passed = [m for m, _, _, k, _ in kinds if k == "passed"]
     lines = []
     if red:
-        timed_out = {m for m, c, _, k in kinds if k == "red" and c is None}
+        timed_out = {m for m, c, _, k, _ in kinds if k == "red" and c is None}
         names = [f"{m} (timed out on base (counted as red))" if m in timed_out else m for m in red]
         lines.append("red on base (fail without the fix): " + ", ".join(names))
     if passed:
         lines.append("passed on base (prove nothing alone): " + ", ".join(passed))
+    for m in importfailed:
+        head_result = head_results.get(m, missing_head_result)
+        lines.append(f"{m} fails on base only because it cannot import, and {_head_failure_reason(head_result)}")
+        lines.append(f"head pytest output of {m} (tail):\n{_tail(head_result[1])}")
     if notrun:
         lines.append("not run on base (nothing collected, or every test skipped): " + ", ".join(notrun))
-    if not red and not other:
-        _report("skipped", ["no changed test module ran on the base (nothing collected, or every test skipped)", *lines, *case_blocks])
+    if not red and not other and not importfailed:
+        _report("skipped", ["no changed test module ran on the base (nothing collected, or every test skipped)", *lines, *case_blocks, *cleanup_warnings])
         return 0
     if red:
-        first = next(o for m, _, o, k in kinds if k == "red")
-        _report("pass", ["at least one changed test fails without the fix, good", *lines, *case_blocks, f"base pytest output of {red[0]} (tail):\n{_tail(first)}"])
+        first = next(o for m, _, o, k, _ in kinds if k == "red")
+        _report("pass", ["at least one changed test fails without the fix, good", *lines, *case_blocks, f"base pytest output of {red[0]} (tail):\n{_tail(first)}", *cleanup_warnings])
         return 0
     errors = [f"{m}: {_describe(c)}" for m, c, _ in other if c != 0]
     detail = [f"base pytest output of {m} (tail):\n{_tail(o)}" for m, _, o in other]
@@ -272,6 +370,7 @@ def main(argv: list[str] | None = None) -> int:
             "changed tests pass on base by design (e.g. a new guard in tests/test_invariants.py), add label "
             "`no-red-test`, say why in the PR body, and re-run this job",
             *detail,
+            *cleanup_warnings,
         ],
     )
     return 1

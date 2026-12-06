@@ -28,6 +28,7 @@ import argparse
 import fnmatch
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -180,6 +181,8 @@ def _remove_worktree(repo: Path, wt: Path) -> None:
     except OSError:
         pass
     print(f"warning: could not remove worktree {wt}", file=sys.stderr)
+    # Prune can only remove the registration once the worktree directory is gone.
+    shutil.rmtree(wt, ignore_errors=True)
     try:
         subprocess.run(["git", "worktree", "prune"], cwd=repo, capture_output=True)
     except OSError:

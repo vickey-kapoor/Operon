@@ -239,7 +239,8 @@ def test_worktree_remove_failure_keeps_verdict(repo: Path, monkeypatch: pytest.M
     assert [line for line in report.splitlines() if line.startswith("- warning:")] == [
         f"- warning: could not remove worktree {path}" for path in removed
     ]
-    assert f"Red test: {'pass' if head_passes else 'FAIL'}" in report
+    heading = f"### Red test: {'pass' if head_passes else 'FAIL'}"
+    assert report.startswith(heading + "\n")
     if cleanup == "prune-succeeds":
         assert _worktrees(repo) == 1
 

@@ -17,7 +17,7 @@ from operon.agent.done_check import (
     parse_verdict,
     rejection_note,
 )
-from operon.api.observer import summarize_run_usage
+from operon.api.run_usage import summarize_run_usage
 from operon.models.usage import ModelUsage
 
 ACCEPT = json.dumps({"done": True, "reason": "The page shows the result."})
@@ -192,9 +192,9 @@ def test_accepted_done_ends_the_run_as_checked(monkeypatch, tmp_path: Path) -> N
     assert (step / "done_check_usage.json").exists() and (step / "done_check_raw.txt").exists()
     assert (step / "done_check_prompt.txt").exists()
     # The check's cost is part of the run's cost.
-    from operon.api import observer
+    from operon.api import run_usage
 
-    monkeypatch.setattr(observer, "runs_root", lambda: tmp_path / "runs")
+    monkeypatch.setattr(run_usage, "_runs_root", lambda: tmp_path / "runs")
     assert summarize_run_usage(path.parents[1].name).request_count >= 1
 
 

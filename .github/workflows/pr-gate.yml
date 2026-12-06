@@ -1,6 +1,8 @@
 # PR gate (KAN-216, KAN-227): label every PR low-risk, risky or needs-vickey, and merge the low-risk and risky ones that are
 # fully reviewed (risky also needs a Fable 5.2 top-review marker). A needs-vickey PR is never merged here: Vickey merges it.
 # A PR whose only gap is the "Real check:" line with a link (KAN-298) is not merged: the sweep leaves one note per head.
+# The link must be a successful workflow run or job of the head (a comment counts only when it embeds one); a branch
+# that conflicts with main is not merged. If that proof or the mergeable state cannot be read, the sweep does not merge.
 #
 # All decisions live in scripts/pr_gate.py (offline tested). The merge step only runs when the repo
 # variable OPERON_AUTO_MERGE is "on". Unset (the default) is trial mode: label, plus one "would merge"
@@ -98,6 +100,7 @@ jobs:
       checks: read
       statuses: read
       issues: read # the pause check (KAN-229)
+      actions: read # the workflow run behind the Real check link; write stays on start-main-ci
     outputs:
       merged: ${{ steps.check.outputs.merged }} # 1 when this sweep merged a PR; start-main-ci reads it (KAN-283)
     concurrency:
@@ -158,8 +161,20 @@ jobs:
               echo "::warning::PR $n: an API read failed, skipped"
               continue
             fi
+            # The Real check link is a claim. Fetch the run or job it names (digit ids only, inside the script).
+            # A failed fetch still reaches merge-ready, which fail-closes instead of skipping the PR in silence.
+            if ! python3 scripts/pr_gate.py fetch-proof --pr "$d/pr.json" --comments "$d/comments.json" --out "$d/proof.json"; then
+              echo "::warning::PR $n: the real-check proof could not be fetched"
+              echo '{"runs":{},"comments":{},"unreadable":{"fetch":"failed"}}' > "$d/proof.json"
+            fi
+            # GitHub often leaves mergeable_state unknown on the first read. One re-read, then the script fail-closes.
+            ms=$(jq -r 'if .mergeable_state == null then "unknown" else .mergeable_state end' "$d/pr.json" 2>/dev/null || echo unknown)
+            if [ "$ms" = unknown ]; then
+              gh api "repos/$REPO/pulls/$n" > "$d/pr.json.tmp" && mv "$d/pr.json.tmp" "$d/pr.json" || echo "::warning::PR $n: mergeable state was not re-read"
+            fi
             verdict=$(python3 scripts/pr_gate.py merge-ready --pr "$d/pr.json" --files "$d/files.json" \
               --checks "$d/checks.json" --status "$d/status.json" --comments "$d/comments.json" \
+              --proof "$d/proof.json" \
               --ignore-check "Label PR" --ignore-check "Sweep and merge" 2>"$d/why.txt") || verdict=error
             cat "$d/why.txt"
             if [ "$verdict" = no-real-check ]; then
@@ -170,7 +185,7 @@ jobs:
               fi
               if ! jq -e --arg m "operon-gate-real-check: $sha" \
                 'any(.[]; .user.login == "github-actions[bot]" and ((.body // "") | contains($m)))' "$d/comments.json" > /dev/null; then
-                printf '<!-- operon-gate-real-check: %s -->\nNot merged yet: no "Real check:" line with a link to a real $0 run (a real end-to-end test run, a GitHub dry run, or a replay of real data) was found before the first code block, quote or HTML in the description. Put it on its own top-level line near the top. The next sweep can merge it (KAN-298).\n' "$sha" > "$d/real-check.md"
+                printf '<!-- operon-gate-real-check: %s -->\nNot merged yet: no "Real check:" line with a link to a real %s run of this head commit (a real end-to-end test run, a GitHub dry run, or a replay of real data) was found before the first code block, quote or HTML in the description. Put it on its own top-level line near the top. The next sweep can merge it (KAN-298).\n' "$sha" "\$0" > "$d/real-check.md"
                 gh pr comment "$n" --repo "$REPO" --body-file "$d/real-check.md" || echo "::warning::PR $n: the real-check note failed"
               fi
               continue

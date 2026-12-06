@@ -6,7 +6,7 @@ repo `C:\Users\vicke\GitHub\Operon`). Work moved here from the claude.ai project
 architecture, invariants and the Opus/Haiku/Sonnet dev workflow; this file adds the
 standing rules, infrastructure and open items that live outside the code.
 
-Last updated: 2026-12-01. Contains no secrets: keys live in GitHub secrets (the model keys and the runner token in the `paid-runs` environment),
+Last updated: 2026-12-02. Contains no secrets: keys live in GitHub secrets (the model keys and the runner token in the `paid-runs` environment),
 `~/.operon` and Vickey's local `.env`.
 
 ## Standing rules (Vickey)
@@ -14,12 +14,12 @@ Last updated: 2026-12-01. Contains no secrets: keys live in GitHub secrets (the 
 ### Merging and PRs
 - **Every PR can merge itself, but no paid run without Vickey's explicit OK** (Vickey, 2026-11-26). The full rule is
   the "Merging" part of the Dev workflow section in `CLAUDE.md`; follow it exactly. In short: checks green, Codex
-  answered, a "Real check:" line with a link to a real $0 run in the PR description (KAN-298) and the verifier marker
-  on the head; `risky` PRs also need a top-model (today Fable 5.2) review in a fresh session that is not the
-  coordinator or the author; PRs labelled `needs-vickey` (every workflow and action file, evals and scripts other than
+  answered, a "Real check:" line in the PR description whose link is a successful workflow run or job of the head
+  commit, or a comment that embeds one (the run must cost $0; KAN-298, #436), and the verifier marker on the head; `risky` PRs also need a top-model (today Fable 5.2) review in a fresh session that is not the
+  coordinator or the author; PRs labelled `needs-vickey` (every workflow and action file except an edit to the five non-paid workflows, evals and scripts other than
   the free offline ones, the gate and its tests, price tables, model defaults and ids, model clients, settings, the
   Terraform in `infra/**`; exact list in `CLAUDE.md`) wait for Vickey's "merge" for that PR; the rules files, safe skill
-  files and edits to the four offline eval modules and `scripts/red_test_check.py` are only `risky`. The gate does the
+  files, edits to the free eval modules and report helpers, `scripts/red_test_check.py` and Markdown files under `evals/`, `infra/` and `scripts/` are only `risky`. The gate does the
   merging; agents never merge by hand except as `CLAUDE.md` allows. Approval is per PR and per run: an earlier "merge",
   a "yes" to another question, green checks, a clean Codex review or a reviewer PASS do not count. Never enable GitHub's
   own auto-merge (it is off repo-wide).
@@ -59,7 +59,7 @@ Last updated: 2026-12-01. Contains no secrets: keys live in GitHub secrets (the 
 - **Twice-daily story pickup (KAN-217).** A scheduled task ("Twice-daily story pickup") fires into the
   project coordinator at 7:17 AM and 6:17 PM Chicago time. It looks at main first (KAN-222): the free
   workflows `ci.yml` and `security.yml` each look red when their newest finished run on main (schedule, push or
-  hand start together) failed, and `ci.yml` also when a `nightly-failure` issue is open. Gate merges start no push run (the sweep starts `ci.yml` on main after each merge, KAN-283, but it can fail) and GitHub's schedules can
+  hand start together) failed, and `ci.yml` also when a `nightly-failure` issue is open (any `ci.yml` run on main's current head, nightly, post-merge or push, opens that issue when it fails and closes it when it passes, KAN-304). Gate merges start no push run (the sweep starts `ci.yml` on main after each merge, KAN-283, but it can fail) and GitHub's schedules can
   lag, so the pickup starts a fresh free run of either workflow when its newest one is on an older commit than
   main's head (and of Security also when it is a day old). Each break gets exactly
   one try, recorded on that workflow's own open `main-broken` issue, which the pickup opens before starting a
@@ -124,7 +124,7 @@ Last updated: 2026-12-01. Contains no secrets: keys live in GitHub secrets (the 
   (delete, deallocate) after the step that could fail.
 - On Vickey's PC, Smart App Control can block `.venv\Scripts\pip.exe` / `operon.exe`:
   use `.venv\Scripts\python.exe -m pip` and `-m operon.cli`.
-- Vickey's PC has 4 GB RAM: no local Docker until it is upgraded; the desktop
+- Vickey's PC has 8 GB RAM: no local Docker until it is upgraded; the desktop
   e2e container test and Docker Linux env stay off the PC for now.
 
 ## Infrastructure

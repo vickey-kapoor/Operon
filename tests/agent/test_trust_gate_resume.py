@@ -325,3 +325,33 @@ async def test_the_live_check_judges_a_nested_batch_by_its_next_action(monkeypat
     loop._install_batch_child_check("run-1", batch)
 
     assert await loop.executor.batch_child_check(back) is None
+
+
+async def test_resume_does_not_rearm_an_approval_kept_after_a_skip(monkeypatch: pytest.MonkeyPatch) -> None:
+    loop, execute, _ = _loop(monkeypatch, [PURCHASE])
+    loop.executor.arm_accept_next_dialog = lambda *a, **k: None  # type: ignore[attr-defined]
+
+    # The real path: a fresh-look skip in the execute stage keeps the person's dialog approval.
+    loop._dialog_approved["run-1"] = ("accept", "Delete?")  # type: ignore[assignment]
+    loop._drop_stale_dialog = lambda ctx: None  # type: ignore[method-assign]
+    loop._set_dialog_policy = lambda ctx: None  # type: ignore[method-assign]
+    loop._execute_attempt = AsyncMock()  # type: ignore[method-assign]
+    for name in ("_absorb_dialog_message", "_note_cancelled_dialog", "_pass_on_change_note"):
+        setattr(loop, name, lambda ctx: None)
+    loop._verify_attempt = AsyncMock()  # type: ignore[method-assign]
+    loop._check_done_claim = AsyncMock()  # type: ignore[method-assign]
+    loop._check_expected_change = lambda ctx: None  # type: ignore[method-assign]
+    click = AgentAction(action_type=ActionType.CLICK, x=5, y=5)
+    ctx = SimpleNamespace(
+        run_id="run-1",
+        decision=PolicyDecision(action=click, rationale="r", confidence=0.9, active_subgoal="s"),
+        fresh_look_stale=ExecutedAction(action=click, success=False, detail="screen_changed: x"),
+    )
+    await loop._execute_and_verify_stage(ctx)
+    assert loop._dialog_approved["run-1"] == ("accept", "Delete?")
+
+    await loop.step_run(StepRequest(run_id="run-1"))  # gate pause
+    await loop.resume_run("run-1")
+
+    assert "run-1" not in loop._dialog_approved
+    assert "run-1" not in loop._dialog_skipped_fp

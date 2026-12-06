@@ -1498,6 +1498,21 @@ def test_peek_frame_is_one_screenshot_and_no_input(tmp_path):
     assert seen == [("GET", "/screenshot")]
 
 
+def test_peek_uses_its_own_short_timeout_not_the_shared_one(tmp_path):
+    """A hung VM must not hold a click for the client's 120 s timeout; capture keeps the shared one."""
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(dict(request.extensions["timeout"]))
+        return _ok_handler(request)
+
+    executor = _executor(handler, tmp_path)
+    assert asyncio.run(executor.peek_frame()) is not None
+    assert seen == [{"connect": 2.5, "read": 2.5, "write": 2.5, "pool": 2.5}]
+    asyncio.run(executor.capture())
+    assert seen[-1]["read"] == 120.0
+
+
 def test_a_chord_held_for_a_click_cannot_build_a_snippet():
     with pytest.raises(ValueError, match="f4"):
         _snippet(AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["alt", "F4"]))

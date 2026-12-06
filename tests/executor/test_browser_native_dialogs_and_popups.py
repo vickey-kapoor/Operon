@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from operon.core import vault
+from operon.models.policy import ActionType, AgentAction
 
 
 @pytest.fixture()
@@ -248,7 +249,7 @@ async def test_adopting_a_new_tab_survives_a_closed_current_page(executor):
     popup.closed = True
     session.context.pages = [opener]  # one page left: the old early return skipped the switch
 
-    await executor._adopt_new_tab_if_opened()
+    await executor._follow_click_tabs(AgentAction(action_type=ActionType.CLICK, x=1, y=1), opener, [opener], False)
 
     assert session.page is opener
 

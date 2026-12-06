@@ -68,7 +68,7 @@ async def test_every_allowed_spelling_is_pressed_with_a_name_playwright_has(tmp_
     executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True)
     executor._current_page = AsyncMock(return_value=page)
     executor._capture_after = AsyncMock(return_value=None)
-    executor._adopt_new_tab_if_opened = AsyncMock()
+    executor._follow_click_tabs = AsyncMock(return_value=None)
 
     result = await executor.execute(_click(spelling))
 

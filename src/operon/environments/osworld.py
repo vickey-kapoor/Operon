@@ -24,6 +24,7 @@ from uuid import uuid4
 import httpx
 from PIL import Image
 
+from operon.agent.perception.fresh_look import PEEK_REQUEST_TIMEOUT_S
 from operon.agent.perception.settle import (
     QUIET_THRESHOLD,
     change_ratio,
@@ -391,11 +392,11 @@ class OSWorldExecutor:
     async def peek_frame(self) -> CaptureFrame | None:
         """The fresh look's extra screenshot (KAN-267): one GET /screenshot, which OSWorld
         answers with no side effects. It is not what the model saw, so the servo keeps the step's."""
-        frame, _ = await self._grab()
+        frame, _ = await self._grab(timeout=PEEK_REQUEST_TIMEOUT_S)
         return frame
 
-    async def _grab(self) -> tuple[CaptureFrame, bytes]:
-        response = await self._http().get("/screenshot")
+    async def _grab(self, timeout: Any = httpx.USE_CLIENT_DEFAULT) -> tuple[CaptureFrame, bytes]:
+        response = await self._http().get("/screenshot", timeout=timeout)
         response.raise_for_status()
         path = self._dir / f"osworld_{uuid4().hex[:8]}.png"
         path.write_bytes(response.content)

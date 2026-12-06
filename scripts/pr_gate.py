@@ -769,18 +769,23 @@ def _urls_in(text: str) -> list[str]:
 
 
 def _classify_url(url: str) -> tuple[str, str, str, str, str | None] | None:
-    """``(kind, owner, repo, primary, job_id)`` for a run, job, comment or commit URL, else None."""
-    for kind, regex, primary in (
-        ("run", _RUN_URL_RE, "run"),
-        ("comment", _COMMENT_URL_RE, "id"),
-        ("commit", _COMMIT_URL_RE, "sha"),
-    ):
-        m = regex.match(url)
-        if m is None:
-            continue
-        job = m.group("job") if kind == "run" and m.group("job") else None
-        real_kind = "job" if job else kind
-        return (real_kind, m.group("owner"), m.group("repo"), m.group(primary), job)
+    """``(kind, owner, repo, primary, job_id)`` for a run, job, comment or commit URL, else None.
+
+    A query string is ignored. A fragment is ignored on a run or job URL (a log link ends in ``#step:3:1`` and still
+    names that job) and kept for a comment URL, which is identified by ``#issuecomment-<id>``.
+    """
+    no_query = url.split("?", 1)[0]
+    comment = _COMMENT_URL_RE.match(no_query)
+    if comment is not None:
+        return ("comment", comment.group("owner"), comment.group("repo"), comment.group("id"), None)
+    path = no_query.split("#", 1)[0]
+    run = _RUN_URL_RE.match(path)
+    if run is not None:
+        job = run.group("job")
+        return ("job" if job else "run", run.group("owner"), run.group("repo"), run.group("run"), job)
+    commit = _COMMIT_URL_RE.match(path)
+    if commit is not None:
+        return ("commit", commit.group("owner"), commit.group("repo"), commit.group("sha"), None)
     return None
 
 
@@ -837,22 +842,39 @@ def _job_named(job: dict[str, Any], job_id: str) -> str:
 
 
 def _judge_job(
-    run_id: str, job_id: str, head: str, runs: dict[str, Any], unread_runs: dict[str, Any]
+    run_id: str,
+    job_id: str,
+    head: str,
+    runs: dict[str, Any],
+    unread_runs: dict[str, Any],
+    linked: dict[str, Any] | None = None,
+    unread_jobs: dict[str, Any] | None = None,
 ) -> tuple[list[str], bool]:
     """Reasons a job URL is not proof of ``head``, and whether it qualifies.
 
     The parent run's conclusion is ignored: a cancelled run can still hold the job that is the proof, and it can
-    also hold a failed job that the run conclusion (cancelled, not failure) would hide.
+    also hold a failed job that the run conclusion (cancelled, not failure) would hide. A job fetched by its own id
+    (``linked``) counts even when a later attempt of the same run no longer lists that id. Its ``run_id`` must be
+    the run in the URL.
     """
-    if run_id in unread_runs:
-        return [f"real check run {run_id} could not be read"], False
-    run = runs.get(run_id)
-    if not isinstance(run, dict):
-        return [f"real check run {run_id} was not read"], False
-    jobs = run.get("jobs") if isinstance(run.get("jobs"), list) else None
-    job = next((j for j in jobs or [] if isinstance(j, dict) and _id_str(j.get("id")) == job_id), None)
-    if jobs is None or job is None:
-        return [f"real check job {job_id} was not in run {run_id}"], False
+    direct = linked.get(job_id) if isinstance(linked, dict) and isinstance(linked.get(job_id), dict) else None
+    if direct is not None:
+        got = _id_str(direct.get("run_id"))
+        if got and got != run_id:
+            return [f"real check job {job_id} belongs to run {got}, not {run_id}"], False
+        job: dict[str, Any] | None = direct
+    elif isinstance(unread_jobs, dict) and job_id in unread_jobs:
+        return [f"real check job {job_id} could not be read"], False
+    else:
+        if run_id in unread_runs:
+            return [f"real check run {run_id} could not be read"], False
+        run = runs.get(run_id)
+        if not isinstance(run, dict):
+            return [f"real check run {run_id} was not read"], False
+        jobs = run.get("jobs") if isinstance(run.get("jobs"), list) else None
+        job = next((j for j in jobs or [] if isinstance(j, dict) and _id_str(j.get("id")) == job_id), None)
+        if jobs is None or job is None:
+            return [f"real check job {job_id} was not in run {run_id}"], False
     reasons: list[str] = []
     sha = job.get("head_sha")
     if not isinstance(sha, str) or not sha:
@@ -915,10 +937,16 @@ def _judge_run(run_id: str, head: str, runs: dict[str, Any], unread_runs: dict[s
 
 
 def _judge_embedded(
-    body: str, head: str, repo: str, runs: dict[str, Any], unread: dict[str, Any]
+    body: str,
+    head: str,
+    repo: str,
+    runs: dict[str, Any],
+    unread: dict[str, Any],
+    linked: dict[str, Any] | None = None,
 ) -> tuple[list[str], bool]:
     """Run and job URLs inside a comment. No embedded run means the comment is not proof and not a problem."""
     unread_runs = unread.get("runs") if isinstance(unread.get("runs"), dict) else {}
+    unread_jobs = unread.get("jobs") if isinstance(unread.get("jobs"), dict) else {}
     reasons: list[str] = []
     qualified = False
     found = False
@@ -935,7 +963,7 @@ def _judge_embedded(
             reasons.append(f"real check link is for {owner}/{name}, not {repo or 'this repo'}")
             continue
         part, ok = (
-            _judge_job(run_id, job_id or "", head, runs, unread_runs)
+            _judge_job(run_id, job_id or "", head, runs, unread_runs, linked, unread_jobs)
             if kind == "job"
             else _judge_run(run_id, head, runs, unread_runs)
         )
@@ -967,6 +995,8 @@ def proof_problems(
         return ["real check link could not be read"]
     runs, extra, unread = _proof_maps(proof)
     unread_runs = unread.get("runs") if isinstance(unread.get("runs"), dict) else {}
+    unread_jobs = unread.get("jobs") if isinstance(unread.get("jobs"), dict) else {}
+    linked = proof.get("linked_jobs") if isinstance(proof, dict) and isinstance(proof.get("linked_jobs"), dict) else {}
     blocking: list[str] = []
     qualified = False
     needs_evidence = False
@@ -989,9 +1019,9 @@ def proof_problems(
             if problem:
                 blocking.append(problem)
                 continue
-            part, ok = _judge_embedded(body or "", head, repo, runs, unread)
+            part, ok = _judge_embedded(body or "", head, repo, runs, unread, linked)
         elif kind == "job":
-            part, ok = _judge_job(primary, job_id or "", head, runs, unread_runs)
+            part, ok = _judge_job(primary, job_id or "", head, runs, unread_runs, linked, unread_jobs)
         else:
             part, ok = _judge_run(primary, head, runs, unread_runs)
         blocking.extend(part)
@@ -1054,10 +1084,16 @@ def fetch_proof(
 
     Endpoints are built from the repo full name and digit ids only. A commit URL is not fetched. Comment bodies
     already in ``comments`` are reused; a comment on the line that is missing is fetched once, and run URLs inside
-    it are fetched. Comment URLs inside that body are not followed. A failed read is recorded under ``unreadable``
-    and does not raise.
+    it are fetched. Comment URLs inside that body are not followed. A linked job is also read by its own id
+    (``actions/jobs/<id>``), because a rerun of the same head drops the earlier job from the run's latest job list.
+    A failed read is recorded under ``unreadable`` and does not raise.
     """
-    proof: dict[str, Any] = {"runs": {}, "comments": {}, "unreadable": {"runs": {}, "comments": {}}}
+    proof: dict[str, Any] = {
+        "runs": {},
+        "comments": {},
+        "linked_jobs": {},
+        "unreadable": {"runs": {}, "comments": {}, "jobs": {}},
+    }
     repo = _pr_repo(pr)
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
         return proof
@@ -1066,12 +1102,13 @@ def fetch_proof(
         return proof
     run_ids: list[str] = []
     comment_ids: list[str] = []
+    job_links: list[tuple[str, str]] = []
 
     def consider(url: str, allow_comments: bool) -> None:
         parsed = _classify_url(url)
         if parsed is None or parsed[0] == "commit":
             return
-        kind, owner, name, primary, _job = parsed
+        kind, owner, name, primary, job_id = parsed
         if not _same_repo(owner, name, repo):
             return
         if kind == "comment":
@@ -1079,6 +1116,8 @@ def fetch_proof(
                 comment_ids.append(primary)
         else:
             run_ids.append(primary)
+            if kind == "job" and job_id:
+                job_links.append((primary, job_id))
 
     for url in _urls_in(rest):
         consider(url, True)
@@ -1106,6 +1145,23 @@ def fetch_proof(
             continue
         jobs_payload = fetch(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100")
         proof["runs"][run_id] = _normalize_run(data, jobs_payload if isinstance(jobs_payload, dict) else None)
+    for run_id, job_id in dict.fromkeys(job_links):
+        data = fetch(f"repos/{repo}/actions/jobs/{job_id}")
+        if not isinstance(data, dict) or ("head_sha" not in data and "conclusion" not in data):
+            proof["unreadable"]["jobs"][job_id] = "not read"
+            continue
+        got_run = _id_str(data.get("run_id"))
+        if not got_run:
+            proof["unreadable"]["jobs"][job_id] = "no run id"
+            continue
+        proof["linked_jobs"][job_id] = {
+            "id": data.get("id") if data.get("id") is not None else job_id,
+            "name": data.get("name") if isinstance(data.get("name"), str) else "",
+            "conclusion": data.get("conclusion"),
+            "head_sha": data.get("head_sha") if isinstance(data.get("head_sha"), str) else "",
+            "status": data.get("status"),
+            "run_id": got_run,
+        }
     return proof
 
 

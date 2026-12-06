@@ -2546,6 +2546,44 @@ def test_a_prose_comment_alone_is_not_a_run_of_the_head() -> None:
     assert not ok and gate.NO_PROOF_REASON in why
 
 
+def test_a_job_log_fragment_is_still_that_job() -> None:
+    """A link to a log step names the same job. The fragment and a query must not hide it."""
+    body = "Real check: https://github.com/o/r/actions/runs/1/job/10?pr=7#step:3:1 showed the typing"
+    assert _ready(pr=_pr(body=body)) == (True, ["all gates passed"])
+
+
+def test_a_job_from_an_earlier_attempt_still_counts() -> None:
+    """A rerun keeps the head and drops the old job id from the latest list. The linked id is still the proof."""
+    latest = _one_run(HEAD, jobs=[{"id": 99, "name": "Browser end to end (Chromium)", "conclusion": "failure", "head_sha": HEAD}])
+    proof = _proof_of({"1": latest})
+    proof["linked_jobs"] = {
+        "10": {"id": 10, "name": "Browser end to end (Chromium)", "conclusion": "success", "head_sha": HEAD, "status": "completed", "run_id": "1"},
+    }
+    body = "Real check: https://github.com/o/r/actions/runs/1/job/10#step:3:1 passed"
+    assert _ready(pr=_pr(body=body), proof=proof) == (True, ["all gates passed"])
+    proof["linked_jobs"]["10"]["run_id"] = "2"
+    ok, why = _ready(pr=_pr(body=body), proof=proof)
+    assert not ok and any("belongs to run 2, not 1" in w for w in why), why
+
+
+def test_fetch_proof_reads_the_linked_job_by_id() -> None:
+    calls: list[str] = []
+
+    def fetch(endpoint: str) -> dict[str, Any] | None:
+        calls.append(endpoint)
+        if endpoint == "repos/o/r/actions/jobs/10":
+            return {"id": 10, "run_id": 1, "name": "Browser end to end (Chromium)", "conclusion": "success", "head_sha": HEAD, "status": "completed"}
+        if endpoint.endswith("/jobs?per_page=100"):
+            return {"total_count": 1, "jobs": [{"id": 99, "name": "Browser end to end (Chromium)", "conclusion": "failure", "head_sha": HEAD}]}
+        return {"head_sha": HEAD, "conclusion": "success", "status": "completed"}
+
+    body = "Real check: https://github.com/o/r/actions/runs/1/job/10#step:3:1 passed"
+    proof = gate.fetch_proof(_pr(body=body), [], fetch=fetch)
+    assert "repos/o/r/actions/jobs/10" in calls
+    assert proof["linked_jobs"]["10"]["run_id"] == "1"
+    assert _ready(pr=_pr(body=body), proof=proof) == (True, ["all gates passed"])
+
+
 def test_a_markdown_job_link_of_the_head_is_ready() -> None:
     body = "Real check: [Browser end to end](https://github.com/o/r/actions/runs/1/job/10) typed the text"
     assert _ready(pr=_pr(body=body)) == (True, ["all gates passed"])

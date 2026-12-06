@@ -209,7 +209,6 @@ async def test_peek_frame_does_not_rerecord_focus(monkeypatch) -> None:
     ):
         assert await executor.peek_frame() == "frame"
         record.assert_not_called()
-        assert executor._internal_capture is False
         await executor.capture()
         record.assert_called_once()
 
@@ -230,3 +229,32 @@ async def test_capture_deletes_the_discarded_first_frame(monkeypatch, tmp_path) 
     assert frame.artifact_path == str(tmp_path / "f1.png")
     assert not (tmp_path / "f0.png").exists()
     assert (tmp_path / "f1.png").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_late_peek_cannot_stop_a_real_capture_recording_focus(monkeypatch) -> None:
+    """A timed-out peek may still run when the next capture runs: only the real capture records focus."""
+    import asyncio
+    import threading
+
+    executor = _guarded(monkeypatch)
+    gate = threading.Event()
+    calls: list[int] = []
+
+    def burst():
+        calls.append(1)
+        if len(calls) == 1:
+            gate.wait(5)  # the peek's grab, still running
+        return "frame", 0.0
+
+    with (
+        patch.object(executor, "_capture_burst_sync", side_effect=burst),
+        patch.object(executor, "_record_focus") as record,
+    ):
+        peek = asyncio.ensure_future(executor.peek_frame())
+        await asyncio.sleep(0.1)
+        await executor.capture()
+        record.assert_called_once()
+        gate.set()
+        await peek
+        record.assert_called_once()

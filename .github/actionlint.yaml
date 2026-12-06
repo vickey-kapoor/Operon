@@ -1,0 +1,15 @@
+# KAN-319: the only actionlint findings that are ignored, each for one file (tests/ci/test_pr_gate.py pins this file
+# exactly; widening it is a change to the merge check, which waits for Vickey).
+# 1: the reusable workflows' dry_run and publish_videos inputs are type: string and callers pass the quoted
+#    "true"/"false", which actionlint reads as bool.
+# 2: osworld-bench.yml offers "" as its intended "empty = Gemini" choice, which GitHub accepts and runs.
+paths:
+  .github/workflows/benchmark.yml:
+    ignore:
+      - 'input "(dry_run|publish_videos)" is typed as string by reusable workflow .* bool value cannot be assigned'
+  .github/workflows/gate-dryrun.yml:
+    ignore:
+      - 'input "(dry_run|publish_videos)" is typed as string by reusable workflow .* bool value cannot be assigned'
+  .github/workflows/osworld-bench.yml:
+    ignore:
+      - 'string should not be empty'

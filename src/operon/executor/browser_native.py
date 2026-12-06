@@ -25,6 +25,7 @@ import numpy as np
 from PIL import Image
 
 from operon.agent.perception.change_note import ChangeNoteBuffer
+from operon.agent.perception.fresh_look import PEEK_REQUEST_TIMEOUT_S
 from operon.agent.perception.screen_diff import (
     BLANK_REGION_RADIUS,
     WIDE_REGION_RADIUS,
@@ -348,13 +349,28 @@ class NativeBrowserExecutor(Executor):
 
     async def peek_frame(self) -> CaptureFrame | None:
         """A fresh page screenshot for the fresh look (KAN-207). Never opens a browser: None when
-        the run has no session. Other errors propagate: the loop counts them and fails open."""
+        the run has no session or its page is missing or closed. Other errors propagate: the loop
+        counts them and fails open."""
         run_id = self._current_run_id
-        if run_id is None or run_id not in self._sessions:
+        session = self._sessions.get(run_id) if run_id is not None else None
+        if session is None:
             return None
-        page = await self._current_page(foreground=False)
+        # The run's own page as it stands: the peek never moves the run or the live view to
+        # another tab (the action's own page lookup does that). A closed page skips the look.
+        page = session.page
+        if page is None or self._page_closed(page):
+            logger.info(
+                "fresh look: the run's tab is missing or closed; the look is skipped and the action finds the next tab"
+            )
+            return None
         filepath = self._artifact_dir / f"browser_{uuid4().hex[:8]}.png"
-        await page.screenshot(path=str(filepath))
+        # No path: Playwright writes a file in a thread that a cancel cannot stop.
+        data = await asyncio.wait_for(page.screenshot(timeout=PEEK_REQUEST_TIMEOUT_S * 1000), PEEK_REQUEST_TIMEOUT_S)
+        try:
+            filepath.write_bytes(data)  # small and synchronous: no thread left to write after a cancel
+        except BaseException:
+            filepath.unlink(missing_ok=True)
+            raise
         return CaptureFrame(
             artifact_path=str(filepath),
             width=self._viewport_width,

@@ -199,6 +199,37 @@ def test_worktree_add_failure_reports_git_error(repo: Path, monkeypatch: pytest.
 
 
 @needs_git
+@pytest.mark.parametrize("head_passes", [True, False])
+def test_worktree_remove_failure_keeps_verdict(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], head_passes: bool) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": "from toy.mod import mul\n\ndef test_mul():\n    assert mul(2, 3) == " + ("6" if head_passes else "7") + "\n",
+    })
+    real_run = subprocess.run
+    removed: list[str] = []
+    pruned: list[str] = []
+
+    def fail_cleanup(cmd: list[str], **kwargs: Any) -> Any:
+        if cmd[:4] == ["git", "worktree", "remove", "--force"]:
+            removed.append(cmd[4])
+            return subprocess.CompletedProcess(cmd, 1)
+        if cmd == ["git", "worktree", "prune"]:
+            pruned.append(removed[-1])
+            return subprocess.CompletedProcess(cmd, 1)
+        return real_run(cmd, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fail_cleanup)
+    assert _run(repo, base) == (0 if head_passes else 1)
+    err = capsys.readouterr().err
+    assert len(removed) == 2
+    assert pruned == removed
+    assert [line for line in err.splitlines() if line.startswith("warning:")] == [
+        f"warning: could not remove worktree {path}" for path in removed
+    ]
+    assert f"Red test: {'pass' if head_passes else 'FAIL'}" in err
+
+
+@needs_git
 def test_bad_head_ref_reports_git_error(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert _run(repo, "HEAD", "--head", "no-such-revision") == 1
     err = capsys.readouterr().err

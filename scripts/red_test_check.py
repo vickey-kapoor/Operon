@@ -172,6 +172,20 @@ def classify(code: int | None, output: str, counts: tuple[int, int] | None) -> s
     return "other"
 
 
+def _remove_worktree(repo: Path, wt: Path) -> None:
+    try:
+        proc = subprocess.run(["git", "worktree", "remove", "--force", str(wt)], cwd=repo, capture_output=True)
+        if proc.returncode == 0:
+            return
+    except OSError:
+        pass
+    print(f"warning: could not remove worktree {wt}", file=sys.stderr)
+    try:
+        subprocess.run(["git", "worktree", "prune"], cwd=repo, capture_output=True)
+    except OSError:
+        pass  # cleanup is best effort; preserve the test verdict
+
+
 def run_on_head(repo: Path, head: str, modules: list[str]) -> dict[str, tuple[int | None, str, tuple[int, int] | None]]:
     """Run import-only modules in one worktree at the requested PR revision."""
     results: dict[str, tuple[int | None, str, tuple[int, int] | None]] = {}
@@ -192,7 +206,7 @@ def run_on_head(repo: Path, head: str, modules: list[str]) -> dict[str, tuple[in
                     continue
                 results[module] = (proc.returncode, proc.stdout + proc.stderr, _outcomes(xml_path))
         finally:
-            subprocess.run(["git", "worktree", "remove", "--force", str(wt)], cwd=repo, capture_output=True)
+            _remove_worktree(repo, wt)
     return results
 
 
@@ -222,7 +236,7 @@ def run_on_base(repo: Path, base: str, head: str, tests: list[str], test_modules
                     continue
                 results.append((module, proc.returncode, proc.stdout + proc.stderr, _outcomes(xml_path), _cases(xml_path)))
         finally:
-            subprocess.run(["git", "worktree", "remove", "--force", str(wt)], cwd=repo, capture_output=True)
+            _remove_worktree(repo, wt)
     return results
 
 

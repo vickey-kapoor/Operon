@@ -231,13 +231,14 @@ def test_worktree_remove_failure_keeps_verdict(repo: Path, monkeypatch: pytest.M
     err = capsys.readouterr().err
     assert len(removed) == 2
     assert pruned == removed
-    assert [line for line in err.splitlines() if line.startswith("warning:")] == [
-        f"warning: could not remove worktree {path}" for path in removed
+    assert not any(line.startswith("warning:") for line in err.splitlines())
+    assert [line for line in err.splitlines() if line.startswith("- warning:")] == [
+        f"- warning: git could not remove worktree {path}; fallback delete attempted" for path in removed
     ]
     assert f"Red test: {'pass' if head_passes else 'FAIL'}" in err
     report = summary.read_text(encoding="utf-8")
     assert [line for line in report.splitlines() if line.startswith("- warning:")] == [
-        f"- warning: could not remove worktree {path}" for path in removed
+        f"- warning: git could not remove worktree {path}; fallback delete attempted" for path in removed
     ]
     heading = f"### Red test: {'pass' if head_passes else 'FAIL'}"
     assert report.startswith(heading + "\n")
@@ -313,6 +314,8 @@ def test_import_only_on_base_but_test_fails_on_head_is_not_red(repo: Path, capsy
     assert "fails on base only because it cannot import, and on the PR's code it failed" in err
     assert "head pytest output of tests/test_mul.py (tail):" in err
     assert "assert 6 == 7" in err
+    assert "base pytest output of tests/test_mul.py (tail):" in err
+    assert "ImportError: cannot import name 'mul'" in err
     assert _worktrees(repo) == 1
 
 
@@ -342,6 +345,26 @@ def test_missing_head_result_is_not_red(repo: Path, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(rtc, "run_on_head", lambda *_args: {})
     assert _run(repo, base) == 1
     assert "it gave no result on the PR's code" in capsys.readouterr().err
+
+
+@needs_git
+def test_import_only_on_base_but_head_collects_no_test_is_not_red(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": "from toy.mod import mul  # noqa: F401\n",
+    })
+    assert _run(repo, base) == 1
+    err = capsys.readouterr().err
+    assert "Red test: FAIL" in err
+    assert "on the PR's code it ran no test (pytest exit 5)" in err
+    assert _worktrees(repo) == 1
+
+
+def test_docstring_exit_zero_describes_import_only_rule() -> None:
+    doc = " ".join((rtc.__doc__ or "").split())
+    exit_zero = doc.split("Exit 0:", 1)[1].split("or the check is skipped", 1)[0]
+    assert "only if that module passes on the PR's code" in exit_zero
+    assert "lazy import inside a test body counts as red" in doc
 
 
 @needs_git
@@ -620,6 +643,10 @@ def test_case_list_counts_failed_tests_past_the_limit() -> None:
     rows = (rtc._format_cases("t.py", cases) or "").splitlines()[1:]
     assert len(rows) == rtc.FAILED_ROWS + 2
     assert rows[-2] == "  ... and 7 more failed, error or skipped" and rows[-1] == "  passed: t::ok"
+
+
+def test_report_owns_summary_writing() -> None:
+    assert not hasattr(rtc, "_append_summary")
 
 
 def test_job_summary_keeps_each_case_row_on_its_own_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

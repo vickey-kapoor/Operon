@@ -131,7 +131,8 @@ DASHBOARD_STATIC: tuple[str, ...] = ("dashboard/app.js", "dashboard/readme.md")
 # use (infra/, KAN-279), or change the merge check itself is never merged by the gate; it waits for Vickey
 # ("needs-vickey"). Shrunk on 2026-11-30 (Vickey: "Yes" to shrinking the list): script and skill changes that cannot
 # start or fund a paid run now merge after a Fable 5.2 PASS like any risky PR. Every workflow and action file still
-# waits, except an edit to a WORKFLOWS_FREE file: a text check of workflow YAML kept missing tricks, so none is approved by scanning its text. PAID_RUN_PATTERNS
+# waits, except an edit to a WORKFLOWS_FREE file: a text check of workflow YAML kept missing tricks, so none is
+# approved by scanning its text. PAID_RUN_PATTERNS
 # is the broad list; the exceptions below it (EVALS_FREE, SCRIPTS_FREE, safe skill files) turn a modified file back into
 # a plain risky one. Everything else, and every added, removed or renamed file in these paths (except safe skill files),
 # waits (fail closed). A rename counts under both names. Same pattern syntax as RISKY_PATTERNS; every entry must match a

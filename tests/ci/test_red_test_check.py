@@ -75,7 +75,11 @@ def _worktrees(repo: Path) -> int:
 
 
 @needs_git
-def test_fix_pr_is_red_on_base(repo: Path) -> None:
+def test_fix_pr_is_red_on_base(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*a: Any, **k: Any) -> Any:
+        raise AssertionError("real base failures must not run on head")
+
+    monkeypatch.setattr(rtc, "run_on_head", boom)
     base = _pr(repo, {"src/toy/mod.py": FIXED, "tests/test_add.py": TEST_ADD})
     assert _run(repo, base) == 0
     assert _worktrees(repo) == 1
@@ -129,13 +133,73 @@ def test_new_function_collection_error_counts_only_when_head_test_passes(repo: P
 
 
 @needs_git
+def test_import_only_uses_requested_head_not_checkout(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": "from toy.mod import mul\n\n\ndef test_mul():\n    assert mul(2, 3) == 6\n",
+    })
+    head = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "--detach", base)
+    monkeypatch.setenv("PYTHONPATH", str(repo / "src"))
+    assert _run(repo, base, "--head", head) == 0
+    assert "red on base (fail without the fix): tests/test_mul.py" in capsys.readouterr().err
+    assert _git(repo, "rev-parse", "HEAD") == base
+    assert _worktrees(repo) == 1
+
+
+@needs_git
+def test_import_only_on_base_but_head_times_out(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": "import time\nfrom toy.mod import mul\n\n\ndef test_mul():\n    time.sleep(60)\n",
+    })
+    monkeypatch.setattr(rtc, "TIMEOUT_S", 3)
+    assert _run(repo, base) == 1
+    err = capsys.readouterr().err
+    assert "it timed out on the PR's code" in err
+    assert "head pytest output of tests/test_mul.py (tail):" in err
+    assert _worktrees(repo) == 1
+
+
+@needs_git
+def test_import_only_on_base_but_head_writes_no_junit(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": "import os\nfrom toy.mod import mul\n\n\ndef test_mul():\n    os._exit(0)\n",
+    })
+    assert _run(repo, base) == 1
+    err = capsys.readouterr().err
+    assert "it gave no result on the PR's code" in err
+    assert "head pytest output of tests/test_mul.py (tail):" in err
+    assert _worktrees(repo) == 1
+
+
+@needs_git
+def test_real_red_module_passes_check_even_if_import_only_module_fails_on_head(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": FIXED + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_add.py": TEST_ADD,
+        "tests/test_mul.py": "from toy.mod import mul\n\n\ndef test_mul():\n    assert mul(2, 3) == 7\n",
+    })
+    assert _run(repo, base) == 0
+    err = capsys.readouterr().err
+    assert "red on base (fail without the fix): tests/test_add.py\n" in err
+    assert "tests/test_mul.py fails on base only because it cannot import, and on the PR's code it failed" in err
+    assert _worktrees(repo) == 1
+
+
+@needs_git
 def test_import_only_on_base_but_test_fails_on_head_is_not_red(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     base = _pr(repo, {
         "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
         "tests/test_mul.py": "from toy.mod import mul\n\n\ndef test_mul():\n    assert mul(2, 3) == 7\n",
     })
     assert _run(repo, base) == 1
-    assert "fails on base only because it cannot import, and on the PR's code it failed" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "fails on base only because it cannot import, and on the PR's code it failed" in err
+    assert "head pytest output of tests/test_mul.py (tail):" in err
+    assert "assert 6 == 7" in err
+    assert _worktrees(repo) == 1
 
 
 @needs_git

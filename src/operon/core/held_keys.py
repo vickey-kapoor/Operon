@@ -87,6 +87,14 @@ def held_key_pyautogui(key: str) -> str:
     return _HELD_PYAUTOGUI[_canonical_or_raise(key)]
 
 
+def chord_names(key: str) -> frozenset[str]:
+    """Canonical names in one hotkey, ignoring spelling and order.
+
+    ``AltLeft+F4``, ``f4+alt`` and ``ALTRIGHT + F4`` are all ``{'alt', 'f4'}``.
+    A name that is not a modifier stays as written, lower-cased (``f4``, ``left``)."""
+    return frozenset(held_keys_label([part]) for part in key.split("+") if part.strip())
+
+
 def held_keys_label(keys: list[str] | None) -> str:
     """``shift`` or ``ctrl+shift``: the keys held, by canonical name (Control, ctrl and
     Control_L all read ``ctrl``) so a fingerprint, an approval line and a note agree. A name

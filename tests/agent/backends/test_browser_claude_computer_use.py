@@ -542,6 +542,9 @@ def test_an_xdotool_style_held_key_is_accepted_and_held(spelling: str) -> None:
         ("Page_Down", {"action_type": "press_key", "key": "PageDown"}),
         ("ctrl+a", {"action_type": "hotkey", "key": "Control+a"}),
         ("alt+Left", {"action_type": "hotkey", "key": "alt+left"}),
+        ("altleft+Left", {"action_type": "hotkey", "key": "alt+left"}),
+        ("Left+Alt", {"action_type": "hotkey", "key": "alt+left"}),
+        ("option+Right", {"action_type": "hotkey", "key": "alt+right"}),
     ],
 )
 def test_key_names_map_to_playwright(text: str, expected: dict) -> None:

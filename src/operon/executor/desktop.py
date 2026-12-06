@@ -35,9 +35,9 @@ from operon.agent.perception.screen_diff import (
 )
 from operon.agent.perception.settle import signature_from_rgb
 from operon.core.held_keys import (
+    chord_names,
     held_key_pyautogui,
     held_key_refusal,
-    held_keys_label,
     holding_phrase,
     hover_refusal,
 )
@@ -524,7 +524,7 @@ _BLOCKED_CHORDS: tuple[tuple[str, ...], ...] = (("alt", "f4"),)
 
 def _blocked_chord(key: str) -> str | None:
     """The blocked shortcut (``alt+f4``) that hotkey ``key`` contains, else None."""
-    names = {held_keys_label([part]) for part in key.split("+") if part.strip()}
+    names = chord_names(key)
     for chord in _BLOCKED_CHORDS:
         if set(chord) <= names:
             return "+".join(chord)

@@ -116,7 +116,7 @@ def test_deleted_test_file_is_not_copied_or_run(repo: Path) -> None:
 
 
 @needs_git
-def test_new_function_pr_counts_collection_error_as_red(repo: Path) -> None:
+def test_new_function_collection_error_counts_only_when_head_test_passes(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     base = _pr(
         repo,
         {
@@ -125,6 +125,27 @@ def test_new_function_pr_counts_collection_error_as_red(repo: Path) -> None:
         },
     )
     assert _run(repo, base) == 0
+    assert "red on base (fail without the fix): tests/test_mul.py" in capsys.readouterr().err
+
+
+@needs_git
+def test_import_only_on_base_but_test_fails_on_head_is_not_red(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": "from toy.mod import mul\n\n\ndef test_mul():\n    assert mul(2, 3) == 7\n",
+    })
+    assert _run(repo, base) == 1
+    assert "fails on base only because it cannot import, and on the PR's code it failed" in capsys.readouterr().err
+
+
+@needs_git
+def test_import_only_on_base_but_all_head_tests_skipped_is_not_red(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": "import pytest\nfrom toy.mod import mul\n\n\n@pytest.mark.skip(reason='x')\ndef test_mul():\n    assert mul(2, 3) == 6\n",
+    })
+    assert _run(repo, base) == 1
+    assert "and on the PR's code it ran no passing test" in capsys.readouterr().err
 
 
 @needs_git
@@ -213,16 +234,22 @@ def test_all_skipped_module_is_not_run(repo: Path, capsys: pytest.CaptureFixture
 
 
 @needs_git
-def test_conftest_importing_new_symbol_is_red(repo: Path) -> None:
+@pytest.mark.parametrize("head_passes", [True, False])
+def test_conftest_import_error_requires_passing_head_test(repo: Path, capsys: pytest.CaptureFixture[str], head_passes: bool) -> None:
     base = _pr(
         repo,
         {
             "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
             "tests/conftest.py": "from toy.mod import mul  # noqa: F401\n",
-            "tests/test_mul.py": "def test_ok():\n    assert True\n",
+            "tests/test_mul.py": "def test_ok():\n    assert " + ("True" if head_passes else "False") + "\n",
         },
     )
-    assert _run(repo, base) == 0
+    assert _run(repo, base) == (0 if head_passes else 1)
+    output = capsys.readouterr().err
+    if head_passes:
+        assert "red on base (fail without the fix): tests/test_mul.py" in output
+    else:
+        assert "fails on base only because it cannot import, and on the PR's code it failed" in output
 
 
 @needs_git

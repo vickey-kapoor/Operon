@@ -2403,6 +2403,21 @@ def test_prs_389_and_390_stay_blocked_with_a_later_pass_comment(risk: str, line:
     assert gate.REAL_CHECK_REASON in why and gate.PENDING_STEP_REASON in why
 
 
+def test_a_dirty_branch_is_refused_with_no_new_argument() -> None:
+    """main's merge_ready ignores mergeable_state and returns ready. The assertion fails there."""
+    pr = _pr(mergeable_state="dirty")
+    ok, why = gate.merge_ready(pr, GOOD_CHECKS, [_codex(), _marker()], risk="low-risk", status=GOOD_STATUS)
+    assert not ok and any("mergeable_state dirty" in w for w in why), why
+
+
+def test_a_commit_url_is_refused_with_no_fetched_proof() -> None:
+    """main's merge_ready treats any link as a Real check and returns ready. The assertion fails there."""
+    sha = "e" * 40
+    pr = _pr(body=f"Real check: https://github.com/o/r/commit/{sha} only")
+    ok, why = gate.merge_ready(pr, GOOD_CHECKS, [_codex(), _marker()], risk="low-risk", status=GOOD_STATUS)
+    assert not ok and any(f"links a commit ({sha})" in w for w in why), why
+
+
 def test_a_commit_url_is_not_a_real_check_of_the_head() -> None:
     """#434 linked commit 34575f0, and its Codex review was for an older SHA than the head."""
     sha = "c" * 40

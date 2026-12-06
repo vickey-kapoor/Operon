@@ -109,6 +109,9 @@ async def test_peek_frame_shoots_the_runs_own_tab_and_never_moves_it(tmp_path) -
         def is_closed(self):
             return self.closed
 
+        def on(self, *args, **kwargs):  # so the old code fails on the assertions, not on a missing listener
+            pass
+
         async def bring_to_front(self):
             raise AssertionError("the peek must not bring a tab to front")
 

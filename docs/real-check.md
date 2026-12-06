@@ -1,7 +1,7 @@
 # The "Real check:" line (KAN-298)
 
 Every PR the gate merges needs a "Real check:" line in its description. It is a link to a real $0 run of the
-change, plus a few words on what the run showed.
+change (a successful workflow run or job of the head commit, or a comment that embeds one; see below), plus a few words on what the run showed.
 
 A real run is one of:
 

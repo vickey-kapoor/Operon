@@ -2662,7 +2662,7 @@ def _pr_job_names() -> tuple[set[str], set[str]]:
             langs = (job.get("strategy") or {}).get("matrix", {}).get("language")
             names = {name.replace("${{ matrix.language }}", lang) for lang in langs} if langs else {name}
             allnames |= names
-            if "schedule" not in str(job.get("if", "")):  # the schedule-only nightly report is the one exception
+            if "schedule" not in str(job.get("if", "")):  # the nightly report (never on a PR; its if names schedule) is the one exception
                 on_pr |= names
     return allnames, on_pr
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -96,7 +97,7 @@ async def test_peek_frame_screenshot_is_bounded_too(tmp_path, monkeypatch) -> No
     assert isinstance(task.exception(), asyncio.TimeoutError)
 
 
-async def test_peek_frame_shoots_the_runs_own_tab_and_never_moves_it(tmp_path) -> None:
+async def test_peek_frame_shoots_the_runs_own_tab_and_never_moves_it(tmp_path, caplog) -> None:
     """KAN-266 with KAN-314: the peek shoots the tab the run is on, never a background tab, and
     never brings a tab to front or moves the run; a closed run page skips the look."""
     executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True, record_video=False)
@@ -129,9 +130,11 @@ async def test_peek_frame_shoots_the_runs_own_tab_and_never_moves_it(tmp_path) -
     assert shot == ["followed"]
 
     followed.closed = True  # the run's tab closed: no peek, and the run stays where it was
-    assert await executor.peek_frame() is None
+    with caplog.at_level(logging.INFO, logger="operon.executor.browser_native"):
+        assert await executor.peek_frame() is None
     assert session.page is followed
     assert shot == ["followed"]
+    assert any("the run's tab is missing or closed" in r.getMessage() for r in caplog.records)
 
 
 async def test_a_peek_past_the_bound_leaves_no_file_even_if_playwright_writes_late(tmp_path, monkeypatch) -> None:

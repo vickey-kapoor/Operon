@@ -349,7 +349,8 @@ class NativeBrowserExecutor(Executor):
 
     async def peek_frame(self) -> CaptureFrame | None:
         """A fresh page screenshot for the fresh look (KAN-207). Never opens a browser: None when
-        the run has no session or its page is missing or closed. Other errors propagate: the loop counts them and fails open."""
+        the run has no session or its page is missing or closed. Other errors propagate: the loop
+        counts them and fails open."""
         run_id = self._current_run_id
         session = self._sessions.get(run_id) if run_id is not None else None
         if session is None:
@@ -358,7 +359,9 @@ class NativeBrowserExecutor(Executor):
         # another tab (the action's own page lookup does that). A closed page skips the look.
         page = session.page
         if page is None or self._page_closed(page):
-            logger.info("fresh look: the run's tab is closed; the look is skipped and the action finds the next tab")
+            logger.info(
+                "fresh look: the run's tab is missing or closed; the look is skipped and the action finds the next tab"
+            )
             return None
         filepath = self._artifact_dir / f"browser_{uuid4().hex[:8]}.png"
         # No path: Playwright writes a file in a thread that a cancel cannot stop.

@@ -17,8 +17,9 @@ permissions:
   contents: read
 
 # A newer push to the same PR or branch cancels the run it replaces.
+# A hand-started run is grouped by its branch, so one on another branch cannot cancel main's post-merge run (KAN-304).
 concurrency:
-  group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && 'nightly-dispatch' || github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && format('nightly-dispatch-{0}', github.ref) || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -382,40 +383,67 @@ jobs:
         run: uv run python -m evals
 
   nightly-report:
-    # KAN-228: only on the nightly run. Opens (or comments on) one issue when a job failed, closes it when all pass.
+    # KAN-228: opens (or comments on) one issue when a job failed on main, closes it when all pass.
+    # KAN-304: every run on main reports, not only the nightly: the gate's post-merge run (workflow_dispatch,
+    # KAN-283) and a push to main too, so a red main is seen right after the merge.
+    # - !cancelled() is true unless the whole run was cancelled (GitHub docs: "Returns true if the workflow was
+    #   cancelled"), so a run cancelled by a newer one reports nothing, while a job ended by its own timeout
+    #   has a result other than success and counts as failed.
+    # - Only a run on main's current head reports, so a late run on an older commit cannot open or close the
+    #   issue for a newer one; every move of main starts a newer run that reports instead.
+    # - One report at a time per commit, so two runs on one head cannot both find no issue and open two. A
+    #   waiting report can only be replaced by a newer report on the same commit; the latest run on a head wins,
+    #   so with three runs on one commit a red middle one can go unreported if the last is green.
+    # - Runs on one head in different groups (post-merge and nightly) can open and close the issue in turn on a
+    #   flaky test; the issue keeps both links.
+    # - No run reports for a head after a [skip ci] push, a newest run cancelled by hand, or a failed "Start
+    #   tests on main" job; the nightly or the story pickup's main check (which starts a fresh run) covers it.
     name: Nightly report
     needs: [test, test-windows, desktop, lint, terraform, workflow-lint, typecheck, browser-e2e, evals]
-    if: always() && github.event_name == 'schedule'
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main'
+      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    concurrency:
+      group: ci-nightly-report-${{ github.sha }}
+      cancel-in-progress: false
     permissions:
+      contents: read
       issues: write
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       RESULTS: ${{ join(needs.*.result, ' ') }}
+      EVENT: ${{ github.event_name }}
+      RUN_SHA: ${{ github.sha }}
     steps:
       - name: Open, update or close the nightly-failure issue
         run: |
           set -euo pipefail
-          gh label create nightly-failure --repo "$REPO" --color B60205 --description "The nightly tests on main failed (KAN-228)" --force
+          main_sha=$(gh api "repos/$REPO/commits/main" --jq .sha)
+          if [ "$main_sha" != "$RUN_SHA" ]; then
+            printf 'Main moved on (%s, this run tested %s): the run on the newer commit reports instead.\n' "$main_sha" "$RUN_SHA"
+            exit 0
+          fi
+          gh label create nightly-failure --repo "$REPO" --color B60205 --description "The tests on main failed (KAN-228, KAN-304)" --force
           open_issues=$(gh issue list --repo "$REPO" --label nightly-failure --state open --limit 100 --json number --jq '.[].number')
           existing=$(printf '%s\n' "$open_issues" | head -n 1)
           failed=no
           for r in $RESULTS; do
             [ "$r" = success ] || failed=yes
           done
-          printf 'Run: %s\n' "$RUN_URL" > body.md
+          printf 'Run: %s\nStarted by: %s\nCommit: %s\n' "$RUN_URL" "$EVENT" "$RUN_SHA" > body.md
           if [ "$failed" = yes ]; then
             printf '\nJob results: %s\n' "$RESULTS" >> body.md
             if [ -n "$existing" ]; then
               gh issue comment "$existing" --repo "$REPO" --body-file body.md
             else
-              gh issue create --repo "$REPO" --title "Nightly tests failed on main" --label nightly-failure --body-file body.md
+              gh issue create --repo "$REPO" --title "Tests failed on main" --label nightly-failure --body-file body.md
             fi
           else
-            printf 'The nightly tests passed again.\n\n' | cat - body.md > comment.md
+            printf 'The tests on main passed again.\n\n' | cat - body.md > comment.md
             for n in $open_issues; do
               gh issue close "$n" --repo "$REPO" --comment "$(cat comment.md)"
             done

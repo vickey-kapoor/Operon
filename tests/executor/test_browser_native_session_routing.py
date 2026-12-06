@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from operon.models.policy import ActionType, AgentAction
+
 # ---------------------------------------------------------------------------
 # Fixture: executor with test-safe-mode on
 # ---------------------------------------------------------------------------
@@ -243,14 +245,16 @@ def _session(page):
 @pytest.mark.asyncio
 async def test_the_live_view_follows_a_tab_the_click_opened(executor):
     first, new_tab = AsyncMock(name="first"), AsyncMock(name="new_tab")
+    new_tab.on = MagicMock()  # Playwright registers listeners synchronously
     executor._run_mode["obs1"] = "observable"
     executor._sessions["obs1"] = _session(first)
     executor._sessions["obs1"].context.pages = [first, new_tab]
     executor.set_current_run_id("obs1")
 
     with patch.object(executor, "_attach_live_view", new=AsyncMock()) as attach:
-        await executor._adopt_new_tab_if_opened()
-        await executor._adopt_new_tab_if_opened()  # same tab again: no second switch
+        click = AgentAction(action_type=ActionType.CLICK, x=1, y=1)
+        await executor._follow_click_tabs(click, first, [first], False)
+        await executor._follow_click_tabs(click, first, [first], False)  # same tab again: no second switch
 
     assert executor._sessions["obs1"].page is new_tab
     attach.assert_awaited_once_with(new_tab, 9222)
@@ -279,13 +283,14 @@ async def test_the_live_view_follows_a_late_popup(executor):
 @pytest.mark.asyncio
 async def test_a_batch_run_never_touches_the_live_view(executor):
     first, new_tab = AsyncMock(name="first"), AsyncMock(name="new_tab")
+    new_tab.on = MagicMock()  # Playwright registers listeners synchronously
     executor._run_mode["b1"] = "batch"
     executor._sessions["b1"] = _session(first)
     executor._sessions["b1"].context.pages = [first, new_tab]
     executor.set_current_run_id("b1")
 
     with patch.object(executor, "_attach_live_view", new=AsyncMock()) as attach:
-        await executor._adopt_new_tab_if_opened()
+        await executor._follow_click_tabs(AgentAction(action_type=ActionType.CLICK, x=1, y=1), first, [first], False)
 
     attach.assert_not_called()
 

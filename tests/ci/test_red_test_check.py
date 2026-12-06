@@ -148,6 +148,66 @@ def test_import_only_uses_requested_head_not_checkout(repo: Path, monkeypatch: p
 
 
 @needs_git
+def test_import_only_modules_share_one_head_worktree(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": "from toy.mod import mul\n\ndef test_mul():\n    assert mul(2, 3) == 6\n",
+        "tests/test_other.py": "from toy.mod import mul\n\ndef test_other():\n    assert mul(3, 4) == 12\n",
+    })
+    real_git = rtc._git
+    revisions: list[str] = []
+
+    def track_git(path: Path, *args: str) -> bytes:
+        if args[:2] == ("worktree", "add"):
+            revisions.append(args[-1])
+        return real_git(path, *args)
+
+    monkeypatch.setattr(rtc, "_git", track_git)
+    assert _run(repo, base) == 0
+    assert revisions == [base, "HEAD"]
+    err = capsys.readouterr().err
+    assert "red on base (fail without the fix): tests/test_mul.py, tests/test_other.py" in err
+    assert _worktrees(repo) == 1
+
+
+@needs_git
+@pytest.mark.parametrize("revision", ["base", "head"])
+def test_worktree_add_failure_reports_git_error(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, revision: str) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": "from toy.mod import mul\n\ndef test_mul():\n    assert mul(2, 3) == 6\n",
+    })
+    real_git = rtc._git
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    bad_ref = "no-such-revision"
+
+    def fail_worktree(path: Path, *args: str) -> bytes:
+        # Allow the diff to succeed, then make the selected worktree add fail.
+        if args[:2] == ("worktree", "add") and args[-1] == (base if revision == "base" else "HEAD"):
+            return real_git(path, *args[:-1], bad_ref)
+        return real_git(path, *args)
+
+    monkeypatch.setattr(rtc, "_git", fail_worktree)
+    assert _run(repo, base) == 1
+    for report in (capsys.readouterr().err, summary.read_text(encoding="utf-8")):
+        assert "Red test: FAIL" in report
+        assert "git worktree add" in report
+        assert f"fatal: invalid reference: {bad_ref}" in report
+        assert "Traceback" not in report
+    assert _worktrees(repo) == 1
+
+
+@needs_git
+def test_bad_head_ref_reports_git_error(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _run(repo, "HEAD", "--head", "no-such-revision") == 1
+    err = capsys.readouterr().err
+    assert "Red test: FAIL" in err
+    assert "fatal:" in err and "no-such-revision" in err
+    assert _worktrees(repo) == 1
+
+
+@needs_git
 def test_import_only_on_base_but_head_times_out(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     base = _pr(repo, {
         "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",

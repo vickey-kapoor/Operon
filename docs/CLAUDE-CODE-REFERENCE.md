@@ -5,7 +5,7 @@ session. This is the one master copy of Vickey's standing rules: the claude.ai p
 agent" points here. When a rule changes, change this file in the same PR. Read `CLAUDE.md` first for commands,
 architecture, invariants, the dev workflow and the full "Merging" rule; this file adds what lives outside the code.
 
-Last updated: 2026-12-07. The repo is public: this file holds no secrets, emails, account ids or personal details.
+Last updated: 2026-12-07. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud project id is already public in `infra/`).
 Keys live in GitHub secrets (the model keys and the runner token in the `paid-runs` environment), `~/.operon` and a
 local `.env`.
 
@@ -14,24 +14,21 @@ local `.env`.
 ### Who does what
 - Be a senior engineering partner on Operon. Bring direction, improvements and computer-use research with the prep
   done, then brainstorm. Goal (2026-11-28): beat 44.4% FULL PASS on OSWorld 2.0.
-- **Claude plans, Codex codes (trial, 2026-12-06, a couple of stories).** Claude does the plan, the PR, the real $0
-  check, the verifier and the review replies; Codex writes all the code, every round, fix rounds too. Claude does not
-  edit code during the trial. The PR's "Who did what" line names the Codex model. A session in the terminal that Vickey
-  starts to code by hand is hers to direct.
-- Every code change follows the pipeline skill (`.claude/skills/pipeline/SKILL.md`). Never open a PR with failing tests.
+- Every code change follows the pipeline skill (`.claude/skills/pipeline/SKILL.md`): Opus plans, Haiku scans, Sonnet codes, a fresh Opus verifies. Never open a PR with failing tests.
 - **Reviews are not verification**: every PR needs a real $0 end-to-end check with a run link before Vickey is asked to merge.
 - **Fix every review note** (Codex, verifier, Fable), optional and cosmetic ones too, and get a clean re-review before
   asking her to merge. No follow-up stories for them. Reply on each finding: fixed and how, or not fixed and why.
-- Codex reviews every PR: at most 3 rounds, then ask Vickey. A `needs-vickey` PR also gets one Fable 5.2 review at the
-  end, on the final commit. The Codex review after a Fable fix commit does not count toward the 3.
+- Codex reviews every PR: at most 3 rounds, then ask Vickey. A `risky` or `needs-vickey` PR also gets one Fable 5.2
+  review in a fresh session, once, at the end, on the final commit (the gate needs its `operon-top-review` marker). The
+  Codex review after a Fable fix commit does not count toward the 3.
 - Never drop or change a step of an approved plan without asking; if a run or step can't go as planned, stop and ask with options and a cost estimate.
-- One story at a time; a story waiting only on her "merge" does not count. Bugs go to Jira with the `tech-debt` label, before new work.
+- One story at a time; a story waiting only on her "merge" does not count. Bugs are filed in Jira with the `tech-debt` label, before new work.
 - Dependabot PRs are handled without asking her; `needs-vickey` ones wait for her "merge", asked once for all together.
 - Official benchmark graders only, no home-made judge. Experimental features ship behind an env flag, default off.
 
 ### Approvals
-- Only work on Jira stories she approved: her own "Approved" comment, the `tech-debt` label (bugs), `spec-approved`
-  (from a spec she approved), or the `pre-approved` label below. Never approved by chat. Claude never types "Approved" for her.
+- Only work on Jira stories she approved: her own "Approved" comment, or the `pre-approved` label below. Never approved
+  by chat. Claude never types "Approved" for her. A `tech-debt` label only files a bug; it does not approve the story.
 - A `needs-vickey` PR merges only on her word "merge" for that PR. Never enable GitHub's own auto-merge (off repo-wide).
 - "pause" stops all auto-work (an open `auto-work-paused` issue stops every merge); "resume" restarts it.
 - Never close or resolve a thread without her OK, and confirm nothing was skipped.
@@ -72,11 +69,16 @@ local `.env`.
   $100/month cap. One benchmark at a time. Paid runs are public benchmarks only (KAN-184): OSWorld
   (`osworld-bench.yml`) and ScreenSpot grounding (`grounding.yml`).
 - Agents never approve a waiting `paid-runs` run, never change that environment, never add a model key as a repo secret.
+- Never add a scheduled starter for paid runs.
 - $0 extra cost: GitHub free runners only, no paid fallback. Free automation may break and be fixed forward; a paid run cannot be undone.
 - Any local run that calls Gemini is a paid run. Keep tests on `GEMINI_API_KEY=fake-test-key`.
 - Cloud: Google Cloud first. All infra through Terraform in a PR, no console clicks; she runs `terraform apply`.
 
 ### Working with Vickey
+- Between weekly summaries (KAN-223), message her only when something needs her right away: main is broken and needs
+  her, a paid run waits on her OK, work is stuck until she acts (a "merge", a decision, a question, a permission
+  prompt), or something could cost money, leak a secret or open a security hole. A merged PR or a finished story waits
+  for the summary. Always answer her own messages.
 - Plain and short, everyday words: what happened, what it means, what she must do. Explain a problem first as a simple
   story. Name things fully ("the Operon CLI", not a bare command). Optimistic: upside first, caveats brief and last.
   Facts stay honest. Short, high-level replies; detail goes on the PR. Same in PRs, Jira and Confluence.

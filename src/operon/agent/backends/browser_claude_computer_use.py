@@ -56,6 +56,8 @@ _CONTINUE = "Continue with the task using the tools. If it is already done, say 
 @dataclass(slots=True)
 class _ConversationState:
     messages: list[dict[str, Any]] = field(default_factory=list)
+    pointer: tuple[int, int] | None = None
+    screen_size: tuple[int, int] | None = None
     # tool_use blocks of the last assistant turn that still need a tool_result.
     pending_calls: list[dict[str, Any]] = field(default_factory=list)
     # Per runnable pending call, by id: the half-open range of batch actions it maps to.
@@ -142,6 +144,10 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         parsed_path = step_dir / "computer_use_parsed.json"
 
         conversation = self._conversations.setdefault(state.run_id, _ConversationState())
+        screen_size = (screenshot.width, screenshot.height)
+        if conversation.screen_size != screen_size:
+            conversation.pointer = None
+            conversation.screen_size = screen_size
         open_calls, acknowledged = list(conversation.pending_calls), conversation.acknowledged_actions
         history_length = len(conversation.messages)
         open_spans, open_unknown = dict(conversation.call_spans), conversation.unknown_call_ids
@@ -235,6 +241,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         if runnable:
             scale_x = screenshot.width / sent_width if sent_width else 1.0
             scale_y = screenshot.height / sent_height if sent_height else 1.0
+            pointer_log: list[tuple[int, int] | None] = []
             action, spans = translate_claude_computer_calls(
                 [{"name": call.get("name"), "input": call.get("input") or {}} for call in runnable],
                 scale_x=scale_x,
@@ -242,7 +249,10 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 screen_width=screenshot.width,
                 screen_height=screenshot.height,
                 scroll_step=self.scroll_step,
+                pointer=conversation.pointer,
+                pointer_log=pointer_log,
             )
+            conversation.pointer = pointer_log[-1]
             conversation.call_spans = {call["id"]: span for call, span in zip(runnable, spans, strict=True)}
             decision_payload = {
                 "action": action,

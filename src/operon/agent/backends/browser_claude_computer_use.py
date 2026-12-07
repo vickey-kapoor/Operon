@@ -62,6 +62,8 @@ class _ConversationState:
     pending_calls: list[dict[str, Any]] = field(default_factory=list)
     # Per runnable pending call, by id: the half-open range of batch actions it maps to.
     call_spans: dict[str, tuple[int, int]] = field(default_factory=dict)
+    # Predicted pointer after each runnable call; committed only on execution evidence.
+    pending_pointers: dict[str, tuple[int, int] | None] = field(default_factory=dict)
     acknowledged_actions: int = 0
     # Action types Claude's open calls translate to (a batch and its members). A
     # deterministic rule can run something else in their place; Claude must hear
@@ -147,10 +149,12 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         screen_size = (screenshot.width, screenshot.height)
         if conversation.screen_size != screen_size:
             conversation.pointer = None
+            conversation.pending_pointers = {}
             conversation.screen_size = screen_size
         open_calls, acknowledged = list(conversation.pending_calls), conversation.acknowledged_actions
         history_length = len(conversation.messages)
         open_spans, open_unknown = dict(conversation.call_spans), conversation.unknown_call_ids
+        open_pointer, open_pointers = conversation.pointer, conversation.pending_pointers
         not_executed_reason = conversation.not_executed_reason
         not_executed_ran = conversation.not_executed_ran  # _next_user_message resets it
         image, media_type, sent_width, sent_height = encode_screenshot(Path(screenshot.artifact_path))
@@ -173,6 +177,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 del conversation.messages[history_length:]
                 conversation.pending_calls, conversation.acknowledged_actions = open_calls, acknowledged
                 conversation.call_spans, conversation.unknown_call_ids = open_spans, open_unknown
+                conversation.pointer, conversation.pending_pointers = open_pointer, open_pointers
                 conversation.not_executed_reason = not_executed_reason
                 conversation.not_executed_ran = not_executed_ran
                 restore_hints(self._advisory_hints, saved_hints)
@@ -188,6 +193,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 del conversation.messages[history_length:]
                 conversation.pending_calls, conversation.acknowledged_actions = open_calls, acknowledged
                 conversation.call_spans, conversation.unknown_call_ids = open_spans, open_unknown
+                conversation.pointer, conversation.pending_pointers = open_pointer, open_pointers
                 conversation.not_executed_reason = not_executed_reason
                 conversation.not_executed_ran = not_executed_ran
                 details = response.get("stop_details") or {}
@@ -252,7 +258,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 pointer=conversation.pointer,
                 pointer_log=pointer_log,
             )
-            conversation.pointer = pointer_log[-1]
+            conversation.pending_pointers = {call["id"]: pointer for call, pointer in zip(runnable, pointer_log, strict=True)}
             conversation.call_spans = {call["id"]: span for call, span in zip(runnable, spans, strict=True)}
             decision_payload = {
                 "action": action,
@@ -372,6 +378,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         # Index of the batch action a failed batch stopped on, when the calls can be
         # matched to the batch's actions: then each call is answered for itself.
         failed_at: int | None = None
+        recorded = len(state.action_history) > conversation.acknowledged_actions
         gated = conversation.not_executed_reason is not None
         if gated:
             # A gate paused the run before these calls ran. Say so, so Claude proposes
@@ -385,7 +392,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 # A page dialog stopped a batch part-way: the calls before it ran, answer each for itself.
                 failed_at = conversation.not_executed_ran
             conversation.not_executed_ran = 0
-        elif len(state.action_history) > conversation.acknowledged_actions:
+        elif recorded:
             executed = state.action_history[-1]
             ran = executed.action.action_type
             if conversation.proposed_action_types and ran not in conversation.proposed_action_types:
@@ -431,7 +438,11 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 result["content"] = [image_block]
             else:
                 result["content"] = [{"type": "text", "text": "OK"}]
+            if (recorded or failed_at is not None) and not result.get("is_error"):
+                if call["id"] in conversation.pending_pointers:
+                    conversation.pointer = conversation.pending_pointers[call["id"]]
             results.append(result)
+        conversation.pending_pointers = {}
         conversation.pending_calls = []
         conversation.unknown_call_ids = frozenset()
         conversation.call_spans = {}

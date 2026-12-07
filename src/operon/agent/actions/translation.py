@@ -421,8 +421,8 @@ def translate_claude_computer_calls(
     exactly: done if ``end <= f``, failed if ``start <= f < end``, else not run.
 
     The pointer is in screen pixels, not screenshot pixels. Coordinate-free
-    clicks and scrolls reuse it; pointer_log receives the final translated
-    position (or None if still unknown).
+    clicks and scrolls reuse it; pointer_log receives the translated position after each call
+    (or None if still unknown), including screenshots.
     """
 
     def point(value: Any) -> tuple[int, int]:
@@ -444,6 +444,8 @@ def translate_claude_computer_calls(
         if name == "screenshot":
             # Runs nothing; it is answered once everything before it has run.
             spans.append((start, start))
+            if pointer_log is not None:
+                pointer_log.append(pointer)
             continue  # every answer already carries a fresh screenshot
         if name == "middle_click":
             raise BackendCompatibilityError("middle_click is not supported: the executors have no middle button.")
@@ -516,8 +518,9 @@ def translate_claude_computer_calls(
         start = min(start, len(actions) - 1)
         spans.append((start, len(actions)))
 
-    if pointer_log is not None:
-        pointer_log.append(pointer)
+        if pointer_log is not None:
+            pointer_log.append(pointer)
+
     if not actions:
         # Only screenshots were asked for: nothing to do on screen this step.
         return {"action_type": "wait", "wait_ms": 250}, spans

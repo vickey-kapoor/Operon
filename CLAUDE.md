@@ -171,6 +171,8 @@ Mistakes caught in review, by Codex, or by a failed run, one line each. A PR tha
 its lesson here, or, if code can check it, a guard in `tests/test_invariants.py`. Lines marked [guarded: ...] name that
 guard; [drift check: ...] names a test that only catches honest drift.
 
+- Claude pointer tracking recorded proposed actions before execution -> commit only the pointer after calls confirmed to have run, invalidating pending coordinates on resize (KAN-325).
+
 - Linux TYPE pasted with ctrl+v and terminals ignored it -> type short printable ASCII key by key; paste only what has no key (KAN-166, #280).
 - Scroll amounts are pixels but pyautogui takes wheel clicks, so pages jumped hundreds of notches -> convert with `wheel_clicks()` in `executor/scroll_units.py` (KAN-171, #346) [guarded: `test_scroll_goes_through_wheel_clicks`].
 - NAVIGATE and `start_url` accepted `file:` and other schemes -> every path that opens a URL checks `is_web_url()` first (KAN-191, #359) [guarded for `.goto()`: `test_goto_is_guarded_by_is_web_url`].

@@ -1,12 +1,14 @@
 # Claude Code reference: standing rules and infrastructure
 
 Context for any Claude Code session on this repo (cloud or terminal); `CLAUDE.md` imports this file, so it loads every
-session. This is the one master copy of Vickey's standing rules: the claude.ai project "Improve Operon computer-use
-agent" points here. When a rule changes, change this file in the same PR. Read `CLAUDE.md` first for commands,
+session. This is the master copy of Vickey's standing rules (the merge rules in `CLAUDE.md`, the pipeline skill and
+the gate win if they differ): the claude.ai project "Improve Operon computer-use
+agent" points here. When a rule changes, change this file in the same PR. Open items and current state live in Jira,
+not here. Read `CLAUDE.md` first for commands,
 architecture, invariants, the dev workflow and the full "Merging" rule; this file adds what lives outside the code.
 
 Last updated: 2026-12-07. The repo is public: this file holds no secrets, emails, account ids or addresses (the Google
-Cloud project id is already public in `infra/`). Open items and current state live in Jira, not here.
+Cloud project id is already public in `infra/`).
 Keys live in GitHub secrets (the model keys and the runner token in the `paid-runs` environment), `~/.operon` and a
 local `.env`.
 
@@ -17,83 +19,87 @@ local `.env`.
   done, then brainstorm. Goal (2026-11-28): beat 44.4% FULL PASS on OSWorld 2.0.
 - Every code change follows the pipeline skill (`.claude/skills/pipeline/SKILL.md`): Opus plans, Haiku scans, Sonnet
   codes, a fresh Opus verifies. Never open a PR with failing tests.
-- **Reviews are not verification**: every PR needs a real $0 end-to-end check with a run link before Vickey is asked to
-  merge.
+- **Reviews are not verification**: every PR needs a real $0 end-to-end check with a run link before Vickey is asked
+  to merge.
 - **Fix every review note** (Codex, verifier, Fable), optional and cosmetic ones too, and get a clean re-review before
   asking her to merge. No follow-up stories for them. Reply on each finding: fixed and how, or not fixed and why.
 - Codex reviews every PR: at most 3 rounds, then ask Vickey. A `risky` PR also needs a review by the top model
   available (today Fable 5.2) in a fresh session that is not the coordinator and did not write or verify the change,
   once, at the end, on the final commit; the gate needs its `operon-top-review` marker. A `needs-vickey` PR gets the
-  same
-  review before she is asked to merge. If fixing its notes needs a new commit, re-run the verifier and Codex and do one
-  more review on the new head; if problems remain, ask Vickey. The Codex review after a Fable fix commit does not count
-  toward the 3.
-- When main is broken, fix the real cause in a normal PR, never by skipping, disabling, ignoring or weakening a test or
-  check; the verifier and the Fable reviewer fail any PR that does. One try per break, then ask Vickey. The story pickup
-  and the daily and weekly checks (KAN-217, KAN-222, KAN-223) run as scheduled tasks; their prompts live in the project.
+  same review before she is asked to merge. If fixing its notes needs a new commit, re-run the verifier and Codex and
+  do one more review on the new head; if problems remain, ask Vickey instead of starting another round (she wants no
+  open notes before she reviews, so she decides then). The Codex review after a Fable fix commit does not count toward
+  the 3.
+- When main is broken, fix the real cause in a normal PR, never by skipping, disabling, ignoring or weakening a test
+  or check; the verifier and the Fable reviewer fail any PR that does. One try per break, then ask Vickey. The story
+  pickup and the daily and weekly checks (KAN-217, KAN-222, KAN-223) run as scheduled tasks; their prompts live in the
+  project.
 - Never drop or change a step of an approved plan without asking; if a run or step can't go as planned, stop and ask
   with options and a cost estimate.
 - One story at a time; a story waiting only on her "merge" does not count. Bugs are filed in Jira with the `tech-debt`
   label, before new work.
-- Dependabot PRs are handled without asking her; `needs-vickey` ones wait for her "merge", asked once for all together.
+- Dependabot PRs are handled without asking her; `needs-vickey` ones wait for her "merge", asked once for all
+  together.
 - Official benchmark graders only, no home-made judge. Experimental features ship behind an env flag, default off.
 
 ### Approvals
-- Only work on Jira stories she approved: her own "Approved" comment, or the `pre-approved` label below. Story approval
-  is never given
-  by chat (a "merge" or a paid-run OK is a different thing and is given in chat). Claude never types "Approved" for her.
-  A `tech-debt` label only files a bug; it does not approve the story.
-- A `needs-vickey` PR merges only on her word "merge" for that PR. Never enable GitHub's own auto-merge (off repo-wide).
+- Only work on Jira stories she approved: her own "Approved" comment, or the `pre-approved` label below. Story
+  approval is never given by chat (a "merge" or a paid-run OK is a different thing and is given in chat). Claude never
+  types "Approved" for her. Story discussion goes in Jira comments. A `tech-debt` label only files a bug; it does not
+  approve the story.
+- A `needs-vickey` PR merges only on her word "merge" for that PR. Never enable GitHub's own auto-merge (off
+  repo-wide).
 - "pause" stops all auto-work (an open `auto-work-paused` issue stops every merge); "resume" restarts it.
 - Never close or resolve a thread without her OK, and confirm nothing was skipped.
 - Before any permission prompt, tell her what it asks and why.
-- `pre-approved` (KAN-220): Claude may add this label only to a bug fix, a test or a docs fix that is small (one or two
-  files), free (no model calls, no paid run), has no `decision` or `paid-run` label, and touches no `needs-vickey` or
-  `risky` file. When unsure, don't add it. Check the story's change history first: never add it to a story she
+- `pre-approved` (KAN-220): Claude may add this label only to a bug fix, a test or a docs fix that is small (one or
+  two files), free (no model calls, no paid run), has no `decision` or `paid-run` label, and touches no `needs-vickey`
+  or `risky` file. When unsure, don't add it. Check the story's change history first: never add it to a story she
   commented on, or back after she removed it. Her latest comment being anything but "Approved" stops it, and so does
   her removing the label. The thread re-checks the label and her comments before each stage, before marking the PR
   ready and before posting the verifier marker; on a stop it turns the PR back to a draft first. It stops and asks if
-  the fix grows past about two files, needs a gated file or needs a model call. If the PR comes out anything but
+  the fix grows past about two files, needs a gated file or needs a model call. Once the verifier marker is posted,
+  she stops the PR by closing it or writing "pause". The pickup re-checks every rule above before starting one and
+  removes the label if any fails; it never starts a `paid-run` story on its own. If the PR comes out anything but
   `low-risk`, hold it: Codex reviews as usual, but post no top-review marker until she writes "merge" for that PR.
 
 ### Merging and PRs
-- Every PR can merge itself, but no paid run without her explicit OK (2026-11-26). Full rule: "Merging" in `CLAUDE.md`;
-  follow it exactly. In short: checks green, Codex answered, a "Real check:" line whose link is a successful run or job
-  of the head commit, or a comment that embeds one (it must cost $0), and the verifier marker on the head. The gate does
-  the merging; agents never merge by hand except as `CLAUDE.md` allows. `needs-vickey` PRs (workflow and action
-  files except the five non-paid workflows, paid-run machinery, cost and model settings, the merge check, `infra/**`,
-  Claude settings) wait for her "merge". Approval is per PR and per run: an earlier "merge", a "yes" to another
-  question, green checks, a clean Codex review or a reviewer PASS do not count. The rules files, safe skill files and
-  this file are only `risky`.
-- **Never approve a fork PR's workflow runs while its "Fork PR workflow check" is red.** The check fails when a fork PR
-  touches `.github/`; outside PRs must not change `.github/`. The benchmark VM runners are one-job (JIT) runners minted
-  per run (KAN-195, KAN-289), so nothing stays registered for such a workflow to use. Settings > Actions > Runners
-  should
-  list no lasting runner; delete an old `operon-desktop` one by hand if it is still listed. Before starting
-  `operon-desktop` by hand, re-run `setup-runner.ps1` (no token) if it has not been re-run since KAN-195 (see
-  `docs/azure-desktop-runner.md`). The runner token
-  `RUNNER_ADMIN_TOKEN` lives only in the `paid-runs` environment, never as a repo secret.
+- Every PR can merge itself, but no paid run without her explicit OK (2026-11-26). Full rule: "Merging" in
+  `CLAUDE.md`; follow it exactly. In short: checks green, Codex answered, a "Real check:" line whose link is a
+  successful run or job of the head commit, or a comment that embeds one (it must cost $0), and the verifier marker on
+  the head. The gate does the merging; agents never merge by hand except as `CLAUDE.md` allows. `needs-vickey` PRs
+  (workflow and action files except the five non-paid workflows, paid-run machinery, cost and model settings, the
+  merge check, `infra/**`, Claude settings) wait for her "merge". Approval is per PR and per run: an earlier "merge",
+  a "yes" to another question, green checks, a clean Codex review or a reviewer PASS do not count. The rules files
+  (including this one) and safe skill files are only `risky`.
+- **Never approve a fork PR's workflow runs while its "Fork PR workflow check" is red.** The check fails when a fork
+  PR touches `.github/`; outside PRs must not change `.github/`. The benchmark VM runners are one-job (JIT) runners
+  minted per run (KAN-195, KAN-289), so nothing stays registered for such a workflow to use. A lasting runner on a VM
+  started by hand could be handed an approved fork PR's job, so Settings > Actions > Runners should list none; delete
+  an old `operon-desktop` one by hand if it is still listed. Before starting `operon-desktop` by hand, re-run
+  `setup-runner.ps1` (no token) if it has not been re-run since KAN-195 (see `docs/azure-desktop-runner.md`). The
+  runner token `RUNNER_ADMIN_TOKEN` lives only in the `paid-runs` environment, never as a repo secret.
 - Multiple PRs a day are fine. `main` is protected: PR required, required checks, no force push.
 - Commit subjects: `Fix:`/`Feat:`/`Docs:`/`CI:`/`Chore:`/`Refactor:`, one line, with the Jira key when there is one.
 
 ### Planning and scope
 - Plans and docs go in Confluence (space OPERON), not Claude Docs; add new pages to the OPERON home page table of
-  contents (page 295140). Every doc starts with a document control header:
-  dates, approver, status, doc version. One short "Spec:" page per weekly initiative; bugs get none.
+  contents (page 295140). Every doc starts with a document control header: dates, approver, status, doc version. One
+  short "Spec:" page per weekly initiative; bugs get none.
 - Jira: a few short plain paragraphs like KAN-202, no headings; plain titles (paid stories are recognised by the
-  `paid-run` label, not a title prefix); every story under an epic. Start each Claude
-  comment with "(from Claude)". No "deferred" stories: cancel with a comment, Done and label `cancelled`.
+  `paid-run` label, not a title prefix); every story under an epic. Start each Claude comment with "(from Claude)". No
+  "deferred" stories: cancel with a comment, Done and label `cancelled`.
 - Don't propose new in-house eval tasks or seasons without asking (see "Direction").
 
 ### Paid runs and budget
-- No paid run (no `/bench` comment, no manual start of a paid workflow, no local run with a real model key, no PR whose
-  own CI
-  uses a model key) without her explicit OK for that run and its cost. A plain "ok" or an earlier "merge" is not enough.
-- Name the run by cell when asking: "Gemini · OSWorld · 25 tasks · once, about $X", with month-to-date spend against the
-  $100/month cap. $10 default batch cap; at most one paid run (batch) per day; one benchmark at a time. Paid runs are
-  public benchmarks only (KAN-184): OSWorld
-  (`osworld-bench.yml`) and ScreenSpot grounding (`grounding.yml`).
-- Agents never approve a waiting `paid-runs` run, never change that environment, never add a model key as a repo secret.
+- No paid run (no `/bench` comment, no manual start of a paid workflow, no local run with a real model key, no PR
+  whose own CI uses a model key) without her explicit OK for that run and its cost. A plain "ok" or an earlier "merge"
+  is not enough.
+- Name the run by cell when asking: "Gemini · OSWorld · 25 tasks · once, about $X", with month-to-date spend against
+  the $100/month cap. $10 default batch cap; at most one paid run (batch) per day; one benchmark at a time. Paid runs
+  are public benchmarks only (KAN-184): OSWorld (`osworld-bench.yml`) and ScreenSpot grounding (`grounding.yml`).
+- Agents never approve a waiting `paid-runs` run, never change that environment, never add a model key as a repo
+  secret.
 - Never add a scheduled starter for paid runs.
 - $0 extra cost for CI and free automation: GitHub free runners only, no paid fallback (the benchmark VMs belong to an
   approved paid run). Free automation may break and be fixed forward; a paid run cannot be undone.
@@ -103,19 +109,20 @@ local `.env`.
 ### Working with Vickey
 - Between weekly summaries (KAN-223), message her only when something needs her right away: main is broken and needs
   her, a paid run waits on her OK, work is stuck until she acts (a "merge", a decision, a question, a permission
-  prompt), or tonight's tests failed while no fix try can run on its own (never for a known flaky test), or something
-  could cost
-  money, leak a secret or open a security hole. A merged PR or a finished story waits for the summary. The summary
-  includes a Substack draft of the week for her to edit and post; Claude never posts it. Always answer her own messages.
+  prompt), no story is moving (say why, right away; her rule of 2026-12-07), tonight's tests failed while no fix try
+  can run on its own (pickup off or paused; never for a known flaky test), or something could cost money, leak a
+  secret or open a security hole. A merged PR or a finished story waits for the summary. Three things stay: the
+  Saturday brief, the one-line start of each new thread, and Jira "(from Claude)" comments. The summary includes a
+  Substack draft of the week for her to edit and post; Claude never posts it. Always answer her own messages.
 - Plain and short, everyday words: what happened, what it means, what she must do. Explain a problem first as a simple
   story. Name things fully ("the Operon CLI", not a bare command). Optimistic: upside first, caveats brief and last.
   Facts stay honest. Short, high-level replies; detail goes on the PR. Same in PRs, Jira and Confluence.
 - Visuals are a published web page, not an image; update the same link when the flow changes.
-- Commands for her to run: one per message, each broken down part by part (flags, what it changes, whether it costs
-  money, expected output); destructive steps after the step that could fail.
+- Commands for her to run: one per message, one at a time, waiting for the result; each broken down part by part
+  (flags, what it changes, whether it costs money, expected output); destructive steps after the step that could fail.
 - When she critiques a draft, check what she means and propose wording first; don't edit until she agrees.
-- Her PC has 8 GB RAM: no heavy jobs, no local Docker; the desktop e2e container test stays off it. Cloud sessions never
-  touch or sync her local repo; she updates it herself with `git pull`. Smart App Control can block
+- Her PC has 8 GB RAM: no heavy jobs, no local Docker; the desktop e2e container test stays off it. Cloud sessions
+  never touch or sync her local repo; she updates it herself with `git pull`. Smart App Control can block
   `.venv\Scripts\pip.exe` and `operon.exe` there: use `.venv\Scripts\python.exe -m pip` and `-m operon.cli`.
 
 ## Infrastructure
@@ -140,3 +147,4 @@ local `.env`.
 Later Operon is measured only on public benchmarks (OSWorld and similar) and we stop writing our own evals. Then fold
 `osworld-bench.yml` into `benchmark.yml` as the main entry point; until she schedules that, OSWorld stays a separate
 manual workflow.
+

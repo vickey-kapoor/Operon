@@ -69,7 +69,9 @@ local `.env`.
   touches `.github/`; outside PRs must not change `.github/`. The benchmark VM runners are one-job (JIT) runners minted
   per run (KAN-195, KAN-289), so nothing stays registered for such a workflow to use. Settings > Actions > Runners
   should
-  list no lasting runner; delete an old `operon-desktop` one by hand if it is still listed. The runner token
+  list no lasting runner; delete an old `operon-desktop` one by hand if it is still listed. Before starting
+  `operon-desktop` by hand, re-run `setup-runner.ps1` (no token) if it has not been re-run since KAN-195 (see
+  `docs/azure-desktop-runner.md`). The runner token
   `RUNNER_ADMIN_TOKEN` lives only in the `paid-runs` environment, never as a repo secret.
 - Multiple PRs a day are fine. `main` is protected: PR required, required checks, no force push.
 - Commit subjects: `Fix:`/`Feat:`/`Docs:`/`CI:`/`Chore:`/`Refactor:`, one line, with the Jira key when there is one.

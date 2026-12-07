@@ -2,15 +2,14 @@
 
 Context for any Claude Code session on this repo (cloud or terminal); `CLAUDE.md` imports this file, so it loads every
 session. This is the master copy of Vickey's standing rules (the merge rules in `CLAUDE.md`, the pipeline skill and
-the gate win if they differ): the claude.ai project "Improve Operon computer-use
-agent" points here. When a rule changes, change this file in the same PR. Open items and current state live in Jira,
-not here. Read `CLAUDE.md` first for commands,
-architecture, invariants, the dev workflow and the full "Merging" rule; this file adds what lives outside the code.
+the gate win if they differ): the claude.ai project "Improve Operon computer-use agent" points here. When a rule
+changes, change this file in the same PR. Open items and current state live in Jira, not here. Read `CLAUDE.md` first
+for commands, architecture, invariants, the dev workflow and the full "Merging" rule; this file adds what lives
+outside the code.
 
-Last updated: 2026-12-07. The repo is public: this file holds no secrets, emails, account ids or addresses (the Google
-Cloud project id is already public in `infra/`).
-Keys live in GitHub secrets (the model keys and the runner token in the `paid-runs` environment), `~/.operon` and a
-local `.env`.
+Last updated: 2026-12-07. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
+project id and similar names are already public in the repo). Keys live in GitHub secrets (the model keys and the
+runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 
 ## Standing rules (Vickey)
 
@@ -31,9 +30,10 @@ local `.env`.
   open notes before she reviews, so she decides then). The Codex review after a Fable fix commit does not count toward
   the 3.
 - When main is broken, fix the real cause in a normal PR, never by skipping, disabling, ignoring or weakening a test
-  or check; the verifier and the Fable reviewer fail any PR that does. One try per break, then ask Vickey. The story
-  pickup and the daily and weekly checks (KAN-217, KAN-222, KAN-223) run as scheduled tasks; their prompts live in the
-  project.
+  or check; the verifier and the Fable reviewer fail any PR that does. One try per break; a flaky result waits for the
+  weekly summary, and she is told only if the try failed or stalled. No new story starts while a try is running. The
+  pickup never starts a `paid-run` story on its own. The story pickup and the daily and weekly checks (KAN-217,
+  KAN-222, KAN-223) run as scheduled tasks; their prompts live in the project.
 - Never drop or change a step of an approved plan without asking; if a run or step can't go as planned, stop and ask
   with options and a cost estimate.
 - One story at a time; a story waiting only on her "merge" does not count. Bugs are filed in Jira with the `tech-debt`
@@ -60,25 +60,28 @@ local `.env`.
   ready and before posting the verifier marker; on a stop it turns the PR back to a draft first. It stops and asks if
   the fix grows past about two files, needs a gated file or needs a model call. Once the verifier marker is posted,
   she stops the PR by closing it or writing "pause". The pickup re-checks every rule above before starting one and
-  removes the label if any fails; it never starts a `paid-run` story on its own. If the PR comes out anything but
-  `low-risk`, hold it: Codex reviews as usual, but post no top-review marker until she writes "merge" for that PR.
+  removes the label if any fails. If the PR comes out anything but `low-risk`, hold it (the gate never merges a
+  draft): Codex reviews as usual, but post no top-review marker until she writes "merge" for that PR.
 
 ### Merging and PRs
 - Every PR can merge itself, but no paid run without her explicit OK (2026-11-26). Full rule: "Merging" in
   `CLAUDE.md`; follow it exactly. In short: checks green, Codex answered, a "Real check:" line whose link is a
   successful run or job of the head commit, or a comment that embeds one (it must cost $0), and the verifier marker on
   the head. The gate does the merging; agents never merge by hand except as `CLAUDE.md` allows. `needs-vickey` PRs
-  (workflow and action files except the five non-paid workflows, paid-run machinery, cost and model settings, the
-  merge check, `infra/**`, Claude settings) wait for her "merge". Approval is per PR and per run: an earlier "merge",
-  a "yes" to another question, green checks, a clean Codex review or a reviewer PASS do not count. The rules files
-  (including this one) and safe skill files are only `risky`.
+  (workflow and action files except an edit to the five non-paid workflows, paid-run machinery, evals and scripts
+  except the free ones, model clients, cost and model settings, the merge check, `infra/**`, Claude settings) wait for
+  her "merge". Approval is per PR and per run: an earlier "merge", a "yes" to another question, green checks, a clean
+  Codex review or a reviewer PASS do not count. The rules files (including this one) and safe skill files are only
+  `risky`.
 - **Never approve a fork PR's workflow runs while its "Fork PR workflow check" is red.** The check fails when a fork
   PR touches `.github/`; outside PRs must not change `.github/`. The benchmark VM runners are one-job (JIT) runners
   minted per run (KAN-195, KAN-289), so nothing stays registered for such a workflow to use. A lasting runner on a VM
   started by hand could be handed an approved fork PR's job, so Settings > Actions > Runners should list none; delete
   an old `operon-desktop` one by hand if it is still listed. Before starting `operon-desktop` by hand, re-run
   `setup-runner.ps1` (no token) if it has not been re-run since KAN-195 (see `docs/azure-desktop-runner.md`). The
-  runner token `RUNNER_ADMIN_TOKEN` lives only in the `paid-runs` environment, never as a repo secret.
+  runner token `RUNNER_ADMIN_TOKEN` lives only in the `paid-runs` environment, never as a repo secret; if the old repo
+  secret still exists, delete it (the "Approve gate check" fails on purpose until then). `jit-runner.sh cleanup`
+  removes the old `operon-osworld` runner at the next OSWorld run, and GitHub drops a runner offline for 14 days.
 - Multiple PRs a day are fine. `main` is protected: PR required, required checks, no force push.
 - Commit subjects: `Fix:`/`Feat:`/`Docs:`/`CI:`/`Chore:`/`Refactor:`, one line, with the Jira key when there is one.
 
@@ -93,8 +96,8 @@ local `.env`.
 
 ### Paid runs and budget
 - No paid run (no `/bench` comment, no manual start of a paid workflow, no local run with a real model key, no PR
-  whose own CI uses a model key) without her explicit OK for that run and its cost. A plain "ok" or an earlier "merge"
-  is not enough.
+  whose own CI uses a model key) without her explicit OK for that run and its cost. An "ok" to something else or an
+  earlier "merge" is not enough.
 - Name the run by cell when asking: "Gemini · OSWorld · 25 tasks · once, about $X", with month-to-date spend against
   the $100/month cap. $10 default batch cap; at most one paid run (batch) per day; one benchmark at a time. Paid runs
   are public benchmarks only (KAN-184): OSWorld (`osworld-bench.yml`) and ScreenSpot grounding (`grounding.yml`).
@@ -147,4 +150,5 @@ local `.env`.
 Later Operon is measured only on public benchmarks (OSWorld and similar) and we stop writing our own evals. Then fold
 `osworld-bench.yml` into `benchmark.yml` as the main entry point; until she schedules that, OSWorld stays a separate
 manual workflow.
+
 

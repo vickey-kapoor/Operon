@@ -171,8 +171,6 @@ Mistakes caught in review, by Codex, or by a failed run, one line each. A PR tha
 its lesson here, or, if code can check it, a guard in `tests/test_invariants.py`. Lines marked [guarded: ...] name that
 guard; [drift check: ...] names a test that only catches honest drift.
 
-- Claude pointer tracking recorded proposed actions before execution -> commit only the pointer after calls confirmed to have run, invalidating pending coordinates on resize (KAN-325).
-
 - Linux TYPE pasted with ctrl+v and terminals ignored it -> type short printable ASCII key by key; paste only what has no key (KAN-166, #280).
 - Scroll amounts are pixels but pyautogui takes wheel clicks, so pages jumped hundreds of notches -> convert with `wheel_clicks()` in `executor/scroll_units.py` (KAN-171, #346) [guarded: `test_scroll_goes_through_wheel_clicks`].
 - NAVIGATE and `start_url` accepted `file:` and other schemes -> every path that opens a URL checks `is_web_url()` first (KAN-191, #359) [guarded for `.goto()`: `test_goto_is_guarded_by_is_web_url`].
@@ -235,6 +233,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - Local actionlint had no shellcheck, so the new Workflow lint passed locally and failed on CI -> pin shellcheck in the command and pass `-shellcheck` explicitly (KAN-319, #429) [guarded: `test_workflow_lint_is_a_required_check_and_runs_on_every_pr`].
 - A changed test module that only failed to import on the base code counted as proof that the test fails without the fix -> an import or collection error alone is never proof; re-run that module on the PR's own code and count it only if a test passes there (KAN-284, #433) [guarded: `tests/ci/test_red_test_check.py::test_import_only_on_base_but_test_fails_on_head_is_not_red`].
 - The first head check ran in whatever checkout was current instead of the requested `--head` revision (found by Codex) -> a check that verifies a revision must run that revision in a git worktree at it, never the working tree (KAN-284, #433) [guarded: `tests/ci/test_red_test_check.py::test_import_only_uses_requested_head_not_checkout`].
+- Claude pointer tracking recorded proposed actions before execution -> commit only the pointer after calls confirmed to have run, invalidating pending coordinates on resize (KAN-325, #440).
 
 ## Dev workflow (Opus plans, Haiku scans, Sonnet codes, Opus verifies)
 

@@ -8,15 +8,21 @@ check cannot judge how strong a test's assertions are. Stdlib only, $0.
 
     python scripts/red_test_check.py --base SHA [--head REF] [--repo PATH] [--opt-out]
 
-Code means a changed (or deleted) file under src/, scripts/, evals/ or .github/. Exit 0: at least one changed test module
-fails on the base (good), or the check is skipped (no code change, nothing collected, no changed test with
-changes only under scripts/, evals/ or .github/, or ``--opt-out`` for a PR labelled ``no-red-test``). A PR that
-changes a Python file under src/ (src/**/*.py, deleted or moved out too: the diff runs with --no-renames) but adds or edits no tests/**/test_*.py module fails (exit 1). A src change with no Python file (prompt text, yaml, data) is skipped. A module whose tests are all skipped on the base counts as
-"not run" (like nothing collected), not as passed. The import-error rule also applies to the changed test module when
-``tests/conftest.py`` fails to import something only the PR adds. A real test failure (pytest exit 1) or timeout on base counts
-as red directly. Otherwise, exit 1 if no module is red and the check is not skipped,
-or if a git command fails. The reasons go to stderr and, when set, to
-``$GITHUB_STEP_SUMMARY``.
+Code means a changed (or deleted) file under src/, scripts/, evals/ or .github/. Exit 0: at least one
+changed test module fails on the base (good; an import-only failure counts only if that module passes
+on the PR's code), or the check is skipped (no code change, nothing collected, no changed test with
+changes only under scripts/, evals/ or .github/, or ``--opt-out`` for a PR labelled ``no-red-test``).
+
+A PR that changes a Python file under src/ (src/**/*.py, deleted or moved out too: the diff runs with
+--no-renames) but adds or edits no tests/**/test_*.py module fails (exit 1). A src change with no Python
+file (prompt text, yaml, data) is skipped. A module whose tests are all skipped on the base counts as
+"not run" (like nothing collected), not as passed. The import-error rule also applies to the changed
+test module when ``tests/conftest.py`` fails to import something only the PR adds. A real test failure
+(pytest exit 1) or timeout on base counts as red directly. A failure from a lazy import inside a test
+body counts as red directly too.
+
+Otherwise, exit 1 if no module is red and the check is not skipped, or if a git command fails.
+The reasons go to stderr and, when set, to ``$GITHUB_STEP_SUMMARY``.
 
 CI runs main's copy of this file, so a change here takes effect for other PRs only after merge.
 A new flag must be supported by main's copy before the workflow passes it (see the #374 lesson).
@@ -55,18 +61,18 @@ def _markdown_item(reason: str) -> str:
     return f"- {head}\n\n  {fence}\n{body}\n  {fence}"
 
 
-def _append_summary(text: str) -> None:
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary:
-        with open(summary, "a", encoding="utf-8") as fh:
-            fh.write(text)
-
-
-def _report(verdict: str, reasons: list[str], title: str = "Red test") -> None:
+def _report(verdict: str, reasons: list[str], title: str = "Red test", *, cleanup_warnings: list[str] | None = None) -> None:
+    if cleanup_warnings is not None:
+        reasons = [*reasons, *cleanup_warnings]
     text = "\n".join(f"- {r}" for r in reasons)
     print(f"{title}: {verdict}\n{text}", file=sys.stderr)
-    markdown = "\n".join(_markdown_item(r) for r in reasons)
-    _append_summary(f"### {title}: {verdict}\n\n{markdown}\n\n")
+    if cleanup_warnings is not None:
+        cleanup_warnings.clear()
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        markdown = "\n".join(_markdown_item(r) for r in reasons)
+        with open(summary, "a", encoding="utf-8") as fh:
+            fh.write(f"### {title}: {verdict}\n\n{markdown}\n\n")
 
 
 def _git(repo: Path, *args: str) -> bytes:
@@ -184,15 +190,14 @@ def _remove_worktree(repo: Path, wt: Path, cleanup_warnings: list[str]) -> None:
             return
     except OSError:
         pass
-    warning = f"warning: could not remove worktree {wt}"
-    print(warning, file=sys.stderr)
     # Prune can only remove the registration once the worktree directory is gone.
     shutil.rmtree(wt, ignore_errors=True)
     try:
         subprocess.run(["git", "worktree", "prune"], cwd=repo, capture_output=True)
     except OSError:
         pass  # cleanup is best effort; preserve the test verdict
-    cleanup_warnings.append(warning)
+    outcome = "it is still present" if wt.exists() else "fallback delete removed it"
+    cleanup_warnings.append(f"warning: git could not remove worktree {wt}; {outcome}")
 
 
 def run_on_head(repo: Path, head: str, modules: list[str], cleanup_warnings: list[str]) -> dict[str, tuple[int | None, str, tuple[int, int] | None]]:
@@ -262,6 +267,8 @@ def _head_failure_reason(result: tuple[int | None, str, tuple[int, int] | None])
     code, _, counts = result
     if code is None:
         return "it timed out on the PR's code"
+    if code == 5:
+        return "on the PR's code it ran no test (pytest exit 5)"
     if counts is None:
         return "it gave no result on the PR's code"
     if code == 0 and counts[0] == 0:
@@ -279,7 +286,7 @@ def _resolve_kind(kind: str, head_result: tuple[int | None, str, tuple[int, int]
 
 def _report_git_failure(exc: subprocess.CalledProcessError, cleanup_warnings: list[str]) -> int:
     stderr = exc.stderr.decode("utf-8", "replace").strip()
-    _report("FAIL", [f"{' '.join(exc.cmd)} failed (exit {exc.returncode}):\n{stderr}", *cleanup_warnings])
+    _report("FAIL", [f"{' '.join(exc.cmd)} failed (exit {exc.returncode}):\n{stderr}"], cleanup_warnings=cleanup_warnings)
     return 1
 
 
@@ -323,57 +330,62 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     try:
-        results = run_on_base(repo, a.base, a.head, tests, test_modules, cleanup_warnings)
-        kinds = [(m, c, o, classify(c, o, n), n) for m, c, o, n, _ in results]
-        import_only = [m for m, _, _, k, _ in kinds if k == "importonly"]
-        head_results = run_on_head(repo, a.head, import_only, cleanup_warnings) if import_only else {}
-    except subprocess.CalledProcessError as exc:
-        return _report_git_failure(exc, cleanup_warnings)
-    missing_head_result = (1, "missing head result", None)
-    kinds = [(m, c, o, _resolve_kind(k, head_results.get(m, missing_head_result)), n) for m, c, o, k, n in kinds]
-    case_blocks = [b for m, _, _, _, cs in results if (b := _format_cases(m, cs))]
-    red = [m for m, _, _, k, _ in kinds if k == "red"]
-    notrun = [m for m, _, _, k, _ in kinds if k == "notrun"]
-    importfailed = [m for m, _, _, k, _ in kinds if k == "importfailed"]
-    other = [(m, c, o) for m, c, o, k, _ in kinds if k in ("passed", "other")]
-    passed = [m for m, _, _, k, _ in kinds if k == "passed"]
-    lines = []
-    if red:
-        timed_out = {m for m, c, _, k, _ in kinds if k == "red" and c is None}
-        names = [f"{m} (timed out on base (counted as red))" if m in timed_out else m for m in red]
-        lines.append("red on base (fail without the fix): " + ", ".join(names))
-    if passed:
-        lines.append("passed on base (prove nothing alone): " + ", ".join(passed))
-    for m in importfailed:
-        head_result = head_results.get(m, missing_head_result)
-        lines.append(f"{m} fails on base only because it cannot import, and {_head_failure_reason(head_result)}")
-        lines.append(f"head pytest output of {m} (tail):\n{_tail(head_result[1])}")
-    if notrun:
-        lines.append("not run on base (nothing collected, or every test skipped): " + ", ".join(notrun))
-    if not red and not other and not importfailed:
-        _report("skipped", ["no changed test module ran on the base (nothing collected, or every test skipped)", *lines, *case_blocks, *cleanup_warnings])
-        return 0
-    if red:
-        first = next(o for m, _, o, k, _ in kinds if k == "red")
-        _report("pass", ["at least one changed test fails without the fix, good", *lines, *case_blocks, f"base pytest output of {red[0]} (tail):\n{_tail(first)}", *cleanup_warnings])
-        return 0
-    errors = [f"{m}: {_describe(c)}" for m, c, _ in other if c != 0]
-    detail = [f"base pytest output of {m} (tail):\n{_tail(o)}" for m, _, o in other]
-    _report(
-        "FAIL",
-        [
-            "no changed test fails without the fix, so they don't prove it",
-            *lines,
-            *errors,
-            *case_blocks,
-            "make a test that fails without the fix; for a refactor that keeps behaviour the same, or when the "
-            "changed tests pass on base by design (e.g. a new guard in tests/test_invariants.py), add label "
-            "`no-red-test`, say why in the PR body, and re-run this job",
-            *detail,
-            *cleanup_warnings,
-        ],
-    )
-    return 1
+        try:
+            results = run_on_base(repo, a.base, a.head, tests, test_modules, cleanup_warnings)
+            kinds = [(m, c, o, classify(c, o, n), n) for m, c, o, n, _ in results]
+            import_only = [m for m, _, _, k, _ in kinds if k == "importonly"]
+            head_results = run_on_head(repo, a.head, import_only, cleanup_warnings) if import_only else {}
+        except subprocess.CalledProcessError as exc:
+            return _report_git_failure(exc, cleanup_warnings)
+        missing_head_result = (1, "missing head result", None)
+        kinds = [(m, c, o, _resolve_kind(k, head_results.get(m, missing_head_result)), n) for m, c, o, k, n in kinds]
+        case_blocks = [b for m, _, _, _, cs in results if (b := _format_cases(m, cs))]
+        red = [m for m, _, _, k, _ in kinds if k == "red"]
+        notrun = [m for m, _, _, k, _ in kinds if k == "notrun"]
+        importfailed = [(m, o) for m, _, o, k, _ in kinds if k == "importfailed"]
+        other = [(m, c, o) for m, c, o, k, _ in kinds if k in ("passed", "other")]
+        passed = [m for m, _, _, k, _ in kinds if k == "passed"]
+        lines = []
+        if red:
+            timed_out = {m for m, c, _, k, _ in kinds if k == "red" and c is None}
+            names = [f"{m} (timed out on base (counted as red))" if m in timed_out else m for m in red]
+            lines.append("red on base (fail without the fix): " + ", ".join(names))
+        if passed:
+            lines.append("passed on base (prove nothing alone): " + ", ".join(passed))
+        for m, o in importfailed:
+            head_result = head_results.get(m, missing_head_result)
+            lines.append(f"{m} fails on base only because it cannot import, and {_head_failure_reason(head_result)}")
+            lines.append(f"base pytest output of {m} (tail):\n{_tail(o)}")
+            lines.append(f"head pytest output of {m} (tail):\n{_tail(head_result[1])}")
+        if notrun:
+            lines.append("not run on base (nothing collected, or every test skipped): " + ", ".join(notrun))
+        if not red and not other and not importfailed:
+            _report("skipped", ["no changed test module ran on the base (nothing collected, or every test skipped)", *lines, *case_blocks], cleanup_warnings=cleanup_warnings)
+            return 0
+        if red:
+            first = next(o for m, _, o, k, _ in kinds if k == "red")
+            _report("pass", ["at least one changed test fails without the fix, good", *lines, *case_blocks, f"base pytest output of {red[0]} (tail):\n{_tail(first)}"], cleanup_warnings=cleanup_warnings)
+            return 0
+        errors = [f"{m}: {_describe(c)}" for m, c, _ in other if c != 0]
+        detail = [f"base pytest output of {m} (tail):\n{_tail(o)}" for m, _, o in other]
+        _report(
+            "FAIL",
+            [
+                "no changed test fails without the fix, so they don't prove it",
+                *lines,
+                *errors,
+                *case_blocks,
+                "make a test that fails without the fix; for a refactor that keeps behaviour the same, or when the "
+                "changed tests pass on base by design (e.g. a new guard in tests/test_invariants.py), add label "
+                "`no-red-test`, say why in the PR body, and re-run this job",
+                *detail,
+            ],
+            cleanup_warnings=cleanup_warnings,
+        )
+        return 1
+    finally:
+        for warning in cleanup_warnings:
+            print(warning, file=sys.stderr)
 
 
 if __name__ == "__main__":

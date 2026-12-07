@@ -4,8 +4,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Operon is a vision-first computer-use agent: it drives browsers and desktop apps
 from pixels only by default. See `AGENTS.md` for contributor conventions and `docs/architecture.md`
-for the long-form design. Standing rules, infrastructure and current open items for a
-local Claude Code session are in `docs/CLAUDE-CODE-REFERENCE.md`: read it at the start of a session.
+for the long-form design. Standing rules and infrastructure notes for any Claude Code session (cloud or terminal) are in
+`docs/CLAUDE-CODE-REFERENCE.md`, imported here so it loads every session.
+
+@docs/CLAUDE-CODE-REFERENCE.md
 
 ## Environment
 
@@ -233,6 +235,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - Local actionlint had no shellcheck, so the new Workflow lint passed locally and failed on CI -> pin shellcheck in the command and pass `-shellcheck` explicitly (KAN-319, #429) [guarded: `test_workflow_lint_is_a_required_check_and_runs_on_every_pr`].
 - A changed test module that only failed to import on the base code counted as proof that the test fails without the fix -> an import or collection error alone is never proof; re-run that module on the PR's own code and count it only if a test passes there (KAN-284, #433) [guarded: `tests/ci/test_red_test_check.py::test_import_only_on_base_but_test_fails_on_head_is_not_red`].
 - The first head check ran in whatever checkout was current instead of the requested `--head` revision (found by Codex) -> a check that verifies a revision must run that revision in a git worktree at it, never the working tree (KAN-284, #433) [guarded: `tests/ci/test_red_test_check.py::test_import_only_uses_requested_head_not_checkout`].
+- Review caught a cleanup warning printed twice, a warning saying the worktree could not be removed when the fallback removed it, and "it failed" for a module that ran no test -> a message states what happened, once and accurately (KAN-284 follow-up, #438) [guarded: `tests/ci/test_red_test_check.py::test_worktree_remove_failure_keeps_verdict`, `tests/ci/test_red_test_check.py::test_import_only_on_base_but_head_collects_no_test_is_not_red`].
 - Claude pointer tracking recorded proposed actions before execution -> commit only the pointer after calls confirmed to have run, invalidating pending coordinates on resize (KAN-325, #440).
 
 ## Dev workflow (Opus plans, Haiku scans, Sonnet codes, Opus verifies)

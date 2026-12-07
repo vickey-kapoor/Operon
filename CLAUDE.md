@@ -4,8 +4,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Operon is a vision-first computer-use agent: it drives browsers and desktop apps
 from pixels only by default. See `AGENTS.md` for contributor conventions and `docs/architecture.md`
-for the long-form design. Standing rules, infrastructure and current open items for a
-local Claude Code session are in `docs/CLAUDE-CODE-REFERENCE.md`: read it at the start of a session.
+for the long-form design. Standing rules and infrastructure notes for any Claude Code session (cloud or terminal) are in
+`docs/CLAUDE-CODE-REFERENCE.md`, imported here so it loads every session.
+
+@docs/CLAUDE-CODE-REFERENCE.md
 
 ## Environment
 

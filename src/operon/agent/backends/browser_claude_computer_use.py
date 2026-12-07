@@ -154,7 +154,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         open_calls, acknowledged = list(conversation.pending_calls), conversation.acknowledged_actions
         history_length = len(conversation.messages)
         open_spans, open_unknown = dict(conversation.call_spans), conversation.unknown_call_ids
-        open_pointer, open_pointers = conversation.pointer, conversation.pending_pointers
+        open_pointer, open_pointers = conversation.pointer, dict(conversation.pending_pointers)
         not_executed_reason = conversation.not_executed_reason
         not_executed_ran = conversation.not_executed_ran  # _next_user_message resets it
         image, media_type, sent_width, sent_height = encode_screenshot(Path(screenshot.artifact_path))
@@ -438,6 +438,10 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 result["content"] = [image_block]
             else:
                 result["content"] = [{"type": "text", "text": "OK"}]
+            # Failed or differently executed calls and mouse moves by a person during takeover
+            # never commit a position, even if the mouse moved; the next coordinate-free click
+            # uses the last confirmed spot.
+            # Answering "OK" without a commit when no execution was recorded is deliberately conservative.
             if (recorded or failed_at is not None) and not result.get("is_error"):
                 if call["id"] in conversation.pending_pointers:
                     conversation.pointer = conversation.pending_pointers[call["id"]]

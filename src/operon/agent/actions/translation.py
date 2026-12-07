@@ -421,8 +421,9 @@ def translate_claude_computer_calls(
     exactly: done if ``end <= f``, failed if ``start <= f < end``, else not run.
 
     The pointer is in screen pixels, not screenshot pixels. Coordinate-free
-    clicks and scrolls reuse it; pointer_log receives the translated position after each call
-    (or None if still unknown), including screenshots.
+    clicks and scrolls reuse it; pointer_log receives the translated position
+    after each call (or None if still unknown). A screenshot call logs the
+    pointer unchanged.
     """
 
     def point(value: Any) -> tuple[int, int]:

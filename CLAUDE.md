@@ -6,6 +6,10 @@ Operon is a vision-first computer-use agent: it drives browsers and desktop apps
 from pixels only by default. See `AGENTS.md` for contributor conventions and `docs/architecture.md`
 for the long-form design. Standing rules, infrastructure and current open items for a
 local Claude Code session are in `docs/CLAUDE-CODE-REFERENCE.md`: read it at the start of a session.
+Vickey's standing rules (roles, approvals, paid runs, writing style) are in `docs/VICKEY-RULES.md`, imported here so
+they load every session; change that file in the same PR whenever a rule changes.
+
+@docs/VICKEY-RULES.md
 
 ## Environment
 

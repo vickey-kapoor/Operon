@@ -263,7 +263,10 @@ def _type_snippets(action: AgentAction, pieces: list[str]) -> list[str]:
             if x is not None and y is not None:
                 lines.append(f"pyautogui.click({int(x)}, {int(y)})")
             if action.clear_before_typing:
-                lines.append("pyautogui.hotkey('ctrl', 'a'); pyautogui.press('delete')")
+                # Like DesktopExecutor, let typing replace the selection. In Calc outside
+                # cell edit mode, Ctrl+A selects the entire sheet and Delete clears it.
+                # Backspace is not safe either: it opens a dialog in Calc.
+                lines.append("pyautogui.hotkey('ctrl', 'a')")
         if piece.isascii():
             lines.append(f"pyautogui.write({piece!r}, interval=0.02)")
         else:

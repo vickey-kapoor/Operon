@@ -1080,8 +1080,8 @@ async def test_pointer_rollback_on_failed_turn(tmp_path: Path, failure: str) -> 
     # A failed model turn must roll back the tentative acknowledgement, not just its
     # messages. The retry must be able to acknowledge the same executed move again.
     conversation = backend._conversations[state.run_id]
-    rolled_back_pointer = getattr(conversation, "pointer", None)
-    rolled_back_pending = getattr(conversation, "pending_pointers", None)
+    rolled_back_pointer = conversation.pointer
+    rolled_back_pending = conversation.pending_pointers
 
     decision = await backend.choose_action(state, await backend.perceive(frame, state))
     assert (decision.action.x, decision.action.y) == (450, 600)

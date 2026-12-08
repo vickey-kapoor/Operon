@@ -158,7 +158,7 @@ def _hold_keys(keys: list[str], body: str) -> str:
 # a fixed cost per command (python3 start, the pyautogui import, Display() and the keymap read, the 0.2 s
 # closing sleep), pyautogui's 0.1 s pause after each write call and 0.02 s per key, and for a character
 # with no key two 0.05 s sleeps plus the keymap round trips. The estimates are rounded up. The first
-# command's click, field clear and Enter, and the extra keymap round trip for each special character with no
+# command's click, field selection and Enter, and the extra keymap round trip for each special character with no
 # spare keycode, are covered by the rounded-up per-character cost and the 2 s fixed cost.
 _TYPE_BUDGET_S = 60.0
 _COMMAND_FIXED_S = 2.0
@@ -266,6 +266,8 @@ def _type_snippets(action: AgentAction, pieces: list[str]) -> list[str]:
                 # Like DesktopExecutor, let typing replace the selection. In Calc outside
                 # cell edit mode, Ctrl+A selects the entire sheet and Delete clears it.
                 # Backspace is not safe either: it opens a dialog in Calc.
+                # As with DesktopExecutor, the selection stays highlighted after typing in Calc,
+                # so the model sees it in its next screenshot.
                 lines.append("pyautogui.hotkey('ctrl', 'a')")
         if piece.isascii():
             lines.append(f"pyautogui.write({piece!r}, interval=0.02)")
@@ -469,7 +471,7 @@ class OSWorldExecutor:
         """Run one action; the flag says whether it sent input to the VM (so a post-action wait applies).
         A failed single action counts as input when its command may have reached the VM (no answer in time,
         a dropped or unreadable reply, a server error), when a TYPE was refused (it may have clicked or
-        cleared first) and when a TYPE failed after its first command. One that never reached the VM (a
+        selected the field first) and when a TYPE failed after its first command. One that never reached the VM (a
         connect error or timeout, no free connection, a 4xx) sent none; a part-failed batch reports its
         earlier children's input."""
         if action.action_type is ActionType.BATCH:
@@ -589,7 +591,7 @@ class OSWorldExecutor:
                         if _may_have_run(exc):
                             # The request may have reached the VM (no answer in time, the reply dropped or
                             # unreadable, or a server error): whatever the action, it may have clicked, pressed,
-                            # cleared or typed already, so count it as input. A connect or pool timeout, a connect error or a 4xx
+                            # selected the field or typed already, so count it as input. A connect or pool timeout, a connect error or a 4xx
                             # (nothing ran) still goes to the outer handler as no input.
                             return _failed(action, redact(f"OSWorld VM gave no good answer, the {t.value} may "
                                                           f"have partly run: {exc}", masks)), True
@@ -599,7 +601,7 @@ class OSWorldExecutor:
                 if reply.get("status") == "error" or reply.get("returncode", 0) not in (0, None):
                     so_far = f" {_typed_phrase(typed, total, bool(secret_values))}" if index else ""
                     shown = json.dumps(redact(reply, masks))[:300]
-                    # A refused TYPE may have clicked and cleared the field before the typer raised: count it as input.
+                    # A refused TYPE may have clicked and selected the field before the typer raised: count it as input.
                     return _failed(action, redact(f"VM refused {t.value}{so_far}: {shown}",
                                                   masks)), index > 0 or t is ActionType.TYPE
                 if pieces is not None:

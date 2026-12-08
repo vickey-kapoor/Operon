@@ -85,6 +85,7 @@ def calc_cell(desktop):
     )
     assert started.returncode == 0, started.stderr.decode(errors="replace")
     try:
+        # The whole test took about 36 s on CI (run 47900872662); this wait is the limit.
         deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
             with Image.open(io.BytesIO(docker_screenshot(container))) as image:

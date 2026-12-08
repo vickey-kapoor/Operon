@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from pydantic import ValidationError
 
-from operon.core.key_names import unknown_key_message
+from operon.core.key_names import empty_key_message, unknown_key_message
 from operon.models.common import FailureCategory
 from operon.models.policy import ActionType, AgentAction
 from tests.fixtures.paths import unique_artifact_dir
@@ -1491,6 +1491,11 @@ async def test_cleanup_skips_already_exited() -> None:
 
     assert closed == 0
     mock_proc.terminate.assert_not_called()
+
+
+def test_key_refusal_message_templates() -> None:
+    assert unknown_key_message(["a", "b"], "x+y") == "Unknown key name(s) a, b in 'x+y'; nothing was pressed"
+    assert empty_key_message("ctrl+") == "empty key name in 'ctrl+'; nothing was pressed"
 
 
 @pytest.mark.asyncio

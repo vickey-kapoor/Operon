@@ -240,7 +240,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - A Claude click or scroll with no position went to the screen centre, and the first fix saved the pointer before the action ran -> remember the last spot the pointer reached and commit it only for calls that ran (KAN-325, #440) [drift check: `tests/agent/backends/test_browser_claude_computer_use.py::test_pointer_tracks_only_executed_calls`].
 - OSWorld lacked the desktop alt+F4 and unknown-key checks, and desktop key aliases diverged -> OSWorld and the Windows/Linux desktop executors share key translation, hotkey blocking and unknown-key helpers (KAN-315, KAN-324, #443) [guarded: `tests/environments/test_osworld.py::test_kan_324_blocked_chord_never_reaches_vm`, `tests/environments/test_osworld.py::test_kan_324_unknown_key_refused_on_host`].
 - Shared key normalization stripped native whitespace keys and remapped print; live takeover split chords separately -> preserve single-character key names and native print, share the chord parser and key-refusal wording across desktop, OSWorld and live takeover, and refuse empty chord parts rather than pressing a shorter chord (KAN-324).
-- A duplicated unknown-key error message in a test triggered a gitleaks false positive -> use the shared key-message helper for expected text (KAN-324).
+- A test string passed as `key="..."` matched gitleaks' generic-api-key rule and failed the Secrets check on every commit that held it (KAN-324) -> put such test values in a variable, and keep one test that pins the exact error wording; fix before the first push, since the scan reads every commit of the PR.
 
 ## Dev workflow (Opus plans, Haiku scans, Sonnet codes, Opus verifies)
 

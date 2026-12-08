@@ -41,7 +41,7 @@ from operon.core.held_keys import (
     hover_refusal,
 )
 from operon.core.key_names import blocked_chord as _blocked_chord
-from operon.core.key_names import unknown_keys
+from operon.core.key_names import hotkey_keys, normalize_key, unknown_keys
 from operon.core.launch_env import launch_env as _launch_env
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.settings import get_settings
@@ -513,7 +513,7 @@ _PYAUTOGUI_KEY_MAP: dict[str, str] = {
 
 
 def _normalize_key_pyautogui(key: str) -> str:
-    return _PYAUTOGUI_KEY_MAP.get(key.lower(), key.lower())
+    return _PYAUTOGUI_KEY_MAP.get(key.strip().lower(), normalize_key(key))
 
 
 def _unknown_keys(keys: list[str]) -> list[str]:
@@ -1487,6 +1487,8 @@ class DesktopExecutor(Executor):
         if action.key is None:
             return self._fail(action, "press_key requires key", FailureCategory.EXECUTION_ERROR)
         key = _normalize_key_pyautogui(action.key)
+        if not key:
+            return self._fail(action, f"empty key name in '{action.key}'; nothing was pressed", FailureCategory.EXECUTION_ERROR)
         if _unknown_keys([key]):
             return self._fail(action, f"Unknown key name '{action.key}'; nothing was pressed", FailureCategory.EXECUTION_ERROR)
         try:
@@ -1507,7 +1509,9 @@ class DesktopExecutor(Executor):
                 f"{blocked} is blocked for safety — use the stop action instead of closing windows",
                 FailureCategory.EXECUTION_ERROR,
             )
-        keys = [_normalize_key_pyautogui(k.strip()) for k in action.key.split("+")]
+        keys = hotkey_keys(action.key, _normalize_key_pyautogui)
+        if "" in keys:
+            return self._fail(action, f"empty key name in '{action.key}'; nothing was pressed", FailureCategory.EXECUTION_ERROR)
         unknown = _unknown_keys(keys)
         if unknown:
             return self._fail(

@@ -543,6 +543,8 @@ class OSWorldExecutor:
                 if blocked is not None:
                     return _failed(action, f"{blocked} is blocked for safety — use the stop action instead of closing windows"), False
                 keys = [normalize_key(raw)] if t is ActionType.PRESS_KEY else hotkey_keys(raw)
+                if "" in keys:
+                    return _failed(action, f"empty key name in '{raw}'; nothing was pressed"), False
                 unknown = unknown_keys(keys, KNOWN_KEYS)
                 if unknown:
                     return _failed(action, f"Unknown key name(s) {unknown!r} in {raw!r}; nothing was pressed"), False

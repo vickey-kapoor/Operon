@@ -1635,3 +1635,39 @@ async def test_a_drag_hover_or_scroll_refuses_a_non_modifier_and_names_the_actio
     assert result.success is False
     assert f"can be held during {word}; got 'f4'" in result.detail
     assert recorder.mock_calls == []
+
+
+@pytest.mark.parametrize(("key", "expected"), [
+    ("ctrl+minus", ("ctrl", "-")), ("ctrl++", ("ctrl", "+")),
+    ("ctrl+plus", ("ctrl", "+")), ("+", ("+",)),
+    ("Shift_L+ISO_Left_Tab", ("shift", "tab")), ("ctrl+Esc", ("ctrl", "escape")),
+])
+async def test_hotkey_uses_shared_key_translation(key: str, expected: tuple[str, ...]) -> None:
+    executor = _make_executor()
+    action = AgentAction(action_type=ActionType.HOTKEY, key=key)
+    with (
+        patch("operon.executor.desktop.pyautogui.KEYBOARD_KEYS", list(expected), create=True),
+        patch("operon.executor.desktop.pyautogui.hotkey") as mock_hotkey,
+        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+    ):
+        result = await executor.execute(action)
+    assert result.success
+    mock_hotkey.assert_called_once_with(*expected)
+
+
+@pytest.mark.parametrize(("kind", "key"), [
+    (ActionType.HOTKEY, "ctrl+"), (ActionType.HOTKEY, "++"),
+    (ActionType.HOTKEY, ""), (ActionType.PRESS_KEY, ""), (ActionType.PRESS_KEY, " "),
+])
+async def test_empty_key_is_rejected_without_input(kind: ActionType, key: str) -> None:
+    executor = _make_executor()
+    action = AgentAction(action_type=kind, key="a").model_copy(update={"key": key})
+    with (
+        patch("operon.executor.desktop.pyautogui.press") as mock_press,
+        patch("operon.executor.desktop.pyautogui.hotkey") as mock_hotkey,
+    ):
+        result = await executor.execute(action)
+    assert not result.success
+    assert result.detail == f"empty key name in '{key}'; nothing was pressed"
+    mock_press.assert_not_called()
+    mock_hotkey.assert_not_called()

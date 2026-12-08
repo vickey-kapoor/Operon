@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from operon.core.held_keys import held_keys_label
 
 _KEY_ALIASES = {
@@ -10,6 +12,19 @@ _KEY_ALIASES = {
     "cmd": "win", "meta": "win", "arrowup": "up", "arrowdown": "down", "arrowleft": "left",
     "arrowright": "right", "space": "space", "spacebar": "space",
     "minus": "-", "plus": "+", "equal": "=", "equals": "=",
+    "period": ".", "comma": ",", "slash": "/", "semicolon": ";", "apostrophe": "'",
+    "bracketleft": "[", "bracketright": "]", "backslash": "\\", "grave": "`",
+    "asterisk": "*", "underscore": "_", "colon": ":", "quotedbl": '"',
+    "exclam": "!", "at": "@", "numbersign": "#", "dollar": "$", "percent": "%",
+    "asciicircum": "^", "ampersand": "&", "parenleft": "(", "parenright": ")",
+    "braceleft": "{", "braceright": "}", "bar": "|", "less": "<", "greater": ">",
+    "question": "?", "asciitilde": "~",
+    "iso_left_tab": "tab",  # Shift is supplied separately.
+    "kp_equal": "=", "kp_separator": "separator", "kp_delete": "delete",
+    "kp_home": "home", "kp_end": "end", "kp_up": "up", "kp_down": "down",
+    "kp_left": "left", "kp_right": "right", "kp_page_up": "pageup", "kp_page_down": "pagedown",
+    "kp_prior": "pageup", "kp_next": "pagedown", "kp_insert": "insert",
+    "kp_begin": "clear", "kp_tab": "tab", "kp_space": "space",
     "caps_lock": "capslock", "num_lock": "numlock", "scroll_lock": "scrolllock",
     "super_l": "win", "super_r": "win", "win_l": "win", "win_r": "win",
     "control_l": "ctrl", "control_r": "ctrl", "ctrl_l": "ctrl", "ctrl_r": "ctrl",
@@ -47,14 +62,14 @@ KNOWN_KEYS = frozenset(chr(i) for i in range(32, 127) if not chr(i).isupper()) |
 )
 
 
-def hotkey_keys(key: str) -> list[str]:
+def hotkey_keys(key: str, normalize: Callable[[str], str] = normalize_key) -> list[str]:
     """Split a chord, retaining a literal plus at the end (ctrl++ or +)."""
     key = key.strip()
     if key == "+":
         return ["+"]
     if key.endswith("+") and key[:-1].rstrip().endswith("+"):
-        return [normalize_key(part) for part in key[:-1].rstrip()[:-1].split("+")] + ["+"]
-    return [normalize_key(part) for part in key.split("+")]
+        return [normalize(part) for part in key[:-1].rstrip()[:-1].split("+")] + ["+"]
+    return [normalize(part) for part in key.split("+")]
 
 
 # Shortcuts the model may never press (KAN-315): alt+F4 closes the focused app (VS Code, the

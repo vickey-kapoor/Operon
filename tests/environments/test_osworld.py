@@ -15,6 +15,7 @@ import httpx
 import pytest
 
 from evals import osworld
+from operon.core.key_names import KNOWN_KEYS
 from operon.core.settings import get_settings
 from operon.environments.osworld import (
     _TYPE_BUDGET_S,
@@ -62,8 +63,12 @@ def test_setting_read(monkeypatch):
     [
         (AgentAction(action_type=ActionType.CLICK, x=10, y=20), "pyautogui.click(10, 20)"),
         (AgentAction(action_type=ActionType.RIGHT_CLICK, x=1, y=2), "pyautogui.rightClick(1, 2)"),
-        (AgentAction(action_type=ActionType.HOTKEY, key="Control+A"), "pyautogui.hotkey('ctrl', 'a')"),
-        (AgentAction(action_type=ActionType.PRESS_KEY, key="Return"), "pyautogui.press('enter')"),
+        (AgentAction(action_type=ActionType.HOTKEY, key="Control+A"), "for _k in ['ctrl', 'a']:\n"
+         "    if _k not in pyautogui.KEYBOARD_KEYS: raise SystemExit('Unknown key name ' + repr(_k) + '; nothing was pressed')\n"
+         "pyautogui.hotkey('ctrl', 'a')"),
+        (AgentAction(action_type=ActionType.PRESS_KEY, key="Return"), "for _k in ['enter']:\n"
+         "    if _k not in pyautogui.KEYBOARD_KEYS: raise SystemExit('Unknown key name ' + repr(_k) + '; nothing was pressed')\n"
+         "pyautogui.press('enter')"),
         (AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=-300), "pyautogui.scroll(-3, x=5, y=6)"),
         (AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=-800), "pyautogui.scroll(-8, x=5, y=6)"),
         (AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=30), "pyautogui.scroll(1, x=5, y=6)"),
@@ -72,11 +77,7 @@ def test_setting_read(monkeypatch):
     ],
 )
 def test_snippets(action, expected):
-    snippet = _snippet(action)
-    if action.action_type in (ActionType.PRESS_KEY, ActionType.HOTKEY):
-        assert snippet.splitlines()[-1] == expected
-    else:
-        assert snippet == expected
+    assert _snippet(action) == expected
 
 
 def test_a_shift_click_snippet_holds_the_keys_and_releases_them_in_finally():
@@ -1951,11 +1952,24 @@ def test_kan_301_the_stop_check_between_pieces_never_sees_a_secrets_value(tmp_pa
     ("Alt_L", "alt"), ("Alt_R", "alt"), ("Shift_L", "shift"), ("Shift_R", "shift"),
     ("Menu", "apps"), ("Print", "printscreen"), ("Prior", "pageup"), ("Next", "pagedown"),
     ("Back_Space", "backspace"),
+    ("period", "."), ("comma", ","), ("slash", "/"), ("semicolon", ";"), ("apostrophe", "'"),
+    ("bracketleft", "["), ("bracketright", "]"), ("backslash", "\\"), ("grave", "`"),
+    ("asterisk", "*"), ("underscore", "_"), ("colon", ":"), ("quotedbl", '"'),
+    ("exclam", "!"), ("at", "@"), ("numbersign", "#"), ("dollar", "$"), ("percent", "%"),
+    ("asciicircum", "^"), ("ampersand", "&"), ("parenleft", "("), ("parenright", ")"),
+    ("braceleft", "{"), ("braceright", "}"), ("bar", "|"), ("less", "<"), ("greater", ">"),
+    ("question", "?"), ("asciitilde", "~"), ("ISO_Left_Tab", "tab"),
+    ("KP_Equal", "="), ("KP_Separator", "separator"), ("KP_Delete", "delete"),
+    ("KP_Home", "home"), ("KP_End", "end"), ("KP_Up", "up"), ("KP_Down", "down"),
+    ("KP_Left", "left"), ("KP_Right", "right"), ("KP_Page_Up", "pageup"), ("KP_Page_Down", "pagedown"),
+    ("KP_Prior", "pageup"), ("KP_Next", "pagedown"), ("KP_Insert", "insert"),
+    ("KP_Begin", "clear"), ("KP_Tab", "tab"), ("KP_Space", "space"),
     *((f"{prefix}{i}", f"num{i}") for prefix in ("kp_", "numpad", "numpad_") for i in range(10)),
     *((f"{prefix}{name}", name) for prefix in ("kp_", "numpad", "numpad_")
       for name in ("add", "subtract", "multiply", "divide", "decimal", "enter")),
 ])
 def test_kan_324_translated_key(name, expected):
+    assert expected in KNOWN_KEYS
     calls = []
     fake = SimpleNamespace(KEYBOARD_KEYS=[expected], press=lambda key: calls.append(key))
     exec(_snippet(AgentAction(action_type=ActionType.PRESS_KEY, key=name)), {"pyautogui": fake})
@@ -2034,3 +2048,22 @@ async def test_kan_324_vm_key_list_refuses_before_press_and_reports_error(tmp_pa
     assert not result.success and not did_input and calls == []
     assert result.failure_category is FailureCategory.EXECUTION_ERROR
     assert "f24" in result.detail and "nothing was pressed" in result.detail
+
+
+@pytest.mark.parametrize(("kind", "key"), [
+    (ActionType.HOTKEY, "ctrl+"), (ActionType.HOTKEY, "++"),
+    (ActionType.HOTKEY, ""), (ActionType.PRESS_KEY, ""), (ActionType.PRESS_KEY, " "),
+])
+async def test_kan_324_empty_key_refused_on_host(tmp_path, kind, key):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    # Empty strings are normally rejected by the schema; exercise the executor too.
+    action = AgentAction(action_type=kind, key="a").model_copy(update={"key": key})
+    result, did_input = await _executor(handler, tmp_path)._execute_one(action)
+    assert not result.success and not did_input and calls == []
+    assert result.failure_category is FailureCategory.EXECUTION_ERROR
+    assert result.detail == f"empty key name in '{key}'; nothing was pressed"

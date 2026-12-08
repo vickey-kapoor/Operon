@@ -120,13 +120,15 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   posts it. Always answer her own messages.
 - Scheduled messages, one job each (her rule of 2026-12-08; Operon is her personal project and she works 8 AM to
   5 PM Chicago, so messages land before 8 AM or after 5 PM). Urgent alerts above still go right away. The weekly
-  summary (Sundays 6 PM Chicago) is a report only: what got done, the pipeline's state, spend, coming tech debt, and
-  the Substack and LinkedIn drafts. It lists no open threads and nothing waiting on her. The daily open-threads check
-  (7 AM Chicago, every day, weekends too) is the one regular place for what needs her now: PRs waiting on her
-  "merge", specs waiting for "Approved", decision cards, paid runs waiting, fix-main threads, then the other open
-  threads and any that look finished (she OKs every resolve); it posts nothing when no thread is open. Other task
-  times (Chicago): Saturday brief Saturdays 6 AM, pipeline health Wednesdays 6 PM, Confluence tidy end of Tuesday
-  (Wednesdays 12:00 AM), memory trim Wednesdays 12:25 AM, nightly inbox tidy every day 12:00 AM.
+  summary (Sundays 6 PM Chicago) is a report only: what got done, the pipeline's state, spend, coming tech debt, the
+  Substack and LinkedIn drafts, and one line "daily check ran N of 7 days". It lists no open threads and nothing
+  waiting on her. The daily open-threads check (7 AM Chicago, every day, weekends too) is the one regular place for
+  what needs her now: PRs waiting on her "merge", specs waiting for "Approved", decision cards, paid runs waiting,
+  fix-main threads, then the other open threads and any that look finished (she OKs every resolve). It posts nothing
+  when no thread is open, tags a thread with no activity for 3 days, and on weekends lists every "Needs you" item in
+  full but gives only a count for the other threads (nothing is dropped, only shortened). Other task times (Chicago):
+  Saturday brief Saturdays 6 AM, pipeline health Wednesdays 6 PM, Confluence tidy end of Tuesday (Wednesdays
+  12:00 AM), memory trim Wednesdays 12:25 AM, nightly inbox tidy every day 12:00 AM.
 - Plain and short, everyday words: what happened, what it means, what she must do. Explain a problem first as a simple
   story. Name things fully ("the Operon CLI", not a bare command). Optimistic: upside first, caveats brief and last.
   Facts stay honest. Short, high-level replies; detail goes on the PR. Same in PRs, Jira and Confluence.

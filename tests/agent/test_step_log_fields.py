@@ -103,12 +103,13 @@ def test_a_failed_perceive_step_names_only_files_that_exist(tmp_path: Path, monk
     assert "computer_use_prompt.txt" in names  # what the backend did write before it failed
     assert not names & {"perception_prompt.txt", "perception_raw.txt", "perception_parsed.json"}
     assert "perception: none" in render_run_replay(failure.run_id, root_dir=tmp_path / "runs")
-    from operon.api import observer
+    from operon.api import observer, run_usage
 
     monkeypatch.setattr(observer, "runs_root", lambda: tmp_path / "runs")
+    monkeypatch.setattr(run_usage, "_runs_root", lambda: tmp_path / "runs")
     snapshot = observer.load_run_snapshot(failure.run_id)
     assert snapshot["pre_step_failures"][0]["perception"]["usage"] is None
-    assert observer.summarize_run_usage(failure.run_id).request_count == 0
+    assert run_usage.summarize_run_usage(failure.run_id).request_count == 0
 
 
 def test_old_run_log_lines_still_load() -> None:

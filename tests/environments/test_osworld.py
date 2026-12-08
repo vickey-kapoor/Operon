@@ -167,8 +167,13 @@ def test_the_snippet_checks_its_keys_against_the_four_modifiers_not_pyautogui_ke
 def test_type_clicks_clears_and_enters():
     snippet = _snippet(AgentAction(
         action_type=ActionType.TYPE, x=3, y=4, text="hi", clear_before_typing=True, press_enter=True))
-    assert snippet.splitlines()[0] == "pyautogui.click(3, 4)"
-    assert "write('hi'" in snippet and snippet.endswith("pyautogui.press('enter')")
+    # KAN-323: selecting all must not send Delete or Backspace before typing.
+    assert snippet.splitlines() == [
+        "pyautogui.click(3, 4)",
+        "pyautogui.hotkey('ctrl', 'a')",
+        "pyautogui.write('hi', interval=0.02)",
+        "pyautogui.press('enter')",
+    ]
 
 
 def _executor(handler, tmp_path):
@@ -1496,6 +1501,21 @@ def test_peek_frame_is_one_screenshot_and_no_input(tmp_path):
     assert (frame.width, frame.height) == (400, 300)
     assert Path(frame.artifact_path).exists()
     assert seen == [("GET", "/screenshot")]
+
+
+def test_peek_uses_its_own_short_timeout_not_the_shared_one(tmp_path):
+    """A hung VM must not hold a click for the client's 120 s timeout; capture keeps the shared one."""
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(dict(request.extensions["timeout"]))
+        return _ok_handler(request)
+
+    executor = _executor(handler, tmp_path)
+    assert asyncio.run(executor.peek_frame()) is not None
+    assert seen == [{"connect": 2.5, "read": 2.5, "write": 2.5, "pool": 2.5}]
+    asyncio.run(executor.capture())
+    assert seen[-1]["read"] == 120.0
 
 
 def test_a_chord_held_for_a_click_cannot_build_a_snippet():

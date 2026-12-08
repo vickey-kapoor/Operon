@@ -751,7 +751,6 @@ class DesktopExecutor(Executor):
         # Armed only by the loop's capture, spent by the first action after it. Our own
         # post-action captures must not re-arm it: windows opened by the agent's actions are not stolen.
         self._focus_ref: tuple[int, int | None, str] | None = None
-        self._internal_capture = False
 
         _set_dpi_awareness()
         if not get_settings().test_safe_mode:
@@ -1083,7 +1082,14 @@ class DesktopExecutor(Executor):
             return None
 
     async def capture(self) -> CaptureFrame:
-        """Take a 3-frame burst screenshot and return the last frame with visual velocity."""
+        """The loop's screenshot: a frame, then the focus guard reference is recorded."""
+        frame = await self._capture_frame()
+        self._record_focus()
+        return frame
+
+    async def _capture_frame(self) -> CaptureFrame:
+        """Take a 3-frame burst screenshot and return the last frame with visual velocity.
+        Records no focus, so a peek that is still running late cannot touch the guard."""
         frame, velocity = await asyncio.to_thread(self._capture_burst_sync)
         if velocity > 0.02:
             # Screen is still animating — wait and re-capture once before perceiving
@@ -1095,19 +1101,13 @@ class DesktopExecutor(Executor):
                 Path(discarded).unlink(missing_ok=True)
             except OSError:
                 pass
-        if not self._internal_capture:
-            self._record_focus()
         return frame
 
     async def peek_frame(self) -> CaptureFrame | None:
         """A fresh screenshot with no side effects (KAN-207): the focus guard reference is not
         re-recorded, so a focus steal during the model's think is still caught. Errors propagate:
         the loop counts them and fails open."""
-        self._internal_capture = True
-        try:
-            return await self.capture()
-        finally:
-            self._internal_capture = False
+        return await self._capture_frame()
 
     # Windows only: the Linux executor turns this off, and off Windows the window helpers return None.
     _focus_guard_platform = True
@@ -1839,11 +1839,7 @@ class DesktopExecutor(Executor):
     # ── helpers ──────────────────────────────────────────────────
 
     async def _capture_after(self) -> str:
-        self._internal_capture = True
-        try:
-            frame = await self.capture()
-        finally:
-            self._internal_capture = False
+        frame = await self._capture_frame()
         return frame.artifact_path
 
     def _ok(self, action: AgentAction, detail: str, after_path: str | None) -> ExecutedAction:

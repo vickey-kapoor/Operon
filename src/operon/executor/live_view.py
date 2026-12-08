@@ -13,6 +13,7 @@ import io
 import time
 from typing import TYPE_CHECKING
 
+from operon.core.key_names import hotkey_keys
 from operon.executor import desktop as _desktop
 
 # Live view: at most this many frames a second, at most this wide, this JPEG quality.
@@ -98,9 +99,9 @@ class LiveViewMixin:
             # where the platform needs it).
             await self._enter_text(text)
         elif input_type == "key":
-            keys = [_desktop._normalize_key_pyautogui(k.strip()) for k in key.split("+") if k.strip()]
+            keys = hotkey_keys(key, _desktop._normalize_key_pyautogui)
             unknown = _desktop._unknown_keys(keys)
-            if not keys or unknown:
+            if "" in keys or unknown:
                 raise ValueError(f"unknown key {key!r}")
             await asyncio.to_thread(gui.hotkey, *keys)
         elif input_type == "scroll":

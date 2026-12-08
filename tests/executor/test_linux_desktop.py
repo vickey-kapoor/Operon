@@ -196,3 +196,9 @@ def test_linux_prompt_exists_and_names_linux() -> None:
     assert "Linux" in text and "Windows" not in text
     assert "{intent}" in text
 
+
+
+async def test_takeover_hotkey_preserves_literal_plus(executor, gui) -> None:
+    gui.KEYBOARD_KEYS = ["ctrl", "+"]
+    assert await executor.user_input("run-1", input_type="key", key="ctrl++")
+    gui.hotkey.assert_called_once_with("ctrl", "+")

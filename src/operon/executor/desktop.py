@@ -41,7 +41,12 @@ from operon.core.held_keys import (
     hover_refusal,
 )
 from operon.core.key_names import blocked_chord as _blocked_chord
-from operon.core.key_names import hotkey_keys, normalize_key, unknown_keys
+from operon.core.key_names import (
+    hotkey_keys,
+    normalize_key,
+    unknown_key_message,
+    unknown_keys,
+)
 from operon.core.launch_env import launch_env as _launch_env
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.settings import get_settings
@@ -1489,8 +1494,9 @@ class DesktopExecutor(Executor):
         key = _normalize_key_pyautogui(action.key)
         if not key:
             return self._fail(action, f"empty key name in '{action.key}'; nothing was pressed", FailureCategory.EXECUTION_ERROR)
-        if _unknown_keys([key]):
-            return self._fail(action, f"Unknown key name '{action.key}'; nothing was pressed", FailureCategory.EXECUTION_ERROR)
+        unknown = _unknown_keys([key])
+        if unknown:
+            return self._fail(action, unknown_key_message(unknown, action.key), FailureCategory.EXECUTION_ERROR)
         try:
             await asyncio.to_thread(pyautogui.press, key)
             await self.settle_now(self._post_action_delay)
@@ -1515,7 +1521,7 @@ class DesktopExecutor(Executor):
         unknown = _unknown_keys(keys)
         if unknown:
             return self._fail(
-                action, f"Unknown key name(s) {', '.join(unknown)} in '{action.key}'; nothing was pressed", FailureCategory.EXECUTION_ERROR
+                action, unknown_key_message(unknown, action.key), FailureCategory.EXECUTION_ERROR
             )
         try:
             await asyncio.to_thread(pyautogui.hotkey, *keys)

@@ -42,6 +42,7 @@ from operon.core.key_names import (
     blocked_chord,
     hotkey_keys,
     normalize_key,
+    unknown_key_message,
     unknown_keys,
 )
 from operon.core.paths import desktop_artifacts_dir
@@ -295,9 +296,9 @@ def _plain_snippet(action: AgentAction) -> str | None:
         raw = action.key or ""
         keys = [normalize_key(raw)] if t is ActionType.PRESS_KEY else hotkey_keys(raw)
         fn = "press" if t is ActionType.PRESS_KEY else "hotkey"
-        return (f"for _k in {keys!r}:\n"
-                "    if _k not in pyautogui.KEYBOARD_KEYS: "
-                "raise SystemExit('Unknown key name ' + repr(_k) + '; nothing was pressed')\n"
+        return (f"_unknown = [_k for _k in {keys!r} if _k not in pyautogui.KEYBOARD_KEYS]\n"
+                f"if _unknown: raise SystemExit('Unknown key name(s) ' + ', '.join(_unknown) + "
+                f"{f" in '{raw}'; nothing was pressed"!r})\n"
                 f"pyautogui.{fn}({', '.join(repr(k) for k in keys)})")
     if t is ActionType.SCROLL:
         fn = "hscroll" if action.horizontal else "scroll"
@@ -547,7 +548,7 @@ class OSWorldExecutor:
                     return _failed(action, f"empty key name in '{raw}'; nothing was pressed"), False
                 unknown = unknown_keys(keys, KNOWN_KEYS)
                 if unknown:
-                    return _failed(action, f"Unknown key name(s) {unknown!r} in {raw!r}; nothing was pressed"), False
+                    return _failed(action, unknown_key_message(unknown, raw)), False
             not_modifier = hover_refusal(action.modifiers) if t is ActionType.HOVER else None
             not_modifier = not_modifier or held_key_refusal(action.modifiers, t.value.replace("_", " "))
             if not_modifier is not None:

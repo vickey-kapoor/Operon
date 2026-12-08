@@ -7,7 +7,7 @@ from collections.abc import Callable
 from operon.core.held_keys import held_keys_label
 
 _KEY_ALIASES = {
-    "control": "ctrl", "return": "enter", "esc": "esc", "escape": "esc", "page_down": "pagedown",
+    "control": "ctrl", "return": "enter", "escape": "esc", "page_down": "pagedown",
     "page_up": "pageup", "pgdn": "pagedown", "pgup": "pageup", "del": "delete", "super": "win",
     "cmd": "win", "meta": "win", "arrowup": "up", "arrowdown": "down", "arrowleft": "left",
     "arrowright": "right", "space": "space", "spacebar": "space",
@@ -29,7 +29,7 @@ _KEY_ALIASES = {
     "super_l": "win", "super_r": "win", "win_l": "win", "win_r": "win",
     "control_l": "ctrl", "control_r": "ctrl", "ctrl_l": "ctrl", "ctrl_r": "ctrl",
     "alt_l": "alt", "alt_r": "alt", "shift_l": "shift", "shift_r": "shift",
-    "menu": "apps", "print": "printscreen", "prior": "pageup", "next": "pagedown",
+    "menu": "apps", "prior": "pageup", "next": "pagedown",
     "back_space": "backspace",
     **{f"{prefix}{i}": f"num{i}" for prefix in ("kp_", "numpad", "numpad_") for i in range(10)},
     **{f"{prefix}{name}": target
@@ -40,7 +40,7 @@ _KEY_ALIASES = {
 
 
 def normalize_key(name: str) -> str:
-    low = name.strip().lower()
+    low = (name if len(name) == 1 else name.strip()).lower()
     return _KEY_ALIASES.get(low, low)
 
 
@@ -93,3 +93,7 @@ def unknown_keys(keys: list[str], known: object) -> list[str]:
     if not isinstance(known, (list, tuple, set, frozenset)):
         return []
     return [key for key in keys if key not in known]
+
+
+def unknown_key_message(unknown: list[str], raw: str) -> str:
+    return f"Unknown key name(s) {', '.join(unknown)} in '{raw}'; nothing was pressed"

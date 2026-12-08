@@ -1504,7 +1504,7 @@ async def test_hotkey_with_an_unknown_key_name_fails_instead_of_pressing_nothing
         result = await executor.execute(action)
 
     assert result.success is False
-    assert "fn_lock" in result.detail
+    assert result.detail == "Unknown key name(s) fn_lock in 'ctrl+Fn_Lock'; nothing was pressed"
     mock_hotkey.assert_not_called()
 
 
@@ -1657,7 +1657,7 @@ async def test_hotkey_uses_shared_key_translation(key: str, expected: tuple[str,
 
 @pytest.mark.parametrize(("kind", "key"), [
     (ActionType.HOTKEY, "ctrl+"), (ActionType.HOTKEY, "++"),
-    (ActionType.HOTKEY, ""), (ActionType.PRESS_KEY, ""), (ActionType.PRESS_KEY, " "),
+    (ActionType.HOTKEY, ""), (ActionType.PRESS_KEY, ""),
 ])
 async def test_empty_key_is_rejected_without_input(kind: ActionType, key: str) -> None:
     executor = _make_executor()
@@ -1671,3 +1671,30 @@ async def test_empty_key_is_rejected_without_input(kind: ActionType, key: str) -
     assert result.detail == f"empty key name in '{key}'; nothing was pressed"
     mock_press.assert_not_called()
     mock_hotkey.assert_not_called()
+
+
+@pytest.mark.parametrize("key", [" ", "\t", "\n", "\r", "print"])
+async def test_press_key_preserves_native_key_names(key: str) -> None:
+    executor = _make_executor()
+    action = AgentAction(action_type=ActionType.PRESS_KEY, key=key)
+    with (
+        patch("operon.executor.desktop.pyautogui.KEYBOARD_KEYS", [key], create=True),
+        patch("operon.executor.desktop.pyautogui.press") as mock_press,
+        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+    ):
+        result = await executor.execute(action)
+    assert result.success
+    mock_press.assert_called_once_with(key)
+
+
+async def test_press_key_reports_unknown_name() -> None:
+    executor = _make_executor()
+    action = AgentAction(action_type=ActionType.PRESS_KEY, key="Bogus")
+    with (
+        patch("operon.executor.desktop.pyautogui.KEYBOARD_KEYS", ["a"], create=True),
+        patch("operon.executor.desktop.pyautogui.press") as mock_press,
+    ):
+        result = await executor.execute(action)
+    assert not result.success
+    assert result.detail == "Unknown key name(s) bogus in 'Bogus'; nothing was pressed"
+    mock_press.assert_not_called()

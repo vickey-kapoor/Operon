@@ -7,7 +7,7 @@ changes, change this file in the same PR. Open items and current state live in J
 for commands, architecture, invariants, the dev workflow and the full "Merging" rule; this file adds what lives
 outside the code.
 
-Last updated: 2026-12-07. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
+Last updated: 2026-12-08. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
 project id and similar names are already public in the repo). Keys live in GitHub secrets (the model keys and the
 runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 
@@ -117,6 +117,13 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   secret or open a security hole. A merged PR or a finished story waits for the summary. Three things stay: the
   Saturday brief, the one-line start of each new thread, and Jira "(from Claude)" comments. The summary includes a
   Substack draft of the week for her to edit and post; Claude never posts it. Always answer her own messages.
+- Scheduled messages, one job each (her rule of 2026-12-08). The Monday summary (Mondays 6 AM Chicago) is a report
+  only: what got done, the pipeline's state, spend, coming tech debt, and the Substack and LinkedIn drafts. It lists no
+  open threads and nothing waiting on her. The daily open-threads check (6 AM Chicago every day, weekends too) is the
+  one place for what needs her now: PRs waiting on her "merge", specs waiting for "Approved", decision cards, paid runs
+  waiting, fix-main threads, then the other open threads and any that look finished (she OKs every resolve); it posts
+  nothing when no thread is open. Other task times (Chicago): Saturday brief Saturdays 6 AM, pipeline health Wednesdays
+  6 AM, Confluence tidy end of Tuesday (Wednesdays 12:00 AM), memory trim Wednesdays 12:25 AM, nightly inbox tidy every day 12 AM.
 - Plain and short, everyday words: what happened, what it means, what she must do. Explain a problem first as a simple
   story. Name things fully ("the Operon CLI", not a bare command). Optimistic: upside first, caveats brief and last.
   Facts stay honest. Short, high-level replies; detail goes on the PR. Same in PRs, Jira and Confluence.

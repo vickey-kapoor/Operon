@@ -8,8 +8,13 @@ Stdlib only. Fail closed: anything unknown, missing or odd means "risky" / "not 
         --comments comments.json [--ignore-check NAME ...]
     python scripts/pr_gate.py paused --issues issues.json
 
-``classify`` prints ``low-risk``, ``risky`` or ``needs-vickey`` on stdout (needs-vickey beats risky beats low-risk; agent definitions are read with ``--repo`` and ``--ref``, else they need Vickey); ``merge-ready`` prints ``ready`` or ``not-ready``; ``paused`` prints ``paused`` or ``running`` (KAN-229).
-The reasons go to stderr and, when set, to ``$GITHUB_STEP_SUMMARY``.
+``classify`` prints ``low-risk``, ``risky`` or ``needs-vickey`` on stdout (needs-vickey beats risky
+beats low-risk; agent and skill files are read with ``--repo`` and ``--ref``, else they need
+Vickey); ``merge-ready`` prints ``ready``, ``not-ready`` or ``no-real-check`` (the only thing
+missing is the "Real check:" line, KAN-298; a stale or unreadable proof, a "Who did what" line
+that still says pending or in progress, or a branch that conflicts with main is ``not-ready``).
+``fetch-proof`` reads the workflow run or job behind that line. ``paused`` prints ``paused`` or
+``running`` (KAN-229). The reasons go to stderr and, when set, to ``$GITHUB_STEP_SUMMARY``.
 """
 
 from __future__ import annotations
@@ -56,6 +61,8 @@ RISKY_PATTERNS: tuple[str, ...] = (
     "src/operon/agent/hitl.py",  # human-in-the-loop notifier
     "src/operon/core/paths.py",  # where every artifact directory resolves
     "src/operon/api/observer.py",
+    "src/operon/api/run_outcome.py",  # the done/outcome label the observer and usage dashboard show; risky like observer.py
+    "src/operon/api/run_usage.py",  # run cost totals, split out of observer.py (KAN-319)
     "src/operon/api/dependencies.py",
     "src/operon/store/checkpoints.py",
     "src/operon/agent/perception/**",  # vision-only: what the model sees
@@ -120,25 +127,30 @@ DASHBOARD_STATIC: tuple[str, ...] = ("dashboard/app.js", "dashboard/readme.md")
 
 
 # KAN-227 (Vickey, 2026-11-26: "Every PR can auto-merge but no paid runs without my explicit approval"): a PR that could
-# start a paid run, change how paid runs start or what they may spend, or change the merge check itself is never merged
-# by the gate; it waits for Vickey ("needs-vickey"). Every workflow and action file is here, because a workflow can start
-# a paid run on its own (gh workflow run, a reusable workflow, a wider token, a secret); the content is not inspected.
-# A rename into or out of these paths counts too (classify checks both names). Same pattern syntax as RISKY_PATTERNS;
-# every entry must match a real file (tests/ci/test_pr_gate.py). The rules files (CLAUDE.md, AGENTS.md, ...) and other
-# .github/ files (dependabot.yml, CODEOWNERS, templates) are risky, not here; evals/CLAUDE.md waits only because
-# evals/** does.
+# start a paid run, change how paid runs start or what they may spend, change the cloud infrastructure that paid runs
+# use (infra/, KAN-279), or change the merge check itself is never merged by the gate; it waits for Vickey
+# ("needs-vickey"). Shrunk on 2026-11-30 (Vickey: "Yes" to shrinking the list): script and skill changes that cannot
+# start or fund a paid run now merge after a Fable 5.2 PASS like any risky PR. Every workflow and action file still
+# waits, except an edit to a WORKFLOWS_FREE file: a text check of workflow YAML kept missing tricks, so none is
+# approved by scanning its text. PAID_RUN_PATTERNS is the broad list; the exceptions below it (EVALS_FREE,
+# SCRIPTS_FREE, safe skill files) turn a modified file back into a plain risky one. Everything else, and every added,
+# removed or renamed file in these paths (except safe skill files), waits (fail closed). A rename counts under both
+# names. Same pattern syntax as RISKY_PATTERNS; every entry must match a real file (tests/ci/test_pr_gate.py). The
+# rules files (CLAUDE.md, AGENTS.md, ...) and other .github/ files (dependabot.yml, CODEOWNERS, templates) are risky,
+# not here.
 PAID_RUN_PATTERNS: tuple[str, ...] = (
-    # Every workflow and action (the five paid-run workflows are benchmark.yml, live-bench.yml, live-desktop-bench.yml,
-    # grounding.yml and osworld-bench.yml; the merge check is pr-gate.yml, scripts/pr_gate.py and its tests).
+    # Every workflow and action (the three paid-run workflows are benchmark.yml, grounding.yml and osworld-bench.yml;
+    # the merge check is pr-gate.yml, scripts/pr_gate.py and its tests).
     ".github/workflows/**",
     ".github/actions/**",
-    # .claude/ and .mcp.json are not listed here: see is_claude_gated (plain agent definitions are risky, the rest waits).
+    # .claude/ and .mcp.json are not listed here: see is_claude_gated (plain agent definitions and safe skill files are
+    # risky, the rest waits).
     "scripts/pr_gate.py",
     "tests/ci/test_pr_gate.py",
     # Everything under evals/ (bench, batch queue, OSWorld, grounding, live smoke, caps, suites, seasons, runners'
-    # scripts), except recorded data (PAID_RUN_EXEMPT).
+    # scripts), except recorded data (PAID_RUN_EXEMPT) and an edit to an EVALS_FREE module.
     "evals/**",
-    # Bench-runner and VM scripts.
+    # Bench-runner and VM scripts, except an edit to a SCRIPTS_FREE file.
     "scripts/**",
     # Price tables behind every cost cap, settings (caps, model defaults), model defaults.
     "src/operon/models/usage.py",
@@ -150,17 +162,71 @@ PAID_RUN_PATTERNS: tuple[str, ...] = (
     "src/operon/clients/**",  # model ids
     # KAN-230: cost code in the model connections (what is sent and counted on every paid call).
     "src/operon/agent/backends/model_adapter/transports/**",
-    "src/operon/api/observer.py",
+    "src/operon/api/run_usage.py",  # run cost totals, split out of observer.py by KAN-319
+    # KAN-279: cloud infrastructure (Terraform, VM startup script). Merging creates nothing (only a terraform apply
+    # does), but this code decides what the paid machines cost and what they may reach, so Vickey sees every change.
+    "infra/**",
 )
 # Agent definitions (.claude/agents/<name>.md) can only be a plain risky change while their frontmatter carries no
 # hooks, MCP servers or permission settings (those run commands in the next Claude Code session). Only these keys.
 AGENT_FRONTMATTER_KEYS: tuple[str, ...] = ("name", "description", "model", "tools", "isolation", "color", "effort")
 AGENT_FILE_MAX_BYTES = 64 * 1024
-_AGENT_LINE_RE = re.compile(r"(" + "|".join(AGENT_FRONTMATTER_KEYS) + r"): (\S.*)")
 _AGENT_WORD_RE = re.compile(r"\w+")
 # Control characters (other than newline and tab) and Unicode line or paragraph separators: a YAML reader could treat
 # them as line breaks that this check does not see.
 _AGENT_ODD_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
+
+# Offline eval modules, old own-suite runners and helper scripts that cannot start or fund a paid run: an edit is risky,
+# not needs-vickey. tests/ci/test_pr_gate.py computes the import closure of what the non-offline workflows,
+# .github/actions, scripts/, evals/*.ps1, docker/, infra/ and src/ name (the files scanned are listed in that test),
+# following imports (lazy ones too), and requires that the eval modules it does not reach are exactly this list. This
+# catches honest drift: a paid entry point that starts importing or running a free module, or a new module no paid
+# entry point reaches. It is not a security check. Paid jobs already run src/ and docker/ code, which merges without
+# Vickey (infra/ waits for her since KAN-279), so a free module reached by a paid job adds no new power; what waits
+# for Vickey is what starts a paid run or sets its cost or model. Dynamic imports (import_module(f"evals.{x}")) and
+# tests/ are not scanned.
+# KAN-319: offline modules, and the old own-suite runners no paid workflow runs (since KAN-184 paid runs are OSWorld and
+# grounding only); running one locally with a real key still needs Vickey's OK. Every other path under evals/
+# (live_bench, osworld, grounding, bench_batch, judge_check, live_desktop_bench (scripts/azure-desktop-runner runs it by
+# hand), dashboard, leaderboard/, seasons, *.ps1) and everything else under scripts/ waits, except the report helpers
+# and Markdown files below.
+EVALS_FREE: tuple[str, ...] = (
+    "evals/__main__.py",
+    "evals/harness.py",
+    "evals/scenarios.py",
+    "evals/scripted_recordings.py",
+    "evals/live_hybrid_bench.py",
+    "evals/live_smoke.py",
+    "evals/live_view_check.py",
+)
+# KAN-319: report readers that paid eval modules (live_bench, osworld) import, so they are not in EVALS_FREE. They set
+# no cost, model or start of a run: an edit is risky. Added, removed or renamed still waits. Drift tests check that no
+# entry point runs them and that they import no eval module besides each other.
+EVALS_REPORT_HELPERS: tuple[str, ...] = ("evals/failure_cause.py", "evals/replay.py")
+# KAN-319 (Vickey, 2026-12-02 decision card): these workflows run no paid job. Model keys live only in the paid-runs
+# environment, whose every job waits for Vickey's Approve in GitHub, so that Approve button is the stop for any paid run.
+# So an edit (modified, exact raw path, case-sensitive) to one of these is risky. Added, removed or renamed (either
+# name), every other workflow and all of .github/actions/** still wait. This is a list of file names, not a text scan
+# of YAML. tests/ci/test_pr_gate.py has drift checks that none of them names a paid-run environment or key.
+WORKFLOWS_FREE: tuple[str, ...] = (
+    ".github/workflows/ci.yml",
+    ".github/workflows/security.yml",
+    ".github/workflows/red-test.yml",
+    ".github/workflows/fork-pr-guard.yml",
+    ".github/workflows/dashboard-data.yml",
+)
+# KAN-319: a Markdown file under these folders cannot run; modified, added, removed or renamed (both names are checked),
+# it is risky. .github/ and .claude/ keep their own rules.
+DOCS_FREE_FOLDERS: tuple[str, ...] = ("evals/", "infra/", "scripts/")
+# The one script here is the red-test check: red-test.yml runs main's copy with a read-only token and no secrets.
+# A risky PR can weaken that required check for later PRs; agents can already skip it with the no-red-test label.
+SCRIPTS_FREE: tuple[str, ...] = ("scripts/red_test_check.py",)
+
+# Skill files (.claude/skills/<skill>/<file>.md) are read by the next Claude Code session: an injected shell command
+# ("!`...`"), hooks or a permission key would run there. SKILL.md may carry only these frontmatter keys.
+SKILL_FRONTMATTER_KEYS: tuple[str, ...] = ("name", "description")
+SKILL_FILE_MAX_BYTES = 64 * 1024
+_SKILL_PATH_RE = re.compile(r"\.claude/skills/([A-Za-z0-9][A-Za-z0-9_.-]*)/([A-Za-z0-9][A-Za-z0-9_.-]*\.md)", re.ASCII)
 
 # Data recorded for the free replay tests: not a way to start or fund a paid run.
 PAID_RUN_EXEMPT: tuple[str, ...] = ("evals/recordings/*.json",)
@@ -175,6 +241,18 @@ REQUIRED_CHECKS: tuple[str, ...] = (
     "Browser end to end (Chromium)",
     "Desktop (Linux container)",
     "Tests fail without the fix",
+    "Terraform (infra/gcp)",
+    "Workflow lint",  # KAN-319: actionlint and the WORKFLOWS_FREE drift tests
+    # KAN-319 (Vickey: every automated check is required): scripted evals and every Security workflow job.
+    "Scripted evals",
+    "Secrets (gitleaks)",
+    "Python dependencies (pip-audit)",
+    "Dashboard dependencies (npm audit)",
+    "Python code (bandit)",
+    "Workflows (zizmor)",
+    "CodeQL (python)",
+    "CodeQL (javascript-typescript)",
+    "CodeQL (actions)",
 )
 
 # KAN-229: while an open issue carries this label, the gate merges nothing and posts no would-merge notes.
@@ -192,6 +270,32 @@ class ChangedFile:
     filename: str
     status: str = "modified"
     previous_filename: str | None = None
+
+
+# The Vercel project's Root Directory is dashboard/ (CLAUDE.md: don't move it). Its commit status only says
+# something about a PR that changes a file there (KAN-320).
+VERCEL_CONTEXT = "Vercel"
+DASHBOARD_DIR = "dashboard/"
+
+
+# Root build files (a root package.json, .npmrc, lockfiles) are deliberately not counted here: none exists, and
+# tests/ci/test_pr_gate.py::test_the_dashboard_build_reads_nothing_outside_its_folder fails in the CI of any PR that adds
+# one, so such a PR cannot pass the gate without changing that test (needs-vickey) or the CI that runs it (an edit to
+# a free workflow: risky, so a Fable review reads it). This is a drift check, not a guard.
+def touches_dashboard(files: Iterable[ChangedFile]) -> bool:
+    """Whether any changed file (or the old name of a renamed one) is ``dashboard`` itself, is under it, or is a
+    Vercel config file anywhere (``vercel.json``, ``.vercelignore``, a ``.vercel/`` folder), compared without case."""
+    for f in files:
+        for name in (f.filename, f.previous_filename):
+            if not name:
+                continue
+            low = name.replace("\\", "/").casefold()
+            parts = low.split("/")
+            in_dashboard = low == DASHBOARD_DIR.rstrip("/") or low.startswith(DASHBOARD_DIR)
+            vercel_config = parts[-1] in ("vercel.json", ".vercelignore") or ".vercel" in parts
+            if in_dashboard or vercel_config:
+                return True
+    return False
 
 
 def _matches(pattern: str, path: str) -> bool:
@@ -282,6 +386,32 @@ def is_claude_gated(raw: str, normalized: str) -> bool:
     return ".claude" in parts and not is_plain_agent_path(raw)
 
 
+def _has_odd_chars(text: str) -> bool:
+    return any(unicodedata.category(c) in _AGENT_ODD_CATEGORIES and c not in "\n\t" for c in text)
+
+
+def _plain_frontmatter_is_safe(text: str, keys: tuple[str, ...], max_bytes: int) -> bool:
+    """A strict frontmatter of ``key: value`` lines for ``keys`` only, each at most once, no leading whitespace."""
+    if len(text.encode("utf-8", "surrogatepass")) > max_bytes or _has_odd_chars(text):
+        return False
+    lines = text.split("\n")
+    if lines[0] != "---" or "---" not in lines[1:]:
+        return False
+    end = lines.index("---", 1)
+    if any(ln.rstrip() == "---" or ln.startswith(("hooks:", "mcpServers:")) for ln in lines[end + 1 :]):
+        return False  # a second frontmatter-like block or a hooks line in the body
+    line_re = re.compile(r"(" + "|".join(keys) + r"): (\S.*)")
+    seen: set[str] = set()
+    for line in lines[1:end]:
+        m = line_re.fullmatch(line)
+        if m is None or m.group(1) in seen:
+            return False
+        seen.add(m.group(1))
+        if m.group(1) == "tools" and not all(_AGENT_WORD_RE.fullmatch(t.strip()) for t in m.group(2).split(",")):
+            return False
+    return True
+
+
 def agent_file_is_safe(text: str) -> bool:
     """Whether an agent definition's text cannot run commands: a strict frontmatter of plain keys only.
 
@@ -290,25 +420,42 @@ def agent_file_is_safe(text: str) -> bool:
     plain words. Anything else (indentation, comments, blank lines, ``hooks:``, ``mcpServers:``, odd control or
     line-separator characters, a missing or unterminated frontmatter, a file over 64 KB) is not safe.
     """
-    if len(text.encode("utf-8", "surrogatepass")) > AGENT_FILE_MAX_BYTES or any(
-        unicodedata.category(c) in _AGENT_ODD_CATEGORIES and c not in "\n\t" for c in text
-    ):
+    return _plain_frontmatter_is_safe(text, AGENT_FRONTMATTER_KEYS, AGENT_FILE_MAX_BYTES)
+
+
+def skill_path_parts(path: str) -> tuple[str, str] | None:
+    """``(skill folder, file name)`` when ``path`` is exactly ``.claude/skills/<skill>/<file>.md`` (case-exact).
+
+    Anything else gives None.
+    """
+    m = _SKILL_PATH_RE.fullmatch(path)
+    return (m.group(1), m.group(2)) if m else None
+
+
+def skill_file_is_safe(text: str, path: str) -> bool:
+    """Whether a skill file's text cannot run commands in the next session.
+
+    Size cap, no odd control characters or byte-order mark, no ``!`` followed by a backtick anywhere (skill shell
+    injection), no ``!`` anywhere on a code-fence line (three or more backticks or tildes, any info string).
+    ``SKILL.md`` needs the plain frontmatter (keys ``name`` and ``description`` only, ``name`` equal to the folder);
+    any other ``.md`` file must not start a frontmatter.
+    """
+    parts = skill_path_parts(path)
+    if parts is None or "!`" in text or "\ufeff" in text:
         return False
-    lines = text.split("\n")
-    if lines[0] != "---" or "---" not in lines[1:]:
+    if any(("```" in ln or "~~~" in ln) and "!" in ln for ln in text.split("\n")):
         return False
-    end = lines.index("---", 1)
-    if any(ln.rstrip() == "---" or ln.startswith(("hooks:", "mcpServers:")) for ln in lines[end + 1 :]):
-        return False  # a second frontmatter-like block or a hooks line in the body
-    seen: set[str] = set()
-    for line in lines[1:end]:
-        m = _AGENT_LINE_RE.fullmatch(line)
-        if m is None or m.group(1) in seen:
+    folder, name = parts
+    if name.casefold() == "skill.md":
+        if name != "SKILL.md" or not _plain_frontmatter_is_safe(text, SKILL_FRONTMATTER_KEYS, SKILL_FILE_MAX_BYTES):
             return False
-        seen.add(m.group(1))
-        if m.group(1) == "tools" and not all(_AGENT_WORD_RE.fullmatch(t.strip()) for t in m.group(2).split(",")):
-            return False
-    return True
+        m = re.search(r"^name: (\S.*)$", text.split("\n---", 1)[0], re.M)
+        return m is not None and m.group(1) == folder
+    return (
+        len(text.encode("utf-8", "surrogatepass")) <= SKILL_FILE_MAX_BYTES
+        and not _has_odd_chars(text)
+        and not text.lstrip().startswith("---")
+    )
 
 
 def _gh_json(endpoint: str) -> dict[str, Any] | None:
@@ -330,22 +477,34 @@ def agent_name_matches(text: str, path: str) -> bool:
     return m is not None and _AGENT_WORD_RE.fullmatch(m.group(1)) is not None and m.group(1) == stem
 
 
+def _readable_max_bytes(path: str) -> int | None:
+    """The size cap for a path the gate may read (an agent file or a skill file), else None."""
+    parts = path.split("/")
+    if len(parts) == 3 and parts[:2] == [".claude", "agents"] and is_plain_agent_path(path):
+        return AGENT_FILE_MAX_BYTES
+    if skill_path_parts(path) is not None:
+        return SKILL_FILE_MAX_BYTES
+    return None
+
+
 def head_file_reader(
     repo: str, ref: str, fetch: Callable[[str], dict[str, Any] | None] = _gh_json
 ) -> Callable[[str], str | None]:
-    """A reader of a plain agent file's text at commit ``ref`` of ``repo``. None on any failure (fail closed).
+    """A reader of a changed file's text at commit ``ref`` of ``repo``. None on any failure (fail closed).
 
-    It walks the git tree (commit, then ``.claude``, ``agents``, the file) so it can require every directory to be a
-    real tree and the file a regular blob of mode 100644: a symlink, executable, submodule, missing or truncated
-    entry, a case mismatch, a file over 64 KB or bad base64 or UTF-8 gives None. ``fetch(endpoint)`` returns a JSON
-    object (default: ``gh api``).
+    Only these paths can be read: ``.claude/agents/<name>.md`` and ``.claude/skills/<skill>/<file>.md``. It walks
+    the git tree (commit, then each directory, then the file) so it can require every directory to be a real tree
+    and the file a regular blob of mode 100644: a symlink, executable, submodule, missing or truncated entry, a
+    case mismatch, a file over 64 KB or bad base64 or UTF-8 gives None. ``fetch(endpoint)`` returns a JSON object
+    (default: ``gh api``).
     """
 
     def read(path: str) -> str | None:
         if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or not re.fullmatch(r"[0-9a-fA-F]{40}", ref):
             return None
         parts = path.split("/")
-        if len(parts) != 3 or parts[0] != ".claude" or parts[1] != "agents" or not is_plain_agent_path(path):
+        cap = _readable_max_bytes(path)
+        if cap is None:
             return None
         try:
             commit = fetch(f"repos/{repo}/git/commits/{ref}")
@@ -373,10 +532,10 @@ def head_file_reader(
             if blob is None or blob.get("encoding") != "base64" or not isinstance(blob.get("content"), str):
                 return None
             size = blob.get("size")
-            if not isinstance(size, int) or size > AGENT_FILE_MAX_BYTES:
+            if not isinstance(size, int) or size > cap:
                 return None
             raw = base64.b64decode(blob["content"], validate=False)
-            if len(raw) > AGENT_FILE_MAX_BYTES or len(raw) != size:
+            if len(raw) > cap or len(raw) != size:
                 return None
             return raw.decode("utf-8")
         except (ValueError, UnicodeDecodeError, TypeError, AttributeError):
@@ -386,7 +545,11 @@ def head_file_reader(
 
 
 def is_paid_run_path(path: str) -> bool:
-    """Whether ``path`` could start a paid run or change how paid runs start or what they may spend."""
+    """Whether ``path`` is under a needs-vickey pattern, before the free exceptions in ``_free_exception``.
+
+    Such a path could start a paid run, change how paid runs start or what they may spend, change the merge check or a
+    Claude Code config file, or change the cloud infrastructure paid runs use (``infra/``).
+    """
     raw = path.replace("\\", "/").casefold()
     path = posixpath.normpath(raw).casefold()
     if is_claude_gated(raw, path):
@@ -396,10 +559,32 @@ def is_paid_run_path(path: str) -> bool:
     for pattern in PAID_RUN_PATTERNS:
         if _matches(pattern, path):
             return True
-        # KAN-230: a package named like a listed module (observer/ next to observer.py) would shadow it.
+        # KAN-230: a package named like a listed module (run_usage/ next to run_usage.py) would shadow it.
         if pattern.endswith(".py") and "*" not in pattern and _matches(pattern[:-3] + "/**", path):
             return True
     return False
+
+
+def _free_exception(name: str, status: str, renamed: bool, read_file: Callable[[str], str | None] | None) -> str | None:
+    """Why a path under a needs-vickey pattern is still free, or None when it waits.
+
+    Only an EDIT can be free for an evals module or a script (``status`` modified, the file not renamed).
+    A skill file can also be added or removed, and renamed when both names are skill files; its text is read at head.
+    """
+    folded = posixpath.normpath(name.replace("\\", "/")).casefold()
+    in_dot_folder = any(part.startswith(".") for part in folded.split("/"))  # nested .claude/, any dot folder
+    if folded.endswith(".md") and folded.startswith(DOCS_FREE_FOLDERS) and not in_dot_folder:
+        if not is_claude_gated(name.replace("\\", "/").casefold(), folded):
+            return "docs only"
+    if status == "modified" and not renamed:
+        if name in EVALS_FREE or name in SCRIPTS_FREE or name in EVALS_REPORT_HELPERS or name in WORKFLOWS_FREE:
+            return "free offline module"
+    if skill_path_parts(name) is not None:
+        if status == "removed":
+            return "skill file removed"
+        text = read_file(name) if read_file else None
+        return "safe skill file" if text is not None and skill_file_is_safe(text, name) else None
+    return None
 
 
 def _is_test(path: str) -> bool:
@@ -415,6 +600,8 @@ def classify(
     A PR with ``MAX_FILES`` or more files is needs-vickey: the files API may have cut its list short.
     ``read_file(path)`` returns a changed file's text at the head commit (or None); a plain agent definition
     (``.claude/agents/<name>.md``, not deleted) is risky only when it is read and ``agent_file_is_safe``, else needs-vickey.
+    The same holds for a skill file (``skill_file_is_safe``); an edit to an ``EVALS_FREE``, ``EVALS_REPORT_HELPERS``, ``SCRIPTS_FREE`` or ``WORKFLOWS_FREE`` file, or any Markdown file under evals/, infra/ or scripts/, is
+    risky without reading it. Workflow files are never read; they all wait except an edit to a ``WORKFLOWS_FREE`` file.
     """
     if len(files) >= MAX_FILES:
         return PAID, [f"{len(files)} changed files reaches the API limit: the list may be incomplete"]
@@ -430,7 +617,11 @@ def classify(
             if is_plain_agent_path(name) and name.replace("\\", "/").casefold().endswith("/verifier.md"):
                 paid.append(f"needs Vickey's merge (the verifier's PASS is a merge marker): {name}")
             if is_paid_run_path(name):
-                paid.append(f"needs Vickey's merge (paid-run or merge-check file): {name}")
+                why = _free_exception(name, status, bool(f.previous_filename), read_file)
+                if why is None:
+                    paid.append(f"needs Vickey's merge (paid-run, merge-check or infrastructure file): {name}")
+                elif why == "docs only":
+                    reasons.append(f"risky path (docs under evals/, infra/ or scripts/): {name}")
             if is_risky_path(name, status):
                 reasons.append(f"risky path: {name}" + (f" ({status})" if status != "modified" else ""))
         if is_plain_agent_path(f.filename) and f.status != "removed" and not is_paid_run_path(f.filename):
@@ -477,6 +668,553 @@ def is_fork_pr(pr: dict[str, Any]) -> bool:
     return head_repo is None or head_repo != base_repo
 
 
+REAL_CHECK_REASON = "no 'Real check:' line with a link in the PR description"
+
+# A line that looks like a code fence after any run of spaces, tabs, quote marks and list markers: the scan stops there.
+_FENCE_LIKE_RE = re.compile(r"^(?:[ \t>]|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t]))*(?:```|~~~)")
+# A top-level line (no indentation, no quote): one optional list marker, one optional heading mark, then the words.
+_REAL_CHECK_LINE_RE = re.compile(
+    r"^(?:(?:[-*+]|\d{1,9}[.)]) )?(?:\#{1,6} )?[*_]*real check *[*_]* *:(?P<rest>.*)$", re.IGNORECASE
+)
+_LINK_RE = re.compile(r"https?://\S")
+_LINE_BREAK_RE = re.compile(r"\r\n|\r|\n")  # not str.splitlines(): it also splits on \x0b, \x0c, \x85, U+2028 ...
+
+
+# The scan also stops at a blockquote (after spaces and list markers), which can swallow a following line.
+_QUOTE_START_RE = re.compile(r"^(?:[ \t]|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t]))*>")
+_AUTOLINK_RE = re.compile(r"<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>")
+_TAG_OPENER_RE = re.compile(r"<[/?!A-Za-z]")  # raw HTML tag, closing tag, processing instruction, declaration, CDATA
+
+
+def _scan_line(line: str, in_comment: bool) -> tuple[str, bool, bool]:
+    """One line, left to right: ``(visible text, comment still open at the end, stop)``.
+
+    Inside a comment, text is skipped up to ``-->``. Outside, a backtick run of length n starts a code span that the next
+    run of exactly n on the line closes; its text is literal (kept in the visible text, never checked for comments or
+    tags), and a run with no partner means stop. ``<!--`` starts a comment. A raw HTML tag, ``</``, ``<?`` or any other
+    ``<!`` means stop; an autolink such as ``<https://x>`` is plain text.
+    """
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    while i < n:
+        if in_comment:
+            end = line.find("-->", i)
+            if end < 0:
+                break
+            i, in_comment = end + 3, False
+            continue
+        c = line[i]
+        if c == "`":
+            run = re.compile(r"`+").match(line, i)
+            assert run is not None
+            size = run.end() - i
+            close = next((m for m in re.finditer(r"`+", line[run.end() :]) if len(m.group()) == size), None)
+            if close is None:
+                return "".join(out), in_comment, True
+            stop_at = run.end() + close.end()
+            out.append(line[i:stop_at])
+            i = stop_at
+        elif line.startswith("<!--", i):
+            in_comment = True
+            i += 4
+        elif c == "<":
+            auto = _AUTOLINK_RE.match(line, i)
+            if auto:
+                out.append(auto.group())
+                i = auto.end()
+            elif _TAG_OPENER_RE.match(line, i):
+                return "".join(out), in_comment, True
+            else:
+                out.append(c)
+                i += 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out), in_comment, False
+
+
+def real_check_rest(body: str | None) -> str | None:
+    """The visible text after "Real check:" on the line ``has_real_check`` accepts, or None.
+
+    Same scan as the docstring on ``has_real_check``: the first top-level line that matches as written, with the link
+    outside comments, and nothing before it that stops the scan.
+    """
+    if not isinstance(body, str):
+        return None
+    in_comment = False
+    for raw in _LINE_BREAK_RE.split(body):
+        if _FENCE_LIKE_RE.match(raw):
+            return None
+        line, in_comment, stop = _scan_line(raw, in_comment)
+        if stop or _FENCE_LIKE_RE.match(line) or _QUOTE_START_RE.match(line):
+            return None
+        m_raw = _REAL_CHECK_LINE_RE.match(raw)
+        m = _REAL_CHECK_LINE_RE.match(line)
+        if m_raw and m and _LINK_RE.search(m.group("rest")):
+            return m.group("rest")
+    return None
+
+
+def has_real_check(body: str | None) -> bool:
+    """Whether a PR description has a "Real check:" line with a link on the same line (KAN-298).
+
+    The line must be a top-level line (column 0, no quote, at most one list marker and one heading mark before the
+    words), must match as written (a comment before the words does not count, and the link must be outside comments),
+    and must come before any code block, quote or HTML. Fail closed by construction: lines are split on CR, LF or CRLF
+    only, HTML comments (may span lines, an unclosed one runs to the end) never count, and the scan stops, so that line
+    and everything after it cannot count, at the first line that is fence-like (``` or ~~~ after any spaces, quote
+    marks and list markers, even inside a comment) or, outside comments and code spans (``_scan_line``), has a raw HTML
+    tag, ``<?`` or ``<!`` (other than a comment), starts with a quote mark, or leaves a backtick run unmatched. Text
+    inside a matched code span is literal. This is not a Markdown parser.
+    """
+    return real_check_rest(body) is not None
+
+
+PENDING_STEP_REASON = "the 'Who did what' line in the PR description still says pending or in progress"
+
+# After spaces, an optional list marker, quote marks, heading marks and emphasis: the words "who did what".
+_WHO_DID_WHAT_RE = re.compile(
+    r"^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]*)?(?:>[ \t]*)*(?:\#{1,6}[ \t]*)?[*_]*who[ \t]+did[ \t]+what",
+    re.IGNORECASE,
+)
+_PENDING_RE = re.compile(r"\bpending\b|\bin[ \t]+progress\b", re.IGNORECASE)
+
+
+def has_pending_step(body: str | None) -> bool:
+    """Whether a "Who did what" line in a PR description still says "pending" or "in progress" (KAN-300).
+
+    Only a line that starts with "who did what" (after spaces, a list marker, quote marks, heading marks and
+    emphasis) counts; the whole word "pending" or the words "in progress" anywhere on it is flagged, even inside an HTML comment or a code span
+    (fail closed). "Pending" on any other line (Operon has a PENDING verification state) is not flagged.
+    """
+    if not isinstance(body, str):
+        return False
+    return any(_WHO_DID_WHAT_RE.match(raw) and _PENDING_RE.search(raw) for raw in _LINE_BREAK_RE.split(body))
+
+
+# A Real check link is a claim until GitHub says the run is this head. Commit URLs never count.
+_URL_RE = re.compile(r"https?://[^\s<>)\]]+")
+_RUN_URL_RE = re.compile(
+    r"^https?://github\.com/(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)"
+    r"/actions/runs/(?P<run>[0-9]+)(?:/job/(?P<job>[0-9]+))?/?$"
+)
+_COMMENT_URL_RE = re.compile(
+    r"^https?://github\.com/(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)"
+    r"/(?:pull|issues)/[0-9]+#issuecomment-(?P<id>[0-9]+)/?$"
+)
+_COMMIT_URL_RE = re.compile(
+    r"^https?://github\.com/(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)/commit/(?P<sha>[0-9a-fA-F]+)/?$"
+)
+_FAILED_JOBS = frozenset({"failure", "timed_out", "startup_failure"})
+# "behind" is not a conflict: a squash merge still applies. "unknown" is GitHub still computing it.
+_MERGEABLE_OK = frozenset({"clean", "unstable", "blocked", "behind", "draft", "has_hooks"})
+NO_PROOF_REASON = "real check does not point at a workflow run or job of the head"
+PROOF_UNREAD_REASON = "real check evidence was not read"
+
+
+def _urls_in(text: str) -> list[str]:
+    """http(s) URLs in ``text``, without a trailing bracket or ``.,;:``."""
+    return [m.group().rstrip(".,;:") for m in _URL_RE.finditer(text)]
+
+
+def _classify_url(url: str) -> tuple[str, str, str, str, str | None] | None:
+    """``(kind, owner, repo, primary, job_id)`` for a run, job, comment or commit URL, else None.
+
+    A query string is ignored. A fragment is ignored on a run or job URL (a log link ends in ``#step:3:1`` and still
+    names that job) and kept for a comment URL, which is identified by ``#issuecomment-<id>``.
+    """
+    no_query = url.split("?", 1)[0]
+    comment = _COMMENT_URL_RE.match(no_query)
+    if comment is not None:
+        return ("comment", comment.group("owner"), comment.group("repo"), comment.group("id"), None)
+    path = no_query.split("#", 1)[0]
+    run = _RUN_URL_RE.match(path)
+    if run is not None:
+        job = run.group("job")
+        return ("job" if job else "run", run.group("owner"), run.group("repo"), run.group("run"), job)
+    commit = _COMMIT_URL_RE.match(path)
+    if commit is not None:
+        return ("commit", commit.group("owner"), commit.group("repo"), commit.group("sha"), None)
+    return None
+
+
+def _pr_repo(pr: dict[str, Any]) -> str:
+    name = ((pr.get("base") or {}).get("repo") or {}).get("full_name")
+    return name if isinstance(name, str) else ""
+
+
+def _same_repo(owner: str, repo: str, full: str) -> bool:
+    return f"{owner}/{repo}".casefold() == full.casefold() and bool(full)
+
+
+def _id_str(value: object) -> str:
+    """A GitHub id as digits. Bool is an int in Python and is never an id."""
+    if type(value) is int:
+        return str(value)
+    if isinstance(value, str) and value.isdigit():
+        return value
+    return ""
+
+
+def _sha_is(sha: object, head: str) -> bool:
+    return isinstance(sha, str) and bool(head) and sha.lower() == head.lower()
+
+
+def _proof_maps(proof: dict[str, Any] | None) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    if not isinstance(proof, dict):
+        return {}, {}, {}
+    runs = proof.get("runs") if isinstance(proof.get("runs"), dict) else {}
+    comments = proof.get("comments") if isinstance(proof.get("comments"), dict) else {}
+    unread = proof.get("unreadable") if isinstance(proof.get("unreadable"), dict) else {}
+    return runs, comments, unread
+
+
+def _comment_text(
+    cid: str, comments: list[dict[str, Any]], extra: dict[str, Any], unread: dict[str, Any]
+) -> tuple[str | None, str | None]:
+    """``(body, problem)``. ``problem`` is set when the comment was not available."""
+    for c in comments:
+        if isinstance(c, dict) and _id_str(c.get("id")) == cid and isinstance(c.get("body"), str):
+            return c["body"], None
+    body = extra.get(cid)
+    if isinstance(body, str):
+        return body, None
+    bag = unread.get("comments") if isinstance(unread.get("comments"), dict) else {}
+    if cid in bag:
+        return None, f"real check comment {cid} could not be read"
+    return None, f"real check comment {cid} was not read"
+
+
+def _job_named(job: dict[str, Any], job_id: str) -> str:
+    name = job.get("name")
+    return name if isinstance(name, str) and name else job_id
+
+
+def _judge_job(
+    run_id: str,
+    job_id: str,
+    head: str,
+    runs: dict[str, Any],
+    unread_runs: dict[str, Any],
+    linked: dict[str, Any] | None = None,
+    unread_jobs: dict[str, Any] | None = None,
+) -> tuple[list[str], bool]:
+    """Reasons a job URL is not proof of ``head``, and whether it qualifies.
+
+    The parent run's conclusion is ignored: a cancelled run can still hold the job that is the proof, and it can
+    also hold a failed job that the run conclusion (cancelled, not failure) would hide. A job fetched by its own id
+    (``linked``) counts even when a later attempt of the same run no longer lists that id. Its ``run_id`` must be
+    the run in the URL.
+    """
+    direct = linked.get(job_id) if isinstance(linked, dict) and isinstance(linked.get(job_id), dict) else None
+    if direct is not None:
+        got = _id_str(direct.get("run_id"))
+        if got and got != run_id:
+            return [f"real check job {job_id} belongs to run {got}, not {run_id}"], False
+        job: dict[str, Any] | None = direct
+    elif isinstance(unread_jobs, dict) and job_id in unread_jobs:
+        return [f"real check job {job_id} could not be read"], False
+    else:
+        if run_id in unread_runs:
+            return [f"real check run {run_id} could not be read"], False
+        run = runs.get(run_id)
+        if not isinstance(run, dict):
+            return [f"real check run {run_id} was not read"], False
+        jobs = run.get("jobs") if isinstance(run.get("jobs"), list) else None
+        job = next((j for j in jobs or [] if isinstance(j, dict) and _id_str(j.get("id")) == job_id), None)
+        if jobs is None or job is None:
+            return [f"real check job {job_id} was not in run {run_id}"], False
+    reasons: list[str] = []
+    sha = job.get("head_sha")
+    if not isinstance(sha, str) or not sha:
+        reasons.append(f"real check job {job_id} has no head sha")
+    elif not _sha_is(sha, head):
+        reasons.append(f"real check job {job_id} is for {sha}, not the head")
+    name = _job_named(job, job_id)
+    conclusion = job.get("conclusion")
+    if conclusion != "success":
+        shown = conclusion if isinstance(conclusion, str) else "missing"
+        reasons.append(f"real check job {job_id} ({name}) conclusion is {shown}")
+    elif job.get("status") not in (None, "completed"):
+        reasons.append(f"real check job {job_id} ({name}) is not completed")
+    return reasons, not reasons
+
+
+def _judge_run(run_id: str, head: str, runs: dict[str, Any], unread_runs: dict[str, Any]) -> tuple[list[str], bool]:
+    """Reasons a run URL is not proof of ``head``. A failed job blocks even when the run was cancelled."""
+    if run_id in unread_runs:
+        return [f"real check run {run_id} could not be read"], False
+    run = runs.get(run_id)
+    if not isinstance(run, dict):
+        return [f"real check run {run_id} was not read"], False
+    reasons: list[str] = []
+    sha = run.get("head_sha")
+    if not isinstance(sha, str) or not sha:
+        reasons.append(f"real check run {run_id} has no head sha")
+    elif not _sha_is(sha, head):
+        reasons.append(f"real check run {run_id} is for {sha}, not the head")
+    jobs = run.get("jobs") if isinstance(run.get("jobs"), list) else None
+    if jobs is None or run.get("jobs_complete") is not True:
+        reasons.append(f"real check run {run_id} jobs were not read")
+        jobs = [] if jobs is None else jobs
+    failed: tuple[str, str, str] | None = None
+    run_sha_wrong = isinstance(sha, str) and bool(sha) and not _sha_is(sha, head)
+    for job in jobs:
+        if not isinstance(job, dict):
+            continue
+        jid = _id_str(job.get("id")) or "?"
+        jsha = job.get("head_sha")
+        # A run of another commit has that same sha on every job. Say it once, on the run.
+        if isinstance(jsha, str) and jsha and not _sha_is(jsha, head):
+            if not (run_sha_wrong and jsha.lower() == sha.lower()):
+                reasons.append(f"real check run {run_id} job {jid} is for {jsha}, not the head")
+        conclusion = job.get("conclusion")
+        if failed is None and isinstance(conclusion, str) and conclusion in _FAILED_JOBS:
+            failed = (_job_named(job, jid), jid, conclusion)
+    if failed is not None:
+        name, jid, conclusion = failed
+        if run.get("conclusion") == "cancelled":
+            reasons.append(f"real check run {run_id} was cancelled and job {name} ({jid}) conclusion is {conclusion}")
+        else:
+            reasons.append(f"real check run {run_id} has a failed job ({name}: {conclusion})")
+    else:
+        conclusion = run.get("conclusion")
+        if conclusion != "success" or run.get("status") not in (None, "completed"):
+            shown = conclusion if isinstance(conclusion, str) else "missing"
+            reasons.append(f"real check run {run_id} conclusion is {shown}")
+    return reasons, not reasons
+
+
+def _judge_embedded(
+    body: str,
+    head: str,
+    repo: str,
+    runs: dict[str, Any],
+    unread: dict[str, Any],
+    linked: dict[str, Any] | None = None,
+) -> tuple[list[str], bool]:
+    """Run and job URLs inside a comment. No embedded run means the comment is not proof and not a problem."""
+    unread_runs = unread.get("runs") if isinstance(unread.get("runs"), dict) else {}
+    unread_jobs = unread.get("jobs") if isinstance(unread.get("jobs"), dict) else {}
+    reasons: list[str] = []
+    qualified = False
+    found = False
+    for url in _urls_in(body):
+        parsed = _classify_url(url)
+        if parsed is None or parsed[0] not in ("run", "job"):
+            if parsed is not None and parsed[0] == "commit":
+                found = True
+                reasons.append(f"real check links a commit ({parsed[3]}), not a workflow run of the head")
+            continue
+        found = True
+        kind, owner, name, run_id, job_id = parsed
+        if not _same_repo(owner, name, repo):
+            reasons.append(f"real check link is for {owner}/{name}, not {repo or 'this repo'}")
+            continue
+        part, ok = (
+            _judge_job(run_id, job_id or "", head, runs, unread_runs, linked, unread_jobs)
+            if kind == "job"
+            else _judge_run(run_id, head, runs, unread_runs)
+        )
+        reasons.extend(part)
+        qualified = qualified or ok
+    if not found:
+        return [], False
+    return reasons, qualified and not reasons
+
+
+def proof_problems(
+    pr: dict[str, Any], comments: list[dict[str, Any]], proof: dict[str, Any] | None
+) -> list[str]:
+    """Why the Real check line is not a successful run or job of the head. Empty when it is.
+
+    The line is a claim. A workflow run or job URL counts when the fetched object is this head and succeeded; a
+    comment counts only when it embeds such a URL. One stale or failed link on the line blocks it, even if another
+    link is the head. A prose comment with no run URL does not block a line that also has a good job link.
+    ``proof is None`` fail-closes when a run, job or comment has to be read. A commit URL fails with no fetch.
+    """
+    head = (pr.get("head") or {}).get("sha") or ""
+    head = head if isinstance(head, str) else ""
+    repo = _pr_repo(pr)
+    rest = real_check_rest(pr.get("body"))
+    if rest is None:
+        return []
+    links = _urls_in(rest)
+    if not links:
+        return ["real check link could not be read"]
+    runs, extra, unread = _proof_maps(proof)
+    unread_runs = unread.get("runs") if isinstance(unread.get("runs"), dict) else {}
+    unread_jobs = unread.get("jobs") if isinstance(unread.get("jobs"), dict) else {}
+    linked = proof.get("linked_jobs") if isinstance(proof, dict) and isinstance(proof.get("linked_jobs"), dict) else {}
+    blocking: list[str] = []
+    qualified = False
+    needs_evidence = False
+    for url in links:
+        parsed = _classify_url(url)
+        if parsed is None:
+            continue
+        kind, owner, name, primary, job_id = parsed
+        if kind == "commit":
+            blocking.append(f"real check links a commit ({primary}), not a workflow run of the head")
+            continue
+        if not _same_repo(owner, name, repo):
+            blocking.append(f"real check link is for {owner}/{name}, not {repo or 'this repo'}")
+            continue
+        if proof is None:
+            needs_evidence = True
+            continue
+        if kind == "comment":
+            body, problem = _comment_text(primary, comments, extra, unread)
+            if problem:
+                blocking.append(problem)
+                continue
+            part, ok = _judge_embedded(body or "", head, repo, runs, unread, linked)
+        elif kind == "job":
+            part, ok = _judge_job(primary, job_id or "", head, runs, unread_runs, linked, unread_jobs)
+        else:
+            part, ok = _judge_run(primary, head, runs, unread_runs)
+        blocking.extend(part)
+        qualified = qualified or ok
+    blocking = list(dict.fromkeys(blocking))
+    if proof is None and needs_evidence:
+        blocking.append(PROOF_UNREAD_REASON)
+        return blocking
+    if blocking:
+        return blocking
+    if not qualified:
+        return [NO_PROOF_REASON]
+    return []
+
+
+def mergeable_problem(pr: dict[str, Any]) -> str | None:
+    """A conflicting branch, or a mergeable state that was not read. ``behind`` is not a conflict."""
+    if "mergeable_state" not in pr or pr.get("mergeable_state") is None:
+        return "mergeable state was not read (missing)"
+    state = pr.get("mergeable_state")
+    if state == "dirty":
+        return "branch conflicts with main (mergeable_state dirty)"
+    if isinstance(state, str) and state in _MERGEABLE_OK:
+        return None
+    return f"mergeable state was not read ({state!r})"
+
+
+def _normalize_run(data: dict[str, Any], jobs_payload: dict[str, Any] | None) -> dict[str, Any]:
+    jobs: list[Any] = []
+    complete = False
+    if isinstance(jobs_payload, dict) and isinstance(jobs_payload.get("jobs"), list):
+        jobs = [j for j in jobs_payload["jobs"] if isinstance(j, dict)]
+        total = jobs_payload.get("total_count")
+        complete = type(total) is int and total <= len(jobs_payload["jobs"])
+    return {
+        "head_sha": data.get("head_sha") if isinstance(data.get("head_sha"), str) else "",
+        "conclusion": data.get("conclusion"),
+        "status": data.get("status"),
+        "jobs": [
+            {
+                "id": j.get("id"),
+                "name": j.get("name") if isinstance(j.get("name"), str) else "",
+                "conclusion": j.get("conclusion"),
+                "head_sha": j.get("head_sha") if isinstance(j.get("head_sha"), str) else "",
+                "status": j.get("status"),
+            }
+            for j in jobs
+        ],
+        "jobs_complete": complete,
+    }
+
+
+def fetch_proof(
+    pr: dict[str, Any],
+    comments: list[Any],
+    *,
+    fetch: Callable[[str], dict[str, Any] | None] = _gh_json,
+) -> dict[str, Any]:
+    """The runs and comments named on the Real check line, fetched from this PR's repo.
+
+    Endpoints are built from the repo full name and digit ids only. A commit URL is not fetched. Comment bodies
+    already in ``comments`` are reused; a comment on the line that is missing is fetched once, and run URLs inside
+    it are fetched. Comment URLs inside that body are not followed. A linked job is also read by its own id
+    (``actions/jobs/<id>``), because a rerun of the same head drops the earlier job from the run's latest job list.
+    A failed read is recorded under ``unreadable`` and does not raise.
+    """
+    proof: dict[str, Any] = {
+        "runs": {},
+        "comments": {},
+        "linked_jobs": {},
+        "unreadable": {"runs": {}, "comments": {}, "jobs": {}},
+    }
+    repo = _pr_repo(pr)
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+        return proof
+    rest = real_check_rest(pr.get("body"))
+    if rest is None:
+        return proof
+    run_ids: list[str] = []
+    comment_ids: list[str] = []
+    job_links: list[tuple[str, str]] = []
+
+    def consider(url: str, allow_comments: bool) -> None:
+        parsed = _classify_url(url)
+        if parsed is None or parsed[0] == "commit":
+            return
+        kind, owner, name, primary, job_id = parsed
+        if not _same_repo(owner, name, repo):
+            return
+        if kind == "comment":
+            if allow_comments:
+                comment_ids.append(primary)
+        else:
+            run_ids.append(primary)
+            if kind == "job" and job_id:
+                job_links.append((primary, job_id))
+
+    for url in _urls_in(rest):
+        consider(url, True)
+    have: dict[str, str] = {}
+    for c in comments:
+        if isinstance(c, dict) and isinstance(c.get("body"), str) and _id_str(c.get("id")):
+            have[_id_str(c.get("id"))] = c["body"]
+    for cid in dict.fromkeys(comment_ids):
+        if cid in have:
+            proof["comments"][cid] = have[cid]
+        else:
+            data = fetch(f"repos/{repo}/issues/comments/{cid}")
+            body = data.get("body") if isinstance(data, dict) else None
+            if isinstance(body, str):
+                proof["comments"][cid] = body
+            else:
+                proof["unreadable"]["comments"][cid] = "not read"
+                continue
+        for url in _urls_in(proof["comments"][cid]):
+            consider(url, False)
+    for run_id in dict.fromkeys(run_ids):
+        data = fetch(f"repos/{repo}/actions/runs/{run_id}")
+        if not isinstance(data, dict) or "head_sha" not in data and "conclusion" not in data:
+            proof["unreadable"]["runs"][run_id] = "not read"
+            continue
+        jobs_payload = fetch(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100")
+        proof["runs"][run_id] = _normalize_run(data, jobs_payload if isinstance(jobs_payload, dict) else None)
+    for run_id, job_id in dict.fromkeys(job_links):
+        data = fetch(f"repos/{repo}/actions/jobs/{job_id}")
+        if not isinstance(data, dict) or ("head_sha" not in data and "conclusion" not in data):
+            proof["unreadable"]["jobs"][job_id] = "not read"
+            continue
+        got_run = _id_str(data.get("run_id"))
+        if not got_run:
+            proof["unreadable"]["jobs"][job_id] = "no run id"
+            continue
+        proof["linked_jobs"][job_id] = {
+            "id": data.get("id") if data.get("id") is not None else job_id,
+            "name": data.get("name") if isinstance(data.get("name"), str) else "",
+            "conclusion": data.get("conclusion"),
+            "head_sha": data.get("head_sha") if isinstance(data.get("head_sha"), str) else "",
+            "status": data.get("status"),
+            "run_id": got_run,
+        }
+    return proof
+
+
 def merge_ready(
     pr: dict[str, Any],
     checks: list[dict[str, Any]],
@@ -485,13 +1223,25 @@ def merge_ready(
     *,
     risk: str,
     status: dict[str, Any] | None = None,
+    files: Iterable[ChangedFile] | None = None,
+    proof: dict[str, Any] | None = None,
 ) -> tuple[bool, list[str]]:
     """Whether the gate may merge ``pr``. ``pr`` is a pulls API object; ``checks`` the head's check runs;
     ``status`` the head's combined status (the older status API, which check runs do not cover).
 
     ``risk`` is a fresh classification of the PR's files. A fork PR and a ``needs-vickey`` PR are never ready. A
     ``risky`` PR (labelled risky, classified risky) also needs a top-review marker for the head from an owner or
-    collaborator, in a comment of its own (one that does not also carry the verifier marker).
+    collaborator, in a comment of its own (one that does not also carry the verifier marker). Every PR also needs a
+    "Real check:" line with a link in its description (``has_real_check``, KAN-298); when it is the only reason, the
+    CLI prints ``no-real-check``. The link is then checked against ``proof`` (``proof_problems``): it must be a
+    successful workflow run or job of this head, or a comment that embeds one. A commit URL, a run of another commit,
+    a failed job (including inside a cancelled run) or proof that was not read is ``not-ready``. A "Who did what" line
+    that still says pending or in progress (``has_pending_step``, KAN-300) is refused even when a later comment says
+    PASS. ``mergeable_state`` ``dirty`` refuses too; a state that is missing or ``unknown`` fails closed.
+
+    ``files`` are the PR's changed files. When they are given and none can change the Vercel dashboard
+    (``touches_dashboard``), the Vercel commit status is left out (KAN-320): Vercel builds every push, and on its free
+    plan's daily deploy limit it fails that status on PRs that change no dashboard file. Without ``files`` it counts.
     """
     why: list[str] = []
     head = (pr.get("head") or {}).get("sha") or ""
@@ -501,7 +1251,16 @@ def merge_ready(
         return False, ["PR is from a fork"]
     labels = {(x.get("name") if isinstance(x, dict) else x) for x in pr.get("labels") or []}
     if PAID in labels or LEGACY_PAID in labels or risk == PAID:
-        return False, ["needs Vickey's merge: touches paid-run or merge-check files"]
+        return False, ["needs Vickey's merge: touches paid-run, merge-check or infrastructure files"]
+    if not has_real_check(pr.get("body")):
+        why.append(REAL_CHECK_REASON)
+    else:
+        why.extend(proof_problems(pr, comments, proof))
+    if has_pending_step(pr.get("body")):
+        why.append(PENDING_STEP_REASON)
+    conflict = mergeable_problem(pr)
+    if conflict:
+        why.append(conflict)
     level = RISKY if RISKY in labels or risk == RISKY else LOW
     if len(labels & {LOW, RISKY}) != 1:
         why.append(f"not labelled exactly one of {LOW} or {RISKY}")
@@ -538,8 +1297,21 @@ def merge_ready(
 
     if status is None:
         why.append("combined status not read")
-    elif status.get("statuses") and status.get("state") != "success":
-        why.append(f"combined status is {status.get('state')!r}")
+    elif status.get("statuses"):
+        statuses = status["statuses"]
+        skip_vercel = files is not None and not touches_dashboard(files)
+        shown_all = type(status.get("total_count")) is int and status["total_count"] <= len(statuses)
+        if not (skip_vercel and shown_all):
+            # Fail closed: without the file list, or when the list of statuses may be cut short, the
+            # combined state counts as before.
+            if status.get("state") != "success":
+                why.append(f"combined status is {status.get('state')!r}")
+        else:
+            for s in statuses:
+                if s.get("context") == VERCEL_CONTEXT:
+                    continue
+                if s.get("state") != "success":
+                    why.append(f"commit status {s.get('context')!r} is {s.get('state')!r}")
 
     state = _find_codex_state(comments)
     if state is None:
@@ -552,6 +1324,10 @@ def merge_ready(
         if state.get("has_unresolved_findings") is not False:
             why.append("Codex review has unresolved findings")
 
+    # Verifier and top-review passes are comment markers for this head SHA. #388 (KAN-260) replaces these
+    # markers with check runs from the operon-verifier app; that change must keep this rule (the pass is for
+    # this head, and a check from another app cannot satisfy it). The proof and mergeable checks above do not
+    # depend on which of the two carries the pass.
     def marked(regex: re.Pattern[str], alone: bool = False) -> bool:
         """A comment from an owner or collaborator carries ``regex``'s marker for the head; with ``alone``,
         the comment must not also carry a verifier marker (the top review is posted in its own comment)."""
@@ -624,7 +1400,9 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("classify")
     c.add_argument("--files", required=True)
     c.add_argument("--fork", action="store_true")
-    c.add_argument("--repo", help="owner/name, to read agent definitions at --ref (without both, they need Vickey)")
+    c.add_argument(
+        "--repo", help="owner/name, to read agent definitions and skill files at --ref (without both, they need Vickey)"
+    )
     c.add_argument("--ref", help="the PR head commit sha")
     m = sub.add_parser("merge-ready")
     m.add_argument("--pr", required=True)
@@ -632,7 +1410,12 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--checks", required=True)
     m.add_argument("--comments", required=True)
     m.add_argument("--status", required=True)
+    m.add_argument("--proof", required=True)
     m.add_argument("--ignore-check", action="append", default=[])
+    f = sub.add_parser("fetch-proof")
+    f.add_argument("--pr", required=True)
+    f.add_argument("--comments", required=True)
+    f.add_argument("--out", required=True)
     p = sub.add_parser("paused")
     p.add_argument("--issues", required=True)
     a = ap.parse_args(argv)
@@ -648,11 +1431,33 @@ def main(argv: list[str] | None = None) -> int:
         _report(risk, reasons, "PR risk")
         print(risk)
         return 0
+    if a.cmd == "fetch-proof":
+        try:
+            pr = _load(a.pr)
+            comments = _load(a.comments)
+        except (OSError, ValueError):
+            pr, comments = {}, []
+        if not isinstance(pr, dict):
+            pr = {}
+        if not isinstance(comments, list):
+            comments = []
+        try:
+            Path(a.out).write_text(json.dumps(fetch_proof(pr, comments)), encoding="utf-8")
+        except OSError:
+            return 1
+        return 0
     pr = _load(a.pr)
     base_repo = ((pr.get("base") or {}).get("repo") or {}).get("full_name") or ""
     reader = head_file_reader(base_repo, (pr.get("head") or {}).get("sha") or "")
-    risk, _ = classify(_files(a.files), is_fork_pr(pr), reader)
+    files = _files(a.files)
+    risk, _ = classify(files, is_fork_pr(pr), reader)
     checks = _load(a.checks)
+    try:
+        proof = _load(a.proof)
+    except (OSError, ValueError):
+        proof = None
+    if not isinstance(proof, dict):
+        proof = None
     ok, why = merge_ready(
         pr,
         checks.get("check_runs", []) if isinstance(checks, dict) else checks,
@@ -660,8 +1465,10 @@ def main(argv: list[str] | None = None) -> int:
         a.ignore_check,
         risk=risk,
         status=_load(a.status),
+        files=files,
+        proof=proof,
     )
-    verdict = "ready" if ok else "not-ready"
+    verdict = "ready" if ok else "no-real-check" if why == [REAL_CHECK_REASON] else "not-ready"
     _report(verdict, why, f"Merge gate for #{pr.get('number')}")
     print(verdict)
     return 0

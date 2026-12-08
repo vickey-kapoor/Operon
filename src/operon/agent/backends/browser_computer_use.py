@@ -568,8 +568,12 @@ class BrowserComputerUseBackend(AgentBackend):
                 conversation.key_hold = KeyHold(keys=hold.keys)
                 if hold.skipped:
                     error = (
-                        f"Not run: {'; '.join(hold.skipped)}. Clicking or scrolling with a key held "
-                        "is not supported here; release the key (key_up) and use a hotkey or a plain click."
+                        f"Not run: {'; '.join(hold.skipped)}. Only shift, ctrl, alt or the Windows key can be held "
+                        "with a click, scroll or drag. A held key also joins a key press or a one-character type as a "
+                        "hotkey, and that hotkey must pass the same safety checks as any other; "
+                        "hover_at, move, type_text_at and typing more than one character cannot run with a key held, "
+                        "and middle_click is not supported at all. "
+                        "Use a plain click, hotkey or typing instead."
                     )
             function_response = self._build_function_response_content(
                 function_names=conversation.pending_function_names,

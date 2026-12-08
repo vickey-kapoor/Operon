@@ -4,7 +4,8 @@ What went wrong in a real run (OSWorld run e6e79fd8; the same shape in the Calc 
 a169a375, steps 12-14): the agent clicked a dialog's OK button and the screenshot taken
 right after still showed the dialog. The click had worked. The app was busy for a moment
 with no visual change, then the dialog closed, and the frame was captured before that.
-``OSWorldExecutor`` returns as soon as the VM replies, with no wait after the action, and
+``OSWorldExecutor`` used to return as soon as the VM replies (its post-action wait defaulted to
+off; since KAN-294 it defaults to 2 s, which is still less than ``CLOSE_DELAY_S``), and
 ``DesktopExecutor._exec_click`` waits only 0.15 s before it captures.
 
 These tests rebuild that on $0 infrastructure. A small Tk dialog (solid magenta, an OK
@@ -22,9 +23,10 @@ frame captured right after the click still shows the dialog. Each can only xfail
 ``SentinelStillVisible``, raised by the final pixel check alone, so a broken setup fails instead.
 
 The osworld fix is ``OPERON_OSWORLD_POST_ACTION_WAIT_S`` (a fixed wait after each input action,
-off by default). ``test_frame_after_click_with_wait_shows_result`` passes with it on. The osworld
-xfail runs with the default wait (off): it documents that the default still has the race, and if the
-default ever changes it XPASSes (strict makes that loud) and can go green. The remote and
+2 s by default since KAN-294, as in OSWorld's own runner). ``test_frame_after_click_with_wait_shows_result``
+passes with a wait longer than the close delay. The osworld xfail runs with the default 2 s wait, which
+is shorter than the 5 s close delay here: it documents that a real dialog slower than the default still
+races, and if the default (or the close delay) changes it XPASSes (strict makes that loud) and can go green. The remote and
 settle-detect paths have no fix yet, so their xfails stay.
 
 Measured on CI (GitHub run 44340050002, job "Desktop (Linux container)", 2026-11-18),
@@ -234,14 +236,15 @@ class DockerExecTransport(httpx.AsyncBaseTransport):
     """Stands in for OSWorld's HTTP server: /execute runs the command as a fresh process in
     the container, /screenshot returns a PNG of its screen."""
 
-    def __init__(self, container: str) -> None:
+    def __init__(self, container: str, *, timeout: float = 60.0) -> None:
         self.container = container
+        self.timeout = timeout
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if request.method == "POST" and path == "/execute":
             argv = json.loads(request.content)["command"]
-            proc = await asyncio.to_thread(docker_exec, self.container, argv)
+            proc = await asyncio.to_thread(docker_exec, self.container, argv, timeout=self.timeout)
             return httpx.Response(200, json={
                 "status": "success" if proc.returncode == 0 else "error",
                 "output": proc.stdout.decode(errors="replace"),
@@ -278,7 +281,8 @@ def test_transport_latency_is_well_under_close_delay(desktop, dialog, tmp_path):
     dialog's close delay must leave a wide margin over it."""
 
     async def sample(path: str) -> list[float]:
-        executor = make_executor(path, desktop, tmp_path)
+        # No post-action wait: this measures the transport alone (the 2 s default would swamp it).
+        executor = make_executor(path, desktop, tmp_path, post_action_wait_s=0)
         times: list[float] = []
         try:
             for _ in range(7):
@@ -340,12 +344,12 @@ async def _click_ok_then_capture(executor, dialog: Dialog):
 
 @PATHS
 @pytest.mark.xfail(strict=True, raises=SentinelStillVisible,
-                   reason="default (no post-action wait): the frame is taken before the dialog closes; "
-                          "OPERON_OSWORLD_POST_ACTION_WAIT_S fixes the osworld path when set")
+                   reason="the frame is taken before the dialog closes (the osworld default wait of 2 s is "
+                          "shorter than CLOSE_DELAY_S); a longer OPERON_OSWORLD_POST_ACTION_WAIT_S fixes the osworld path")
 def test_frame_after_click_shows_result(desktop, dialog, tmp_path, path):
-    """Click OK, capture straight away: the dialog should be gone. With the default (wait off) it is
-    not, so this documents the race. If the default ever changes, the osworld case XPASSes (strict
-    makes that loud) and the mark can go."""
+    """Click OK, capture straight away: the dialog should be gone. With the default osworld wait
+    (2 s, shorter than CLOSE_DELAY_S) it is not, so this documents the race. If the default or the
+    close delay changes, the osworld case XPASSes (strict makes that loud) and the mark can go."""
 
     async def scenario():
         executor = make_executor(path, desktop, tmp_path)

@@ -16,6 +16,7 @@ import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from uuid import uuid4
 
 import mss
@@ -33,6 +34,13 @@ from operon.agent.perception.screen_diff import (
     reset_click_candidates,
 )
 from operon.agent.perception.settle import signature_from_rgb
+from operon.core.held_keys import (
+    held_key_pyautogui,
+    held_key_refusal,
+    held_keys_label,
+    holding_phrase,
+    hover_refusal,
+)
 from operon.core.launch_env import launch_env as _launch_env
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.settings import get_settings
@@ -61,6 +69,8 @@ except Exception as exc:  # pragma: no cover - exercised on headless CI
         write=_unavailable,
         press=_unavailable,
         hotkey=_unavailable,
+        keyDown=_unavailable,
+        keyUp=_unavailable,
         moveTo=_unavailable,
         mouseDown=_unavailable,
         mouseUp=_unavailable,
@@ -505,12 +515,192 @@ def _normalize_key_pyautogui(key: str) -> str:
     return _PYAUTOGUI_KEY_MAP.get(key.lower(), key.lower())
 
 
+# Shortcuts the model may never press (KAN-315): alt+F4 closes the focused app (VS Code, the
+# browser, Operon's own window). Each is a chord of canonical key names, modifiers first as people
+# write it, matched against the keys of a hotkey however they are spelled or ordered (alt, altleft,
+# altright and option are all alt), and with any extra keys around them (ctrl+alt+F4, alt+fn+F4).
+_BLOCKED_CHORDS: tuple[tuple[str, ...], ...] = (("alt", "f4"),)
+
+
+def _blocked_chord(key: str) -> str | None:
+    """The blocked shortcut (``alt+f4``) that hotkey ``key`` contains, else None."""
+    names = {held_keys_label([part]) for part in key.split("+") if part.strip()}
+    for chord in _BLOCKED_CHORDS:
+        if set(chord) <= names:
+            return "+".join(chord)
+    return None
+
+
 def _unknown_keys(keys: list[str]) -> list[str]:
     """Key names pyautogui would silently ignore (it presses nothing for them)."""
     known = getattr(pyautogui, "KEYBOARD_KEYS", None)
     if not isinstance(known, (list, tuple, set, frozenset)):
         return []  # pyautogui unavailable or stubbed: nothing to check against
     return [key for key in keys if key not in known]
+
+
+def _held_keys(action: AgentAction) -> tuple[list[str], str | None]:
+    """The pyautogui names of the keys ``action`` holds down, and a refusal naming any key that
+    is not a modifier (KAN-292): a shift-click must never run as a plain click. A hover holds
+    nothing, so keys on it are refused too."""
+    refusal = hover_refusal(action.modifiers) if action.action_type is ActionType.HOVER else None
+    refusal = refusal or held_key_refusal(action.modifiers, action.action_type.value.replace("_", " "))
+    if refusal is not None:
+        return [], refusal
+    return [held_key_pyautogui(key) for key in action.modifiers or []], None
+
+
+def _with_keys_held(keys: list[str], fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Run ``fn`` with ``keys`` held down; release them in reverse order even when it
+    raises, so a failed click never leaves a key stuck."""
+    pressed: list[str] = []
+    try:
+        for key in keys:
+            # Recorded before the press: a stop may land after the key went down but before keyDown
+            # returned, and keyUp on a key that is not down is harmless.
+            pressed.append(key)
+            pyautogui.keyDown(key)
+        return fn(*args, **kwargs)
+    finally:
+        if pressed:
+            _release_held(pressed)
+
+
+def _unchecked(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """pyautogui's own ``fn`` without its fail-safe corner check. A release must run with the
+    pointer in a corner too, or the key or button stays down. ``functools.wraps`` in pyautogui's
+    decorator exposes the undecorated function as ``__wrapped__``, so the check is skipped for
+    this one call and the process-wide FAILSAFE flag is never written. A pyautogui without
+    ``__wrapped__`` (a newer release that dropped it) still releases, but through the checked
+    function, which can raise in a corner: that is logged so the change is noticed."""
+    wrapped = getattr(fn, "__wrapped__", None)
+    if wrapped is None:
+        logger.warning(
+            "pyautogui.%s has no __wrapped__: releasing through the fail-safe-checked function",
+            getattr(fn, "__name__", "a release function"),
+        )
+        return fn
+    return wrapped
+
+
+def _release_mouse() -> None:
+    _unchecked(pyautogui.mouseUp)()
+
+
+def _drag_gesture(x: int, y: int, x_end: int, y_end: int) -> None:
+    """Press at (x, y), move to the drop point, release. Explicit mouseDown/moveTo/mouseUp is
+    reliable on Windows, where dragTo can fail under DPI scaling or focus issues. Runs in one
+    worker thread so the keys held around it are released even if the run is stopped. The
+    button is released without the fail-safe check, so a drop in a screen corner (0, 0) cannot
+    leave it down."""
+    pressed = False
+    try:
+        pyautogui.moveTo(x, y)
+        time.sleep(0.15)
+        pressed = True
+        pyautogui.mouseDown()
+        time.sleep(0.1)
+        pyautogui.moveTo(x_end, y_end, duration=0.6)
+        time.sleep(0.1)
+    except BaseException:
+        if pressed:
+            try:
+                _release_mouse()
+            except Exception:  # noqa: BLE001 - the original failure matters more
+                logger.warning("could not release the mouse button", exc_info=True)
+        raise
+    _release_mouse()
+    time.sleep(0.3)
+
+
+# Releasing a held key can fire a shortcut the click never meant. On Windows a lone win or alt
+# opens the Start menu or focuses the menu bar, and other desktops may also react to a lone tap
+# of those keys, so `_mask_key` taps ctrl first on every platform. Only the shift
+# cases are Windows-only: ctrl+shift or alt+shift (released with nothing in between) switches the
+# keyboard layout, and five shift presses in a row open the Sticky Keys prompt. Any other key
+# pressed while they are still down breaks each of those.
+# On GitHub's Windows runner: the win mask is proven needed. Alt, the Sticky Keys count and the
+# layout pairs left no trace without the mask there, so those masks are kept as safeguards for real
+# desktops (not reproduced on the runner) (KAN-292).
+def _is_windows() -> bool:
+    return sys.platform == "win32"
+
+
+# The key tapped before a shift is released on Windows: virtual key 0xE8 is unassigned, so no
+# application reacts to it (AutoHotkey taps the same key as its own mask). F15 is a real key
+# that apps and global hotkeys receive, so it is only the fallback when ctypes cannot send 0xE8.
+_UNASSIGNED_VK = 0xE8
+_KEYEVENTF_KEYUP = 0x0002
+_MASK_UNASSIGNED = "vk-e8"
+_MASK_FALLBACK = "f15"
+
+
+def _keybd_event() -> Callable[..., Any]:
+    """``user32.keybd_event`` (Windows only; raises elsewhere, which selects the fallback key)."""
+    import ctypes
+
+    return ctypes.windll.user32.keybd_event  # type: ignore[attr-defined,no-any-return,unused-ignore]
+
+
+def _mask_key(pressed: list[str]) -> str | None:
+    """The key to tap just before ``pressed`` is released, or None when no hotkey could fire.
+    With shift held on Windows an unassigned key is tapped (a ctrl tap beside shift would
+    itself be ctrl+shift); a lone win or alt gets a ctrl tap, which makes it part of a chord."""
+    held = set(pressed)
+    if "shift" in held and _is_windows():
+        return _MASK_UNASSIGNED
+    if held & {"win", "alt"} and "ctrl" not in held:
+        return "ctrl"
+    return None
+
+
+def _tap(name: str, down: Callable[[], Any], up: Callable[[], Any]) -> None:
+    """Press then release one key. The release is in its own ``finally``, so a stop that lands
+    after the key went down (but before ``down`` returned) still lets go of it; a release that
+    itself fails is logged, never raised past the held keys that still have to be released."""
+    try:
+        down()
+    finally:
+        try:
+            up()
+        except Exception:  # noqa: BLE001 - the held keys are still released after this
+            logger.warning("could not release mask key %s", name, exc_info=True)
+
+
+def _tap_mask(mask: str, key_down: Callable[..., Any], key_up: Callable[..., Any]) -> None:
+    if mask == _MASK_UNASSIGNED:
+        try:
+            keybd_event = _keybd_event()
+            _tap(
+                "0xE8",
+                lambda: keybd_event(_UNASSIGNED_VK, 0, 0, 0),
+                lambda: keybd_event(_UNASSIGNED_VK, 0, _KEYEVENTF_KEYUP, 0),
+            )
+            return
+        except Exception:  # noqa: BLE001 - fall back to a key pyautogui can press
+            logger.warning("could not tap virtual key 0xE8; using %s as the mask key", _MASK_FALLBACK, exc_info=True)
+            mask = _MASK_FALLBACK
+    _tap(mask, lambda: key_down(mask), lambda: key_up(mask))
+
+
+def _release_held(pressed: list[str]) -> None:
+    # keyUp runs pyautogui's fail-safe corner check first and raises with the pointer in a
+    # corner, which would leave the keys down: release through the unchecked function.
+    key_up = _unchecked(pyautogui.keyUp)
+    key_down = _unchecked(pyautogui.keyDown)
+    mask = _mask_key(pressed)
+    try:
+        if mask is not None:
+            try:
+                _tap_mask(mask, key_down, key_up)
+            except Exception:  # noqa: BLE001 - the release below still matters most
+                logger.warning("could not tap the mask key", exc_info=True)
+    finally:
+        for key in reversed(pressed):
+            try:
+                key_up(key)
+            except Exception:  # noqa: BLE001 - release the rest regardless
+                logger.warning("could not release held key %r", key, exc_info=True)
 
 
 class DesktopExecutor(Executor):
@@ -561,7 +751,6 @@ class DesktopExecutor(Executor):
         # Armed only by the loop's capture, spent by the first action after it. Our own
         # post-action captures must not re-arm it: windows opened by the agent's actions are not stolen.
         self._focus_ref: tuple[int, int | None, str] | None = None
-        self._internal_capture = False
 
         _set_dpi_awareness()
         if not get_settings().test_safe_mode:
@@ -893,7 +1082,14 @@ class DesktopExecutor(Executor):
             return None
 
     async def capture(self) -> CaptureFrame:
-        """Take a 3-frame burst screenshot and return the last frame with visual velocity."""
+        """The loop's screenshot: a frame, then the focus guard reference is recorded."""
+        frame = await self._capture_frame()
+        self._record_focus()
+        return frame
+
+    async def _capture_frame(self) -> CaptureFrame:
+        """Take a 3-frame burst screenshot and return the last frame with visual velocity.
+        Records no focus, so a peek that is still running late cannot touch the guard."""
         frame, velocity = await asyncio.to_thread(self._capture_burst_sync)
         if velocity > 0.02:
             # Screen is still animating — wait and re-capture once before perceiving
@@ -905,19 +1101,13 @@ class DesktopExecutor(Executor):
                 Path(discarded).unlink(missing_ok=True)
             except OSError:
                 pass
-        if not self._internal_capture:
-            self._record_focus()
         return frame
 
     async def peek_frame(self) -> CaptureFrame | None:
         """A fresh screenshot with no side effects (KAN-207): the focus guard reference is not
         re-recorded, so a focus steal during the model's think is still caught. Errors propagate:
         the loop counts them and fails open."""
-        self._internal_capture = True
-        try:
-            return await self.capture()
-        finally:
-            self._internal_capture = False
+        return await self._capture_frame()
 
     # Windows only: the Linux executor turns this off, and off Windows the window helpers return None.
     _focus_guard_platform = True
@@ -1145,50 +1335,62 @@ class DesktopExecutor(Executor):
         return (None, variance)
 
     async def _exec_click(self, action: AgentAction) -> ExecutedAction:
+        keys, refusal = _held_keys(action)
+        if refusal is not None:
+            return self._fail(action, refusal, FailureCategory.EXECUTION_ERROR)
         gate, variance = await self._click_preamble(action, "click")
         if gate is not None:
             return gate
         try:
-            await asyncio.to_thread(pyautogui.click, action.x, action.y)
+            await asyncio.to_thread(_with_keys_held, keys, pyautogui.click, action.x, action.y)
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
-            return self._ok(action, f"Clicked at ({action.x}, {action.y})", after_path).model_copy(update={"visual_variance": variance})
+            return self._ok(action, f"Clicked at ({action.x}, {action.y}){holding_phrase(keys)}", after_path).model_copy(update={"visual_variance": variance})
         except Exception as exc:
             return self._fail(action, f"Click failed: {exc}", FailureCategory.EXECUTION_ERROR)
 
     async def _exec_double_click(self, action: AgentAction) -> ExecutedAction:
+        keys, refusal = _held_keys(action)
+        if refusal is not None:
+            return self._fail(action, refusal, FailureCategory.EXECUTION_ERROR)
         gate, variance = await self._click_preamble(action, "double_click")
         if gate is not None:
             return gate
         try:
-            await asyncio.to_thread(pyautogui.doubleClick, action.x, action.y)
+            await asyncio.to_thread(_with_keys_held, keys, pyautogui.doubleClick, action.x, action.y)
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
-            return self._ok(action, f"Double-clicked at ({action.x}, {action.y})", after_path).model_copy(update={"visual_variance": variance})
+            return self._ok(action, f"Double-clicked at ({action.x}, {action.y}){holding_phrase(keys)}", after_path).model_copy(update={"visual_variance": variance})
         except Exception as exc:
             return self._fail(action, f"Double-click failed: {exc}", FailureCategory.EXECUTION_ERROR)
 
     async def _exec_triple_click(self, action: AgentAction) -> ExecutedAction:
+        keys, refusal = _held_keys(action)
+        if refusal is not None:
+            return self._fail(action, refusal, FailureCategory.EXECUTION_ERROR)
         gate, variance = await self._click_preamble(action, "triple_click")
         if gate is not None:
             return gate
         try:
-            await asyncio.to_thread(pyautogui.click, action.x, action.y, clicks=3, interval=0.05)
+            await asyncio.to_thread(_with_keys_held, keys, pyautogui.click, action.x, action.y, clicks=3, interval=0.05)
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
-            return self._ok(action, f"Triple-clicked at ({action.x}, {action.y})", after_path).model_copy(update={"visual_variance": variance})
+            return self._ok(action, f"Triple-clicked at ({action.x}, {action.y}){holding_phrase(keys)}", after_path).model_copy(update={"visual_variance": variance})
         except Exception as exc:
             return self._fail(action, f"Triple-click failed: {exc}", FailureCategory.EXECUTION_ERROR)
 
     async def _exec_right_click(self, action: AgentAction) -> ExecutedAction:
+        keys, refusal = _held_keys(action)
+        if refusal is not None:
+            return self._fail(action, refusal, FailureCategory.EXECUTION_ERROR)
         gate, variance = await self._click_preamble(action, "right_click")
         if gate is not None:
             return gate
         try:
-            await asyncio.to_thread(pyautogui.rightClick, action.x, action.y)
+            await asyncio.to_thread(_with_keys_held, keys, pyautogui.rightClick, action.x, action.y)
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
-            return self._ok(action, f"Right-clicked at ({action.x}, {action.y})", after_path).model_copy(update={"visual_variance": variance})
+            return self._ok(action, f"Right-clicked at ({action.x}, {action.y}){holding_phrase(keys)}", after_path).model_copy(update={"visual_variance": variance})
         except Exception as exc:
             return self._fail(action, f"Right-click failed: {exc}", FailureCategory.EXECUTION_ERROR)
 
@@ -1315,12 +1517,11 @@ class DesktopExecutor(Executor):
     async def _exec_hotkey(self, action: AgentAction) -> ExecutedAction:
         if action.key is None:
             return self._fail(action, "hotkey requires key", FailureCategory.EXECUTION_ERROR)
-        normalised = action.key.lower().replace(" ", "")
-        # Block alt+f4 — it can close VS Code, the browser, or any focused app
-        if normalised in ("alt+f4", "alt+fn+f4"):
+        blocked = _blocked_chord(action.key)
+        if blocked is not None:
             return self._fail(
                 action,
-                "alt+f4 is blocked for safety — use the stop action instead of closing windows",
+                f"{blocked} is blocked for safety — use the stop action instead of closing windows",
                 FailureCategory.EXECUTION_ERROR,
             )
         keys = [_normalize_key_pyautogui(k.strip()) for k in action.key.split("+")]
@@ -1482,32 +1683,24 @@ class DesktopExecutor(Executor):
         # KAN-174: the drag's start point is pressed like a click, so it gets the
         # clicks' bounds + visual-servo gate. The drop point is not gated: dropping
         # onto empty space (a blank folder, an empty canvas area) is a normal drag.
+        # KAN-292: a non-modifier is refused before anything moves; the servo runs before any key goes down.
+        keys, refusal = _held_keys(action)
+        if refusal is not None:
+            return self._fail(action, refusal, FailureCategory.EXECUTION_ERROR)
         gate, variance = await self._click_preamble(action, "drag")
         if gate is not None:
             return gate
         try:
-            # Use explicit mouseDown/moveTo/mouseUp for reliable drags on Windows.
-            # pyautogui.dragTo can fail when DPI scaling or focus issues occur.
-            await asyncio.to_thread(pyautogui.moveTo, action.x, action.y)
-            await asyncio.sleep(0.15)
-            await asyncio.to_thread(pyautogui.mouseDown)
-            await asyncio.sleep(0.1)
-            await asyncio.to_thread(pyautogui.moveTo, action.x_end, action.y_end, duration=0.6)
-            await asyncio.sleep(0.1)
-            await asyncio.to_thread(pyautogui.mouseUp)
-            await asyncio.sleep(0.3)
+            # One worker call: keys down, drag, keys up. A run stopped mid-drag cancels only the
+            # await, never the worker thread, so its own finally still releases every key.
+            await asyncio.to_thread(_with_keys_held, keys, _drag_gesture, action.x, action.y, action.x_end, action.y_end)
             after_path = await self._capture_after()
             return self._ok(
                 action,
-                f"Dragged from ({action.x}, {action.y}) to ({action.x_end}, {action.y_end})",
+                f"Dragged from ({action.x}, {action.y}) to ({action.x_end}, {action.y_end}){holding_phrase(keys)}",
                 after_path,
             ).model_copy(update={"visual_variance": variance})
         except Exception as exc:
-            # Ensure mouse is released on failure
-            try:
-                await asyncio.to_thread(pyautogui.mouseUp)
-            except Exception:
-                pass
             return self._fail(action, f"Drag failed: {exc}", FailureCategory.EXECUTION_ERROR)
 
     async def _exec_scroll(self, action: AgentAction) -> ExecutedAction:
@@ -1515,18 +1708,21 @@ class DesktopExecutor(Executor):
             return self._fail(action, "scroll requires scroll_amount", FailureCategory.EXECUTION_ERROR)
         if action.x is None or action.y is None:
             return self._fail(action, "scroll requires x, y coordinates", FailureCategory.EXECUTION_TARGET_NOT_FOUND)
+        keys, refusal = _held_keys(action)
+        if refusal is not None:
+            return self._fail(action, refusal, FailureCategory.EXECUTION_ERROR)
         try:
             if action.horizontal:
-                await asyncio.to_thread(_hscroll, action.scroll_amount, action.x, action.y)
+                await asyncio.to_thread(_with_keys_held, keys, _hscroll, action.scroll_amount, action.x, action.y)
                 direction = "right" if action.scroll_amount > 0 else "left"
             else:
-                await asyncio.to_thread(_vscroll, action.scroll_amount, action.x, action.y)
+                await asyncio.to_thread(_with_keys_held, keys, _vscroll, action.scroll_amount, action.x, action.y)
                 direction = "up" if action.scroll_amount > 0 else "down"
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
             return self._ok(
                 action,
-                f"Scrolled {direction} by {abs(action.scroll_amount)} at ({action.x}, {action.y})",
+                f"Scrolled {direction} by {abs(action.scroll_amount)} at ({action.x}, {action.y}){holding_phrase(keys)}",
                 after_path,
             )
         except Exception as exc:
@@ -1535,6 +1731,9 @@ class DesktopExecutor(Executor):
     async def _exec_hover(self, action: AgentAction) -> ExecutedAction:
         if action.x is None or action.y is None:
             return self._fail(action, "hover requires x, y coordinates", FailureCategory.EXECUTION_TARGET_NOT_FOUND)
+        _, refusal = _held_keys(action)
+        if refusal is not None:
+            return self._fail(action, refusal, FailureCategory.EXECUTION_ERROR)
         try:
             await asyncio.to_thread(pyautogui.moveTo, action.x, action.y)
             await asyncio.sleep(0.15)
@@ -1640,11 +1839,7 @@ class DesktopExecutor(Executor):
     # ── helpers ──────────────────────────────────────────────────
 
     async def _capture_after(self) -> str:
-        self._internal_capture = True
-        try:
-            frame = await self.capture()
-        finally:
-            self._internal_capture = False
+        frame = await self._capture_frame()
         return frame.artifact_path
 
     def _ok(self, action: AgentAction, detail: str, after_path: str | None) -> ExecutedAction:

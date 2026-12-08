@@ -1,5 +1,8 @@
 # PR gate (KAN-216, KAN-227): label every PR low-risk, risky or needs-vickey, and merge the low-risk and risky ones that are
 # fully reviewed (risky also needs a Fable 5.2 top-review marker). A needs-vickey PR is never merged here: Vickey merges it.
+# A PR whose only gap is the "Real check:" line with a link (KAN-298) is not merged: the sweep leaves one note per head.
+# The link must be a successful workflow run or job of the head (a comment counts only when it embeds one); a branch
+# that conflicts with main is not merged. If that proof or the mergeable state cannot be read, the sweep does not merge.
 #
 # All decisions live in scripts/pr_gate.py (offline tested). The merge step only runs when the repo
 # variable OPERON_AUTO_MERGE is "on". Unset (the default) is trial mode: label, plus one "would merge"
@@ -8,14 +11,25 @@
 # or files). The label is advisory: on pull_request this workflow file comes from the PR itself, so a PR that edits it
 # can change what its own label job does. What enforces is the sweep on main: it reclassifies every PR with main's
 # script from the PR's files and refuses needs-vickey, whatever the labels or notes say.
+#
+# KAN-283: GitHub throttles scheduled runs (the */30 sweep ran 7 times in 2 days), so the sweep now starts from events: a
+# finished CI, Security or Red test run on a PR, and a verifier or top-review PASS marker comment. The timer is a backup.
+# After a merge the start-main-ci job starts ci.yml on main (a merge made with GITHUB_TOKEN starts no push CI).
 name: PR gate
 
 on:
   pull_request:
     branches: ["main", "master"]
     types: [opened, synchronize, reopened, ready_for_review]
+  # Safe: the sweep uses no data from these two events (it only reads PRs through the API with main's script), and
+  # workflow_run and issue_comment always run main's copy of this file.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: ["Check code (tests, lint, types)", "Security", "Red test"]
+    types: [completed]
+  issue_comment: # zizmor: ignore[dangerous-triggers]
+    types: [created]
   schedule:
-    - cron: "*/30 * * * *" # sweep: merge (or note) PRs that became ready
+    - cron: "*/30 * * * *" # sweep, now a backup for the event starts above (KAN-283): merge (or note) PRs that became ready
     - cron: "17 6 * * *" # once a day: report what the gate did
   workflow_dispatch:
 
@@ -50,7 +64,7 @@ jobs:
           set -euo pipefail
           gh label create low-risk --repo "$REPO" --color 0E8A16 --description "Auto-merge candidate (KAN-216)" --force
           gh label create risky --repo "$REPO" --color D93F0B --description "Merges after a Fable 5.2 review (KAN-227)" --force
-          gh label create needs-vickey --repo "$REPO" --color B60205 --description "Changes paid-run workflows, the merge check, cost files or workflow secrets: Vickey merges (KAN-227)" --force
+          gh label create needs-vickey --repo "$REPO" --color B60205 --description "Paid-run workflows, merge check, cost files, workflow secrets, cloud infra: Vickey merges (KAN-227)" --force
           gh api --paginate "repos/$REPO/pulls/$PR/files" | jq -s 'add // []' > "$RUNNER_TEMP/files.json"
           # The base script may predate --repo/--ref (it then cannot read agent files, which only matters after merge).
           extra=()
@@ -70,7 +84,14 @@ jobs:
 
   sweep:
     name: Sweep and merge
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '*/30 * * * *'))
+    # workflow_run: only a PR's CI finishing (main's own CI finishing must not start a sweep: it would loop with the
+    # ci.yml start below). issue_comment: only a verifier or top-review PASS marker from a trusted commenter on a PR.
+    if: >-
+      github.ref == 'refs/heads/main' && (
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'schedule' && github.event.schedule == '*/30 * * * *') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) && (contains(github.event.comment.body, 'operon-verifier: PASS') || contains(github.event.comment.body, 'operon-top-review: PASS'))))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -79,6 +100,9 @@ jobs:
       checks: read
       statuses: read
       issues: read # the pause check (KAN-229)
+      actions: read # the workflow run behind the Real check link; write stays on start-main-ci
+    outputs:
+      merged: ${{ steps.check.outputs.merged }} # 1 when this sweep merged a PR; start-main-ci reads it (KAN-283)
     concurrency:
       group: pr-gate-sweep
       cancel-in-progress: false
@@ -91,8 +115,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Check every open low-risk or risky PR
+        id: check
         run: |
           set -euo pipefail
+          # Report whether a PR was merged on every exit, early pause exits and errors after a merge included.
+          merged=0
+          trap 'echo "merged=$merged" >> "$GITHUB_OUTPUT"' EXIT
           work="$RUNNER_TEMP/gate"
           mkdir -p "$work"
           # KAN-229: an open issue labelled auto-work-paused stops all merging and would-merge notes. Fail closed:
@@ -133,10 +161,35 @@ jobs:
               echo "::warning::PR $n: an API read failed, skipped"
               continue
             fi
+            # The Real check link is a claim. Fetch the run or job it names (digit ids only, inside the script).
+            # A failed fetch still reaches merge-ready, which fail-closes instead of skipping the PR in silence.
+            if ! python3 scripts/pr_gate.py fetch-proof --pr "$d/pr.json" --comments "$d/comments.json" --out "$d/proof.json"; then
+              echo "::warning::PR $n: the real-check proof could not be fetched"
+              echo '{"runs":{},"comments":{},"unreadable":{"fetch":"failed"}}' > "$d/proof.json"
+            fi
+            # GitHub often leaves mergeable_state unknown on the first read. One re-read, then the script fail-closes.
+            ms=$(jq -r 'if .mergeable_state == null then "unknown" else .mergeable_state end' "$d/pr.json" 2>/dev/null || echo unknown)
+            if [ "$ms" = unknown ]; then
+              gh api "repos/$REPO/pulls/$n" > "$d/pr.json.tmp" && mv "$d/pr.json.tmp" "$d/pr.json" || echo "::warning::PR $n: mergeable state was not re-read"
+            fi
             verdict=$(python3 scripts/pr_gate.py merge-ready --pr "$d/pr.json" --files "$d/files.json" \
               --checks "$d/checks.json" --status "$d/status.json" --comments "$d/comments.json" \
+              --proof "$d/proof.json" \
               --ignore-check "Label PR" --ignore-check "Sweep and merge" 2>"$d/why.txt") || verdict=error
             cat "$d/why.txt"
+            if [ "$verdict" = no-real-check ]; then
+              # KAN-298: never merge, never label; one note per head commit, then on to the next PR.
+              if [ "$(pause_state)" != running ]; then
+                echo "Auto-work is paused: merging nothing and posting no notes."
+                exit 0
+              fi
+              if ! jq -e --arg m "operon-gate-real-check: $sha" \
+                'any(.[]; .user.login == "github-actions[bot]" and ((.body // "") | contains($m)))' "$d/comments.json" > /dev/null; then
+                printf '<!-- operon-gate-real-check: %s -->\nNot merged yet: no "Real check:" line with a link to a real %s run of this head commit (a real end-to-end test run, a GitHub dry run, or a replay of real data) was found before the first code block, quote or HTML in the description. Put it on its own top-level line near the top. The next sweep can merge it (KAN-298).\n' "$sha" "\$0" > "$d/real-check.md"
+                gh pr comment "$n" --repo "$REPO" --body-file "$d/real-check.md" || echo "::warning::PR $n: the real-check note failed"
+              fi
+              continue
+            fi
             [ "$verdict" = ready ] || continue
             if [ "$(pause_state)" != running ]; then
               echo "Auto-work is paused: merging nothing and posting no notes."
@@ -144,6 +197,7 @@ jobs:
             fi
             if [ "$AUTO_MERGE" = on ]; then
               if gh pr merge "$n" --repo "$REPO" --squash --match-head-commit "$sha"; then
+                merged=1
                 gh pr edit "$n" --repo "$REPO" --add-label auto-merged || echo "::warning::PR $n: merged, but adding the auto-merged label failed"
               else
                 echo "::warning::PR $n: merge refused (head moved or branch rules); next sweep retries"
@@ -156,10 +210,26 @@ jobs:
             fi
           done < "$work/prs"
 
+  start-main-ci:
+    name: Start tests on main
+    # Gate merges use GITHUB_TOKEN, which starts no push CI, but GITHUB_TOKEN may start workflow_dispatch (KAN-283).
+    # Its own job so the sweep never holds actions: write.
+    needs: sweep
+    if: always() && needs.sweep.outputs.merged == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - run: gh workflow run ci.yml --repo "$REPO" --ref main
+
   daily:
     name: Daily note
     # KAN-223: once a day on the schedule only (hand-started sweeps report nothing), and no Slack post:
-    # what merged reaches Vickey in the Monday summary.
+    # what merged reaches Vickey in the weekly summary.
     if: github.event_name == 'schedule' && github.event.schedule == '17 6 * * *'
     runs-on: ubuntu-latest
     timeout-minutes: 5

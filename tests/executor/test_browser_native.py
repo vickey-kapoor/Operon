@@ -892,6 +892,112 @@ async def test_a_right_click_that_shows_nothing_says_the_native_menu_is_invisibl
     assert "not visible in screenshots" in result.detail
 
 
+# ── keys held during a click, scroll or drag (KAN-292) ────────────────
+
+
+def _recording_page(order: list[tuple], *, click_error: Exception | None = None):
+    def record(name: str, error: Exception | None = None):
+        async def call(*args, **kwargs):
+            order.append((name, *args))
+            if error is not None:
+                raise error
+        return AsyncMock(side_effect=call)
+
+    mouse = SimpleNamespace(click=record("click", click_error), move=record("move"), wheel=record("wheel"))
+    keyboard = SimpleNamespace(down=record("down"), up=record("up"), press=record("press"))
+    return SimpleNamespace(mouse=mouse, keyboard=keyboard, wait_for_load_state=AsyncMock())
+
+
+def _held_key_executor(tmp_path: Path, page) -> NativeBrowserExecutor:
+    executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True)
+    executor._current_page = AsyncMock(return_value=page)
+    executor._capture_after = AsyncMock(return_value=str(tmp_path / "after.png"))
+    return executor
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action_type", [ActionType.CLICK, ActionType.DOUBLE_CLICK, ActionType.TRIPLE_CLICK])
+async def test_a_click_holds_its_keys_and_releases_them_in_reverse(tmp_path: Path, action_type: ActionType) -> None:
+    order: list[tuple] = []
+    executor = _held_key_executor(tmp_path, _recording_page(order))
+
+    result = await executor.execute(AgentAction(action_type=action_type, x=10, y=20, modifiers=["Control", "Shift"]))
+
+    assert result.success is True
+    assert [entry[:2] for entry in order] == [("down", "Control"), ("down", "Shift"), ("click", 10), ("up", "Shift"), ("up", "Control")]
+
+
+@pytest.mark.asyncio
+async def test_held_keys_are_released_when_the_click_raises(tmp_path: Path) -> None:
+    order: list[tuple] = []
+    executor = _held_key_executor(tmp_path, _recording_page(order, click_error=RuntimeError("page closed")))
+
+    result = await executor.execute(AgentAction(action_type=ActionType.CLICK, x=10, y=20, modifiers=["Shift"]))
+
+    assert result.success is False
+    assert [entry[0] for entry in order] == ["down", "click", "up"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action_type", [ActionType.CLICK, ActionType.RIGHT_CLICK, ActionType.SCROLL])
+async def test_a_held_key_that_is_not_a_modifier_is_refused_before_anything_is_pressed(
+    tmp_path: Path, action_type: ActionType
+) -> None:
+    order: list[tuple] = []
+    page = _recording_page(order)
+    page.screenshot = AsyncMock(return_value=_png())
+    executor = _held_key_executor(tmp_path, page)
+
+    result = await executor.execute(
+        AgentAction(
+            action_type=action_type, x=10, y=20, modifiers=["Alt", "F4"],
+            **({"scroll_amount": -300} if action_type is ActionType.SCROLL else {}),
+        )
+    )
+
+    assert result.success is False
+    assert "only shift, ctrl, alt or the Windows/command key can be held" in result.detail
+    assert not [e for e in order if e[0] in ("down", "up", "click", "wheel")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["Shift", "Control", "Alt", "Meta", "win"])
+async def test_every_real_modifier_can_still_be_held(tmp_path: Path, name: str) -> None:
+    order: list[tuple] = []
+    executor = _held_key_executor(tmp_path, _recording_page(order))
+
+    result = await executor.execute(AgentAction(action_type=ActionType.CLICK, x=10, y=20, modifiers=[name]))
+
+    assert result.success is True
+    assert [e[0] for e in order] == ["down", "click", "up"]
+
+
+@pytest.mark.asyncio
+async def test_a_right_click_holds_its_keys(tmp_path: Path) -> None:
+    order: list[tuple] = []
+    page = _recording_page(order)
+    page.screenshot = AsyncMock(side_effect=[_png(), _png(draw_menu=True)])
+    executor = _held_key_executor(tmp_path, page)
+
+    result = await executor.execute(AgentAction(action_type=ActionType.RIGHT_CLICK, x=120, y=45, modifiers=["Alt"]))
+
+    assert result.success is True
+    assert [entry[0] for entry in order] == ["move", "down", "click", "up"]
+
+
+@pytest.mark.asyncio
+async def test_a_scroll_holds_its_keys_around_the_wheel(tmp_path: Path) -> None:
+    order: list[tuple] = []
+    executor = _held_key_executor(tmp_path, _recording_page(order))
+
+    result = await executor.execute(
+        AgentAction(action_type=ActionType.SCROLL, x=10, y=20, scroll_amount=-300, modifiers=["Control"])
+    )
+
+    assert result.success is True
+    assert order == [("move", 10, 20), ("down", "Control"), ("wheel", 0, 300), ("up", "Control")]
+
+
 @pytest.mark.asyncio
 async def test_a_failed_batch_names_the_action_it_stopped_on(tmp_path: Path) -> None:
     executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True)
@@ -964,3 +1070,100 @@ async def test_settle_grab_reads_the_open_page(tmp_path) -> None:
     signature = await executor._grab_signature()
 
     assert signature is not None and len(signature) == SIGNATURE_SIZE[0] * SIGNATURE_SIZE[1]
+
+
+@pytest.mark.asyncio
+async def test_a_drag_holds_its_keys_around_the_press_and_release(tmp_path: Path) -> None:
+    order: list[tuple] = []
+    page = _recording_page(order)
+    page.mouse.down = AsyncMock(side_effect=lambda: order.append(("mousedown",)))
+    page.mouse.up = AsyncMock(side_effect=lambda: order.append(("mouseup",)))
+    executor = _held_key_executor(tmp_path, page)
+
+    result = await executor.execute(
+        AgentAction(action_type=ActionType.DRAG, x=1, y=2, x_end=30, y_end=40, modifiers=["Shift"])
+    )
+
+    assert result.success is True
+    assert order == [
+        ("move", 1, 2), ("down", "Shift"), ("mousedown",), ("move", 30, 40), ("mouseup",), ("up", "Shift"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_hover_with_held_keys_is_refused_before_anything_moves(tmp_path: Path) -> None:
+    order: list[tuple] = []
+    executor = _held_key_executor(tmp_path, _recording_page(order))
+
+    result = await executor.execute(AgentAction(action_type=ActionType.HOVER, x=10, y=20, modifiers=["Alt"]))
+
+    assert result.success is False
+    assert "keys cannot be held during a hover" in result.detail
+    assert order == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action_type", [ActionType.CLICK, ActionType.SCROLL, ActionType.DRAG])
+async def test_a_held_key_success_detail_names_the_keys(tmp_path: Path, action_type: ActionType) -> None:
+    page = _recording_page([])
+    page.mouse.down = AsyncMock()
+    page.mouse.up = AsyncMock()
+    executor = _held_key_executor(tmp_path, page)
+    extra = {
+        ActionType.SCROLL: {"scroll_amount": -300},
+        ActionType.DRAG: {"x_end": 5, "y_end": 6},
+    }.get(action_type, {})
+
+    result = await executor.execute(
+        AgentAction(action_type=action_type, x=10, y=20, modifiers=["Control", "Shift"], **extra)
+    )
+
+    assert result.success is True
+    assert result.detail == f"Executed {action_type.value} holding ctrl+shift"
+
+
+@pytest.mark.asyncio
+async def test_a_held_key_right_click_detail_names_the_keys(tmp_path: Path) -> None:
+    page = _recording_page([])
+    page.screenshot = AsyncMock(side_effect=[_png(), _png(draw_menu=True)])
+    executor = _held_key_executor(tmp_path, page)
+
+    result = await executor.execute(
+        AgentAction(action_type=ActionType.RIGHT_CLICK, x=120, y=45, modifiers=["Control", "Shift"])
+    )
+
+    assert result.success is True
+    assert result.detail == "Executed right_click holding ctrl+shift"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chord", ["ctrl-l", "ctrl l", "alt-l", "shift-r", "win-r", "win r"])
+async def test_a_chord_shaped_held_key_is_refused_not_read_as_a_bare_modifier(tmp_path: Path, chord: str) -> None:
+    order: list[tuple] = []
+    executor = _held_key_executor(tmp_path, _recording_page(order))
+
+    result = await executor.execute(AgentAction(action_type=ActionType.CLICK, x=10, y=20, modifiers=[chord]))
+
+    assert result.success is False
+    assert f"got {chord!r}" in result.detail
+    assert order == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action_type", "extra", "word"),
+    [(ActionType.DRAG, {"x_end": 5, "y_end": 6}, "a drag")],
+)
+async def test_a_drag_refuses_a_non_modifier_before_anything_moves(
+    tmp_path: Path, action_type: ActionType, extra: dict, word: str
+) -> None:
+    order: list[tuple] = []
+    page = _recording_page(order)
+    page.mouse.down = AsyncMock(side_effect=lambda: order.append(("mousedown",)))
+    executor = _held_key_executor(tmp_path, page)
+
+    result = await executor.execute(AgentAction(action_type=action_type, x=1, y=2, modifiers=["Alt", "F4"], **extra))
+
+    assert result.success is False
+    assert f"can be held during {word}; got 'f4'" in result.detail
+    assert order == []

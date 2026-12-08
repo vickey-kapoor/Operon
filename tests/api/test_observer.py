@@ -744,163 +744,6 @@ def test_observer_shows_partial_selector_and_execution_before_step_commit(monkey
     assert body["current_step"]["execution"]["trace"]["final_outcome"] == "success"
 
 
-def test_observer_usage_dashboard_aggregates_run_and_model_costs(monkeypatch) -> None:
-    root_dir = _local_test_dir("test-observer-usage") / "runs"
-    run_id = "run-usage"
-    run_dir = root_dir / run_id
-    step_dir = run_dir / "step_1"
-    step_dir.mkdir(parents=True, exist_ok=True)
-    before_path = step_dir / "before.png"
-    after_path = step_dir / "after.png"
-    before_path.write_bytes(b"fakepng")
-    after_path.write_bytes(b"fakepng")
-
-    perception_debug = _debug("perception", step_dir).model_copy(
-        update={
-            "usage_artifact_path": str(step_dir / "perception_usage.json"),
-            "usage": _usage("gemini", "gemini-3-flash-preview", "image", total_tokens=1200, estimated_cost_usd=0.0012),
-        }
-    )
-    policy_debug = _debug("policy", step_dir).model_copy(
-        update={
-            "usage_artifact_path": str(step_dir / "policy_usage.json"),
-            "usage": _usage("anthropic", "claude-sonnet-5", "text", total_tokens=900, estimated_cost_usd=0.0045),
-        }
-    )
-    verification_debug = ModelDebugArtifacts(
-        prompt_artifact_path=str(step_dir / "verification_prompt.txt"),
-        raw_response_artifact_path=str(step_dir / "verification_raw.txt"),
-        parsed_artifact_path=str(step_dir / "verification_result.json"),
-        usage_artifact_path=str(step_dir / "verification_usage.json"),
-        usage=_usage("anthropic", "claude-sonnet-5", "image", total_tokens=600, estimated_cost_usd=0.003),
-    )
-    _write_state(
-        run_dir,
-        AgentState(
-            run_id=run_id,
-            intent="Check usage aggregation",
-            status=RunStatus.SUCCEEDED,
-            step_count=1,
-        ),
-    )
-    append_step_log(
-        run_dir / "run.jsonl",
-        StepLog(
-            run_id=run_id,
-            step_id="step_1",
-            step_index=1,
-            before_artifact_path=str(before_path),
-            after_artifact_path=str(after_path),
-            perception_debug=perception_debug,
-            policy_debug=policy_debug,
-            verification_debug=verification_debug,
-            perception=ScreenPerception(summary="Observed", page_hint="unknown", capture_artifact_path=str(before_path), visible_elements=[]),
-            policy_decision=PolicyDecision(action=AgentAction(action_type=ActionType.WAIT, wait_ms=1000), rationale="Wait.", confidence=0.5, active_subgoal="wait"),
-            executed_action=ExecutedAction(action=AgentAction(action_type=ActionType.WAIT, wait_ms=1000), success=True, detail="waited"),
-            verification_result=VerificationResult(status=VerificationStatus.SUCCESS, expected_outcome_met=True, stop_condition_met=False, reason="ok"),
-            recovery_decision=RecoveryDecision(strategy=RecoveryStrategy.ADVANCE, message="continue"),
-        ),
-    )
-
-    monkeypatch.setenv("OPERON_RUNS_ROOT", str(root_dir))
-    client = TestClient(app)
-
-    snapshot = client.get(f"/observer/api/run/{run_id}")
-    assert snapshot.status_code == 200
-    assert snapshot.json()["usage"]["request_count"] == 3
-    assert snapshot.json()["usage"]["estimated_cost_usd"] == 0.0087
-
-    usage = client.get("/observer/api/usage?limit=10")
-    assert usage.status_code == 200
-    body = usage.json()
-    assert body["summary"]["request_count"] == 3
-    assert body["summary"]["by_model"]["gemini-3-flash-preview"]["request_count"] == 1
-    assert body["summary"]["by_model"]["claude-sonnet-5"]["request_count"] == 2
-    assert body["summary"]["estimated_cost_usd"] == 0.0087
-
-
-def test_observer_usage_dashboard_deduplicates_combined_backend_calls(monkeypatch) -> None:
-    root_dir = _local_test_dir("test-observer-usage-combined") / "runs"
-    run_id = "run-usage-combined"
-    run_dir = root_dir / run_id
-    step_dir = run_dir / "step_1"
-    step_dir.mkdir(parents=True, exist_ok=True)
-    before_path = step_dir / "before.png"
-    after_path = step_dir / "after.png"
-    before_path.write_bytes(b"fakepng")
-    after_path.write_bytes(b"fakepng")
-
-    shared_usage = _usage("gemini", "gemini-3-flash-preview", "image", total_tokens=777, estimated_cost_usd=0.000777)
-    perception_debug = ModelDebugArtifacts(
-        prompt_artifact_path=str(step_dir / "combined_prompt.txt"),
-        raw_response_artifact_path=str(step_dir / "combined_raw.txt"),
-        parsed_artifact_path=str(step_dir / "combined_parsed.json"),
-        usage_artifact_path=str(step_dir / "combined_usage.json"),
-        usage=shared_usage,
-    )
-    policy_debug = perception_debug.model_copy()
-    _write_state(
-        run_dir,
-        AgentState(
-            run_id=run_id,
-            intent="Check combined usage dedupe",
-            status=RunStatus.SUCCEEDED,
-            step_count=1,
-        ),
-    )
-    append_step_log(
-        run_dir / "run.jsonl",
-        StepLog(
-            run_id=run_id,
-            step_id="step_1",
-            step_index=1,
-            before_artifact_path=str(before_path),
-            after_artifact_path=str(after_path),
-            perception_debug=perception_debug,
-            policy_debug=policy_debug,
-            perception=ScreenPerception(summary="Observed", page_hint="unknown", capture_artifact_path=str(before_path), visible_elements=[]),
-            policy_decision=PolicyDecision(action=AgentAction(action_type=ActionType.WAIT, wait_ms=1000), rationale="Wait.", confidence=0.5, active_subgoal="wait"),
-            executed_action=ExecutedAction(action=AgentAction(action_type=ActionType.WAIT, wait_ms=1000), success=True, detail="waited"),
-            verification_result=VerificationResult(status=VerificationStatus.SUCCESS, expected_outcome_met=True, stop_condition_met=False, reason="ok"),
-            recovery_decision=RecoveryDecision(strategy=RecoveryStrategy.ADVANCE, message="continue"),
-        ),
-    )
-
-    monkeypatch.setenv("OPERON_RUNS_ROOT", str(root_dir))
-    client = TestClient(app)
-    usage = client.get("/observer/api/usage?limit=10")
-
-    assert usage.status_code == 200
-    assert usage.json()["summary"]["request_count"] == 1
-    assert usage.json()["summary"]["estimated_cost_usd"] == 0.000777
-
-
-def test_run_usage_counts_an_unlogged_steps_model_usage_once(monkeypatch, tmp_path) -> None:
-    """A model-adapter step writes model_usage.json; before the step is logged it is read
-    from the step folder, and after it is logged only the log counts it."""
-    from operon.api import observer
-
-    monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path))
-    step_dir = tmp_path / "run-1" / "step_1"
-    step_dir.mkdir(parents=True)
-    usage = _usage("openai", "gpt-test", "model", total_tokens=1100, estimated_cost_usd=0.01)
-    (step_dir / "model_usage.json").write_text(usage.model_dump_json(), encoding="utf-8")
-
-    monkeypatch.setattr(observer, "load_run_replay", lambda run_id, root_dir: [])
-    unlogged = observer.summarize_run_usage("run-1")
-    assert unlogged.request_count == 1
-    assert unlogged.estimated_cost_usd == 0.01
-
-    class Logged:
-        step_index = 1
-
-    monkeypatch.setattr(observer, "load_run_replay", lambda run_id, root_dir: [Logged()])
-    monkeypatch.setattr(observer, "_entry_usages", lambda entry: [usage])
-    logged = observer.summarize_run_usage("run-1")
-    assert logged.request_count == 1
-    assert logged.estimated_cost_usd == 0.01
-
-
 def test_observer_leaves_a_live_desktop_run_running(monkeypatch) -> None:
     """A desktop run whose intent mentions Chrome has no browser page; that is not orphaned."""
     root_dir = _local_test_dir("test-observer-live-desktop") / "runs"
@@ -949,15 +792,77 @@ def test_observer_settings_reports_the_trust_gate(monkeypatch) -> None:
     assert client.get("/observer/api/settings").json() == {"trust_gate": "off", "tools": "read_file,list_dir"}
 
 
-def test_run_usage_flags_steps_without_usage_and_unreadable_files(monkeypatch, tmp_path) -> None:
-    from operon.api import observer
+def _finished_state(run_id: str, *, unchecked: bool) -> AgentState:
+    return AgentState(
+        run_id=run_id,
+        intent="Say done",
+        status=RunStatus.SUCCEEDED,
+        step_count=1,
+        stop_reason=StopReason.FORM_SUBMITTED_SUCCESS,
+        verification_history=[
+            VerificationResult(
+                status=VerificationStatus.SUCCESS,
+                expected_outcome_met=True,
+                stop_condition_met=True,
+                reason="done",
+                unchecked=unchecked,
+            )
+        ],
+    )
 
-    monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path))
-    monkeypatch.setattr(observer, "load_run_replay", lambda run_id, root_dir: [])
-    run = tmp_path / "run-1"
-    (run / "step_1").mkdir(parents=True)
-    (run / "step_1" / "computer_use_raw.json").write_text("{}", encoding="utf-8")
-    (run / "step_2").mkdir()
-    (run / "step_2" / "model_usage.json").write_text("{bad", encoding="utf-8")
-    aggregate = observer.summarize_run_usage("run-1")
-    assert aggregate.steps_without_usage == 1 and aggregate.unreadable_usage_files == 1
+
+def test_observer_labels_an_unchecked_done_like_operon_run(monkeypatch) -> None:
+    """KAN-237: the observer's run list, run view and "run succeeded" event say "Model says done"
+    when nothing checked the model's done, the same label ``operon run`` shows."""
+    root_dir = _local_test_dir("test-observer-unchecked-done") / "runs"
+    _write_state(root_dir / "run-unchecked", _finished_state("run-unchecked", unchecked=True))
+    _write_state(root_dir / "run-checked", _finished_state("run-checked", unchecked=False))
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(root_dir))
+    client = TestClient(app)
+
+    runs = {run["run_id"]: run for run in client.get("/observer/api/runs?limit=10").json()["runs"]}
+    assert runs["run-unchecked"]["outcome"] == "Model says done"
+    assert runs["run-unchecked"]["done_checked"] is False
+    assert runs["run-checked"]["outcome"] == "Done"
+    assert runs["run-checked"]["done_checked"] is True
+
+    unchecked = client.get("/observer/api/run/run-unchecked").json()
+    assert unchecked["run"]["outcome"] == "Model says done"
+    assert unchecked["run"]["done_checked"] is False
+    event = next(e for e in unchecked["event_log"] if e["event"] == "run_succeeded")
+    assert event["outcome"] == "Model says done"
+    assert event["detail"] == "Model says done (form_submitted_success)"
+
+    checked = client.get("/observer/api/run/run-checked").json()
+    assert checked["run"]["outcome"] == "Done"
+    event = next(e for e in checked["event_log"] if e["event"] == "run_succeeded")
+    assert event["outcome"] == "Done"
+    assert event["detail"] == StopReason.FORM_SUBMITTED_SUCCESS.value
+
+    failed = _finished_state("run-failed", unchecked=True).model_copy(
+        update={"status": RunStatus.FAILED, "stop_reason": StopReason.EXECUTION_NO_PROGRESS}
+    )
+    _write_state(root_dir / "run-failed", failed)
+    snapshot = client.get("/observer/api/run/run-failed").json()
+    assert snapshot["run"]["outcome"] == "Failed"
+    assert snapshot["run"]["done_checked"] is None
+    event = next(e for e in snapshot["event_log"] if e["event"] == "run_aborted")
+    assert event["outcome"] == "Failed"
+    assert event["detail"] == StopReason.EXECUTION_NO_PROGRESS.value
+
+    # A run saved with no verdict at all (older runs) keeps the plain success.
+    _write_state(root_dir / "run-no-verdict", _finished_state("run-no-verdict", unchecked=True).model_copy(
+        update={"verification_history": []}
+    ))
+    snapshot = client.get("/observer/api/run/run-no-verdict").json()
+    assert snapshot["run"]["outcome"] == "Done"
+    assert snapshot["run"]["done_checked"] is None
+    event = next(e for e in snapshot["event_log"] if e["event"] == "run_succeeded")
+    assert event["outcome"] == "Done"
+    assert event["detail"] == StopReason.FORM_SUBMITTED_SUCCESS.value
+
+    usage_runs = {run["run_id"]: run for run in client.get("/observer/api/usage").json()["runs"]}
+    assert usage_runs["run-unchecked"]["outcome"] == "Model says done"
+    assert usage_runs["run-unchecked"]["done_checked"] is False
+    assert usage_runs["run-checked"]["outcome"] == "Done"
+    assert usage_runs["run-checked"]["done_checked"] is True

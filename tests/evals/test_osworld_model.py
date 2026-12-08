@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -61,6 +62,10 @@ def test_main_passes_the_model_and_records_it(tmp_path, monkeypatch) -> None:
     assert seen["env"]["OPERON_MODEL_PROFILE"] == "claude-sonnet-5-5"
     report = json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
     assert report["model"] == "claude-sonnet-5-5" and report["label"] == "Claude Sonnet 5.5 · OSWorld"
+    # KAN-287: the dashboard keys the run on this stamp (live_bench format).
+    assert re.fullmatch(r"\d{8}T\d{6}Z", report["started_at"])
+    assert (report["tasks_planned"], report["complete"], report["budget_stop"]) == (1, True, None)
+    assert report["summary"]["mean_seconds"] == report["results"][0]["seconds"]
 
 
 def test_main_refuses_an_unknown_model(tmp_path, capsys) -> None:
@@ -113,3 +118,50 @@ def test_a_task_result_carries_the_runs_done_check_counts(tmp_path) -> None:
     (run_dir / "state.json").write_text(json.dumps({"done_checks": {"checked": 2, "rejected": 1, "accepted": 1}}), "utf-8")
     assert osworld.run_done_checks("r1", tmp_path) == {"checked": 2, "rejected": 1, "accepted": 1}
     assert osworld.run_done_checks("missing", tmp_path) == {} and osworld.run_done_checks(None, tmp_path) == {}
+
+
+def test_a_cost_cap_stop_is_recorded_as_budget_stop(tmp_path, monkeypatch) -> None:
+    class FakeEnv:
+        vm_ip, server_port = "1.2.3.4", 5000
+
+        def reset(self, task_config): ...
+
+        def evaluate(self):
+            return 1.0
+
+    tasks = [{"domain": "chrome", "id": f"id{i}", "instruction": "x"} for i in range(3)]
+    monkeypatch.setattr(osworld, "load_subset", lambda *a: tasks)
+    monkeypatch.setattr(osworld, "task_config", lambda repo, t: {})
+    monkeypatch.setattr(osworld, "wait_for_desktop", lambda url: True)
+    monkeypatch.setattr(osworld.time, "sleep", lambda s: None)
+    monkeypatch.setattr(osworld, "run_cost", lambda *a: 2.0)
+
+    class Done:
+        returncode, stdout, stderr = 0, "", ""
+
+    osworld.main(["--osworld-repo", str(tmp_path), "--max-cost-usd", "3", "--out", str(tmp_path / "out")],
+                 env_factory=lambda repo: FakeEnv(), run=lambda *a, **k: Done())
+    report = json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
+    assert report["tasks_planned"] == 3 and len(report["results"]) == 2
+    assert report["budget_stop"]["tasks_run"] == 2 and report["budget_stop"]["limit_usd"] == 3
+    assert report["complete"] is True
+
+
+def test_a_crash_in_the_task_loop_leaves_the_report_incomplete(tmp_path, monkeypatch) -> None:
+    class FakeEnv:
+        vm_ip, server_port = "1.2.3.4", 5000
+
+        def reset(self, task_config): ...
+
+    tasks = [{"domain": "chrome", "id": f"id{i}", "instruction": "x"} for i in range(2)]
+    monkeypatch.setattr(osworld, "load_subset", lambda *a: tasks)
+    monkeypatch.setattr(osworld, "task_config", lambda repo, t: {})
+
+    def interrupted(*a, **k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(osworld, "run_one", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        osworld.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "out")], env_factory=lambda repo: FakeEnv())
+    report = json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
+    assert report["complete"] is False and report["tasks_planned"] == 2 and report["suite_size"] == 2

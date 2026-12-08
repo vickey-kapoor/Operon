@@ -174,6 +174,48 @@ async def test_a_failed_batch_reports_each_call_by_where_it_stopped(tmp_path: Pa
 
 
 
+async def test_an_osworld_batch_failure_is_reported_by_where_it_stopped(tmp_path: Path) -> None:
+    """KAN-291 (Nov 25 run 45c9e8a3): the real OSWorldExecutor's failed batch must carry
+    batch_failed_index, or the calls that already ran are answered 'Not executed'."""
+    import httpx
+
+    from operon.environments.osworld import OSWorldExecutor
+
+    client = ScriptedClient(
+        [
+            _reply(_call("type", "t1", text="abc"), _call("key", "t2", text="Return"), _call("key", "t3", text="Tab")),
+            _reply(_call("screenshot", "t4")),
+        ]
+    )
+    backend = _backend(client)
+    state = _state()
+    perception = await backend.perceive(_frame(tmp_path, "a.png"), state)
+    decision = await backend.choose_action(state, perception)
+    batch = decision.action
+    assert batch.action_type is ActionType.BATCH and len(batch.actions or []) == 3
+
+    posts: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            posts.append(1)
+            if len(posts) == 2:
+                return httpx.Response(200, json={"status": "error", "returncode": 1})
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0)
+    result = await executor.execute(batch)
+    assert not result.success and len(posts) == 2
+
+    state.action_history.append(result)
+    await backend.perceive(_frame(tmp_path, "b.png"), state)
+    results = {r["tool_use_id"]: r for r in client.requests[1][-1]["content"] if r["type"] == "tool_result"}
+    assert results["t1"]["content"] == [{"type": "text", "text": "OK"}] and not results["t1"].get("is_error")
+    assert results["t2"]["is_error"]
+    assert results["t3"]["is_error"] and results["t3"]["content"].startswith("Not executed")
+
+
 async def test_a_failed_batch_with_an_invented_tool_still_reports_each_call(tmp_path: Path) -> None:
     """A call to a tool that doesn't exist adds no batch action, so it must not shift
     which call the failure is pinned on."""
@@ -408,6 +450,89 @@ def test_a_click_then_type_becomes_one_atomic_type() -> None:
     assert action == {
         "action_type": "type", "text": "Ada", "x": 150, "y": 300, "clear_before_typing": False, "press_enter": False,
     }
+
+
+# ── KAN-292: keys held during a click, scroll or drag ──────────────────
+
+
+def _translate(*calls: tuple[str, dict]) -> dict:
+    from operon.agent.actions.translation import translate_claude_computer_calls
+
+    payload, _ = translate_claude_computer_calls(
+        [{"name": name, "input": tool_input} for name, tool_input in calls],
+        scale_x=1, scale_y=1, screen_width=1000, screen_height=1000,
+    )
+    return payload
+
+
+def test_a_shift_left_click_holds_shift() -> None:
+    payload = _translate(("left_click", {"coordinate": [10, 20], "text": "shift"}))
+
+    assert payload == {"action_type": "click", "x": 10, "y": 20, "modifiers": ["Shift"]}
+
+
+def test_a_ctrl_shift_click_holds_both_keys_in_order() -> None:
+    payload = _translate(("left_click", {"coordinate": [10, 20], "text": "ctrl + shift"}))
+
+    assert payload["modifiers"] == ["Control", "Shift"]
+
+
+@pytest.mark.parametrize(
+    ("name", "action_type"),
+    [("double_click", "double_click"), ("triple_click", "triple_click"), ("right_click", "right_click")],
+)
+def test_other_clicks_keep_their_held_keys(name: str, action_type: str) -> None:
+    payload = _translate((name, {"coordinate": [10, 20], "text": "cmd"}))
+
+    assert payload == {"action_type": action_type, "x": 10, "y": 20, "modifiers": ["Meta"]}
+
+
+def test_a_ctrl_scroll_holds_ctrl() -> None:
+    payload = _translate(("scroll", {"coordinate": [10, 20], "scroll_direction": "up", "scroll_amount": 2, "text": "ctrl"}))
+
+    assert payload["action_type"] == "scroll" and payload["modifiers"] == ["Control"]
+    assert payload["scroll_amount"] > 0
+
+
+def test_a_modified_click_is_not_merged_into_the_next_type() -> None:
+    payload = _translate(("left_click", {"coordinate": [10, 20], "text": "shift"}), ("type", {"text": "x"}))
+
+    assert [a["action_type"] for a in payload["actions"]] == ["click", "type"]
+    assert payload["actions"][0]["modifiers"] == ["Shift"]
+    assert "x" not in payload["actions"][1]
+    # A plain click still becomes one atomic TYPE; a blank text holds nothing.
+    plain = _translate(("left_click", {"coordinate": [10, 20], "text": " "}), ("type", {"text": "x"}))
+    assert plain["action_type"] == "type" and (plain["x"], plain["y"]) == (10, 20)
+
+
+def test_held_keys_reach_the_agent_action() -> None:
+    from operon.agent.actions.translation import translate_computer_use_action
+
+    click = translate_computer_use_action(_translate(("left_click", {"coordinate": [10, 20], "text": "shift"})))
+    scroll = translate_computer_use_action(
+        _translate(("scroll", {"coordinate": [10, 20], "scroll_direction": "down", "text": "ctrl"}))
+    )
+    batch = translate_computer_use_action(
+        _translate(("right_click", {"coordinate": [1, 1], "text": "alt"}), ("triple_click", {"coordinate": [2, 2], "text": "shift"}))
+    )
+
+    assert click.action_type is ActionType.CLICK and click.modifiers == ["Shift"]
+    assert scroll.action_type is ActionType.SCROLL and scroll.modifiers == ["Control"]
+    assert [child.modifiers for child in batch.actions or []] == [["Alt"], ["Shift"]]
+
+
+@pytest.mark.parametrize("spelling", ["Shift_L", "shift_r", "Control_L", "Alt_R", "Super_L", "Meta_R"])
+def test_an_xdotool_style_held_key_is_accepted_and_held(spelling: str) -> None:
+    from operon.agent.actions.translation import translate_computer_use_action
+    from operon.core.held_keys import held_key_pyautogui, held_key_refusal
+
+    action = translate_computer_use_action(
+        _translate(("left_click", {"coordinate": [10, 20], "text": spelling}))
+    )
+
+    assert action.action_type is ActionType.CLICK and action.modifiers is not None
+    assert held_key_refusal(action.modifiers) is None
+    assert held_key_pyautogui(action.modifiers[0]) in {"shift", "ctrl", "alt", "win"}
 
 
 @pytest.mark.parametrize(
@@ -727,3 +852,239 @@ async def test_every_zoom_turn_is_kept_and_the_raw_file_is_the_final_turn(tmp_pa
     assert len(turns) == 2
     assert raw == turns[-1]
     assert not (tmp_path / "computer_use_answers.json").exists()
+
+
+def test_a_shift_drag_keeps_its_keys() -> None:
+    from operon.agent.actions.translation import translate_computer_use_action
+
+    drag = _translate(("left_click_drag", {"start_coordinate": [1, 2], "coordinate": [30, 40], "text": "shift"}))
+
+    assert drag == {"action_type": "drag", "x": 1, "y": 2, "x_end": 30, "y_end": 40, "modifiers": ["Shift"]}
+    assert translate_computer_use_action(drag).modifiers == ["Shift"]
+    # No text: nothing held, and the payload carries no modifiers key.
+    assert "modifiers" not in _translate(("mouse_move", {"coordinate": [5, 6]}))
+    assert "modifiers" not in _translate(("left_click_drag", {"start_coordinate": [1, 2], "coordinate": [3, 4]}))
+
+
+def test_a_mouse_move_with_text_becomes_a_hover_the_executor_refuses() -> None:
+    """Raising would end the run; a refused step is the tool error Claude reads and answers."""
+    from operon.agent.actions.translation import translate_computer_use_action
+    from operon.core.held_keys import hover_refusal
+
+    payload = _translate(("mouse_move", {"coordinate": [5, 6], "text": "ctrl+alt"}))
+    action = translate_computer_use_action(payload)
+
+    assert payload == {"action_type": "hover", "x": 5, "y": 6, "modifiers": ["Control", "Alt"]}
+    assert action.action_type is ActionType.HOVER and action.modifiers == ["Control", "Alt"]
+    assert hover_refusal(action.modifiers) is not None
+
+
+@pytest.mark.parametrize("call", ["left_click", "mouse_move", "scroll", "left_click_drag"])
+@pytest.mark.parametrize("text", ["", " ", "  "])
+def test_a_blank_text_holds_no_keys_on_any_call(call: str, text: str) -> None:
+    args = {
+        "left_click": {"coordinate": [5, 6]},
+        "mouse_move": {"coordinate": [5, 6]},
+        "scroll": {"coordinate": [5, 6], "scroll_direction": "down"},
+        "left_click_drag": {"start_coordinate": [1, 2], "coordinate": [3, 4]},
+    }[call]
+
+    assert "modifiers" not in _translate((call, {**args, "text": text}))
+
+
+@pytest.mark.parametrize(
+    "text", ["+", " + + ", "ctrl++", "shift+", "+shift", "ctrl++shift", "shift+Shift_L", "ctrl+Control"]
+)
+@pytest.mark.parametrize("call", ["left_click", "mouse_move"])
+def test_a_held_key_text_naming_no_key_is_refused_by_the_executor_not_dropped(text, call) -> None:
+    """An empty part ("ctrl++") or one key twice used to be dropped or end the run: now the whole text
+    goes on as one key name no executor can press, so the step fails and the model is told."""
+    from operon.agent.actions.translation import translate_computer_use_action
+    from operon.core.held_keys import held_key_refusal
+
+    payload = _translate((call, {"coordinate": [10, 20], "text": text}))
+    action = translate_computer_use_action(payload)
+
+    assert action.modifiers == [text.strip()]
+    assert held_key_refusal(action.modifiers) is not None
+
+
+@pytest.mark.parametrize("text", [["shift"], 5, {"key": "shift"}])
+def test_a_held_key_text_that_is_not_a_string_is_refused_by_the_executor(text) -> None:
+    from operon.agent.actions.translation import translate_computer_use_action
+    from operon.core.held_keys import held_key_refusal
+
+    payload = _translate(("scroll", {"coordinate": [10, 20], "scroll_direction": "up", "text": text}))
+    action = translate_computer_use_action(payload)
+
+    assert action.modifiers == [repr(text)]
+    assert held_key_refusal(action.modifiers) is not None
+
+
+@pytest.mark.parametrize("click", ["left_click", "double_click", "triple_click", "right_click"])
+def test_pointer_after_move_is_used_by_coordinate_free_click(click: str) -> None:
+    payload = _normalize(("mouse_move", {"coordinate": [100, 200]}), (click, {}))
+
+    assert (payload["actions"][1]["x"], payload["actions"][1]["y"]) == (150, 300)
+
+
+def test_pointer_after_move_is_used_by_coordinate_free_scroll() -> None:
+    payload = _normalize(("mouse_move", {"coordinate": [100, 200]}), ("scroll", {"scroll_direction": "up"}))
+
+    assert payload["actions"][1] == {"action_type": "scroll", "x": 150, "y": 300, "scroll_amount": 300}
+
+
+@pytest.mark.parametrize("move", ["left_click", "double_click", "triple_click", "right_click", "scroll"])
+def test_pointer_after_coordinate_mouse_action_is_used_by_next_click(move: str) -> None:
+    payload = _normalize((move, {"coordinate": [100, 200]}), ("left_click", {}))
+
+    assert payload["actions"][1] == {"action_type": "click", "x": 150, "y": 300}
+
+
+def test_pointer_after_drag_is_its_end_not_start() -> None:
+    payload = _normalize(
+        ("left_click_drag", {"start_coordinate": [10, 20], "coordinate": [100, 200]}),
+        ("left_click", {}),
+    )
+
+    assert payload["actions"][1] == {"action_type": "click", "x": 150, "y": 300}
+
+
+async def test_pointer_persists_across_turns_until_screen_size_changes(tmp_path: Path) -> None:
+    backend = _backend(ScriptedClient([
+        _reply(_call("left_click", "t1")),
+        _reply(_call("left_click", "t2", coordinate=[5000, -10])),
+        _reply(_call("left_click", "t3")),
+        _reply(_call("left_click", "t4")),
+    ]))
+
+    for index, (size, expected) in enumerate([
+        ((1920, 1080), (960, 540)),  # Nothing known: centre.
+        ((1920, 1080), (1919, 0)),  # Store clamped screen coordinates.
+        ((1920, 1080), (1919, 0)),  # Reuse without scaling again.
+        ((800, 600), (400, 300)),  # Resize invalidates the old pointer.
+    ]):
+        state = _state(*[(ActionType.CLICK, True)] * index)
+        frame = _frame(tmp_path, f"pointer-{index}.png", size=size)
+        decision = await backend.choose_action(state, await backend.perceive(frame, state))
+        assert decision.action.action_type is ActionType.CLICK
+        assert (decision.action.x, decision.action.y) == expected
+
+
+def test_pointer_at_origin_is_known() -> None:
+    payload = _normalize(("mouse_move", {"coordinate": [0, 0]}), ("left_click", {}))
+    assert (payload["actions"][1]["x"], payload["actions"][1]["y"]) == (0, 0)
+
+
+def test_coordinate_free_click_merges_into_type_at_pointer() -> None:
+    payload = _normalize(
+        ("mouse_move", {"coordinate": [100, 200]}),
+        ("left_click", {}),
+        ("type", {"text": "hello"}),
+    )
+    assert len(payload["actions"]) == 2
+    typed = payload["actions"][1]
+    assert typed["action_type"] == "type"
+    assert (typed["x"], typed["y"]) == (150, 300)
+
+
+async def test_screenshot_only_turn_preserves_pointer(tmp_path: Path) -> None:
+    backend = _backend(ScriptedClient([
+        _reply(_call("mouse_move", "t1", coordinate=[100, 200])),
+        _reply(_call("screenshot", "t2")),
+        _reply(_call("left_click", "t3")),
+    ]))
+    state = _state()
+    for index in range(3):
+        decision = await backend.choose_action(
+            state, await backend.perceive(_frame(tmp_path, f"shot-{index}.png"), state)
+        )
+        state.action_history.append(ExecutedAction(action=decision.action, success=True, detail="ok"))
+    assert (decision.action.x, decision.action.y) == (150, 300)
+
+
+@pytest.mark.parametrize(("outcome", "expected"), [
+    ("failed_batch", (450, 600)),  # Only the first move completed before the failed click.
+    ("partial_gate", (450, 600)),  # The dialog stopped the batch after its first move.
+    ("gate", (150, 300)),  # No calls ran before the approval gate.
+    ("instead", (150, 300)),  # A wait ran instead of the proposed batch.
+    ("unrecorded", (150, 300)),  # No execution record confirms any new position.
+    ("refused_hover", (150, 300)),  # The executor refused the proposed move.
+])
+async def test_pointer_tracks_only_executed_calls(
+    tmp_path: Path, outcome: str, expected: tuple[int, int],
+) -> None:
+    proposed = (
+        [_call("mouse_move", "t2", coordinate=[300, 400], text="shift")]
+        if outcome == "refused_hover"
+        else [
+            _call("mouse_move", "t2", coordinate=[300, 400]),
+            _call("screenshot", "t3"),
+            _call("left_click", "t4", coordinate=[500, 600]),
+            _call("mouse_move", "t5", coordinate=[700, 600]),
+        ]
+    )
+    backend = _backend(ScriptedClient([
+        _reply(_call("mouse_move", "t1", coordinate=[100, 200])),
+        _reply(*proposed),
+        _reply(_call("left_click", "t6")),
+    ]))
+    state = _state()
+    frame = _frame(tmp_path)
+    decision = await backend.choose_action(state, await backend.perceive(frame, state))
+    state.action_history.append(ExecutedAction(action=decision.action, success=True, detail="ok"))
+    perception = await backend.perceive(frame, state)
+    decision = await backend.choose_action(state, perception)
+
+    if outcome == "failed_batch":
+        state.action_history.append(ExecutedAction(
+            action=decision.action, success=False, detail="click failed", batch_failed_index=1,
+        ))
+    elif outcome == "partial_gate":
+        backend.note_not_executed(state.run_id, "dialog cancelled", ran=1)
+    elif outcome == "gate":
+        backend.note_not_executed(state.run_id, "approval needed")
+    elif outcome == "instead":
+        state.action_history.append(ExecutedAction(
+            action=AgentAction(action_type=ActionType.WAIT, wait_ms=500), success=True, detail="waited",
+        ))
+    elif outcome == "refused_hover":
+        state.action_history.append(ExecutedAction(
+            action=decision.action, success=False, detail="held keys not supported for hover",
+        ))
+
+    # A second decision with no new execution record must also retain the confirmed spot.
+    decision = await backend.choose_action(state, perception)
+    assert (decision.action.x, decision.action.y) == expected
+
+
+@pytest.mark.parametrize("failure", ["api_error", "refusal"])
+async def test_pointer_rollback_on_failed_turn(tmp_path: Path, failure: str) -> None:
+    client = ScriptedClient([
+        _reply(_call("mouse_move", "t1", coordinate=[100, 200])),
+        _reply(_call("mouse_move", "t2", coordinate=[300, 400])),
+        AnthropicClientError("Anthropic HTTP error 529: overloaded")
+        if failure == "api_error" else _reply(stop_reason="refusal"),
+        _reply(_call("left_click", "t3")),
+    ])
+    backend = _backend(client)
+    state = _state()
+    frame = _frame(tmp_path)
+    for _ in range(2):
+        decision = await backend.choose_action(state, await backend.perceive(frame, state))
+        state.action_history.append(ExecutedAction(action=decision.action, success=True, detail="ok"))
+
+    with pytest.raises(BackendCompatibilityError):
+        await backend.perceive(frame, state)
+
+    # A failed model turn must roll back the tentative acknowledgement, not just its
+    # messages. The retry must be able to acknowledge the same executed move again.
+    conversation = backend._conversations[state.run_id]
+    rolled_back_pointer = conversation.pointer
+    rolled_back_pending = conversation.pending_pointers
+
+    decision = await backend.choose_action(state, await backend.perceive(frame, state))
+    assert (decision.action.x, decision.action.y) == (450, 600)
+    assert rolled_back_pointer == (150, 300)
+    assert rolled_back_pending == {"t2": (450, 600)}
+    assert conversation.pointer == (450, 600)

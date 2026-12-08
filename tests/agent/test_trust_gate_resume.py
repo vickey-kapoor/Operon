@@ -250,6 +250,53 @@ def test_batch_fingerprints_keep_child_boundaries(monkeypatch: pytest.MonkeyPatc
     assert loop._gate_fingerprint(one) != loop._gate_fingerprint(two)
 
 
+def test_held_keys_are_part_of_the_gate_fingerprint(monkeypatch: pytest.MonkeyPatch) -> None:
+    loop, _, _ = _loop(monkeypatch, [])
+    plain = AgentAction(action_type=ActionType.CLICK, x=10, y=10, target_element_id="buy")
+    shift = plain.model_copy(update={"modifiers": [" Shift "]})
+    both = plain.model_copy(update={"modifiers": ["shift", "ctrl"]})
+
+    assert loop._gate_fingerprint(plain) == f"click|{loop._trust_gate.describe(plain)}"
+    assert loop._gate_fingerprint(shift) != loop._gate_fingerprint(plain)
+    assert loop._gate_fingerprint(shift).endswith("|held:shift")
+    assert loop._gate_fingerprint(both).endswith("|held:shift+ctrl")
+    assert loop._gate_fingerprint(_batch(plain, shift)) != loop._gate_fingerprint(_batch(plain, plain))
+
+
+@pytest.mark.parametrize("spelling", ["Control", "ctrl", "Control_L", " CONTROL_right "])
+def test_the_gate_fingerprint_holds_canonical_key_names(monkeypatch: pytest.MonkeyPatch, spelling: str) -> None:
+    loop, _, _ = _loop(monkeypatch, [])
+    plain = AgentAction(action_type=ActionType.CLICK, x=10, y=10, target_element_id="buy")
+
+    assert loop._gate_fingerprint(plain.model_copy(update={"modifiers": [spelling]})).endswith("|held:ctrl")
+
+
+def test_a_refused_held_key_does_not_count_toward_coordinate_thrash() -> None:
+    from operon.agent.loop import AgentLoop
+    from operon.models.common import FailureCategory
+    from operon.models.execution import ExecutedAction
+    from operon.models.verification import VerificationResult, VerificationStatus
+
+    state = SimpleNamespace(target_failure_counts={})
+
+    def failed(modifiers):
+        action = AgentAction(action_type=ActionType.CLICK, x=5, y=6, modifiers=modifiers)
+        return ExecutedAction(
+            action=action, success=False, detail="refused", failure_category=FailureCategory.EXECUTION_ERROR
+        )
+
+    verification = VerificationResult(
+        status=VerificationStatus.FAILURE, expected_outcome_met=False, stop_condition_met=False, reason="x"
+    )
+    for _ in range(4):
+        AgentLoop._update_target_failure_signal(state, failed(["alt", "F4"]), verification)
+    assert state.target_failure_counts == {}
+
+    # A real failure of a shift-click still counts, like a plain click's.
+    AgentLoop._update_target_failure_signal(state, failed(["shift"]), verification)
+    assert state.target_failure_counts == {"click:5:6": 1}
+
+
 async def test_batch_children_are_checked_against_the_live_page(monkeypatch: pytest.MonkeyPatch) -> None:
     """With a domain allowlist, a child that runs after an earlier one left the
     allowed site is stopped, even though the batch passed on the starting page."""
@@ -278,3 +325,33 @@ async def test_the_live_check_judges_a_nested_batch_by_its_next_action(monkeypat
     loop._install_batch_child_check("run-1", batch)
 
     assert await loop.executor.batch_child_check(back) is None
+
+
+async def test_resume_does_not_rearm_an_approval_kept_after_a_skip(monkeypatch: pytest.MonkeyPatch) -> None:
+    loop, execute, _ = _loop(monkeypatch, [PURCHASE])
+    loop.executor.arm_accept_next_dialog = lambda *a, **k: None  # type: ignore[attr-defined]
+
+    # The real path: a fresh-look skip in the execute stage keeps the person's dialog approval.
+    loop._dialog_approved["run-1"] = ("accept", "Delete?")  # type: ignore[assignment]
+    loop._drop_stale_dialog = lambda ctx: None  # type: ignore[method-assign]
+    loop._set_dialog_policy = lambda ctx: None  # type: ignore[method-assign]
+    loop._execute_attempt = AsyncMock()  # type: ignore[method-assign]
+    for name in ("_absorb_dialog_message", "_note_cancelled_dialog", "_pass_on_change_note"):
+        setattr(loop, name, lambda ctx: None)
+    loop._verify_attempt = AsyncMock()  # type: ignore[method-assign]
+    loop._check_done_claim = AsyncMock()  # type: ignore[method-assign]
+    loop._check_expected_change = lambda ctx: None  # type: ignore[method-assign]
+    click = AgentAction(action_type=ActionType.CLICK, x=5, y=5)
+    ctx = SimpleNamespace(
+        run_id="run-1",
+        decision=PolicyDecision(action=click, rationale="r", confidence=0.9, active_subgoal="s"),
+        fresh_look_stale=ExecutedAction(action=click, success=False, detail="screen_changed: x"),
+    )
+    await loop._execute_and_verify_stage(ctx)
+    assert loop._dialog_approved["run-1"] == ("accept", "Delete?")
+
+    await loop.step_run(StepRequest(run_id="run-1"))  # gate pause
+    await loop.resume_run("run-1")
+
+    assert "run-1" not in loop._dialog_approved
+    assert "run-1" not in loop._dialog_skipped_fp

@@ -393,3 +393,25 @@ def test_peek_frame_is_a_coroutine_function_on_the_remote_and_osworld_executors(
 
     assert inspect.iscoroutinefunction(RemoteDesktopExecutor.peek_frame)
     assert inspect.iscoroutinefunction(OSWorldExecutor.peek_frame)
+
+
+def test_peek_uses_its_own_short_timeout_not_the_shared_one(tmp_path):
+    """A hung guest must not hold a click for the client's 120 s timeout."""
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(dict(request.extensions["timeout"]))
+        return httpx.Response(204)
+
+    remote = RemoteDesktopExecutor("http://guest", TOKEN, artifact_dir=tmp_path, transport=httpx.MockTransport(handler))
+    assert asyncio.run(remote.peek_frame()) is None
+    assert seen == [{"connect": 2.5, "read": 2.5, "write": 2.5, "pool": 2.5}]
+
+
+def test_peek_timeout_raises_guest_unavailable(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    remote = RemoteDesktopExecutor("http://guest", TOKEN, artifact_dir=tmp_path, transport=httpx.MockTransport(handler))
+    with pytest.raises(GuestUnavailableError):
+        asyncio.run(remote.peek_frame())

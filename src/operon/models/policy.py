@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic import Field, model_validator
 
+from operon.core.held_keys import held_key_duplicate
 from operon.models.common import StrictModel
 from operon.models.selector import TargetSelectionContext
 
@@ -64,6 +65,13 @@ class ActionType(StrEnum):
     TOOL = "tool"
 
 
+# Actions that can run with keys held down (``AgentAction.modifiers``).
+_MODIFIER_ACTIONS = frozenset({
+    ActionType.CLICK, ActionType.DOUBLE_CLICK, ActionType.TRIPLE_CLICK, ActionType.RIGHT_CLICK,
+    ActionType.SCROLL, ActionType.DRAG, ActionType.HOVER,
+})
+
+
 class AgentAction(StrictModel):
     """A single execution-focused action selected by policy."""
 
@@ -84,6 +92,12 @@ class AgentAction(StrictModel):
     # SCROLL only: True scrolls sideways (positive = right), else vertically
     # (positive = up).
     horizontal: bool | None = None
+    # Clicks (CLICK, DOUBLE_CLICK, TRIPLE_CLICK, RIGHT_CLICK), SCROLL, DRAG and HOVER (HOVER is
+    # accepted only so executors can refuse it loudly): keys held down
+    # during the action, in press order (e.g. ["Shift"] for a shift-click, KAN-292). Only shift,
+    # ctrl, alt and the OS key; executors fail the action for any other key, and for keys on a
+    # HOVER (released before the screen is read), never click plainly.
+    modifiers: list[str] | None = None
     actions: list["AgentAction"] | None = None
     tool: str | None = Field(default=None, min_length=1)
     tool_args: dict[str, Any] | None = None
@@ -99,6 +113,14 @@ class AgentAction(StrictModel):
         _typing_flags = (self.clear_before_typing, self.press_enter)
         if self.horizontal is not None and self.action_type is not ActionType.SCROLL:
             raise ValueError("horizontal is only valid on scroll")
+        if self.modifiers is not None:
+            if self.action_type not in _MODIFIER_ACTIONS:
+                raise ValueError("modifiers are only valid on click, double_click, triple_click, right_click, scroll, drag and hover")
+            if not self.modifiers or any(not key.strip() for key in self.modifiers):
+                raise ValueError("modifiers must name one or more keys (use None for none)")
+            if (twice := held_key_duplicate(self.modifiers)) is not None:
+                # ["shift", "Shift_L"] is one key twice: it would be pressed twice and released once.
+                raise ValueError(f"modifiers name the same key twice: {twice!r}")
         if self.action_type is ActionType.TOOL:
             if self.tool is None:
                 raise ValueError("tool requires the tool's name")

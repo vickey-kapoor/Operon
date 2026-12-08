@@ -14,6 +14,7 @@ from typing import Any
 from operon.agent.actions.translation import key_action
 from operon.agent.backends.base import BackendCompatibilityError
 from operon.agent.backends.model_adapter.registry import CoordSpace
+from operon.core.held_keys import held_key_duplicate
 
 # Every neutral action name. ``done`` and ``fail`` end the run.
 NEUTRAL_ACTIONS = frozenset({
@@ -45,6 +46,9 @@ class InvalidAction(ValueError):
 class NeutralAction:
     name: str
     args: dict[str, Any] = field(default_factory=dict)
+    # Keys held during the action. Only a parser that validated them sets this (GPT's);
+    # ``args`` come raw from the model, so ``args["modifiers"]`` is never read.
+    held: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,7 +70,7 @@ class CoordinateMapper:
     def point(self, x: Any, y: Any) -> tuple[int, int]:
         try:
             fx, fy = float(x), float(y)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise InvalidAction(f"coordinates must be numbers, got ({x!r}, {y!r})") from exc
         if not (math.isfinite(fx) and math.isfinite(fy)):
             raise InvalidAction(f"coordinates must be finite numbers, got ({x!r}, {y!r})")
@@ -77,6 +81,8 @@ class CoordinateMapper:
         else:
             sx = fx * self.screen_width / (self.sent_width or self.screen_width)
             sy = fy * self.screen_height / (self.sent_height or self.screen_height)
+        if not (math.isfinite(sx) and math.isfinite(sy)):
+            raise InvalidAction(f"coordinates must be finite numbers, got ({x!r}, {y!r})")
         return (
             max(0, min(self.screen_width - 1, round(sx))),
             max(0, min(self.screen_height - 1, round(sy))),
@@ -103,6 +109,16 @@ def _xy(args: dict[str, Any], mapper: CoordinateMapper, *, required: bool) -> tu
     return mapper.point(x, y)
 
 
+def _held(payload: dict[str, Any], action: NeutralAction) -> dict[str, Any]:
+    """``payload`` with the keys the action holds down, when it names any."""
+    if action.held:
+        keys = list(action.held)
+        if not all(isinstance(k, str) and k.strip() for k in keys) or held_key_duplicate(keys) is not None:
+            raise InvalidAction("held keys must be distinct, non-blank key names")
+        payload["modifiers"] = keys
+    return payload
+
+
 def to_payload(actions: list[NeutralAction], mapper: CoordinateMapper) -> dict[str, Any]:
     """The executor payload for one turn's non-terminal actions (a batch when several)."""
     payloads: list[dict[str, Any]] = []
@@ -123,17 +139,18 @@ def to_payload(actions: list[NeutralAction], mapper: CoordinateMapper) -> dict[s
             kind = name
             if name == "click" and button == "right":
                 kind = "right_click"
-            payloads.append({"action_type": kind, "x": x, "y": y})
+            payloads.append(_held({"action_type": kind, "x": x, "y": y}, action))
         elif name == "hover":
             x, y = _xy(args, mapper, required=True)
-            payloads.append({"action_type": "hover", "x": x, "y": y})
+            # Held keys over a hover: the executor refuses the step, so it is never run plain.
+            payloads.append(_held({"action_type": "hover", "x": x, "y": y}, action))
         elif name == "drag":
             try:
                 x, y = mapper.point(args["start_x"], args["start_y"])
                 x_end, y_end = mapper.point(args["end_x"], args["end_y"])
             except KeyError as exc:
                 raise InvalidAction("drag needs start_x, start_y, end_x and end_y") from exc
-            payloads.append({"action_type": "drag", "x": x, "y": y, "x_end": x_end, "y_end": y_end})
+            payloads.append(_held({"action_type": "drag", "x": x, "y": y, "x_end": x_end, "y_end": y_end}, action))
         elif name == "type":
             text = args.get("text")
             if text == "" and args.get("press_enter"):
@@ -153,6 +170,7 @@ def to_payload(actions: list[NeutralAction], mapper: CoordinateMapper) -> dict[s
             clicked_here = (
                 previous is not None
                 and previous["action_type"] == "click"
+                and "modifiers" not in previous
                 and (point is None or (abs(point[0] - previous["x"]) <= 2 and abs(point[1] - previous["y"]) <= 2))
             )
             if clicked_here:
@@ -179,9 +197,11 @@ def to_payload(actions: list[NeutralAction], mapper: CoordinateMapper) -> dict[s
             direction = str(args.get("direction") or "down").lower()
             if direction not in {"up", "down", "left", "right"}:
                 raise InvalidAction(f"scroll direction must be up, down, left or right, got {direction!r}")
+            if isinstance(args.get("amount"), bool):
+                raise InvalidAction("scroll amount must be a number of wheel notches")
             try:
                 notches = max(1, min(50, int(float(args.get("amount") or 3))))
-            except (TypeError, ValueError) as exc:
+            except (TypeError, ValueError, OverflowError) as exc:
                 raise InvalidAction("scroll amount must be a number of wheel notches") from exc
             magnitude = notches * mapper.scroll_step
             # Executors scroll up (or right) for a positive amount, in pixels at
@@ -192,7 +212,7 @@ def to_payload(actions: list[NeutralAction], mapper: CoordinateMapper) -> dict[s
                 payload["scroll_amount"] = magnitude if direction == "right" else -magnitude
             else:
                 payload["scroll_amount"] = magnitude if direction == "up" else -magnitude
-            payloads.append(payload)
+            payloads.append(_held(payload, action))
         elif name == "navigate":
             url = args.get("url")
             if not isinstance(url, str) or not url.strip():
@@ -204,10 +224,15 @@ def to_payload(actions: list[NeutralAction], mapper: CoordinateMapper) -> dict[s
                 raise InvalidAction("launch_app needs an app name")
             payloads.append({"action_type": "launch_app", "text": app.strip()})
         elif name == "wait":
+            if isinstance(args.get("seconds"), bool):
+                raise InvalidAction("wait seconds must be a number")
             try:
-                seconds = min(max(float(args.get("seconds") or 1), 0.1), 30.0)
-            except (TypeError, ValueError) as exc:
+                raw_seconds = float(args.get("seconds") or 1)
+            except (TypeError, ValueError, OverflowError) as exc:
                 raise InvalidAction("wait seconds must be a number") from exc
+            if not math.isfinite(raw_seconds):
+                raise InvalidAction("wait seconds must be a number")
+            seconds = min(max(raw_seconds, 0.1), 30.0)
             payloads.append({"action_type": "wait", "wait_ms": int(seconds * 1000)})
     if not payloads:
         return {"action_type": "wait", "wait_ms": 250}

@@ -75,9 +75,31 @@ def _worktrees(repo: Path) -> int:
 
 
 @needs_git
-def test_fix_pr_is_red_on_base(repo: Path) -> None:
+def test_fix_pr_is_red_on_base(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*a: Any, **k: Any) -> Any:
+        raise AssertionError("real base failures must not run on head")
+
+    monkeypatch.setattr(rtc, "run_on_head", boom)
     base = _pr(repo, {"src/toy/mod.py": FIXED, "tests/test_add.py": TEST_ADD})
     assert _run(repo, base) == 0
+    assert _worktrees(repo) == 1
+
+
+@needs_git
+def test_lazy_import_failure_on_base_is_red_without_head_run(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    def boom(*a: Any, **k: Any) -> Any:
+        raise AssertionError("lazy import failure must not run on head")
+
+    monkeypatch.setattr(rtc, "run_on_head", boom)
+    base = _pr(repo, {
+        "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": "def test_mul():\n    from toy.mod import mul\n    assert mul(2, 3) == 6\n",
+    })
+    assert _run(repo, base) == 0
+    err = capsys.readouterr().err
+    assert "red on base (fail without the fix): tests/test_mul.py" in err
+    assert "ImportError: cannot import name 'mul'" in err
+    assert "1 failed" in err
     assert _worktrees(repo) == 1
 
 
@@ -116,7 +138,7 @@ def test_deleted_test_file_is_not_copied_or_run(repo: Path) -> None:
 
 
 @needs_git
-def test_new_function_pr_counts_collection_error_as_red(repo: Path) -> None:
+def test_new_function_collection_error_counts_only_when_head_test_passes(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     base = _pr(
         repo,
         {
@@ -125,6 +147,285 @@ def test_new_function_pr_counts_collection_error_as_red(repo: Path) -> None:
         },
     )
     assert _run(repo, base) == 0
+    assert "red on base (fail without the fix): tests/test_mul.py" in capsys.readouterr().err
+
+
+@needs_git
+def test_import_only_uses_requested_head_not_checkout(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": "from toy.mod import mul\n\n\ndef test_mul():\n    assert mul(2, 3) == 6\n",
+    })
+    head = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "--detach", base)
+    monkeypatch.setenv("PYTHONPATH", str(repo / "src"))
+    assert _run(repo, base, "--head", head) == 0
+    assert "red on base (fail without the fix): tests/test_mul.py" in capsys.readouterr().err
+    assert _git(repo, "rev-parse", "HEAD") == base
+    assert _worktrees(repo) == 1
+
+
+@needs_git
+def test_import_only_modules_share_one_head_worktree(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": "from toy.mod import mul\n\ndef test_mul():\n    assert mul(2, 3) == 6\n",
+        "tests/test_other.py": "from toy.mod import mul\n\ndef test_other():\n    assert mul(3, 4) == 12\n",
+    })
+    real_git = rtc._git
+    revisions: list[str] = []
+
+    def track_git(path: Path, *args: str) -> bytes:
+        if args[:2] == ("worktree", "add"):
+            revisions.append(args[-1])
+        return real_git(path, *args)
+
+    monkeypatch.setattr(rtc, "_git", track_git)
+    assert _run(repo, base) == 0
+    assert revisions == [base, "HEAD"]
+    err = capsys.readouterr().err
+    assert "red on base (fail without the fix): tests/test_mul.py, tests/test_other.py" in err
+    assert _worktrees(repo) == 1
+
+
+@needs_git
+@pytest.mark.parametrize("revision", ["base", "head"])
+def test_worktree_add_failure_reports_git_error(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, revision: str) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": "from toy.mod import mul\n\ndef test_mul():\n    assert mul(2, 3) == 6\n",
+    })
+    real_git = rtc._git
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    bad_ref = "no-such-revision"
+
+    def fail_worktree(path: Path, *args: str) -> bytes:
+        # Allow the diff to succeed, then make the selected worktree add fail.
+        if args[:2] == ("worktree", "add") and args[-1] == (base if revision == "base" else "HEAD"):
+            return real_git(path, *args[:-1], bad_ref)
+        return real_git(path, *args)
+
+    monkeypatch.setattr(rtc, "_git", fail_worktree)
+    assert _run(repo, base) == 1
+    for report in (capsys.readouterr().err, summary.read_text(encoding="utf-8")):
+        assert "Red test: FAIL" in report
+        assert "git worktree add" in report
+        assert f"fatal: invalid reference: {bad_ref}" in report
+        assert "Traceback" not in report
+    assert _worktrees(repo) == 1
+
+
+@needs_git
+@pytest.mark.parametrize("head_passes", [True, False])
+@pytest.mark.parametrize("cleanup", ["prune-succeeds", "prune-fails", "oserror", "fallback-fails"])
+def test_worktree_remove_failure_keeps_verdict(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, head_passes: bool, cleanup: str) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": "from toy.mod import mul\n\ndef test_mul():\n    assert mul(2, 3) == " + ("6" if head_passes else "7") + "\n",
+    })
+    real_run = subprocess.run
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    removed: list[str] = []
+    pruned: list[str] = []
+
+    def fail_cleanup(cmd: list[str], **kwargs: Any) -> Any:
+        if cmd[:4] == ["git", "worktree", "remove", "--force"]:
+            removed.append(cmd[4])
+            if cleanup == "oserror":
+                raise OSError("remove failed")
+            return subprocess.CompletedProcess(cmd, 1)
+        if cmd == ["git", "worktree", "prune"]:
+            pruned.append(removed[-1])
+            if cleanup == "oserror":
+                raise OSError("prune failed")
+            if cleanup == "prune-fails":
+                return subprocess.CompletedProcess(cmd, 1)
+        return real_run(cmd, **kwargs)
+
+    if cleanup == "fallback-fails":
+        real_rmtree = shutil.rmtree
+
+        def fail_fallback(path: Any, *args: Any, **kwargs: Any) -> None:
+            if str(path) not in removed:
+                real_rmtree(path, *args, **kwargs)
+
+        monkeypatch.setattr(shutil, "rmtree", fail_fallback)
+    monkeypatch.setattr(subprocess, "run", fail_cleanup)
+    assert _run(repo, base) == (0 if head_passes else 1)
+    err = capsys.readouterr().err
+    assert len(removed) == 2
+    outcome = "it is still present" if cleanup == "fallback-fails" else "fallback delete removed it"
+    assert pruned == removed
+    assert not any(line.startswith("warning:") for line in err.splitlines())
+    assert [line for line in err.splitlines() if line.startswith("- warning:")] == [
+        f"- warning: git could not remove worktree {path}; {outcome}" for path in removed
+    ]
+    assert f"Red test: {'pass' if head_passes else 'FAIL'}" in err
+    report = summary.read_text(encoding="utf-8")
+    assert [line for line in report.splitlines() if line.startswith("- warning:")] == [
+        f"- warning: git could not remove worktree {path}; {outcome}" for path in removed
+    ]
+    heading = f"### Red test: {'pass' if head_passes else 'FAIL'}"
+    assert report.startswith(heading + "\n")
+    if cleanup == "prune-succeeds":
+        assert _worktrees(repo) == 1
+
+
+@needs_git
+def test_cleanup_warning_survives_unexpected_exception(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {"src/toy/mod.py": FIXED, "tests/test_add.py": TEST_ADD})
+    real_run = subprocess.run
+    removed: list[str] = []
+
+    def fail_run_and_cleanup(cmd: list[str], **kwargs: Any) -> Any:
+        if cmd[:4] == ["git", "worktree", "remove", "--force"]:
+            removed.append(cmd[4])
+            return subprocess.CompletedProcess(cmd, 1)
+        if cmd[:3] == [sys.executable, "-m", "pytest"]:
+            raise OSError("pytest launch failed")
+        return real_run(cmd, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fail_run_and_cleanup)
+    with pytest.raises(OSError, match="pytest launch failed"):
+        _run(repo, base)
+    assert len(removed) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        f"warning: git could not remove worktree {removed[0]}; fallback delete removed it"
+    ]
+    assert _worktrees(repo) == 1
+
+
+@needs_git
+def test_bad_head_ref_reports_git_error(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _run(repo, "HEAD", "--head", "no-such-revision") == 1
+    err = capsys.readouterr().err
+    assert "Red test: FAIL" in err
+    assert "fatal:" in err and "no-such-revision" in err
+    assert _worktrees(repo) == 1
+
+
+@needs_git
+def test_import_only_on_base_but_head_times_out(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": "import time\nfrom toy.mod import mul\n\n\ndef test_mul():\n    time.sleep(60)\n",
+    })
+    real_run_on_head = rtc.run_on_head
+
+    def run_on_head_with_timeout(*args: Any) -> Any:
+        # Base measured locally at ~0.4 s; keep its default timeout for slow CI.
+        monkeypatch.setattr(rtc, "TIMEOUT_S", 3)
+        return real_run_on_head(*args)
+
+    monkeypatch.setattr(rtc, "run_on_head", run_on_head_with_timeout)
+    assert _run(repo, base) == 1
+    err = capsys.readouterr().err
+    assert "it timed out on the PR's code" in err
+    assert "head pytest output of tests/test_mul.py (tail):" in err
+    assert _worktrees(repo) == 1
+
+
+@needs_git
+def test_import_only_on_base_but_head_writes_no_junit(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": "import os\nfrom toy.mod import mul\n\n\ndef test_mul():\n    os._exit(0)\n",
+    })
+    assert _run(repo, base) == 1
+    err = capsys.readouterr().err
+    assert "it gave no result on the PR's code" in err
+    assert "head pytest output of tests/test_mul.py (tail):" in err
+    assert _worktrees(repo) == 1
+
+
+@needs_git
+def test_real_red_module_passes_check_even_if_import_only_module_fails_on_head(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": FIXED + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_add.py": TEST_ADD,
+        "tests/test_mul.py": "from toy.mod import mul\n\n\ndef test_mul():\n    assert mul(2, 3) == 7\n",
+    })
+    assert _run(repo, base) == 0
+    err = capsys.readouterr().err
+    assert "red on base (fail without the fix): tests/test_add.py\n" in err
+    assert "tests/test_mul.py fails on base only because it cannot import, and on the PR's code it failed" in err
+    assert _worktrees(repo) == 1
+
+
+@needs_git
+def test_import_only_on_base_but_test_fails_on_head_is_not_red(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": "from toy.mod import mul\n\n\ndef test_mul():\n    assert mul(2, 3) == 7\n",
+    })
+    assert _run(repo, base) == 1
+    err = capsys.readouterr().err
+    assert "fails on base only because it cannot import, and on the PR's code it failed" in err
+    assert "head pytest output of tests/test_mul.py (tail):" in err
+    assert "assert 6 == 7" in err
+    assert "base pytest output of tests/test_mul.py (tail):" in err
+    assert "ImportError: cannot import name 'mul'" in err
+    assert _worktrees(repo) == 1
+
+
+@needs_git
+def test_import_only_on_base_but_head_has_mixed_results_is_not_red(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": "from toy.mod import mul\n\n\ndef test_pass():\n    assert mul(2, 3) == 6\n\n\ndef test_fail():\n    assert mul(2, 3) == 7\n",
+    })
+    head = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "--detach", base)
+    assert _run(repo, base, "--head", head) == 1
+    err = capsys.readouterr().err
+    assert "Red test: FAIL" in err
+    assert "red on base (fail without the fix)" not in err
+    assert "on the PR's code it failed" in err
+    assert "1 failed, 1 passed" in err
+    assert _worktrees(repo) == 1
+
+
+@needs_git
+def test_missing_head_result_is_not_red(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": "from toy.mod import mul\n\ndef test_mul():\n    assert mul(2, 3) == 6\n",
+    })
+    monkeypatch.setattr(rtc, "run_on_head", lambda *_args: {})
+    assert _run(repo, base) == 1
+    assert "it gave no result on the PR's code" in capsys.readouterr().err
+
+
+@needs_git
+def test_import_only_on_base_but_head_collects_no_test_is_not_red(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": "from toy.mod import mul  # noqa: F401\n",
+    })
+    assert _run(repo, base) == 1
+    err = capsys.readouterr().err
+    assert "Red test: FAIL" in err
+    assert "on the PR's code it ran no test (pytest exit 5)" in err
+    assert _worktrees(repo) == 1
+
+
+def test_docstring_exit_zero_describes_import_only_rule() -> None:
+    doc = " ".join((rtc.__doc__ or "").split())
+    exit_zero = doc.split("Exit 0:", 1)[1].split("or the check is skipped", 1)[0]
+    assert "only if that module passes on the PR's code" in exit_zero
+    assert "lazy import inside a test body counts as red" in doc
+
+
+@needs_git
+def test_import_only_on_base_but_all_head_tests_skipped_is_not_red(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": "import pytest\nfrom toy.mod import mul\n\n\n@pytest.mark.skip(reason='x')\ndef test_mul():\n    assert mul(2, 3) == 6\n",
+    })
+    assert _run(repo, base) == 1
+    assert "and on the PR's code it ran no passing test" in capsys.readouterr().err
 
 
 @needs_git
@@ -213,16 +514,22 @@ def test_all_skipped_module_is_not_run(repo: Path, capsys: pytest.CaptureFixture
 
 
 @needs_git
-def test_conftest_importing_new_symbol_is_red(repo: Path) -> None:
+@pytest.mark.parametrize("head_passes", [True, False])
+def test_conftest_import_error_requires_passing_head_test(repo: Path, capsys: pytest.CaptureFixture[str], head_passes: bool) -> None:
     base = _pr(
         repo,
         {
             "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
             "tests/conftest.py": "from toy.mod import mul  # noqa: F401\n",
-            "tests/test_mul.py": "def test_ok():\n    assert True\n",
+            "tests/test_mul.py": "def test_ok():\n    assert " + ("True" if head_passes else "False") + "\n",
         },
     )
-    assert _run(repo, base) == 0
+    assert _run(repo, base) == (0 if head_passes else 1)
+    output = capsys.readouterr().err
+    if head_passes:
+        assert "red on base (fail without the fix): tests/test_mul.py" in output
+    else:
+        assert "fails on base only because it cannot import, and on the PR's code it failed" in output
 
 
 @needs_git
@@ -336,3 +643,118 @@ def test_py_moved_out_of_src_without_test_fails(repo: Path) -> None:
     _git(repo, "mv", "src/toy/x.py", "docs/x.py")
     _git(repo, "commit", "-m", "move")
     assert _run(repo, base) == 1
+
+
+JUNIT_TWO_CASES = (
+    '<?xml version="1.0"?><testsuites><testsuite name="pytest" tests="3" failures="1" errors="0" skipped="1">'
+    '<testcase classname="tests.test_add" name="test_add" time="0.1">'
+    '<failure message="assert 0 == 4&#10;  where 0 = add(2, 2)">traceback</failure></testcase>'
+    '<testcase classname="tests.test_add" name="test_ok" time="0.1"/>'
+    '<testcase classname="tests.test_add" name="test_later" time="0.1"><skipped message="later"/></testcase>'
+    "</testsuite></testsuites>"
+)
+
+
+def test_cases_read_each_result_and_first_line_of_reason(tmp_path: Path) -> None:
+    xml = tmp_path / "junit.xml"
+    xml.write_text(JUNIT_TWO_CASES, encoding="utf-8")
+    assert rtc._cases(xml) == [
+        ("tests.test_add::test_add", "failed", "assert 0 == 4"),
+        ("tests.test_add::test_ok", "passed", ""),
+        ("tests.test_add::test_later", "skipped", "later"),
+    ]
+
+
+def test_case_reason_is_trimmed(tmp_path: Path) -> None:
+    xml = tmp_path / "junit.xml"
+    xml.write_text(
+        f'<testsuite tests="1" errors="1"><testcase classname="t" name="x"><error message="{"y" * 500}"/></testcase></testsuite>',
+        encoding="utf-8",
+    )
+    ((_, status, reason),) = rtc._cases(xml) or []
+    assert status == "error"
+    assert len(reason) == rtc.REASON_CHARS
+
+
+def test_case_list_puts_failures_first() -> None:
+    cases = [("t::ok", "passed", ""), ("t::later", "skipped", ""), ("t::bad", "failed", "boom"), ("t::err", "error", "oops")]
+    rows = (rtc._format_cases("t.py", cases) or "").splitlines()[1:]
+    assert [row.split(":", 1)[0].strip() for row in rows] == ["failed", "error", "skipped", "passed"]
+
+
+def test_case_list_counts_passed_tests_past_the_limit() -> None:
+    cases = [(f"t::ok{i}", "passed", "") for i in range(rtc.PASSED_ROWS + 5)] + [("t::bad", "failed", "boom")]
+    rows = (rtc._format_cases("t.py", cases) or "").splitlines()[1:]
+    assert rows[0] == "  failed: t::bad - boom"
+    assert len(rows) == 1 + rtc.PASSED_ROWS + 1 and rows[-1] == "  ... and 5 more passed"
+
+
+def test_case_list_counts_failed_tests_past_the_limit() -> None:
+    cases = [(f"t::bad{i}", "failed", "boom") for i in range(rtc.FAILED_ROWS + 7)] + [("t::ok", "passed", "")]
+    rows = (rtc._format_cases("t.py", cases) or "").splitlines()[1:]
+    assert len(rows) == rtc.FAILED_ROWS + 2
+    assert rows[-2] == "  ... and 7 more failed, error or skipped" and rows[-1] == "  passed: t::ok"
+
+
+def test_report_owns_summary_writing() -> None:
+    assert not hasattr(rtc, "_append_summary")
+
+
+def test_job_summary_keeps_each_case_row_on_its_own_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    rtc._report("pass", ["good", "tests of t.py on base:\n  failed: t::a - x\n  passed: t::b"])
+    text = summary.read_text(encoding="utf-8")
+    assert "- good\n" in text
+    assert "- tests of t.py on base:\n\n  ~~~~\n    failed: t::a - x\n    passed: t::b\n  ~~~~" in text
+
+
+def test_job_summary_fence_outlasts_tildes_in_the_output() -> None:
+    item = rtc._markdown_item("tail:\n~~~~~\nmore")
+    fence = item.split("\n")[2]
+    assert fence == "  " + "~" * 6 and item.endswith("\n" + fence)
+    assert "\n  ~~~~~\n" in item  # the output's own tildes stay inside, indented with the block
+    assert "\n\n" not in rtc._markdown_item("tail:\nlast line\n\n").split("\n", 2)[2]  # no blank lines before the closing fence
+
+
+def test_case_list_trims_a_long_test_name() -> None:
+    rows = (rtc._format_cases("t.py", [("t::" + "x" * 1000, "failed", "boom")]) or "").splitlines()[1:]
+    assert rows == ["  failed: " + ("t::" + "x" * 1000)[: rtc.NAME_CHARS] + " - boom"]
+
+
+def test_missing_or_unreadable_junit_gives_no_case_list(tmp_path: Path) -> None:
+    assert rtc._cases(tmp_path / "nope.xml") is None
+    bad = tmp_path / "bad.xml"
+    bad.write_text("<not xml", encoding="utf-8")
+    assert rtc._cases(bad) is None
+    assert rtc._format_cases("tests/test_x.py", None) is None
+
+
+@needs_git
+def test_report_lists_each_test_result_and_reason(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {"src/toy/mod.py": FIXED, "tests/test_add.py": TEST_ADD + "\n\ndef test_fine():\n    assert True\n"})
+    assert _run(repo, base) == 0
+    err = capsys.readouterr().err
+    assert "tests of tests/test_add.py on base:" in err
+    assert "failed: tests.test_add::test_add - " in err
+    assert "assert" in err.split("failed: tests.test_add::test_add - ", 1)[1].splitlines()[0]
+    assert "passed: tests.test_add::test_fine" in err
+    assert "(tail):" in err  # the existing pytest tail stays
+
+
+@needs_git
+def test_weak_test_failure_report_lists_passed_tests(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {"src/toy/mod.py": FIXED, "tests/test_weak.py": "def test_trivial():\n    assert True\n"})
+    assert _run(repo, base) == 1
+    assert "passed: tests.test_weak::test_trivial" in capsys.readouterr().err
+
+
+@needs_git
+def test_report_without_junit_file_is_as_before(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(rtc, "_cases", lambda _p: None)
+    base = _pr(repo, {"src/toy/mod.py": FIXED, "tests/test_add.py": TEST_ADD})
+    assert _run(repo, base) == 0
+    err = capsys.readouterr().err
+    assert "on base:" not in err
+    assert "red on base (fail without the fix): tests/test_add.py" in err
+    assert "(tail):" in err

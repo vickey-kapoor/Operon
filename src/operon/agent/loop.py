@@ -45,6 +45,7 @@ from operon.agent.perception.expect_check import (
 )
 from operon.agent.perception.fresh_look import (
     CHANGED_THRESHOLD,
+    PEEK_TIMEOUT_S,
     pointer_point,
     spot_changed,
 )
@@ -79,6 +80,7 @@ from operon.agent.step_context import StepContext
 from operon.agent.task_note import build_task_note
 from operon.clients.gemini import GeminiClient
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
+from operon.core.held_keys import held_key_refusal, held_keys_label
 from operon.core.logging_utils import url_origin_for_log
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, web_url_refusal
@@ -164,6 +166,18 @@ def _leaf_actions(action: AgentAction) -> list[AgentAction]:
     return [leaf for child in action.actions or [] for leaf in _leaf_actions(child)]
 
 
+def _held_in_batch(action: AgentAction) -> str:
+    """For a batch, name the keys its children hold ("batch" alone hides a shift-click); empty otherwise."""
+    if action.action_type is not ActionType.BATCH:
+        return ""
+    held = [
+        _describe_for_approval(leaf)
+        for leaf in _leaf_actions(action)
+        if leaf.modifiers
+    ]
+    return f" ({'; '.join(held)})" if held else ""
+
+
 def _describe_for_approval(action: AgentAction) -> str:
     """One line a person can approve: the action type, its target and what it types."""
     parts = [action.action_type.value]
@@ -179,6 +193,9 @@ def _describe_for_approval(action: AgentAction) -> str:
         parts.append(f"key {action.key}")
     if action.x is not None and action.y is not None and not name:
         parts.append(f"at ({action.x}, {action.y})")
+    if action.modifiers:
+        # A shift-click is not the click a person approves without it (KAN-292).
+        parts.append("holding " + held_keys_label(action.modifiers))
     return " ".join(parts)
 
 
@@ -285,6 +302,13 @@ class AgentLoop:
         # The (type, message) of a dialog the person approved, until its replay has run
         # (kept across a gate pause on the replay, which re-arms the executor on approval).
         self._dialog_approved: dict[str, tuple[str, str]] = {}
+        # The action a fresh-look skip kept a dialog approval for (KAN-266): only that action may use it.
+        self._dialog_skipped_fp: dict[str, str] = {}
+        # Peeks that timed out and may still finish: held so they are not collected early.
+        # Per loop on purpose, not per run: one screen, so a stuck grab makes every run on this
+        # loop skip its look (fails open, counted on the run that noticed) instead of piling up.
+        self._late_peeks: set[asyncio.Future] = set()
+        self._stuck_reported: weakref.WeakSet[asyncio.Future] = weakref.WeakSet()
         # KAN-158: errors the loop recovered from, per run and site, not yet saved
         # into the run's state (``AgentState.recovered_errors``). Drained by
         # ``_flush_recovered_errors`` when a step, start or resume ends.
@@ -676,12 +700,14 @@ class AgentLoop:
             record.in_takeover = True
             record.takeover_count = getattr(record, "takeover_count", 0) + 1
             # A restart during a takeover must not turn a plain resume into an approval: keep
-            # only the start page and reason (hand back then tells the model it was not
-            # opened); the gate, dialog and audit request go.
+            # only the start page (hand back then tells the model it was not opened); the gate,
+            # dialog, audit request and the question asked go, so a restart shows the plain
+            # "continue from the current screen" instead of a question a yes no longer answers
+            # (KAN-236).
             if record.pending_approval is not None:
-                record.pending_approval = PendingApproval(
-                    start_url=record.pending_approval.start_url, reason=record.pending_approval.reason
-                )
+                record.pending_approval = PendingApproval(start_url=record.pending_approval.start_url)
+            record.hitl_message = None  # the same cancelled question, as the status API shows it
+            record.pause_reason = None  # and as a run report's last word if the run is stopped now
             await self.run_store.save_state(record)
         self._set_person_driving(run_id, True)
         return record
@@ -703,17 +729,35 @@ class AgentLoop:
         if not getattr(record, "in_takeover", False):
             raise ValueError(f"Run {run_id!r} is not under the user's control")
         self.check_resume_environment(record)  # before the hint and in_takeover change
+        if record.status is not RunStatus.WAITING_FOR_USER:  # e.g. a stop ended the run during the takeover
+            raise ValueError(f"Run {run_id!r} is {record.status.value}, not waiting_for_user")
         hint = (
             "The user took control of the screen and has now handed it back. The screen "
             "may have changed: look at it again before acting."
         )
         if note and note.strip():
             hint += f" The user says: {note.strip()}"
+        previous_hint = run_control.peek_override_hint(run_id)
+        previous_fresh = record.force_fresh_perception
         run_control.set_override_hint(run_id, hint)
         record.in_takeover = False
         self._set_person_driving(run_id, False)
         record.force_fresh_perception = True
-        return await self.resume_run(run_id, approve_gated_action=False)
+        try:
+            return await self.resume_run(run_id, approve_gated_action=False)
+        except BaseException:  # includes CancelledError; always re-raised
+            # An error or cancel before the resume is accepted (still waiting) leaves the person in control
+            # and no "handed back" note behind (KAN-308). The rollback covers only the note, the
+            # takeover and the fresh-look flag, not loop state resume_run may already have used
+            # (dialog pauses, held actions, pending gate approval).
+            # set_status updates this same cached record, so RUNNING here means it was accepted.
+            if record.status is RunStatus.WAITING_FOR_USER:
+                if run_control.peek_override_hint(run_id) == hint:
+                    run_control.set_override_hint(run_id, previous_hint)
+                record.in_takeover = True
+                self._set_person_driving(run_id, True)
+                record.force_fresh_perception = previous_fresh
+            raise
 
     async def resume_run(self, run_id: str, *, approve_gated_action: bool = True) -> RunResponse:
         """Resume a run that was paused waiting for user input.
@@ -750,10 +794,16 @@ class AgentLoop:
         )
         dialog_pause = self._dialog_pauses.pop(run_id, None)
         approved_dialog = self._dialog_approved.pop(run_id, None)
+        kept_after_skip = self._dialog_skipped_fp.pop(run_id, None) is not None
         self._disarm_dialog_accept(run_id)  # nothing stays armed across a resume
         if dialog_pause is not None:
             self._answer_dialog_pause(run_id, dialog_pause, approved=approve_gated_action)
-        elif approved_dialog is not None and approve_gated_action and run_id in self._pending_gate_approvals:
+        elif (
+            approved_dialog is not None
+            and approve_gated_action
+            and not kept_after_skip  # that approval was kept for the skipped action only: never re-arm it
+            and run_id in self._pending_gate_approvals
+        ):
             # The replay of an approved dialog was gate-paused and the gate is approved now.
             self._approve_dialog(run_id, approved_dialog)
         elif not approve_gated_action:
@@ -1276,22 +1326,26 @@ class AgentLoop:
         # Human-in-the-loop, coordinate thrash and pre-execution gates: a blocked
         # action never runs; the run pauses for a human instead.
         # The gate stage uses a person's approval up, so later checks read this copy.
-        # Read only with OPERON_FRESH_LOOK on: reading drops a stored approval whose action changed.
+        # Read only with OPERON_FRESH_LOOK on, and without dropping: the gate pause decision does that.
         if get_settings().fresh_look:
-            ctx.approved_gates = self._approved_gates(ctx.run_id, ctx.decision.action)
+            ctx.approved_gates = self._approved_gates(ctx.run_id, ctx.decision.action, drop=False)
         pause_decision = await self._gate_pause_decision(ctx.record, ctx.state, ctx.decision, frame=ctx.frame)
         if pause_decision is None:
             # Reading the click text (KAN-163) waits on OCR: a stop that came in
             # meanwhile must still keep this action from running.
             if getattr(self, "_click_reader", None) is not None and await self._run_cancelled(ctx.run_id):
                 _trace("  3 POLICY -> CANCELLED", "run was stopped while the gate read the click text")
+                await self._save_efficiency(ctx.record)
                 return self._cancelled_response(ctx.record)
             # The fresh look (KAN-207) takes a screenshot, so a stop that came in meanwhile
             # must keep the action from running too.
-            ctx.fresh_look_stale = await self._fresh_look_stale(ctx)
+            stale = await self._fresh_look_stale(ctx)
             if ctx.fresh_look_ran and await self._run_cancelled(ctx.run_id):
                 _trace("  3 POLICY -> CANCELLED", "run was stopped during the fresh look")
+                await self._save_efficiency(ctx.record)
                 return self._cancelled_response(ctx.record)
+            # Only now, with the run still going: write the trace and tell the model.
+            ctx.fresh_look_stale = self._finish_fresh_look_skip(ctx, stale) if stale is not None else None
             return None
         self._disarm_dialog_accept(ctx.run_id)  # a gate pause never leaves an accept armed
         return await self._pause_for_user(
@@ -1312,13 +1366,34 @@ class AgentLoop:
         if hasattr(self.executor, "set_current_run_id"):
             self.executor.set_current_run_id(ctx.run_id)
         self._drop_stale_dialog(ctx)
-        self._set_dialog_policy(ctx)
+        # An approval kept after a fresh-look skip belongs to the skipped action only.
+        skipped_fp = self._dialog_skipped_fp.pop(ctx.run_id, None)
+        if skipped_fp is not None:
+            try:
+                same = skipped_fp == self._kept_approval_key(ctx.decision.action)
+            except BaseException:
+                # No key to compare: drop the approval so it cannot be armed for this action.
+                self._dialog_approved.pop(ctx.run_id, None)
+                raise
+            if not same:
+                self._dialog_approved.pop(ctx.run_id, None)
         try:
+            self._set_dialog_policy(ctx)
             await self._execute_attempt(ctx)
         finally:
-            # A person's yes covers the one action it was given for, whatever happened to it.
-            self._dialog_approved.pop(ctx.run_id, None)
-            self._disarm_dialog_accept(ctx.run_id)
+            self._disarm_dialog_accept(ctx.run_id)  # first, so nothing below can leave it armed
+            # A person's yes covers the one action it was given for, whatever happened to it,
+            # except an action the fresh look skipped: that click never ran.
+            if ctx.fresh_look_stale is None:
+                self._dialog_approved.pop(ctx.run_id, None)
+            elif ctx.run_id in self._dialog_approved:
+                try:
+                    self._dialog_skipped_fp[ctx.run_id] = self._kept_approval_key(ctx.decision.action)
+                except BaseException:
+                    # No key: no approval, so it cannot be armed for the next action.
+                    self._dialog_approved.pop(ctx.run_id, None)
+                    self._dialog_skipped_fp.pop(ctx.run_id, None)
+                    raise
         self._absorb_dialog_message(ctx)
         self._note_cancelled_dialog(ctx)
         self._pass_on_change_note(ctx)
@@ -1370,10 +1445,35 @@ class AgentLoop:
         if ctx.approved_gates:
             # A person approved this action at a pause: it runs as approved, never skipped again.
             return None
+        stuck = [task for task in self._late_peeks if not task.done()]
+        if stuck:
+            # An earlier look is still stuck in a thread: don't pile another on it. The action runs.
+            new = [task for task in stuck if task not in self._stuck_reported]
+            if new:
+                self._stuck_reported.update(new)
+                # Logged and counted once per stuck screenshot.
+                why = TimeoutError("an earlier extra screenshot is still running; the look is skipped")
+                self._recovered(ctx.run_id, "fresh_look_stuck", why)
+            return None
         fresh = None
+        result_taken = False
         ctx.fresh_look_ran = True
+        peek_task = asyncio.ensure_future(peek())
         try:
-            fresh = await peek()
+            # A timeout fails open below; a peek that finishes late must not leave its file behind.
+            done, _ = await asyncio.wait({peek_task}, timeout=PEEK_TIMEOUT_S)
+            if not done:
+                # Not cancelled: a desktop capture runs in a thread that still writes its file when
+                # the await is cancelled, and the result is then lost. The guest, browser and OSWorld
+                # executors give their request a slightly shorter timeout (per phase, not a total);
+                # this bound is the real limit, and the local desktop relies on it alone.
+                # A grab thread that truly hangs is never reclaimed (Python cannot kill a thread):
+                # its peek stays in _late_peeks until the thread ends. Meanwhile the late grab may
+                # overlap the action and its after-screenshot; that is expected (each grab opens its
+                # own capture context, so they share no state).
+                raise TimeoutError(f"the extra screenshot took longer than {PEEK_TIMEOUT_S} s")
+            result_taken = True
+            fresh = peek_task.result()
             if fresh is None:
                 return None
             left = int(getattr(ctx.frame, "monitor_left", 0) or 0)
@@ -1385,10 +1485,19 @@ class AgentLoop:
                 changed = await asyncio.to_thread(
                     spot_changed, ctx.frame.artifact_path, fresh.artifact_path, point[0] - left, point[1] - top
                 )
+            ctx.fresh_look_changed = changed
         except Exception as exc:  # noqa: BLE001 - the fresh look must never fail a step
             self._recovered(ctx.run_id, "fresh_look", exc)
             return None
         finally:
+            if not peek_task.done():
+                # Timed out, or this step was cancelled while waiting: clean up the late frame.
+                self._late_peeks.add(peek_task)
+                peek_task.add_done_callback(self._late_peeks.discard)
+                peek_task.add_done_callback(self._discard_late_peek)
+            elif not result_taken:
+                # Cancelled just as the peek finished: nobody read it, so clean up here.
+                self._discard_late_peek(peek_task)
             if fresh is not None:
                 try:
                     Path(fresh.artifact_path).unlink(missing_ok=True)
@@ -1397,21 +1506,44 @@ class AgentLoop:
         if changed is None or changed <= CHANGED_THRESHOLD:
             return None
         px, py = point
-        name = action.action_type.value
-        logger.info("fresh look: spot (%s, %s) changed (%.0f%%); %s not run", px, py, changed * 100, name)
-        executed = ExecutedAction(
+        return ExecutedAction(
             action=action,
             success=False,
             detail=f"screen_changed: the screen at ({px}, {py}) changed while the model was deciding; nothing was clicked",
             failure_category=FailureCategory.STALE_TARGET_BEFORE_ACTION,
         )
+
+    @staticmethod
+    def _discard_late_peek(task: asyncio.Future) -> None:
+        """A peek that timed out may still finish in a thread: delete its frame, drop its error."""
+        if task.cancelled():
+            return
+        try:
+            frame = task.result()
+            if frame is not None:
+                Path(frame.artifact_path).unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001 - nothing is waiting on this result
+            pass
+
+    def _finish_fresh_look_skip(self, ctx: StepContext, executed: ExecutedAction) -> ExecutedAction:
+        """Record a skipped action: no-progress count, execution trace and the hint for the model.
+
+        Called once the run is known not to be stopped, so a stop leaves nothing written.
+        """
+        action = ctx.decision.action
+        point = pointer_point(action)
+        where = f"({point[0]}, {point[1]})" if point is not None else "the target"
+        name = action.action_type.value
+        changed = ctx.fresh_look_changed
+        pct = f" ({changed:.0%} of it)" if changed is not None else ""
+        logger.info("fresh look: spot %s changed%s; %s not run", where, pct, name)
         executed = self._apply_no_progress_detection(ctx.state, executed)
         executed = self._persist_execution_trace(ctx.run_id, ctx.step_index, executed)
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)
         if callable(add_hints):
             add_hints(
                 [
-                    f"Note from Operon: the screen changed at ({px}, {py}) while you were deciding, so your {name} "
+                    f"Note from Operon: the screen changed at {where} while you were deciding, so your {name} "
                     "was not done. This is the current screen: look again and decide."
                 ],
                 source="fresh_look",
@@ -2191,7 +2323,7 @@ class AgentLoop:
             self._pending_gate_approvals[run_id] = (fingerprint, "confidence", "", "")
             return (
                 f"Confidence {decision.confidence:.0%} is below your threshold {threshold:.0%}. "
-                f"Planned action: {action.action_type.value}. "
+                f"Planned action: {_describe_for_approval(action)}{_held_in_batch(action)}. "
                 "Click Proceed to approve or enter a correction hint."
             )
 
@@ -2243,7 +2375,7 @@ class AgentLoop:
                         else ""
                     )
                     return (
-                        f"Blocked by policy: {leaf.action_type.value} action "
+                        f"Blocked by policy: {_describe_for_approval(leaf)} "
                         f"({trust.reason}: '{trust.matched}').{secret_note} It will not run autonomously — "
                         "review and resume to override, or stop the run."
                     )
@@ -2260,7 +2392,7 @@ class AgentLoop:
                         f"(matched '{trust.matched}'). Resume to approve, or correct/stop."
                     )
                 return (
-                    f"High-risk action needs approval: {leaf.action_type.value} "
+                    f"High-risk action needs approval: {_describe_for_approval(leaf)} "
                     f"(matched '{trust.matched}'). Resume to approve, or correct/stop."
                 )
 
@@ -2293,15 +2425,35 @@ class AgentLoop:
         self._approved_gate_actions.pop(run_id, None)  # approval used: the action runs now
         return None
 
-    def _approved_gates(self, run_id: str, action: AgentAction) -> frozenset[str]:
-        """Gates a human already approved for this exact action (see resume_run)."""
+    def _approved_gates(self, run_id: str, action: AgentAction, *, drop: bool = True) -> frozenset[str]:
+        """Gates a human already approved for this exact action (see resume_run).
+
+        ``drop=False`` reads without deleting an approval stored for another action.
+        """
         prior = self._approved_gate_actions.get(run_id)
         if prior is None:
             return frozenset()
         if prior[0] != self._gate_fingerprint(action):
-            del self._approved_gate_actions[run_id]  # the policy moved on
+            if drop:
+                del self._approved_gate_actions[run_id]  # the policy moved on
             return frozenset()
         return prior[1]
+
+    @staticmethod
+    def _kept_approval_key(action: AgentAction) -> str:
+        """The whole action a kept dialog approval belongs to: every field, child and end point.
+
+        Only what the loop adds after the model chose (the servo flag, the attached context) is left out,
+        on the action and each batch child, never inside other dicts such as tool_args.
+        """
+
+        def strip(value: dict[str, Any]) -> dict[str, Any]:
+            kept = {k: v for k, v in value.items() if k not in ("is_input_zone", "target_context")}
+            if isinstance(kept.get("actions"), list):
+                kept["actions"] = [strip(child) for child in kept["actions"]]
+            return kept
+
+        return json.dumps(strip(action.model_dump(mode="json")), sort_keys=True)
 
     def _gate_fingerprint(self, action: AgentAction) -> str:
         """What a human approves at a gate pause: the action's type plus the text, URL
@@ -2311,7 +2463,11 @@ class AgentLoop:
             # Approving one batch must not approve a different one.
             # JSON keeps child boundaries unambiguous whatever text the children carry.
             return "batch" + json.dumps([self._gate_fingerprint(child) for child in action.actions or []])
-        return f"{action.action_type.value}|{self._trust_gate.describe(action)}"
+        fingerprint = f"{action.action_type.value}|{self._trust_gate.describe(action)}"
+        if action.modifiers:
+            # Held keys change what a click does (shift-click, ctrl-click): a separate approval.
+            fingerprint += "|held:" + held_keys_label(action.modifiers)
+        return fingerprint
 
     async def _gate_pause_decision(
         self, record, state, decision: PolicyDecision, *, frame: CaptureFrame | None = None
@@ -2369,7 +2525,16 @@ class AgentLoop:
         """Have the executor check before each of a batch's later children: that the
         run wasn't stopped meanwhile, and, with a domain allowlist, the live page
         (an earlier child may have opened one the pre-execution check never saw)."""
-        if action.action_type is not ActionType.BATCH or not hasattr(self.executor, "batch_child_check"):
+        if not hasattr(self.executor, "batch_child_check"):
+            return
+        if action.action_type is ActionType.TYPE:
+            # A long TYPE may run as several commands (KAN-301): between them, only a stop is checked.
+            async def stop_check(_child: AgentAction) -> str | None:
+                return "the run was stopped" if await self._run_cancelled(run_id) else None
+
+            self.executor.batch_child_check = stop_check
+            return
+        if action.action_type is not ActionType.BATCH:
             return
         check_domains = bool(
             self._trust_gate.enabled and self._trust_gate.allow_domains and not self._trust_approved.get(run_id)
@@ -2872,6 +3037,7 @@ class AgentLoop:
         self._secret_site_approved.pop(run_id, None)
         self._dialog_pauses.pop(run_id, None)
         self._dialog_approved.pop(run_id, None)
+        self._dialog_skipped_fp.pop(run_id, None)
         services = {id(s): s for s in (self.perception_service, self.policy_service)}.values()
         for service in services:
             for target in (service, getattr(service, "delegate", None)):
@@ -3252,6 +3418,11 @@ class AgentLoop:
             }:
                 key = f"type:{action.target_element_id}:{failure_category.value}"
                 state.target_failure_counts[key] = state.target_failure_counts.get(key, 0) + 1
+
+        # A refused held key (alt+F4 as a "held" key) is the model's mistake about the action, not
+        # an unreachable target: it must not count toward coordinate thrash (KAN-292).
+        if action.modifiers and held_key_refusal(action.modifiers, action.action_type.value.replace("_", " ")):
+            return
 
         # Track CLICK failures per coordinate pair — feeds coordinate-thrash HITL detection.
         # Visual servo failures (blank region) and target-not-found failures both count.

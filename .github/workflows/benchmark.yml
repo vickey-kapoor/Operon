@@ -1,6 +1,6 @@
 name: Run Operon on test tasks (paid)
 run-name: >-
-  ${{ github.event_name == 'issue_comment' && format('Paid run · from a comment on PR #{0}', github.event.issue.number)
+  ${{ github.event_name == 'issue_comment' && (github.event.issue.pull_request && startsWith(github.event.comment.body, '/bench') && format('Paid run · from a comment on PR #{0}', github.event.issue.number) || 'Not a /bench comment')
   || 'Paid run · started by hand' }}
 
 # The one place paid runs start. Every run spends model credits, so nothing runs on a push.
@@ -81,7 +81,7 @@ jobs:
         run: |
           set -f  # no glob expansion of the comment's words
           # /bench batch: the cells are the comment's other lines, checked by the batch workflow.
-          if [ "$(printf '%s\n' "$BODY" | head -n 1 | tr 'A-Z' 'a-z' | sed 's/[[:space:]]*$//')" = "/bench batch" ]; then
+          if [ "$(printf '%s\n' "$BODY" | head -n 1 | tr '[:upper:]' '[:lower:]' | sed 's/[[:space:]]*$//')" = "/bench batch" ]; then
             delim="CELLS_$(openssl rand -hex 16)"
             {
               echo "target=batch"; echo "label=Batch"
@@ -89,11 +89,11 @@ jobs:
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          target= zoom=off
+          target='' zoom=off
           usage="Use: /bench grounding [zoom|zoom=always], or /bench batch with grounding and osworld cells."
           own="Operon's own suites no longer run on paid runs (KAN-184). $usage"
           # Only the first line is the command; words after it are ignored.
-          for word in $(printf '%s\n' "$BODY" | head -n 1 | tr 'A-Z' 'a-z'); do
+          for word in $(printf '%s\n' "$BODY" | head -n 1 | tr '[:upper:]' '[:lower:]'); do
             case "$word" in
               /bench) ;;
               grounding) target=grounding ;;
@@ -233,7 +233,9 @@ jobs:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      # Only the osworld cell: the called workflow mints a one-job runner on the VM with it (KAN-195). The benchmarked code never gets it.
+      # Only the osworld cell: the called OSWorld job that starts the VM cleans up and mints a one-job runner on the
+      # VM with it (KAN-195). Passed by name (a called job gets an empty secret otherwise); the value comes from the
+      # paid-runs environment of that job (KAN-289). The benchmarked code never gets it.
       RUNNER_ADMIN_TOKEN: ${{ secrets.RUNNER_ADMIN_TOKEN }}
 
   grounding:

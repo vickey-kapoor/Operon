@@ -189,7 +189,6 @@ async def test_drag_failure_mid_gesture_is_reported(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, reason="a drag that fails after mouse.down leaves the button held; no release is attempted")
 async def test_drag_releases_the_mouse_button_when_the_move_fails(tmp_path: Path) -> None:
     page = _page()
     page.mouse.move = AsyncMock(side_effect=[None, RuntimeError("boom")])

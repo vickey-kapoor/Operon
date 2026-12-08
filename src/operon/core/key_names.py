@@ -10,7 +10,7 @@ _KEY_ALIASES = {
     "control": "ctrl", "return": "enter", "escape": "esc", "page_down": "pagedown",
     "page_up": "pageup", "pgdn": "pagedown", "pgup": "pageup", "del": "delete", "super": "win",
     "cmd": "win", "meta": "win", "arrowup": "up", "arrowdown": "down", "arrowleft": "left",
-    "arrowright": "right", "space": "space", "spacebar": "space",
+    "arrowright": "right", "spacebar": "space",
     "minus": "-", "plus": "+", "equal": "=", "equals": "=",
     "period": ".", "comma": ",", "slash": "/", "semicolon": ";", "apostrophe": "'",
     "bracketleft": "[", "bracketright": "]", "backslash": "\\", "grave": "`",
@@ -95,5 +95,13 @@ def unknown_keys(keys: list[str], known: object) -> list[str]:
     return [key for key in keys if key not in known]
 
 
+# Also used in the generated OSWorld guest script, which cannot import Operon.
+UNKNOWN_KEY_MESSAGE = "Unknown key name(s) {} in '{}'; nothing was pressed"
+
+
 def unknown_key_message(unknown: list[str], raw: str) -> str:
-    return f"Unknown key name(s) {', '.join(unknown)} in '{raw}'; nothing was pressed"
+    return UNKNOWN_KEY_MESSAGE.format(", ".join(unknown), raw)
+
+
+def empty_key_message(raw: str) -> str:
+    return f"empty key name in '{raw}'; nothing was pressed"

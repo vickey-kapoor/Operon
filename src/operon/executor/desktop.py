@@ -42,6 +42,7 @@ from operon.core.held_keys import (
 )
 from operon.core.key_names import blocked_chord as _blocked_chord
 from operon.core.key_names import (
+    empty_key_message,
     hotkey_keys,
     normalize_key,
     unknown_key_message,
@@ -1493,7 +1494,7 @@ class DesktopExecutor(Executor):
             return self._fail(action, "press_key requires key", FailureCategory.EXECUTION_ERROR)
         key = _normalize_key_pyautogui(action.key)
         if not key:
-            return self._fail(action, f"empty key name in '{action.key}'; nothing was pressed", FailureCategory.EXECUTION_ERROR)
+            return self._fail(action, empty_key_message(action.key), FailureCategory.EXECUTION_ERROR)
         unknown = _unknown_keys([key])
         if unknown:
             return self._fail(action, unknown_key_message(unknown, action.key), FailureCategory.EXECUTION_ERROR)
@@ -1517,7 +1518,7 @@ class DesktopExecutor(Executor):
             )
         keys = hotkey_keys(action.key, _normalize_key_pyautogui)
         if "" in keys:
-            return self._fail(action, f"empty key name in '{action.key}'; nothing was pressed", FailureCategory.EXECUTION_ERROR)
+            return self._fail(action, empty_key_message(action.key), FailureCategory.EXECUTION_ERROR)
         unknown = _unknown_keys(keys)
         if unknown:
             return self._fail(

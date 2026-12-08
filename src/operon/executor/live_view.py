@@ -13,7 +13,7 @@ import io
 import time
 from typing import TYPE_CHECKING
 
-from operon.core.key_names import hotkey_keys
+from operon.core.key_names import empty_key_message, hotkey_keys, unknown_key_message
 from operon.executor import desktop as _desktop
 
 # Live view: at most this many frames a second, at most this wide, this JPEG quality.
@@ -100,9 +100,12 @@ class LiveViewMixin:
             await self._enter_text(text)
         elif input_type == "key":
             keys = hotkey_keys(key, _desktop._normalize_key_pyautogui)
+            # Reject empty chord parts rather than pressing a different key than requested.
+            if "" in keys:
+                raise ValueError(empty_key_message(key))
             unknown = _desktop._unknown_keys(keys)
-            if "" in keys or unknown:
-                raise ValueError(f"unknown key {key!r}")
+            if unknown:
+                raise ValueError(unknown_key_message(unknown, key))
             await asyncio.to_thread(gui.hotkey, *keys)
         elif input_type == "scroll":
             # pyautogui scrolls in wheel clicks, up is positive; the page sends pixels, down positive.

@@ -15,7 +15,7 @@ import httpx
 import pytest
 
 from evals import osworld
-from operon.core.key_names import KNOWN_KEYS
+from operon.core.key_names import KNOWN_KEYS, UNKNOWN_KEY_MESSAGE, unknown_key_message
 from operon.core.settings import get_settings
 from operon.environments.osworld import (
     _TYPE_BUDGET_S,
@@ -64,12 +64,10 @@ def test_setting_read(monkeypatch):
         (AgentAction(action_type=ActionType.CLICK, x=10, y=20), "pyautogui.click(10, 20)"),
         (AgentAction(action_type=ActionType.RIGHT_CLICK, x=1, y=2), "pyautogui.rightClick(1, 2)"),
         (AgentAction(action_type=ActionType.HOTKEY, key="Control+A"), "_unknown = [_k for _k in ['ctrl', 'a'] if _k not in pyautogui.KEYBOARD_KEYS]\n"
-         "if _unknown: raise SystemExit('Unknown key name(s) ' + ', '.join(_unknown) + "
-         "\" in 'Control+A'; nothing was pressed\")\n"
+         f"if _unknown: raise SystemExit({UNKNOWN_KEY_MESSAGE!r}.format(', '.join(_unknown), 'Control+A'))\n"
          "pyautogui.hotkey('ctrl', 'a')"),
         (AgentAction(action_type=ActionType.PRESS_KEY, key="Return"), "_unknown = [_k for _k in ['enter'] if _k not in pyautogui.KEYBOARD_KEYS]\n"
-         "if _unknown: raise SystemExit('Unknown key name(s) ' + ', '.join(_unknown) + "
-         "\" in 'Return'; nothing was pressed\")\n"
+         f"if _unknown: raise SystemExit({UNKNOWN_KEY_MESSAGE!r}.format(', '.join(_unknown), 'Return'))\n"
          "pyautogui.press('enter')"),
         (AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=-300), "pyautogui.scroll(-3, x=5, y=6)"),
         (AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=-800), "pyautogui.scroll(-8, x=5, y=6)"),
@@ -1945,6 +1943,7 @@ def test_kan_301_the_stop_check_between_pieces_never_sees_a_secrets_value(tmp_pa
     assert result.success and seen
     assert all(t == text and secret not in t for t in seen)
 
+
 # KAN-324: exercise the actual generated script, not just its printed key names.
 @pytest.mark.parametrize(("name", "expected"), [
     (" ", " "), ("\t", "\t"), ("\n", "\n"), ("\r", "\r"),
@@ -2015,7 +2014,7 @@ async def test_kan_324_blocked_chord_never_reaches_vm(tmp_path, kind, key, in_ba
 
 
 @pytest.mark.parametrize(("kind", "key", "unknown"), [
-    (ActionType.PRESS_KEY, "bogus", "bogus"), (ActionType.HOTKEY, "ctrl+bogus+weird", "bogus, weird"),
+    (ActionType.PRESS_KEY, "bogus", ["bogus"]), (ActionType.HOTKEY, "ctrl+bogus+weird", ["bogus", "weird"]),
 ])
 async def test_kan_324_unknown_key_refused_on_host(tmp_path, kind, key, unknown):
     calls = []
@@ -2027,7 +2026,7 @@ async def test_kan_324_unknown_key_refused_on_host(tmp_path, kind, key, unknown)
     result, did_input = await _executor(handler, tmp_path)._execute_one(AgentAction(action_type=kind, key=key))
     assert not result.success and not did_input and calls == []
     assert result.failure_category is FailureCategory.EXECUTION_ERROR
-    assert result.detail == f"Unknown key name(s) {unknown} in '{key}'; nothing was pressed"
+    assert result.detail == unknown_key_message(unknown, key)
 
 
 @pytest.mark.parametrize(("kind", "key"), [
@@ -2050,7 +2049,7 @@ async def test_kan_324_vm_key_list_refuses_before_press_and_reports_error(tmp_pa
     result, did_input = await _executor(handler, tmp_path)._execute_one(AgentAction(action_type=kind, key=key))
     assert not result.success and not did_input and calls == []
     assert result.failure_category is FailureCategory.EXECUTION_ERROR
-    assert f"Unknown key name(s) f24 in '{key}'; nothing was pressed" in result.detail
+    assert unknown_key_message(["f24"], key) in result.detail
 
 
 @pytest.mark.parametrize(("kind", "key"), [

@@ -39,7 +39,9 @@ from operon.core.held_keys import (
 )
 from operon.core.key_names import (
     KNOWN_KEYS,
+    UNKNOWN_KEY_MESSAGE,
     blocked_chord,
+    empty_key_message,
     hotkey_keys,
     normalize_key,
     unknown_key_message,
@@ -297,8 +299,7 @@ def _plain_snippet(action: AgentAction) -> str | None:
         keys = [normalize_key(raw)] if t is ActionType.PRESS_KEY else hotkey_keys(raw)
         fn = "press" if t is ActionType.PRESS_KEY else "hotkey"
         return (f"_unknown = [_k for _k in {keys!r} if _k not in pyautogui.KEYBOARD_KEYS]\n"
-                f"if _unknown: raise SystemExit('Unknown key name(s) ' + ', '.join(_unknown) + "
-                f"{f" in '{raw}'; nothing was pressed"!r})\n"
+                f"if _unknown: raise SystemExit({UNKNOWN_KEY_MESSAGE!r}.format(', '.join(_unknown), {raw!r}))\n"
                 f"pyautogui.{fn}({', '.join(repr(k) for k in keys)})")
     if t is ActionType.SCROLL:
         fn = "hscroll" if action.horizontal else "scroll"
@@ -545,7 +546,7 @@ class OSWorldExecutor:
                     return _failed(action, f"{blocked} is blocked for safety — use the stop action instead of closing windows"), False
                 keys = [normalize_key(raw)] if t is ActionType.PRESS_KEY else hotkey_keys(raw)
                 if "" in keys:
-                    return _failed(action, f"empty key name in '{raw}'; nothing was pressed"), False
+                    return _failed(action, empty_key_message(raw)), False
                 unknown = unknown_keys(keys, KNOWN_KEYS)
                 if unknown:
                     return _failed(action, unknown_key_message(unknown, raw)), False

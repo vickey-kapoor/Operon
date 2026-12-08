@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from pydantic import ValidationError
 
+from operon.core.key_names import unknown_key_message
 from operon.models.common import FailureCategory
 from operon.models.policy import ActionType, AgentAction
 from tests.fixtures.paths import unique_artifact_dir
@@ -1504,7 +1505,7 @@ async def test_hotkey_with_an_unknown_key_name_fails_instead_of_pressing_nothing
         result = await executor.execute(action)
 
     assert result.success is False
-    assert result.detail == "Unknown key name(s) fn_lock in 'ctrl+Fn_Lock'; nothing was pressed"
+    assert result.detail == unknown_key_message(["fn_lock"], "ctrl+Fn_Lock")
     mock_hotkey.assert_not_called()
 
 
@@ -1696,5 +1697,5 @@ async def test_press_key_reports_unknown_name() -> None:
     ):
         result = await executor.execute(action)
     assert not result.success
-    assert result.detail == "Unknown key name(s) bogus in 'Bogus'; nothing was pressed"
+    assert result.detail == unknown_key_message(["bogus"], "Bogus")
     mock_press.assert_not_called()

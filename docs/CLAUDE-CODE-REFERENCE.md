@@ -119,8 +119,8 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   thread, and Jira "(from Claude)" comments. The summary includes Substack and LinkedIn drafts of the week for her
   to edit and post; Claude never posts them. Always answer her own messages.
 - Scheduled messages, one job each (her rule of 2026-12-08; Operon is her personal project, so scheduled messages
-  are timed for early mornings, evenings and weekends). Urgent alerts above still go right away. The weekly summary (Sundays 6 PM
-  Chicago) is a report only: what got done, the pipeline's state, spend, coming tech debt, flaky results, the
+  are timed for early mornings, evenings and weekends). Urgent alerts above still go right away. The weekly
+  summary (Sundays 6 PM Chicago) is a report only: what got done, the pipeline's state, spend, coming tech debt, flaky results, the
   Substack and LinkedIn drafts, and one line "daily open-threads check ran N of 7 days" (it counts every run, silent
   ones too, from the run-time log). It lists no open threads and nothing waiting on her. The daily open-threads
   check (7 AM Chicago, every day, weekends too) is the one regular place for what needs her now. "Needs you" means:

@@ -114,21 +114,23 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   her, a paid run waits on her OK, work is stuck until she acts (a "merge", a decision, a question, a permission
   prompt), no story is moving (say why, right away; her rule of 2026-12-07), tonight's tests failed while no fix try
   can run on its own (pickup off or paused; never for a known flaky test), or something could cost money, leak a
-  secret or open a security hole. A merged PR or a finished story waits for the summary. Four things stay: the
-  daily open-threads check (see "Scheduled messages" below), the Saturday brief, the one-line start of each new
-  thread, and Jira "(from Claude)" comments. The summary includes Substack and LinkedIn drafts of the week for her
-  to edit and post; Claude never posts them. Always answer her own messages.
+  secret or open a security hole. A merged PR or a finished story waits for the summary. Five things stay: the
+  daily open-threads check (see "Scheduled messages" below), the Saturday brief, the weekly pipeline health
+  report in its own thread, the one-line start of each new thread, and Jira "(from Claude)" comments.
+  The summary includes Substack and LinkedIn drafts of the week for her to edit and post; Claude never posts them.
+  Always answer her own messages.
 - Scheduled messages, one job each (her rule of 2026-12-08; Operon is her personal project, so scheduled messages
   are timed for early mornings, evenings and weekends). Urgent alerts above still go right away. The weekly
-  summary (Sundays 6 PM Chicago) is a report only: what got done, the pipeline's state, spend, coming tech debt, flaky results, the
-  Substack and LinkedIn drafts, and one line "daily open-threads check ran N of 7 days" (it counts every run, silent
-  ones too, from the run-time log). It lists no open threads and nothing waiting on her. The daily open-threads
-  check (7 AM Chicago, every day, weekends too) is the one regular place for what needs her now. "Needs you" means:
-  PRs waiting on her "merge", specs waiting for "Approved", decision cards and questions, paid runs waiting, fix-main
-  threads waiting for her OK, threads that look finished (she OKs every resolve), and anything from right-away.md
-  still unanswered. Below that come the other open threads. It posts nothing when no thread is open, and it marks
-  a thread with no activity for 3 days as "no activity for N days" in that thread's line. On weekends every "Needs
-  you" item and every stale thread is still listed in full, and the other threads shrink to a count (nothing is
+  summary (Sundays 6 PM Chicago) is a report only: what got done, the pipeline's state, spend, coming tech debt,
+  flaky results, the Substack and LinkedIn drafts, and one line "daily open-threads check ran N of 7 days" (it
+  counts every run, silent ones too, from the run-time log, the project file `usage/runtime-log.md`). It lists no
+  open threads and nothing waiting on her. The daily open-threads check (7 AM Chicago, every day, weekends too) is
+  the one regular place for what needs her now. "Needs you" means: PRs waiting on her "merge", specs waiting for
+  "Approved", decision cards and questions, paid runs waiting, fix-main threads waiting for her OK, threads that
+  look finished (she OKs every resolve), and anything in the project file `right-away.md` still unanswered. Below
+  that come the other open threads. It posts nothing when no thread is open, and it marks a thread with no
+  activity for 3 days or more as "no activity for N days" in that thread's line. On weekends every "Needs you"
+  item and every stale thread is still listed in full, and the other threads shrink to a count (nothing is
   dropped, only shortened). Other task times (Chicago): Saturday brief Saturdays 6 AM, pipeline health Wednesdays
   6 PM (posts in its own thread), Confluence tidy end of Tuesday (Wednesdays 12:00 AM), memory trim Wednesdays
   12:25 AM, nightly inbox tidy every day 12:00 AM; these last three post nothing to her.

@@ -167,8 +167,13 @@ def test_the_snippet_checks_its_keys_against_the_four_modifiers_not_pyautogui_ke
 def test_type_clicks_clears_and_enters():
     snippet = _snippet(AgentAction(
         action_type=ActionType.TYPE, x=3, y=4, text="hi", clear_before_typing=True, press_enter=True))
-    assert snippet.splitlines()[0] == "pyautogui.click(3, 4)"
-    assert "write('hi'" in snippet and snippet.endswith("pyautogui.press('enter')")
+    # KAN-323: selecting all must not send Delete or Backspace before typing.
+    assert snippet.splitlines() == [
+        "pyautogui.click(3, 4)",
+        "pyautogui.hotkey('ctrl', 'a')",
+        "pyautogui.write('hi', interval=0.02)",
+        "pyautogui.press('enter')",
+    ]
 
 
 def _executor(handler, tmp_path):

@@ -229,7 +229,7 @@ jobs:
   daily:
     name: Daily note
     # KAN-223: once a day on the schedule only (hand-started sweeps report nothing), and no Slack post:
-    # what merged reaches Vickey in the Monday summary.
+    # what merged reaches Vickey in the weekly summary.
     if: github.event_name == 'schedule' && github.event.schedule == '17 6 * * *'
     runs-on: ubuntu-latest
     timeout-minutes: 5

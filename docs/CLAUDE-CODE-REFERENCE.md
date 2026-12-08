@@ -116,8 +116,8 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   can run on its own (pickup off or paused; never for a known flaky test), or something could cost money, leak a
   secret or open a security hole. A merged PR or a finished story waits for the summary. Four things stay: the
   daily open-threads check (next bullet), the Saturday brief, the one-line start of each new thread, and Jira
-  "(from Claude)" comments. The summary includes a Substack draft of the week for her to edit and post; Claude never
-  posts it. Always answer her own messages.
+  "(from Claude)" comments. The summary includes Substack and LinkedIn drafts of the week for her to edit and post;
+  Claude never posts them. Always answer her own messages.
 - Scheduled messages, one job each (her rule of 2026-12-08; Operon is her personal project and she works 8 AM to
   5 PM Chicago, so messages land before 8 AM or after 5 PM). Urgent alerts above still go right away. The weekly
   summary (Sundays 6 PM Chicago) is a report only: what got done, the pipeline's state, spend, coming tech debt, the

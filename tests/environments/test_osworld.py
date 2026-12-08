@@ -63,10 +63,12 @@ def test_setting_read(monkeypatch):
     [
         (AgentAction(action_type=ActionType.CLICK, x=10, y=20), "pyautogui.click(10, 20)"),
         (AgentAction(action_type=ActionType.RIGHT_CLICK, x=1, y=2), "pyautogui.rightClick(1, 2)"),
-        (AgentAction(action_type=ActionType.HOTKEY, key="Control+A"), "_unknown = [_k for _k in ['ctrl', 'a'] if _k not in pyautogui.KEYBOARD_KEYS]\n"
+        (AgentAction(action_type=ActionType.HOTKEY, key="Control+A"), "_mapping = getattr(getattr(pyautogui, 'platformModule', None), 'keyboardMapping', None)\n"
+         "_unknown = [_k for _k in ['ctrl', 'a'] if _k not in pyautogui.KEYBOARD_KEYS or (_mapping is not None and _mapping.get(_k) is None)]\n"
          f"if _unknown: raise SystemExit({UNKNOWN_KEY_MESSAGE!r}.format(', '.join(_unknown), 'Control+A'))\n"
          "pyautogui.hotkey('ctrl', 'a')"),
-        (AgentAction(action_type=ActionType.PRESS_KEY, key="Return"), "_unknown = [_k for _k in ['enter'] if _k not in pyautogui.KEYBOARD_KEYS]\n"
+        (AgentAction(action_type=ActionType.PRESS_KEY, key="Return"), "_mapping = getattr(getattr(pyautogui, 'platformModule', None), 'keyboardMapping', None)\n"
+         "_unknown = [_k for _k in ['enter'] if _k not in pyautogui.KEYBOARD_KEYS or (_mapping is not None and _mapping.get(_k) is None)]\n"
          f"if _unknown: raise SystemExit({UNKNOWN_KEY_MESSAGE!r}.format(', '.join(_unknown), 'Return'))\n"
          "pyautogui.press('enter')"),
         (AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=-300), "pyautogui.scroll(-3, x=5, y=6)"),
@@ -1965,7 +1967,7 @@ def test_kan_301_the_stop_check_between_pieces_never_sees_a_secrets_value(tmp_pa
     ("KP_Home", "home"), ("KP_End", "end"), ("KP_Up", "up"), ("KP_Down", "down"),
     ("KP_Left", "left"), ("KP_Right", "right"), ("KP_Page_Up", "pageup"), ("KP_Page_Down", "pagedown"),
     ("KP_Prior", "pageup"), ("KP_Next", "pagedown"), ("KP_Insert", "insert"),
-    ("KP_Begin", "clear"), ("KP_Tab", "tab"), ("KP_Space", "space"),
+    ("KP_Tab", "tab"), ("KP_Space", "space"),
     *((f"{prefix}{i}", f"num{i}") for prefix in ("kp_", "numpad", "numpad_") for i in range(10)),
     *((f"{prefix}{name}", name) for prefix in ("kp_", "numpad", "numpad_")
       for name in ("add", "subtract", "multiply", "divide", "decimal", "enter")),
@@ -1981,6 +1983,8 @@ def test_kan_324_translated_key(name, expected):
 @pytest.mark.parametrize(("name", "expected"), [
     ("ctrl+minus", ("ctrl", "-")), ("ctrl++", ("ctrl", "+")),
     ("ctrl+plus", ("ctrl", "+")), ("+", ("+",)), (" ctrl + + ", ("ctrl", "+")),
+    (" ", ("space",)), ("ctrl+ ", ("ctrl", "space")), ("ctrl+\t", ("ctrl", "tab")),
+    ("ctrl+page down", ("ctrl", "pagedown")),
 ])
 def test_kan_324_hotkey_retains_punctuation(name, expected):
     calls = []
@@ -1992,7 +1996,7 @@ def test_kan_324_hotkey_retains_punctuation(name, expected):
 @pytest.mark.parametrize("kind", [ActionType.PRESS_KEY, ActionType.HOTKEY])
 @pytest.mark.parametrize("key", [
     "altleft+f4", "Alt_L+F4", "ALTRIGHT + F4", "option+f4", "f4+alt",
-    "ctrl+alt+f4", "alt+fn+F4", "shift+alt_r+f4", "Alt+F4",
+    "ctrl+alt+f4", "alt+fn+F4", "alt left+f4", "alt+f 4", "shift+alt_r+f4", "Alt+F4",
 ])
 @pytest.mark.parametrize("in_batch", [False, True])
 async def test_kan_324_blocked_chord_never_reaches_vm(tmp_path, kind, key, in_batch):
@@ -2014,6 +2018,7 @@ async def test_kan_324_blocked_chord_never_reaches_vm(tmp_path, kind, key, in_ba
 
 
 @pytest.mark.parametrize(("kind", "key", "unknown"), [
+    (ActionType.PRESS_KEY, "KP_Begin", ["kp_begin"]),
     (ActionType.PRESS_KEY, "bogus", ["bogus"]), (ActionType.HOTKEY, "ctrl+bogus+weird", ["bogus", "weird"]),
 ])
 async def test_kan_324_unknown_key_refused_on_host(tmp_path, kind, key, unknown):
@@ -2068,7 +2073,7 @@ async def test_kan_324_empty_key_refused_on_host(tmp_path, kind, key):
     result, did_input = await _executor(handler, tmp_path)._execute_one(action)
     assert not result.success and not did_input and calls == []
     assert result.failure_category is FailureCategory.EXECUTION_ERROR
-    assert result.detail == f"empty key name in '{key}'; nothing was pressed"
+    assert result.detail == f"Empty key name in '{key}'; nothing was pressed"
 
 
 @pytest.mark.parametrize("key", [" ", "\t", "\n", "\r", "print"])
@@ -2086,3 +2091,18 @@ async def test_kan_324_native_press_key_reaches_vm(tmp_path, key):
     )
     assert result.success and did_input
     assert calls == [key]
+
+
+@pytest.mark.parametrize("mapping", [{"ctrl": 37}, {"ctrl": 37, "fn": None}])
+def test_vm_keyboard_mapping_refuses_unmapped_keys(mapping):
+    calls = []
+    raw = "ctrl+fn"
+    fake = SimpleNamespace(
+        KEYBOARD_KEYS=KNOWN_KEYS,
+        platformModule=SimpleNamespace(keyboardMapping=mapping),
+        hotkey=lambda *keys: calls.append(keys),
+    )
+    with pytest.raises(SystemExit) as exc:
+        exec(_snippet(AgentAction(action_type=ActionType.HOTKEY, key=raw)), {"pyautogui": fake})
+    assert str(exc.value) == unknown_key_message(["fn"], raw)
+    assert calls == []

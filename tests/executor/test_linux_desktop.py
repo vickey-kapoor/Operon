@@ -212,5 +212,5 @@ async def test_takeover_hotkey_refuses_empty_chord_parts(executor, gui, key) -> 
     gui.KEYBOARD_KEYS = ["ctrl", "c", "+"]
     with pytest.raises(ValueError) as exc:
         await executor.user_input("run-1", input_type="key", key=key)
-    assert str(exc.value) == f"empty key name in '{key}'; nothing was pressed"
+    assert str(exc.value) == f"Empty key name in '{key}'; nothing was pressed"
     gui.hotkey.assert_not_called()

@@ -24,7 +24,7 @@ _KEY_ALIASES = {
     "kp_home": "home", "kp_end": "end", "kp_up": "up", "kp_down": "down",
     "kp_left": "left", "kp_right": "right", "kp_page_up": "pageup", "kp_page_down": "pagedown",
     "kp_prior": "pageup", "kp_next": "pagedown", "kp_insert": "insert",
-    "kp_begin": "clear", "kp_tab": "tab", "kp_space": "space",
+    "kp_tab": "tab", "kp_space": "space",
     "caps_lock": "capslock", "num_lock": "numlock", "scroll_lock": "scrolllock",
     "super_l": "win", "super_r": "win", "win_l": "win", "win_r": "win",
     "control_l": "ctrl", "control_r": "ctrl", "ctrl_l": "ctrl", "ctrl_r": "ctrl",
@@ -63,13 +63,20 @@ KNOWN_KEYS = frozenset(chr(i) for i in range(32, 127) if not chr(i).isupper()) |
 
 
 def hotkey_keys(key: str, normalize: Callable[[str], str] = normalize_key) -> list[str]:
-    """Split a chord, retaining a literal plus at the end (ctrl++ or +)."""
-    key = key.strip()
-    if key == "+":
+    """Split a chord, preserving literal punctuation and single whitespace keys."""
+    def normalize_part(part: str) -> str:
+        if part in (" ", "\t", "\n", "\r"):
+            return normalize({" ": "space", "\t": "tab", "\n": "enter", "\r": "enter"}[part])
+        name = normalize(part.strip())
+        compact = normalize(part.replace(" ", "").strip())
+        return compact if compact in KNOWN_KEYS and name not in KNOWN_KEYS else name
+
+    trimmed = key.rstrip()
+    if trimmed.strip() == "+":
         return ["+"]
-    if key.endswith("+") and key[:-1].rstrip().endswith("+"):
-        return [normalize(part) for part in key[:-1].rstrip()[:-1].split("+")] + ["+"]
-    return [normalize(part) for part in key.split("+")]
+    if trimmed.endswith("+") and trimmed[:-1].rstrip().endswith("+"):
+        return [normalize_part(part) for part in trimmed[:-1].rstrip()[:-1].split("+")] + ["+"]
+    return [normalize_part(part) for part in key.split("+")]
 
 
 # Shortcuts the model may never press (KAN-315): alt+F4 closes the focused app (VS Code, the
@@ -81,7 +88,7 @@ _BLOCKED_CHORDS: tuple[tuple[str, ...], ...] = (("alt", "f4"),)
 
 def blocked_chord(key: str) -> str | None:
     """The blocked shortcut (``alt+f4``) that hotkey ``key`` contains, else None."""
-    names = {held_keys_label([part]) for part in key.split("+") if part.strip()}
+    names = {held_keys_label([part]) for part in hotkey_keys(key) if part.strip()}
     for chord in _BLOCKED_CHORDS:
         if set(chord) <= names:
             return "+".join(chord)
@@ -104,4 +111,8 @@ def unknown_key_message(unknown: list[str], raw: str) -> str:
 
 
 def empty_key_message(raw: str) -> str:
-    return f"empty key name in '{raw}'; nothing was pressed"
+    return f"Empty key name in '{raw}'; nothing was pressed"
+
+
+def blocked_chord_message(chord: str) -> str:
+    return f"{chord} is blocked for safety — use the stop action instead of closing windows"

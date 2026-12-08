@@ -178,7 +178,7 @@ async def test_takeover_input_rejects_empty_chord_parts(monkeypatch, tmp_path, s
         response = await client.post(f"/app/api/runs/{run_id}/input", json={"input_type": "key", "key": key})
 
     assert response.status_code == 400
-    assert response.json()["detail"] == f"empty key name in '{key}'; nothing was pressed"
+    assert response.json()["detail"] == f"Empty key name in '{key}'; nothing was pressed"
     gui.hotkey.assert_not_called()
 
 

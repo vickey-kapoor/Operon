@@ -1495,7 +1495,7 @@ async def test_cleanup_skips_already_exited() -> None:
 
 def test_key_refusal_message_templates() -> None:
     assert unknown_key_message(["a", "b"], "x+y") == "Unknown key name(s) a, b in 'x+y'; nothing was pressed"
-    assert empty_key_message("ctrl+") == "empty key name in 'ctrl+'; nothing was pressed"
+    assert empty_key_message("ctrl+") == "Empty key name in 'ctrl+'; nothing was pressed"
 
 
 @pytest.mark.asyncio
@@ -1646,6 +1646,8 @@ async def test_a_drag_hover_or_scroll_refuses_a_non_modifier_and_names_the_actio
 @pytest.mark.parametrize(("key", "expected"), [
     ("ctrl+minus", ("ctrl", "-")), ("ctrl++", ("ctrl", "+")),
     ("ctrl+plus", ("ctrl", "+")), ("+", ("+",)),
+    (" ", ("space",)), ("ctrl+ ", ("ctrl", "space")), ("ctrl+\t", ("ctrl", "tab")),
+    ("ctrl+page down", ("ctrl", "pagedown")),
     ("Shift_L+ISO_Left_Tab", ("shift", "tab")), ("ctrl+Esc", ("ctrl", "escape")),
 ])
 async def test_hotkey_uses_shared_key_translation(key: str, expected: tuple[str, ...]) -> None:
@@ -1674,7 +1676,7 @@ async def test_empty_key_is_rejected_without_input(kind: ActionType, key: str) -
     ):
         result = await executor.execute(action)
     assert not result.success
-    assert result.detail == f"empty key name in '{key}'; nothing was pressed"
+    assert result.detail == f"Empty key name in '{key}'; nothing was pressed"
     mock_press.assert_not_called()
     mock_hotkey.assert_not_called()
 

@@ -40,8 +40,9 @@ from operon.core.held_keys import (
     holding_phrase,
     hover_refusal,
 )
-from operon.core.key_names import blocked_chord as _blocked_chord
 from operon.core.key_names import (
+    blocked_chord,
+    blocked_chord_message,
     empty_key_message,
     hotkey_keys,
     normalize_key,
@@ -1509,11 +1510,11 @@ class DesktopExecutor(Executor):
     async def _exec_hotkey(self, action: AgentAction) -> ExecutedAction:
         if action.key is None:
             return self._fail(action, "hotkey requires key", FailureCategory.EXECUTION_ERROR)
-        blocked = _blocked_chord(action.key)
+        blocked = blocked_chord(action.key)
         if blocked is not None:
             return self._fail(
                 action,
-                f"{blocked} is blocked for safety — use the stop action instead of closing windows",
+                blocked_chord_message(blocked),
                 FailureCategory.EXECUTION_ERROR,
             )
         keys = hotkey_keys(action.key, _normalize_key_pyautogui)

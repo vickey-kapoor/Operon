@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from operon.agent.actions.translation import key_action
 from operon.agent.backends.model_adapter.actions import (
     CoordinateMapper,
     InvalidAction,
@@ -235,3 +236,15 @@ def test_a_bad_wait_is_invalid_not_a_crash(seconds) -> None:
 def test_a_bad_scroll_amount_is_invalid_not_a_crash(amount) -> None:
     with pytest.raises(InvalidAction, match="scroll amount"):
         to_payload([NeutralAction("scroll", {"amount": amount})], _mapper())
+
+
+@pytest.mark.parametrize(("raw", "kind", "expected"), [
+    ("ctrl++", "hotkey", "Control+plus"),
+    ("ctrl+ +", "hotkey", "Control+plus"),
+    ("+", "press_key", "plus"),
+    ("ctrl+minus", "hotkey", "Control+minus"),
+])
+def test_key_translation_retains_punctuation(raw: str, kind: str, expected: str) -> None:
+    payload = {"action_type": kind, "key": expected}
+    assert key_action(raw) == payload
+    assert to_payload([NeutralAction("key", {"keys": raw})], _mapper()) == payload

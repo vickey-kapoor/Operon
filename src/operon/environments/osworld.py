@@ -41,6 +41,7 @@ from operon.core.key_names import (
     KNOWN_KEYS,
     UNKNOWN_KEY_MESSAGE,
     blocked_chord,
+    blocked_chord_message,
     empty_key_message,
     hotkey_keys,
     normalize_key,
@@ -298,7 +299,9 @@ def _plain_snippet(action: AgentAction) -> str | None:
         raw = action.key or ""
         keys = [normalize_key(raw)] if t is ActionType.PRESS_KEY else hotkey_keys(raw)
         fn = "press" if t is ActionType.PRESS_KEY else "hotkey"
-        return (f"_unknown = [_k for _k in {keys!r} if _k not in pyautogui.KEYBOARD_KEYS]\n"
+        return ("_mapping = getattr(getattr(pyautogui, 'platformModule', None), 'keyboardMapping', None)\n"
+                f"_unknown = [_k for _k in {keys!r} if _k not in pyautogui.KEYBOARD_KEYS "
+                "or (_mapping is not None and _mapping.get(_k) is None)]\n"
                 f"if _unknown: raise SystemExit({UNKNOWN_KEY_MESSAGE!r}.format(', '.join(_unknown), {raw!r}))\n"
                 f"pyautogui.{fn}({', '.join(repr(k) for k in keys)})")
     if t is ActionType.SCROLL:
@@ -543,7 +546,7 @@ class OSWorldExecutor:
                 raw = action.key or ""
                 blocked = blocked_chord(raw)
                 if blocked is not None:
-                    return _failed(action, f"{blocked} is blocked for safety — use the stop action instead of closing windows"), False
+                    return _failed(action, blocked_chord_message(blocked)), False
                 keys = [normalize_key(raw)] if t is ActionType.PRESS_KEY else hotkey_keys(raw)
                 if "" in keys:
                     return _failed(action, empty_key_message(raw)), False

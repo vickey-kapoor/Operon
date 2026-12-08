@@ -10,6 +10,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       xvfb xauth dbus-x11 xfce4 xfce4-terminal \
       mousepad galculator thunar ristretto \
+      libreoffice-calc \
       chromium firefox-esr \
       xclip fonts-dejavu-core libatomic1 procps \
       libtk8.6 \

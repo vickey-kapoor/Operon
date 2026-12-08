@@ -72,7 +72,11 @@ def test_setting_read(monkeypatch):
     ],
 )
 def test_snippets(action, expected):
-    assert _snippet(action) == expected
+    snippet = _snippet(action)
+    if action.action_type in (ActionType.PRESS_KEY, ActionType.HOTKEY):
+        assert snippet.splitlines()[-1] == expected
+    else:
+        assert snippet == expected
 
 
 def test_a_shift_click_snippet_holds_the_keys_and_releases_them_in_finally():
@@ -1937,3 +1941,96 @@ def test_kan_301_the_stop_check_between_pieces_never_sees_a_secrets_value(tmp_pa
     result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.TYPE, text=text)))
     assert result.success and seen
     assert all(t == text and secret not in t for t in seen)
+
+# KAN-324: exercise the actual generated script, not just its printed key names.
+@pytest.mark.parametrize(("name", "expected"), [
+    ("minus", "-"), ("plus", "+"), ("equal", "="), ("equals", "="),
+    ("Caps_Lock", "capslock"), ("Num_Lock", "numlock"), ("Scroll_Lock", "scrolllock"),
+    ("Super_L", "win"), ("Super_R", "win"), ("Win_L", "win"), ("Win_R", "win"),
+    ("Control_L", "ctrl"), ("Control_R", "ctrl"), ("Ctrl_L", "ctrl"), ("Ctrl_R", "ctrl"),
+    ("Alt_L", "alt"), ("Alt_R", "alt"), ("Shift_L", "shift"), ("Shift_R", "shift"),
+    ("Menu", "apps"), ("Print", "printscreen"), ("Prior", "pageup"), ("Next", "pagedown"),
+    ("Back_Space", "backspace"),
+    *((f"{prefix}{i}", f"num{i}") for prefix in ("kp_", "numpad", "numpad_") for i in range(10)),
+    *((f"{prefix}{name}", name) for prefix in ("kp_", "numpad", "numpad_")
+      for name in ("add", "subtract", "multiply", "divide", "decimal", "enter")),
+])
+def test_kan_324_translated_key(name, expected):
+    calls = []
+    fake = SimpleNamespace(KEYBOARD_KEYS=[expected], press=lambda key: calls.append(key))
+    exec(_snippet(AgentAction(action_type=ActionType.PRESS_KEY, key=name)), {"pyautogui": fake})
+    assert calls == [expected]
+
+
+@pytest.mark.parametrize(("name", "expected"), [
+    ("ctrl+minus", ("ctrl", "-")), ("ctrl++", ("ctrl", "+")),
+    ("ctrl+plus", ("ctrl", "+")), ("+", ("+",)), (" ctrl + + ", ("ctrl", "+")),
+])
+def test_kan_324_hotkey_retains_punctuation(name, expected):
+    calls = []
+    fake = SimpleNamespace(KEYBOARD_KEYS=list(expected), hotkey=lambda *keys: calls.append(keys))
+    exec(_snippet(AgentAction(action_type=ActionType.HOTKEY, key=name)), {"pyautogui": fake})
+    assert calls == [expected]
+
+
+@pytest.mark.parametrize("kind", [ActionType.PRESS_KEY, ActionType.HOTKEY])
+@pytest.mark.parametrize("key", [
+    "altleft+f4", "Alt_L+F4", "ALTRIGHT + F4", "option+f4", "f4+alt",
+    "ctrl+alt+f4", "alt+fn+F4", "shift+alt_r+f4", "Alt+F4",
+])
+@pytest.mark.parametrize("in_batch", [False, True])
+async def test_kan_324_blocked_chord_never_reaches_vm(tmp_path, kind, key, in_batch):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    action = AgentAction(action_type=kind, key=key)
+    if in_batch:
+        action = AgentAction(action_type=ActionType.BATCH, actions=[
+            AgentAction(action_type=ActionType.WAIT, wait_ms=1), action])
+    result, did_input = await _executor(handler, tmp_path)._execute_one(action)
+    assert not result.success and not did_input and calls == []
+    assert result.failure_category is FailureCategory.EXECUTION_ERROR
+    assert "alt+f4 is blocked for safety — use the stop action instead of closing windows" in result.detail
+    assert result.batch_failed_index == (1 if in_batch else None)
+
+
+@pytest.mark.parametrize(("kind", "key"), [
+    (ActionType.PRESS_KEY, "bogus"), (ActionType.HOTKEY, "ctrl+bogus"),
+])
+async def test_kan_324_unknown_key_refused_on_host(tmp_path, kind, key):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    result, did_input = await _executor(handler, tmp_path)._execute_one(AgentAction(action_type=kind, key=key))
+    assert not result.success and not did_input and calls == []
+    assert result.failure_category is FailureCategory.EXECUTION_ERROR
+    assert "bogus" in result.detail and "nothing was pressed" in result.detail
+
+
+@pytest.mark.parametrize(("kind", "key"), [
+    (ActionType.PRESS_KEY, "f24"), (ActionType.HOTKEY, "ctrl+f24"),
+])
+async def test_kan_324_vm_key_list_refuses_before_press_and_reports_error(tmp_path, kind, key):
+    calls = []
+    fake = SimpleNamespace(KEYBOARD_KEYS=["ctrl"], press=lambda *keys: calls.append(keys),
+                           hotkey=lambda *keys: calls.append(keys))
+
+    def handler(request):
+        script = json.loads(request.content)["command"][2]
+        # Skip the import of real pyautogui, use the VM's own (here deliberately smaller) key list.
+        try:
+            exec(script.split("\n", 1)[1], {"pyautogui": fake})
+        except SystemExit as exc:
+            return httpx.Response(200, json={"status": "error", "returncode": 1, "error": str(exc)})
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    result, did_input = await _executor(handler, tmp_path)._execute_one(AgentAction(action_type=kind, key=key))
+    assert not result.success and not did_input and calls == []
+    assert result.failure_category is FailureCategory.EXECUTION_ERROR
+    assert "f24" in result.detail and "nothing was pressed" in result.detail

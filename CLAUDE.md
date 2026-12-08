@@ -238,6 +238,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - Review caught a cleanup warning printed twice, a warning saying the worktree could not be removed when the fallback removed it, and "it failed" for a module that ran no test -> a message states what happened, once and accurately (KAN-284 follow-up, #438) [guarded: `tests/ci/test_red_test_check.py::test_worktree_remove_failure_keeps_verdict`, `tests/ci/test_red_test_check.py::test_import_only_on_base_but_head_collects_no_test_is_not_red`].
 - OSWorld TYPE cleared with Ctrl+A then Delete, emptying an entire Calc sheet outside cell edit mode -> select with Ctrl+A and let typing replace the selection, as DesktopExecutor does; Backspace opens a Calc dialog (KAN-323, #441) [guarded: `tests/environments/test_osworld.py::test_type_clicks_clears_and_enters`] [drift check: `tests/desktop_e2e/test_osworld_calc_clear.py`].
 - A Claude click or scroll with no position went to the screen centre, and the first fix saved the pointer before the action ran -> remember the last spot the pointer reached and commit it only for calls that ran (KAN-325, #440) [drift check: `tests/agent/backends/test_browser_claude_computer_use.py::test_pointer_tracks_only_executed_calls`].
+- A safety or key check added to one desktop executor was missing from OSWorld's (KAN-315, KAN-324, #TBD) -> checks on the model's key presses live in one shared helper that every executor calls.
 
 ## Dev workflow (Opus plans, Haiku scans, Sonnet codes, Opus verifies)
 

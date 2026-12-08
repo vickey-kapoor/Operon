@@ -37,10 +37,11 @@ from operon.agent.perception.settle import signature_from_rgb
 from operon.core.held_keys import (
     held_key_pyautogui,
     held_key_refusal,
-    held_keys_label,
     holding_phrase,
     hover_refusal,
 )
+from operon.core.key_names import blocked_chord as _blocked_chord
+from operon.core.key_names import unknown_keys
 from operon.core.launch_env import launch_env as _launch_env
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.settings import get_settings
@@ -515,28 +516,10 @@ def _normalize_key_pyautogui(key: str) -> str:
     return _PYAUTOGUI_KEY_MAP.get(key.lower(), key.lower())
 
 
-# Shortcuts the model may never press (KAN-315): alt+F4 closes the focused app (VS Code, the
-# browser, Operon's own window). Each is a chord of canonical key names, modifiers first as people
-# write it, matched against the keys of a hotkey however they are spelled or ordered (alt, altleft,
-# altright and option are all alt), and with any extra keys around them (ctrl+alt+F4, alt+fn+F4).
-_BLOCKED_CHORDS: tuple[tuple[str, ...], ...] = (("alt", "f4"),)
-
-
-def _blocked_chord(key: str) -> str | None:
-    """The blocked shortcut (``alt+f4``) that hotkey ``key`` contains, else None."""
-    names = {held_keys_label([part]) for part in key.split("+") if part.strip()}
-    for chord in _BLOCKED_CHORDS:
-        if set(chord) <= names:
-            return "+".join(chord)
-    return None
-
-
 def _unknown_keys(keys: list[str]) -> list[str]:
     """Key names pyautogui would silently ignore (it presses nothing for them)."""
     known = getattr(pyautogui, "KEYBOARD_KEYS", None)
-    if not isinstance(known, (list, tuple, set, frozenset)):
-        return []  # pyautogui unavailable or stubbed: nothing to check against
-    return [key for key in keys if key not in known]
+    return unknown_keys(keys, known)
 
 
 def _held_keys(action: AgentAction) -> tuple[list[str], str | None]:

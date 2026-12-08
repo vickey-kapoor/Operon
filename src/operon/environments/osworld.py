@@ -37,6 +37,13 @@ from operon.core.held_keys import (
     holding_phrase,
     hover_refusal,
 )
+from operon.core.key_names import (
+    KNOWN_KEYS,
+    blocked_chord,
+    hotkey_keys,
+    normalize_key,
+    unknown_keys,
+)
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.settings import get_settings
 from operon.core.vault import (
@@ -67,18 +74,6 @@ _SERVO_THRESHOLD = 20.0  # DesktopExecutor._SERVO_THRESHOLD_DEFAULT: the uncalib
 # same mean; a caret or anti-aliased text already counts as content through the variance gate. Light
 # theme backgrounds sit close to white (Yaru's #fafafa is 5 away, Adwaita's #f6f5f4 is 9), so keep it tight.
 _SERVO_SAME_COLOUR = 2.0
-_KEY_ALIASES = {
-    "control": "ctrl", "return": "enter", "esc": "esc", "escape": "esc", "page_down": "pagedown",
-    "page_up": "pageup", "pgdn": "pagedown", "pgup": "pageup", "del": "delete", "super": "win",
-    "cmd": "win", "meta": "win", "arrowup": "up", "arrowdown": "down", "arrowleft": "left",
-    "arrowright": "right", "space": "space", "spacebar": "space",
-}
-
-
-def _key(name: str) -> str:
-    low = name.strip().lower()
-    return _KEY_ALIASES.get(low, low)
-
 
 # Runs on the OSWorld VM inside `python3 -c` (pyautogui is already imported). Imports come first,
 # so a VM without python-xlib or an X display raises before anything is typed.
@@ -296,11 +291,14 @@ def _plain_snippet(action: AgentAction) -> str | None:
         return f"pyautogui.rightClick({pos})"
     if t is ActionType.HOVER:
         return f"pyautogui.moveTo({pos})"
-    if t is ActionType.PRESS_KEY:
-        return f"pyautogui.press({_key(action.key or '')!r})"
-    if t is ActionType.HOTKEY:
-        keys = [_key(k) for k in (action.key or "").replace(" ", "").split("+") if k]
-        return f"pyautogui.hotkey({', '.join(repr(k) for k in keys)})"
+    if t in (ActionType.PRESS_KEY, ActionType.HOTKEY):
+        raw = action.key or ""
+        keys = [normalize_key(raw)] if t is ActionType.PRESS_KEY else hotkey_keys(raw)
+        fn = "press" if t is ActionType.PRESS_KEY else "hotkey"
+        return (f"for _k in {keys!r}:\n"
+                "    if _k not in pyautogui.KEYBOARD_KEYS: "
+                "raise SystemExit('Unknown key name ' + repr(_k) + '; nothing was pressed')\n"
+                f"pyautogui.{fn}({', '.join(repr(k) for k in keys)})")
     if t is ActionType.SCROLL:
         fn = "hscroll" if action.horizontal else "scroll"
         at = f", x={int(x)}, y={int(y)}" if x is not None and y is not None else ""
@@ -539,6 +537,15 @@ class OSWorldExecutor:
                 seen = await self._wait_for_screen_change(before) if waiting else True
                 note = "" if seen else f" (no screen change seen within {_LAUNCH_WAIT_S:g} s)"
                 return ExecutedAction(action=action, success=True, detail=f"Launched {action.text}{note}"), True
+            if t in (ActionType.PRESS_KEY, ActionType.HOTKEY):
+                raw = action.key or ""
+                blocked = blocked_chord(raw)
+                if blocked is not None:
+                    return _failed(action, f"{blocked} is blocked for safety — use the stop action instead of closing windows"), False
+                keys = [normalize_key(raw)] if t is ActionType.PRESS_KEY else hotkey_keys(raw)
+                unknown = unknown_keys(keys, KNOWN_KEYS)
+                if unknown:
+                    return _failed(action, f"Unknown key name(s) {unknown!r} in {raw!r}; nothing was pressed"), False
             not_modifier = hover_refusal(action.modifiers) if t is ActionType.HOVER else None
             not_modifier = not_modifier or held_key_refusal(action.modifiers, t.value.replace("_", " "))
             if not_modifier is not None:

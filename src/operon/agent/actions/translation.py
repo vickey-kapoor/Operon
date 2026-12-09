@@ -5,7 +5,12 @@ from typing import Any
 
 from operon.agent import tools as _tools
 from operon.agent.backends.base import BackendCompatibilityError
-from operon.core.held_keys import held_key_duplicate, held_key_refusal, same_held_key
+from operon.core.held_keys import (
+    held_key_duplicate,
+    held_key_refusal,
+    held_keys_label,
+    same_held_key,
+)
 from operon.core.key_names import KNOWN_KEYS, empty_key_message, hotkey_keys
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
 
@@ -342,10 +347,12 @@ def _claude_key(text: str) -> dict[str, Any]:
     if len(parts) == 1:
         name = parts[0]
         return {"action_type": "press_key", "key": _CLAUDE_KEY_NAMES.get(name.lower(), name)}
-    lowered = "+".join(part.lower() for part in parts)
-    if lowered in {"alt+left", "alt+right"}:
-        # The executor turns these into history navigation.
-        return {"action_type": "hotkey", "key": lowered}
+    # The browser executor goes back or forward for these two chords.
+    names = frozenset(held_keys_label([part]) for part in parts if part.strip())
+    if names == {"alt", "left"}:
+        return {"action_type": "hotkey", "key": "alt+left"}
+    if names == {"alt", "right"}:
+        return {"action_type": "hotkey", "key": "alt+right"}
     return {
         "action_type": "hotkey",
         "key": "+".join(

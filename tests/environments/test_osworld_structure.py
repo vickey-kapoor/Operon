@@ -82,7 +82,13 @@ def structure_on(monkeypatch):
 def make(tmp_path, vm):
     executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(vm.handler),
                                post_action_wait_s=0)
-    return executor, ToolExecutor(executor, (), structure_tools=True)
+    tools = ToolExecutor(executor, (), structure_tools=True)
+
+    async def allow(_action):
+        return None  # the loop's per-control gate (KAN-270): nothing blocked
+
+    tools.batch_child_check = allow
+    return executor, tools
 
 
 def call(executor, name, args):

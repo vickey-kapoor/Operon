@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -222,3 +223,19 @@ def test_act_without_bounds_fails(structure_on, tmp_path):
     executor, _ = make(tmp_path, FakeVM())
     result = asyncio.run(OSWorldStructureBackend(executor).act(RawControl("h", "button", "x"), "click", None))
     assert not result.ok
+
+
+def test_structure_act_keeps_the_last_after_screenshot(structure_on, tmp_path):
+    img = Image.effect_noise((800, 600), 80).convert("RGB")
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    vm = FakeVM(SAMPLE, shot=buf.getvalue())
+    _, wrapped = make(tmp_path, vm)
+    call(wrapped, "read_controls", {})
+    before = set(tmp_path.glob("osworld_after_*.png"))
+    result = call(wrapped, "act_on_controls", {"actions": [
+        {"id": "a1", "op": "click"}, {"id": "a2", "op": "type", "value": "abc"}]})
+    assert result.success, result.detail
+    assert result.artifact_path and Path(result.artifact_path).is_file()
+    after = set(tmp_path.glob("osworld_after_*.png")) - before
+    assert after == {Path(result.artifact_path)}  # the first control's screenshot was removed

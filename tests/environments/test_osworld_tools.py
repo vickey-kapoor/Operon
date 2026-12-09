@@ -207,3 +207,18 @@ def test_batch_with_a_tool_and_a_click_runs_both_on_the_vm(vm):
         AgentAction(action_type=ActionType.CLICK, x=5, y=6)])
     bad = asyncio.run(executor.execute(failing))
     assert not bad.success and bad.batch_failed_index == 0
+
+
+def test_cancelled_run_shell_sends_the_vm_a_kill(vm):
+    async def scenario():
+        task = asyncio.create_task(vm.runner.run("run_shell", {"command": "sleep 20", "timeout_seconds": 30}, "r1"))
+        await asyncio.sleep(1.0)
+        before = len(vm.commands)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return before
+
+    before = asyncio.run(scenario())
+    kills = [c for c in vm.commands[before:] if "SIGTERM" in c[-1]]
+    assert len(kills) == 1 and vm.runner._running == {}

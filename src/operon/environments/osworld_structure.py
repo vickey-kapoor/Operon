@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import io
 import re
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -151,6 +152,8 @@ class OSWorldStructureBackend:
 
     def __init__(self, executor: OSWorldExecutor) -> None:
         self._executor = executor
+        # Side channel for ToolExecutor: the newest after-screenshot of this tool call (ActResult has no field for it).
+        self.last_artifact_path: str | None = None
 
     def _screen_size(self) -> tuple[int, int] | None:
         png = getattr(self._executor, "_seen_png", None)
@@ -193,6 +196,12 @@ class OSWorldStructureBackend:
         else:  # click and select: press the control's centre; the visual servo runs inside execute()
             action = AgentAction(action_type=ActionType.CLICK, x=x, y=y)
         result = await self._executor.execute(action)
+        shot = result.artifact_path
+        if shot:  # keep only the newest after-screenshot of a multi-control call
+            old = self.last_artifact_path
+            if old and old != shot:
+                Path(old).unlink(missing_ok=True)
+            self.last_artifact_path = shot
         if not result.success:
             return ActResult(False, result.detail)
         if op == "select":

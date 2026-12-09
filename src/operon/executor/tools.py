@@ -7,6 +7,7 @@ of the executor (capture, run setup, the batch child check) reaches the wrapped 
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from operon.agent import structure
@@ -101,20 +102,29 @@ class ToolExecutor:
     async def _run_tool(self, action: AgentAction) -> ExecutedAction:
         runner = self.__dict__["structure_runner"]
         if runner is not None and action.tool in structure.STRUCTURE_TOOL_NAMES:
+            backend = backend_of(self.inner)
+            if hasattr(backend, "last_artifact_path"):
+                backend.last_artifact_path = None  # type: ignore[union-attr]
             result = await runner.run(
                 action.tool or "", action.tool_args, run_id=self.__dict__["_run_id"], gate=self._control_gate
             )
             name = structure.summary(action.tool or "tool", action.tool_args or {})
+            shot = getattr(backend, "last_artifact_path", None)
+            artifact_path = shot if shot and Path(shot).is_file() else None
         else:
             result = await self.runner.run(action.tool or "", action.tool_args, run_id=self.__dict__["_run_id"])
+            artifact_path = None
             name = summary(action.tool or "tool", action.tool_args or {})
         detail = f"{name}: " + ("ran" if result.ok else result.output)
         if result.ok:
-            return ExecutedAction(action=action, success=True, detail=detail[:500], tool_outputs=[result])
+            return ExecutedAction(
+                action=action, success=True, detail=detail[:500], artifact_path=artifact_path, tool_outputs=[result]
+            )
         return ExecutedAction(
             action=action,
             success=False,
             detail=detail[:500],
+            artifact_path=artifact_path,
             failure_category=FailureCategory.EXECUTION_ERROR,
             failure_stage=LoopStage.EXECUTE,
             tool_outputs=[result],

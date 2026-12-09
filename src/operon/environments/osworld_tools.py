@@ -15,6 +15,7 @@ OSWorld's 120 s /execute limit (KAN-301), so a shell command's timeout is capped
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import uuid
@@ -43,6 +44,7 @@ from operon.models.execution import ToolOutput
 # KAN-301: the VM server stops a command after 120 s and the request limit is 120 s too, and the
 # python start-up and the answer need room. Same budget as one TYPE command (osworld.py).
 SHELL_TIMEOUT_VM_MAX = 60
+KILL_TIMEOUT = 5.0  # bound on the kill sent after a cancel
 
 Shell = Callable[[list[str]], Awaitable[dict[str, Any]]]
 
@@ -187,6 +189,13 @@ class OSWorldToolRunner:
                 pass
         return len(live)
 
+    async def _kill_token(self, token: str) -> None:
+        """Send the VM the kill for one run token, bounded and never raising (cleanup after a cancel)."""
+        try:
+            await asyncio.wait_for(self._shell(["python3", "-c", _KILL.replace("{token}", token)]), KILL_TIMEOUT)
+        except Exception:  # noqa: BLE001 - cleanup must not mask the cancellation
+            pass
+
     async def run(self, name: str, args: dict[str, Any] | None, run_id: str | None = None) -> ToolOutput:
         args = args or {}
         if name not in TOOL_NAMES:
@@ -248,6 +257,10 @@ class OSWorldToolRunner:
         self._running[token] = run_id
         try:
             parsed = await self._call(script)
+        except BaseException as exc:
+            if isinstance(exc, asyncio.CancelledError):  # cancelled: stop the VM command too, never leave it running
+                await asyncio.shield(self._kill_token(token))
+            raise
         finally:
             self._running.pop(token, None)
             stopped = token in self._stopped

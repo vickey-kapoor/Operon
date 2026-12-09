@@ -10,9 +10,12 @@ secret).
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
+
+from pydantic import Field
 
 from operon.agent.structure import ACT_ON_CONTROLS, READ_CONTROLS
 from operon.agent.structure.backend import (
@@ -30,6 +33,13 @@ MAX_CONTROLS = 400
 MAX_ITEMS = 20
 _VALUE_SHOWN = 80
 _NAME_SHOWN = 80
+# A backend call is bounded so a hung driver cannot hold the step. A timed-out call is
+# cancelled, but a backend must not rely on that for cleanup (see backend.py).
+READ_TIMEOUT_S = 15.0
+ACT_TIMEOUT_S = 20.0
+# A typed value shorter than this cannot be scrubbed from a note without garbling it.
+_MIN_SCRUBBABLE = 4
+_HIDDEN_STATES = frozenset({"password", "protected", "secret"})
 
 NOT_AVAILABLE = "not available on this screen, use the screenshot"
 READ_AGAIN = "call read_controls again"
@@ -43,6 +53,16 @@ class ControlRef:
     op: str
     role: str
     name: str
+    # The typed text or the option to select. Judged by the gates, never shown or saved.
+    value: str | None = field(default=None, repr=False)
+
+
+class ControlAction(AgentAction):
+    """A synthetic TOOL action naming one control, for the gates. Only the loop's gate code makes
+    one, so a model's own call (plain ``AgentAction``) can never pass for one."""
+
+    # Transient: the typed text, so the gates can judge it. Never dumped, shown or saved.
+    typed_value: str | None = Field(default=None, exclude=True, repr=False)
 
 
 # Asked before each control is acted on; returns why it must not run, or None.
@@ -54,29 +74,37 @@ def _clean(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def control_action(ref: ControlRef) -> AgentAction:
+def control_action(ref: ControlRef) -> ControlAction:
     """A synthetic TOOL action naming one control, for the trust gate. The typed value is
-    never in it: the gates judge the control, and a value may be a secret."""
+    never in its text: the gates judge the control (for ``select``, also the option, which is
+    on the screen), and a typed value may be a secret."""
     # The FULL name: the gates match risk, deny and category phrases anywhere in it, so a
     # phrase past any display length must still be seen. Only display text is shortened.
     name = " ".join(str(ref.name).split())
     label = f'{ref.role} "{name}"' if name else ref.role
-    return AgentAction(
+    args: dict[str, Any] = {"control": ref.id, "op": ref.op, "role": ref.role, "name": name}
+    text = f"{ACT_ON_CONTROLS}: {ref.op} {ref.id} {label}"
+    if ref.op == "select" and ref.value:
+        option = " ".join(ref.value.split())
+        args["option"] = option
+        text += f' option "{option}"'
+    return ControlAction(
         action_type=ActionType.TOOL,
         tool=ACT_ON_CONTROLS,
-        tool_args={"control": ref.id, "op": ref.op, "role": ref.role, "name": name},
-        text=f"{ACT_ON_CONTROLS}: {ref.op} {ref.id} {label}",
+        tool_args=args,
+        text=text,
+        typed_value=ref.value if ref.op == "type" else None,
     )
 
 
-def is_control_action(action: AgentAction) -> bool:
+def is_control_action(action: object) -> bool:
     """True for an action made by :func:`control_action` (one control, not a whole call)."""
-    return (
-        action.action_type is ActionType.TOOL
-        and action.tool == ACT_ON_CONTROLS
-        and isinstance(action.tool_args, dict)
-        and "control" in action.tool_args
-    )
+    return isinstance(action, ControlAction) and isinstance(action.tool_args, dict) and "control" in action.tool_args
+
+
+def hides_value(control: RawControl) -> bool:
+    """A password or protected field: its content is never shown to the model."""
+    return "password" in control.role.lower() or any(state.lower() in _HIDDEN_STATES for state in control.states)
 
 
 def _format(control: RawControl, cid: str) -> str:
@@ -85,8 +113,7 @@ def _format(control: RawControl, cid: str) -> str:
         line += f' "{_clean(control.name, _NAME_SHOWN)}"'
     if control.states:
         line += f" [{','.join(control.states)}]"
-    # A password field's content is never shown to the model.
-    if control.value and "password" not in control.role.lower():
+    if control.value and not hides_value(control):
         line += f' value="{_clean(control.value, _VALUE_SHOWN)}"'
     if control.bounds:
         line += " (" + ",".join(str(int(n)) for n in control.bounds) + ")"
@@ -101,6 +128,10 @@ def _format(control: RawControl, cid: str) -> str:
 class _View:
     window: str
     controls: dict[str, RawControl]
+
+
+class _TimedOut(Exception):
+    """A backend call outlasted its bound; the message goes back to the model."""
 
 
 class _Refused(Exception):
@@ -128,8 +159,9 @@ class StructureRunner:
                 continue
             cid, op = item.get("id"), item.get("op")
             control = view.controls.get(cid) if isinstance(cid, str) else None
+            value = item.get("value")
             if control is not None and isinstance(cid, str) and isinstance(op, str):
-                refs.append(ControlRef(cid, op, control.role, control.name))
+                refs.append(ControlRef(cid, op, control.role, control.name, value if isinstance(value, str) else None))
         return refs
 
     async def run(
@@ -155,10 +187,15 @@ class StructureRunner:
         limit = args.get("max_controls", DEFAULT_CONTROLS)
         if limit is None:
             limit = DEFAULT_CONTROLS
+        if isinstance(limit, float) and limit.is_integer():
+            limit = int(limit)  # a JSON number such as 150.0
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise _Refused("needs 'max_controls' as a whole number of 1 or more")
         limit = min(limit, MAX_CONTROLS)
-        snapshot = await backend.read()
+        try:
+            snapshot = await asyncio.wait_for(backend.read(), READ_TIMEOUT_S)
+        except TimeoutError:
+            raise _Refused("timed out reading the screen; use the screenshot or try again") from None
         shown = snapshot.controls[:limit]
         controls = {f"a{i}": control for i, control in enumerate(shown, start=1)}
         self._views[run_id] = _View(snapshot.window, controls)
@@ -186,7 +223,10 @@ class StructureRunner:
                 raise _Refused(f"item {index} needs 'id' as text such as a1")
             if op not in OPS:
                 raise _Refused(f"item {index} needs 'op' to be one of {', '.join(OPS)}")
-            if op in ("type", "select") and (not isinstance(value, str) or value == ""):
+            # An empty value is allowed for type (the backend decides whether that clears the field).
+            if op == "select" and (not isinstance(value, str) or value == ""):
+                raise _Refused(f"item {index} ({cid} {op}) needs 'value' as text")
+            if op == "type" and not isinstance(value, str):
                 raise _Refused(f"item {index} ({cid} {op}) needs 'value' as text")
             if value is not None and not isinstance(value, str):
                 raise _Refused(f"item {index} ({cid}) 'value' must be text")
@@ -195,7 +235,7 @@ class StructureRunner:
                 # words {{secret:NAME}} in the field. Nothing was done.
                 raise _Refused(
                     f"item {index} ({cid}) puts a secret placeholder in a control, which is not supported. "
-                    "Nothing was done. Click the field with act_on_controls, then use the normal type action"
+                    "Nothing was done. Use the normal type action on the field (its position is in the list from read_controls)"
                 )
             parsed.append((cid.strip(), op, value))
         if view is None:
@@ -215,14 +255,22 @@ class StructureRunner:
         failure: str | None = None
         for index, (cid, op, value) in enumerate(items):
             try:
-                problem, control = await self._item_problem(backend, view, cid, op, gate)
+                problem, control = await self._item_problem(backend, view, cid, op, value, gate)
                 if problem is None and control is not None:
-                    result = await backend.act(control, op, value)
+                    try:
+                        result = await asyncio.wait_for(backend.act(control, op, value), ACT_TIMEOUT_S)
+                    except TimeoutError:
+                        raise _TimedOut(
+                            "timed out; the control may or may not have been acted on (outcome uncertain). "
+                            f"{READ_AGAIN} and check the screenshot before trying again"
+                        ) from None
                     result_note = _scrub(result.note, value)
                     if result.ok:
                         lines.append(f"{cid} {op}: ok" + (f" - {result_note}" if result_note else ""))
                         continue
                     problem = result_note or "the backend could not do it"
+            except _TimedOut as exc:
+                problem = str(exc)
             except Exception as exc:  # noqa: BLE001 - one item's failure must not lose the lines already earned
                 problem = _scrub(f"{type(exc).__name__}: {exc}", value)
             failure = problem
@@ -235,10 +283,13 @@ class StructureRunner:
         return failure is None, "\n".join(lines)
 
     async def _item_problem(
-        self, backend: StructureBackend, view: _View, cid: str, op: str, gate: ControlGate | None
+        self, backend: StructureBackend, view: _View, cid: str, op: str, value: str | None, gate: ControlGate | None
     ) -> tuple[str | None, RawControl | None]:
         """Re-read the screen: ``(why cid must not be acted on, None)`` or ``(None, the control as it is now)``."""
-        snapshot = await backend.read()
+        try:
+            snapshot = await asyncio.wait_for(backend.read(), READ_TIMEOUT_S)
+        except TimeoutError:
+            return f"timed out reading the screen; nothing was sent. {READ_AGAIN}", None
         if snapshot.window != view.window:
             return f"the window changed since your last read_controls; nothing was sent. {READ_AGAIN}", None
         wanted = view.controls[cid]
@@ -248,10 +299,13 @@ class StructureRunner:
         if len(matches) > 1:
             return f"{cid} matches more than one control now; nothing was sent. {READ_AGAIN}", None
         control = matches[0]
+        if (control.role, control.name) != (wanted.role, wanted.name):
+            # Same handle, different control (a reorder, a relabel): the model chose another one.
+            return f"{cid} changed since your last read_controls; nothing was sent. {READ_AGAIN}", None
         if "disabled" in control.states:
             return f"{cid} is disabled; nothing was sent. Use the screenshot to see why", None
         if gate is not None:
-            blocked = await gate(ControlRef(cid, op, control.role, control.name))
+            blocked = await gate(ControlRef(cid, op, control.role, control.name, value))
             if blocked is not None:
                 return f"{blocked}; nothing was sent for {cid}", None
         return None, control
@@ -259,7 +313,7 @@ class StructureRunner:
     async def _after(self, backend: StructureBackend, view: _View, run_id: str) -> str:
         """One line on what changed. A changed window makes the model's ids stale."""
         try:
-            snapshot: StructureSnapshot | None = await backend.read()
+            snapshot: StructureSnapshot | None = await asyncio.wait_for(backend.read(), READ_TIMEOUT_S)
         except Exception:  # noqa: BLE001 - only feeds a note
             snapshot = None
         if snapshot is None:
@@ -277,6 +331,9 @@ def _scrub(note: str, value: str | None) -> str:
     # whitespace-normalised form), and only then tidy and shorten: shortening first could
     # cut the value in half and leave a prefix of it behind.
     note = str(note)
+    if value and len(value.strip()) < _MIN_SCRUBBABLE:
+        # Too short to take out of a sentence without garbling it ("a" would hit every word).
+        return "details left out"
     if value and value.strip():
         note = note.replace(value, "[text]")
         note = " ".join(note.split())

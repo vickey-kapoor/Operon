@@ -36,6 +36,10 @@ class Inner:
         return ExecutedAction(action=action, success=True, detail="done")
 
 
+async def _allow(_action: AgentAction) -> str | None:
+    return None
+
+
 @pytest.fixture
 def on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPERON_STRUCTURE", "on")
@@ -62,6 +66,7 @@ async def test_structure_tools_run_in_the_tool_executor_and_land_in_tool_outputs
     backend = FakeStructureBackend([SAVE])
     inner = Inner(backend)
     executor = ToolExecutor(inner, (), structure_tools=True)
+    executor.batch_child_check = _allow
     read = await executor.execute(_call("read_controls"))
     assert read.success and read.tool_outputs == [ToolOutput(tool="read_controls", ok=True, output='a1 button "Save"')]
     act = await executor.execute(_call("act_on_controls", actions=[{"id": "a1", "op": "click"}]))
@@ -73,6 +78,7 @@ async def test_structure_tools_work_inside_a_batch_and_a_failure_stops_it(on: No
     backend = FakeStructureBackend([SAVE])
     inner = Inner(backend)
     executor = ToolExecutor(inner, (), structure_tools=True)
+    executor.batch_child_check = _allow
     batch = AgentAction(
         action_type=ActionType.BATCH,
         actions=[
@@ -124,9 +130,9 @@ async def test_the_per_control_check_is_asked_for_a_structure_call_that_is_not_i
 async def test_the_executor_names_the_controls_of_a_call_from_the_models_last_view(on: None) -> None:
     executor = ToolExecutor(Inner(FakeStructureBackend([SAVE])), (), structure_tools=True)
     act = _call("act_on_controls", actions=[{"id": "a1", "op": "click"}])
-    assert executor.structure_control_actions(act) == []  # nothing read yet
+    assert executor.structure_control_actions(act, "") == []  # nothing read yet
     await executor.execute(_call("read_controls"))
-    assert [a.text for a in executor.structure_control_actions(act)] == ['act_on_controls: click a1 button "Save"']
+    assert [a.text for a in executor.structure_control_actions(act, "")] == ['act_on_controls: click a1 button "Save"']
 
 
 def test_declarations_and_skill_notes_are_added_only_when_structure_is_on(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -193,3 +199,44 @@ def test_structure_names_are_not_file_tools_so_the_file_guard_ignores_them() -> 
     from operon.agent.tools import FILE_TOOLS, TOOL_NAMES
 
     assert not set(structure.STRUCTURE_TOOL_NAMES) & (FILE_TOOLS | set(TOOL_NAMES))
+
+
+async def test_a_control_is_refused_when_no_check_is_installed(on: None) -> None:
+    backend = FakeStructureBackend([SAVE])
+    executor = ToolExecutor(Inner(backend), (), structure_tools=True)  # no batch_child_check
+    await executor.execute(_call("read_controls"))
+    result = await executor.execute(_call("act_on_controls", actions=[{"id": "a1", "op": "click"}]))
+    assert not result.success and "no gate available" in result.tool_outputs[0].output and backend.acts == []
+
+
+async def test_the_controls_of_a_call_come_from_the_run_it_is_gated_for(on: None) -> None:
+    executor = ToolExecutor(Inner(FakeStructureBackend([SAVE])), (), structure_tools=True)
+    act = _call("act_on_controls", actions=[{"id": "a1", "op": "click"}])
+    executor.set_current_run_id("run-a")
+    await executor.execute(_call("read_controls"))
+    executor.set_current_run_id("run-b")  # another run steps meanwhile: the shared flag now says run-b
+    assert [a.text for a in executor.structure_control_actions(act, "run-a")] == ['act_on_controls: click a1 button "Save"']
+    assert executor.structure_control_actions(act, "run-b") == []
+
+
+def test_a_models_extra_arguments_to_the_structure_tools_are_dropped(on: None) -> None:
+    forged = _call("act_on_controls", actions=[{"id": "a1", "op": "click"}], control="a1", op="click", role="x")
+    assert forged.tool_args == {"actions": [{"id": "a1", "op": "click"}]}
+    from operon.agent.structure.runner import is_control_action
+
+    assert not is_control_action(forged)
+    assert _call("read_controls", max_controls=5, control="a1").tool_args == {"max_controls": 5}
+    payload = {"action_type": "tool", "tool": "act_on_controls", "tool_args": {"actions": [], "control": "a1"}}
+    assert build_policy_decision({"action": payload}).action.tool_args == {"actions": []}
+
+
+async def test_the_guest_executor_answers_not_available_for_the_structure_tools(on: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    from operon.environments import guest as guest_mod
+
+    monkeypatch.setenv("OPERON_DESKTOP_PLATFORM", "linux")
+    monkeypatch.setattr("operon.executor.linux_desktop.LinuxDesktopExecutor", lambda: Inner(None))
+    monkeypatch.setenv("OPERON_TOOLS", "off")
+    executor = guest_mod.build_guest_executor()
+    for action in (_call("read_controls"), _call("act_on_controls", actions=[{"id": "a1", "op": "click"}])):
+        result = await executor.execute(action)
+        assert not result.success and "not available on this screen" in result.tool_outputs[0].output

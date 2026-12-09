@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+
+from operon.agent.structure import runner as runner_mod
 from operon.agent.structure.backend import RawControl
 from operon.agent.structure.fake import FakeStructureBackend
 from operon.agent.structure.runner import (
@@ -10,6 +13,7 @@ from operon.agent.structure.runner import (
     control_action,
     is_control_action,
 )
+from operon.models.policy import ActionType, AgentAction
 
 SAVE = RawControl("h-save", "button", "Save", states=("focused",), bounds=(10, 20, 30, 40))
 NAME = RawControl("h-name", "textbox", "Name", value="Ada")
@@ -218,22 +222,30 @@ async def test_the_gate_sees_the_label_as_the_backend_reports_it_now() -> None:
     backend = FakeStructureBackend([SAVE])
     runner = _runner(backend)
     await runner.run("read_controls", {})
-    backend.controls = [RawControl("h-save", "button", "Delete account")]
-    seen: list[str] = []
+    backend.controls = [RawControl("h-save", "button", "Save", states=("expanded",))]
+    seen: list[tuple[str, str]] = []
 
     async def gate(ref: ControlRef) -> str | None:
-        seen.append(ref.name)
+        seen.append((ref.name, ref.op))
         return None
 
     await runner.run("act_on_controls", _act({"id": "a1", "op": "click"}), gate=gate)
-    assert seen == ["Delete account"]
+    assert seen == [("Save", "click")]
 
 
 def test_control_action_names_the_control_but_never_the_typed_value() -> None:
     action = control_action(ControlRef("a12", "click", "button", "Delete account"))
     assert action.text == 'act_on_controls: click a12 button "Delete account"'
     assert is_control_action(action)
-    assert not is_control_action(action.model_copy(update={"tool_args": {"actions": []}}))
+    typed = control_action(ControlRef("a1", "type", "textbox", "Name", "hunter2"))
+    assert "hunter2" not in (typed.text or "") and "hunter2" not in typed.model_dump_json() and "hunter2" not in repr(typed)
+
+
+def test_a_models_own_call_with_a_control_key_is_not_a_control_action() -> None:
+    forged = AgentAction(
+        action_type=ActionType.TOOL, tool="act_on_controls", tool_args={"control": "a1", "op": "click", "role": "b", "name": "Save"}
+    )
+    assert not is_control_action(forged)
 
 
 async def test_an_exception_on_one_item_keeps_earlier_lines_and_hides_the_typed_value() -> None:
@@ -290,3 +302,122 @@ def test_control_action_keeps_the_full_label_for_the_gates() -> None:
     action = control_action(ControlRef("a1", "click", "button", name))
     assert action.tool_args is not None and action.tool_args["name"] == name
     assert "Delete account" in (action.text or "")
+
+
+# ── review fixes ──
+
+
+async def test_a_protected_or_secret_field_value_is_not_shown_whatever_its_role() -> None:
+    for state in ("protected", "password", "secret"):
+        field = RawControl("h-pw", "textbox", "Pin", value="hunter2", states=(state,))
+        out = await _runner(FakeStructureBackend([field])).run("read_controls", {})
+        assert "hunter2" not in out.output, state
+
+
+async def test_a_control_whose_role_or_name_changed_under_the_same_handle_is_refused() -> None:
+    for changed in (RawControl("h-save", "button", "Delete account"), RawControl("h-save", "link", "Save")):
+        backend = FakeStructureBackend([SAVE])
+        runner = _runner(backend)
+        await runner.run("read_controls", {})
+        backend.controls = [changed]
+        out = await runner.run("act_on_controls", _act({"id": "a1", "op": "click"}))
+        assert not out.ok and "changed since your last read_controls" in out.output and backend.acts == []
+
+
+async def test_max_controls_accepts_an_integral_float() -> None:
+    out = await _runner(FakeStructureBackend([SAVE])).run("read_controls", {"max_controls": 150.0})
+    assert out.ok
+    assert not (await _runner(FakeStructureBackend([SAVE])).run("read_controls", {"max_controls": 1.5})).ok
+
+
+async def test_type_accepts_an_empty_value_but_select_does_not() -> None:
+    backend = FakeStructureBackend([NAME, PICK])
+    runner = _runner(backend)
+    await runner.run("read_controls", {})
+    assert (await runner.run("act_on_controls", _act({"id": "a1", "op": "type", "value": ""}))).ok
+    assert [(op, v) for _c, op, v in backend.acts] == [("type", "")]
+    assert not (await runner.run("act_on_controls", _act({"id": "a2", "op": "select", "value": ""}))).ok
+
+
+async def test_a_short_typed_value_replaces_the_whole_note() -> None:
+    class Echo(FakeStructureBackend):
+        async def act(self, control, op, value):
+            return type(await super().act(control, op, value))(True, f"typed {value} into the field")
+
+    runner = _runner(Echo([NAME]))
+    await runner.run("read_controls", {})
+    out = await runner.run("act_on_controls", _act({"id": "a1", "op": "type", "value": "a"}))
+    assert out.ok and "type h-s" not in out.output and "[text]" not in out.output and "typed" not in out.output
+    assert "details left out" in out.output and "(the field)" not in out.output
+
+
+async def test_the_secret_refusal_does_not_tell_the_model_to_click_then_type() -> None:
+    runner = _runner(FakeStructureBackend([NAME]))
+    await runner.run("read_controls", {})
+    out = await runner.run("act_on_controls", _act({"id": "a1", "op": "type", "value": "{{secret:X}}"}))
+    assert "normal type action on the field" in out.output and "Click the field" not in out.output
+
+
+def test_the_prompt_note_does_not_tell_the_model_to_click_then_type() -> None:
+    from operon.core.paths import prompts_dir
+
+    text = (prompts_dir() / "tools" / "act_on_controls.md").read_text(encoding="utf-8")
+    assert "click the field here" not in text.lower() and "normal type action on the field" in text
+
+
+class _Hangs(FakeStructureBackend):
+    hang_read = False
+    hang_act = False
+
+    async def read(self):
+        if self.hang_read:
+            await asyncio.sleep(30)
+        return await super().read()
+
+    async def act(self, control, op, value):
+        if self.hang_act:
+            await asyncio.sleep(30)
+        return await super().act(control, op, value)
+
+
+async def test_a_hanging_read_times_out_for_read_controls_and_for_the_act_lookup(monkeypatch) -> None:
+    monkeypatch.setattr(runner_mod, "READ_TIMEOUT_S", 0.05)
+    backend = _Hangs([SAVE])
+    backend.hang_read = True
+    runner = _runner(backend)
+    out = await runner.run("read_controls", {})
+    assert not out.ok and "timed out" in out.output
+    backend.hang_read = False
+    await runner.run("read_controls", {})
+    backend.hang_read = True
+    acted = await runner.run("act_on_controls", _act({"id": "a1", "op": "click"}))
+    assert not acted.ok and "a1 click: FAILED - timed out" in acted.output and backend.acts == []
+
+
+async def test_a_hanging_act_times_out_and_the_outcome_is_called_uncertain(monkeypatch) -> None:
+    monkeypatch.setattr(runner_mod, "ACT_TIMEOUT_S", 0.05)
+    backend = _Hangs([SAVE, NAME])
+    runner = _runner(backend)
+    await runner.run("read_controls", {})
+    backend.hang_act = True
+    out = await runner.run("act_on_controls", _act({"id": "a1", "op": "click"}, {"id": "a2", "op": "click"}))
+    assert not out.ok and "a1 click: FAILED - timed out" in out.output and "uncertain" in out.output
+    assert "Not run: a2" in out.output
+
+
+async def test_the_gate_gets_the_typed_value_and_the_option_in_the_ref() -> None:
+    backend = FakeStructureBackend([NAME, PICK])
+    runner = _runner(backend)
+    await runner.run("read_controls", {})
+    refs: list[ControlRef] = []
+
+    async def gate(ref: ControlRef) -> str | None:
+        refs.append(ref)
+        return None
+
+    await runner.run(
+        "act_on_controls", _act({"id": "a1", "op": "type", "value": "v"}, {"id": "a2", "op": "select", "value": "red"}), gate=gate
+    )
+    assert [r.value for r in refs] == ["v", "red"]
+    assert 'option "red"' in control_action(refs[1]).text
+    assert "v" not in repr(refs[0])

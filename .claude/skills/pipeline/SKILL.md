@@ -22,8 +22,8 @@ integrates. It does not write the code itself, except under the light pipeline b
 - Read the story and the code it touches. Write a short step-by-step plan: what to change, where, and the exact
   search patterns the scanners should use.
 - Post the plan in the thread and carry on. Stop for Vickey only where "Merging" in `CLAUDE.md` says she decides (paid
-  runs, `needs-vickey` merges: every workflow and action file, except an edit to the five non-paid workflows (ci.yml,
-  security.yml, red-test.yml, fork-pr-guard.yml, dashboard-data.yml), which is risky; paid-run and merge-check changes, the Terraform in
+  runs, `needs-vickey` merges: every workflow and action file, except an edit to the four non-paid workflows (ci.yml,
+  security.yml, red-test.yml, dashboard-data.yml), which is risky; paid-run and merge-check changes, the Terraform in
   `infra/`, see the list in `CLAUDE.md`).
 
 ## 2. Scan (Haiku)

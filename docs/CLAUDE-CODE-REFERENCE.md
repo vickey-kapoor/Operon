@@ -67,13 +67,12 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   `CLAUDE.md`; follow it exactly. In short: checks green, Codex answered, a "Real check:" line whose link is a
   successful run or job of the head commit, or a comment that embeds one (it must cost $0), and Codex clean on
   the head (Vickey, 2026-12-08). The verifier (any model) and Fable are for a needs-vickey PR only, before her decision. The gate does the merging; agents never merge by hand except as `CLAUDE.md` allows. `needs-vickey` PRs
-  (workflow and action files except an edit to the five non-paid workflows, paid-run machinery, evals and scripts
+  (workflow and action files except an edit to the four non-paid workflows, paid-run machinery, evals and scripts
   except the free ones, model clients, cost and model settings, the merge check, `infra/**`, Claude settings) wait for
   her "merge". Approval is per PR and per run: an earlier "merge", a "yes" to another question, green checks, a clean
   Codex review or a reviewer PASS do not count. The rules files (including this one) and safe skill files are only
   `risky`.
-- **Never approve a fork PR's workflow runs while its "Fork PR workflow check" is red.** The check fails when a fork
-  PR touches `.github/`; outside PRs must not change `.github/`. The benchmark VM runners are one-job (JIT) runners
+- The benchmark VM runners are one-job (JIT) runners
   minted per run (KAN-195, KAN-289), so nothing stays registered for such a workflow to use. A lasting runner on a VM
   started by hand could be handed an approved fork PR's job, so Settings > Actions > Runners should list none; delete
   an old `operon-desktop` one by hand if it is still listed. Before starting `operon-desktop` by hand, re-run

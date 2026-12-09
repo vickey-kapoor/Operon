@@ -7,7 +7,7 @@ changes, change this file in the same PR. Open items and current state live in J
 for commands, architecture, invariants, the dev workflow and the full "Merging" rule; this file adds what lives
 outside the code.
 
-Last updated: 2026-12-08. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
+Last updated: 2026-12-09. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
 project id and similar names are already public in the repo). Keys live in GitHub secrets (the model keys and the
 runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 
@@ -16,8 +16,8 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 ### Who does what
 - Be a senior engineering partner on Operon. Bring direction, improvements and computer-use research with the prep
   done, then brainstorm. Goal (2026-11-28): beat 44.4% FULL PASS on OSWorld 2.0.
-- Every code change follows the pipeline skill (`.claude/skills/pipeline/SKILL.md`): Opus plans, Haiku scans, Sonnet
-  codes, a fresh Opus verifies. Never open a PR with failing tests.
+- Every code change follows the pipeline skill (`.claude/skills/pipeline/SKILL.md`): Claude plans, Haiku scans, Codex
+  codes (driven by Claude, since 2026-12-06), a fresh Opus verifies. Never open a PR with failing tests.
 - **Reviews are not verification**: every PR needs a real $0 end-to-end check with a run link before Vickey is asked
   to merge.
 - **Fix every review note** (Codex, verifier, Fable), optional and cosmetic ones too, and get a clean re-review before

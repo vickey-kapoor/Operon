@@ -1,5 +1,5 @@
 # PR gate (KAN-216, KAN-227): label every PR low-risk, risky or needs-vickey, and merge the low-risk and risky ones that are
-# fully reviewed. Fable reviews only needs-vickey PRs (Vickey, 2026-12-06). A needs-vickey PR is never merged here: Vickey merges it.
+# fully reviewed: Codex clean on the head. The verifier (any model) and Fable are for needs-vickey PRs only (Vickey, 2026-12-08). A needs-vickey PR is never merged here: Vickey merges it.
 # A PR whose only gap is the "Real check:" line with a link (KAN-298) is not merged: the sweep leaves one note per head.
 # The link must be a successful workflow run or job of the head (a comment counts only when it embeds one); a branch
 # that conflicts with main is not merged. If that proof or the mergeable state cannot be read, the sweep does not merge.
@@ -63,7 +63,7 @@ jobs:
         run: |
           set -euo pipefail
           gh label create low-risk --repo "$REPO" --color 0E8A16 --description "Auto-merge candidate (KAN-216)" --force
-          gh label create risky --repo "$REPO" --color D93F0B --description "Fable reviews only needs-vickey PRs (KAN-227)" --force
+          gh label create risky --repo "$REPO" --color D93F0B --description "Codex on the head; verifier and Fable for needs-vickey" --force
           gh label create needs-vickey --repo "$REPO" --color B60205 --description "Paid-run workflows, merge check, cost files, workflow secrets, cloud infra: Vickey merges (KAN-227)" --force
           gh api --paginate "repos/$REPO/pulls/$PR/files" | jq -s 'add // []' > "$RUNNER_TEMP/files.json"
           # The base script may predate --repo/--ref (it then cannot read agent files, which only matters after merge).

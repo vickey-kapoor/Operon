@@ -321,11 +321,6 @@ def test_skipped_and_neutral_checks_count_as_good() -> None:
         ({"status": {"state": "pending", "statuses": [{"state": "pending"}]}}, "combined status"),
         ({"status": {"state": "failure", "statuses": [{"state": "failure"}]}}, "combined status"),
         ({"status": None}, "combined status not read"),
-        ({"comments": [_codex(), _marker(kind="Bot")]}, "verifier"),
-        ({"comments": [_codex()]}, "verifier"),
-        ({"comments": [_codex(), _marker(assoc="NONE")]}, "verifier"),
-        ({"comments": [_codex(), _marker(assoc="CONTRIBUTOR")]}, "verifier"),
-        ({"comments": [_codex(), _marker(sha=OLD)]}, "verifier"),
         ({"pr": _pr(draft=True)}, "draft"),
         ({"pr": _pr(labels=[{"name": "risky"}])}, "does not match the label"),
         ({"pr": _pr(labels=[{"name": "low-risk"}, {"name": "risky"}])}, "labelled"),
@@ -400,10 +395,17 @@ def test_risky_with_every_other_proof_and_no_top_review_is_ready() -> None:
     assert _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), _marker()]) == (True, ["all gates passed"])
 
 
-def test_risky_missing_the_verifier_is_not_ready() -> None:
-    ok, why = _ready(pr=RISKY_PR, risk="risky", comments=[_codex()])
-    assert not ok
-    assert any("verifier" in w for w in why), why
+@pytest.mark.parametrize("risk", ["low-risk", "risky"])
+def test_codex_clean_and_no_verifier_marker_is_ready(risk: str) -> None:
+    pr = _pr(labels=[{"name": risk}])
+    assert _ready(pr=pr, risk=risk, comments=[_codex()]) == (True, ["all gates passed"])
+
+
+def test_codex_findings_open_or_an_older_head_is_not_ready() -> None:
+    ok, why = _ready(comments=[_codex(unresolved=True)])
+    assert not ok and any("unresolved" in w for w in why), why
+    ok, why = _ready(comments=[_codex(sha=OLD)])
+    assert not ok and any("another commit" in w for w in why), why
 
 
 def test_risky_with_top_review_for_the_head_is_ready() -> None:
@@ -424,7 +426,7 @@ def test_a_bad_top_review_marker_does_not_block_a_risky_pr(top: dict[str, Any]) 
     assert _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), _marker(), top]) == (True, ["all gates passed"])
 
 
-def test_verifier_marker_counts_when_a_top_review_marker_shares_its_comment() -> None:
+def test_a_verifier_or_top_review_marker_does_not_block_a_risky_pr() -> None:
     both = _top(body=f"\n<!-- operon-verifier: PASS {HEAD} -->")
     assert _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), both]) == (True, ["all gates passed"])
 
@@ -500,6 +502,9 @@ def test_cli_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     assert gate.main([*args, "--comments", str(comments)]) == 0
     assert capsys.readouterr().out.strip() == "ready"
     comments.write_text(json.dumps([_codex()]))
+    gate.main([*args, "--comments", str(comments)])
+    assert capsys.readouterr().out.strip() == "ready"
+    comments.write_text(json.dumps([]))
     gate.main([*args, "--comments", str(comments)])
     assert capsys.readouterr().out.strip() == "not-ready"
 
@@ -1733,7 +1738,7 @@ def test_cli_prints_no_real_check_only_when_it_is_the_only_reason(tmp_path: Path
     good = [_codex(), _marker()]
     assert _cli_verdict(tmp_path, _pr(body=""), good, capsys) == "no-real-check"
     assert _cli_verdict(tmp_path, _pr(body="", draft=True), good, capsys) == "not-ready"
-    assert _cli_verdict(tmp_path, _pr(body=""), [_codex()], capsys) == "not-ready"
+    assert _cli_verdict(tmp_path, _pr(body=""), [], capsys) == "not-ready"
 
 
 _RC = "Real check: https://github.com/o/r/actions/runs/1 showed X"

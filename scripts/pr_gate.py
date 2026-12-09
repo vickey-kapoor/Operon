@@ -258,10 +258,8 @@ REQUIRED_CHECKS: tuple[str, ...] = (
 # KAN-229: while an open issue carries this label, the gate merges nothing and posts no would-merge notes.
 PAUSE_LABEL = "auto-work-paused"
 
-OWNER_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 CODEX_BOT = "chatgpt-codex-connector[bot]"
 GOOD_CONCLUSIONS = frozenset({"success", "skipped", "neutral"})
-VERIFIER_RE = re.compile(r"<!--\s*operon-verifier:\s*PASS\s+([0-9a-fA-F]{40})\s*-->")
 
 
 @dataclass(frozen=True)
@@ -1228,9 +1226,10 @@ def merge_ready(
     """Whether the gate may merge ``pr``. ``pr`` is a pulls API object; ``checks`` the head's check runs;
     ``status`` the head's combined status (the older status API, which check runs do not cover).
 
-    ``risk`` is a fresh classification of the PR's files. A fork PR and a ``needs-vickey`` PR are never ready. A
-    risky PR does not need a top-review marker (Vickey, 2026-12-06: Fable reviews only needs-vickey PRs, and the
-    gate never merges those). Every PR also needs a
+    ``risk`` is a fresh classification of the PR's files. A fork PR and a ``needs-vickey`` PR are never ready.
+    Codex's clean review of this head is the independent review for a low-risk or risky PR (Vickey, 2026-12-08).
+    The verifier, any model, and Fable are for needs-vickey PRs only (Vickey, 2026-12-06), and the gate never
+    merges those. Every PR also needs a
     "Real check:" line with a link in its description (``has_real_check``, KAN-298); when it is the only reason, the
     CLI prints ``no-real-check``. The link is then checked against ``proof`` (``proof_problems``): it must be a
     successful workflow run or job of this head, or a comment that embeds one. A commit URL, a run of another commit,
@@ -1322,21 +1321,9 @@ def merge_ready(
         if state.get("has_unresolved_findings") is not False:
             why.append("Codex review has unresolved findings")
 
-    # The verifier pass is a comment marker for this head SHA (KAN-260). #388 (KAN-260) replaces this
-    # marker with a check run from the operon-verifier app; that change must keep this rule (the pass is for
-    # this head, and a check from another app cannot satisfy it). A risky PR does not need an operon-top-review
-    # marker (Vickey, 2026-12-06).
-    def marked(regex: re.Pattern[str]) -> bool:
-        """A comment from an owner or collaborator carries ``regex``'s marker for the head."""
-        return any(
-            c.get("author_association") in OWNER_ASSOCIATIONS
-            and (c.get("user") or {}).get("type") == "User"
-            and any(m.lower() == head.lower() for m in regex.findall(c.get("body") or ""))
-            for c in comments
-        )
-
-    if not marked(VERIFIER_RE):
-        why.append("no verifier PASS marker for the head commit from an owner or collaborator")
+    # Codex's clean review of this head is the independent review for a low-risk or risky PR
+    # (Vickey, 2026-12-08). The verifier, any model, and Fable are for needs-vickey PRs only;
+    # the gate never merges those, so it does not read an operon-verifier or operon-top-review marker.
 
     return (not why), why or ["all gates passed"]
 

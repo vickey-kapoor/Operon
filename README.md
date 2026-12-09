@@ -206,14 +206,14 @@ ruff check src tests evals --select E,F,W,I --ignore E501
 
 ```mermaid
 flowchart LR
-    P[Claude plans] --> C[Codex codes] --> T[Tests, lint, types] --> R[Real $0 run] --> V[Fresh verifier] --> G[PR gate merges]
+    P[Claude plans] --> C[Codex codes] --> T[Tests, lint, types] --> R[Real $0 run] --> X[Codex review] --> G[PR gate merges]
 ```
 
 Also run `mypy` before a PR. Every code change follows the pipeline: Claude plans, Codex writes the
-code (driven by Claude), a fresh Opus verifier checks it, and a real $0 run of the change is linked in the PR
-(a one-file bug fix may use the light pipeline, where Claude writes the fix itself; the verifier and the real $0
-check still run).
-The step list is in [CLAUDE.md](CLAUDE.md#dev-workflow-claude-plans-haiku-scans-codex-codes-opus-verifies).
+code (driven by Claude), Codex's clean review of the head is the independent review for an ordinary PR, and a real $0 run of the change is linked in the PR
+(a one-file bug fix may use the light pipeline, where Claude writes the fix itself; the real $0
+check still runs). A needs-vickey PR also gets a verifier of any model and a Fable review before Vickey's decision.
+The step list is in [CLAUDE.md](CLAUDE.md#dev-workflow-claude-plans-haiku-scans-codex-codes).
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for conventions and how to report agent failures.
 
 ## License

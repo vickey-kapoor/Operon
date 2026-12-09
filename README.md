@@ -131,6 +131,8 @@ On a fixed 25-task subset of [OSWorld-Verified](https://os-world.github.io/), Op
 **21 of 25 (84%)**, scored by OSWorld's own checkers rather than by Operon, for about $3 of
 model credits.
 
+![Operon on OSWorld-Verified: Gemini 21, GPT 21, Claude Sonnet 5.5 20 of 25](docs/assets/osworld-three-models.svg)
+
 - **Other models.** The same 25 tasks, same settings: GPT (`openai-computer-use`) also scored
   **21 of 25**, and Claude Sonnet 5.5 scored **20 of 25** (runs on the Google Cloud VM, KAN-224; these two
   scores come from the project's run notes, not from a report file in this repo).
@@ -200,6 +202,11 @@ releases). They remain in the git history.
 pip install -e ".[dev]"                                   # editable install with test tools
 GEMINI_API_KEY=fake-test-key python -m pytest tests -q   # offline, no browser, under a minute
 ruff check src tests evals --select E,F,W,I --ignore E501
+```
+
+```mermaid
+flowchart LR
+    P[Claude plans] --> C[Codex codes] --> T[Tests, lint, types] --> R[Real $0 run] --> V[Fresh verifier] --> G[PR gate merges]
 ```
 
 Also run `mypy` before a PR. Every code change follows the pipeline in

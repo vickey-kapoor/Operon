@@ -40,7 +40,14 @@ async def backend():
             async def settle_now(self, delay):
                 return None
 
-        be = BrowserStructureBackend(_Ex())  # type: ignore[arg-type]
+            dialog = False
+
+            def _dialog_pending(self):
+                return self.dialog
+
+        ex = _Ex()
+        be = BrowserStructureBackend(ex)  # type: ignore[arg-type]
+        be.ex = ex  # type: ignore[attr-defined]
         be.page = page  # type: ignore[attr-defined]
         yield be
         await browser.close()
@@ -96,8 +103,6 @@ async def test_type_fills_and_select_picks(backend):
     assert _find(after, "textbox", "Your name").value == "Ada"
     assert _find(after, "combobox", "Size").value == "Large"
     assert "checked" in _find(after, "checkbox", "Agree").states
-    # a select by option value works too
-    assert (await backend.act(_find(after, "combobox", "Size"), "select", "lg")).ok
 
 
 async def test_aria_combobox_select_fails_with_a_note(backend):
@@ -130,3 +135,45 @@ def test_executor_exposes_the_backend_only_when_structure_is_on(monkeypatch, tmp
     be = backend_of(ex)
     assert isinstance(be, BrowserStructureBackend)
     assert backend_of(ex) is be
+
+
+async def test_a_select_only_takes_an_option_label_never_its_hidden_value(backend):
+    await backend.page.set_content(
+        '<title>s</title><select aria-label="Action"><option value="1">Keep</option>'
+        '<option value="2">Delete account</option></select>'
+    )
+    snap = await backend.read()
+    action = _find(snap, "combobox", "Action")
+    by_value = await backend.act(action, "select", "2")
+    assert not by_value.ok and "no option with that label" in by_value.note
+    assert (await backend.read()).controls[0].value == "Keep"
+    assert (await backend.act(action, "select", "Delete account")).ok
+
+
+async def test_a_long_name_is_kept_whole_for_the_gates(backend):
+    label = ("x" * 120) + " Delete account"
+    await backend.page.set_content(f"<title>l</title><button>{label}</button>")
+    snap = await backend.read()
+    assert snap.controls[0].name == label
+
+
+async def test_a_removed_duplicate_does_not_hand_its_handle_to_the_next_one(backend):
+    await backend.page.set_content(
+        "<title>d</title><button id=a>Delete</button><button id=b>Delete</button>"
+    )
+    snap = await backend.read()
+    first, second = snap.controls
+    await backend.page.evaluate("document.getElementById('a').remove()")
+    after = await backend.read()
+    assert [c.handle for c in after.controls] == [second.handle]
+    assert (await backend.act(first, "click", None)).note == "control is gone from the page"
+
+
+async def test_a_dialog_the_click_raises_stops_the_sequence(backend):
+    await backend.page.set_content(
+        "<title>q</title><button onclick=\"document.title='ran'\">Go</button>"
+    )
+    snap = await backend.read()
+    backend.ex.dialog = True  # the executor cancelled a confirm() this click raised
+    result = await backend.act(snap.controls[0], "click", None)
+    assert result.ok is False and "page asked a question" in result.note

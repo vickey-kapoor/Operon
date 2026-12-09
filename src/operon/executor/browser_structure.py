@@ -19,7 +19,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 MAX_CONTROLS = 150
-NAME_LIMIT = 80
+# A control's name is kept whole for the policy gates (a deny or confirm phrase may sit late in a long
+# label); only a runaway label is cut, far past anything a person reads. Display shortening is the runner's.
+NAME_LIMIT = 2000
 _ACT_TIMEOUT_MS = 5000
 
 # One enumeration, shared by read and act so a handle means the same control in both.
@@ -91,14 +93,19 @@ _ENUMERATE_JS = """
     return clean(el.textContent);
   };
   const out = [];
-  const counts = new Map();
+  // A handle names the element itself, not its place among look-alikes: a per-element number from a
+  // WeakMap kept on the page, so removing or reordering one 'Delete' button never hands its handle
+  // to another. A re-rendered (replaced) element gets a new number, and the old id reports "gone".
+  const SID = Symbol.for('operon.structure.ids');
+  if (!window[SID]) window[SID] = {next: 1, ids: new WeakMap()};
+  const sids = window[SID];
   for (const el of found) {
     const role = roleOf(el);
     if (!role || !visible(el)) continue;
     const name = nameOf(el).slice(0, NAME_LIMIT);
+    let n = sids.ids.get(el);
+    if (!n) { n = sids.next++; sids.ids.set(el, n); }
     const key = role + '|' + name;
-    const n = counts.get(key) || 0;
-    counts.set(key, n + 1);
     const tag = el.tagName.toLowerCase();
     const type = (el.getAttribute('type') || '').toLowerCase();
     const states = [];
@@ -152,6 +159,10 @@ _TEXT_LIKE_JS = (
     "(el.getAttribute('type') || 'text').toLowerCase()); }"
 )
 _TAG_JS = "(el) => el.tagName.toLowerCase()"
+_OPTION_INDEX_JS = (
+    "(el, want) => { const clean = (s) => (s || '').replace(/\\s+/g, ' ').trim();"
+    " return Array.from(el.options).findIndex((o) => clean(o.label || o.textContent) === clean(want)); }"
+)
 
 
 class BrowserStructureBackend:
@@ -195,11 +206,18 @@ class BrowserStructureBackend:
         except Exception as exc:  # noqa: BLE001 - Playwright errors become a short failed note
             return ActResult(False, f"{op} failed: {str(exc).splitlines()[0][:120] if str(exc) else type(exc).__name__}")
 
+    def _after_dialog_check(self, done: str) -> ActResult:
+        """A page dialog (confirm, alert) raised by this action was cancelled and its question saved
+        for the person. Report it as a stop so the call's later controls do not run first."""
+        if self._executor._dialog_pending():
+            return ActResult(False, f"{done}, then the page asked a question; the person is asked before anything else runs")
+        return ActResult(True, done)
+
     async def _do(self, page: Any, element: Any, control: RawControl, op: str, value: str | None) -> ActResult:
         if op == "click":
             await element.scroll_into_view_if_needed(timeout=_ACT_TIMEOUT_MS)
             await element.click(timeout=_ACT_TIMEOUT_MS)
-            return ActResult(True, "clicked")
+            return self._after_dialog_check("clicked")
         if op == "type":
             if value is None:
                 return ActResult(False, "type needs a value")
@@ -209,16 +227,20 @@ class BrowserStructureBackend:
                 await element.fill(value, timeout=_ACT_TIMEOUT_MS)
             else:
                 await element.click(timeout=_ACT_TIMEOUT_MS)
+                if self._executor._dialog_pending():
+                    return self._after_dialog_check("clicked")  # type nothing; the person answers first
                 await page.keyboard.type(value)
-            return ActResult(True, "typed")
+            return self._after_dialog_check("typed")
         if op == "select":
             if value is None:
                 return ActResult(False, "select needs a value")
             if await element.evaluate(_TAG_JS) != "select":
                 return ActResult(False, "not a native select; click it and choose the option instead")
-            try:
-                await element.select_option(label=value, timeout=_ACT_TIMEOUT_MS)
-            except Exception:  # noqa: BLE001 - no option with that label: try it as the option value
-                await element.select_option(value=value, timeout=_ACT_TIMEOUT_MS)
-            return ActResult(True, "selected")
+            # Only an option's visible label can be chosen: the gates judged this text, so an option
+            # whose value reads differently (value="1", label "Delete account") is never picked unseen.
+            index = await element.evaluate(_OPTION_INDEX_JS, value)
+            if index < 0:
+                return ActResult(False, "no option with that label; choose one of the listed options")
+            await element.select_option(index=index, timeout=_ACT_TIMEOUT_MS)
+            return self._after_dialog_check("selected")
         return ActResult(False, f"unknown op {op}")

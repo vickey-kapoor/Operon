@@ -11,6 +11,7 @@ from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
 from operon.agent.loop import AgentLoop
 from operon.agent.perception.capture import ScreenCaptureService
 from operon.agent.policy.thin import OwnDoneVerifier, ThinPolicy, ThinRecovery
+from operon.agent.structure import structure_enabled
 from operon.agent.tools import enabled_tools
 from operon.api import ws_stream as _ws_stream
 from operon.api.runtime.services import build_browser_services, build_desktop_services
@@ -82,14 +83,15 @@ def _build_browser_executor():
 
 
 def _with_tools(executor, config):
-    """The executor plus Operon's tools when ``OPERON_TOOLS`` turns them on (RFC 0002).
+    """The executor plus Operon's tools when ``OPERON_TOOLS`` or ``OPERON_STRUCTURE`` turns them on (RFC 0002).
     Only the Gemini computer-use backend declares tools, so only its runs get them."""
     tools = enabled_tools()
-    if not tools or config.backend != "computer_use":
+    with_structure = structure_enabled()  # KAN-270: read_controls / act_on_controls (OPERON_STRUCTURE)
+    if not (tools or with_structure) or config.backend != "computer_use":
         return executor
     from operon.executor.tools import ToolExecutor
 
-    return ToolExecutor(executor, tools)
+    return ToolExecutor(executor, tools, structure_tools=with_structure)
 
 
 def _loop_layers(*, services) -> dict:

@@ -88,6 +88,19 @@ class AgentState(StrictModel):
     pause_reason: str | None = None
     # KAN-226: what the pause waits on, so an approval survives a restart; None otherwise.
     pending_approval: PendingApproval | None = None
+
+    def cancel_ask(self) -> None:
+        """Drop the question this pause was asking. A start page, if one was waiting, stays.
+
+        The question is ``hitl_message``, ``pause_reason`` and ``pending_approval.reason``.
+        A takeover cancels the approval, so those three go together: a later yes must not
+        answer a question this transition already dropped (KAN-236).
+        """
+        self.hitl_message = None
+        self.pause_reason = None
+        pending = self.pending_approval
+        if pending is not None:
+            self.pending_approval = PendingApproval(start_url=pending.start_url)
     # OPERON_CHECKPOINTS (KAN-80): what the run was doing when the process died (running,
     # pending or waiting_for_user), kept while stop_reason is "interrupted". A run that
     # was waiting for the person re-pauses on resume instead of continuing.

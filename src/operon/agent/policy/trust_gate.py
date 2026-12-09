@@ -301,9 +301,17 @@ class TrustGate:
             return False
         return self._host_blocked(current_url) is None
 
-    def page_blocked(self, current_url: str | None) -> str | None:
-        """The page's host when the gate is on and the browser sits outside the allowlist (KAN-270)."""
-        return self._page_blocked(current_url) if self.enabled else None
+    def typed_text_phrase(self, text: str) -> str | None:
+        """The deny phrase (else the confirm phrase) that typed ``text`` contains, or None. Only the
+        operator's keywords are judged, never risk categories (typing "send" is not sending), and
+        only the phrase is returned, never the text (KAN-270)."""
+        if not self.enabled:
+            return None
+        lowered = text.lower()
+        for keyword in (*self.deny, *self.confirm):
+            if keyword and keyword in lowered:
+                return keyword
+        return None
 
     def _page_blocked(self, current_url: str | None) -> str | None:
         """The page's host when the browser already sits outside the allowlist, e.g.
@@ -346,7 +354,9 @@ class TrustGate:
             return TrustResult(TrustVerdict.DENY, "domain not in allowlist", blocked_host)
         is_tool = getattr(getattr(action, "action_type", None), "value", None) == "tool"
         # A tool call (RFC 0002) doesn't act on the page, so the page's own host doesn't block it.
-        if getattr(action, "url", None) is None and not is_tool:
+        # A structure control (KAN-270) does act on the page, like a click.
+        acts_on_page = not is_tool or _is_structure_control(action)
+        if getattr(action, "url", None) is None and acts_on_page:
             blocked_page = self._page_blocked(current_url)
             if blocked_page is not None:
                 return TrustResult(TrustVerdict.DENY, "current page not in allowlist", blocked_page)
@@ -387,6 +397,8 @@ class TrustGate:
         target, the model's stated intent) names an enabled risk category. Typed text and
         URLs are never judged here: typing "send" into a field is not sending."""
         action_type = getattr(getattr(action, "action_type", None), "value", None)
+        if action_type == "tool":
+            return self._control_category_result(action)
         if action_type not in _POINTER_ACTIONS:
             return None
         ctx = getattr(action, "target_context", None)
@@ -401,6 +413,31 @@ class TrustGate:
         if not category:
             return None
         return TrustResult(TrustVerdict.CONFIRM, f"matched {category} risk category", phrase, category)
+
+    def _control_category_result(self, action: object) -> TrustResult | None:
+        """A structure control (KAN-270) is judged by its label like a pixel click. Only click
+        and select ops are judged; typed text never is."""
+        from operon.agent.structure.runner import is_control_action
+
+        if not is_control_action(action):  # type: ignore[arg-type]
+            return None
+        args = getattr(action, "tool_args", None) or {}
+        if args.get("op") not in ("click", "select"):
+            return None
+        # A select is judged by the option it picks as well as by the control's label.
+        for label in (args.get("name"), args.get("option")):
+            category, phrase = match_risk_category(str(label or ""), self.categories)
+            if category:
+                break
+        else:
+            return None
+        return TrustResult(TrustVerdict.CONFIRM, f"matched {category} risk category", phrase, category)
+
+
+def _is_structure_control(action: object) -> bool:
+    from operon.agent.structure.runner import is_control_action
+
+    return is_control_action(action)
 
 
 # Actions that act on whatever is under the pointer or has focus: without a

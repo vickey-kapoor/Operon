@@ -16,6 +16,9 @@ READ_CONTROLS = "read_controls"
 ACT_ON_CONTROLS = "act_on_controls"
 STRUCTURE_TOOL_NAMES: tuple[str, ...] = (READ_CONTROLS, ACT_ON_CONTROLS)
 
+# The only arguments a model's call to each tool may carry; anything else is dropped.
+_ALLOWED_ARGS: dict[str, tuple[str, ...]] = {READ_CONTROLS: ("max_controls",), ACT_ON_CONTROLS: ("actions",)}
+
 _ON = {"on", "true", "1", "yes"}
 
 
@@ -24,6 +27,12 @@ def structure_enabled(setting: str | None = None) -> bool:
     if setting is None:
         return get_settings().structure
     return setting.strip().lower() in _ON
+
+
+def clean_args(name: str, args: dict[str, Any] | None) -> dict[str, Any]:
+    """``args`` cut to the arguments the structure tool ``name`` takes."""
+    allowed = _ALLOWED_ARGS.get(name, ())
+    return {key: value for key, value in (args or {}).items() if key in allowed}
 
 
 def function_declarations() -> list[dict[str, Any]]:

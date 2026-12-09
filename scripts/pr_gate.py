@@ -262,7 +262,6 @@ OWNER_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 CODEX_BOT = "chatgpt-codex-connector[bot]"
 GOOD_CONCLUSIONS = frozenset({"success", "skipped", "neutral"})
 VERIFIER_RE = re.compile(r"<!--\s*operon-verifier:\s*PASS\s+([0-9a-fA-F]{40})\s*-->")
-TOP_REVIEW_RE = re.compile(r"<!--\s*operon-top-review:\s*PASS\s+([0-9a-fA-F]{40})\s*-->")
 
 
 @dataclass(frozen=True)
@@ -1230,8 +1229,8 @@ def merge_ready(
     ``status`` the head's combined status (the older status API, which check runs do not cover).
 
     ``risk`` is a fresh classification of the PR's files. A fork PR and a ``needs-vickey`` PR are never ready. A
-    ``risky`` PR (labelled risky, classified risky) also needs a top-review marker for the head from an owner or
-    collaborator, in a comment of its own (one that does not also carry the verifier marker). Every PR also needs a
+    risky PR does not need a top-review marker (Vickey, 2026-12-06: Fable reviews only needs-vickey PRs, and the
+    gate never merges those). Every PR also needs a
     "Real check:" line with a link in its description (``has_real_check``, KAN-298); when it is the only reason, the
     CLI prints ``no-real-check``. The link is then checked against ``proof`` (``proof_problems``): it must be a
     successful workflow run or job of this head, or a comment that embeds one. A commit URL, a run of another commit,
@@ -1261,7 +1260,6 @@ def merge_ready(
     conflict = mergeable_problem(pr)
     if conflict:
         why.append(conflict)
-    level = RISKY if RISKY in labels or risk == RISKY else LOW
     if len(labels & {LOW, RISKY}) != 1:
         why.append(f"not labelled exactly one of {LOW} or {RISKY}")
     elif (RISKY in labels) != (risk == RISKY):
@@ -1324,25 +1322,21 @@ def merge_ready(
         if state.get("has_unresolved_findings") is not False:
             why.append("Codex review has unresolved findings")
 
-    # Verifier and top-review passes are comment markers for this head SHA. #388 (KAN-260) replaces these
-    # markers with check runs from the operon-verifier app; that change must keep this rule (the pass is for
-    # this head, and a check from another app cannot satisfy it). The proof and mergeable checks above do not
-    # depend on which of the two carries the pass.
-    def marked(regex: re.Pattern[str], alone: bool = False) -> bool:
-        """A comment from an owner or collaborator carries ``regex``'s marker for the head; with ``alone``,
-        the comment must not also carry a verifier marker (the top review is posted in its own comment)."""
+    # The verifier pass is a comment marker for this head SHA (KAN-260). #388 (KAN-260) replaces this
+    # marker with a check run from the operon-verifier app; that change must keep this rule (the pass is for
+    # this head, and a check from another app cannot satisfy it). A risky PR does not need an operon-top-review
+    # marker (Vickey, 2026-12-06).
+    def marked(regex: re.Pattern[str]) -> bool:
+        """A comment from an owner or collaborator carries ``regex``'s marker for the head."""
         return any(
             c.get("author_association") in OWNER_ASSOCIATIONS
             and (c.get("user") or {}).get("type") == "User"
             and any(m.lower() == head.lower() for m in regex.findall(c.get("body") or ""))
-            and not (alone and VERIFIER_RE.search(c.get("body") or ""))
             for c in comments
         )
 
     if not marked(VERIFIER_RE):
         why.append("no verifier PASS marker for the head commit from an owner or collaborator")
-    if level == RISKY and not marked(TOP_REVIEW_RE, alone=True):
-        why.append("no top-review PASS marker for the head commit from an owner or collaborator")
 
     return (not why), why or ["all gates passed"]
 

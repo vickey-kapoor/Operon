@@ -13,10 +13,10 @@ integrates. It does not write the code itself, except under the light pipeline b
   the fix and its test itself (Vickey, 2026-11-30, to cut token use). A Lessons line in `CLAUDE.md` for that fix does
   not count as a second file.
 - Step 3's test rule still applies: the test must fail without the fix (or the `no-red-test` label rules apply).
-- Steps 1, 4, 5 and 6 still apply: the real $0 check and a fresh verifier always run, and a `risky` PR still gets its
-  Fable 5.2 review.
+- Steps 1, 4, 5 and 6 still apply: the real $0 check and a fresh verifier always run, and Fable reviews only
+  needs-vickey PRs (Vickey, 2026-12-06).
 - Anything bigger uses the full pipeline. Name the light pipeline in the "Who did what" line, for example
-  `Plan+Code: Claude (Opus, light pipeline) · Verify: Opus · Review: Fable 5.2`.
+  `Plan+Code: Claude (Opus, light pipeline) · Verify: Opus`; a needs-vickey PR adds `Review: Fable 5.2`.
 
 ## 1. Plan (main session, Opus)
 - Read the story and the code it touches. Write a short step-by-step plan: what to change, where, and the exact
@@ -63,8 +63,8 @@ integrates. It does not write the code itself, except under the light pipeline b
 - After APPROVE on the head commit, the main session posts `<!-- operon-verifier: PASS <full head sha> -->` on the PR.
 - Codex review: at most 3 rounds. If problems remain after round 3, ask Vickey. The Codex review after a Fable
   fix commit (below) does not count toward the 3.
-- A Fable 5.2 review in a fresh session is required for `risky` PRs. It is also done for `needs-vickey` PRs, which
-  then still wait for Vickey's own "merge".
+- Fable reviews only needs-vickey PRs (Vickey, 2026-12-06). A plain risky PR does not get one. A needs-vickey PR
+  still waits for Vickey's own merge.
 - Run Fable once, at the end, on the final commit (after Codex and the verifier), not after every fix. Fix every note
   it makes, optional ones too. If that needs a new commit, run the verifier, one more Codex review (comment `@codex review`; the PR gate needs a Codex review on the head
   commit) and one more Fable pass on the new head. That is the only extra round: if the second Fable pass or that Codex
@@ -74,7 +74,7 @@ integrates. It does not write the code itself, except under the light pipeline b
 ## Record who did what
 - Show each stage on the progress checklist with the model that ran it.
 - Add one line to the PR body, for example:
-  `Who did what: Plan: Claude (Opus) · Scan: Haiku x2 · Code: Codex x1 · Verify: Opus · Review: Fable 5.2`
+  `Who did what: Plan: Claude (Opus) · Scan: Haiku x2 · Code: Codex x1 · Verify: Opus`; a needs-vickey PR adds `Review: Fable 5.2`.
 - If a stage was handed to a different model, name it and say why.
 - Update the line in the PR body each time a stage passes, and always before posting the verifier marker and the top-review marker.
 - Write the result (for example "Review: Fable 5.2 (PASS on <short sha>)"), never a placeholder such as "pending" or "in progress".

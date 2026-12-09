@@ -396,10 +396,14 @@ def _top(sha: str = HEAD, assoc: str = "OWNER", kind: str = "User", body: str = 
 RISKY_PR = _pr(labels=[{"name": "risky"}])
 
 
-def test_risky_with_verifier_marker_but_no_top_review_is_not_ready() -> None:
-    ok, why = _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), _marker()])
+def test_risky_with_every_other_proof_and_no_top_review_is_ready() -> None:
+    assert _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), _marker()]) == (True, ["all gates passed"])
+
+
+def test_risky_missing_the_verifier_is_not_ready() -> None:
+    ok, why = _ready(pr=RISKY_PR, risk="risky", comments=[_codex()])
     assert not ok
-    assert any("top-review" in w for w in why), why
+    assert any("verifier" in w for w in why), why
 
 
 def test_risky_with_top_review_for_the_head_is_ready() -> None:
@@ -416,19 +420,13 @@ def test_risky_with_top_review_for_the_head_is_ready() -> None:
     ],
     ids=["old-sha", "bot", "non-collaborator", "contributor"],
 )
-def test_risky_with_a_bad_top_review_is_not_ready(top: dict[str, Any]) -> None:
-    ok, why = _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), _marker(), top])
-    assert not ok
-    assert any("top-review" in w for w in why), why
+def test_a_bad_top_review_marker_does_not_block_a_risky_pr(top: dict[str, Any]) -> None:
+    assert _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), _marker(), top]) == (True, ["all gates passed"])
 
 
-def test_top_review_in_the_verifier_comment_does_not_count() -> None:
+def test_verifier_marker_counts_when_a_top_review_marker_shares_its_comment() -> None:
     both = _top(body=f"\n<!-- operon-verifier: PASS {HEAD} -->")
-    ok, why = _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), both])
-    assert not ok
-    assert any("top-review" in w for w in why), why
-    assert not any("verifier PASS" in w for w in why), why  # it still counts as the verifier marker
-    assert _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), both, _top()])[0]
+    assert _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), both]) == (True, ["all gates passed"])
 
 
 @pytest.mark.parametrize(
@@ -1283,7 +1281,8 @@ def test_pr_gate_header_says_the_label_is_advisory() -> None:
 def test_claude_md_hand_merge_needs_a_fresh_classify_and_lists_the_split() -> None:
     text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
     assert "has first run main's `scripts/pr_gate.py classify`" in text
-    assert "Waits for Vickey (`needs-vickey`)" in text and "Risky (Fable 5.2 review), not Vickey" in text
+    assert "Waits for Vickey (`needs-vickey`)" in text and "Risky, not Vickey:" in text
+    assert "Fable reviews only needs-vickey PRs" in text
     assert "Only a PR that could start or change a paid run" in text
 
 

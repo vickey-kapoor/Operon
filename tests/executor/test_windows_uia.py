@@ -188,14 +188,18 @@ async def test_real_tool_runner_reads_ids_acts_and_refuses_after_window_change()
 
     drv = FakeUiaDriver(_nodes())
     runner = StructureRunner(lambda: WindowsUiaBackend(drv))
+
+    async def allow(_ref: object) -> None:
+        return None  # the loop's gates (trust gate, permission mode) are tested with the runner itself
+
     read = await runner.run("read_controls", {}, "run1")
     assert read.ok and 'a1 button "OK"' in read.output
     assert "hunter2" not in read.output
-    done = await runner.run("act_on_controls", {"actions": [{"id": "a1", "op": "click"}]}, "run1")
+    done = await runner.run("act_on_controls", {"actions": [{"id": "a1", "op": "click"}]}, "run1", allow)
     assert done.ok
     assert drv.calls == [("invoke", "OK", None)]
     drv.window = (43, "Other", "calc.exe")
-    stale = await runner.run("act_on_controls", {"actions": [{"id": "a1", "op": "click"}]}, "run1")
+    stale = await runner.run("act_on_controls", {"actions": [{"id": "a1", "op": "click"}]}, "run1", allow)
     assert not stale.ok
     assert drv.calls == [("invoke", "OK", None)]  # nothing was sent to the changed window
 

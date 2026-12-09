@@ -1,4 +1,4 @@
-﻿"""Gemini client interface and thin HTTP implementation."""
+"""Gemini client interface and thin HTTP implementation."""
 
 from __future__ import annotations
 

@@ -134,6 +134,9 @@ class LinuxContainerProvider(EnvironmentProvider):
         tools = guest_tools_setting()
         if tools:
             args += ["-e", f"OPERON_TOOLS={tools}"]
+        if get_settings().structure:
+            # The guest reads the accessibility tree (KAN-272), so it needs the host's opt-in.
+            args += ["-e", "OPERON_STRUCTURE=on"]
         if self.root is not None and (self.root / "src" / "operon").is_dir():
             args += ["-v", f"{self.root / 'src'}:/opt/operon-src:ro"]
         args.append(self.image)

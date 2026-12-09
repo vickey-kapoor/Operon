@@ -28,10 +28,64 @@ _ALT_F4_COMMIT = "f1a90d8d708432b98b716e06664dce8607523cb0"
 _BEFORE_THIS_RULE = "25f9f15a7089ef361acc3fac76e0655ad4fb1048"
 
 
-def _blob(rev: str, path: str) -> str:
-    return subprocess.check_output(
-        ["git", "show", f"{rev}:{path}"], cwd=_REPO, text=True,
+# Copied from f1a90d8 src/operon/executor/desktop.py. The block matched only this text.
+_ALT_F4_LINE = '        if normalised in ("alt+f4", "alt+fn+f4"):\n'
+_ALT_F4_MODULE = """\
+def block(normalised):
+    if normalised in ("alt+f4", "alt+fn+f4"):
+        return "blocked"
+"""
+# Copied from 25f9f15 src/operon/executor/browser_native.py.
+_ALT_LEFT_LINES = """\
+                normalized = action.key.lower().replace(" ", "")
+                if normalized == "alt+left":
+                    await page.go_back()
+                elif normalized == "alt+right":
+"""
+_ALT_LEFT_MODULE = """\
+async def hotkey(action, page):
+    normalized = action.key.lower().replace(" ", "")
+    if normalized == "alt+left":
+        await page.go_back()
+    elif normalized == "alt+right":
+        await page.go_forward()
+"""
+# Copied from 25f9f15 src/operon/agent/backends/model_adapter/actions.py.
+_GPT_ALIASES = """\
+# Key names other models use (pyautogui, UI-TARS, browsers) that the executor's
+# xdotool-style names spell differently.
+_KEY_ALIASES = {
+    "arrowup": "up", "arrowdown": "down", "arrowleft": "left", "arrowright": "right",
+    "pageup": "page_up", "pagedown": "page_down", "pgup": "page_up", "pgdn": "page_down",
+    "win": "super", "windows": "super", "command": "cmd", "option": "alt", "del": "delete",
+    "ctrlleft": "ctrl", "ctrlright": "ctrl", "shiftleft": "shift", "shiftright": "shift",
+    "altleft": "alt", "altright": "alt",
+}
+
+"""
+
+
+def _has_commit(rev: str) -> bool:
+    """False on a depth-1 CI checkout, which does not contain older commits."""
+    completed = subprocess.run(
+        ["git", "cat-file", "-e", f"{rev}^{{commit}}"],
+        cwd=_REPO,
+        capture_output=True,
     )
+    return completed.returncode == 0
+
+
+def _historical(rev: str, path: str, snippet: str, module: str) -> str:
+    """``module`` is the old lines, wrapped so they parse without the rest of the file.
+
+    A depth-1 checkout scans ``module``. A full clone scans the blob and requires ``snippet``
+    to still be that blob's text.
+    """
+    if not _has_commit(rev):
+        return module
+    blob = subprocess.check_output(["git", "show", f"{rev}:{path}"], cwd=_REPO, text=True)
+    assert snippet in blob, f"{rev}:{path} no longer contains the checked-in lines"
+    return blob
 
 
 def _string_consts(node: ast.AST) -> list[str]:
@@ -128,8 +182,11 @@ def test_modifier_spellings_live_only_in_held_keys() -> None:
 
 def test_the_chord_scan_flags_the_alt_f4_check_at_f1a90d8() -> None:
     """The check as written until KAN-315 (#419). This commit still has it."""
-    source = _blob(_ALT_F4_COMMIT, "src/operon/executor/desktop.py")
+    source = _historical(
+        _ALT_F4_COMMIT, "src/operon/executor/desktop.py", _ALT_F4_LINE, _ALT_F4_MODULE,
+    )
     found = raw_chord_compares(source, "src/operon/executor/desktop.py")
+    found += raw_chord_compares(_ALT_F4_MODULE, "src/operon/executor/desktop.py")
     assert any("alt+f4" in line for line in found)
     assert raw_chord_compares(
         "def ok(key):\n    return chord_names(key) == {'alt', 'left'}\n", "ok.py",
@@ -137,12 +194,18 @@ def test_the_chord_scan_flags_the_alt_f4_check_at_f1a90d8() -> None:
 
 
 def test_the_chord_scan_flags_alt_left_on_main_before_this_rule() -> None:
-    source = _blob(_BEFORE_THIS_RULE, "src/operon/executor/browser_native.py")
+    source = _historical(
+        _BEFORE_THIS_RULE, "src/operon/executor/browser_native.py", _ALT_LEFT_LINES, _ALT_LEFT_MODULE,
+    )
     found = raw_chord_compares(source, "src/operon/executor/browser_native.py")
+    found += raw_chord_compares(_ALT_LEFT_MODULE, "src/operon/executor/browser_native.py")
     assert any("alt+left" in line for line in found)
 
 
 def test_the_alias_scan_flags_the_gpt_modifier_table_on_main_before_this_rule() -> None:
-    source = _blob(_BEFORE_THIS_RULE, "src/operon/agent/backends/model_adapter/actions.py")
+    source = _historical(
+        _BEFORE_THIS_RULE, "src/operon/agent/backends/model_adapter/actions.py", _GPT_ALIASES, _GPT_ALIASES,
+    )
     found = modifier_alias_dicts(source, "src/operon/agent/backends/model_adapter/actions.py")
+    found += modifier_alias_dicts(_GPT_ALIASES, "src/operon/agent/backends/model_adapter/actions.py")
     assert any("altleft" in line for line in found)

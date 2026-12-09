@@ -1,0 +1,74 @@
+"""Which way the model acted: code, structure or pixels (KAN-274).
+
+Pure counting helpers. A step's action is one of:
+
+- ``code``: a tool that reads or changes files, runs a command or fetches a URL
+- ``structure``: a call to the structure tools (read or act on the screen's structure)
+- ``pixels``: everything the model does by looking at and driving the screen
+- ``other``: waiting, handing over to the person, stopping or finishing
+
+Nothing here does I/O; the loop adds the counts to the step log and the run's state.
+"""
+
+from __future__ import annotations
+
+from operon.models.execution import ExecutedAction
+from operon.models.policy import ActionType, AgentAction
+
+CODE = "code"
+STRUCTURE = "structure"
+PIXELS = "pixels"
+OTHER = "other"
+
+# Names of the structure tools. KAN-270 owns the real names: this set must match them
+# (it is provisional until that PR merges). Edit it here, nowhere else.
+STRUCTURE_TOOLS: frozenset[str] = frozenset({"read_screen_structure", "act_on_structure"})
+
+_OTHER_ACTIONS = frozenset({ActionType.WAIT, ActionType.WAIT_FOR_USER, ActionType.STOP})
+
+
+def classify_action(action: AgentAction) -> str:
+    """The channel one (non-batch) action belongs to."""
+    if action.action_type is ActionType.TOOL:
+        return STRUCTURE if action.tool in STRUCTURE_TOOLS else CODE
+    if action.action_type in _OTHER_ACTIONS:
+        return OTHER
+    return PIXELS
+
+
+def count_channels(executed: ExecutedAction) -> dict[str, int]:
+    """Channel counts for one executed action; a batch counts each child that ran."""
+    action = executed.action
+    if action.action_type is not ActionType.BATCH:
+        return {classify_action(action): 1}
+    children = action.actions or []
+    if executed.batch_failed_index is not None:
+        children = children[: executed.batch_failed_index + 1]
+    counts: dict[str, int] = {}
+    for child in children:
+        channel = classify_action(child)
+        counts[channel] = counts.get(channel, 0) + 1
+    return counts
+
+
+def structure_problems(executed: ExecutedAction) -> dict[str, int]:
+    """Failed structure tool calls: ``refused``, ``no_tree`` or ``failed``."""
+    problems: dict[str, int] = {}
+    for out in executed.tool_outputs or []:
+        if out.tool not in STRUCTURE_TOOLS or out.ok:
+            continue
+        text = out.output.strip().lower()
+        if text.startswith("refused"):
+            kind = "refused"
+        elif "no tree" in text or "no_tree" in text:
+            kind = "no_tree"
+        else:
+            kind = "failed"
+        problems[kind] = problems.get(kind, 0) + 1
+    return problems
+
+
+def add_counts(total: dict[str, int], more: dict[str, int]) -> None:
+    """Add ``more`` into ``total`` in place."""
+    for key, value in more.items():
+        total[key] = total.get(key, 0) + value

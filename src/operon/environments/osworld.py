@@ -587,8 +587,9 @@ class OSWorldExecutor:
                 if secret_values and not secret_endpoint_ok(self.base_url, self._trusted_host):
                     return _failed(action, "type failed: the OSWorld VM is not at a loopback address"), False
                 if secret_values and not resolved.isascii():
-                    # A character with no key goes through a remapped keycode, not pyautogui.write: keep a
-                    # secret out of that path, and out of any text that also uses it (fail closed).
+                    # Keep non-ASCII secrets and non-ASCII text mixed with secrets refused (fail closed).
+                    # ASCII secrets may contain "<" or share text with it: _operon_type types "<" via
+                    # XTest on a remapped keycode, never via the clipboard, and replies still mask secrets.
                     if any(not value.isascii() for value in secret_values):
                         return _failed(action, "type failed: this secret has a character with no key on this keyboard"), False
                     return _failed(action, "type failed: text with a secret can't also hold a character with no key "

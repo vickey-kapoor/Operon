@@ -13,6 +13,7 @@ from operon.executor import desktop as _desktop
 from operon.executor import linux_desktop
 from operon.executor.linux_desktop import LinuxDesktopExecutor
 from operon.models.policy import ActionType, AgentAction
+from tests.fixtures.fake_x import FakeX
 from tests.fixtures.paths import unique_artifact_dir
 
 _SCREEN = {"left": 0, "top": 0, "width": 1280, "height": 800}
@@ -217,24 +218,45 @@ async def test_takeover_hotkey_refuses_empty_chord_parts(executor, gui, key) -> 
 
 
 @pytest.mark.parametrize("secret", [False, True])
-async def test_less_than_is_typed_with_xtest(executor, gui, monkeypatch, secret):
-    from tests.environments.test_osworld import _FakeX
-
-    fake = _FakeX(monkeypatch, spare=False, mock_sleep=False)
+@pytest.mark.parametrize("spare", [False, True])
+async def test_less_than_is_typed_with_xtest(executor, gui, monkeypatch, secret, spare):
+    fake = FakeX(monkeypatch, spare=spare)
     gui.write.side_effect = fake.pyautogui.write
     copied = MagicMock()
     monkeypatch.setattr(_desktop.pyperclip, "copy", copied)
+
     async def inline_thread(fn, *args):
         return fn(*args)
 
     monkeypatch.setattr(linux_desktop.asyncio, "to_thread", inline_thread)
     enter = executor._enter_secret if secret else executor._enter_text
-    await enter("a<b>c")
-    assert [call for call in fake.calls if call[0] != "sleep"] == [
-        ("write", "a"),
-        ("map", 10, (0x3C, 0x3C)),
-        ("xtest", 2, 10), ("xtest", 3, 10),
-        ("map", 10, (99, 67)),
-        ("write", "b>c"),
+    await enter("a<b>c<d")
+    kc = 8 if spare else 10
+    saved = (0, 0) if spare else (99, 67)
+    press = [
+        ("map", kc, (0x3C, 0x3C)), ("sleep", 0.05),
+        ("xtest", 2, kc), ("xtest", 3, kc), ("sleep", 0.05),
+    ]
+    restore = [("map", kc, saved)]
+    between = [] if spare else restore
+    end = [("sleep", 0.2)] + restore if spare else []
+    assert fake.calls == [
+        ("write", "a"), *press, *between,
+        ("write", "b>c"), *press, *between,
+        ("write", "d"), *end,
     ]
     copied.assert_not_called()
+
+
+def test_spare_keycode_restored_when_later_write_fails(gui, monkeypatch):
+    fake = FakeX(monkeypatch)
+
+    def write(text, interval):
+        fake.pyautogui.write(text, interval)
+        if text == "b":
+            raise RuntimeError("write failed")
+
+    gui.write.side_effect = write
+    with pytest.raises(RuntimeError, match="write failed"):
+        linux_desktop._write_ascii("a<b")
+    assert fake.calls[-3:] == [("write", "b"), ("sleep", 0.2), ("map", 8, (0, 0))]

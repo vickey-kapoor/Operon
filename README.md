@@ -133,6 +133,9 @@ On a fixed 25-task subset of [OSWorld-Verified](https://os-world.github.io/), Op
 **21 of 25 (84%)**, scored by OSWorld's own checkers rather than by Operon, for about $3 of
 model credits.
 
+- **Other models.** The same 25 tasks, same settings: GPT (`openai-computer-use`) also scored
+  **21 of 25**, and Claude Sonnet 5.5 scored **20 of 25** (runs on the Google Cloud VM, KAN-224; these two
+  scores come from the project's run notes, not from a report file in this repo).
 - **Subset rule.** 25 tasks drawn from the OSWorld-Verified task list with seed `20261115`,
   stratified by domain, skipping proxy, Google-account, infeasible and Thunderbird tasks. The
   list was fixed before any run ([`evals/osworld_subset.json`](evals/osworld_subset.json)).

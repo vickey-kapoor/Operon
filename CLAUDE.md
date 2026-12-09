@@ -136,14 +136,14 @@ owns CDP on port 9222 and streams JPEG frames over `/ws/stream`.
 These are load-bearing — violating them silently breaks the agent.
 
 - **Hybrid, the model picks; pixels are the default and the fallback (KAN-269, RFC 0004).** Operon has
-  three ways to act: code (files and shell, `OPERON_TOOLS`), screen structure (read the controls on
+  three ways to act: code (files, and shell when `OPERON_TOOLS=all`), screen structure (read the controls on
   screen, act on them by id) and pixels (screenshot plus coordinates). The model chooses per step;
   the loop never chooses for it. Pixels stay the fallback for any app that shows little structure.
   Every action, whichever way, goes through the same safety gates and run logs as a click.
   With default settings nothing changes: structure ships behind an env flag that starts off, as
-  model-called tools (RFC 0004), and until it is on there is no DOM, CSS selector, XPath,
-  accessibility tree or Playwright `locator()` in the perception/policy path, and
-  `tests/test_invariants.py` keeps enforcing that.
+  model-called tools (RFC 0004). Whether that flag is on or off, structure never enters the
+  perception/policy path (no DOM, CSS selector, XPath, accessibility tree or Playwright `locator()`
+  there), and `tests/test_invariants.py` keeps enforcing that statically.
   Structure is allowed only in two places: inside the structure tools and their executor-side backends
   (browser page structure, Linux AT-SPI, Windows UIA), and inside the opt-in perception modes
   (`OPERON_PERCEPTION=a11y|dom`, default off), which must still emit `UIElement` coordinates. Policy, loop

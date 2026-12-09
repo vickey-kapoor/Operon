@@ -19,7 +19,7 @@ the default and the fallback, for any app that shows little structure.
 
 ## 2. The rule (replaces "pixels only")
 
-1. Three ways to act: code (files and shell), structure (read controls, act by id), pixels.
+1. Three ways to act: code (files, and shell when `OPERON_TOOLS=all`), structure (read controls, act by id), pixels.
 2. The model picks per step. The loop never picks for it and never replaces its action (thin harness, KAN-183).
 3. Pixels are the fallback. With structure off, or when an app shows none, nothing changes.
 4. Every action, by any way, goes through the same safety gates (the list in `CLAUDE.md`, for example the trust

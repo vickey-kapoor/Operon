@@ -5,7 +5,7 @@
 **A vision-first computer-use agent for the browser and the desktop.**
 
 By default Operon sees pixels. It reads the screen, picks a coordinate action, runs it and checks
-the result. No DOM, no selectors, no accessibility tree. It is becoming a hybrid agent: the model
+the result. No DOM, no selectors, no accessibility tree in its screen perception. It is becoming a hybrid agent: the model
 will also be able to pick screen-structure tools and code, with pixels as the fallback, behind a setting
 that starts off ([RFC 0004](docs/rfcs/0004-hybrid-structure-tools.md)).
 
@@ -21,7 +21,7 @@ failure and its fix. It is not a consumer product.
 
 ## Highlights
 
-- **Pixels by default.** Every action targets screen coordinates, so the same agent drives web
+- **Pixels by default.** Every GUI action targets screen coordinates, so the same agent drives web
   pages, native Windows apps and a Linux desktop.
 - **Gemini computer use.** Runs use Gemini 3.5 Flash by default, which has computer use built in.
   Claude, OpenAI and open-weight models can be switched on instead ([configuration](docs/configuration.md)).

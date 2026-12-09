@@ -387,6 +387,8 @@ class TrustGate:
         target, the model's stated intent) names an enabled risk category. Typed text and
         URLs are never judged here: typing "send" into a field is not sending."""
         action_type = getattr(getattr(action, "action_type", None), "value", None)
+        if action_type == "tool":
+            return self._control_category_result(action)
         if action_type not in _POINTER_ACTIONS:
             return None
         ctx = getattr(action, "target_context", None)
@@ -398,6 +400,21 @@ class TrustGate:
             if action_type in _KEY_ACTIONS and str(getattr(action, "key", "") or "").strip().lower() not in _ENTER_KEYS:
                 return None  # only Enter / Return can submit; other keys never take the reason's word
             category, phrase = match_reason_category(stated_reason or "", self.categories)
+        if not category:
+            return None
+        return TrustResult(TrustVerdict.CONFIRM, f"matched {category} risk category", phrase, category)
+
+    def _control_category_result(self, action: object) -> TrustResult | None:
+        """A structure control (KAN-270) is judged by its label like a pixel click. Only click
+        and select ops are judged; typed text never is."""
+        from operon.agent.structure.runner import is_control_action
+
+        if not is_control_action(action):  # type: ignore[arg-type]
+            return None
+        args = getattr(action, "tool_args", None) or {}
+        if args.get("op") not in ("click", "select"):
+            return None
+        category, phrase = match_risk_category(str(args.get("name") or ""), self.categories)
         if not category:
             return None
         return TrustResult(TrustVerdict.CONFIRM, f"matched {category} risk category", phrase, category)

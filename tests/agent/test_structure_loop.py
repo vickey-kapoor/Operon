@@ -191,6 +191,35 @@ async def test_a_deny_rule_blocks_a_control_by_its_label(monkeypatch: pytest.Mon
     assert paused.status is RunStatus.WAITING_FOR_USER and backend.acts == []
 
 
+async def test_an_approved_deny_match_control_is_clicked(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = FakeStructureBackend([SAVE])
+    act = _act({"id": "a1", "op": "click"})
+    loop, state, _ = _loop(monkeypatch, [_call("read_controls"), act, act], backend)
+    loop._trust_gate = TrustGate(enabled=True, deny=("save",))
+    await loop.step_run(StepRequest(run_id="run-1"))
+    paused = await loop.step_run(StepRequest(run_id="run-1"))
+    assert paused.status is RunStatus.WAITING_FOR_USER and backend.acts == []
+
+    await loop.resume_run("run-1")
+    await loop.step_run(StepRequest(run_id="run-1"))
+    assert [c.handle for c, _o, _v in backend.acts] == ["h-save"]
+
+
+async def test_a_label_that_became_a_deny_match_after_approval_is_not_clicked(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = FakeStructureBackend([SAVE, DELETE])
+    act = _act({"id": "a2", "op": "click"})
+    loop, state, _ = _loop(monkeypatch, [_call("read_controls"), act, act], backend)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    paused = await loop.step_run(StepRequest(run_id="run-1"))
+    assert paused.status is RunStatus.WAITING_FOR_USER  # confirm on "Delete account"
+    await loop.resume_run("run-1")
+    loop._trust_gate = TrustGate(enabled=True, deny=("remove everything",))
+    backend.controls = [SAVE, RawControl("h-del", "button", "Remove everything")]  # label changed after approval
+    await loop.step_run(StepRequest(run_id="run-1"))
+    assert backend.acts == []
+    assert "blocked by policy" in state.action_history[-1].tool_outputs[0].output
+
+
 async def test_auto_mode_runs_a_confirm_list_control(monkeypatch: pytest.MonkeyPatch) -> None:
     backend = FakeStructureBackend([DELETE])
     loop, _, _ = _loop(monkeypatch, [_call("read_controls"), _act({"id": "a1", "op": "click"})], backend, mode="auto")
@@ -232,3 +261,79 @@ async def test_the_pause_text_for_an_act_call_names_the_control_not_the_typed_va
     await loop.step_run(StepRequest(run_id="run-1"))
     await loop.step_run(StepRequest(run_id="run-1"))
     assert "hunter2" not in (state.pause_reason or "") and "Delete account" in (state.pause_reason or "")
+
+
+async def test_a_pay_now_control_needs_approval_with_risk_categories_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    pay = RawControl("h-pay", "button", "Pay now")
+    backend = FakeStructureBackend([SAVE, pay])
+    loop, state, _ = _loop(monkeypatch, [_call("read_controls"), _act({"id": "a2", "op": "click"})], backend)
+    loop._trust_gate = TrustGate(enabled=True, categories=("payment", "send", "delete", "account", "submit"))
+    await loop.step_run(StepRequest(run_id="run-1"))
+    paused = await loop.step_run(StepRequest(run_id="run-1"))
+    assert paused.status is RunStatus.WAITING_FOR_USER and backend.acts == []
+    assert "Pay now" in (state.pause_reason or "")
+
+
+async def test_a_control_whose_label_became_pay_now_is_not_clicked_at_act_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = FakeStructureBackend([SAVE])
+    loop, state, _ = _loop(monkeypatch, [_call("read_controls"), _act({"id": "a1", "op": "click"})], backend)
+    loop._trust_gate = TrustGate(enabled=True, categories=("payment", "send", "delete", "account", "submit"))
+    await loop.step_run(StepRequest(run_id="run-1"))
+    backend.controls = [RawControl("h-save", "button", "Pay now")]
+    await loop.step_run(StepRequest(run_id="run-1"))
+    assert backend.acts == []
+    assert "needs approval" in state.action_history[-1].tool_outputs[0].output
+
+
+async def test_a_harmless_control_does_not_pause_with_risk_categories_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = FakeStructureBackend([SAVE])
+    loop, _, _ = _loop(monkeypatch, [_call("read_controls"), _act({"id": "a1", "op": "click"})], backend)
+    loop._trust_gate = TrustGate(enabled=True, categories=("payment", "send", "delete", "account", "submit"))
+    await loop.step_run(StepRequest(run_id="run-1"))
+    await loop.step_run(StepRequest(run_id="run-1"))
+    assert [c.handle for c, _o, _v in backend.acts] == ["h-save"]
+
+
+_LONG_PREFIX = "Account settings and preferences for the current user profile, please read all of this first. "
+
+
+async def test_a_delete_phrase_past_the_display_length_still_pauses_at_the_gate_stage(monkeypatch: pytest.MonkeyPatch) -> None:
+    long_delete = RawControl("h-del", "button", _LONG_PREFIX + "Delete account")
+    assert len(long_delete.name) >= 100
+    backend = FakeStructureBackend([SAVE, long_delete])
+    loop, state, _ = _loop(monkeypatch, [_call("read_controls"), _act({"id": "a2", "op": "click"})], backend)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    paused = await loop.step_run(StepRequest(run_id="run-1"))
+    assert paused.status is RunStatus.WAITING_FOR_USER and backend.acts == []
+    assert len(state.pause_reason or "") < 400
+
+
+async def test_a_delete_phrase_past_the_display_length_is_not_clicked_at_act_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = FakeStructureBackend([SAVE])
+    loop, state, _ = _loop(monkeypatch, [_call("read_controls"), _act({"id": "a1", "op": "click"})], backend)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    backend.controls = [RawControl("h-save", "button", _LONG_PREFIX + "Delete account")]
+    await loop.step_run(StepRequest(run_id="run-1"))
+    assert backend.acts == []
+    assert "needs approval" in state.action_history[-1].tool_outputs[0].output
+
+
+async def test_a_category_phrase_past_the_display_length_still_pauses(monkeypatch: pytest.MonkeyPatch) -> None:
+    pay = RawControl("h-pay", "button", "x" * 90 + " Pay now")  # few words, so the category match still applies
+    backend = FakeStructureBackend([SAVE, pay])
+    loop, _, _ = _loop(monkeypatch, [_call("read_controls"), _act({"id": "a2", "op": "click"})], backend)
+    loop._trust_gate = TrustGate(enabled=True, categories=("payment", "send", "delete", "account", "submit"))
+    await loop.step_run(StepRequest(run_id="run-1"))
+    paused = await loop.step_run(StepRequest(run_id="run-1"))
+    assert paused.status is RunStatus.WAITING_FOR_USER and backend.acts == []
+
+
+async def test_a_category_phrase_past_the_display_length_is_not_clicked_at_act_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = FakeStructureBackend([SAVE])
+    loop, state, _ = _loop(monkeypatch, [_call("read_controls"), _act({"id": "a1", "op": "click"})], backend)
+    loop._trust_gate = TrustGate(enabled=True, categories=("payment", "send", "delete", "account", "submit"))
+    await loop.step_run(StepRequest(run_id="run-1"))
+    backend.controls = [RawControl("h-save", "button", "x" * 90 + " Pay now")]
+    await loop.step_run(StepRequest(run_id="run-1"))
+    assert backend.acts == []
+    assert "needs approval" in state.action_history[-1].tool_outputs[0].output

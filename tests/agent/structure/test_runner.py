@@ -234,3 +234,59 @@ def test_control_action_names_the_control_but_never_the_typed_value() -> None:
     assert action.text == 'act_on_controls: click a12 button "Delete account"'
     assert is_control_action(action)
     assert not is_control_action(action.model_copy(update={"tool_args": {"actions": []}}))
+
+
+async def test_an_exception_on_one_item_keeps_earlier_lines_and_hides_the_typed_value() -> None:
+    class Boom(FakeStructureBackend):
+        async def act(self, control, op, value):
+            if op == "type":
+                raise RuntimeError(f"driver choked on {value}")
+            return await super().act(control, op, value)
+
+    backend = Boom([SAVE, NAME, PICK])
+    runner = _runner(backend)
+    await runner.run("read_controls", {})
+    reads = backend.reads
+    out = await runner.run(
+        "act_on_controls",
+        _act({"id": "a1", "op": "click"}, {"id": "a2", "op": "type", "value": "s3cr3t-value"}, {"id": "a3", "op": "select", "value": "red"}),
+    )
+    assert not out.ok
+    assert "a1 click: ok" in out.output and "a2 type: FAILED" in out.output and "Not run: a3" in out.output
+    assert "s3cr3t-value" not in out.output
+    assert "Window changed" in out.output  # the refresh still ran
+    assert backend.reads > reads
+
+
+async def _scrubbed_outputs(value: str, note: str | None, raises: bool) -> str:
+    class Echo(FakeStructureBackend):
+        async def act(self, control, op, val):
+            if raises:
+                raise RuntimeError(f"backend choked on {val}")
+            result = await super().act(control, op, val)
+            return type(result)(True, f"typed {val}")
+
+    runner = _runner(Echo([NAME]))
+    await runner.run("read_controls", {})
+    out = await runner.run("act_on_controls", _act({"id": "a1", "op": "type", "value": value}))
+    return out.output
+
+
+async def test_a_multiline_or_long_typed_value_never_survives_scrubbing() -> None:
+    multiline = "first-line\nsecond-line"
+    long_value = "tok" + "".join(chr(97 + i % 26) for i in range(400))
+    for value in (multiline, long_value):
+        for raises in (False, True):
+            output = await _scrubbed_outputs(value, None, raises)
+            for piece in value.split("\n"):
+                assert piece not in output
+            assert value[:8] not in output
+            assert " ".join(value.split()) not in output
+            assert "[text]" in output
+
+
+def test_control_action_keeps_the_full_label_for_the_gates() -> None:
+    name = "x" * 100 + " Delete account"
+    action = control_action(ControlRef("a1", "click", "button", name))
+    assert action.tool_args is not None and action.tool_args["name"] == name
+    assert "Delete account" in (action.text or "")

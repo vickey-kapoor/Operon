@@ -57,7 +57,9 @@ def _clean(text: str, limit: int) -> str:
 def control_action(ref: ControlRef) -> AgentAction:
     """A synthetic TOOL action naming one control, for the trust gate. The typed value is
     never in it: the gates judge the control, and a value may be a secret."""
-    name = _clean(ref.name, _NAME_SHOWN)
+    # The FULL name: the gates match risk, deny and category phrases anywhere in it, so a
+    # phrase past any display length must still be seen. Only display text is shortened.
+    name = " ".join(str(ref.name).split())
     label = f'{ref.role} "{name}"' if name else ref.role
     return AgentAction(
         action_type=ActionType.TOOL,
@@ -212,14 +214,17 @@ class StructureRunner:
         lines: list[str] = []
         failure: str | None = None
         for index, (cid, op, value) in enumerate(items):
-            problem, control = await self._item_problem(backend, view, cid, op, gate)
-            if problem is None and control is not None:
-                result = await backend.act(control, op, value)
-                result_note = _scrub(result.note, value)
-                if result.ok:
-                    lines.append(f"{cid} {op}: ok" + (f" - {result_note}" if result_note else ""))
-                    continue
-                problem = result_note or "the backend could not do it"
+            try:
+                problem, control = await self._item_problem(backend, view, cid, op, gate)
+                if problem is None and control is not None:
+                    result = await backend.act(control, op, value)
+                    result_note = _scrub(result.note, value)
+                    if result.ok:
+                        lines.append(f"{cid} {op}: ok" + (f" - {result_note}" if result_note else ""))
+                        continue
+                    problem = result_note or "the backend could not do it"
+            except Exception as exc:  # noqa: BLE001 - one item's failure must not lose the lines already earned
+                problem = _scrub(f"{type(exc).__name__}: {exc}", value)
             failure = problem
             lines.append(f"{cid} {op}: FAILED - {problem}")
             rest = [c for c, _o, _v in items[index + 1:]]
@@ -268,7 +273,14 @@ class StructureRunner:
 
 def _scrub(note: str, value: str | None) -> str:
     """A backend's note with any typed text taken out: it may be a secret."""
-    note = _clean(note, 200)
+    # Take the value out of the whole original text first (as typed, then in its
+    # whitespace-normalised form), and only then tidy and shorten: shortening first could
+    # cut the value in half and leave a prefix of it behind.
+    note = str(note)
     if value and value.strip():
         note = note.replace(value, "[text]")
-    return note
+        note = " ".join(note.split())
+        squeezed = " ".join(value.split())
+        if squeezed:
+            note = note.replace(squeezed, "[text]")
+    return _clean(note, 200)

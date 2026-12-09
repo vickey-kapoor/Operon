@@ -30,7 +30,6 @@ MAX_CONTROLS = 400
 MAX_XML_BYTES = 8_000_000
 # The tree walk on the VM can take seconds; this is its own bound, apart from the 120 s action limit (KAN-266).
 READ_TIMEOUT = httpx.Timeout(20.0, connect=5.0)
-_NAME_LIMIT = 200
 _VALUE_LIMIT = 200
 
 _INTERACTIVE = {
@@ -62,7 +61,7 @@ def _pair(text: str | None) -> tuple[int, int] | None:
     return (int(found[0]), int(found[1])) if len(found) >= 2 else None
 
 
-def _clip(text: str | None, limit: int) -> str:
+def _clip(text: str | None, limit: int | None) -> str:
     return " ".join((text or "").split())[:limit]
 
 
@@ -90,11 +89,11 @@ def parse_tree(xml: str, *, screen: tuple[int, int] | None = None) -> StructureS
             index = counts.get(tag, 0)
             counts[tag] = index + 1
             attrs = {_local(k): v for k, v in child.attrib.items()}
-            if attrs.get("showing") == "false" or attrs.get("visible") == "false":
+            if _hidden(child, attrs):
                 continue  # nothing below a hidden node is on screen
             child_path = f"{path}/{tag}[{index}]"
             child_app = app
-            name = _clip(attrs.get("name"), _NAME_LIMIT)
+            name = _clip(attrs.get("name"), None)  # the FULL name: the trust gates match phrases anywhere in it
             if depth == 0 and tag == "application":
                 child_app = name
             if tag in _WINDOWS:
@@ -109,6 +108,17 @@ def parse_tree(xml: str, *, screen: tuple[int, int] | None = None) -> StructureS
     controls += static[: MAX_CONTROLS - len(controls)]
     truncated = len(interactive) + len(static) > len(controls)
     return StructureSnapshot("|".join(sorted(windows)), tuple(controls), truncated)
+
+
+def _hidden(node: Any, attrs: dict[str, str]) -> bool:
+    """Explicit "false" hides a node. The OSWorld server writes only present states (all "true"), so a node that
+    carries AT-SPI state attributes but neither showing nor visible "true" is hidden too; a node with no state
+    attributes says nothing about it."""
+    if attrs.get("showing") == "false" or attrs.get("visible") == "false":
+        return True
+    if "true" in (attrs.get("showing"), attrs.get("visible")):
+        return False
+    return any(k.startswith("{" + _STATE_NS + "}") for k in node.attrib)
 
 
 def _lacks_enabled(node: Any, attrs: dict[str, str]) -> bool:
@@ -127,7 +137,7 @@ def _control(node: Any, tag: str, attrs: dict[str, str], name: str, path: str,
         return None
     text = _clip(node.text, _VALUE_LIMIT)
     if not name and tag in _STATIC:
-        name = _clip(text, _NAME_LIMIT)
+        name = _clip(node.text, None)
     if tag in _STATIC and not name:
         return None  # a static item counts only when it carries a label
     at, size = _pair(attrs.get("screencoord")), _pair(attrs.get("size"))

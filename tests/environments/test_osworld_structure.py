@@ -255,3 +255,25 @@ def test_structure_act_keeps_the_last_after_screenshot(structure_on, tmp_path):
     assert result.artifact_path and Path(result.artifact_path).is_file()
     after = set(tmp_path.glob("osworld_after_*.png")) - before
     assert after == {Path(result.artifact_path)}  # the first control's screenshot was removed
+
+
+def test_full_control_name_reaches_the_gate():
+    from operon.agent.structure.runner import ControlRef, control_action
+
+    name = "x" * 201 + "Delete account"
+    snap = parse_tree(tree(node("frame", "Doc", at=(0, 0), size=(800, 600), showing="true", children=(
+        node("push-button", name, at=(10, 10), size=(100, 30), enabled="true", showing="true")))))
+    control = snap.controls[0]
+    assert control.name == name
+    action = control_action(ControlRef("a1", "click", control.role, control.name))
+    assert "Delete account" in (action.text or "") and action.tool_args["name"] == name
+
+
+def test_true_only_serializer_omits_showing_for_hidden_controls():
+    # The real OSWorld serializer writes only present states, all "true": a hidden control has no showing/visible.
+    snap = parse_tree(tree(node("frame", "Doc", at=(0, 0), size=(800, 600), showing="true", children=(
+        node("push-button", "Gone", at=(10, 10), size=(100, 30), enabled="true", sensitive="true", children=(
+            node("push-button", "Inner", at=(10, 10), size=(50, 20), enabled="true", showing="true")))
+        + node("push-button", "Shown", at=(10, 60), size=(100, 30), enabled="true", sensitive="true", showing="true")
+        + node("push-button", "Vis", at=(10, 110), size=(100, 30), enabled="true", visible="true")))))
+    assert sorted(c.name for c in snap.controls) == ["Shown", "Vis"]

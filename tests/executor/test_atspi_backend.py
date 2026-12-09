@@ -239,3 +239,15 @@ def test_executor_structure_backend_follows_the_setting(monkeypatch):
     assert isinstance(backend, LinuxAtspiBackend)
     assert ex.structure_backend is backend
     get_settings.cache_clear() if hasattr(get_settings, "cache_clear") else None
+
+
+def test_without_an_active_window_the_window_with_controls_wins_over_an_empty_one():
+    # CI (KAN-272): no window was active, and the window manager's empty window came first.
+    wm = FakeNode("frame", "", states=SHOWN, kids=[])
+    app = FakeNode("frame", "Calc", states=SHOWN, kids=[FakeNode("push-button", "7")])
+    root = FakeNode("", "", kids=[
+        FakeNode("application", "xfwm4", kids=[wm]),
+        FakeNode("application", "galculator", kids=[app]),
+    ])
+    snap = atspi_helper.read_snapshot(root)
+    assert [c["name"] for c in snap["controls"]] == ["7"]

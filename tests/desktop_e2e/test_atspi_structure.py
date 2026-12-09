@@ -64,7 +64,11 @@ def _display_text(controls: list[dict]) -> str:
 def test_read_and_click_through_the_accessibility_tree(desktop):
     container = desktop.container
     subprocess.run(
-        ["docker", "exec", "-d", "-e", "DISPLAY=:1", container, "galculator"],
+        # Start it on the session bus the guest agent uses (a docker exec does not inherit it),
+        # as an app started by the agent would be.
+        ["docker", "exec", "-d", "-e", "DISPLAY=:1", container, "sh", "-c",
+         "export DBUS_SESSION_BUS_ADDRESS=$(tr '\\0' '\\n' < /proc/1/environ "
+         "| sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p'); exec galculator"],
         check=True, capture_output=True, timeout=30,
     )
     try:

@@ -150,26 +150,32 @@ def perform(root: Any, handle: str, op: str, value: str | None) -> dict[str, Any
     return {"ok": False, "note": f"unknown op {op}"}
 
 
-def pick_window(apps: list[Any]) -> tuple[Any, list[int], str] | None:
-    """The active top-level window, else the first showing one: (window, path, app name)."""
-    first_showing = None
+def pick_windows(apps: list[Any]) -> list[tuple[Any, list[int], str]]:
+    """Candidate windows, best first: the active top-level window alone when there is one,
+    else every showing window (the caller keeps the one with the most controls, since a
+    window manager or panel is showing too and has none): (window, path, app name)."""
+    showing = []
     for i, app in enumerate(apps):
         for j, win in enumerate(app.children()):
             st = win.states()
+            entry = (win, [i, j], app.name() or "")
             if "active" in st:
-                return win, [i, j], app.name() or ""
-            if first_showing is None and "showing" in st:
-                first_showing = (win, [i, j], app.name() or "")
-    return first_showing
+                return [entry]
+            if "showing" in st:
+                showing.append(entry)
+    return showing
 
 
 def read_snapshot(root: Any) -> dict[str, Any]:
-    picked = pick_window(root.children())
-    if picked is None:
+    best = None
+    for win, path, app in pick_windows(root.children()):
+        controls, truncated = collect_controls(win, path)
+        if best is None or len(controls) > len(best[3]):
+            best = (win, path, app, controls, truncated)
+    if best is None:
         return {"window": "no-accessibility-tree", "controls": [], "truncated": False,
                 "error": "no window with an accessibility tree"}
-    win, path, app = picked
-    controls, truncated = collect_controls(win, path)
+    win, path, app, controls, truncated = best
     return {
         "window": window_fingerprint(app, (win.name() or "").strip(), path),
         "controls": controls,

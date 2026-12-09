@@ -5,7 +5,7 @@
 **A vision-first computer-use agent for the browser and the desktop.**
 
 Operon sees only pixels. It reads the screen, picks a coordinate action, runs it and checks
-the result. By default there is no DOM, no selectors and no accessibility tree.
+the result. No DOM, no selectors, no accessibility tree.
 
 The focus is reliability you can measure: an agent engine, benchmarks, and a record of every
 failure and its fix. It is not a consumer product.
@@ -25,8 +25,6 @@ failure and its fix. It is not a consumer product.
   Claude, OpenAI and open-weight models can be switched on instead ([configuration](docs/configuration.md)).
 - **One thin harness.** The model makes every decision and its own "done" ends the run; no rules,
   guards or retries replace its action (the earlier Full harness was removed, KAN-183).
-- **Optional extra senses.** Off by default, `OPERON_PERCEPTION=a11y` or `dom` lets a run also read
-  the accessibility tree or the page, still ending in screen coordinates ([configuration](docs/configuration.md)).
 - **Safety around the loop.** A file guard and step budget on every run, and a trust gate (on
   by default) that blocks or asks a human before risky actions.
 - **Measured.** A public OSWorld-Verified subset scored by OSWorld's own checkers (below), and

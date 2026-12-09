@@ -130,7 +130,7 @@ DASHBOARD_STATIC: tuple[str, ...] = ("dashboard/app.js", "dashboard/readme.md")
 # start a paid run, change how paid runs start or what they may spend, change the cloud infrastructure that paid runs
 # use (infra/, KAN-279), or change the merge check itself is never merged by the gate; it waits for Vickey
 # ("needs-vickey"). Shrunk on 2026-11-30 (Vickey: "Yes" to shrinking the list): script and skill changes that cannot
-# start or fund a paid run now merge after a Fable 5.2 PASS like any risky PR. Every workflow and action file still
+# start or fund a paid run now merge as a risky PR. Fable reviews only needs-vickey PRs (Vickey, 2026-12-06). Every workflow and action file still
 # waits, except an edit to a WORKFLOWS_FREE file: a text check of workflow YAML kept missing tricks, so none is
 # approved by scanning its text. PAID_RUN_PATTERNS is the broad list; the exceptions below it (EVALS_FREE,
 # SCRIPTS_FREE, safe skill files) turn a modified file back into a plain risky one. Everything else, and every added,
@@ -257,11 +257,8 @@ REQUIRED_CHECKS: tuple[str, ...] = (
 # KAN-229: while an open issue carries this label, the gate merges nothing and posts no would-merge notes.
 PAUSE_LABEL = "auto-work-paused"
 
-OWNER_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 CODEX_BOT = "chatgpt-codex-connector[bot]"
 GOOD_CONCLUSIONS = frozenset({"success", "skipped", "neutral"})
-VERIFIER_RE = re.compile(r"<!--\s*operon-verifier:\s*PASS\s+([0-9a-fA-F]{40})\s*-->")
-TOP_REVIEW_RE = re.compile(r"<!--\s*operon-top-review:\s*PASS\s+([0-9a-fA-F]{40})\s*-->")
 
 
 @dataclass(frozen=True)
@@ -280,7 +277,7 @@ DASHBOARD_DIR = "dashboard/"
 # Root build files (a root package.json, .npmrc, lockfiles) are deliberately not counted here: none exists, and
 # tests/ci/test_pr_gate.py::test_the_dashboard_build_reads_nothing_outside_its_folder fails in the CI of any PR that adds
 # one, so such a PR cannot pass the gate without changing that test (needs-vickey) or the CI that runs it (an edit to
-# a free workflow: risky, so a Fable review reads it). This is a drift check, not a guard.
+# a free workflow: risky). Fable reviews only needs-vickey PRs (Vickey, 2026-12-06). This is a drift check, not a guard.
 def touches_dashboard(files: Iterable[ChangedFile]) -> bool:
     """Whether any changed file (or the old name of a renamed one) is ``dashboard`` itself, is under it, or is a
     Vercel config file anywhere (``vercel.json``, ``.vercelignore``, a ``.vercel/`` folder), compared without case."""
@@ -1228,9 +1225,10 @@ def merge_ready(
     """Whether the gate may merge ``pr``. ``pr`` is a pulls API object; ``checks`` the head's check runs;
     ``status`` the head's combined status (the older status API, which check runs do not cover).
 
-    ``risk`` is a fresh classification of the PR's files. A fork PR and a ``needs-vickey`` PR are never ready. A
-    ``risky`` PR (labelled risky, classified risky) also needs a top-review marker for the head from an owner or
-    collaborator, in a comment of its own (one that does not also carry the verifier marker). Every PR also needs a
+    ``risk`` is a fresh classification of the PR's files. A fork PR and a ``needs-vickey`` PR are never ready.
+    Codex's clean review of this head is the independent review for a low-risk or risky PR (Vickey, 2026-12-08).
+    The verifier, any model, and Fable are for needs-vickey PRs only (Vickey, 2026-12-06), and the gate never
+    merges those. Every PR also needs a
     "Real check:" line with a link in its description (``has_real_check``, KAN-298); when it is the only reason, the
     CLI prints ``no-real-check``. The link is then checked against ``proof`` (``proof_problems``): it must be a
     successful workflow run or job of this head, or a comment that embeds one. A commit URL, a run of another commit,
@@ -1260,7 +1258,6 @@ def merge_ready(
     conflict = mergeable_problem(pr)
     if conflict:
         why.append(conflict)
-    level = RISKY if RISKY in labels or risk == RISKY else LOW
     if len(labels & {LOW, RISKY}) != 1:
         why.append(f"not labelled exactly one of {LOW} or {RISKY}")
     elif (RISKY in labels) != (risk == RISKY):
@@ -1323,25 +1320,9 @@ def merge_ready(
         if state.get("has_unresolved_findings") is not False:
             why.append("Codex review has unresolved findings")
 
-    # Verifier and top-review passes are comment markers for this head SHA. #388 (KAN-260) replaces these
-    # markers with check runs from the operon-verifier app; that change must keep this rule (the pass is for
-    # this head, and a check from another app cannot satisfy it). The proof and mergeable checks above do not
-    # depend on which of the two carries the pass.
-    def marked(regex: re.Pattern[str], alone: bool = False) -> bool:
-        """A comment from an owner or collaborator carries ``regex``'s marker for the head; with ``alone``,
-        the comment must not also carry a verifier marker (the top review is posted in its own comment)."""
-        return any(
-            c.get("author_association") in OWNER_ASSOCIATIONS
-            and (c.get("user") or {}).get("type") == "User"
-            and any(m.lower() == head.lower() for m in regex.findall(c.get("body") or ""))
-            and not (alone and VERIFIER_RE.search(c.get("body") or ""))
-            for c in comments
-        )
-
-    if not marked(VERIFIER_RE):
-        why.append("no verifier PASS marker for the head commit from an owner or collaborator")
-    if level == RISKY and not marked(TOP_REVIEW_RE, alone=True):
-        why.append("no top-review PASS marker for the head commit from an owner or collaborator")
+    # Codex's clean review of this head is the independent review for a low-risk or risky PR
+    # (Vickey, 2026-12-08). The verifier, any model, and Fable are for needs-vickey PRs only;
+    # the gate never merges those, so it does not read an operon-verifier or operon-top-review marker.
 
     return (not why), why or ["all gates passed"]
 

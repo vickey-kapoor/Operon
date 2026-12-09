@@ -455,3 +455,16 @@ async def test_referenced_strips_ids_like_the_runner_does() -> None:
     await runner.run("read_controls", {}, run_id="r")
     refs = runner.referenced("r", _act({"id": " a1 ", "op": "click"}))
     assert [r.id for r in refs] == ["a1"]
+
+
+async def test_a_note_that_echoes_the_typed_text_in_another_case_is_scrubbed() -> None:
+    class Echo(FakeStructureBackend):
+        async def act(self, control, op, value):
+            result = await super().act(control, op, value)
+            return type(result)(True, "typed S3CR3T-Value and s3cr3t-VALUE")
+
+    backend = Echo([NAME])
+    runner = _runner(backend)
+    await runner.run("read_controls", {})
+    out = await runner.run("act_on_controls", _act({"id": "a1", "op": "type", "value": "s3cr3t-value"}))
+    assert "s3cr3t" not in out.output.lower()

@@ -11,6 +11,7 @@ secret).
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -342,9 +343,9 @@ def _scrub(note: str, value: str | None) -> str:
         # Too short to take out of a sentence without garbling it ("a" would hit every word).
         return "details left out"
     if value and value.strip():
-        note = note.replace(value, "[text]")
+        note = re.sub(re.escape(value), "[text]", note, flags=re.IGNORECASE)
         note = " ".join(note.split())
         squeezed = " ".join(value.split())
         if squeezed:
-            note = note.replace(squeezed, "[text]")
+            note = re.sub(re.escape(squeezed), "[text]", note, flags=re.IGNORECASE)
     return _clean(note, 200)

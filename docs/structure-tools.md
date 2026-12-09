@@ -67,8 +67,9 @@ Each call is saved like other tool calls (`tool_outputs` in `run.jsonl`).
 On an OSWorld VM the backend (`environments/osworld_structure.py`) reads the VM server's `GET /accessibility`
 (the pyatspi tree as XML) and keeps the controls that are showing, have a size and are on screen. Buttons,
 fields, links, checkboxes, combo boxes, menu items and tabs always count; labels and headings count when they
-have text. The list is cut at 400 controls. The handle is the role, the name and the control's place in the tree,
-and the window fingerprint is the names of the visible app windows, so a new dialog makes the ids stale.
+have text. The list is cut at 400 controls. The handle is the role, the name, up to three named ancestors and the control's place in the tree.
+The window fingerprint is the names of the visible app windows plus a digest of every handle, so a new dialog,
+or rows added, removed, reordered or renamed, make the old ids stale (a typed value or a focus change does not).
 The tree is parsed with `defusedxml` after refusing DOCTYPE and ENTITY text and anything over 8 MB.
 A VM without `/accessibility`, or one that errors or times out (20 s), gives a failed `read_controls` that says so.
 

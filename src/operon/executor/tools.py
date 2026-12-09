@@ -23,10 +23,10 @@ def _has_tool(action: AgentAction) -> bool:
 
 
 class ToolExecutor:
-    def __init__(self, inner: Any, tools: tuple[str, ...]) -> None:
+    def __init__(self, inner: Any, tools: tuple[str, ...], runner: Any = None) -> None:
         # Set through __dict__: __setattr__ below forwards everything else to ``inner``.
         self.__dict__["inner"] = inner
-        self.__dict__["runner"] = ToolRunner(tools)
+        self.__dict__["runner"] = runner if runner is not None else ToolRunner(tools)
         self.__dict__["_child_check"] = None
         self.__dict__["_run_id"] = None
 

@@ -134,6 +134,11 @@ tool setting to the guest instead, and the guest runs the tools inside the machi
 file a task writes lands in the sandbox or container, never on the host. A batch of actions
 is split on the host, so a stop or a trust-gate block between two actions still holds.
 
+For `osworld` the host wraps the executor itself, with a runner (`environments/osworld_tools.py`) that
+runs `read_file`, `list_dir`, `write_file` and `run_shell` on the VM through its `/execute` endpoint
+(a shell command is capped at 60 s there); `http_get` is fetched from the host with the same address guard.
+The file guard still judges paths on the host's rules, so a relative path is checked against the host's home.
+
 ## Writing a provider
 
 Subclass `EnvironmentProvider`, set `name` and `summary` (and `runs_on_host = False` for a machine reached through the guest agent), implement `platform()`

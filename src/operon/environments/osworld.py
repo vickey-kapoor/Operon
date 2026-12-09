@@ -31,6 +31,7 @@ from operon.agent.perception.settle import (
     frame_signature,
     settle_after_action,
 )
+from operon.agent.tools import enabled_tools
 from operon.core.held_keys import (
     held_key_pyautogui,
     held_key_refusal,
@@ -331,8 +332,8 @@ def _plain_snippet(action: AgentAction) -> str | None:
 class OSWorldProvider(EnvironmentProvider):
     name = "osworld"
     summary = "An OSWorld task VM reached at OPERON_OSWORLD_URL (benchmark runs, KAN-169)."
-    # Not the host: Operon's file and shell tools would act on the machine running Operon, not
-    # on the OSWorld VM, so the loop must never wrap this executor in the host ToolExecutor.
+    # Not the host: the loop must not wrap this executor in the host ToolExecutor (host files and
+    # shell). build_executor() wraps it itself, with a runner that acts on the VM (KAN-273).
     runs_on_host = False
 
     def __init__(self, *, url: str | None = None) -> None:
@@ -342,10 +343,6 @@ class OSWorldProvider(EnvironmentProvider):
         return "linux"
 
     def check(self) -> ProviderCheck:
-        tools = (get_settings().tools or "").strip().lower()
-        if tools not in ("", "off"):
-            return ProviderCheck(False, ("OPERON_TOOLS must be off for the osworld environment: "
-                                         "the tools would run on this host, not on the OSWorld VM.",))
         if not self.url:
             return ProviderCheck(False, ("Set OPERON_OSWORLD_URL to the OSWorld VM's server, "
                                          "for example http://127.0.0.1:5000.",))
@@ -356,7 +353,14 @@ class OSWorldProvider(EnvironmentProvider):
         return ProviderCheck(ok, () if ok else (f"The OSWorld VM at {self.url} did not return a screenshot.",))
 
     def build_executor(self):
-        return OSWorldExecutor(self.url)
+        executor = OSWorldExecutor(self.url)
+        tools = enabled_tools()
+        if not tools:
+            return executor
+        from operon.environments.osworld_tools import OSWorldToolRunner
+        from operon.executor.tools import ToolExecutor
+
+        return ToolExecutor(executor, tools, runner=OSWorldToolRunner(tools, executor._shell))
 
 
 class _StoppedBeforeLaunch(Exception):

@@ -57,6 +57,32 @@ def _read(container: str, *args: str) -> dict:
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
+DIAG = """\
+import gi
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi
+d = Atspi.get_desktop(0)
+for i in range(d.get_child_count()):
+    a = d.get_child_at_index(i)
+    print(i, a.get_name(), [(a.get_child_at_index(j).get_name(), sorted(s.value_nick for s in a.get_child_at_index(j).get_state_set().get_states())) for j in range(a.get_child_count())])
+"""
+
+
+def _diagnose(container: str) -> str:
+    """What the accessibility bus and the container hold, for a failure message."""
+    shell = (
+        "export DBUS_SESSION_BUS_ADDRESS=$(tr '\\0' '\\n' < /proc/1/environ "
+        "| sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p'); echo bus=$DBUS_SESSION_BUS_ADDRESS; "
+        "ps -eo pid,args | grep -E 'galculator|at-spi|dbus' | grep -v grep; "
+        "env | grep -E 'NO_AT_BRIDGE|GTK|A11Y'; /usr/bin/python3 -c \"$0\""
+    )
+    proc = subprocess.run(
+        ["docker", "exec", "-e", "DISPLAY=:1", container, "sh", "-c", shell, DIAG],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    return proc.stdout + proc.stderr
+
+
 def _display_text(controls: list[dict]) -> str:
     return " ".join((c["value"] or "") for c in controls if c["role"] == "textbox")
 
@@ -80,7 +106,7 @@ def test_read_and_click_through_the_accessibility_tree(desktop):
                 break
         assert snap is not None
         buttons = [c for c in snap["controls"] if c["role"] == "button" and c["name"]]
-        assert buttons, f"no named button read: {snap}"
+        assert buttons, f"no named button read: {snap}\n{_diagnose(container)}"
         digit = next((c for c in buttons if c["name"] == "7"), None)
         assert digit is not None, f"no digit button 7 among {[b['name'] for b in buttons]}"
         before = _display_text(snap["controls"])

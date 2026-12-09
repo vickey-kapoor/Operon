@@ -151,19 +151,19 @@ def perform(root: Any, handle: str, op: str, value: str | None) -> dict[str, Any
 
 
 def pick_windows(apps: list[Any]) -> list[tuple[Any, list[int], str]]:
-    """Candidate windows, best first: the active top-level window alone when there is one,
-    else every showing window (the caller keeps the one with the most controls, since a
-    window manager or panel is showing too and has none): (window, path, app name)."""
-    showing = []
+    """Candidate windows: the active ones when any are, else the showing ones. The window
+    manager reports its own window as active too (KAN-272, seen in the desktop container),
+    so the caller keeps the candidate with the most controls: (window, path, app name)."""
+    active, showing = [], []
     for i, app in enumerate(apps):
         for j, win in enumerate(app.children()):
             st = win.states()
             entry = (win, [i, j], app.name() or "")
             if "active" in st:
-                return [entry]
-            if "showing" in st:
+                active.append(entry)
+            elif "showing" in st:
                 showing.append(entry)
-    return showing
+    return active or showing
 
 
 def read_snapshot(root: Any) -> dict[str, Any]:

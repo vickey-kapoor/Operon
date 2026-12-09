@@ -251,3 +251,14 @@ def test_without_an_active_window_the_window_with_controls_wins_over_an_empty_on
     ])
     snap = atspi_helper.read_snapshot(root)
     assert [c["name"] for c in snap["controls"]] == ["7"]
+
+
+def test_a_window_manager_window_that_is_also_active_does_not_hide_the_app():
+    # CI (KAN-272): xfwm4's own window was "active" and came first, galculator's was too.
+    wm = FakeNode("frame", "", states=SHOWN | {"active"}, kids=[])
+    app = _window(FakeNode("push-button", "7"))
+    root = FakeNode("", "", kids=[
+        FakeNode("application", "xfwm4", kids=[wm]),
+        FakeNode("application", "galculator", kids=[app]),
+    ])
+    assert [c["name"] for c in atspi_helper.read_snapshot(root)["controls"]] == ["7"]

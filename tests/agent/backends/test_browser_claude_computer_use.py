@@ -7,7 +7,10 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from operon.agent.actions.translation import _claude_key, normalize_claude_computer_calls
+from operon.agent.actions.translation import (
+    _claude_key,
+    normalize_claude_computer_calls,
+)
 from operon.agent.backends.base import BackendCompatibilityError
 from operon.agent.backends.browser_claude_computer_use import (
     BrowserClaudeComputerUseBackend,

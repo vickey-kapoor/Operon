@@ -232,3 +232,34 @@ async def test_the_pause_text_for_an_act_call_names_the_control_not_the_typed_va
     await loop.step_run(StepRequest(run_id="run-1"))
     await loop.step_run(StepRequest(run_id="run-1"))
     assert "hunter2" not in (state.pause_reason or "") and "Delete account" in (state.pause_reason or "")
+
+
+async def test_a_pay_now_control_needs_approval_with_risk_categories_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    pay = RawControl("h-pay", "button", "Pay now")
+    backend = FakeStructureBackend([SAVE, pay])
+    loop, state, _ = _loop(monkeypatch, [_call("read_controls"), _act({"id": "a2", "op": "click"})], backend)
+    loop._trust_gate = TrustGate(enabled=True, categories=("payment", "send", "delete", "account", "submit"))
+    await loop.step_run(StepRequest(run_id="run-1"))
+    paused = await loop.step_run(StepRequest(run_id="run-1"))
+    assert paused.status is RunStatus.WAITING_FOR_USER and backend.acts == []
+    assert "Pay now" in (state.pause_reason or "")
+
+
+async def test_a_control_whose_label_became_pay_now_is_not_clicked_at_act_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = FakeStructureBackend([SAVE])
+    loop, state, _ = _loop(monkeypatch, [_call("read_controls"), _act({"id": "a1", "op": "click"})], backend)
+    loop._trust_gate = TrustGate(enabled=True, categories=("payment", "send", "delete", "account", "submit"))
+    await loop.step_run(StepRequest(run_id="run-1"))
+    backend.controls = [RawControl("h-save", "button", "Pay now")]
+    await loop.step_run(StepRequest(run_id="run-1"))
+    assert backend.acts == []
+    assert "needs approval" in state.action_history[-1].tool_outputs[0].output
+
+
+async def test_a_harmless_control_does_not_pause_with_risk_categories_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = FakeStructureBackend([SAVE])
+    loop, _, _ = _loop(monkeypatch, [_call("read_controls"), _act({"id": "a1", "op": "click"})], backend)
+    loop._trust_gate = TrustGate(enabled=True, categories=("payment", "send", "delete", "account", "submit"))
+    await loop.step_run(StepRequest(run_id="run-1"))
+    await loop.step_run(StepRequest(run_id="run-1"))
+    assert [c.handle for c, _o, _v in backend.acts] == ["h-save"]

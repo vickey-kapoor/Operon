@@ -234,3 +234,25 @@ def test_control_action_names_the_control_but_never_the_typed_value() -> None:
     assert action.text == 'act_on_controls: click a12 button "Delete account"'
     assert is_control_action(action)
     assert not is_control_action(action.model_copy(update={"tool_args": {"actions": []}}))
+
+
+async def test_an_exception_on_one_item_keeps_earlier_lines_and_hides_the_typed_value() -> None:
+    class Boom(FakeStructureBackend):
+        async def act(self, control, op, value):
+            if op == "type":
+                raise RuntimeError(f"driver choked on {value}")
+            return await super().act(control, op, value)
+
+    backend = Boom([SAVE, NAME, PICK])
+    runner = _runner(backend)
+    await runner.run("read_controls", {})
+    reads = backend.reads
+    out = await runner.run(
+        "act_on_controls",
+        _act({"id": "a1", "op": "click"}, {"id": "a2", "op": "type", "value": "s3cr3t-value"}, {"id": "a3", "op": "select", "value": "red"}),
+    )
+    assert not out.ok
+    assert "a1 click: ok" in out.output and "a2 type: FAILED" in out.output and "Not run: a3" in out.output
+    assert "s3cr3t-value" not in out.output
+    assert "Window changed" in out.output  # the refresh still ran
+    assert backend.reads > reads

@@ -212,14 +212,17 @@ class StructureRunner:
         lines: list[str] = []
         failure: str | None = None
         for index, (cid, op, value) in enumerate(items):
-            problem, control = await self._item_problem(backend, view, cid, op, gate)
-            if problem is None and control is not None:
-                result = await backend.act(control, op, value)
-                result_note = _scrub(result.note, value)
-                if result.ok:
-                    lines.append(f"{cid} {op}: ok" + (f" - {result_note}" if result_note else ""))
-                    continue
-                problem = result_note or "the backend could not do it"
+            try:
+                problem, control = await self._item_problem(backend, view, cid, op, gate)
+                if problem is None and control is not None:
+                    result = await backend.act(control, op, value)
+                    result_note = _scrub(result.note, value)
+                    if result.ok:
+                        lines.append(f"{cid} {op}: ok" + (f" - {result_note}" if result_note else ""))
+                        continue
+                    problem = result_note or "the backend could not do it"
+            except Exception as exc:  # noqa: BLE001 - one item's failure must not lose the lines already earned
+                problem = _scrub(f"{type(exc).__name__}: {exc}", value)
             failure = problem
             lines.append(f"{cid} {op}: FAILED - {problem}")
             rest = [c for c, _o, _v in items[index + 1:]]

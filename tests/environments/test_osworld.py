@@ -15,6 +15,7 @@ import httpx
 import pytest
 
 from evals import osworld
+from operon.core.key_names import KNOWN_KEYS, UNKNOWN_KEY_MESSAGE, unknown_key_message
 from operon.core.settings import get_settings
 from operon.environments.osworld import (
     _TYPE_BUDGET_S,
@@ -62,8 +63,18 @@ def test_setting_read(monkeypatch):
     [
         (AgentAction(action_type=ActionType.CLICK, x=10, y=20), "pyautogui.click(10, 20)"),
         (AgentAction(action_type=ActionType.RIGHT_CLICK, x=1, y=2), "pyautogui.rightClick(1, 2)"),
-        (AgentAction(action_type=ActionType.HOTKEY, key="Control+A"), "pyautogui.hotkey('ctrl', 'a')"),
-        (AgentAction(action_type=ActionType.PRESS_KEY, key="Return"), "pyautogui.press('enter')"),
+        (AgentAction(action_type=ActionType.HOTKEY, key="Control+A"), "_platform = getattr(pyautogui, 'platformModule', None)\n"
+         "_mapping = getattr(_platform, 'keyboardMapping', None)\n"
+         "_x11 = getattr(_platform, '__name__', '').endswith('_pyautogui_x11')\n"
+         "_unknown = [_k for _k in ['ctrl', 'a'] if _k not in pyautogui.KEYBOARD_KEYS or (_mapping is not None and (_mapping.get(_k) is None or (_x11 and _mapping.get(_k) == 0)))]\n"
+         f"if _unknown: raise SystemExit({UNKNOWN_KEY_MESSAGE!r}.format(', '.join(_unknown), 'Control+A'))\n"
+         "pyautogui.hotkey('ctrl', 'a')"),
+        (AgentAction(action_type=ActionType.PRESS_KEY, key="Return"), "_platform = getattr(pyautogui, 'platformModule', None)\n"
+         "_mapping = getattr(_platform, 'keyboardMapping', None)\n"
+         "_x11 = getattr(_platform, '__name__', '').endswith('_pyautogui_x11')\n"
+         "_unknown = [_k for _k in ['enter'] if _k not in pyautogui.KEYBOARD_KEYS or (_mapping is not None and (_mapping.get(_k) is None or (_x11 and _mapping.get(_k) == 0)))]\n"
+         f"if _unknown: raise SystemExit({UNKNOWN_KEY_MESSAGE!r}.format(', '.join(_unknown), 'Return'))\n"
+         "pyautogui.press('enter')"),
         (AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=-300), "pyautogui.scroll(-3, x=5, y=6)"),
         (AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=-800), "pyautogui.scroll(-8, x=5, y=6)"),
         (AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=30), "pyautogui.scroll(1, x=5, y=6)"),
@@ -1984,3 +1995,180 @@ def test_kan_301_the_stop_check_between_pieces_never_sees_a_secrets_value(tmp_pa
     result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.TYPE, text=text)))
     assert result.success and seen
     assert all(t == text and secret not in t for t in seen)
+
+
+# KAN-324: exercise the actual generated script, not just its printed key names.
+@pytest.mark.parametrize(("name", "expected"), [
+    (" ", " "), ("\t", "\t"), ("\n", "\n"), ("\r", "\r"),
+    ("minus", "-"), ("plus", "+"), ("equal", "="), ("equals", "="),
+    ("page down", "pagedown"), ("page up", "pageup"),
+    ("Caps_Lock", "capslock"), ("Num_Lock", "numlock"), ("Scroll_Lock", "scrolllock"),
+    ("Super_L", "win"), ("Super_R", "win"), ("Win_L", "win"), ("Win_R", "win"),
+    ("Control_L", "ctrl"), ("Control_R", "ctrl"), ("Ctrl_L", "ctrl"), ("Ctrl_R", "ctrl"),
+    ("Alt_L", "alt"), ("Alt_R", "alt"), ("Shift_L", "shift"), ("Shift_R", "shift"),
+    ("Menu", "apps"), ("Print", "print"), ("Prior", "pageup"), ("Next", "pagedown"),
+    ("Back_Space", "backspace"),
+    ("period", "."), ("comma", ","), ("slash", "/"), ("semicolon", ";"), ("apostrophe", "'"),
+    ("bracketleft", "["), ("bracketright", "]"), ("backslash", "\\"), ("grave", "`"),
+    ("asterisk", "*"), ("underscore", "_"), ("colon", ":"), ("quotedbl", '"'),
+    ("exclam", "!"), ("at", "@"), ("numbersign", "#"), ("dollar", "$"), ("percent", "%"),
+    ("asciicircum", "^"), ("ampersand", "&"), ("parenleft", "("), ("parenright", ")"),
+    ("braceleft", "{"), ("braceright", "}"), ("bar", "|"), ("less", "<"), ("greater", ">"),
+    ("question", "?"), ("asciitilde", "~"), ("ISO_Left_Tab", "tab"),
+    ("KP_Equal", "="), ("KP_Separator", "separator"), ("KP_Delete", "delete"),
+    ("KP_Home", "home"), ("KP_End", "end"), ("KP_Up", "up"), ("KP_Down", "down"),
+    ("KP_Left", "left"), ("KP_Right", "right"), ("KP_Page_Up", "pageup"), ("KP_Page_Down", "pagedown"),
+    ("KP_Prior", "pageup"), ("KP_Next", "pagedown"), ("KP_Insert", "insert"),
+    ("KP_Tab", "tab"), ("KP_Space", "space"),
+    *((f"{prefix}{i}", f"num{i}") for prefix in ("kp_", "numpad", "numpad_") for i in range(10)),
+    *((f"{prefix}{name}", name) for prefix in ("kp_", "numpad", "numpad_")
+      for name in ("add", "subtract", "multiply", "divide", "decimal", "enter")),
+])
+def test_kan_324_translated_key(name, expected):
+    assert expected in KNOWN_KEYS
+    calls = []
+    fake = SimpleNamespace(KEYBOARD_KEYS=[expected], press=lambda key: calls.append(key))
+    exec(_snippet(AgentAction(action_type=ActionType.PRESS_KEY, key=name)), {"pyautogui": fake})
+    assert calls == [expected]
+
+
+@pytest.mark.parametrize(("name", "expected"), [
+    ("ctrl+minus", ("ctrl", "-")), ("ctrl++", ("ctrl", "+")),
+    ("ctrl+ +", ("ctrl", "+")), ("ctrl+ +s", ("ctrl", "+", "s")),
+    ("ctrl+  + s", ("ctrl", "+", "s")),
+    ("ctrl+plus", ("ctrl", "+")), ("+", ("+",)), (" ctrl + + ", ("ctrl", "+")),
+    (" ", ("space",)), ("ctrl+ ", ("ctrl", "space")), ("ctrl+\t", ("ctrl", "tab")),
+    ("ctrl+page down", ("ctrl", "pagedown")),
+])
+def test_kan_324_hotkey_retains_punctuation(name, expected):
+    calls = []
+    fake = SimpleNamespace(KEYBOARD_KEYS=list(expected), hotkey=lambda *keys: calls.append(keys))
+    exec(_snippet(AgentAction(action_type=ActionType.HOTKEY, key=name)), {"pyautogui": fake})
+    assert calls == [expected]
+
+
+@pytest.mark.parametrize("kind", [ActionType.PRESS_KEY, ActionType.HOTKEY])
+@pytest.mark.parametrize("key", [
+    "altleft+f4", "Alt_L+F4", "ALTRIGHT + F4", "option+f4", "f4+alt",
+    "ctrl+alt+f4", "alt+fn+F4", "alt left+f4", "alt+f 4", "shift+alt_r+f4", "Alt+F4",
+])
+@pytest.mark.parametrize("in_batch", [False, True])
+async def test_kan_324_blocked_chord_never_reaches_vm(tmp_path, kind, key, in_batch):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    action = AgentAction(action_type=kind, key=key)
+    if in_batch:
+        action = AgentAction(action_type=ActionType.BATCH, actions=[
+            AgentAction(action_type=ActionType.WAIT, wait_ms=1), action])
+    result, did_input = await _executor(handler, tmp_path)._execute_one(action)
+    assert not result.success and not did_input and calls == []
+    assert result.failure_category is FailureCategory.EXECUTION_ERROR
+    assert "alt+f4 is blocked for safety — use the stop action instead of closing windows" in result.detail
+    assert result.batch_failed_index == (1 if in_batch else None)
+
+
+@pytest.mark.parametrize(("kind", "key", "unknown"), [
+    (ActionType.PRESS_KEY, "KP_Begin", ["kp_begin"]),
+    (ActionType.PRESS_KEY, "bogus", ["bogus"]), (ActionType.HOTKEY, "ctrl+bogus+weird", ["bogus", "weird"]),
+])
+async def test_kan_324_unknown_key_refused_on_host(tmp_path, kind, key, unknown):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    result, did_input = await _executor(handler, tmp_path)._execute_one(AgentAction(action_type=kind, key=key))
+    assert not result.success and not did_input and calls == []
+    assert result.failure_category is FailureCategory.EXECUTION_ERROR
+    assert result.detail == unknown_key_message(unknown, key)
+
+
+@pytest.mark.parametrize(("kind", "key"), [
+    (ActionType.PRESS_KEY, "f24"), (ActionType.HOTKEY, "ctrl+f24"),
+])
+async def test_kan_324_vm_key_list_refuses_before_press_and_reports_error(tmp_path, kind, key):
+    calls = []
+    fake = SimpleNamespace(KEYBOARD_KEYS=["ctrl"], press=lambda *keys: calls.append(keys),
+                           hotkey=lambda *keys: calls.append(keys))
+
+    def handler(request):
+        script = json.loads(request.content)["command"][2]
+        # Skip the import of real pyautogui, use the VM's own (here deliberately smaller) key list.
+        try:
+            exec(script.split("\n", 1)[1], {"pyautogui": fake})
+        except SystemExit as exc:
+            return httpx.Response(200, json={"status": "error", "returncode": 1, "error": str(exc)})
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    result, did_input = await _executor(handler, tmp_path)._execute_one(AgentAction(action_type=kind, key=key))
+    assert not result.success and not did_input and calls == []
+    assert result.failure_category is FailureCategory.EXECUTION_ERROR
+    assert unknown_key_message(["f24"], key) in result.detail
+
+
+@pytest.mark.parametrize(("kind", "key"), [
+    (ActionType.HOTKEY, "ctrl+"), (ActionType.HOTKEY, "++"),
+    (ActionType.HOTKEY, ""), (ActionType.PRESS_KEY, ""),
+])
+async def test_kan_324_empty_key_refused_on_host(tmp_path, kind, key):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    # Empty strings are normally rejected by the schema; exercise the executor too.
+    action = AgentAction(action_type=kind, key="a").model_copy(update={"key": key})
+    result, did_input = await _executor(handler, tmp_path)._execute_one(action)
+    assert not result.success and not did_input and calls == []
+    assert result.failure_category is FailureCategory.EXECUTION_ERROR
+    assert result.detail == f"Empty key name in '{key}'; nothing was pressed"
+
+
+@pytest.mark.parametrize("key", [" ", "\t", "\n", "\r", "print"])
+async def test_kan_324_native_press_key_reaches_vm(tmp_path, key):
+    calls = []
+    fake = SimpleNamespace(KEYBOARD_KEYS=KNOWN_KEYS, press=calls.append)
+
+    def handler(request):
+        script = json.loads(request.content)["command"][2]
+        exec(script.split("\n", 1)[1], {"pyautogui": fake})
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    result, did_input = await _executor(handler, tmp_path)._execute_one(
+        AgentAction(action_type=ActionType.PRESS_KEY, key=key)
+    )
+    assert result.success and did_input
+    assert calls == [key]
+
+
+@pytest.mark.parametrize("mapping", [{"ctrl": 37}, {"ctrl": 37, "fn": None}, {"ctrl": 37, "fn": 0}])
+def test_vm_keyboard_mapping_refuses_unmapped_keys(mapping):
+    calls = []
+    raw = "ctrl+fn"
+    fake = SimpleNamespace(
+        KEYBOARD_KEYS=KNOWN_KEYS,
+        platformModule=SimpleNamespace(__name__="pyautogui._pyautogui_x11", keyboardMapping=mapping),
+        hotkey=lambda *keys: calls.append(keys),
+    )
+    with pytest.raises(SystemExit) as exc:
+        exec(_snippet(AgentAction(action_type=ActionType.HOTKEY, key=raw)), {"pyautogui": fake})
+    assert str(exc.value) == unknown_key_message(["fn"], raw)
+    assert calls == []
+
+
+def test_vm_keyboard_mapping_accepts_zero_on_non_x11():
+    calls = []
+    raw = "a"
+    fake = SimpleNamespace(
+        KEYBOARD_KEYS=KNOWN_KEYS,
+        platformModule=SimpleNamespace(__name__="pyautogui._pyautogui_osx", keyboardMapping={raw: 0}),
+        press=lambda key: calls.append(key),
+    )
+    exec(_snippet(AgentAction(action_type=ActionType.PRESS_KEY, key=raw)), {"pyautogui": fake})
+    assert calls == [raw]

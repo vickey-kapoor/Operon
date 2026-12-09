@@ -37,6 +37,17 @@ from operon.core.held_keys import (
     holding_phrase,
     hover_refusal,
 )
+from operon.core.key_names import (
+    KNOWN_KEYS,
+    UNKNOWN_KEY_MESSAGE,
+    blocked_chord,
+    blocked_chord_message,
+    empty_key_message,
+    hotkey_keys,
+    normalize_key,
+    unknown_key_message,
+    unknown_keys,
+)
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.settings import get_settings
 from operon.core.vault import (
@@ -67,18 +78,6 @@ _SERVO_THRESHOLD = 20.0  # DesktopExecutor._SERVO_THRESHOLD_DEFAULT: the uncalib
 # same mean; a caret or anti-aliased text already counts as content through the variance gate. Light
 # theme backgrounds sit close to white (Yaru's #fafafa is 5 away, Adwaita's #f6f5f4 is 9), so keep it tight.
 _SERVO_SAME_COLOUR = 2.0
-_KEY_ALIASES = {
-    "control": "ctrl", "return": "enter", "esc": "esc", "escape": "esc", "page_down": "pagedown",
-    "page_up": "pageup", "pgdn": "pagedown", "pgup": "pageup", "del": "delete", "super": "win",
-    "cmd": "win", "meta": "win", "arrowup": "up", "arrowdown": "down", "arrowleft": "left",
-    "arrowright": "right", "space": "space", "spacebar": "space",
-}
-
-
-def _key(name: str) -> str:
-    low = name.strip().lower()
-    return _KEY_ALIASES.get(low, low)
-
 
 # Runs on the OSWorld VM inside `python3 -c` (pyautogui is already imported). Imports come first,
 # so a VM without python-xlib or an X display raises before anything is typed.
@@ -296,11 +295,18 @@ def _plain_snippet(action: AgentAction) -> str | None:
         return f"pyautogui.rightClick({pos})"
     if t is ActionType.HOVER:
         return f"pyautogui.moveTo({pos})"
-    if t is ActionType.PRESS_KEY:
-        return f"pyautogui.press({_key(action.key or '')!r})"
-    if t is ActionType.HOTKEY:
-        keys = [_key(k) for k in (action.key or "").replace(" ", "").split("+") if k]
-        return f"pyautogui.hotkey({', '.join(repr(k) for k in keys)})"
+    if t in (ActionType.PRESS_KEY, ActionType.HOTKEY):
+        raw = action.key or ""
+        keys = [normalize_key(raw)] if t is ActionType.PRESS_KEY else hotkey_keys(raw)
+        fn = "press" if t is ActionType.PRESS_KEY else "hotkey"
+        # X11 uses None or keycode 0 for keys absent from the guest layout.
+        return ("_platform = getattr(pyautogui, 'platformModule', None)\n"
+                "_mapping = getattr(_platform, 'keyboardMapping', None)\n"
+                "_x11 = getattr(_platform, '__name__', '').endswith('_pyautogui_x11')\n"
+                f"_unknown = [_k for _k in {keys!r} if _k not in pyautogui.KEYBOARD_KEYS "
+                "or (_mapping is not None and (_mapping.get(_k) is None or (_x11 and _mapping.get(_k) == 0)))]\n"
+                f"if _unknown: raise SystemExit({UNKNOWN_KEY_MESSAGE!r}.format(', '.join(_unknown), {raw!r}))\n"
+                f"pyautogui.{fn}({', '.join(repr(k) for k in keys)})")
     if t is ActionType.SCROLL:
         fn = "hscroll" if action.horizontal else "scroll"
         at = f", x={int(x)}, y={int(y)}" if x is not None and y is not None else ""
@@ -550,6 +556,17 @@ class OSWorldExecutor:
                 seen = await self._wait_for_screen_change(before) if waiting else True
                 note = "" if seen else f" (no screen change seen within {_LAUNCH_WAIT_S:g} s)"
                 return ExecutedAction(action=action, success=True, detail=f"Launched {action.text}{note}"), True
+            if t in (ActionType.PRESS_KEY, ActionType.HOTKEY):
+                raw = action.key or ""
+                blocked = blocked_chord(raw)
+                if blocked is not None:
+                    return _failed(action, blocked_chord_message(blocked)), False
+                keys = [normalize_key(raw)] if t is ActionType.PRESS_KEY else hotkey_keys(raw)
+                if "" in keys:
+                    return _failed(action, empty_key_message(raw)), False
+                unknown = unknown_keys(keys, KNOWN_KEYS)
+                if unknown:
+                    return _failed(action, unknown_key_message(unknown, raw)), False
             not_modifier = hover_refusal(action.modifiers) if t is ActionType.HOVER else None
             not_modifier = not_modifier or held_key_refusal(action.modifiers, t.value.replace("_", " "))
             if not_modifier is not None:

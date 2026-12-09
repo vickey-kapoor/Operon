@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import playwright
 import pytest
 
 from operon.browser.keys import normalize_key
@@ -26,10 +28,65 @@ from operon.models.policy import ActionType, AgentAction
         ("f5", "F5"),
         ("a", "a"),
         ("+", "+"),
+        ("Control++", "Control++"),
+        ("Control+Shift++", "Control+Shift++"),
+        ("Control+minus", "Control+Minus"),
+        ("Control+plus", "Control++"),
+        ("Control+plus+s", "Control+++s"),
+        ("plus", "+"),
     ],
 )
 def test_normalize_key_spells_keys_the_way_playwright_accepts(raw: str, expected: str) -> None:
     assert normalize_key(raw) == expected
+
+
+@pytest.mark.parametrize(("raw", "before"), [
+    ("Enter", "Enter"), ("Return", "Enter"),
+    ("Escape", "Escape"), ("Esc", "Escape"),
+    ("Tab", "Tab"), ("Backspace", "Backspace"), ("Delete", "Delete"),
+    ("Up", "ArrowUp"), ("Down", "ArrowDown"),
+    ("Left", "ArrowLeft"), ("Right", "ArrowRight"),
+    ("ArrowUp", "ArrowUp"), ("ArrowDown", "ArrowDown"),
+    ("ArrowLeft", "ArrowLeft"), ("ArrowRight", "ArrowRight"),
+    ("PageDown", "PageDown"), ("Page_Down", "PageDown"),
+    *((f"F{i}", f"F{i}") for i in range(1, 13)),
+    ("Control+a", "Control+a"), ("Ctrl+Shift+T", "Control+Shift+T"),
+    ("Meta+l", "Meta+l"), ("Alt+Left", "Alt+ArrowLeft"),
+    ("Space", "Space"), (" ", " "),
+])
+def test_normalize_key_preserves_previous_spellings(raw: str, before: str) -> None:
+    assert normalize_key(raw) == before
+
+
+@pytest.mark.parametrize(("alias", "expected"), [
+    ("minus", "Minus"), ("plus", "+"),
+    ("equal", "Equal"), ("equals", "Equal"), ("period", "Period"),
+    ("comma", "Comma"), ("slash", "Slash"), ("semicolon", "Semicolon"),
+    ("apostrophe", "Quote"), ("bracketleft", "BracketLeft"),
+    ("bracketright", "BracketRight"), ("backslash", "Backslash"), ("grave", "Backquote"),
+    ("asterisk", "*"), ("underscore", "_"), ("colon", ":"), ("quotedbl", '"'),
+    ("exclam", "!"), ("at", "@"), ("numbersign", "#"), ("dollar", "$"),
+    ("percent", "%"), ("asciicircum", "^"), ("ampersand", "&"),
+    ("parenleft", "("), ("parenright", ")"), ("braceleft", "{"), ("braceright", "}"),
+    ("bar", "|"), ("less", "<"), ("greater", ">"), ("question", "?"), ("asciitilde", "~"),
+])
+def test_punctuation_alias_is_a_playwright_key(alias: str, expected: str) -> None:
+    assert normalize_key(alias) == expected
+    assert normalize_key(f"ctrl+{alias}") == f"Control+{expected}"
+
+    # Verify against the bundled driver's keyboard layout (required by the dev extra).
+    lib = Path(playwright.__file__).parent / "driver" / "package" / "lib"
+    for path in (lib / "coreBundle.js", lib / "server" / "usKeyboardLayout.js"):
+        if path.is_file():
+            source = path.read_text(encoding="utf-8")
+            layout = re.search(r"USKeyboardLayout = \{(.*?)\n\s*\};", source, re.S)
+            if layout:
+                codes = re.findall(r'^\s*"([^"]+)": \{', layout[1], re.M)
+                shifted = re.findall(r'"shiftKey": (["\'])(.*?)\1', layout[1])
+                assert expected in codes or expected in {value for _, value in shifted}
+                break
+    else:
+        pytest.fail(f"Could not find or parse the Playwright keyboard layout under {lib}")
 
 
 def _executor(tmp_path: Path, page) -> NativeBrowserExecutor:
@@ -39,14 +96,50 @@ def _executor(tmp_path: Path, page) -> NativeBrowserExecutor:
     return executor
 
 
-async def test_hotkey_with_lowercase_modifiers_reaches_playwright_normalized(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("kind", "key", "expected"), [
+    (ActionType.HOTKEY, "ctrl+a", "Control+a"),
+    (ActionType.HOTKEY, "ctrl+page down", "Control+PageDown"),
+    (ActionType.HOTKEY, "ctrl+Page Up", "Control+PageUp"),
+    (ActionType.HOTKEY, "ctrl++", "Control++"),
+    (ActionType.HOTKEY, "ctrl+ +s", "Control+++s"),
+    (ActionType.HOTKEY, "ctrl+ ", "Control+Space"),
+    (ActionType.HOTKEY, "Control++", "Control++"),
+    (ActionType.HOTKEY, "Control+Shift++", "Control+Shift++"),
+    (ActionType.HOTKEY, "Control+minus", "Control+Minus"),
+    (ActionType.PRESS_KEY, "+", "+"),
+])
+async def test_key_reaches_playwright_normalized(
+    tmp_path: Path, kind: ActionType, key: str, expected: str,
+) -> None:
     keyboard = SimpleNamespace(press=AsyncMock())
     page = SimpleNamespace(keyboard=keyboard, wait_for_load_state=AsyncMock())
 
-    result = await _executor(tmp_path, page).execute(AgentAction(action_type=ActionType.HOTKEY, key="ctrl+a"))
+    result = await _executor(tmp_path, page).execute(AgentAction(action_type=kind, key=key))
 
     assert result.success is True
-    keyboard.press.assert_awaited_once_with("Control+a")
+    keyboard.press.assert_awaited_once_with(expected)
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("page down", "PageDown"), ("Page Up", "PageUp"), ("caps lock", "CapsLock"),
+    ("Arrow Up", "ArrowUp"), ("aRrOw DoWn", "ArrowDown"),
+    ("Page_Down", "PageDown"), ("Page_Up", "PageUp"),
+    ("pgdn", "PageDown"), ("pgup", "PageUp"), ("Prior", "PageUp"), ("Next", "PageDown"),
+    ("\t", "Tab"), ("\n", "Enter"), ("\r", "Enter"), ("un known", "un known"),
+])
+def test_single_key_normalizes_known_names_only(raw: str, expected: str) -> None:
+    assert normalize_key(raw) == expected
+
+
+@pytest.mark.parametrize("raw", ["f13", "F24", "ctrl+f13", "ctrl+F24"])
+async def test_unsupported_browser_function_key_refused_before_press(tmp_path: Path, raw: str) -> None:
+    keyboard = SimpleNamespace(press=AsyncMock())
+    page = SimpleNamespace(keyboard=keyboard, wait_for_timeout_handler=AsyncMock())
+    kind = ActionType.HOTKEY if "+" in raw else ActionType.PRESS_KEY
+    result = await _executor(tmp_path, page).execute(AgentAction(action_type=kind, key=raw))
+    assert not result.success
+    assert "Playwright supports F1–F12" in result.detail
+    keyboard.press.assert_not_awaited()
 
 
 async def test_a_slow_page_load_after_a_click_is_not_a_failed_click(tmp_path: Path) -> None:

@@ -540,6 +540,10 @@ def test_an_xdotool_style_held_key_is_accepted_and_held(spelling: str) -> None:
     [
         ("Return", {"action_type": "press_key", "key": "Enter"}),
         ("Page_Down", {"action_type": "press_key", "key": "PageDown"}),
+        ("aRrOw Up", {"action_type": "press_key", "key": "ArrowUp"}),
+        ("Arrow Down", {"action_type": "press_key", "key": "ArrowDown"}),
+        ("ctrl+Arrow Left", {"action_type": "hotkey", "key": "Control+ArrowLeft"}),
+        ("Arrow Right", {"action_type": "press_key", "key": "ArrowRight"}),
         ("ctrl+a", {"action_type": "hotkey", "key": "Control+a"}),
         ("alt+Left", {"action_type": "hotkey", "key": "alt+left"}),
     ],

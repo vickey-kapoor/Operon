@@ -247,11 +247,11 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - Single spaced browser/Claude names and literal whitespace keys reached Playwright unchanged -> compact known names as for chords, map tab/newline/carriage return to Tab/Enter, and refuse browser function keys above F12 before pressing (KAN-324, #443) [guarded: `test_single_key_normalizes_known_names_only`, `test_key_names_map_to_playwright`, `test_key_accepts_lone_whitespace`, `test_unsupported_browser_function_key_refused_before_press`].
 - OSWorld drag pressed and released with no pauses and `\r\n` typed two Enters -> match the Windows drag sequence and fold `\r\n` to `\n` before typing (KAN-327, #447).
 
-## Dev workflow (Claude plans, Haiku scans, Codex codes, Opus verifies)
+## Dev workflow (Claude plans, Haiku scans, Sonnet codes, Opus verifies)
 
 For any code change, small ones too, follow the `pipeline` skill (`.claude/skills/pipeline/SKILL.md`, `/pipeline <task>`):
-Claude (Opus) plans, Haiku scanners find, Codex writes the code (driven by Claude, in isolated worktrees; Vickey, 2026-12-06), a fresh Opus verifier checks.
-(The Sonnet `coder` subagent is a fallback for when Codex is unavailable; see the skill.)
+Claude (Opus) plans, Haiku scanners find, Sonnet `coder` subagents write the code (in isolated worktrees), a fresh Opus verifier checks.
+(Codex coded from 2026-12-06 to 2026-12-08; Vickey went back to the Sonnet coder on 2026-12-08. Codex still reviews every PR.)
 The main session does not edit code, except under the light pipeline: a bug fix that changes one file (plus its test)
 may skip the scanners and coders, and the main session writes it (a Lessons line for it here does not count as a
 second file); the red test, the fresh verifier, the real $0 check and, for a risky PR, the Fable review still run

@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from operon.core.key_names import unknown_key_message
 from operon.executor import desktop as _desktop
 from operon.executor import linux_desktop
 from operon.executor.linux_desktop import LinuxDesktopExecutor
@@ -165,9 +166,12 @@ async def test_control_characters_and_long_text_are_pasted(executor, gui, monkey
 
 async def test_takeover_input_rejects_other_runs_and_unknown_keys(executor, gui) -> None:
     assert not await executor.user_input("run-2", input_type="click")
-    with pytest.raises(ValueError):
-        await executor.user_input("run-1", input_type="key", key="hyper")
+    chord = "ctrl+Hyper+Bogus"
+    with pytest.raises(ValueError) as exc:
+        await executor.user_input("run-1", input_type="key", key=chord)
+    assert str(exc.value) == unknown_key_message(["hyper", "bogus"], chord)
     gui.click.assert_not_called()
+    gui.hotkey.assert_not_called()
 
 
 def test_the_platform_picks_the_linux_catalog_and_prompt(monkeypatch) -> None:
@@ -196,3 +200,17 @@ def test_linux_prompt_exists_and_names_linux() -> None:
     assert "Linux" in text and "Windows" not in text
     assert "{intent}" in text
 
+
+async def test_takeover_hotkey_preserves_literal_plus(executor, gui) -> None:
+    gui.KEYBOARD_KEYS = ["ctrl", "+"]
+    assert await executor.user_input("run-1", input_type="key", key="ctrl++")
+    gui.hotkey.assert_called_once_with("ctrl", "+")
+
+
+@pytest.mark.parametrize("key", ["ctrl+", "ctrl++c"])
+async def test_takeover_hotkey_refuses_empty_chord_parts(executor, gui, key) -> None:
+    gui.KEYBOARD_KEYS = ["ctrl", "c", "+"]
+    with pytest.raises(ValueError) as exc:
+        await executor.user_input("run-1", input_type="key", key=key)
+    assert str(exc.value) == f"Empty key name in '{key}'; nothing was pressed"
+    gui.hotkey.assert_not_called()

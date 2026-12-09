@@ -11,6 +11,7 @@ from operon.core.held_keys import (
     held_key_refusal,
     same_held_key,
 )
+from operon.core.key_names import KNOWN_KEYS, empty_key_message, hotkey_keys
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
 
 
@@ -316,12 +317,18 @@ _CLAUDE_KEY_NAMES = {
     "tab": "Tab",
     "space": "Space",
     "up": "ArrowUp",
+    "arrowup": "ArrowUp",
+    "arrowdown": "ArrowDown",
+    "arrowleft": "ArrowLeft",
+    "arrowright": "ArrowRight",
     "down": "ArrowDown",
     "left": "ArrowLeft",
     "right": "ArrowRight",
     "page_up": "PageUp",
+    "pageup": "PageUp",
     "prior": "PageUp",
     "page_down": "PageDown",
+    "pagedown": "PageDown",
     "next": "PageDown",
     "home": "Home",
     "end": "End",
@@ -334,9 +341,9 @@ _CLAUDE_SCROLL_STEP_PX = 100
 
 
 def _claude_key(text: str) -> dict[str, Any]:
-    parts = [part.strip() for part in str(text).split("+") if part.strip()]
-    if not parts:
-        raise BackendCompatibilityError("Claude key action without a key.")
+    parts = hotkey_keys(str(text), str.strip, KNOWN_KEYS | _CLAUDE_KEY_NAMES.keys())
+    if not all(parts):
+        raise BackendCompatibilityError(empty_key_message(str(text)))
     if len(parts) == 1:
         name = parts[0]
         return {"action_type": "press_key", "key": _CLAUDE_KEY_NAMES.get(name.lower(), name)}
@@ -348,7 +355,10 @@ def _claude_key(text: str) -> dict[str, Any]:
         return {"action_type": "hotkey", "key": "alt+right"}
     return {
         "action_type": "hotkey",
-        "key": "+".join(_CLAUDE_KEY_NAMES.get(part.lower(), part) for part in parts),
+        "key": "+".join(
+            "plus" if part == "+" and i < len(parts) - 1 else _CLAUDE_KEY_NAMES.get(part.lower(), part)
+            for i, part in enumerate(parts)
+        ),
     }
 
 

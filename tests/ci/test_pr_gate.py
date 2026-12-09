@@ -321,11 +321,6 @@ def test_skipped_and_neutral_checks_count_as_good() -> None:
         ({"status": {"state": "pending", "statuses": [{"state": "pending"}]}}, "combined status"),
         ({"status": {"state": "failure", "statuses": [{"state": "failure"}]}}, "combined status"),
         ({"status": None}, "combined status not read"),
-        ({"comments": [_codex(), _marker(kind="Bot")]}, "verifier"),
-        ({"comments": [_codex()]}, "verifier"),
-        ({"comments": [_codex(), _marker(assoc="NONE")]}, "verifier"),
-        ({"comments": [_codex(), _marker(assoc="CONTRIBUTOR")]}, "verifier"),
-        ({"comments": [_codex(), _marker(sha=OLD)]}, "verifier"),
         ({"pr": _pr(draft=True)}, "draft"),
         ({"pr": _pr(labels=[{"name": "risky"}])}, "does not match the label"),
         ({"pr": _pr(labels=[{"name": "low-risk"}, {"name": "risky"}])}, "labelled"),
@@ -396,10 +391,21 @@ def _top(sha: str = HEAD, assoc: str = "OWNER", kind: str = "User", body: str = 
 RISKY_PR = _pr(labels=[{"name": "risky"}])
 
 
-def test_risky_with_verifier_marker_but_no_top_review_is_not_ready() -> None:
-    ok, why = _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), _marker()])
-    assert not ok
-    assert any("top-review" in w for w in why), why
+def test_risky_with_every_other_proof_and_no_top_review_is_ready() -> None:
+    assert _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), _marker()]) == (True, ["all gates passed"])
+
+
+@pytest.mark.parametrize("risk", ["low-risk", "risky"])
+def test_codex_clean_and_no_verifier_marker_is_ready(risk: str) -> None:
+    pr = _pr(labels=[{"name": risk}])
+    assert _ready(pr=pr, risk=risk, comments=[_codex()]) == (True, ["all gates passed"])
+
+
+def test_codex_findings_open_or_an_older_head_is_not_ready() -> None:
+    ok, why = _ready(comments=[_codex(unresolved=True)])
+    assert not ok and any("unresolved" in w for w in why), why
+    ok, why = _ready(comments=[_codex(sha=OLD)])
+    assert not ok and any("another commit" in w for w in why), why
 
 
 def test_risky_with_top_review_for_the_head_is_ready() -> None:
@@ -416,19 +422,13 @@ def test_risky_with_top_review_for_the_head_is_ready() -> None:
     ],
     ids=["old-sha", "bot", "non-collaborator", "contributor"],
 )
-def test_risky_with_a_bad_top_review_is_not_ready(top: dict[str, Any]) -> None:
-    ok, why = _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), _marker(), top])
-    assert not ok
-    assert any("top-review" in w for w in why), why
+def test_a_bad_top_review_marker_does_not_block_a_risky_pr(top: dict[str, Any]) -> None:
+    assert _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), _marker(), top]) == (True, ["all gates passed"])
 
 
-def test_top_review_in_the_verifier_comment_does_not_count() -> None:
+def test_a_verifier_or_top_review_marker_does_not_block_a_risky_pr() -> None:
     both = _top(body=f"\n<!-- operon-verifier: PASS {HEAD} -->")
-    ok, why = _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), both])
-    assert not ok
-    assert any("top-review" in w for w in why), why
-    assert not any("verifier PASS" in w for w in why), why  # it still counts as the verifier marker
-    assert _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), both, _top()])[0]
+    assert _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), both]) == (True, ["all gates passed"])
 
 
 @pytest.mark.parametrize(
@@ -502,6 +502,9 @@ def test_cli_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     assert gate.main([*args, "--comments", str(comments)]) == 0
     assert capsys.readouterr().out.strip() == "ready"
     comments.write_text(json.dumps([_codex()]))
+    gate.main([*args, "--comments", str(comments)])
+    assert capsys.readouterr().out.strip() == "ready"
+    comments.write_text(json.dumps([]))
     gate.main([*args, "--comments", str(comments)])
     assert capsys.readouterr().out.strip() == "not-ready"
 
@@ -1283,7 +1286,8 @@ def test_pr_gate_header_says_the_label_is_advisory() -> None:
 def test_claude_md_hand_merge_needs_a_fresh_classify_and_lists_the_split() -> None:
     text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
     assert "has first run main's `scripts/pr_gate.py classify`" in text
-    assert "Waits for Vickey (`needs-vickey`)" in text and "Risky (Fable 5.2 review), not Vickey" in text
+    assert "Waits for Vickey (`needs-vickey`)" in text and "Risky, not Vickey:" in text
+    assert "Fable reviews only needs-vickey PRs" in text
     assert "Only a PR that could start or change a paid run" in text
 
 
@@ -1734,7 +1738,7 @@ def test_cli_prints_no_real_check_only_when_it_is_the_only_reason(tmp_path: Path
     good = [_codex(), _marker()]
     assert _cli_verdict(tmp_path, _pr(body=""), good, capsys) == "no-real-check"
     assert _cli_verdict(tmp_path, _pr(body="", draft=True), good, capsys) == "not-ready"
-    assert _cli_verdict(tmp_path, _pr(body=""), [_codex()], capsys) == "not-ready"
+    assert _cli_verdict(tmp_path, _pr(body=""), [], capsys) == "not-ready"
 
 
 _RC = "Real check: https://github.com/o/r/actions/runs/1 showed X"

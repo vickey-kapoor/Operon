@@ -1,9 +1,9 @@
 ---
 name: pipeline
-description: Operon's coding pipeline for any code change - Claude plans, Haiku scanners find, Sonnet coders write the code in isolated worktrees, a fresh Opus verifier checks. Use for every story and every code change, small ones included.
+description: Operon's coding pipeline for any code change - Claude plans, Haiku scanners find, Sonnet coders write the code in isolated worktrees. Codex reviews an ordinary PR. A needs-vickey PR also gets a verifier of any model and a Fable review. Use for every story and every code change, small ones included.
 ---
 
-# Pipeline: Claude plans, Haiku scans, Sonnet codes, Opus verifies
+# Pipeline: Claude plans, Haiku scans, Sonnet codes
 
 Use this for every code change in Operon, small ones too. The main session (Opus) plans, hands out the work and
 integrates. It does not write the code itself, except under the light pipeline below.
@@ -13,10 +13,10 @@ integrates. It does not write the code itself, except under the light pipeline b
   the fix and its test itself (Vickey, 2026-11-30, to cut token use). A Lessons line in `CLAUDE.md` for that fix does
   not count as a second file.
 - Step 3's test rule still applies: the test must fail without the fix (or the `no-red-test` label rules apply).
-- Steps 1, 4, 5 and 6 still apply: the real $0 check and a fresh verifier always run, and a `risky` PR still gets its
-  Fable 5.2 review.
+- Steps 1, 4 and 5 still apply: the real $0 check always runs. Codex is the independent review for a low-risk or
+  risky PR (Vickey, 2026-12-08). Step 6, a verifier of any model, and a Fable review are for a needs-vickey PR only.
 - Anything bigger uses the full pipeline. Name the light pipeline in the "Who did what" line, for example
-  `Plan+Code: Claude (Opus, light pipeline) · Verify: Opus · Review: Fable 5.2`.
+  `Plan+Code: Claude (Opus, light pipeline)`. A needs-vickey PR adds `· Verify: any model · Review: Fable 5.2`.
 
 ## 1. Plan (main session, Opus)
 - Read the story and the code it touches. Write a short step-by-step plan: what to change, where, and the exact
@@ -33,7 +33,7 @@ integrates. It does not write the code itself, except under the light pipeline b
 
 ## 3. Code (Sonnet)
 - Start one `coder` subagent (`.claude/agents/coder.md`, Sonnet) per fix, each in its own git worktree. Fixes that
-  touch the same file share one coder. Codex is the reviewer, not the coder (step 6).
+  touch the same file share one coder. Codex is the reviewer, not the coder.
 - Coder worktrees branch from `main`. For work on an unmerged branch, tell the coder to check that branch out first.
 - Every fix ships with a test that fails without it.
   CI checks this (`Tests fail without the fix`, KAN-280); a PR that changes Python code under `src/` (`src/**/*.py`) with no changed test fails; prompt, yaml and other data-only `src/` changes are skipped. Label `no-red-test` only for a refactor that keeps behaviour the same, or when the changed tests pass on base by design (e.g. a new guard in `tests/test_invariants.py`), and say why in the PR body; the verifier checks that reason. Then re-run the failed job, since the check reads labels when it runs.
@@ -49,17 +49,17 @@ integrates. It does not write the code itself, except under the light pipeline b
 ## 5. Real $0 check (main session)
 - Run the change for real at $0: a real end-to-end test run, a dry run on GitHub, or a replay of real data. Never a paid run, never a real model key.
 - Put a "Real check:" line in the PR body with the run or log link and what it showed. Tests and reviews alone do not count.
-- Do this before the verifier starts, so it always sees the line. No "Real check:" link, no verifier marker. The PR gate refuses to merge without it and leaves a note (KAN-298).
+- The gate refuses to merge without that line and leaves a note (KAN-298). It does not require an operon-verifier marker (Vickey, 2026-12-08).
 
-## 6. Verify (Opus)
-- Start a fresh `verifier` subagent (`.claude/agents/verifier.md`, Opus) that did not write the change. It checks every
+## 6. Verify (needs-vickey only)
+- A low-risk or risky PR has no verifier step. Codex's clean review of the head is its independent review (Vickey, 2026-12-08).
+- For a needs-vickey PR, start a fresh verifier (any model, `.claude/agents/verifier.md`) that did not write the change. It checks every
   finding and every fix, checks the "Real check:" line and that its link shows what the line claims, and reruns lint, types and tests. Send what it finds back to a coder (light pipeline: the main session fixes it
-  itself), then verify again on the new head.
-- After APPROVE on the head commit, the main session posts `<!-- operon-verifier: PASS <full head sha> -->` on the PR.
+  itself), then verify again on the new head. The gate does not read this result: Vickey decides.
 - Codex review: at most 3 rounds. If problems remain after round 3, ask Vickey. The Codex review after a Fable
   fix commit (below) does not count toward the 3.
-- A Fable 5.2 review in a fresh session is required for `risky` PRs. It is also done for `needs-vickey` PRs, which
-  then still wait for Vickey's own "merge".
+- Fable reviews only needs-vickey PRs (Vickey, 2026-12-06), with the verifier above. A plain risky PR merges on Codex. A needs-vickey PR
+  still waits for Vickey's own merge.
 - Run Fable once, at the end, on the final commit (after Codex and the verifier), not after every fix. Fix every note
   it makes, optional ones too. If that needs a new commit, run the verifier, one more Codex review (comment `@codex review`; the PR gate needs a Codex review on the head
   commit) and one more Fable pass on the new head. That is the only extra round: if the second Fable pass or that Codex
@@ -69,8 +69,8 @@ integrates. It does not write the code itself, except under the light pipeline b
 ## Record who did what
 - Show each stage on the progress checklist with the model that ran it.
 - Add one line to the PR body, for example:
-  `Who did what: Plan: Claude (Opus) · Scan: Haiku x2 · Code: Sonnet x1 · Verify: Opus · Review: Fable 5.2`
+  `Who did what: Plan: Claude (Opus) · Scan: Haiku x2 · Code: Sonnet x1`. A needs-vickey PR adds `· Verify: any model · Review: Fable 5.2`.
 - If a stage was handed to a different model, name it and say why.
-- Update the line in the PR body each time a stage passes, and always before posting the verifier marker and the top-review marker.
+- Update the line in the PR body each time a stage passes, and, for a needs-vickey PR, before posting the verifier note and the top-review marker.
 - Write the result (for example "Review: Fable 5.2 (PASS on <short sha>)"), never a placeholder such as "pending" or "in progress".
 - The PR gate refuses a "Who did what" line that still says "pending" or "in progress" (KAN-300).

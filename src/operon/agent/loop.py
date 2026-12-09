@@ -181,14 +181,19 @@ def _held_in_batch(action: AgentAction) -> str:
     return f" ({'; '.join(held)})" if held else ""
 
 
+def _shorten(text: str, limit: int = 80) -> str:
+    """A label or option for display, with "…" when cut; the gates still judge the full text."""
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 def _control_summary(control: AgentAction) -> str:
     """One structure control for a person to approve: op, id, role, label (and option); never a typed value."""
     args = control.tool_args or {}
     name = " ".join(str(args.get("name") or "").split())
-    label = f'{args.get("role", "control")} "{name[:80]}"' if name else str(args.get("role", "control"))
+    label = f'{args.get("role", "control")} "{_shorten(name)}"' if name else str(args.get("role", "control"))
     summary = f"{args.get('op')} {args.get('control')} {label}"
     if args.get("option"):
-        summary += f' option "{str(args["option"])[:80]}"'
+        summary += f' option "{_shorten(str(args["option"]))}"'
     phrase = control.typed_phrase if isinstance(control, ControlAction) else None
     return summary + (f' [typed text matches "{phrase}"]' if phrase else "")
 
@@ -226,6 +231,26 @@ def _approval_text(leaf: AgentAction, leaves: list[AgentAction], matched: dict[i
     if others:
         base = f"{base}; the call also acts on {show(others)}"
     return base
+
+
+def _shows_phrase(leaf: AgentAction, leaves: list[AgentAction], matched: dict[int, str]) -> bool:
+    """Whether ``_approval_text(leaf, ...)`` already shows a rule phrase: the leaf is a flagged
+    control, or an act call one of whose own controls is flagged."""
+    if not matched:
+        return False
+    if id(leaf) in matched:
+        return True
+    if is_control_action(leaf) or leaf.action_type is not ActionType.TOOL or leaf.tool != ACT_ON_CONTROLS:
+        return False
+    start = next((i for i, item in enumerate(leaves) if item is leaf), None)
+    if start is None:
+        return False
+    for item in leaves[start + 1:]:
+        if not is_control_action(item):
+            break
+        if id(item) in matched:
+            return True
+    return False
 
 
 def _describe_for_approval(action: AgentAction) -> str:
@@ -2439,9 +2464,11 @@ class AgentLoop:
                         if secret_leaf is not None
                         else ""
                     )
+                    # A phrase shown on its control is not repeated after the reason.
+                    why = trust.reason if _shows_phrase(leaf, leaves, matched_phrases) else f"{trust.reason}: '{trust.matched}'"
                     return (
                         f"Blocked by policy: {_approval_text(leaf, leaves, matched_phrases)} "
-                        f"({trust.reason}: '{trust.matched}').{secret_note} It will not run autonomously — "
+                        f"({why}).{secret_note} It will not run autonomously — "
                         "review and resume to override, or stop the run."
                     )
                 site = self._secret_site_suffix(leaf, current_url, action)
@@ -2451,7 +2478,7 @@ class AgentLoop:
                         "Approve to run it, or correct/stop."
                     )
                 # Per-control phrases are already in the approval text; don't repeat one overall.
-                overall = "" if matched_phrases else f" (matched '{trust.matched}')."
+                overall = "" if _shows_phrase(leaf, leaves, matched_phrases) else f" (matched '{trust.matched}')."
                 if trust.category:
                     return (
                         f"{trust.category.capitalize()}: approve {_approval_text(leaf, leaves, matched_phrases)}"

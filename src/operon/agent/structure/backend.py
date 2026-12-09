@@ -19,7 +19,8 @@ class RawControl:
     A backend must not return the content of a password or other protected field in ``value``
     (leave it ``None``) and should mark such a field with the ``"password"`` or ``"protected"``
     state or a role containing "password"; Operon also hides the value of any control so marked,
-    but it cannot know a protected field the backend did not mark.
+    but it cannot know a protected field the backend did not mark. A backend's notes and exceptions
+    must not echo a typed value (Operon also scrubs it, but only by text match).
     """
 
     handle: str  # opaque, STABLE across reads for the same control (role+name+tree path, backend's choice)

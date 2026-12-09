@@ -673,3 +673,33 @@ def test_typing_is_matched_after_whitespace_and_case_are_squeezed() -> None:
     gate = TrustGate(enabled=True, deny=("wire all funds",))
     assert gate.typed_text_phrase("please WIRE  all\nfunds now") == "wire all funds"
     assert gate.typed_text_phrase("wire some funds") is None
+
+
+async def test_a_typed_text_deny_names_the_phrase_once_not_after_the_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = FakeStructureBackend([NAME, SAVE])
+    act = _act({"id": "a1", "op": "type", "value": _LONG_VALUE}, {"id": "a2", "op": "click"})
+    loop, state, _ = _loop(monkeypatch, [_call("read_controls"), act], backend)
+    loop._trust_gate = TrustGate(enabled=True, deny=_WIRE)
+    text = await _approve_text(loop, state)
+    assert "(matched deny rule)" in text and "'wire all funds')" not in text.split("(matched deny rule)")[1] and "matched deny rule:" not in text
+
+
+async def test_a_long_label_or_option_shows_a_mark_where_it_is_cut() -> None:
+    from operon.agent.loop import _control_summary
+
+    long = "x" * 100
+    ref = AgentAction(action_type=ActionType.TOOL, tool="act_on_controls", tool_args={"op": "select", "control": "a1", "role": "combobox", "name": long, "option": long})
+    text = _control_summary(ref)
+    assert text.count("…") == 2 and "x" * 100 not in text
+
+
+async def test_a_typed_leafs_phrase_is_kept_when_only_another_control_carries_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = FakeStructureBackend([SAVE, DELETE])
+    batch = _batch(
+        AgentAction(action_type=ActionType.TYPE, x=5, y=5, text="delete this"), _act({"id": "a2", "op": "click"})
+    )
+    loop, state, _ = _loop(monkeypatch, [_call("read_controls"), batch], backend)
+    loop._trust_gate = TrustGate(enabled=True, confirm=("delete",))
+    text = await _approve_text(loop, state)
+    assert ") (matched 'delete')." in text  # the shown TYPE leaf has no phrase of its own, so the overall note stays
+    assert "delete this" in text

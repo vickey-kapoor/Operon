@@ -6,7 +6,7 @@ from typing import Any
 from operon.agent import tools as _tools
 from operon.agent.backends.base import BackendCompatibilityError
 from operon.core.held_keys import held_key_duplicate, held_key_refusal, same_held_key
-from operon.core.key_names import hotkey_keys
+from operon.core.key_names import empty_key_message, hotkey_keys
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
 
 
@@ -330,14 +330,9 @@ _CLAUDE_SCROLL_STEP_PX = 100
 
 
 def _claude_key(text: str) -> dict[str, Any]:
-    parsed = hotkey_keys(str(text), str.strip)
-    if parsed[-1] == "+" and all(parsed):
-        # The literal plus would otherwise disappear when splitting on the chord separator.
-        parts = [*parsed[:-1], "plus"]
-    else:
-        parts = [part.strip() for part in str(text).split("+") if part.strip()]
-    if not parts:
-        raise BackendCompatibilityError("Claude key action without a key.")
+    parts = hotkey_keys(str(text), str.strip)
+    if not all(parts):
+        raise BackendCompatibilityError(empty_key_message(str(text)))
     if len(parts) == 1:
         name = parts[0]
         return {"action_type": "press_key", "key": _CLAUDE_KEY_NAMES.get(name.lower(), name)}

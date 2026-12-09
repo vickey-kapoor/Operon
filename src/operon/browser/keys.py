@@ -40,6 +40,8 @@ _PLAYWRIGHT_KEY_MAP: dict[str, str] = {
     "windows": "Meta",
     "super": "Meta",
     "capslock": "CapsLock",
+    "minus": "Minus",
+    "plus": "+",
 }
 
 _FUNCTION_KEY = re.compile(r"f([1-9]|1[0-9]|2[0-4])")

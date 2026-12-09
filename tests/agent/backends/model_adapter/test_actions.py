@@ -7,6 +7,7 @@ import json
 import pytest
 
 from operon.agent.actions.translation import key_action
+from operon.agent.backends.base import BackendCompatibilityError
 from operon.agent.backends.model_adapter.actions import (
     CoordinateMapper,
     InvalidAction,
@@ -239,12 +240,21 @@ def test_a_bad_scroll_amount_is_invalid_not_a_crash(amount) -> None:
 
 
 @pytest.mark.parametrize(("raw", "kind", "expected"), [
-    ("ctrl++", "hotkey", "Control+plus"),
-    ("ctrl+ +", "hotkey", "Control+plus"),
-    ("+", "press_key", "plus"),
+    ("ctrl++", "hotkey", "Control++"),
+    ("ctrl+ +", "hotkey", "Control++"),
+    ("+", "press_key", "+"),
+    ("ctrl+shift++", "hotkey", "Control+Shift++"),
     ("ctrl+minus", "hotkey", "Control+minus"),
 ])
 def test_key_translation_retains_punctuation(raw: str, kind: str, expected: str) -> None:
     payload = {"action_type": kind, "key": expected}
     assert key_action(raw) == payload
     assert to_payload([NeutralAction("key", {"keys": raw})], _mapper()) == payload
+
+
+@pytest.mark.parametrize("raw", ["ctrl+", "ctrl+++", "ctrl++a"])
+def test_key_translation_refuses_empty_chord_parts(raw: str) -> None:
+    with pytest.raises(BackendCompatibilityError, match="Empty key name"):
+        key_action(raw)
+    with pytest.raises(InvalidAction, match="Empty key name"):
+        to_payload([NeutralAction("key", {"keys": raw})], _mapper())

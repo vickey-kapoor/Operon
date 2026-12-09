@@ -26,6 +26,11 @@ from operon.models.policy import ActionType, AgentAction
         ("f5", "F5"),
         ("a", "a"),
         ("+", "+"),
+        ("Control++", "Control++"),
+        ("Control+Shift++", "Control+Shift++"),
+        ("Control+minus", "Control+Minus"),
+        ("Control+plus", "Control++"),
+        ("plus", "+"),
     ],
 )
 def test_normalize_key_spells_keys_the_way_playwright_accepts(raw: str, expected: str) -> None:
@@ -39,14 +44,23 @@ def _executor(tmp_path: Path, page) -> NativeBrowserExecutor:
     return executor
 
 
-async def test_hotkey_with_lowercase_modifiers_reaches_playwright_normalized(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("kind", "key", "expected"), [
+    (ActionType.HOTKEY, "ctrl+a", "Control+a"),
+    (ActionType.HOTKEY, "Control++", "Control++"),
+    (ActionType.HOTKEY, "Control+Shift++", "Control+Shift++"),
+    (ActionType.HOTKEY, "Control+minus", "Control+Minus"),
+    (ActionType.PRESS_KEY, "+", "+"),
+])
+async def test_key_reaches_playwright_normalized(
+    tmp_path: Path, kind: ActionType, key: str, expected: str,
+) -> None:
     keyboard = SimpleNamespace(press=AsyncMock())
     page = SimpleNamespace(keyboard=keyboard, wait_for_load_state=AsyncMock())
 
-    result = await _executor(tmp_path, page).execute(AgentAction(action_type=ActionType.HOTKEY, key="ctrl+a"))
+    result = await _executor(tmp_path, page).execute(AgentAction(action_type=kind, key=key))
 
     assert result.success is True
-    keyboard.press.assert_awaited_once_with("Control+a")
+    keyboard.press.assert_awaited_once_with(expected)
 
 
 async def test_a_slow_page_load_after_a_click_is_not_a_failed_click(tmp_path: Path) -> None:

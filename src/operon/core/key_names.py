@@ -41,7 +41,13 @@ _KEY_ALIASES = {
 
 def normalize_key(name: str) -> str:
     low = (name if len(name) == 1 else name.strip()).lower()
-    return _KEY_ALIASES.get(low, low)
+    name = _KEY_ALIASES.get(low, low)
+    if len(low) > 1 and name not in KNOWN_KEYS:
+        compact = low.replace(" ", "")
+        candidate = _KEY_ALIASES.get(compact, compact)
+        if candidate in KNOWN_KEYS:
+            return candidate
+    return name
 
 
 # From pyautogui 0.9.54 KEYBOARD_KEYS; importing pyautogui on a headless host needs a display.

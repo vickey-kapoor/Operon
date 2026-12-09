@@ -1950,6 +1950,7 @@ def test_kan_301_the_stop_check_between_pieces_never_sees_a_secrets_value(tmp_pa
 @pytest.mark.parametrize(("name", "expected"), [
     (" ", " "), ("\t", "\t"), ("\n", "\n"), ("\r", "\r"),
     ("minus", "-"), ("plus", "+"), ("equal", "="), ("equals", "="),
+    ("page down", "pagedown"), ("page up", "pageup"),
     ("Caps_Lock", "capslock"), ("Num_Lock", "numlock"), ("Scroll_Lock", "scrolllock"),
     ("Super_L", "win"), ("Super_R", "win"), ("Win_L", "win"), ("Win_R", "win"),
     ("Control_L", "ctrl"), ("Control_R", "ctrl"), ("Ctrl_L", "ctrl"), ("Ctrl_R", "ctrl"),

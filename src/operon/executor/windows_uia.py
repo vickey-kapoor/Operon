@@ -112,22 +112,30 @@ class WindowsUiaBackend:
         self._driver: UiaDriver = driver if driver is not None else UiaPywinDriver()
         self._nodes: dict[str, UiaNode] = {}
         self._com: Any = None
-        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="operon-uia", initializer=self._start_worker)
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="operon-uia")
 
-    def _start_worker(self) -> None:
-        """Runs once, on the worker thread: start COM there and keep it up for the thread's life.
+    def _ensure_com(self) -> None:
+        """Runs on the worker thread before each call; starts COM there once and keeps it up.
 
         A UIA control belongs to the thread that made it, so reads and actions all run on this one
-        thread, and COM must not be shut down between them."""
+        thread, and COM must not be shut down between them. A failure (for example the optional
+        package is missing) is raised to the caller with its own message and tried again next call."""
+        if self._com is not None:
+            return
         make = getattr(self._driver, "thread_context", None)
         if callable(make):
-            self._com = make()
-            self._com.__enter__()
+            com = make()
+            com.__enter__()
+            self._com = com
+
+    def _on_worker(self, fn: Any, *args: Any) -> Any:
+        self._ensure_com()
+        return fn(*args)
 
     def _run(self, fn: Any, *args: Any) -> Any:
         # UIA calls cross into other processes and can hang on a busy app: keep them off the event
         # loop, and on the single worker that owns the controls.
-        return asyncio.get_running_loop().run_in_executor(self._pool, fn, *args)
+        return asyncio.get_running_loop().run_in_executor(self._pool, self._on_worker, fn, *args)
 
     async def read(self) -> StructureSnapshot:
         return await self._run(self._read_body)

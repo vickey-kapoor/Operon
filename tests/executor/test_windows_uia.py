@@ -276,3 +276,28 @@ async def test_reads_and_acts_share_one_worker_thread_with_com_started_once() ->
     assert [name for name, _ in events] == ["com_in", "read", "act", "read", "act"]  # COM never shut down between calls
     assert len({tid for _, tid in events}) == 1
     assert events[0][1] != threading.get_ident()
+
+
+async def test_com_start_failure_reaches_the_caller_with_its_own_message_and_is_retried() -> None:
+    """Codex P2 (round 3): a missing optional package must not be hidden by a broken worker pool."""
+    attempts: list[int] = []
+
+    class Ctx:
+        def __enter__(self) -> None:
+            return None
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+    class Flaky(FakeUiaDriver):
+        def thread_context(self) -> Ctx:
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise UiaUnavailable("install the optional package: pip install uiautomation")
+            return Ctx()
+
+    backend = WindowsUiaBackend(Flaky(_nodes()))
+    with pytest.raises(UiaUnavailable, match="pip install uiautomation"):
+        await backend.read()
+    snap = await backend.read()  # the worker is not broken: the next call starts COM again
+    assert snap.controls and len(attempts) == 2

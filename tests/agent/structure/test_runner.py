@@ -21,8 +21,19 @@ OFF = RawControl("h-off", "button", "Greyed", states=("disabled",))
 PICK = RawControl("h-pick", "combobox", "Colour", options=("red", "green"))
 
 
+async def _allow(_ref: ControlRef) -> str | None:
+    return None
+
+
+class _AllowRunner(StructureRunner):
+    """A runner whose calls get an allow-all gate unless a test passes its own (a gate is required to act)."""
+
+    async def run(self, name, args, run_id=None, gate=None):  # type: ignore[no-untyped-def,override]
+        return await super().run(name, args, run_id, gate or _allow)
+
+
 def _runner(backend: FakeStructureBackend | None) -> StructureRunner:
-    return StructureRunner(lambda: backend)
+    return _AllowRunner(lambda: backend)
 
 
 def _act(*items: dict) -> dict:
@@ -421,3 +432,26 @@ async def test_the_gate_gets_the_typed_value_and_the_option_in_the_ref() -> None
     assert [r.value for r in refs] == ["v", "red"]
     assert 'option "red"' in control_action(refs[1]).text
     assert "v" not in repr(refs[0])
+
+
+async def test_an_act_call_with_no_gate_sends_nothing() -> None:
+    backend = FakeStructureBackend([SAVE])
+    runner = StructureRunner(lambda: backend)
+    await runner.run("read_controls", {})
+    out = await runner.run("act_on_controls", _act({"id": "a1", "op": "click"}))
+    assert not out.ok and "no gate available" in out.output and backend.acts == []
+
+
+async def test_a_click_carrying_a_value_is_refused_before_anything_is_sent() -> None:
+    backend = FakeStructureBackend([SAVE])
+    runner = _runner(backend)
+    await runner.run("read_controls", {})
+    out = await runner.run("act_on_controls", _act({"id": "a1", "op": "click", "value": "Delete everything"}))
+    assert not out.ok and "must not carry a 'value'" in out.output and backend.acts == []
+
+
+async def test_referenced_strips_ids_like_the_runner_does() -> None:
+    runner = _runner(FakeStructureBackend([SAVE]))
+    await runner.run("read_controls", {}, run_id="r")
+    refs = runner.referenced("r", _act({"id": " a1 ", "op": "click"}))
+    assert [r.id for r in refs] == ["a1"]

@@ -189,26 +189,43 @@ def _control_summary(control: AgentAction) -> str:
     summary = f"{args.get('op')} {args.get('control')} {label}"
     if args.get("option"):
         summary += f' option "{str(args["option"])[:80]}"'
-    marker = (control.text or "").partition(" [typed text")[2]
-    return summary + (f" [typed text{marker}" if marker else "")
+    phrase = control.typed_phrase if isinstance(control, ControlAction) else None
+    return summary + (f' [typed text matches "{phrase}"]' if phrase else "")
 
 
-def _approval_text(leaf: AgentAction, leaves: list[AgentAction]) -> str:
-    """What a person approves for ``leaf``: a plain description, but an ``act_on_controls`` call also
-    names each control it acts on (the controls follow their call in ``leaves``)."""
-    base = _describe_for_approval(leaf)
-    if leaf.action_type is not ActionType.TOOL or leaf.tool != ACT_ON_CONTROLS or is_control_action(leaf):
-        return base
-    controls: list[str] = []
-    seen = False
+def _approval_text(leaf: AgentAction, leaves: list[AgentAction], matched: dict[int, str] | None = None) -> str:
+    """What a person approves for ``leaf``: a plain description, but any ``act_on_controls`` call also
+    names each control it acts on (the controls follow their call in ``leaves``). Showing a control
+    shows every control of its call, and the controls of every other ``act_on_controls`` leaf of the
+    action are listed too, so nothing that runs after the approval is unseen. ``matched`` maps a
+    control's ``id()`` to the rule phrase that flagged it."""
+    groups: list[tuple[AgentAction, list[AgentAction]]] = []
     for item in leaves:
-        if item is leaf:
-            seen = True
-        elif seen and is_control_action(item):
-            controls.append(_control_summary(item))
-        elif seen:
-            break
-    return f"{base} on {'; '.join(controls)}" if controls else base
+        if is_control_action(item):
+            if groups:
+                groups[-1][1].append(item)
+        elif item.action_type is ActionType.TOOL and item.tool == ACT_ON_CONTROLS:
+            groups.append((item, []))
+
+    def show(controls: list[AgentAction]) -> str:
+        parts = []
+        for control in controls:
+            phrase = (matched or {}).get(id(control))
+            parts.append(_control_summary(control) + (f" (matched '{phrase}')" if phrase else ""))
+        return "; ".join(parts)
+
+    if is_control_action(leaf):
+        own = next((g for g in groups if any(c is leaf for c in g[1])), None)
+        base = show(own[1]) if own else _control_summary(leaf)
+    else:
+        own = next((g for g in groups if g[0] is leaf), None)
+        base = _describe_for_approval(leaf)
+        if own and own[1]:
+            base = f"{base} on {show(own[1])}"
+    others = [c for g in groups if g is not own for c in g[1]]
+    if others:
+        base = f"{base}; the call also acts on {show(others)}"
+    return base
 
 
 def _describe_for_approval(action: AgentAction) -> str:
@@ -2391,6 +2408,14 @@ class AgentLoop:
                 for leaf in leaves
             ]
             blocked = [pair for pair in verdicts if pair[1].verdict is not TrustVerdict.ALLOW]
+            matched_phrases = {
+                id(item): result.matched
+                for item, result in verdicts
+                if is_control_action(item)
+                and result.verdict is not TrustVerdict.ALLOW
+                and result.matched
+                and not result.reason.startswith("ask mode")
+            }
             # A DENY anywhere in the batch outranks a CONFIRM, and a leaf that types a
             # secret outranks the other CONFIRMs, so the approval always shows the secret
             # (KAN-103); sort is stable, so the rest keep their order.
@@ -2415,25 +2440,26 @@ class AgentLoop:
                         else ""
                     )
                     return (
-                        f"Blocked by policy: {_approval_text(leaf, leaves)} "
+                        f"Blocked by policy: {_approval_text(leaf, leaves, matched_phrases)} "
                         f"({trust.reason}: '{trust.matched}').{secret_note} It will not run autonomously — "
                         "review and resume to override, or stop the run."
                     )
                 site = self._secret_site_suffix(leaf, current_url, action)
                 if resolve_permission_mode(permission_mode).value == "ask" and trust.reason.startswith("ask mode"):
                     return (
-                        f"Approval needed (ask mode): {_approval_text(leaf, leaves)}{site}. "
+                        f"Approval needed (ask mode): {_approval_text(leaf, leaves, matched_phrases)}{site}. "
                         "Approve to run it, or correct/stop."
                     )
+                # Per-control phrases are already in the approval text; don't repeat one overall.
+                overall = "" if matched_phrases else f" (matched '{trust.matched}')."
                 if trust.category:
                     return (
-                        f"{trust.category.capitalize()}: approve {_approval_text(leaf, leaves)}"
-                        f"{site}? "
-                        f"(matched '{trust.matched}'). Resume to approve, or correct/stop."
+                        f"{trust.category.capitalize()}: approve {_approval_text(leaf, leaves, matched_phrases)}"
+                        f"{site}?{overall} Resume to approve, or correct/stop."
                     )
                 return (
-                    f"High-risk action needs approval: {_approval_text(leaf, leaves)} "
-                    f"(matched '{trust.matched}'). Resume to approve, or correct/stop."
+                    f"High-risk action needs approval: {_approval_text(leaf, leaves, matched_phrases)}"
+                    f"{overall or '.'} Resume to approve, or correct/stop."
                 )
 
         elif leaves and self._secret_host_changed(run_id, leaves[0], current_url):
@@ -2506,7 +2532,8 @@ class AgentLoop:
         fingerprint = f"{action.action_type.value}|{self._trust_gate.describe(action)}"
         if action.action_type is ActionType.TOOL and action.tool in STRUCTURE_TOOL_NAMES and action.tool_args:
             # Typed values and chosen options are what the gate judged, but the stored fingerprint holds only a
-            # digest of them: a re-decided call with other values is another call (KAN-270).
+            # digest of them: a re-decided call with other values is another call (KAN-270). The digest is an
+            # unsalted SHA-256 kept in pending_approval (like a TYPE's text in its fingerprint), not a secret store.
             fingerprint += "|args:" + hashlib.sha256(
                 json.dumps(action.tool_args, sort_keys=True, default=str).encode()
             ).hexdigest()
@@ -2597,7 +2624,9 @@ class AgentLoop:
         phrase = self._trust_gate.typed_text_phrase(value) if value else None
         if phrase is None:
             return control
-        return control.model_copy(update={"text": f'{control.text} [typed text matches "{phrase}"]'})
+        return control.model_copy(
+            update={"text": f'{control.text} [typed text matches "{phrase}"]', "typed_phrase": phrase}
+        )
 
     async def _structure_control_blocked(
         self, run_id: str, control: AgentAction, permission_mode: str | None

@@ -36,15 +36,15 @@ def _triggers(wf: dict) -> dict:
 # ---- gate-dryrun.yml ----
 
 
-def test_triggers_are_the_label_and_a_manual_start() -> None:
+def test_the_only_trigger_is_a_manual_start() -> None:
     wf = _wf("gate-dryrun.yml")
-    assert set(_triggers(wf)) == {"pull_request", "workflow_dispatch"}
-    assert _triggers(wf)["pull_request"] == {"types": ["labeled"]}
+    assert set(_triggers(wf)) == {"workflow_dispatch"}
+    assert "pull_request" not in _triggers(wf)
     assert _triggers(wf)["workflow_dispatch"]["inputs"]["target"]["options"] == ["test", "real"]
     assert wf["permissions"] == {"contents": "read"}
 
 
-def test_test_mode_jobs_use_the_throwaway_environments_and_refuse_forks() -> None:
+def test_test_mode_jobs_use_the_throwaway_environments() -> None:
     jobs = _wf("gate-dryrun.yml")["jobs"]
     assert _env(jobs["direct"]) == "dryrun-gate"
     assert _env(jobs["main-only"]) == "dryrun-main-only"
@@ -58,8 +58,10 @@ def test_test_mode_jobs_use_the_throwaway_environments_and_refuse_forks() -> Non
     assert "secrets" not in jobs["not-passed"]  # passing nothing is what it proves
     for name in TEST_JOBS:
         cond = jobs[name]["if"]
-        assert "github.event.label.name == 'gate-dryrun'" in cond
-        assert "github.event.pull_request.head.repo.full_name == github.repository" in cond
+        assert "github.event_name == 'workflow_dispatch'" in cond
+        assert "inputs.target == 'test'" in cond
+        assert "gate-dryrun" not in cond
+        assert "pull_request" not in cond
     # On main the branch rule lets main-only through, so it runs only from a branch. If it ever starts it
     # SUCCEEDS, so "refused" (failure, no steps) can be told from "ran" in the report.
     assert "github.ref != 'refs/heads/main'" in jobs["main-only"]["if"]

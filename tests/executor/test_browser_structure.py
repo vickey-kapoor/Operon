@@ -1,0 +1,132 @@
+"""BrowserStructureBackend on real headless Chromium with set_content pages (KAN-271)."""
+
+from __future__ import annotations
+
+import pytest
+
+from operon.agent.structure.registry import backend_of
+from operon.executor.browser_native import NativeBrowserExecutor
+from operon.executor.browser_structure import MAX_CONTROLS, BrowserStructureBackend
+
+HTML = """<!doctype html><title>Form page</title><body>
+<a href="#next" id=lnk onclick="document.title='clicked'">Go next</a>
+<button id=b1 onclick="document.title='first'">Save</button>
+<button id=b2 onclick="document.title='second'">Save</button>
+<label for=nm>Your name</label><input id=nm type=text>
+<input id=pw type=password aria-label="Secret" value="hunter2">
+<label><input id=cb type=checkbox> Agree</label>
+<select id=sel aria-label="Size"><option>Small</option><option value=lg>Large</option></select>
+<button style="display:none">Hidden one</button>
+<button aria-hidden="true">Aria hidden</button>
+<div role="combobox" aria-label="Fancy">pick</div>
+</body>"""
+
+
+@pytest.fixture
+async def backend():
+    pw_mod = pytest.importorskip("playwright.async_api")
+    async with pw_mod.async_playwright() as pw:
+        try:
+            browser = await pw.chromium.launch()
+        except Exception as exc:  # noqa: BLE001
+            pytest.skip(f"Chromium unavailable: {exc}")
+        page = await browser.new_page()
+        await page.set_content(HTML)
+
+        class _Ex:
+            async def _current_page(self):
+                return page
+
+            async def settle_now(self, delay):
+                return None
+
+        be = BrowserStructureBackend(_Ex())  # type: ignore[arg-type]
+        be.page = page  # type: ignore[attr-defined]
+        yield be
+        await browser.close()
+
+
+def _find(snapshot, role, name, n=0):
+    return [c for c in snapshot.controls if c.role == role and c.name == name][n]
+
+
+async def test_read_lists_roles_names_and_skips_hidden(backend):
+    snap = await backend.read()
+    assert snap.window.endswith("|Form page") and not snap.truncated
+    assert _find(snap, "link", "Go next")
+    assert _find(snap, "textbox", "Your name")
+    assert _find(snap, "checkbox", "Agree")
+    size = _find(snap, "combobox", "Size")
+    assert size.options == ("Small", "Large") and size.value == "Small"
+    assert _find(snap, "combobox", "Fancy")
+    names = {c.name for c in snap.controls}
+    assert "Hidden one" not in names and "Aria hidden" not in names
+    assert all(c.bounds and c.bounds[2] > 0 for c in snap.controls)
+
+
+async def test_password_value_is_never_returned(backend):
+    snap = await backend.read()
+    pw = _find(snap, "textbox", "Secret")
+    assert pw.value is None and "password" in pw.states
+    assert all("hunter2" not in repr(c) for c in snap.controls)
+
+
+async def test_handles_are_stable_and_distinct_for_duplicates(backend):
+    first = await backend.read()
+    second = await backend.read()
+    assert [c.handle for c in first.controls] == [c.handle for c in second.controls]
+    a, b = _find(first, "button", "Save", 0), _find(first, "button", "Save", 1)
+    assert a.handle != b.handle
+
+
+async def test_click_changes_the_page(backend):
+    snap = await backend.read()
+    result = await backend.act(_find(snap, "button", "Save", 1), "click", None)
+    assert result.ok, result.note
+    assert await backend.page.title() == "second"
+    assert (await backend.read()).window.endswith("|second")
+
+
+async def test_type_fills_and_select_picks(backend):
+    snap = await backend.read()
+    assert (await backend.act(_find(snap, "textbox", "Your name"), "type", "Ada")).ok
+    assert (await backend.act(_find(snap, "combobox", "Size"), "select", "Large")).ok
+    assert (await backend.act(_find(snap, "checkbox", "Agree"), "click", None)).ok
+    after = await backend.read()
+    assert _find(after, "textbox", "Your name").value == "Ada"
+    assert _find(after, "combobox", "Size").value == "Large"
+    assert "checked" in _find(after, "checkbox", "Agree").states
+    # a select by option value works too
+    assert (await backend.act(_find(after, "combobox", "Size"), "select", "lg")).ok
+
+
+async def test_aria_combobox_select_fails_with_a_note(backend):
+    snap = await backend.read()
+    result = await backend.act(_find(snap, "combobox", "Fancy"), "select", "x")
+    assert not result.ok and "native select" in result.note
+
+
+async def test_act_on_a_removed_element_fails(backend):
+    snap = await backend.read()
+    target = _find(snap, "link", "Go next")
+    await backend.page.evaluate("document.getElementById('lnk').remove()")
+    result = await backend.act(target, "click", None)
+    assert result.ok is False and "gone" in result.note
+
+
+async def test_truncates_at_the_cap_and_keeps_viewport_controls_first(backend):
+    buttons = "".join(f'<button>B{i}</button><br>' for i in range(MAX_CONTROLS + 20))
+    await backend.page.set_content(f"<title>big</title><body>{buttons}</body>")
+    snap = await backend.read()
+    assert len(snap.controls) == MAX_CONTROLS and snap.truncated
+    assert snap.controls[0].name == "B0"
+
+
+def test_executor_exposes_the_backend_only_when_structure_is_on(monkeypatch, tmp_path):
+    ex = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True, record_video=False)
+    monkeypatch.delenv("OPERON_STRUCTURE", raising=False)
+    assert backend_of(ex) is None
+    monkeypatch.setenv("OPERON_STRUCTURE", "on")
+    be = backend_of(ex)
+    assert isinstance(be, BrowserStructureBackend)
+    assert backend_of(ex) is be

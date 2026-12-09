@@ -111,24 +111,22 @@ merge, then step 7.
    `RUNNER_ADMIN_TOKEN` make a new token and revoke the old one; do not copy the old value).
 7. After the merge, delete the four repo secrets: while they exist, any job without the environment can read them.
 8. Check the gate at $0 with `gate-dryrun.yml` ("Approve gate check"). No model call, no machine start, no checkout.
-   Only Vickey adds the label and starts the real check; agents do not.
-   - Before the merge: create both test environments first, then add the label (if a job names an environment that
+   Only Vickey starts the check; agents do not.
+   - Before the merge: create both test environments first, then start the workflow (if a job names an environment that
      does not exist yet, GitHub creates it without protection). `dryrun-gate`: required reviewer Vickey, no branch
      rule, secret `DRYRUN_KEY` with any dummy value. `dryrun-main-only`: required reviewer Vickey, deployment
-     branches `main` only, secret `DRYRUN_KEY`. Then add the label `gate-dryrun` to the PR and Approve `direct`,
-     `by-name` and `not-passed`.
-   - `main-only` must be refused by its branch rule, so the PR run ends with a red `main-only` job by design. Read
-     the `report` job: it is green when everything held, and its summary names who approved, with a table of every job
-     and when it started and finished. If `main-only` asks for your Approve, the branch rule is missing: Reject it, and
-     the report will fail (expected); fix the environment, then remove the label and add it again to start a new run.
-     Do not use "Re-run" on the old run: its approvals history keeps the old Reject (and an old Approve), so it stays
-     red or can show a stale approval.
-   - The red `main-only` job leaves a red check on the PR's head, so only add the label to PR #391 (on any other PR
-     the red check blocks the merge gate until a new commit).
+     branches `main` only, secret `DRYRUN_KEY`. Then start "Approve gate check" by hand (`workflow_dispatch`, target
+     `test`) from a branch that is not `main`, and Approve `direct`, `by-name` and `not-passed`.
+   - `main-only` must be refused by its branch rule, so a run from a branch that is not `main` ends with a red
+     `main-only` job by design. Read the `report` job: it is green when everything held, and its summary names who
+     approved, with a table of every job and when it started and finished. If `main-only` asks for your Approve, the
+     branch rule is missing: Reject it, and the report will fail (expected); fix the environment, then start the
+     workflow again by hand. Do not use "Re-run" on the old run: its approvals history keeps the old Reject (and an
+     old Approve), so it stays red or can show a stale approval.
    - A red `not-passed` (a key arrived although it was not passed) means GitHub behaves differently from the KAN-282
      lesson in CLAUDE.md, not that the Approve gate failed; tell Claude.
-   - After the check, keep or delete the two test environments as you like. If you delete them and add the label
-     again, GitHub recreates them unprotected and the report goes red.
+   - After the check, keep or delete the two test environments as you like. If you delete them and start the workflow
+     again by hand, GitHub recreates them unprotected and the report goes red.
    - After the merge and step 7: start "Approve gate check" by hand with target `real`, from main, and Approve the
      waiting jobs. It runs the OSWorld workflow's `start-vm` job with `dry_run` true (it checks the keys, then stops
      before any sign-in or VM start) and `grounding.yml`'s separate `dry-run` job (it checks the key and stops), and checks that a job outside `paid-runs` has none of the three model keys and that the `RUNNER_ADMIN_TOKEN` repo
@@ -177,7 +175,6 @@ and its cells run one after another.
   ends; there is no lasting `operon-osworld` runner and no label for another workflow to ask for. If the job never starts, the runner stays
   registered, offline and unusable, until the next run's `start-vm` tries to remove it.
 - A self-hosted runner trusts the code it runs: never point a workflow that runs on pull requests at the VM.
-- Never approve a fork PR's workflow runs while the "Fork PR workflow check" is red (it lists changes under `.github/`).
 - Cost: about $0.20 an hour while a run is going (n2-standard-4 and its address); the 150 GB disk about $15 a
   month while the VM is stopped. A stopped VM bills nothing else.
 - The VM has no Google identity of its own and its firewall lets nothing in; it reaches out only (GitHub, Docker

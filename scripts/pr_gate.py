@@ -212,7 +212,6 @@ WORKFLOWS_FREE: tuple[str, ...] = (
     ".github/workflows/ci.yml",
     ".github/workflows/security.yml",
     ".github/workflows/red-test.yml",
-    ".github/workflows/fork-pr-guard.yml",
     ".github/workflows/dashboard-data.yml",
 )
 # KAN-319: a Markdown file under these folders cannot run; modified, added, removed or renamed (both names are checked),

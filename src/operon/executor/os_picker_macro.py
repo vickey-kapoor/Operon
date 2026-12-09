@@ -172,7 +172,7 @@ def run_os_picker_macro(
     except Exception as exc:
         return PickerMacroResult(
             outcome=PickerOutcome.UNAVAILABLE,
-            detail=f"pyautogui.write failed: {exc}",
+            detail=f"typing the path failed: {exc}",
         )
 
     time.sleep(0.2)

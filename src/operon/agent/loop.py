@@ -2450,15 +2450,16 @@ class AgentLoop:
                         f"Approval needed (ask mode): {_approval_text(leaf, leaves, matched_phrases)}{site}. "
                         "Approve to run it, or correct/stop."
                     )
+                # Per-control phrases are already in the approval text; don't repeat one overall.
+                overall = "" if matched_phrases else f" (matched '{trust.matched}')."
                 if trust.category:
                     return (
                         f"{trust.category.capitalize()}: approve {_approval_text(leaf, leaves, matched_phrases)}"
-                        f"{site}? "
-                        f"(matched '{trust.matched}'). Resume to approve, or correct/stop."
+                        f"{site}?{overall} Resume to approve, or correct/stop."
                     )
                 return (
-                    f"High-risk action needs approval: {_approval_text(leaf, leaves, matched_phrases)} "
-                    f"(matched '{trust.matched}'). Resume to approve, or correct/stop."
+                    f"High-risk action needs approval: {_approval_text(leaf, leaves, matched_phrases)}"
+                    f"{overall or '.'} Resume to approve, or correct/stop."
                 )
 
         elif leaves and self._secret_host_changed(run_id, leaves[0], current_url):

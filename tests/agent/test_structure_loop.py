@@ -612,9 +612,22 @@ async def test_every_control_of_a_call_is_named_in_the_approval_and_with_its_phr
     text = await _approve_text(loop, state)
     assert "Delete account" in text and "Place order now" in text
     assert "matched 'delete'" in text and "matched 'place order'" in text
+    assert text.count("matched 'delete'") == 1 and text.count("matched 'place order'") == 1
+    # Each phrase sits on its own control, and no overall note follows the last one.
+    assert 'Delete account" (matched \'delete\')' in text and 'Place order now" (matched \'place order\')' in text
+    assert "(matched 'place order'). Resume" in text and ") (matched" not in text
     await loop.resume_run("run-1")
     await loop.step_run(StepRequest(run_id="run-1"))
     assert [c.handle for c, _o, _v in backend.acts] == ["h-save", "h-del", "h-place"]
+
+
+async def test_a_single_flagged_control_shows_its_phrase_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = FakeStructureBackend([SAVE, DELETE])
+    act = _act({"id": "a2", "op": "click"})
+    loop, state, _ = _loop(monkeypatch, [_call("read_controls"), act, act], backend)
+    loop._trust_gate = TrustGate(enabled=True, confirm=("delete",))
+    text = await _approve_text(loop, state)
+    assert text.count("(matched 'delete')") == 1
 
 
 async def test_ask_mode_names_a_control_in_an_act_leaf_that_is_not_the_first_leaf(monkeypatch: pytest.MonkeyPatch) -> None:

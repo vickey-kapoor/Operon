@@ -209,9 +209,10 @@ flowchart LR
     P[Claude plans] --> C[Codex codes] --> T[Tests, lint, types] --> R[Real $0 run] --> V[Fresh verifier] --> G[PR gate merges]
 ```
 
-Also run `mypy` before a PR. Every code change follows the pipeline in
-[CLAUDE.md](CLAUDE.md#dev-workflow-opus-plans-haiku-scans-sonnet-codes-opus-verifies): Claude plans, Codex
-writes the code (driven by Claude), a fresh Claude verifier checks it, and a real $0 run of the change is linked in the PR.
+Also run `mypy` before a PR. Every code change follows the pipeline: Claude plans, Codex writes the
+code (driven by Claude), a fresh Claude verifier checks it, and a real $0 run of the change is linked in the PR.
+The step list in [CLAUDE.md](CLAUDE.md#dev-workflow-opus-plans-haiku-scans-sonnet-codes-opus-verifies) still names
+Sonnet helpers for the code step; the current rule is Codex.
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for conventions and how to report agent failures.
 
 ## License

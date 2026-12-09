@@ -301,9 +301,17 @@ class TrustGate:
             return False
         return self._host_blocked(current_url) is None
 
-    def page_blocked(self, current_url: str | None) -> str | None:
-        """The page's host when the gate is on and the browser sits outside the allowlist (KAN-270)."""
-        return self._page_blocked(current_url) if self.enabled else None
+    def typed_text_phrase(self, text: str) -> str | None:
+        """The deny phrase (else the confirm phrase) that typed ``text`` contains, or None. Only the
+        operator's keywords are judged, never risk categories (typing "send" is not sending), and
+        only the phrase is returned, never the text (KAN-270)."""
+        if not self.enabled:
+            return None
+        lowered = text.lower()
+        for keyword in (*self.deny, *self.confirm):
+            if keyword and keyword in lowered:
+                return keyword
+        return None
 
     def _page_blocked(self, current_url: str | None) -> str | None:
         """The page's host when the browser already sits outside the allowlist, e.g.
@@ -346,7 +354,9 @@ class TrustGate:
             return TrustResult(TrustVerdict.DENY, "domain not in allowlist", blocked_host)
         is_tool = getattr(getattr(action, "action_type", None), "value", None) == "tool"
         # A tool call (RFC 0002) doesn't act on the page, so the page's own host doesn't block it.
-        if getattr(action, "url", None) is None and not is_tool:
+        # A structure control (KAN-270) does act on the page, like a click.
+        acts_on_page = not is_tool or _is_structure_control(action)
+        if getattr(action, "url", None) is None and acts_on_page:
             blocked_page = self._page_blocked(current_url)
             if blocked_page is not None:
                 return TrustResult(TrustVerdict.DENY, "current page not in allowlist", blocked_page)
@@ -414,10 +424,20 @@ class TrustGate:
         args = getattr(action, "tool_args", None) or {}
         if args.get("op") not in ("click", "select"):
             return None
-        category, phrase = match_risk_category(str(args.get("name") or ""), self.categories)
-        if not category:
+        # A select is judged by the option it picks as well as by the control's label.
+        for label in (args.get("name"), args.get("option")):
+            category, phrase = match_risk_category(str(label or ""), self.categories)
+            if category:
+                break
+        else:
             return None
         return TrustResult(TrustVerdict.CONFIRM, f"matched {category} risk category", phrase, category)
+
+
+def _is_structure_control(action: object) -> bool:
+    from operon.agent.structure.runner import is_control_action
+
+    return is_control_action(action)
 
 
 # Actions that act on whatever is under the pointer or has focus: without a

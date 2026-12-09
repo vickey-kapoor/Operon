@@ -1,6 +1,7 @@
 """Agent loop orchestrator for the vision-driven automation workflow."""
 
 import asyncio
+import hashlib
 import inspect
 import json
 import logging
@@ -77,8 +78,8 @@ from operon.agent.policy.trust_gate import (
 from operon.agent.policy.verifier import VerifierService
 from operon.agent.resume_hint import RESUME_HINT_SOURCE, build_resume_hint
 from operon.agent.step_context import StepContext
-from operon.agent.structure import STRUCTURE_TOOL_NAMES
-from operon.agent.structure.runner import is_control_action
+from operon.agent.structure import ACT_ON_CONTROLS, STRUCTURE_TOOL_NAMES
+from operon.agent.structure.runner import ControlAction, is_control_action
 from operon.agent.task_note import build_task_note
 from operon.clients.gemini import GeminiClient
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
@@ -180,8 +181,40 @@ def _held_in_batch(action: AgentAction) -> str:
     return f" ({'; '.join(held)})" if held else ""
 
 
+def _control_summary(control: AgentAction) -> str:
+    """One structure control for a person to approve: op, id, role, label (and option); never a typed value."""
+    args = control.tool_args or {}
+    name = " ".join(str(args.get("name") or "").split())
+    label = f'{args.get("role", "control")} "{name[:80]}"' if name else str(args.get("role", "control"))
+    summary = f"{args.get('op')} {args.get('control')} {label}"
+    if args.get("option"):
+        summary += f' option "{str(args["option"])[:80]}"'
+    marker = (control.text or "").partition(" [typed text")[2]
+    return summary + (f" [typed text{marker}" if marker else "")
+
+
+def _approval_text(leaf: AgentAction, leaves: list[AgentAction]) -> str:
+    """What a person approves for ``leaf``: a plain description, but an ``act_on_controls`` call also
+    names each control it acts on (the controls follow their call in ``leaves``)."""
+    base = _describe_for_approval(leaf)
+    if leaf.action_type is not ActionType.TOOL or leaf.tool != ACT_ON_CONTROLS or is_control_action(leaf):
+        return base
+    controls: list[str] = []
+    seen = False
+    for item in leaves:
+        if item is leaf:
+            seen = True
+        elif seen and is_control_action(item):
+            controls.append(_control_summary(item))
+        elif seen:
+            break
+    return f"{base} on {'; '.join(controls)}" if controls else base
+
+
 def _describe_for_approval(action: AgentAction) -> str:
     """One line a person can approve: the action type, its target and what it types."""
+    if is_control_action(action):
+        return _control_summary(action)
     parts = [action.action_type.value]
     ctx = action.target_context
     name = getattr(getattr(ctx, "original_target", None), "primary_name", None) if ctx is not None else None
@@ -2382,24 +2415,24 @@ class AgentLoop:
                         else ""
                     )
                     return (
-                        f"Blocked by policy: {_describe_for_approval(leaf)} "
+                        f"Blocked by policy: {_approval_text(leaf, leaves)} "
                         f"({trust.reason}: '{trust.matched}').{secret_note} It will not run autonomously — "
                         "review and resume to override, or stop the run."
                     )
                 site = self._secret_site_suffix(leaf, current_url, action)
                 if resolve_permission_mode(permission_mode).value == "ask" and trust.reason.startswith("ask mode"):
                     return (
-                        f"Approval needed (ask mode): {_describe_for_approval(leaf)}{site}. "
+                        f"Approval needed (ask mode): {_approval_text(leaf, leaves)}{site}. "
                         "Approve to run it, or correct/stop."
                     )
                 if trust.category:
                     return (
-                        f"{trust.category.capitalize()}: approve {_describe_for_approval(leaf)}"
+                        f"{trust.category.capitalize()}: approve {_approval_text(leaf, leaves)}"
                         f"{site}? "
                         f"(matched '{trust.matched}'). Resume to approve, or correct/stop."
                     )
                 return (
-                    f"High-risk action needs approval: {_describe_for_approval(leaf)} "
+                    f"High-risk action needs approval: {_approval_text(leaf, leaves)} "
                     f"(matched '{trust.matched}'). Resume to approve, or correct/stop."
                 )
 
@@ -2471,6 +2504,12 @@ class AgentLoop:
             # JSON keeps child boundaries unambiguous whatever text the children carry.
             return "batch" + json.dumps([self._gate_fingerprint(child) for child in action.actions or []])
         fingerprint = f"{action.action_type.value}|{self._trust_gate.describe(action)}"
+        if action.action_type is ActionType.TOOL and action.tool in STRUCTURE_TOOL_NAMES and action.tool_args:
+            # Typed values and chosen options are what the gate judged, but the stored fingerprint holds only a
+            # digest of them: a re-decided call with other values is another call (KAN-270).
+            fingerprint += "|args:" + hashlib.sha256(
+                json.dumps(action.tool_args, sort_keys=True, default=str).encode()
+            ).hexdigest()
         if action.modifiers:
             # Held keys change what a click does (shift-click, ctrl-click): a separate approval.
             fingerprint += "|held:" + held_keys_label(action.modifiers)
@@ -2540,7 +2579,8 @@ class AgentLoop:
         judged: set[str] = set()
         for leaf in leaves:
             out.append(leaf)
-            for control in self.executor.structure_control_actions(leaf):
+            for control in self.executor.structure_control_actions(leaf, run_id):
+                control = self._with_typed_marker(control)
                 out.append(control)
                 judged.add(control.text or "")
         if judged:
@@ -2549,28 +2589,35 @@ class AgentLoop:
             self._structure_controls_judged.pop(run_id, None)
         return out
 
+    def _with_typed_marker(self, control: AgentAction) -> AgentAction:
+        """``control`` with the operator's deny or confirm phrase its typed text contains (if any) added
+        to its text, so the gates judge typed text like a plain TYPE. Only the matched phrase is added,
+        never the text (KAN-270). Both stages build the text this way, so the judged sets agree."""
+        value = control.typed_value if isinstance(control, ControlAction) else None
+        phrase = self._trust_gate.typed_text_phrase(value) if value else None
+        if phrase is None:
+            return control
+        return control.model_copy(update={"text": f'{control.text} [typed text matches "{phrase}"]'})
+
     async def _structure_control_blocked(
         self, run_id: str, control: AgentAction, permission_mode: str | None
     ) -> str | None:
         """Why one control of an ``act_on_controls`` call must not be acted on, or None. Runs after
         the screen was read again, so ``control`` carries the label as it is now. A control the
         gate stage already judged and a person approved runs; anything else the gates would pause
-        on stops the call, since there is no pause at this point (KAN-270)."""
+        on (in ask mode, anything at all) stops the call, since there is no pause at this point
+        (KAN-270)."""
+        control = self._with_typed_marker(control)
+        current_url = await self._current_url_for_trust_gate(run_id) if self._trust_gate.enabled else None
+        # Last, with nothing awaited after it: a stop during the URL read above still wins (KAN-207).
         if await self._run_cancelled(run_id):
             return "the run was stopped"
-        if not self._trust_gate.enabled:
-            return None
-        current_url = await self._current_url_for_trust_gate(run_id)
-        page = self._trust_gate.page_blocked(current_url)
-        if page is not None:
-            return f"blocked by policy (current page not in allowlist: '{page}')"
         result = apply_permission_mode(self._trust_gate.evaluate(control, current_url=current_url), control, permission_mode)
-        if result.verdict is TrustVerdict.ALLOW or result.reason.startswith("ask mode"):
-            # Ask mode: the whole call was approved before it ran.
+        if result.verdict is TrustVerdict.ALLOW:
             return None
-        # A deny or confirm match paused the gate stage for a person; once they approved, the control
-        # they saw runs (as an approved deny override does on the normal path). A control whose label
-        # changed after approval is not in the judged set and stays blocked.
+        # A deny or confirm match (in ask mode, every action) paused the gate stage for a person; once they
+        # approved, the control they saw runs (as an approved deny override does on the normal path). A
+        # control whose text changed after approval is not in the judged set and stays blocked.
         if self._trust_approved.get(run_id) and (control.text or "") in self._structure_controls_judged.get(run_id, set()):
             return None
         if result.verdict is TrustVerdict.DENY:

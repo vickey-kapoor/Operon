@@ -14,7 +14,13 @@ OPS = ("click", "type", "select")
 
 @dataclass(frozen=True)
 class RawControl:
-    """One control as a backend reports it from ``read()``."""
+    """One control as a backend reports it from ``read()``.
+
+    A backend must not return the content of a password or other protected field in ``value``
+    (leave it ``None``) and should mark such a field with the ``"password"`` or ``"protected"``
+    state or a role containing "password"; Operon also hides the value of any control so marked,
+    but it cannot know a protected field the backend did not mark.
+    """
 
     handle: str  # opaque, STABLE across reads for the same control (role+name+tree path, backend's choice)
     role: str  # "button", "textbox", "link", "checkbox", "combobox", "menuitem", ...
@@ -39,6 +45,10 @@ class ActResult:
 
 
 class StructureBackend(Protocol):
+    """Each call is bounded by Operon (``READ_TIMEOUT_S`` and ``ACT_TIMEOUT_S`` in ``runner.py``)
+    and cancelled when it runs out. A backend must not rely on that cancellation for cleanup:
+    the call may stop at any await, and an ``act`` that timed out may or may not have happened."""
+
     async def read(self) -> StructureSnapshot: ...
 
     async def act(self, control: RawControl, op: str, value: str | None) -> ActResult:

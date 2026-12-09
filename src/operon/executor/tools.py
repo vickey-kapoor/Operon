@@ -86,18 +86,21 @@ class ToolExecutor:
             return await self._run_batch(action)
         return await self.inner.execute(action)
 
-    def structure_control_actions(self, action: AgentAction) -> list[AgentAction]:
+    def structure_control_actions(self, action: AgentAction, run_id: str) -> list[AgentAction]:
         """The controls an ``act_on_controls`` call names, as one synthetic action each, from the
-        model's last view (nothing is read). The loop's gates judge these before the call runs."""
+        model's last view for ``run_id`` (nothing is read). The loop's gates judge these before the
+        call runs. The run is passed in, not read from the shared ``_run_id`` (KAN-266)."""
         runner = self.__dict__["structure_runner"]
         if runner is None or action.action_type is not ActionType.TOOL or action.tool != structure.ACT_ON_CONTROLS:
             return []
-        return [control_action(ref) for ref in runner.referenced(self.__dict__["_run_id"], action.tool_args)]
+        return [control_action(ref) for ref in runner.referenced(run_id, action.tool_args)]
 
     async def _control_gate(self, ref: ControlRef) -> str | None:
         """Ask the loop's check about one control just before it is acted on."""
         check = self.__dict__["_child_check"]
-        return None if check is None else await check(control_action(ref))
+        if check is None:
+            return "no gate available to check this control"  # fail closed: no check, no action
+        return await check(control_action(ref))
 
     async def _run_tool(self, action: AgentAction) -> ExecutedAction:
         runner = self.__dict__["structure_runner"]

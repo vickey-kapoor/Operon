@@ -169,7 +169,6 @@ These are load-bearing — violating them silently breaks the agent.
 
 ## Lessons
 
-- pyautogui types "<" as ">" on X11 layouts with a less/greater key -> type "<" with a remapped keycode (KAN-326).
 
 Mistakes caught in review, by Codex, or by a failed run, one line each. A PR that fixes such a mistake adds
 its lesson here, or, if code can check it, a guard in `tests/test_invariants.py`. Lines marked [guarded: ...] name that
@@ -248,6 +247,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - Raw browser chords bypassed the shared splitter, and the Playwright alias test silently passed without a driver layout -> use `hotkey_keys` for browser chords while retaining Playwright spellings, and fail the test if the installed keyboard layout cannot be read (KAN-324, #443) [guarded: `tests/executor/test_browser_native_audit_fixes.py::test_key_reaches_playwright_normalized`, `pytest.fail` in `test_punctuation_alias_is_a_playwright_key`].
 - Single spaced browser/Claude names and literal whitespace keys reached Playwright unchanged -> compact known names as for chords, map tab/newline/carriage return to Tab/Enter, and refuse browser function keys above F12 before pressing (KAN-324, #443) [guarded: `test_single_key_normalizes_known_names_only`, `test_key_names_map_to_playwright`, `test_key_accepts_lone_whitespace`, `test_unsupported_browser_function_key_refused_before_press`].
 - OSWorld drag pressed and released with no pauses and `\r\n` typed two Enters -> match the Windows drag sequence and fold `\r\n` to `\n` before typing (KAN-327, #447).
+- pyautogui typed "<" as ">" on X11 layouts with a less/greater key (it presses Shift plus that key) -> type "<" with a remapped keycode on both Linux executors, as for accents (KAN-326, #453) [guarded: `tests/executor/test_linux_desktop.py::test_less_than_is_typed_with_xtest`, `tests/environments/test_osworld.py::test_less_than_uses_xtest_in_ascii_text`] [drift check: `tests/desktop_e2e/test_input_regressions.py::test_less_than_arrives_intact_on_linux_desktop`].
 
 ## Dev workflow (Claude plans, Haiku scans, Codex codes, Opus verifies)
 

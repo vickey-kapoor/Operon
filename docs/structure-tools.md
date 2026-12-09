@@ -47,8 +47,24 @@ Every structure action passes the gates a click does.
 
 Each call is saved like other tool calls (`tool_outputs` in `run.jsonl`).
 
-## Not done yet (KAN-273)
+## The OSWorld VM (KAN-273)
 
-A machine reached through the guest agent has no structure backend, and its `ToolExecutor` does not enable
-the structure tools, so they are not available there. A backend for it needs its own per-control gate
-because the host's check cannot run inside the guest.
+On an OSWorld VM the backend (`environments/osworld_structure.py`) reads the VM server's `GET /accessibility`
+(the pyatspi tree as XML) and keeps the controls that are showing, have a size and are on screen. Buttons,
+fields, links, checkboxes, combo boxes, menu items and tabs always count; labels and headings count when they
+have text. The list is cut at 400 controls. The handle is the role, the name and the control's place in the tree,
+and the window fingerprint is the names of the visible app windows, so a new dialog makes the ids stale.
+The tree is parsed with the standard library after refusing DOCTYPE and ENTITY text and anything over 8 MB.
+A VM without `/accessibility`, or one that errors or times out (20 s), gives a failed `read_controls` that says so.
+
+`act_on_controls` does not send input itself. `click` and `select` become a click on the control's centre, and
+`type` becomes one TYPE at the centre (focus and type together), both through the OSWorld executor, so the visual
+servo, the key checks and the secret rules still apply; a click on a blank spot is refused as usual. `select`
+only clicks: it does not pick an option by name. The per-control trust gate runs on the host, as it does for
+every other environment, because the OSWorld executor stays on the host. Coordinates are the VM's screen
+pixels, which are the screenshot's pixels.
+
+## Not done yet
+
+The Windows sandbox and the Linux container (guest agent machines) still have no structure backend; the host's
+per-control check cannot run inside the guest.

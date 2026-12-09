@@ -1,0 +1,200 @@
+"""Structure backend for an OSWorld VM (KAN-273 part B): ``read_controls`` / ``act_on_controls`` there.
+
+``read()`` asks the VM server's ``GET /accessibility`` (OSWorld's pyatspi tree as ``{"AT": "<xml>"}``) and
+keeps the visible, showing controls that can be used or carry a label. Bounds are screen pixels, the same
+pixels as the VM's screenshot and the model's click coordinates. This reads the accessibility tree, so it
+exists only behind ``OPERON_STRUCTURE`` (default off), like the other opt-in perception data.
+
+``act()`` never sends input itself: it builds a plain CLICK or TYPE action and runs it through
+``OSWorldExecutor.execute`` so the visual servo, the key checks and the secret-type rules still apply.
+"""
+
+from __future__ import annotations
+
+import io
+import re
+import xml.etree.ElementTree as ET  # noqa: S405 - input is checked for DOCTYPE/ENTITY and size first
+from typing import TYPE_CHECKING
+
+import httpx
+from PIL import Image
+
+from operon.agent.structure.backend import ActResult, RawControl, StructureSnapshot
+from operon.models.policy import ActionType, AgentAction
+
+if TYPE_CHECKING:
+    from operon.environments.osworld import OSWorldExecutor
+
+MAX_CONTROLS = 400
+MAX_XML_BYTES = 8_000_000
+# The tree walk on the VM can take seconds; this is its own bound, apart from the 120 s action limit (KAN-266).
+READ_TIMEOUT = httpx.Timeout(20.0, connect=5.0)
+_NAME_LIMIT = 200
+_VALUE_LIMIT = 200
+
+_INTERACTIVE = {
+    "push-button": "button", "toggle-button": "button", "button": "button",
+    "entry": "textbox", "password-text": "textbox", "spin-button": "textbox", "text-box": "textbox",
+    "check-box": "checkbox", "check-menu-item": "checkbox",
+    "radio-button": "radio", "radio-menu-item": "radio",
+    "link": "link", "combo-box": "combobox",
+    "menu-item": "menuitem", "menu": "menuitem", "page-tab": "tab", "slider": "slider",
+    "list-item": "listitem", "tree-item": "listitem",
+}
+_STATIC = {"label": "label", "heading": "heading", "table-cell": "cell", "cell": "cell", "table-column-header": "header"}
+_WINDOWS = {"frame", "dialog", "window", "alert", "file-chooser"}
+_DOCTYPE = re.compile(rb"<!\s*(DOCTYPE|ENTITY)", re.IGNORECASE)
+_PAIR = re.compile(r"-?\d+")
+
+
+class StructureUnavailable(RuntimeError):
+    """The VM cannot give a control list; the message goes back to the model as the tool's failure."""
+
+
+def _local(name: str) -> str:
+    return name.rsplit("}", 1)[-1]
+
+
+def _pair(text: str | None) -> tuple[int, int] | None:
+    found = _PAIR.findall(text or "")
+    return (int(found[0]), int(found[1])) if len(found) >= 2 else None
+
+
+def _clip(text: str | None, limit: int) -> str:
+    return " ".join((text or "").split())[:limit]
+
+
+def parse_tree(xml: str, *, screen: tuple[int, int] | None = None) -> StructureSnapshot:
+    """The controls in an AT-SPI tree as ``StructureSnapshot``. ``screen`` (width, height) drops controls
+    whose centre is off the screen; without it only zero-size and negative-corner controls are dropped."""
+    raw = xml.encode("utf-8")
+    if len(raw) > MAX_XML_BYTES:
+        raise StructureUnavailable(f"the accessibility tree is too large ({len(raw)} bytes)")
+    if _DOCTYPE.search(raw):
+        raise StructureUnavailable("the accessibility tree holds a DOCTYPE or ENTITY, so it was not parsed")
+    try:
+        root = ET.fromstring(raw)  # noqa: S314 - DOCTYPE/ENTITY refused above, size capped
+    except ET.ParseError as exc:
+        raise StructureUnavailable(f"the accessibility tree is not valid XML: {exc}") from None
+
+    interactive: list[RawControl] = []
+    static: list[RawControl] = []
+    windows: set[str] = set()
+
+    def visit(node: ET.Element, path: str, app: str, depth: int) -> None:
+        counts: dict[str, int] = {}
+        for child in node:
+            tag = _local(child.tag)
+            index = counts.get(tag, 0)
+            counts[tag] = index + 1
+            attrs = {_local(k): v for k, v in child.attrib.items()}
+            if attrs.get("showing") == "false" or attrs.get("visible") == "false":
+                continue  # nothing below a hidden node is on screen
+            child_path = f"{path}/{tag}[{index}]"
+            child_app = app
+            name = _clip(attrs.get("name"), _NAME_LIMIT)
+            if depth == 0 and tag == "application":
+                child_app = name
+            if tag in _WINDOWS:
+                windows.add(f"{app}:{name}")
+            control = _control(child, tag, attrs, name, child_path, screen)
+            if control is not None:
+                (interactive if tag in _INTERACTIVE else static).append(control)
+            visit(child, child_path, child_app, depth + 1)
+
+    visit(root, _local(root.tag), "", 0)
+    controls = interactive[:MAX_CONTROLS]
+    controls += static[: MAX_CONTROLS - len(controls)]
+    truncated = len(interactive) + len(static) > len(controls)
+    return StructureSnapshot("|".join(sorted(windows)), tuple(controls), truncated)
+
+
+def _control(node: ET.Element, tag: str, attrs: dict[str, str], name: str, path: str,
+             screen: tuple[int, int] | None) -> RawControl | None:
+    role = _INTERACTIVE.get(tag) or _STATIC.get(tag)
+    if role is None:
+        return None
+    text = _clip(node.text, _VALUE_LIMIT)
+    if not name and tag in _STATIC:
+        name = _clip(text, _NAME_LIMIT)
+    if tag in _STATIC and not name:
+        return None  # a static item counts only when it carries a label
+    at, size = _pair(attrs.get("screencoord")), _pair(attrs.get("size"))
+    if at is None or size is None or size[0] <= 0 or size[1] <= 0:
+        return None
+    x, y = at
+    w, h = size
+    if x + w <= 0 or y + h <= 0:
+        return None
+    if screen is not None and not (0 <= x + w // 2 < screen[0] and 0 <= y + h // 2 < screen[1]):
+        return None
+    states = []
+    if attrs.get("focused") == "true":
+        states.append("focused")
+    if attrs.get("checked") == "true":
+        states.append("checked")
+    if attrs.get("selected") == "true":
+        states.append("selected")
+    if attrs.get("expanded") == "true":
+        states.append("expanded")
+    if attrs.get("enabled") == "false" or attrs.get("sensitive") == "false":
+        states.append("disabled")
+    value = None
+    if tag in _INTERACTIVE and tag != "password-text":  # a password's content is never read out
+        value = _clip(attrs.get("value") or (text if role in ("textbox", "combobox") else ""), _VALUE_LIMIT) or None
+    return RawControl(handle=f"{role}|{name[:60]}|{path}", role=role, name=name, value=value,
+                      states=tuple(states), bounds=(x, y, w, h))
+
+
+class OSWorldStructureBackend:
+    """``StructureBackend`` over an ``OSWorldExecutor``'s HTTP client."""
+
+    def __init__(self, executor: OSWorldExecutor) -> None:
+        self._executor = executor
+
+    def _screen_size(self) -> tuple[int, int] | None:
+        png = getattr(self._executor, "_seen_png", None)
+        if not png:
+            return None
+        try:
+            with Image.open(io.BytesIO(png)) as image:
+                return image.size
+        except Exception:  # noqa: BLE001 - only narrows the filter
+            return None
+
+    async def read(self) -> StructureSnapshot:
+        try:
+            response = await self._executor._http().get("/accessibility", timeout=READ_TIMEOUT)
+        except httpx.HTTPError as exc:
+            raise StructureUnavailable(f"the OSWorld VM gave no accessibility tree ({type(exc).__name__}: {exc})") from None
+        if response.status_code in (404, 405, 501):
+            raise StructureUnavailable("the OSWorld VM has no /accessibility endpoint; use the screenshot")
+        if response.status_code != 200:
+            raise StructureUnavailable(f"the OSWorld VM's /accessibility answered {response.status_code}")
+        try:
+            body = response.json()
+        except ValueError:
+            raise StructureUnavailable("the OSWorld VM's /accessibility answer was not JSON") from None
+        tree = body.get("AT") if isinstance(body, dict) else None
+        if not isinstance(tree, str):
+            raise StructureUnavailable("the OSWorld VM's /accessibility answer had no tree")
+        if not tree.strip():
+            return StructureSnapshot("", ())
+        return parse_tree(tree, screen=self._screen_size())
+
+    async def act(self, control: RawControl, op: str, value: str | None) -> ActResult:
+        if control.bounds is None:
+            return ActResult(False, "the control has no position on screen")
+        bx, by, bw, bh = control.bounds
+        x, y = bx + bw // 2, by + bh // 2
+        if op == "type":
+            # One atomic TYPE (focus and type together), like the model's own type action.
+            action = AgentAction(action_type=ActionType.TYPE, x=x, y=y, text=value or "")
+        else:  # click and select: press the control's centre; the visual servo runs inside execute()
+            action = AgentAction(action_type=ActionType.CLICK, x=x, y=y)
+        result = await self._executor.execute(action)
+        if not result.success:
+            return ActResult(False, result.detail)
+        if op == "select":
+            return ActResult(True, "clicked it; the option is not chosen by name, check the screenshot")
+        return ActResult(True, f"{op} at ({x}, {y})")

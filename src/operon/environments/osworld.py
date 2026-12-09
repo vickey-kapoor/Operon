@@ -31,6 +31,7 @@ from operon.agent.perception.settle import (
     frame_signature,
     settle_after_action,
 )
+from operon.agent.structure import structure_enabled
 from operon.agent.tools import enabled_tools
 from operon.core.held_keys import (
     held_key_pyautogui,
@@ -355,12 +356,18 @@ class OSWorldProvider(EnvironmentProvider):
     def build_executor(self):
         executor = OSWorldExecutor(self.url)
         tools = enabled_tools()
-        if not tools:
+        structure = structure_enabled()
+        if not tools and not structure:
             return executor
-        from operon.environments.osworld_tools import OSWorldToolRunner
         from operon.executor.tools import ToolExecutor
 
-        return ToolExecutor(executor, tools, runner=OSWorldToolRunner(tools, executor._shell))
+        runner = None
+        if tools:
+            from operon.environments.osworld_tools import OSWorldToolRunner
+
+            runner = OSWorldToolRunner(tools, executor._shell)
+        # Structure tools alone (tools off) still need the wrapper; its default runner refuses file/shell calls.
+        return ToolExecutor(executor, tools, structure_tools=structure, runner=runner)
 
 
 class _StoppedBeforeLaunch(Exception):
@@ -392,6 +399,7 @@ class OSWorldExecutor:
         self.batch_child_check = None
         # The screenshot the model last saw (KAN-293): the servo compares the target square with it.
         self._seen_png: bytes | None = None
+        self._structure_backend: Any = None
         self._post_action_wait_s = (get_settings().osworld_post_action_wait_s
                                     if post_action_wait_s is None else max(0.0, post_action_wait_s))
 
@@ -400,6 +408,18 @@ class OSWorldExecutor:
             self._client = httpx.AsyncClient(base_url=self.base_url, timeout=_TIMEOUT,
                                              transport=self._transport, trust_env=False)
         return self._client
+
+    @property
+    def structure_backend(self) -> Any:
+        """The control reader/actor for read_controls / act_on_controls (KAN-273), or None when
+        ``OPERON_STRUCTURE`` is off. Made on first use."""
+        if not structure_enabled():
+            return None
+        if self._structure_backend is None:
+            from operon.environments.osworld_structure import OSWorldStructureBackend
+
+            self._structure_backend = OSWorldStructureBackend(self)
+        return self._structure_backend
 
     async def _shell(self, argv: list[str]) -> dict[str, Any]:
         response = await self._http().post("/execute", json={"command": argv, "shell": False})

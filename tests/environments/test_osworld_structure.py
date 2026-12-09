@@ -1,0 +1,224 @@
+"""KAN-273 part B: read_controls / act_on_controls on an OSWorld VM. A fake VM, no network, no model."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+
+import httpx
+import pytest
+from PIL import Image
+
+from operon.agent.structure.backend import RawControl
+from operon.environments.osworld import OSWorldExecutor, OSWorldProvider
+from operon.environments.osworld_structure import (
+    OSWorldStructureBackend,
+    StructureUnavailable,
+    parse_tree,
+)
+from operon.executor.tools import ToolExecutor
+from operon.models.policy import ActionType, AgentAction
+
+ST = "uri:deskat:state.at-spi.gnome.org"
+CO = "uri:deskat:component.at-spi.gnome.org"
+VA = "uri:deskat:value.at-spi.gnome.org"
+
+
+def node(tag, name="", at=(10, 10), size=(100, 40), text="", children="", **states):
+    attrs = "".join(f' st:{k}="{v}"' for k, v in states.items())
+    return (f'<{tag} name="{name}"{attrs} cp:screencoord="({at[0]}, {at[1]})" cp:size="({size[0]}, {size[1]})">'
+            f"{text}{children}</{tag}>")
+
+
+def tree(*inner):
+    return (f'<desktop-frame xmlns:st="{ST}" xmlns:cp="{CO}" xmlns:va="{VA}">'
+            f'<application name="gedit">{"".join(inner)}</application></desktop-frame>')
+
+
+SAMPLE = tree(node("frame", "Doc", at=(0, 0), size=(800, 600), showing="true", children=(
+    node("push-button", "Save", at=(20, 10), size=(60, 30), enabled="true", focused="true", showing="true")
+    + node("entry", "", at=(20, 60), size=(300, 30), text="hello", showing="true")
+    + node("check-box", "Wrap", at=(20, 100), size=(80, 20), checked="true", showing="true")
+    + node("push-button", "Hidden", at=(20, 140), size=(60, 30), showing="false")
+    + node("push-button", "Flat", at=(20, 140), size=(0, 0), showing="true")
+    + node("push-button", "Gone", at=(-500, -500), size=(60, 30), showing="true")
+    + node("push-button", "Nope", at=(30, 200), size=(60, 30), enabled="false", showing="true")
+    + node("label", "", at=(20, 300), size=(100, 20), text="Status line", showing="true")
+    + node("label", "", at=(20, 330), size=(100, 20), showing="true")
+    + node("password-text", "Pw", at=(20, 360), size=(100, 20), text="hunter2", showing="true")))
+)
+
+
+def png(w=800, h=600, color=(255, 255, 255)):
+    buf = io.BytesIO()
+    Image.new("RGB", (w, h), color).save(buf, "PNG")
+    return buf.getvalue()
+
+
+class FakeVM:
+    def __init__(self, a11y=None, status=200, shot=None):
+        self.a11y, self.status, self.shot = a11y, status, shot if shot is not None else png()
+        self.commands: list[str] = []
+
+    async def handler(self, request):
+        if request.url.path == "/accessibility":
+            if self.status != 200:
+                return httpx.Response(self.status)
+            return httpx.Response(200, json={"AT": self.a11y})
+        if request.url.path == "/screenshot":
+            return httpx.Response(200, content=self.shot)
+        body = json.loads(request.content)
+        self.commands.append(body["command"][-1])
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+
+@pytest.fixture
+def structure_on(monkeypatch):
+    monkeypatch.setenv("OPERON_STRUCTURE", "on")
+
+
+def make(tmp_path, vm):
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(vm.handler),
+                               post_action_wait_s=0)
+    return executor, ToolExecutor(executor, (), structure_tools=True)
+
+
+def call(executor, name, args):
+    action = AgentAction(action_type=ActionType.TOOL, tool=name, tool_args=args)
+    return asyncio.run(executor.execute(action))
+
+
+def test_sample_tree_parses_to_expected_controls():
+    snap = parse_tree(SAMPLE)
+    by_name = {c.name or c.role: c for c in snap.controls}
+    assert snap.window == "gedit:Doc" and not snap.truncated
+    save = by_name["Save"]
+    assert (save.role, save.bounds, save.states) == ("button", (20, 10, 60, 30), ("focused",))
+    assert save.handle == "button|Save|desktop-frame/application[0]/frame[0]/push-button[0]"
+    assert by_name["textbox"].value == "hello"
+    assert by_name["Wrap"].role == "checkbox" and by_name["Wrap"].states == ("checked",)
+    assert by_name["Nope"].states == ("disabled",)
+    assert by_name["Status line"].role == "label"
+    assert by_name["Pw"].value is None  # a password's content is never read out
+    for dropped in ("Hidden", "Flat", "Gone"):
+        assert dropped not in by_name
+    assert sum(c.role == "label" for c in snap.controls) == 1  # the unlabelled label is skipped
+    assert [c.role for c in snap.controls][-1] == "label"  # interactive first, labelled after
+    assert len({c.handle for c in snap.controls}) == len(snap.controls)
+
+
+def test_screen_size_drops_offscreen_and_cap_sets_truncated():
+    wide = tree(*(node("push-button", f"b{i}", at=(i, 0), size=(5, 5), showing="true") for i in range(450)))
+    snap = parse_tree(wide)
+    assert len(snap.controls) == 400 and snap.truncated
+    assert [c.name for c in parse_tree(wide, screen=(100, 100)).controls][-1] == "b97"
+
+
+@pytest.mark.parametrize("bad", ['<!DOCTYPE x [<!ENTITY a "b">]><r/>', "<r><!ENTITY a 'b'></r>", "<r", "x" * 8_000_001])
+def test_unsafe_or_broken_xml_is_refused(bad):
+    with pytest.raises(StructureUnavailable):
+        parse_tree(bad)
+
+
+def test_read_controls_lines_through_tool_executor(structure_on, tmp_path):
+    vm = FakeVM(SAMPLE)
+    _, wrapped = make(tmp_path, vm)
+    result = call(wrapped, "read_controls", {})
+    assert result.success
+    out = result.tool_outputs[0].output
+    assert 'a1 button "Save" [focused] (20,10,60,30)' in out.splitlines()
+    assert 'a2 textbox value="hello" (20,60,300,30)' in out.splitlines()
+
+
+def test_act_click_and_type_send_pyautogui_commands(structure_on, tmp_path):
+    vm = FakeVM(SAMPLE, shot=png(color=(255, 255, 255)))
+    # A busy screen under the click targets, so the servo passes.
+    img = Image.effect_noise((800, 600), 80).convert("RGB")
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    vm.shot = buf.getvalue()
+    _, wrapped = make(tmp_path, vm)
+    call(wrapped, "read_controls", {})
+    result = call(wrapped, "act_on_controls", {"actions": [
+        {"id": "a1", "op": "click"}, {"id": "a2", "op": "type", "value": "abc"}]})
+    assert result.success, result.detail
+    assert "pyautogui.click(50, 25)" in vm.commands[0]
+    assert "pyautogui.click(170, 75)" in vm.commands[1] and "pyautogui.write('abc'" in vm.commands[1]
+
+
+def test_blank_target_is_still_refused_by_the_servo(structure_on, tmp_path):
+    vm = FakeVM(SAMPLE, shot=png())  # uniform screen
+    executor, wrapped = make(tmp_path, vm)
+    call(wrapped, "read_controls", {})
+    executor._seen_png = png(color=(0, 0, 0))  # the model saw something else there
+    result = call(wrapped, "act_on_controls", {"actions": [{"id": "a1", "op": "click"}]})
+    assert not result.success and "visual servo" in result.tool_outputs[0].output
+    assert vm.commands == []
+
+
+@pytest.mark.parametrize("status", [404, 501])
+def test_missing_endpoint_is_a_clean_failed_tool_output(structure_on, tmp_path, status):
+    _, wrapped = make(tmp_path, FakeVM(status=status))
+    result = call(wrapped, "read_controls", {})
+    assert not result.success
+    assert "no /accessibility endpoint" in result.tool_outputs[0].output
+
+
+def test_timeout_is_a_clean_failed_tool_output(structure_on, tmp_path):
+    async def slow(request):
+        raise httpx.ReadTimeout("slow", request=request)
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(slow))
+    result = call(ToolExecutor(executor, (), structure_tools=True), "read_controls", {})
+    assert not result.success and "no accessibility tree" in result.tool_outputs[0].output
+
+
+def test_read_uses_its_own_short_timeout(structure_on, tmp_path):
+    seen = {}
+
+    async def handler(request):
+        seen["timeout"] = request.extensions["timeout"]
+        return httpx.Response(200, json={"AT": ""})
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler))
+    snap = asyncio.run(OSWorldStructureBackend(executor).read())
+    assert snap.controls == () and seen["timeout"]["read"] == 20.0
+
+
+def test_structure_backend_only_when_enabled(monkeypatch, tmp_path):
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path)
+    monkeypatch.delenv("OPERON_STRUCTURE", raising=False)
+    assert executor.structure_backend is None
+    monkeypatch.setenv("OPERON_STRUCTURE", "on")
+    assert isinstance(executor.structure_backend, OSWorldStructureBackend)
+    assert executor.structure_backend is executor.structure_backend
+
+
+def test_build_executor_wraps_for_structure_alone(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPERON_DESKTOP_ARTIFACTS_ROOT", str(tmp_path))
+    monkeypatch.setenv("OPERON_TOOLS", "off")
+    monkeypatch.setenv("OPERON_STRUCTURE", "on")
+    executor = OSWorldProvider(url="http://vm:5000").build_executor()
+    assert isinstance(executor, ToolExecutor) and executor.structure_runner is not None
+    assert executor.structure_backend is not None
+    off = call(executor, "read_file", {"path": "x"})
+    assert not off.success and "not turned on" in off.tool_outputs[0].output
+    monkeypatch.setenv("OPERON_STRUCTURE", "off")
+    assert isinstance(OSWorldProvider(url="http://vm:5000").build_executor(), OSWorldExecutor)
+
+
+def test_build_executor_tools_and_structure_both(monkeypatch, tmp_path):
+    from operon.environments.osworld_tools import OSWorldToolRunner
+
+    monkeypatch.setenv("OPERON_DESKTOP_ARTIFACTS_ROOT", str(tmp_path))
+    monkeypatch.setenv("OPERON_TOOLS", "on")
+    monkeypatch.setenv("OPERON_STRUCTURE", "on")
+    executor = OSWorldProvider(url="http://vm:5000").build_executor()
+    assert isinstance(executor.runner, OSWorldToolRunner) and executor.structure_runner is not None
+
+
+def test_act_without_bounds_fails(structure_on, tmp_path):
+    executor, _ = make(tmp_path, FakeVM())
+    result = asyncio.run(OSWorldStructureBackend(executor).act(RawControl("h", "button", "x"), "click", None))
+    assert not result.ok

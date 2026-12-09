@@ -139,6 +139,9 @@ runs `read_file`, `list_dir`, `write_file` and `run_shell` on the VM through its
 (a shell command is capped at 60 s there); `http_get` is fetched from the host with the same address guard.
 The file guard still judges paths on the host's rules, so a relative path is checked against the host's home.
 
+With `OPERON_STRUCTURE=on` the same wrapper also gives the model `read_controls` and `act_on_controls` on the
+VM (`environments/osworld_structure.py`, see `docs/structure-tools.md`), even when `OPERON_TOOLS` is off.
+
 ## Writing a provider
 
 Subclass `EnvironmentProvider`, set `name` and `summary` (and `runs_on_host = False` for a machine reached through the guest agent), implement `platform()`

@@ -118,3 +118,11 @@ def test_an_action_the_fresh_look_skipped_is_not_counted():
     for action in (_wait(), batch):
         skipped = _executed(action, failure_category=FailureCategory.STALE_TARGET_BEFORE_ACTION)
         assert count_channels(skipped) == {}
+
+
+def test_a_batch_that_stopped_after_a_child_ran_counts_that_child():
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[_wait(), _wait(), _wait()])
+    stopped = ExecutedAction(action=batch, success=True, detail="dialog", batch_failed_index=0)
+    assert count_channels(stopped) == {OTHER: 1}
+    failed = ExecutedAction(action=batch, success=False, detail="blocked", batch_failed_index=1)
+    assert count_channels(failed) == {OTHER: 1}

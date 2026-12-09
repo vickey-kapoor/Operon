@@ -52,9 +52,10 @@ def count_channels(executed: ExecutedAction) -> dict[str, int]:
 
     A batch counts the leaves of the children before its failed one. A tool call counts when it
     was attempted, which ``tool_outputs`` records (so a tool that failed counts, one the batch
-    never reached does not). The child a batch stopped on is not counted, unless it was a tool
-    call that ran: the executors set ``batch_failed_index`` for a child that failed and for one
-    that was blocked before running, and only the tool outputs tell them apart.
+    never reached does not). The child a failed batch stopped on is not counted, unless it was a
+    tool call that ran: the executors set ``batch_failed_index`` for a child that failed and for
+    one that was blocked before running, and only the tool outputs tell them apart. A batch
+    that stopped with success (a dialog opened) did run that child, so it is counted.
     """
     if executed.failure_category is FailureCategory.STALE_TARGET_BEFORE_ACTION:
         return {}  # the fresh look skipped the action before it ran: nothing was done
@@ -63,7 +64,10 @@ def count_channels(executed: ExecutedAction) -> dict[str, int]:
         return {classify_action(action): 1}
     children = action.actions or []
     if executed.batch_failed_index is not None:
-        children = children[: executed.batch_failed_index]
+        # A successful result with an index means the batch stopped after that child ran (a
+        # dialog opened); a failed one may have been blocked before it ran, so it is left out.
+        stop = executed.batch_failed_index + (1 if executed.success else 0)
+        children = children[:stop]
     counts: dict[str, int] = {}
     for child in children:
         for leaf in _leaves(child):

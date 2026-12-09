@@ -2457,6 +2457,12 @@ _PAID_WORDS = (
 )
 
 
+def test_fork_pr_guard_is_not_a_free_workflow() -> None:
+    path = ".github/workflows/fork-pr-guard.yml"
+    assert path not in gate.WORKFLOWS_FREE
+    assert not (ROOT / path).is_file()
+
+
 def test_drift_every_free_workflow_exists_and_is_not_a_paid_one() -> None:
     for path in gate.WORKFLOWS_FREE:
         assert (ROOT / path).is_file(), path
@@ -2488,7 +2494,6 @@ _FREE_WORKFLOW_SECRETS = {
     ".github/workflows/ci.yml": set(),
     ".github/workflows/security.yml": set(),
     ".github/workflows/red-test.yml": set(),
-    ".github/workflows/fork-pr-guard.yml": set(),
     ".github/workflows/dashboard-data.yml": {"BLOB_READ_WRITE_TOKEN", "DATABASE_URL", "SLACK_WEBHOOK_URL"},
 }
 
@@ -2539,14 +2544,12 @@ _FREE_WORKFLOW_PERMISSIONS: dict[str, object] = {
     ".github/workflows/ci.yml": {"contents": "read"},
     ".github/workflows/security.yml": {"contents": "read"},
     ".github/workflows/red-test.yml": {"contents": "read"},
-    ".github/workflows/fork-pr-guard.yml": {},
     ".github/workflows/dashboard-data.yml": {"contents": "read", "actions": "read", "pull-requests": "write"},
 }
 _FREE_WORKFLOW_TRIGGERS = {
     ".github/workflows/ci.yml": {"push", "pull_request", "schedule", "workflow_dispatch"},
     ".github/workflows/security.yml": {"push", "pull_request", "schedule", "workflow_dispatch"},
     ".github/workflows/red-test.yml": {"pull_request"},
-    ".github/workflows/fork-pr-guard.yml": {"pull_request_target"},
     ".github/workflows/dashboard-data.yml": {"workflow_run", "workflow_dispatch"},
 }
 

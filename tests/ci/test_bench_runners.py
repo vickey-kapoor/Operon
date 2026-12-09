@@ -1,4 +1,4 @@
-"""One-job runners for the benchmark VMs (KAN-195; OSWorld on Google Cloud, KAN-224) and the fork PR workflow check.
+"""One-job runners for the benchmark VMs (KAN-195; OSWorld on Google Cloud, KAN-224).
 
 Offline: the workflow files are parsed, and jit-runner.sh runs against stub `curl`, `az` and `gcloud` on PATH.
 """
@@ -39,18 +39,8 @@ def test_no_job_uses_a_static_self_hosted_label() -> None:
                 assert "runner_label" in runs_on, where
 
 
-def test_fork_pr_check_never_runs_pr_code() -> None:
-    workflow = _load("fork-pr-guard.yml")
-    text = (WORKFLOWS / "fork-pr-guard.yml").read_text(encoding="utf-8")
-    triggers = workflow.get("on", workflow.get(True))  # YAML reads a bare `on` as True
-    assert list(triggers) == ["pull_request_target"]
-    assert workflow["permissions"] == {}
-    assert "actions/checkout" not in text
-    for job in workflow["jobs"].values():
-        assert "head.repo.full_name != github.repository" in job["if"]
-        for step in job["steps"]:
-            # PR-controlled values reach the script only through env, never inside the script text.
-            assert "${{" not in step.get("run", "")
+def test_fork_pr_guard_workflow_is_gone() -> None:
+    assert "fork-pr-guard.yml" not in {path.name for path in WORKFLOWS.iterdir()}
 
 
 needs_bash = pytest.mark.skipif(
@@ -527,15 +517,6 @@ def test_workflows_run_the_script_through_bash() -> None:
     # RUNNER_ADMIN_TOKEN, KAN-289); the next run's cleanup does. live-desktop-bench.yml had two more, removed in KAN-287.
     assert calls == 2
     assert os.access(JIT, os.X_OK)
-
-
-def test_fork_pr_check_handles_the_files_api_limit() -> None:
-    workflow = _load("fork-pr-guard.yml")
-    step = next(iter(workflow["jobs"].values()))
-    assert step["env"]["CHANGED"] == "${{ github.event.pull_request.changed_files }}"
-    script = step["steps"][0]["run"]
-    assert '-ge 3000' in script  # too many files to list: fail
-    assert '"$listed" -ne "$CHANGED"' in script  # a list that is not the PR's own count: fail
 
 
 def test_runner_labels_get_a_random_suffix_per_run() -> None:

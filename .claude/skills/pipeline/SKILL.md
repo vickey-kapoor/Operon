@@ -1,9 +1,9 @@
 ---
 name: pipeline
-description: Operon's coding pipeline for any code change - Opus plans, Haiku scanners find, Sonnet coders fix in isolated worktrees, a fresh Opus verifier checks. Use for every story and every code change, small ones included.
+description: Operon's coding pipeline for any code change - Claude plans, Haiku scanners find, Codex codes in isolated worktrees (driven by Claude), a fresh Opus verifier checks. Use for every story and every code change, small ones included.
 ---
 
-# Pipeline: Opus plans, Haiku scans, Sonnet codes, Opus verifies
+# Pipeline: Claude plans, Haiku scans, Codex codes, Opus verifies
 
 Use this for every code change in Operon, small ones too. The main session (Opus) plans, hands out the work and
 integrates. It does not write the code itself, except under the light pipeline below.
@@ -31,8 +31,8 @@ integrates. It does not write the code itself, except under the light pipeline b
 - Use a Sonnet helper instead only when the search needs reasoning across files.
 - Check the scan covered every area in the plan before moving on.
 
-## 3. Code (Sonnet)
-- Start one `coder` subagent (`.claude/agents/coder.md`, Sonnet, its own git worktree) per fix. Fixes that touch the
+## 3. Code (Codex, driven by Claude)
+- Since 2026-12-06 (Vickey) Claude does all the planning and Codex does all the coding, one Codex run per fix in its own git worktree, driven by Claude. The `coder` subagent (`.claude/agents/coder.md`, Sonnet) is no longer the default coder. Fixes that touch the
   same file go to the same coder.
 - Coder worktrees branch from `main`. For work on an unmerged branch, tell the coder to check that branch out first.
 - Every fix ships with a test that fails without it.
@@ -69,7 +69,7 @@ integrates. It does not write the code itself, except under the light pipeline b
 ## Record who did what
 - Show each stage on the progress checklist with the model that ran it.
 - Add one line to the PR body, for example:
-  `Who did what: Plan: Opus · Scan: Haiku x2 · Code: Sonnet x1 · Verify: Opus · Review: Fable 5.2`
+  `Who did what: Plan: Opus · Scan: Haiku x2 · Code: Codex x1 · Verify: Opus · Review: Fable 5.2`
 - If a stage was handed to a different model, name it and say why.
 - Update the line in the PR body each time a stage passes, and always before posting the verifier marker and the top-review marker.
 - Write the result (for example "Review: Fable 5.2 (PASS on <short sha>)"), never a placeholder such as "pending" or "in progress".

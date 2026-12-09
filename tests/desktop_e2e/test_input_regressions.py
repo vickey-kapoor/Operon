@@ -29,14 +29,14 @@ FIXTURE_PATTERN = "python3 /tmp/in[p].py"  # the [p] keeps pkill from matching i
 SCREEN_W, SCREEN_H = 1280, 800  # OPERON_SCREEN in the guest
 
 # A window that appends one line per X11 wheel notch (Button-4 up, Button-5 down) and, in
-# "flat" mode, per left press. Solid grey (equal RGB channels, so the servo sees zero variance) with one big text label.
+# "flat" mode, per left press. In "type" mode, log the entry on Return. Solid grey (equal RGB channels, so the servo sees zero variance) with one big text label.
 WINDOW_SOURCE = '''\
 import json
 import os
 import sys
 import tkinter as tk
 
-mode = sys.argv[1]  # "wheel" or "flat"
+mode = sys.argv[1]  # "wheel", "flat", or "type"
 root = tk.Tk()
 root.title("Operon input fixture")
 root.geometry("500x300+300+150")
@@ -57,6 +57,12 @@ if mode == "flat":
     root.bind("<ButtonPress-1>", lambda e: log("press"))
 
 
+if mode == "type":
+    entry = tk.Entry(root, font=("DejaVu Sans", 20))
+    entry.pack(fill="x")
+    entry.bind("<Return>", lambda e: log(entry.get()))
+
+
 def centre(widget):
     return [widget.winfo_rootx() + widget.winfo_width() // 2,
             widget.winfo_rooty() + widget.winfo_height() // 2]
@@ -67,7 +73,10 @@ def ready():
     data = {"window": [root.winfo_rootx() + root.winfo_width() // 2,
                        root.winfo_rooty() + root.winfo_height() // 2],
             "flat": [root.winfo_rootx() + 400, root.winfo_rooty() + 220],
-            "label": centre(label) if mode == "flat" else None}
+            "label": centre(label) if mode == "flat" else None,
+            "entry": centre(entry) if mode == "type" else None}
+    if mode == "type":
+        entry.focus_force()
     with open("/tmp/inp-ready.json.tmp", "w") as handle:
         json.dump(data, handle)
     os.replace("/tmp/inp-ready.json.tmp", "/tmp/inp-ready.json")
@@ -163,3 +172,18 @@ def test_drag_from_a_flat_area_is_refused_by_the_visual_servo(desktop, window, t
     assert _drag(desktop, tmp_path / "flat", points["flat"], end) == []
     sh(desktop, f"rm -f {EVENT_LOG}")
     assert _drag(desktop, tmp_path / "label", points["label"], end) == ["press"]
+
+
+def test_less_than_arrives_intact_on_linux_desktop(desktop, window, tmp_path):
+    points = window("type")
+    text = "if a<b and c>d"
+    script = [
+        call("type_text_at", **grid(points["entry"]), text=text, press_enter=True),
+        say("The task is complete."),
+    ]
+    status, _steps, _client, typed = asyncio.run(
+        run_script(desktop, tmp_path, "Type the text exactly", script,
+                   grade=lambda: sh(desktop, f"cat {EVENT_LOG}").stdout)
+    )
+    assert status is RunStatus.SUCCEEDED
+    assert typed == text + "\n"

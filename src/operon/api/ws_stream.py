@@ -216,6 +216,9 @@ async def _handle_control(msg: dict) -> None:
                     raise
                 publish_event({"type": "control_ack", "action": "override", "hint": hint, "error": str(exc)})
                 return
+        elif run_id is not None:
+            # No loop to resume (the hint is stored for the next step). An empty hint clears one.
+            _control.set_override_hint(run_id, hint)
         publish_event({"type": "control_ack", "action": "override", "hint": hint})
 
 

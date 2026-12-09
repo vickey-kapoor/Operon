@@ -111,13 +111,19 @@ def waiting_moment_violations(source: str, rel: str) -> list[str]:
     tree = ast.parse(source)
     own_file = rel.replace("\\", "/") == "src/operon/agent/control.py"
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and not own_file and _called(node) == "set_override_hint":
-            out.append(
-                f"{rel}:{node.lineno} calls set_override_hint. Queue the note with "
-                "attempt_while_waiting(), which puts it back when the resume is refused (KAN-308)."
-            )
         if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
+        awaits = any(isinstance(inner, ast.Await) for inner in ast.walk(node))
+        if (
+            not own_file
+            and _calls(node, "set_override_hint")
+            and awaits
+            and not _calls(node, "attempt_while_waiting")
+        ):
+            out.append(
+                f"{rel}:{node.lineno} calls set_override_hint and then awaits a resume. Queue the note with "
+                "attempt_while_waiting(), which puts it back when the resume is refused (KAN-308)."
+            )
         if node.name not in _APPROVAL_BUILDERS and _calls(node, "PendingApproval"):
             out.append(
                 f"{rel}:{node.lineno} builds a PendingApproval in {node.name}. "

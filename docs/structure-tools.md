@@ -4,11 +4,11 @@ Two extra tools for the model, off by default. `OPERON_STRUCTURE=on` turns them 
 
 - `read_controls(max_controls)` lists the labelled controls on screen, one line each:
   `a12 button "Save" [focused] value="..." (x,y,w,h)`. Ids (a1, a2, ...) are made by Operon in the order
-  the backend reports the controls. The list is cut at `max_controls` (default 150, at most 400) with a note.
+  the backend reports the controls. The list is cut at `max_controls` (default 150, at most 400; a whole-number float such as `150.0` is accepted) with a note.
   An empty list is a normal answer that says to use the screenshot.
 - `act_on_controls(actions)` runs 1 to 20 actions in order, each `{id, op, value}`, where `op` is `click`,
   `type` or `select`. It stops at the first one that fails and says which ones ran. `type` accepts an empty
-  value; the backend decides whether that clears the field. `max_controls` may be a whole-number float (`150.0`).
+  value; the backend decides whether that clears the field. A `click` must not carry a `value` (refused).
   Any other argument in the call is dropped before it is saved.
 
 The screen is still seen as pixels; the list is data the model asked for. Without a backend on the current

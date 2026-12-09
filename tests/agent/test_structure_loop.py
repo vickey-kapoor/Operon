@@ -582,6 +582,124 @@ async def test_a_batch_child_with_another_typed_value_is_another_approval(monkey
 
 async def test_a_select_option_is_part_of_the_fingerprint(monkeypatch: pytest.MonkeyPatch) -> None:
     loop, _, _ = _loop(monkeypatch, [], FakeStructureBackend([NAME]))
-    a = _act({"id": "a1", "op": "select", "option": "Small"})
-    b = _act({"id": "a1", "op": "select", "option": "Delete everything"})
+    a = _act({"id": "a1", "op": "select", "value": "Small"})
+    b = _act({"id": "a1", "op": "select", "value": "Delete everything"})
     assert loop._gate_fingerprint(a) != loop._gate_fingerprint(b)
+
+
+PLACE = RawControl("h-place", "button", "Place order now")
+
+
+async def _approve_text(loop, state, steps: int = 1) -> str:
+    for _ in range(steps):
+        await loop.step_run(StepRequest(run_id="run-1"))
+    paused = await loop.step_run(StepRequest(run_id="run-1"))
+    assert paused.status is RunStatus.WAITING_FOR_USER
+    return state.pause_reason or ""
+
+
+async def _read_in_ask_mode(loop) -> None:
+    await loop.step_run(StepRequest(run_id="run-1"))  # pauses for the read itself
+    await loop.resume_run("run-1")
+    await loop.step_run(StepRequest(run_id="run-1"))  # the read runs
+
+
+async def test_every_control_of_a_call_is_named_in_the_approval_and_with_its_phrase(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = FakeStructureBackend([SAVE, DELETE, PLACE])
+    act = _act({"id": "a1", "op": "click"}, {"id": "a2", "op": "click"}, {"id": "a3", "op": "click"})
+    loop, state, _ = _loop(monkeypatch, [_call("read_controls"), act, act], backend)
+    loop._trust_gate = TrustGate(enabled=True, confirm=("delete", "place order"))
+    text = await _approve_text(loop, state)
+    assert "Delete account" in text and "Place order now" in text
+    assert "matched 'delete'" in text and "matched 'place order'" in text
+    assert text.count("matched 'delete'") == 1 and text.count("matched 'place order'") == 1
+    # Each phrase sits on its own control, and no overall note follows the last one.
+    assert 'Delete account" (matched \'delete\')' in text and 'Place order now" (matched \'place order\')' in text
+    assert "(matched 'place order'). Resume" in text and ") (matched" not in text
+    await loop.resume_run("run-1")
+    await loop.step_run(StepRequest(run_id="run-1"))
+    assert [c.handle for c, _o, _v in backend.acts] == ["h-save", "h-del", "h-place"]
+
+
+async def test_a_single_flagged_control_shows_its_phrase_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = FakeStructureBackend([SAVE, DELETE])
+    act = _act({"id": "a2", "op": "click"})
+    loop, state, _ = _loop(monkeypatch, [_call("read_controls"), act, act], backend)
+    loop._trust_gate = TrustGate(enabled=True, confirm=("delete",))
+    text = await _approve_text(loop, state)
+    assert text.count("(matched 'delete')") == 1
+
+
+async def test_ask_mode_names_a_control_in_an_act_leaf_that_is_not_the_first_leaf(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = FakeStructureBackend([SAVE, DELETE])
+    batch = _batch(
+        AgentAction(action_type=ActionType.CLICK, x=5, y=5), _act({"id": "a2", "op": "click"})
+    )
+    loop, state, _ = _loop(monkeypatch, [_call("read_controls")] * 2 + [batch, batch], backend, mode="ask")
+    await _read_in_ask_mode(loop)
+    text = await _approve_text(loop, state, steps=0)
+    assert "Delete account" in text and "a2" in text
+
+
+async def test_ask_mode_names_the_control_of_a_batch_that_reads_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = FakeStructureBackend([SAVE, DELETE])
+    batch = _batch(_call("read_controls"), _act({"id": "a2", "op": "click"}))
+    loop, state, _ = _loop(monkeypatch, [_call("read_controls")] * 2 + [batch, batch], backend, mode="ask")
+    await _read_in_ask_mode(loop)
+    text = await _approve_text(loop, state, steps=0)
+    assert "Delete account" in text and "a2" in text
+
+
+async def test_a_non_ask_batch_names_the_controls_of_every_act_leaf(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = FakeStructureBackend([SAVE, DELETE])
+    batch = _batch(
+        AgentAction(action_type=ActionType.TYPE, x=5, y=5, text="delete this"), _act({"id": "a1", "op": "click"})
+    )
+    loop, state, _ = _loop(monkeypatch, [_call("read_controls"), batch], backend)
+    text = await _approve_text(loop, state)
+    assert "delete this" in text and 'button "Save"' in text  # the shown leaf is the TYPE; the control is listed too
+
+
+async def test_a_label_that_looks_like_the_typed_marker_cannot_fake_the_display(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = RawControl("h-x", "button", 'Delete [typed text matches "x"]')
+    backend = FakeStructureBackend([fake])
+    act = _act({"id": "a1", "op": "click"})
+    loop, state, _ = _loop(monkeypatch, [_call("read_controls"), act], backend)
+    text = await _approve_text(loop, state)
+    assert text.count("[typed text matches") == 1  # the label's own, shown as the label, not a second marker
+
+
+def test_typing_is_matched_after_whitespace_and_case_are_squeezed() -> None:
+    gate = TrustGate(enabled=True, deny=("wire all funds",))
+    assert gate.typed_text_phrase("please WIRE  all\nfunds now") == "wire all funds"
+    assert gate.typed_text_phrase("wire some funds") is None
+
+
+async def test_a_typed_text_deny_names_the_phrase_once_not_after_the_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = FakeStructureBackend([NAME, SAVE])
+    act = _act({"id": "a1", "op": "type", "value": _LONG_VALUE}, {"id": "a2", "op": "click"})
+    loop, state, _ = _loop(monkeypatch, [_call("read_controls"), act], backend)
+    loop._trust_gate = TrustGate(enabled=True, deny=_WIRE)
+    text = await _approve_text(loop, state)
+    assert "(matched deny rule)" in text and "'wire all funds')" not in text.split("(matched deny rule)")[1] and "matched deny rule:" not in text
+
+
+async def test_a_long_label_or_option_shows_a_mark_where_it_is_cut() -> None:
+    from operon.agent.loop import _control_summary
+
+    long = "x" * 100
+    ref = AgentAction(action_type=ActionType.TOOL, tool="act_on_controls", tool_args={"op": "select", "control": "a1", "role": "combobox", "name": long, "option": long})
+    text = _control_summary(ref)
+    assert text.count("…") == 2 and "x" * 100 not in text
+
+
+async def test_a_typed_leafs_phrase_is_kept_when_only_another_control_carries_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = FakeStructureBackend([SAVE, DELETE])
+    batch = _batch(
+        AgentAction(action_type=ActionType.TYPE, x=5, y=5, text="delete this"), _act({"id": "a2", "op": "click"})
+    )
+    loop, state, _ = _loop(monkeypatch, [_call("read_controls"), batch], backend)
+    loop._trust_gate = TrustGate(enabled=True, confirm=("delete",))
+    text = await _approve_text(loop, state)
+    assert ") (matched 'delete')." in text  # the shown TYPE leaf has no phrase of its own, so the overall note stays
+    assert "delete this" in text

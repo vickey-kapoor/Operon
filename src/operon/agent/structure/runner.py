@@ -11,6 +11,7 @@ secret).
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -63,6 +64,9 @@ class ControlAction(AgentAction):
 
     # Transient: the typed text, so the gates can judge it. Never dumped, shown or saved.
     typed_value: str | None = Field(default=None, exclude=True, repr=False)
+    # The operator phrase the typed text matched (set by the loop), kept apart from ``text`` so a page
+    # label that looks like the marker cannot fake or garble the display.
+    typed_phrase: str | None = Field(default=None, exclude=True, repr=False)
 
 
 # Asked before each control is acted on; returns why it must not run, or None.
@@ -158,9 +162,10 @@ class StructureRunner:
             if not isinstance(item, dict):
                 continue
             cid, op = item.get("id"), item.get("op")
-            control = view.controls.get(cid) if isinstance(cid, str) else None
+            cid = cid.strip() if isinstance(cid, str) else None
+            control = view.controls.get(cid) if cid else None
             value = item.get("value")
-            if control is not None and isinstance(cid, str) and isinstance(op, str):
+            if control is not None and cid and isinstance(op, str):
                 refs.append(ControlRef(cid, op, control.role, control.name, value if isinstance(value, str) else None))
         return refs
 
@@ -228,6 +233,8 @@ class StructureRunner:
                 raise _Refused(f"item {index} ({cid} {op}) needs 'value' as text")
             if op == "type" and not isinstance(value, str):
                 raise _Refused(f"item {index} ({cid} {op}) needs 'value' as text")
+            if op == "click" and value is not None:
+                raise _Refused(f"item {index} ({cid} click) must not carry a 'value'; leave it out. Nothing was done")
             if value is not None and not isinstance(value, str):
                 raise _Refused(f"item {index} ({cid}) 'value' must be text")
             if has_placeholder(value):
@@ -304,10 +311,11 @@ class StructureRunner:
             return f"{cid} changed since your last read_controls; nothing was sent. {READ_AGAIN}", None
         if "disabled" in control.states:
             return f"{cid} is disabled; nothing was sent. Use the screenshot to see why", None
-        if gate is not None:
-            blocked = await gate(ControlRef(cid, op, control.role, control.name, value))
-            if blocked is not None:
-                return f"{blocked}; nothing was sent for {cid}", None
+        if gate is None:
+            return f"no gate available to check {cid}; nothing was sent", None  # fail closed
+        blocked = await gate(ControlRef(cid, op, control.role, control.name, value))
+        if blocked is not None:
+            return f"{blocked}; nothing was sent for {cid}", None
         return None, control
 
     async def _after(self, backend: StructureBackend, view: _View, run_id: str) -> str:
@@ -335,9 +343,9 @@ def _scrub(note: str, value: str | None) -> str:
         # Too short to take out of a sentence without garbling it ("a" would hit every word).
         return "details left out"
     if value and value.strip():
-        note = note.replace(value, "[text]")
+        note = re.sub(re.escape(value), "[text]", note, flags=re.IGNORECASE)
         note = " ".join(note.split())
         squeezed = " ".join(value.split())
         if squeezed:
-            note = note.replace(squeezed, "[text]")
+            note = re.sub(re.escape(squeezed), "[text]", note, flags=re.IGNORECASE)
     return _clean(note, 200)

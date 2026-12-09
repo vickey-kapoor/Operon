@@ -307,9 +307,10 @@ class TrustGate:
         only the phrase is returned, never the text (KAN-270)."""
         if not self.enabled:
             return None
-        lowered = text.lower()
+        # Whitespace runs and case do not change what typed text says ("WIRE  all\nfunds").
+        squeezed = " ".join(text.split()).casefold()
         for keyword in (*self.deny, *self.confirm):
-            if keyword and keyword in lowered:
+            if keyword and " ".join(keyword.split()).casefold() in squeezed:
                 return keyword
         return None
 

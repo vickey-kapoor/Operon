@@ -73,7 +73,10 @@ _ENUMERATE_JS = """
   };
   const nameOf = (el) => {
     const tag0 = el.tagName.toLowerCase();
-    const visibleText = (tag0 === 'input' || tag0 === 'textarea' || tag0 === 'select') ? '' : clean(el.textContent);
+    const t0 = (el.getAttribute('type') || '').toLowerCase();
+    // A submit/button/reset input shows its value as its words; other inputs show none (their value is data).
+    const visibleText = tag0 === 'input' && (t0 === 'submit' || t0 === 'button' || t0 === 'reset') ? clean(el.value)
+      : (tag0 === 'input' || tag0 === 'textarea' || tag0 === 'select') ? '' : clean(el.textContent);
     const aria = el.getAttribute('aria-label');
     // A label that disagrees with the words on the control must not hide them from the gates.
     if (clean(aria)) return visibleText && visibleText !== clean(aria) ? clean(aria) + ' - ' + visibleText : clean(aria);

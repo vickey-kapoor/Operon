@@ -227,3 +227,12 @@ async def test_a_referenced_label_does_not_hide_the_visible_words(backend):
     )
     names = [c.name for c in (await backend.read()).controls]
     assert names == ["Manage profile - Delete account"]
+
+
+async def test_an_input_button_value_is_not_hidden_by_a_label(backend):
+    await backend.page.set_content(
+        '<title>n</title><input type="submit" aria-label="Manage profile" value="Delete account">'
+        '<input type="text" aria-label="Notes" value="secret words">'
+    )
+    names = [c.name for c in (await backend.read()).controls]
+    assert names == ["Manage profile - Delete account", "Notes"]

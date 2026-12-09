@@ -210,7 +210,9 @@ flowchart LR
 ```
 
 Also run `mypy` before a PR. Every code change follows the pipeline: Claude plans, Codex writes the
-code (driven by Claude), a fresh Opus verifier checks it, and a real $0 run of the change is linked in the PR.
+code (driven by Claude), a fresh Opus verifier checks it, and a real $0 run of the change is linked in the PR
+(a one-file bug fix may use the light pipeline, where Claude writes the fix itself; the verifier and the real $0
+check still run).
 The step list is in [CLAUDE.md](CLAUDE.md#dev-workflow-claude-plans-haiku-scans-codex-codes-opus-verifies).
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for conventions and how to report agent failures.
 

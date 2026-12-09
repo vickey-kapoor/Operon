@@ -36,8 +36,18 @@ def classify_action(action: AgentAction) -> str:
     return PIXELS
 
 
+def _leaves(action: AgentAction) -> list[AgentAction]:
+    """The actions that actually run: a batch is replaced by its children, however deeply nested."""
+    if action.action_type is not ActionType.BATCH:
+        return [action]
+    found: list[AgentAction] = []
+    for child in action.actions or []:
+        found.extend(_leaves(child))
+    return found
+
+
 def count_channels(executed: ExecutedAction) -> dict[str, int]:
-    """Channel counts for one executed action; a batch counts each child that ran."""
+    """Channel counts for one executed action; a batch counts each leaf that ran."""
     action = executed.action
     if action.action_type is not ActionType.BATCH:
         return {classify_action(action): 1}
@@ -46,8 +56,9 @@ def count_channels(executed: ExecutedAction) -> dict[str, int]:
         children = children[: executed.batch_failed_index + 1]
     counts: dict[str, int] = {}
     for child in children:
-        channel = classify_action(child)
-        counts[channel] = counts.get(channel, 0) + 1
+        for leaf in _leaves(child):
+            channel = classify_action(leaf)
+            counts[channel] = counts.get(channel, 0) + 1
     return counts
 
 

@@ -17,7 +17,7 @@ from operon.agent.actions.grounding import element_center
 from operon.agent.actions.selector import DeterministicTargetSelector
 from operon.agent.artifacts.step_artifacts import StepArtifactsManager
 from operon.agent.backends.base import ModelBlockedError
-from operon.agent.channels import add_counts, count_channels, structure_problems
+from operon.agent.channels import OTHER, add_counts, count_channels, structure_problems
 from operon.agent.done_check import (
     DONE_CHECK_DEADLINE_S,
     DONE_CHECK_USAGE_FILE,
@@ -2659,6 +2659,10 @@ class AgentLoop:
                 recoverable=True,
                 stop_reason=StopReason.WAITING_FOR_USER,
             )
+            # A hand-over step counts once as "other" (a gate turns a held action into one); the
+            # held action itself did not run, so it is not counted as pixels.
+            handover = {OTHER: 1} if decision.action.action_type is ActionType.WAIT_FOR_USER else {}
+            add_counts(state.action_channels, handover)
             append_step_log(
                 self._run_log_path(record.run_id),
                 StepLog(
@@ -2676,6 +2680,7 @@ class AgentLoop:
                     verification_result=verification,
                     recovery_decision=recovery,
                     decision_source=self._decision_source(decision, policy_debug, perception_debug),
+                    action_channels=handover,
                     **(step_ctx.timing_fields() if step_ctx is not None else {}),
                 ),
             )

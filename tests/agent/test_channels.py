@@ -88,3 +88,9 @@ async def test_loop_run_totals_add_up_to_executed_steps(tmp_path):
     old = {k: v for k, v in steps[0].items() if k not in ("action_channels", "structure_problems")}
     loaded = StepLog.model_validate(old)
     assert loaded.action_channels == {} and loaded.structure_problems == {}
+
+
+def test_nested_batch_counts_its_leaves_not_the_inner_batch():
+    inner = AgentAction(action_type=ActionType.BATCH, actions=[_tool("read_file"), _tool("write_file")])
+    outer = AgentAction(action_type=ActionType.BATCH, actions=[inner, _tool("read_controls")])
+    assert count_channels(_executed(outer)) == {CODE: 2, STRUCTURE: 1}

@@ -12,6 +12,7 @@ Nothing here does I/O; the loop adds the counts to the step log and the run's st
 
 from __future__ import annotations
 
+from operon.agent.structure import STRUCTURE_TOOL_NAMES
 from operon.models.common import FailureCategory
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
@@ -21,9 +22,8 @@ STRUCTURE = "structure"
 PIXELS = "pixels"
 OTHER = "other"
 
-# Names of the structure tools (KAN-270: ``STRUCTURE_TOOL_NAMES`` in ``operon.agent.structure``).
-# Spelled out here until that PR merges; then import them instead. Edit it here, nowhere else.
-STRUCTURE_TOOLS: frozenset[str] = frozenset({"read_controls", "act_on_controls"})
+# The structure tools (KAN-270): read_controls and act_on_controls.
+STRUCTURE_TOOLS: frozenset[str] = frozenset(STRUCTURE_TOOL_NAMES)
 
 _OTHER_ACTIONS = frozenset({ActionType.WAIT, ActionType.WAIT_FOR_USER, ActionType.STOP})
 
@@ -81,6 +81,10 @@ def count_channels(executed: ExecutedAction) -> dict[str, int]:
     return counts
 
 
+# Words in the structure runner's answers (KAN-270) for a call it did not run or could not finish.
+_REFUSED_MARKS = ("refused", "nothing was", "changed since", "no longer", "not available", "needs '")
+
+
 def structure_problems(executed: ExecutedAction) -> dict[str, int]:
     """Structure tool calls that did not work: ``refused`` (not allowed, not turned on, or the
     window changed since the model looked), ``no_tree`` (no controls found, even when the
@@ -95,7 +99,7 @@ def structure_problems(executed: ExecutedAction) -> dict[str, int]:
             continue
         if empty:
             kind = "no_tree"
-        elif text.startswith("refused") or "not turned on" in text or "changed" in text:
+        elif any(mark in text for mark in _REFUSED_MARKS):
             kind = "refused"
         else:
             kind = "failed"

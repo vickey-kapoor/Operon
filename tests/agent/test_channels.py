@@ -82,9 +82,10 @@ def test_structure_problem_kinds():
         ToolOutput(tool="read_file", ok=False, output="refused"),
         ToolOutput(tool="read_controls", ok=True, output="No controls found."),
         ToolOutput(tool="act_on_controls", ok=False, output="The window changed since you looked."),
+        ToolOutput(tool="act_on_controls", ok=False, output="a3 is no longer on the screen; nothing was sent."),
     ]
     got = structure_problems(_executed(_tool("act_on_controls"), tool_outputs=outputs))
-    assert got == {"refused": 2, "no_tree": 3, "failed": 1}
+    assert got == {"refused": 3, "no_tree": 3, "failed": 1}
     assert structure_problems(_executed(_wait())) == {}
 
 

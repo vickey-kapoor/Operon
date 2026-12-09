@@ -16,7 +16,7 @@ What it does: click calls the control's Invoke pattern, type sets its value, sel
 named option. If a control has no such pattern, the result says so and the model falls back to
 pixels; the backend never sends a pixel click itself.
 
-Reads and actions run on a worker thread (with COM started there), not on the API's event loop. A control's handle includes its UIA runtime id, so a row that moves after a removal is refused rather than mistaken for another.
+Reads and actions run on one dedicated worker thread (COM started once there and kept up), not on the API's event loop, because a UIA control only works on the thread that made it. A control's handle includes its UIA runtime id, so a row that moves after a removal is refused rather than mistaken for another.
 
 Limits: tested offline against a fake driver only; the real driver (`UiaPywinDriver` in
 `src/operon/executor/windows_uia.py`) has not been run on a live Windows desktop here.

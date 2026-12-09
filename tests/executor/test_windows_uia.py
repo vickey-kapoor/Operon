@@ -243,21 +243,36 @@ async def test_uia_calls_run_off_the_event_loop_thread() -> None:
     assert len(seen) == 2 and threading.get_ident() not in seen
 
 
-async def test_driver_thread_context_wraps_each_uia_call() -> None:
-    entered: list[str] = []
+async def test_reads_and_acts_share_one_worker_thread_with_com_started_once() -> None:
+    """Codex P2 (round 2): a UIA control belongs to the thread that made it, and COM stays up between calls."""
+    import threading
+
+    events: list[tuple[str, int]] = []
 
     class Ctx:
         def __enter__(self) -> None:
-            entered.append("in")
+            events.append(("com_in", threading.get_ident()))
 
         def __exit__(self, *exc: object) -> None:
-            entered.append("out")
+            events.append(("com_out", threading.get_ident()))
 
-    class WithCtx(FakeUiaDriver):
+    class OneThread(FakeUiaDriver):
         def thread_context(self) -> Ctx:
             return Ctx()
 
-    backend = WindowsUiaBackend(WithCtx(_nodes()))
+        def foreground_window(self) -> tuple[int, str, str]:
+            events.append(("read", threading.get_ident()))
+            return super().foreground_window()
+
+        def invoke(self, node: UiaNode) -> None:
+            events.append(("act", threading.get_ident()))
+            super().invoke(node)
+
+    backend = WindowsUiaBackend(OneThread(_nodes()))
     snap = await backend.read()
     await backend.act(snap.controls[0], "click", None)
-    assert entered == ["in", "out", "in", "out"]
+    await backend.read()
+    await backend.act(snap.controls[0], "click", None)
+    assert [name for name, _ in events] == ["com_in", "read", "act", "read", "act"]  # COM never shut down between calls
+    assert len({tid for _, tid in events}) == 1
+    assert events[0][1] != threading.get_ident()

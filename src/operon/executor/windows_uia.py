@@ -15,9 +15,9 @@ so the model uses pixels instead. Password fields never report their value.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import sys
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -111,18 +111,26 @@ class WindowsUiaBackend:
     def __init__(self, driver: UiaDriver | None = None) -> None:
         self._driver: UiaDriver = driver if driver is not None else UiaPywinDriver()
         self._nodes: dict[str, UiaNode] = {}
+        self._com: Any = None
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="operon-uia", initializer=self._start_worker)
 
-    def _thread_context(self) -> contextlib.AbstractContextManager[Any]:
+    def _start_worker(self) -> None:
+        """Runs once, on the worker thread: start COM there and keep it up for the thread's life.
+
+        A UIA control belongs to the thread that made it, so reads and actions all run on this one
+        thread, and COM must not be shut down between them."""
         make = getattr(self._driver, "thread_context", None)
-        return make() if callable(make) else contextlib.nullcontext()
+        if callable(make):
+            self._com = make()
+            self._com.__enter__()
+
+    def _run(self, fn: Any, *args: Any) -> Any:
+        # UIA calls cross into other processes and can hang on a busy app: keep them off the event
+        # loop, and on the single worker that owns the controls.
+        return asyncio.get_running_loop().run_in_executor(self._pool, fn, *args)
 
     async def read(self) -> StructureSnapshot:
-        # UIA calls cross into other processes and can hang on a busy app: keep them off the event loop.
-        return await asyncio.to_thread(self._read_sync)
-
-    def _read_sync(self) -> StructureSnapshot:
-        with self._thread_context():
-            return self._read_body()
+        return await self._run(self._read_body)
 
     def _read_body(self) -> StructureSnapshot:
         hwnd, title, process = self._driver.foreground_window()
@@ -154,11 +162,7 @@ class WindowsUiaBackend:
         return StructureSnapshot(f"{hwnd}|{title}|{process}", tuple(controls), truncated)
 
     async def act(self, control: RawControl, op: str, value: str | None) -> ActResult:
-        return await asyncio.to_thread(self._act_sync, control, op, value)
-
-    def _act_sync(self, control: RawControl, op: str, value: str | None) -> ActResult:
-        with self._thread_context():
-            return self._act_body(control, op, value)
+        return await self._run(self._act_body, control, op, value)
 
     def _act_body(self, control: RawControl, op: str, value: str | None) -> ActResult:
         if op not in OPS:

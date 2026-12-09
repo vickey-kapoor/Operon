@@ -34,8 +34,30 @@ _LISTS = (
 _HAND_WRITTEN = "25f9f15a7089ef361acc3fac76e0655ad4fb1048"
 
 
-def _blob(rev: str, path: str) -> str:
-    return subprocess.check_output(["git", "show", f"{rev}:{path}"], cwd=_REPO, text=True)
+def _has_commit(rev: str) -> bool:
+    """False on a depth-1 CI checkout, which does not contain older commits."""
+    completed = subprocess.run(
+        ["git", "cat-file", "-e", f"{rev}^{{commit}}"],
+        cwd=_REPO,
+        capture_output=True,
+    )
+    return completed.returncode == 0
+
+
+def _historical(rev: str, path: str, fixture: str) -> str:
+    """The checked-in copy of the old lists. A full clone also requires that copy to be the blob at ``rev``."""
+    if not _has_commit(rev):
+        return fixture
+    blob = subprocess.check_output(["git", "show", f"{rev}:{path}"], cwd=_REPO, text=True)
+    tree = ast.parse(fixture)
+    lines = fixture.splitlines(keepends=True)
+    for node in tree.body:
+        assigned = _assigned(node)
+        if assigned is None or assigned[0] not in {"PAID_RUN_PATTERNS", "EVALS_FREE", "WORKFLOWS_FREE"}:
+            continue
+        chunk = "".join(lines[node.lineno - 1 : node.end_lineno])
+        assert chunk in blob, f"{rev}:{path} no longer contains the checked-in {assigned[0]}"
+    return blob
 
 
 def _assigned(node: ast.AST) -> tuple[str, ast.AST | None] | None:
@@ -86,8 +108,10 @@ def test_path_lists_are_rows_not_hand_written_tuples() -> None:
 
 
 def test_the_scan_flags_the_hand_written_lists_on_main_before_this_table() -> None:
-    source = _blob(_HAND_WRITTEN, "scripts/pr_gate.py")
-    found = handwritten_path_lists(source)
+    fixture = (_REPO / "tests" / "ci" / "fixtures" / "hand_written_path_lists.py").read_text(encoding="utf-8")
+    # The fixture is what a depth-1 CI checkout scans. A full clone also scans the blob at the SHA.
+    found = handwritten_path_lists(_historical(_HAND_WRITTEN, "scripts/pr_gate.py", fixture))
+    found += handwritten_path_lists(fixture)
     assert any(line.startswith("PAID_RUN_PATTERNS") for line in found)
     assert any(line.startswith("EVALS_FREE") for line in found)
     assert any(line.startswith("WORKFLOWS_FREE") for line in found)

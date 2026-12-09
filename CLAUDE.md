@@ -251,7 +251,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 
 For any code change, small ones too, follow the `pipeline` skill (`.claude/skills/pipeline/SKILL.md`, `/pipeline <task>`):
 Claude (Opus) plans, Haiku scanners find, Sonnet `coder` subagents write the code (in isolated worktrees), a fresh Opus verifier checks.
-(Codex coded from 2026-12-06 to 2026-12-08; Vickey went back to the Sonnet coder on 2026-12-08. Codex still reviews every PR.)
+(Codex coded from 2026-12-06 to 2026-12-08; Vickey, 2026-12-08: back to the Sonnet coder. Codex still reviews every PR.)
 The main session does not edit code, except under the light pipeline: a bug fix that changes one file (plus its test)
 may skip the scanners and coders, and the main session writes it (a Lessons line for it here does not count as a
 second file); the red test, the fresh verifier, the real $0 check and, for a risky PR, the Fable review still run

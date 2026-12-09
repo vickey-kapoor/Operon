@@ -17,8 +17,7 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 - Be a senior engineering partner on Operon. Bring direction, improvements and computer-use research with the prep
   done, then brainstorm. Goal (2026-11-28): beat 44.4% FULL PASS on OSWorld 2.0.
 - Every code change follows the pipeline skill (`.claude/skills/pipeline/SKILL.md`): Claude plans, Haiku scans, Sonnet
-  codes (back to Sonnet on 2026-12-08; Codex only reviews), a fresh Opus
-  verifies. Never open a PR with failing tests.
+  codes (Vickey, 2026-12-08; Codex is the reviewer, not the coder), a fresh Opus verifies. Never open a PR with failing tests.
 - **Reviews are not verification**: every PR needs a real $0 end-to-end check with a run link before Vickey is asked
   to merge.
 - **Fix every review note** (Codex, verifier, Fable), optional and cosmetic ones too, and get a clean re-review before

@@ -33,8 +33,7 @@ integrates. It does not write the code itself, except under the light pipeline b
 
 ## 3. Code (Sonnet)
 - Start one `coder` subagent (`.claude/agents/coder.md`, Sonnet) per fix, each in its own git worktree. Fixes that
-  touch the same file share one coder. Codex coded from 2026-12-06 to 2026-12-08; Vickey went back to the Sonnet
-  coder on 2026-12-08. Codex still reviews every PR (step 6).
+  touch the same file share one coder. Codex is the reviewer, not the coder (step 6).
 - Coder worktrees branch from `main`. For work on an unmerged branch, tell the coder to check that branch out first.
 - Every fix ships with a test that fails without it.
   CI checks this (`Tests fail without the fix`, KAN-280); a PR that changes Python code under `src/` (`src/**/*.py`) with no changed test fails; prompt, yaml and other data-only `src/` changes are skipped. Label `no-red-test` only for a refactor that keeps behaviour the same, or when the changed tests pass on base by design (e.g. a new guard in `tests/test_invariants.py`), and say why in the PR body; the verifier checks that reason. Then re-run the failed job, since the check reads labels when it runs.

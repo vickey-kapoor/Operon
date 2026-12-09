@@ -209,7 +209,7 @@ flowchart LR
     P[Claude plans] --> C[Sonnet codes] --> T[Tests, lint, types] --> R[Real $0 run] --> V[Fresh verifier] --> G[PR gate merges]
 ```
 
-Also run `mypy` before a PR. Every code change follows the pipeline: Claude plans, Sonnet writes the
+Also run `mypy` before a PR. Every code change follows the pipeline: Claude (Opus) plans, a Sonnet coder writes the
 code, a fresh Opus verifier checks it, and a real $0 run of the change is linked in the PR
 (a one-file bug fix may use the light pipeline, where Claude writes the fix itself; the verifier and the real $0
 check still run).

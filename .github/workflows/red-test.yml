@@ -5,7 +5,7 @@ name: Red test
 # label `no-red-test`, re-run this job (it reads the labels when it runs).
 on:
   pull_request:
-    branches: ["main", "master"]
+    branches: ["main"]
     types: [opened, synchronize, reopened]
 
 permissions:

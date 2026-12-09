@@ -1355,6 +1355,30 @@ def test_only_main_can_merge() -> None:
     assert _wf()["jobs"]["sweep"]["if"].startswith("github.ref == 'refs/heads/main' &&")
 
 
+def test_workflow_triggers_list_main_only() -> None:
+    for name in ("ci.yml", "red-test.yml", "pr-gate.yml"):
+        on = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))[True]
+        for key in ("push", "pull_request"):
+            block = on.get(key)
+            if not isinstance(block, dict) or "branches" not in block:
+                continue
+            assert block["branches"] == ["main"], (name, key)
+
+
+def test_dashboard_import_names_current_paid_workflows() -> None:
+    text = (ROOT / ".github" / "workflows" / "dashboard-data.yml").read_text(encoding="utf-8")
+    line = next(ln for ln in text.splitlines() if ln.rstrip().endswith('&& head_sha=""'))
+    for name in (
+        "Run Operon on test tasks (paid)",
+        "Run click-accuracy test (engine)",
+        "Run OSWorld test tasks (own VM)",
+    ):
+        assert name in line, name
+    assert "Benchmark batch" not in line
+    assert "Nightly benchmark run" not in line
+    assert '[ "$workflow" = "Benchmark" ]' not in line
+
+
 def test_daily_note_searches_merged_by_date() -> None:
     run = next(s["run"] for s in _wf()["jobs"]["daily"]["steps"] if "run" in s)
     assert 'gh pr list --repo "$REPO" --state merged --search "merged:>=$cutoff"' in run

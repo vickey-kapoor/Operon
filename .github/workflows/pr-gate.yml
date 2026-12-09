@@ -20,7 +20,7 @@ name: PR gate
 
 on:
   pull_request:
-    branches: ["main", "master"]
+    branches: ["main"]
     types: [opened, synchronize, reopened, ready_for_review]
   # Safe: the sweep uses no data from these two events (it only reads PRs through the API with main's script), and
   # workflow_run and issue_comment always run main's copy of this file.

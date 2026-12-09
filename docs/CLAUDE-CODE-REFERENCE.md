@@ -7,7 +7,7 @@ changes, change this file in the same PR. Open items and current state live in J
 for commands, architecture, invariants, the dev workflow and the full "Merging" rule; this file adds what lives
 outside the code.
 
-Last updated: 2026-12-08. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
+Last updated: 2026-12-09. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
 project id and similar names are already public in the repo). Keys live in GitHub secrets (the model keys and the
 runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 

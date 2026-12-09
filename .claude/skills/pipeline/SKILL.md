@@ -32,13 +32,17 @@ integrates. It does not write the code itself, except under the light pipeline b
 - Check the scan covered every area in the plan before moving on.
 
 ## 3. Code (Codex, driven by Claude)
-- Since 2026-12-06 (Vickey) Claude does all the planning and Codex does all the coding, one Codex run per fix in its own git worktree, driven by Claude. The `coder` subagent (`.claude/agents/coder.md`, Sonnet) is no longer the default coder. Fixes that touch the
-  same file go to the same coder.
+- Since 2026-12-06 (Vickey) Claude does the planning and Codex does the coding (except under the light pipeline
+  above), one Codex run per fix in its own git worktree, driven by Claude. Give each Codex run the rules in
+  `.claude/agents/coder.md` (no paid runs or `live_server` tests, no real model key, no push, the main venv with
+  `PYTHONPATH=src` and the fake key, report the proof lines).
+- The `coder` subagent (`.claude/agents/coder.md`, Sonnet) is the fallback only, for when Codex is unavailable. Say
+  so in "Who did what" when it is used. Fixes that touch the same file go to the same coder.
 - Coder worktrees branch from `main`. For work on an unmerged branch, tell the coder to check that branch out first.
 - Every fix ships with a test that fails without it.
   CI checks this (`Tests fail without the fix`, KAN-280); a PR that changes Python code under `src/` (`src/**/*.py`) with no changed test fails; prompt, yaml and other data-only `src/` changes are skipped. Label `no-red-test` only for a refactor that keeps behaviour the same, or when the changed tests pass on base by design (e.g. a new guard in `tests/test_invariants.py`), and say why in the PR body; the verifier checks that reason. Then re-run the failed job, since the check reads labels when it runs.
-- If a coder fails its tests twice, or the fix needs a design decision across modules, Claude (Opus) takes it over
-  and says so on the checklist.
+- If a coder fails its tests twice, or the fix needs a design decision across modules, hand it to an Opus helper
+  subagent (not the main session) and say so on the checklist.
 
 ## 4. Integrate (main session)
 - Merge the coders' commits onto the story branch. Run lint, type check and the tests (commands in `CLAUDE.md`) on the

@@ -262,3 +262,44 @@ def test_a_window_manager_window_that_is_also_active_does_not_hide_the_app():
         FakeNode("application", "galculator", kids=[app]),
     ])
     assert [c["name"] for c in atspi_helper.read_snapshot(root)["controls"]] == ["7"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc")
+def test_a_cancelled_call_kills_the_helper(tmp_path):
+    # Codex on #467: a stop cancels the await; the helper (maybe mid-act) must not outlive it.
+    pidfile = tmp_path / "pid"
+    body = f"import os, time; open({str(pidfile)!r}, 'w').write(str(os.getpid())); time.sleep(30)"
+    cmd = _fake_helper(tmp_path, body)
+
+    async def go() -> int:
+        task = asyncio.ensure_future(LinuxAtspiBackend(cmd).act(RawControl("h|button|x", "button", "x"), "click", None))
+        for _ in range(100):
+            await asyncio.sleep(0.05)
+            if pidfile.exists() and pidfile.read_text():
+                break
+        pid = int(pidfile.read_text())
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return pid
+
+    pid = asyncio.run(go())
+
+    def dead() -> bool:
+        try:
+            state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        except FileNotFoundError:
+            return True
+        return state == "Z"
+
+    import time
+    for _ in range(40):
+        if dead():
+            break
+        time.sleep(0.05)
+    assert dead()
+
+
+def test_the_helper_never_clicks_with_the_mouse():
+    # A mouse click from the helper would skip the desktop click gate (visual servo): Codex on #467.
+    assert "generate_mouse_event" not in Path(atspi_helper.__file__).read_text()

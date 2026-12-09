@@ -49,6 +49,11 @@ class LinuxAtspiBackend:
                 except Exception:
                     logger.debug("atspi helper kill failed", exc_info=True)
             return None
+        except asyncio.CancelledError:
+            # A stop cancels this await: end the helper now, so an act cannot land after the stop.
+            if proc is not None and proc.returncode is None:
+                proc.kill()
+            raise
         except Exception:
             logger.debug("atspi helper did not run", exc_info=True)
             return None

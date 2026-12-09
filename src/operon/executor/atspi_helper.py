@@ -263,10 +263,9 @@ def _make_adapter(Atspi: Any) -> Any:
                 a = self.acc.get_action_iface()
                 if a is not None and a.get_n_actions() > 0:
                     return bool(Atspi.Action.do_action(a, 0))
-                b = self.bounds()
-                if b is None or b[2] <= 0 or b[3] <= 0:
-                    return False
-                return bool(Atspi.generate_mouse_event(b[0] + b[2] // 2, b[1] + b[3] // 2, "b1c"))
+                # No action on this control: say so, and the model clicks the pixels instead. A mouse
+                # click made here would skip the desktop click gate (visual servo, monitor bounds).
+                return False
             except Exception:
                 return False
 

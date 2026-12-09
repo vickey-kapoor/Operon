@@ -22,8 +22,8 @@ the default and the fallback, for any app that shows little structure.
 1. Three ways to act: code (files and shell), structure (read controls, act by id), pixels.
 2. The model picks per step. The loop never picks for it and never replaces its action (thin harness, KAN-183).
 3. Pixels are the fallback. With structure off, or when an app shows none, nothing changes.
-4. Every action, by any way, goes through the same safety gates (trust gate, file guard, permission
-   modes, confidence gate, step budget, secret-type gate) and the same run logs as a click.
+4. Every action, by any way, goes through the same safety gates (the list in `CLAUDE.md`, for example the trust
+   gate, file guard, permission modes, confidence gate, step budget and secret-type gate) and the same run logs as a click.
 5. Structure is model-called tools only. It is read inside the tools and their backends
    (browser page structure, Linux AT-SPI, Windows UIA), and in the opt-in perception modes
    (`OPERON_PERCEPTION=a11y|dom`). Policy, loop and prompts never read it themselves.

@@ -26,11 +26,11 @@ By default the perception and policy path never reads the DOM, CSS selectors, XP
 tree; targets are pixel coordinates. Operon is moving to a hybrid design (KAN-269, [RFC 0004](rfcs/0004-hybrid-structure-tools.md)):
 the model picks between code, screen structure and pixels, pixels are the fallback, and structure arrives only as
 model-called tools behind an env flag that starts off, with every action going through the same safety gates.
-The perception/policy rule below stays true for everything outside those tools. `tests/test_invariants.py` enforces this statically by
+The perception/policy rule above stays true for everything outside those tools. `tests/test_invariants.py` enforces this statically by
 scanning `agent/perception`, `agent/policy` and `agent/backends` for identifiers such as
 `locator`, `query_selector`, `get_by_role` and `accessibility`. Structured machine state is read
-only by graders after a run (`evals/desktop_state.py`, `evals/hybrid_state.py`), never by the
-agent. The reason is portability: the same loop works on any app that draws pixels, and bad
+only by graders after a run (`evals/desktop_state.py`, `evals/hybrid_state.py`), and by the agent only through
+the structure tools once they exist and are switched on (RFC 0004). The reason pixels stay the default is portability: the same loop works on any app that draws pixels, and bad
 targeting is fixed by improving perception rather than by reaching into app internals.
 
 ## Package Layout

@@ -198,3 +198,62 @@ async def test_real_tool_runner_reads_ids_acts_and_refuses_after_window_change()
     stale = await runner.run("act_on_controls", {"actions": [{"id": "a1", "op": "click"}]}, "run1")
     assert not stale.ok
     assert drv.calls == [("invoke", "OK", None)]  # nothing was sent to the changed window
+
+
+async def test_removed_row_does_not_hand_its_handle_to_the_next_row() -> None:
+    """Codex P1: a tree position is reused after a removal; the element's runtime id is not."""
+    rows = [
+        UiaNode("Button", "Delete", path="0.1", runtime_id="7.1", bounds=(1, 1, 5, 5)),
+        UiaNode("Button", "Delete", path="0.2", runtime_id="7.2", bounds=(1, 9, 5, 5)),
+        UiaNode("Button", "Delete", path="0.3", runtime_id="7.3", bounds=(1, 17, 5, 5)),
+    ]
+    drv = FakeUiaDriver(rows)
+    backend = WindowsUiaBackend(drv)
+    first = await backend.read()
+    third_before = first.controls[2].handle
+    drv.nodes = [rows[0], UiaNode("Button", "Delete", path="0.2", runtime_id="7.3", bounds=(1, 9, 5, 5))]
+    second = await backend.read()
+    assert third_before not in {c.handle for c in second.controls}
+    assert first.controls[1].handle not in {c.handle for c in second.controls}
+
+
+async def test_uia_calls_run_off_the_event_loop_thread() -> None:
+    """Codex P2: reads and acts must not block the API's event loop."""
+    import threading
+
+    seen: list[int] = []
+
+    class Recording(FakeUiaDriver):
+        def foreground_window(self) -> tuple[int, str, str]:
+            seen.append(threading.get_ident())
+            return super().foreground_window()
+
+        def invoke(self, node: UiaNode) -> None:
+            seen.append(threading.get_ident())
+            super().invoke(node)
+
+    drv = Recording(_nodes())
+    backend = WindowsUiaBackend(drv)
+    snap = await backend.read()
+    await backend.act(snap.controls[0], "click", None)
+    assert len(seen) == 2 and threading.get_ident() not in seen
+
+
+async def test_driver_thread_context_wraps_each_uia_call() -> None:
+    entered: list[str] = []
+
+    class Ctx:
+        def __enter__(self) -> None:
+            entered.append("in")
+
+        def __exit__(self, *exc: object) -> None:
+            entered.append("out")
+
+    class WithCtx(FakeUiaDriver):
+        def thread_context(self) -> Ctx:
+            return Ctx()
+
+    backend = WindowsUiaBackend(WithCtx(_nodes()))
+    snap = await backend.read()
+    await backend.act(snap.controls[0], "click", None)
+    assert entered == ["in", "out", "in", "out"]

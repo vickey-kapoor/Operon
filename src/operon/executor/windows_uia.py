@@ -14,6 +14,8 @@ so the model uses pixels instead. Password fields never report their value.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -64,6 +66,7 @@ class UiaNode:
     bounds: tuple[int, int, int, int] | None = None  # x, y, w, h, screen pixels
     automation_id: str = ""
     path: str = ""  # tree path such as "0.2.1"
+    runtime_id: str = ""  # UIA RuntimeId: tied to the live element, so a row that moves keeps it
     items: tuple[str, ...] = ()
     ref: Any = None  # driver-private handle used by invoke/set_value/select
 
@@ -83,7 +86,10 @@ class UiaDriver(Protocol):
 
 
 def _handle(node: UiaNode) -> str:
-    return f"{node.control_type}|{node.automation_id or node.name}|{node.path}"
+    # The tree path alone is reused when a row is removed and the next one takes its place, so the
+    # element's own runtime id is part of the handle. A handle that no longer matches is refused.
+    base = f"{node.control_type}|{node.automation_id or node.name}|{node.path}"
+    return f"{base}|{node.runtime_id}" if node.runtime_id else base
 
 
 def _states(node: UiaNode) -> tuple[str, ...]:
@@ -106,7 +112,19 @@ class WindowsUiaBackend:
         self._driver: UiaDriver = driver if driver is not None else UiaPywinDriver()
         self._nodes: dict[str, UiaNode] = {}
 
+    def _thread_context(self) -> contextlib.AbstractContextManager[Any]:
+        make = getattr(self._driver, "thread_context", None)
+        return make() if callable(make) else contextlib.nullcontext()
+
     async def read(self) -> StructureSnapshot:
+        # UIA calls cross into other processes and can hang on a busy app: keep them off the event loop.
+        return await asyncio.to_thread(self._read_sync)
+
+    def _read_sync(self) -> StructureSnapshot:
+        with self._thread_context():
+            return self._read_body()
+
+    def _read_body(self) -> StructureSnapshot:
         hwnd, title, process = self._driver.foreground_window()
         controls: list[RawControl] = []
         nodes: dict[str, UiaNode] = {}
@@ -136,6 +154,13 @@ class WindowsUiaBackend:
         return StructureSnapshot(f"{hwnd}|{title}|{process}", tuple(controls), truncated)
 
     async def act(self, control: RawControl, op: str, value: str | None) -> ActResult:
+        return await asyncio.to_thread(self._act_sync, control, op, value)
+
+    def _act_sync(self, control: RawControl, op: str, value: str | None) -> ActResult:
+        with self._thread_context():
+            return self._act_body(control, op, value)
+
+    def _act_body(self, control: RawControl, op: str, value: str | None) -> ActResult:
         if op not in OPS:
             return ActResult(False, f"unknown op {op}")
         node = self._nodes.get(control.handle)
@@ -172,6 +197,10 @@ class UiaPywinDriver:
         except ImportError as exc:
             raise UiaUnavailable("install the optional package: pip install uiautomation") from exc
         return uiautomation
+
+    def thread_context(self) -> Any:
+        """COM must be started on each worker thread that talks to UI Automation."""
+        return self._auto().UIAutomationInitializerInThread()
 
     def foreground_window(self) -> tuple[int, str, str]:
         auto = self._auto()
@@ -222,6 +251,7 @@ class UiaPywinDriver:
             bounds=bounds,
             automation_id=str(ctrl.AutomationId or ""),
             path=path,
+            runtime_id=str(safe(lambda: ".".join(str(i) for i in ctrl.GetRuntimeId()), "") or ""),
             items=items,
             ref=ctrl,
         )

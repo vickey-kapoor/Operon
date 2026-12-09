@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from operon.agent import structure as _structure
 from operon.agent import tools as _tools
 from operon.agent.backends.base import BackendCompatibilityError
 from operon.core.held_keys import (
@@ -234,7 +235,7 @@ def normalize_computer_use_function_call(
         return _scroll_payload(
             direction, magnitude, _scale_grid_coord(args["x"], screen_width), _scale_grid_coord(args["y"], screen_height)
         )
-    if name in _tools.TOOL_NAMES:
+    if name in _tools.TOOL_NAMES or (name in _structure.STRUCTURE_TOOL_NAMES and _structure.structure_enabled()):
         # A call to one of Operon's tools (RFC 0002): run by the ToolExecutor, and its
         # output goes back to the model as the answer to this call.
         tool_args = {key: value for key, value in args.items() if key != "safety_decision"}
@@ -665,7 +666,7 @@ def translate_computer_use_action(action_payload: dict[str, Any]) -> AgentAction
             action_type=ActionType.TOOL,
             tool=name,
             tool_args=tool_args,
-            text=_tools.summary(name, tool_args),
+            text=_structure.summary(name, tool_args) if name in _structure.STRUCTURE_TOOL_NAMES else _tools.summary(name, tool_args),
             url=url if isinstance(url, str) and url.strip() else None,
         )
 

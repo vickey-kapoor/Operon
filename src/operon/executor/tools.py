@@ -9,6 +9,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from operon.agent import structure
+from operon.agent.structure.registry import backend_of
+from operon.agent.structure.runner import ControlRef, StructureRunner, control_action
 from operon.agent.tools import summary
 from operon.agent.tools.runner import ToolRunner
 from operon.models.common import FailureCategory, LoopStage
@@ -23,10 +26,17 @@ def _has_tool(action: AgentAction) -> bool:
 
 
 class ToolExecutor:
-    def __init__(self, inner: Any, tools: tuple[str, ...], runner: Any = None) -> None:
+    def __init__(
+        self, inner: Any, tools: tuple[str, ...], structure_tools: bool = False, runner: Any = None
+    ) -> None:
         # Set through __dict__: __setattr__ below forwards everything else to ``inner``.
         self.__dict__["inner"] = inner
         self.__dict__["runner"] = runner if runner is not None else ToolRunner(tools)
+        # KAN-270: read_controls / act_on_controls, only when OPERON_STRUCTURE is on. The
+        # backend is looked up on the wrapped executor at each call.
+        self.__dict__["structure_runner"] = (
+            StructureRunner(lambda: backend_of(self.__dict__["inner"])) if structure_tools else None
+        )
         self.__dict__["_child_check"] = None
         self.__dict__["_run_id"] = None
 
@@ -61,6 +71,8 @@ class ToolExecutor:
     async def aclose_run(self, run_id: str) -> int:
         """The run ended or was stopped: kill its shell commands, then let the wrapped executor clean up."""
         await self.runner.kill_running(run_id)
+        if self.__dict__["structure_runner"] is not None:
+            self.__dict__["structure_runner"].forget(run_id)
         inner_close = getattr(self.inner, "aclose_run", None)
         if inner_close is None:
             return 0
@@ -73,9 +85,30 @@ class ToolExecutor:
             return await self._run_batch(action)
         return await self.inner.execute(action)
 
+    def structure_control_actions(self, action: AgentAction) -> list[AgentAction]:
+        """The controls an ``act_on_controls`` call names, as one synthetic action each, from the
+        model's last view (nothing is read). The loop's gates judge these before the call runs."""
+        runner = self.__dict__["structure_runner"]
+        if runner is None or action.action_type is not ActionType.TOOL or action.tool != structure.ACT_ON_CONTROLS:
+            return []
+        return [control_action(ref) for ref in runner.referenced(self.__dict__["_run_id"], action.tool_args)]
+
+    async def _control_gate(self, ref: ControlRef) -> str | None:
+        """Ask the loop's check about one control just before it is acted on."""
+        check = self.__dict__["_child_check"]
+        return None if check is None else await check(control_action(ref))
+
     async def _run_tool(self, action: AgentAction) -> ExecutedAction:
-        result = await self.runner.run(action.tool or "", action.tool_args, run_id=self.__dict__["_run_id"])
-        detail = f"{summary(action.tool or 'tool', action.tool_args or {})}: " + ("ran" if result.ok else result.output)
+        runner = self.__dict__["structure_runner"]
+        if runner is not None and action.tool in structure.STRUCTURE_TOOL_NAMES:
+            result = await runner.run(
+                action.tool or "", action.tool_args, run_id=self.__dict__["_run_id"], gate=self._control_gate
+            )
+            name = structure.summary(action.tool or "tool", action.tool_args or {})
+        else:
+            result = await self.runner.run(action.tool or "", action.tool_args, run_id=self.__dict__["_run_id"])
+            name = summary(action.tool or "tool", action.tool_args or {})
+        detail = f"{name}: " + ("ran" if result.ok else result.output)
         if result.ok:
             return ExecutedAction(action=action, success=True, detail=detail[:500], tool_outputs=[result])
         return ExecutedAction(

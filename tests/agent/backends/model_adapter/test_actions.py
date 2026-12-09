@@ -246,6 +246,10 @@ def test_a_bad_scroll_amount_is_invalid_not_a_crash(amount) -> None:
     ("+", "press_key", "+"),
     ("ctrl+shift++", "hotkey", "Control+Shift++"),
     ("ctrl+minus", "hotkey", "Control+minus"),
+    ("page down", "press_key", "PageDown"),
+    ("Page Down", "press_key", "PageDown"),
+    ("ctrl+Page Up", "hotkey", "Control+PageUp"),
+    (" ", "press_key", "Space"),
 ])
 def test_key_translation_retains_punctuation(raw: str, kind: str, expected: str) -> None:
     payload = {"action_type": kind, "key": expected}
@@ -259,3 +263,9 @@ def test_key_translation_refuses_empty_chord_parts(raw: str) -> None:
         key_action(raw)
     with pytest.raises(InvalidAction, match="Empty key name"):
         to_payload([NeutralAction("key", {"keys": raw})], _mapper())
+
+
+def test_key_translation_retains_literal_plus_in_key_list() -> None:
+    assert to_payload([NeutralAction("key", {"keys": ["ctrl", "+", "a"]})], _mapper()) == {
+        "action_type": "hotkey", "key": "Control+plus+a",
+    }

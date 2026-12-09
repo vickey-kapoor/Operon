@@ -64,11 +64,11 @@ def test_setting_read(monkeypatch):
         (AgentAction(action_type=ActionType.CLICK, x=10, y=20), "pyautogui.click(10, 20)"),
         (AgentAction(action_type=ActionType.RIGHT_CLICK, x=1, y=2), "pyautogui.rightClick(1, 2)"),
         (AgentAction(action_type=ActionType.HOTKEY, key="Control+A"), "_mapping = getattr(getattr(pyautogui, 'platformModule', None), 'keyboardMapping', None)\n"
-         "_unknown = [_k for _k in ['ctrl', 'a'] if _k not in pyautogui.KEYBOARD_KEYS or (_mapping is not None and _mapping.get(_k) is None)]\n"
+         "_unknown = [_k for _k in ['ctrl', 'a'] if _k not in pyautogui.KEYBOARD_KEYS or (_mapping is not None and _mapping.get(_k) in (None, 0))]\n"
          f"if _unknown: raise SystemExit({UNKNOWN_KEY_MESSAGE!r}.format(', '.join(_unknown), 'Control+A'))\n"
          "pyautogui.hotkey('ctrl', 'a')"),
         (AgentAction(action_type=ActionType.PRESS_KEY, key="Return"), "_mapping = getattr(getattr(pyautogui, 'platformModule', None), 'keyboardMapping', None)\n"
-         "_unknown = [_k for _k in ['enter'] if _k not in pyautogui.KEYBOARD_KEYS or (_mapping is not None and _mapping.get(_k) is None)]\n"
+         "_unknown = [_k for _k in ['enter'] if _k not in pyautogui.KEYBOARD_KEYS or (_mapping is not None and _mapping.get(_k) in (None, 0))]\n"
          f"if _unknown: raise SystemExit({UNKNOWN_KEY_MESSAGE!r}.format(', '.join(_unknown), 'Return'))\n"
          "pyautogui.press('enter')"),
         (AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=-300), "pyautogui.scroll(-3, x=5, y=6)"),
@@ -2096,7 +2096,7 @@ async def test_kan_324_native_press_key_reaches_vm(tmp_path, key):
     assert calls == [key]
 
 
-@pytest.mark.parametrize("mapping", [{"ctrl": 37}, {"ctrl": 37, "fn": None}])
+@pytest.mark.parametrize("mapping", [{"ctrl": 37}, {"ctrl": 37, "fn": None}, {"ctrl": 37, "fn": 0}])
 def test_vm_keyboard_mapping_refuses_unmapped_keys(mapping):
     calls = []
     raw = "ctrl+fn"

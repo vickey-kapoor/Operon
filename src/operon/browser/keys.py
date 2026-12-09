@@ -78,6 +78,9 @@ _PLAYWRIGHT_KEY_MAP: dict[str, str] = {
 }
 
 _FUNCTION_KEY = re.compile(r"f([1-9]|1[0-9]|2[0-4])")
+_KNOWN_NAMES = frozenset(name.lower() for name in _PLAYWRIGHT_KEY_MAP.values()) | frozenset(
+    f"f{i}" for i in range(1, 25)
+)
 
 
 def normalize_key(key: str) -> str:
@@ -86,7 +89,7 @@ def normalize_key(key: str) -> str:
     Unknown names pass through unchanged, so a single character ("a", "+") or a name
     already in Playwright's form keeps working."""
     if "+" in key:
-        return "+".join(hotkey_keys(key, _normalize_one))
+        return "+".join(hotkey_keys(key, _normalize_one, _KNOWN_NAMES))
     return _normalize_one(key.strip() or key)
 
 

@@ -60,6 +60,7 @@ def test_normalize_key_preserves_previous_spellings(raw: str, before: str) -> No
 
 
 @pytest.mark.parametrize(("alias", "expected"), [
+    ("minus", "Minus"), ("plus", "+"),
     ("equal", "Equal"), ("equals", "Equal"), ("period", "Period"),
     ("comma", "Comma"), ("slash", "Slash"), ("semicolon", "Semicolon"),
     ("apostrophe", "Quote"), ("bracketleft", "BracketLeft"),
@@ -98,6 +99,8 @@ def _executor(tmp_path: Path, page) -> NativeBrowserExecutor:
 
 @pytest.mark.parametrize(("kind", "key", "expected"), [
     (ActionType.HOTKEY, "ctrl+a", "Control+a"),
+    (ActionType.HOTKEY, "ctrl+page down", "Control+PageDown"),
+    (ActionType.HOTKEY, "ctrl+Page Up", "Control+PageUp"),
     (ActionType.HOTKEY, "ctrl++", "Control++"),
     (ActionType.HOTKEY, "ctrl+ +s", "Control+++s"),
     (ActionType.HOTKEY, "ctrl+ ", "Control+Space"),

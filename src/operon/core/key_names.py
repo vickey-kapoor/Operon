@@ -1,8 +1,8 @@
-"""Shared desktop key names and shortcut safety checks."""
+"""Key names shared by desktop, OSWorld, live takeover, browser normalization and Claude translation."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 
 from operon.core.held_keys import held_keys_label
 
@@ -68,14 +68,21 @@ KNOWN_KEYS = frozenset(chr(i) for i in range(32, 127) if not chr(i).isupper()) |
 )
 
 
-def hotkey_keys(key: str, normalize: Callable[[str], str] = normalize_key) -> list[str]:
-    """Split a chord, preserving literal punctuation and single whitespace keys."""
+def hotkey_keys(
+    key: str, normalize: Callable[[str], str] = normalize_key,
+    known_names: Collection[str] = KNOWN_KEYS,
+) -> list[str]:
+    """Split a chord, preserving literal punctuation and single whitespace keys.
+
+    Known names are compared in lowercase, without changing the normalized spelling.
+    A spaced plus between keys is a literal plus; spell an interior Space as "space".
+    """
     def normalize_part(part: str) -> str:
         if part in (" ", "\t", "\n", "\r"):
             return normalize({" ": "space", "\t": "tab", "\n": "enter", "\r": "enter"}[part])
         name = normalize(part.strip())
         compact = normalize(part.replace(" ", "").strip())
-        return compact if compact in KNOWN_KEYS and name not in KNOWN_KEYS else name
+        return compact if compact.lower() in known_names and name.lower() not in known_names else name
 
     def split_parts(chord: str) -> list[str]:
         parts = chord.split("+")

@@ -12,8 +12,6 @@ from pathlib import Path
 
 import pytest
 
-from operon.core.key_names import KNOWN_KEYS
-
 REPO = Path(__file__).resolve().parents[1]
 SRC = REPO / "src"
 PERCEPTION_POLICY_DIRS = [
@@ -565,6 +563,8 @@ def test_dependabot_guard_detects_violations() -> None:
 
 def test_known_keys_match_installed_pyautogui() -> None:
     """Read the package on disk: importing pyautogui requires a display."""
+    from operon.core.key_names import KNOWN_KEYS
+
     try:
         distribution = importlib.metadata.distribution("pyautogui")
     except importlib.metadata.PackageNotFoundError:

@@ -48,8 +48,7 @@ def test_normalize_key_spells_keys_the_way_playwright_accepts(raw: str, expected
     ("Left", "ArrowLeft"), ("Right", "ArrowRight"),
     ("ArrowUp", "ArrowUp"), ("ArrowDown", "ArrowDown"),
     ("ArrowLeft", "ArrowLeft"), ("ArrowRight", "ArrowRight"),
-    # The raw browser normalizer did not translate Page_Down (Claude's adapter does).
-    ("PageDown", "PageDown"), ("Page_Down", "Page_Down"),
+    ("PageDown", "PageDown"), ("Page_Down", "PageDown"),
     *((f"F{i}", f"F{i}") for i in range(1, 13)),
     ("Control+a", "Control+a"), ("Ctrl+Shift+T", "Control+Shift+T"),
     ("Meta+l", "Meta+l"), ("Alt+Left", "Alt+ArrowLeft"),
@@ -119,6 +118,28 @@ async def test_key_reaches_playwright_normalized(
 
     assert result.success is True
     keyboard.press.assert_awaited_once_with(expected)
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("page down", "PageDown"), ("Page Up", "PageUp"), ("caps lock", "CapsLock"),
+    ("Arrow Up", "ArrowUp"), ("aRrOw DoWn", "ArrowDown"),
+    ("Page_Down", "PageDown"), ("Page_Up", "PageUp"),
+    ("pgdn", "PageDown"), ("pgup", "PageUp"), ("Prior", "PageUp"), ("Next", "PageDown"),
+    ("\t", "Tab"), ("\n", "Enter"), ("\r", "Enter"), ("un known", "un known"),
+])
+def test_single_key_normalizes_known_names_only(raw: str, expected: str) -> None:
+    assert normalize_key(raw) == expected
+
+
+@pytest.mark.parametrize("raw", ["f13", "F24", "ctrl+f13", "ctrl+F24"])
+async def test_unsupported_browser_function_key_refused_before_press(tmp_path: Path, raw: str) -> None:
+    keyboard = SimpleNamespace(press=AsyncMock())
+    page = SimpleNamespace(keyboard=keyboard, wait_for_timeout_handler=AsyncMock())
+    kind = ActionType.HOTKEY if "+" in raw else ActionType.PRESS_KEY
+    result = await _executor(tmp_path, page).execute(AgentAction(action_type=kind, key=raw))
+    assert not result.success
+    assert "Playwright supports F1–F12" in result.detail
+    keyboard.press.assert_not_awaited()
 
 
 async def test_a_slow_page_load_after_a_click_is_not_a_failed_click(tmp_path: Path) -> None:

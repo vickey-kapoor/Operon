@@ -300,9 +300,11 @@ def _plain_snippet(action: AgentAction) -> str | None:
         keys = [normalize_key(raw)] if t is ActionType.PRESS_KEY else hotkey_keys(raw)
         fn = "press" if t is ActionType.PRESS_KEY else "hotkey"
         # X11 uses None or keycode 0 for keys absent from the guest layout.
-        return ("_mapping = getattr(getattr(pyautogui, 'platformModule', None), 'keyboardMapping', None)\n"
+        return ("_platform = getattr(pyautogui, 'platformModule', None)\n"
+                "_mapping = getattr(_platform, 'keyboardMapping', None)\n"
+                "_x11 = getattr(_platform, '__name__', '').endswith('_pyautogui_x11')\n"
                 f"_unknown = [_k for _k in {keys!r} if _k not in pyautogui.KEYBOARD_KEYS "
-                "or (_mapping is not None and _mapping.get(_k) in (None, 0))]\n"
+                "or (_mapping is not None and (_mapping.get(_k) is None or (_x11 and _mapping.get(_k) == 0)))]\n"
                 f"if _unknown: raise SystemExit({UNKNOWN_KEY_MESSAGE!r}.format(', '.join(_unknown), {raw!r}))\n"
                 f"pyautogui.{fn}({', '.join(repr(k) for k in keys)})")
     if t is ActionType.SCROLL:

@@ -6,7 +6,7 @@ from typing import Any
 from operon.agent import tools as _tools
 from operon.agent.backends.base import BackendCompatibilityError
 from operon.core.held_keys import held_key_duplicate, held_key_refusal, same_held_key
-from operon.core.key_names import empty_key_message, hotkey_keys
+from operon.core.key_names import KNOWN_KEYS, empty_key_message, hotkey_keys
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
 
 
@@ -312,6 +312,10 @@ _CLAUDE_KEY_NAMES = {
     "tab": "Tab",
     "space": "Space",
     "up": "ArrowUp",
+    "arrowup": "ArrowUp",
+    "arrowdown": "ArrowDown",
+    "arrowleft": "ArrowLeft",
+    "arrowright": "ArrowRight",
     "down": "ArrowDown",
     "left": "ArrowLeft",
     "right": "ArrowRight",
@@ -332,7 +336,7 @@ _CLAUDE_SCROLL_STEP_PX = 100
 
 
 def _claude_key(text: str) -> dict[str, Any]:
-    parts = hotkey_keys(str(text), str.strip)
+    parts = hotkey_keys(str(text), str.strip, KNOWN_KEYS | _CLAUDE_KEY_NAMES.keys())
     if not all(parts):
         raise BackendCompatibilityError(empty_key_message(str(text)))
     if len(parts) == 1:

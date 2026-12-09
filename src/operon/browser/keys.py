@@ -26,7 +26,13 @@ _PLAYWRIGHT_KEY_MAP: dict[str, str] = {
     "arrowright": "ArrowRight",
     "right": "ArrowRight",
     "pageup": "PageUp",
+    "page_up": "PageUp",
+    "pgup": "PageUp",
+    "prior": "PageUp",
     "pagedown": "PageDown",
+    "page_down": "PageDown",
+    "pgdn": "PageDown",
+    "next": "PageDown",
     "home": "Home",
     "end": "End",
     "insert": "Insert",
@@ -77,20 +83,28 @@ _PLAYWRIGHT_KEY_MAP: dict[str, str] = {
     "asciitilde": "~",
 }
 
-_FUNCTION_KEY = re.compile(r"f([1-9]|1[0-9]|2[0-4])")
+_FUNCTION_KEY = re.compile(r"f([1-9]|1[0-2])")
 _KNOWN_NAMES = frozenset(name.lower() for name in _PLAYWRIGHT_KEY_MAP.values()) | frozenset(
-    f"f{i}" for i in range(1, 25)
+    f"f{i}" for i in range(1, 13)
 )
 
 
 def normalize_key(key: str) -> str:
     """One key or a ``+``-joined combination, in Playwright's spelling.
 
-    Unknown names pass through unchanged, so a single character ("a", "+") or a name
+    Unknown names (except unsupported function keys) pass through unchanged, so a single character ("a", "+") or a name
     already in Playwright's form keeps working."""
     if "+" in key:
         return "+".join(hotkey_keys(key, _normalize_one, _KNOWN_NAMES))
-    return _normalize_one(key.strip() or key)
+    if key in ("\t", "\n", "\r"):
+        return "Tab" if key == "\t" else "Enter"
+    name = _normalize_one(key.strip() or key)
+    compact = key.replace(" ", "")
+    if compact and compact != key:
+        candidate = _normalize_one(compact)
+        if candidate.lower() in _KNOWN_NAMES and name.lower() not in _KNOWN_NAMES:
+            return candidate
+    return name
 
 
 def _normalize_one(key: str) -> str:
@@ -99,4 +113,6 @@ def _normalize_one(key: str) -> str:
         return _PLAYWRIGHT_KEY_MAP[lowered]
     if _FUNCTION_KEY.fullmatch(lowered):
         return lowered.upper()
+    if re.fullmatch(r"f(1[3-9]|[2-9][0-9]|[1-9][0-9]{2,})", lowered):
+        raise ValueError(f"Unsupported browser function key: {key}; Playwright supports F1–F12")
     return key

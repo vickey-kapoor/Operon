@@ -61,6 +61,11 @@ def test_key_names_follow_the_executor() -> None:
     assert to_payload([NeutralAction("key", {"keys": ["alt", "Left"]})], _mapper()) == {"action_type": "hotkey", "key": "alt+left"}
 
 
+@pytest.mark.parametrize(("raw", "expected"), [(" ", "Space"), ("\t", "Tab"), ("\n", "Enter"), ("\r", "Enter")])
+def test_key_accepts_lone_whitespace(raw: str, expected: str) -> None:
+    assert to_payload([NeutralAction("key", {"keys": raw})], _mapper()) == {"action_type": "press_key", "key": expected}
+
+
 def test_click_with_right_button_is_a_right_click() -> None:
     assert to_payload([NeutralAction("click", {"x": 1, "y": 1, "button": "right"})], _mapper())["action_type"] == "right_click"
 

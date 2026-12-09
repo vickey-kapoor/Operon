@@ -190,7 +190,7 @@ def to_payload(actions: list[NeutralAction], mapper: CoordinateMapper) -> dict[s
                     _KEY_ALIASES.get(part.strip().lower(), part.strip()) if part.strip() else part
                     for part in keys.split("+")
                 )
-            if not isinstance(keys, str) or (not keys.strip() and keys != " "):
+            if not isinstance(keys, str) or (not keys.strip() and keys not in (" ", "\t", "\n", "\r")):
                 raise InvalidAction("key needs keys, such as 'Enter' or 'ctrl+a'")
             try:
                 payloads.append(key_action(keys))

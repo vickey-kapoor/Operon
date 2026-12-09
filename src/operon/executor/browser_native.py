@@ -38,12 +38,12 @@ from operon.agent.perception.screen_diff import (
 from operon.agent.perception.settle import frame_signature
 from operon.browser.keys import normalize_key
 from operon.core.held_keys import (
-    chord_names,
     held_key_playwright,
     held_key_refusal,
     holding_phrase,
     hover_refusal,
 )
+from operon.core.key_names import chord_names
 from operon.core.logging_utils import url_origin_for_log
 from operon.core.paths import browser_artifacts_dir
 from operon.core.settings import get_settings

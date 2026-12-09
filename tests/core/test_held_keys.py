@@ -10,7 +10,6 @@ from pathlib import Path
 import pytest
 
 from operon.core.held_keys import (
-    chord_names,
     held_key_playwright,
     held_key_pyautogui,
     held_key_refusal,
@@ -18,6 +17,7 @@ from operon.core.held_keys import (
     holding_phrase,
     hover_refusal,
 )
+from operon.core.key_names import chord_names
 
 CHORDS = ["ctrl-l", "ctrl l", "alt-l", "shift-r", "win-r", "win r"]
 
@@ -130,3 +130,8 @@ def test_raw_chord_guard_detects_the_old_alt_f4_check() -> None:
     found = _raw_chord_compares(old, "src/executor/desktop.py")
     assert len(found) == 2
     assert _raw_chord_compares("def ok(key):\n    return chord_names(key) == {'alt', 'left'}\n", "ok.py") == []
+
+
+def test_a_literal_plus_is_a_key_of_its_own_in_a_chord() -> None:
+    assert chord_names("alt+left++") == {"alt", "left", "+"}
+    assert chord_names("alt+left++") != {"alt", "left"}

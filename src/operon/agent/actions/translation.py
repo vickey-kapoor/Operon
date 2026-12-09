@@ -6,9 +6,9 @@ from typing import Any
 from operon.agent import tools as _tools
 from operon.agent.backends.base import BackendCompatibilityError
 from operon.core.held_keys import (
-    chord_names,
     held_key_duplicate,
     held_key_refusal,
+    held_keys_label,
     same_held_key,
 )
 from operon.core.key_names import KNOWN_KEYS, empty_key_message, hotkey_keys
@@ -348,7 +348,7 @@ def _claude_key(text: str) -> dict[str, Any]:
         name = parts[0]
         return {"action_type": "press_key", "key": _CLAUDE_KEY_NAMES.get(name.lower(), name)}
     # The browser executor goes back or forward for these two chords.
-    names = chord_names("+".join(parts))
+    names = frozenset(held_keys_label([part]) for part in parts if part.strip())
     if names == {"alt", "left"}:
         return {"action_type": "hotkey", "key": "alt+left"}
     if names == {"alt", "right"}:

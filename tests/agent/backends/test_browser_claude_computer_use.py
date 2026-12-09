@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from operon.agent.actions.translation import normalize_claude_computer_calls
+from operon.agent.actions.translation import _claude_key, normalize_claude_computer_calls
 from operon.agent.backends.base import BackendCompatibilityError
 from operon.agent.backends.browser_claude_computer_use import (
     BrowserClaudeComputerUseBackend,
@@ -1095,3 +1095,8 @@ async def test_pointer_rollback_on_failed_turn(tmp_path: Path, failure: str) -> 
     assert rolled_back_pointer == (150, 300)
     assert rolled_back_pending == {"t2": (450, 600)}
     assert conversation.pointer == (450, 600)
+
+
+def test_alt_left_with_a_literal_plus_is_not_history_navigation() -> None:
+    assert _claude_key("alt+Left")["key"] == "alt+left"
+    assert _claude_key("alt+Left++")["key"] != "alt+left"

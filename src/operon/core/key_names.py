@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection
 
-from operon.core.held_keys import held_keys_label
+from operon.core.held_keys import held_keys_label, pyautogui_modifier
 
+# Modifier spellings are not in this table. ``pyautogui_modifier`` is the only map for them
+# (shift, ctrl, alt, win, and every left/right spelling). A second table is how alt+F4 and
+# GPT's held keys got a private list of spellings.
 _KEY_ALIASES = {
-    "control": "ctrl", "return": "enter", "escape": "esc", "page_down": "pagedown",
-    "page_up": "pageup", "pgdn": "pagedown", "pgup": "pageup", "del": "delete", "super": "win",
-    "cmd": "win", "meta": "win", "arrowup": "up", "arrowdown": "down", "arrowleft": "left",
+    "return": "enter", "escape": "esc", "page_down": "pagedown",
+    "page_up": "pageup", "pgdn": "pagedown", "pgup": "pageup", "del": "delete",
+    "arrowup": "up", "arrowdown": "down", "arrowleft": "left",
     "arrowright": "right", "spacebar": "space",
     "minus": "-", "plus": "+", "equal": "=", "equals": "=",
     "period": ".", "comma": ",", "slash": "/", "semicolon": ";", "apostrophe": "'",
@@ -26,9 +29,6 @@ _KEY_ALIASES = {
     "kp_prior": "pageup", "kp_next": "pagedown", "kp_insert": "insert",
     "kp_tab": "tab", "kp_space": "space",
     "caps_lock": "capslock", "num_lock": "numlock", "scroll_lock": "scrolllock",
-    "super_l": "win", "super_r": "win", "win_l": "win", "win_r": "win",
-    "control_l": "ctrl", "control_r": "ctrl", "ctrl_l": "ctrl", "ctrl_r": "ctrl",
-    "alt_l": "alt", "alt_r": "alt", "shift_l": "shift", "shift_r": "shift",
     "menu": "apps", "prior": "pageup", "next": "pagedown",
     "back_space": "backspace",
     **{f"{prefix}{i}": f"num{i}" for prefix in ("kp_", "numpad", "numpad_") for i in range(10)},
@@ -40,7 +40,10 @@ _KEY_ALIASES = {
 
 
 def normalize_key(name: str) -> str:
-    low = (name if len(name) == 1 else name.strip()).lower()
+    spelled = name if len(name) == 1 else name.strip()
+    if (mod := pyautogui_modifier(spelled)) is not None:
+        return mod
+    low = spelled.lower()
     name = _KEY_ALIASES.get(low, low)
     if len(low) > 1 and name not in KNOWN_KEYS:
         compact = low.replace(" ", "")
@@ -110,9 +113,18 @@ def hotkey_keys(
 _BLOCKED_CHORDS: tuple[tuple[str, ...], ...] = (("alt", "f4"),)
 
 
+def chord_names(key: str) -> frozenset[str]:
+    """Canonical names in one hotkey, ignoring spelling and order.
+
+    ``AltLeft+F4``, ``f4+alt`` and ``ALTRIGHT + F4`` all contain ``alt`` and ``f4``.
+    A name that is not a modifier stays as ``hotkey_keys`` spelled it (``f4``, ``left``).
+    Compare this set. An equality check against the raw text misses every other spelling."""
+    return frozenset(held_keys_label([part]) for part in hotkey_keys(key) if part.strip())
+
+
 def blocked_chord(key: str) -> str | None:
     """The blocked shortcut (``alt+f4``) that hotkey ``key`` contains, else None."""
-    names = {held_keys_label([part]) for part in hotkey_keys(key) if part.strip()}
+    names = chord_names(key)
     for chord in _BLOCKED_CHORDS:
         if set(chord) <= names:
             return "+".join(chord)

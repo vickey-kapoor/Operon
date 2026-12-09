@@ -29,12 +29,12 @@ SCROLL_STEP_PX = 100
 
 # Key names other models use (pyautogui, UI-TARS, browsers) that the executor's
 # xdotool-style names spell differently.
+# Non-modifier names only. Modifier spellings (win, altleft, option, command) go through
+# key_action, which asks held_keys. A private modifier list here is the #418 split.
 _KEY_ALIASES = {
     "arrowup": "up", "arrowdown": "down", "arrowleft": "left", "arrowright": "right",
     "pageup": "page_up", "pagedown": "page_down", "pgup": "page_up", "pgdn": "page_down",
-    "win": "super", "windows": "super", "command": "cmd", "option": "alt", "del": "delete",
-    "ctrlleft": "ctrl", "ctrlright": "ctrl", "shiftleft": "shift", "shiftright": "shift",
-    "altleft": "alt", "altright": "alt",
+    "del": "delete",
 }
 
 

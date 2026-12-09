@@ -69,22 +69,38 @@ def held_key_duplicate(keys: list[str] | None) -> str | None:
     return None
 
 
-def _canonical_or_raise(key: str) -> str:
+def playwright_modifier(key: str) -> str | None:
+    """Playwright's name (Shift, Control, Alt, Meta) for a modifier spelling, else None.
+
+    ``AltLeft``, ``option`` and ``alt`` are all ``Alt``. A key that is not a modifier
+    (Enter, f4, left) is None, so a key map must not list modifier spellings itself."""
     canonical = _held_canonical(key)
-    if canonical is None:
-        raise ValueError(f"{key.strip().lower()!r} is not a key that can be held (shift, ctrl, alt or the OS key)")
-    return canonical
+    return None if canonical is None else _HELD_PLAYWRIGHT[canonical]
+
+
+def pyautogui_modifier(key: str) -> str | None:
+    """pyautogui's name (shift, ctrl, alt, win) for a modifier spelling, else None.
+
+    The same names on Windows, Linux and the OSWorld VM. A key that is not a modifier is None."""
+    canonical = _held_canonical(key)
+    return None if canonical is None else _HELD_PYAUTOGUI[canonical]
 
 
 def held_key_playwright(key: str) -> str:
     """Playwright's name (Shift, Control, Alt, Meta) for an allowed held key; ValueError otherwise."""
-    return _HELD_PLAYWRIGHT[_canonical_or_raise(key)]
+    name = playwright_modifier(key)
+    if name is None:
+        raise ValueError(f"{key.strip().lower()!r} is not a key that can be held (shift, ctrl, alt or the OS key)")
+    return name
 
 
 def held_key_pyautogui(key: str) -> str:
     """pyautogui's name (shift, ctrl, alt, win) for an allowed held key, the same on
     Windows, Linux and the OSWorld VM; ValueError otherwise."""
-    return _HELD_PYAUTOGUI[_canonical_or_raise(key)]
+    name = pyautogui_modifier(key)
+    if name is None:
+        raise ValueError(f"{key.strip().lower()!r} is not a key that can be held (shift, ctrl, alt or the OS key)")
+    return name
 
 
 def held_keys_label(keys: list[str] | None) -> str:

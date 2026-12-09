@@ -5,8 +5,18 @@ from typing import Any
 
 from operon.agent import tools as _tools
 from operon.agent.backends.base import BackendCompatibilityError
-from operon.core.held_keys import held_key_duplicate, held_key_refusal, same_held_key
-from operon.core.key_names import KNOWN_KEYS, empty_key_message, hotkey_keys
+from operon.core.held_keys import (
+    held_key_duplicate,
+    held_key_refusal,
+    playwright_modifier,
+    same_held_key,
+)
+from operon.core.key_names import (
+    KNOWN_KEYS,
+    chord_names,
+    empty_key_message,
+    hotkey_keys,
+)
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
 
 
@@ -294,14 +304,8 @@ def normalize_computer_use_actions(
 
 
 # Claude's key names follow xdotool ("Return", "ctrl+s", "Page_Down"); Playwright's differ.
+# Modifier spellings are playwright_modifier, not a second table.
 _CLAUDE_KEY_NAMES = {
-    "ctrl": "Control",
-    "control": "Control",
-    "alt": "Alt",
-    "shift": "Shift",
-    "super": "Meta",
-    "cmd": "Meta",
-    "meta": "Meta",
     "return": "Enter",
     "enter": "Enter",
     "kp_enter": "Enter",
@@ -335,21 +339,28 @@ _CLAUDE_KEY_NAMES = {
 _CLAUDE_SCROLL_STEP_PX = 100
 
 
+def _claude_name(part: str) -> str:
+    if (mod := playwright_modifier(part)) is not None:
+        return mod
+    return _CLAUDE_KEY_NAMES.get(part.lower(), part)
+
+
 def _claude_key(text: str) -> dict[str, Any]:
+    names = chord_names(str(text))
+    if names == {"alt", "left"}:
+        return {"action_type": "hotkey", "key": "alt+left"}
+    if names == {"alt", "right"}:
+        return {"action_type": "hotkey", "key": "alt+right"}
     parts = hotkey_keys(str(text), str.strip, KNOWN_KEYS | _CLAUDE_KEY_NAMES.keys())
     if not all(parts):
         raise BackendCompatibilityError(empty_key_message(str(text)))
     if len(parts) == 1:
         name = parts[0]
-        return {"action_type": "press_key", "key": _CLAUDE_KEY_NAMES.get(name.lower(), name)}
-    lowered = "+".join(part.lower() for part in parts)
-    if lowered in {"alt+left", "alt+right"}:
-        # The executor turns these into history navigation.
-        return {"action_type": "hotkey", "key": lowered}
+        return {"action_type": "press_key", "key": _claude_name(name)}
     return {
         "action_type": "hotkey",
         "key": "+".join(
-            "plus" if part == "+" and i < len(parts) - 1 else _CLAUDE_KEY_NAMES.get(part.lower(), part)
+            "plus" if part == "+" and i < len(parts) - 1 else _claude_name(part)
             for i, part in enumerate(parts)
         ),
     }
@@ -372,7 +383,7 @@ def _claude_modifiers(text: Any) -> list[str] | None:
     parts = [part.strip() for part in text.split("+")]
     if not all(parts) or held_key_duplicate(parts) is not None:
         return [text.strip()]
-    return [_CLAUDE_KEY_NAMES.get(part.lower(), part) for part in parts]
+    return [_claude_name(part) for part in parts]
 
 
 def key_action(text: str) -> dict[str, Any]:

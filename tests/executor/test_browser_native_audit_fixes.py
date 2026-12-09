@@ -96,6 +96,43 @@ def _executor(tmp_path: Path, page) -> NativeBrowserExecutor:
     return executor
 
 
+@pytest.mark.parametrize(
+    ("key", "method"),
+    [
+        ("alt+left", "go_back"),
+        ("altleft+left", "go_back"),
+        ("left+alt", "go_back"),
+        ("ALTRIGHT + left", "go_back"),
+        ("alt+right", "go_forward"),
+        ("option+right", "go_forward"),
+        ("right+Alt", "go_forward"),
+    ],
+)
+async def test_back_and_forward_match_any_spelling_of_alt(tmp_path: Path, key: str, method: str) -> None:
+    keyboard = SimpleNamespace(press=AsyncMock())
+    page = SimpleNamespace(
+        keyboard=keyboard, go_back=AsyncMock(), go_forward=AsyncMock(), wait_for_load_state=AsyncMock(),
+    )
+    result = await _executor(tmp_path, page).execute(AgentAction(action_type=ActionType.HOTKEY, key=key))
+    assert result.success is True
+    getattr(page, method).assert_awaited_once()
+    keyboard.press.assert_not_awaited()
+
+
+async def test_a_chord_with_an_extra_key_is_not_history_navigation(tmp_path: Path) -> None:
+    keyboard = SimpleNamespace(press=AsyncMock())
+    page = SimpleNamespace(
+        keyboard=keyboard, go_back=AsyncMock(), go_forward=AsyncMock(), wait_for_load_state=AsyncMock(),
+    )
+    result = await _executor(tmp_path, page).execute(
+        AgentAction(action_type=ActionType.HOTKEY, key="ctrl+alt+left")
+    )
+    assert result.success is True
+    page.go_back.assert_not_awaited()
+    page.go_forward.assert_not_awaited()
+    keyboard.press.assert_awaited_once()
+
+
 @pytest.mark.parametrize(("kind", "key", "expected"), [
     (ActionType.HOTKEY, "ctrl+a", "Control+a"),
     (ActionType.HOTKEY, "ctrl+page down", "Control+PageDown"),

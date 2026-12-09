@@ -131,6 +131,11 @@ def compact_action(action: dict | None) -> dict | None:
     if action is None:
         return None
     out = {k: action[k] for k in _ACTION_FIELDS if action.get(k) is not None}
+    if isinstance(out.get("key"), str) and "+" in out["key"]:
+        from operon.core.key_names import chord_names
+
+        # AltLeft+F4 and f4+alt are one chord. A single key stays as recorded.
+        out["key"] = "+".join(sorted(chord_names(out["key"])))
     if "modifiers" in out:
         from operon.core.held_keys import held_keys_label
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from operon.core.held_keys import playwright_modifier
 from operon.core.key_names import hotkey_keys
 
 # Common spellings a model or the live view may send, mapped to Playwright's names.
@@ -36,17 +37,6 @@ _PLAYWRIGHT_KEY_MAP: dict[str, str] = {
     "home": "Home",
     "end": "End",
     "insert": "Insert",
-    "ctrl": "Control",
-    "control": "Control",
-    "alt": "Alt",
-    "option": "Alt",
-    "shift": "Shift",
-    "meta": "Meta",
-    "cmd": "Meta",
-    "command": "Meta",
-    "win": "Meta",
-    "windows": "Meta",
-    "super": "Meta",
     "capslock": "CapsLock",
     "minus": "Minus",
     "plus": "+",
@@ -108,6 +98,8 @@ def normalize_key(key: str) -> str:
 
 
 def _normalize_one(key: str) -> str:
+    if (mod := playwright_modifier(key)) is not None:
+        return mod
     lowered = key.lower()
     if lowered in _PLAYWRIGHT_KEY_MAP:
         return _PLAYWRIGHT_KEY_MAP[lowered]

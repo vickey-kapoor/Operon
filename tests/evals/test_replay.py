@@ -545,6 +545,17 @@ def test_a_hidden_change_inside_a_batch_names_the_child_field():
     assert not result.ok and "(differs in actions[2].press_enter)" in result.message
 
 
+def test_a_hotkey_chord_compares_by_canonical_names_in_any_order():
+    """altleft+f4 and f4+alt are the same chord; a different key is not."""
+    def chord(key: str):
+        return rp.compact_action({"action_type": "hotkey", "key": key})
+
+    assert chord("altleft+f4") == chord("f4+alt") == chord("ALTRIGHT + F4")
+    assert chord("alt+left") == chord("left+Alt")
+    assert chord("alt+left") != chord("alt+right")
+    assert chord("Enter")["key"] == "Enter"
+
+
 def test_held_keys_compare_by_canonical_name_in_any_order():
     """A respelling or reordering of the same held keys is the same action; another key is not."""
     def held(*keys):

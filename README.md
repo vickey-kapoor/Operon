@@ -45,8 +45,8 @@ paused, resumed or handed to a human between steps. See [architecture](docs/arch
 ## Focus: the test bench
 
 Since November 18, 2026, Operon is an agent engine plus a personal test bench for benchmarks
-and failure analysis. The current goal is to beat the best published full-pass score on
-OSWorld 2.0 (44.4% on the board in November 2026); Operon has no OSWorld 2.0 score yet.
+and failure analysis. The current goal is to beat the top full-pass score on the
+OSWorld 2.0 leaderboard (44.4%, November 2026); Operon has no OSWorld 2.0 score yet.
 The work follows one loop:
 
 ```mermaid
@@ -172,7 +172,7 @@ gate, approvals, takeover, secrets vault), evals, replay, the dashboard and CI.
 
 Checks on every pull request: tests, lint, type check, security scans, workflow lint and a
 "red test" check (the PR's new tests must fail without its fix). A PR gate labels each PR by
-risk and merges the safe ones once the checks pass.
+risk and merges low-risk and risky PRs once checks and reviews pass; PRs that touch paid runs wait for the owner.
 
 Removed on 2026-11-18: parts built for an earlier product direction (the Python SDK, YAML
 task files, the MCP server, `operon setup`, the task page, the built-in browser and new PyPI

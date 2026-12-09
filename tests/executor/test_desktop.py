@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from pydantic import ValidationError
 
+from operon.core.key_names import empty_key_message, unknown_key_message
 from operon.models.common import FailureCategory
 from operon.models.policy import ActionType, AgentAction
 from tests.fixtures.paths import unique_artifact_dir
@@ -1492,6 +1493,11 @@ async def test_cleanup_skips_already_exited() -> None:
     mock_proc.terminate.assert_not_called()
 
 
+def test_key_refusal_message_templates() -> None:
+    assert unknown_key_message(["a", "b"], "x+y") == "Unknown key name(s) a, b in 'x+y'; nothing was pressed"
+    assert empty_key_message("ctrl+") == "Empty key name in 'ctrl+'; nothing was pressed"
+
+
 @pytest.mark.asyncio
 async def test_hotkey_with_an_unknown_key_name_fails_instead_of_pressing_nothing() -> None:
     executor = _make_executor()
@@ -1504,7 +1510,7 @@ async def test_hotkey_with_an_unknown_key_name_fails_instead_of_pressing_nothing
         result = await executor.execute(action)
 
     assert result.success is False
-    assert "fn_lock" in result.detail
+    assert result.detail == unknown_key_message(["fn_lock"], "ctrl+Fn_Lock")
     mock_hotkey.assert_not_called()
 
 
@@ -1635,3 +1641,83 @@ async def test_a_drag_hover_or_scroll_refuses_a_non_modifier_and_names_the_actio
     assert result.success is False
     assert f"can be held during {word}; got 'f4'" in result.detail
     assert recorder.mock_calls == []
+
+
+@pytest.mark.parametrize(("key", "expected"), [
+    ("ctrl+minus", ("ctrl", "-")), ("ctrl++", ("ctrl", "+")),
+    ("ctrl+ +", ("ctrl", "+")), ("ctrl+ +s", ("ctrl", "+", "s")),
+    ("ctrl+  + s", ("ctrl", "+", "s")),
+    ("ctrl+plus", ("ctrl", "+")), ("+", ("+",)),
+    (" ", ("space",)), ("ctrl+ ", ("ctrl", "space")), ("ctrl+\t", ("ctrl", "tab")),
+    ("ctrl+page down", ("ctrl", "pagedown")),
+    ("Shift_L+ISO_Left_Tab", ("shift", "tab")), ("ctrl+Esc", ("ctrl", "escape")),
+])
+async def test_hotkey_uses_shared_key_translation(key: str, expected: tuple[str, ...]) -> None:
+    executor = _make_executor()
+    action = AgentAction(action_type=ActionType.HOTKEY, key=key)
+    with (
+        patch("operon.executor.desktop.pyautogui.KEYBOARD_KEYS", list(expected), create=True),
+        patch("operon.executor.desktop.pyautogui.hotkey") as mock_hotkey,
+        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+    ):
+        result = await executor.execute(action)
+    assert result.success
+    mock_hotkey.assert_called_once_with(*expected)
+
+
+@pytest.mark.parametrize(("kind", "key"), [
+    (ActionType.HOTKEY, "ctrl+"), (ActionType.HOTKEY, "++"),
+    (ActionType.HOTKEY, ""), (ActionType.PRESS_KEY, ""),
+])
+async def test_empty_key_is_rejected_without_input(kind: ActionType, key: str) -> None:
+    executor = _make_executor()
+    action = AgentAction(action_type=kind, key="a").model_copy(update={"key": key})
+    with (
+        patch("operon.executor.desktop.pyautogui.press") as mock_press,
+        patch("operon.executor.desktop.pyautogui.hotkey") as mock_hotkey,
+    ):
+        result = await executor.execute(action)
+    assert not result.success
+    assert result.detail == f"Empty key name in '{key}'; nothing was pressed"
+    mock_press.assert_not_called()
+    mock_hotkey.assert_not_called()
+
+
+@pytest.mark.parametrize(("key", "expected"), [
+    ("page down", "pagedown"), ("page up", "pageup"), (" ", " "),
+    ("not a key", "not a key"),
+])
+def test_desktop_single_key_normalization(key: str, expected: str) -> None:
+    from operon.executor.desktop import _normalize_key_pyautogui
+
+    assert _normalize_key_pyautogui(key) == expected
+
+
+@pytest.mark.parametrize(("key", "expected"), [
+    (" ", " "), ("\t", "\t"), ("\n", "\n"), ("\r", "\r"), ("print", "print"),
+    ("page down", "pagedown"), ("page up", "pageup"),
+])
+async def test_press_key_preserves_native_key_names(key: str, expected: str) -> None:
+    executor = _make_executor()
+    action = AgentAction(action_type=ActionType.PRESS_KEY, key=key)
+    with (
+        patch("operon.executor.desktop.pyautogui.KEYBOARD_KEYS", [expected], create=True),
+        patch("operon.executor.desktop.pyautogui.press") as mock_press,
+        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+    ):
+        result = await executor.execute(action)
+    assert result.success
+    mock_press.assert_called_once_with(expected)
+
+
+async def test_press_key_reports_unknown_name() -> None:
+    executor = _make_executor()
+    action = AgentAction(action_type=ActionType.PRESS_KEY, key="Bogus")
+    with (
+        patch("operon.executor.desktop.pyautogui.KEYBOARD_KEYS", ["a"], create=True),
+        patch("operon.executor.desktop.pyautogui.press") as mock_press,
+    ):
+        result = await executor.execute(action)
+    assert not result.success
+    assert result.detail == unknown_key_message(["bogus"], "Bogus")
+    mock_press.assert_not_called()

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import ast
+import importlib.metadata
 import os
 import re
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 SRC = REPO / "src"
@@ -556,3 +559,21 @@ def test_dependabot_guard_detects_violations() -> None:
     assert len(_dependabot_problems(entry({"patterns": ["*"]}, sec), has_local_actions=True)) == 1
     covered = entry({"patterns": ["*"]}, sec, directories=["/", "/.github/actions/*"])
     assert _dependabot_problems(covered, has_local_actions=True) == []
+
+
+def test_known_keys_match_installed_pyautogui() -> None:
+    """Read the package on disk: importing pyautogui requires a display."""
+    from operon.core.key_names import KNOWN_KEYS
+
+    try:
+        distribution = importlib.metadata.distribution("pyautogui")
+    except importlib.metadata.PackageNotFoundError:
+        pytest.skip("pyautogui is not installed")
+    source = distribution.locate_file("pyautogui/__init__.py")
+    names = {}
+    for node in ast.parse(source.read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id in {"KEY_NAMES", "KEYBOARD_KEYS"}:
+                    names[target.id] = names[node.value.id] if isinstance(node.value, ast.Name) else ast.literal_eval(node.value)
+    assert KNOWN_KEYS == set(names["KEYBOARD_KEYS"])

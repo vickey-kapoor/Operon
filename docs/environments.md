@@ -152,3 +152,15 @@ bring back the browser page, a sandbox's open apps or the model's conversation, 
 the task, the saved actions and a fresh screenshot. For a sandbox or container environment,
 resume starts a fresh machine, so a task that needs the old one's state should be started again.
 Nothing resumes automatically: a desktop run would take the mouse.
+
+## Linux accessibility backend (KAN-272)
+
+With `OPERON_STRUCTURE=on`, `LinuxDesktopExecutor` exposes a structure backend
+(`LinuxAtspiBackend`, `src/operon/executor/atspi_backend.py`) that reads and acts on the Linux
+accessibility tree (AT-SPI). It runs `atspi_helper.py` with the system `/usr/bin/python3`
+(python3-gi and gir1.2-atspi-2.0; the project venv cannot import `gi`), with a 10 s limit per call.
+`read` lists the visible, labelled controls of the active window (at most 150, `truncated` when more);
+a password field never reports its text. A handle is the tree path plus role and name, and `act`
+refuses when the control at that path changed. When there is no helper, no tree, a crash or a timeout,
+`read` returns an empty `no-accessibility-tree` snapshot and `act` a failed result. The Linux desktop
+container installs the packages and starts one session bus shared with the guest agent. Off by default.

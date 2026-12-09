@@ -7,7 +7,10 @@ for _ in $(seq 100); do
   [ -e /tmp/.X11-unix/X1 ] && break
   sleep 0.1
 done
-dbus-launch --exit-with-session startxfce4 >/tmp/xfce.log 2>&1 &
+# One session bus for the desktop and the guest agent, so the agent can read the AT-SPI tree (KAN-272).
+eval "$(dbus-launch --sh-syntax)"
+export DBUS_SESSION_BUS_ADDRESS
+startxfce4 >/tmp/xfce.log 2>&1 &
 sleep 3
 # The host's current source, when mounted, wins over the copy baked into the image.
 if [ -d /opt/operon-src/operon ]; then

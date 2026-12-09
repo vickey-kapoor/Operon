@@ -1,0 +1,241 @@
+"""Linux accessibility-tree backend (KAN-272): offline, no screen, no AT-SPI."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from operon.agent.structure.backend import RawControl
+from operon.executor import atspi_backend, atspi_helper
+from operon.executor.atspi_backend import LinuxAtspiBackend
+from operon.executor.linux_desktop import LinuxDesktopExecutor
+
+SHOWN = {"showing", "visible", "enabled"}
+
+
+class FakeNode:
+    def __init__(self, role="", name="", states=None, kids=(), value=None, bounds=(1, 2, 3, 4), options=()):
+        self._role, self._name = role, name
+        self._states = set(SHOWN if states is None else states)
+        self._kids = list(kids)
+        self._value, self._bounds, self._options = value, bounds, options
+        self.calls: list[tuple] = []
+
+    def raw_role(self): return self._role
+    def name(self): return self._name
+    def children(self): return self._kids
+    def states(self): return self._states
+    def bounds(self): return self._bounds
+    def value(self): return self._value
+    def options(self): return self._options
+
+    def click(self):
+        self.calls.append(("click",))
+        return True
+
+    def type_text(self, v):
+        self.calls.append(("type", v))
+        return True
+
+    def select(self, v):
+        self.calls.append(("select", v))
+        return True
+
+
+def _window(*kids):
+    return FakeNode("frame", "Win", states=SHOWN | {"active"}, kids=kids)
+
+
+def _root(*windows):
+    return FakeNode("", "", kids=[FakeNode("application", "App", kids=list(windows))])
+
+
+# ── pure helper functions ─────────────────────────────────────────
+
+
+def test_collect_keeps_visible_controls_and_builds_handles():
+    hidden = FakeNode("push-button", "Hidden", states={"enabled"})
+    win = _window(
+        FakeNode("push-button", "Save", states=SHOWN | {"focused"}),
+        hidden,
+        FakeNode("label", "Just text"),
+        FakeNode("check-box", "Agree", states=SHOWN | {"checked"}),
+        FakeNode("push-button", "Off", states={"showing", "visible"}),
+    )
+    controls, truncated = atspi_helper.collect_controls(win, [0, 0])
+    assert not truncated
+    assert [c["name"] for c in controls] == ["Save", "Agree", "Off"]
+    assert controls[0]["handle"] == "0/0/0|button|Save"
+    assert controls[0]["states"] == ["focused"]
+    assert controls[1]["role"] == "checkbox" and "checked" in controls[1]["states"]
+    assert "disabled" in controls[2]["states"]
+    assert controls[0]["bounds"] == [1, 2, 3, 4]
+
+
+def test_collect_caps_and_sets_truncated():
+    win = _window(*[FakeNode("push-button", f"b{i}") for i in range(atspi_helper.MAX_CONTROLS + 5)])
+    controls, truncated = atspi_helper.collect_controls(win, [0, 0])
+    assert len(controls) == atspi_helper.MAX_CONTROLS and truncated
+    small, trunc2 = atspi_helper.collect_controls(win, [0, 0], cap=3)
+    assert len(small) == 3 and trunc2
+
+
+def test_password_value_is_never_reported():
+    win = _window(
+        FakeNode("password-text", "Password", value="hunter2", states=SHOWN | {"editable"}),
+        FakeNode("entry", "User", value="bob", states=SHOWN | {"editable"}),
+    )
+    controls, _ = atspi_helper.collect_controls(win, [0, 0])
+    assert controls[0]["value"] is None and "hunter2" not in json.dumps(controls)
+    assert controls[1]["value"] == "bob"
+
+
+def test_unnamed_cell_dropped_named_kept_and_combo_options():
+    win = _window(
+        FakeNode("table-cell", ""), FakeNode("table-cell", "A1"),
+        FakeNode("combo-box", "Size", options=("S", "M")),
+    )
+    controls, _ = atspi_helper.collect_controls(win, [0, 0])
+    assert [c["name"] for c in controls] == ["A1", "Size"]
+    assert controls[1]["options"] == ["S", "M"]
+
+
+def test_handle_is_stable_across_two_reads():
+    def tree():
+        return _root(_window(FakeNode("push-button", "Save"), FakeNode("link", "Docs")))
+    a = atspi_helper.read_snapshot(tree())
+    b = atspi_helper.read_snapshot(tree())
+    assert a == b
+    assert a["window"] == "App | Win | 0/0"
+
+
+def test_read_with_no_window_is_the_no_tree_snapshot():
+    snap = atspi_helper.read_snapshot(_root())
+    assert snap["window"] == "no-accessibility-tree" and snap["controls"] == []
+
+
+def test_active_window_preferred_then_first_showing():
+    other = FakeNode("frame", "Other", kids=[FakeNode("push-button", "X")])
+    active = _window(FakeNode("push-button", "Y"))
+    snap = atspi_helper.read_snapshot(_root(other, active))
+    assert snap["controls"][0]["name"] == "Y"
+    snap = atspi_helper.read_snapshot(_root(other))
+    assert snap["controls"][0]["name"] == "X"
+
+
+def test_perform_acts_and_refuses_on_mismatch():
+    btn = FakeNode("push-button", "Save")
+    root = _root(_window(btn))
+    assert atspi_helper.perform(root, "0/0/0|button|Save", "click", None)["ok"]
+    assert btn.calls == [("click",)]
+    assert atspi_helper.perform(root, "0/0/0|button|Save", "type", "hi")["ok"]
+    assert atspi_helper.perform(root, "0/0/0|button|Save", "select", "M")["ok"]
+    assert btn.calls[-1] == ("select", "M")
+    for bad in ("0/0/0|button|Cancel", "0/0/0|link|Save", "0/0/9|button|Save", "junk"):
+        res = atspi_helper.perform(root, bad, "click", None)
+        assert res["ok"] is False and res["note"]
+    assert len(btn.calls) == 3  # refusals did nothing
+
+
+# ── backend over a fake helper process ────────────────────────────
+
+
+def _fake_helper(tmp_path: Path, body: str) -> list[str]:
+    script = tmp_path / "helper.py"
+    script.write_text(textwrap.dedent(body))
+    return [sys.executable, str(script)]
+
+
+GOOD = """
+    import json, sys
+    if sys.argv[1] == "read":
+        print(json.dumps({"window": "App | Win | 0/0", "truncated": True, "controls": [
+            {"handle": "0/0/1|button|Save", "role": "button", "name": "Save", "value": None,
+             "states": ["focused"], "bounds": [10, 20, 30, 40], "options": []},
+            {"handle": "0/0/2|combobox|Size", "role": "combobox", "name": "Size", "value": "M",
+             "states": [], "bounds": None, "options": ["S", "M"]}]}))
+    else:
+        print(json.dumps({"ok": sys.argv[3] == "click", "note": "did " + sys.argv[3]}))
+"""
+
+
+def test_read_parses_json_into_raw_controls(tmp_path):
+    snap = asyncio.run(LinuxAtspiBackend(_fake_helper(tmp_path, GOOD)).read())
+    assert snap.window == "App | Win | 0/0" and snap.truncated
+    assert snap.controls[0] == RawControl(
+        handle="0/0/1|button|Save", role="button", name="Save", value=None,
+        states=("focused",), bounds=(10, 20, 30, 40), options=(),
+    )
+    assert snap.controls[1].options == ("S", "M") and snap.controls[1].bounds is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "import json; print(json.dumps({'window':'x','controls':[],'error':'no tree'}))",
+        "import sys; sys.exit(3)",
+        "print('not json at all')",
+        "print('[1, 2]')",
+        "import json; print(json.dumps({'window':'w','controls':[{'role':'button'}]}))",
+    ],
+)
+def test_failures_give_the_empty_snapshot(tmp_path, body):
+    snap = asyncio.run(LinuxAtspiBackend(_fake_helper(tmp_path, body)).read())
+    assert snap.window == "no-accessibility-tree" and snap.controls == () and not snap.truncated
+
+
+def test_missing_helper_gives_the_empty_snapshot():
+    snap = asyncio.run(LinuxAtspiBackend(["/nonexistent/helper-xyz"]).read())
+    assert snap.window == "no-accessibility-tree"
+
+
+def test_timeout_kills_the_helper_and_gives_empty(tmp_path, monkeypatch):
+    monkeypatch.setattr(atspi_backend, "TIMEOUT_S", 0.5)
+    cmd = _fake_helper(tmp_path, "import time; time.sleep(30)")
+    snap = asyncio.run(LinuxAtspiBackend(cmd).read())
+    assert snap.window == "no-accessibility-tree"
+    res = asyncio.run(LinuxAtspiBackend(cmd).act(RawControl("h|button|x", "button", "x"), "click", None))
+    assert res.ok is False and res.note
+
+
+def test_act_result_and_failure_note(tmp_path):
+    backend = LinuxAtspiBackend(_fake_helper(tmp_path, GOOD))
+    ctl = RawControl("0/0/1|button|Save", "button", "Save")
+    ok = asyncio.run(backend.act(ctl, "click", None))
+    assert ok.ok and ok.note == "did click"
+    bad = asyncio.run(backend.act(ctl, "type", "hi"))
+    assert bad.ok is False and bad.note == "did type"
+    crashed = asyncio.run(LinuxAtspiBackend(_fake_helper(tmp_path, "raise SystemExit(1)")).act(ctl, "click", None))
+    assert crashed.ok is False and "did not answer" in crashed.note
+
+
+def test_password_value_absent_end_to_end(tmp_path):
+    """A helper that follows the contract never sends a password; the backend adds none."""
+    win = _window(FakeNode("password-text", "Pw", value="secret-pw", states=SHOWN | {"editable"}))
+    data = atspi_helper.read_snapshot(_root(win))
+    body = f"import json; print(json.dumps({data!r}))"
+    snap = asyncio.run(LinuxAtspiBackend(_fake_helper(tmp_path, body)).read())
+    assert snap.controls[0].value is None
+
+
+# ── executor wiring ───────────────────────────────────────────────
+
+
+def test_executor_structure_backend_follows_the_setting(monkeypatch):
+    from operon.core.settings import get_settings
+
+    ex = LinuxDesktopExecutor.__new__(LinuxDesktopExecutor)
+    monkeypatch.delenv("OPERON_STRUCTURE", raising=False)
+    get_settings.cache_clear() if hasattr(get_settings, "cache_clear") else None
+    assert ex.structure_backend is None
+    monkeypatch.setenv("OPERON_STRUCTURE", "on")
+    get_settings.cache_clear() if hasattr(get_settings, "cache_clear") else None
+    backend = ex.structure_backend
+    assert isinstance(backend, LinuxAtspiBackend)
+    assert ex.structure_backend is backend
+    get_settings.cache_clear() if hasattr(get_settings, "cache_clear") else None

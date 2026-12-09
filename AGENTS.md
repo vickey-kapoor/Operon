@@ -83,7 +83,7 @@ Do not modify test selection settings merely to obtain a passing result.
 ### Hybrid interaction: the model picks, pixels are the fallback
 
 - Operon acts three ways: code (files, and shell when `OPERON_TOOLS=all`), screen structure (read controls, act by id) and pixels. The model picks per step; the loop never picks for it (KAN-269, `docs/rfcs/0004-hybrid-structure-tools.md`).
-- By default perception and policy stay vision-based. Use `UIElement` coordinates derived from perception output for pixel targeting.
+- Perception and policy stay vision-based. Use `UIElement` coordinates derived from perception output for pixel targeting.
 - Structure ships as model-called tools behind an env flag that defaults to off. Flag on or off, never introduce DOM inspection, CSS selectors, XPath, or Playwright `locator()` into the perception/policy targeting path.
 - Structure code lives only in the structure tools and their backends. Policy, loop and prompts must not read it directly.
 - Every action, by any channel, goes through the same safety gates and run logs as a click. Browser observation through CDP must not silently become DOM-based targeting outside those tools.

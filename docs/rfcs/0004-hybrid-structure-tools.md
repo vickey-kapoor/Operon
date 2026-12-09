@@ -24,7 +24,7 @@ the default and the fallback, for any app that shows little structure.
 3. Pixels are the fallback. With structure off, or when an app shows none, nothing changes.
 4. Every action, by any way, goes through the same safety gates (the list in `CLAUDE.md`, for example the trust
    gate, file guard, permission modes, confidence gate, step budget and secret-type gate) and the same run logs as a click.
-   Whether the visual servo applies to an act-by-id is decided in KAN-270 and written back here.
+   The visual servo applies to an act-by-id unless KAN-270 decides otherwise and writes it back here.
 5. Structure is model-called tools only. It is read inside the tools and their backends
    (browser page structure, Linux AT-SPI, Windows UIA), kept outside the folders that
    `tests/test_invariants.py` scans. Policy, loop and prompts never read it themselves.

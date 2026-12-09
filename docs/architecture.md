@@ -22,7 +22,7 @@ FastAPI app
 
 Browser and desktop runs share `operon.agent.loop.AgentLoop`. The API builds one loop for browser runs and one for desktop runs on first use, and keeps both on the process runtime (`operon.core.runtime.OperonRuntime`, KAN-156). The runtime also holds a `RunContext` per run for state that belongs to that run: its pending override hint, its auto-run task, and its start and finish times. See [Runtime and State](#runtime-and-state).
 
-By default the perception and policy path never reads the DOM, CSS selectors, XPath or the accessibility
+The perception and policy path never reads the DOM, CSS selectors, XPath or the accessibility
 tree; targets are pixel coordinates. Operon is moving to a hybrid design (KAN-269, [RFC 0004](rfcs/0004-hybrid-structure-tools.md)):
 the model picks between code, screen structure and pixels, pixels are the fallback, and structure arrives only as
 model-called tools behind an env flag that starts off, with every action going through the same safety gates.

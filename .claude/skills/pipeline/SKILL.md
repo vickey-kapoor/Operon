@@ -16,7 +16,7 @@ integrates. It does not write the code itself, except under the light pipeline b
 - Steps 1, 4, 5 and 6 still apply: the real $0 check and a fresh verifier always run, and a `risky` PR still gets its
   Fable 5.2 review.
 - Anything bigger uses the full pipeline. Name the light pipeline in the "Who did what" line, for example
-  `Plan+Code: Opus (light pipeline) · Verify: Opus · Review: Fable 5.2`.
+  `Plan+Code: Claude (Opus, light pipeline) · Verify: Opus · Review: Fable 5.2`.
 
 ## 1. Plan (main session, Opus)
 - Read the story and the code it touches. Write a short step-by-step plan: what to change, where, and the exact
@@ -33,12 +33,12 @@ integrates. It does not write the code itself, except under the light pipeline b
 
 ## 3. Code (Codex, driven by Claude)
 - Since 2026-12-06 (Vickey) Claude does the planning and Codex does the coding (except under the light pipeline
-  above), one Codex run per fix (fixes that share a file share a run) in its own git worktree, driven by Claude. Give each Codex run the rules in
-  `.claude/agents/coder.md` (no paid runs or `live_server` tests, no real model key, no push, the main venv with
-  `PYTHONPATH=src` and the fake key, report the proof lines; follow its invariants rule).
+  above). Run Codex once per fix, each in its own git worktree and driven by Claude. Fixes that touch the same
+  file share one run. Give each Codex run the rules in `.claude/agents/coder.md` (no paid runs or `live_server`
+  tests, no real model key, no push, the main venv with `PYTHONPATH=src` and the fake key, report the proof lines;
+  follow its invariants rule).
 - The `coder` subagent (`.claude/agents/coder.md`, Sonnet) is the fallback only, for when Codex is unavailable. Say
-  so in "Who did what" when it is used. Fixes that touch the same file go to the same
-  Codex run (or coder).
+  so in "Who did what" when it is used.
 - Coder worktrees branch from `main`. For work on an unmerged branch, tell the coder to check that branch out first.
 - Every fix ships with a test that fails without it.
   CI checks this (`Tests fail without the fix`, KAN-280); a PR that changes Python code under `src/` (`src/**/*.py`) with no changed test fails; prompt, yaml and other data-only `src/` changes are skipped. Label `no-red-test` only for a refactor that keeps behaviour the same, or when the changed tests pass on base by design (e.g. a new guard in `tests/test_invariants.py`), and say why in the PR body; the verifier checks that reason. Then re-run the failed job, since the check reads labels when it runs.

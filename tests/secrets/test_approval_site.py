@@ -1,4 +1,4 @@
-﻿"""KAN-103: an approval to type a stored secret names the site it goes into."""
+"""KAN-103: an approval to type a stored secret names the site it goes into."""
 
 from __future__ import annotations
 

@@ -1368,15 +1368,15 @@ def test_workflow_triggers_list_main_only() -> None:
 def test_dashboard_import_names_current_paid_workflows() -> None:
     text = (ROOT / ".github" / "workflows" / "dashboard-data.yml").read_text(encoding="utf-8")
     line = next(ln for ln in text.splitlines() if ln.rstrip().endswith('&& head_sha=""'))
-    for name in (
-        "Run Operon on test tasks (paid)",
+    assert "Run Operon on test tasks (paid)" in line
+    for banned in (
+        "Benchmark batch",
+        "Nightly benchmark run",
+        '[ "$workflow" = "Benchmark" ]',
         "Run click-accuracy test (engine)",
         "Run OSWorld test tasks (own VM)",
     ):
-        assert name in line, name
-    assert "Benchmark batch" not in line
-    assert "Nightly benchmark run" not in line
-    assert '[ "$workflow" = "Benchmark" ]' not in line
+        assert banned not in line, banned
 
 
 def test_daily_note_searches_merged_by_date() -> None:
@@ -1537,8 +1537,8 @@ def test_sweep_reports_a_merge_and_a_separate_job_starts_ci_on_main() -> None:
     step = next(s for s in sweep["steps"] if "run" in s)
     assert sweep["outputs"]["merged"] == "${{ steps.%s.outputs.merged }}" % step["id"]
     assert "gh workflow run" not in run
-    assert run.index("merged=0") < run.index("trap ") < run.index("pr_gate.py paused") < run.index("while read -r n")
-    assert """trap 'echo "merged=$merged" >> "$GITHUB_OUTPUT"' EXIT""" in run
+    assert run.index("merged=0") < run.index('updated=""') < run.index("trap ") < run.index("pr_gate.py paused") < run.index("while read -r n")
+    assert """trap 'echo "merged=$merged" >> "$GITHUB_OUTPUT"; echo "updated=$updated" >> "$GITHUB_OUTPUT"' EXIT""" in run
     assert run.count("merged=0") == 1
     assert run.index("gh pr merge") < run.index("merged=1") < run.index('done < "$work/prs"')
     assert "${{" not in run
@@ -1617,7 +1617,7 @@ def test_sweep_reports_merged_in_github_output(tmp_path: Path, verdict: str, pau
     assert done.returncode == 0, done.stderr
     calls = log.read_text(encoding="utf-8").splitlines()
     assert not any(c.startswith("workflow run") for c in calls)  # the sweep holds no actions: write
-    assert out.read_text(encoding="utf-8").splitlines() == [f"merged={merged}"]
+    assert out.read_text(encoding="utf-8").splitlines() == [f"merged={merged}", "updated="]
     if pause_after_merge:
         assert "Auto-work is paused" in done.stdout  # the second PR hit the pause and the script left early
         assert sum(c.startswith("pr merge") for c in calls) == 1
@@ -2578,7 +2578,7 @@ _FREE_WORKFLOW_PERMISSIONS: dict[str, object] = {
 _FREE_WORKFLOW_TRIGGERS = {
     ".github/workflows/ci.yml": {"push", "pull_request", "schedule", "workflow_dispatch"},
     ".github/workflows/security.yml": {"push", "pull_request", "schedule", "workflow_dispatch"},
-    ".github/workflows/red-test.yml": {"pull_request"},
+    ".github/workflows/red-test.yml": {"pull_request", "workflow_dispatch"},
     ".github/workflows/dashboard-data.yml": {"workflow_run", "workflow_dispatch"},
 }
 
@@ -2950,6 +2950,66 @@ def test_a_missing_mergeable_state_fails_closed() -> None:
 
 def test_a_branch_behind_main_is_not_ready() -> None:
     assert _ready(pr=_pr(mergeable_state="behind")) == (False, ["branch is behind main (mergeable_state behind)"])
+
+
+def test_sweep_records_a_new_head_sha_before_the_behind_note() -> None:
+    """The behind note and the n:sha pair wait for a different 40-hex head. This path never merges."""
+    run = _sweep_run()
+    behind = run.split('[ "$ms" = "behind" ]', 1)[1].split('if [ "$verdict" = no-real-check ]', 1)[0]
+    record = 'updated="${updated:+$updated }$n:$new_sha"'
+    assert "gh pr merge" not in behind
+    assert 'expected_head_sha="$sha"' in behind
+    assert behind.index('"$(pause_state)"') < behind.index("update-branch")
+    assert behind.index("update-branch") < behind.index("sleep 5")
+    assert "-lt 24" in behind
+    guard = behind.index('if [ -n "$new_sha" ]')
+    assert behind.index("^[0-9a-f]{40}$") < behind.index('new_sha="$got"') < guard
+    assert behind.index("within 120s") < guard
+    assert behind.index("head did not move") < guard
+    assert guard < behind.index(record) < behind.index("<!-- operon-gate-behind:") < behind.index("gh pr comment")
+    assert behind.count("gh pr comment") == 1
+    assert behind.count(record) == 1
+    assert "continue" in behind
+
+
+def test_an_updated_branch_dispatches_the_free_checks() -> None:
+    """actions: write stays off the sweep. Only ci, security and red-test run on the new head."""
+    jobs = _wf()["jobs"]
+    sweep = jobs["sweep"]
+    assert sweep["permissions"]["actions"] == "read"
+    step = next(s for s in sweep["steps"] if s.get("id") == "check")
+    assert sweep["outputs"]["updated"] == "${{ steps.%s.outputs.updated }}" % step["id"]
+    job = jobs["start-updated-checks"]
+    assert job["name"] == "Start checks on the updated head"
+    assert job["permissions"] == {"actions": "write"}
+    assert job["needs"] == "sweep"
+    assert job["timeout-minutes"] == 5
+    assert job["if"] == "always() && needs.sweep.outputs.updated != ''"
+    assert not any("uses" in s for s in job["steps"])
+    run = next(s["run"] for s in job["steps"] if "run" in s)
+    assert 'gh workflow run ci.yml --repo "$REPO" --ref "$sha"' in run
+    assert 'gh workflow run security.yml --repo "$REPO" --ref "$sha"' in run
+    assert 'gh workflow run red-test.yml --repo "$REPO" --ref "$sha" -f "pr=$n"' in run
+    for banned in ("benchmark.yml", "grounding.yml", "osworld-bench.yml"):
+        assert banned not in run, banned
+    assert run.index("^[0-9]+:[0-9a-f]{40}$") < run.index("gh workflow run")
+    assert "${{" not in run
+
+
+def test_red_test_workflow_dispatch_keeps_the_job_unconditional() -> None:
+    text = (ROOT / ".github" / "workflows" / "red-test.yml").read_text(encoding="utf-8")
+    doc = yaml.safe_load(text)
+    on = doc[True]
+    assert "workflow_dispatch" in on and "pull_request" in on
+    assert on["workflow_dispatch"]["inputs"]["pr"]["required"] is True
+    job = doc["jobs"]["red-test"]
+    assert "if" not in job
+    assert "refs/pull/" in text and "^[1-9][0-9]{0,6}$" in text
+    checkout = next(s for s in job["steps"] if "checkout" in s.get("uses", ""))
+    assert checkout["with"]["persist-credentials"] is False
+    assert checkout["with"]["ref"] == "${{ steps.pr.outputs.ref }}"
+    group = doc["concurrency"]["group"]
+    assert "inputs.pr" in group and "github.event.pull_request.number" in group
 
 
 def test_sweep_updates_a_behind_branch_once_per_head_and_does_not_merge_it() -> None:

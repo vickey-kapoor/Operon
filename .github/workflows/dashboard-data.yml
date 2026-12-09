@@ -128,7 +128,8 @@ jobs:
         run: |
           for run_id in $RUN_IDS; do
             read -r run_url event head_sha workflow < <(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json url,event,headSha,workflowName --jq '[.url, .event, .headSha, .workflowName] | @tsv')
-            { [ "$event" = "issue_comment" ] || [ "$workflow" = "Run Operon on test tasks (paid)" ] || [ "$workflow" = "Run click-accuracy test (engine)" ] || [ "$workflow" = "Run OSWorld test tasks (own VM)" ]; } && head_sha=""
+            # Click-accuracy and OSWorld keep head_sha because it is the ref they ran.
+            { [ "$event" = "issue_comment" ] || [ "$workflow" = "Run Operon on test tasks (paid)" ]; } && head_sha=""
             gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --pattern 'osworld-report*' --dir "$RUNNER_TEMP/artifacts/$run_id"
             python3 -m evals.dashboard import "$RUNNER_TEMP/artifacts/$run_id" --run-url "$run_url" --git-sha "$head_sha" --blob
           done

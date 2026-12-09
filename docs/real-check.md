@@ -18,7 +18,8 @@ does not count. If the run, the job or the mergeable state cannot be read, the g
 still opens the link and checks that the run really shows the change. A branch that conflicts with main
 (`mergeable_state` dirty) is not merged either. A branch that is behind main (`mergeable_state` behind)
 is not merged either; the sweep asks GitHub to update it with the expected head SHA and leaves one note
-per head. The updated head is a new commit and needs its own Real check.
+per head. The token that updates the branch does not start pull_request workflows, so the sweep starts
+the free required workflows on the new head. The updated head is a new commit and needs its own Real check.
 
 ## Where to put it
 

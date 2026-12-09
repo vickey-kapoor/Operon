@@ -16,6 +16,8 @@
 # KAN-283: GitHub throttles scheduled runs (the */30 sweep ran 7 times in 2 days), so the sweep now starts from events: a
 # finished CI, Security or Red test run on a PR, and a verifier or top-review PASS marker comment. The timer is a backup.
 # After a merge the start-main-ci job starts ci.yml on main (a merge made with GITHUB_TOKEN starts no push CI).
+# After update-branch, start-updated-checks starts the free required workflows on the new head: that same token
+# starts no pull_request workflow.
 name: PR gate
 
 on:
@@ -101,9 +103,10 @@ jobs:
       checks: read
       statuses: read
       issues: read # the pause check (KAN-229)
-      actions: read # the workflow run behind the Real check link; write stays on start-main-ci
+      actions: read # the workflow run behind the Real check link; write stays on the jobs that start workflows
     outputs:
       merged: ${{ steps.check.outputs.merged }} # 1 when this sweep merged a PR; start-main-ci reads it (KAN-283)
+      updated: ${{ steps.check.outputs.updated }} # n:sha pairs this sweep updated; start-updated-checks reads it
     concurrency:
       group: pr-gate-sweep
       cancel-in-progress: false
@@ -119,9 +122,10 @@ jobs:
         id: check
         run: |
           set -euo pipefail
-          # Report whether a PR was merged on every exit, early pause exits and errors after a merge included.
+          # Report whether a PR was merged, and which heads were updated, on every exit (a later pause included).
           merged=0
-          trap 'echo "merged=$merged" >> "$GITHUB_OUTPUT"' EXIT
+          updated=""
+          trap 'echo "merged=$merged" >> "$GITHUB_OUTPUT"; echo "updated=$updated" >> "$GITHUB_OUTPUT"' EXIT
           work="$RUNNER_TEMP/gate"
           mkdir -p "$work"
           # KAN-229: an open issue labelled auto-work-paused stops all merging and would-merge notes. Fail closed:
@@ -193,11 +197,36 @@ jobs:
               fi
               if ! jq -e --arg m "operon-gate-behind: $sha" \
                 'any(.[]; .user.login == "github-actions[bot]" and ((.body // "") | contains($m)))' "$d/comments.json" > /dev/null; then
+                # The note is for this head, and only after a different 40-hex sha is recorded. The token that
+                # updates the branch does not start pull_request workflows; start-updated-checks dispatches them.
+                new_sha=""
                 if gh api --method PUT "repos/$REPO/pulls/$n/update-branch" -f expected_head_sha="$sha"; then
+                  # 24 tries, 5s apart: up to 120s for the new head. No note if it never appears.
+                  attempt=0
+                  while [ "$attempt" -lt 24 ]; do
+                    attempt=$((attempt + 1))
+                    sleep 5
+                    got=$(gh api "repos/$REPO/pulls/$n" --jq '.head.sha') || got=""
+                    if [ "$got" != "$sha" ] && printf '%s' "$got" | grep -Eq '^[0-9a-f]{40}$'; then
+                      new_sha="$got"
+                      break
+                    fi
+                  done
+                  if [ -z "$new_sha" ]; then
+                    echo "::warning::PR $n: the new head did not appear within 120s; no behind note"
+                  fi
+                else
+                  got=$(gh api "repos/$REPO/pulls/$n" --jq '.head.sha') || got=""
+                  if [ "$got" != "$sha" ] && printf '%s' "$got" | grep -Eq '^[0-9a-f]{40}$'; then
+                    new_sha="$got"
+                  else
+                    echo "::warning::PR $n: update-branch failed and the head did not move; the next sweep retries"
+                  fi
+                fi
+                if [ -n "$new_sha" ]; then
+                  updated="${updated:+$updated }$n:$new_sha"
                   printf '<!-- operon-gate-behind: %s -->\nThe branch is behind main, so the gate did not merge it. It asked GitHub to update the branch (expected head SHA %s).\n' "$sha" "$sha" > "$d/behind.md"
                   gh pr comment "$n" --repo "$REPO" --body-file "$d/behind.md" || echo "::warning::PR $n: the behind note failed"
-                else
-                  echo "::warning::PR $n: update-branch failed; the next sweep retries"
                 fi
               fi
               continue
@@ -250,6 +279,43 @@ jobs:
       REPO: ${{ github.repository }}
     steps:
       - run: gh workflow run ci.yml --repo "$REPO" --ref main
+
+  start-updated-checks:
+    name: Start checks on the updated head
+    # update-branch uses the workflow token, which does not start pull_request workflows.
+    # Its own job so the sweep never holds actions: write. Only the free required workflows.
+    needs: sweep
+    if: always() && needs.sweep.outputs.updated != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      UPDATED: ${{ needs.sweep.outputs.updated }}
+    steps:
+      - name: Dispatch the free required workflows
+        run: |
+          set -euo pipefail
+          # Each token is <pull number>:<40 hex sha>. Skip anything else; never dispatch another workflow.
+          rest="$UPDATED"
+          while [ -n "$rest" ]; do
+            pair=${rest%% *}
+            case "$rest" in
+              *" "*) rest=${rest#* } ;;
+              *) rest= ;;
+            esac
+            if ! printf '%s' "$pair" | grep -Eq '^[0-9]+:[0-9a-f]{40}$'; then
+              echo "::warning::skipping an updated token that is not a pull number and a sha"
+              continue
+            fi
+            n=${pair%%:*}
+            sha=${pair#*:}
+            gh workflow run ci.yml --repo "$REPO" --ref "$sha"
+            gh workflow run security.yml --repo "$REPO" --ref "$sha"
+            gh workflow run red-test.yml --repo "$REPO" --ref "$sha" -f "pr=$n"
+          done
 
   daily:
     name: Daily note

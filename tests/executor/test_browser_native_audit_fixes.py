@@ -40,6 +40,25 @@ def test_normalize_key_spells_keys_the_way_playwright_accepts(raw: str, expected
     assert normalize_key(raw) == expected
 
 
+@pytest.mark.parametrize(("raw", "before"), [
+    ("Enter", "Enter"), ("Return", "Enter"),
+    ("Escape", "Escape"), ("Esc", "Escape"),
+    ("Tab", "Tab"), ("Backspace", "Backspace"), ("Delete", "Delete"),
+    ("Up", "ArrowUp"), ("Down", "ArrowDown"),
+    ("Left", "ArrowLeft"), ("Right", "ArrowRight"),
+    ("ArrowUp", "ArrowUp"), ("ArrowDown", "ArrowDown"),
+    ("ArrowLeft", "ArrowLeft"), ("ArrowRight", "ArrowRight"),
+    # The raw browser normalizer did not translate Page_Down (Claude's adapter does).
+    ("PageDown", "PageDown"), ("Page_Down", "Page_Down"),
+    *((f"F{i}", f"F{i}") for i in range(1, 13)),
+    ("Control+a", "Control+a"), ("Ctrl+Shift+T", "Control+Shift+T"),
+    ("Meta+l", "Meta+l"), ("Alt+Left", "Alt+ArrowLeft"),
+    ("Space", "Space"), (" ", " "),
+])
+def test_normalize_key_preserves_previous_spellings(raw: str, before: str) -> None:
+    assert normalize_key(raw) == before
+
+
 @pytest.mark.parametrize(("alias", "expected"), [
     ("equal", "Equal"), ("equals", "Equal"), ("period", "Period"),
     ("comma", "Comma"), ("slash", "Slash"), ("semicolon", "Semicolon"),
@@ -55,7 +74,7 @@ def test_punctuation_alias_is_a_playwright_key(alias: str, expected: str) -> Non
     assert normalize_key(alias) == expected
     assert normalize_key(f"ctrl+{alias}") == f"Control+{expected}"
 
-    # Verify against the bundled driver's keyboard layout when available.
+    # Verify against the bundled driver's keyboard layout (required by the dev extra).
     lib = Path(playwright.__file__).parent / "driver" / "package" / "lib"
     for path in (lib / "coreBundle.js", lib / "server" / "usKeyboardLayout.js"):
         if path.is_file():
@@ -66,6 +85,8 @@ def test_punctuation_alias_is_a_playwright_key(alias: str, expected: str) -> Non
                 shifted = re.findall(r'"shiftKey": (["\'])(.*?)\1', layout[1])
                 assert expected in codes or expected in {value for _, value in shifted}
                 break
+    else:
+        pytest.fail(f"Could not find or parse the Playwright keyboard layout under {lib}")
 
 
 def _executor(tmp_path: Path, page) -> NativeBrowserExecutor:
@@ -77,6 +98,9 @@ def _executor(tmp_path: Path, page) -> NativeBrowserExecutor:
 
 @pytest.mark.parametrize(("kind", "key", "expected"), [
     (ActionType.HOTKEY, "ctrl+a", "Control+a"),
+    (ActionType.HOTKEY, "ctrl++", "Control++"),
+    (ActionType.HOTKEY, "ctrl+ +s", "Control+++s"),
+    (ActionType.HOTKEY, "ctrl+ ", "Control+Space"),
     (ActionType.HOTKEY, "Control++", "Control++"),
     (ActionType.HOTKEY, "Control+Shift++", "Control+Shift++"),
     (ActionType.HOTKEY, "Control+minus", "Control+Minus"),

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from operon.core.key_names import hotkey_keys
+
 # Common spellings a model or the live view may send, mapped to Playwright's names.
 _PLAYWRIGHT_KEY_MAP: dict[str, str] = {
     "escape": "Escape",
@@ -83,8 +85,8 @@ def normalize_key(key: str) -> str:
 
     Unknown names pass through unchanged, so a single character ("a", "+") or a name
     already in Playwright's form keeps working."""
-    if "+" in key.strip("+") and len(key) > 1:
-        return "+".join(_normalize_one(part.strip()) for part in key.split("+"))
+    if "+" in key:
+        return "+".join(hotkey_keys(key, _normalize_one))
     return _normalize_one(key.strip() or key)
 
 

@@ -239,6 +239,8 @@ def normalize_computer_use_function_call(
         # A call to one of Operon's tools (RFC 0002): run by the ToolExecutor, and its
         # output goes back to the model as the answer to this call.
         tool_args = {key: value for key, value in args.items() if key != "safety_decision"}
+        if name in _structure.STRUCTURE_TOOL_NAMES:
+            tool_args = _structure.clean_args(name, tool_args)
         return {"action_type": "tool", "tool": name, "tool_args": tool_args}
     raise BackendCompatibilityError(f"Unsupported Computer Use function call: {name}")
 
@@ -661,6 +663,8 @@ def translate_computer_use_action(action_payload: dict[str, Any]) -> AgentAction
     if action_type == "tool":
         name = action_payload["tool"]
         tool_args = dict(action_payload.get("tool_args") or {})
+        if name in _structure.STRUCTURE_TOOL_NAMES:
+            tool_args = _structure.clean_args(name, tool_args)
         url = tool_args.get("url") if name == _tools.HTTP_GET else None
         return AgentAction(
             action_type=ActionType.TOOL,

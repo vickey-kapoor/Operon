@@ -248,11 +248,11 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - OSWorld drag pressed and released with no pauses and `\r\n` typed two Enters -> match the Windows drag sequence and fold `\r\n` to `\n` before typing (KAN-327, #447).
 - pyautogui typed "<" as ">" on X11 layouts with a less/greater key (it presses Shift plus that key) -> type "<" with a remapped keycode on both Linux executors, as for accents (KAN-326, #453) [guarded: `tests/executor/test_linux_desktop.py::test_less_than_is_typed_with_xtest`, `tests/environments/test_osworld.py::test_less_than_uses_xtest_in_ascii_text`] [drift check: `tests/desktop_e2e/test_input_regressions.py::test_less_than_arrives_intact_on_linux_desktop`].
 
-## Dev workflow (Claude plans, Haiku scans, Codex codes, Opus verifies)
+## Dev workflow (Claude plans, Haiku scans, Sonnet codes, Opus verifies)
 
 For any code change, small ones too, follow the `pipeline` skill (`.claude/skills/pipeline/SKILL.md`, `/pipeline <task>`):
-Claude (Opus) plans, Haiku scanners find, Codex writes the code (driven by Claude, in isolated worktrees; Vickey, 2026-12-06), a fresh Opus verifier checks.
-(The Sonnet `coder` subagent is a fallback for when Codex is unavailable; see the skill.)
+Claude (Opus) plans, Haiku scanners find, Sonnet `coder` subagents write the code (in isolated worktrees), a fresh Opus verifier checks.
+(Codex coded from 2026-12-06 to 2026-12-08; Vickey, 2026-12-08: back to the Sonnet coder. Codex still reviews every PR.)
 The main session does not edit code, except under the light pipeline: a bug fix that changes one file (plus its test)
 may skip the scanners and coders, and the main session writes it (a Lessons line for it here does not count as a
 second file); the red test, the fresh verifier, the real $0 check and, for a risky PR, the Fable review still run

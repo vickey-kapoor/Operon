@@ -1,0 +1,298 @@
+name: Codex review
+
+# Codex refuses review requests from bot accounts, so the comment is posted with the
+# repository secret CODEX_TRIGGER_TOKEN (a fine-grained personal access token).
+# The job does not check out the repository: it only calls the GitHub API.
+# Forks are skipped so another repository's pull request never runs this job, and
+# drafts are skipped until the pull request is ready for review.
+# The push time is read from GraphQL because REST commit objects have no push timestamp.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: codex-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  request-codex-review:
+    name: Request Codex review
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Post the review request
+        env:
+          CODEX_TRIGGER_TOKEN: ${{ secrets.CODEX_TRIGGER_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${CODEX_TRIGGER_TOKEN:-}" ]]; then
+            echo "::notice::CODEX_TRIGGER_TOKEN is unset or empty; the review comment was not posted"
+            exit 0
+          fi
+
+          if [[ ! "${REPO}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::REPO must be owner/name" >&2
+            exit 1
+          fi
+          if [[ ! "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
+            echo "::error::PR_NUMBER must be all digits" >&2
+            exit 1
+          fi
+          if [[ ! "${HEAD_SHA}" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "::error::HEAD_SHA must be exactly 40 hex characters" >&2
+            exit 1
+          fi
+
+          # Only GET retries. Retrying the comment POST can double-post.
+          require_api_url() {
+            case "$1" in
+              https://api.github.com/*) ;;
+              *)
+                echo "::error::Refusing a request that is not under https://api.github.com/" >&2
+                exit 1
+                ;;
+            esac
+          }
+
+          curl_api() {
+            local method="$1"
+            local url="$2"
+            local outfile="$3"
+            local data="${4:-}"
+            require_api_url "${url}"
+            local -a args=(
+              -q
+              --silent
+              --show-error
+              --proto '=https'
+              --request "${method}"
+              --header "Authorization: Bearer ${CODEX_TRIGGER_TOKEN}"
+              --header "Accept: application/vnd.github+json"
+              --header "X-GitHub-Api-Version: 2022-11-28"
+              --output "${outfile}"
+              --write-out '%{http_code}'
+            )
+            if [[ "${method}" == "GET" ]]; then
+              args+=(--retry 3 --retry-delay 2)
+            else
+              args+=(--header "Content-Type: application/json" --data-binary "${data}")
+            fi
+            curl "${args[@]}" "${url}"
+          }
+
+          http_success() {
+            local status="$1"
+            [[ "${status}" =~ ^[0-9]+$ ]] || return 1
+            [[ "${status}" -ge 200 && "${status}" -le 299 ]]
+          }
+
+          body_matches() {
+            local body="$1"
+            local anchor pattern
+            anchor="$"
+            pattern="@codex review([^A-Za-z0-9]|${anchor})"
+            printf '%s\n' "${body}" | grep -Eq "${pattern}"
+          }
+
+          is_after_push() {
+            local stamp="$1"
+            local comment_epoch
+            if ! comment_epoch="$(date -u -d "${stamp}" +%s)"; then
+              echo "::error::Could not parse a comment time" >&2
+              exit 1
+            fi
+            [[ "${comment_epoch}" -gt "${push_epoch}" ]]
+          }
+
+          push_time_from_commits() {
+            local page=1
+            local outfile url status found count
+            while [[ "${page}" -le 20 ]]; do
+              outfile="${workdir}/commits-${page}.json"
+              url="https://api.github.com/repos/${REPO}/pulls/${PR_NUMBER}/commits?per_page=100&page=${page}"
+              if ! status="$(curl_api GET "${url}" "${outfile}")"; then
+                echo "::error::The GitHub request failed for ${url}" >&2
+                if [[ -f "${outfile}" ]]; then
+                  cat "${outfile}" >&2
+                fi
+                exit 1
+              fi
+              if ! http_success "${status}"; then
+                echo "::error::GitHub API returned HTTP ${status} for ${url}" >&2
+                cat "${outfile}" >&2
+                exit 1
+              fi
+              if ! jq -e 'type == "array"' "${outfile}" >/dev/null; then
+                echo "::error::GitHub API did not return a list for ${url}" >&2
+                cat "${outfile}" >&2
+                exit 1
+              fi
+              found="$(jq -r --arg sha "${HEAD_SHA}" '[ .[] | select(.sha == $sha) | .commit.committer.date // empty ] | first // empty' "${outfile}")"
+              if [[ -n "${found}" ]]; then
+                printf '%s\n' "${found}"
+                return 0
+              fi
+              count="$(jq 'length' "${outfile}")"
+              if [[ ! "${count}" =~ ^[0-9]+$ ]]; then
+                echo "::error::Could not read a page length for ${url}" >&2
+                exit 1
+              fi
+              if [[ "${count}" -lt 100 ]]; then
+                return 0
+              fi
+              page=$((page + 1))
+            done
+          }
+
+          scan_pages() {
+            local name="$1"
+            local base_url="$2"
+            local field="$3"
+            local page=1
+            local outfile url status count rows row body stamp
+            while [[ "${page}" -le 20 ]]; do
+              outfile="${workdir}/${name}-${page}.json"
+              url="${base_url}?per_page=100&page=${page}"
+              if ! status="$(curl_api GET "${url}" "${outfile}")"; then
+                echo "::error::The GitHub request failed for ${url}" >&2
+                if [[ -f "${outfile}" ]]; then
+                  cat "${outfile}" >&2
+                fi
+                exit 1
+              fi
+              if ! http_success "${status}"; then
+                echo "::error::GitHub API returned HTTP ${status} for ${url}" >&2
+                cat "${outfile}" >&2
+                exit 1
+              fi
+              if ! jq -e 'type == "array"' "${outfile}" >/dev/null; then
+                echo "::error::GitHub API did not return a list for ${url}" >&2
+                cat "${outfile}" >&2
+                exit 1
+              fi
+              count="$(jq 'length' "${outfile}")"
+              rows="$(jq -c --arg field "${field}" '.[] | select((.body | type) == "string" and (.[$field] | type) == "string") | {body: .body, time: .[$field]}' "${outfile}")"
+              if [[ -n "${rows}" ]]; then
+                while IFS= read -r row; do
+                  body="$(jq -r '.body' <<< "${row}")"
+                  stamp="$(jq -r '.time' <<< "${row}")"
+                  if body_matches "${body}" && is_after_push "${stamp}"; then
+                    echo "::notice::A Codex review was already requested after this push; not posting again"
+                    exit 0
+                  fi
+                done <<< "${rows}"
+              fi
+              if [[ ! "${count}" =~ ^[0-9]+$ ]]; then
+                echo "::error::Could not read a page length for ${url}" >&2
+                exit 1
+              fi
+              if [[ "${count}" -lt 100 ]]; then
+                return 0
+              fi
+              page=$((page + 1))
+            done
+          }
+
+          workdir="$(mktemp -d)"
+          trap 'rm -rf "${workdir}"' EXIT
+
+          query="$(cat <<EOF
+          query(\$owner: String!, \$name: String!, \$number: Int!) {
+            repository(owner: \$owner, name: \$name) {
+              pullRequest(number: \$number) {
+                headRefOid
+                commits(last: 1) {
+                  nodes {
+                    commit {
+                      oid
+                      pushedDate
+                      committedDate
+                    }
+                  }
+                }
+              }
+            }
+          }
+          EOF
+          )"
+          owner="${REPO%%/*}"
+          name="${REPO#*/}"
+          payload="$(jq -n \
+            --arg query "${query}" \
+            --arg owner "${owner}" \
+            --arg name "${name}" \
+            --arg number "${PR_NUMBER}" \
+            '{query: $query, variables: {owner: $owner, name: $name, number: ($number | tonumber)}}')"
+
+          graphql_file="${workdir}/graphql.json"
+          graphql_status=""
+          if ! graphql_status="$(curl_api POST "https://api.github.com/graphql" "${graphql_file}" "${payload}")"; then
+            graphql_status="000"
+          fi
+
+          push_time=""
+          if http_success "${graphql_status}"; then
+            head_ref="$(jq -r '.data.repository.pullRequest.headRefOid // empty' "${graphql_file}" 2>/dev/null || true)"
+            if [[ -n "${head_ref}" && "${head_ref}" != "${HEAD_SHA}" ]]; then
+              echo "::notice::The pull request head moved from ${HEAD_SHA} to ${head_ref}; the run for the new head will comment"
+              exit 0
+            fi
+            oid="$(jq -r '.data.repository.pullRequest.commits.nodes[0].commit.oid // empty' "${graphql_file}" 2>/dev/null || true)"
+            pushed="$(jq -r '.data.repository.pullRequest.commits.nodes[0].commit.pushedDate // empty' "${graphql_file}" 2>/dev/null || true)"
+            committed="$(jq -r '.data.repository.pullRequest.commits.nodes[0].commit.committedDate // empty' "${graphql_file}" 2>/dev/null || true)"
+            if [[ "${oid}" == "${HEAD_SHA}" && -n "${pushed}" ]]; then
+              push_time="${pushed}"
+            elif [[ "${oid}" == "${HEAD_SHA}" && -n "${committed}" ]]; then
+              push_time="${committed}"
+              echo "::notice::The push time was missing, so the commit time was used"
+            fi
+          fi
+
+          if [[ -z "${push_time}" ]]; then
+            rest_time="$(push_time_from_commits)"
+            if [[ -z "${rest_time}" ]]; then
+              echo "::notice::Head ${HEAD_SHA} is not on pull request ${PR_NUMBER}; not posting"
+              exit 0
+            fi
+            push_time="${rest_time}"
+            echo "::notice::The push time came from the committer date"
+          fi
+
+          if ! push_epoch="$(date -u -d "${push_time}" +%s)"; then
+            echo "::error::Could not parse the push time" >&2
+            exit 1
+          fi
+
+          api="https://api.github.com/repos/${REPO}"
+          scan_pages "issue-comments" "${api}/issues/${PR_NUMBER}/comments" "created_at"
+          scan_pages "reviews" "${api}/pulls/${PR_NUMBER}/reviews" "submitted_at"
+          scan_pages "review-comments" "${api}/pulls/${PR_NUMBER}/comments" "created_at"
+
+          post_file="${workdir}/post.json"
+          post_body="$(jq -n --arg body '@codex review' '{body: $body}')"
+          post_url="${api}/issues/${PR_NUMBER}/comments"
+          post_status=""
+          if ! post_status="$(curl_api POST "${post_url}" "${post_file}" "${post_body}")"; then
+            echo "::error::The review comment was not posted" >&2
+            if [[ -f "${post_file}" ]]; then
+              cat "${post_file}" >&2
+            fi
+            exit 1
+          fi
+          if ! http_success "${post_status}"; then
+            echo "::error::GitHub API returned HTTP ${post_status} for the review comment" >&2
+            cat "${post_file}" >&2
+            exit 1
+          fi
+          html_url="$(jq -r '.html_url // empty' "${post_file}" 2>/dev/null || true)"
+          if [[ -n "${html_url}" ]]; then
+            printf '%s\n' "${html_url}"
+          fi

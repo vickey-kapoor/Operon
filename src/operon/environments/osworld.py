@@ -94,12 +94,12 @@ def _operon_type(text):
     kc = spare[0] if spare else hi
     saved = list(table[kc - lo])
     try:
-        for run in re.findall(r"[\\x00-\\x7f]+|[^\\x00-\\x7f]", text):
-            if run.isascii():
+        for run in re.findall(r"[\\x00-\\x3b\\x3d-\\x7f]+|[^\\x00-\\x3b\\x3d-\\x7f]", text):
+            if run.isascii() and run != "<":
                 pyautogui.write(run, interval=0.02)
                 continue
             cp = ord(run)
-            keysym = cp if 0xA0 <= cp <= 0xFF else 0x01000000 + cp
+            keysym = cp if cp == 0x3C or 0xA0 <= cp <= 0xFF else 0x01000000 + cp
             d.change_keyboard_mapping(kc, [(keysym,) * len(saved)])
             d.sync()
             time.sleep(0.05)
@@ -218,7 +218,7 @@ def type_pieces(text: str, keep_spans: tuple[tuple[int, int], ...] = ()) -> list
     cost = _COMMAND_FIXED_S
     previous_ascii: bool | None = None
     while i < len(text):
-        is_ascii = text[i].isascii()
+        is_ascii = text[i].isascii() and text[i] != "<"
         step = _SPECIAL_CHAR_S if not is_ascii else _ASCII_CHAR_S + (_ASCII_RUN_S if previous_ascii is not True else 0.0)
         if i > start and cost + step > _TYPE_BUDGET_S:
             cut = i
@@ -268,10 +268,10 @@ def _type_snippets(action: AgentAction, pieces: list[str]) -> list[str]:
                 # As with DesktopExecutor, the selection stays highlighted after typing in Calc,
                 # so the model sees it in its next screenshot.
                 lines.append("pyautogui.hotkey('ctrl', 'a')")
-        if piece.isascii():
+        if piece.isascii() and "<" not in piece:
             lines.append(f"pyautogui.write({piece!r}, interval=0.02)")
         else:
-            # pyautogui.write drops characters X11 has no key for (en dash, curly quotes, accents).
+            # pyautogui.write drops characters X11 has no key for and can type "<" as ">".
             # Type them with XTest on a temporarily remapped keycode (what `xdotool type` does):
             # no clipboard, and no fallback, so a VM that cannot do it fails the step.
             lines.append(_UNICODE_TYPER + f"_operon_type({piece!r})")

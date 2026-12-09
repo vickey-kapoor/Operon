@@ -562,7 +562,7 @@ def test_non_ascii_snippet_has_no_clipboard_and_no_fallback(text):
 class _FakeX:
     """Fake pyautogui and Xlib modules that record what the VM script does."""
 
-    def __init__(self, monkeypatch, *, xlib=True, spare=True):
+    def __init__(self, monkeypatch, *, xlib=True, spare=True, mock_sleep=True):
         self.calls = []
         calls = self.calls
         pyautogui = SimpleNamespace(write=lambda text, interval=0: calls.append(("write", text)), FAILSAFE=True)
@@ -584,6 +584,9 @@ class _FakeX:
             def sync(self):
                 pass
 
+            def close(self):
+                pass
+
         fake_x = SimpleNamespace(KeyPress=2, KeyRelease=3)
         xtest = SimpleNamespace(fake_input=lambda d, kind, kc: calls.append(("xtest", kind, kc)))
         pkg = types.ModuleType("Xlib")
@@ -593,7 +596,8 @@ class _FakeX:
         pkg.ext.xtest = xtest
         monkeypatch.setitem(sys.modules, "Xlib", pkg)
         monkeypatch.setitem(sys.modules, "Xlib.ext.xtest", xtest)
-        monkeypatch.setattr("time.sleep", lambda s: calls.append(("sleep", s)))
+        if mock_sleep:
+            monkeypatch.setattr("time.sleep", lambda s: calls.append(("sleep", s)))
 
     def run(self, snippet, monkeypatch):
         monkeypatch.setitem(sys.modules, "pyautogui", self.pyautogui)
@@ -2172,3 +2176,14 @@ def test_vm_keyboard_mapping_accepts_zero_on_non_x11():
     )
     exec(_snippet(AgentAction(action_type=ActionType.PRESS_KEY, key=raw)), {"pyautogui": fake})
     assert calls == [raw]
+
+
+def test_less_than_uses_xtest_in_ascii_text(monkeypatch):
+    fake = _FakeX(monkeypatch)
+    fake.run(_type_snippet("a<b>c"), monkeypatch)
+    assert fake.calls == [
+        ("write", "a"),
+        ("map", 8, (0x3C, 0x3C)), ("sleep", 0.05), ("xtest", 2, 8), ("xtest", 3, 8), ("sleep", 0.05),
+        ("write", "b>c"),
+        ("sleep", 0.2), ("map", 8, (0, 0)),
+    ]

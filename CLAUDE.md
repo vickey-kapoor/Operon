@@ -169,6 +169,8 @@ These are load-bearing — violating them silently breaks the agent.
 
 ## Lessons
 
+- pyautogui types "<" as ">" on X11 layouts with a less/greater key -> type "<" with a remapped keycode (KAN-326).
+
 Mistakes caught in review, by Codex, or by a failed run, one line each. A PR that fixes such a mistake adds
 its lesson here, or, if code can check it, a guard in `tests/test_invariants.py`. Lines marked [guarded: ...] name that
 guard; [drift check: ...] names a test that only catches honest drift.

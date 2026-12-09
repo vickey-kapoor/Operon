@@ -214,3 +214,27 @@ async def test_takeover_hotkey_refuses_empty_chord_parts(executor, gui, key) -> 
         await executor.user_input("run-1", input_type="key", key=key)
     assert str(exc.value) == f"Empty key name in '{key}'; nothing was pressed"
     gui.hotkey.assert_not_called()
+
+
+@pytest.mark.parametrize("secret", [False, True])
+async def test_less_than_is_typed_with_xtest(executor, gui, monkeypatch, secret):
+    from tests.environments.test_osworld import _FakeX
+
+    fake = _FakeX(monkeypatch, spare=False, mock_sleep=False)
+    gui.write.side_effect = fake.pyautogui.write
+    copied = MagicMock()
+    monkeypatch.setattr(_desktop.pyperclip, "copy", copied)
+    async def inline_thread(fn, *args):
+        return fn(*args)
+
+    monkeypatch.setattr(linux_desktop.asyncio, "to_thread", inline_thread)
+    enter = executor._enter_secret if secret else executor._enter_text
+    await enter("a<b>c")
+    assert [call for call in fake.calls if call[0] != "sleep"] == [
+        ("write", "a"),
+        ("map", 10, (0x3C, 0x3C)),
+        ("xtest", 2, 10), ("xtest", 3, 10),
+        ("map", 10, (99, 67)),
+        ("write", "b>c"),
+    ]
+    copied.assert_not_called()

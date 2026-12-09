@@ -21,6 +21,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 
 from operon.agent.app_catalog import LINUX_APP_LAUNCH_TARGETS
 from operon.executor import desktop as _desktop
@@ -33,6 +34,43 @@ logger = logging.getLogger(__name__)
 
 # Typed key by key at 10 ms a key: at most about 5 s, well inside the guest timeout.
 _MAX_KEYED_CHARS = 500
+
+
+def _write_ascii(text: str) -> None:
+    """Type printable ASCII, remapping a keycode for "<" on X11 (KAN-326)."""
+    if "<" not in text:
+        _desktop.pyautogui.write(text, 0.01)
+        return
+
+    # Import lazily: the Linux executor is also imported on Windows.
+    from Xlib import X, display
+    from Xlib.ext import xtest
+
+    d = display.Display()
+    try:
+        lo, hi = d.display.info.min_keycode, d.display.info.max_keycode
+        table = d.get_keyboard_mapping(lo, hi - lo + 1)
+        kc = next((lo + i for i, row in enumerate(table) if not any(row)), hi)
+        saved = tuple(table[kc - lo])
+        parts = text.split("<")
+        for i, part in enumerate(parts):
+            if i:
+                _desktop.pyautogui.failSafeCheck()
+                try:
+                    d.change_keyboard_mapping(kc, [(0x3C,) * len(saved)])
+                    d.sync()
+                    time.sleep(0.05)
+                    xtest.fake_input(d, X.KeyPress, kc)
+                    xtest.fake_input(d, X.KeyRelease, kc)
+                    d.sync()
+                    time.sleep(0.05)  # Let the receiving app read the event before restoring.
+                finally:
+                    d.change_keyboard_mapping(kc, [saved])
+                    d.sync()
+            if part:
+                _desktop.pyautogui.write(part, 0.01)
+    finally:
+        d.close()
 
 
 class LinuxDesktopExecutor(LiveViewMixin, _desktop.DesktopExecutor):
@@ -60,12 +98,12 @@ class LinuxDesktopExecutor(LiveViewMixin, _desktop.DesktopExecutor):
         newline typed as a key would move focus or submit, and a long text typed key
         by key would outlast the guest's request timeout."""
         if text.isascii() and text.isprintable() and len(text) <= _MAX_KEYED_CHARS:
-            await asyncio.to_thread(_desktop.pyautogui.write, text, 0.01)
+            await asyncio.to_thread(_write_ascii, text)
         else:
             await super()._enter_text(text)
 
     def _secret_problem(self, text: str) -> str | None:
-        # pyautogui.write types printable ASCII as keys, any length. Anything else (an accent,
+        # _write_ascii types printable ASCII as keys, any length. Anything else (an accent,
         # a newline) would need the clipboard or be dropped, so a secret with it fails closed.
         if text.isascii() and text.isprintable():
             return None
@@ -74,7 +112,7 @@ class LinuxDesktopExecutor(LiveViewMixin, _desktop.DesktopExecutor):
     async def _enter_secret(self, text: str) -> None:
         if (problem := self._secret_problem(text)) is not None:
             raise _desktop.SecretError(problem)
-        await asyncio.to_thread(_desktop.pyautogui.write, text, 0.01)
+        await asyncio.to_thread(_write_ascii, text)
 
     # ── apps ─────────────────────────────────────────────────────
 

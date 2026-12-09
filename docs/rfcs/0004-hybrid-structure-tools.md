@@ -24,9 +24,10 @@ the default and the fallback, for any app that shows little structure.
 3. Pixels are the fallback. With structure off, or when an app shows none, nothing changes.
 4. Every action, by any way, goes through the same safety gates (the list in `CLAUDE.md`, for example the trust
    gate, file guard, permission modes, confidence gate, step budget and secret-type gate) and the same run logs as a click.
+   Whether the visual servo applies to an act-by-id is decided in KAN-270 and written back here.
 5. Structure is model-called tools only. It is read inside the tools and their backends
-   (browser page structure, Linux AT-SPI, Windows UIA), and in the opt-in perception modes
-   (`OPERON_PERCEPTION=a11y|dom`). Policy, loop and prompts never read it themselves.
+   (browser page structure, Linux AT-SPI, Windows UIA), kept outside the folders that
+   `tests/test_invariants.py` scans. Policy, loop and prompts never read it themselves.
 6. It ships behind an env flag that starts off (new setting, `.env.example` and `Settings` updated in the
    story that adds it). Making hybrid the default waits for a measured run.
 

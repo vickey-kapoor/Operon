@@ -144,10 +144,12 @@ These are load-bearing — violating them silently breaks the agent.
   model-called tools (RFC 0004). Whether that flag is on or off, structure never enters the
   perception/policy path (no DOM, CSS selector, XPath, accessibility tree or Playwright `locator()`
   there), and `tests/test_invariants.py` keeps enforcing that statically.
-  Structure is allowed only in two places: inside the structure tools and their executor-side backends
-  (browser page structure, Linux AT-SPI, Windows UIA), and inside the opt-in perception modes
-  (`OPERON_PERCEPTION=a11y|dom`, default off), which must still emit `UIElement` coordinates. Policy, loop
-  and prompts never read structure themselves, and no code outside those places may depend on it.
+  Structure is read only inside the structure tools and their executor-side backends
+  (browser page structure, Linux AT-SPI, Windows UIA; the backends live outside `agent/perception`,
+  `agent/policy` and `agent/backends`, which the invariant test scans). Policy, loop and prompts never
+  read structure themselves, and no code outside those places may depend on it. Visual servo and the
+  other gates apply to an act-by-id as to a click, unless the story that builds it (KAN-270) says
+  otherwise in an RFC update.
   Improving perception is still the fix for bad pixel targeting.
 - **One harness: the thin harness (KAN-183).** The Full harness (rules, guards, step critic,
   retries) was removed. `agent/policy/thin.py` is the only policy: the model's action is never

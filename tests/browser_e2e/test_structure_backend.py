@@ -49,3 +49,31 @@ async def test_read_then_click_a_link_by_handle(executor, site):
 
     after = await backend.read()
     assert after.window != before.window
+
+
+async def test_model_tools_read_then_act_by_id_on_a_real_page(executor, site):
+    """The model's own path: read_controls gives ids, act_on_controls clicks one, through ToolExecutor."""
+    from operon.agent import structure
+    from operon.executor.tools import ToolExecutor
+
+    wrapped = ToolExecutor(executor, (), structure_tools=True)
+    wrapped.set_current_run_id("kan271-structure")
+    nav = await wrapped.execute(AgentAction(action_type=ActionType.NAVIGATE, url=site.url("/t/home")))
+    assert nav.success, nav.detail
+
+    read = await wrapped.execute(AgentAction(action_type=ActionType.TOOL, tool=structure.READ_CONTROLS, tool_args={}))
+    assert read.success, read.detail
+    text = read.tool_outputs[0].output
+    link_line = next(line for line in text.splitlines() if "link" in line)
+    control_id = link_line.split()[0].strip("[]:")
+    url_before = await executor.get_current_url()
+
+    act = await wrapped.execute(
+        AgentAction(
+            action_type=ActionType.TOOL,
+            tool=structure.ACT_ON_CONTROLS,
+            tool_args={"actions": [{"id": control_id, "op": "click"}]},
+        )
+    )
+    assert act.success, act.detail
+    assert await executor.get_current_url() != url_before

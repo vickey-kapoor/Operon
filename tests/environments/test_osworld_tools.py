@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -274,3 +275,29 @@ def test_a_failing_middle_chunk_leaves_no_temp_file(vm):
     out = asyncio.run(runner.run("write_file", {"path": "d/big.txt", "content": "z" * 200_000}))
     assert not out.ok and out.output.startswith("write_file failed:")
     assert list((vm.home / "d").iterdir()) == []
+
+
+def test_a_large_overwrite_keeps_the_files_mode(vm):
+    target = vm.home / "docs" / "private.txt"
+    target.parent.mkdir()
+    target.write_text("old")
+    target.chmod(0o700)
+    out = run(vm, "write_file", {"path": "docs/private.txt", "content": "q" * 50_000})
+    assert out.ok and target.read_bytes() == b"q" * 50_000
+    assert stat.S_IMODE(target.stat().st_mode) == 0o700
+
+
+def test_a_new_large_file_is_written_and_the_temp_file_is_private(vm):
+    real = vm.executor._shell
+    modes = []
+
+    async def watch(command):
+        result = await real(command)
+        folder = vm.home / "n"
+        modes.extend(stat.S_IMODE(p.stat().st_mode) for p in folder.iterdir() if p.name != "new.txt")
+        return result
+
+    runner = OSWorldToolRunner(TOOL_NAMES, watch)
+    out = asyncio.run(runner.run("write_file", {"path": "n/new.txt", "content": "w" * 200_000}))
+    assert out.ok and (vm.home / "n" / "new.txt").read_bytes() == b"w" * 200_000
+    assert modes and set(modes[:-1] or modes) == {0o600}  # the temp file was never readable by others

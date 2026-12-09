@@ -11,6 +11,7 @@ exists only behind ``OPERON_STRUCTURE`` (default off), like the other opt-in per
 
 from __future__ import annotations
 
+import hashlib
 import io
 import re
 from pathlib import Path
@@ -42,6 +43,7 @@ _INTERACTIVE = {
     "list-item": "listitem", "tree-item": "listitem",
 }
 _STATIC = {"label": "label", "heading": "heading", "table-cell": "cell", "cell": "cell", "table-column-header": "header"}
+_ANCESTORS = 3  # the nearest named ancestors that join a handle as extra identity
 _WINDOWS = {"frame", "dialog", "window", "alert", "file-chooser"}
 _DOCTYPE = re.compile(rb"<!\s*(DOCTYPE|ENTITY)", re.IGNORECASE)
 _STATE_NS = "uri:deskat:state.at-spi.gnome.org"
@@ -82,7 +84,7 @@ def parse_tree(xml: str, *, screen: tuple[int, int] | None = None) -> StructureS
     static: list[RawControl] = []
     windows: set[str] = set()
 
-    def visit(node: Any, path: str, app: str, depth: int) -> None:
+    def visit(node: Any, path: str, app: str, depth: int, ancestors: tuple[str, ...] = ()) -> None:
         counts: dict[str, int] = {}
         for child in node:
             tag = _local(child.tag)
@@ -98,16 +100,22 @@ def parse_tree(xml: str, *, screen: tuple[int, int] | None = None) -> StructureS
                 child_app = name
             if tag in _WINDOWS:
                 windows.add(f"{app}:{name}")
-            control = _control(child, tag, attrs, name, child_path, screen)
+            control = _control(child, tag, attrs, name, child_path, screen, ancestors)
             if control is not None:
                 (interactive if tag in _INTERACTIVE else static).append(control)
-            visit(child, child_path, child_app, depth + 1)
+            near = (*ancestors, f"{tag}:{name[:30]}")[-_ANCESTORS:] if name else ancestors
+            visit(child, child_path, child_app, depth + 1, near)
 
     visit(root, _local(root.tag), "", 0)
     controls = interactive[:MAX_CONTROLS]
     controls += static[: MAX_CONTROLS - len(controls)]
     truncated = len(interactive) + len(static) > len(controls)
-    return StructureSnapshot("|".join(sorted(windows)), tuple(controls), truncated)
+    # A handle names a position, so a row removed, added, reordered or renamed would let an old handle resolve to
+    # a different control with the same label. The digest of every kept control's handle (role, name, tree path and
+    # named ancestors; never values or states, so typing and focus do not count) makes any such change a
+    # "window changed": the model reads again.
+    layout = hashlib.sha256("\n".join(c.handle for c in controls).encode("utf-8")).hexdigest()[:12]
+    return StructureSnapshot("|".join(sorted(windows)) + "#" + layout, tuple(controls), truncated)
 
 
 def _hidden(node: Any, attrs: dict[str, str]) -> bool:
@@ -131,7 +139,7 @@ def _lacks_enabled(node: Any, attrs: dict[str, str]) -> bool:
 
 
 def _control(node: Any, tag: str, attrs: dict[str, str], name: str, path: str,
-             screen: tuple[int, int] | None) -> RawControl | None:
+             screen: tuple[int, int] | None, ancestors: tuple[str, ...] = ()) -> RawControl | None:
     role = _INTERACTIVE.get(tag) or _STATIC.get(tag)
     if role is None:
         return None
@@ -163,7 +171,7 @@ def _control(node: Any, tag: str, attrs: dict[str, str], name: str, path: str,
     value = None
     if tag in _INTERACTIVE and tag != "password-text":  # a password's content is never read out
         value = _clip(attrs.get("value") or (text if role in ("textbox", "combobox") else ""), _VALUE_LIMIT) or None
-    return RawControl(handle=f"{role}|{name[:60]}|{path}", role=role, name=name, value=value,
+    return RawControl(handle="|".join((role, name[:60], path, *ancestors)), role=role, name=name, value=value,
                       states=tuple(states), bounds=(x, y, w, h))
 
 

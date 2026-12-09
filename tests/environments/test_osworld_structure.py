@@ -99,10 +99,10 @@ def call(executor, name, args):
 def test_sample_tree_parses_to_expected_controls():
     snap = parse_tree(SAMPLE)
     by_name = {c.name or c.role: c for c in snap.controls}
-    assert snap.window == "gedit:Doc" and not snap.truncated
+    assert snap.window.startswith("gedit:Doc#") and not snap.truncated
     save = by_name["Save"]
     assert (save.role, save.bounds, save.states) == ("button", (20, 10, 60, 30), ("focused",))
-    assert save.handle == "button|Save|desktop-frame/application[0]/frame[0]/push-button[0]"
+    assert save.handle == "button|Save|desktop-frame/application[0]/frame[0]/push-button[0]|application:gedit|frame:Doc"
     assert by_name["textbox"].value == "hello"
     assert by_name["Wrap"].role == "checkbox" and by_name["Wrap"].states == ("checked",)
     assert by_name["Nope"].states == ("disabled",)
@@ -283,3 +283,32 @@ def test_true_only_serializer_omits_showing_for_hidden_controls():
         + node("push-button", "Shown", at=(10, 60), size=(100, 30), enabled="true", sensitive="true", showing="true")
         + node("push-button", "Vis", at=(10, 110), size=(100, 30), enabled="true", visible="true")))))
     assert sorted(c.name for c in snap.controls) == ["Shown", "Vis"]
+
+
+def _rows(names, values=None, focus=None):
+    values = values or {}
+    return tree(node("frame", "Records", at=(0, 0), size=(800, 600), showing="true", children="".join(
+        node("panel", n, at=(0, 50 * i), size=(400, 40), showing="true", children=(
+            node("entry", "Note", at=(0, 50 * i), size=(100, 30), text=values.get(n, ""), enabled="true",
+                 showing="true", **({"focused": "true"} if focus == n else {}))
+            + node("push-button", "Delete", at=(200, 50 * i), size=(60, 30), enabled="true", showing="true")))
+        for i, n in enumerate(names))))
+
+
+def test_a_structural_change_changes_the_window_and_the_old_handle_is_stale():
+    old = parse_tree(_rows(["A", "B", "C"]))
+    new = parse_tree(_rows(["A", "C"]))
+    assert old.window != new.window  # the runner reports "window changed" and the model reads again
+    deletes = lambda snap: [c.handle for c in snap.controls if c.name == "Delete"]  # noqa: E731
+    b_old = deletes(old)[1]
+    assert b_old != deletes(new)[1]  # the same position now holds C's button, under a different identity
+    assert "panel:B" in b_old and "panel:C" in deletes(new)[1]
+    assert parse_tree(_rows(["A", "B", "C"])).window == old.window
+    assert parse_tree(_rows(["A", "C", "B"])).window != old.window  # reordered
+    assert parse_tree(_rows(["A", "B", "Z"])).window != old.window  # renamed
+
+
+def test_a_value_or_focus_change_keeps_the_window():
+    base = parse_tree(_rows(["A", "B"])).window
+    assert parse_tree(_rows(["A", "B"], values={"A": "typed"})).window == base
+    assert parse_tree(_rows(["A", "B"], focus="B")).window == base

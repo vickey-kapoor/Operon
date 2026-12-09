@@ -51,7 +51,7 @@ KILL_TIMEOUT = 5.0  # bound on the kill sent after a cancel
 Shell = Callable[[list[str]], Awaitable[dict[str, Any]]]
 
 _PRELUDE = '''\
-import base64, json, os, sys
+import base64, json, os, stat, sys
 a = json.loads(base64.b64decode("{b64}").decode("utf-8"))
 class Refused(Exception):
     pass
@@ -133,7 +133,8 @@ _WRITE_CHUNK = '''\
     tmp = p + a["suffix"]
     if a["first"]:
         os.makedirs(os.path.dirname(p), exist_ok=True)
-    with open(tmp, "wb" if a["first"] else "ab") as f:
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | (os.O_TRUNC if a["first"] else os.O_APPEND), 0o600)
+    with os.fdopen(fd, "wb") as f:
         f.write(base64.b64decode(a["chunk"]))
     out(text="ok")
 '''
@@ -143,6 +144,10 @@ _WRITE_FINISH = '''\
     tmp = p + a["suffix"]
     if os.path.getsize(tmp) != a["size"]:
         raise OSError("the chunks did not add up to %d bytes" % a["size"])
+    try:
+        os.chmod(tmp, stat.S_IMODE(os.stat(p).st_mode))
+    except OSError:
+        pass
     os.replace(tmp, p)
     out(text="Wrote %d bytes to %s" % (a["size"], p))
 '''

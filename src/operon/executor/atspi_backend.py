@@ -32,7 +32,7 @@ class LinuxAtspiBackend:
     def __init__(self, helper_cmd: list[str] | None = None) -> None:
         self._cmd = list(helper_cmd) if helper_cmd else [SYSTEM_PYTHON, str(HELPER_PATH)]
 
-    async def _run(self, *args: str) -> dict[str, Any] | None:
+    async def _run(self, *args: str, raise_timeout: bool = False) -> dict[str, Any] | None:
         proc = None
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -48,6 +48,10 @@ class LinuxAtspiBackend:
                     await asyncio.wait_for(proc.wait(), timeout=TIMEOUT_S)
                 except Exception:
                     logger.debug("atspi helper kill failed", exc_info=True)
+            if raise_timeout:
+                # An act that hung may or may not have happened: let the caller (the structure
+                # runner) tell the model the outcome is uncertain, not that it failed.
+                raise TimeoutError("accessibility helper timed out")
             return None
         except asyncio.CancelledError:
             # A stop cancels this await: end the helper now, so an act cannot land after the stop.
@@ -92,7 +96,7 @@ class LinuxAtspiBackend:
 
     async def act(self, control: RawControl, op: str, value: str | None) -> ActResult:
         args = ["act", control.handle, op] + ([value] if value is not None else [])
-        data = await self._run(*args)
+        data = await self._run(*args, raise_timeout=True)
         if data is None:
             return ActResult(False, "the accessibility helper did not answer")
         return ActResult(bool(data.get("ok")), str(data.get("note") or ""))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import sys
 import textwrap
@@ -18,14 +19,19 @@ from operon.executor.linux_desktop import LinuxDesktopExecutor
 SHOWN = {"showing", "visible", "enabled"}
 
 
+_IDS = itertools.count(1)
+
+
 class FakeNode:
     def __init__(self, role="", name="", states=None, kids=(), value=None, bounds=(1, 2, 3, 4), options=()):
+        self._ident = f":1.0/obj/{next(_IDS)}"  # the object's own identity, like bus name + object path
         self._role, self._name = role, name
         self._states = set(SHOWN if states is None else states)
         self._kids = list(kids)
         self._value, self._bounds, self._options = value, bounds, options
         self.calls: list[tuple] = []
 
+    def ident(self): return self._ident
     def raw_role(self): return self._role
     def name(self): return self._name
     def children(self): return self._kids
@@ -70,7 +76,7 @@ def test_collect_keeps_visible_controls_and_builds_handles():
     controls, truncated = atspi_helper.collect_controls(win, [0, 0])
     assert not truncated
     assert [c["name"] for c in controls] == ["Save", "Agree", "Off"]
-    assert controls[0]["handle"] == "0/0/0|button|Save"
+    assert controls[0]["handle"] == f"{win.children()[0].ident()}|button|Save"
     assert controls[0]["states"] == ["focused"]
     assert controls[1]["role"] == "checkbox" and "checked" in controls[1]["states"]
     assert "disabled" in controls[2]["states"]
@@ -106,10 +112,9 @@ def test_unnamed_cell_dropped_named_kept_and_combo_options():
 
 
 def test_handle_is_stable_across_two_reads():
-    def tree():
-        return _root(_window(FakeNode("push-button", "Save"), FakeNode("link", "Docs")))
-    a = atspi_helper.read_snapshot(tree())
-    b = atspi_helper.read_snapshot(tree())
+    root = _root(_window(FakeNode("push-button", "Save"), FakeNode("link", "Docs")))
+    a = atspi_helper.read_snapshot(root)
+    b = atspi_helper.read_snapshot(root)
     assert a == b
     assert a["window"] == "App | Win | 0/0"
 
@@ -131,15 +136,31 @@ def test_active_window_preferred_then_first_showing():
 def test_perform_acts_and_refuses_on_mismatch():
     btn = FakeNode("push-button", "Save")
     root = _root(_window(btn))
-    assert atspi_helper.perform(root, "0/0/0|button|Save", "click", None)["ok"]
+    h = btn.ident()
+    assert atspi_helper.perform(root, f"{h}|button|Save", "click", None)["ok"]
     assert btn.calls == [("click",)]
-    assert atspi_helper.perform(root, "0/0/0|button|Save", "type", "hi")["ok"]
-    assert atspi_helper.perform(root, "0/0/0|button|Save", "select", "M")["ok"]
+    assert atspi_helper.perform(root, f"{h}|button|Save", "type", "hi")["ok"]
+    assert atspi_helper.perform(root, f"{h}|button|Save", "select", "M")["ok"]
     assert btn.calls[-1] == ("select", "M")
-    for bad in ("0/0/0|button|Cancel", "0/0/0|link|Save", "0/0/9|button|Save", "junk"):
+    for bad in (f"{h}|button|Cancel", f"{h}|link|Save", ":1.0/obj/99999|button|Save", "junk", "|button|Save"):
         res = atspi_helper.perform(root, bad, "click", None)
         assert res["ok"] is False and res["note"]
     assert len(btn.calls) == 3  # refusals did nothing
+
+
+def test_a_handle_follows_its_control_when_rows_move_or_go():
+    # Codex on #467: position-based handles pointed at another identical "Delete" after a row went.
+    first, second, third = (FakeNode("push-button", "Delete") for _ in range(3))
+    win = _window(first, second, third)
+    root = _root(win)
+    handle_second = atspi_helper.read_snapshot(root)["controls"][1]["handle"]
+    win._kids.remove(first)  # the first row is deleted: the others shift up one place
+    assert atspi_helper.perform(root, handle_second, "click", None)["ok"]
+    assert second.calls == [("click",)] and third.calls == [] and first.calls == []
+    win._kids.remove(second)  # now the target itself is gone: refuse, never click a look-alike
+    res = atspi_helper.perform(root, handle_second, "click", None)
+    assert res["ok"] is False and res["note"] == "the control is gone"
+    assert third.calls == []
 
 
 # ── backend over a fake helper process ────────────────────────────
@@ -199,8 +220,6 @@ def test_timeout_kills_the_helper_and_gives_empty(tmp_path, monkeypatch):
     cmd = _fake_helper(tmp_path, "import time; time.sleep(30)")
     snap = asyncio.run(LinuxAtspiBackend(cmd).read())
     assert snap.window == "no-accessibility-tree"
-    res = asyncio.run(LinuxAtspiBackend(cmd).act(RawControl("h|button|x", "button", "x"), "click", None))
-    assert res.ok is False and res.note
 
 
 def test_act_result_and_failure_note(tmp_path):
@@ -303,3 +322,11 @@ def test_a_cancelled_call_kills_the_helper(tmp_path):
 def test_the_helper_never_clicks_with_the_mouse():
     # A mouse click from the helper would skip the desktop click gate (visual servo): Codex on #467.
     assert "generate_mouse_event" not in Path(atspi_helper.__file__).read_text()
+
+
+def test_a_timed_out_act_is_an_uncertain_outcome_not_a_plain_failure(tmp_path, monkeypatch):
+    # Codex on #467: the runner says "outcome uncertain, check the screen" only for a TimeoutError.
+    monkeypatch.setattr(atspi_backend, "TIMEOUT_S", 0.5)
+    cmd = _fake_helper(tmp_path, "import time; time.sleep(30)")
+    with pytest.raises(TimeoutError):
+        asyncio.run(LinuxAtspiBackend(cmd).act(RawControl("h|button|x", "button", "x"), "click", None))

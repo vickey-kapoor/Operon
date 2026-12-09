@@ -8,9 +8,9 @@ cannot import ``gi``), so it uses the standard library and PyGObject only and ne
     atspi_helper.py read                      -> {"window", "controls", "truncated", "error"?}
     atspi_helper.py act <handle> <op> [value] -> {"ok", "note"}
 
-It prints one JSON object and nothing else. A handle is the child-index path from the desktop
-root plus role and name ("0/2/1/4|button|Save"); ``act`` re-resolves the path and refuses when
-the role or name there no longer matches.
+It prints one JSON object and nothing else. A handle is the control's own object id (bus
+name + object path, not its place in the tree) plus role and name (":1.5/org/a11y/atspi/accessible/9|button|Save");
+``act`` finds that object and refuses when it is gone or its role or name changed.
 """
 
 from __future__ import annotations
@@ -47,17 +47,17 @@ NAMED_ONLY = {"cell", "listitem"}  # too many unlabelled ones to be useful
 OPTION_ROLES = {"list-item", "menu-item", "check-menu-item", "radio-menu-item"}
 
 
-def parse_handle(handle: str) -> tuple[list[int], str, str] | None:
-    try:
-        path_s, role, name = handle.split("|", 2)
-        path = [int(p) for p in path_s.split("/")] if path_s else []
-    except ValueError:
+def parse_handle(handle: str) -> tuple[str, str, str] | None:
+    """(object id, role, name). The id is the accessibility object's own identity, never its
+    position, so a reordered or shortened list cannot make a handle point at another control."""
+    parts = handle.split("|", 2)
+    if len(parts) != 3 or not parts[0]:
         return None
-    return path, role, name
+    return parts[0], parts[1], parts[2]
 
 
-def build_handle(path: list[int], role: str, name: str) -> str:
-    return "/".join(str(p) for p in path) + "|" + role + "|" + name
+def build_handle(ident: str, role: str, name: str) -> str:
+    return ident + "|" + role + "|" + name
 
 
 def window_fingerprint(app: str, title: str, path: list[int]) -> str:
@@ -77,7 +77,7 @@ def _control(node: Any, path: list[int], role: str, name: str) -> dict[str, Any]
     options = list(node.options()) if role in ("combobox", "listitem") or node.raw_role() == "list" else []
     b = node.bounds()
     return {
-        "handle": build_handle(path, role, name),
+        "handle": build_handle(node.ident(), role, name),
         "role": role,
         "name": name,
         "value": value,
@@ -120,18 +120,31 @@ def collect_controls(
     return out, truncated
 
 
+def find_by_ident(root: Any, ident: str) -> Any | None:
+    """The node whose object id is ``ident``, searching the whole tree (bounded), else None."""
+    visited = 0
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        visited += 1
+        if visited > MAX_VISITED * 4:
+            return None
+        if node is not root and node.ident() == ident:
+            return node
+        stack.extend(node.children())
+    return None
+
+
 def perform(root: Any, handle: str, op: str, value: str | None) -> dict[str, Any]:
-    """Re-resolve ``handle`` from ``root`` and act. Refuses when role or name changed."""
+    """Find the control ``handle`` names by its object id and act. Refuses when it is gone or
+    its role or name changed."""
     parsed = parse_handle(handle)
     if parsed is None:
         return {"ok": False, "note": "bad control handle"}
-    path, role, name = parsed
-    node = root
-    for i in path:
-        kids = node.children()
-        if i < 0 or i >= len(kids):
-            return {"ok": False, "note": "the control is gone"}
-        node = kids[i]
+    ident, role, name = parsed
+    node = find_by_ident(root, ident)
+    if node is None:
+        return {"ok": False, "note": "the control is gone"}
     if ROLE_WORDS.get(node.raw_role()) != role or (node.name() or "").strip() != name:
         return {"ok": False, "note": "the control changed; read the controls again"}
     if op == "click":
@@ -190,6 +203,13 @@ def _make_adapter(Atspi: Any) -> Any:
     class AtspiNode:
         def __init__(self, acc: Any) -> None:
             self.acc = acc
+
+        def ident(self) -> str:
+            # The object's own identity (bus name + object path), not its position in the tree.
+            try:
+                return f"{self.acc.app.bus_name}{self.acc.path}"
+            except Exception:
+                return ""
 
         def raw_role(self) -> str:
             try:
@@ -308,6 +328,9 @@ def _make_adapter(Atspi: Any) -> Any:
     class _NullNode(AtspiNode):
         def __init__(self) -> None:
             pass
+
+        def ident(self) -> str:
+            return ""
 
         def raw_role(self) -> str:
             return ""

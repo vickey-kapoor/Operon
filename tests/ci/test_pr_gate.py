@@ -2089,7 +2089,7 @@ _DOTTED = re.compile(r"\bevals((?:\.\w+)+)")  # evals.harness, python -m evals.h
 _PATH = re.compile(r"\bevals[/\\]+((?:\w+[/\\]+)*\w+)\.py\b")  # evals/harness.py, evals\harness.py
 _DASH_M = re.compile(r"-m[\s'\",]+evals(?![\w./\\])")  # python -m evals runs evals/__main__.py
 _GATE_PATH = "scripts/pr_gate.py"
-_GATE_PATH_LISTS = ("EVALS_FREE", "EVALS_REPORT_HELPERS", "SCRIPTS_FREE")  # the gate's own lists of free paths, which name eval files
+_GATE_PATH_LISTS = ("CLASS_RULES", "EVALS_FREE", "EVALS_REPORT_HELPERS", "SCRIPTS_FREE")  # rows and the derived lists, which name eval files
 
 
 def _prefixes(dotted: str) -> set[str]:

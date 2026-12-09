@@ -126,6 +126,60 @@ TEST_FILE_PATTERNS: tuple[str, ...] = ("test_*.py", "*_test.py")  # what pytest 
 DASHBOARD_STATIC: tuple[str, ...] = ("dashboard/app.js", "dashboard/readme.md")
 
 
+# One row per path rule. The lists below are this table filtered by kind, so a new path is a row here and not a
+# second tuple. kind "paid" waits for Vickey. The edit-* kinds are risky on an in-place edit and still wait when the
+# file is added, removed or renamed (see _free_exception). "exempt" is recorded data. "docs-folder" is Markdown under
+# that folder.
+@dataclass(frozen=True)
+class ClassRule:
+    ticket: str
+    pattern: str
+    kind: str
+
+
+CLASS_RULES: tuple[ClassRule, ...] = (
+    ClassRule("KAN-227", ".github/workflows/**", "paid"),
+    ClassRule("KAN-227", ".github/actions/**", "paid"),
+    ClassRule("KAN-227", "scripts/pr_gate.py", "paid"),
+    ClassRule("KAN-227", "tests/ci/test_pr_gate.py", "paid"),
+    ClassRule("KAN-227", "evals/**", "paid"),
+    ClassRule("KAN-227", "scripts/**", "paid"),
+    ClassRule("KAN-227", "src/operon/models/usage.py", "paid"),
+    ClassRule("KAN-227", "src/operon/core/settings.py", "paid"),
+    ClassRule("KAN-227", "src/operon/agent/backends/model_adapter/registry.py", "paid"),
+    ClassRule("KAN-227", "src/operon/agent/backends/model_adapter/models.yaml", "paid"),
+    ClassRule("KAN-227", "src/operon/api/runtime_config.py", "paid"),
+    ClassRule("KAN-227", "src/operon/api/runtime/services.py", "paid"),
+    ClassRule("KAN-227", "src/operon/clients/**", "paid"),
+    ClassRule("KAN-230", "src/operon/agent/backends/model_adapter/transports/**", "paid"),
+    ClassRule("KAN-319", "src/operon/api/run_usage.py", "paid"),
+    ClassRule("KAN-279", "infra/**", "paid"),
+    ClassRule("KAN-319", "evals/__main__.py", "evals-free"),
+    ClassRule("KAN-319", "evals/harness.py", "evals-free"),
+    ClassRule("KAN-319", "evals/scenarios.py", "evals-free"),
+    ClassRule("KAN-319", "evals/scripted_recordings.py", "evals-free"),
+    ClassRule("KAN-319", "evals/live_hybrid_bench.py", "evals-free"),
+    ClassRule("KAN-319", "evals/live_smoke.py", "evals-free"),
+    ClassRule("KAN-319", "evals/live_view_check.py", "evals-free"),
+    ClassRule("KAN-319", "evals/failure_cause.py", "report-helper"),
+    ClassRule("KAN-319", "evals/replay.py", "report-helper"),
+    ClassRule("KAN-319", ".github/workflows/ci.yml", "workflows-free"),
+    ClassRule("KAN-319", ".github/workflows/security.yml", "workflows-free"),
+    ClassRule("KAN-319", ".github/workflows/red-test.yml", "workflows-free"),
+    ClassRule("KAN-319", ".github/workflows/fork-pr-guard.yml", "workflows-free"),
+    ClassRule("KAN-319", ".github/workflows/dashboard-data.yml", "workflows-free"),
+    ClassRule("KAN-319", "evals/", "docs-folder"),
+    ClassRule("KAN-319", "infra/", "docs-folder"),
+    ClassRule("KAN-319", "scripts/", "docs-folder"),
+    ClassRule("KAN-319", "scripts/red_test_check.py", "scripts-free"),
+    ClassRule("KAN-319", "evals/recordings/*.json", "exempt"),
+)
+
+
+def _patterns(kind: str) -> tuple[str, ...]:
+    return tuple(rule.pattern for rule in CLASS_RULES if rule.kind == kind)
+
+
 # KAN-227 (Vickey, 2026-11-26: "Every PR can auto-merge but no paid runs without my explicit approval"): a PR that could
 # start a paid run, change how paid runs start or what they may spend, change the cloud infrastructure that paid runs
 # use (infra/, KAN-279), or change the merge check itself is never merged by the gate; it waits for Vickey
@@ -137,36 +191,8 @@ DASHBOARD_STATIC: tuple[str, ...] = ("dashboard/app.js", "dashboard/readme.md")
 # removed or renamed file in these paths (except safe skill files), waits (fail closed). A rename counts under both
 # names. Same pattern syntax as RISKY_PATTERNS; every entry must match a real file (tests/ci/test_pr_gate.py). The
 # rules files (CLAUDE.md, AGENTS.md, ...) and other .github/ files (dependabot.yml, CODEOWNERS, templates) are risky,
-# not here.
-PAID_RUN_PATTERNS: tuple[str, ...] = (
-    # Every workflow and action (the three paid-run workflows are benchmark.yml, grounding.yml and osworld-bench.yml;
-    # the merge check is pr-gate.yml, scripts/pr_gate.py and its tests).
-    ".github/workflows/**",
-    ".github/actions/**",
-    # .claude/ and .mcp.json are not listed here: see is_claude_gated (plain agent definitions and safe skill files are
-    # risky, the rest waits).
-    "scripts/pr_gate.py",
-    "tests/ci/test_pr_gate.py",
-    # Everything under evals/ (bench, batch queue, OSWorld, grounding, live smoke, caps, suites, seasons, runners'
-    # scripts), except recorded data (PAID_RUN_EXEMPT) and an edit to an EVALS_FREE module.
-    "evals/**",
-    # Bench-runner and VM scripts, except an edit to a SCRIPTS_FREE file.
-    "scripts/**",
-    # Price tables behind every cost cap, settings (caps, model defaults), model defaults.
-    "src/operon/models/usage.py",
-    "src/operon/core/settings.py",
-    "src/operon/agent/backends/model_adapter/registry.py",
-    "src/operon/agent/backends/model_adapter/models.yaml",  # price table, model ids
-    "src/operon/api/runtime_config.py",  # default model, pricing check
-    "src/operon/api/runtime/services.py",  # pricing check
-    "src/operon/clients/**",  # model ids
-    # KAN-230: cost code in the model connections (what is sent and counted on every paid call).
-    "src/operon/agent/backends/model_adapter/transports/**",
-    "src/operon/api/run_usage.py",  # run cost totals, split out of observer.py by KAN-319
-    # KAN-279: cloud infrastructure (Terraform, VM startup script). Merging creates nothing (only a terraform apply
-    # does), but this code decides what the paid machines cost and what they may reach, so Vickey sees every change.
-    "infra/**",
-)
+# not here. .claude/ and .mcp.json are not listed here: see is_claude_gated.
+PAID_RUN_PATTERNS = _patterns("paid")
 # Agent definitions (.claude/agents/<name>.md) can only be a plain risky change while their frontmatter carries no
 # hooks, MCP servers or permission settings (those run commands in the next Claude Code session). Only these keys.
 AGENT_FRONTMATTER_KEYS: tuple[str, ...] = ("name", "description", "model", "tools", "isolation", "color", "effort")
@@ -190,37 +216,23 @@ _AGENT_ODD_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 # (live_bench, osworld, grounding, bench_batch, judge_check, live_desktop_bench (scripts/azure-desktop-runner runs it by
 # hand), dashboard, leaderboard/, seasons, *.ps1) and everything else under scripts/ waits, except the report helpers
 # and Markdown files below.
-EVALS_FREE: tuple[str, ...] = (
-    "evals/__main__.py",
-    "evals/harness.py",
-    "evals/scenarios.py",
-    "evals/scripted_recordings.py",
-    "evals/live_hybrid_bench.py",
-    "evals/live_smoke.py",
-    "evals/live_view_check.py",
-)
+EVALS_FREE = _patterns("evals-free")
 # KAN-319: report readers that paid eval modules (live_bench, osworld) import, so they are not in EVALS_FREE. They set
 # no cost, model or start of a run: an edit is risky. Added, removed or renamed still waits. Drift tests check that no
 # entry point runs them and that they import no eval module besides each other.
-EVALS_REPORT_HELPERS: tuple[str, ...] = ("evals/failure_cause.py", "evals/replay.py")
+EVALS_REPORT_HELPERS = _patterns("report-helper")
 # KAN-319 (Vickey, 2026-12-02 decision card): these workflows run no paid job. Model keys live only in the paid-runs
 # environment, whose every job waits for Vickey's Approve in GitHub, so that Approve button is the stop for any paid run.
 # So an edit (modified, exact raw path, case-sensitive) to one of these is risky. Added, removed or renamed (either
 # name), every other workflow and all of .github/actions/** still wait. This is a list of file names, not a text scan
 # of YAML. tests/ci/test_pr_gate.py has drift checks that none of them names a paid-run environment or key.
-WORKFLOWS_FREE: tuple[str, ...] = (
-    ".github/workflows/ci.yml",
-    ".github/workflows/security.yml",
-    ".github/workflows/red-test.yml",
-    ".github/workflows/fork-pr-guard.yml",
-    ".github/workflows/dashboard-data.yml",
-)
+WORKFLOWS_FREE = _patterns("workflows-free")
 # KAN-319: a Markdown file under these folders cannot run; modified, added, removed or renamed (both names are checked),
 # it is risky. .github/ and .claude/ keep their own rules.
-DOCS_FREE_FOLDERS: tuple[str, ...] = ("evals/", "infra/", "scripts/")
+DOCS_FREE_FOLDERS = _patterns("docs-folder")
 # The one script here is the red-test check: red-test.yml runs main's copy with a read-only token and no secrets.
 # A risky PR can weaken that required check for later PRs; agents can already skip it with the no-red-test label.
-SCRIPTS_FREE: tuple[str, ...] = ("scripts/red_test_check.py",)
+SCRIPTS_FREE = _patterns("scripts-free")
 
 # Skill files (.claude/skills/<skill>/<file>.md) are read by the next Claude Code session: an injected shell command
 # ("!`...`"), hooks or a permission key would run there. SKILL.md may carry only these frontmatter keys.
@@ -229,7 +241,7 @@ SKILL_FILE_MAX_BYTES = 64 * 1024
 _SKILL_PATH_RE = re.compile(r"\.claude/skills/([A-Za-z0-9][A-Za-z0-9_.-]*)/([A-Za-z0-9][A-Za-z0-9_.-]*\.md)", re.ASCII)
 
 # Data recorded for the free replay tests: not a way to start or fund a paid run.
-PAID_RUN_EXEMPT: tuple[str, ...] = ("evals/recordings/*.json",)
+PAID_RUN_EXEMPT = _patterns("exempt")
 
 
 # Checks that must be present and green on the head before a merge (the names are the CI job names).

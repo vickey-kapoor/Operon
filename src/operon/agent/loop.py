@@ -2568,10 +2568,13 @@ class AgentLoop:
         if result.verdict is TrustVerdict.ALLOW or result.reason.startswith("ask mode"):
             # Ask mode: the whole call was approved before it ran.
             return None
-        if result.verdict is TrustVerdict.DENY:
-            return f"blocked by policy ({result.reason}: '{result.matched}')"
+        # A deny or confirm match paused the gate stage for a person; once they approved, the control
+        # they saw runs (as an approved deny override does on the normal path). A control whose label
+        # changed after approval is not in the judged set and stays blocked.
         if self._trust_approved.get(run_id) and (control.text or "") in self._structure_controls_judged.get(run_id, set()):
             return None
+        if result.verdict is TrustVerdict.DENY:
+            return f"blocked by policy ({result.reason}: '{result.matched}')"
         return (
             f"needs approval ({result.reason}: '{result.matched}') and the control was not what the person "
             "approved, so it was not run"

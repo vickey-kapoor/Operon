@@ -191,6 +191,35 @@ async def test_a_deny_rule_blocks_a_control_by_its_label(monkeypatch: pytest.Mon
     assert paused.status is RunStatus.WAITING_FOR_USER and backend.acts == []
 
 
+async def test_an_approved_deny_match_control_is_clicked(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = FakeStructureBackend([SAVE])
+    act = _act({"id": "a1", "op": "click"})
+    loop, state, _ = _loop(monkeypatch, [_call("read_controls"), act, act], backend)
+    loop._trust_gate = TrustGate(enabled=True, deny=("save",))
+    await loop.step_run(StepRequest(run_id="run-1"))
+    paused = await loop.step_run(StepRequest(run_id="run-1"))
+    assert paused.status is RunStatus.WAITING_FOR_USER and backend.acts == []
+
+    await loop.resume_run("run-1")
+    await loop.step_run(StepRequest(run_id="run-1"))
+    assert [c.handle for c, _o, _v in backend.acts] == ["h-save"]
+
+
+async def test_a_label_that_became_a_deny_match_after_approval_is_not_clicked(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = FakeStructureBackend([SAVE, DELETE])
+    act = _act({"id": "a2", "op": "click"})
+    loop, state, _ = _loop(monkeypatch, [_call("read_controls"), act, act], backend)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    paused = await loop.step_run(StepRequest(run_id="run-1"))
+    assert paused.status is RunStatus.WAITING_FOR_USER  # confirm on "Delete account"
+    await loop.resume_run("run-1")
+    loop._trust_gate = TrustGate(enabled=True, deny=("remove everything",))
+    backend.controls = [SAVE, RawControl("h-del", "button", "Remove everything")]  # label changed after approval
+    await loop.step_run(StepRequest(run_id="run-1"))
+    assert backend.acts == []
+    assert "blocked by policy" in state.action_history[-1].tool_outputs[0].output
+
+
 async def test_auto_mode_runs_a_confirm_list_control(monkeypatch: pytest.MonkeyPatch) -> None:
     backend = FakeStructureBackend([DELETE])
     loop, _, _ = _loop(monkeypatch, [_call("read_controls"), _act({"id": "a1", "op": "click"})], backend, mode="auto")

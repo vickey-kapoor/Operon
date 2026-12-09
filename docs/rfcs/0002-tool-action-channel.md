@@ -46,7 +46,7 @@ doesn't ask for it.
 **Non-goals (this RFC)**
 - MCP servers. The tool registry is built so an MCP client can register tools later
   (§8), but no MCP client ships here.
-- Reading the screen through tools (window text, DOM, UI Automation). Vision-only stays.
+- Reading the screen through tools (window text, DOM, UI Automation). Vision-only stays. (Superseded by [RFC 0004](0004-hybrid-structure-tools.md), 2026-12-09: structure tools are now planned, behind a flag that starts off.)
 - Changing the full harness's rules for tools. Tools pass through it like any action.
 
 ## 4. Design

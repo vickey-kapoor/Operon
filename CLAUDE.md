@@ -3,7 +3,8 @@
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 Operon is a vision-first computer-use agent: it drives browsers and desktop apps
-from pixels only by default. See `AGENTS.md` for contributor conventions and `docs/architecture.md`
+from pixels by default, and is becoming a hybrid one (code, screen structure, pixels; the model picks, see the
+first invariant and `docs/rfcs/0004-hybrid-structure-tools.md`). See `AGENTS.md` for contributor conventions and `docs/architecture.md`
 for the long-form design. Standing rules and infrastructure notes for any Claude Code session (cloud or terminal) are in
 `docs/CLAUDE-CODE-REFERENCE.md`, imported here so it loads every session.
 
@@ -134,14 +135,22 @@ owns CDP on port 9222 and streams JPEG frames over `/ws/stream`.
 
 These are load-bearing — violating them silently breaks the agent.
 
-- **Vision-only by default.** With default settings, no DOM, CSS selectors, XPath,
-  accessibility tree, or Playwright `locator()` in the perception/policy path. All
-  targeting goes through `UIElement` coordinates from perception output. Improving
-  perception is the intended fix for bad targeting.
-  Exception: the opt-in perception modes (`OPERON_PERCEPTION=a11y|dom`, default off)
-  may read the accessibility tree or DOM, only inside their own perception backend.
-  They must still emit `UIElement` coordinates, and no code outside that backend may
-  depend on them.
+- **Hybrid, the model picks; pixels are the default and the fallback (KAN-269, RFC 0004).** Operon has
+  three ways to act: code (files, and shell when `OPERON_TOOLS=all`), screen structure (read the controls on
+  screen, act on them by id) and pixels (screenshot plus coordinates). The model chooses per step;
+  the loop never chooses for it. Pixels stay the fallback for any app that shows little structure.
+  Every action, whichever way, goes through the same safety gates and run logs as a click.
+  With default settings nothing changes: structure ships behind an env flag that starts off, as
+  model-called tools (RFC 0004). Whether that flag is on or off, structure never enters the
+  perception/policy path (no DOM, CSS selector, XPath, accessibility tree or Playwright `locator()`
+  there), and `tests/test_invariants.py` keeps enforcing that statically.
+  Structure is read only inside the structure tools and their executor-side backends
+  (browser page structure, Linux AT-SPI, Windows UIA; the backends live outside `agent/perception`,
+  `agent/policy` and `agent/backends`, which the invariant test scans). Policy, loop and prompts never
+  read structure themselves, and no code outside those places may depend on it. Visual servo and the
+  other gates apply to an act-by-id as to a click, unless the story that builds it (KAN-270) says
+  otherwise in an RFC update.
+  Improving perception is still the fix for bad pixel targeting.
 - **One harness: the thin harness (KAN-183).** The Full harness (rules, guards, step critic,
   retries) was removed. `agent/policy/thin.py` is the only policy: the model's action is never
   replaced, retried or reset by the loop, and its own "done" ends the run. Fix failures by

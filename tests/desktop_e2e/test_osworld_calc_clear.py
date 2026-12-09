@@ -85,8 +85,9 @@ def calc_cell(desktop):
     )
     assert started.returncode == 0, started.stderr.decode(errors="replace")
     try:
-        # The whole test took about 36 s on CI (run 47900872662); this wait is the limit.
-        deadline = time.monotonic() + 45
+        # The whole test took about 36 s on CI (run 47900872662); this wait is a ceiling
+        # that ends as soon as Calc shows, set at several times the measurement (KAN-211).
+        deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
             with Image.open(io.BytesIO(docker_screenshot(container))) as image:
                 # Get the bounding box of the magenta cell background.

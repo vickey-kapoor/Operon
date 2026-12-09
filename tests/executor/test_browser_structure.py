@@ -59,13 +59,13 @@ def _find(snapshot, role, name, n=0):
 
 async def test_read_lists_roles_names_and_skips_hidden(backend):
     snap = await backend.read()
-    assert snap.window.endswith("|Form page") and not snap.truncated
+    assert "|Form page|" in snap.window and not snap.truncated
     assert _find(snap, "link", "Go next")
     assert _find(snap, "textbox", "Your name")
     assert _find(snap, "checkbox", "Agree")
     size = _find(snap, "combobox", "Size")
     assert size.options == ("Small", "Large") and size.value == "Small"
-    assert _find(snap, "combobox", "Fancy")
+    assert _find(snap, "combobox", "Fancy - pick")
     names = {c.name for c in snap.controls}
     assert "Hidden one" not in names and "Aria hidden" not in names
     assert all(c.bounds and c.bounds[2] > 0 for c in snap.controls)
@@ -91,7 +91,7 @@ async def test_click_changes_the_page(backend):
     result = await backend.act(_find(snap, "button", "Save", 1), "click", None)
     assert result.ok, result.note
     assert await backend.page.title() == "second"
-    assert (await backend.read()).window.endswith("|second")
+    assert "|second|" in (await backend.read()).window
 
 
 async def test_type_fills_and_select_picks(backend):
@@ -107,7 +107,7 @@ async def test_type_fills_and_select_picks(backend):
 
 async def test_aria_combobox_select_fails_with_a_note(backend):
     snap = await backend.read()
-    result = await backend.act(_find(snap, "combobox", "Fancy"), "select", "x")
+    result = await backend.act(_find(snap, "combobox", "Fancy - pick"), "select", "x")
     assert not result.ok and "native select" in result.note
 
 
@@ -177,3 +177,40 @@ async def test_a_dialog_the_click_raises_stops_the_sequence(backend):
     backend.ex.dialog = True  # the executor cancelled a confirm() this click raised
     result = await backend.act(snap.controls[0], "click", None)
     assert result.ok is False and "page asked a question" in result.note
+
+
+async def test_a_reload_with_the_same_url_and_title_invalidates_old_handles(backend):
+    page_url = "data:text/html,<title>r</title><button>Delete</button>"
+    await backend.page.goto(page_url)
+    before = await backend.read()
+    await backend.page.goto(page_url)  # a fresh load of the same page: same address, same title
+    after = await backend.read()
+    assert before.window != after.window
+    assert before.controls[0].handle != after.controls[0].handle
+    assert (await backend.act(before.controls[0], "click", None)).note == "control is gone from the page"
+
+
+async def test_type_into_a_button_is_refused_and_clicks_nothing(backend):
+    await backend.page.set_content("<title>t</title><button onclick=\"document.title='paid'\">Pay now</button>")
+    snap = await backend.read()
+    result = await backend.act(snap.controls[0], "type", "")
+    assert result.ok is False and "not an editable field" in result.note
+    assert await backend.page.title() == "t"
+
+
+async def test_type_fills_a_contenteditable_box(backend):
+    await backend.page.set_content('<title>c</title><div role="textbox" contenteditable aria-label="Note"></div>')
+    snap = await backend.read()
+    assert (await backend.act(snap.controls[0], "type", "hello")).ok
+    assert await backend.page.inner_text("div") == "hello"
+
+
+async def test_visible_text_is_not_hidden_by_a_tooltip_or_a_label(backend):
+    await backend.page.set_content(
+        '<title>n</title><button title="Manage profile">Delete account</button>'
+        '<button aria-label="Manage profile">Delete account</button><button aria-label="Close"><svg></svg></button>'
+    )
+    names = [c.name for c in (await backend.read()).controls]
+    assert names[0] == "Delete account"
+    assert names[1] == "Manage profile - Delete account"
+    assert names[2] == "Close"

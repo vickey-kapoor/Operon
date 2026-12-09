@@ -72,8 +72,11 @@ _ENUMERATE_JS = """
     return r.width > 0 && r.height > 0;
   };
   const nameOf = (el) => {
+    const tag0 = el.tagName.toLowerCase();
+    const visibleText = (tag0 === 'input' || tag0 === 'textarea' || tag0 === 'select') ? '' : clean(el.textContent);
     const aria = el.getAttribute('aria-label');
-    if (clean(aria)) return clean(aria);
+    // A label that disagrees with the words on the control must not hide them from the gates.
+    if (clean(aria)) return visibleText && visibleText !== clean(aria) ? clean(aria) + ' - ' + visibleText : clean(aria);
     const by = el.getAttribute('aria-labelledby');
     if (by) {
       const t = clean(by.split(/\\s+/).map((id) => { const n = byId(el, id); return n ? n.textContent : ''; }).join(' '));
@@ -86,18 +89,20 @@ _ENUMERATE_JS = """
     const tag = el.tagName.toLowerCase();
     const type = (el.getAttribute('type') || '').toLowerCase();
     if (tag === 'input' && (type === 'submit' || type === 'button' || type === 'reset') && clean(el.value)) return clean(el.value);
+    if (visibleText) return visibleText;  // the words on the control come before a tooltip
     for (const attr of ['placeholder', 'alt', 'title']) {
       if (clean(el.getAttribute(attr))) return clean(el.getAttribute(attr));
     }
-    if (tag === 'input' || tag === 'textarea' || tag === 'select') return '';
-    return clean(el.textContent);
+    return '';
   };
   const out = [];
   // A handle names the element itself, not its place among look-alikes: a per-element number from a
   // WeakMap kept on the page, so removing or reordering one 'Delete' button never hands its handle
   // to another. A re-rendered (replaced) element gets a new number, and the old id reports "gone".
   const SID = Symbol.for('operon.structure.ids');
-  if (!window[SID]) window[SID] = {next: 1, ids: new WeakMap()};
+  // doc: this document's own tag, so a reload (same URL and title, counter restarted) never
+  // leaves an old handle pointing at a control of the new page.
+  if (!window[SID]) window[SID] = {next: 1, ids: new WeakMap(), doc: Math.random().toString(36).slice(2, 10)};
   const sids = window[SID];
   for (const el of found) {
     const role = roleOf(el);
@@ -106,6 +111,7 @@ _ENUMERATE_JS = """
     let n = sids.ids.get(el);
     if (!n) { n = sids.next++; sids.ids.set(el, n); }
     const key = role + '|' + name;
+    const handle = key + '|' + sids.doc + '.' + n;
     const tag = el.tagName.toLowerCase();
     const type = (el.getAttribute('type') || '').toLowerCase();
     const states = [];
@@ -130,7 +136,7 @@ _ENUMERATE_JS = """
     }
     const r = el.getBoundingClientRect();
     const inView = r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
-    out.push({el, handle: key + '|' + n, role, name, value, states, options, inView,
+    out.push({el, handle, doc: sids.doc, role, name, value, states, options, inView,
       bounds: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)]});
   }
   return out;
@@ -140,10 +146,11 @@ _ENUMERATE = _ENUMERATE_JS % {"name_limit": NAME_LIMIT}
 
 _READ_JS = (
     "() => { const all = " + _ENUMERATE + ";"
+    " const doc = all.length ? all[0].doc : (window[Symbol.for('operon.structure.ids')] || {}).doc || '';"
     " const rows = all.map((c, i) => ({handle: c.handle, role: c.role, name: c.name, value: c.value,"
     " states: c.states, options: c.options, bounds: c.bounds, inView: c.inView, i}));"
     " rows.sort((a, b) => (b.inView - a.inView) || (a.i - b.i));"
-    " return {total: rows.length, controls: rows.slice(0, %(cap)d)}; }"
+    " return {doc, total: rows.length, controls: rows.slice(0, %(cap)d)}; }"
 ) % {"cap": MAX_CONTROLS}
 
 _FIND_JS = (
@@ -153,7 +160,7 @@ _FIND_JS = (
 
 _TEXT_LIKE_JS = (
     "(el) => { const t = el.tagName.toLowerCase();"
-    " if (t === 'textarea') return true;"
+    " if (t === 'textarea' || el.isContentEditable) return true;"
     " if (t !== 'input') return false;"
     " return !['checkbox','radio','button','submit','reset','image','range','file','color'].includes("
     "(el.getAttribute('type') || 'text').toLowerCase()); }"
@@ -188,7 +195,7 @@ class BrowserStructureBackend:
             for row in data["controls"]
         )
         return StructureSnapshot(
-            window=f"{page.url}|{title}",
+            window=f"{page.url}|{title}|{data['doc']}",
             controls=controls,
             truncated=data["total"] > MAX_CONTROLS,
         )
@@ -221,15 +228,12 @@ class BrowserStructureBackend:
         if op == "type":
             if value is None:
                 return ActResult(False, "type needs a value")
-            if await element.evaluate(_TEXT_LIKE_JS):
-                await element.scroll_into_view_if_needed(timeout=_ACT_TIMEOUT_MS)
-                await element.focus()
-                await element.fill(value, timeout=_ACT_TIMEOUT_MS)
-            else:
-                await element.click(timeout=_ACT_TIMEOUT_MS)
-                if self._executor._dialog_pending():
-                    return self._after_dialog_check("clicked")  # type nothing; the person answers first
-                await page.keyboard.type(value)
+            if not await element.evaluate(_TEXT_LIKE_JS):
+                # Never click a button or link on the way: risk checks do not judge a type call.
+                return ActResult(False, "not an editable field; use click for this control")
+            await element.scroll_into_view_if_needed(timeout=_ACT_TIMEOUT_MS)
+            await element.focus()
+            await element.fill(value, timeout=_ACT_TIMEOUT_MS)
             return self._after_dialog_check("typed")
         if op == "select":
             if value is None:

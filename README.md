@@ -5,7 +5,7 @@
 **A vision-first computer-use agent for the browser and the desktop.**
 
 Operon sees only pixels. It reads the screen, picks a coordinate action, runs it and checks
-the result. No DOM, no selectors, no accessibility tree.
+the result. By default there is no DOM, no selectors and no accessibility tree.
 
 The focus is reliability you can measure: an agent engine, benchmarks, and a record of every
 failure and its fix. It is not a consumer product.
@@ -25,6 +25,8 @@ failure and its fix. It is not a consumer product.
   Claude, OpenAI and open-weight models can be switched on instead ([configuration](docs/configuration.md)).
 - **One thin harness.** The model makes every decision and its own "done" ends the run; no rules,
   guards or retries replace its action (the earlier Full harness was removed, KAN-183).
+- **Optional extra senses.** Off by default, `OPERON_PERCEPTION=a11y` or `dom` lets a run also read
+  the accessibility tree or the page, still ending in screen coordinates ([configuration](docs/configuration.md)).
 - **Safety around the loop.** A file guard and step budget on every run, and a trust gate (on
   by default) that blocks or asks a human before risky actions.
 - **Measured.** A public OSWorld-Verified subset scored by OSWorld's own checkers (below), and
@@ -45,7 +47,9 @@ paused, resumed or handed to a human between steps. See [architecture](docs/arch
 ## Focus: the test bench
 
 Since November 18, 2026, Operon is an agent engine plus a personal test bench for benchmarks
-and failure analysis. The work follows one loop:
+and failure analysis. The current goal is to beat the best published full-pass score on
+OSWorld 2.0 (44.4% on the board in November 2026); Operon has no OSWorld 2.0 score yet.
+The work follows one loop:
 
 ```mermaid
 flowchart LR
@@ -150,7 +154,8 @@ model credits.
   ```
 
   The full run costs about $3. (Our own runs go through a manual GitHub Actions workflow on a
-  private VM, which others can't use; the command above is the way to reproduce it.)
+  Google Cloud VM, which others can't use; the command above is the way to reproduce it.
+  Every paid run waits for the owner's approval in GitHub, and none starts on a schedule.)
 
 ## Status
 
@@ -161,6 +166,10 @@ before the Full harness was removed, so the grid has Thin and Full columns), and
 
 What stays: the engine, the environments, the run API and live view, the safety gates (trust
 gate, approvals, takeover, secrets vault), evals, replay, the dashboard and CI.
+
+Checks on every pull request: tests, lint, type check, security scans, workflow lint and a
+"red test" check (the PR's new tests must fail without its fix). A PR gate labels each PR by
+risk and merges the safe ones once the checks pass.
 
 Removed on 2026-11-18: parts built for an earlier product direction (the Python SDK, YAML
 task files, the MCP server, `operon setup`, the task page, the built-in browser and new PyPI
@@ -178,9 +187,9 @@ releases). They remain in the git history.
 | [Evaluation](docs/evaluation.md) | Latest results, benchmark suites, `/bench grounding` and batch commands (paid runs are OSWorld and grounding only), cost caps, dashboard |
 | [Architecture](docs/architecture.md) | The control loop, backends, policy, verification and recovery |
 | [Cost](docs/cost.md) | What a run costs and how to cut it |
+| [Real check](docs/real-check.md) | The "Real check:" line every pull request needs: a free, real run of the change |
 | [Azure desktop runner](docs/azure-desktop-runner.md) | Running the desktop benchmark on a cloud Windows VM |
-| [Cloud computer](docs/azure-linux-computer.md) | Operon on its own Azure Linux VM, reached through an SSH tunnel (`operon cloud`) |
-| [OSWorld runner](docs/osworld-runner.md) | Setting up and running the OSWorld-Verified subset |
+| [OSWorld runner](docs/osworld-runner.md) | Setting up and running the OSWorld-Verified subset on the Google Cloud VM |
 | [Reports](docs/reports/) | Benchmark write-ups, including the [Season 1 grid](docs/reports/season-1-grid.md) |
 | [RFCs](docs/rfcs/) | Design proposals |
 
@@ -192,7 +201,10 @@ GEMINI_API_KEY=fake-test-key python -m pytest tests -q   # offline, no browser, 
 ruff check src tests evals --select E,F,W,I --ignore E501
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for conventions and how to report agent failures.
+Also run `mypy` before a PR. Every code change follows the pipeline in
+[CLAUDE.md](CLAUDE.md#dev-workflow-opus-plans-haiku-scans-sonnet-codes-opus-verifies): Claude plans and
+codes, a fresh verifier checks, Codex reviews, and a real $0 run of the change is linked in the PR.
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for conventions and how to report agent failures.
 
 ## License
 

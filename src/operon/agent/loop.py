@@ -1,6 +1,7 @@
 """Agent loop orchestrator for the vision-driven automation workflow."""
 
 import asyncio
+import hashlib
 import inspect
 import json
 import logging
@@ -2503,6 +2504,12 @@ class AgentLoop:
             # JSON keeps child boundaries unambiguous whatever text the children carry.
             return "batch" + json.dumps([self._gate_fingerprint(child) for child in action.actions or []])
         fingerprint = f"{action.action_type.value}|{self._trust_gate.describe(action)}"
+        if action.action_type is ActionType.TOOL and action.tool in STRUCTURE_TOOL_NAMES and action.tool_args:
+            # Typed values and chosen options are what the gate judged, but the stored fingerprint holds only a
+            # digest of them: a re-decided call with other values is another call (KAN-270).
+            fingerprint += "|args:" + hashlib.sha256(
+                json.dumps(action.tool_args, sort_keys=True, default=str).encode()
+            ).hexdigest()
         if action.modifiers:
             # Held keys change what a click does (shift-click, ctrl-click): a separate approval.
             fingerprint += "|held:" + held_keys_label(action.modifiers)

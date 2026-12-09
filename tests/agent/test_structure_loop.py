@@ -550,3 +550,38 @@ async def test_a_page_off_the_allowlist_stops_a_control_at_act_time(monkeypatch:
     monkeypatch.setattr(loop, "_current_url_for_trust_gate", off_list)
     await loop.step_run(StepRequest(run_id="run-1"))
     assert backend.acts == [] and "current page not in allowlist" in _last_output(state)
+
+
+# ── the approval fingerprint holds the typed values and options (as a digest) ──
+
+
+async def test_an_approval_for_one_typed_value_does_not_cover_a_re_decided_other_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    field = RawControl("h-del", "textbox", "Delete note")  # its label makes the call pause for approval
+    backend = FakeStructureBackend([field])
+    harmless = _act({"id": "a1", "op": "type", "value": "harmless"})
+    wire = _act({"id": "a1", "op": "type", "value": _LONG_VALUE})
+    loop, state, _ = _loop(monkeypatch, [_call("read_controls"), harmless, wire], backend)
+    loop._trust_gate = TrustGate(enabled=True, confirm=("delete", *_WIRE))
+    await loop.step_run(StepRequest(run_id="run-1"))
+    paused = await loop.step_run(StepRequest(run_id="run-1"))
+    assert paused.status is RunStatus.WAITING_FOR_USER and backend.acts == []
+    await loop.resume_run("run-1")  # approved the harmless value
+    paused = await loop.step_run(StepRequest(run_id="run-1"))  # the policy re-decided with another value
+    assert paused.status is RunStatus.WAITING_FOR_USER
+    assert backend.acts == []
+
+
+async def test_a_batch_child_with_another_typed_value_is_another_approval(monkeypatch: pytest.MonkeyPatch) -> None:
+    loop, _, _ = _loop(monkeypatch, [], FakeStructureBackend([NAME]))
+    one = _batch(_call("read_controls"), _act({"id": "a1", "op": "type", "value": "harmless"}))
+    other = _batch(_call("read_controls"), _act({"id": "a1", "op": "type", "value": _LONG_VALUE}))
+    assert loop._gate_fingerprint(one) != loop._gate_fingerprint(other)
+    assert _LONG_VALUE not in loop._gate_fingerprint(other) and "harmless" not in loop._gate_fingerprint(one)
+    assert loop._gate_fingerprint(one) == loop._gate_fingerprint(one.model_copy(deep=True))
+
+
+async def test_a_select_option_is_part_of_the_fingerprint(monkeypatch: pytest.MonkeyPatch) -> None:
+    loop, _, _ = _loop(monkeypatch, [], FakeStructureBackend([NAME]))
+    a = _act({"id": "a1", "op": "select", "option": "Small"})
+    b = _act({"id": "a1", "op": "select", "option": "Delete everything"})
+    assert loop._gate_fingerprint(a) != loop._gate_fingerprint(b)

@@ -130,7 +130,7 @@ DASHBOARD_STATIC: tuple[str, ...] = ("dashboard/app.js", "dashboard/readme.md")
 # start a paid run, change how paid runs start or what they may spend, change the cloud infrastructure that paid runs
 # use (infra/, KAN-279), or change the merge check itself is never merged by the gate; it waits for Vickey
 # ("needs-vickey"). Shrunk on 2026-11-30 (Vickey: "Yes" to shrinking the list): script and skill changes that cannot
-# start or fund a paid run now merge after a Fable 5.2 PASS like any risky PR. Every workflow and action file still
+# start or fund a paid run now merge as a risky PR. Fable reviews only needs-vickey PRs (Vickey, 2026-12-06). Every workflow and action file still
 # waits, except an edit to a WORKFLOWS_FREE file: a text check of workflow YAML kept missing tricks, so none is
 # approved by scanning its text. PAID_RUN_PATTERNS is the broad list; the exceptions below it (EVALS_FREE,
 # SCRIPTS_FREE, safe skill files) turn a modified file back into a plain risky one. Everything else, and every added,
@@ -280,7 +280,7 @@ DASHBOARD_DIR = "dashboard/"
 # Root build files (a root package.json, .npmrc, lockfiles) are deliberately not counted here: none exists, and
 # tests/ci/test_pr_gate.py::test_the_dashboard_build_reads_nothing_outside_its_folder fails in the CI of any PR that adds
 # one, so such a PR cannot pass the gate without changing that test (needs-vickey) or the CI that runs it (an edit to
-# a free workflow: risky, so a Fable review reads it). This is a drift check, not a guard.
+# a free workflow: risky). Fable reviews only needs-vickey PRs (Vickey, 2026-12-06). This is a drift check, not a guard.
 def touches_dashboard(files: Iterable[ChangedFile]) -> bool:
     """Whether any changed file (or the old name of a renamed one) is ``dashboard`` itself, is under it, or is a
     Vercel config file anywhere (``vercel.json``, ``.vercelignore``, a ``.vercel/`` folder), compared without case."""

@@ -23,10 +23,9 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   to merge.
 - **Fix every review note** (Codex, verifier, Fable), optional and cosmetic ones too, and get a clean re-review before
   asking her to merge. No follow-up stories for them. Reply on each finding: fixed and how, or not fixed and why.
-- Codex reviews every PR: at most 3 rounds, then ask Vickey. A `risky` PR also needs a review by the top model
-  available (today Fable 5.2) in a fresh session that is not the coordinator and did not write or verify the change,
-  once, at the end, on the final commit; the gate needs its `operon-top-review` marker. A `needs-vickey` PR gets the
-  same review before she is asked to merge. If fixing its notes needs a new commit, re-run the verifier and Codex and
+- Codex reviews every PR: at most 3 rounds, then ask Vickey. Fable reviews only needs-vickey PRs (Vickey, 2026-12-06):
+  the top model available (today Fable 5.2), in a fresh session that is not the coordinator and did not write or verify the change,
+  once, at the end, on the final commit, with its `operon-top-review` marker, before she is asked to merge. A plain risky PR merges without that review. If fixing its notes needs a new commit, re-run the verifier and Codex and
   do one more review on the new head; if problems remain, ask Vickey instead of starting another round (she wants no
   open notes before she reviews, so she decides then). The Codex review after a Fable fix commit does not count toward
   the 3.
@@ -62,7 +61,7 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   the fix grows past about two files, needs a gated file or needs a model call. Once the verifier marker is posted,
   she stops the PR by closing it or writing "pause". The pickup re-checks every rule above before starting one and
   removes the label if any fails. If the PR comes out anything but `low-risk`, hold it (the gate never merges a
-  draft): Codex reviews as usual, but post no top-review marker until she writes "merge" for that PR.
+  draft): Codex reviews as usual. Fable reviews only needs-vickey PRs (Vickey, 2026-12-06); post that marker when she writes "merge" for that PR.
 
 ### Merging and PRs
 - Every PR can merge itself, but no paid run without her explicit OK (2026-11-26). Full rule: "Merging" in

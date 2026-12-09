@@ -21,7 +21,7 @@ Grounding = turning "click the Save button" into the right pixel. Operon already
 | --- | --- | --- |
 | [SeeClick](https://arxiv.org/abs/2401.10935) (Jan 2024) | Screenshot-only agent; finds grounding is the key bottleneck; introduces **ScreenSpot**, the first realistic grounding benchmark. | Origin of the benchmark our grounding eval uses. |
 | [ScreenSpot-Pro](https://arxiv.org/abs/2504.07981) (Apr 2025) | High-resolution professional apps (23 apps, 3 OSes). Best model at release scored only 18.9%. | Closest match to our Desktop category: small targets on big screens. |
-| [UGround](https://arxiv.org/abs/2410.05243) (Oct 2024) | Argues agents should perceive purely visually, like humans; trains a universal grounding model. | Academic support for Operon's vision-only invariant. |
+| [UGround](https://arxiv.org/abs/2410.05243) (Oct 2024) | Argues agents should perceive purely visually, like humans; trains a universal grounding model. | Academic support for Operon's pixels-by-default rule (the hybrid rule keeps pixels as the fallback, RFC 0004). |
 | [OS-Atlas](https://arxiv.org/abs/2410.23218) (Oct 2024) | Open cross-platform grounding model plus the largest open grounding dataset at the time. | Data source if we ever host our own grounder (`OPERON_GROUNDER`). |
 | [GUI-Actor](https://arxiv.org/abs/2506.03143) (Jun 2025) | Grounding without generating coordinates as text: an attention head points at screen patches and can propose several regions. | Model-level idea; relevant only if we host a grounder. |
 | [OSWorld-G / Jedi](https://arxiv.org/abs/2505.13227) (May 2025) | Benchmark of 564 harder grounding cases (layout, fine manipulation) and a 4M-example dataset. | Candidate extra set for `evals.grounding` beyond short labels. |

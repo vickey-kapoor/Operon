@@ -246,10 +246,11 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - Raw browser chords bypassed the shared splitter, and the Playwright alias test silently passed without a driver layout -> use `hotkey_keys` for browser chords while retaining Playwright spellings, and fail the test if the installed keyboard layout cannot be read (KAN-324, #443) [guarded: `tests/executor/test_browser_native_audit_fixes.py::test_key_reaches_playwright_normalized`, `pytest.fail` in `test_punctuation_alias_is_a_playwright_key`].
 - Single spaced browser/Claude names and literal whitespace keys reached Playwright unchanged -> compact known names as for chords, map tab/newline/carriage return to Tab/Enter, and refuse browser function keys above F12 before pressing (KAN-324, #443) [guarded: `test_single_key_normalizes_known_names_only`, `test_key_names_map_to_playwright`, `test_key_accepts_lone_whitespace`, `test_unsupported_browser_function_key_refused_before_press`].
 
-## Dev workflow (Opus plans, Haiku scans, Sonnet codes, Opus verifies)
+## Dev workflow (Claude plans, Haiku scans, Codex codes, Opus verifies)
 
 For any code change, small ones too, follow the `pipeline` skill (`.claude/skills/pipeline/SKILL.md`, `/pipeline <task>`):
-Opus plans, Haiku scanners find, Sonnet coders fix in isolated worktrees, a fresh Opus verifier checks.
+Claude (Opus) plans, Haiku scanners find, Codex writes the code (driven by Claude, in isolated worktrees; Vickey, 2026-12-06), a fresh Opus verifier checks.
+(The Sonnet `coder` subagent is a fallback for when Codex is unavailable; see the skill.)
 The main session does not edit code, except under the light pipeline: a bug fix that changes one file (plus its test)
 may skip the scanners and coders, and the main session writes it (a Lessons line for it here does not count as a
 second file); the red test, the fresh verifier, the real $0 check and, for a risky PR, the Fable review still run

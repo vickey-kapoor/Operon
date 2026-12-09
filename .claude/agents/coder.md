@@ -1,6 +1,6 @@
 ---
 name: coder
-description: Sonnet coder. Use for writing all code and tests for one verified fix or feature, one coder per fix, each in its own isolated git worktree.
+description: Sonnet coder, fallback only (Codex is the default coder). Use for writing code and tests for one verified fix or feature, one coder per fix, each in its own isolated git worktree.
 model: sonnet
 isolation: worktree
 ---

@@ -13,10 +13,10 @@ from __future__ import annotations
 
 import io
 import re
-import xml.etree.ElementTree as ET  # noqa: S405 - input is checked for DOCTYPE/ENTITY and size first
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import httpx
+from defusedxml import ElementTree as DefusedET
 from PIL import Image
 
 from operon.agent.structure.backend import ActResult, RawControl, StructureSnapshot
@@ -73,15 +73,15 @@ def parse_tree(xml: str, *, screen: tuple[int, int] | None = None) -> StructureS
     if _DOCTYPE.search(raw):
         raise StructureUnavailable("the accessibility tree holds a DOCTYPE or ENTITY, so it was not parsed")
     try:
-        root = ET.fromstring(raw)  # noqa: S314 - DOCTYPE/ENTITY refused above, size capped
-    except ET.ParseError as exc:
+        root = DefusedET.fromstring(raw)
+    except (DefusedET.ParseError, ValueError) as exc:  # defusedxml refuses entities
         raise StructureUnavailable(f"the accessibility tree is not valid XML: {exc}") from None
 
     interactive: list[RawControl] = []
     static: list[RawControl] = []
     windows: set[str] = set()
 
-    def visit(node: ET.Element, path: str, app: str, depth: int) -> None:
+    def visit(node: Any, path: str, app: str, depth: int) -> None:
         counts: dict[str, int] = {}
         for child in node:
             tag = _local(child.tag)
@@ -109,7 +109,7 @@ def parse_tree(xml: str, *, screen: tuple[int, int] | None = None) -> StructureS
     return StructureSnapshot("|".join(sorted(windows)), tuple(controls), truncated)
 
 
-def _control(node: ET.Element, tag: str, attrs: dict[str, str], name: str, path: str,
+def _control(node: Any, tag: str, attrs: dict[str, str], name: str, path: str,
              screen: tuple[int, int] | None) -> RawControl | None:
     role = _INTERACTIVE.get(tag) or _STATIC.get(tag)
     if role is None:

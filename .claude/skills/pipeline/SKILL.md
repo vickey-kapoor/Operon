@@ -33,9 +33,9 @@ integrates. It does not write the code itself, except under the light pipeline b
 
 ## 3. Code (Codex, driven by Claude)
 - Since 2026-12-06 (Vickey) Claude does the planning and Codex does the coding (except under the light pipeline
-  above), one Codex run per fix in its own git worktree, driven by Claude. Give each Codex run the rules in
+  above), one Codex run per fix (fixes that share a file share a run) in its own git worktree, driven by Claude. Give each Codex run the rules in
   `.claude/agents/coder.md` (no paid runs or `live_server` tests, no real model key, no push, the main venv with
-  `PYTHONPATH=src` and the fake key, report the proof lines, and its invariants line).
+  `PYTHONPATH=src` and the fake key, report the proof lines; follow its invariants rule).
 - The `coder` subagent (`.claude/agents/coder.md`, Sonnet) is the fallback only, for when Codex is unavailable. Say
   so in "Who did what" when it is used. Fixes that touch the same file go to the same
   Codex run (or coder).

@@ -119,6 +119,21 @@ def chord_names(key: str) -> frozenset[str]:
     return frozenset(held_keys_label([part]) for part in hotkey_keys(key) if part.strip())
 
 
+def history_direction(key: str) -> str | None:
+    """``back`` or ``forward`` when ``key`` is exactly alt+left or alt+right, else None.
+
+    A chord with an empty component (``alt++left``, ``alt+left+``) is malformed, not navigation."""
+    parts = hotkey_keys(key)
+    if not all(part.strip() for part in parts):
+        return None
+    names = chord_names(key)
+    if names == {"alt", "left"}:
+        return "back"
+    if names == {"alt", "right"}:
+        return "forward"
+    return None
+
+
 def blocked_chord(key: str) -> str | None:
     """The blocked shortcut (``alt+f4``) that hotkey ``key`` contains, else None."""
     names = chord_names(key)

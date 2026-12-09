@@ -123,6 +123,22 @@ async def test_back_and_forward_match_any_spelling_of_alt(tmp_path: Path, key: s
     keyboard.press.assert_not_called()
 
 
+@pytest.mark.parametrize("key", ["alt++left", "alt+left+", "+alt+right"])
+async def test_a_chord_with_an_empty_part_is_not_history_navigation(tmp_path: Path, key: str) -> None:
+    keyboard = SimpleNamespace(press=AsyncMock())
+    page = SimpleNamespace(
+        keyboard=keyboard,
+        go_back=AsyncMock(),
+        go_forward=AsyncMock(),
+        wait_for_load_state=AsyncMock(),
+    )
+
+    await _executor(tmp_path, page).execute(AgentAction(action_type=ActionType.HOTKEY, key=key))
+
+    page.go_back.assert_not_awaited()
+    page.go_forward.assert_not_awaited()
+
+
 async def test_ctrl_alt_left_is_a_hotkey_not_history_navigation(tmp_path: Path) -> None:
     keyboard = SimpleNamespace(press=AsyncMock())
     page = SimpleNamespace(
@@ -140,8 +156,6 @@ async def test_ctrl_alt_left_is_a_hotkey_not_history_navigation(tmp_path: Path) 
     page.go_back.assert_not_awaited()
     page.go_forward.assert_not_awaited()
     keyboard.press.assert_awaited()
-
-
 
 
 @pytest.mark.parametrize(("kind", "key", "expected"), [

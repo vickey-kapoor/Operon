@@ -16,7 +16,9 @@ links the head. When the link names a job, that job is what counts, including wh
 (a cancelled run can contain a failed job). A comment that only describes a replay, with no run or job URL in it,
 does not count. If the run, the job or the mergeable state cannot be read, the gate does not merge. The verifier
 still opens the link and checks that the run really shows the change. A branch that conflicts with main
-(`mergeable_state` dirty) is not merged either.
+(`mergeable_state` dirty) is not merged either. A branch that is behind main (`mergeable_state` behind)
+is not merged either; the sweep asks GitHub to update it with the expected head SHA and leaves one note
+per head. The updated head is a new commit and needs its own Real check.
 
 ## Where to put it
 

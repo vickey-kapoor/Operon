@@ -2,7 +2,8 @@
 # fully reviewed: Codex clean on the head. The verifier (any model) and Fable are for needs-vickey PRs only (Vickey, 2026-12-08). A needs-vickey PR is never merged here: Vickey merges it.
 # A PR whose only gap is the "Real check:" line with a link (KAN-298) is not merged: the sweep leaves one note per head.
 # The link must be a successful workflow run or job of the head (a comment counts only when it embeds one); a branch
-# that conflicts with main is not merged. If that proof or the mergeable state cannot be read, the sweep does not merge.
+# that conflicts with main is not merged. A behind branch is updated rather than merged. If that proof or the mergeable
+# state cannot be read, the sweep does not merge.
 #
 # All decisions live in scripts/pr_gate.py (offline tested). The merge step only runs when the repo
 # variable OPERON_AUTO_MERGE is "on". Unset (the default) is trial mode: label, plus one "would merge"
@@ -172,11 +173,35 @@ jobs:
             if [ "$ms" = unknown ]; then
               gh api "repos/$REPO/pulls/$n" > "$d/pr.json.tmp" && mv "$d/pr.json.tmp" "$d/pr.json" || echo "::warning::PR $n: mergeable state was not re-read"
             fi
+            # The first ms is from before the re-read. Take mergeable_state from the file merge-ready judges.
+            ms=$(jq -r 'if .mergeable_state == null then "unknown" else .mergeable_state end' "$d/pr.json" 2>/dev/null || echo unknown)
             verdict=$(python3 scripts/pr_gate.py merge-ready --pr "$d/pr.json" --files "$d/files.json" \
               --checks "$d/checks.json" --status "$d/status.json" --comments "$d/comments.json" \
               --proof "$d/proof.json" \
               --ignore-check "Label PR" --ignore-check "Sweep and merge" 2>"$d/why.txt") || verdict=error
             cat "$d/why.txt"
+            # A behind branch is updated rather than merged. One note per head; never merge on this path.
+            if [ "$ms" = "behind" ]; then
+              if [ "$(pause_state)" != running ]; then
+                echo "Auto-work is paused: merging nothing and posting no notes."
+                exit 0
+              fi
+              head_repo=$(jq -r '.head.repo.full_name // ""' "$d/pr.json" 2>/dev/null || echo "")
+              if [ "$head_repo" != "$REPO" ]; then
+                echo "::warning::PR $n: fork branch is behind main, not updated"
+                continue
+              fi
+              if ! jq -e --arg m "operon-gate-behind: $sha" \
+                'any(.[]; .user.login == "github-actions[bot]" and ((.body // "") | contains($m)))' "$d/comments.json" > /dev/null; then
+                if gh api --method PUT "repos/$REPO/pulls/$n/update-branch" -f expected_head_sha="$sha"; then
+                  printf '<!-- operon-gate-behind: %s -->\nThe branch is behind main, so the gate did not merge it. It asked GitHub to update the branch (expected head SHA %s).\n' "$sha" "$sha" > "$d/behind.md"
+                  gh pr comment "$n" --repo "$REPO" --body-file "$d/behind.md" || echo "::warning::PR $n: the behind note failed"
+                else
+                  echo "::warning::PR $n: update-branch failed; the next sweep retries"
+                fi
+              fi
+              continue
+            fi
             if [ "$verdict" = no-real-check ]; then
               # KAN-298: never merge, never label; one note per head commit, then on to the next PR.
               if [ "$(pause_state)" != running ]; then

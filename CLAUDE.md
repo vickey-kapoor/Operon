@@ -247,6 +247,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - Single spaced browser/Claude names and literal whitespace keys reached Playwright unchanged -> compact known names as for chords, map tab/newline/carriage return to Tab/Enter, and refuse browser function keys above F12 before pressing (KAN-324, #443) [guarded: `test_single_key_normalizes_known_names_only`, `test_key_names_map_to_playwright`, `test_key_accepts_lone_whitespace`, `test_unsupported_browser_function_key_refused_before_press`].
 - OSWorld drag pressed and released with no pauses and `\r\n` typed two Enters -> match the Windows drag sequence and fold `\r\n` to `\n` before typing (KAN-327, #447).
 - A pull_request_target workflow in this public repo ends in startup_failure on every run (GitHub blocks that trigger without an Actions policy) -> do not add pull_request_target.
+- The gate treated mergeable_state behind as ready, but the ruleset that requires the branch to be up to date refused the merge -> behind is not ready; the sweep calls GitHub's update-branch API with the expected head SHA and leaves one note per head [guarded: `tests/ci/test_pr_gate.py::test_a_branch_behind_main_is_not_ready`].
 
 ## Dev workflow (Claude plans, Haiku scans, Sonnet codes)
 

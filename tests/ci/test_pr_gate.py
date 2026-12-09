@@ -1603,9 +1603,10 @@ def test_sweep_checks_the_pause_again_before_each_merge_and_note() -> None:
     loop = _sweep_run().split("while read -r n", 1)[1]
     again = loop.index('"$(pause_state)"')
     assert again < loop.index("gh pr merge") and again < loop.index("gh pr comment")
-    # Both paths re-check the pause before acting: the no-real-check note, then (after the ready filter) the merge.
-    first = loop.index('[ "$verdict" = no-real-check ]')
-    assert first < again < loop.index('[ "$verdict" = ready ] || continue')
+    # The no-real-check note re-checks the pause before commenting, and the ready path before the merge.
+    # A behind branch also re-checks before it updates (see test_sweep_updates_a_behind_branch_once_per_head_and_does_not_merge_it).
+    note = loop.split('[ "$verdict" = no-real-check ]', 1)[1].split('[ "$verdict" = ready ] || continue', 1)[0]
+    assert note.index('"$(pause_state)"') < note.index("gh pr comment")
     ready_path = loop.split('[ "$verdict" = ready ] || continue', 1)[1]
     assert ready_path.index('"$(pause_state)"') < ready_path.index("gh pr merge")
 
@@ -2923,8 +2924,25 @@ def test_a_missing_mergeable_state_fails_closed() -> None:
     assert not ok and any("mergeable state was not read (missing)" in w for w in why), why
 
 
-def test_a_branch_behind_main_can_still_be_ready() -> None:
-    assert _ready(pr=_pr(mergeable_state="behind")) == (True, ["all gates passed"])
+def test_a_branch_behind_main_is_not_ready() -> None:
+    assert _ready(pr=_pr(mergeable_state="behind")) == (False, ["branch is behind main (mergeable_state behind)"])
+
+
+def test_sweep_updates_a_behind_branch_once_per_head_and_does_not_merge_it() -> None:
+    run = _sweep_run()
+    assert "update-branch" in run
+    assert 'expected_head_sha="$sha"' in run
+    assert "operon-gate-behind: $sha" in run
+    behind = run.split('[ "$ms" = "behind" ]', 1)[1].split('if [ "$verdict" = no-real-check ]', 1)[0]
+    assert "github-actions[bot]" in behind and "contains($m)" in behind
+    assert behind.index('"$(pause_state)"') < behind.index("update-branch")
+    assert "continue" in behind
+    assert "gh pr merge" not in behind
+
+
+@pytest.mark.parametrize("state", ["clean", "unstable", "blocked", "draft", "has_hooks"])
+def test_settled_mergeable_states_are_not_behind_or_dirty(state: str) -> None:
+    assert gate.mergeable_problem({"mergeable_state": state}) is None
 
 
 def test_a_prose_comment_alone_is_not_a_run_of_the_head() -> None:

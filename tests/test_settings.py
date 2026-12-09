@@ -191,6 +191,7 @@ _EXPERIMENTAL_OFF = [
     ("settle_detect", False),
     ("fresh_look", False),
     ("change_note", False),
+    ("structure", False),
     ("focus_guard", False),
     ("trust_categories", False),
     ("secrets", False),

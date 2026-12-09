@@ -301,6 +301,10 @@ class TrustGate:
             return False
         return self._host_blocked(current_url) is None
 
+    def page_blocked(self, current_url: str | None) -> str | None:
+        """The page's host when the gate is on and the browser sits outside the allowlist (KAN-270)."""
+        return self._page_blocked(current_url) if self.enabled else None
+
     def _page_blocked(self, current_url: str | None) -> str | None:
         """The page's host when the browser already sits outside the allowlist, e.g.
         after the model clicked a link; only web pages are judged (about:blank and

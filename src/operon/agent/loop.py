@@ -77,6 +77,8 @@ from operon.agent.policy.trust_gate import (
 from operon.agent.policy.verifier import VerifierService
 from operon.agent.resume_hint import RESUME_HINT_SOURCE, build_resume_hint
 from operon.agent.step_context import StepContext
+from operon.agent.structure import STRUCTURE_TOOL_NAMES
+from operon.agent.structure.runner import is_control_action
 from operon.agent.task_note import build_task_note
 from operon.clients.gemini import GeminiClient
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
@@ -275,6 +277,9 @@ class AgentLoop:
         self._executor_lock = asyncio.Lock()
         # Whether a human approved the trust gate for the action about to run.
         self._trust_approved: dict[str, bool] = {}
+        # KAN-270: the act_on_controls controls (as the model's last view names them) the gate
+        # stage judged for the action about to run, per run. A person's approval covers these.
+        self._structure_controls_judged: dict[str, set[str]] = {}
         # Human approval of a gate pause, per run. A pause records (action fingerprint,
         # gate) as pending; a resume that approves adds that gate to the action's
         # approved set. The same action then passes the gates it was approved for, and
@@ -1405,7 +1410,9 @@ class AgentLoop:
         decision = ctx.decision
         _trace("  4 EXECUTE", f"action={decision.action.action_type.value!r}  executor={type(self.executor).__name__}")
         _t0 = time.perf_counter()
-        self._install_batch_child_check(ctx.run_id, decision.action)
+        self._install_batch_child_check(
+            ctx.run_id, decision.action, getattr(ctx.state, "permission_mode", None)
+        )
         try:
             stale = ctx.fresh_look_stale
             if stale is not None:
@@ -2329,7 +2336,7 @@ class AgentLoop:
 
         # A batch runs each of its actions straight through the executor, so the
         # trust gate and file guard judge every one of them, not the container.
-        leaves = _leaf_actions(action)
+        leaves = self._with_structure_controls(run_id, _leaf_actions(action))
         if "trust" not in approved:
             # A host approved earlier must not authorise this action's secret (KAN-103).
             self._secret_site_approved.pop(run_id, None)
@@ -2521,7 +2528,56 @@ class AgentLoop:
             "action": AgentAction(action_type=ActionType.WAIT_FOR_USER, text=gate_text)
         })
 
-    def _install_batch_child_check(self, run_id: str, action: AgentAction) -> None:
+    def _with_structure_controls(self, run_id: str, leaves: list[AgentAction]) -> list[AgentAction]:
+        """``leaves`` plus, after each ``act_on_controls`` call, one synthetic action per control it
+        names (from the model's last view, nothing is read), so the gates judge what the call
+        touches by the control's label and an approval shows it (KAN-270)."""
+        from operon.executor.tools import ToolExecutor
+
+        if not isinstance(self.executor, ToolExecutor):
+            return leaves
+        out: list[AgentAction] = []
+        judged: set[str] = set()
+        for leaf in leaves:
+            out.append(leaf)
+            for control in self.executor.structure_control_actions(leaf):
+                out.append(control)
+                judged.add(control.text or "")
+        if judged:
+            self._structure_controls_judged[run_id] = judged
+        else:
+            self._structure_controls_judged.pop(run_id, None)
+        return out
+
+    async def _structure_control_blocked(
+        self, run_id: str, control: AgentAction, permission_mode: str | None
+    ) -> str | None:
+        """Why one control of an ``act_on_controls`` call must not be acted on, or None. Runs after
+        the screen was read again, so ``control`` carries the label as it is now. A control the
+        gate stage already judged and a person approved runs; anything else the gates would pause
+        on stops the call, since there is no pause at this point (KAN-270)."""
+        if await self._run_cancelled(run_id):
+            return "the run was stopped"
+        if not self._trust_gate.enabled:
+            return None
+        current_url = await self._current_url_for_trust_gate(run_id)
+        page = self._trust_gate.page_blocked(current_url)
+        if page is not None:
+            return f"blocked by policy (current page not in allowlist: '{page}')"
+        result = apply_permission_mode(self._trust_gate.evaluate(control, current_url=current_url), control, permission_mode)
+        if result.verdict is TrustVerdict.ALLOW or result.reason.startswith("ask mode"):
+            # Ask mode: the whole call was approved before it ran.
+            return None
+        if result.verdict is TrustVerdict.DENY:
+            return f"blocked by policy ({result.reason}: '{result.matched}')"
+        if self._trust_approved.get(run_id) and (control.text or "") in self._structure_controls_judged.get(run_id, set()):
+            return None
+        return (
+            f"needs approval ({result.reason}: '{result.matched}') and the control was not what the person "
+            "approved, so it was not run"
+        )
+
+    def _install_batch_child_check(self, run_id: str, action: AgentAction, permission_mode: str | None = None) -> None:
         """Have the executor check before each of a batch's later children: that the
         run wasn't stopped meanwhile, and, with a domain allowlist, the live page
         (an earlier child may have opened one the pre-execution check never saw)."""
@@ -2534,15 +2590,23 @@ class AgentLoop:
 
             self.executor.batch_child_check = stop_check
             return
-        if action.action_type is not ActionType.BATCH:
+        has_structure = any(
+            leaf.action_type is ActionType.TOOL and leaf.tool in STRUCTURE_TOOL_NAMES for leaf in _leaf_actions(action)
+        )
+        is_batch = action.action_type is ActionType.BATCH
+        if not is_batch and not has_structure:
             return
         check_domains = bool(
             self._trust_gate.enabled and self._trust_gate.allow_domains and not self._trust_approved.get(run_id)
         )
 
         async def check(child: AgentAction) -> str | None:
+            if is_control_action(child):
+                return await self._structure_control_blocked(run_id, child, permission_mode)
             if await self._run_cancelled(run_id):
                 return "the run was stopped"
+            if not is_batch:
+                return None
             # A nested batch runs its first leaf next (its later children get their
             # own check), so judge that leaf, not the container.
             leaves = _leaf_actions(child)
@@ -3005,6 +3069,7 @@ class AgentLoop:
         self._pending_gate_approvals.pop(run_id, None)
         self._approved_gate_actions.pop(run_id, None)
         self._trust_approved.pop(run_id, None)
+        self._structure_controls_judged.pop(run_id, None)
         self._pause_requests.discard(run_id)
         self._created_runs.discard(run_id)
         self._pending_restored.discard(run_id)

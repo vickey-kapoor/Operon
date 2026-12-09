@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from operon.agent.structure.backend import OPS
+from operon.core.paths import prompts_dir
 from operon.core.settings import get_settings
 
 READ_CONTROLS = "read_controls"
@@ -62,3 +63,27 @@ def function_declarations() -> list[dict[str, Any]]:
             },
         },
     ]
+
+
+def structure_skill_text() -> str:
+    """The skill notes for the two structure tools, as a block to add to the prompt."""
+    notes = [(prompts_dir() / "tools" / f"{name}.md").read_text(encoding="utf-8").strip() for name in STRUCTURE_TOOL_NAMES]
+    return (
+        "\n\nControls:\nYou can also read the labelled controls on the screen and act on them by id. "
+        "The screen stays the ground truth: check it after acting.\n\n" + "\n\n".join(notes) + "\n"
+    )
+
+
+def summary(name: str, args: dict[str, Any]) -> str:
+    """One line naming the call, for the gates and the client: ``act_on_controls: a12 click, a13 type``.
+    Typed values are left out, since a value may be a secret."""
+    if name != ACT_ON_CONTROLS:
+        return name
+    parts: list[str] = []
+    items = args.get("actions")
+    for item in (items if isinstance(items, list) else [])[:20]:
+        if isinstance(item, dict):
+            cid = " ".join(str(item.get("id", "?")).split())[:20]
+            op = " ".join(str(item.get("op", "?")).split())[:20]
+            parts.append(f"{cid} {op}")
+    return f"{name}: {', '.join(parts)}" if parts else name

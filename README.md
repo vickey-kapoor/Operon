@@ -45,7 +45,9 @@ paused, resumed or handed to a human between steps. See [architecture](docs/arch
 ## Focus: the test bench
 
 Since November 18, 2026, Operon is an agent engine plus a personal test bench for benchmarks
-and failure analysis. The work follows one loop:
+and failure analysis. The current goal is to beat the top full-pass score on the
+OSWorld 2.0 leaderboard (44.4%, November 2026); Operon has no OSWorld 2.0 score yet.
+The work follows one loop:
 
 ```mermaid
 flowchart LR
@@ -129,6 +131,11 @@ On a fixed 25-task subset of [OSWorld-Verified](https://os-world.github.io/), Op
 **21 of 25 (84%)**, scored by OSWorld's own checkers rather than by Operon, for about $3 of
 model credits.
 
+![Operon on OSWorld-Verified: Gemini 21, GPT 21, Claude Sonnet 5.5 20 of 25](docs/assets/osworld-three-models.svg)
+
+- **Other models.** The same 25 tasks, same settings: GPT (`openai-computer-use`) also scored
+  **21 of 25**, and Claude Sonnet 5.5 scored **20 of 25** (runs on the Google Cloud VM, KAN-224; these two
+  scores come from the project's run notes, not from a report file in this repo).
 - **Subset rule.** 25 tasks drawn from the OSWorld-Verified task list with seed `20261115`,
   stratified by domain, skipping proxy, Google-account, infeasible and Thunderbird tasks. The
   list was fixed before any run ([`evals/osworld_subset.json`](evals/osworld_subset.json)).
@@ -150,7 +157,8 @@ model credits.
   ```
 
   The full run costs about $3. (Our own runs go through a manual GitHub Actions workflow on a
-  private VM, which others can't use; the command above is the way to reproduce it.)
+  Google Cloud VM, which others can't use; the command above is the way to reproduce it.
+  Every paid run waits for the owner's approval in GitHub, and none starts on a schedule.)
 
 ## Status
 
@@ -161,6 +169,10 @@ before the Full harness was removed, so the grid has Thin and Full columns), and
 
 What stays: the engine, the environments, the run API and live view, the safety gates (trust
 gate, approvals, takeover, secrets vault), evals, replay, the dashboard and CI.
+
+Checks on every pull request: tests, lint, type check, security scans, workflow lint and a
+"red test" check (the PR's new tests must fail without its fix). A PR gate labels each PR by
+risk and merges low-risk and risky PRs once checks and reviews pass; PRs that touch paid runs wait for the owner.
 
 Removed on 2026-11-18: parts built for an earlier product direction (the Python SDK, YAML
 task files, the MCP server, `operon setup`, the task page, the built-in browser and new PyPI
@@ -178,9 +190,9 @@ releases). They remain in the git history.
 | [Evaluation](docs/evaluation.md) | Latest results, benchmark suites, `/bench grounding` and batch commands (paid runs are OSWorld and grounding only), cost caps, dashboard |
 | [Architecture](docs/architecture.md) | The control loop, backends, policy, verification and recovery |
 | [Cost](docs/cost.md) | What a run costs and how to cut it |
+| [Real check](docs/real-check.md) | The "Real check:" line every pull request needs: a free, real run of the change |
 | [Azure desktop runner](docs/azure-desktop-runner.md) | Running the desktop benchmark on a cloud Windows VM |
-| [Cloud computer](docs/azure-linux-computer.md) | Operon on its own Azure Linux VM, reached through an SSH tunnel (`operon cloud`) |
-| [OSWorld runner](docs/osworld-runner.md) | Setting up and running the OSWorld-Verified subset |
+| [OSWorld runner](docs/osworld-runner.md) | Setting up and running the OSWorld-Verified subset on the Google Cloud VM |
 | [Reports](docs/reports/) | Benchmark write-ups, including the [Season 1 grid](docs/reports/season-1-grid.md) |
 | [RFCs](docs/rfcs/) | Design proposals |
 
@@ -192,7 +204,17 @@ GEMINI_API_KEY=fake-test-key python -m pytest tests -q   # offline, no browser, 
 ruff check src tests evals --select E,F,W,I --ignore E501
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for conventions and how to report agent failures.
+```mermaid
+flowchart LR
+    P[Claude plans] --> C[Sonnet codes] --> T[Tests, lint, types] --> R[Real $0 run] --> V[Fresh verifier] --> G[PR gate merges]
+```
+
+Also run `mypy` before a PR. Every code change follows the pipeline: Claude (Opus) plans, a Sonnet coder writes the
+code, a fresh Opus verifier checks it, and a real $0 run of the change is linked in the PR
+(a one-file bug fix may use the light pipeline, where Claude writes the fix itself; the verifier and the real $0
+check still run).
+The step list is in [CLAUDE.md](CLAUDE.md#dev-workflow-claude-plans-haiku-scans-sonnet-codes-opus-verifies).
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for conventions and how to report agent failures.
 
 ## License
 

@@ -6,6 +6,7 @@ from typing import Any
 from operon.agent import tools as _tools
 from operon.agent.backends.base import BackendCompatibilityError
 from operon.core.held_keys import held_key_duplicate, held_key_refusal, same_held_key
+from operon.core.key_names import KNOWN_KEYS, empty_key_message, hotkey_keys
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
 
 
@@ -311,12 +312,18 @@ _CLAUDE_KEY_NAMES = {
     "tab": "Tab",
     "space": "Space",
     "up": "ArrowUp",
+    "arrowup": "ArrowUp",
+    "arrowdown": "ArrowDown",
+    "arrowleft": "ArrowLeft",
+    "arrowright": "ArrowRight",
     "down": "ArrowDown",
     "left": "ArrowLeft",
     "right": "ArrowRight",
     "page_up": "PageUp",
+    "pageup": "PageUp",
     "prior": "PageUp",
     "page_down": "PageDown",
+    "pagedown": "PageDown",
     "next": "PageDown",
     "home": "Home",
     "end": "End",
@@ -329,9 +336,9 @@ _CLAUDE_SCROLL_STEP_PX = 100
 
 
 def _claude_key(text: str) -> dict[str, Any]:
-    parts = [part.strip() for part in str(text).split("+") if part.strip()]
-    if not parts:
-        raise BackendCompatibilityError("Claude key action without a key.")
+    parts = hotkey_keys(str(text), str.strip, KNOWN_KEYS | _CLAUDE_KEY_NAMES.keys())
+    if not all(parts):
+        raise BackendCompatibilityError(empty_key_message(str(text)))
     if len(parts) == 1:
         name = parts[0]
         return {"action_type": "press_key", "key": _CLAUDE_KEY_NAMES.get(name.lower(), name)}
@@ -341,7 +348,10 @@ def _claude_key(text: str) -> dict[str, Any]:
         return {"action_type": "hotkey", "key": lowered}
     return {
         "action_type": "hotkey",
-        "key": "+".join(_CLAUDE_KEY_NAMES.get(part.lower(), part) for part in parts),
+        "key": "+".join(
+            "plus" if part == "+" and i < len(parts) - 1 else _CLAUDE_KEY_NAMES.get(part.lower(), part)
+            for i, part in enumerate(parts)
+        ),
     }
 
 
@@ -409,6 +419,8 @@ def translate_claude_computer_calls(
     screen_width: int,
     screen_height: int,
     scroll_step: int = _CLAUDE_SCROLL_STEP_PX,
+    pointer: tuple[int, int] | None = None,
+    pointer_log: list[tuple[int, int] | None] | None = None,
 ) -> tuple[dict[str, Any], list[tuple[int, int]]]:
     """``normalize_claude_computer_calls`` plus, per call, the half-open range
     ``(start, end)`` of batch actions it maps to.
@@ -417,6 +429,11 @@ def translate_claude_computer_calls(
     maps to all its presses, and a click merged into the TYPE after it shares
     that TYPE's action. A batch that fails on action ``f`` then answers each call
     exactly: done if ``end <= f``, failed if ``start <= f < end``, else not run.
+
+    The pointer is in screen pixels, not screenshot pixels. Coordinate-free
+    clicks and scrolls reuse it; pointer_log receives the translated position
+    after each call (or None if still unknown). A screenshot call logs the
+    pointer unchanged.
     """
 
     def point(value: Any) -> tuple[int, int]:
@@ -438,11 +455,14 @@ def translate_claude_computer_calls(
         if name == "screenshot":
             # Runs nothing; it is answered once everything before it has run.
             spans.append((start, start))
+            if pointer_log is not None:
+                pointer_log.append(pointer)
             continue  # every answer already carries a fresh screenshot
         if name == "middle_click":
             raise BackendCompatibilityError("middle_click is not supported: the executors have no middle button.")
         if name in {"left_click", "double_click", "triple_click", "right_click"}:
-            x, y = point(args["coordinate"]) if args.get("coordinate") else centre()
+            pointer = point(args["coordinate"]) if args.get("coordinate") else (pointer or centre())
+            x, y = pointer
             action_type = {"left_click": "click"}.get(name, name)
             clicked: dict[str, Any] = {"action_type": action_type, "x": x, "y": y}
             if (held := _claude_modifiers(args.get("text"))) is not None:
@@ -450,6 +470,7 @@ def translate_claude_computer_calls(
             actions.append(clicked)
         elif name == "mouse_move":
             x, y = point(args["coordinate"])
+            pointer = (x, y)
             hovered: dict[str, Any] = {"action_type": "hover", "x": x, "y": y}
             if (held := _claude_modifiers(args.get("text"))) is not None:
                 # Keys held over a hover would be released before the screen is read, so the
@@ -459,6 +480,7 @@ def translate_claude_computer_calls(
         elif name == "left_click_drag":
             x, y = point(args["start_coordinate"])
             x_end, y_end = point(args["coordinate"])
+            pointer = (x_end, y_end)
             dragged: dict[str, Any] = {"action_type": "drag", "x": x, "y": y, "x_end": x_end, "y_end": y_end}
             if (held := _claude_modifiers(args.get("text"))) is not None:
                 dragged["modifiers"] = held
@@ -485,7 +507,8 @@ def translate_claude_computer_calls(
             repeat = max(1, min(100, int(args.get("repeat", 1) or 1)))
             actions.extend(_claude_key(args["text"]) for _ in range(repeat))
         elif name == "scroll":
-            x, y = point(args["coordinate"]) if args.get("coordinate") else centre()
+            pointer = point(args["coordinate"]) if args.get("coordinate") else (pointer or centre())
+            x, y = pointer
             direction = str(args.get("scroll_direction", "down")).lower()
             magnitude = max(1, int(args.get("scroll_amount", 3) or 3)) * scroll_step
             scrolled = _scroll_payload(direction, magnitude, x, y)
@@ -505,6 +528,9 @@ def translate_claude_computer_calls(
         # it starts there too; both calls then map to the one TYPE action.
         start = min(start, len(actions) - 1)
         spans.append((start, len(actions)))
+
+        if pointer_log is not None:
+            pointer_log.append(pointer)
 
     if not actions:
         # Only screenshots were asked for: nothing to do on screen this step.

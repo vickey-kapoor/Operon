@@ -540,6 +540,10 @@ def test_an_xdotool_style_held_key_is_accepted_and_held(spelling: str) -> None:
     [
         ("Return", {"action_type": "press_key", "key": "Enter"}),
         ("Page_Down", {"action_type": "press_key", "key": "PageDown"}),
+        ("aRrOw Up", {"action_type": "press_key", "key": "ArrowUp"}),
+        ("Arrow Down", {"action_type": "press_key", "key": "ArrowDown"}),
+        ("ctrl+Arrow Left", {"action_type": "hotkey", "key": "Control+ArrowLeft"}),
+        ("Arrow Right", {"action_type": "press_key", "key": "ArrowRight"}),
         ("ctrl+a", {"action_type": "hotkey", "key": "Control+a"}),
         ("alt+Left", {"action_type": "hotkey", "key": "alt+left"}),
     ],
@@ -919,3 +923,172 @@ def test_a_held_key_text_that_is_not_a_string_is_refused_by_the_executor(text) -
 
     assert action.modifiers == [repr(text)]
     assert held_key_refusal(action.modifiers) is not None
+
+
+@pytest.mark.parametrize("click", ["left_click", "double_click", "triple_click", "right_click"])
+def test_pointer_after_move_is_used_by_coordinate_free_click(click: str) -> None:
+    payload = _normalize(("mouse_move", {"coordinate": [100, 200]}), (click, {}))
+
+    assert (payload["actions"][1]["x"], payload["actions"][1]["y"]) == (150, 300)
+
+
+def test_pointer_after_move_is_used_by_coordinate_free_scroll() -> None:
+    payload = _normalize(("mouse_move", {"coordinate": [100, 200]}), ("scroll", {"scroll_direction": "up"}))
+
+    assert payload["actions"][1] == {"action_type": "scroll", "x": 150, "y": 300, "scroll_amount": 300}
+
+
+@pytest.mark.parametrize("move", ["left_click", "double_click", "triple_click", "right_click", "scroll"])
+def test_pointer_after_coordinate_mouse_action_is_used_by_next_click(move: str) -> None:
+    payload = _normalize((move, {"coordinate": [100, 200]}), ("left_click", {}))
+
+    assert payload["actions"][1] == {"action_type": "click", "x": 150, "y": 300}
+
+
+def test_pointer_after_drag_is_its_end_not_start() -> None:
+    payload = _normalize(
+        ("left_click_drag", {"start_coordinate": [10, 20], "coordinate": [100, 200]}),
+        ("left_click", {}),
+    )
+
+    assert payload["actions"][1] == {"action_type": "click", "x": 150, "y": 300}
+
+
+async def test_pointer_persists_across_turns_until_screen_size_changes(tmp_path: Path) -> None:
+    backend = _backend(ScriptedClient([
+        _reply(_call("left_click", "t1")),
+        _reply(_call("left_click", "t2", coordinate=[5000, -10])),
+        _reply(_call("left_click", "t3")),
+        _reply(_call("left_click", "t4")),
+    ]))
+
+    for index, (size, expected) in enumerate([
+        ((1920, 1080), (960, 540)),  # Nothing known: centre.
+        ((1920, 1080), (1919, 0)),  # Store clamped screen coordinates.
+        ((1920, 1080), (1919, 0)),  # Reuse without scaling again.
+        ((800, 600), (400, 300)),  # Resize invalidates the old pointer.
+    ]):
+        state = _state(*[(ActionType.CLICK, True)] * index)
+        frame = _frame(tmp_path, f"pointer-{index}.png", size=size)
+        decision = await backend.choose_action(state, await backend.perceive(frame, state))
+        assert decision.action.action_type is ActionType.CLICK
+        assert (decision.action.x, decision.action.y) == expected
+
+
+def test_pointer_at_origin_is_known() -> None:
+    payload = _normalize(("mouse_move", {"coordinate": [0, 0]}), ("left_click", {}))
+    assert (payload["actions"][1]["x"], payload["actions"][1]["y"]) == (0, 0)
+
+
+def test_coordinate_free_click_merges_into_type_at_pointer() -> None:
+    payload = _normalize(
+        ("mouse_move", {"coordinate": [100, 200]}),
+        ("left_click", {}),
+        ("type", {"text": "hello"}),
+    )
+    assert len(payload["actions"]) == 2
+    typed = payload["actions"][1]
+    assert typed["action_type"] == "type"
+    assert (typed["x"], typed["y"]) == (150, 300)
+
+
+async def test_screenshot_only_turn_preserves_pointer(tmp_path: Path) -> None:
+    backend = _backend(ScriptedClient([
+        _reply(_call("mouse_move", "t1", coordinate=[100, 200])),
+        _reply(_call("screenshot", "t2")),
+        _reply(_call("left_click", "t3")),
+    ]))
+    state = _state()
+    for index in range(3):
+        decision = await backend.choose_action(
+            state, await backend.perceive(_frame(tmp_path, f"shot-{index}.png"), state)
+        )
+        state.action_history.append(ExecutedAction(action=decision.action, success=True, detail="ok"))
+    assert (decision.action.x, decision.action.y) == (150, 300)
+
+
+@pytest.mark.parametrize(("outcome", "expected"), [
+    ("failed_batch", (450, 600)),  # Only the first move completed before the failed click.
+    ("partial_gate", (450, 600)),  # The dialog stopped the batch after its first move.
+    ("gate", (150, 300)),  # No calls ran before the approval gate.
+    ("instead", (150, 300)),  # A wait ran instead of the proposed batch.
+    ("unrecorded", (150, 300)),  # No execution record confirms any new position.
+    ("refused_hover", (150, 300)),  # The executor refused the proposed move.
+])
+async def test_pointer_tracks_only_executed_calls(
+    tmp_path: Path, outcome: str, expected: tuple[int, int],
+) -> None:
+    proposed = (
+        [_call("mouse_move", "t2", coordinate=[300, 400], text="shift")]
+        if outcome == "refused_hover"
+        else [
+            _call("mouse_move", "t2", coordinate=[300, 400]),
+            _call("screenshot", "t3"),
+            _call("left_click", "t4", coordinate=[500, 600]),
+            _call("mouse_move", "t5", coordinate=[700, 600]),
+        ]
+    )
+    backend = _backend(ScriptedClient([
+        _reply(_call("mouse_move", "t1", coordinate=[100, 200])),
+        _reply(*proposed),
+        _reply(_call("left_click", "t6")),
+    ]))
+    state = _state()
+    frame = _frame(tmp_path)
+    decision = await backend.choose_action(state, await backend.perceive(frame, state))
+    state.action_history.append(ExecutedAction(action=decision.action, success=True, detail="ok"))
+    perception = await backend.perceive(frame, state)
+    decision = await backend.choose_action(state, perception)
+
+    if outcome == "failed_batch":
+        state.action_history.append(ExecutedAction(
+            action=decision.action, success=False, detail="click failed", batch_failed_index=1,
+        ))
+    elif outcome == "partial_gate":
+        backend.note_not_executed(state.run_id, "dialog cancelled", ran=1)
+    elif outcome == "gate":
+        backend.note_not_executed(state.run_id, "approval needed")
+    elif outcome == "instead":
+        state.action_history.append(ExecutedAction(
+            action=AgentAction(action_type=ActionType.WAIT, wait_ms=500), success=True, detail="waited",
+        ))
+    elif outcome == "refused_hover":
+        state.action_history.append(ExecutedAction(
+            action=decision.action, success=False, detail="held keys not supported for hover",
+        ))
+
+    # A second decision with no new execution record must also retain the confirmed spot.
+    decision = await backend.choose_action(state, perception)
+    assert (decision.action.x, decision.action.y) == expected
+
+
+@pytest.mark.parametrize("failure", ["api_error", "refusal"])
+async def test_pointer_rollback_on_failed_turn(tmp_path: Path, failure: str) -> None:
+    client = ScriptedClient([
+        _reply(_call("mouse_move", "t1", coordinate=[100, 200])),
+        _reply(_call("mouse_move", "t2", coordinate=[300, 400])),
+        AnthropicClientError("Anthropic HTTP error 529: overloaded")
+        if failure == "api_error" else _reply(stop_reason="refusal"),
+        _reply(_call("left_click", "t3")),
+    ])
+    backend = _backend(client)
+    state = _state()
+    frame = _frame(tmp_path)
+    for _ in range(2):
+        decision = await backend.choose_action(state, await backend.perceive(frame, state))
+        state.action_history.append(ExecutedAction(action=decision.action, success=True, detail="ok"))
+
+    with pytest.raises(BackendCompatibilityError):
+        await backend.perceive(frame, state)
+
+    # A failed model turn must roll back the tentative acknowledgement, not just its
+    # messages. The retry must be able to acknowledge the same executed move again.
+    conversation = backend._conversations[state.run_id]
+    rolled_back_pointer = conversation.pointer
+    rolled_back_pending = conversation.pending_pointers
+
+    decision = await backend.choose_action(state, await backend.perceive(frame, state))
+    assert (decision.action.x, decision.action.y) == (450, 600)
+    assert rolled_back_pointer == (150, 300)
+    assert rolled_back_pending == {"t2": (450, 600)}
+    assert conversation.pointer == (450, 600)

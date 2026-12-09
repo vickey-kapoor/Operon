@@ -31,6 +31,15 @@ REGION_RADIUS = 40
 # count as changed. A blinking caret in an 80x80 square is well under this.
 CHANGED_THRESHOLD = 0.10
 
+# Longest the extra look may hold a click. It measured about 0.2-0.5 s on the local desktop;
+# a hung guest or page must not hold the click, so a timeout fails open (the action runs).
+PEEK_TIMEOUT_S = 3.0
+
+# The loop's PEEK_TIMEOUT_S is the real limit. Executors give their own request a slightly
+# shorter timeout (the browser also wraps its call in its own wait_for). httpx and Playwright
+# timeouts are per phase (connect, read, ...), not a total, so they cannot be relied on to cut a hang.
+PEEK_REQUEST_TIMEOUT_S = 2.5
+
 _POINTER_ACTIONS = frozenset(
     {
         ActionType.CLICK,

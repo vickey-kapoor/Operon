@@ -37,9 +37,17 @@ from operon.agent.perception.settle import signature_from_rgb
 from operon.core.held_keys import (
     held_key_pyautogui,
     held_key_refusal,
-    held_keys_label,
     holding_phrase,
     hover_refusal,
+)
+from operon.core.key_names import (
+    blocked_chord,
+    blocked_chord_message,
+    empty_key_message,
+    hotkey_keys,
+    normalize_key,
+    unknown_key_message,
+    unknown_keys,
 )
 from operon.core.launch_env import launch_env as _launch_env
 from operon.core.paths import desktop_artifacts_dir
@@ -512,31 +520,13 @@ _PYAUTOGUI_KEY_MAP: dict[str, str] = {
 
 
 def _normalize_key_pyautogui(key: str) -> str:
-    return _PYAUTOGUI_KEY_MAP.get(key.lower(), key.lower())
-
-
-# Shortcuts the model may never press (KAN-315): alt+F4 closes the focused app (VS Code, the
-# browser, Operon's own window). Each is a chord of canonical key names, modifiers first as people
-# write it, matched against the keys of a hotkey however they are spelled or ordered (alt, altleft,
-# altright and option are all alt), and with any extra keys around them (ctrl+alt+F4, alt+fn+F4).
-_BLOCKED_CHORDS: tuple[tuple[str, ...], ...] = (("alt", "f4"),)
-
-
-def _blocked_chord(key: str) -> str | None:
-    """The blocked shortcut (``alt+f4``) that hotkey ``key`` contains, else None."""
-    names = {held_keys_label([part]) for part in key.split("+") if part.strip()}
-    for chord in _BLOCKED_CHORDS:
-        if set(chord) <= names:
-            return "+".join(chord)
-    return None
+    return _PYAUTOGUI_KEY_MAP.get(key.strip().lower(), normalize_key(key))
 
 
 def _unknown_keys(keys: list[str]) -> list[str]:
     """Key names pyautogui would silently ignore (it presses nothing for them)."""
     known = getattr(pyautogui, "KEYBOARD_KEYS", None)
-    if not isinstance(known, (list, tuple, set, frozenset)):
-        return []  # pyautogui unavailable or stubbed: nothing to check against
-    return [key for key in keys if key not in known]
+    return unknown_keys(keys, known)
 
 
 def _held_keys(action: AgentAction) -> tuple[list[str], str | None]:
@@ -751,7 +741,6 @@ class DesktopExecutor(Executor):
         # Armed only by the loop's capture, spent by the first action after it. Our own
         # post-action captures must not re-arm it: windows opened by the agent's actions are not stolen.
         self._focus_ref: tuple[int, int | None, str] | None = None
-        self._internal_capture = False
 
         _set_dpi_awareness()
         if not get_settings().test_safe_mode:
@@ -1083,7 +1072,14 @@ class DesktopExecutor(Executor):
             return None
 
     async def capture(self) -> CaptureFrame:
-        """Take a 3-frame burst screenshot and return the last frame with visual velocity."""
+        """The loop's screenshot: a frame, then the focus guard reference is recorded."""
+        frame = await self._capture_frame()
+        self._record_focus()
+        return frame
+
+    async def _capture_frame(self) -> CaptureFrame:
+        """Take a 3-frame burst screenshot and return the last frame with visual velocity.
+        Records no focus, so a peek that is still running late cannot touch the guard."""
         frame, velocity = await asyncio.to_thread(self._capture_burst_sync)
         if velocity > 0.02:
             # Screen is still animating — wait and re-capture once before perceiving
@@ -1095,19 +1091,13 @@ class DesktopExecutor(Executor):
                 Path(discarded).unlink(missing_ok=True)
             except OSError:
                 pass
-        if not self._internal_capture:
-            self._record_focus()
         return frame
 
     async def peek_frame(self) -> CaptureFrame | None:
         """A fresh screenshot with no side effects (KAN-207): the focus guard reference is not
         re-recorded, so a focus steal during the model's think is still caught. Errors propagate:
         the loop counts them and fails open."""
-        self._internal_capture = True
-        try:
-            return await self.capture()
-        finally:
-            self._internal_capture = False
+        return await self._capture_frame()
 
     # Windows only: the Linux executor turns this off, and off Windows the window helpers return None.
     _focus_guard_platform = True
@@ -1504,8 +1494,11 @@ class DesktopExecutor(Executor):
         if action.key is None:
             return self._fail(action, "press_key requires key", FailureCategory.EXECUTION_ERROR)
         key = _normalize_key_pyautogui(action.key)
-        if _unknown_keys([key]):
-            return self._fail(action, f"Unknown key name '{action.key}'; nothing was pressed", FailureCategory.EXECUTION_ERROR)
+        if not key:
+            return self._fail(action, empty_key_message(action.key), FailureCategory.EXECUTION_ERROR)
+        unknown = _unknown_keys([key])
+        if unknown:
+            return self._fail(action, unknown_key_message(unknown, action.key), FailureCategory.EXECUTION_ERROR)
         try:
             await asyncio.to_thread(pyautogui.press, key)
             await self.settle_now(self._post_action_delay)
@@ -1517,18 +1510,20 @@ class DesktopExecutor(Executor):
     async def _exec_hotkey(self, action: AgentAction) -> ExecutedAction:
         if action.key is None:
             return self._fail(action, "hotkey requires key", FailureCategory.EXECUTION_ERROR)
-        blocked = _blocked_chord(action.key)
+        blocked = blocked_chord(action.key)
         if blocked is not None:
             return self._fail(
                 action,
-                f"{blocked} is blocked for safety — use the stop action instead of closing windows",
+                blocked_chord_message(blocked),
                 FailureCategory.EXECUTION_ERROR,
             )
-        keys = [_normalize_key_pyautogui(k.strip()) for k in action.key.split("+")]
+        keys = hotkey_keys(action.key, _normalize_key_pyautogui)
+        if "" in keys:
+            return self._fail(action, empty_key_message(action.key), FailureCategory.EXECUTION_ERROR)
         unknown = _unknown_keys(keys)
         if unknown:
             return self._fail(
-                action, f"Unknown key name(s) {', '.join(unknown)} in '{action.key}'; nothing was pressed", FailureCategory.EXECUTION_ERROR
+                action, unknown_key_message(unknown, action.key), FailureCategory.EXECUTION_ERROR
             )
         try:
             await asyncio.to_thread(pyautogui.hotkey, *keys)
@@ -1839,11 +1834,7 @@ class DesktopExecutor(Executor):
     # ── helpers ──────────────────────────────────────────────────
 
     async def _capture_after(self) -> str:
-        self._internal_capture = True
-        try:
-            frame = await self.capture()
-        finally:
-            self._internal_capture = False
+        frame = await self._capture_frame()
         return frame.artifact_path
 
     def _ok(self, action: AgentAction, detail: str, after_path: str | None) -> ExecutedAction:

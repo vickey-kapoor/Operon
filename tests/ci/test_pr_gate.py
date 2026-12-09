@@ -80,7 +80,42 @@ assert not any("secrets." in REAL_WF[n] or "environment:" in REAL_WF[n] for n in
         ([CF(".windsurfrules")], False, "risky"),
         ([CF("docs/claude-notes.md")], False, "low-risk"),
         ([CF("src/operon/core/paths.py")], False, "risky"),
-        ([CF("src/operon/api/observer.py")], False, "needs-vickey"),
+        ([CF("src/operon/api/observer.py")], False, "risky"),  # KAN-319: the cost code moved to run_usage.py
+        ([CF("src/operon/api/run_outcome.py")], False, "risky"),  # KAN-319: split out of observer.py, stays risky
+        ([CF("src/operon/api/run_usage.py")], False, "needs-vickey"),
+        ([CF("src/operon/api/run_usage/__init__.py", "added")], False, "needs-vickey"),  # package shadows run_usage.py
+        ([CF("evals/replay.py")], False, "risky"),
+        ([CF("evals/failure_cause.py")], False, "risky"),
+        ([CF("evals/replay.py", "added")], False, "needs-vickey"),
+        ([CF("evals/failure_cause.py", "removed")], False, "needs-vickey"),
+        ([CF("evals/live_smoke.py")], False, "risky"),
+        ([CF("evals/CLAUDE.md")], False, "risky"),
+        ([CF("infra/gcp/README.md")], False, "risky"),
+        ([CF("scripts/bench-runners/notes.md")], False, "risky"),
+        ([CF("scripts/bench-runners/NOTES.MD", "added")], False, "risky"),
+        ([CF("evals/old.md", "removed")], False, "risky"),
+        ([CF("evals/y.md", "renamed", "evals/x.md")], False, "risky"),
+        ([CF("evals/x.py", "renamed", "evals/x.md")], False, "needs-vickey"),
+        ([CF("evals/x.md")], False, "risky"),
+        ([CF(".github/workflows/ci.yml")], False, "risky"),
+        ([CF(".github/workflows/ci.yml", "added")], False, "needs-vickey"),
+        ([CF(".github/workflows/ci.yml", "removed")], False, "needs-vickey"),
+        ([CF(".github/workflows/ci2.yml", "renamed", ".github/workflows/ci.yml")], False, "needs-vickey"),
+        ([CF(".github/workflows/ci.yml", "renamed", ".github/workflows/ci2.yml")], False, "needs-vickey"),
+        ([CF(".github/workflows/CI.yml")], False, "needs-vickey"),
+        ([CF(".github/workflows/benchmark.yml")], False, "needs-vickey"),
+        ([CF(".github/workflows/pr-gate.yml")], False, "needs-vickey"),
+        ([CF(".github/workflows/gate-dryrun-called.yml")], False, "needs-vickey"),
+        ([CF(".github/actions/x/action.yml")], False, "needs-vickey"),
+        ([CF("scripts/.claude/commands/x.md")], False, "needs-vickey"),
+        ([CF("evals/.claude/agents/x.md")], False, "needs-vickey"),
+        ([CF("infra/.claude/skills/a/SKILL.md")], False, "needs-vickey"),
+        ([CF("scripts/.claude/settings.md")], False, "needs-vickey"),
+        ([CF("evals/.dot/workflows/x.md")], False, "needs-vickey"),
+        ([CF("evals/.github/workflows/x.md")], False, "needs-vickey"),
+        ([CF("evals/y.md", "renamed", "evals/.claude/x.md")], False, "needs-vickey"),
+        ([CF("evals/x.md", "renamed", "evals/x.py")], False, "needs-vickey"),
+        ([CF("evals/x.md", "renamed", "evals/live_bench.py")], False, "needs-vickey"),
         ([CF("src/operon/api/dependencies.py")], False, "risky"),
         ([CF("src/operon/store/checkpoints.py")], False, "risky"),
         ([CF("docs/a.md", "renamed", "src/operon/core/paths.py")], False, "risky"),
@@ -145,13 +180,13 @@ assert not any("secrets." in REAL_WF[n] or "environment:" in REAL_WF[n] for n in
         ([CF("src/operon/clients/gemini.py")], False, "needs-vickey"),
         ([CF("src/operon/cli.py")], False, "risky"),
         ([CF("src/operon/agent/actions/selector.py")], False, "low-risk"),
-        ([CF(".github/workflows/ci.yml")], False, "needs-vickey"),
         ([CF("docs/a.md"), CF("src/operon/executor/desktop.py")], False, "risky"),
         ([CF("src/operon/core/settings.py")], False, "needs-vickey"),
         ([CF("src/operon/agent/policy/trust_gate.py")], False, "risky"),
         ([CF("src/operon/core/urls.py")], False, "risky"),
         ([CF("CLAUDE.md")], False, "risky"),
-        ([CF("evals/live_smoke.py")], False, "needs-vickey"),
+        ([CF("evals/live_smoke.py")], False, "risky"),  # an old runner no paid workflow runs (KAN-319)
+        ([CF("evals/live_bench.py")], False, "needs-vickey"),
         ([CF("tests/test_old.py", "removed")], False, "risky"),
         ([CF("docs/x.md", "renamed", "tests/test_old.py")], False, "risky"),
         ([CF("src/operon/agent/actions/zoom.py", "renamed", "src/operon/executor/x.py")], False, "risky"),
@@ -159,7 +194,7 @@ assert not any("secrets." in REAL_WF[n] or "environment:" in REAL_WF[n] for n in
         ([CF("src/operon/agent/actions/selector.py")], True, "risky"),
         ([CF("scripts/x.py")], True, "needs-vickey"),
         ([CF("evals/recordings/x.json")], False, "risky"),  # not needs-vickey, but outside the low-risk kinds
-        ([CF("evals/recordings/README.md")], False, "needs-vickey"),
+        ([CF("evals/recordings/README.md")], False, "risky"),  # docs (KAN-319)
         ([CF("src/operon/api/runtime_config.py")], False, "needs-vickey"),
         ([CF("src/operon/agent/backends/model_adapter/models.yaml")], False, "needs-vickey"),
         ([CF("src/operon/api/runtime/services.py")], False, "needs-vickey"),
@@ -201,7 +236,8 @@ def _pr(**over: Any) -> dict[str, Any]:
         "labels": [{"name": "low-risk"}],
         "head": {"sha": HEAD, "repo": {"full_name": "o/r"}},
         "base": {"ref": "main", "repo": {"full_name": "o/r"}},
-        "body": "Real check: https://github.com/vickey-kapoor/Operon/actions/runs/1 showed X",
+        "mergeable_state": "clean",
+        "body": "Real check: https://github.com/o/r/actions/runs/1 showed X",
     }
     pr.update(over)
     return pr
@@ -229,6 +265,19 @@ GOOD_CHECKS = [
     {"name": n, "status": "completed", "conclusion": "success", "app": ACTIONS} for n in gate.REQUIRED_CHECKS
 ]
 GOOD_STATUS = {"state": "pending", "statuses": []}  # no statuses at all
+GOOD_PROOF = {
+    "runs": {
+        "1": {
+            "head_sha": HEAD,
+            "conclusion": "success",
+            "status": "completed",
+            "jobs_complete": True,
+            "jobs": [{"id": 10, "name": "Desktop (Linux container)", "conclusion": "success", "head_sha": HEAD}],
+        }
+    },
+    "comments": {},
+    "unreadable": {},
+}
 
 
 def _ready(**kw: Any) -> tuple[bool, list[str]]:
@@ -239,6 +288,7 @@ def _ready(**kw: Any) -> tuple[bool, list[str]]:
         kw.get("ignore", ()),
         risk=kw.get("risk", "low-risk"),
         status=kw.get("status", GOOD_STATUS),
+        proof=kw["proof"] if "proof" in kw else GOOD_PROOF,
         **({"files": kw["files"]} if "files" in kw else {}),
     )
 
@@ -319,7 +369,8 @@ def _real_codex() -> dict[str, Any]:
 
 def test_real_codex_comment_ready_when_sha_matches() -> None:
     pr = _pr(head={"sha": REAL_SHA, "repo": {"full_name": "o/r"}})
-    assert _ready(pr=pr, comments=[_real_codex(), _marker(sha=REAL_SHA)]) == (True, ["all gates passed"])
+    proof = {"runs": {"1": _one_run(REAL_SHA)}, "comments": {}, "unreadable": {}}
+    assert _ready(pr=pr, comments=[_real_codex(), _marker(sha=REAL_SHA)], proof=proof) == (True, ["all gates passed"])
 
 
 def test_real_codex_comment_stale_sha_is_not_ready() -> None:
@@ -419,8 +470,9 @@ def test_merge_ready_requires_a_risk() -> None:
 
 def test_cli_low_risk_label_with_a_workflow_file_is_not_ready(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """The label says low-risk, but the fresh classification of the files (a workflow) says needs-vickey."""
-    paths = {n: tmp_path / f"{n}.json" for n in ("pr", "files", "checks", "comments", "status")}
+    paths = {n: tmp_path / f"{n}.json" for n in ("pr", "files", "checks", "comments", "status", "proof")}
     paths["pr"].write_text(json.dumps(_pr()))
+    paths["proof"].write_text(json.dumps(GOOD_PROOF))
     paths["files"].write_text(json.dumps([{"filename": "docs/a.md"}, {"filename": ".github/workflows/x.yml", "status": "added"}]))
     paths["checks"].write_text(json.dumps({"check_runs": GOOD_CHECKS}))
     paths["comments"].write_text(json.dumps([_codex(), _marker(), _top()]))
@@ -443,8 +495,10 @@ def test_cli_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     assert capsys.readouterr().out.strip() == "low-risk"
     status = tmp_path / "status.json"
     status.write_text(json.dumps({"state": "success", "statuses": [{"state": "success"}]}))
+    proof = tmp_path / "proof.json"
+    proof.write_text(json.dumps(GOOD_PROOF))
     args = ["merge-ready", "--pr", str(pr), "--files", str(files), "--checks", str(checks)]
-    args += ["--status", str(status)]
+    args += ["--status", str(status), "--proof", str(proof)]
     assert gate.main([*args, "--comments", str(comments)]) == 0
     assert capsys.readouterr().out.strip() == "ready"
     comments.write_text(json.dumps([_codex()]))
@@ -565,8 +619,9 @@ def test_other_statuses_still_count_on_a_pr_that_changes_no_dashboard_file(state
 
 
 def test_cli_passes_the_file_list_so_vercel_is_skipped(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    paths = {n: tmp_path / f"{n}.json" for n in ("pr", "files", "checks", "comments", "status")}
+    paths = {n: tmp_path / f"{n}.json" for n in ("pr", "files", "checks", "comments", "status", "proof")}
     paths["pr"].write_text(json.dumps(_pr()))
+    paths["proof"].write_text(json.dumps(GOOD_PROOF))
     paths["checks"].write_text(json.dumps({"check_runs": GOOD_CHECKS}))
     paths["comments"].write_text(json.dumps([_codex(), _marker()]))
     paths["status"].write_text(json.dumps(_status(RATE_LIMITED_VERCEL)))
@@ -713,8 +768,8 @@ def test_every_paid_run_pattern_matches_a_real_file(pattern: str) -> None:
     [
         "src/operon/agent/backends/model_adapter/transports/openai_compat.py",
         "src/operon/agent/backends/model_adapter/transports/new_transport.py",
-        "src/operon/api/observer.py",
-        "src/operon/api/observer/__init__.py",
+        "src/operon/api/run_usage.py",
+        "src/operon/api/run_usage/__init__.py",
         "src/operon/models/usage/__init__.py",
         "src/operon/core/settings/__init__.py",
         "src/operon/api/runtime_config/__init__.py",
@@ -738,7 +793,6 @@ def test_kan_230_paths_are_paid_run(path: str) -> None:
         "infra/gcp/startup.sh",
         "infra/gcp/bootstrap/main.tf",
         "infra/gcp/.terraform.lock.hcl",
-        "infra/gcp/README.md",
         "Infra/GCP/main.tf",
         "infra/aws/new.tf",
         "infra",
@@ -885,8 +939,8 @@ def test_rules_files_are_risky_not_needs_vickey(path: str) -> None:
     assert gate.classify([CF(path)], is_fork=False)[0] == "risky"
 
 
-def test_evals_claude_md_still_waits_because_evals_does() -> None:
-    assert gate.classify([CF("evals/CLAUDE.md")], is_fork=False)[0] == "needs-vickey"
+def test_evals_claude_md_is_risky_as_docs_and_a_rules_file() -> None:
+    assert gate.classify([CF("evals/CLAUDE.md")], is_fork=False)[0] == "risky"
 
 
 @pytest.mark.parametrize(
@@ -896,8 +950,7 @@ def test_evals_claude_md_still_waits_because_evals_does() -> None:
         ".github/workflows/grounding.yml",
         ".github/workflows/osworld-bench.yml",
         ".github/workflows/pr-gate.yml",
-        ".github/workflows/ci.yml",
-        ".github/workflows/security.yml",
+        ".github/workflows/gate-dryrun-called.yml",
         ".github/workflows/brand-new.yml",
         ".github/actions/foo/action.yml",
         ".github/actions/foo/run.sh",
@@ -914,11 +967,16 @@ def test_every_workflow_and_action_file_and_the_merge_check_need_vickey(path: st
         assert gate.classify([CF(path, status)], is_fork=False)[0] == "needs-vickey", (path, status)
 
 
-def test_a_ci_change_needs_vickey_with_or_without_secrets(tmp_path: Path) -> None:
-    """The content of the workflow does not matter: no regex can see gh workflow run, a reusable workflow or a wider token."""
+def test_a_ci_change_is_risky_whatever_its_text_and_a_paid_workflow_change_waits(tmp_path: Path) -> None:
+    """The content of the workflow does not matter: no regex can see gh workflow run, a reusable workflow or a wider token.
+
+    A free workflow (WORKFLOWS_FREE) is risky by its file name; the patch text is never read (KAN-319).
+    """
     for patch in ("+  K: ${{ secrets.GEMINI_API_KEY }}", "+      - run: echo hello", "+  run: gh workflow run osworld-bench.yml"):
         f = tmp_path / "files.json"
         f.write_text(json.dumps([{"filename": ".github/workflows/ci.yml", "status": "modified", "patch": patch}]))
+        assert gate.classify(gate._files(str(f)), False)[0] == "risky"
+        f.write_text(json.dumps([{"filename": ".github/workflows/pr-gate.yml", "status": "modified", "patch": patch}]))
         assert gate.classify(gate._files(str(f)), False)[0] == "needs-vickey"
 
 
@@ -1406,7 +1464,9 @@ def test_sweep_checks_the_pause_before_it_merges_or_notes() -> None:
     assert "Auto-work is paused" in run
     assert "|| echo paused" in run and "rm -f" in run  # fail closed
     assert _wf()["jobs"]["sweep"]["permissions"]["issues"] == "read"
-    assert "actions" not in _wf()["jobs"]["sweep"]["permissions"]  # least privilege: start-main-ci holds it (KAN-283)
+    # Reading a workflow run needs actions: read. Write stays on start-main-ci, which is what starts ci.yml (KAN-283).
+    assert _wf()["jobs"]["sweep"]["permissions"]["actions"] == "read"
+    assert _wf()["jobs"]["start-main-ci"]["permissions"] == {"actions": "write"}
 
 
 def test_sweep_starts_from_events_and_keeps_the_timers() -> None:
@@ -1664,7 +1724,7 @@ def _cli_verdict(tmp_path: Path, pr: dict[str, Any], comments: list[dict[str, An
     argv = [
         "merge-ready", "--pr", w("pr.json", pr), "--files", w("files.json", [{"filename": "docs/a.md"}]),
         "--checks", w("checks.json", GOOD_CHECKS), "--comments", w("comments.json", comments),
-        "--status", w("status.json", GOOD_STATUS),
+        "--status", w("status.json", GOOD_STATUS), "--proof", w("proof.json", GOOD_PROOF),
     ]  # fmt: skip
     assert gate.main(argv) == 0
     return capsys.readouterr().out.strip()
@@ -1677,7 +1737,7 @@ def test_cli_prints_no_real_check_only_when_it_is_the_only_reason(tmp_path: Path
     assert _cli_verdict(tmp_path, _pr(body=""), [_codex()], capsys) == "not-ready"
 
 
-_RC = "Real check: https://github.com/vickey-kapoor/Operon/actions/runs/1 showed X"
+_RC = "Real check: https://github.com/o/r/actions/runs/1 showed X"
 _WDW_389 = "Who did what: Plan: Opus · Scan: Haiku x2 · Code: Sonnet x1 · Verify: Opus · Review: Fable 5.2 (pending)"
 
 
@@ -1861,14 +1921,12 @@ def test_an_edit_to_a_free_eval_or_script_is_risky(path: str) -> None:
         "evals/live_tasks.py",
         "evals/hard_tasks.py",
         "evals/live_bench.py",
-        "evals/live_smoke.py",
         "evals/osworld.py",
+        "evals/live_desktop_bench.py",
         "evals/grounding.py",
         "evals/bench_batch.py",
         "evals/judge_check.py",
         "evals/dashboard.py",
-        "evals/live_view_check.py",
-        "evals/CLAUDE.md",
         "evals/desktop_probe.ps1",
         "evals/leaderboard/x.json",
         "evals/seasons/x.py",
@@ -2026,27 +2084,12 @@ def test_a_lowercase_skill_md_is_not_a_safe_skill_file() -> None:
         assert gate.classify([CF(path, status)], False, _by_path({path: SKILL_TEXT}))[0] == "needs-vickey"
 
 
-def test_every_required_check_is_a_job_name_in_a_workflow() -> None:
-    workflows = Path(__file__).resolve().parents[2] / ".github" / "workflows"
-    names: set[str] = set()
-    for path in workflows.glob("*.yml"):
-        for job in (yaml.safe_load(path.read_text(encoding="utf-8")).get("jobs") or {}).values():
-            names.add(str(job.get("name", "")))
-    assert set(gate.REQUIRED_CHECKS) <= names, set(gate.REQUIRED_CHECKS) - names
-    assert "Terraform (infra/gcp)" in gate.REQUIRED_CHECKS
-    # The job must run on every PR, or the required check would be absent on some.
-    ci = yaml.safe_load((workflows / "ci.yml").read_text(encoding="utf-8"))
-    terraform = next(j for j in ci["jobs"].values() if j.get("name") == "Terraform (infra/gcp)")
-    assert "if" not in terraform
-    assert "paths" not in ci[True]["pull_request"]
-
-
 # The eval import guard: a drift check, not a security check (see the EVALS_FREE comment in scripts/pr_gate.py).
 _DOTTED = re.compile(r"\bevals((?:\.\w+)+)")  # evals.harness, python -m evals.harness, import_module("evals.harness")
 _PATH = re.compile(r"\bevals[/\\]+((?:\w+[/\\]+)*\w+)\.py\b")  # evals/harness.py, evals\harness.py
 _DASH_M = re.compile(r"-m[\s'\",]+evals(?![\w./\\])")  # python -m evals runs evals/__main__.py
 _GATE_PATH = "scripts/pr_gate.py"
-_GATE_PATH_LISTS = ("EVALS_FREE", "SCRIPTS_FREE")  # the gate's own lists of free paths, which name eval files
+_GATE_PATH_LISTS = ("EVALS_FREE", "EVALS_REPORT_HELPERS", "SCRIPTS_FREE")  # the gate's own lists of free paths, which name eval files
 
 
 def _prefixes(dotted: str) -> set[str]:
@@ -2056,6 +2099,15 @@ def _prefixes(dotted: str) -> set[str]:
 
 def _free_modules() -> set[str]:
     return {Path(p).with_suffix("").as_posix().replace("/", ".") for p in gate.EVALS_FREE}
+
+
+# Eval modules that still wait for Vickey: judge_check calls the paid judge model, and live_desktop_bench is run by
+# hand by scripts/azure-desktop-runner/setup-runner.ps1 (its comment names it; the drift check reads that).
+_UNREACHED_BUT_WAITING = {"evals.judge_check", "evals.live_desktop_bench"}
+
+
+def _helper_modules() -> set[str]:
+    return {Path(p).with_suffix("").as_posix().replace("/", ".") for p in gate.EVALS_REPORT_HELPERS}
 
 
 def _evals_modules() -> dict[str, Path]:
@@ -2159,10 +2211,10 @@ def _paid_eval_closure(extra: dict[str, str] | None = None) -> set[str]:
     """The eval modules a paid entry point can reach by import or by running them.
 
     A drift check, not a security check: see the EVALS_FREE comment in scripts/pr_gate.py.
-    Seeds: each eval module outside EVALS_FREE and what the scanned files name. ``extra`` adds synthetic sources.
+    Seeds: only what the scanned entry-point files name (KAN-319). ``extra`` adds synthetic sources.
     """
     mods = _evals_modules()
-    stack = [m for m in mods if m not in _free_modules()]
+    stack: list[str] = []
     for src in _entry_point_sources():
         stack += _refs(src.relative_to(ROOT).as_posix(), _source_text(src))
     for rel, text in (extra or {}).items():
@@ -2232,7 +2284,7 @@ def test_the_gate_file_is_read_without_its_path_lists() -> None:
     # nothing else in the gate names an eval module
     assert _refs(_GATE_PATH, _without_gate_path_lists(gate_text)) == set()
     # the free-path lists name exactly the free modules
-    assert _refs(_GATE_PATH, gate_text) == {"evals"} | _free_modules()
+    assert _refs(_GATE_PATH, gate_text) == {"evals"} | _free_modules() | _helper_modules()
     cut = _without_gate_path_lists(gate_text + "\nimportlib.import_module('evals.harness')\n")
     assert _refs(_GATE_PATH, cut) == {"evals", "evals.harness"}
     with pytest.raises(AssertionError):
@@ -2262,7 +2314,11 @@ def test_no_free_eval_module_is_imported_by_a_paid_entry_point() -> None:
     free = _free_modules()
     assert free
     reached = sorted(free & closure)
-    assert set(_evals_modules()) - closure == free, f"free modules reached by a paid entry point: {reached}"
+    unreached = set(_evals_modules()) - closure
+    # equality: a newly unreached module shows up here too, and the free list must name it (or it is reached)
+    waiting = unreached & _UNREACHED_BUT_WAITING  # reached or not, these must never be free
+    assert not free & _UNREACHED_BUT_WAITING
+    assert unreached - waiting == free, f"reached free modules: {reached}; unreached, not free: {sorted(unreached - waiting - free)}"
 
 
 def test_the_free_script_is_not_run_by_a_paid_entry_point() -> None:
@@ -2280,7 +2336,7 @@ def test_no_paid_entry_point_runs_pytest() -> None:
     """
     free = {ROOT / p for p in gate.SCRIPTS_FREE}
     sources = [p for p in _entry_point_sources() if not any(part.endswith(".egg-info") for part in p.parts)]
-    sources += [p for m, p in _evals_modules().items() if m not in _free_modules()]
+    sources += [p for m, p in _evals_modules().items() if m not in _free_modules() | _helper_modules()]
     for src in sources:
         if src not in free and src != ROOT / _GATE_PATH:
             assert "pytest" not in src.read_text(encoding="utf-8", errors="replace"), src.relative_to(ROOT)
@@ -2290,7 +2346,6 @@ def test_no_paid_entry_point_runs_pytest() -> None:
     "path",
     [
         "evals/__init__.py",
-        "evals/failure_cause.py",
         "evals/run_video.py",
         "evals/app_tasks.py",
         "evals/hybrid_state.py",
@@ -2319,15 +2374,20 @@ def test_a_skill_fence_followed_by_a_bang_is_refused(tail: str) -> None:
 
 
 @pytest.mark.parametrize("name", sorted(REAL_WF))
-def test_every_workflow_edit_is_needs_vickey_whatever_its_text(name: str) -> None:
+def test_every_workflow_edit_waits_whatever_its_text_except_free_workflow_edits(name: str) -> None:
     """A text check of workflow YAML kept missing tricks over four review rounds.
 
-    So no workflow is approved by scanning its text.
+    So no workflow is approved by scanning its text. Only an edit to a file named in WORKFLOWS_FREE is risky (KAN-319);
+    adding, removing or renaming even those waits.
     """
     path = f".github/workflows/{name}"
     reader = _by_path({path: REAL_WF[name]})
-    for status in ("modified", "added", "removed"):
+    edit_expected = "risky" if path in gate.WORKFLOWS_FREE else "needs-vickey"
+    assert gate.classify([CF(path)], False, reader)[0] == edit_expected, name
+    for status in ("added", "removed"):
         assert gate.classify([CF(path, status)], False, reader)[0] == "needs-vickey", (name, status)
+    assert gate.classify([CF(path, "renamed", path.replace(".yml", "2.yml"))], False, reader)[0] == "needs-vickey"
+    assert gate.classify([CF(path.replace(".yml", "2.yml"), "renamed", path)], False, reader)[0] == "needs-vickey"
     assert gate.classify([CF(path, "renamed", "docs/x.yml")], False, reader)[0] == "needs-vickey"
     assert gate.classify([CF("docs/x.yml", "renamed", path)], False, reader)[0] == "needs-vickey"
     assert gate.head_file_reader("o/r", HEAD, _fake_tree_gh(path, REAL_WF[name]))(path) is None  # never read
@@ -2343,3 +2403,663 @@ def test_the_skill_fence_check_is_linear() -> None:
     assert gate.skill_file_is_safe(SKILL_TEXT + "\n" + big + "\n", PIPELINE_SKILL)
     assert not gate.skill_file_is_safe(SKILL_TEXT + "\n" + big + "!\n", PIPELINE_SKILL)
     assert time.perf_counter() - start < 1.0
+
+
+def test_no_entry_point_runs_an_eval_report_helper_directly() -> None:
+    """The helpers are risky edits because paid eval modules only read reports with them (KAN-319): drift check."""
+    sources = [p for p in _entry_point_sources() if not any(part.endswith(".egg-info") for part in p.parts)]
+    for src in sources:
+        refs = _refs(src.relative_to(ROOT).as_posix(), _source_text(src))
+        assert not refs & _helper_modules(), src.relative_to(ROOT)
+
+
+def test_an_eval_report_helper_imports_no_eval_module_but_another_helper() -> None:
+    helpers = _helper_modules()
+    assert helpers
+    for rel in gate.EVALS_REPORT_HELPERS:
+        refs = _refs(rel, (ROOT / rel).read_text(encoding="utf-8"), "evals")
+        assert refs - helpers - {"evals"} == set(), (rel, sorted(refs - helpers))
+
+
+def test_every_eval_report_helper_is_a_real_file_under_a_paid_pattern() -> None:
+    for path in gate.EVALS_REPORT_HELPERS:
+        assert (ROOT / path).is_file(), path
+        assert gate.is_paid_run_path(path)
+        assert path not in gate.EVALS_FREE
+
+
+def test_the_closure_seeds_only_from_entry_points() -> None:
+    assert _paid_eval_closure() == set(_evals_modules()) - _free_modules() - (_UNREACHED_BUT_WAITING & {"evals.judge_check"})
+    assert "evals.live_bench" in _paid_eval_closure({"scripts/x.sh": "python -m evals.live_bench"})
+
+
+def test_a_docs_rename_waits_when_either_name_is_not_docs() -> None:
+    for files in (
+        [CF("evals/x.py", "renamed", "evals/x.md")],
+        [CF("evals/x.md", "renamed", "evals/x.py")],
+        [CF("infra/a.md", "renamed", "infra/main.tf")],
+        [CF("scripts/a.md", "renamed", "scripts/pr_gate.py")],
+    ):
+        assert gate.classify(files, False)[0] == "needs-vickey", files
+
+
+# Drift checks for WORKFLOWS_FREE (KAN-319): honest drift, not a security check. The list is by file name; these
+# only notice a listed workflow starting to look like a paid one.
+_PAID_WORKFLOWS = ("benchmark.yml", "grounding.yml", "osworld-bench.yml", "gate-dryrun.yml", "gate-dryrun-called.yml")
+_PAID_WORDS = (
+    "paid-runs",
+    "environment:",
+    "secrets.GEMINI",
+    "secrets.OPENAI",
+    "secrets.ANTHROPIC",
+    "uses: ./.github/workflows/",
+    "secrets: inherit",
+)
+
+
+def test_fork_pr_guard_is_not_a_free_workflow() -> None:
+    path = ".github/workflows/fork-pr-guard.yml"
+    assert path not in gate.WORKFLOWS_FREE
+    assert not (ROOT / path).is_file()
+
+
+def test_drift_every_free_workflow_exists_and_is_not_a_paid_one() -> None:
+    for path in gate.WORKFLOWS_FREE:
+        assert (ROOT / path).is_file(), path
+        assert gate.is_paid_run_path(path)  # listed under a paid pattern: the allowlist is the exception
+        assert Path(path).name not in _PAID_WORKFLOWS, path
+
+
+@pytest.mark.parametrize("path", gate.WORKFLOWS_FREE)
+def test_drift_a_free_workflow_names_no_paid_environment_key_or_caller(path: str) -> None:
+    text = (ROOT / path).read_text(encoding="utf-8")
+    assert _paid_words_in(text) == [], path
+    assert _job_level_uses(text) == [], path
+
+
+def _paid_words_in(text: str) -> list[str]:
+    folded = text.casefold()  # GitHub expression names are case-insensitive
+    return [word for word in _PAID_WORDS if word.casefold() in folded]
+
+
+def _job_level_uses(text: str) -> list[str]:
+    """Jobs with a job-level `uses` key (a reusable workflow call, however quoted); a step's `uses` is an action."""
+    doc = yaml.safe_load(text)
+    return [name for name, job in (doc.get("jobs") or {}).items() if isinstance(job, dict) and "uses" in job]
+
+
+# Drift check, not a security check: the secrets each free workflow reads today. A risky edit that reaches a new one
+# (dashboard-data gaining RUNNER_ADMIN_TOKEN, say) fails here and so needs this test changed, which waits for Vickey.
+_FREE_WORKFLOW_SECRETS = {
+    ".github/workflows/ci.yml": set(),
+    ".github/workflows/security.yml": set(),
+    ".github/workflows/red-test.yml": set(),
+    ".github/workflows/dashboard-data.yml": {"BLOB_READ_WRITE_TOKEN", "DATABASE_URL", "SLACK_WEBHOOK_URL"},
+}
+
+
+# Comment lines that say "secrets" without using the context: the only harmless spellings today.
+_HARMLESS_SECRETS_LINES = {
+    "# Both secrets are optional: without them the results are imported on their own.",
+    "name: Secrets (gitleaks)",  # a job name, which matches now that the check ignores case
+}
+
+
+def _secrets_uses(text: str) -> tuple[set[str], list[str]]:
+    """Every `secrets` word in the text: the names read as `secrets.NAME`, and each other spelling as its line."""
+    names: set[str] = set()
+    other: list[str] = []
+    for line in text.splitlines():
+        for m in re.finditer(r"\bsecrets\b", line, re.I):
+            named = re.match(r"\.([A-Za-z0-9_]+)", line[m.end() :])
+            if named:
+                names.add(named.group(1))
+            elif line.strip() not in _HARMLESS_SECRETS_LINES:
+                other.append(line.strip())
+    return names, other
+
+
+def _secrets_in(text: str) -> set[str]:
+    return _secrets_uses(text)[0]
+
+
+def _job_environments(text: str) -> list[str]:
+    """Jobs with an `environment` key in the parsed YAML (catches the complex-key spelling `? environment`)."""
+    doc = yaml.safe_load(text)
+    return [name for name, job in (doc.get("jobs") or {}).items() if isinstance(job, dict) and "environment" in job]
+
+
+@pytest.mark.parametrize("path", gate.WORKFLOWS_FREE)
+def test_drift_a_free_workflow_reads_only_the_secrets_it_reads_today(path: str) -> None:
+    assert path in _FREE_WORKFLOW_SECRETS
+    text = (ROOT / path).read_text(encoding="utf-8")
+    assert _secrets_uses(text) == (_FREE_WORKFLOW_SECRETS[path], []), path
+    assert _job_environments(text) == [], path
+
+
+# Drift check: the top-level permissions and the trigger set each free workflow has today. Deleting the block (which
+# would default the token wide) or adding a trigger such as pull_request_target or workflow_run changes this.
+_MISSING = "<missing>"
+_FREE_WORKFLOW_PERMISSIONS: dict[str, object] = {
+    ".github/workflows/ci.yml": {"contents": "read"},
+    ".github/workflows/security.yml": {"contents": "read"},
+    ".github/workflows/red-test.yml": {"contents": "read"},
+    ".github/workflows/dashboard-data.yml": {"contents": "read", "actions": "read", "pull-requests": "write"},
+}
+_FREE_WORKFLOW_TRIGGERS = {
+    ".github/workflows/ci.yml": {"push", "pull_request", "schedule", "workflow_dispatch"},
+    ".github/workflows/security.yml": {"push", "pull_request", "schedule", "workflow_dispatch"},
+    ".github/workflows/red-test.yml": {"pull_request"},
+    ".github/workflows/dashboard-data.yml": {"workflow_run", "workflow_dispatch"},
+}
+
+
+def _permissions_of(text: str) -> object:
+    return yaml.safe_load(text).get("permissions", _MISSING)
+
+
+def _triggers_of(text: str) -> set[str]:
+    doc = yaml.safe_load(text)
+    on = doc[True] if True in doc else doc.get("on")  # PyYAML reads the key `on` as True
+    if isinstance(on, (dict, list)):
+        return {str(k) for k in on}
+    return {str(on)}
+
+
+@pytest.mark.parametrize("path", gate.WORKFLOWS_FREE)
+def test_drift_a_free_workflow_keeps_its_permissions_and_triggers(path: str) -> None:
+    text = (ROOT / path).read_text(encoding="utf-8")
+    assert _permissions_of(text) == _FREE_WORKFLOW_PERMISSIONS[path], path
+    assert _triggers_of(text) == _FREE_WORKFLOW_TRIGGERS[path], path
+
+
+def test_the_secrets_environment_permissions_and_trigger_checks_fire_on_synthetic_yaml() -> None:
+    for spelling in (
+        "a: ${{ secrets['GEMINI_API_KEY'] }}",
+        "a: ${{ toJSON(secrets) }}",
+        "    secrets: inherit",
+        "# a comment naming secrets",
+    ):
+        assert _secrets_uses(spelling)[1], spelling
+    assert _secrets_uses("a: ${{ secrets.X }}") == ({"X"}, [])
+    assert _secrets_uses("a: ${{ SECRETS.GEMINI_API_KEY }}")[0] == {"GEMINI_API_KEY"}
+    assert _secrets_uses("a: ${{ Secrets['X'] }}")[1], "Secrets['X']"
+    assert _paid_words_in("env:\n  K: ${{ SECRETS.GEMINI_API_KEY }}\n") == ["secrets.GEMINI"]
+    assert _job_level_uses("jobs:\n  j:\n    uses: './.github/workflows/x.yml'\n") == ["j"]
+    assert _job_level_uses("jobs:\n  j:\n    steps:\n      - uses: actions/checkout@v4\n") == []
+    assert _job_environments("jobs:\n  j:\n    ? environment\n    : paid-runs\n    steps: []\n") == ["j"]
+    assert _job_environments("jobs:\n  j:\n    steps: []\n") == []
+    assert _permissions_of("on: push\njobs: {}\n") == _MISSING
+    assert _permissions_of("permissions: {}\njobs: {}\n") == {}
+    assert _triggers_of("on:\n  push:\n  workflow_run:\n    types: [completed]\njobs: {}\n") == {"push", "workflow_run"}
+    assert _triggers_of("on: [push, pull_request_target]\njobs: {}\n") == {"push", "pull_request_target"}
+    assert _triggers_of("on: push\njobs: {}\n") == {"push"}
+
+
+@pytest.mark.parametrize(
+    ("text", "word"),
+    [
+        ("environment: paid-runs\n", "paid-runs"),
+        ("jobs:\n  j:\n    environment:\n      name: x\n", "environment:"),
+        ("env:\n  K: ${{ secrets.GEMINI_API_KEY }}\n", "secrets.GEMINI"),
+        ("env:\n  K: ${{ secrets.OPENAI_API_KEY }}\n", "secrets.OPENAI"),
+        ("env:\n  K: ${{ secrets.ANTHROPIC_API_KEY }}\n", "secrets.ANTHROPIC"),
+        ("    secrets: inherit\n", "secrets: inherit"),
+        ("    uses: ./.github/workflows/osworld-bench.yml\n", "uses: ./.github/workflows/"),
+    ],
+)
+def test_the_paid_word_check_fires_on_each_violation(text: str, word: str) -> None:
+    assert word in _paid_words_in(text)
+
+
+def test_the_secret_pin_and_write_check_fire_on_synthetic_violations() -> None:
+    assert _secrets_in("a: ${{ secrets.RUNNER_ADMIN_TOKEN }}") == {"RUNNER_ADMIN_TOKEN"}
+    assert _writes({"contents": "write"}, "j") == {("j", "contents")}
+    assert _writes("write-all", "j") == {("j", "*")}
+    assert _writes({"contents": "read"}, "j") == set()
+    doc = yaml.safe_load("jobs:\n  j:\n    permissions:\n      contents: write\n    steps: []\n")
+    assert _writes(doc["jobs"]["j"]["permissions"], "j") == {("j", "contents")}
+
+
+def test_drift_no_paid_workflow_calls_a_free_workflow() -> None:
+    for name in _PAID_WORKFLOWS:
+        text = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+        for path in gate.WORKFLOWS_FREE:
+            assert f"uses: ./{path}" not in text, (name, path)
+
+
+def test_workflow_lint_is_a_required_check_and_runs_on_every_pr() -> None:
+    """KAN-319: the job exists with the exact name, no path filter, read-only token, a pinned actionlint."""
+    ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    job = next(j for j in ci["jobs"].values() if j.get("name") == "Workflow lint")
+    assert "Workflow lint" in gate.REQUIRED_CHECKS
+    assert "if" not in job and "paths" not in ci[True]["pull_request"]
+    assert "permissions" not in job and ci["permissions"] == {"contents": "read"}
+    steps = job["steps"]
+    # The whole job, pinned: any change to a step is a change to this test, which waits for Vickey (KAN-319).
+    # shellcheck is pinned and passed explicitly, so a runner without it fails the job instead of skipping the check.
+    assert [(s.get("uses"), s.get("run"), s.get("with"), s.get("env")) for s in steps] == [
+        (
+            "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            None,
+            {"persist-credentials": False},
+            None,
+        ),
+        (
+            "astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d",
+            None,
+            {"enable-cache": True, "cache-dependency-glob": "uv.lock"},
+            None,
+        ),
+        (None, "uv sync --locked --extra dev", None, None),
+        (
+            None,
+            "uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1 actionlint -shellcheck shellcheck",
+            None,
+            None,
+        ),
+        (None, 'uv run pytest tests/ci/test_pr_gate.py -q -k "workflow"', None, {"GEMINI_API_KEY": "fake-test-key"}),
+    ]
+    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    job_text = text[text.index("  workflow-lint:") : text.index("  typecheck:")]
+    for banned in ("continue-on-error", "|| true", "-config-file", "-ignore", "if:"):
+        assert banned not in job_text, banned
+    assert job.get("continue-on-error") is None and not any("continue-on-error" in s for s in steps)
+    config = yaml.safe_load((ROOT / ".github" / "actionlint.yaml").read_text(encoding="utf-8"))
+    dry_run = 'input "(dry_run|publish_videos)" is typed as string by reusable workflow .* bool value cannot be assigned'
+    assert config == {
+        "paths": {
+            ".github/workflows/benchmark.yml": {"ignore": [dry_run]},
+            ".github/workflows/gate-dryrun.yml": {"ignore": [dry_run]},
+            ".github/workflows/osworld-bench.yml": {"ignore": ["string should not be empty"]},
+        }
+    }
+
+
+def _pr_job_names() -> tuple[set[str], set[str]]:
+    """(every job name in ci.yml, security.yml and red-test.yml with the CodeQL matrix expanded, those that run on a PR)."""
+    allnames: set[str] = set()
+    on_pr: set[str] = set()
+    for wf in ("ci.yml", "security.yml", "red-test.yml"):
+        doc = yaml.safe_load((ROOT / ".github" / "workflows" / wf).read_text(encoding="utf-8"))
+        for job in doc["jobs"].values():
+            name = str(job["name"])
+            langs = (job.get("strategy") or {}).get("matrix", {}).get("language")
+            names = {name.replace("${{ matrix.language }}", lang) for lang in langs} if langs else {name}
+            allnames |= names
+            if "schedule" not in str(job.get("if", "")):  # the nightly report (never on a PR; its if names schedule) is the one exception
+                on_pr |= names
+    return allnames, on_pr
+
+
+def test_every_required_check_is_a_job_name_in_ci_security_or_red_test() -> None:
+    allnames, _ = _pr_job_names()
+    assert set(gate.REQUIRED_CHECKS) <= allnames, sorted(set(gate.REQUIRED_CHECKS) - allnames)
+
+
+def test_every_pr_job_in_ci_and_security_is_a_required_check() -> None:
+    """KAN-319 (Vickey: every automated check is required): a new check cannot be forgotten."""
+    _, on_pr = _pr_job_names()
+    assert on_pr - set(gate.REQUIRED_CHECKS) == set(), sorted(on_pr - set(gate.REQUIRED_CHECKS))
+    assert "Nightly report" not in on_pr and "Nightly report" not in gate.REQUIRED_CHECKS
+
+
+def test_no_required_job_has_a_path_filter_or_skipping_condition() -> None:
+    """A required check that is skipped or missing blocks every merge: only the nightly report may have an if."""
+    for wf in ("ci.yml", "security.yml", "red-test.yml"):
+        doc = yaml.safe_load((ROOT / ".github" / "workflows" / wf).read_text(encoding="utf-8"))
+        for trigger in ("pull_request",):
+            assert "paths" not in doc[True][trigger] and "paths-ignore" not in doc[True][trigger], wf
+        for job in doc["jobs"].values():
+            if job["name"] != "Nightly report":
+                assert "if" not in job, (wf, job["name"])
+
+
+# The write grants these workflows already had when KAN-319 made their edits risky: any other write fails the drift test.
+_FREE_WORKFLOW_WRITES = {
+    ".github/workflows/ci.yml": {("nightly-report", "issues")},  # the nightly failure issue
+    ".github/workflows/security.yml": {("codeql", "security-events")},  # CodeQL results
+    ".github/workflows/dashboard-data.yml": {("<workflow>", "pull-requests")},  # the /bench results comment
+}
+
+
+def _writes(level: object, where: str) -> set[tuple[str, str]]:
+    if level in ("write-all",) or level == "write":
+        return {(where, "*")}
+    if isinstance(level, dict):
+        return {(where, str(k)) for k, v in level.items() if v == "write"}
+    return set()
+
+
+@pytest.mark.parametrize("path", gate.WORKFLOWS_FREE)
+def test_drift_a_free_workflow_grants_no_new_write_permission(path: str) -> None:
+    """KAN-319: a workflow edit that merges after review must not widen a token to write (workflow or job level).
+
+    Only the grants in _FREE_WORKFLOW_WRITES exist; a new one changes this test, which waits for Vickey.
+    """
+    doc = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
+    found = _writes(doc.get("permissions"), "<workflow>")
+    for name, job in doc["jobs"].items():
+        found |= _writes(job.get("permissions"), name)
+    assert found == _FREE_WORKFLOW_WRITES.get(path, set()), (path, found)
+
+
+def test_no_required_check_job_may_continue_on_error() -> None:
+    """A required job that cannot fail the run is no check (KAN-319)."""
+    for wf in ("ci.yml", "security.yml", "red-test.yml"):
+        doc = yaml.safe_load((ROOT / ".github" / "workflows" / wf).read_text(encoding="utf-8"))
+        for job in doc["jobs"].values():
+            if job["name"] != "Nightly report":  # every other job is in REQUIRED_CHECKS (tested above)
+                assert "continue-on-error" not in job, (wf, job["name"])
+                assert not any("continue-on-error" in step for step in job.get("steps", [])), (wf, job["name"])
+
+
+def _one_run(sha: str, conclusion: str = "success", jobs: list[dict[str, Any]] | None = None, complete: bool = True) -> dict[str, Any]:
+    if jobs is None:
+        jobs = [{"id": 1, "name": "Test", "conclusion": "success", "head_sha": sha}]
+    return {"head_sha": sha, "conclusion": conclusion, "status": "completed", "jobs_complete": complete, "jobs": jobs}
+
+
+def _proof_of(runs: dict[str, Any], comments: dict[str, str] | None = None) -> dict[str, Any]:
+    return {"runs": runs, "comments": comments or {}, "unreadable": {"runs": {}, "comments": {}}}
+
+
+def test_sweep_fetches_the_real_check_and_rereads_an_unknown_mergeable_state() -> None:
+    run = _sweep_run()
+    assert run.index("pr_gate.py fetch-proof") < run.index("pr_gate.py merge-ready")
+    assert '--proof "$d/proof.json"' in run
+    assert 'if [ "$ms" = unknown ]' in run
+    assert 'gh api "repos/$REPO/pulls/$n" > "$d/pr.json.tmp"' in run
+    assert "could not be fetched" in run  # a failed fetch still reaches merge-ready
+
+
+@pytest.mark.parametrize("risk", ["low-risk", "risky"])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Who did what: Plan: Opus · Scan: Haiku x2 · Code: Sonnet x1 · Verify: Opus · Review: Fable 5.2 (pending)",
+        "Who did what: Plan: Opus · Scan: Haiku x2 · Code: Sonnet x1 · Integrate: Opus · Verify: Opus (fresh) · Review: Fable 5.2 (pending)",
+    ],
+    ids=["pr-389", "pr-390"],
+)
+def test_prs_389_and_390_stay_blocked_with_a_later_pass_comment(risk: str, line: str) -> None:
+    """#389 and #390 auto-merged as risky with no Real check and Fable still pending. A later PASS does not clear it."""
+    comments = [_codex(), _marker(), _top()]
+    ok, why = _ready(pr=_pr(body=line, labels=[{"name": risk}]), risk=risk, comments=comments)
+    assert not ok
+    assert gate.REAL_CHECK_REASON in why and gate.PENDING_STEP_REASON in why
+
+
+def test_a_dirty_branch_is_refused_with_no_new_argument() -> None:
+    """main's merge_ready ignores mergeable_state and returns ready. The assertion fails there."""
+    pr = _pr(mergeable_state="dirty")
+    ok, why = gate.merge_ready(pr, GOOD_CHECKS, [_codex(), _marker()], risk="low-risk", status=GOOD_STATUS)
+    assert not ok and any("mergeable_state dirty" in w for w in why), why
+
+
+def test_a_commit_url_is_refused_with_no_fetched_proof() -> None:
+    """main's merge_ready treats any link as a Real check and returns ready. The assertion fails there."""
+    sha = "e" * 40
+    pr = _pr(body=f"Real check: https://github.com/o/r/commit/{sha} only")
+    ok, why = gate.merge_ready(pr, GOOD_CHECKS, [_codex(), _marker()], risk="low-risk", status=GOOD_STATUS)
+    assert not ok and any(f"links a commit ({sha})" in w for w in why), why
+
+
+def test_a_commit_url_is_not_a_real_check_of_the_head() -> None:
+    """#434 linked commit 34575f0, and its Codex review was for an older SHA than the head."""
+    sha = "c" * 40
+    body = f"Real check: https://github.com/o/r/commit/{sha} replayed the introducing blob"
+    ok, why = _ready(pr=_pr(body=body), proof=None)
+    assert not ok
+    assert any(f"links a commit ({sha})" in w for w in why), why
+    assert gate.PROOF_UNREAD_REASON not in why  # a commit URL needs no fetch
+    head = "1f9c66533591624af02453c0775227bf3d4d1b72"
+    older = "44a2e11dae87ce69b0523ab48f71fb71b29ce0c1"
+    pr = _pr(body=body, head={"sha": head, "repo": {"full_name": "o/r"}})
+    ok, why = _ready(pr=pr, comments=[_codex(sha=older), _marker(sha=head)], proof=None)
+    assert not ok
+    assert any("links a commit" in w for w in why), why
+    assert any("Codex review is for another commit" in w for w in why), why
+
+
+def test_a_stale_run_blocks_even_when_the_line_also_links_the_head() -> None:
+    """#431's line links a replay comment, run 46951767591 of an older SHA, and the head's own CI run."""
+    head = "db7b943eedcd5d5a231f959a67cda3cd55de9b4c"
+    older = "249370d24afd23ea14b87e11a8fcafa03f8e311f"
+    body = (
+        "Real check: https://github.com/o/r/pull/431#issuecomment-7356005336 replay "
+        "https://github.com/o/r/actions/runs/46951767591 on 249370d and "
+        "https://github.com/o/r/actions/runs/46954764018 on the head"
+    )
+    stale_jobs = [
+        {"id": 101, "name": "Lint", "conclusion": "success", "head_sha": older},
+        {"id": 102, "name": "Test", "conclusion": "success", "head_sha": older},
+    ]
+    proof = _proof_of({"46951767591": _one_run(older, jobs=stale_jobs), "46954764018": _one_run(head)})
+    comments = [
+        _codex(sha=head),
+        _marker(sha=head),
+        {"id": 7356005336, "user": {"login": "someone", "type": "User"}, "author_association": "OWNER",
+         "body": "replay on 60a3200. run 46617283020 was on main"},
+    ]
+    pr = _pr(body=body, head={"sha": head, "repo": {"full_name": "o/r"}})
+    ok, why = _ready(pr=pr, comments=comments, proof=proof)
+    assert not ok
+    assert any("46951767591" in w and older in w for w in why), why
+    assert sum("46951767591" in w for w in why) == 1  # one line, not one per job of that same commit
+
+
+def test_a_comment_that_embeds_only_older_runs_does_not_count() -> None:
+    """#429's comment embeds a failed job in a cancelled run and a green job, both of older SHAs."""
+    head = "cf1002dde74b7269c98c2b0001d75d112488b008"
+    failed_sha = "b46660dbafb4403b6e9881f7fae57d8f952a09f9"
+    passed_sha = "857f86ea0fd1cf22bb8e4b7d5fd57429e7cf5929"
+    body = "Real check: https://github.com/o/r/pull/429#issuecomment-7346106023 replays seventy PRs"
+    comment = (
+        "lint failed (https://github.com/o/r/actions/runs/46873845414/job/143434752596) "
+        "and passed (https://github.com/o/r/actions/runs/46876781991/job/143444955498)"
+    )
+    proof = _proof_of({
+        "46873845414": _one_run(failed_sha, "cancelled", [{
+            "id": 143434752596, "name": "Workflow lint", "conclusion": "failure", "head_sha": failed_sha,
+        }]),
+        "46876781991": _one_run(passed_sha, jobs=[{
+            "id": 143444955498, "name": "Workflow lint", "conclusion": "success", "head_sha": passed_sha,
+        }]),
+    })
+    comments = [
+        _codex(sha=head), _marker(sha=head),
+        {"id": 7346106023, "user": {"login": "someone", "type": "User"}, "author_association": "OWNER", "body": comment},
+    ]
+    pr = _pr(body=body, head={"sha": head, "repo": {"full_name": "o/r"}})
+    ok, why = _ready(pr=pr, comments=comments, proof=proof)
+    assert not ok
+    text = "\n".join(why)
+    assert "143434752596" in text and "failure" in text
+    assert passed_sha in text
+
+
+def test_a_failed_job_in_a_cancelled_run_does_not_count() -> None:
+    job = {"id": 9, "name": "Workflow lint", "conclusion": "failure", "head_sha": HEAD}
+    proof = _proof_of({"5": _one_run(HEAD, "cancelled", [job])})
+    ok, why = _ready(pr=_pr(body="Real check: https://github.com/o/r/actions/runs/5/job/9 broke"), proof=proof)
+    assert not ok and any("job 9 (Workflow lint) conclusion is failure" in w for w in why), why
+    ok, why = _ready(pr=_pr(body="Real check: https://github.com/o/r/actions/runs/5 broke"), proof=proof)
+    assert not ok
+    assert any("run 5 was cancelled and job Workflow lint (9) conclusion is failure" in w for w in why), why
+
+
+def test_a_successful_job_in_a_cancelled_run_counts() -> None:
+    """The linked job is the proof. A cancelled sibling must not hide a green job, or a good run never merges."""
+    job = {"id": 9, "name": "Browser end to end (Chromium)", "conclusion": "success", "head_sha": HEAD}
+    proof = _proof_of({"5": _one_run(HEAD, "cancelled", [job], complete=False)})
+    body = "Real check: https://github.com/o/r/actions/runs/5/job/9 passed"
+    assert _ready(pr=_pr(body=body), proof=proof) == (True, ["all gates passed"])
+
+
+@pytest.mark.parametrize("risk", ["low-risk", "risky"])
+def test_dirty_blocks_low_risk_and_risky(risk: str) -> None:
+    pr = _pr(labels=[{"name": risk}], mergeable_state="dirty")
+    ok, why = _ready(pr=pr, risk=risk, comments=[_codex(), _marker(), _top()])
+    assert why == ["branch conflicts with main (mergeable_state dirty)"]
+    assert not ok
+
+
+@pytest.mark.parametrize("state", [None, "unknown"])
+def test_unknown_mergeable_state_fails_closed(state: str | None) -> None:
+    pr = _pr(mergeable_state=state)
+    ok, why = _ready(pr=pr)
+    assert not ok and any("mergeable state was not read" in w for w in why), why
+
+
+def test_a_missing_mergeable_state_fails_closed() -> None:
+    pr = _pr()
+    del pr["mergeable_state"]
+    ok, why = _ready(pr=pr)
+    assert not ok and any("mergeable state was not read (missing)" in w for w in why), why
+
+
+def test_a_branch_behind_main_can_still_be_ready() -> None:
+    assert _ready(pr=_pr(mergeable_state="behind")) == (True, ["all gates passed"])
+
+
+def test_a_prose_comment_alone_is_not_a_run_of_the_head() -> None:
+    body = "Real check: https://github.com/o/r/pull/428#issuecomment-7344155100 (the replay)"
+    comments = [_codex(), _marker(), {
+        "id": 7344155100, "user": {"login": "someone", "type": "User"}, "author_association": "OWNER",
+        "body": "local replay, no actions URL",
+    }]
+    ok, why = _ready(pr=_pr(body=body), comments=comments, proof=_proof_of({}))
+    assert not ok and gate.NO_PROOF_REASON in why
+
+
+def test_a_job_log_fragment_is_still_that_job() -> None:
+    """A link to a log step names the same job. The fragment and a query must not hide it."""
+    body = "Real check: https://github.com/o/r/actions/runs/1/job/10?pr=7#step:3:1 showed the typing"
+    assert _ready(pr=_pr(body=body)) == (True, ["all gates passed"])
+
+
+def test_a_job_from_an_earlier_attempt_still_counts() -> None:
+    """A rerun keeps the head and drops the old job id from the latest list. The linked id is still the proof."""
+    latest = _one_run(HEAD, jobs=[{"id": 99, "name": "Browser end to end (Chromium)", "conclusion": "failure", "head_sha": HEAD}])
+    proof = _proof_of({"1": latest})
+    proof["linked_jobs"] = {
+        "10": {"id": 10, "name": "Browser end to end (Chromium)", "conclusion": "success", "head_sha": HEAD, "status": "completed", "run_id": "1"},
+    }
+    body = "Real check: https://github.com/o/r/actions/runs/1/job/10#step:3:1 passed"
+    assert _ready(pr=_pr(body=body), proof=proof) == (True, ["all gates passed"])
+    proof["linked_jobs"]["10"]["run_id"] = "2"
+    ok, why = _ready(pr=_pr(body=body), proof=proof)
+    assert not ok and any("belongs to run 2, not 1" in w for w in why), why
+
+
+def test_fetch_proof_reads_the_linked_job_by_id() -> None:
+    calls: list[str] = []
+
+    def fetch(endpoint: str) -> dict[str, Any] | None:
+        calls.append(endpoint)
+        if endpoint == "repos/o/r/actions/jobs/10":
+            return {"id": 10, "run_id": 1, "name": "Browser end to end (Chromium)", "conclusion": "success", "head_sha": HEAD, "status": "completed"}
+        if endpoint.endswith("/jobs?per_page=100"):
+            return {"total_count": 1, "jobs": [{"id": 99, "name": "Browser end to end (Chromium)", "conclusion": "failure", "head_sha": HEAD}]}
+        return {"head_sha": HEAD, "conclusion": "success", "status": "completed"}
+
+    body = "Real check: https://github.com/o/r/actions/runs/1/job/10#step:3:1 passed"
+    proof = gate.fetch_proof(_pr(body=body), [], fetch=fetch)
+    assert "repos/o/r/actions/jobs/10" in calls
+    assert proof["linked_jobs"]["10"]["run_id"] == "1"
+    assert _ready(pr=_pr(body=body), proof=proof) == (True, ["all gates passed"])
+
+
+def test_a_markdown_job_link_of_the_head_is_ready() -> None:
+    body = "Real check: [Browser end to end](https://github.com/o/r/actions/runs/1/job/10) typed the text"
+    assert _ready(pr=_pr(body=body)) == (True, ["all gates passed"])
+
+
+def test_a_prose_comment_beside_a_job_of_the_head_is_ready() -> None:
+    """#432 links the head's job and a comment that only holds the log. The job is the proof."""
+    body = (
+        "Real check: [CI](https://github.com/o/r/actions/runs/1/job/10) and the "
+        "[log](https://github.com/o/r/pull/7#issuecomment-4)"
+    )
+    comments = [_codex(), _marker(), {
+        "id": 4, "user": {"login": "someone", "type": "User"}, "author_association": "OWNER",
+        "body": "mutation output, no url",
+    }]
+    assert _ready(pr=_pr(body=body), comments=comments) == (True, ["all gates passed"])
+
+
+def test_an_unreadable_run_fails_closed() -> None:
+    proof = {"runs": {}, "comments": {}, "unreadable": {"runs": {"1": "not read"}, "comments": {}}}
+    ok, why = _ready(proof=proof)
+    assert not ok and any("real check run 1 could not be read" in w for w in why), why
+
+
+def test_missing_proof_fails_closed() -> None:
+    ok, why = _ready(proof=None)
+    assert not ok and gate.PROOF_UNREAD_REASON in why
+
+
+def test_a_real_check_link_in_another_repo_does_not_count() -> None:
+    ok, why = _ready(pr=_pr(body="Real check: https://github.com/evil/repo/actions/runs/1"))
+    assert not ok and any("evil/repo" in w for w in why), why
+
+
+def test_a_run_whose_job_list_was_cut_short_fails_closed() -> None:
+    ok, why = _ready(proof=_proof_of({"1": _one_run(HEAD, complete=False)}))
+    assert not ok and any("jobs were not read" in w for w in why), why
+
+
+def test_fetch_proof_uses_only_parsed_ids() -> None:
+    calls: list[str] = []
+
+    def fetch(endpoint: str) -> dict[str, Any] | None:
+        calls.append(endpoint)
+        if endpoint.endswith("/jobs?per_page=100"):
+            return {"total_count": 1, "jobs": [{"id": 10, "name": "T", "conclusion": "success", "head_sha": HEAD}]}
+        if "/comments/" in endpoint:
+            return {"body": "embedded https://github.com/o/r/actions/runs/2 and a commit is just text"}
+        return {"head_sha": HEAD, "conclusion": "success", "status": "completed"}
+
+    body = (
+        "Real check: https://github.com/o/r/commit/" + "d" * 40
+        + " https://github.com/o/r/actions/runs/1 https://github.com/o/r/pull/7#issuecomment-99"
+    )
+    proof = gate.fetch_proof(_pr(body=body), [], fetch=fetch)
+    assert "repos/o/r/actions/runs/1" in calls
+    assert "repos/o/r/actions/runs/1/jobs?per_page=100" in calls
+    assert "repos/o/r/issues/comments/99" in calls
+    assert "repos/o/r/actions/runs/2" in calls
+    assert all("/commit/" not in c for c in calls)
+    assert proof["runs"]["1"]["jobs_complete"] is True
+    assert proof["runs"]["2"]["head_sha"] == HEAD
+
+
+def test_fetch_proof_records_a_failed_read_and_a_short_job_list() -> None:
+    def fetch(endpoint: str) -> dict[str, Any] | None:
+        if endpoint.endswith("/jobs?per_page=100"):
+            return {"total_count": 5, "jobs": [{"id": 1, "name": "T", "conclusion": "success", "head_sha": HEAD}]}
+        if endpoint.endswith("/runs/3"):
+            return {"head_sha": HEAD, "conclusion": "success", "status": "completed"}
+        return None
+
+    body = "Real check: https://github.com/o/r/actions/runs/1 and https://github.com/o/r/actions/runs/3"
+    proof = gate.fetch_proof(_pr(body=body), [], fetch=fetch)
+    assert "1" in proof["unreadable"]["runs"]
+    assert proof["runs"]["3"]["jobs_complete"] is False
+
+
+def test_fetch_proof_reuses_a_comment_it_already_has() -> None:
+    calls: list[str] = []
+
+    def fetch(endpoint: str) -> dict[str, Any]:
+        calls.append(endpoint)
+        if endpoint.endswith("/jobs?per_page=100"):
+            return {"total_count": 0, "jobs": []}
+        return {"head_sha": HEAD, "conclusion": "success", "status": "completed"}
+
+    body = "Real check: https://github.com/o/r/pull/7#issuecomment-5"
+    proof = gate.fetch_proof(_pr(body=body), [{"id": 5, "body": "https://github.com/o/r/actions/runs/8"}], fetch=fetch)
+    assert not any("comments/5" in c for c in calls)
+    assert "repos/o/r/actions/runs/8" in calls
+    assert proof["comments"]["5"].startswith("https://github.com/o/r/actions/runs/8")

@@ -24,6 +24,7 @@ from uuid import uuid4
 import httpx
 from PIL import Image
 
+from operon.agent.perception.fresh_look import PEEK_REQUEST_TIMEOUT_S
 from operon.agent.perception.settle import (
     QUIET_THRESHOLD,
     change_ratio,
@@ -35,6 +36,17 @@ from operon.core.held_keys import (
     held_key_refusal,
     holding_phrase,
     hover_refusal,
+)
+from operon.core.key_names import (
+    KNOWN_KEYS,
+    UNKNOWN_KEY_MESSAGE,
+    blocked_chord,
+    blocked_chord_message,
+    empty_key_message,
+    hotkey_keys,
+    normalize_key,
+    unknown_key_message,
+    unknown_keys,
 )
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.settings import get_settings
@@ -66,18 +78,6 @@ _SERVO_THRESHOLD = 20.0  # DesktopExecutor._SERVO_THRESHOLD_DEFAULT: the uncalib
 # same mean; a caret or anti-aliased text already counts as content through the variance gate. Light
 # theme backgrounds sit close to white (Yaru's #fafafa is 5 away, Adwaita's #f6f5f4 is 9), so keep it tight.
 _SERVO_SAME_COLOUR = 2.0
-_KEY_ALIASES = {
-    "control": "ctrl", "return": "enter", "esc": "esc", "escape": "esc", "page_down": "pagedown",
-    "page_up": "pageup", "pgdn": "pagedown", "pgup": "pageup", "del": "delete", "super": "win",
-    "cmd": "win", "meta": "win", "arrowup": "up", "arrowdown": "down", "arrowleft": "left",
-    "arrowright": "right", "space": "space", "spacebar": "space",
-}
-
-
-def _key(name: str) -> str:
-    low = name.strip().lower()
-    return _KEY_ALIASES.get(low, low)
-
 
 # Runs on the OSWorld VM inside `python3 -c` (pyautogui is already imported). Imports come first,
 # so a VM without python-xlib or an X display raises before anything is typed.
@@ -157,7 +157,7 @@ def _hold_keys(keys: list[str], body: str) -> str:
 # a fixed cost per command (python3 start, the pyautogui import, Display() and the keymap read, the 0.2 s
 # closing sleep), pyautogui's 0.1 s pause after each write call and 0.02 s per key, and for a character
 # with no key two 0.05 s sleeps plus the keymap round trips. The estimates are rounded up. The first
-# command's click, field clear and Enter, and the extra keymap round trip for each special character with no
+# command's click, field selection and Enter, and the extra keymap round trip for each special character with no
 # spare keycode, are covered by the rounded-up per-character cost and the 2 s fixed cost.
 _TYPE_BUDGET_S = 60.0
 _COMMAND_FIXED_S = 2.0
@@ -262,7 +262,12 @@ def _type_snippets(action: AgentAction, pieces: list[str]) -> list[str]:
             if x is not None and y is not None:
                 lines.append(f"pyautogui.click({int(x)}, {int(y)})")
             if action.clear_before_typing:
-                lines.append("pyautogui.hotkey('ctrl', 'a'); pyautogui.press('delete')")
+                # Like DesktopExecutor, let typing replace the selection. In Calc outside
+                # cell edit mode, Ctrl+A selects the entire sheet and Delete clears it.
+                # Backspace is not safe either: it opens a dialog in Calc.
+                # As with DesktopExecutor, the selection stays highlighted after typing in Calc,
+                # so the model sees it in its next screenshot.
+                lines.append("pyautogui.hotkey('ctrl', 'a')")
         if piece.isascii():
             lines.append(f"pyautogui.write({piece!r}, interval=0.02)")
         else:
@@ -290,18 +295,36 @@ def _plain_snippet(action: AgentAction) -> str | None:
         return f"pyautogui.rightClick({pos})"
     if t is ActionType.HOVER:
         return f"pyautogui.moveTo({pos})"
-    if t is ActionType.PRESS_KEY:
-        return f"pyautogui.press({_key(action.key or '')!r})"
-    if t is ActionType.HOTKEY:
-        keys = [_key(k) for k in (action.key or "").replace(" ", "").split("+") if k]
-        return f"pyautogui.hotkey({', '.join(repr(k) for k in keys)})"
+    if t in (ActionType.PRESS_KEY, ActionType.HOTKEY):
+        raw = action.key or ""
+        keys = [normalize_key(raw)] if t is ActionType.PRESS_KEY else hotkey_keys(raw)
+        fn = "press" if t is ActionType.PRESS_KEY else "hotkey"
+        # X11 uses None or keycode 0 for keys absent from the guest layout.
+        return ("_platform = getattr(pyautogui, 'platformModule', None)\n"
+                "_mapping = getattr(_platform, 'keyboardMapping', None)\n"
+                "_x11 = getattr(_platform, '__name__', '').endswith('_pyautogui_x11')\n"
+                f"_unknown = [_k for _k in {keys!r} if _k not in pyautogui.KEYBOARD_KEYS "
+                "or (_mapping is not None and (_mapping.get(_k) is None or (_x11 and _mapping.get(_k) == 0)))]\n"
+                f"if _unknown: raise SystemExit({UNKNOWN_KEY_MESSAGE!r}.format(', '.join(_unknown), {raw!r}))\n"
+                f"pyautogui.{fn}({', '.join(repr(k) for k in keys)})")
     if t is ActionType.SCROLL:
         fn = "hscroll" if action.horizontal else "scroll"
         at = f", x={int(x)}, y={int(y)}" if x is not None and y is not None else ""
         return f"pyautogui.{fn}({wheel_clicks(int(action.scroll_amount or 0))}{at})"
     if t is ActionType.DRAG:
-        return (f"pyautogui.moveTo({pos}); pyautogui.dragTo({int(action.x_end or 0)}, "
-                f"{int(action.y_end or 0)}, duration=0.5, button='left')")
+        return (
+            "import time\n"
+            f"pyautogui.moveTo({pos})\n"
+            "time.sleep(0.15)\n"
+            "try:\n"
+            "    pyautogui.mouseDown()\n"
+            "    time.sleep(0.1)\n"
+            f"    pyautogui.moveTo({int(action.x_end or 0)}, {int(action.y_end or 0)}, duration=0.6)\n"
+            "    time.sleep(0.1)\n"
+            "finally:\n"
+            "    pyautogui.mouseUp()\n"
+            "time.sleep(0.3)"
+        )
     return None
 
 
@@ -391,11 +414,11 @@ class OSWorldExecutor:
     async def peek_frame(self) -> CaptureFrame | None:
         """The fresh look's extra screenshot (KAN-267): one GET /screenshot, which OSWorld
         answers with no side effects. It is not what the model saw, so the servo keeps the step's."""
-        frame, _ = await self._grab()
+        frame, _ = await self._grab(timeout=PEEK_REQUEST_TIMEOUT_S)
         return frame
 
-    async def _grab(self) -> tuple[CaptureFrame, bytes]:
-        response = await self._http().get("/screenshot")
+    async def _grab(self, timeout: Any = httpx.USE_CLIENT_DEFAULT) -> tuple[CaptureFrame, bytes]:
+        response = await self._http().get("/screenshot", timeout=timeout)
         response.raise_for_status()
         path = self._dir / f"osworld_{uuid4().hex[:8]}.png"
         path.write_bytes(response.content)
@@ -465,7 +488,7 @@ class OSWorldExecutor:
         """Run one action; the flag says whether it sent input to the VM (so a post-action wait applies).
         A failed single action counts as input when its command may have reached the VM (no answer in time,
         a dropped or unreadable reply, a server error), when a TYPE was refused (it may have clicked or
-        cleared first) and when a TYPE failed after its first command. One that never reached the VM (a
+        selected the field first) and when a TYPE failed after its first command. One that never reached the VM (a
         connect error or timeout, no free connection, a 4xx) sent none; a part-failed batch reports its
         earlier children's input."""
         if action.action_type is ActionType.BATCH:
@@ -533,6 +556,17 @@ class OSWorldExecutor:
                 seen = await self._wait_for_screen_change(before) if waiting else True
                 note = "" if seen else f" (no screen change seen within {_LAUNCH_WAIT_S:g} s)"
                 return ExecutedAction(action=action, success=True, detail=f"Launched {action.text}{note}"), True
+            if t in (ActionType.PRESS_KEY, ActionType.HOTKEY):
+                raw = action.key or ""
+                blocked = blocked_chord(raw)
+                if blocked is not None:
+                    return _failed(action, blocked_chord_message(blocked)), False
+                keys = [normalize_key(raw)] if t is ActionType.PRESS_KEY else hotkey_keys(raw)
+                if "" in keys:
+                    return _failed(action, empty_key_message(raw)), False
+                unknown = unknown_keys(keys, KNOWN_KEYS)
+                if unknown:
+                    return _failed(action, unknown_key_message(unknown, raw)), False
             not_modifier = hover_refusal(action.modifiers) if t is ActionType.HOVER else None
             not_modifier = not_modifier or held_key_refusal(action.modifiers, t.value.replace("_", " "))
             if not_modifier is not None:
@@ -547,7 +581,7 @@ class OSWorldExecutor:
             to_type = action
             if t is ActionType.TYPE and action.text:
                 try:
-                    resolved, secret_values, secret_spans = resolve_text_spans(action.text)
+                    resolved, secret_values, secret_spans = resolve_text_spans(action.text.replace("\r\n", "\n"))
                 except SecretError as exc:
                     return _failed(action, f"type failed: {exc}"), False
                 if secret_values and not secret_endpoint_ok(self.base_url, self._trusted_host):
@@ -585,7 +619,7 @@ class OSWorldExecutor:
                         if _may_have_run(exc):
                             # The request may have reached the VM (no answer in time, the reply dropped or
                             # unreadable, or a server error): whatever the action, it may have clicked, pressed,
-                            # cleared or typed already, so count it as input. A connect or pool timeout, a connect error or a 4xx
+                            # selected the field or typed already, so count it as input. A connect or pool timeout, a connect error or a 4xx
                             # (nothing ran) still goes to the outer handler as no input.
                             return _failed(action, redact(f"OSWorld VM gave no good answer, the {t.value} may "
                                                           f"have partly run: {exc}", masks)), True
@@ -595,7 +629,7 @@ class OSWorldExecutor:
                 if reply.get("status") == "error" or reply.get("returncode", 0) not in (0, None):
                     so_far = f" {_typed_phrase(typed, total, bool(secret_values))}" if index else ""
                     shown = json.dumps(redact(reply, masks))[:300]
-                    # A refused TYPE may have clicked and cleared the field before the typer raised: count it as input.
+                    # A refused TYPE may have clicked and selected the field before the typer raised: count it as input.
                     return _failed(action, redact(f"VM refused {t.value}{so_far}: {shown}",
                                                   masks)), index > 0 or t is ActionType.TYPE
                 if pieces is not None:

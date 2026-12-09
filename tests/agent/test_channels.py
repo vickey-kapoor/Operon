@@ -53,9 +53,23 @@ def test_tools_split_into_structure_and_code():
 def test_batch_counts_only_children_that_ran():
     children = [_wait(), _tool("read_file"), _tool("act_on_controls"), _wait()]
     batch = AgentAction(action_type=ActionType.BATCH, actions=children)
-    assert count_channels(_executed(batch)) == {OTHER: 2, CODE: 1, STRUCTURE: 1}
-    assert count_channels(_executed(batch, batch_failed_index=1)) == {OTHER: 1, CODE: 1}
+    # Tool calls count from their outputs; a tool that was never reached has none.
+    ran = [ToolOutput(tool="read_file", ok=True, output="x"), ToolOutput(tool="act_on_controls", ok=True, output="x")]
+    assert count_channels(_executed(batch, tool_outputs=ran)) == {OTHER: 2, CODE: 1, STRUCTURE: 1}
+    # Stopped on child 1: that tool ran and failed (it has an output), the later ones never ran.
+    failed = [ToolOutput(tool="read_file", ok=False, output="boom")]
+    assert count_channels(_executed(batch, batch_failed_index=1, tool_outputs=failed)) == {OTHER: 1, CODE: 1}
+    # Stopped on child 2 before it ran (blocked): no output for it, so it is not counted.
+    assert count_channels(_executed(batch, batch_failed_index=2, tool_outputs=failed)) == {OTHER: 1, CODE: 1}
     assert count_channels(_executed(_wait())) == {OTHER: 1}
+
+
+def test_a_failed_inner_batch_does_not_count_tools_that_never_ran():
+    inner = AgentAction(action_type=ActionType.BATCH, actions=[_tool("read_file"), _tool("write_file")])
+    outer = AgentAction(action_type=ActionType.BATCH, actions=[_wait(), inner])
+    first_failed = [ToolOutput(tool="read_file", ok=False, output="boom")]
+    got = count_channels(_executed(outer, batch_failed_index=1, tool_outputs=first_failed))
+    assert got == {OTHER: 1, CODE: 1}
 
 
 def test_structure_problem_kinds():
@@ -93,4 +107,5 @@ async def test_loop_run_totals_add_up_to_executed_steps(tmp_path):
 def test_nested_batch_counts_its_leaves_not_the_inner_batch():
     inner = AgentAction(action_type=ActionType.BATCH, actions=[_tool("read_file"), _tool("write_file")])
     outer = AgentAction(action_type=ActionType.BATCH, actions=[inner, _tool("read_controls")])
-    assert count_channels(_executed(outer)) == {CODE: 2, STRUCTURE: 1}
+    ran = [ToolOutput(tool=t, ok=True, output="x") for t in ("read_file", "write_file", "read_controls")]
+    assert count_channels(_executed(outer, tool_outputs=ran)) == {CODE: 2, STRUCTURE: 1}

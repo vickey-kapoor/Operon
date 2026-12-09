@@ -47,18 +47,30 @@ def _leaves(action: AgentAction) -> list[AgentAction]:
 
 
 def count_channels(executed: ExecutedAction) -> dict[str, int]:
-    """Channel counts for one executed action; a batch counts each leaf that ran."""
+    """Channel counts for one executed action: only what ran.
+
+    A batch counts the leaves of the children before its failed one. A tool call counts when it
+    was attempted, which ``tool_outputs`` records (so a tool that failed counts, one the batch
+    never reached does not). The child a batch stopped on is not counted, unless it was a tool
+    call that ran: the executors set ``batch_failed_index`` for a child that failed and for one
+    that was blocked before running, and only the tool outputs tell them apart.
+    """
     action = executed.action
     if action.action_type is not ActionType.BATCH:
         return {classify_action(action): 1}
     children = action.actions or []
     if executed.batch_failed_index is not None:
-        children = children[: executed.batch_failed_index + 1]
+        children = children[: executed.batch_failed_index]
     counts: dict[str, int] = {}
     for child in children:
         for leaf in _leaves(child):
+            if leaf.action_type is ActionType.TOOL and executed.tool_outputs is not None:
+                continue  # counted from the tool outputs below
             channel = classify_action(leaf)
             counts[channel] = counts.get(channel, 0) + 1
+    for out in executed.tool_outputs or []:
+        channel = STRUCTURE if out.tool in STRUCTURE_TOOLS else CODE
+        counts[channel] = counts.get(channel, 0) + 1
     return counts
 
 

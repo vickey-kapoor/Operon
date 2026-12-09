@@ -75,7 +75,7 @@ $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m evals
 .venv\Scripts\mypy
 
 # Workflow lint (KAN-319; CI job "Workflow lint", a required check): actionlint over every workflow, then the
-# gate's workflow drift tests (the five non-paid workflows name no paid-run environment or model key; two kinds of known actionlint misreading, ignored per file in `.github/actionlint.yaml`)
+# gate's workflow drift tests (the four non-paid workflows name no paid-run environment or model key; two kinds of known actionlint misreading, ignored per file in `.github/actionlint.yaml`)
 uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1 actionlint -shellcheck shellcheck
 $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m pytest tests/ci/test_pr_gate.py -q -k "workflow"
 
@@ -200,7 +200,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - PRs 389 and 390 merged still saying "Review: Fable 5.2 (pending)" -> update the "Who did what" line as each stage passes, before each marker; the gate refuses a line that still says pending or in progress (KAN-300) [guarded: `tests/ci/test_pr_gate.py::test_merge_refuses_a_pending_who_did_what_line`].
 - The gate treated any link as a Real check, so #389 and #390 auto-merged with no run and a pending Fable line and #434, #431 and #429 cited a commit or a replay of an older SHA -> the gate requires a successful workflow run or job of the head (a link to a job of a cancelled run is judged by that job, a bare cancelled run is refused; a comment counts only when it embeds one), keeps verifier, Codex and Fable passes on that head, refuses mergeable_state dirty, and fails closed when the proof or the mergeable state cannot be read (#436) [guarded: `tests/ci/test_pr_gate.py::test_a_commit_url_is_not_a_real_check_of_the_head`, `test_dirty_blocks_low_risk_and_risky`].
 - A job URL with a log fragment (`#step:3:1`), or a job from an earlier attempt of the same run, was rejected even when that job succeeded on the head -> strip the query and fragment before matching a run or job URL (keep `#issuecomment`), and fetch a linked job by its id, checking the job's own `run_id` (#436) [guarded: `tests/ci/test_pr_gate.py::test_a_job_log_fragment_is_still_that_job`, `test_a_job_from_an_earlier_attempt_still_counts`].
-- A text check of workflow YAML kept missing tricks (escapes, tags, fake block headers, flow mappings) over four review rounds -> every workflow file except the five non-paid ones waits for Vickey; never approve workflow edits by scanning their text (#402) [guarded: `tests/ci/test_pr_gate.py::test_every_workflow_edit_waits_whatever_its_text_except_free_workflow_edits`].
+- A text check of workflow YAML kept missing tricks (escapes, tags, fake block headers, flow mappings) over four review rounds -> every workflow file except the four non-paid ones waits for Vickey; never approve workflow edits by scanning their text (#402) [guarded: `tests/ci/test_pr_gate.py::test_every_workflow_edit_waits_whatever_its_text_except_free_workflow_edits`].
 - A scan of code that merges without Vickey was treated as a security check over several review rounds -> keep such tests as drift checks; gate only on what starts a paid run or sets its cost or model (#402) [drift check: `tests/ci/test_pr_gate.py::test_no_free_eval_module_is_imported_by_a_paid_entry_point`].
 - A new report type (OSWorld) was imported without what the dashboard's readers need (Evals filter, own cell per experiment arm, partial flag, outcome counters), found by Codex -> when a new run type is imported, check every reader of `bench_runs`: Evals filter, Leaderboard grouping, flags, outcome chart (KAN-287, #401).
 - The OSWorld executor's failed batch had no `batch_failed_index`, so Claude was told calls that had already run were skipped and could repeat them -> every executor that runs a BATCH sets `batch_failed_index` on a failed or stopped child, like `DesktopExecutor` (KAN-291, #404).
@@ -246,6 +246,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - Raw browser chords bypassed the shared splitter, and the Playwright alias test silently passed without a driver layout -> use `hotkey_keys` for browser chords while retaining Playwright spellings, and fail the test if the installed keyboard layout cannot be read (KAN-324, #443) [guarded: `tests/executor/test_browser_native_audit_fixes.py::test_key_reaches_playwright_normalized`, `pytest.fail` in `test_punctuation_alias_is_a_playwright_key`].
 - Single spaced browser/Claude names and literal whitespace keys reached Playwright unchanged -> compact known names as for chords, map tab/newline/carriage return to Tab/Enter, and refuse browser function keys above F12 before pressing (KAN-324, #443) [guarded: `test_single_key_normalizes_known_names_only`, `test_key_names_map_to_playwright`, `test_key_accepts_lone_whitespace`, `test_unsupported_browser_function_key_refused_before_press`].
 - OSWorld drag pressed and released with no pauses and `\r\n` typed two Enters -> match the Windows drag sequence and fold `\r\n` to `\n` before typing (KAN-327, #447).
+- A pull_request_target workflow in this public repo ends in startup_failure on every run (GitHub blocks that trigger without an Actions policy) -> do not add pull_request_target.
 
 ## Dev workflow (Claude plans, Haiku scans, Codex codes, Opus verifies)
 
@@ -263,7 +264,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   `security.yml` and `red-test.yml` except "Nightly report", which never runs on a PR; a test keeps the list complete), every Codex finding is answered (at most 3 Codex rounds, then ask Vickey; the Codex review after a Fable fix commit does not count; see the pipeline skill), its description has a "Real check:" line whose link is a successful workflow run or job of the head commit, or a comment that embeds one (KAN-298), and a fresh verifier has passed on the
   head commit (the main session then posts `<!-- operon-verifier: PASS <full head sha> -->` on the PR).
 - The PR gate (`.github/workflows/pr-gate.yml`, `scripts/pr_gate.py`, KAN-216/KAN-227) labels each PR `low-risk`,
-  `risky` or `needs-vickey` (the PRs that wait for Vickey's own "merge": every workflow and action file except an edit to the five non-paid workflows, the paid-run machinery, the merge check and the Terraform in `infra/`, see the Paid-run exception below), and merges ready `low-risk` and `risky` PRs itself when the repo variable `OPERON_AUTO_MERGE`
+  `risky` or `needs-vickey` (the PRs that wait for Vickey's own "merge": every workflow and action file except an edit to the four non-paid workflows, the paid-run machinery, the merge check and the Terraform in `infra/`, see the Paid-run exception below), and merges ready `low-risk` and `risky` PRs itself when the repo variable `OPERON_AUTO_MERGE`
   is `on` (it is). It leaves out the `Vercel` commit status on a PR that changes no file under `dashboard/` and no Vercel config file, and counts it when it cannot see the whole file or status list (KAN-320). The gate does the merging; agents never merge by hand, except that a story thread may run
   `gh pr merge --squash --match-head-commit <sha>` only while no open `auto-work-paused` issue exists, the gate has posted its "would merge" note
   (`<!-- operon-gate-trial: <head sha> -->`) for that exact head, the PR is not labelled `needs-vickey`, the PR description has a "Real check:" line whose link is a run or job of that head (or a comment embedding one), the branch does not conflict with main, and the thread
@@ -286,8 +287,8 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   or fund a paid run auto-merge after a Fable 5.2 PASS). A PR waits for Vickey to write "merge" for that PR.
   - Waits for Vickey (`needs-vickey`): `.github/workflows/**` and `.github/actions/**` (a rename into or out of them
     too), every one, whatever its text (a text check of workflow YAML kept missing tricks, so none is approved by
-    scanning it), except an edit to the five non-paid workflows (`ci.yml`, `security.yml`, `red-test.yml`,
-    `fork-pr-guard.yml`, `dashboard-data.yml`, `WORKFLOWS_FREE` in `scripts/pr_gate.py`), which is risky (Vickey,
+    scanning it), except an edit to the four non-paid workflows (`ci.yml`, `security.yml`, `red-test.yml`,
+    `dashboard-data.yml`, `WORKFLOWS_FREE` in `scripts/pr_gate.py`), which is risky (Vickey,
     2026-12-02: they run no paid job, and every paid job waits for her Approve in the `paid-runs` environment; adding,
     removing or renaming one still waits); any `.claude/` folder at any depth or file in it other than a plain agent definition
     `.claude/agents/<name>.md` or a safe skill file `.claude/skills/<skill>/<file>.md`, and any `.mcp.json`; a plain

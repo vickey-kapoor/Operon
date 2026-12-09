@@ -267,7 +267,7 @@ approval"): the full rule is the "Merging" part of the Dev workflow section in `
 short: a PR merges once checks are green, Codex is answered, its description has a "Real check:" line whose link is a
 successful workflow run or job of the head (or a comment embedding one) and the branch does not conflict with main (KAN-298), and the fresh verifier marker is on the head; a `risky` PR also needs a top-model review (today
 Fable 5.2) in a fresh session that is not the coordinator and did not write or verify it; a PR that could start or
-change a paid run, change the merge check, or change a Claude Code config file (every workflow and action file except an edit to the five non-paid workflows,
+change a paid run, change the merge check, or change a Claude Code config file (every workflow and action file except an edit to the four non-paid workflows,
 `evals/**` and `scripts/**` apart from a few offline files, price tables, model defaults and ids, model clients,
 settings, the Terraform in `infra/**`; the exact list is in `CLAUDE.md`) is labelled `needs-vickey` and waits for the
 owner's "merge" for that PR (other GitHub settings files, the rules files, edits to the free eval modules and report helpers,

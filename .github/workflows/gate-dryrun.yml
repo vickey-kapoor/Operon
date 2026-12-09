@@ -4,7 +4,7 @@ run-name: Approve gate check (${{ github.event_name == 'workflow_dispatch' && in
 # Proves the paid-runs Approve gate on GitHub without spending anything (KAN-282). No job here calls a model, starts a
 # machine or checks out code; every check prints a length at most, never a secret value.
 #
-# Test mode (the label `gate-dryrun` on a PR from this repo, or a manual start with target test) uses two throwaway
+# Test mode (a manual start with target `test`) uses two throwaway
 # environments Vickey creates: `dryrun-gate` (required reviewer Vickey, no branch rule, secret DRYRUN_KEY with any dummy
 # value) and `dryrun-main-only` (required reviewer Vickey, deployment branches: main only, secret DRYRUN_KEY). It shows
 # that a job waits for Approve, that a caller must pass an environment secret by name, that a job outside the
@@ -15,8 +15,6 @@ run-name: Approve gate check (${{ github.event_name == 'workflow_dispatch' && in
 # before any model call or machine start.
 
 on:
-  pull_request:
-    types: [labeled]
   workflow_dispatch:
     inputs:
       target:
@@ -32,7 +30,7 @@ jobs:
   # ---- test mode ----
   direct:
     name: Direct (waits for Approve, key present)
-    if: ${{ (github.event_name == 'pull_request' && github.event.label.name == 'gate-dryrun' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && inputs.target == 'test') }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.target == 'test' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: dryrun-gate
@@ -46,7 +44,7 @@ jobs:
 
   by-name:
     name: Called, key passed by name
-    if: ${{ (github.event_name == 'pull_request' && github.event.label.name == 'gate-dryrun' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && inputs.target == 'test') }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.target == 'test' }}
     uses: ./.github/workflows/gate-dryrun-called.yml
     with:
       environment: dryrun-gate
@@ -56,7 +54,7 @@ jobs:
 
   not-passed:
     name: Called, key not passed (arrives empty)
-    if: ${{ (github.event_name == 'pull_request' && github.event.label.name == 'gate-dryrun' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && inputs.target == 'test') }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.target == 'test' }}
     uses: ./.github/workflows/gate-dryrun-called.yml
     with:
       environment: dryrun-gate
@@ -64,7 +62,7 @@ jobs:
 
   no-env:
     name: No environment (key empty)
-    if: ${{ (github.event_name == 'pull_request' && github.event.label.name == 'gate-dryrun' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && inputs.target == 'test') }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.target == 'test' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -77,8 +75,8 @@ jobs:
 
   main-only:
     name: Main-only environment (must be refused from a branch)
-    # On main the branch rule lets it through, so it only runs from a branch or a PR.
-    if: ${{ github.ref != 'refs/heads/main' && ((github.event_name == 'pull_request' && github.event.label.name == 'gate-dryrun' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && inputs.target == 'test')) }}
+    # On main the branch rule lets it through, so it only runs from a branch.
+    if: ${{ github.ref != 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.target == 'test' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: dryrun-main-only

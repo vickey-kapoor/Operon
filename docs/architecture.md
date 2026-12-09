@@ -279,6 +279,8 @@ computer-use model may call `read_file`, `list_dir`, `write_file`, `http_get` an
 gates as any action (trust gate, file guard), and `ToolExecutor` (`executor/tools.py`) runs it in
 front of the environment's executor; the output goes back to the model as the answer to its call.
 Perception does not change: the screen stays the only thing the model sees on its own.
+With `OPERON_STRUCTURE=on` (off by default, KAN-270) the same channel also carries `read_controls` and
+`act_on_controls`, which work only on an executor that has a structure backend; see [structure-tools.md](structure-tools.md).
 
 ## Runtime and State
 

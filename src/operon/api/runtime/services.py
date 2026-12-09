@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
+from operon.agent import structure
 from operon.agent.app_catalog import LINUX, desktop_platform
 from operon.agent.backends.base import AgentBackend
 from operon.agent.backends.browser_claude_computer_use import (
@@ -100,6 +101,15 @@ def build_model_backend(
     raise ModelRegistryError(f"profile {profile.name}: adapter {profile.adapter} is not available here")
 
 
+def _structure_declarations() -> list[dict]:
+    """The structure tools' declarations (KAN-270), or none when ``OPERON_STRUCTURE`` is off."""
+    return structure.function_declarations() if structure.structure_enabled() else []
+
+
+def _structure_skill_text() -> str:
+    return structure.structure_skill_text() if structure.structure_enabled() else ""
+
+
 def build_browser_services(executor) -> RuntimeServices:
     config = browser_mode_config()
     if config.backend == "model":
@@ -111,11 +121,12 @@ def build_browser_services(executor) -> RuntimeServices:
             client=GeminiComputerUseHttpClient(
                 model=config.primary_model,
                 thinking_level=config.thinking,
-                function_declarations=function_declarations(tools),
+                function_declarations=[*function_declarations(tools), *_structure_declarations()],
             ),
             prompt_path=_PROMPTS_DIR / "browser_computer_use_prompt.txt",
             browser_runtime=executor,
             tools=tools,
+            extra_skill_text=_structure_skill_text(),
         )
         return RuntimeServices(perception_service=primary, policy_delegate=primary)
     raise ValueError(f"Unsupported browser backend {config.backend!r}")
@@ -140,10 +151,11 @@ def build_desktop_services() -> RuntimeServices:
                 model=config.primary_model,
                 thinking_level=config.thinking,
                 environment=DESKTOP_ENVIRONMENT,
-                function_declarations=[launch_app_function(), *function_declarations(tools)],
+                function_declarations=[launch_app_function(), *function_declarations(tools), *_structure_declarations()],
             ),
             prompt_path=_PROMPTS_DIR / desktop_prompt_name(),
             tools=tools,
+            extra_skill_text=_structure_skill_text(),
         )
         return RuntimeServices(perception_service=backend, policy_delegate=backend)
     raise ValueError(f"Unsupported desktop backend {config.backend!r}. Use 'computer_use' or 'model'.")

@@ -375,6 +375,20 @@ def test_no_comments_and_empty_reviews_posts_once(tmp_path: Path) -> None:
 
 
 @needs_bash
+def test_a_long_review_request_after_the_push_suppresses_the_post(tmp_path: Path) -> None:
+    """grep -q used to SIGPIPE on a long match, and pipefail treated that as no match."""
+    fixtures = _fixtures(
+        issue_comments={
+            "status": 200,
+            "body": [{"body": "@codex review\n" + ("y" * 65000), "created_at": AFTER}],
+        }
+    )
+    proc, calls = _run(tmp_path, fixtures=fixtures)
+    assert proc.returncode == 0
+    assert _comment_posts(calls) == []
+
+
+@needs_bash
 def test_a_codex_reviewer_mention_does_not_suppress_the_post(tmp_path: Path) -> None:
     fixtures = _fixtures(
         issue_comments={

@@ -99,7 +99,9 @@ jobs:
             local anchor pattern
             anchor="$"
             pattern="@codex review([^A-Za-z0-9]|${anchor})"
-            printf '%s\n' "${body}" | grep -Eq "${pattern}"
+            # A pipe into grep -q dies with SIGPIPE on a long match, and pipefail
+            # then reports no match. A here-string has no writer process to signal.
+            grep -Eq "${pattern}" <<< "${body}"
           }
 
           is_after_push() {

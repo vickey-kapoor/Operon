@@ -26,6 +26,9 @@ from operon.models.policy import ActionType, AgentAction
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the fake VM runs the VM's bash and python3")
 
 
+ARG_MAX = 100_000  # a bit under Linux's 128 KB per-argument limit
+
+
 class FakeVM:
     def __init__(self, home: Path) -> None:
         self.home = home
@@ -39,6 +42,8 @@ class FakeVM:
         self.commands.append(body["command"])
         if "pyautogui" in body["command"][-1]:  # GUI input: nothing to run here
             return httpx.Response(200, json={"status": "success", "returncode": 0})
+        if any(len(a.encode()) > ARG_MAX for a in body["command"]):  # Linux's per-argument limit (E2BIG)
+            return httpx.Response(200, json={"status": "error", "error": "Argument list too long", "returncode": 7})
         argv = [sys.executable if body["command"][0] == "python3" else body["command"][0], *body["command"][1:]]
         env = {**os.environ, "HOME": str(self.home)}
         done = await asyncio.to_thread(subprocess.run, argv, capture_output=True, text=True, env=env, timeout=30)
@@ -222,3 +227,50 @@ def test_cancelled_run_shell_sends_the_vm_a_kill(vm):
     before = asyncio.run(scenario())
     kills = [c for c in vm.commands[before:] if "SIGTERM" in c[-1]]
     assert len(kills) == 1 and vm.runner._running == {}
+
+
+def test_a_vm_symlink_is_refused_for_read_list_and_write(vm, tmp_path):
+    outside = tmp_path / "private"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("secret")
+    (vm.home / "link").symlink_to(outside, target_is_directory=True)
+    (vm.home / "flink.txt").symlink_to(outside / "secret.txt")
+    (vm.home / "plain").mkdir()
+    (vm.home / "plain" / "a.txt").write_text("ok")
+    for name, args in (("read_file", {"path": "link/secret.txt"}), ("read_file", {"path": "flink.txt"}),
+                       ("list_dir", {"path": "link"}), ("write_file", {"path": "link/new.txt", "content": "x"}),
+                       ("write_file", {"path": "link/deep/new.txt", "content": "x"}),
+                       ("write_file", {"path": "flink.txt", "content": "x"}),
+                       ("write_file", {"path": "link/big.txt", "content": "y" * 200_000})):
+        out = run(vm, name, args)
+        assert not out.ok and "goes through a symlink on the VM" in out.output and "refused:" in out.output, (name, args, out)
+    assert sorted(p.name for p in outside.iterdir()) == ["secret.txt"]
+    assert (outside / "secret.txt").read_text() == "secret"
+    assert run(vm, "read_file", {"path": "plain/a.txt"}).output == "ok"
+    assert run(vm, "list_dir", {"path": "plain"}).ok
+    assert run(vm, "write_file", {"path": "plain/b/c.txt", "content": "fine"}).ok
+
+
+@pytest.mark.parametrize("content", ["a" * 200_000, "\u4e2d" * 40_000, "\U0001f600" * 20_000])
+def test_large_writes_arrive_intact_in_bounded_commands(vm, content):
+    out = run(vm, "write_file", {"path": "docs/big.txt", "content": content})
+    assert out.ok and out.output.startswith(f"Wrote {len(content.encode())} bytes to ")
+    assert (vm.home / "docs" / "big.txt").read_bytes() == content.encode()
+    assert len(vm.commands) > 2 and all(len(a.encode()) <= ARG_MAX for c in vm.commands for a in c)
+    assert [p.name for p in (vm.home / "docs").iterdir()] == ["big.txt"]  # no temp file left
+
+
+def test_a_failing_middle_chunk_leaves_no_temp_file(vm):
+    real = vm.executor._shell
+    calls = []
+
+    async def flaky(command):
+        calls.append(command)
+        if len(calls) == 3:
+            return {"status": "error", "returncode": 1}
+        return await real(command)
+
+    runner = OSWorldToolRunner(TOOL_NAMES, flaky)
+    out = asyncio.run(runner.run("write_file", {"path": "d/big.txt", "content": "z" * 200_000}))
+    assert not out.ok and out.output.startswith("write_file failed:")
+    assert list((vm.home / "d").iterdir()) == []

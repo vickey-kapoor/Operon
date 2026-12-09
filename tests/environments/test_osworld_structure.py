@@ -39,15 +39,15 @@ def tree(*inner):
 
 SAMPLE = tree(node("frame", "Doc", at=(0, 0), size=(800, 600), showing="true", children=(
     node("push-button", "Save", at=(20, 10), size=(60, 30), enabled="true", focused="true", showing="true")
-    + node("entry", "", at=(20, 60), size=(300, 30), text="hello", showing="true")
-    + node("check-box", "Wrap", at=(20, 100), size=(80, 20), checked="true", showing="true")
+    + node("entry", "", at=(20, 60), size=(300, 30), text="hello", enabled="true", showing="true")
+    + node("check-box", "Wrap", at=(20, 100), size=(80, 20), checked="true", enabled="true", showing="true")
     + node("push-button", "Hidden", at=(20, 140), size=(60, 30), showing="false")
     + node("push-button", "Flat", at=(20, 140), size=(0, 0), showing="true")
     + node("push-button", "Gone", at=(-500, -500), size=(60, 30), showing="true")
     + node("push-button", "Nope", at=(30, 200), size=(60, 30), enabled="false", showing="true")
-    + node("label", "", at=(20, 300), size=(100, 20), text="Status line", showing="true")
+    + node("label", "", at=(20, 300), size=(100, 20), text="Status line", enabled="true", showing="true")
     + node("label", "", at=(20, 330), size=(100, 20), showing="true")
-    + node("password-text", "Pw", at=(20, 360), size=(100, 20), text="hunter2", showing="true")))
+    + node("password-text", "Pw", at=(20, 360), size=(100, 20), text="hunter2", enabled="true", showing="true")))
 )
 
 
@@ -107,6 +107,22 @@ def test_sample_tree_parses_to_expected_controls():
     assert sum(c.role == "label" for c in snap.controls) == 1  # the unlabelled label is skipped
     assert [c.role for c in snap.controls][-1] == "label"  # interactive first, labelled after
     assert len({c.handle for c in snap.controls}) == len(snap.controls)
+
+
+def test_absent_enabled_means_disabled_only_for_a_node_with_state_attributes():
+    # The real OSWorld serializer writes only present states, all "true": a disabled control omits enabled.
+    snap = parse_tree(tree(node("frame", "Doc", at=(0, 0), size=(800, 600), showing="true", children=(
+        node("entry", "Locked", at=(10, 10), size=(100, 30), text="x", showing="true", visible="true", focusable="true")
+        + node("entry", "Live", at=(10, 60), size=(100, 30), text="y", showing="true", enabled="true")
+        + node("entry", "Sens", at=(10, 110), size=(100, 30), text="z", showing="true", sensitive="true")
+        + node("push-button", "Off", at=(10, 160), size=(100, 30), showing="true", sensitive="false")))))
+    by_name = {c.name: c for c in snap.controls}
+    assert by_name["Locked"].states == ("disabled",)
+    assert by_name["Live"].states == () and by_name["Sens"].states == ()
+    assert by_name["Off"].states == ("disabled",)
+    bare = parse_tree('<desktop-frame><application name="a"><push-button name="Plain" '
+                      f'xmlns:cp="{CO}" cp:screencoord="(1, 1)" cp:size="(50, 20)"/></application></desktop-frame>')
+    assert bare.controls[0].states == ()  # no state attributes at all: unknown, not disabled
 
 
 def test_screen_size_drops_offscreen_and_cap_sets_truncated():

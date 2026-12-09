@@ -44,6 +44,8 @@ from operon.models.execution import ToolOutput
 # KAN-301: the VM server stops a command after 120 s and the request limit is 120 s too, and the
 # python start-up and the answer need room. Same budget as one TYPE command (osworld.py).
 SHELL_TIMEOUT_VM_MAX = 60
+WRITE_CHUNK_BYTES = 36_000  # raw bytes per /execute: base64 twice is about 64 KB, far under Linux's 128 KB limit
+WRITE_SINGLE_MAX_JSON = 48_000  # a write whose JSON arguments fit this goes in one command
 KILL_TIMEOUT = 5.0  # bound on the kill sent after a cancel
 
 Shell = Callable[[list[str]], Awaitable[dict[str, Any]]]
@@ -51,17 +53,32 @@ Shell = Callable[[list[str]], Awaitable[dict[str, Any]]]
 _PRELUDE = '''\
 import base64, json, os, sys
 a = json.loads(base64.b64decode("{b64}").decode("utf-8"))
+class Refused(Exception):
+    pass
 def home_path(raw):
-    p = os.path.expanduser(raw.strip())
+    # The lexical absolute path must equal its real path: a path through a symlink on the VM (a
+    # symlinked folder or file; for a write, the nearest existing part) is refused, so the host's
+    # OPERON_ALLOWED_FILE_ROOTS check cannot be sidestepped by a link only the VM can see.
+    home = os.path.realpath(os.path.expanduser("~"))
+    raw = raw.strip()
+    p = home + raw[1:] if raw == "~" or raw.startswith("~/") else os.path.expanduser(raw)
     if not os.path.isabs(p):
-        p = os.path.join(os.path.expanduser("~"), p)
-    return os.path.realpath(p)
+        p = os.path.join(home, p)
+    p = os.path.abspath(p)
+    q = p
+    while not os.path.lexists(q):
+        q = os.path.dirname(q)
+    if os.path.realpath(q) != q:
+        raise Refused(p)
+    return p
 def out(**kw):
     sys.stdout.write("\\n" + json.dumps(kw) + "\\n")
 try:
 '''
 
 _FOOT = '''
+except Refused as exc:
+    out(error="refused: %s goes through a symlink on the VM" % exc)
 except OSError as exc:
     out(error="failed: %s" % exc)
 '''
@@ -107,6 +124,32 @@ _WRITE = '''\
     with open(p, "wb") as f:
         f.write(data)
     out(text="Wrote %d bytes to %s" % (len(data), p))
+'''
+
+# Large content (KAN-273): one /execute argument is limited to about 128 KB by Linux, so the bytes go in
+# bounded chunks appended to a temp file next to the target, then one command checks the size and renames.
+_WRITE_CHUNK = '''\
+    p = home_path(a["path"])
+    tmp = p + a["suffix"]
+    if a["first"]:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(tmp, "wb" if a["first"] else "ab") as f:
+        f.write(base64.b64decode(a["chunk"]))
+    out(text="ok")
+'''
+
+_WRITE_FINISH = '''\
+    p = home_path(a["path"])
+    tmp = p + a["suffix"]
+    if os.path.getsize(tmp) != a["size"]:
+        raise OSError("the chunks did not add up to %d bytes" % a["size"])
+    os.replace(tmp, p)
+    out(text="Wrote %d bytes to %s" % (a["size"], p))
+'''
+
+_WRITE_CLEAN = '''\
+    p = home_path(a["path"])
+    os.remove(p + a["suffix"])
 '''
 
 # The command runs in its own session with output in temporary files (a program it leaves running
@@ -214,7 +257,7 @@ class OSWorldToolRunner:
                 content = args.get("content")
                 if not isinstance(content, str):
                     raise ToolError("needs 'content' as text")
-                text = await self._file_call(_WRITE, {"path": path, "content": content})
+                text = await self._write_file(path, content)
             else:
                 text = await self._run_shell(args, run_id)
             return ToolOutput(tool=name, ok=True, output=text)
@@ -244,6 +287,31 @@ class OSWorldToolRunner:
         if "total" in parsed:
             return _with_cut(str(parsed["text"]), int(parsed["total"]))
         return str(parsed["text"])
+
+    async def _write_file(self, path: str, content: str) -> str:
+        data = content.encode("utf-8")
+        whole = {"path": path, "content": content}
+        if len(json.dumps(whole)) <= WRITE_SINGLE_MAX_JSON:  # escaped size, which is what travels (twice base64-sized)
+            return await self._file_call(_WRITE, whole)
+        suffix = f".operon-{uuid.uuid4().hex}.tmp"
+        base = {"path": path, "suffix": suffix}
+        try:
+            for i in range(0, len(data), WRITE_CHUNK_BYTES):
+                chunk = base64.b64encode(data[i:i + WRITE_CHUNK_BYTES]).decode("ascii")
+                await self._file_call(_WRITE_CHUNK, {**base, "chunk": chunk, "first": i == 0})
+            return await self._file_call(_WRITE_FINISH, {**base, "size": len(data)})
+        except BaseException:
+            await asyncio.shield(self._clean_temp(path, suffix))
+            raise
+
+    async def _clean_temp(self, path: str, suffix: str) -> None:
+        """Remove the temp file of a failed chunked write, bounded and never raising."""
+        # The path reaches the script as a base64 argument, never as text in the script.
+        script = _script(_WRITE_CLEAN, {"path": path, "suffix": suffix})
+        try:
+            await asyncio.wait_for(self._call(script), KILL_TIMEOUT)
+        except Exception:  # noqa: BLE001 - cleanup must not mask the failure
+            pass
 
     async def _run_shell(self, args: dict[str, Any], run_id: str | None) -> str:
         command = _string_arg(args, "command")

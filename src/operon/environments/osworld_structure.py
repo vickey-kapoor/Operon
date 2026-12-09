@@ -45,6 +45,7 @@ _INTERACTIVE = {
 _STATIC = {"label": "label", "heading": "heading", "table-cell": "cell", "cell": "cell", "table-column-header": "header"}
 _WINDOWS = {"frame", "dialog", "window", "alert", "file-chooser"}
 _DOCTYPE = re.compile(rb"<!\s*(DOCTYPE|ENTITY)", re.IGNORECASE)
+_STATE_NS = "uri:deskat:state.at-spi.gnome.org"
 _PAIR = re.compile(r"-?\d+")
 
 
@@ -110,6 +111,15 @@ def parse_tree(xml: str, *, screen: tuple[int, int] | None = None) -> StructureS
     return StructureSnapshot("|".join(sorted(windows)), tuple(controls), truncated)
 
 
+def _lacks_enabled(node: Any, attrs: dict[str, str]) -> bool:
+    """The OSWorld server writes only the states that are present (all "true"), so a disabled control simply has
+    no enabled/sensitive. That counts only for a node that carries AT-SPI state attributes at all; a node with
+    none says nothing about its state."""
+    if "true" in (attrs.get("enabled"), attrs.get("sensitive")):
+        return False
+    return any(k.startswith("{" + _STATE_NS + "}") for k in node.attrib)
+
+
 def _control(node: Any, tag: str, attrs: dict[str, str], name: str, path: str,
              screen: tuple[int, int] | None) -> RawControl | None:
     role = _INTERACTIVE.get(tag) or _STATIC.get(tag)
@@ -138,7 +148,7 @@ def _control(node: Any, tag: str, attrs: dict[str, str], name: str, path: str,
         states.append("selected")
     if attrs.get("expanded") == "true":
         states.append("expanded")
-    if attrs.get("enabled") == "false" or attrs.get("sensitive") == "false":
+    if attrs.get("enabled") == "false" or attrs.get("sensitive") == "false" or _lacks_enabled(node, attrs):
         states.append("disabled")
     value = None
     if tag in _INTERACTIVE and tag != "password-text":  # a password's content is never read out

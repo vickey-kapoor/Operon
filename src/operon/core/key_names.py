@@ -110,9 +110,33 @@ def hotkey_keys(
 _BLOCKED_CHORDS: tuple[tuple[str, ...], ...] = (("alt", "f4"),)
 
 
+def chord_names(key: str) -> frozenset[str]:
+    """Canonical names in one hotkey, ignoring spelling and order.
+
+    ``AltLeft+F4``, ``f4+alt`` and ``ALTRIGHT + F4`` are all ``{'alt', 'f4'}``.
+    A name that is not a modifier stays as written, lower-cased (``f4``, ``left``).
+    A literal plus (``ctrl++``) is a key of its own, as in ``hotkey_keys``."""
+    return frozenset(held_keys_label([part]) for part in hotkey_keys(key) if part.strip())
+
+
+def history_direction(key: str) -> str | None:
+    """``back`` or ``forward`` when ``key`` is exactly alt+left or alt+right, else None.
+
+    A chord with an empty component (``alt++left``, ``alt+left+``) is malformed, not navigation."""
+    parts = hotkey_keys(key)
+    if not all(part.strip() for part in parts):
+        return None
+    names = chord_names(key)
+    if names == {"alt", "left"}:
+        return "back"
+    if names == {"alt", "right"}:
+        return "forward"
+    return None
+
+
 def blocked_chord(key: str) -> str | None:
     """The blocked shortcut (``alt+f4``) that hotkey ``key`` contains, else None."""
-    names = {held_keys_label([part]) for part in hotkey_keys(key) if part.strip()}
+    names = chord_names(key)
     for chord in _BLOCKED_CHORDS:
         if set(chord) <= names:
             return "+".join(chord)

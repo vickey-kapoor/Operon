@@ -6,6 +6,8 @@ import json
 
 import pytest
 
+from operon.agent.actions.translation import key_action
+from operon.agent.backends.base import BackendCompatibilityError
 from operon.agent.backends.model_adapter.actions import (
     CoordinateMapper,
     InvalidAction,
@@ -57,6 +59,11 @@ def test_several_actions_become_a_batch() -> None:
 def test_key_names_follow_the_executor() -> None:
     assert to_payload([NeutralAction("key", {"keys": "Return"})], _mapper()) == {"action_type": "press_key", "key": "Enter"}
     assert to_payload([NeutralAction("key", {"keys": ["alt", "Left"]})], _mapper()) == {"action_type": "hotkey", "key": "alt+left"}
+
+
+@pytest.mark.parametrize(("raw", "expected"), [(" ", "Space"), ("\t", "Tab"), ("\n", "Enter"), ("\r", "Enter")])
+def test_key_accepts_lone_whitespace(raw: str, expected: str) -> None:
+    assert to_payload([NeutralAction("key", {"keys": raw})], _mapper()) == {"action_type": "press_key", "key": expected}
 
 
 def test_click_with_right_button_is_a_right_click() -> None:
@@ -235,3 +242,35 @@ def test_a_bad_wait_is_invalid_not_a_crash(seconds) -> None:
 def test_a_bad_scroll_amount_is_invalid_not_a_crash(amount) -> None:
     with pytest.raises(InvalidAction, match="scroll amount"):
         to_payload([NeutralAction("scroll", {"amount": amount})], _mapper())
+
+
+@pytest.mark.parametrize(("raw", "kind", "expected"), [
+    ("ctrl++", "hotkey", "Control++"),
+    ("ctrl+ +", "hotkey", "Control++"),
+    ("ctrl+ +s", "hotkey", "Control+plus+s"),
+    ("+", "press_key", "+"),
+    ("ctrl+shift++", "hotkey", "Control+Shift++"),
+    ("ctrl+minus", "hotkey", "Control+minus"),
+    ("page down", "press_key", "PageDown"),
+    ("Page Down", "press_key", "PageDown"),
+    ("ctrl+Page Up", "hotkey", "Control+PageUp"),
+    (" ", "press_key", "Space"),
+])
+def test_key_translation_retains_punctuation(raw: str, kind: str, expected: str) -> None:
+    payload = {"action_type": kind, "key": expected}
+    assert key_action(raw) == payload
+    assert to_payload([NeutralAction("key", {"keys": raw})], _mapper()) == payload
+
+
+@pytest.mark.parametrize("raw", ["ctrl+", "ctrl+++", "ctrl++a"])
+def test_key_translation_refuses_empty_chord_parts(raw: str) -> None:
+    with pytest.raises(BackendCompatibilityError, match="Empty key name"):
+        key_action(raw)
+    with pytest.raises(InvalidAction, match="Empty key name"):
+        to_payload([NeutralAction("key", {"keys": raw})], _mapper())
+
+
+def test_key_translation_retains_literal_plus_in_key_list() -> None:
+    assert to_payload([NeutralAction("key", {"keys": ["ctrl", "+", "a"]})], _mapper()) == {
+        "action_type": "hotkey", "key": "Control+plus+a",
+    }

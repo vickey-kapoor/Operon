@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import os
 import time
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -12,6 +14,8 @@ import pytest
 from operon.api import frontdoor, ws_stream
 from operon.api.runtime import loops, tasks
 from operon.api.server import app
+from operon.executor import desktop as desktop_executor
+from operon.executor.live_view import LiveViewMixin
 from operon.models.common import RunStatus, StepRequest
 from operon.store.background_writer import bg_writer
 from tests.fixtures.frontdoor import CLICK_SAVE, PURCHASE, build_loop
@@ -154,6 +158,28 @@ async def test_takeover_input_and_hand_back(monkeypatch, tmp_path, scheduled) ->
     assert not back["in_takeover"] and back["status"] == "running"
     assert executor.user_inputs[0]["input_type"] == "type" and executor.user_inputs[0]["text"] == "hello"
     assert scheduled == [run_id]
+
+
+@pytest.mark.parametrize("key", ["ctrl+", "ctrl++c"])
+async def test_takeover_input_rejects_empty_chord_parts(monkeypatch, tmp_path, scheduled, key) -> None:
+    loop, executor = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
+    _use(monkeypatch, loop)
+    gui = MagicMock()
+    gui.KEYBOARD_KEYS = ["ctrl", "c", "+"]
+    monkeypatch.setattr(desktop_executor, "pyautogui", gui)
+    async with _client() as client:
+        run_id = (await _start(client))["run_id"]
+        assert (await client.post(f"/app/api/runs/{run_id}/takeover")).status_code == 200
+        live = SimpleNamespace(
+            _current_run_id=run_id,
+            _screen=lambda: {"left": 0, "top": 0, "width": 1280, "height": 800},
+        )
+        monkeypatch.setattr(executor, "user_input", LiveViewMixin.user_input.__get__(live))
+        response = await client.post(f"/app/api/runs/{run_id}/input", json={"input_type": "key", "key": key})
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == f"Empty key name in '{key}'; nothing was pressed"
+    gui.hotkey.assert_not_called()
 
 
 async def test_input_rejects_an_unknown_kind(monkeypatch, tmp_path) -> None:

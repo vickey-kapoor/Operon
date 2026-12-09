@@ -194,6 +194,53 @@ def test_execute_posts_python_to_vm(tmp_path):
     assert seen["command"][:2] == ["python3", "-c"] and "pyautogui.click(7, 8)" in seen["command"][2]
 
 
+def test_drag_command_matches_windows_gesture(tmp_path):
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/screenshot":
+            return httpx.Response(404)
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    result = asyncio.run(_executor(handler, tmp_path).execute(
+        AgentAction(action_type=ActionType.DRAG, x=10, y=20, x_end=30, y_end=40)))
+
+    assert result.success
+    assert seen["command"][2].splitlines()[1:] == [
+        "import time",
+        "pyautogui.moveTo(10, 20)",
+        "time.sleep(0.15)",
+        "try:",
+        "    pyautogui.mouseDown()",
+        "    time.sleep(0.1)",
+        "    pyautogui.moveTo(30, 40, duration=0.6)",
+        "    time.sleep(0.1)",
+        "finally:",
+        "    pyautogui.mouseUp()",
+        "time.sleep(0.3)",
+    ]
+
+
+def test_type_command_folds_crlf_but_preserves_blank_lines(tmp_path):
+    scripts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/screenshot":
+            return httpx.Response(404)
+        scripts.append(json.loads(request.content)["command"][2])
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    executor = _executor(handler, tmp_path)
+    for original, expected in (("a\r\nb", "a\nb"), ("a\n\nb", "a\n\nb")):
+        action = AgentAction(action_type=ActionType.TYPE, text=original)
+        result = asyncio.run(executor.execute(action))
+        assert result.success
+        assert scripts[-1].splitlines()[1:] == [f"pyautogui.write({expected!r}, interval=0.02)"]
+        assert action.text == original
+        assert result.action.text == original
+
+
 def test_vm_error_is_a_failed_action(tmp_path):
     handler = lambda request: httpx.Response(200, json={"status": "error", "returncode": 1})  # noqa: E731
     result = asyncio.run(_executor(handler, tmp_path).execute(AgentAction(action_type=ActionType.CLICK, x=1, y=1)))

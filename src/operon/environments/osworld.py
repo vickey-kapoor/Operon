@@ -306,8 +306,19 @@ def _plain_snippet(action: AgentAction) -> str | None:
         at = f", x={int(x)}, y={int(y)}" if x is not None and y is not None else ""
         return f"pyautogui.{fn}({wheel_clicks(int(action.scroll_amount or 0))}{at})"
     if t is ActionType.DRAG:
-        return (f"pyautogui.moveTo({pos}); pyautogui.dragTo({int(action.x_end or 0)}, "
-                f"{int(action.y_end or 0)}, duration=0.5, button='left')")
+        return (
+            "import time\n"
+            f"pyautogui.moveTo({pos})\n"
+            "time.sleep(0.15)\n"
+            "try:\n"
+            "    pyautogui.mouseDown()\n"
+            "    time.sleep(0.1)\n"
+            f"    pyautogui.moveTo({int(action.x_end or 0)}, {int(action.y_end or 0)}, duration=0.6)\n"
+            "    time.sleep(0.1)\n"
+            "finally:\n"
+            "    pyautogui.mouseUp()\n"
+            "time.sleep(0.3)"
+        )
     return None
 
 
@@ -553,7 +564,7 @@ class OSWorldExecutor:
             to_type = action
             if t is ActionType.TYPE and action.text:
                 try:
-                    resolved, secret_values, secret_spans = resolve_text_spans(action.text)
+                    resolved, secret_values, secret_spans = resolve_text_spans(action.text.replace("\r\n", "\n"))
                 except SecretError as exc:
                     return _failed(action, f"type failed: {exc}"), False
                 if secret_values and not secret_endpoint_ok(self.base_url, self._trusted_host):

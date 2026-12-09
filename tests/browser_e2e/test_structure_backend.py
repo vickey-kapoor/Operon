@@ -58,6 +58,11 @@ async def test_model_tools_read_then_act_by_id_on_a_real_page(executor, site):
 
     wrapped = ToolExecutor(executor, (), structure_tools=True)
     wrapped.set_current_run_id("kan271-structure")
+
+    async def allow(_action):  # the loop's gate check; None means allowed
+        return None
+
+    wrapped.batch_child_check = allow
     nav = await wrapped.execute(AgentAction(action_type=ActionType.NAVIGATE, url=site.url("/t/home")))
     assert nav.success, nav.detail
 

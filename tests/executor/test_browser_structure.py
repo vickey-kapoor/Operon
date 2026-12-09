@@ -214,3 +214,16 @@ async def test_visible_text_is_not_hidden_by_a_tooltip_or_a_label(backend):
     assert names[0] == "Delete account"
     assert names[1] == "Manage profile - Delete account"
     assert names[2] == "Close"
+
+
+async def test_a_referenced_label_does_not_hide_the_visible_words(backend):
+    await backend.page.set_content(
+        '<title>n</title><span id="h">Manage profile</span><button aria-labelledby="h">Delete account</button>'
+    )
+    snap = await backend.read()
+    assert [c.name for c in snap.controls] == ["Manage profile - Delete account"]
+    await backend.page.set_content(
+        '<title>n</title><label for="b">Manage profile</label><button id="b">Delete account</button>'
+    )
+    names = [c.name for c in (await backend.read()).controls]
+    assert names == ["Manage profile - Delete account"]

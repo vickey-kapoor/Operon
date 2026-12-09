@@ -80,11 +80,11 @@ _ENUMERATE_JS = """
     const by = el.getAttribute('aria-labelledby');
     if (by) {
       const t = clean(by.split(/\\s+/).map((id) => { const n = byId(el, id); return n ? n.textContent : ''; }).join(' '));
-      if (t) return t;
+      if (t) return visibleText && visibleText !== t ? t + ' - ' + visibleText : t;
     }
     if (el.labels && el.labels.length) {
       const t = clean(Array.from(el.labels).map((l) => l.textContent).join(' '));
-      if (t) return t;
+      if (t) return visibleText && visibleText !== t ? t + ' - ' + visibleText : t;
     }
     const tag = el.tagName.toLowerCase();
     const type = (el.getAttribute('type') || '').toLowerCase();

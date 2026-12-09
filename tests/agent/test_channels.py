@@ -51,7 +51,7 @@ def test_tools_split_into_structure_and_code():
 
 
 def test_batch_counts_only_children_that_ran():
-    children = [_wait(), _tool("read_file"), _tool("act_on_structure"), _wait()]
+    children = [_wait(), _tool("read_file"), _tool("act_on_controls"), _wait()]
     batch = AgentAction(action_type=ActionType.BATCH, actions=children)
     assert count_channels(_executed(batch)) == {OTHER: 2, CODE: 1, STRUCTURE: 1}
     assert count_channels(_executed(batch, batch_failed_index=1)) == {OTHER: 1, CODE: 1}
@@ -60,15 +60,17 @@ def test_batch_counts_only_children_that_ran():
 
 def test_structure_problem_kinds():
     outputs = [
-        ToolOutput(tool="act_on_structure", ok=False, output="Refused: not allowed"),
-        ToolOutput(tool="read_screen_structure", ok=False, output="the app exposed no tree"),
-        ToolOutput(tool="read_screen_structure", ok=False, output="NO_TREE"),
-        ToolOutput(tool="read_screen_structure", ok=False, output="boom"),
-        ToolOutput(tool="read_screen_structure", ok=True, output="refused? fine"),
+        ToolOutput(tool="act_on_controls", ok=False, output="Refused: not allowed"),
+        ToolOutput(tool="read_controls", ok=False, output="the app exposed no tree"),
+        ToolOutput(tool="read_controls", ok=False, output="NO_TREE"),
+        ToolOutput(tool="read_controls", ok=False, output="boom"),
+        ToolOutput(tool="read_controls", ok=True, output="refused? fine"),
         ToolOutput(tool="read_file", ok=False, output="refused"),
+        ToolOutput(tool="read_controls", ok=True, output="No controls found."),
+        ToolOutput(tool="act_on_controls", ok=False, output="The window changed since you looked."),
     ]
-    got = structure_problems(_executed(_tool("act_on_structure"), tool_outputs=outputs))
-    assert got == {"refused": 1, "no_tree": 2, "failed": 1}
+    got = structure_problems(_executed(_tool("act_on_controls"), tool_outputs=outputs))
+    assert got == {"refused": 2, "no_tree": 3, "failed": 1}
     assert structure_problems(_executed(_wait())) == {}
 
 

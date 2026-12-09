@@ -20,9 +20,9 @@ STRUCTURE = "structure"
 PIXELS = "pixels"
 OTHER = "other"
 
-# Names of the structure tools. KAN-270 owns the real names: this set must match them
-# (it is provisional until that PR merges). Edit it here, nowhere else.
-STRUCTURE_TOOLS: frozenset[str] = frozenset({"read_screen_structure", "act_on_structure"})
+# Names of the structure tools (KAN-270: ``STRUCTURE_TOOL_NAMES`` in ``operon.agent.structure``).
+# Spelled out here until that PR merges; then import them instead. Edit it here, nowhere else.
+STRUCTURE_TOOLS: frozenset[str] = frozenset({"read_controls", "act_on_controls"})
 
 _OTHER_ACTIONS = frozenset({ActionType.WAIT, ActionType.WAIT_FOR_USER, ActionType.STOP})
 
@@ -52,16 +52,21 @@ def count_channels(executed: ExecutedAction) -> dict[str, int]:
 
 
 def structure_problems(executed: ExecutedAction) -> dict[str, int]:
-    """Failed structure tool calls: ``refused``, ``no_tree`` or ``failed``."""
+    """Structure tool calls that did not work: ``refused`` (not allowed, not turned on, or the
+    window changed since the model looked), ``no_tree`` (no controls found, even when the
+    call itself succeeded) or ``failed``."""
     problems: dict[str, int] = {}
     for out in executed.tool_outputs or []:
-        if out.tool not in STRUCTURE_TOOLS or out.ok:
+        if out.tool not in STRUCTURE_TOOLS:
             continue
         text = out.output.strip().lower()
-        if text.startswith("refused"):
-            kind = "refused"
-        elif "no tree" in text or "no_tree" in text:
+        empty = "no controls" in text or "no tree" in text or "no_tree" in text
+        if out.ok and not empty:
+            continue
+        if empty:
             kind = "no_tree"
+        elif text.startswith("refused") or "not turned on" in text or "changed" in text:
+            kind = "refused"
         else:
             kind = "failed"
         problems[kind] = problems.get(kind, 0) + 1

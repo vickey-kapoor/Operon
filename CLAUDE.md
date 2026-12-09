@@ -246,7 +246,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - Raw browser chords bypassed the shared splitter, and the Playwright alias test silently passed without a driver layout -> use `hotkey_keys` for browser chords while retaining Playwright spellings, and fail the test if the installed keyboard layout cannot be read (KAN-324, #443) [guarded: `tests/executor/test_browser_native_audit_fixes.py::test_key_reaches_playwright_normalized`, `pytest.fail` in `test_punctuation_alias_is_a_playwright_key`].
 - Single spaced browser/Claude names and literal whitespace keys reached Playwright unchanged -> compact known names as for chords, map tab/newline/carriage return to Tab/Enter, and refuse browser function keys above F12 before pressing (KAN-324, #443) [guarded: `test_single_key_normalizes_known_names_only`, `test_key_names_map_to_playwright`, `test_key_accepts_lone_whitespace`, `test_unsupported_browser_function_key_refused_before_press`].
 
-## Dev workflow (Claude plans, Codex codes, Opus verifies)
+## Dev workflow (Claude plans, Haiku scans, Codex codes, Opus verifies)
 
 For any code change, small ones too, follow the `pipeline` skill (`.claude/skills/pipeline/SKILL.md`, `/pipeline <task>`):
 Claude (Opus) plans, Haiku scanners find, Codex writes the code (driven by Claude, in isolated worktrees; Vickey, 2026-12-06), a fresh Opus verifier checks.

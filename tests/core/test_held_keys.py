@@ -99,7 +99,9 @@ def _raw_chord_compares(source: str, rel: str) -> list[str]:
     for node in ast.walk(ast.parse(source)):
         if not isinstance(node, ast.Compare):
             continue
-        for text in (item for comp in node.comparators for item in _string_consts(comp)):
+        for text in (
+            item for comp in (node.left, *node.comparators) for item in _string_consts(comp)
+        ):
             if _CHORD_TEXT.search(text):
                 out.append(
                     f"{rel}:{node.lineno} compares a hotkey to raw text {text!r}. "

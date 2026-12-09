@@ -2953,10 +2953,10 @@ def test_a_branch_behind_main_is_not_ready() -> None:
 
 
 def test_sweep_records_a_new_head_sha_before_the_behind_note() -> None:
-    """The behind note and the n:sha pair wait for a different 40-hex head. This path never merges."""
+    """The behind note and the dispatch token wait for a different 40-hex head. This path never merges."""
     run = _sweep_run()
     behind = run.split('[ "$ms" = "behind" ]', 1)[1].split('if [ "$verdict" = no-real-check ]', 1)[0]
-    record = 'updated="${updated:+$updated }$n:$new_sha"'
+    record = 'updated="${updated:+$updated }$n:$new_sha:$base_sha:$branch"'
     assert "gh pr merge" not in behind
     assert 'expected_head_sha="$sha"' in behind
     assert behind.index('"$(pause_state)"') < behind.index("update-branch")
@@ -2966,14 +2966,19 @@ def test_sweep_records_a_new_head_sha_before_the_behind_note() -> None:
     assert behind.index("^[0-9a-f]{40}$") < behind.index('new_sha="$got"') < guard
     assert behind.index("within 120s") < guard
     assert behind.index("head did not move") < guard
-    assert guard < behind.index(record) < behind.index("<!-- operon-gate-behind:") < behind.index("gh pr comment")
+    # The wait can outlast a pause. Re-check before the token or the note, and do not record a bad ref.
+    after = behind[guard:]
+    assert '"$(pause_state)"' in after
+    assert after.index('"$(pause_state)"') < after.index(record) < after.index("<!-- operon-gate-behind:") < after.index("gh pr comment")
     assert behind.count("gh pr comment") == 1
     assert behind.count(record) == 1
     assert "continue" in behind
+    assert ".head.ref" in behind and ".base.sha" in behind
+    assert '^[A-Za-z0-9._/-]+$' in behind
 
 
 def test_an_updated_branch_dispatches_the_free_checks() -> None:
-    """actions: write stays off the sweep. Only ci, security and red-test run on the new head."""
+    """actions: write stays off the sweep. Only ci, security and red-test run, and the ref is the branch."""
     jobs = _wf()["jobs"]
     sweep = jobs["sweep"]
     assert sweep["permissions"]["actions"] == "read"
@@ -2987,13 +2992,25 @@ def test_an_updated_branch_dispatches_the_free_checks() -> None:
     assert job["if"] == "always() && needs.sweep.outputs.updated != ''"
     assert not any("uses" in s for s in job["steps"])
     run = next(s["run"] for s in job["steps"] if "run" in s)
-    assert 'gh workflow run ci.yml --repo "$REPO" --ref "$sha"' in run
-    assert 'gh workflow run security.yml --repo "$REPO" --ref "$sha"' in run
-    assert 'gh workflow run red-test.yml --repo "$REPO" --ref "$sha" -f "pr=$n"' in run
+    assert '--ref "$sha"' not in run
+    assert 'gh workflow run ci.yml --repo "$REPO" --ref "$branch"' in run
+    assert 'gh workflow run security.yml --repo "$REPO" --ref "$branch" -f "base=$base" -f "head=$sha"' in run
+    assert 'gh workflow run red-test.yml --repo "$REPO" --ref "$branch" -f "pr=$n"' in run
     for banned in ("benchmark.yml", "grounding.yml", "osworld-bench.yml"):
         assert banned not in run, banned
-    assert run.index("^[0-9]+:[0-9a-f]{40}$") < run.index("gh workflow run")
+    assert run.index("^[0-9]+:[0-9a-f]{40}:[0-9a-f]{40}:[A-Za-z0-9._/-]+$") < run.index("gh workflow run")
+    for needle in ("-*", "/*", "*..*"):
+        assert needle in run, needle
     assert "${{" not in run
+    sec = yaml.safe_load((ROOT / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8"))
+    inputs = sec[True]["workflow_dispatch"]["inputs"]
+    assert inputs["base"]["required"] is False and inputs["base"]["default"] == ""
+    assert inputs["head"]["required"] is False and inputs["head"]["default"] == ""
+    scan = next(s["run"] for s in sec["jobs"]["gitleaks"]["steps"] if s.get("name") == "Scan")
+    assert 'pull_request) opts="--no-merges $BASE..$HEAD_SHA"' in scan
+    assert 'schedule|workflow_dispatch) opts="--all"' in scan
+    assert scan.index("^[0-9a-f]{40}$") < scan.index("--no-merges $INPUT_BASE..$INPUT_HEAD")
+    assert "git fetch" in scan
 
 
 def test_red_test_workflow_dispatch_keeps_the_job_unconditional() -> None:

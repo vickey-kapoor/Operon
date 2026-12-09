@@ -16,8 +16,8 @@
 # KAN-283: GitHub throttles scheduled runs (the */30 sweep ran 7 times in 2 days), so the sweep now starts from events: a
 # finished CI, Security or Red test run on a PR, and a verifier or top-review PASS marker comment. The timer is a backup.
 # After a merge the start-main-ci job starts ci.yml on main (a merge made with GITHUB_TOKEN starts no push CI).
-# After update-branch, start-updated-checks starts the free required workflows on the new head: that same token
-# starts no pull_request workflow.
+# After update-branch, start-updated-checks starts the free required workflows on the branch: that same token
+# starts no pull_request workflow, and a commit SHA is not a workflow dispatch ref.
 name: PR gate
 
 on:
@@ -106,7 +106,7 @@ jobs:
       actions: read # the workflow run behind the Real check link; write stays on the jobs that start workflows
     outputs:
       merged: ${{ steps.check.outputs.merged }} # 1 when this sweep merged a PR; start-main-ci reads it (KAN-283)
-      updated: ${{ steps.check.outputs.updated }} # n:sha pairs this sweep updated; start-updated-checks reads it
+      updated: ${{ steps.check.outputs.updated }} # n:head:base:branch tokens this sweep updated; start-updated-checks reads it
     concurrency:
       group: pr-gate-sweep
       cancel-in-progress: false
@@ -197,36 +197,54 @@ jobs:
               fi
               if ! jq -e --arg m "operon-gate-behind: $sha" \
                 'any(.[]; .user.login == "github-actions[bot]" and ((.body // "") | contains($m)))' "$d/comments.json" > /dev/null; then
-                # The note is for this head, and only after a different 40-hex sha is recorded. The token that
-                # updates the branch does not start pull_request workflows; start-updated-checks dispatches them.
-                new_sha=""
-                if gh api --method PUT "repos/$REPO/pulls/$n/update-branch" -f expected_head_sha="$sha"; then
-                  # 24 tries, 5s apart: up to 120s for the new head. No note if it never appears.
-                  attempt=0
-                  while [ "$attempt" -lt 24 ]; do
-                    attempt=$((attempt + 1))
-                    sleep 5
+                # The branch name does not change when the branch is updated. A dispatch ref is that
+                # name, never the commit SHA. A name or base sha we cannot pass is not recorded and gets no note.
+                branch=$(jq -r '.head.ref // ""' "$d/pr.json" 2>/dev/null || echo "")
+                base_sha=$(jq -r '.base.sha // ""' "$d/pr.json" 2>/dev/null || echo "")
+                if ! printf '%s' "$branch" | grep -Eq '^[A-Za-z0-9._/-]+$' \
+                  || [ "$branch" != "${branch#-}" ] \
+                  || [ "$branch" != "${branch#/}" ] \
+                  || printf '%s' "$branch" | grep -q '\.\.' \
+                  || ! printf '%s' "$base_sha" | grep -Eq '^[0-9a-f]{40}$'; then
+                  echo "::warning::PR $n: the branch name or base sha cannot be dispatched; no behind note"
+                else
+                  # The note is for this head, and only after a different 40-hex sha is recorded. The token that
+                  # updates the branch does not start pull_request workflows; start-updated-checks dispatches them.
+                  new_sha=""
+                  if gh api --method PUT "repos/$REPO/pulls/$n/update-branch" -f expected_head_sha="$sha"; then
+                    # 24 tries, 5s apart: up to 120s for the new head. No note if it never appears.
+                    attempt=0
+                    while [ "$attempt" -lt 24 ]; do
+                      attempt=$((attempt + 1))
+                      sleep 5
+                      got=$(gh api "repos/$REPO/pulls/$n" --jq '.head.sha') || got=""
+                      if [ "$got" != "$sha" ] && printf '%s' "$got" | grep -Eq '^[0-9a-f]{40}$'; then
+                        new_sha="$got"
+                        break
+                      fi
+                    done
+                    if [ -z "$new_sha" ]; then
+                      echo "::warning::PR $n: the new head did not appear within 120s; no behind note"
+                    fi
+                  else
                     got=$(gh api "repos/$REPO/pulls/$n" --jq '.head.sha') || got=""
                     if [ "$got" != "$sha" ] && printf '%s' "$got" | grep -Eq '^[0-9a-f]{40}$'; then
                       new_sha="$got"
-                      break
+                    else
+                      echo "::warning::PR $n: update-branch failed and the head did not move; the next sweep retries"
                     fi
-                  done
-                  if [ -z "$new_sha" ]; then
-                    echo "::warning::PR $n: the new head did not appear within 120s; no behind note"
                   fi
-                else
-                  got=$(gh api "repos/$REPO/pulls/$n" --jq '.head.sha') || got=""
-                  if [ "$got" != "$sha" ] && printf '%s' "$got" | grep -Eq '^[0-9a-f]{40}$'; then
-                    new_sha="$got"
-                  else
-                    echo "::warning::PR $n: update-branch failed and the head did not move; the next sweep retries"
+                  if [ -n "$new_sha" ]; then
+                    # A pause during the wait must not record a dispatch or post the note. Pairs already
+                    # recorded for earlier PRs stay in updated; the exit trap reports them.
+                    if [ "$(pause_state)" != running ]; then
+                      echo "Auto-work is paused: merging nothing and posting no notes."
+                      exit 0
+                    fi
+                    updated="${updated:+$updated }$n:$new_sha:$base_sha:$branch"
+                    printf '<!-- operon-gate-behind: %s -->\nThe branch is behind main, so the gate did not merge it. It asked GitHub to update the branch (expected head SHA %s).\n' "$sha" "$sha" > "$d/behind.md"
+                    gh pr comment "$n" --repo "$REPO" --body-file "$d/behind.md" || echo "::warning::PR $n: the behind note failed"
                   fi
-                fi
-                if [ -n "$new_sha" ]; then
-                  updated="${updated:+$updated }$n:$new_sha"
-                  printf '<!-- operon-gate-behind: %s -->\nThe branch is behind main, so the gate did not merge it. It asked GitHub to update the branch (expected head SHA %s).\n' "$sha" "$sha" > "$d/behind.md"
-                  gh pr comment "$n" --repo "$REPO" --body-file "$d/behind.md" || echo "::warning::PR $n: the behind note failed"
                 fi
               fi
               continue
@@ -298,7 +316,8 @@ jobs:
       - name: Dispatch the free required workflows
         run: |
           set -euo pipefail
-          # Each token is <pull number>:<40 hex sha>. Skip anything else; never dispatch another workflow.
+          # Each token is <pull number>:<40 hex head>:<40 hex base>:<branch>. The branch is everything
+          # after the third colon, so a slash in it stays. Skip anything else; never dispatch another workflow.
           rest="$UPDATED"
           while [ -n "$rest" ]; do
             pair=${rest%% *}
@@ -306,15 +325,25 @@ jobs:
               *" "*) rest=${rest#* } ;;
               *) rest= ;;
             esac
-            if ! printf '%s' "$pair" | grep -Eq '^[0-9]+:[0-9a-f]{40}$'; then
-              echo "::warning::skipping an updated token that is not a pull number and a sha"
+            if ! printf '%s' "$pair" | grep -Eq '^[0-9]+:[0-9a-f]{40}:[0-9a-f]{40}:[A-Za-z0-9._/-]+$'; then
+              echo "::warning::skipping an updated token that is not a pull number, two shas and a branch"
               continue
             fi
             n=${pair%%:*}
-            sha=${pair#*:}
-            gh workflow run ci.yml --repo "$REPO" --ref "$sha"
-            gh workflow run security.yml --repo "$REPO" --ref "$sha"
-            gh workflow run red-test.yml --repo "$REPO" --ref "$sha" -f "pr=$n"
+            pair=${pair#*:}
+            sha=${pair%%:*}
+            pair=${pair#*:}
+            base=${pair%%:*}
+            branch=${pair#*:}
+            case "$branch" in
+              -*|/*|*..*)
+                echo "::warning::skipping an updated token whose branch is not a dispatch ref"
+                continue
+                ;;
+            esac
+            gh workflow run ci.yml --repo "$REPO" --ref "$branch"
+            gh workflow run security.yml --repo "$REPO" --ref "$branch" -f "base=$base" -f "head=$sha"
+            gh workflow run red-test.yml --repo "$REPO" --ref "$branch" -f "pr=$n"
           done
 
   daily:

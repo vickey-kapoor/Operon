@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import subprocess
+import textwrap
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -27,8 +28,53 @@ _BEFORE_428 = "ccd22ba87e7399dd1bf3141a49b98be739f30603"
 _APPROVAL_BUILDERS = frozenset({"_remember_pending_approval", "cancel_ask"})
 
 
-def _blob(rev: str, path: str) -> str:
-    return subprocess.check_output(["git", "show", f"{rev}:{path}"], cwd=_REPO, text=True)
+# Copied from 329e84f src/operon/agent/loop.py. The takeover kept the question's reason.
+_TAKEOVER_BEFORE_421 = """\
+        if not getattr(record, "in_takeover", False):
+            record.in_takeover = True
+            record.takeover_count = getattr(record, "takeover_count", 0) + 1
+            # A restart during a takeover must not turn a plain resume into an approval: keep
+            # only the start page and reason (hand back then tells the model it was not
+            # opened); the gate, dialog and audit request go.
+            if record.pending_approval is not None:
+                record.pending_approval = PendingApproval(
+                    start_url=record.pending_approval.start_url, reason=record.pending_approval.reason
+                )
+            await self.run_store.save_state(record)
+"""
+# Copied from ccd22ba src/operon/api/frontdoor.py. Decline queued the note, then resumed.
+_DECLINE_BEFORE_428 = """\
+    run_control.set_override_hint(run_id, text)
+    await _resume(loop, record, approve=False)
+"""
+
+
+def _has_commit(rev: str) -> bool:
+    """False on a depth-1 CI checkout, which does not contain older commits."""
+    completed = subprocess.run(
+        ["git", "cat-file", "-e", f"{rev}^{{commit}}"],
+        cwd=_REPO,
+        capture_output=True,
+    )
+    return completed.returncode == 0
+
+
+def _historical(rev: str, path: str, snippet: str, module: str) -> str:
+    """``module`` is the old lines, wrapped so they parse without the rest of the file.
+
+    A depth-1 checkout scans ``module``. A full clone scans the blob and requires ``snippet``
+    to still be that blob's text.
+    """
+    if not _has_commit(rev):
+        return module
+    blob = subprocess.check_output(["git", "show", f"{rev}:{path}"], cwd=_REPO, text=True)
+    assert snippet in blob, f"{rev}:{path} no longer contains the checked-in lines"
+    return blob
+
+
+def _wrapped(name: str, snippet: str) -> str:
+    body = textwrap.indent(textwrap.dedent(snippet), "    ")
+    return f"async def {name}(self, run_id):\n{body}"
 
 
 def _called(node: ast.AST) -> str | None:
@@ -159,13 +205,17 @@ def test_taking_over_cancels_the_ask() -> None:
 
 
 def test_the_scan_flags_the_takeover_that_kept_the_question() -> None:
-    source = _blob(_BEFORE_421, "src/operon/agent/loop.py")
+    module = _wrapped("take_over", _TAKEOVER_BEFORE_421)
+    source = _historical(_BEFORE_421, "src/operon/agent/loop.py", _TAKEOVER_BEFORE_421, module)
     found = waiting_moment_violations(source, "src/operon/agent/loop.py")
+    found += waiting_moment_violations(module, "src/operon/agent/loop.py")
     assert any("cancel_ask" in line and "in_takeover" in line for line in found)
     assert any("PendingApproval" in line and "take_over" in line for line in found)
 
 
 def test_the_scan_flags_the_decline_that_left_its_note() -> None:
-    source = _blob(_BEFORE_428, "src/operon/api/frontdoor.py")
+    module = _wrapped("decline", _DECLINE_BEFORE_428)
+    source = _historical(_BEFORE_428, "src/operon/api/frontdoor.py", _DECLINE_BEFORE_428, module)
     found = waiting_moment_violations(source, "src/operon/api/frontdoor.py")
+    found += waiting_moment_violations(module, "src/operon/api/frontdoor.py")
     assert any("set_override_hint" in line for line in found)

@@ -249,11 +249,11 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - Browser lock, print-screen and xdotool side-key names were missing from the Playwright table, so Num Lock, Print and Super_L failed inside Playwright with "Unknown key", and f0/F013 missed the F13 check and failed there too -> map those names in the browser table and in Claude's key translation (Playwright spelling, so "caps lock" is CapsLock), and refuse every f+digits outside F1–F12 with the browser's own message before press (KAN-329) [guarded: `tests/executor/test_browser_lock_print_keys.py`, `tests/agent/backends/test_claude_lock_print_keys.py`].
 - Claude's shared key table mapped Menu and apps to Playwright's ContextMenu, which desktop and OSWorld then refused as an unknown key -> fold ContextMenu back to apps in the shared key aliases, the same way Control folds to ctrl (KAN-329) [guarded: `tests/executor/test_context_menu_key.py`].
 
-## Dev workflow (Claude plans, Haiku scans, Codex codes, Opus verifies)
+## Dev workflow (Claude plans, Haiku scans, Sonnet codes, Opus verifies)
 
 For any code change, small ones too, follow the `pipeline` skill (`.claude/skills/pipeline/SKILL.md`, `/pipeline <task>`):
-Claude (Opus) plans, Haiku scanners find, Codex writes the code (driven by Claude, in isolated worktrees; Vickey, 2026-12-06), a fresh Opus verifier checks.
-(The Sonnet `coder` subagent is a fallback for when Codex is unavailable; see the skill.)
+Claude (Opus) plans, Haiku scanners find, Sonnet `coder` subagents write the code (in isolated worktrees), a fresh Opus verifier checks.
+(Codex coded from 2026-12-06 to 2026-12-08; Vickey, 2026-12-08: back to the Sonnet coder. Codex still reviews every PR.)
 The main session does not edit code, except under the light pipeline: a bug fix that changes one file (plus its test)
 may skip the scanners and coders, and the main session writes it (a Lessons line for it here does not count as a
 second file); the red test, the fresh verifier, the real $0 check and, for a risky PR, the Fable review still run

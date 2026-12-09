@@ -77,12 +77,23 @@ def hotkey_keys(key: str, normalize: Callable[[str], str] = normalize_key) -> li
         compact = normalize(part.replace(" ", "").strip())
         return compact if compact in KNOWN_KEYS and name not in KNOWN_KEYS else name
 
+    def split_parts(chord: str) -> list[str]:
+        parts = chord.split("+")
+        # A spaced plus between chord keys denotes the literal plus, not Space.
+        # An unspaced empty component remains invalid; use "space" explicitly
+        # for an interior space key.
+        return [
+            "+" if 0 < i < len(parts) - 1 and part and not part.strip(" ")
+            else normalize_part(part)
+            for i, part in enumerate(parts)
+        ]
+
     trimmed = key.rstrip()
     if trimmed.strip() == "+":
         return ["+"]
     if trimmed.endswith("+") and trimmed[:-1].rstrip().endswith("+"):
-        return [normalize_part(part) for part in trimmed[:-1].rstrip()[:-1].split("+")] + ["+"]
-    return [normalize_part(part) for part in key.split("+")]
+        return split_parts(trimmed[:-1].rstrip()[:-1]) + ["+"]
+    return split_parts(key)
 
 
 # Shortcuts the model may never press (KAN-315): alt+F4 closes the focused app (VS Code, the

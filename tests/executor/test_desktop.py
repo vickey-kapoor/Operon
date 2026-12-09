@@ -1645,6 +1645,8 @@ async def test_a_drag_hover_or_scroll_refuses_a_non_modifier_and_names_the_actio
 
 @pytest.mark.parametrize(("key", "expected"), [
     ("ctrl+minus", ("ctrl", "-")), ("ctrl++", ("ctrl", "+")),
+    ("ctrl+ +", ("ctrl", "+")), ("ctrl+ +s", ("ctrl", "+", "s")),
+    ("ctrl+  + s", ("ctrl", "+", "s")),
     ("ctrl+plus", ("ctrl", "+")), ("+", ("+",)),
     (" ", ("space",)), ("ctrl+ ", ("ctrl", "space")), ("ctrl+\t", ("ctrl", "tab")),
     ("ctrl+page down", ("ctrl", "pagedown")),

@@ -1983,6 +1983,8 @@ def test_kan_324_translated_key(name, expected):
 
 @pytest.mark.parametrize(("name", "expected"), [
     ("ctrl+minus", ("ctrl", "-")), ("ctrl++", ("ctrl", "+")),
+    ("ctrl+ +", ("ctrl", "+")), ("ctrl+ +s", ("ctrl", "+", "s")),
+    ("ctrl+  + s", ("ctrl", "+", "s")),
     ("ctrl+plus", ("ctrl", "+")), ("+", ("+",)), (" ctrl + + ", ("ctrl", "+")),
     (" ", ("space",)), ("ctrl+ ", ("ctrl", "space")), ("ctrl+\t", ("ctrl", "tab")),
     ("ctrl+page down", ("ctrl", "pagedown")),

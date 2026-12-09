@@ -242,6 +242,7 @@ def test_a_bad_scroll_amount_is_invalid_not_a_crash(amount) -> None:
 @pytest.mark.parametrize(("raw", "kind", "expected"), [
     ("ctrl++", "hotkey", "Control++"),
     ("ctrl+ +", "hotkey", "Control++"),
+    ("ctrl+ +s", "hotkey", "Control+plus+s"),
     ("+", "press_key", "+"),
     ("ctrl+shift++", "hotkey", "Control+Shift++"),
     ("ctrl+minus", "hotkey", "Control+minus"),

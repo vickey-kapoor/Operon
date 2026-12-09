@@ -185,7 +185,11 @@ def to_payload(actions: list[NeutralAction], mapper: CoordinateMapper) -> dict[s
             if isinstance(keys, list):
                 keys = "+".join(str(k) for k in keys)
             if isinstance(keys, str):
-                keys = "+".join(_KEY_ALIASES.get(part.strip().lower(), part.strip()) for part in keys.split("+"))
+                # Keep whitespace-only parts intact for the shared chord parser.
+                keys = "+".join(
+                    _KEY_ALIASES.get(part.strip().lower(), part.strip()) if part.strip() else part
+                    for part in keys.split("+")
+                )
             if not isinstance(keys, str) or not keys.strip():
                 raise InvalidAction("key needs keys, such as 'Enter' or 'ctrl+a'")
             try:

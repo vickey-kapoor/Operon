@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import playwright
 import pytest
 
 from operon.browser.keys import normalize_key
@@ -30,11 +32,40 @@ from operon.models.policy import ActionType, AgentAction
         ("Control+Shift++", "Control+Shift++"),
         ("Control+minus", "Control+Minus"),
         ("Control+plus", "Control++"),
+        ("Control+plus+s", "Control+++s"),
         ("plus", "+"),
     ],
 )
 def test_normalize_key_spells_keys_the_way_playwright_accepts(raw: str, expected: str) -> None:
     assert normalize_key(raw) == expected
+
+
+@pytest.mark.parametrize(("alias", "expected"), [
+    ("equal", "Equal"), ("equals", "Equal"), ("period", "Period"),
+    ("comma", "Comma"), ("slash", "Slash"), ("semicolon", "Semicolon"),
+    ("apostrophe", "Quote"), ("bracketleft", "BracketLeft"),
+    ("bracketright", "BracketRight"), ("backslash", "Backslash"), ("grave", "Backquote"),
+    ("asterisk", "*"), ("underscore", "_"), ("colon", ":"), ("quotedbl", '"'),
+    ("exclam", "!"), ("at", "@"), ("numbersign", "#"), ("dollar", "$"),
+    ("percent", "%"), ("asciicircum", "^"), ("ampersand", "&"),
+    ("parenleft", "("), ("parenright", ")"), ("braceleft", "{"), ("braceright", "}"),
+    ("bar", "|"), ("less", "<"), ("greater", ">"), ("question", "?"), ("asciitilde", "~"),
+])
+def test_punctuation_alias_is_a_playwright_key(alias: str, expected: str) -> None:
+    assert normalize_key(alias) == expected
+    assert normalize_key(f"ctrl+{alias}") == f"Control+{expected}"
+
+    # Verify against the bundled driver's keyboard layout when available.
+    lib = Path(playwright.__file__).parent / "driver" / "package" / "lib"
+    for path in (lib / "coreBundle.js", lib / "server" / "usKeyboardLayout.js"):
+        if path.is_file():
+            source = path.read_text(encoding="utf-8")
+            layout = re.search(r"USKeyboardLayout = \{(.*?)\n\s*\};", source, re.S)
+            if layout:
+                codes = re.findall(r'^\s*"([^"]+)": \{', layout[1], re.M)
+                shifted = re.findall(r'"shiftKey": (["\'])(.*?)\1', layout[1])
+                assert expected in codes or expected in {value for _, value in shifted}
+                break
 
 
 def _executor(tmp_path: Path, page) -> NativeBrowserExecutor:

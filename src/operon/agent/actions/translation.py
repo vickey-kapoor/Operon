@@ -342,7 +342,10 @@ def _claude_key(text: str) -> dict[str, Any]:
         return {"action_type": "hotkey", "key": lowered}
     return {
         "action_type": "hotkey",
-        "key": "+".join(_CLAUDE_KEY_NAMES.get(part.lower(), part) for part in parts),
+        "key": "+".join(
+            "plus" if part == "+" and i < len(parts) - 1 else _CLAUDE_KEY_NAMES.get(part.lower(), part)
+            for i, part in enumerate(parts)
+        ),
     }
 
 

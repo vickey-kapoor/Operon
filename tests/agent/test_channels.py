@@ -109,3 +109,12 @@ def test_nested_batch_counts_its_leaves_not_the_inner_batch():
     outer = AgentAction(action_type=ActionType.BATCH, actions=[inner, _tool("read_controls")])
     ran = [ToolOutput(tool=t, ok=True, output="x") for t in ("read_file", "write_file", "read_controls")]
     assert count_channels(_executed(outer, tool_outputs=ran)) == {CODE: 2, STRUCTURE: 1}
+
+
+def test_an_action_the_fresh_look_skipped_is_not_counted():
+    from operon.models.common import FailureCategory
+
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[_wait(), _wait()])
+    for action in (_wait(), batch):
+        skipped = _executed(action, failure_category=FailureCategory.STALE_TARGET_BEFORE_ACTION)
+        assert count_channels(skipped) == {}

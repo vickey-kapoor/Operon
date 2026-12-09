@@ -12,6 +12,7 @@ Nothing here does I/O; the loop adds the counts to the step log and the run's st
 
 from __future__ import annotations
 
+from operon.models.common import FailureCategory
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
 
@@ -55,6 +56,8 @@ def count_channels(executed: ExecutedAction) -> dict[str, int]:
     call that ran: the executors set ``batch_failed_index`` for a child that failed and for one
     that was blocked before running, and only the tool outputs tell them apart.
     """
+    if executed.failure_category is FailureCategory.STALE_TARGET_BEFORE_ACTION:
+        return {}  # the fresh look skipped the action before it ran: nothing was done
     action = executed.action
     if action.action_type is not ActionType.BATCH:
         return {classify_action(action): 1}

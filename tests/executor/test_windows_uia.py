@@ -182,19 +182,19 @@ def test_desktop_structure_backend_off_and_on(monkeypatch: pytest.MonkeyPatch) -
         assert backend_of(ex) is backend and ex.structure_backend is backend
 
 
-def test_end_to_end_ids_click_and_window_change() -> None:
-    """The tool layer's flow: read with ids, act by id, refuse when the window fingerprint moved."""
+async def test_real_tool_runner_reads_ids_acts_and_refuses_after_window_change() -> None:
+    """KAN-270's StructureRunner over the Windows backend: ids, act by id, re-lookup refusal."""
+    from operon.agent.structure.runner import StructureRunner
+
     drv = FakeUiaDriver(_nodes())
-    backend = WindowsUiaBackend(drv)
-
-    async def flow() -> None:
-        snap = await backend.read()
-        ids = {f"a{i + 1}": c for i, c in enumerate(snap.controls)}
-        assert ids["a1"].name == "OK"
-        assert (await backend.act(ids["a1"], "click", None)).ok
-        assert drv.calls == [("invoke", "OK", None)]
-        drv.window = (43, "Other", "calc.exe")
-        fresh = await backend.read()
-        assert fresh.window != snap.window  # caller refuses stale ids
-
-    asyncio.run(flow())
+    runner = StructureRunner(lambda: WindowsUiaBackend(drv))
+    read = await runner.run("read_controls", {}, "run1")
+    assert read.ok and 'a1 button "OK"' in read.output
+    assert "hunter2" not in read.output
+    done = await runner.run("act_on_controls", {"actions": [{"id": "a1", "op": "click"}]}, "run1")
+    assert done.ok
+    assert drv.calls == [("invoke", "OK", None)]
+    drv.window = (43, "Other", "calc.exe")
+    stale = await runner.run("act_on_controls", {"actions": [{"id": "a1", "op": "click"}]}, "run1")
+    assert not stale.ok
+    assert drv.calls == [("invoke", "OK", None)]  # nothing was sent to the changed window

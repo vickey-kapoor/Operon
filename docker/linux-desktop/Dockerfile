@@ -14,6 +14,7 @@ RUN apt-get update \
       chromium firefox-esr \
       xclip fonts-dejavu-core libatomic1 procps \
       libtk8.6 \
+      python3-gi gir1.2-atspi-2.0 at-spi2-core \
  && rm -rf /var/lib/apt/lists/*
 
 # Operon and its dependencies. At run time the provider mounts the host's current

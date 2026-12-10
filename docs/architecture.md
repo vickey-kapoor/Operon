@@ -23,11 +23,14 @@ FastAPI app
 Browser and desktop runs share `operon.agent.loop.AgentLoop`. The API builds one loop for browser runs and one for desktop runs on first use, and keeps both on the process runtime (`operon.core.runtime.OperonRuntime`, KAN-156). The runtime also holds a `RunContext` per run for state that belongs to that run: its pending override hint, its auto-run task, and its start and finish times. See [Runtime and State](#runtime-and-state).
 
 The perception and policy path never reads the DOM, CSS selectors, XPath or the accessibility
-tree; targets are pixel coordinates. `tests/test_invariants.py` enforces this statically by
+tree; targets are pixel coordinates. Operon is moving to a hybrid design (KAN-269, [RFC 0004](rfcs/0004-hybrid-structure-tools.md)):
+the model picks between code, screen structure and pixels, pixels are the fallback, and structure arrives only as
+model-called tools behind an env flag that starts off, with every action going through the same safety gates.
+The perception/policy rule above stays true for everything outside those tools. `tests/test_invariants.py` enforces this statically by
 scanning `agent/perception`, `agent/policy` and `agent/backends` for identifiers such as
 `locator`, `query_selector`, `get_by_role` and `accessibility`. Structured machine state is read
-only by graders after a run (`evals/desktop_state.py`, `evals/hybrid_state.py`), never by the
-agent. The reason is portability: the same loop works on any app that draws pixels, and bad
+only by graders after a run (`evals/desktop_state.py`, `evals/hybrid_state.py`), and by the agent only through
+the structure tools (never perception or policy) once they exist and are switched on (RFC 0004). The reason pixels stay the default is portability: the same loop works on any app that draws pixels, and bad
 targeting is fixed by improving perception rather than by reaching into app internals.
 
 ## Package Layout
@@ -408,7 +411,7 @@ Defaults that are **on**: `OPERON_TRUST_GATE`, `OPERON_TOOLS=on` (no `run_shell`
 
 ## Invariants
 
-- Policy and perception must remain vision-first.
+- Policy and perception stay vision-first, and structure never enters them whether the flag is on or off; the model picks between code, structure and pixels, pixels are the fallback, and every channel passes the same gates (RFC 0004).
 - The thin harness never replaces, retries or resets the model's action (KAN-183).
 - TYPE remains atomic at the executor level.
 - Desktop clicks (`DesktopExecutor`, `LinuxDesktopExecutor`) use visual servo checks before input injection; the browser executor has none, and OSWorld runs its own fixed-threshold check (`environments/osworld.py`).

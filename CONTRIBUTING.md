@@ -47,9 +47,11 @@ point and data on where time goes is welcome.
 
 ## Things worth knowing
 
-- **Vision-only is the constraint, not an implementation detail.** Proposals that
-  reach for the DOM, accessibility tree, or app-specific APIs to make targeting
-  easier defeat the point. Improving *perception* is the intended path.
+- **Pixels are the default and the fallback; structure is a tool the model chooses.** Operon is
+  becoming hybrid (code, screen structure, pixels; RFC 0004). Reading the DOM or accessibility tree
+  is welcome only as an off-by-default, model-called structure tool that passes the same safety gates
+  as a click. Reaching for it inside perception or policy to make targeting easier still defeats the point;
+  improving *perception* is the fix for bad pixel targeting.
 - **One harness, no rules around the model.** The Full harness was removed (KAN-183). The thin
   harness never replaces, retries or resets the model's action: fix failures through what the
   model sees or the executor.

@@ -1106,6 +1106,20 @@ class NativeBrowserExecutor(Executor):
             return None
         return session.page.url
 
+    @property
+    def structure_backend(self) -> Any:
+        """The DOM-reading structure backend (KAN-271), only when ``OPERON_STRUCTURE`` is on."""
+        from operon.agent.structure import structure_enabled
+
+        if not structure_enabled():
+            return None
+        backend = getattr(self, "_structure_backend", None)
+        if backend is None:
+            from operon.executor.browser_structure import BrowserStructureBackend
+
+            backend = self._structure_backend = BrowserStructureBackend(self)
+        return backend
+
     async def settle_now(self, fallback_delay: float, *, min_s: float | None = None) -> None:
         """Wait for the page to settle (OPERON_SETTLE_DETECT), else sleep ``fallback_delay``."""
         await self._change_notes.settle(self._grab_signature, fallback_delay, min_s=min_s)

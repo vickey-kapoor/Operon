@@ -198,6 +198,13 @@ def _control_summary(control: AgentAction) -> str:
     return summary + (f' [typed text matches "{phrase}"]' if phrase else "")
 
 
+def _acts_on_controls(action: AgentAction) -> bool:
+    """Whether the action is, or holds, an ``act_on_controls`` call (it runs several controls in one call)."""
+    if action.action_type is ActionType.TOOL and action.tool == ACT_ON_CONTROLS:
+        return True
+    return any(_acts_on_controls(child) for child in (action.actions or []))
+
+
 def _approval_text(leaf: AgentAction, leaves: list[AgentAction], matched: dict[int, str] | None = None) -> str:
     """What a person approves for ``leaf``: a plain description, but any ``act_on_controls`` call also
     names each control it acts on (the controls follow their call in ``leaves``). Showing a control
@@ -292,6 +299,7 @@ class _DialogPause(NamedTuple):
     held: bool  # the backend holds the calls that raised it
     child_index: int | None  # top-level batch child that raised it
     action_count: int  # actions in the turn (1 for a single action)
+    partial: bool = False  # an act_on_controls call: its earlier controls may have run, so it is never replayed
 
 
 class AgentLoop:
@@ -1011,11 +1019,20 @@ class AgentLoop:
         calls it holds from the one that raised the dialog on (the same path a gate approval
         takes); without held calls the model is told to repeat the action. No: the held
         calls are dropped and the model is told the person declined."""
-        kind, message, held, child_index, action_count = pause
+        kind, message, held, child_index, action_count, partial = pause
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)
         if approved:
             self._approve_dialog(run_id, (kind, message))
-            if held and child_index is not None:
+            if held and partial:
+                # The controls before the one that raised the dialog already ran, and the loop cannot
+                # tell which one it was: replaying the whole call could repeat them. The model re-decides.
+                held = False
+                self._discard_held_actions(
+                    run_id,
+                    "Not executed again: the call acts on several controls and some of them may already have run, "
+                    "so the model reads the controls again and repeats only what is still needed.",
+                )
+            elif held and child_index is not None:
                 # Calls before the dialog-raising one already ran: replay from it on.
                 if not self._drop_ran_held_calls(run_id, child_index, action_count):
                     held = False
@@ -1992,7 +2009,12 @@ class AgentLoop:
         )
         children = ctx.decision.action.actions if ctx.decision.action.action_type is ActionType.BATCH else None
         self._dialog_pauses[ctx.run_id] = _DialogPause(
-            kind, message, self._has_held_actions(ctx.run_id), child_index, len(children) if children else 1
+            kind,
+            message,
+            self._has_held_actions(ctx.run_id),
+            child_index,
+            len(children) if children else 1,
+            _acts_on_controls(ctx.decision.action),
         )
         pause = ctx.decision.model_copy(
             update={"action": AgentAction(action_type=ActionType.WAIT_FOR_USER, text=gate_text)}

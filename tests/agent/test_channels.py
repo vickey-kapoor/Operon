@@ -75,7 +75,7 @@ def test_a_failed_inner_batch_does_not_count_tools_that_never_ran():
 def test_structure_problem_kinds():
     outputs = [
         ToolOutput(tool="act_on_controls", ok=False, output="Refused: not allowed"),
-        ToolOutput(tool="read_controls", ok=False, output="the app exposed no tree"),
+        ToolOutput(tool="read_controls", ok=False, output="read_controls failed: boom"),
         ToolOutput(tool="read_controls", ok=False, output="NO_TREE"),
         ToolOutput(tool="read_controls", ok=False, output="boom"),
         ToolOutput(tool="read_controls", ok=True, output="refused? fine"),
@@ -85,7 +85,7 @@ def test_structure_problem_kinds():
         ToolOutput(tool="act_on_controls", ok=False, output="a3 is no longer on the screen; nothing was sent."),
     ]
     got = structure_problems(_executed(_tool("act_on_controls"), tool_outputs=outputs))
-    assert got == {"refused": 3, "no_tree": 3, "failed": 1}
+    assert got == {"refused": 3, "no_tree": 1, "failed": 3}
     assert structure_problems(_executed(_wait())) == {}
 
 
@@ -127,3 +127,9 @@ def test_a_batch_that_stopped_after_a_child_ran_counts_that_child():
     assert count_channels(stopped) == {OTHER: 1}
     failed = ExecutedAction(action=batch, success=False, detail="blocked", batch_failed_index=1)
     assert count_channels(failed) == {OTHER: 1}
+
+
+def test_a_populated_control_list_is_not_an_empty_screen():
+    listing = 'a1 textbox "no_tree" value "no controls found here"'
+    out = ToolOutput(tool="read_controls", ok=True, output=listing)
+    assert structure_problems(_executed(_tool("read_controls"), tool_outputs=[out])) == {}

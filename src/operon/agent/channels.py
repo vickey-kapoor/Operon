@@ -81,6 +81,8 @@ def count_channels(executed: ExecutedAction) -> dict[str, int]:
     return counts
 
 
+# How the structure runner (KAN-270) starts its answer for a screen with no controls.
+_EMPTY_SCREEN = "no controls found"
 # Words in the structure runner's answers (KAN-270) for a call it did not run or could not finish.
 _REFUSED_MARKS = ("refused", "nothing was", "changed since", "no longer", "not available", "needs '")
 
@@ -94,7 +96,9 @@ def structure_problems(executed: ExecutedAction) -> dict[str, int]:
         if out.tool not in STRUCTURE_TOOLS:
             continue
         text = out.output.strip().lower()
-        empty = "no controls" in text or "no tree" in text or "no_tree" in text
+        # The runner's own empty-screen answer, matched at its start: a populated list can
+        # hold control names with any words in them.
+        empty = text.startswith(_EMPTY_SCREEN)
         if out.ok and not empty:
             continue
         if empty:

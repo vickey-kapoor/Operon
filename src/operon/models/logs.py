@@ -80,6 +80,10 @@ class StepLog(StrictModel):
     finished_at: datetime | None = None
     step_latency_ms: float | None = Field(default=None, ge=0)
     model_latency_ms: float | None = Field(default=None, ge=0)
+    # KAN-274: how this step acted (code / structure / pixels / other) and which structure
+    # calls were refused or found no tree. Absent in older run.jsonl files.
+    action_channels: dict[str, int] = Field(default_factory=dict)
+    structure_problems: dict[str, int] = Field(default_factory=dict)
 
 
 class PreStepFailureLog(StrictModel):

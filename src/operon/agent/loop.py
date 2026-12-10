@@ -18,6 +18,7 @@ from operon.agent.actions.grounding import element_center
 from operon.agent.actions.selector import DeterministicTargetSelector
 from operon.agent.artifacts.step_artifacts import StepArtifactsManager
 from operon.agent.backends.base import ModelBlockedError
+from operon.agent.channels import OTHER, add_counts, count_channels, structure_problems
 from operon.agent.done_check import (
     DONE_CHECK_DEADLINE_S,
     DONE_CHECK_USAGE_FILE,
@@ -2127,6 +2128,11 @@ class AgentLoop:
 
         failure = self._build_failure_record(state, decision, executed_action, verification, recovery)
 
+        channels = count_channels(executed_action)
+        problems = structure_problems(executed_action)
+        add_counts(state.action_channels, channels)
+        add_counts(state.structure_problems, problems)
+
         step_log = StepLog(
             run_id=ctx.run_id,
             step_id=f"step_{ctx.step_index}",
@@ -2146,6 +2152,8 @@ class AgentLoop:
             failure=failure,
             decision_source=self._decision_source(decision, policy_debug, perception_debug),
             visual_variance=executed_action.visual_variance,
+            action_channels=channels,
+            structure_problems=problems,
             **ctx.timing_fields(),
         )
         append_step_log(self._run_log_path(ctx.run_id), step_log)
@@ -2843,6 +2851,10 @@ class AgentLoop:
                 recoverable=True,
                 stop_reason=StopReason.WAITING_FOR_USER,
             )
+            # A hand-over step counts once as "other" (a gate turns a held action into one); the
+            # held action itself did not run, so it is not counted as pixels.
+            handover = {OTHER: 1} if decision.action.action_type is ActionType.WAIT_FOR_USER else {}
+            add_counts(state.action_channels, handover)
             append_step_log(
                 self._run_log_path(record.run_id),
                 StepLog(
@@ -2860,6 +2872,7 @@ class AgentLoop:
                     verification_result=verification,
                     recovery_decision=recovery,
                     decision_source=self._decision_source(decision, policy_debug, perception_debug),
+                    action_channels=handover,
                     **(step_ctx.timing_fields() if step_ctx is not None else {}),
                 ),
             )

@@ -275,6 +275,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - Clearing head_sha for every current paid workflow name would drop the commit on a standalone grounding or OSWorld import -> only `Run Operon on test tasks (paid)` clears it [guarded: `tests/ci/test_pr_gate.py::test_dashboard_import_names_current_paid_workflows`].
 - A pause after update-branch dropped the dispatch, a workflow_dispatch run never started the sweep, and the red-test checkout followed the movable pull ref -> record the dispatch before the pause exit, let a workflow_dispatch whose head branch is not main start the sweep, and check out GITHUB_SHA on a pull_request red test [guarded: `tests/ci/test_pr_gate.py::test_sweep_records_a_new_head_sha_before_the_behind_note`, `tests/ci/test_pr_gate.py::test_sweep_if_allows_only_pr_ci_and_trusted_pass_markers`, `tests/ci/test_pr_gate.py::test_red_test_workflow_dispatch_keeps_the_job_unconditional`].
 - Python's URL parser reads `https://evil.com\@good.com/` as good.com while Chrome opens evil.com -> the allowlist, the password filler and http_get share one WHATWG host parser, and a site that cannot be read clearly is refused (KAN-209).
+- A crashed desktop step left the run running with no saved cause, while the browser step marked it failed -> the desktop step route marks that crash failed and records why, including a validation error mid-step (KAN-189) [guarded: `tests/api/test_desktop_routes.py::test_a_crashing_desktop_step_marks_the_run_failed_and_saves_why`].
 
 ## Dev workflow (Claude plans, Haiku scans, Sonnet codes)
 

@@ -51,8 +51,13 @@ render per task): 905 for 25 tasks, 205 for 5, 65 for 1. The `start-vm` job comp
 
 Scoring: OSWorld's `DesktopEnv.evaluate()` decides pass or fail, never Operon's own done-check.
 Runs use the thin harness with `OPERON_AUTO_CONFIRM=on` (Operon answers the model's own
-"require confirmation" pause, because nobody can click Resume), `OPERON_TOOLS=off` and the
+"require confirmation" pause, because nobody can click Resume), `OPERON_TOOLS=off`, `OPERON_STRUCTURE=off` and the
 OSWorld app catalog. Report scores as run with those.
+
+Hybrid switch (KAN-276): `--hybrid on` (workflow input `hybrid`, batch word `hybrid`) is off by default. It sets
+`OPERON_TOOLS=all` and `OPERON_STRUCTURE=on`, so the model can also read screen structure and use file and shell tools
+on the task VM. It needs KAN-273 merged: without the OSWorld tool runner the shell would run on the runner machine, so
+the runner checks for it first and stops before any task. A hybrid run is its own cell and label (`· hybrid`).
 
 ## One-time setup
 

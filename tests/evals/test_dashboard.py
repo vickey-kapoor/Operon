@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
@@ -242,6 +243,17 @@ def test_osworld_done_check_runs_are_their_own_cell() -> None:
     checked = to_rows(prepare(_full_osworld_report(done_check=True), {}))[0]
     assert plain["harness_profile"] == "thin" and checked["harness_profile"] == "thin-donecheck"
     assert plain["key"] != checked["key"]
+
+
+def test_osworld_hybrid_runs_are_their_own_cell() -> None:
+    """KAN-276: a hybrid run must not be compared with, or replace, a vision-only run."""
+    plain = to_rows(prepare(_full_osworld_report(), {}))[0]
+    hybrid = to_rows(prepare(_full_osworld_report(hybrid=True), {}))[0]
+    both = to_rows(prepare(_full_osworld_report(hybrid=True, done_check=True), {}))[0]
+    assert (hybrid["harness_profile"], both["harness_profile"]) == ("thin-hybrid", "thin-hybrid-donecheck")
+    assert hybrid["config"]["hybrid"] is True and plain["config"]["hybrid"] is False
+    assert len({plain["key"], hybrid["key"], both["key"]}) == 3
+    assert '"thin-hybrid"' in (Path(__file__).parents[2] / "dashboard" / "app.js").read_text(encoding="utf-8")
 
 
 def test_a_claude_osworld_run_keeps_its_model_profile() -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 
 from fastapi import APIRouter, HTTPException, status
@@ -136,9 +137,15 @@ async def cleanup(request: CleanupRequest) -> CleanupResponse:
     validate_run_id(request.run_id)
     loop = _loop_of_run(request.run_id)
     executor = loop.executor
-    if not hasattr(executor, "cleanup_run"):
+    # Prefer the async close so the response is sent after the browser is shut down.
+    # MagicMock.aclose_run is not a coroutine function, so the sync fallback stays.
+    aclose = getattr(executor, "aclose_run", None)
+    if aclose is not None and inspect.iscoroutinefunction(aclose):
+        closed = await aclose(request.run_id)
+    elif hasattr(executor, "cleanup_run"):
+        closed = executor.cleanup_run(request.run_id)
+    else:
         return CleanupResponse(run_id=request.run_id, closed_count=0, detail="Executor does not support cleanup")
-    closed = executor.cleanup_run(request.run_id)
     detail = f"Closed {closed} browser session(s)" if closed else "No browser sessions to close"
     return CleanupResponse(run_id=request.run_id, closed_count=closed, detail=detail)
 

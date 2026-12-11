@@ -3851,6 +3851,64 @@ def test_a_hunk_line_that_looks_like_a_file_header_stays_a_change() -> None:
     assert gate.api_carry_steps("o/r", reviewed, head, fetch_json=fetch_json, fetch_text=fetch_text) is None
 
 
+def test_a_filename_with_a_newline_cannot_inject_another_path() -> None:
+    """Codex on #473: an API filename ``auth\\n+++ b/other.py`` must not retarget the patch."""
+    reviewed, head = "b" * 40, "c" * 40
+    name = "auth\n+++ b/other.py"
+    quoted = (
+        'diff --git "a/auth\\n+++ b/other.py" "b/auth\\n+++ b/other.py"\n'
+        "@@ -1,5 +1,5 @@\n"
+        " def public():\n"
+        "-    flag = True\n"
+        "+    flag = False\n"
+        " def admin():\n"
+        "     flag = True\n"
+    )
+    moved = (
+        'diff --git "a/auth\\n+++ b/other.py" "b/auth\\n+++ b/other.py"\n'
+        "@@ -1,5 +1,5 @@\n"
+        " def public():\n"
+        "     flag = True\n"
+        " def admin():\n"
+        "-    flag = True\n"
+        "+    flag = False\n"
+    )
+
+    def fetch_json(endpoint: str) -> dict[str, Any] | None:
+        if endpoint.endswith(f"/commits/{head}"):
+            return {
+                "sha": head,
+                "parents": [{"sha": reviewed}, {"sha": "e" * 40}],
+                "files": [{
+                    "filename": name,
+                    "status": "modified",
+                    "patch": (
+                        "@@ -1,5 +1,6 @@\n"
+                        " def public():\n"
+                        "-    flag = False\n"
+                        "+    flag = True\n"
+                        "+++ b/other.py\n"
+                        " def admin():\n"
+                        "-    flag = True\n"
+                        "+    flag = False\n"
+                    ),
+                }],
+            }
+        if endpoint.endswith("...main"):
+            return {"status": "ahead"}
+        if "/compare/main..." in endpoint:
+            return {"files": [{"filename": name}]}
+        return None
+
+    def fetch_text(endpoint: str, accept: str) -> str | None:
+        assert accept == "application/vnd.github.diff"
+        if endpoint.endswith(reviewed):
+            return quoted
+        return moved
+
+    assert gate.api_carry_steps("o/r", reviewed, head, fetch_json=fetch_json, fetch_text=fetch_text) is None
+
+
 def _uni(path: str, hunk: str, *, index: str = "1111111..2222222", header: str = "") -> str:
     meta = header or f"index {index} 100644\n"
     return f"diff --git a/{path} b/{path}\n{meta}--- a/{path}\n+++ b/{path}\n{hunk}"

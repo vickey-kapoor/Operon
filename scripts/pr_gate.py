@@ -1718,8 +1718,38 @@ def _diff_paths(text: str) -> set[str]:
     return found
 
 
+def _quote_git_path(prefix: str, path: str) -> str:
+    """A git path token. Bytes that would break a header, including newlines, are C-quoted."""
+    raw = f"{prefix}{path}".encode("utf-8")
+    if all(byte in _UNQUOTED_PATH_BYTES for byte in raw):
+        return raw.decode("ascii")
+    out = ['"']
+    for byte in raw:
+        if byte == ord("\\") or byte == ord('"'):
+            out.append("\\" + chr(byte))
+        elif byte == ord("\n"):
+            out.append("\\n")
+        elif byte == ord("\t"):
+            out.append("\\t")
+        elif byte == ord("\r"):
+            out.append("\\r")
+        elif 0x20 <= byte < 0x7F:
+            out.append(chr(byte))
+        else:
+            out.append(f"\\{byte:03o}")
+    out.append('"')
+    return "".join(out)
+
+
+_UNQUOTED_PATH_BYTES = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/._-+@")
+
+
 def _files_patch(files: list[Any], watched: set[str]) -> str | None:
-    """Patches from a commit payload, or None when a watched file changed and its patch is missing."""
+    """Patches from a commit payload, or None when a watched file changed and its patch is missing.
+
+    The filename is git-quoted before it is placed in a header, so a newline in the name cannot
+    inject another ``diff`` or ``+++`` line.
+    """
     parts: list[str] = []
     for item in files:
         if not isinstance(item, dict):
@@ -1729,7 +1759,10 @@ def _files_patch(files: list[Any], watched: set[str]) -> str | None:
         if isinstance(patch, str):
             if not isinstance(name, str) or not name:
                 return None
-            parts.append(f"diff --git a/{name} b/{name}\n{patch}")
+            header = f"diff --git {_quote_git_path('a/', name)} {_quote_git_path('b/', name)}"
+            if _diff_git_paths(header) != (name, name):
+                return None
+            parts.append(f"{header}\n{patch}")
             continue
         status = item.get("status")
         if name in watched and status not in (None, "unchanged"):

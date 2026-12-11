@@ -302,6 +302,60 @@ class _DialogPause(NamedTuple):
     partial: bool = False  # an act_on_controls call: its earlier controls may have run, so it is never replayed
 
 
+class _CreatedRuns:
+    """Runs this process started, stored on each run's :class:`RunContext` (KAN-194)."""
+
+    def __contains__(self, run_id: object) -> bool:
+        from operon.core.runtime import current_runtime
+
+        if not isinstance(run_id, str):
+            return False
+        context = current_runtime().peek_run(run_id)
+        return context is not None and context.created_here
+
+    def add(self, run_id: str) -> None:
+        from operon.core.runtime import current_runtime
+
+        current_runtime().run(run_id).created_here = True
+
+    def discard(self, run_id: str) -> None:
+        from operon.core.runtime import current_runtime
+
+        context = current_runtime().peek_run(run_id)
+        if context is not None:
+            context.created_here = False
+
+
+class _TrustApproved:
+    """Whether a person approved the trust gate, on the run's context (KAN-194)."""
+
+    def __contains__(self, run_id: object) -> bool:
+        return bool(self.get(run_id, False)) if isinstance(run_id, str) else False
+
+    def __setitem__(self, run_id: str, value: bool) -> None:
+        from operon.core.runtime import current_runtime
+
+        current_runtime().run(run_id).trust_approved = bool(value)
+
+    def get(self, run_id: str, default: bool | None = None) -> bool | None:
+        from operon.core.runtime import current_runtime
+
+        context = current_runtime().peek_run(run_id)
+        if context is None:
+            return default
+        return context.trust_approved
+
+    def pop(self, run_id: str, default: bool | None = None) -> bool | None:
+        from operon.core.runtime import current_runtime
+
+        context = current_runtime().peek_run(run_id)
+        if context is None:
+            return default
+        value = context.trust_approved
+        context.trust_approved = False
+        return value
+
+
 class AgentLoop:
     """Coordinates the MVP control loop and terminal benchmark boundaries."""
 
@@ -359,7 +413,8 @@ class AgentLoop:
         self._run_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
         self._executor_lock = asyncio.Lock()
         # Whether a human approved the trust gate for the action about to run.
-        self._trust_approved: dict[str, bool] = {}
+        # The flag lives on the run's context; this is the view the loop and tests use.
+        self._trust_approved = _TrustApproved()
         # KAN-270: the act_on_controls controls (as the model's last view names them) the gate
         # stage judged for the action about to run, per run. A person's approval covers these.
         self._structure_controls_judged: dict[str, set[str]] = {}
@@ -373,7 +428,8 @@ class AgentLoop:
         # Host a person approved a secret type on, per run (None: none known; KAN-103).
         self._secret_site_approved: dict[str, str | None] = {}
         # Runs this process created: they run where they started, so resume skips the provider check.
-        self._created_runs: set[str] = set()
+        # The flag lives on the run's context; this is the view the loop and tests use.
+        self._created_runs = _CreatedRuns()
         # Runs a human paused by hand (UI Pause, POST /run/{id}/pause). A step already
         # in flight finishes its action but ends WAITING_FOR_USER instead of RUNNING.
         self._pause_requests: set[str] = set()
@@ -686,12 +742,15 @@ class AgentLoop:
             return None
         if not state.observation_history or not state.action_history:
             return None
-        # Avoid back-to-back reuse: track per-run via a small set on self.
+        # Avoid back-to-back reuse. The flag lives on the run's context, so it goes
+        # away with the run instead of sticking on the loop (KAN-194).
+        from operon.core.runtime import current_runtime
+
         run_id = state.run_id
-        prev_skipped = getattr(self, "_perception_skipped_runs", set())
-        if run_id in prev_skipped:
-            prev_skipped.discard(run_id)
-            self._perception_skipped_runs = prev_skipped
+        runtime = current_runtime()
+        context = runtime.peek_run(run_id)
+        if context is not None and context.perception_skipped:
+            context.perception_skipped = False
             return None
         last_action = state.action_history[-1].action
         if last_action.action_type is not ActionType.WAIT:
@@ -702,8 +761,7 @@ class AgentLoop:
                 return None
         prior = state.observation_history[-1]
         # Mark this run as having just skipped — next step must re-perceive.
-        prev_skipped.add(run_id)
-        self._perception_skipped_runs = prev_skipped
+        runtime.run(run_id).perception_skipped = True
         # Update the artifact path so step records reflect the current frame.
         return prior.model_copy(update={"capture_artifact_path": frame.artifact_path})
 
@@ -1392,9 +1450,6 @@ class AgentLoop:
         ctx.state = await self.run_store.update_state(ctx.run_id, ctx.perception)
         self._sync_progress_state_with_perception(ctx.state, ctx.perception)
 
-        if ctx.override_text and not ctx.override_sent:
-            # A backend without advisory hints: the policy reads it from the rule trace.
-            ctx.state.last_rule_trace = ctx.override_text
         return None
 
     async def _decide_stage(self, ctx: StepContext) -> None:
@@ -2157,8 +2212,6 @@ class AgentLoop:
         )
         append_step_log(self._run_log_path(ctx.run_id), step_log)
 
-        state.last_rule_trace = None
-
         if self.memory_store is not None:
             self.memory_store.record_step(
                 state=state,
@@ -2618,12 +2671,14 @@ class AgentLoop:
             _trace("  3 POLICY -> COORDINATE_THRASH_HITL", "3 coord failures at same point — escalating to HITL")
             thrash_x, thrash_y = decision.action.x, decision.action.y
             self._note_not_executed(record.run_id, "repeated failures at the same point")
+            # The count is per point for the whole run and never resets, so it is not a streak (KAN-194).
+            times = self._COORDINATE_THRASH_THRESHOLD
             return decision.model_copy(update={
                 "action": AgentAction(
                     action_type=ActionType.WAIT_FOR_USER,
                     text=(
                         f"Coordinate thrashing detected: the target at ({thrash_x}, {thrash_y}) "
-                        "has failed 3 consecutive times. The element may have shifted, be obscured, "
+                        f"has failed {times} times this run. The element may have shifted, be obscured, "
                         "or be unreachable at these coordinates. Please manually verify the target "
                         "location and click Resume when ready."
                     ),
@@ -3213,6 +3268,11 @@ class AgentLoop:
         self._pause_requests.discard(run_id)
         self._created_runs.discard(run_id)
         self._pending_restored.discard(run_id)
+        from operon.core.runtime import current_runtime
+
+        finished = current_runtime().peek_run(run_id)
+        if finished is not None:
+            finished.perception_skipped = False
         try:
             saved = await self.run_store.get_run(run_id)
             if saved is not None and saved.pending_approval is not None:
@@ -3319,12 +3379,11 @@ class AgentLoop:
         policy_debug: ModelDebugArtifacts | None,
         perception_debug: ModelDebugArtifacts | None = None,
     ) -> str:
-        """Who chose the step's action: ``[RULE] name`` or ``[LLM] provider:model``.
+        """Who chose the step's action: ``[LLM] provider:model``.
 
         The model comes from the call's reported usage, else the backend's own label;
-        ``[LLM] unknown`` when neither says. Readers match the ``[LLM] `` prefix."""
-        if decision.rule_name:
-            return f"[RULE] {decision.rule_name}"
+        ``[LLM] unknown`` when neither says. Readers match the ``[LLM] `` prefix.
+        A leftover ``rule_name`` is not a source: the full harness that set it is gone (KAN-194)."""
         for debug in (policy_debug, perception_debug):
             usage = debug.usage if debug is not None else None
             if usage is not None:
@@ -3553,9 +3612,6 @@ class AgentLoop:
             before_artifact_path=before_artifact_path,
             screen_change_ratio=screen_change_ratio,
         )
-
-    def _mark_completed_progress(self, state, decision, executed_action, verification) -> None:
-        self._progress._mark_completed_progress(state, decision, executed_action, verification)
 
     @classmethod
     def _page_signature(cls, perception) -> str:

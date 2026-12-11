@@ -1371,24 +1371,41 @@ def _strict_diff(text: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _hunk_changes(text: str) -> set[str]:
-    """Added and removed lines that sit inside hunks, in a set."""
-    found: set[str] = set()
+def _diff_git_b_path(line: str) -> str | None:
+    """The ``b/`` path from a ``diff --git`` line, or None when the line is not one."""
+    if not line.startswith("diff --git "):
+        return None
+    parts = line[len("diff --git ") :].split(" b/", 1)
+    if len(parts) == 2 and parts[0].startswith("a/"):
+        return parts[1]
+    return None
+
+
+def _hunk_changes(text: str) -> set[tuple[str, str]]:
+    """Added and removed lines inside hunks, each paired with its file path."""
+    found: set[tuple[str, str]] = set()
+    path = ""
     in_hunk = False
     for line in _diff_lines(text):
-        if line.startswith("diff --git "):
+        got = _diff_git_b_path(line)
+        if got is not None:
+            path = got
             in_hunk = False
             continue
         if line.startswith("@@"):
             in_hunk = True
             continue
-        if in_hunk and line[:1] in "+-":
-            found.add(line)
+        if in_hunk and path and line[:1] in "+-":
+            found.add((path, line))
     return found
 
 
 def _retouches(reviewed_raw: str, parent_diff: str) -> bool:
-    """Whether ``parent_diff`` adds or removes a line the reviewed diff already changed."""
+    """Whether ``parent_diff`` adds or removes a reviewed line in that same file.
+
+    The same text in another file is main's own edit. A blank line counts only in the file
+    the review changed.
+    """
     changed = _hunk_changes(reviewed_raw)
     return bool(changed) and bool(changed & _hunk_changes(parent_diff))
 
@@ -1539,10 +1556,12 @@ def _files_patch(files: list[Any], watched: set[str]) -> str | None:
         if not isinstance(item, dict):
             return None
         patch = item.get("patch")
-        if isinstance(patch, str):
-            parts.append(patch)
-            continue
         name = item.get("filename")
+        if isinstance(patch, str):
+            if not isinstance(name, str) or not name:
+                return None
+            parts.append(f"diff --git a/{name} b/{name}\n{patch}")
+            continue
         status = item.get("status")
         if name in watched and status not in (None, "unchanged"):
             return None

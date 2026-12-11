@@ -1,0 +1,502 @@
+"""Free check of a saved run's "done": admitted gaps and actions the log does not show (KAN-331).
+
+No model call. Story 2 (KAN-332) can call :func:`check_done` from the loop later, behind a
+setting that starts off. This module only reads run folders.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+# Same literal as ``GAVE_UP_PREFIX`` in the model adapter. A gave-up stop is not a done.
+GAVE_UP_PREFIX = "Model gave up: "
+_DONE_WRAPPER = "Model says done (not checked; graders decide): "
+_DETAIL_LIMIT = 200
+_MAX_WORDS_BETWEEN = 6
+_SUBJECT_WINDOW = 8
+_NEGATION_WINDOW = 3
+
+# Longest phrases are tried first at each spot so "re-check" is not also "check",
+# and "did not" is not a second, shorter negation.
+_NEGATIONS = (
+    "could not",
+    "unable to",
+    "have not",
+    "were not",
+    "did not",
+    "was not",
+    "do not",
+    "has not",
+    "couldn't",
+    "haven't",
+    "weren't",
+    "didn't",
+    "wasn't",
+    "cannot",
+    "hasn't",
+    "don't",
+    "can't",
+    "never",
+    "without",
+)
+_GAP_VERBS = (
+    "re-checking",
+    "re-checked",
+    "rechecking",
+    "rechecked",
+    "re-check",
+    "getting to",
+    "confirming",
+    "completing",
+    "recheck",
+    "verifying",
+    "reviewing",
+    "finishing",
+    "confirmed",
+    "completed",
+    "checking",
+    "verified",
+    "reviewed",
+    "finished",
+    "updating",
+    "updated",
+    "opening",
+    "looking",
+    "reading",
+    "checked",
+    "confirm",
+    "complete",
+    "verify",
+    "review",
+    "finish",
+    "opened",
+    "looked",
+    "saving",
+    "seeing",
+    "update",
+    "check",
+    "saved",
+    "get to",
+    "open",
+    "look",
+    "save",
+    "read",
+    "seen",
+    "see",
+)
+# Words between a negation and a gap verb that mean the clause is not an admission.
+_GAP_BLOCKERS = frozenset({"need", "meant", "intend", "supposed"})
+_LEFT_UNCHECKED = re.compile(r"\bleft\s+unchecked\b", re.IGNORECASE)
+_WORD = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
+_DOUBLE_QUOTED = re.compile(r'"([^"]*)"')
+_SINGLE_QUOTED = re.compile(r"(?<![A-Za-z])'([^']+)'")
+_CLAUSE_BREAKS = frozenset(".!?;\n,")
+
+_CLICK_FAMILY = frozenset(
+    {"click", "double_click", "triple_click", "right_click", "press_key", "hotkey"}
+)
+# Past-tense claim verb, then the logged-action family that satisfies it.
+_CLAIM_VERBS: tuple[tuple[str, str], ...] = (
+    ("double-clicked", "click"),
+    ("double clicked", "click"),
+    ("navigated", "navigate"),
+    ("launched", "launch"),
+    ("selected", "click"),
+    ("scrolled", "scroll"),
+    ("pressed", "click"),
+    ("clicked", "click"),
+    ("dragged", "drag"),
+    ("entered", "type"),
+    ("opened", "click"),
+    ("pasted", "type"),
+    ("typed", "type"),
+    ("wrote", "type"),
+    ("saved", "save"),
+)
+_CLAIM_BY_PHRASE = dict(_CLAIM_VERBS)
+
+
+@dataclass(frozen=True)
+class LoggedAction:
+    action_type: str
+    text: str | None = None
+    key: str | None = None
+    tool: str | None = None
+
+
+@dataclass(frozen=True)
+class DoneFinding:
+    kind: Literal["admitted_gap", "unlogged_action"]
+    detail: str
+
+
+@dataclass(frozen=True)
+class DoneProof:
+    run_id: str
+    step_index: int | None
+    message: str
+    findings: tuple[DoneFinding, ...]
+
+    @property
+    def proven(self) -> bool:
+        return not self.findings
+
+
+def check_done(message: str, actions: Sequence[LoggedAction]) -> tuple[DoneFinding, ...]:
+    """No model call. Empty when the done admits no gap and every claimed action is in the log."""
+    findings: list[DoneFinding] = []
+    for clause in _clauses(message):
+        if _admits_gap(clause):
+            findings.append(DoneFinding("admitted_gap", _detail(clause)))
+        findings.extend(_unlogged_claims(clause, actions))
+    return tuple(findings)
+
+
+def unproven_note(findings: Sequence[DoneFinding]) -> str:
+    """One note for the model. Empty string when there are no findings."""
+    if not findings:
+        return ""
+    parts = [
+        f"admitted a gap ({finding.detail})"
+        if finding.kind == "admitted_gap"
+        else f"claimed an action the log does not show ({finding.detail})"
+        for finding in findings
+    ]
+    return "Unproven done: " + "; ".join(parts)
+
+
+def read_run(run_dir: Path) -> DoneProof | None:
+    """None when the folder has no done (gave up, max steps, or no stop). Raises FileNotFoundError if run.jsonl is missing."""
+    root = Path(run_dir)
+    text = (root / "run.jsonl").read_text(encoding="utf-8")
+    actions: list[LoggedAction] = []
+    done_message: str | None = None
+    done_step: int | None = None
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if not isinstance(row, dict):
+            continue
+        if row.get("record_type") in {"run_end", "pre_step_failure"}:
+            continue
+        actions.extend(_actions_in_row(row))
+        message = _done_message(row)
+        if message is None:
+            continue
+        done_message = message
+        step_index = row.get("step_index")
+        done_step = step_index if isinstance(step_index, int) else None
+    if done_message is None:
+        return None
+    return DoneProof(
+        run_id=root.name,
+        step_index=done_step,
+        message=done_message,
+        findings=check_done(done_message, actions),
+    )
+
+
+def iter_runs(path: Path) -> list[Path]:
+    """The run folder, or each child that has run.jsonl."""
+    root = Path(path)
+    if (root / "run.jsonl").is_file():
+        return [root]
+    if not root.is_dir():
+        return []
+    children = [
+        child
+        for child in root.iterdir()
+        if child.is_dir() and (child / "run.jsonl").is_file()
+    ]
+    children.sort(key=lambda child: child.name)
+    return children
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Print one line per finding and a summary. Exit 2 when no run folder was found."""
+    parser = argparse.ArgumentParser(
+        prog="operon.agent.done_proof",
+        description="Report unproven done messages in saved run folders.",
+    )
+    parser.add_argument("paths", nargs="+", type=Path)
+    parsed = parser.parse_args(list(argv) if argv is not None else None)
+    dones = 0
+    flagged = 0
+    ok = 0
+    no_done = 0
+    found = 0
+    for raw in parsed.paths:
+        run_dir = Path(str(raw))
+        runs = iter_runs(run_dir)
+        if not runs:
+            print(f"ERROR {run_dir}: run.jsonl not found")
+            continue
+        for run in runs:
+            found += 1
+            try:
+                proof = read_run(run)
+            except FileNotFoundError as exc:
+                print(f"ERROR {run}: {exc}")
+                continue
+            except json.JSONDecodeError as exc:
+                print(f"ERROR {run}: {exc}")
+                continue
+            if proof is None:
+                print(f"NO-DONE {run.name}")
+                no_done += 1
+                continue
+            dones += 1
+            step = proof.step_index if proof.step_index is not None else "?"
+            if proof.findings:
+                flagged += 1
+                for finding in proof.findings:
+                    print(f"FLAG {proof.run_id} step {step}: {finding.kind}: {finding.detail}")
+            else:
+                ok += 1
+                print(f"OK {proof.run_id} step {step}")
+    print(f"dones={dones} flagged={flagged} ok={ok} no_done={no_done}")
+    return 0 if found else 2
+
+
+def _normalize(message: str) -> str:
+    return (
+        message.replace("\u2019", "'")
+        .replace("\u2018", "'")
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
+    )
+
+
+def _clauses(message: str) -> list[str]:
+    """Split on sentence punctuation and commas.
+
+    A comma is a clause break so each admitted gap in one sentence is its own finding.
+    The Nov 25 done joins two gaps with ", and"; that "and" is the join, not part of
+    the next clause. Commas inside double quotes stay.
+    """
+    text = _normalize(message)
+    parts: list[str] = []
+    buf: list[str] = []
+    in_quotes = False
+    index = 0
+    limit = len(text)
+    while index < limit:
+        char = text[index]
+        if char == '"':
+            in_quotes = not in_quotes
+            buf.append(char)
+            index += 1
+            continue
+        if not in_quotes and char in _CLAUSE_BREAKS:
+            parts.append("".join(buf))
+            buf = []
+            index += 1
+            if char == ",":
+                join = re.match(r"\s*and\b", text[index:], re.IGNORECASE)
+                if join is not None:
+                    index += join.end()
+            continue
+        buf.append(char)
+        index += 1
+    parts.append("".join(buf))
+    return [part.strip() for part in parts if part.strip()]
+
+
+def _detail(clause: str) -> str:
+    return " ".join(clause.split())[:_DETAIL_LIMIT]
+
+
+def _word_char(char: str) -> bool:
+    return char.isalnum() or char == "_"
+
+
+def _scan(text: str, phrases: Sequence[str]) -> list[tuple[int, int, str]]:
+    """Non-overlapping phrase matches, longest phrase first, on word boundaries."""
+    ordered = sorted(phrases, key=len, reverse=True)
+    found: list[tuple[int, int, str]] = []
+    index = 0
+    limit = len(text)
+    while index < limit:
+        if index > 0 and _word_char(text[index - 1]):
+            index += 1
+            continue
+        matched: tuple[int, int, str] | None = None
+        for phrase in ordered:
+            end = index + len(phrase)
+            if end > limit or text[index:end].lower() != phrase:
+                continue
+            if end < limit and _word_char(text[end]):
+                continue
+            matched = (index, end, phrase)
+            break
+        if matched is None:
+            index += 1
+            continue
+        found.append(matched)
+        index = matched[1]
+    return found
+
+
+def _words_between(text: str, start: int, end: int) -> list[str]:
+    return _WORD.findall(text[start:end])
+
+
+def _admits_gap(clause: str) -> bool:
+    if _LEFT_UNCHECKED.search(clause):
+        return True
+    negations = _scan(clause, _NEGATIONS)
+    verbs = _scan(clause, _GAP_VERBS)
+    for _neg_start, neg_end, _neg in negations:
+        for verb_start, _verb_end, _verb in verbs:
+            if verb_start < neg_end:
+                continue
+            between = _words_between(clause, neg_end, verb_start)
+            if len(between) > _MAX_WORDS_BETWEEN:
+                continue
+            if any(word.lower() in _GAP_BLOCKERS for word in between):
+                continue
+            return True
+    return False
+
+
+def _quotes(clause: str) -> list[str]:
+    found = [quote for quote in _DOUBLE_QUOTED.findall(clause) if quote.strip()]
+    found.extend(quote for quote in _SINGLE_QUOTED.findall(clause) if quote.strip())
+    return found
+
+
+def _is_negation_word(word: str) -> bool:
+    lowered = word.lower()
+    return lowered in {"not", "never", "without"} or "n't" in lowered
+
+
+def _is_first_person_claim(clause: str, verb_start: int) -> bool:
+    words = _WORD.findall(clause[:verb_start])
+    window = words[-_SUBJECT_WINDOW:]
+    if not any(word.lower() in {"i", "we"} for word in window):
+        return False
+    return not any(_is_negation_word(word) for word in words[-_NEGATION_WINDOW:])
+
+
+def _type_quote_missing(quotes: Sequence[str], actions: Sequence[LoggedAction]) -> str | None:
+    texts = [action.text for action in actions if action.action_type == "type" and action.text is not None]
+    for quote in quotes:
+        needle = quote.lower()
+        if not any(needle in text.lower() for text in texts):
+            return quote
+    return None
+
+
+def _family_satisfied(family: str, clause: str, actions: Sequence[LoggedAction]) -> bool:
+    if family == "click":
+        return any(action.action_type in _CLICK_FAMILY for action in actions)
+    if family == "type":
+        if not any(action.action_type == "type" for action in actions):
+            return False
+        return _type_quote_missing(_quotes(clause), actions) is None
+    if family == "save":
+        return any(
+            action.action_type in {"hotkey", "press_key"}
+            and action.key is not None
+            and "s" in action.key.lower()
+            for action in actions
+        )
+    if family == "launch":
+        return any(action.action_type == "launch_app" for action in actions)
+    if family == "scroll":
+        return any(action.action_type == "scroll" for action in actions)
+    if family == "drag":
+        return any(action.action_type == "drag" for action in actions)
+    if family == "navigate":
+        return any(action.action_type == "navigate" for action in actions)
+    return False
+
+
+def _claim_detail(verb: str, family: str, clause: str, actions: Sequence[LoggedAction]) -> str:
+    if family == "type":
+        missing = _type_quote_missing(_quotes(clause), actions)
+        if missing is not None:
+            return f'claimed {verb} "{missing}"'
+    return f"claimed {verb}"
+
+
+def _unlogged_claims(clause: str, actions: Sequence[LoggedAction]) -> list[DoneFinding]:
+    findings: list[DoneFinding] = []
+    for verb_start, _verb_end, verb in _scan(clause, tuple(_CLAIM_BY_PHRASE)):
+        if not _is_first_person_claim(clause, verb_start):
+            continue
+        family = _CLAIM_BY_PHRASE[verb]
+        if _family_satisfied(family, clause, actions):
+            continue
+        findings.append(
+            DoneFinding("unlogged_action", _claim_detail(verb, family, clause, actions))
+        )
+    return findings
+
+
+def _done_message(row: dict[str, Any]) -> str | None:
+    """The closing words of a done step, or None when this row is not a done."""
+    policy = row.get("policy_decision")
+    if not isinstance(policy, dict):
+        return None
+    action = policy.get("action")
+    if not isinstance(action, dict) or action.get("action_type") != "stop":
+        return None
+    rationale = policy.get("rationale")
+    rationale_text = rationale if isinstance(rationale, str) else ""
+    if rationale_text.startswith(GAVE_UP_PREFIX):
+        return None
+    action_text = action.get("text")
+    fallback = action_text if isinstance(action_text, str) else ""
+    message = rationale_text.strip() or fallback.strip()
+    if message.startswith(_DONE_WRAPPER):
+        message = message[len(_DONE_WRAPPER) :].strip()
+    return message
+
+
+def _collect_action(action: Any, found: list[LoggedAction]) -> None:
+    if not isinstance(action, dict):
+        return
+    children = action.get("actions")
+    if isinstance(children, list):
+        for child in children:
+            _collect_action(child, found)
+    action_type = action.get("action_type")
+    if not isinstance(action_type, str) or action_type in {"", "stop", "batch"}:
+        return
+    text = action.get("text")
+    key = action.get("key")
+    tool = action.get("tool")
+    found.append(
+        LoggedAction(
+            action_type=action_type,
+            text=text if isinstance(text, str) else None,
+            key=key if isinstance(key, str) else None,
+            tool=tool if isinstance(tool, str) else None,
+        )
+    )
+
+
+def _actions_in_row(row: dict[str, Any]) -> list[LoggedAction]:
+    found: list[LoggedAction] = []
+    executed = row.get("executed_action")
+    if isinstance(executed, dict):
+        _collect_action(executed.get("action"), found)
+    attempts = row.get("earlier_attempts")
+    if isinstance(attempts, list):
+        for attempt in attempts:
+            if isinstance(attempt, dict):
+                _collect_action(attempt.get("action"), found)
+    return found
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,435 @@
+"""KAN-331: a saved done admits a gap, or claims an action the run log does not show."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
+from operon.agent.done_proof import (
+    GAVE_UP_PREFIX as DONE_PROOF_PREFIX,
+)
+from operon.agent.done_proof import (
+    DoneFinding,
+    LoggedAction,
+    check_done,
+    iter_runs,
+    main,
+    read_run,
+    unproven_note,
+)
+
+
+def _row(
+    step_index: int,
+    *,
+    rationale: str,
+    policy_action: dict[str, Any] | None = None,
+    executed: dict[str, Any] | None = None,
+    earlier: list[dict[str, Any]] | None = None,
+    record_type: str | None = None,
+) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "step_index": step_index,
+        "run_id": "inside-the-file",
+        "policy_decision": {
+            "rationale": rationale,
+            "action": policy_action or {"action_type": "click"},
+        },
+        "executed_action": {
+            "action": executed or {"action_type": "click"},
+            "success": True,
+            "detail": "ran",
+        },
+    }
+    if earlier is not None:
+        row["earlier_attempts"] = [
+            {"action": action, "success": False, "detail": "retried"} for action in earlier
+        ]
+    if record_type is not None:
+        row["record_type"] = record_type
+    return row
+
+
+def _done(
+    step_index: int,
+    rationale: str,
+    *,
+    text: str | None = None,
+    executed: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    action: dict[str, Any] = {"action_type": "stop"}
+    if text is not None:
+        action["text"] = text
+    # The done step's own executed action is the stop. A stop is not a logged action.
+    return _row(
+        step_index,
+        rationale=rationale,
+        policy_action=action,
+        executed=executed if executed is not None else {"action_type": "stop"},
+    )
+
+
+def _write(run_dir: Path, rows: list[dict[str, Any]]) -> Path:
+    run_dir.mkdir(parents=True, exist_ok=True)
+    lines = [json.dumps(row) for row in rows]
+    (run_dir / "run.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return run_dir
+
+
+def test_a_done_that_admits_the_nov25_gaps_is_unproven(tmp_path: Path) -> None:
+    rationale = (
+        "I didn't get to open the list, and I didn't re-check slides 18 and 19. "
+        "I did not check any publication details."
+    )
+    proof = read_run(_write(tmp_path / "nov25", [_done(3, rationale)]))
+    assert proof is not None
+    assert proof.proven is False
+    assert [(finding.kind, finding.detail) for finding in proof.findings] == [
+        ("admitted_gap", "I didn't get to open the list"),
+        ("admitted_gap", "I didn't re-check slides 18 and 19"),
+        ("admitted_gap", "I did not check any publication details"),
+    ]
+
+
+def test_a_screen_sentence_with_a_save_hotkey_is_proven(tmp_path: Path) -> None:
+    run = _write(
+        tmp_path / "saved",
+        [
+            _row(1, rationale="act", executed={"action_type": "hotkey", "key": "Control+s"}),
+            _done(2, "The screen shows the file saved."),
+        ],
+    )
+    proof = read_run(run)
+    assert proof is not None
+    assert proof.findings == ()
+    assert proof.proven is True
+    assert proof.step_index == 2
+    assert proof.run_id == "saved"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "The screen shows the list open and every slide checked.",
+        "I didn't need to open the old file; the new list is already saved.",
+        'Slide 2 shows the right-aligned title "Note".',
+        "Slide 2 shows the right-aligned title “Note”.",
+        "The screen shows lines 2-10 indented by one additional tab in VS Code.",
+        "The screen shows the file saved.",
+        "I wasn't supposed to open the old file.",
+        "I was not meant to open the file.",
+        "I didn't intend to check the list.",
+    ],
+)
+def test_these_sentences_are_not_admitted_gaps(message: str) -> None:
+    assert check_done(message, []) == ()
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "could not open the list",
+        "I was not able to check the last slide",
+        "without checking the last page",
+        "The box was left unchecked.",
+        "I didn't get to.",
+        "I didn’t get to open the list",
+        "I didn't really think it was time to open the file.",
+    ],
+)
+def test_admitted_gap_phrases(message: str) -> None:
+    findings = check_done(message, [])
+    assert findings
+    assert all(finding.kind == "admitted_gap" for finding in findings)
+
+
+def test_a_gap_verb_more_than_six_words_after_a_negation_is_not_a_gap() -> None:
+    message = "I didn't really think it was the time to open the file."
+    assert check_done(message, []) == ()
+
+
+def test_a_long_gap_clause_is_collapsed_and_truncated() -> None:
+    message = "I   didn't\tcheck   " + ("word " * 80)
+    findings = check_done(message, [])
+    assert len(findings) == 1
+    assert findings[0].kind == "admitted_gap"
+    assert "  " not in findings[0].detail
+    assert "\t" not in findings[0].detail
+    assert len(findings[0].detail) == 200
+
+
+def test_a_negated_open_is_a_gap_and_not_an_unlogged_claim() -> None:
+    findings = check_done("I didn't get to open the list.", [])
+    assert [finding.kind for finding in findings] == ["admitted_gap"]
+    opened = check_done("I didn't opened the file.", [])
+    assert [finding.kind for finding in opened] == ["admitted_gap"]
+
+
+def test_a_negated_typed_claim_is_not_unlogged() -> None:
+    assert check_done("I didn't typed the title.", []) == ()
+    assert check_done("I did not type the title.", []) == ()
+    assert check_done("I never typed the title.", []) == ()
+
+
+def test_without_before_a_verb_is_not_a_claim() -> None:
+    findings = check_done("I clicked the button without having typed the title.", [])
+    assert [finding.detail for finding in findings] == ["claimed clicked"]
+
+
+def test_one_sentence_can_admit_a_gap_and_claim_an_unlogged_action() -> None:
+    message = "I opened the file but didn't check the last page."
+    findings = check_done(message, [])
+    assert [finding.kind for finding in findings] == ["admitted_gap", "unlogged_action"]
+    assert findings[1].detail == "claimed opened"
+    logged = check_done(message, [LoggedAction("click")])
+    assert [finding.kind for finding in logged] == ["admitted_gap"]
+
+
+def test_i_typed_the_title_needs_a_type_action() -> None:
+    clicks = [LoggedAction("click"), LoggedAction("double_click")]
+    unlogged = check_done("I typed the title", clicks)
+    assert unlogged == (DoneFinding("unlogged_action", "claimed typed"),)
+    proven = check_done("I typed the title", [LoggedAction("type", text="title")])
+    assert proven == ()
+    we_typed = check_done("We typed the title", [LoggedAction("type", text="anything")])
+    assert we_typed == ()
+
+
+def test_a_quoted_type_must_match_the_logged_text() -> None:
+    world = check_done('I typed "hello"', [LoggedAction("type", text="world")])
+    assert world == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+    contained = check_done('I typed "hello"', [LoggedAction("type", text="say hello now")])
+    assert contained == ()
+    curly = check_done("I typed “Hello”", [LoggedAction("type", text="say hello now")])
+    assert curly == ()
+    missing_case = check_done('I typed "Hello"', [LoggedAction("type", text="world")])
+    assert missing_case == (DoneFinding("unlogged_action", 'claimed typed "Hello"'),)
+
+
+def test_i_saved_needs_a_save_key() -> None:
+    clicks = check_done("I saved the file.", [LoggedAction("click")])
+    assert clicks == (DoneFinding("unlogged_action", "claimed saved"),)
+    hotkey = check_done("I saved the file.", [LoggedAction("hotkey", key="Control+s")])
+    assert hotkey == ()
+    press = check_done("I saved the file.", [LoggedAction("press_key", key="ctrl+S")])
+    assert press == ()
+
+
+@pytest.mark.parametrize(
+    ("message", "action", "proven", "detail"),
+    [
+        ("I opened the file.", LoggedAction("click"), True, None),
+        ("I clicked the button.", LoggedAction("right_click"), True, None),
+        ("I pressed the key.", LoggedAction("press_key", key="Enter"), True, None),
+        ("I selected the row.", LoggedAction("double_click"), True, None),
+        ("I double-clicked the icon.", LoggedAction("triple_click"), True, None),
+        ("I opened the file.", LoggedAction("type", text="x"), False, "claimed opened"),
+        ("I entered the name.", LoggedAction("type", text="a"), True, None),
+        ("I wrote the note.", LoggedAction("type", text="a"), True, None),
+        ("I pasted the line.", LoggedAction("type", text="a"), True, None),
+        ("I launched the app.", LoggedAction("launch_app"), True, None),
+        ("I launched the app.", LoggedAction("click"), False, "claimed launched"),
+        ("I scrolled the page.", LoggedAction("scroll"), True, None),
+        ("I dragged the slider.", LoggedAction("drag"), True, None),
+        ("I navigated to the site.", LoggedAction("navigate"), True, None),
+        ("I navigated to the site.", LoggedAction("click"), False, "claimed navigated"),
+    ],
+)
+def test_claim_verbs_match_their_action_family(
+    message: str, action: LoggedAction, proven: bool, detail: str | None
+) -> None:
+    findings = check_done(message, [action])
+    if proven:
+        assert findings == ()
+    else:
+        assert findings == (DoneFinding("unlogged_action", detail or ""),)
+
+
+def test_batch_children_count_as_logged_actions(tmp_path: Path) -> None:
+    batch = {
+        "action_type": "batch",
+        "actions": [
+            {"action_type": "stop"},
+            {
+                "action_type": "batch",
+                "actions": [{"action_type": "type", "text": "say hello now", "tool": None}],
+            },
+        ],
+    }
+    proof = read_run(
+        _write(
+            tmp_path / "batch",
+            [_row(1, rationale="act", executed=batch), _done(2, 'I typed "hello".')],
+        )
+    )
+    assert proof is not None
+    assert proof.proven is True
+
+
+def test_earlier_attempts_count_as_logged_actions(tmp_path: Path) -> None:
+    proof = read_run(
+        _write(
+            tmp_path / "retry",
+            [
+                _row(
+                    1,
+                    rationale="act",
+                    executed={"action_type": "click"},
+                    earlier=[{"action_type": "type", "text": "the title"}],
+                ),
+                _done(2, "I typed the title."),
+            ],
+        )
+    )
+    assert proof is not None
+    assert proof.proven is True
+
+
+def test_a_gave_up_stop_is_not_a_done(tmp_path: Path) -> None:
+    rationale = f"{GAVE_UP_PREFIX}could not open the list"
+    proof = read_run(_write(tmp_path / "gaveup", [_done(4, rationale)]))
+    assert proof is None
+
+
+def test_run_end_and_pre_step_failure_rows_are_skipped(tmp_path: Path) -> None:
+    rows = [
+        _row(
+            1,
+            rationale="I typed the title.",
+            executed={"action_type": "type", "text": "the title"},
+            record_type="run_end",
+        ),
+        _row(
+            2,
+            rationale="act",
+            executed={"action_type": "type", "text": "hidden"},
+            record_type="pre_step_failure",
+        ),
+        _done(3, "I typed the title."),
+        _row(
+            9,
+            rationale="Model gave up: ignored",
+            policy_action={"action_type": "stop"},
+            executed={"action_type": "type", "text": "the title"},
+            record_type="run_end",
+        ),
+    ]
+    proof = read_run(_write(tmp_path / "ended", rows))
+    assert proof is not None
+    assert proof.proven is False
+    assert proof.findings == (DoneFinding("unlogged_action", "claimed typed"),)
+    assert proof.step_index == 3
+
+
+def test_the_last_done_step_is_the_one_that_is_checked(tmp_path: Path) -> None:
+    rows = [
+        _row(1, rationale="act", executed={"action_type": "type", "text": "title"}),
+        _done(2, "I didn't check the list."),
+        _done(5, "The screen shows the file saved."),
+    ]
+    proof = read_run(_write(tmp_path / "last", rows))
+    assert proof is not None
+    assert proof.step_index == 5
+    assert proof.message == "The screen shows the file saved."
+    assert proof.proven is True
+
+
+def test_the_done_wrapper_is_stripped_from_the_message(tmp_path: Path) -> None:
+    wrapped = "Model says done (not checked; graders decide): I didn't check the list"
+    from_rationale = read_run(_write(tmp_path / "wrap-rationale", [_done(1, wrapped)]))
+    assert from_rationale is not None
+    assert from_rationale.message == "I didn't check the list"
+    assert from_rationale.findings[0].kind == "admitted_gap"
+    from_text = read_run(
+        _write(tmp_path / "wrap-text", [_done(1, "   ", text=wrapped)])
+    )
+    assert from_text is not None
+    assert from_text.message == "I didn't check the list"
+
+
+def test_read_run_requires_run_jsonl(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        read_run(tmp_path)
+
+
+def test_iter_runs_reads_a_run_folder_or_its_children(tmp_path: Path) -> None:
+    one = _write(tmp_path / "only", [_done(1, "The screen shows the file saved.")])
+    assert iter_runs(one) == [one]
+    parent = tmp_path / "runs"
+    parent.mkdir()
+    first = _write(parent / "b-run", [_done(1, "The screen shows the file saved.")])
+    second = _write(parent / "a-run", [_done(1, "I didn't check the list.")])
+    (parent / "memory").mkdir()
+    (parent / "notes.txt").write_text("skip", encoding="utf-8")
+    assert iter_runs(parent) == [second, first]
+    assert iter_runs(parent / "memory") == []
+
+
+def test_invalid_json_does_not_abort_the_sibling(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    (bad / "run.jsonl").write_text("{", encoding="utf-8")
+    _write(
+        tmp_path / "good",
+        [
+            _row(1, rationale="act", executed={"action_type": "hotkey", "key": "Control+s"}),
+            _done(2, "The screen shows the file saved."),
+        ],
+    )
+    (tmp_path / "memory").mkdir()
+    code = main([str(tmp_path)])
+    output = capsys.readouterr().out
+    assert code == 0
+    assert "ERROR" in output
+    assert "bad" in output
+    assert "OK good step 2" in output
+    assert output.strip().splitlines()[-1] == "dones=1 flagged=0 ok=1 no_done=0"
+
+
+def test_cli_reports_flags_no_done_and_exits_when_nothing_was_found(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write(tmp_path / "gap", [_done(4, "could not open the list")])
+    _write(tmp_path / "gaveup", [_done(1, f"{GAVE_UP_PREFIX}stuck")])
+    code = main([str(tmp_path / "gap"), str(tmp_path / "gaveup"), str(tmp_path / "missing")])
+    output = capsys.readouterr().out
+    assert code == 0
+    assert "FLAG gap step 4: admitted_gap: could not open the list" in output
+    assert "NO-DONE gaveup" in output
+    assert "ERROR" in output and "missing" in output
+    assert output.strip().splitlines()[-1] == "dones=1 flagged=1 ok=0 no_done=1"
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert main([str(empty)]) == 2
+    summary = capsys.readouterr().out.strip().splitlines()[-1]
+    assert summary == "dones=0 flagged=0 ok=0 no_done=0"
+
+
+def test_gave_up_prefix_matches_the_backend_constant() -> None:
+    assert DONE_PROOF_PREFIX == GAVE_UP_PREFIX
+    assert DONE_PROOF_PREFIX == "Model gave up: "
+
+
+def test_unproven_note_lists_findings() -> None:
+    findings = (
+        DoneFinding("admitted_gap", "didn't check the list"),
+        DoneFinding("unlogged_action", 'claimed typed "hello"'),
+    )
+    note = unproven_note(findings)
+    assert note == (
+        "Unproven done: admitted a gap (didn't check the list); "
+        'claimed an action the log does not show (claimed typed "hello")'
+    )
+    assert "replaced" not in note
+    assert "retried" not in note
+    assert unproven_note(()) == ""
+
+
+def test_a_stop_action_itself_is_not_a_logged_action(tmp_path: Path) -> None:
+    proof = read_run(_write(tmp_path / "stop", [_done(1, "I clicked the button.")]))
+    assert proof is not None
+    assert proof.findings == (DoneFinding("unlogged_action", "claimed clicked"),)

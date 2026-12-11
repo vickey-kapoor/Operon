@@ -4,7 +4,8 @@
 # The link must be a successful workflow run or job of the head (a comment counts only when it embeds one). A clean
 # Codex review carries to a later head when every later first-parent commit leaves the PR's own diff unchanged, and
 # that review's Real check carries with it; the sweep leaves one note per head naming the reviewed sha. A branch
-# that conflicts with main is not merged. If that proof or the mergeable state cannot be read, the sweep does not merge.
+# that conflicts with main is not merged. A behind branch is updated rather than merged. If that proof or the mergeable
+# state cannot be read, the sweep does not merge.
 #
 # All decisions live in scripts/pr_gate.py (offline tested). The merge step only runs when the repo
 # variable OPERON_AUTO_MERGE is "on". Unset (the default) is trial mode: label, plus one "would merge"
@@ -17,11 +18,13 @@
 # KAN-283: GitHub throttles scheduled runs (the */30 sweep ran 7 times in 2 days), so the sweep now starts from events: a
 # finished CI, Security or Red test run on a PR, and a verifier or top-review PASS marker comment. The timer is a backup.
 # After a merge the start-main-ci job starts ci.yml on main (a merge made with GITHUB_TOKEN starts no push CI).
+# After update-branch, start-updated-checks starts the free required workflows on the branch: that same token
+# starts no pull_request workflow, and a commit SHA is not a workflow dispatch ref.
 name: PR gate
 
 on:
   pull_request:
-    branches: ["main", "master"]
+    branches: ["main"]
     types: [opened, synchronize, reopened, ready_for_review]
   # Safe: the sweep uses no data from these two events (it only reads PRs through the API with main's script), and
   # workflow_run and issue_comment always run main's copy of this file.
@@ -86,13 +89,15 @@ jobs:
 
   sweep:
     name: Sweep and merge
-    # workflow_run: only a PR's CI finishing (main's own CI finishing must not start a sweep: it would loop with the
-    # ci.yml start below). issue_comment: only a verifier or top-review PASS marker from a trusted commenter on a PR.
+    # workflow_run: a pull_request run, or a workflow_dispatch whose head branch is not main (the free checks
+    # dispatched for an updated branch). A dispatch on main must not start a sweep: it would loop with the
+    # ci.yml start below. issue_comment: only a verifier or top-review PASS marker from a trusted commenter on a PR.
     if: >-
       github.ref == 'refs/heads/main' && (
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'schedule' && github.event.schedule == '*/30 * * * *') ||
       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.head_branch != 'main') ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) && (contains(github.event.comment.body, 'operon-verifier: PASS') || contains(github.event.comment.body, 'operon-top-review: PASS'))))
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -102,9 +107,10 @@ jobs:
       checks: read
       statuses: read
       issues: read # the pause check (KAN-229)
-      actions: read # the workflow run behind the Real check link; write stays on start-main-ci
+      actions: read # the workflow run behind the Real check link; write stays on the jobs that start workflows
     outputs:
       merged: ${{ steps.check.outputs.merged }} # 1 when this sweep merged a PR; start-main-ci reads it (KAN-283)
+      updated: ${{ steps.check.outputs.updated }} # n:head:base:branch tokens this sweep updated; start-updated-checks reads it
     concurrency:
       group: pr-gate-sweep
       cancel-in-progress: false
@@ -120,9 +126,10 @@ jobs:
         id: check
         run: |
           set -euo pipefail
-          # Report whether a PR was merged on every exit, early pause exits and errors after a merge included.
+          # Report whether a PR was merged, and which heads were updated, on every exit (a later pause included).
           merged=0
-          trap 'echo "merged=$merged" >> "$GITHUB_OUTPUT"' EXIT
+          updated=""
+          trap 'echo "merged=$merged" >> "$GITHUB_OUTPUT"; echo "updated=$updated" >> "$GITHUB_OUTPUT"' EXIT
           work="$RUNNER_TEMP/gate"
           mkdir -p "$work"
           # KAN-229: an open issue labelled auto-work-paused stops all merging and would-merge notes. Fail closed:
@@ -174,11 +181,78 @@ jobs:
             if [ "$ms" = unknown ]; then
               gh api "repos/$REPO/pulls/$n" > "$d/pr.json.tmp" && mv "$d/pr.json.tmp" "$d/pr.json" || echo "::warning::PR $n: mergeable state was not re-read"
             fi
+            # The first ms is from before the re-read. Take mergeable_state from the file merge-ready judges.
+            ms=$(jq -r 'if .mergeable_state == null then "unknown" else .mergeable_state end' "$d/pr.json" 2>/dev/null || echo unknown)
             verdict=$(python3 scripts/pr_gate.py merge-ready --pr "$d/pr.json" --files "$d/files.json" \
               --checks "$d/checks.json" --status "$d/status.json" --comments "$d/comments.json" \
               --proof "$d/proof.json" \
               --ignore-check "Label PR" --ignore-check "Sweep and merge" 2>"$d/why.txt") || verdict=error
             cat "$d/why.txt"
+            # A behind branch is updated rather than merged. One note per head; never merge on this path.
+            if [ "$ms" = "behind" ]; then
+              if [ "$(pause_state)" != running ]; then
+                echo "Auto-work is paused: merging nothing and posting no notes."
+                exit 0
+              fi
+              head_repo=$(jq -r '.head.repo.full_name // ""' "$d/pr.json" 2>/dev/null || echo "")
+              if [ "$head_repo" != "$REPO" ]; then
+                echo "::warning::PR $n: fork branch is behind main, not updated"
+                continue
+              fi
+              if ! jq -e --arg m "operon-gate-behind: $sha" \
+                'any(.[]; .user.login == "github-actions[bot]" and ((.body // "") | contains($m)))' "$d/comments.json" > /dev/null; then
+                # The branch name does not change when the branch is updated. A dispatch ref is that
+                # name, never the commit SHA. A name or base sha we cannot pass is not recorded and gets no note.
+                branch=$(jq -r '.head.ref // ""' "$d/pr.json" 2>/dev/null || echo "")
+                base_sha=$(jq -r '.base.sha // ""' "$d/pr.json" 2>/dev/null || echo "")
+                if ! printf '%s' "$branch" | grep -Eq '^[A-Za-z0-9._/-]+$' \
+                  || [ "$branch" != "${branch#-}" ] \
+                  || [ "$branch" != "${branch#/}" ] \
+                  || printf '%s' "$branch" | grep -q '\.\.' \
+                  || ! printf '%s' "$base_sha" | grep -Eq '^[0-9a-f]{40}$'; then
+                  echo "::warning::PR $n: the branch name or base sha cannot be dispatched; no behind note"
+                else
+                  # The note is for this head, and only after a different 40-hex sha is recorded. The token that
+                  # updates the branch does not start pull_request workflows; start-updated-checks dispatches them.
+                  new_sha=""
+                  if gh api --method PUT "repos/$REPO/pulls/$n/update-branch" -f expected_head_sha="$sha"; then
+                    # 24 tries, 5s apart: up to 120s for the new head. No note if it never appears.
+                    attempt=0
+                    while [ "$attempt" -lt 24 ]; do
+                      attempt=$((attempt + 1))
+                      sleep 5
+                      got=$(gh api "repos/$REPO/pulls/$n" --jq '.head.sha') || got=""
+                      if [ "$got" != "$sha" ] && printf '%s' "$got" | grep -Eq '^[0-9a-f]{40}$'; then
+                        new_sha="$got"
+                        break
+                      fi
+                    done
+                    if [ -z "$new_sha" ]; then
+                      echo "::warning::PR $n: the new head did not appear within 120s; no behind note"
+                    fi
+                  else
+                    got=$(gh api "repos/$REPO/pulls/$n" --jq '.head.sha') || got=""
+                    if [ "$got" != "$sha" ] && printf '%s' "$got" | grep -Eq '^[0-9a-f]{40}$'; then
+                      new_sha="$got"
+                    else
+                      echo "::warning::PR $n: update-branch failed and the head did not move; the next sweep retries"
+                    fi
+                  fi
+                  if [ -n "$new_sha" ]; then
+                    # Record this dispatch before a pause exit. The EXIT trap writes updated, so
+                    # start-updated-checks still runs. A pause posts no note. This path never merges.
+                    updated="${updated:+$updated }$n:$new_sha:$base_sha:$branch"
+                    if [ "$(pause_state)" != running ]; then
+                      echo "Auto-work is paused: merging nothing and posting no notes."
+                      exit 0
+                    fi
+                    printf '<!-- operon-gate-behind: %s -->\nThe branch is behind main, so the gate did not merge it. It asked GitHub to update the branch (expected head SHA %s).\n' "$sha" "$sha" > "$d/behind.md"
+                    gh pr comment "$n" --repo "$REPO" --body-file "$d/behind.md" || echo "::warning::PR $n: the behind note failed"
+                  fi
+                fi
+              fi
+              continue
+            fi
             if [ "$verdict" = no-real-check ]; then
               # KAN-298: never merge, never label; one note per head commit, then on to the next PR.
               if [ "$(pause_state)" != running ]; then
@@ -238,6 +312,54 @@ jobs:
       REPO: ${{ github.repository }}
     steps:
       - run: gh workflow run ci.yml --repo "$REPO" --ref main
+
+  start-updated-checks:
+    name: Start checks on the updated head
+    # update-branch uses the workflow token, which does not start pull_request workflows.
+    # Its own job so the sweep never holds actions: write. Only the free required workflows.
+    needs: sweep
+    if: always() && needs.sweep.outputs.updated != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      UPDATED: ${{ needs.sweep.outputs.updated }}
+    steps:
+      - name: Dispatch the free required workflows
+        run: |
+          set -euo pipefail
+          # Each token is <pull number>:<40 hex head>:<40 hex base>:<branch>. The branch is everything
+          # after the third colon, so a slash in it stays. Skip anything else; never dispatch another workflow.
+          rest="$UPDATED"
+          while [ -n "$rest" ]; do
+            pair=${rest%% *}
+            case "$rest" in
+              *" "*) rest=${rest#* } ;;
+              *) rest= ;;
+            esac
+            if ! printf '%s' "$pair" | grep -Eq '^[0-9]+:[0-9a-f]{40}:[0-9a-f]{40}:[A-Za-z0-9._/-]+$'; then
+              echo "::warning::skipping an updated token that is not a pull number, two shas and a branch"
+              continue
+            fi
+            n=${pair%%:*}
+            pair=${pair#*:}
+            sha=${pair%%:*}
+            pair=${pair#*:}
+            base=${pair%%:*}
+            branch=${pair#*:}
+            case "$branch" in
+              -*|/*|*..*)
+                echo "::warning::skipping an updated token whose branch is not a dispatch ref"
+                continue
+                ;;
+            esac
+            gh workflow run ci.yml --repo "$REPO" --ref "$branch"
+            gh workflow run security.yml --repo "$REPO" --ref "$branch" -f "base=$base" -f "head=$sha"
+            gh workflow run red-test.yml --repo "$REPO" --ref "$branch" -f "pr=$n"
+          done
 
   daily:
     name: Daily note

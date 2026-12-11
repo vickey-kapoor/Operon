@@ -1371,14 +1371,94 @@ def _strict_diff(text: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _diff_git_b_path(line: str) -> str | None:
-    """The ``b/`` path from a ``diff --git`` line, or None when the line is not one."""
+def _unquote_git_token(token: str) -> str:
+    """Decode one git path token. Quoted tokens use C-style escapes, including octal bytes."""
+    if len(token) < 2 or token[0] != '"' or token[-1] != '"':
+        return token
+    raw = bytearray()
+    i = 1
+    last = len(token) - 1
+    while i < last:
+        if token[i] != "\\":
+            raw.extend(token[i].encode("utf-8"))
+            i += 1
+            continue
+        i += 1
+        if i >= last:
+            return token
+        esc = token[i]
+        plain = {"\\": b"\\", '"': b'"', "n": b"\n", "t": b"\t", "r": b"\r", "a": b"\a", "b": b"\b", "f": b"\f", "v": b"\v"}
+        if esc in plain:
+            raw.extend(plain[esc])
+            i += 1
+            continue
+        if esc not in "01234567":
+            return token
+        octal = esc
+        i += 1
+        for _ in range(2):
+            if i < last and token[i] in "01234567":
+                octal += token[i]
+                i += 1
+            else:
+                break
+        raw.append(int(octal, 8))
+    try:
+        return raw.decode("utf-8")
+    except UnicodeError:
+        return token
+
+
+def _git_path_token(text: str) -> tuple[str, str] | None:
+    """The next path token and the unparsed remainder. Quoted tokens keep their escapes until decoded."""
+    if not text:
+        return None
+    if text[0] == '"':
+        i = 1
+        while i < len(text):
+            if text[i] == "\\":
+                i += 2
+                continue
+            if text[i] == '"':
+                return _unquote_git_token(text[: i + 1]), text[i + 1 :]
+            i += 1
+        return None
+    space = text.find(" ")
+    if space == -1:
+        return text, ""
+    return text[:space], text[space:]
+
+
+def _diff_git_paths(line: str) -> tuple[str, str] | None:
+    """Decoded ``a`` and ``b`` paths from a ``diff --git`` line."""
     if not line.startswith("diff --git "):
         return None
-    parts = line[len("diff --git ") :].split(" b/", 1)
-    if len(parts) == 2 and parts[0].startswith("a/"):
-        return parts[1]
-    return None
+    rest = line[len("diff --git ") :]
+    first = _git_path_token(rest)
+    if first is None:
+        return None
+    left, rest = first
+    if rest.startswith(" "):
+        rest = rest[1:]
+    second = _git_path_token(rest)
+    if second is None:
+        return None
+    right, leftover = second
+    if leftover.strip():
+        return None
+    if left.startswith("a/"):
+        left = left[2:]
+    if right.startswith("b/"):
+        right = right[2:]
+    return left, right
+
+
+def _diff_git_b_path(line: str) -> str | None:
+    """The decoded ``b/`` path from a ``diff --git`` line, or None when the line is not one."""
+    paths = _diff_git_paths(line)
+    if paths is None:
+        return None
+    return paths[1]
 
 
 def _hunk_changes(text: str) -> set[tuple[str, str]]:
@@ -1478,8 +1558,10 @@ def git_carry_steps(repo: Path, reviewed: str, head: str, main_ref: str = "main"
 
     The diff is ``git diff --no-color --no-ext-diff --no-renames $(git merge-base main_ref sha) sha``.
     A merge whose second parent is on ``main_ref`` may drop index lines, hunk headers and context,
-    unless that merge adds or removes a line the reviewed diff already changed. Any other commit
-    has to match the full diff, so moving the same edit to another place does not carry. A shallow
+    unless that merge adds or removes a line the reviewed diff already changed in that same file.
+    Quoted diff paths are decoded first. An empty commit changes no file and keeps the carry.
+    Any other commit has to match the full diff, so moving the same edit to another place does
+    not carry. A shallow
     repository, a missing object, or a chain that does not reach ``reviewed`` within ``_CARRY_CAP``
     commits returns None. This does not fetch.
     """
@@ -1502,10 +1584,15 @@ def git_carry_steps(repo: Path, reviewed: str, head: str, main_ref: str = "main"
         raw = _git_raw_pr_diff(repo, sha, main_ref)
         if raw is None:
             return None
+        parent_diff = _git_out(repo, "diff", "--no-color", "--no-ext-diff", "--no-renames", f"{sha}^1", sha)
+        if parent_diff is None:
+            return None
         if _merged_main(repo, sha, main_ref):
-            parent_diff = _git_out(repo, "diff", "--no-color", "--no-ext-diff", "--no-renames", f"{sha}^1", sha)
-            if parent_diff is None or _retouches(reviewed_raw, parent_diff):
+            if _retouches(reviewed_raw, parent_diff):
                 return None
+        elif parent_diff.strip() == "":
+            # An empty commit changes no file. The three-dot diff stays what the merge left.
+            pass
         elif _strict_diff(raw) != reviewed_strict:
             return None
         steps.append((sha, _norm_diff(raw)))
@@ -1536,16 +1623,12 @@ def _api_on_main(repo: str, sha: str, fetch_json: Callable[[str], dict[str, Any]
 
 
 def _diff_paths(text: str) -> set[str]:
-    """Paths named by ``diff --git`` lines, without the ``a/`` and ``b/`` prefixes."""
+    """Decoded paths named by ``diff --git`` lines."""
     found: set[str] = set()
     for line in _diff_lines(text):
-        if not line.startswith("diff --git "):
-            continue
-        rest = line[len("diff --git ") :]
-        parts = rest.split(" b/", 1)
-        if len(parts) == 2 and parts[0].startswith("a/"):
-            found.add(parts[0][2:])
-            found.add(parts[1])
+        paths = _diff_git_paths(line)
+        if paths is not None:
+            found.update(paths)
     return found
 
 
@@ -1646,6 +1729,9 @@ def api_carry_steps(
             parent_diff = _files_patch(files, watched)
             if parent_diff is None or _retouches(reviewed_raw, parent_diff):
                 return None
+        elif isinstance(files, list) and len(files) == 0:
+            # An empty commit changes no file. The three-dot diff stays what the merge left.
+            pass
         elif _strict_diff(raw) != reviewed_strict:
             return None
         steps.append((sha, _norm_diff(raw)))

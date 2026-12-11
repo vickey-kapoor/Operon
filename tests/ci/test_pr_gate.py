@@ -3363,7 +3363,11 @@ def test_api_carry_walks_the_first_parent_and_refuses_a_capped_file_list() -> No
 
     def plain_commit(endpoint: str) -> dict[str, Any] | None:
         if endpoint.endswith(f"/commits/{head}"):
-            return {"sha": head, "parents": [{"sha": reviewed}], "files": []}
+            return {
+                "sha": head,
+                "parents": [{"sha": reviewed}],
+                "files": [{"filename": "f.py", "status": "modified", "patch": "@@ -1 +1 @@\n-    require_auth = True\n+    require_auth = False\n"}],
+            }
         if "/compare/main..." in endpoint:
             return {"files": [{"filename": "f.py"}]}
         return None
@@ -3669,6 +3673,62 @@ def test_a_merge_of_main_carries_when_another_file_repeats_the_same_lines(tmp_pa
     assert carry is not None and carry[0] == carry[1][0][1]
     notes: list[str] = []
     assert _at(head, reviewed, carry, [_codex(sha=reviewed)], notes) == (True, ["all gates passed"])
+
+
+def test_a_quoted_path_retouch_does_not_carry() -> None:
+    """Codex on #473: git quotes café.py as ``caf\\303\\251.py``. The retouch check must decode that path.
+
+    The three-dot diffs match, and the merge patch names the real file. Before decoding, the
+    quoted header is dropped and the old review carries over the changed code.
+    """
+    reviewed, head = "b" * 40, "c" * 40
+    quoted = (
+        'diff --git "a/caf\\303\\251.py" "b/caf\\303\\251.py"\n'
+        "index 1111111..2222222 100644\n"
+        '--- "a/caf\\303\\251.py"\n'
+        '+++ "b/caf\\303\\251.py"\n'
+        "@@ -1,5 +1,5 @@\n"
+        " def public():\n"
+        "-    flag = True\n"
+        "+    flag = False\n"
+    )
+
+    def fetch_json(endpoint: str) -> dict[str, Any] | None:
+        if endpoint.endswith(f"/commits/{head}"):
+            return {
+                "sha": head,
+                "parents": [{"sha": reviewed}, {"sha": "e" * 40}],
+                "files": [{
+                    "filename": "café.py",
+                    "status": "modified",
+                    "patch": "@@ -1,5 +1,5 @@\n def admin():\n-    flag = True\n+    flag = False\n",
+                }],
+            }
+        if endpoint.endswith("...main"):
+            return {"status": "ahead"}
+        if "/compare/main..." in endpoint:
+            return {"files": [{"filename": "café.py"}]}
+        return None
+
+    def fetch_text(endpoint: str, accept: str) -> str | None:
+        assert accept == "application/vnd.github.diff"
+        return quoted
+
+    assert gate._hunk_changes(quoted) == {("café.py", "-    flag = True"), ("café.py", "+    flag = False")}
+    assert gate.api_carry_steps("o/r", reviewed, head, fetch_json=fetch_json, fetch_text=fetch_text) is None
+
+
+def test_an_empty_commit_after_a_shifted_hunk_still_carries(tmp_path: Path) -> None:
+    """Codex on #473: an empty commit after a merge of main changes no file, so the carry holds."""
+    repo, reviewed, head = _shifted_hunk_repo(tmp_path, alter=False)
+    assert gate.git_carry_steps(repo, reviewed, head) is not None
+    _git(repo, "commit", "--allow-empty", "-m", "empty")
+    empty = _git(repo, "rev-parse", "HEAD")
+    assert _raw_three_dot(repo, head) == _raw_three_dot(repo, empty)
+    carry = gate.git_carry_steps(repo, reviewed, empty)
+    assert carry is not None and carry[0] == carry[1][-1][1]
+    notes: list[str] = []
+    assert _at(empty, reviewed, carry, [_codex(sha=reviewed)], notes) == (True, ["all gates passed"])
 
 
 def _uni(path: str, hunk: str, *, index: str = "1111111..2222222", header: str = "") -> str:

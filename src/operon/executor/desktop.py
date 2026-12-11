@@ -1260,16 +1260,12 @@ class DesktopExecutor(Executor):
             radius:            Half-side of the square crop in pixels.
             baseline_variance: Override for the adaptive threshold (pixel²).
                                Defaults to self._servo_threshold (calibrated at init).
-            is_input_zone:     When True, skip the variance gate entirely. Valid for
-                               known blank-but-interactable areas such as an empty text
-                               editor or input field whose background is solid white.
+            is_input_zone:     Ignored. Nothing in the loop sets it, and a blank target
+                               stays blank (KAN-194). The argument remains so callers
+                               that still pass the flag do not break.
         """
         if is_input_zone:
-            logger.info(
-                "[SERVO] Bypassing variance check for confirmed input zone at (%d, %d)",
-                x, y,
-            )
-            return True, 0.0
+            logger.debug("servo_check: is_input_zone flag ignored at (%d, %d)", x, y)
 
         threshold = baseline_variance if baseline_variance is not None else self._servo_threshold
         raw = self._sample_region(x, y, radius)

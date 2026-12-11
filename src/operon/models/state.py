@@ -65,8 +65,8 @@ class AgentState(StrictModel):
     failure_detail: str | None = None
     hitl_message: str | None = Field(default=None, description="LLM-generated message shown to the human when a run pauses for intervention")
     force_fresh_perception: bool = Field(default=False, description="When True the loop waits an extra settle delay before the next capture, then resets. Set by the no-progress recovery rule after a visual perturbation.")
-    # Carries the outcome of the most recent deterministic rule that fired.
-    # Injected into the next LLM prompt so the planner knows what the rule tried and whether it worked.
+    # Leftover from the full harness. Nothing reads it. Kept so a run saved before
+    # KAN-194 still loads: the state model rejects a field it does not know.
     last_rule_trace: str | None = None
     # Signals whether this run originated from an observable client
     # ("observable") or was launched programmatically/via benchmark ("batch").

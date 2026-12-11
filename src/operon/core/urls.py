@@ -12,6 +12,7 @@ site: empty, a leading or trailing dot, or an empty label (``..``).
 
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
@@ -346,15 +347,28 @@ def _parse_host(text: str) -> tuple[str, str] | None:
     return ascii_domain, "domain"
 
 
+# UTS #46 label separators besides ".". Mapped before a per-label fallback so a
+# symbol and a deviation character (ß) are not punycoded as one IDNA2003 label.
+_LABEL_SEPARATORS = str.maketrans({"\u3002": ".", "\uff0e": ".", "\uff61": "."})
+
+
 def _domain_to_ascii(domain: str) -> str | None:
-    """The ASCII host Chrome uses. UTS #46 first; symbols its table rejects but Chrome punycodes use the IDNA codec."""
+    """The ASCII host Chrome uses.
+
+    The whole name goes through nontransitional UTS #46. When that rejects a symbol Chrome
+    still punycodes, each label is mapped on its own and only the rejected symbol is kept,
+    so a deviation character such as ß in another label stays ``xn--zca`` and is not rewritten to ``ss``.
+    """
     try:
         encoded = idna.encode(domain, uts46=True, std3_rules=False)
     except idna.InvalidCodepoint:
-        try:
-            encoded = domain.encode("idna")
-        except UnicodeError:
-            return None
+        labels = []
+        for label in domain.translate(_LABEL_SEPARATORS).split("."):
+            encoded_label = _encode_label(label)
+            if encoded_label is None:
+                return None
+            labels.append(encoded_label)
+        encoded = ".".join(labels).encode("ascii")
     except (idna.IDNAError, UnicodeError):
         return None
     try:
@@ -364,6 +378,54 @@ def _domain_to_ascii(domain: str) -> str | None:
     if _forbidden(ascii_domain):
         return None
     return ascii_domain
+
+
+def _encode_label(label: str) -> str | None:
+    """One label as Chrome would punycode it, or None when the label cannot be read."""
+    if label == "":
+        return ""
+    try:
+        return idna.encode(label, uts46=True, std3_rules=False).decode("ascii")
+    except idna.InvalidCodepoint:
+        mapped = _map_keeping_symbols(label)
+        if mapped is None:
+            return None
+        if mapped.isascii():
+            try:
+                return idna.encode(mapped, uts46=True, std3_rules=False).decode("ascii")
+            except (idna.IDNAError, UnicodeError):
+                return None
+        try:
+            puny = mapped.encode("punycode").decode("ascii")
+        except UnicodeError:
+            return None
+        if puny == "" or not puny.isascii():
+            return None
+        return "xn--" + puny
+    except (idna.IDNAError, UnicodeError):
+        return None
+
+
+def _map_keeping_symbols(label: str) -> str | None:
+    """UTS #46 map of ``label``. A symbol the table rejects is kept when the IDNA codec can punycode it."""
+    parts: list[str] = []
+    for char in label:
+        if char in _FORBIDDEN_DOMAIN:
+            return None
+        try:
+            parts.append(idna.uts46_remap(char, std3_rules=False))
+        except idna.InvalidCodepoint:
+            try:
+                char.encode("idna")
+            except UnicodeError:
+                return None
+            parts.append(char)
+        except idna.IDNAError:
+            return None
+    mapped = unicodedata.normalize("NFC", "".join(parts))
+    if _forbidden(mapped):
+        return None
+    return mapped
 
 
 def _port_number(digits: str) -> int | None:

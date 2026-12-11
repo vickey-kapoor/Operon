@@ -94,6 +94,16 @@ def test_a_symbol_host_chrome_punycodes_is_a_web_url() -> None:
     assert is_web_url("https://\u2615.example/") is True
 
 
+def test_a_symbol_beside_eszett_is_not_rewritten_to_ss() -> None:
+    # ß stays xn--zca. The IDNA2003 codec would rewrite the whole name to ss.xn--n3h.example.
+    url = "https://\u00df.\u2603.example/"
+    denied = TrustGate(enabled=True, allow_domains=("ss.xn--n3h.example",)).evaluate(_nav(url))
+    assert denied.verdict is TrustVerdict.DENY
+    assert denied.matched == "xn--zca.xn--n3h.example"
+    allowed = TrustGate(enabled=True, allow_domains=("xn--zca.xn--n3h.example",)).evaluate(_nav(url))
+    assert allowed.verdict is TrustVerdict.ALLOW
+
+
 def test_a_long_port_of_zeros_is_the_port_chrome_reads() -> None:
     # 5000 zeros then 80 is port 80. int() of the raw digit string raises; the parse must not.
     url = "http://example.com:" + ("0" * 5000) + "80/"

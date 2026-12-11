@@ -200,7 +200,7 @@ def _run_for(sha: str, unresolved: bool, run_id: int = 42) -> dict[str, Any]:
 def test_comment_body_round_trips_through_the_gate(findings: list[str]) -> None:
     body = br.comment_body(HEAD, findings, 42)
     comment = {"user": {"login": gate.BACKUP_BOT}, "body": body}
-    verdict, problem = gate.backup_verdict([comment], HEAD, [_run_for(HEAD, bool(findings))])
+    verdict, problem = gate.backup_verdict([comment], HEAD, [_run_for(HEAD, bool(findings))], 3)
     assert problem is None
     assert verdict == {"commit_sha": HEAD, "has_unresolved_findings": bool(findings), "run_id": 42}
 

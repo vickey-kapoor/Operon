@@ -1534,18 +1534,15 @@ def _backup_markers(comments: Iterable[Any]) -> list[dict[str, Any]]:
     return found
 
 
-def backup_verdict(
-    comments: Iterable[dict[str, Any]], head: str, backup_runs: list[dict[str, Any]] | None
-) -> tuple[dict[str, Any] | None, str | None]:
-    """The newest trusted backup marker for ``head``, or ``(None, problem)``.
+def _same_pr(value: object, number: int | None) -> bool:
+    """Whether a verdict's ``pr`` is this pull request. ``bool`` is not a pull request number."""
+    return type(value) is int and type(number) is int and value > 0 and value == number
 
-    ``(None, None)`` when no ``BACKUP_BOT`` marker is present. A marker is trusted only when its
-    ``run_id`` is a successful run of the main backup workflow whose artifact agrees with the marker.
-    """
-    markers = _backup_markers(comments)
-    if not markers:
-        return None, None
-    marker = markers[-1]
+
+def _judge_backup_marker(
+    marker: dict[str, Any], head: str, backup_runs: list[dict[str, Any]] | None, pr_number: int | None
+) -> tuple[dict[str, Any] | None, str | None]:
+    """One marker: a trusted verdict, or why this marker is not one."""
     sha = marker.get("commit_sha")
     if (
         not isinstance(sha, str)
@@ -1578,10 +1575,15 @@ def backup_verdict(
     chosen: dict[str, Any] | None = None
     if isinstance(verdicts, list):
         for item in verdicts:
-            item_sha = item.get("commit_sha") if isinstance(item, dict) else None
-            if isinstance(item_sha, str) and item_sha.lower() == head.lower():
-                chosen = item
-                break
+            if not isinstance(item, dict):
+                continue
+            item_sha = item.get("commit_sha")
+            if not isinstance(item_sha, str) or item_sha.lower() != head.lower():
+                continue
+            if pr_number is not None and not _same_pr(item.get("pr"), pr_number):
+                continue
+            chosen = item
+            break
     if chosen is None:
         return None, "backup review workflow run is for another commit"
     marker_flag = marker.get("has_unresolved_findings")
@@ -1592,6 +1594,35 @@ def backup_verdict(
         {"commit_sha": head.lower(), "has_unresolved_findings": marker_flag, "run_id": run_id},
         None,
     )
+
+
+def backup_verdict(
+    comments: Iterable[dict[str, Any]],
+    head: str,
+    backup_runs: list[dict[str, Any]] | None,
+    pr_number: int | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """The newest trusted backup marker for ``head``, or ``(None, problem)``.
+
+    ``(None, None)`` when no ``BACKUP_BOT`` marker is present. Markers are tried newest first, so a
+    later failed run does not hide an earlier successful review of the same head. A marker is trusted
+    only when its ``run_id`` is a successful run of the main backup workflow whose artifact agrees,
+    including the pull request number when ``pr_number`` is set.
+    """
+    markers = _backup_markers(comments)
+    if not markers:
+        return None, None
+    newest_problem: str | None = None
+    other_commit: str | None = None
+    for marker in reversed(markers):
+        verdict, problem = _judge_backup_marker(marker, head, backup_runs, pr_number)
+        if verdict is not None:
+            return verdict, None
+        if problem == "backup review is for another commit":
+            other_commit = other_commit or problem
+        elif newest_problem is None:
+            newest_problem = problem
+    return None, newest_problem or other_commit
 
 
 def _backup_marker_present(comments: object) -> bool:
@@ -1832,7 +1863,9 @@ def merge_ready(
                 if s.get("state") != "success":
                     why.append(f"commit status {s.get('context')!r} is {s.get('state')!r}")
 
-    verdict, backup_problem = backup_verdict(comments, head, backup_runs)
+    number = pr.get("number")
+    pr_number = number if type(number) is int and number > 0 else None
+    verdict, backup_problem = backup_verdict(comments, head, backup_runs, pr_number)
     # An in-progress Codex review has not finished. Only a completed review of this head
     # holds the gate, so a clean backup can stand in when Codex never completes.
     codex_completed = (

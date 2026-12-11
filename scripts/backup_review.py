@@ -230,18 +230,20 @@ def review_diff(diff: str) -> list[str]:
     return findings
 
 
-def comment_body(sha: str, findings: list[str], run_id: int) -> str:
+def comment_body(sha: str, findings: list[str], run_id: int, pr: int | None = None) -> str:
     """Human text, then one marker line. The JSON is raw, with no HTML entities."""
     if findings:
         text = "Backup review found:\n" + "\n".join(f"- {item}" for item in findings)
     else:
         text = "Backup review found nothing."
-    payload = {
+    payload: dict[str, Any] = {
         "commit_sha": sha.lower(),
         "status": "completed",
         "has_unresolved_findings": bool(findings),
         "run_id": run_id,
     }
+    if type(pr) is int and pr > 0:
+        payload["pr"] = pr
     return text + "\n<!-- " + MARKER + " " + json.dumps(payload) + " -->"
 
 
@@ -523,7 +525,7 @@ def _write_verdicts(items: list[dict[str, Any]]) -> None:
 
 
 def _post(repo: str, item: dict[str, Any], run_id: int) -> bool:
-    body = comment_body(str(item["commit_sha"]), list(item["findings"]), run_id)
+    body = comment_body(str(item["commit_sha"]), list(item["findings"]), run_id, item.get("pr"))
     descriptor, name = tempfile.mkstemp(prefix="backup-review-", suffix=".txt")
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:

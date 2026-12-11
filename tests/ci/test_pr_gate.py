@@ -385,6 +385,25 @@ def test_a_backup_review_with_findings_is_not_clean() -> None:
     assert any("unresolved findings" in w for w in why), why
 
 
+def test_an_earlier_clean_backup_stands_when_the_newest_marker_failed() -> None:
+    older = _backup_comment(run_id=7)
+    newer = _backup_comment(run_id=8)
+    failed = _backup_run(run_id=8)
+    failed["conclusion"] = "failure"
+    ok, why = _ready(comments=[older, newer], backup_runs=[_backup_run(), failed])
+    assert ok, why
+
+
+def test_a_shared_head_uses_the_verdict_for_this_pull_request() -> None:
+    run = _backup_run()
+    run["verdicts"] = [
+        {"commit_sha": HEAD, "has_unresolved_findings": True, "pr": 8},
+        {"commit_sha": HEAD, "has_unresolved_findings": False, "pr": 7},
+    ]
+    ok, why = _ready(comments=[_backup_comment()], backup_runs=[run])
+    assert ok, why
+
+
 def test_an_in_progress_codex_review_does_not_block_a_clean_backup() -> None:
     ok, why = _ready(comments=[_codex(status="in_progress"), _backup_comment()], backup_runs=[_backup_run()])
     assert ok, why

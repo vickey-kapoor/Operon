@@ -5,7 +5,7 @@ it clicks an upload control that opens a real OS file dialog (headed mode
 only). It is intentionally thin:
 
 1. Poll for a native picker window using ``pygetwindow`` keyword matching.
-2. Type the provided absolute file path with ``pyautogui.write``.
+2. Type the provided absolute file path (using XTest for "<" on Linux).
 3. Press Enter to confirm.
 4. Poll for the picker window to close.
 
@@ -17,6 +17,7 @@ the standard executor failure categories (``PICKER_NOT_DETECTED`` /
 
 from __future__ import annotations
 
+import sys
 import time
 from dataclasses import dataclass
 from enum import Enum
@@ -162,11 +163,16 @@ def run_os_picker_macro(
         pass
 
     try:
-        pyautogui.write(file_path, interval=0.02)
+        if sys.platform.startswith("linux") and "<" in file_path:
+            from operon.executor.linux_desktop import _write_ascii
+
+            _write_ascii(file_path, gui=pyautogui, interval=0.02)
+        else:
+            pyautogui.write(file_path, interval=0.02)
     except Exception as exc:
         return PickerMacroResult(
             outcome=PickerOutcome.UNAVAILABLE,
-            detail=f"pyautogui.write failed: {exc}",
+            detail=f"typing the path failed: {exc}",
         )
 
     time.sleep(0.2)

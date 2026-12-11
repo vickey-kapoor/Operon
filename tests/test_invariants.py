@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import ast
+import importlib.metadata
 import os
 import re
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 SRC = REPO / "src"
@@ -146,8 +149,38 @@ def test_browser_manager_does_not_import_ws_stream_at_load() -> None:
 
 
 def _read(path: Path) -> str:
-    # utf-8-sig: src/operon/clients/gemini.py starts with a BOM.
-    return path.read_text(encoding="utf-8-sig")
+    return path.read_text(encoding="utf-8")
+
+
+# EF BB BF is U+FEFF. ast.parse rejects it, so a utf-8-sig reader hides the file.
+_UTF8_BOM = b"\xef\xbb\xbf"
+_BOM_SKIP = {".venv", ".git", "node_modules", "__pycache__"}
+
+
+def _bom_files(root: Path) -> list[str]:
+    found: list[str] = []
+    for path in sorted(root.rglob("*.py")):
+        if any(part in _BOM_SKIP for part in path.parts):
+            continue
+        if path.read_bytes().startswith(_UTF8_BOM):
+            found.append(path.relative_to(root).as_posix())
+    return found
+
+
+def test_python_source_has_no_utf8_bom() -> None:
+    found = _bom_files(REPO)
+    assert not found, (
+        "UTF-8 BOM at the start of a Python file. Strip the EF BB BF bytes and save as UTF-8 "
+        "without a BOM: ast.parse fails on the file read as UTF-8 (invalid non-printable "
+        "character U+FEFF), which is why a reader used to hide it with utf-8-sig.\n" + "\n".join(found)
+    )
+
+
+def test_bom_guard_detects_violations(tmp_path: Path) -> None:
+    bad = tmp_path / "bad.py"
+    bad.write_bytes(b"\xef\xbb\xbfprint(1)\n")
+    (tmp_path / "ok.py").write_text("print(1)\n", encoding="utf-8")
+    assert _bom_files(tmp_path) == ["bad.py"]
 
 
 def _functions(tree: ast.AST) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
@@ -272,6 +305,7 @@ def test_start_url_guard_detects_violations() -> None:
 SPAWN_FILES = [
     SRC / "operon" / "executor" / "desktop.py",
     SRC / "operon" / "executor" / "linux_desktop.py",
+    SRC / "operon" / "executor" / "atspi_backend.py",
     SRC / "operon" / "agent" / "tools" / "runner.py",
 ]
 SPAWN_NAMES = {
@@ -556,3 +590,21 @@ def test_dependabot_guard_detects_violations() -> None:
     assert len(_dependabot_problems(entry({"patterns": ["*"]}, sec), has_local_actions=True)) == 1
     covered = entry({"patterns": ["*"]}, sec, directories=["/", "/.github/actions/*"])
     assert _dependabot_problems(covered, has_local_actions=True) == []
+
+
+def test_known_keys_match_installed_pyautogui() -> None:
+    """Read the package on disk: importing pyautogui requires a display."""
+    from operon.core.key_names import KNOWN_KEYS
+
+    try:
+        distribution = importlib.metadata.distribution("pyautogui")
+    except importlib.metadata.PackageNotFoundError:
+        pytest.skip("pyautogui is not installed")
+    source = distribution.locate_file("pyautogui/__init__.py")
+    names = {}
+    for node in ast.parse(source.read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id in {"KEY_NAMES", "KEYBOARD_KEYS"}:
+                    names[target.id] = names[node.value.id] if isinstance(node.value, ast.Name) else ast.literal_eval(node.value)
+    assert KNOWN_KEYS == set(names["KEYBOARD_KEYS"])

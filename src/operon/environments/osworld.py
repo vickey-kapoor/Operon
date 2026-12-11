@@ -37,6 +37,17 @@ from operon.core.held_keys import (
     holding_phrase,
     hover_refusal,
 )
+from operon.core.key_names import (
+    KNOWN_KEYS,
+    UNKNOWN_KEY_MESSAGE,
+    blocked_chord,
+    blocked_chord_message,
+    empty_key_message,
+    hotkey_keys,
+    normalize_key,
+    unknown_key_message,
+    unknown_keys,
+)
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.settings import get_settings
 from operon.core.vault import (
@@ -67,18 +78,6 @@ _SERVO_THRESHOLD = 20.0  # DesktopExecutor._SERVO_THRESHOLD_DEFAULT: the uncalib
 # same mean; a caret or anti-aliased text already counts as content through the variance gate. Light
 # theme backgrounds sit close to white (Yaru's #fafafa is 5 away, Adwaita's #f6f5f4 is 9), so keep it tight.
 _SERVO_SAME_COLOUR = 2.0
-_KEY_ALIASES = {
-    "control": "ctrl", "return": "enter", "esc": "esc", "escape": "esc", "page_down": "pagedown",
-    "page_up": "pageup", "pgdn": "pagedown", "pgup": "pageup", "del": "delete", "super": "win",
-    "cmd": "win", "meta": "win", "arrowup": "up", "arrowdown": "down", "arrowleft": "left",
-    "arrowright": "right", "space": "space", "spacebar": "space",
-}
-
-
-def _key(name: str) -> str:
-    low = name.strip().lower()
-    return _KEY_ALIASES.get(low, low)
-
 
 # Runs on the OSWorld VM inside `python3 -c` (pyautogui is already imported). Imports come first,
 # so a VM without python-xlib or an X display raises before anything is typed.
@@ -95,12 +94,12 @@ def _operon_type(text):
     kc = spare[0] if spare else hi
     saved = list(table[kc - lo])
     try:
-        for run in re.findall(r"[\\x00-\\x7f]+|[^\\x00-\\x7f]", text):
-            if run.isascii():
+        for run in re.findall(r"[\\x00-\\x3b\\x3d-\\x7f]+|[^\\x00-\\x3b\\x3d-\\x7f]", text):
+            if run.isascii() and run != "<":
                 pyautogui.write(run, interval=0.02)
                 continue
             cp = ord(run)
-            keysym = cp if 0xA0 <= cp <= 0xFF else 0x01000000 + cp
+            keysym = cp if cp == 0x3C or 0xA0 <= cp <= 0xFF else 0x01000000 + cp
             d.change_keyboard_mapping(kc, [(keysym,) * len(saved)])
             d.sync()
             time.sleep(0.05)
@@ -219,7 +218,7 @@ def type_pieces(text: str, keep_spans: tuple[tuple[int, int], ...] = ()) -> list
     cost = _COMMAND_FIXED_S
     previous_ascii: bool | None = None
     while i < len(text):
-        is_ascii = text[i].isascii()
+        is_ascii = text[i].isascii() and text[i] != "<"
         step = _SPECIAL_CHAR_S if not is_ascii else _ASCII_CHAR_S + (_ASCII_RUN_S if previous_ascii is not True else 0.0)
         if i > start and cost + step > _TYPE_BUDGET_S:
             cut = i
@@ -269,10 +268,10 @@ def _type_snippets(action: AgentAction, pieces: list[str]) -> list[str]:
                 # As with DesktopExecutor, the selection stays highlighted after typing in Calc,
                 # so the model sees it in its next screenshot.
                 lines.append("pyautogui.hotkey('ctrl', 'a')")
-        if piece.isascii():
+        if piece.isascii() and "<" not in piece:
             lines.append(f"pyautogui.write({piece!r}, interval=0.02)")
         else:
-            # pyautogui.write drops characters X11 has no key for (en dash, curly quotes, accents).
+            # pyautogui.write drops characters X11 has no key for and can type "<" as ">".
             # Type them with XTest on a temporarily remapped keycode (what `xdotool type` does):
             # no clipboard, and no fallback, so a VM that cannot do it fails the step.
             lines.append(_UNICODE_TYPER + f"_operon_type({piece!r})")
@@ -296,18 +295,36 @@ def _plain_snippet(action: AgentAction) -> str | None:
         return f"pyautogui.rightClick({pos})"
     if t is ActionType.HOVER:
         return f"pyautogui.moveTo({pos})"
-    if t is ActionType.PRESS_KEY:
-        return f"pyautogui.press({_key(action.key or '')!r})"
-    if t is ActionType.HOTKEY:
-        keys = [_key(k) for k in (action.key or "").replace(" ", "").split("+") if k]
-        return f"pyautogui.hotkey({', '.join(repr(k) for k in keys)})"
+    if t in (ActionType.PRESS_KEY, ActionType.HOTKEY):
+        raw = action.key or ""
+        keys = [normalize_key(raw)] if t is ActionType.PRESS_KEY else hotkey_keys(raw)
+        fn = "press" if t is ActionType.PRESS_KEY else "hotkey"
+        # X11 uses None or keycode 0 for keys absent from the guest layout.
+        return ("_platform = getattr(pyautogui, 'platformModule', None)\n"
+                "_mapping = getattr(_platform, 'keyboardMapping', None)\n"
+                "_x11 = getattr(_platform, '__name__', '').endswith('_pyautogui_x11')\n"
+                f"_unknown = [_k for _k in {keys!r} if _k not in pyautogui.KEYBOARD_KEYS "
+                "or (_mapping is not None and (_mapping.get(_k) is None or (_x11 and _mapping.get(_k) == 0)))]\n"
+                f"if _unknown: raise SystemExit({UNKNOWN_KEY_MESSAGE!r}.format(', '.join(_unknown), {raw!r}))\n"
+                f"pyautogui.{fn}({', '.join(repr(k) for k in keys)})")
     if t is ActionType.SCROLL:
         fn = "hscroll" if action.horizontal else "scroll"
         at = f", x={int(x)}, y={int(y)}" if x is not None and y is not None else ""
         return f"pyautogui.{fn}({wheel_clicks(int(action.scroll_amount or 0))}{at})"
     if t is ActionType.DRAG:
-        return (f"pyautogui.moveTo({pos}); pyautogui.dragTo({int(action.x_end or 0)}, "
-                f"{int(action.y_end or 0)}, duration=0.5, button='left')")
+        return (
+            "import time\n"
+            f"pyautogui.moveTo({pos})\n"
+            "time.sleep(0.15)\n"
+            "try:\n"
+            "    pyautogui.mouseDown()\n"
+            "    time.sleep(0.1)\n"
+            f"    pyautogui.moveTo({int(action.x_end or 0)}, {int(action.y_end or 0)}, duration=0.6)\n"
+            "    time.sleep(0.1)\n"
+            "finally:\n"
+            "    pyautogui.mouseUp()\n"
+            "time.sleep(0.3)"
+        )
     return None
 
 
@@ -539,6 +556,17 @@ class OSWorldExecutor:
                 seen = await self._wait_for_screen_change(before) if waiting else True
                 note = "" if seen else f" (no screen change seen within {_LAUNCH_WAIT_S:g} s)"
                 return ExecutedAction(action=action, success=True, detail=f"Launched {action.text}{note}"), True
+            if t in (ActionType.PRESS_KEY, ActionType.HOTKEY):
+                raw = action.key or ""
+                blocked = blocked_chord(raw)
+                if blocked is not None:
+                    return _failed(action, blocked_chord_message(blocked)), False
+                keys = [normalize_key(raw)] if t is ActionType.PRESS_KEY else hotkey_keys(raw)
+                if "" in keys:
+                    return _failed(action, empty_key_message(raw)), False
+                unknown = unknown_keys(keys, KNOWN_KEYS)
+                if unknown:
+                    return _failed(action, unknown_key_message(unknown, raw)), False
             not_modifier = hover_refusal(action.modifiers) if t is ActionType.HOVER else None
             not_modifier = not_modifier or held_key_refusal(action.modifiers, t.value.replace("_", " "))
             if not_modifier is not None:
@@ -553,14 +581,15 @@ class OSWorldExecutor:
             to_type = action
             if t is ActionType.TYPE and action.text:
                 try:
-                    resolved, secret_values, secret_spans = resolve_text_spans(action.text)
+                    resolved, secret_values, secret_spans = resolve_text_spans(action.text.replace("\r\n", "\n"))
                 except SecretError as exc:
                     return _failed(action, f"type failed: {exc}"), False
                 if secret_values and not secret_endpoint_ok(self.base_url, self._trusted_host):
                     return _failed(action, "type failed: the OSWorld VM is not at a loopback address"), False
                 if secret_values and not resolved.isascii():
-                    # A character with no key goes through a remapped keycode, not pyautogui.write: keep a
-                    # secret out of that path, and out of any text that also uses it (fail closed).
+                    # Keep non-ASCII secrets and non-ASCII text mixed with secrets refused (fail closed).
+                    # ASCII secrets may contain "<" or share text with it: _operon_type types "<" via
+                    # XTest on a remapped keycode, never via the clipboard, and replies still mask secrets.
                     if any(not value.isascii() for value in secret_values):
                         return _failed(action, "type failed: this secret has a character with no key on this keyboard"), False
                     return _failed(action, "type failed: text with a secret can't also hold a character with no key "

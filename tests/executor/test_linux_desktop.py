@@ -8,10 +8,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from operon.core.key_names import unknown_key_message
 from operon.executor import desktop as _desktop
 from operon.executor import linux_desktop
 from operon.executor.linux_desktop import LinuxDesktopExecutor
 from operon.models.policy import ActionType, AgentAction
+from tests.fixtures.fake_x import FakeX
 from tests.fixtures.paths import unique_artifact_dir
 
 _SCREEN = {"left": 0, "top": 0, "width": 1280, "height": 800}
@@ -165,9 +167,12 @@ async def test_control_characters_and_long_text_are_pasted(executor, gui, monkey
 
 async def test_takeover_input_rejects_other_runs_and_unknown_keys(executor, gui) -> None:
     assert not await executor.user_input("run-2", input_type="click")
-    with pytest.raises(ValueError):
-        await executor.user_input("run-1", input_type="key", key="hyper")
+    chord = "ctrl+Hyper+Bogus"
+    with pytest.raises(ValueError) as exc:
+        await executor.user_input("run-1", input_type="key", key=chord)
+    assert str(exc.value) == unknown_key_message(["hyper", "bogus"], chord)
     gui.click.assert_not_called()
+    gui.hotkey.assert_not_called()
 
 
 def test_the_platform_picks_the_linux_catalog_and_prompt(monkeypatch) -> None:
@@ -196,3 +201,62 @@ def test_linux_prompt_exists_and_names_linux() -> None:
     assert "Linux" in text and "Windows" not in text
     assert "{intent}" in text
 
+
+async def test_takeover_hotkey_preserves_literal_plus(executor, gui) -> None:
+    gui.KEYBOARD_KEYS = ["ctrl", "+"]
+    assert await executor.user_input("run-1", input_type="key", key="ctrl++")
+    gui.hotkey.assert_called_once_with("ctrl", "+")
+
+
+@pytest.mark.parametrize("key", ["ctrl+", "ctrl++c"])
+async def test_takeover_hotkey_refuses_empty_chord_parts(executor, gui, key) -> None:
+    gui.KEYBOARD_KEYS = ["ctrl", "c", "+"]
+    with pytest.raises(ValueError) as exc:
+        await executor.user_input("run-1", input_type="key", key=key)
+    assert str(exc.value) == f"Empty key name in '{key}'; nothing was pressed"
+    gui.hotkey.assert_not_called()
+
+
+@pytest.mark.parametrize("secret", [False, True])
+@pytest.mark.parametrize("spare", [False, True])
+async def test_less_than_is_typed_with_xtest(executor, gui, monkeypatch, secret, spare):
+    fake = FakeX(monkeypatch, spare=spare)
+    gui.write.side_effect = fake.pyautogui.write
+    copied = MagicMock()
+    monkeypatch.setattr(_desktop.pyperclip, "copy", copied)
+
+    async def inline_thread(fn, *args):
+        return fn(*args)
+
+    monkeypatch.setattr(linux_desktop.asyncio, "to_thread", inline_thread)
+    enter = executor._enter_secret if secret else executor._enter_text
+    await enter("a<b>c<d")
+    kc = 8 if spare else 10
+    saved = (0, 0) if spare else (99, 67)
+    press = [
+        ("map", kc, (0x3C, 0x3C)), ("sleep", 0.05),
+        ("xtest", 2, kc), ("xtest", 3, kc), ("sleep", 0.05),
+    ]
+    restore = [("map", kc, saved)]
+    between = [] if spare else restore
+    end = [("sleep", 0.2)] + restore if spare else []
+    assert fake.calls == [
+        ("write", "a"), *press, *between,
+        ("write", "b>c"), *press, *between,
+        ("write", "d"), *end,
+    ]
+    copied.assert_not_called()
+
+
+def test_spare_keycode_restored_when_later_write_fails(gui, monkeypatch):
+    fake = FakeX(monkeypatch)
+
+    def write(text, interval):
+        fake.pyautogui.write(text, interval)
+        if text == "b":
+            raise RuntimeError("write failed")
+
+    gui.write.side_effect = write
+    with pytest.raises(RuntimeError, match="write failed"):
+        linux_desktop._write_ascii("a<b")
+    assert fake.calls[-3:] == [("write", "b"), ("sleep", 0.2), ("map", 8, (0, 0))]

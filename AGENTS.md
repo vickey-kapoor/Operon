@@ -80,12 +80,13 @@ Do not modify test selection settings merely to obtain a passing result.
 
 **Preserving Operon's architectural invariants takes priority over implementation convenience.**
 
-### Vision-based interaction
+### Hybrid interaction: the model picks, pixels are the fallback
 
-- Perception and policy must remain vision-based.
-- Use `UIElement` coordinates derived from perception output for target selection.
-- Do not introduce DOM inspection, CSS selectors, XPath, or Playwright `locator()` into the perception/policy targeting path.
-- Browser observation through CDP must not silently become DOM-based targeting.
+- Operon acts three ways: code (files, and shell when `OPERON_TOOLS=all`), screen structure (read controls, act by id) and pixels. The model picks per step; the loop never picks for it (KAN-269, `docs/rfcs/0004-hybrid-structure-tools.md`).
+- Perception and policy stay vision-based. Use `UIElement` coordinates derived from perception output for pixel targeting.
+- Structure ships as model-called tools behind an env flag that defaults to off. Flag on or off, never introduce DOM inspection, CSS selectors, XPath, or Playwright `locator()` into the perception/policy targeting path.
+- Structure code lives only in the structure tools and their backends. Policy, loop and prompts must not read it directly.
+- Every action, by any channel, goes through the same safety gates and run logs as a click. Browser observation through CDP must not silently become DOM-based targeting outside those tools.
 
 ### Policy and action execution
 
@@ -265,9 +266,8 @@ Do not commit, push, merge, or create a pull request unless the user has authori
 Exception, merging (owner's rule, 2026-11-26: "Every PR can auto-merge but no paid runs without my explicit
 approval"): the full rule is the "Merging" part of the Dev workflow section in `CLAUDE.md`; follow it exactly. In
 short: a PR merges once checks are green, Codex is answered, its description has a "Real check:" line whose link is a
-successful workflow run or job of the head (or a comment embedding one) and the branch does not conflict with main (KAN-298), and the fresh verifier marker is on the head; a `risky` PR also needs a top-model review (today
-Fable 5.2) in a fresh session that is not the coordinator and did not write or verify it; a PR that could start or
-change a paid run, change the merge check, or change a Claude Code config file (every workflow and action file except an edit to the five non-paid workflows,
+successful workflow run or job of the head (or a comment embedding one) and the branch does not conflict with main (KAN-298), and Codex's review of the head is clean; the verifier (any model) and Fable review only needs-vickey PRs (Vickey, 2026-12-08), in a fresh session that is not the coordinator and did not write or verify the change; a PR that could start or
+change a paid run, change the merge check, or change a Claude Code config file (every workflow and action file except an edit to the four non-paid workflows,
 `evals/**` and `scripts/**` apart from a few offline files, price tables, model defaults and ids, model clients,
 settings, the Terraform in `infra/**`; the exact list is in `CLAUDE.md`) is labelled `needs-vickey` and waits for the
 owner's "merge" for that PR (other GitHub settings files, the rules files, edits to the free eval modules and report helpers,

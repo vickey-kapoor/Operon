@@ -1,6 +1,7 @@
 """Agent loop orchestrator for the vision-driven automation workflow."""
 
 import asyncio
+import hashlib
 import inspect
 import json
 import logging
@@ -17,6 +18,7 @@ from operon.agent.actions.grounding import element_center
 from operon.agent.actions.selector import DeterministicTargetSelector
 from operon.agent.artifacts.step_artifacts import StepArtifactsManager
 from operon.agent.backends.base import ModelBlockedError
+from operon.agent.channels import OTHER, add_counts, count_channels, structure_problems
 from operon.agent.done_check import (
     DONE_CHECK_DEADLINE_S,
     DONE_CHECK_USAGE_FILE,
@@ -77,6 +79,8 @@ from operon.agent.policy.trust_gate import (
 from operon.agent.policy.verifier import VerifierService
 from operon.agent.resume_hint import RESUME_HINT_SOURCE, build_resume_hint
 from operon.agent.step_context import StepContext
+from operon.agent.structure import ACT_ON_CONTROLS, STRUCTURE_TOOL_NAMES
+from operon.agent.structure.runner import ControlAction, is_control_action
 from operon.agent.task_note import build_task_note
 from operon.clients.gemini import GeminiClient
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
@@ -178,8 +182,89 @@ def _held_in_batch(action: AgentAction) -> str:
     return f" ({'; '.join(held)})" if held else ""
 
 
+def _shorten(text: str, limit: int = 80) -> str:
+    """A label or option for display, with "…" when cut; the gates still judge the full text."""
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _control_summary(control: AgentAction) -> str:
+    """One structure control for a person to approve: op, id, role, label (and option); never a typed value."""
+    args = control.tool_args or {}
+    name = " ".join(str(args.get("name") or "").split())
+    label = f'{args.get("role", "control")} "{_shorten(name)}"' if name else str(args.get("role", "control"))
+    summary = f"{args.get('op')} {args.get('control')} {label}"
+    if args.get("option"):
+        summary += f' option "{_shorten(str(args["option"]))}"'
+    phrase = control.typed_phrase if isinstance(control, ControlAction) else None
+    return summary + (f' [typed text matches "{phrase}"]' if phrase else "")
+
+
+def _acts_on_controls(action: AgentAction) -> bool:
+    """Whether the action is, or holds, an ``act_on_controls`` call (it runs several controls in one call)."""
+    if action.action_type is ActionType.TOOL and action.tool == ACT_ON_CONTROLS:
+        return True
+    return any(_acts_on_controls(child) for child in (action.actions or []))
+
+
+def _approval_text(leaf: AgentAction, leaves: list[AgentAction], matched: dict[int, str] | None = None) -> str:
+    """What a person approves for ``leaf``: a plain description, but any ``act_on_controls`` call also
+    names each control it acts on (the controls follow their call in ``leaves``). Showing a control
+    shows every control of its call, and the controls of every other ``act_on_controls`` leaf of the
+    action are listed too, so nothing that runs after the approval is unseen. ``matched`` maps a
+    control's ``id()`` to the rule phrase that flagged it."""
+    groups: list[tuple[AgentAction, list[AgentAction]]] = []
+    for item in leaves:
+        if is_control_action(item):
+            if groups:
+                groups[-1][1].append(item)
+        elif item.action_type is ActionType.TOOL and item.tool == ACT_ON_CONTROLS:
+            groups.append((item, []))
+
+    def show(controls: list[AgentAction]) -> str:
+        parts = []
+        for control in controls:
+            phrase = (matched or {}).get(id(control))
+            parts.append(_control_summary(control) + (f" (matched '{phrase}')" if phrase else ""))
+        return "; ".join(parts)
+
+    if is_control_action(leaf):
+        own = next((g for g in groups if any(c is leaf for c in g[1])), None)
+        base = show(own[1]) if own else _control_summary(leaf)
+    else:
+        own = next((g for g in groups if g[0] is leaf), None)
+        base = _describe_for_approval(leaf)
+        if own and own[1]:
+            base = f"{base} on {show(own[1])}"
+    others = [c for g in groups if g is not own for c in g[1]]
+    if others:
+        base = f"{base}; the call also acts on {show(others)}"
+    return base
+
+
+def _shows_phrase(leaf: AgentAction, leaves: list[AgentAction], matched: dict[int, str]) -> bool:
+    """Whether ``_approval_text(leaf, ...)`` already shows a rule phrase: the leaf is a flagged
+    control, or an act call one of whose own controls is flagged."""
+    if not matched:
+        return False
+    if id(leaf) in matched:
+        return True
+    if is_control_action(leaf) or leaf.action_type is not ActionType.TOOL or leaf.tool != ACT_ON_CONTROLS:
+        return False
+    start = next((i for i, item in enumerate(leaves) if item is leaf), None)
+    if start is None:
+        return False
+    for item in leaves[start + 1:]:
+        if not is_control_action(item):
+            break
+        if id(item) in matched:
+            return True
+    return False
+
+
 def _describe_for_approval(action: AgentAction) -> str:
     """One line a person can approve: the action type, its target and what it types."""
+    if is_control_action(action):
+        return _control_summary(action)
     parts = [action.action_type.value]
     ctx = action.target_context
     name = getattr(getattr(ctx, "original_target", None), "primary_name", None) if ctx is not None else None
@@ -215,6 +300,7 @@ class _DialogPause(NamedTuple):
     held: bool  # the backend holds the calls that raised it
     child_index: int | None  # top-level batch child that raised it
     action_count: int  # actions in the turn (1 for a single action)
+    partial: bool = False  # an act_on_controls call: its earlier controls may have run, so it is never replayed
 
 
 class AgentLoop:
@@ -275,6 +361,9 @@ class AgentLoop:
         self._executor_lock = asyncio.Lock()
         # Whether a human approved the trust gate for the action about to run.
         self._trust_approved: dict[str, bool] = {}
+        # KAN-270: the act_on_controls controls (as the model's last view names them) the gate
+        # stage judged for the action about to run, per run. A person's approval covers these.
+        self._structure_controls_judged: dict[str, set[str]] = {}
         # Human approval of a gate pause, per run. A pause records (action fingerprint,
         # gate) as pending; a resume that approves adds that gate to the action's
         # approved set. The same action then passes the gates it was approved for, and
@@ -931,11 +1020,20 @@ class AgentLoop:
         calls it holds from the one that raised the dialog on (the same path a gate approval
         takes); without held calls the model is told to repeat the action. No: the held
         calls are dropped and the model is told the person declined."""
-        kind, message, held, child_index, action_count = pause
+        kind, message, held, child_index, action_count, partial = pause
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)
         if approved:
             self._approve_dialog(run_id, (kind, message))
-            if held and child_index is not None:
+            if held and partial:
+                # The controls before the one that raised the dialog already ran, and the loop cannot
+                # tell which one it was: replaying the whole call could repeat them. The model re-decides.
+                held = False
+                self._discard_held_actions(
+                    run_id,
+                    "Not executed again: the call acts on several controls and some of them may already have run, "
+                    "so the model reads the controls again and repeats only what is still needed.",
+                )
+            elif held and child_index is not None:
                 # Calls before the dialog-raising one already ran: replay from it on.
                 if not self._drop_ran_held_calls(run_id, child_index, action_count):
                     held = False
@@ -1405,7 +1503,9 @@ class AgentLoop:
         decision = ctx.decision
         _trace("  4 EXECUTE", f"action={decision.action.action_type.value!r}  executor={type(self.executor).__name__}")
         _t0 = time.perf_counter()
-        self._install_batch_child_check(ctx.run_id, decision.action)
+        self._install_batch_child_check(
+            ctx.run_id, decision.action, getattr(ctx.state, "permission_mode", None)
+        )
         try:
             stale = ctx.fresh_look_stale
             if stale is not None:
@@ -1910,7 +2010,12 @@ class AgentLoop:
         )
         children = ctx.decision.action.actions if ctx.decision.action.action_type is ActionType.BATCH else None
         self._dialog_pauses[ctx.run_id] = _DialogPause(
-            kind, message, self._has_held_actions(ctx.run_id), child_index, len(children) if children else 1
+            kind,
+            message,
+            self._has_held_actions(ctx.run_id),
+            child_index,
+            len(children) if children else 1,
+            _acts_on_controls(ctx.decision.action),
         )
         pause = ctx.decision.model_copy(
             update={"action": AgentAction(action_type=ActionType.WAIT_FOR_USER, text=gate_text)}
@@ -2023,6 +2128,11 @@ class AgentLoop:
 
         failure = self._build_failure_record(state, decision, executed_action, verification, recovery)
 
+        channels = count_channels(executed_action)
+        problems = structure_problems(executed_action)
+        add_counts(state.action_channels, channels)
+        add_counts(state.structure_problems, problems)
+
         step_log = StepLog(
             run_id=ctx.run_id,
             step_id=f"step_{ctx.step_index}",
@@ -2042,6 +2152,8 @@ class AgentLoop:
             failure=failure,
             decision_source=self._decision_source(decision, policy_debug, perception_debug),
             visual_variance=executed_action.visual_variance,
+            action_channels=channels,
+            structure_problems=problems,
             **ctx.timing_fields(),
         )
         append_step_log(self._run_log_path(ctx.run_id), step_log)
@@ -2329,7 +2441,7 @@ class AgentLoop:
 
         # A batch runs each of its actions straight through the executor, so the
         # trust gate and file guard judge every one of them, not the container.
-        leaves = _leaf_actions(action)
+        leaves = self._with_structure_controls(run_id, _leaf_actions(action))
         if "trust" not in approved:
             # A host approved earlier must not authorise this action's secret (KAN-103).
             self._secret_site_approved.pop(run_id, None)
@@ -2351,6 +2463,14 @@ class AgentLoop:
                 for leaf in leaves
             ]
             blocked = [pair for pair in verdicts if pair[1].verdict is not TrustVerdict.ALLOW]
+            matched_phrases = {
+                id(item): result.matched
+                for item, result in verdicts
+                if is_control_action(item)
+                and result.verdict is not TrustVerdict.ALLOW
+                and result.matched
+                and not result.reason.startswith("ask mode")
+            }
             # A DENY anywhere in the batch outranks a CONFIRM, and a leaf that types a
             # secret outranks the other CONFIRMs, so the approval always shows the secret
             # (KAN-103); sort is stable, so the rest keep their order.
@@ -2374,26 +2494,29 @@ class AgentLoop:
                         if secret_leaf is not None
                         else ""
                     )
+                    # A phrase shown on its control is not repeated after the reason.
+                    why = trust.reason if _shows_phrase(leaf, leaves, matched_phrases) else f"{trust.reason}: '{trust.matched}'"
                     return (
-                        f"Blocked by policy: {_describe_for_approval(leaf)} "
-                        f"({trust.reason}: '{trust.matched}').{secret_note} It will not run autonomously — "
+                        f"Blocked by policy: {_approval_text(leaf, leaves, matched_phrases)} "
+                        f"({why}).{secret_note} It will not run autonomously — "
                         "review and resume to override, or stop the run."
                     )
                 site = self._secret_site_suffix(leaf, current_url, action)
                 if resolve_permission_mode(permission_mode).value == "ask" and trust.reason.startswith("ask mode"):
                     return (
-                        f"Approval needed (ask mode): {_describe_for_approval(leaf)}{site}. "
+                        f"Approval needed (ask mode): {_approval_text(leaf, leaves, matched_phrases)}{site}. "
                         "Approve to run it, or correct/stop."
                     )
+                # Per-control phrases are already in the approval text; don't repeat one overall.
+                overall = "" if _shows_phrase(leaf, leaves, matched_phrases) else f" (matched '{trust.matched}')."
                 if trust.category:
                     return (
-                        f"{trust.category.capitalize()}: approve {_describe_for_approval(leaf)}"
-                        f"{site}? "
-                        f"(matched '{trust.matched}'). Resume to approve, or correct/stop."
+                        f"{trust.category.capitalize()}: approve {_approval_text(leaf, leaves, matched_phrases)}"
+                        f"{site}?{overall} Resume to approve, or correct/stop."
                     )
                 return (
-                    f"High-risk action needs approval: {_describe_for_approval(leaf)} "
-                    f"(matched '{trust.matched}'). Resume to approve, or correct/stop."
+                    f"High-risk action needs approval: {_approval_text(leaf, leaves, matched_phrases)}"
+                    f"{overall or '.'} Resume to approve, or correct/stop."
                 )
 
         elif leaves and self._secret_host_changed(run_id, leaves[0], current_url):
@@ -2464,6 +2587,13 @@ class AgentLoop:
             # JSON keeps child boundaries unambiguous whatever text the children carry.
             return "batch" + json.dumps([self._gate_fingerprint(child) for child in action.actions or []])
         fingerprint = f"{action.action_type.value}|{self._trust_gate.describe(action)}"
+        if action.action_type is ActionType.TOOL and action.tool in STRUCTURE_TOOL_NAMES and action.tool_args:
+            # Typed values and chosen options are what the gate judged, but the stored fingerprint holds only a
+            # digest of them: a re-decided call with other values is another call (KAN-270). The digest is an
+            # unsalted SHA-256 kept in pending_approval (like a TYPE's text in its fingerprint), not a secret store.
+            fingerprint += "|args:" + hashlib.sha256(
+                json.dumps(action.tool_args, sort_keys=True, default=str).encode()
+            ).hexdigest()
         if action.modifiers:
             # Held keys change what a click does (shift-click, ctrl-click): a separate approval.
             fingerprint += "|held:" + held_keys_label(action.modifiers)
@@ -2521,7 +2651,69 @@ class AgentLoop:
             "action": AgentAction(action_type=ActionType.WAIT_FOR_USER, text=gate_text)
         })
 
-    def _install_batch_child_check(self, run_id: str, action: AgentAction) -> None:
+    def _with_structure_controls(self, run_id: str, leaves: list[AgentAction]) -> list[AgentAction]:
+        """``leaves`` plus, after each ``act_on_controls`` call, one synthetic action per control it
+        names (from the model's last view, nothing is read), so the gates judge what the call
+        touches by the control's label and an approval shows it (KAN-270)."""
+        from operon.executor.tools import ToolExecutor
+
+        if not isinstance(self.executor, ToolExecutor):
+            return leaves
+        out: list[AgentAction] = []
+        judged: set[str] = set()
+        for leaf in leaves:
+            out.append(leaf)
+            for control in self.executor.structure_control_actions(leaf, run_id):
+                control = self._with_typed_marker(control)
+                out.append(control)
+                judged.add(control.text or "")
+        if judged:
+            self._structure_controls_judged[run_id] = judged
+        else:
+            self._structure_controls_judged.pop(run_id, None)
+        return out
+
+    def _with_typed_marker(self, control: AgentAction) -> AgentAction:
+        """``control`` with the operator's deny or confirm phrase its typed text contains (if any) added
+        to its text, so the gates judge typed text like a plain TYPE. Only the matched phrase is added,
+        never the text (KAN-270). Both stages build the text this way, so the judged sets agree."""
+        value = control.typed_value if isinstance(control, ControlAction) else None
+        phrase = self._trust_gate.typed_text_phrase(value) if value else None
+        if phrase is None:
+            return control
+        return control.model_copy(
+            update={"text": f'{control.text} [typed text matches "{phrase}"]', "typed_phrase": phrase}
+        )
+
+    async def _structure_control_blocked(
+        self, run_id: str, control: AgentAction, permission_mode: str | None
+    ) -> str | None:
+        """Why one control of an ``act_on_controls`` call must not be acted on, or None. Runs after
+        the screen was read again, so ``control`` carries the label as it is now. A control the
+        gate stage already judged and a person approved runs; anything else the gates would pause
+        on (in ask mode, anything at all) stops the call, since there is no pause at this point
+        (KAN-270)."""
+        control = self._with_typed_marker(control)
+        current_url = await self._current_url_for_trust_gate(run_id) if self._trust_gate.enabled else None
+        # Last, with nothing awaited after it: a stop during the URL read above still wins (KAN-207).
+        if await self._run_cancelled(run_id):
+            return "the run was stopped"
+        result = apply_permission_mode(self._trust_gate.evaluate(control, current_url=current_url), control, permission_mode)
+        if result.verdict is TrustVerdict.ALLOW:
+            return None
+        # A deny or confirm match (in ask mode, every action) paused the gate stage for a person; once they
+        # approved, the control they saw runs (as an approved deny override does on the normal path). A
+        # control whose text changed after approval is not in the judged set and stays blocked.
+        if self._trust_approved.get(run_id) and (control.text or "") in self._structure_controls_judged.get(run_id, set()):
+            return None
+        if result.verdict is TrustVerdict.DENY:
+            return f"blocked by policy ({result.reason}: '{result.matched}')"
+        return (
+            f"needs approval ({result.reason}: '{result.matched}') and the control was not what the person "
+            "approved, so it was not run"
+        )
+
+    def _install_batch_child_check(self, run_id: str, action: AgentAction, permission_mode: str | None = None) -> None:
         """Have the executor check before each of a batch's later children: that the
         run wasn't stopped meanwhile, and, with a domain allowlist, the live page
         (an earlier child may have opened one the pre-execution check never saw)."""
@@ -2534,15 +2726,23 @@ class AgentLoop:
 
             self.executor.batch_child_check = stop_check
             return
-        if action.action_type is not ActionType.BATCH:
+        has_structure = any(
+            leaf.action_type is ActionType.TOOL and leaf.tool in STRUCTURE_TOOL_NAMES for leaf in _leaf_actions(action)
+        )
+        is_batch = action.action_type is ActionType.BATCH
+        if not is_batch and not has_structure:
             return
         check_domains = bool(
             self._trust_gate.enabled and self._trust_gate.allow_domains and not self._trust_approved.get(run_id)
         )
 
         async def check(child: AgentAction) -> str | None:
+            if is_control_action(child):
+                return await self._structure_control_blocked(run_id, child, permission_mode)
             if await self._run_cancelled(run_id):
                 return "the run was stopped"
+            if not is_batch:
+                return None
             # A nested batch runs its first leaf next (its later children get their
             # own check), so judge that leaf, not the container.
             leaves = _leaf_actions(child)
@@ -2651,6 +2851,10 @@ class AgentLoop:
                 recoverable=True,
                 stop_reason=StopReason.WAITING_FOR_USER,
             )
+            # A hand-over step counts once as "other" (a gate turns a held action into one); the
+            # held action itself did not run, so it is not counted as pixels.
+            handover = {OTHER: 1} if decision.action.action_type is ActionType.WAIT_FOR_USER else {}
+            add_counts(state.action_channels, handover)
             append_step_log(
                 self._run_log_path(record.run_id),
                 StepLog(
@@ -2668,6 +2872,7 @@ class AgentLoop:
                     verification_result=verification,
                     recovery_decision=recovery,
                     decision_source=self._decision_source(decision, policy_debug, perception_debug),
+                    action_channels=handover,
                     **(step_ctx.timing_fields() if step_ctx is not None else {}),
                 ),
             )
@@ -3005,6 +3210,7 @@ class AgentLoop:
         self._pending_gate_approvals.pop(run_id, None)
         self._approved_gate_actions.pop(run_id, None)
         self._trust_approved.pop(run_id, None)
+        self._structure_controls_judged.pop(run_id, None)
         self._pause_requests.discard(run_id)
         self._created_runs.discard(run_id)
         self._pending_restored.discard(run_id)

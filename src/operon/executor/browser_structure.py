@@ -1,0 +1,253 @@
+"""Structure backend for the browser (KAN-271): the labelled controls of the current page.
+
+This is the one place in the browser path that reads the DOM. It is the opt-in structure exception
+to vision-only: it only runs when ``OPERON_STRUCTURE`` is on and the model asks for the control list
+(``read_controls``) or acts on one (``act_on_controls``). It uses ``page.evaluate`` and element handles
+only, never ``page.locator``. The model still decides from pixels; the list is extra data.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING, Any
+
+from operon.agent.structure.backend import ActResult, RawControl, StructureSnapshot
+
+if TYPE_CHECKING:
+    from operon.executor.browser_native import NativeBrowserExecutor
+
+logger = logging.getLogger(__name__)
+
+MAX_CONTROLS = 150
+# A control's name is kept whole for the policy gates (a deny or confirm phrase may sit late in a long
+# label); only a runaway label is cut, far past anything a person reads. Display shortening is the runner's.
+NAME_LIMIT = 2000
+_ACT_TIMEOUT_MS = 5000
+
+# One enumeration, shared by read and act so a handle means the same control in both.
+_ENUMERATE_JS = """
+(() => {
+  const NAME_LIMIT = %(name_limit)d;
+  const ARIA_ROLES = new Set(['button','link','checkbox','radio','switch','tab','menuitem','menuitemcheckbox',
+    'menuitemradio','option','combobox','textbox','searchbox','slider','spinbutton','treeitem']);
+  const TEXT_TYPES = new Set(['text','search','email','url','tel','number','password','date','time',
+    'datetime-local','month','week','']);
+  const BUTTON_TYPES = new Set(['button','submit','reset','image']);
+  const found = [];
+  const walk = (root) => {
+    for (const el of root.querySelectorAll('*')) {
+      found.push(el);
+      if (el.shadowRoot) walk(el.shadowRoot);
+    }
+  };
+  walk(document);
+  const clean = (s) => (s || '').replace(/\\s+/g, ' ').trim();
+  const byId = (el, id) => (el.getRootNode().getElementById ? el.getRootNode().getElementById(id) : null);
+  const roleOf = (el) => {
+    const explicit = (el.getAttribute('role') || '').trim().split(/\\s+/)[0].toLowerCase();
+    if (explicit && ARIA_ROLES.has(explicit)) return explicit;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'a') return el.hasAttribute('href') ? 'link' : null;
+    if (tag === 'button' || tag === 'summary') return 'button';
+    if (tag === 'textarea') return 'textbox';
+    if (tag === 'select') return 'combobox';
+    if (tag === 'input') {
+      const t = (el.getAttribute('type') || 'text').toLowerCase();
+      if (t === 'hidden') return null;
+      if (t === 'checkbox') return 'checkbox';
+      if (t === 'radio') return 'radio';
+      if (t === 'range') return 'slider';
+      if (BUTTON_TYPES.has(t)) return 'button';
+      return TEXT_TYPES.has(t) ? 'textbox' : null;
+    }
+    return null;
+  };
+  const visible = (el) => {
+    for (let n = el; n; n = n.parentElement || (n.getRootNode() && n.getRootNode().host)) {
+      if (n.getAttribute && n.getAttribute('aria-hidden') === 'true') return false;
+    }
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const nameOf = (el) => {
+    const tag0 = el.tagName.toLowerCase();
+    const t0 = (el.getAttribute('type') || '').toLowerCase();
+    // A submit/button/reset input shows its value as its words; other inputs show none (their value is data).
+    const visibleText = tag0 === 'input' && (t0 === 'submit' || t0 === 'button' || t0 === 'reset') ? clean(el.value)
+      : (tag0 === 'input' || tag0 === 'textarea' || tag0 === 'select') ? '' : clean(el.textContent);
+    const aria = el.getAttribute('aria-label');
+    // A label that disagrees with the words on the control must not hide them from the gates.
+    if (clean(aria)) return visibleText && visibleText !== clean(aria) ? clean(aria) + ' - ' + visibleText : clean(aria);
+    const by = el.getAttribute('aria-labelledby');
+    if (by) {
+      const t = clean(by.split(/\\s+/).map((id) => { const n = byId(el, id); return n ? n.textContent : ''; }).join(' '));
+      if (t) return visibleText && visibleText !== t ? t + ' - ' + visibleText : t;
+    }
+    if (el.labels && el.labels.length) {
+      const t = clean(Array.from(el.labels).map((l) => l.textContent).join(' '));
+      if (t) return visibleText && visibleText !== t ? t + ' - ' + visibleText : t;
+    }
+    const tag = el.tagName.toLowerCase();
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    if (tag === 'input' && (type === 'submit' || type === 'button' || type === 'reset') && clean(el.value)) return clean(el.value);
+    if (visibleText) return visibleText;  // the words on the control come before a tooltip
+    for (const attr of ['placeholder', 'alt', 'title']) {
+      if (clean(el.getAttribute(attr))) return clean(el.getAttribute(attr));
+    }
+    return '';
+  };
+  const out = [];
+  // A handle names the element itself, not its place among look-alikes: a per-element number from a
+  // WeakMap kept on the page, so removing or reordering one 'Delete' button never hands its handle
+  // to another. A re-rendered (replaced) element gets a new number, and the old id reports "gone".
+  const SID = Symbol.for('operon.structure.ids');
+  // doc: this document's own tag, so a reload (same URL and title, counter restarted) never
+  // leaves an old handle pointing at a control of the new page.
+  if (!window[SID]) window[SID] = {next: 1, ids: new WeakMap(), doc: Math.random().toString(36).slice(2, 10)};
+  const sids = window[SID];
+  for (const el of found) {
+    const role = roleOf(el);
+    if (!role || !visible(el)) continue;
+    const name = nameOf(el).slice(0, NAME_LIMIT);
+    let n = sids.ids.get(el);
+    if (!n) { n = sids.next++; sids.ids.set(el, n); }
+    const key = role + '|' + name;
+    const handle = key + '|' + sids.doc + '.' + n;
+    const tag = el.tagName.toLowerCase();
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    const states = [];
+    if (el === (el.getRootNode().activeElement || document.activeElement)) states.push('focused');
+    if (el.checked === true || el.getAttribute('aria-checked') === 'true') states.push('checked');
+    if (el.disabled === true || el.getAttribute('aria-disabled') === 'true') states.push('disabled');
+    if (el.getAttribute('aria-expanded') === 'true' || (tag === 'summary' && el.parentElement && el.parentElement.open)) states.push('expanded');
+    if (el.required === true || el.getAttribute('aria-required') === 'true') states.push('required');
+    if (el.readOnly === true || el.getAttribute('aria-readonly') === 'true') states.push('readonly');
+    let value = null;
+    let options = [];
+    if (tag === 'input' && type === 'password') {
+      states.push('password');
+    } else if (tag === 'select') {
+      options = Array.from(el.options).map((o) => clean(o.label || o.textContent));
+      const sel = el.selectedOptions && el.selectedOptions[0];
+      value = sel ? clean(sel.label || sel.textContent) : null;
+    } else if (tag === 'input' && (type === 'checkbox' || type === 'radio' || BUTTON_TYPES.has(type))) {
+      value = null;
+    } else if (tag === 'input' || tag === 'textarea') {
+      value = el.value === '' ? null : String(el.value).slice(0, 200);
+    }
+    const r = el.getBoundingClientRect();
+    const inView = r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
+    out.push({el, handle, doc: sids.doc, role, name, value, states, options, inView,
+      bounds: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)]});
+  }
+  return out;
+})()
+"""
+_ENUMERATE = _ENUMERATE_JS % {"name_limit": NAME_LIMIT}
+
+_READ_JS = (
+    "() => { const all = " + _ENUMERATE + ";"
+    " const doc = all.length ? all[0].doc : (window[Symbol.for('operon.structure.ids')] || {}).doc || '';"
+    " const rows = all.map((c, i) => ({handle: c.handle, role: c.role, name: c.name, value: c.value,"
+    " states: c.states, options: c.options, bounds: c.bounds, inView: c.inView, i}));"
+    " rows.sort((a, b) => (b.inView - a.inView) || (a.i - b.i));"
+    " return {doc, total: rows.length, controls: rows.slice(0, %(cap)d)}; }"
+) % {"cap": MAX_CONTROLS}
+
+_FIND_JS = (
+    "(handle) => { const all = " + _ENUMERATE + ";"
+    " const hit = all.find((c) => c.handle === handle); return hit ? hit.el : null; }"
+)
+
+_TEXT_LIKE_JS = (
+    "(el) => { const t = el.tagName.toLowerCase();"
+    " if (t === 'textarea' || el.isContentEditable) return true;"
+    " if (t !== 'input') return false;"
+    " return !['checkbox','radio','button','submit','reset','image','range','file','color'].includes("
+    "(el.getAttribute('type') || 'text').toLowerCase()); }"
+)
+_TAG_JS = "(el) => el.tagName.toLowerCase()"
+_OPTION_INDEX_JS = (
+    "(el, want) => { const clean = (s) => (s || '').replace(/\\s+/g, ' ').trim();"
+    " return Array.from(el.options).findIndex((o) => clean(o.label || o.textContent) === clean(want)); }"
+)
+
+
+class BrowserStructureBackend:
+    """Reads and acts on the current page's controls for ``NativeBrowserExecutor``."""
+
+    def __init__(self, executor: NativeBrowserExecutor) -> None:
+        self._executor = executor
+
+    async def read(self) -> StructureSnapshot:
+        page = await self._executor._current_page()
+        data = await page.evaluate(_READ_JS)
+        title = await page.title()
+        controls = tuple(
+            RawControl(
+                handle=row["handle"],
+                role=row["role"],
+                name=row["name"],
+                value=row["value"],
+                states=tuple(row["states"]),
+                bounds=tuple(row["bounds"]),  # type: ignore[arg-type]
+                options=tuple(row["options"]),
+            )
+            for row in data["controls"]
+        )
+        return StructureSnapshot(
+            window=f"{page.url}|{title}|{data['doc']}",
+            controls=controls,
+            truncated=data["total"] > MAX_CONTROLS,
+        )
+
+    async def act(self, control: RawControl, op: str, value: str | None) -> ActResult:
+        try:
+            page = await self._executor._current_page()
+            element = (await page.evaluate_handle(_FIND_JS, control.handle)).as_element()
+            if element is None:
+                return ActResult(False, "control is gone from the page")
+            note = await self._do(page, element, control, op, value)
+            if note.ok:
+                await self._executor.settle_now(0.3)
+            return note
+        except Exception as exc:  # noqa: BLE001 - Playwright errors become a short failed note
+            return ActResult(False, f"{op} failed: {str(exc).splitlines()[0][:120] if str(exc) else type(exc).__name__}")
+
+    def _after_dialog_check(self, done: str) -> ActResult:
+        """A page dialog (confirm, alert) raised by this action was cancelled and its question saved
+        for the person. Report it as a stop so the call's later controls do not run first."""
+        if self._executor._dialog_pending():
+            return ActResult(False, f"{done}, then the page asked a question; the person is asked before anything else runs")
+        return ActResult(True, done)
+
+    async def _do(self, page: Any, element: Any, control: RawControl, op: str, value: str | None) -> ActResult:
+        if op == "click":
+            await element.scroll_into_view_if_needed(timeout=_ACT_TIMEOUT_MS)
+            await element.click(timeout=_ACT_TIMEOUT_MS)
+            return self._after_dialog_check("clicked")
+        if op == "type":
+            if value is None:
+                return ActResult(False, "type needs a value")
+            if not await element.evaluate(_TEXT_LIKE_JS):
+                # Never click a button or link on the way: risk checks do not judge a type call.
+                return ActResult(False, "not an editable field; use click for this control")
+            await element.scroll_into_view_if_needed(timeout=_ACT_TIMEOUT_MS)
+            await element.focus()
+            await element.fill(value, timeout=_ACT_TIMEOUT_MS)
+            return self._after_dialog_check("typed")
+        if op == "select":
+            if value is None:
+                return ActResult(False, "select needs a value")
+            if await element.evaluate(_TAG_JS) != "select":
+                return ActResult(False, "not a native select; click it and choose the option instead")
+            # Only an option's visible label can be chosen: the gates judged this text, so an option
+            # whose value reads differently (value="1", label "Delete account") is never picked unseen.
+            index = await element.evaluate(_OPTION_INDEX_JS, value)
+            if index < 0:
+                return ActResult(False, "no option with that label; choose one of the listed options")
+            await element.select_option(index=index, timeout=_ACT_TIMEOUT_MS)
+            return self._after_dialog_check("selected")
+        return ActResult(False, f"unknown op {op}")

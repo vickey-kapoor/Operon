@@ -7,7 +7,7 @@ changes, change this file in the same PR. Open items and current state live in J
 for commands, architecture, invariants, the dev workflow and the full "Merging" rule; this file adds what lives
 outside the code.
 
-Last updated: 2026-12-08. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
+Last updated: 2026-12-09. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
 project id and similar names are already public in the repo). Keys live in GitHub secrets (the model keys and the
 runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 
@@ -16,21 +16,20 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 ### Who does what
 - Be a senior engineering partner on Operon. Bring direction, improvements and computer-use research with the prep
   done, then brainstorm. Goal (2026-11-28): beat 44.4% FULL PASS on OSWorld 2.0.
-- Every code change follows the pipeline skill (`.claude/skills/pipeline/SKILL.md`): Opus plans, Haiku scans, Sonnet
-  codes, a fresh Opus verifies. Never open a PR with failing tests.
+- Every code change follows the pipeline skill (`.claude/skills/pipeline/SKILL.md`): Claude plans, Haiku scans, Sonnet
+  codes (Vickey, 2026-12-08; Codex is the reviewer, not the coder). Codex is the independent review for a low-risk or risky PR. A needs-vickey PR also gets a verifier of any model, and Fable. Never open a PR with failing tests.
 - **Reviews are not verification**: every PR needs a real $0 end-to-end check with a run link before Vickey is asked
   to merge.
 - **Fix every review note** (Codex, verifier, Fable), optional and cosmetic ones too, and get a clean re-review before
   asking her to merge. No follow-up stories for them. Reply on each finding: fixed and how, or not fixed and why.
-- Codex reviews every PR: at most 3 rounds, then ask Vickey. A `risky` PR also needs a review by the top model
-  available (today Fable 5.2) in a fresh session that is not the coordinator and did not write or verify the change,
-  once, at the end, on the final commit; the gate needs its `operon-top-review` marker. A `needs-vickey` PR gets the
-  same review before she is asked to merge. If fixing its notes needs a new commit, re-run the verifier and Codex and
+- Codex reviews every PR: at most 3 rounds, then ask Vickey. Codex's clean review of the head is the independent review for a low-risk or risky PR (Vickey, 2026-12-08). Fable reviews only needs-vickey PRs (Vickey, 2026-12-06), and so does a verifier of any model. Fable is
+  the top model available (today Fable 5.2), in a fresh session that is not the coordinator and did not write or verify the change,
+  once, at the end, on the final commit, with its `operon-top-review` marker, before she is asked to merge. A plain risky PR merges on Codex. If fixing its notes needs a new commit, re-run the verifier and Codex and
   do one more review on the new head; if problems remain, ask Vickey instead of starting another round (she wants no
   open notes before she reviews, so she decides then). The Codex review after a Fable fix commit does not count toward
   the 3.
 - When main is broken, fix the real cause in a normal PR, never by skipping, disabling, ignoring or weakening a test
-  or check; the verifier and the Fable reviewer fail any PR that does. One try per break; a flaky result waits for the
+  or check; Codex, and on a needs-vickey PR the verifier and Fable, fail any PR that does. One try per break; a flaky result waits for the
   weekly summary, and she is told only if the try failed or stalled. No new story starts while a try is running. The
   pickup never starts a `paid-run` story on its own. The story pickup and the daily and weekly checks (KAN-217,
   KAN-222, KAN-223) run as scheduled tasks; their prompts live in the project.
@@ -57,24 +56,23 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   or `risky` file. When unsure, don't add it. Check the story's change history first: never add it to a story she
   commented on, or back after she removed it. Her latest comment being anything but "Approved" stops it, and so does
   her removing the label. The thread re-checks the label and her comments before each stage, before marking the PR
-  ready and before posting the verifier marker; on a stop it turns the PR back to a draft first. It stops and asks if
-  the fix grows past about two files, needs a gated file or needs a model call. Once the verifier marker is posted,
+  ready and before Codex is clean on the head; on a stop it turns the PR back to a draft first. It stops and asks if
+  the fix grows past about two files, needs a gated file or needs a model call. Once Codex is clean on the head,
   she stops the PR by closing it or writing "pause". The pickup re-checks every rule above before starting one and
   removes the label if any fails. If the PR comes out anything but `low-risk`, hold it (the gate never merges a
-  draft): Codex reviews as usual, but post no top-review marker until she writes "merge" for that PR.
+  draft): Codex reviews as usual. Fable reviews only needs-vickey PRs (Vickey, 2026-12-06); post that marker when she writes "merge" for that PR.
 
 ### Merging and PRs
 - Every PR can merge itself, but no paid run without her explicit OK (2026-11-26). Full rule: "Merging" in
   `CLAUDE.md`; follow it exactly. In short: checks green, Codex answered, a "Real check:" line whose link is a
-  successful run or job of the head commit, or a comment that embeds one (it must cost $0), and the verifier marker on
-  the head. The gate does the merging; agents never merge by hand except as `CLAUDE.md` allows. `needs-vickey` PRs
-  (workflow and action files except an edit to the five non-paid workflows, paid-run machinery, evals and scripts
+  successful run or job of the head commit, or a comment that embeds one (it must cost $0), and Codex clean on
+  the head (Vickey, 2026-12-08). The verifier (any model) and Fable are for a needs-vickey PR only, before her decision. The gate does the merging; agents never merge by hand except as `CLAUDE.md` allows. `needs-vickey` PRs
+  (workflow and action files except an edit to the four non-paid workflows, paid-run machinery, evals and scripts
   except the free ones, model clients, cost and model settings, the merge check, `infra/**`, Claude settings) wait for
   her "merge". Approval is per PR and per run: an earlier "merge", a "yes" to another question, green checks, a clean
   Codex review or a reviewer PASS do not count. The rules files (including this one) and safe skill files are only
   `risky`.
-- **Never approve a fork PR's workflow runs while its "Fork PR workflow check" is red.** The check fails when a fork
-  PR touches `.github/`; outside PRs must not change `.github/`. The benchmark VM runners are one-job (JIT) runners
+- The benchmark VM runners are one-job (JIT) runners
   minted per run (KAN-195, KAN-289), so nothing stays registered for such a workflow to use. A lasting runner on a VM
   started by hand could be handed an approved fork PR's job, so Settings > Actions > Runners should list none; delete
   an old `operon-desktop` one by hand if it is still listed. Before starting `operon-desktop` by hand, re-run
@@ -153,6 +151,7 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 | Confluence | Space **OPERON**, home page 295140 (hand-written TOC). |
 | GitHub | `vickey-kapoor/Operon`. API keys (Gemini, Anthropic, OpenAI) and `RUNNER_ADMIN_TOKEN` (OSWorld start-vm only) are secrets of the `paid-runs` environment: every paid run waits for Vickey's Approve (KAN-282). Actions: approval required for all external contributors. |
 | Paid workflow | `benchmark.yml` "Run Operon on test tasks (paid)": manual dispatch (`cells`), `/bench grounding` or `/bench batch` PR comments. Paid runs are OSWorld and grounding only (KAN-184). Engines: `osworld-bench.yml`, `grounding.yml`. Syntax in `evals/CLAUDE.md`. |
+| Codex review | `codex-review-trigger.yml` posts `@codex review` on each non-draft pull request whose head is this repo, using the repo secret `CODEX_TRIGGER_TOKEN`. Not a required check. |
 | Paid batches | Started by hand with `cells` (Actions > Run Operon on test tasks (paid) > Run workflow). The nightly queue (`evals/nightly-queue.txt`) was removed 2026-11-18; it stays in git history. Older batch log: project file `bench-queue/queue.md`. |
 | OSWorld | `osworld-bench.yml` "Run OSWorld test tasks (own VM)": started by hand or as a batch cell (always the default branch), runs on the Google Cloud VM `operon-osworld` (KAN-224), report artifact `osworld-report` (imported to the dashboard by `dashboard-data.yml`, KAN-287). |
 | Azure Windows VM | `operon-desktop` (westus2, resource group `operon-bench`), no workflow uses it now (it was the one-job desktop bench runner, KAN-195); logged in via OIDC. Clean snapshot `operon-desktop-clean` (manual restore point; `az snapshot create` needs `-l westus2`). |

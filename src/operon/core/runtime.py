@@ -45,6 +45,12 @@ class RunContext:
     override_hint: str | None = None
     # The background task stepping the run (``api/runtime/tasks.py``).
     auto_run_task: asyncio.Task | None = None
+    # This process started the run, so resume skips the environment check (KAN-194).
+    created_here: bool = False
+    # A person approved the trust gate for the action about to run.
+    trust_approved: bool = False
+    # The last step reused perception, so the next one must look again.
+    perception_skipped: bool = False
 
     @property
     def finished(self) -> bool:
@@ -96,6 +102,10 @@ class OperonRuntime:
     runs: OrderedDict[str, RunContext] = field(default_factory=OrderedDict)
     # Warnings logged once per process (DPI awareness, KAN-90), by key.
     warned_once: set[str] = field(default_factory=set)
+    # Live-view stream tokens (``api/stream_tokens``) and the generated API key cache
+    # (``api/auth``). They used to be module globals, so a reset left them behind (KAN-194).
+    stream_tokens: dict[str, Any] = field(default_factory=dict)
+    local_api_keys: dict[Any, str] = field(default_factory=dict)
 
     def run(self, run_id: str) -> RunContext:
         """The context of ``run_id``, created on first use."""

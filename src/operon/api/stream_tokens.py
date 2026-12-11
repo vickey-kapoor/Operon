@@ -19,6 +19,7 @@ from __future__ import annotations
 import secrets
 import time
 from dataclasses import dataclass
+from typing import Any
 
 from operon.core.settings import get_settings
 
@@ -34,7 +35,18 @@ class StreamToken:
     expires_at: float
 
 
-_tokens: dict[str, StreamToken] = {}
+def _token_store() -> dict[str, Any]:
+    """The process's tokens, on the runtime so a reset drops them (KAN-194)."""
+    from operon.core.runtime import current_runtime
+
+    return current_runtime().stream_tokens
+
+
+def __getattr__(name: str) -> dict[str, Any]:
+    # Tests and older callers still say ``stream_tokens._tokens``.
+    if name == "_tokens":
+        return _token_store()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def token_ttl_s() -> int:
@@ -43,12 +55,13 @@ def token_ttl_s() -> int:
 
 
 def _prune(now: float) -> None:
-    for key in [k for k, t in _tokens.items() if t.expires_at <= now]:
-        del _tokens[key]
-    if len(_tokens) > _MAX_TOKENS:
+    tokens = _token_store()
+    for key in [k for k, t in tokens.items() if t.expires_at <= now]:
+        del tokens[key]
+    if len(tokens) > _MAX_TOKENS:
         # Oldest first: a client that keeps minting cannot grow the table without bound.
-        for key, _ in sorted(_tokens.items(), key=lambda kv: kv[1].expires_at)[: len(_tokens) - _MAX_TOKENS]:
-            del _tokens[key]
+        for key, _ in sorted(tokens.items(), key=lambda kv: kv[1].expires_at)[: len(tokens) - _MAX_TOKENS]:
+            del tokens[key]
 
 
 def mint(scope: str = "control", *, now: float | None = None) -> StreamToken:
@@ -57,7 +70,7 @@ def mint(scope: str = "control", *, now: float | None = None) -> StreamToken:
     now = time.time() if now is None else now
     _prune(now)
     token = StreamToken(secrets.token_urlsafe(24), scope, now + token_ttl_s())
-    _tokens[token.token] = token
+    _token_store()[token.token] = token
     return token
 
 
@@ -66,15 +79,16 @@ def check(presented: str | None, *, now: float | None = None) -> str | None:
     if not presented:
         return None
     now = time.time() if now is None else now
-    for key, token in list(_tokens.items()):
+    tokens = _token_store()
+    for key, token in list(tokens.items()):
         # Constant-time compare so a guess learns nothing from timing.
         if secrets.compare_digest(key, presented):
             if token.expires_at <= now:
-                _tokens.pop(key, None)
+                tokens.pop(key, None)
                 return None
             return token.scope
     return None
 
 
 def revoke_all() -> None:
-    _tokens.clear()
+    _token_store().clear()

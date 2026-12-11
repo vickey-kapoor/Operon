@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -339,6 +340,33 @@ def test_browser_cleanup_without_support(client: TestClient) -> None:
     assert data["run_id"] == "browser-run-2"
     assert data["closed_count"] == 0
     assert "does not support cleanup" in data["detail"]
+
+
+def test_browser_cleanup_waits_until_the_session_is_closed(client: TestClient) -> None:
+    """POST /cleanup awaits aclose_run before it reports the browser closed."""
+    events: list[str] = []
+
+    async def aclose_run(run_id: str) -> int:
+        events.append("start")
+        await asyncio.sleep(0)
+        events.append("done")
+        return 1
+
+    with patch("operon.api.routes.browser.get_agent_loop") as mock_loop:
+        mock_executor = mock_loop.return_value.executor
+        mock_executor.aclose_run = aclose_run
+        mock_executor.cleanup_run = MagicMock(return_value=1)
+        resp = client.post(
+            "/cleanup",
+            json={"run_id": "browser-run-1"},
+        )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["closed_count"] == 1
+    assert "1 browser session" in data["detail"]
+    assert events == ["start", "done"]
+    mock_executor.cleanup_run.assert_not_called()
 
 
 # ── desktop agent loop configuration tests ──────────────────────

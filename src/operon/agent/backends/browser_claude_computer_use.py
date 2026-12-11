@@ -18,6 +18,7 @@ from operon.agent.actions.translation import (
 from operon.agent.backends.base import (
     AgentBackend,
     BackendCompatibilityError,
+    ModelBlockedError,
     restore_hints,
     snapshot_hints,
 )
@@ -103,8 +104,9 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
 
     One Messages API conversation per run: each step answers the previous turn's
     tool calls with the new screenshot and asks for the next ones. API failures
-    and refusals surface as compatibility errors so the configured fallback
-    backend can take over.
+    stay compatibility errors so the configured fallback backend can take over.
+    A refusal is a ModelBlockedError, the same exception a Gemini block raises,
+    so the run is labelled model blocked.
     """
 
     system_prompt = _SYSTEM_PROMPT
@@ -197,7 +199,8 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 conversation.not_executed_reason = not_executed_reason
                 conversation.not_executed_ran = not_executed_ran
                 details = response.get("stop_details") or {}
-                raise BackendCompatibilityError(f"Claude declined the turn ({details.get('category') or 'refusal'}).")
+                category = details.get("category") or "refusal"
+                raise ModelBlockedError(category, message=f"Claude declined the turn ({category}).")
 
             content = response["content"]
             # Pass every block back unchanged, thinking blocks included.

@@ -143,15 +143,18 @@ def test_every_step_row_names_real_artifacts_and_has_sane_timing(tmp_path, site,
 # A7
 @pytest.mark.skipif(sys.platform == "win32", reason="uses a POSIX shell")
 def test_run_shell_does_not_inherit_secret_environment_variables(tmp_path, site, app, monkeypatch):
-    """Regression for KAN-181: a shell the model runs starts without TOKEN/KEY/SECRET variables of the server."""
+    """Regression for KAN-181 and KAN-187: a shell the model runs gets only known-safe settings, so GH_PAT is empty and HOME still passes through."""
+    odd_pat = "odd-pat"
     monkeypatch.setenv("OPERON_E2E_CANARY_TOKEN", "leak-canary")
+    monkeypatch.setenv("GH_PAT", odd_pat)
     out = tmp_path / "env.txt"
-    command = f"printf 'token=[%s] home=[%s]' \"$OPERON_E2E_CANARY_TOKEN\" \"$HOME\" > {out}"
+    command = f"printf 'token=[%s] home=[%s] pat=[%s]' \"$OPERON_E2E_CANARY_TOKEN\" \"$HOME\" \"$GH_PAT\" > {out}"
     script = [call("run_shell", command=command), call("click_at", **grid_point("btn_alpha")), say(DONE_TEXT)]
     result = asyncio.run(run_script(tmp_path, "Run the command, then click A", script,
                                     start_url=site.url("/t/buttons"), tools="all"))
     assert result.status is RunStatus.SUCCEEDED, result.stop_reason
     text = out.read_text(encoding="utf-8")
     assert "token=[]" in text and "leak-canary" not in text, text
+    assert "pat=[]" in text and odd_pat not in text, text
     assert "home=[]" not in text, "ordinary variables still pass through"
     assert app.state()["picks"] == ["A"]

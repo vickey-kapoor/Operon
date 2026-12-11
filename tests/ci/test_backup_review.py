@@ -71,8 +71,14 @@ def _codex(sha: str, status: str = "completed", unresolved: bool = False) -> dic
     }
 
 
-def _backup(sha: str) -> dict[str, Any]:
-    payload = {"commit_sha": sha, "status": "completed", "has_unresolved_findings": False, "run_id": 1}
+def _backup(sha: str, base: str = "main") -> dict[str, Any]:
+    payload = {
+        "commit_sha": sha,
+        "status": "completed",
+        "has_unresolved_findings": False,
+        "run_id": 1,
+        "base": base,
+    }
     return {"user": {"login": "github-actions[bot]"}, "body": "<!-- " + br.MARKER + " " + json.dumps(payload) + " -->"}
 
 
@@ -102,6 +108,12 @@ def test_a_successful_run_whose_verdict_artifact_is_gone_is_retried() -> None:
     assert br.should_review(NOW, DUE_AT, HEAD, [_backup(HEAD)], backup_runs=expired) is True
     assert br._verdict_artifact_present({"artifacts": [{"name": "backup-review", "expired": True}]}) is False
     assert br._verdict_artifact_present({"artifacts": [{"name": "backup-review", "expired": False}]}) is True
+
+
+def test_a_review_against_another_base_does_not_count_after_retarget() -> None:
+    """A clean review of the diff against a feature branch does not cover the same head retargeted at main."""
+    runs = {1: _kept_run()}
+    assert br.should_review(NOW, DUE_AT, HEAD, [_backup(HEAD, base="feature")], backup_runs=runs) is True
 
 
 def test_a_failed_backup_run_is_not_reviewed_and_is_retried() -> None:
@@ -192,7 +204,7 @@ def _run_for(sha: str, unresolved: bool, run_id: int = 42) -> dict[str, Any]:
         "head_branch": "main",
         "status": "completed",
         "conclusion": "success",
-        "verdicts": [{"commit_sha": sha, "has_unresolved_findings": unresolved, "pr": 3}],
+        "verdicts": [{"commit_sha": sha, "has_unresolved_findings": unresolved, "pr": 3, "base": "main"}],
     }
 
 
@@ -258,23 +270,24 @@ def test_an_empty_verdict_list_does_not_create_the_artifact(tmp_path: Path, monk
     assert written["verdicts"][0]["commit_sha"] == HEAD
 
 
-def _pull(number: int, *, draft: bool = False, full: str = "o/r") -> dict[str, Any]:
+def _pull(number: int, *, draft: bool = False, full: str = "o/r", base: str = "main") -> dict[str, Any]:
     return {
         "number": number,
         "draft": draft,
         "head": {"sha": "a" * 40, "repo": {"full_name": full}},
-        "base": {"ref": "main"},
+        "base": {"ref": base},
     }
 
 
 def test_open_pulls_reads_every_page_past_the_first_twenty() -> None:
     """Two pulls-API pages are one list. The 21st pull request is not dropped, and a draft and a fork are."""
     first = [_pull(n) for n in range(1, 21)]
-    second = [_pull(21), _pull(22, draft=True), _pull(23, full="other/repo")]
+    second = [_pull(21), _pull(22, draft=True), _pull(23, full="other/repo"), _pull(24, base="feature")]
     text = json.dumps(first) + json.dumps(second)
     numbers = [item["number"] for item in br.open_pulls(text, "o/r")]
     assert numbers == list(range(1, 22))
     assert 21 in numbers
+    assert 24 not in numbers
 
 
 def test_concatenated_comment_pages_are_one_list() -> None:

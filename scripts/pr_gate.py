@@ -1586,6 +1586,8 @@ def _judge_backup_marker(
             break
     if chosen is None:
         return None, "backup review workflow run is for another commit"
+    if chosen.get("base") != BACKUP_BRANCH:
+        return None, "backup review is not of the diff against main"
     marker_flag = marker.get("has_unresolved_findings")
     verdict_flag = chosen.get("has_unresolved_findings")
     if type(marker_flag) is not bool or type(verdict_flag) is not bool or marker_flag != verdict_flag:

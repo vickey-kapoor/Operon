@@ -281,7 +281,7 @@ def _backup_run(
         "head_branch": gate.BACKUP_BRANCH,
         "status": "completed",
         "conclusion": "success",
-        "verdicts": [{"commit_sha": sha, "has_unresolved_findings": unresolved, "pr": 7}],
+        "verdicts": [{"commit_sha": sha, "has_unresolved_findings": unresolved, "pr": 7, "base": "main"}],
     }
 
 
@@ -394,11 +394,20 @@ def test_an_earlier_clean_backup_stands_when_the_newest_marker_failed() -> None:
     assert ok, why
 
 
+def test_a_backup_reviewed_against_another_base_is_not_reused_on_main() -> None:
+    """A clean artifact of the diff against a feature branch does not count after the pull request targets main."""
+    run = _backup_run()
+    run["verdicts"][0]["base"] = "feature"
+    ok, why = _ready(comments=[_backup_comment()], backup_runs=[run])
+    assert not ok
+    assert any("against main" in w for w in why), why
+
+
 def test_a_shared_head_uses_the_verdict_for_this_pull_request() -> None:
     run = _backup_run()
     run["verdicts"] = [
-        {"commit_sha": HEAD, "has_unresolved_findings": True, "pr": 8},
-        {"commit_sha": HEAD, "has_unresolved_findings": False, "pr": 7},
+        {"commit_sha": HEAD, "has_unresolved_findings": True, "pr": 8, "base": "main"},
+        {"commit_sha": HEAD, "has_unresolved_findings": False, "pr": 7, "base": "main"},
     ]
     ok, why = _ready(comments=[_backup_comment()], backup_runs=[run])
     assert ok, why

@@ -168,10 +168,19 @@ def _backup_posted_for(comments: list[Any], head: str, runs: dict[int, dict[str,
     """
     if not runs:
         return False
-    for run_id in _backup_run_ids(comments, head):
-        run = runs.get(run_id)
-        if _run_succeeded(run) and isinstance(run, dict) and run.get("verdict_artifact") is True:
-            return True
+    head_l = head.lower()
+    for comment in comments:
+        if not isinstance(comment, dict) or _login(comment) != _BACKUP_BOT:
+            continue
+        for obj in _marker_objects(_comment_body(comment), MARKER):
+            sha = obj.get("commit_sha")
+            # A review of the diff against another branch does not cover a pull request retargeted at main.
+            if obj.get("base") != "main" or not isinstance(sha, str) or sha.lower() != head_l:
+                continue
+            run_id = _run_id(obj.get("run_id"))
+            run = runs.get(run_id) if run_id is not None else None
+            if _run_succeeded(run) and isinstance(run, dict) and run.get("verdict_artifact") is True:
+                return True
     return False
 
 
@@ -230,7 +239,7 @@ def review_diff(diff: str) -> list[str]:
     return findings
 
 
-def comment_body(sha: str, findings: list[str], run_id: int, pr: int | None = None) -> str:
+def comment_body(sha: str, findings: list[str], run_id: int, pr: int | None = None, base: str | None = None) -> str:
     """Human text, then one marker line. The JSON is raw, with no HTML entities."""
     if findings:
         text = "Backup review found:\n" + "\n".join(f"- {item}" for item in findings)
@@ -244,6 +253,8 @@ def comment_body(sha: str, findings: list[str], run_id: int, pr: int | None = No
     }
     if type(pr) is int and pr > 0:
         payload["pr"] = pr
+    if base == "main":
+        payload["base"] = base
     return text + "\n<!-- " + MARKER + " " + json.dumps(payload) + " -->"
 
 
@@ -257,6 +268,7 @@ def verdict_document(items: list[dict[str, Any]]) -> dict[str, Any]:
                 "commit_sha": sha.lower() if isinstance(sha, str) else sha,
                 "has_unresolved_findings": bool(item.get("has_unresolved_findings")),
                 "pr": item.get("pr"),
+                "base": item.get("base") if item.get("base") == "main" else None,
             }
         )
     return {"verdicts": verdicts}
@@ -407,7 +419,8 @@ def _normalize_pull(item: dict[str, Any], repo: str) -> dict[str, Any] | None:
     if not isinstance(sha, str) or _SHA_RE.fullmatch(sha) is None:
         return None
     base_ok = _base_ref(base_ref)
-    if base_ok is None:
+    # merge_ready only merges a pull request that targets main, so a review of another base is not collected.
+    if base_ok != "main":
         return None
     return {"number": number, "sha": sha, "base": base_ok}
 
@@ -503,6 +516,7 @@ def _collect(repo: str, now: datetime) -> tuple[list[dict[str, Any]], list[int]]
                     "commit_sha": sha.lower(),
                     "has_unresolved_findings": bool(findings),
                     "pr": int(number),
+                    "base": base,
                     "findings": findings,
                     "number": number,
                 }
@@ -525,7 +539,7 @@ def _write_verdicts(items: list[dict[str, Any]]) -> None:
 
 
 def _post(repo: str, item: dict[str, Any], run_id: int) -> bool:
-    body = comment_body(str(item["commit_sha"]), list(item["findings"]), run_id, item.get("pr"))
+    body = comment_body(str(item["commit_sha"]), list(item["findings"]), run_id, item.get("pr"), item.get("base"))
     descriptor, name = tempfile.mkstemp(prefix="backup-review-", suffix=".txt")
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:

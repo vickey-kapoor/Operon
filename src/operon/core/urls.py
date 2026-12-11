@@ -335,21 +335,49 @@ def _parse_host(text: str) -> tuple[str, str] | None:
     domain = _percent_decode(text)
     if _forbidden(domain):
         return None
-    if domain.isascii():
-        ascii_domain = domain.lower()
-    else:
-        try:
-            ascii_domain = idna.encode(domain, uts46=True, std3_rules=False).decode("ascii")
-        except (idna.IDNAError, UnicodeError):
-            return None
-        if _forbidden(ascii_domain):
-            return None
+    ascii_domain = domain.lower() if domain.isascii() else _domain_to_ascii(domain)
+    if ascii_domain is None:
+        return None
     if _ends_in_a_number(ascii_domain):
         ipv4 = _ipv4_to_int(ascii_domain)
         if ipv4 is None:
             return None
         return _serialize_ipv4(ipv4), "ipv4"
     return ascii_domain, "domain"
+
+
+def _domain_to_ascii(domain: str) -> str | None:
+    """The ASCII host Chrome uses. UTS #46 first; symbols its table rejects but Chrome punycodes use the IDNA codec."""
+    try:
+        encoded = idna.encode(domain, uts46=True, std3_rules=False)
+    except idna.InvalidCodepoint:
+        try:
+            encoded = domain.encode("idna")
+        except UnicodeError:
+            return None
+    except (idna.IDNAError, UnicodeError):
+        return None
+    try:
+        ascii_domain = encoded.decode("ascii")
+    except UnicodeError:
+        return None
+    if _forbidden(ascii_domain):
+        return None
+    return ascii_domain
+
+
+def _port_number(digits: str) -> int | None:
+    """A port in 0..65535, or None. Leading zeros are not significant, and a long digit string never raises."""
+    stripped = digits.lstrip("0")
+    if stripped == "":
+        return 0
+    # 65535 is the largest 5-digit value that can be in range; 6 or more significant digits cannot.
+    if len(stripped) > 5:
+        return None
+    port = int(stripped, 10)
+    if port > 65535:
+        return None
+    return port
 
 
 def _clear_site(host: str, kind: str) -> str | None:
@@ -513,11 +541,17 @@ class _Parser:
     def _port(self, char: str) -> bool:
         if char.isascii() and char.isdigit():
             self.buffer += char
+            # Collapse a run of zeros so a multi-thousand-digit port cannot grow without bound.
+            if len(self.buffer) > 32:
+                self.buffer = self.buffer.lstrip("0") or "0"
+                if len(self.buffer) > 5:
+                    self.failed = True
+                    return True
             return False
         if char in {"", "/", "?", "#", "\\"}:
             if self.buffer != "":
-                port = int(self.buffer, 10)
-                if port > 65535:
+                port = _port_number(self.buffer)
+                if port is None:
                     self.failed = True
                     return True
                 self.port = None if port == _DEFAULT_PORT[self.scheme] else port

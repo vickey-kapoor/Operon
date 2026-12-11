@@ -45,6 +45,8 @@ def _nav(url: str) -> SimpleNamespace:
         pytest.param("http://0x7f.0.0.1/", "127.0.0.1", TrustVerdict.ALLOW, "", id="hex-ipv4"),
         pytest.param("http://2130706433/", "example.com", TrustVerdict.DENY, "127.0.0.1", id="decimal-ipv4-not-on-the-list"),
         pytest.param(_CYRILLIC_E, "example.com", TrustVerdict.DENY, "xn--xample-2of.com", id="cyrillic-homograph"),
+        pytest.param("https://\u2603.net/", "xn--n3h.net", TrustVerdict.ALLOW, "", id="snowman-punycode"),
+        pytest.param("https://\u00df.example/", "ss.example", TrustVerdict.DENY, "xn--zca.example", id="eszett-is-not-ss"),
         pytest.param(f"https://{_AUML}/", _AUML, TrustVerdict.ALLOW, "", id="unicode-allowlist-entry"),
         pytest.param("not-a-url", "example.com", TrustVerdict.DENY, "(unparseable url)", id="not-a-url"),
     ],
@@ -85,6 +87,24 @@ def test_an_unclear_site_is_not_a_web_url(url: str) -> None:
 )
 def test_a_chrome_site_is_a_web_url(url: str) -> None:
     assert is_web_url(url) is True
+
+
+def test_a_symbol_host_chrome_punycodes_is_a_web_url() -> None:
+    assert is_web_url("https://\u2603.net/") is True
+    assert is_web_url("https://\u2615.example/") is True
+
+
+def test_a_long_port_of_zeros_is_the_port_chrome_reads() -> None:
+    # 5000 zeros then 80 is port 80. int() of the raw digit string raises; the parse must not.
+    url = "http://example.com:" + ("0" * 5000) + "80/"
+    assert is_web_url(url) is True
+    gate = TrustGate(enabled=True, allow_domains=("example.com",))
+    assert gate.evaluate(_nav(url)).verdict is TrustVerdict.ALLOW
+
+
+def test_a_port_past_65535_is_not_a_web_url() -> None:
+    assert is_web_url("https://example.com:65536/") is False
+    assert is_web_url("http://example.com:" + "9" * 5000 + "/") is False
 
 
 async def test_http_get_trick_link_connects_to_the_chrome_host(monkeypatch: pytest.MonkeyPatch) -> None:

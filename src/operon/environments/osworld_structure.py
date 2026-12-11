@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import io
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -80,11 +81,11 @@ def parse_tree(xml: str, *, screen: tuple[int, int] | None = None) -> StructureS
     except (DefusedET.ParseError, ValueError) as exc:  # defusedxml refuses entities
         raise StructureUnavailable(f"the accessibility tree is not valid XML: {exc}") from None
 
-    interactive: list[RawControl] = []
-    static: list[RawControl] = []
-    windows: set[str] = set()
+    found: list[tuple[RawControl, bool, int | None]] = []  # (control, interactive, its window's index)
+    wins: list[_Window] = []
 
-    def visit(node: Any, path: str, app: str, depth: int, ancestors: tuple[str, ...] = ()) -> None:
+    def visit(node: Any, path: str, app: str, depth: int, ancestors: tuple[str, ...] = (),
+              win: int | None = None) -> None:
         counts: dict[str, int] = {}
         for child in node:
             tag = _local(child.tag)
@@ -98,24 +99,54 @@ def parse_tree(xml: str, *, screen: tuple[int, int] | None = None) -> StructureS
             name = _clip(attrs.get("name"), None)  # the FULL name: the trust gates match phrases anywhere in it
             if depth == 0 and tag == "application":
                 child_app = name
+            child_win = win
             if tag in _WINDOWS:
-                windows.add(f"{app}:{name}")
+                at, size = _pair(attrs.get("screencoord")), _pair(attrs.get("size"))
+                rect = (*at, *size) if at is not None and size is not None else None
+                wins.append(_Window(f"{app}:{name}", attrs.get("active") == "true", tag != "window", rect))
+                child_win = len(wins) - 1
             control = _control(child, tag, attrs, name, child_path, screen, ancestors)
             if control is not None:
-                (interactive if tag in _INTERACTIVE else static).append(control)
+                found.append((control, tag in _INTERACTIVE, win))
             near = (*ancestors, f"{tag}:{name[:30]}")[-_ANCESTORS:] if name else ancestors
-            visit(child, child_path, child_app, depth + 1, near)
+            visit(child, child_path, child_app, depth + 1, near, child_win)
 
     visit(root, _local(root.tag), "", 0)
+    # AT-SPI's "showing" does not mean unobscured: a window behind the active one still lists its controls, at
+    # the same pixels as the active window's. A click there would land in the covering window, so a control of a
+    # frame or dialog that is not active is dropped when its centre lies inside an active window. Plain "window"
+    # nodes (popup menus, tooltips) are never active and open on top, so they are kept.
+    active = [w.rect for w in wins if w.active and w.rect is not None]
+    kept = [(c, i) for c, i, w in found if not (active and w is not None and _covered(c, wins[w], active))]
+    interactive = [c for c, i in kept if i]
+    static = [c for c, i in kept if not i]
     controls = interactive[:MAX_CONTROLS]
     controls += static[: MAX_CONTROLS - len(controls)]
     truncated = len(interactive) + len(static) > len(controls)
+    # Which window is active is part of the window, so bringing another window forward makes old handles stale.
+    windows = {w.key + ("*" if w.active else "") for w in wins}
     # A handle names a position, so a row removed, added, reordered or renamed would let an old handle resolve to
     # a different control with the same label. The digest of every kept control's handle (role, name, tree path and
     # named ancestors; never values or states, so typing and focus do not count) makes any such change a
     # "window changed": the model reads again.
     layout = hashlib.sha256("\n".join(c.handle for c in controls).encode("utf-8")).hexdigest()[:12]
     return StructureSnapshot("|".join(sorted(windows)) + "#" + layout, tuple(controls), truncated)
+
+
+@dataclass(frozen=True)
+class _Window:
+    key: str
+    active: bool
+    stacks: bool  # a frame, dialog, alert or file chooser: one that another window can cover
+    rect: tuple[int, ...] | None
+
+
+def _covered(control: RawControl, window: _Window, active: list[tuple[int, ...]]) -> bool:
+    if window.active or not window.stacks or control.bounds is None:
+        return False
+    x, y, w, h = control.bounds
+    cx, cy = x + w // 2, y + h // 2
+    return any(ax <= cx < ax + aw and ay <= cy < ay + ah for ax, ay, aw, ah in active)
 
 
 def _hidden(node: Any, attrs: dict[str, str]) -> bool:

@@ -70,6 +70,9 @@ fields, links, checkboxes, combo boxes, menu items and tabs always count; labels
 have text. The list is cut at 400 controls. The handle is the role, the name, up to three named ancestors and the control's place in the tree.
 The window fingerprint is the names of the visible app windows plus a digest of every handle, so a new dialog,
 or rows added, removed, reordered or renamed, make the old ids stale (a typed value or a focus change does not).
+A control of a frame or dialog that is not the active window is left out when its centre lies inside the
+active window, because the active window covers it there; which window is active is part of the fingerprint,
+so bringing another window forward also makes the old ids stale. Popup menus and tooltips are always kept.
 The tree is parsed with `defusedxml` after refusing DOCTYPE and ENTITY text and anything over 8 MB.
 A VM without `/accessibility`, or one that errors or times out (20 s), gives a failed `read_controls` that says so.
 

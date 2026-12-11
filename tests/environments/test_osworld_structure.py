@@ -312,3 +312,35 @@ def test_a_value_or_focus_change_keeps_the_window():
     base = parse_tree(_rows(["A", "B"])).window
     assert parse_tree(_rows(["A", "B"], values={"A": "typed"})).window == base
     assert parse_tree(_rows(["A", "B"], focus="B")).window == base
+
+
+def _two_frames(active_first=True, popup=""):
+    first = dict(active="true") if active_first else {}
+    second = {} if active_first else dict(active="true")
+    return tree(
+        node("frame", "Front", at=(0, 0), size=(800, 600), showing="true", **first, children=(
+            node("push-button", "Front OK", at=(100, 100), size=(60, 30), enabled="true", showing="true"))),
+        node("frame", "Back", at=(0, 0), size=(800, 600), showing="true", **second, children=(
+            node("push-button", "Back OK", at=(100, 100), size=(60, 30), enabled="true", showing="true"))),
+        node("frame", "Side", at=(900, 0), size=(300, 300), showing="true", children=(
+            node("push-button", "Side OK", at=(950, 50), size=(60, 30), enabled="true", showing="true"))),
+        popup,
+    )
+
+
+def test_a_control_covered_by_the_active_window_is_not_listed():
+    names = [c.name for c in parse_tree(_two_frames()).controls]
+    assert "Front OK" in names and "Side OK" in names
+    assert "Back OK" not in names  # same pixels as Front OK: a click there lands in the active window
+
+
+def test_a_popup_window_over_the_active_window_is_still_listed():
+    popup = node("window", "", at=(120, 120), size=(200, 100), showing="true", children=(
+        node("menu-item", "Copy", at=(130, 130), size=(80, 20), enabled="true", showing="true")))
+    assert "Copy" in [c.name for c in parse_tree(_two_frames(popup=popup)).controls]
+
+
+def test_bringing_another_window_forward_makes_old_handles_stale():
+    before, after = parse_tree(_two_frames(True)), parse_tree(_two_frames(False))
+    assert before.window != after.window
+    assert [c.name for c in after.controls if c.name.endswith("OK")] == ["Back OK", "Side OK"]

@@ -24,6 +24,7 @@ from operon.agent.tools import (
     tool_path,
 )
 from operon.core.launch_env import launch_env
+from operon.core.urls import parse_web_url
 from operon.models.execution import ToolOutput
 
 TEXT_LIMIT = 20_000
@@ -247,14 +248,19 @@ class ToolRunner:
 
     async def _http_get(self, args: dict[str, Any]) -> str:
         url = _string_arg(args, "url").strip()
-        if not url.lower().startswith(("http://", "https://")):
+        # The host Chrome would open, not the one urllib/httpx read (a backslash is a slash).
+        web = parse_web_url(url)
+        if web.host is None or web.href is None:
+            if web.scheme in ("http", "https") or url.lower().startswith(("http://", "https://")):
+                raise ToolError("needs a valid URL")
             raise ToolError("only fetches http and https URLs")
+        host = web.network_host or web.host
+        href = web.href
         try:
             # Redirects are not followed: a redirect could leave the trust gate's domain
             # allowlist, so the model sees where it points and may fetch that URL next.
             try:
-                parsed = httpx.URL(url)
-                host = parsed.raw_host.decode("ascii")
+                parsed = httpx.URL(href)
             except (ValueError, UnicodeError, httpx.InvalidURL):
                 raise ToolError("needs a valid URL") from None
             if not host:

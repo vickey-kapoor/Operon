@@ -11,13 +11,13 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
-from urllib.parse import urlparse
 
 from operon.agent import control as run_control
 from operon.agent.actions.grounding import element_center
 from operon.agent.actions.selector import DeterministicTargetSelector
 from operon.agent.artifacts.step_artifacts import StepArtifactsManager
 from operon.agent.backends.base import ModelBlockedError
+from operon.agent.channels import OTHER, add_counts, count_channels, structure_problems
 from operon.agent.done_check import (
     DONE_CHECK_DEADLINE_S,
     DONE_CHECK_USAGE_FILE,
@@ -86,7 +86,7 @@ from operon.core.contracts.perception import Environment as UnifiedEnvironment
 from operon.core.held_keys import held_key_refusal, held_keys_label
 from operon.core.logging_utils import url_origin_for_log
 from operon.core.settings import get_settings
-from operon.core.urls import is_web_url, web_url_refusal
+from operon.core.urls import is_web_url, site_of, web_url_refusal
 from operon.core.vault import action_uses_secret, available_names, secrets_hint
 from operon.executor.browser import Executor
 from operon.executor.browser_adapter import BrowserExecutor as UnifiedBrowserExecutor
@@ -198,6 +198,13 @@ def _control_summary(control: AgentAction) -> str:
     return summary + (f' [typed text matches "{phrase}"]' if phrase else "")
 
 
+def _acts_on_controls(action: AgentAction) -> bool:
+    """Whether the action is, or holds, an ``act_on_controls`` call (it runs several controls in one call)."""
+    if action.action_type is ActionType.TOOL and action.tool == ACT_ON_CONTROLS:
+        return True
+    return any(_acts_on_controls(child) for child in (action.actions or []))
+
+
 def _approval_text(leaf: AgentAction, leaves: list[AgentAction], matched: dict[int, str] | None = None) -> str:
     """What a person approves for ``leaf``: a plain description, but any ``act_on_controls`` call also
     names each control it acts on (the controls follow their call in ``leaves``). Showing a control
@@ -292,6 +299,7 @@ class _DialogPause(NamedTuple):
     held: bool  # the backend holds the calls that raised it
     child_index: int | None  # top-level batch child that raised it
     action_count: int  # actions in the turn (1 for a single action)
+    partial: bool = False  # an act_on_controls call: its earlier controls may have run, so it is never replayed
 
 
 class AgentLoop:
@@ -1011,11 +1019,20 @@ class AgentLoop:
         calls it holds from the one that raised the dialog on (the same path a gate approval
         takes); without held calls the model is told to repeat the action. No: the held
         calls are dropped and the model is told the person declined."""
-        kind, message, held, child_index, action_count = pause
+        kind, message, held, child_index, action_count, partial = pause
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)
         if approved:
             self._approve_dialog(run_id, (kind, message))
-            if held and child_index is not None:
+            if held and partial:
+                # The controls before the one that raised the dialog already ran, and the loop cannot
+                # tell which one it was: replaying the whole call could repeat them. The model re-decides.
+                held = False
+                self._discard_held_actions(
+                    run_id,
+                    "Not executed again: the call acts on several controls and some of them may already have run, "
+                    "so the model reads the controls again and repeats only what is still needed.",
+                )
+            elif held and child_index is not None:
                 # Calls before the dialog-raising one already ran: replay from it on.
                 if not self._drop_ran_held_calls(run_id, child_index, action_count):
                     held = False
@@ -1992,7 +2009,12 @@ class AgentLoop:
         )
         children = ctx.decision.action.actions if ctx.decision.action.action_type is ActionType.BATCH else None
         self._dialog_pauses[ctx.run_id] = _DialogPause(
-            kind, message, self._has_held_actions(ctx.run_id), child_index, len(children) if children else 1
+            kind,
+            message,
+            self._has_held_actions(ctx.run_id),
+            child_index,
+            len(children) if children else 1,
+            _acts_on_controls(ctx.decision.action),
         )
         pause = ctx.decision.model_copy(
             update={"action": AgentAction(action_type=ActionType.WAIT_FOR_USER, text=gate_text)}
@@ -2105,6 +2127,11 @@ class AgentLoop:
 
         failure = self._build_failure_record(state, decision, executed_action, verification, recovery)
 
+        channels = count_channels(executed_action)
+        problems = structure_problems(executed_action)
+        add_counts(state.action_channels, channels)
+        add_counts(state.structure_problems, problems)
+
         step_log = StepLog(
             run_id=ctx.run_id,
             step_id=f"step_{ctx.step_index}",
@@ -2124,6 +2151,8 @@ class AgentLoop:
             failure=failure,
             decision_source=self._decision_source(decision, policy_debug, perception_debug),
             visual_variance=executed_action.visual_variance,
+            action_channels=channels,
+            structure_problems=problems,
             **ctx.timing_fields(),
         )
         append_step_log(self._run_log_path(ctx.run_id), step_log)
@@ -2333,7 +2362,7 @@ class AgentLoop:
         result = self._trust_gate.evaluate(leaf, current_url=current_url)
         if not (result.verdict is TrustVerdict.CONFIRM and result.always):
             return False
-        host = (urlparse(current_url).hostname or None) if current_url else None
+        host = site_of(current_url) if current_url else None
         return host != self._secret_site_approved.get(run_id)
 
     def _secret_site_suffix(
@@ -2346,7 +2375,7 @@ class AgentLoop:
         executor re-checks it right before typing. Desktop: unchanged."""
         if not action_uses_secret(leaf) or not hasattr(self.executor, "current_url_for_run"):
             return ""
-        host = (urlparse(current_url).hostname or "") if current_url else ""
+        host = site_of(current_url) if current_url else None
         text = f" on {host}" if host else " on an unknown site"
         leaves = _leaf_actions(whole) if whole is not None else [leaf]
         if leaves and leaves[0] is not leaf:
@@ -2455,7 +2484,7 @@ class AgentLoop:
                 )
                 if action_uses_secret(action):
                     # What the person approves: the secret may only be typed on this host.
-                    self._secret_site_approved[run_id] = (urlparse(current_url).hostname or None) if current_url else None
+                    self._secret_site_approved[run_id] = site_of(current_url) if current_url else None
                 if trust.verdict is TrustVerdict.DENY:
                     secret_leaf = next((item for item in leaves if action_uses_secret(item)), None)
                     secret_note = (
@@ -2494,7 +2523,7 @@ class AgentLoop:
             # waited): ask again, naming the site it is on now (KAN-103).
             self._approved_gate_actions.pop(run_id, None)
             self._trust_approved[run_id] = False
-            self._secret_site_approved[run_id] = (urlparse(current_url).hostname or None) if current_url else None
+            self._secret_site_approved[run_id] = site_of(current_url) if current_url else None
             self._pending_gate_approvals[run_id] = (fingerprint, "trust", "account", TrustVerdict.CONFIRM.value)
             return (
                 f"Account: approve {_describe_for_approval(leaves[0])}"
@@ -2730,7 +2759,7 @@ class AgentLoop:
                 # A secret goes only to the site the person approved (KAN-103); an earlier
                 # step of the batch may have moved the page. The step then fails before
                 # anything is typed and the secret type is gated again on its own.
-                host = (urlparse(current_url).hostname or None) if current_url else None
+                host = site_of(current_url) if current_url else None
                 if (
                     result.verdict is TrustVerdict.CONFIRM
                     and result.always
@@ -2821,6 +2850,10 @@ class AgentLoop:
                 recoverable=True,
                 stop_reason=StopReason.WAITING_FOR_USER,
             )
+            # A hand-over step counts once as "other" (a gate turns a held action into one); the
+            # held action itself did not run, so it is not counted as pixels.
+            handover = {OTHER: 1} if decision.action.action_type is ActionType.WAIT_FOR_USER else {}
+            add_counts(state.action_channels, handover)
             append_step_log(
                 self._run_log_path(record.run_id),
                 StepLog(
@@ -2838,6 +2871,7 @@ class AgentLoop:
                     verification_result=verification,
                     recovery_decision=recovery,
                     decision_source=self._decision_source(decision, policy_debug, perception_debug),
+                    action_channels=handover,
                     **(step_ctx.timing_fields() if step_ctx is not None else {}),
                 ),
             )

@@ -14,10 +14,13 @@ class BackendCompatibilityError(RuntimeError):
 
 
 class ModelBlockedError(BackendCompatibilityError):
-    """The model API blocked the request (not the screen content's fault we can fix), even after one retry."""
+    """The model declined or blocked the request (not a screen-reading failure).
 
-    def __init__(self, block_reason: str) -> None:
-        super().__init__(f"Gemini blocked the request ({block_reason})")
+    Gemini raises it after one retry; a Claude refusal raises it on the declined turn.
+    """
+
+    def __init__(self, block_reason: str, *, message: str | None = None) -> None:
+        super().__init__(message if message is not None else f"Gemini blocked the request ({block_reason})")
         self.block_reason = block_reason
 
 

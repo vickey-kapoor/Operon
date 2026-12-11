@@ -48,6 +48,33 @@ _PLAYWRIGHT_KEY_MAP: dict[str, str] = {
     "windows": "Meta",
     "super": "Meta",
     "capslock": "CapsLock",
+    "caps_lock": "CapsLock",
+    "numlock": "NumLock",
+    "num_lock": "NumLock",
+    "scrolllock": "ScrollLock",
+    "scroll_lock": "ScrollLock",
+    "print": "PrintScreen",
+    "printscreen": "PrintScreen",
+    "prtsc": "PrintScreen",
+    "prtscr": "PrintScreen",
+    "prntscrn": "PrintScreen",
+    "menu": "ContextMenu",
+    "apps": "ContextMenu",
+    "kp_enter": "Enter",
+    "numpadenter": "Enter",
+    "numpad_enter": "Enter",
+    "super_l": "Meta",
+    "super_r": "Meta",
+    "win_l": "Meta",
+    "win_r": "Meta",
+    "control_l": "Control",
+    "control_r": "Control",
+    "ctrl_l": "Control",
+    "ctrl_r": "Control",
+    "alt_l": "Alt",
+    "alt_r": "Alt",
+    "shift_l": "Shift",
+    "shift_r": "Shift",
     "minus": "Minus",
     "plus": "+",
     "equal": "Equal",
@@ -113,6 +140,6 @@ def _normalize_one(key: str) -> str:
         return _PLAYWRIGHT_KEY_MAP[lowered]
     if _FUNCTION_KEY.fullmatch(lowered):
         return lowered.upper()
-    if re.fullmatch(r"f(1[3-9]|[2-9][0-9]|[1-9][0-9]{2,})", lowered):
+    if re.fullmatch(r"f\d+", lowered):
         raise ValueError(f"Unsupported browser function key: {key}; Playwright supports F1–F12")
     return key

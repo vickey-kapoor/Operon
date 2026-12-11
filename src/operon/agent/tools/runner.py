@@ -8,6 +8,7 @@ import os
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -63,7 +64,9 @@ async def _kill_tree(process: asyncio.subprocess.Process) -> None:
     """Kill the process and everything it started, then reap it."""
     if process.returncode is None:
         try:
-            if os.name == "nt":
+            # sys.platform, not os.name: mypy on Windows still type-checks the other
+            # branch of an os.name check, and os.killpg is not there (KAN-194).
+            if sys.platform == "win32":
                 killer = await asyncio.create_subprocess_exec(
                     "taskkill", "/F", "/T", "/PID", str(process.pid),
                     stdin=asyncio.subprocess.DEVNULL,
@@ -199,7 +202,7 @@ class ToolRunner:
         except (TypeError, ValueError):
             timeout = SHELL_TIMEOUT
         timeout = max(1, min(timeout, SHELL_TIMEOUT_MAX))
-        if os.name == "nt":
+        if sys.platform == "win32":
             argv = [
                 "powershell", "-NoProfile", "-NonInteractive", "-Command",
                 "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " + command,
@@ -211,11 +214,11 @@ class ToolRunner:
         # reading a pipe would then wait for that program to close, not for the shell.
         with tempfile.TemporaryFile() as out_file, tempfile.TemporaryFile() as err_file:
             # Own process group / session, so a stop or timeout can kill the whole tree.
-            group: dict[str, Any] = (
-                {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}  # type: ignore[attr-defined]
-                if os.name == "nt"
-                else {"start_new_session": True}
-            )
+            group: dict[str, Any]
+            if sys.platform == "win32":
+                group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+            else:
+                group = {"start_new_session": True}
             process = await asyncio.create_subprocess_exec(
                 *argv,
                 cwd=str(Path.home()),

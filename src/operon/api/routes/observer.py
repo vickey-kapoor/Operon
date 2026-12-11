@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, HTTPException, Query, status
 from fastapi.responses import FileResponse, Response
 
@@ -34,7 +36,8 @@ def _executor_of_run(run_id: str):
 @router.get("/observer/api/runs")
 async def observer_runs(limit: int = Query(default=20, ge=1, le=100)) -> dict:
     """Return recent local runs for the observer sidebar."""
-    recent_runs = list_runs(limit=limit)
+    # KAN-192: the directory scan blocks the live view if it runs on the event loop.
+    recent_runs = await asyncio.to_thread(list_runs, limit=limit)
     for run in recent_runs:
         if run["status"] != RunStatus.RUNNING.value or desktop_loop_holds_run(run["run_id"]):
             # A live desktop run has no browser page, which is not a sign it died.
@@ -43,7 +46,8 @@ async def observer_runs(limit: int = Query(default=20, ge=1, le=100)) -> dict:
         if hasattr(executor, "current_url_for_run"):
             current_url = await executor.current_url_for_run(run["run_id"])
             reconcile_orphaned_browser_run(run["run_id"], has_live_session=current_url is not None)
-    return {"runs": list_runs(limit=limit)}
+    # KAN-192: the second listing (per-run usage) is the same slow scan.
+    return {"runs": await asyncio.to_thread(list_runs, limit=limit)}
 
 
 @router.get("/observer/api/run/{run_id}")
@@ -58,7 +62,8 @@ async def observer_run(run_id: str) -> dict:
         # A live desktop run has no browser page, which is not a sign it died.
         reconcile_orphaned_browser_run(run_id, has_live_session=current_url is not None)
     try:
-        snapshot = load_run_snapshot(run_id)
+        # KAN-192: a full replay blocks the live view if it runs on the event loop.
+        snapshot = await asyncio.to_thread(load_run_snapshot, run_id)
     except (FileNotFoundError, OSError):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from None
     snapshot["run"]["current_url"] = current_url
@@ -68,7 +73,8 @@ async def observer_run(run_id: str) -> dict:
 @router.get("/observer/api/usage")
 async def observer_usage(limit: int = Query(default=500, ge=1, le=2000)) -> dict:
     """Return aggregated model usage and cost estimates across recent runs."""
-    return usage_dashboard(limit=limit)
+    # KAN-192: usage across up to 2000 runs blocks the live view on the event loop.
+    return await asyncio.to_thread(usage_dashboard, limit=limit)
 
 
 @router.get("/observer/api/settings")
@@ -98,7 +104,8 @@ async def observer_export_run(run_id: str) -> Response:
     """Download a zip bundle of run artifacts and related outputs."""
     validate_run_id(run_id)
     try:
-        bundle = build_run_bundle(run_id)
+        # KAN-192: zipping a run blocks the live view if it runs on the event loop.
+        bundle = await asyncio.to_thread(build_run_bundle, run_id)
     except FileNotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from None
     headers = {"Content-Disposition": f'attachment; filename="{run_id}.zip"'}

@@ -613,7 +613,8 @@ class OSWorldExecutor:
             not_modifier = not_modifier or held_key_refusal(action.modifiers, t.value.replace("_", " "))
             if not_modifier is not None:
                 return _failed(action, not_modifier), False
-            if t in _SERVO_ACTIONS and action.x is not None and action.y is not None and not action.is_input_zone:
+            # is_input_zone is never set. It does not skip the servo (KAN-194).
+            if t in _SERVO_ACTIONS and action.x is not None and action.y is not None:
                 blank = await self._blank_target(action)
                 if blank is not None:
                     return blank, False

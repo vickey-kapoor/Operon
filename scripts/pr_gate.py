@@ -721,6 +721,18 @@ def _find_codex_state_for_head(comments: Iterable[dict[str, Any]], head: str) ->
     return found
 
 
+def _latest_completed_codex_for_head(comments: Iterable[dict[str, Any]], head: str) -> dict[str, Any] | None:
+    """The newest completed Codex review of this head, or None.
+
+    A later in-progress summary of the same head must not erase completed findings.
+    """
+    found: dict[str, Any] | None = None
+    for review in _iter_codex_reviews(comments):
+        if _sha_is(review.get("commit_sha"), head) and review.get("status") == "completed":
+            found = review
+    return found
+
+
 def is_fork_pr(pr: dict[str, Any]) -> bool:
     """Whether ``pr`` (a pulls API object) comes from another repository. Unknown repos count as a fork."""
     head_repo = ((pr.get("head") or {}).get("repo") or {}).get("full_name")
@@ -1888,10 +1900,12 @@ def merge_ready(
     verdict, backup_problem = backup_verdict(comments, head, backup_runs, pr_number)
     # A later summary for an older commit must not hide a completed review of this head.
     head_state = _find_codex_state_for_head(comments, head)
+    # A later in-progress summary of this head must not erase a completed review of it.
+    completed = _latest_completed_codex_for_head(comments, head)
     # An in-progress Codex review has not finished. Only a completed review of this head
     # holds the gate, so a clean backup can stand in when Codex never completes (KAN-337).
-    codex_completed = isinstance(head_state, dict) and head_state.get("status") == "completed"
-    codex_clean = codex_completed and head_state.get("has_unresolved_findings") is False
+    codex_completed = isinstance(completed, dict)
+    codex_clean = codex_completed and completed.get("has_unresolved_findings") is False
     codex_holds = codex_completed and not codex_clean
     backup_clean = verdict is not None and verdict.get("has_unresolved_findings") is False
     if codex_clean:
@@ -1904,7 +1918,7 @@ def merge_ready(
         # A clean trusted backup review of this head stands in for Codex (KAN-337).
         pass
     else:
-        reason_state = head_state if head_state is not None else state
+        reason_state = completed if completed is not None else head_state if head_state is not None else state
         if reason_state is None:
             why.append("no Codex review summary")
         elif carried is None or head_state is not None:

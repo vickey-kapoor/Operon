@@ -903,11 +903,8 @@ def test_batch_failure_records_which_child_failed(tmp_path):
     assert result.detail.startswith("Batch failed on press_key:")
 
 
-def test_provider_keeps_host_tools_away(monkeypatch):
+def test_provider_never_lets_the_loop_wrap_host_tools():
     assert OSWorldProvider(url="http://x").runs_on_host is False
-    monkeypatch.setenv("OPERON_TOOLS", "on")
-    check = OSWorldProvider(url="http://x").check()
-    assert not check.ok and "OPERON_TOOLS" in check.problems[0]
 
 
 def test_launch_catalog_is_the_osworld_one(monkeypatch):

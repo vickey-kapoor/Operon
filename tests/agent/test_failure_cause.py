@@ -12,6 +12,9 @@ import pytest
 from PIL import Image
 
 from operon.agent.backends.base import BackendCompatibilityError, ModelBlockedError
+from operon.agent.backends.browser_claude_computer_use import (
+    BrowserClaudeComputerUseBackend,
+)
 from operon.agent.backends.model_adapter.backend import (
     GAVE_UP_PREFIX,
     ModelAdapterBackend,
@@ -90,7 +93,8 @@ def _chained(outer: Exception, inner: Exception) -> Exception:
         (_chained(BackendCompatibilityError("HTTP 503"), ModelTransportError("HTTP 503")), RunFailureCause.API_ERROR),
         (httpx.ConnectError("refused"), RunFailureCause.API_ERROR),
         (PerceptionLowQualityError("blank"), RunFailureCause.PERCEPTION_FAILED),
-        # A Claude refusal is a plain BackendCompatibilityError with no transport error behind it.
+        # A plain BackendCompatibilityError with no transport error is still a perception failure.
+        # A Claude refusal is a ModelBlockedError, covered by the loop test.
         (BackendCompatibilityError("Claude declined the turn."), RunFailureCause.PERCEPTION_FAILED),
         (KeyError("x"), RunFailureCause.RUN_CRASHED),
     ],
@@ -186,6 +190,66 @@ async def test_a_normal_done_has_no_cause(tmp_path) -> None:
     state = await run_store.get_run(run.run_id)
     assert state is not None and state.failure_cause is None
     assert _rows(run_store, run.run_id)[-1]["failure"] is None
+
+
+class _RefusingClaude:
+    async def generate_turn(self, *, system: str, messages: list) -> dict:
+        return {
+            "content": [],
+            "stop_reason": "refusal",
+            "stop_details": {"category": "safety"},
+            "usage": {},
+        }
+
+    def latest_usage(self):
+        return None
+
+
+def _claude_loop(tmp_path: Path) -> tuple[AgentLoop, FileBackedRunStore]:
+    run_store = FileBackedRunStore(root_dir=tmp_path / "runs")
+    backend = BrowserClaudeComputerUseBackend(
+        client=_RefusingClaude(),
+        prompt_path=prompts_dir() / "browser_claude_computer_use_prompt.txt",
+    )
+
+    async def capture(record) -> CaptureFrame:
+        path = tmp_path / "frames" / f"{record.run_id}-{record.step_count + 1}.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (1280, 800), "white").save(path)
+        return CaptureFrame(artifact_path=str(path), width=1280, height=800)
+
+    async def execute(action: AgentAction) -> ExecutedAction:
+        return ExecutedAction(action=action, success=True, detail="ok")
+
+    executor = Mock()
+    executor.execute = AsyncMock(side_effect=execute)
+    loop = AgentLoop(
+        capture_service=SimpleNamespace(capture=capture),
+        perception_service=backend,
+        run_store=run_store,
+        policy_service=ThinPolicy(backend),
+        executor=executor,
+        verifier_service=OwnDoneVerifier(gave_up_prefix=GAVE_UP_PREFIX),
+        recovery_manager=ThinRecovery(),
+    )
+    return loop, run_store
+
+
+async def test_a_claude_refusal_is_model_blocked_not_perception_failed(tmp_path: Path) -> None:
+    loop, run_store = _claude_loop(tmp_path)
+    run = await loop.start_run(RunTaskRequest(intent="Open the Products page", max_steps=5))
+
+    response = await loop.step_run(StepRequest(run_id=run.run_id))
+
+    assert response.status is RunStatus.FAILED
+    state = await run_store.get_run(run.run_id)
+    assert state is not None
+    assert state.stop_reason is StopReason.MODEL_BLOCKED
+    assert state.failure_cause is RunFailureCause.MODEL_BLOCKED
+    assert state.failure_detail is not None and "Claude declined the turn (safety)" in state.failure_detail
+    row = next(item for item in _rows(run_store, run.run_id) if item.get("record_type") == "pre_step_failure")
+    assert row["failure"]["category"] == FailureCategory.MODEL_BLOCKED.value
+    assert row["failure"]["stop_reason"] == StopReason.MODEL_BLOCKED.value
 
 
 async def test_api_error_saves_the_error_text(tmp_path) -> None:

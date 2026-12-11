@@ -9,6 +9,15 @@ on:
     # Weekly, so a new advisory against an unchanged lockfile turns the checks red.
     - cron: "23 4 * * 1"
   workflow_dispatch:
+    inputs:
+      base:
+        description: "Base commit of the pull range (empty scans every ref)"
+        required: false
+        default: ""
+      head:
+        description: "Head commit of the pull range (empty scans every ref)"
+        required: false
+        default: ""
 
 # Least privilege: every job only reads the repo (CodeQL adds security-events below).
 permissions:
@@ -45,14 +54,25 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          INPUT_BASE: ${{ inputs.base }}
+          INPUT_HEAD: ${{ inputs.head }}
         run: |
           # A PR scans only its own commits; push scans the history reachable from HEAD;
-          # the weekly run and a manual run scan every ref. .gitleaks.toml is loaded from the root.
+          # the weekly run and a manual run with empty inputs scan every ref. .gitleaks.toml is loaded from the root.
+          # A dispatch that passes both commits scans the same pull range as a pull_request run.
           case "$EVENT" in
             pull_request) opts="--no-merges $BASE..$HEAD_SHA";;
             schedule|workflow_dispatch) opts="--all";;
             *) opts="HEAD";;
           esac
+          if [ "$EVENT" = workflow_dispatch ] \
+            && printf '%s' "$INPUT_BASE" | grep -Eq '^[0-9a-f]{40}$' \
+            && printf '%s' "$INPUT_HEAD" | grep -Eq '^[0-9a-f]{40}$'; then
+            if ! git cat-file -e "${INPUT_BASE}^{commit}" 2>/dev/null || ! git cat-file -e "${INPUT_HEAD}^{commit}" 2>/dev/null; then
+              git fetch --no-tags origin "$INPUT_BASE" "$INPUT_HEAD" || exit 1
+            fi
+            opts="--no-merges $INPUT_BASE..$INPUT_HEAD"
+          fi
           "$RUNNER_TEMP/gitleaks" git --no-banner --redact --log-opts="$opts" .
 
   pip-audit:

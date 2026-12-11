@@ -149,7 +149,7 @@ The cloud Claude project keeps planning, specs, Jira and Confluence, health chec
 The same rules apply: this file, `CLAUDE.md`, the pipeline skill and the gate win. `docs/local-playbook.md` (imported by
 `CLAUDE.md`) has the PC limits, the steps from story to merged PR, the gate gotchas, Dependabot, Jira rules for code work
 and the broken-main rules; `docs/local-setup.md` is her install and sign-in checklist. The agents are `scanner`, `coder`,
-`verifier` and `top-reviewer` (Fable 5.2) under `.claude/agents/`. Cloud-only habits (PR attribution lines, project
+`verifier` and `reviewer` (Fable 5.2) under `.claude/agents/`. Cloud-only habits (PR attribution lines, project
 memory, the run-time log, the story pickup) do not apply on the PC.
 
 ## Infrastructure

@@ -22,7 +22,7 @@ No secrets go in the repo: keys stay in `.env`, the Windows Credential Manager (
 - [ ] Open `C:\Users\vicke\GitHub\Operon` and run `git pull` yourself (cloud sessions never touch it). Claude Code then
       reads `CLAUDE.md`, which imports the rules reference and this playbook (`docs/local-playbook.md`).
 - [ ] Check these load: the `pipeline` skill (`/pipeline <task>`), and the agents `scanner` (Haiku), `coder` (Sonnet),
-      `verifier` (Opus), `top-reviewer` (Fable 5.2). Ask Claude to list them if unsure.
+      `verifier` (Opus), `reviewer` (Fable 5.2). Ask Claude to list them if unsure.
 - [ ] Use the repo venv in every command: `.venv\Scripts\python.exe`. Set the fake key per terminal:
       `$env:GEMINI_API_KEY = "fake-test-key"` (any real key makes a run paid).
 - [ ] Permissions (a personal file, not committed): in `.claude/settings.local.json` allow the read-only and free
@@ -36,7 +36,7 @@ No secrets go in the repo: keys stay in `.env`, the Windows Credential Manager (
       In a session run its site lookup once to learn your cloudId and account id; do not write either into the repo.
 - [ ] **Codex review** needs nothing on the PC. It is a GitHub app: `codex-review-trigger.yml` asks for it on every
       ready PR and you can comment `@codex review` for another round. Check your Codex/ChatGPT account is linked to the repo.
-- [ ] **Fable 5.2** for `top-reviewer`: make sure your Claude Code plan lets you pick it. If not, use the `verifier`
+- [ ] **Fable 5.2** for `reviewer`: make sure your Claude Code plan lets you pick it. If not, use the `verifier`
       agent with the newest top model, and say so in the "Who did what" line.
 - [ ] Not needed locally: Vercel, Neon, Azure and Google Cloud logins (only for dashboard or infra work you ask for);
       the repo secret `CODEX_TRIGGER_TOKEN` and the `paid-runs` environment keys stay in GitHub. Never add a model key as a repo secret and never approve a waiting `paid-runs` run from a session.

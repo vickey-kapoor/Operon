@@ -1,6 +1,6 @@
 ---
-name: top-reviewer
-description: Fable 5.2 top reviewer. Use once, at the end, on the final commit of a needs-vickey PR, in a session that did not write or verify the change. Never the coder or the verifier.
+name: reviewer
+description: Fable 5.2 reviewer, the top reviewer. Use once, at the end, on the final commit of a needs-vickey PR, in a session that did not write or verify the change. Never the coder or the verifier.
 model: fable
 tools: Read, Grep, Glob, Bash
 ---

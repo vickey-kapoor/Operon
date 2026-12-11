@@ -11,7 +11,7 @@ integrates. It does not write the code itself, except under the light pipeline b
 ## Local sessions (Vickey's PC, since 2026-12-11)
 - Coding runs in Claude Code on her Windows PC (8 GB RAM). Read `docs/local-playbook.md` first: PC limits, the Real check
   by dispatching free CI on the pushed branch (`gh workflow run ci.yml --ref <branch>`), gate gotchas, Jira rules.
-- Step 6's Fable review uses the `top-reviewer` agent (`.claude/agents/top-reviewer.md`). The cloud-only PR attribution
+- Step 6's Fable review uses the `reviewer` agent (`.claude/agents/reviewer.md`). The cloud-only PR attribution
   lines, project memory and run-time log do not apply.
 
 ## Light pipeline (tiny fixes)

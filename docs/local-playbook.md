@@ -51,7 +51,7 @@ every session. It adds what used to live only in the cloud project's memory and 
    `@codex review` after each new head. Reply on every finding (fixed and how, or not fixed and why), optional and
    cosmetic ones too. At most 3 rounds, then ask Vickey. The Codex review after a Fable fix commit does not count.
 7. **Needs-vickey PRs only** (workflows except the four non-paid ones, paid-run machinery, merge check, `infra/`,
-   model and cost settings, Claude config): run the `verifier` subagent, then the `top-reviewer` subagent (Fable 5.2)
+   model and cost settings, Claude config): run the `verifier` subagent, then the `reviewer` subagent (Fable 5.2)
    once on the final commit. Post the verdict verbatim in its own comment with
    `<!-- operon-top-review: PASS <full head sha> -->`. Fix every note, then re-verify, ask Codex again and run one more review
    on the new head; if problems remain, ask Vickey. Then wait for her word "merge" on that PR.

@@ -3731,6 +3731,69 @@ def test_an_empty_commit_after_a_shifted_hunk_still_carries(tmp_path: Path) -> N
     assert _at(empty, reviewed, carry, [_codex(sha=reviewed)], notes) == (True, ["all gates passed"])
 
 
+def test_a_spaced_path_retouch_does_not_carry(tmp_path: Path) -> None:
+    """Codex on #473: ``diff --git a/auth check.py b/auth check.py`` is unquoted. The path must be kept.
+
+    A merge that moves the reviewed replacement inside that file must not carry. A header whose
+    path cannot be read must refuse the carry instead of ignoring the file.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "t@example.com")
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "config", "commit.gpgsign", "false")
+    _git(repo, "config", "core.autocrlf", "false")
+    name = "auth check.py"
+    body = "def public():\n    flag = True\n\ndef admin():\n    flag = True\n"
+    (repo / name).write_text(body, encoding="utf-8")
+    _git(repo, "add", "--", name)
+    _git(repo, "commit", "-m", "base")
+    _git(repo, "checkout", "-b", "pr")
+    (repo / name).write_text(body.replace("def public():\n    flag = True\n", "def public():\n    flag = False\n", 1), encoding="utf-8")
+    _git(repo, "add", "--", name)
+    _git(repo, "commit", "-m", "public off")
+    reviewed = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "main")
+    (repo / "notes.txt").write_text("main\n", encoding="utf-8")
+    _git(repo, "add", "notes.txt")
+    _git(repo, "commit", "-m", "main note")
+    _git(repo, "checkout", "pr")
+    _git(repo, "merge", "--no-ff", "main", "-m", "merge main")
+    (repo / name).write_text(body.replace("def admin():\n    flag = True\n", "def admin():\n    flag = False\n", 1), encoding="utf-8")
+    _git(repo, "add", "--", name)
+    _git(repo, "commit", "--amend", "--no-edit")
+    head = _git(repo, "rev-parse", "HEAD")
+    raw = _raw_three_dot(repo, reviewed)
+    assert "a/auth check.py b/auth check.py" in raw.splitlines()[0]
+    assert gate._norm_diff(raw) == gate._norm_diff(_raw_three_dot(repo, head))
+    assert gate.git_carry_steps(repo, reviewed, head) is None
+    broken = "diff --git a/not a path\n@@ -1 +1 @@\n-old\n+new\n"
+    assert gate._hunk_changes(broken) is None
+
+
+def test_an_unchanged_topic_merge_carries_on_the_api_path() -> None:
+    """Codex on #473: a merge that is not main, with the same full diff, must carry on the API path too."""
+    reviewed, head = "b" * 40, "c" * 40
+    diff = "diff --git a/f.py b/f.py\n@@ -1 +1 @@\n-old\n+new\n"
+
+    def fetch_json(endpoint: str) -> dict[str, Any] | None:
+        if endpoint.endswith(f"/commits/{head}"):
+            return {"sha": head, "parents": [{"sha": reviewed}, {"sha": "d" * 40}], "files": []}
+        if endpoint.endswith("...main"):
+            return {"status": "diverged", "files": []}
+        if "/compare/main..." in endpoint:
+            return {"files": [{"filename": "f.py"}]}
+        return None
+
+    def fetch_text(endpoint: str, accept: str) -> str | None:
+        assert accept == "application/vnd.github.diff"
+        return diff
+
+    got = gate.api_carry_steps("o/r", reviewed, head, fetch_json=fetch_json, fetch_text=fetch_text)
+    assert got is not None and got[0] == got[1][0][1]
+
+
 def _uni(path: str, hunk: str, *, index: str = "1111111..2222222", header: str = "") -> str:
     meta = header or f"index {index} 100644\n"
     return f"diff --git a/{path} b/{path}\n{meta}--- a/{path}\n+++ b/{path}\n{hunk}"

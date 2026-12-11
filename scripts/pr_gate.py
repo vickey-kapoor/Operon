@@ -1429,11 +1429,19 @@ def _git_path_token(text: str) -> tuple[str, str] | None:
     return text[:space], text[space:]
 
 
-def _diff_git_paths(line: str) -> tuple[str, str] | None:
-    """Decoded ``a`` and ``b`` paths from a ``diff --git`` line."""
-    if not line.startswith("diff --git "):
+def _strip_ab(left: str, right: str) -> tuple[str, str] | None:
+    if left.startswith("a/"):
+        left = left[2:]
+    else:
         return None
-    rest = line[len("diff --git ") :]
+    if right.startswith("b/"):
+        right = right[2:]
+    else:
+        return None
+    return left, right
+
+
+def _parse_quoted_paths(rest: str) -> tuple[str, str] | None:
     first = _git_path_token(rest)
     if first is None:
         return None
@@ -1446,11 +1454,65 @@ def _diff_git_paths(line: str) -> tuple[str, str] | None:
     right, leftover = second
     if leftover.strip():
         return None
-    if left.startswith("a/"):
-        left = left[2:]
-    if right.startswith("b/"):
-        right = right[2:]
-    return left, right
+    return _strip_ab(left, right)
+
+
+def _parse_unquoted_paths(rest: str) -> tuple[str, str] | None:
+    """Split ``a/<path> b/<path>`` when a path may contain spaces.
+
+    One split where the two paths are equal is that file. A single unequal split is a rename.
+    Anything else cannot be recovered.
+    """
+    equals: list[tuple[str, str]] = []
+    others: list[tuple[str, str]] = []
+    start = 0
+    while True:
+        found = rest.find(" b/", start)
+        if found < 0:
+            break
+        pair = _strip_ab(rest[:found], rest[found + 1 :])
+        if pair is not None:
+            if pair[0] == pair[1]:
+                equals.append(pair)
+            else:
+                others.append(pair)
+        start = found + 1
+    if len(equals) == 1:
+        return equals[0]
+    if not equals and len(others) == 1:
+        return others[0]
+    return None
+
+
+def _diff_git_paths(line: str) -> tuple[str, str] | None:
+    """Decoded ``a`` and ``b`` paths from a ``diff --git`` line, or None if they cannot be read."""
+    if not line.startswith("diff --git "):
+        return None
+    rest = line[len("diff --git ") :]
+    if '"' in rest:
+        return _parse_quoted_paths(rest)
+    return _parse_unquoted_paths(rest)
+
+
+def _marker_path(line: str, marker: str) -> str | None:
+    """The path on a ``---`` or ``+++`` line. ``/dev/null`` stays. None if the line cannot be read."""
+    if not line.startswith(marker):
+        return None
+    rest = line[len(marker) :]
+    if "\t" in rest:
+        rest = rest.split("\t", 1)[0]
+    if rest.startswith('"'):
+        parsed = _git_path_token(rest)
+        if parsed is None:
+            return None
+        rest, leftover = parsed
+        if leftover.strip():
+            return None
+    if rest == "/dev/null":
+        return "/dev/null"
+    if rest.startswith("a/") or rest.startswith("b/"):
+        return rest[2:]
+    return None
 
 
 def _diff_git_b_path(line: str) -> str | None:
@@ -1461,33 +1523,53 @@ def _diff_git_b_path(line: str) -> str | None:
     return paths[1]
 
 
-def _hunk_changes(text: str) -> set[tuple[str, str]]:
-    """Added and removed lines inside hunks, each paired with its file path."""
+def _hunk_changes(text: str) -> set[tuple[str, str]] | None:
+    """Added and removed lines inside hunks, each paired with its file path.
+
+    None means a changed line's path could not be read. Callers refuse the carry.
+    """
     found: set[tuple[str, str]] = set()
-    path = ""
+    path: str | None = None
     in_hunk = False
     for line in _diff_lines(text):
-        got = _diff_git_b_path(line)
-        if got is not None:
-            path = got
+        if line.startswith("diff --git "):
+            parsed = _diff_git_paths(line)
+            path = parsed[1] if parsed else None
             in_hunk = False
+            continue
+        if line.startswith("+++ "):
+            got = _marker_path(line, "+++ ")
+            if got is None:
+                path = None
+            elif got != "/dev/null":
+                path = got
+            continue
+        if line.startswith("--- ") and path is None:
+            got = _marker_path(line, "--- ")
+            if got and got != "/dev/null":
+                path = got
             continue
         if line.startswith("@@"):
             in_hunk = True
             continue
-        if in_hunk and path and line[:1] in "+-":
+        if in_hunk and line[:1] in "+-":
+            if not path:
+                return None
             found.add((path, line))
     return found
 
 
-def _retouches(reviewed_raw: str, parent_diff: str) -> bool:
+def _retouches(reviewed_raw: str, parent_diff: str) -> bool | None:
     """Whether ``parent_diff`` adds or removes a reviewed line in that same file.
 
-    The same text in another file is main's own edit. A blank line counts only in the file
-    the review changed.
+    None means a path could not be read (fail closed). The same text in another file is
+    main's own edit. A blank line counts only in the file the review changed.
     """
     changed = _hunk_changes(reviewed_raw)
-    return bool(changed) and bool(changed & _hunk_changes(parent_diff))
+    parent = _hunk_changes(parent_diff)
+    if changed is None or parent is None:
+        return None
+    return bool(changed) and bool(changed & parent)
 
 
 def _git_out(repo: Path, *args: str) -> str | None:
@@ -1576,7 +1658,7 @@ def git_carry_steps(repo: Path, reviewed: str, head: str, main_ref: str = "main"
     if chain is None:
         return None
     reviewed_raw = _git_raw_pr_diff(repo, reviewed, main_ref)
-    if reviewed_raw is None:
+    if reviewed_raw is None or _hunk_changes(reviewed_raw) is None:
         return None
     reviewed_strict = _strict_diff(reviewed_raw)
     steps: list[tuple[str, str]] = []
@@ -1587,8 +1669,11 @@ def git_carry_steps(repo: Path, reviewed: str, head: str, main_ref: str = "main"
         parent_diff = _git_out(repo, "diff", "--no-color", "--no-ext-diff", "--no-renames", f"{sha}^1", sha)
         if parent_diff is None:
             return None
+        if _hunk_changes(raw) is None:
+            return None
+        touched = _retouches(reviewed_raw, parent_diff)
         if _merged_main(repo, sha, main_ref):
-            if _retouches(reviewed_raw, parent_diff):
+            if touched is None or touched:
                 return None
         elif parent_diff.strip() == "":
             # An empty commit changes no file. The three-dot diff stays what the merge left.
@@ -1701,8 +1786,8 @@ def api_carry_steps(
 
     Walks first parents only, at most ``_CARRY_CAP`` commits. The diff is the compare API's
     three-dot diff against ``main``. A merge whose other parent is on main may use the normalized
-    diff, unless that merge re-touches a reviewed line. Any other commit has to match the full
-    diff. A file list of 300 or more is treated as truncated.
+    diff, unless that merge re-touches a reviewed line. Any other commit, including a merge of
+    some other branch, has to match the full diff. A file list of 300 or more is treated as truncated.
     """
     if re.fullmatch(r"[\w.-]+/[\w.-]+", repo) is None:
         return None
@@ -1712,7 +1797,7 @@ def api_carry_steps(
     if not chain or chain[-1][0] != head:
         return None
     reviewed_raw = _api_raw_pr_diff(repo, reviewed, fetch_json, fetch_text)
-    if reviewed_raw is None:
+    if reviewed_raw is None or _hunk_changes(reviewed_raw) is None:
         return None
     reviewed_strict = _strict_diff(reviewed_raw)
     watched = _diff_paths(reviewed_raw)
@@ -1721,13 +1806,16 @@ def api_carry_steps(
         raw = _api_raw_pr_diff(repo, sha, fetch_json, fetch_text)
         if raw is None:
             return None
-        if len(parents) >= 2:
-            if not _api_on_main(repo, parents[1], fetch_json):
-                return None
+        if _hunk_changes(raw) is None:
+            return None
+        if len(parents) >= 2 and _api_on_main(repo, parents[1], fetch_json):
             if files is None or len(files) >= 300:
                 return None
             parent_diff = _files_patch(files, watched)
-            if parent_diff is None or _retouches(reviewed_raw, parent_diff):
+            if parent_diff is None:
+                return None
+            touched = _retouches(reviewed_raw, parent_diff)
+            if touched is None or touched:
                 return None
         elif isinstance(files, list) and len(files) == 0:
             # An empty commit changes no file. The three-dot diff stays what the merge left.

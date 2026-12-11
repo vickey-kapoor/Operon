@@ -149,17 +149,20 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
+      # KAN-276: a hybrid run needs KAN-273's tool runner on the default branch. Checked before the VM starts; the
+      # runner's own import check on the VM still runs.
+      - name: Check a hybrid run can use the OSWorld tool runner
+        if: inputs.dry_run != 'true'
+        run: |
+          if [ "$HYBRID" = on ] && [ ! -f src/operon/environments/osworld_tools.py ]; then
+            echo "::error::hybrid needs KAN-273 (the OSWorld tool runner) on the default branch: the VM was not started"; exit 1
+          fi
       - name: Size the bench job's timeout
         if: inputs.dry_run != 'true'
         id: minutes
         run: |
           case "$LIMIT" in (*[!0-9]*) echo "::error::limit must be a whole number"; exit 1;; esac
           case "$ONLY" in (*[!0-9a-fA-F-]*) echo "::error::only must be the start of a task id"; exit 1;; esac
-          # KAN-276: a hybrid run needs KAN-273's tool runner on the default branch. Checked before the VM starts; the
-          # runner's own import check on the VM still runs.
-          if [ "$HYBRID" = on ] && [ ! -f src/operon/environments/osworld_tools.py ]; then
-            echo "::error::hybrid needs KAN-273 (the OSWorld tool runner) on the default branch: the VM was not started"; exit 1
-          fi
           args=(--job-minutes)
           if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); elif [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
           minutes="$(python3 -m evals.osworld "${args[@]}")"

@@ -484,14 +484,19 @@ def test_the_osworld_workflow_refuses_hybrid_with_a_model_before_the_vm_starts(h
         assert "::error::hybrid is Gemini only for now (KAN-276)" in done.stdout
 
 
+def test_the_start_vm_checks_get_the_hybrid_and_model_inputs() -> None:
+    """KAN-276: the pre-VM checks read HYBRID and MODEL from the workflow, not only from the tests that run them."""
+    job = _workflow("osworld-bench.yml")["jobs"]["start-vm"]
+    assert job["env"]["HYBRID"] == "${{ inputs.hybrid }}"
+    key_check = next(s for s in job["steps"] if s.get("name") == "Check the keys (and the runner token outside a dry run)")
+    assert key_check["env"]["MODEL"] == "${{ inputs.model }}"
+
+
 def test_the_osworld_workflow_stops_hybrid_before_the_vm_starts_without_kan_273(tmp_path) -> None:
     """KAN-276: with no OSWorld tool runner on the default branch, a hybrid run fails before "Start the VM"."""
-    step = "Size the bench job's timeout"
+    step = "Check a hybrid run can use the OSWorld tool runner"
     names = [s.get("name") for s in _workflow("osworld-bench.yml")["jobs"]["start-vm"]["steps"]]
     assert names.index(step) < names.index("Start the VM")
-    (tmp_path / "evals").mkdir()
-    (tmp_path / "evals" / "__init__.py").write_text("", encoding="utf-8")
-    (tmp_path / "evals" / "osworld.py").write_text("print(60)\n", encoding="utf-8")  # stands in for --job-minutes
     missing = _start_vm_step(step, cwd=tmp_path, HYBRID="on")
     assert missing.returncode != 0 and "hybrid needs KAN-273" in missing.stdout
     assert _start_vm_step(step, cwd=tmp_path, HYBRID="off").returncode == 0

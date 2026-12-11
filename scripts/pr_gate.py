@@ -1537,14 +1537,15 @@ def _hunk_changes(text: str) -> set[tuple[str, str]] | None:
             path = parsed[1] if parsed else None
             in_hunk = False
             continue
-        if line.startswith("+++ "):
+        # Inside a hunk, "+++" and "---" are changed lines (content such as "++ b/other"), not headers.
+        if not in_hunk and line.startswith("+++ "):
             got = _marker_path(line, "+++ ")
             if got is None:
                 path = None
             elif got != "/dev/null":
                 path = got
             continue
-        if line.startswith("--- ") and path is None:
+        if not in_hunk and line.startswith("--- ") and path is None:
             got = _marker_path(line, "--- ")
             if got and got != "/dev/null":
                 path = got

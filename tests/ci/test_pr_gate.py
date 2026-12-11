@@ -3794,6 +3794,63 @@ def test_an_unchanged_topic_merge_carries_on_the_api_path() -> None:
     assert got is not None and got[0] == got[1][0][1]
 
 
+def test_a_hunk_line_that_looks_like_a_file_header_stays_a_change() -> None:
+    """Codex on #473: an added line ``++ b/other`` is ``+++ b/other`` inside a hunk, not a new file."""
+    reviewed, head = "b" * 40, "c" * 40
+    same = (
+        "diff --git a/f.py b/f.py\n"
+        "@@ -1,5 +1,5 @@\n"
+        " def public():\n"
+        "-    flag = True\n"
+        "+    flag = False\n"
+        " def admin():\n"
+        "     flag = True\n"
+    )
+    moved = (
+        "diff --git a/f.py b/f.py\n"
+        "@@ -1,5 +1,5 @@\n"
+        " def public():\n"
+        "     flag = True\n"
+        " def admin():\n"
+        "-    flag = True\n"
+        "+    flag = False\n"
+    )
+
+    def fetch_json(endpoint: str) -> dict[str, Any] | None:
+        if endpoint.endswith(f"/commits/{head}"):
+            return {
+                "sha": head,
+                "parents": [{"sha": reviewed}, {"sha": "e" * 40}],
+                "files": [{
+                    "filename": "f.py",
+                    "status": "modified",
+                    "patch": (
+                        "@@ -1,5 +1,6 @@\n"
+                        " def public():\n"
+                        "-    flag = False\n"
+                        "+    flag = True\n"
+                        "+++ b/other\n"
+                        " def admin():\n"
+                        "-    flag = True\n"
+                        "+    flag = False\n"
+                    ),
+                }],
+            }
+        if endpoint.endswith("...main"):
+            return {"status": "ahead"}
+        if "/compare/main..." in endpoint:
+            return {"files": [{"filename": "f.py"}]}
+        return None
+
+    def fetch_text(endpoint: str, accept: str) -> str | None:
+        assert accept == "application/vnd.github.diff"
+        if endpoint.endswith(reviewed):
+            return same
+        return moved
+
+    assert gate.api_carry_steps("o/r", reviewed, head, fetch_json=fetch_json, fetch_text=fetch_text) is None
+
+
 def _uni(path: str, hunk: str, *, index: str = "1111111..2222222", header: str = "") -> str:
     meta = header or f"index {index} 100644\n"
     return f"diff --git a/{path} b/{path}\n{meta}--- a/{path}\n+++ b/{path}\n{hunk}"

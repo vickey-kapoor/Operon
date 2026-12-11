@@ -112,6 +112,7 @@ jobs:
       GCP_PROJECT: ${{ vars.GCP_PROJECT_ID || 'propane-cubist-479515-c5' }}
       LIMIT: ${{ inputs.limit }}
       ONLY: ${{ inputs.only }}
+      HYBRID: ${{ inputs.hybrid }}
     outputs:
       bench_minutes: ${{ steps.minutes.outputs.minutes }}
       runner_label: ${{ steps.label.outputs.label }}
@@ -137,6 +138,8 @@ jobs:
           esac
           # A dry run starts no runner, and gate-dryrun.yml does not pass the token, so only a real run needs it.
           if [ "$DRY_RUN" != "true" ] && [ "$RUNNER_ADMIN_TOKEN_SET" != "true" ]; then missing="$missing RUNNER_ADMIN_TOKEN"; fi
+          # KAN-276: refused here too, so a wrong pair never starts the VM (the bench job checks it again).
+          if [ "$HYBRID" = on ] && [ -n "$MODEL" ]; then echo "::error::hybrid is Gemini only for now (KAN-276): leave model empty or hybrid off"; exit 1; fi
           if [ -n "$missing" ]; then
             echo "::error::Missing from the paid-runs environment: ${missing# }."; exit 1
           fi
@@ -152,6 +155,11 @@ jobs:
         run: |
           case "$LIMIT" in (*[!0-9]*) echo "::error::limit must be a whole number"; exit 1;; esac
           case "$ONLY" in (*[!0-9a-fA-F-]*) echo "::error::only must be the start of a task id"; exit 1;; esac
+          # KAN-276: a hybrid run needs KAN-273's tool runner on the default branch. Checked before the VM starts; the
+          # runner's own import check on the VM still runs.
+          if [ "$HYBRID" = on ] && [ ! -f src/operon/environments/osworld_tools.py ]; then
+            echo "::error::hybrid needs KAN-273 (the OSWorld tool runner) on the default branch: the VM was not started"; exit 1
+          fi
           args=(--job-minutes)
           if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); elif [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
           minutes="$(python3 -m evals.osworld "${args[@]}")"

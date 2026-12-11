@@ -112,8 +112,8 @@ function fmtTokens(v) {
 function harnessSuffix(name, harness) {
   if (harness === "thin-own") return `${name} · thin, own done`;
   if (harness === "thin-donecheck") return `${name} · thin, done check`;
-  if (harness === "thin-hybrid") return `${name} · thin, hybrid`;
-  if (harness === "thin-hybrid-donecheck") return `${name} · thin, hybrid, done check`;
+  if (harness === "thin-hybrid") return `${name} · thin, with tools and structure`;
+  if (harness === "thin-hybrid-donecheck") return `${name} · thin, with tools and structure, done check`;
   return (harness || "full") === "thin" ? `${name} · thin` : name;
 }
 

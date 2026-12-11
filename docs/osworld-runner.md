@@ -2,8 +2,8 @@
 
 `Actions > Run OSWorld test tasks (own VM) > Run workflow` runs Operon on a fixed 25-task subset of
 OSWorld-Verified (`evals/osworld_subset.json`) and scores it with OSWorld's own checkers.
-It is manual only: it spends Gemini credits (about $0.06 a task; the 5-task pilot cost
-$0.31), so you pick how many tasks and the cost cap each time.
+It is manual only: it spends Gemini credits (about $0.12 a task; the last full 25-task run cost $3.11), so you
+pick how many tasks and the cost cap each time.
 
 It runs on the Google Cloud VM `operon-osworld` (KAN-224; project `propane-cubist-479515-c5`, zone
 `us-central1-a`), made with Terraform in `infra/gcp` (see `infra/gcp/README.md`; a change there waits for Vickey's
@@ -56,13 +56,22 @@ OSWorld app catalog. Report scores as run with those.
 
 Hybrid switch (KAN-276): `--hybrid on` (workflow input `hybrid`, batch word `hybrid`) is off by default. It sets
 `OPERON_TOOLS=all` and `OPERON_STRUCTURE=on`, so the model can also read screen structure and use file and shell tools
-on the task VM, plus `http_get`, which is fetched from the runner machine behind the address guard. It is Gemini only
-for now: with `--model` (batch `model=`, workflow input `model`) it is refused before anything runs, because the model
-adapter does not pass the tools or structure on. It needs KAN-273 merged: without the OSWorld tool runner every task
-would fail Operon's environment check (it refuses `OPERON_TOOLS` other than `off` for osworld), so the runner checks
-for it first and stops before any task VM boots. A hybrid run is its own cell and label (`· hybrid`).
-In the workflow that check runs on the VM, after it has started: a hybrid run started before KAN-273 merges still
-starts and stops the VM (a few cents) and then stops.
+on the task VM, plus `http_get`, which is fetched from the runner machine behind the address guard. Runs are in auto
+mode, so `run_shell` and `http_get` run without asking. The file guard would wait for a person on any path the task
+does not name, which nobody can answer in a run, so a hybrid run sets `OPERON_ALLOWED_FILE_ROOTS` to `/home`, `/tmp`
+and `~`; any other path still stops the task. It is Gemini only for now: with `--model` (batch `model=`, workflow
+input `model`) it is refused before anything runs, because the model adapter does not pass the tools or structure on.
+It needs KAN-273 merged: without the OSWorld tool runner every task would fail Operon's environment check (it refuses
+`OPERON_TOOLS` other than `off` for osworld), so the runner checks for it first and stops before any task VM boots. In
+the workflow, both refusals come before the Google Cloud VM starts; the import check on the VM runs again after.
+A hybrid run is its own cell and label (`· hybrid`).
+
+Comparing hybrid with vision-only: run the two as a pair in one batch (`osworld cap=8` and `osworld hybrid cap=8`, with
+`--max-total-usd 16`), so both run the same commit; a repeated cell is refused, so each pair is its own batch. The
+default `cap=3` is below the last full run's $3.11, so set the same higher cap on both arms, and leave out a run whose
+report shows `budget_stop`. Both arms have the same step limit and job timeout, but structure reads and shell commands
+take longer, so compare `timed_out` per arm too. The dashboard keeps the latest run of each cell, so average the
+pairs from their reports, and note each run's commit from its Actions run.
 
 ## One-time setup
 

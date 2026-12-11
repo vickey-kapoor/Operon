@@ -128,6 +128,39 @@ def test_hybrid_on_turns_on_tools_and_structure(monkeypatch) -> None:
     assert env["OPERON_DONE_CHECK"] == "off" and env["OPERON_ENVIRONMENT"] == "osworld"
 
 
+def _guard_after(env: dict[str, str], monkeypatch, path: str, tmp_path: Path) -> str | None:
+    """What Operon's file guard says about a read_file of ``path`` in a run with ``env``."""
+    from types import SimpleNamespace
+
+    from operon.agent.policy.file_guard import blocked_file_path
+    from operon.models.policy import ActionType
+
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    action = SimpleNamespace(action_type=ActionType.TOOL, tool="read_file", tool_args={"path": path})
+    return blocked_file_path(action, intent="Rename the quarterly report", run_dir=tmp_path / "run")
+
+
+@pytest.mark.parametrize("path", ["/home/user/Desktop/notes.txt", "Desktop", "~/Documents/a.csv", "/tmp/out.txt"])
+def test_a_hybrid_run_lets_the_file_tools_reach_the_task_vms_files(monkeypatch, tmp_path, path) -> None:
+    """KAN-276: the file guard waits for a person on a path the task does not name, and auto mode never answers it,
+    so before these roots the first file call ended a hybrid task."""
+    monkeypatch.delenv("OPERON_ALLOWED_FILE_ROOTS", raising=False)
+    env = osworld.operon_env("http://vm:5000", str(tmp_path), hybrid=True)
+    assert _guard_after(env, monkeypatch, path, tmp_path) is None
+
+
+def test_a_hybrid_run_still_stops_file_tools_outside_home_and_tmp(monkeypatch, tmp_path) -> None:
+    monkeypatch.delenv("OPERON_ALLOWED_FILE_ROOTS", raising=False)
+    env = osworld.operon_env("http://vm:5000", str(tmp_path), hybrid=True)
+    assert _guard_after(env, monkeypatch, "/etc/passwd", tmp_path) == "/etc/passwd"
+
+
+def test_a_vision_only_run_sets_no_file_roots(monkeypatch) -> None:
+    monkeypatch.delenv("OPERON_ALLOWED_FILE_ROOTS", raising=False)
+    assert "OPERON_ALLOWED_FILE_ROOTS" not in osworld.operon_env("http://vm:5000", "/runs")
+
+
 class _HybridFakeEnv:
     vm_ip, server_port = "1.2.3.4", 5000
 
@@ -189,7 +222,7 @@ def test_main_without_hybrid_records_it_off_and_skips_the_check(tmp_path, monkey
 
 @pytest.mark.parametrize("failure", ["exit", "raises"])
 def test_hybrid_stops_before_any_task_without_the_osworld_tool_runner(tmp_path, monkeypatch, capsys, failure) -> None:
-    """KAN-276: without KAN-273, OPERON_TOOLS=all would run the shell on the runner machine."""
+    """KAN-276: without KAN-273, every task would fail Operon's environment check, so nothing may start."""
     seen: dict = {}
     with pytest.raises(SystemExit):
         _hybrid_main(tmp_path, monkeypatch, ["--hybrid", "on"], import_ok=False, import_raises=failure == "raises",

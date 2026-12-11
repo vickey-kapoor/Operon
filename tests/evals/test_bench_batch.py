@@ -460,6 +460,47 @@ def test_the_osworld_workflow_refuses_hybrid_with_a_model(hybrid, model, ok) -> 
         assert "::error::hybrid is Gemini only for now (KAN-276)" in done.stdout
 
 
+def _start_vm_step(name: str, cwd: Path | None = None, **env: str) -> subprocess.CompletedProcess[str]:
+    """Run one step of osworld-bench.yml's start-vm job in bash, with the job's inputs as env."""
+    if sys.platform == "win32" or not shutil.which("bash"):
+        pytest.skip("needs bash")
+    steps = _workflow("osworld-bench.yml")["jobs"]["start-vm"]["steps"]
+    script = next(step["run"] for step in steps if step.get("name") == name)
+    inputs = {"LIMIT": "25", "ONLY": "", "HYBRID": "off", "MODEL": "", "DRY_RUN": "true", "GEMINI_API_KEY": "fake-test-key",
+              "RUNNER_ADMIN_TOKEN_SET": "true", "GITHUB_OUTPUT": "/dev/null", **env}
+    return subprocess.run(["bash", "-e", "-c", script], env={"PATH": "/usr/bin:/bin", **inputs},  # noqa: S603, S607
+                          cwd=cwd or Path(__file__).resolve().parents[2], capture_output=True, text=True, timeout=60,
+                          check=False)
+
+
+@pytest.mark.parametrize(("hybrid", "model", "ok"), [
+    ("off", "", True), ("on", "", True), ("on", "claude-sonnet-5-5", False), ("on", "openai-computer-use", False),
+])
+def test_the_osworld_workflow_refuses_hybrid_with_a_model_before_the_vm_starts(hybrid, model, ok) -> None:
+    """KAN-276: the key check, the start-vm job's first step, refuses the pair, so the VM never starts for it."""
+    done = _start_vm_step("Check the keys (and the runner token outside a dry run)", HYBRID=hybrid, MODEL=model)
+    assert (done.returncode == 0) is ok, done.stdout + done.stderr
+    if not ok:
+        assert "::error::hybrid is Gemini only for now (KAN-276)" in done.stdout
+
+
+def test_the_osworld_workflow_stops_hybrid_before_the_vm_starts_without_kan_273(tmp_path) -> None:
+    """KAN-276: with no OSWorld tool runner on the default branch, a hybrid run fails before "Start the VM"."""
+    step = "Size the bench job's timeout"
+    names = [s.get("name") for s in _workflow("osworld-bench.yml")["jobs"]["start-vm"]["steps"]]
+    assert names.index(step) < names.index("Start the VM")
+    (tmp_path / "evals").mkdir()
+    (tmp_path / "evals" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "evals" / "osworld.py").write_text("print(60)\n", encoding="utf-8")  # stands in for --job-minutes
+    missing = _start_vm_step(step, cwd=tmp_path, HYBRID="on")
+    assert missing.returncode != 0 and "hybrid needs KAN-273" in missing.stdout
+    assert _start_vm_step(step, cwd=tmp_path, HYBRID="off").returncode == 0
+    tools = tmp_path / "src" / "operon" / "environments" / "osworld_tools.py"
+    tools.parent.mkdir(parents=True)
+    tools.write_text("", encoding="utf-8")
+    assert _start_vm_step(step, cwd=tmp_path, HYBRID="on").returncode == 0
+
+
 def test_the_osworld_workflow_takes_and_checks_the_hybrid_input() -> None:
     workflow = _workflow("osworld-bench.yml")
     assert workflow[True]["workflow_call"]["inputs"]["hybrid"]["default"] == "off"

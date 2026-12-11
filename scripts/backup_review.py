@@ -379,6 +379,9 @@ def _collect(repo: str, now: datetime) -> tuple[list[dict[str, Any]], list[int]]
 
 
 def _write_verdicts(items: list[dict[str, Any]]) -> None:
+    """Write the verdict artifact only when a review was posted. An empty list leaves no file."""
+    if not items:
+        return
     raw = os.environ.get("BACKUP_OUT") or "backup-review-out/verdicts.json"
     path = Path(raw)
     path.parent.mkdir(parents=True, exist_ok=True)

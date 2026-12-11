@@ -227,6 +227,16 @@ def test_cli_due_and_review_use_stdin_and_no_network() -> None:
     assert "a.py: shell true" in payload["findings"]
 
 
+def test_an_empty_verdict_list_does_not_create_the_artifact(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    out = tmp_path / "verdicts.json"
+    monkeypatch.setenv("BACKUP_OUT", str(out))
+    br._write_verdicts([])
+    assert not out.exists()
+    br._write_verdicts([{"commit_sha": HEAD, "has_unresolved_findings": False, "pr": 1}])
+    written = json.loads(out.read_text(encoding="utf-8"))
+    assert written["verdicts"][0]["commit_sha"] == HEAD
+
+
 def test_fetch_backup_runs_reads_the_matching_artifact() -> None:
     body = br.comment_body(HEAD, [], 9)
     comment = {"user": {"login": gate.BACKUP_BOT}, "body": body}

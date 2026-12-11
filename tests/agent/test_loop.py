@@ -1315,7 +1315,7 @@ def test_maybe_reuse_prior_perception_returns_none_when_velocity_nonzero() -> No
     """Any non-zero velocity must prevent the cache from firing — even tiny motion."""
     loop = _loop()
     frame = CaptureFrame(artifact_path="x.png", width=100, height=100, mime_type="image/png", visual_velocity=0.001)
-    state = AgentState(run_id="r1", intent="x", status=RunStatus.RUNNING)
+    state = AgentState(run_id="reuse-velocity", intent="x", status=RunStatus.RUNNING)
     assert loop._maybe_reuse_prior_perception(state, frame) is None
 
 
@@ -1327,7 +1327,7 @@ def test_maybe_reuse_prior_perception_requires_last_action_wait() -> None:
     frame = CaptureFrame(artifact_path="x.png", width=100, height=100, mime_type="image/png", visual_velocity=0.0)
     perception = ScreenPerception(summary="x", page_hint="unknown", capture_artifact_path="prev.png", visible_elements=[])
     state = AgentState(
-        run_id="r1", intent="x", status=RunStatus.RUNNING,
+        run_id="reuse-click", intent="x", status=RunStatus.RUNNING,
         observation_history=[perception],
         action_history=[ExecutedAction(action=AgentAction(action_type=ActionType.CLICK, x=10, y=20), success=True, detail="ok")],
     )
@@ -1344,7 +1344,7 @@ def test_maybe_reuse_prior_perception_fires_when_all_conditions_met() -> None:
     frame = CaptureFrame(artifact_path="current.png", width=100, height=100, mime_type="image/png", visual_velocity=0.0)
     prior = ScreenPerception(summary="prev frame", page_hint="form_page", capture_artifact_path="prev.png", visible_elements=[])
     state = AgentState(
-        run_id="r1", intent="x", status=RunStatus.RUNNING,
+        run_id="reuse-fires", intent="x", status=RunStatus.RUNNING,
         observation_history=[prior],
         action_history=[ExecutedAction(action=AgentAction(action_type=ActionType.WAIT, wait_ms=500), success=True, detail="waited")],
         verification_history=[VerificationResult(status=VerificationStatus.UNCERTAIN, expected_outcome_met=False, stop_condition_met=False, reason="x")],
@@ -1367,7 +1367,7 @@ def test_maybe_reuse_prior_perception_blocks_back_to_back_reuse() -> None:
     frame = CaptureFrame(artifact_path="current.png", width=100, height=100, mime_type="image/png", visual_velocity=0.0)
     prior = ScreenPerception(summary="prev", page_hint="form_page", capture_artifact_path="prev.png", visible_elements=[])
     state = AgentState(
-        run_id="r1", intent="x", status=RunStatus.RUNNING,
+        run_id="reuse-twice", intent="x", status=RunStatus.RUNNING,
         observation_history=[prior],
         action_history=[ExecutedAction(action=AgentAction(action_type=ActionType.WAIT, wait_ms=500), success=True, detail="waited")],
         verification_history=[VerificationResult(status=VerificationStatus.UNCERTAIN, expected_outcome_met=False, stop_condition_met=False, reason="x")],

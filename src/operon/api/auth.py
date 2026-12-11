@@ -22,6 +22,7 @@ import logging
 import os
 import secrets
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import Header, HTTPException, Request, WebSocket, status
@@ -57,15 +58,28 @@ def _read_key_file(path: Path) -> str | None:
     return key or None
 
 
-# Generated keys by file path, so a request never re-reads the file and a key file
-# deleted while the server runs never turns authentication off.
-_local_keys: dict[Path, str] = {}
+def _key_cache() -> dict[Any, str]:
+    """Generated keys by file path, on the runtime so a reset drops them (KAN-194).
+
+    A request never re-reads the file, and a key file deleted while the server runs
+    never turns authentication off.
+    """
+    from operon.core.runtime import current_runtime
+
+    return current_runtime().local_api_keys
+
+
+def __getattr__(name: str) -> dict[Any, str]:
+    # Tests and older callers still say ``auth._local_keys``.
+    if name == "_local_keys":
+        return _key_cache()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def local_api_key() -> str:
     """The generated local key: read from ``api_key_file()``, created on first use."""
     path = api_key_file()
-    cached = _local_keys.get(path)
+    cached = _key_cache().get(path)
     if cached is not None:
         return cached
     key = _read_key_file(path)
@@ -83,7 +97,7 @@ def local_api_key() -> str:
             logger.info("generated a local API key in %s", path)
         if key is None:
             raise RuntimeError(f"API key file {path} exists but is empty or unreadable")
-    _local_keys[path] = key
+    _key_cache()[path] = key
     return key
 
 

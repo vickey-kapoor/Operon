@@ -36,14 +36,6 @@ from .recovery import RecoveryManager
 from .service import PolicyService
 from .verifier import VerifierService
 
-THIN = "thin"
-
-# The backends the loop runs: Gemini computer use, and the model backend
-# (OPERON_*_BACKEND=model), which runs the registry model named by OPERON_MODEL_PROFILE
-# (Claude, GPT; src/operon/agent/backends/model_adapter/models.yaml).
-GEMINI_COMPUTER_USE = "computer_use"
-MODEL_BACKEND = "model"
-
 # KAN-204: replies in a row with words only (a question, a refusal) and no action that
 # end the run. Like max steps, this is a stop, not a rule about what the model does.
 WORDS_ONLY_LIMIT = 3

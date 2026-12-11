@@ -344,3 +344,13 @@ def test_bringing_another_window_forward_makes_old_handles_stale():
     before, after = parse_tree(_two_frames(True)), parse_tree(_two_frames(False))
     assert before.window != after.window
     assert [c.name for c in after.controls if c.name.endswith("OK")] == ["Back OK", "Side OK"]
+
+
+@pytest.mark.parametrize("role", ["button", "checkbox", "label", "menuitem", "combobox"])
+def test_type_on_a_control_that_is_not_a_text_field_sends_nothing(structure_on, tmp_path, role):
+    vm = FakeVM(SAMPLE)
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(vm.handler))
+    control = RawControl(handle="h", role=role, name="Send", value=None, states=(), bounds=(10, 10, 60, 30))
+    result = asyncio.run(OSWorldStructureBackend(executor).act(control, "type", "hello"))
+    assert not result.ok and "not an editable field" in result.note
+    assert vm.commands == []

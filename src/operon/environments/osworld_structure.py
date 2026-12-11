@@ -249,6 +249,9 @@ class OSWorldStructureBackend:
             return ActResult(False, "the control has no position on screen")
         bx, by, bw, bh = control.bounds
         x, y = bx + bw // 2, by + bh // 2
+        if op == "type" and control.role != "textbox":
+            # A TYPE clicks first, so typing "into" a button would press it without the click's risk checks.
+            return ActResult(False, "not an editable field; use click for this control")
         if op == "type":
             # One atomic TYPE (focus and type together), like the model's own type action.
             action = AgentAction(action_type=ActionType.TYPE, x=x, y=y, text=value or "")

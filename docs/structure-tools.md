@@ -77,7 +77,7 @@ The tree is parsed with `defusedxml` after refusing DOCTYPE and ENTITY text and 
 A VM without `/accessibility`, or one that errors or times out (20 s), gives a failed `read_controls` that says so.
 
 `act_on_controls` does not send input itself. `click` and `select` become a click on the control's centre, and
-`type` becomes one TYPE at the centre (focus and type together), both through the OSWorld executor, so the visual
+`type` becomes one TYPE at the centre (focus and type together), on a text field only, since a TYPE clicks first, both through the OSWorld executor, so the visual
 servo, the key checks and the secret rules still apply; a click on a blank spot is refused as usual. `select`
 only clicks: it does not pick an option by name. The per-control trust gate runs on the host, as it does for
 every other environment, because the OSWorld executor stays on the host. Coordinates are the VM's screen

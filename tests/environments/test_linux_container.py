@@ -166,6 +166,19 @@ def test_start_passes_the_hosts_tool_setting(monkeypatch, repo):
     assert "OPERON_TOOLS=on" in docker.calls[1]
 
 
+def test_start_passes_the_hosts_structure_setting_only_when_on(monkeypatch, repo):
+    # Codex on #467: the guest never saw OPERON_STRUCTURE, so its accessibility backend stayed off.
+    _healthy(monkeypatch)
+    monkeypatch.setenv("OPERON_STRUCTURE", "on")
+    on = FakeDocker()
+    LinuxContainerProvider(runner=on, root=repo).start()
+    assert "OPERON_STRUCTURE=on" in on.calls[1]
+    monkeypatch.delenv("OPERON_STRUCTURE")
+    off = FakeDocker()
+    LinuxContainerProvider(runner=off, root=repo).start()
+    assert not any(str(a).startswith("OPERON_STRUCTURE") for a in off.calls[1])
+
+
 def test_a_failed_docker_run_is_reported(monkeypatch, repo):
     p = LinuxContainerProvider(runner=FakeDocker(run_rc=125), root=repo)
     with pytest.raises(RuntimeError, match="port is already allocated"):

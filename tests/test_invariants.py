@@ -305,6 +305,7 @@ def test_start_url_guard_detects_violations() -> None:
 SPAWN_FILES = [
     SRC / "operon" / "executor" / "desktop.py",
     SRC / "operon" / "executor" / "linux_desktop.py",
+    SRC / "operon" / "executor" / "atspi_backend.py",
     SRC / "operon" / "agent" / "tools" / "runner.py",
 ]
 SPAWN_NAMES = {

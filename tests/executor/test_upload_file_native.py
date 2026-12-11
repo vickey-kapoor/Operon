@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -341,3 +342,34 @@ def test_os_picker_macro_file_not_reflected() -> None:
         result = run_os_picker_macro(r"C:\tmp\test.txt", appear_timeout_s=0.1, close_timeout_s=0.1)
 
     assert result.outcome is PickerOutcome.FILE_NOT_REFLECTED
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_os_picker_macro_types_less_than_with_xtest_only_on_linux(monkeypatch, platform):
+    from operon.executor import os_picker_macro
+    from tests.fixtures.fake_x import FakeX
+
+    fake = FakeX(monkeypatch, xlib=platform == "linux")
+    monkeypatch.setattr("time.sleep", lambda s: fake.calls.append(("sleep", s)))
+    gui = MagicMock()
+    gui.write.side_effect = fake.pyautogui.write
+    monkeypatch.setattr(os_picker_macro, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(os_picker_macro, "_PYAUTOGUI_IMPORT_ERROR", None)
+    monkeypatch.setattr(os_picker_macro, "pygetwindow", MagicMock())
+    monkeypatch.setattr(os_picker_macro, "pyautogui", gui)
+    monkeypatch.setattr(os_picker_macro, "_poll_for_picker", lambda _: MagicMock())
+    monkeypatch.setattr(os_picker_macro, "_poll_for_picker_closed", lambda _: True)
+
+    result = os_picker_macro.run_os_picker_macro("/tmp/a<b.txt")
+    assert result.outcome is os_picker_macro.PickerOutcome.SUCCESS
+    if platform == "linux":
+        assert fake.calls == [
+            ("write", "/tmp/a"),
+            ("map", 8, (0x3C, 0x3C)), ("sleep", 0.05),
+            ("xtest", 2, 8), ("xtest", 3, 8), ("sleep", 0.05),
+            ("write", "b.txt"), ("sleep", 0.2), ("map", 8, (0, 0)),
+            ("sleep", 0.2),
+        ]
+    else:
+        assert fake.calls == [("write", "/tmp/a<b.txt"), ("sleep", 0.2)]
+    gui.press.assert_called_once_with("enter")

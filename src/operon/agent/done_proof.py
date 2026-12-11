@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from operon.core.key_names import chord_names
+
 # Same literal as ``GAVE_UP_PREFIX`` in the model adapter. A gave-up stop is not a done.
 GAVE_UP_PREFIX = "Model gave up: "
 _DONE_WRAPPER = "Model says done (not checked; graders decide): "
@@ -406,7 +408,7 @@ def _family_satisfied(family: str, clause: str, actions: Sequence[LoggedAction])
         return any(
             action.action_type in {"hotkey", "press_key"}
             and action.key is not None
-            and "s" in action.key.lower()
+            and _is_save_shortcut(action.key)
             for action in actions
         )
     if family == "launch":
@@ -442,6 +444,12 @@ def _unlogged_claims(clause: str, actions: Sequence[LoggedAction]) -> list[DoneF
     return findings
 
 
+def _is_save_shortcut(key: str) -> bool:
+    """Ctrl/Command+S, including extra modifiers. Escape, Backspace, Shift+Tab and a bare s are not."""
+    names = chord_names(key)
+    return "s" in names and ("ctrl" in names or "win" in names)
+
+
 def _done_message(row: dict[str, Any]) -> str | None:
     """The closing words of a done step, or None when this row is not a done."""
     policy = row.get("policy_decision")
@@ -451,12 +459,16 @@ def _done_message(row: dict[str, Any]) -> str | None:
     if not isinstance(action, dict) or action.get("action_type") != "stop":
         return None
     rationale = policy.get("rationale")
-    rationale_text = rationale if isinstance(rationale, str) else ""
-    if rationale_text.startswith(GAVE_UP_PREFIX):
+    closing = rationale if isinstance(rationale, str) else ""
+    if closing.startswith(GAVE_UP_PREFIX):
         return None
+    # The model adapter stores the thought in the rationale and the done answer in
+    # action.text. Same join as AgentLoop._check_done_claim.
     action_text = action.get("text")
-    fallback = action_text if isinstance(action_text, str) else ""
-    message = rationale_text.strip() or fallback.strip()
+    text = action_text if isinstance(action_text, str) else ""
+    if text and text not in closing:
+        closing = f"{closing} {text}".strip()
+    message = closing.strip()
     if message.startswith(_DONE_WRAPPER):
         message = message[len(_DONE_WRAPPER) :].strip()
     return message
@@ -485,16 +497,47 @@ def _collect_action(action: Any, found: list[LoggedAction]) -> None:
     )
 
 
+def _ran_children(executed: dict[str, Any], action: dict[str, Any]) -> list[Any] | None:
+    """Direct batch children that ran, or None when ``action`` is not a batch.
+
+    ``batch_failed_index`` is the child a batch stopped on. A failed or missing ``success``
+    means that child did not run; a success means it did (a dialog opened). Same cutoff as
+    ``count_channels``.
+    """
+    if action.get("action_type") != "batch":
+        return None
+    children = action.get("actions")
+    if not isinstance(children, list):
+        return []
+    index = executed.get("batch_failed_index")
+    if isinstance(index, int) and not isinstance(index, bool):
+        success = executed.get("success") is True
+        stop = index + (1 if success else 0)
+        return list(children[:stop])
+    return list(children)
+
+
+def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
+    if not isinstance(executed, dict):
+        return
+    action = executed.get("action")
+    if not isinstance(action, dict):
+        return
+    children = _ran_children(executed, action)
+    if children is None:
+        _collect_action(action, found)
+        return
+    for child in children:
+        _collect_action(child, found)
+
+
 def _actions_in_row(row: dict[str, Any]) -> list[LoggedAction]:
     found: list[LoggedAction] = []
-    executed = row.get("executed_action")
-    if isinstance(executed, dict):
-        _collect_action(executed.get("action"), found)
+    _collect_executed(row.get("executed_action"), found)
     attempts = row.get("earlier_attempts")
     if isinstance(attempts, list):
         for attempt in attempts:
-            if isinstance(attempt, dict):
-                _collect_action(attempt.get("action"), found)
+            _collect_executed(attempt, found)
     return found
 
 

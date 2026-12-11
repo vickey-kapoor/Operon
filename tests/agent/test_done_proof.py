@@ -217,6 +217,16 @@ def test_i_saved_needs_a_save_key() -> None:
     assert hotkey == ()
     press = check_done("I saved the file.", [LoggedAction("press_key", key="ctrl+S")])
     assert press == ()
+    command = check_done("I saved the file.", [LoggedAction("hotkey", key="Command+s")])
+    assert command == ()
+    shifted = check_done("I saved the file.", [LoggedAction("hotkey", key="ctrl+shift+s")])
+    assert shifted == ()
+    unlogged = DoneFinding("unlogged_action", "claimed saved")
+    assert check_done("I saved the file.", [LoggedAction("hotkey", key="Escape")]) == (unlogged,)
+    assert check_done("I saved the file.", [LoggedAction("press_key", key="Backspace")]) == (unlogged,)
+    assert check_done("I saved the file.", [LoggedAction("hotkey", key="Shift+Tab")]) == (unlogged,)
+    assert check_done("I saved the file.", [LoggedAction("press_key", key="s")]) == (unlogged,)
+    assert check_done("I saved the file.", [LoggedAction("hotkey", key="Shift+s")]) == (unlogged,)
 
 
 @pytest.mark.parametrize(
@@ -268,6 +278,101 @@ def test_batch_children_count_as_logged_actions(tmp_path: Path) -> None:
     )
     assert proof is not None
     assert proof.proven is True
+
+
+def _batch_of_click_then_type() -> dict[str, Any]:
+    return {
+        "action_type": "batch",
+        "actions": [
+            {"action_type": "click"},
+            {"action_type": "type", "text": "hello"},
+        ],
+    }
+
+
+def _run_batch(
+    tmp_path: Path,
+    name: str,
+    *,
+    success: bool | None,
+    batch_failed_index: int,
+    message: str,
+    earlier: bool = False,
+) -> Any:
+    record: dict[str, Any] = {
+        "action": _batch_of_click_then_type(),
+        "detail": "ran",
+        "batch_failed_index": batch_failed_index,
+    }
+    if success is not None:
+        record["success"] = success
+    if earlier:
+        row = _row(1, rationale="act", executed={"action_type": "click"})
+        row["earlier_attempts"] = [record]
+    else:
+        row = _row(1, rationale="act", executed={"action_type": "click"})
+        row["executed_action"] = record
+    return read_run(_write(tmp_path / name, [row, _done(2, message)]))
+
+
+def test_a_failed_batch_does_not_count_children_that_never_ran(tmp_path: Path) -> None:
+    unlogged = (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+    stopped_first = _run_batch(
+        tmp_path, "index0", success=False, batch_failed_index=0, message='I typed "hello".'
+    )
+    assert stopped_first is not None
+    assert stopped_first.findings == unlogged
+    stopped_on_type = _run_batch(
+        tmp_path, "index1", success=False, batch_failed_index=1, message='I typed "hello".'
+    )
+    assert stopped_on_type is not None
+    assert stopped_on_type.findings == unlogged
+    click_ran = _run_batch(
+        tmp_path,
+        "click-ran",
+        success=False,
+        batch_failed_index=1,
+        message="I clicked the button.",
+    )
+    assert click_ran is not None
+    assert click_ran.proven is True
+    type_ran = _run_batch(
+        tmp_path, "success", success=True, batch_failed_index=1, message='I typed "hello".'
+    )
+    assert type_ran is not None
+    assert type_ran.proven is True
+    missing_success = _run_batch(
+        tmp_path,
+        "no-success",
+        success=None,
+        batch_failed_index=1,
+        message='I typed "hello".',
+    )
+    assert missing_success is not None
+    assert missing_success.findings == unlogged
+
+
+def test_an_earlier_attempt_batch_ignores_children_that_never_ran(tmp_path: Path) -> None:
+    proof = _run_batch(
+        tmp_path,
+        "earlier",
+        success=False,
+        batch_failed_index=0,
+        message='I typed "hello".',
+        earlier=True,
+    )
+    assert proof is not None
+    assert proof.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+    ran = _run_batch(
+        tmp_path,
+        "earlier-ran",
+        success=True,
+        batch_failed_index=1,
+        message='I typed "hello".',
+        earlier=True,
+    )
+    assert ran is not None
+    assert ran.proven is True
 
 
 def test_earlier_attempts_count_as_logged_actions(tmp_path: Path) -> None:
@@ -336,6 +441,33 @@ def test_the_last_done_step_is_the_one_that_is_checked(tmp_path: Path) -> None:
     assert proof.step_index == 5
     assert proof.message == "The screen shows the file saved."
     assert proof.proven is True
+
+
+def test_a_done_answer_beside_the_rationale_is_checked(tmp_path: Path) -> None:
+    proof = read_run(
+        _write(
+            tmp_path / "answer",
+            [_done(1, "I can finish now.", text="I did not check the publication details.")],
+        )
+    )
+    assert proof is not None
+    assert proof.proven is False
+    assert [finding.kind for finding in proof.findings] == ["admitted_gap"]
+    assert "did not check the publication details" in proof.findings[0].detail
+
+
+def test_a_done_answer_already_in_the_rationale_is_not_repeated(tmp_path: Path) -> None:
+    rationale = "I can finish now. I did not check the publication details."
+    proof = read_run(
+        _write(
+            tmp_path / "once",
+            [_done(1, rationale, text="I did not check the publication details.")],
+        )
+    )
+    assert proof is not None
+    assert proof.message == rationale
+    assert [finding.kind for finding in proof.findings] == ["admitted_gap"]
+    assert proof.message.count("did not check the publication details") == 1
 
 
 def test_the_done_wrapper_is_stripped_from_the_message(tmp_path: Path) -> None:

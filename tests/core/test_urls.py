@@ -16,6 +16,8 @@ from operon.core.urls import is_web_url, web_url_refusal
         "Http://example.com:8080/x",
         "  https://example.com  ",
         "http://127.0.0.1:3000/",
+        # WHATWG ignores the extra slash, so this is https://nohost/ (urllib saw an empty host).
+        "https:///nohost",
     ],
 )
 def test_web_urls_are_allowed(url: str) -> None:
@@ -34,7 +36,6 @@ def test_web_urls_are_allowed(url: str) -> None:
         "ftp://example.com/x",
         "blob:https://example.com/abc",
         "example.com",
-        "https:///nohost",
         "\x01file:///x",
         "java\nscript:alert(1)",
         "",

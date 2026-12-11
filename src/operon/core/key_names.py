@@ -29,7 +29,7 @@ _KEY_ALIASES = {
     "super_l": "win", "super_r": "win", "win_l": "win", "win_r": "win",
     "control_l": "ctrl", "control_r": "ctrl", "ctrl_l": "ctrl", "ctrl_r": "ctrl",
     "alt_l": "alt", "alt_r": "alt", "shift_l": "shift", "shift_r": "shift",
-    "menu": "apps", "prior": "pageup", "next": "pagedown",
+    "menu": "apps", "contextmenu": "apps", "prior": "pageup", "next": "pagedown",
     "back_space": "backspace",
     **{f"{prefix}{i}": f"num{i}" for prefix in ("kp_", "numpad", "numpad_") for i in range(10)},
     **{f"{prefix}{name}": target

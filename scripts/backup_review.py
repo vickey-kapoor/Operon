@@ -130,6 +130,19 @@ def _run_succeeded(run: object) -> bool:
     return isinstance(run, dict) and run.get("status") == "completed" and run.get("conclusion") == "success"
 
 
+def _verdict_artifact_present(listed: object) -> bool:
+    """Whether the backup-review artifact is still listed and not expired."""
+    if not isinstance(listed, dict) or not isinstance(listed.get("artifacts"), list):
+        return False
+    for artifact in listed["artifacts"]:
+        if not isinstance(artifact, dict) or artifact.get("name") != "backup-review":
+            continue
+        if artifact.get("expired") is True:
+            continue
+        return True
+    return False
+
+
 def _backup_run_ids(comments: list[Any], head: str) -> list[int]:
     """Run ids named by backup markers for ``head``, in comment order."""
     head_l = head.lower()
@@ -150,12 +163,14 @@ def _backup_run_ids(comments: list[Any], head: str) -> list[int]:
 def _backup_posted_for(comments: list[Any], head: str, runs: dict[int, dict[str, Any]] | None) -> bool:
     """Whether a backup marker for ``head`` names a workflow run that succeeded.
 
-    A marker whose run failed, or whose run was not read, does not count: the next pass retries it.
+    A marker whose run failed, whose verdict artifact is gone, or whose run was not read, does not count:
+    the next pass retries it. The artifact is kept for 14 days, so a successful run can outlive it.
     """
     if not runs:
         return False
     for run_id in _backup_run_ids(comments, head):
-        if _run_succeeded(runs.get(run_id)):
+        run = runs.get(run_id)
+        if _run_succeeded(run) and isinstance(run, dict) and run.get("verdict_artifact") is True:
             return True
     return False
 
@@ -172,7 +187,7 @@ def should_review(
     """Whether to post a backup review. An in-progress Codex review does not block one.
 
     ``backup_runs`` maps a marker's run id to the workflow run object. A marker counts as already
-    posted only when that run completed successfully.
+    posted only when that run completed successfully and its verdict artifact is still present.
     """
     if not review_due(now, first_run_at, after_s=after_s):
         return False
@@ -429,6 +444,11 @@ def _runs_for(repo: str, comments: list[Any], sha: str) -> dict[int, dict[str, A
     for run_id in _backup_run_ids(comments, sha):
         data = _stdout_json(_run_gh(["gh", "api", f"repos/{repo}/actions/runs/{run_id}"]))
         if isinstance(data, dict):
+            listed = _stdout_json(
+                _run_gh(["gh", "api", f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100"])
+            )
+            data = dict(data)
+            data["verdict_artifact"] = _verdict_artifact_present(listed)
             found[run_id] = data
     return found
 

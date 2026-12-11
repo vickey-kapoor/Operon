@@ -86,10 +86,22 @@ def test_should_review_allows_another_sha_and_an_in_progress_codex_review() -> N
     assert br.should_review(NOW, DUE_AT, HEAD, [_codex(HEAD, status="in_progress")]) is True
 
 
+def _kept_run() -> dict[str, Any]:
+    return {"status": "completed", "conclusion": "success", "verdict_artifact": True}
+
+
 def test_should_review_stops_when_a_backup_marker_names_this_head() -> None:
-    runs = {1: {"status": "completed", "conclusion": "success"}}
+    runs = {1: _kept_run()}
     assert br.should_review(NOW, DUE_AT, HEAD, [_backup(HEAD)], backup_runs=runs) is False
     assert br.should_review(NOW, DUE_AT, HEAD, [_backup(OTHER)], backup_runs=runs) is True
+
+
+def test_a_successful_run_whose_verdict_artifact_is_gone_is_retried() -> None:
+    """The workflow keeps the verdict artifact for 14 days. After it expires, the head is reviewed again."""
+    expired = {1: {"status": "completed", "conclusion": "success", "verdict_artifact": False}}
+    assert br.should_review(NOW, DUE_AT, HEAD, [_backup(HEAD)], backup_runs=expired) is True
+    assert br._verdict_artifact_present({"artifacts": [{"name": "backup-review", "expired": True}]}) is False
+    assert br._verdict_artifact_present({"artifacts": [{"name": "backup-review", "expired": False}]}) is True
 
 
 def test_a_failed_backup_run_is_not_reviewed_and_is_retried() -> None:

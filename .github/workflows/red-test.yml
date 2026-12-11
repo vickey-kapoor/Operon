@@ -3,16 +3,25 @@ name: Red test
 # KAN-280: the PR's changed tests must fail on the base branch's code, so each fix's test is proven to catch
 # its bug. Free: no model key, GitHub's runner. `labeled` is left out to keep one run per push. After adding
 # label `no-red-test`, re-run this job (it reads the labels when it runs).
+# workflow_dispatch (required input pr) checks out refs/pull/<pr>/merge. A pull_request run checks out
+# GITHUB_SHA, the merge commit that started that run: refs/pull/<n>/merge moves when the PR is updated,
+# so a rerun of an old run would otherwise test a later head. The pull number is rejected unless it is
+# a plain number, before it is used as a ref.
 on:
   pull_request:
-    branches: ["main", "master"]
+    branches: ["main"]
     types: [opened, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Pull request number"
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: red-test-${{ github.event.pull_request.number }}
+  group: red-test-${{ github.event_name == 'workflow_dispatch' && inputs.pr || github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
@@ -26,16 +35,38 @@ jobs:
     env:
       UV_PYTHON: "3.14"
     steps:
+      - name: Choose the ref and the pull request number
+        id: pr
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_INPUT: ${{ inputs.pr }}
+          PR_EVENT: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            pr=${PR_INPUT:-}
+            if ! printf '%s' "$pr" | grep -Eq '^[1-9][0-9]{0,6}$'; then
+              echo "::error::pr is not a pull request number"
+              exit 1
+            fi
+            printf 'ref=refs/pull/%s/merge\n' "$pr" >> "$GITHUB_OUTPUT"
+          else
+            pr=${PR_EVENT:-}
+            printf 'ref=%s\n' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          fi
+          printf 'number=%s\n' "$pr" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
+          ref: ${{ steps.pr.outputs.ref }}
 
       - name: Read the PR's current labels
         id: labels
         env:
           GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
+          PR: ${{ steps.pr.outputs.number }}
           REPO: ${{ github.repository }}
         run: |
           if gh pr view "$PR" --repo "$REPO" --json labels --jq '.labels[].name' | grep -qx 'no-red-test'; then

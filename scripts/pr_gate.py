@@ -12,7 +12,8 @@ Stdlib only. Fail closed: anything unknown, missing or odd means "risky" / "not 
 beats low-risk; agent and skill files are read with ``--repo`` and ``--ref``, else they need
 Vickey); ``merge-ready`` prints ``ready``, ``not-ready`` or ``no-real-check`` (the only thing
 missing is the "Real check:" line, KAN-298; a stale or unreadable proof, a "Who did what" line
-that still says pending or in progress, or a branch that conflicts with main is ``not-ready``).
+that still says pending or in progress, or a branch that conflicts with main or is behind main
+is ``not-ready``).
 ``fetch-proof`` reads the workflow run or job behind that line. ``paused`` prints ``paused`` or
 ``running`` (KAN-229). The reasons go to stderr and, when set, to ``$GITHUB_STEP_SUMMARY``.
 A clean Codex review and its Real check carry to a later head when every later first-parent commit
@@ -840,8 +841,9 @@ _COMMIT_URL_RE = re.compile(
     r"^https?://github\.com/(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)/commit/(?P<sha>[0-9a-fA-F]+)/?$"
 )
 _FAILED_JOBS = frozenset({"failure", "timed_out", "startup_failure"})
-# "behind" is not a conflict: a squash merge still applies. "unknown" is GitHub still computing it.
-_MERGEABLE_OK = frozenset({"clean", "unstable", "blocked", "behind", "draft", "has_hooks"})
+# "behind" is not ready: a ruleset that requires the branch to be up to date refuses the merge.
+# "unknown" is GitHub still computing it.
+_MERGEABLE_OK = frozenset({"clean", "unstable", "blocked", "draft", "has_hooks"})
 NO_PROOF_REASON = "real check does not point at a workflow run or job of the head"
 PROOF_UNREAD_REASON = "real check evidence was not read"
 
@@ -1137,12 +1139,14 @@ def proof_problems(
 
 
 def mergeable_problem(pr: dict[str, Any]) -> str | None:
-    """A conflicting branch, or a mergeable state that was not read. ``behind`` is not a conflict."""
+    """A conflicting or behind branch, or a mergeable state that was not read."""
     if "mergeable_state" not in pr or pr.get("mergeable_state") is None:
         return "mergeable state was not read (missing)"
     state = pr.get("mergeable_state")
     if state == "dirty":
         return "branch conflicts with main (mergeable_state dirty)"
+    if state == "behind":
+        return "branch is behind main (mergeable_state behind)"
     if isinstance(state, str) and state in _MERGEABLE_OK:
         return None
     return f"mergeable state was not read ({state!r})"
@@ -1514,7 +1518,8 @@ def merge_ready(
     successful workflow run or job of this head, or a comment that embeds one. A commit URL, a run of another commit,
     a failed job (including inside a cancelled run) or proof that was not read is ``not-ready``. A "Who did what" line
     that still says pending or in progress (``has_pending_step``, KAN-300) is refused even when a later comment says
-    PASS. ``mergeable_state`` ``dirty`` refuses too; a state that is missing or ``unknown`` fails closed.
+    PASS. ``mergeable_state`` ``dirty`` refuses too; ``behind`` is not ready; a state that is missing or
+    ``unknown`` fails closed.
 
     ``files`` are the PR's changed files. When they are given and none can change the Vercel dashboard
     (``touches_dashboard``), the Vercel commit status is left out (KAN-320): Vercel builds every push, and on its free

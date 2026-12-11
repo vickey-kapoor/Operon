@@ -246,6 +246,9 @@ class NativeBrowserExecutor(Executor):
         self._run_headless: dict[str, bool | None] = {}
         self._run_mode: dict[str, str] = {}
         self._live_view_tasks: set[asyncio.Task] = set()  # live-view switches for late popups
+        # In-loop closes from cleanup_run. The loop only keeps a weak reference, so without this
+        # set the task can be collected before the browser shuts down (KAN-193).
+        self._close_tasks: set[asyncio.Task] = set()
         self._live_view_lock = asyncio.Lock()
         self._fresh_session_run_id: str | None = None
         # Stores the last JavaScript dialog message per run_id so the loop can
@@ -316,22 +319,48 @@ class NativeBrowserExecutor(Executor):
             return 0
         observable = mode in {"observable", "cdp"}
         try:
-            asyncio.run(self._close_session(session, observable=observable))
+            loop = asyncio.get_running_loop()
         except RuntimeError:
-            # Already inside a running event loop — schedule and keep a reference
-            # so the task is not garbage-collected before completion.
-            try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
-                return 0
-            task = loop.create_task(self._close_session(session, observable=observable))
-            # Prevent silent discard: log any unexpected error from the background close.
-            task.add_done_callback(
-                lambda t: logger.warning("cleanup_run background close error: %s", t.exception())
-                if not t.cancelled() and t.exception() is not None
-                else None
-            )
+            # No running loop: wait for the close, and let its errors (including
+            # RuntimeError) propagate. A close that failed is not "0 sessions".
+            asyncio.run(self._close_session(session, observable=observable))
+            return 1
+        task = loop.create_task(self._close_session(session, observable=observable))
+        self._close_tasks.add(task)
+        task.add_done_callback(self._forget_close_task)
         return 1
+
+    def _forget_close_task(self, task: asyncio.Task) -> None:
+        """Drop a finished in-loop close and log its error. Does not cancel the task."""
+        self._close_tasks.discard(task)
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            logger.warning("cleanup_run background close error: %s", error)
+
+    async def _close_started_parts(
+        self,
+        *,
+        context: Any = None,
+        browser: Any = None,
+        playwright: Any = None,
+    ) -> None:
+        """Close pieces a start opened before the session was stored. Best-effort, in order.
+
+        The caller's exception still propagates. Skip anything that was never created.
+        """
+        for name, part, method in (
+            ("context", context, "close"),
+            ("browser", browser, "close"),
+            ("playwright", playwright, "stop"),
+        ):
+            if part is None:
+                continue
+            try:
+                await getattr(part, method)()
+            except Exception:
+                logger.debug("a failed start could not close its %s", name, exc_info=True)
 
     async def capture(self) -> CaptureFrame:
         filename = f"browser_{uuid4().hex[:8]}.png"
@@ -1451,24 +1480,31 @@ class NativeBrowserExecutor(Executor):
             logger.info("Observable mode: reusing persistent browser for run %s", run_id)
 
         context_kwargs, video_dir = self._context_kwargs(run_id)
-        context = await obs_browser.new_context(**context_kwargs)
-        page = await context.new_page()
-        self._attach_page_listeners(page, run_id)
+        # The persistent browser stays for the next task. A failure here closes only
+        # the context this start created and did not store (KAN-193).
+        context = None
+        try:
+            context = await obs_browser.new_context(**context_kwargs)
+            page = await context.new_page()
+            self._attach_page_listeners(page, run_id)
 
-        if foreground and hasattr(page, "bring_to_front"):
-            await page.bring_to_front()
-        # Once the page exists: connecting right after launch found no page of ours
-        # and streamed a blank one the manager made for itself.
-        await self._attach_live_view(page, 9222)
+            if foreground and hasattr(page, "bring_to_front"):
+                await page.bring_to_front()
+            # Once the page exists: connecting right after launch found no page of ours
+            # and streamed a blank one the manager made for itself.
+            await self._attach_live_view(page, 9222)
 
-        session = _BrowserSession(
-            playwright=obs_playwright,
-            browser=obs_browser,
-            context=context,
-            page=page,
-            video_dir=video_dir,
-            browser_pid=None,
-        )
+            session = _BrowserSession(
+                playwright=obs_playwright,
+                browser=obs_browser,
+                context=context,
+                page=page,
+                video_dir=video_dir,
+                browser_pid=None,
+            )
+        except Exception:
+            await self._close_started_parts(context=context)
+            raise
         self._sessions[run_id] = session
         self._fresh_session_run_id = run_id
         return session
@@ -1481,6 +1517,11 @@ class NativeBrowserExecutor(Executor):
         except ImportError as exc:
             raise RuntimeError("playwright is not installed for native browser execution.") from exc
         playwright = await async_playwright().start()
+        # Anything raised after start(), up to storing the session, must close the
+        # browser and Playwright this start opened. The foreground bring-to-front
+        # stays outside: a stored session is closed later by aclose_run (KAN-193).
+        browser = None
+        context = None
         try:
             chromium_executable = getattr(playwright.chromium, "executable_path", None)
             launch_headless = self._run_headless.get(run_id)
@@ -1508,32 +1549,32 @@ class NativeBrowserExecutor(Executor):
                 headless=launch_headless,
                 args=launch_args,
             )
-        except Exception:
-            await playwright.stop()
-            raise
-        context_kwargs, video_dir = self._context_kwargs(run_id)
-        context = await browser.new_context(**context_kwargs)
-        page = await context.new_page()
-        self._attach_page_listeners(page, run_id)
+            context_kwargs, video_dir = self._context_kwargs(run_id)
+            context = await browser.new_context(**context_kwargs)
+            page = await context.new_page()
+            self._attach_page_listeners(page, run_id)
 
-        if foreground and hasattr(page, "bring_to_front"):
-            await page.bring_to_front()
-        if not launch_headless and foreground:
-            await self._reset_browser_zoom(page)
-        session = _BrowserSession(
-            playwright=playwright,
-            browser=browser,
-            context=context,
-            page=page,
-            video_dir=video_dir,
-            # Only resolve browser_pid for non-headless launches — it is solely
-            # consumed by _bring_browser_to_foreground, which is a no-op headless.
-            browser_pid=(
-                self._detect_browser_pid(chromium_executable, before_pids)
-                if (chromium_executable and not launch_headless)
-                else None
-            ),
-        )
+            if foreground and hasattr(page, "bring_to_front"):
+                await page.bring_to_front()
+            if not launch_headless and foreground:
+                await self._reset_browser_zoom(page)
+            session = _BrowserSession(
+                playwright=playwright,
+                browser=browser,
+                context=context,
+                page=page,
+                video_dir=video_dir,
+                # Only resolve browser_pid for non-headless launches — it is solely
+                # consumed by _bring_browser_to_foreground, which is a no-op headless.
+                browser_pid=(
+                    self._detect_browser_pid(chromium_executable, before_pids)
+                    if (chromium_executable and not launch_headless)
+                    else None
+                ),
+            )
+        except Exception:
+            await self._close_started_parts(context=context, browser=browser, playwright=playwright)
+            raise
         self._sessions[run_id] = session
         self._fresh_session_run_id = run_id
         if not launch_headless and foreground:

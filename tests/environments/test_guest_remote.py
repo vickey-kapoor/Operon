@@ -334,7 +334,9 @@ def test_guest_executor_carries_the_tools_the_host_asked_for(monkeypatch):
     wrapped = guest_mod.build_guest_executor()
     assert isinstance(wrapped, ToolExecutor) and wrapped.inner == "x11"
     monkeypatch.setenv("OPERON_TOOLS", "off")
-    assert guest_mod.build_guest_executor() == "x11"
+    # Still wrapped, so the structure tools answer "not available on this screen" (KAN-270).
+    bare = guest_mod.build_guest_executor()
+    assert isinstance(bare, ToolExecutor) and bare.inner == "x11"
 
 
 # ── the fresh look's extra screenshot (KAN-267) ─────────────────

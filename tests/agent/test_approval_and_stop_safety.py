@@ -672,3 +672,23 @@ async def test_a_refused_override_message_leaves_no_stale_note(monkeypatch: pyte
 
     finish.set()
     await approving
+
+
+async def test_a_handover_the_model_chose_counts_as_other(monkeypatch: pytest.MonkeyPatch) -> None:
+    """KAN-274: the model's own hand-over is a step it took, so the run totals count it."""
+    ask = AgentAction(action_type=ActionType.WAIT_FOR_USER, text="Please log in.")
+    loop, _, state = _loop(monkeypatch, [ask])
+
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    assert state.action_channels == {"other": 1}
+
+
+async def test_an_action_held_by_the_trust_gate_counts_once_as_a_handover(monkeypatch: pytest.MonkeyPatch) -> None:
+    """KAN-274: a held action did not run, so it is not counted as pixels; the step ends in a hand-over."""
+    loop, execute, state = _loop(monkeypatch, [PURCHASE])
+
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    assert execute.await_count == 0
+    assert state.action_channels == {"other": 1}

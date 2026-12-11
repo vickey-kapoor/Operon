@@ -3,7 +3,8 @@
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 Operon is a vision-first computer-use agent: it drives browsers and desktop apps
-from pixels only by default. See `AGENTS.md` for contributor conventions and `docs/architecture.md`
+from pixels by default, and is becoming a hybrid one (code, screen structure, pixels; the model picks, see the
+first invariant and `docs/rfcs/0004-hybrid-structure-tools.md`). See `AGENTS.md` for contributor conventions and `docs/architecture.md`
 for the long-form design. Standing rules and infrastructure notes for any Claude Code session (cloud or terminal) are in
 `docs/CLAUDE-CODE-REFERENCE.md`, imported here so it loads every session.
 
@@ -134,14 +135,22 @@ owns CDP on port 9222 and streams JPEG frames over `/ws/stream`.
 
 These are load-bearing — violating them silently breaks the agent.
 
-- **Vision-only by default.** With default settings, no DOM, CSS selectors, XPath,
-  accessibility tree, or Playwright `locator()` in the perception/policy path. All
-  targeting goes through `UIElement` coordinates from perception output. Improving
-  perception is the intended fix for bad targeting.
-  Exception: the opt-in perception modes (`OPERON_PERCEPTION=a11y|dom`, default off)
-  may read the accessibility tree or DOM, only inside their own perception backend.
-  They must still emit `UIElement` coordinates, and no code outside that backend may
-  depend on them.
+- **Hybrid, the model picks; pixels are the default and the fallback (KAN-269, RFC 0004).** Operon has
+  three ways to act: code (files, and shell when `OPERON_TOOLS=all`), screen structure (read the controls on
+  screen, act on them by id) and pixels (screenshot plus coordinates). The model chooses per step;
+  the loop never chooses for it. Pixels stay the fallback for any app that shows little structure.
+  Every action, whichever way, goes through the same safety gates and run logs as a click.
+  With default settings nothing changes: structure ships behind an env flag that starts off, as
+  model-called tools (RFC 0004). Whether that flag is on or off, structure never enters the
+  perception/policy path (no DOM, CSS selector, XPath, accessibility tree or Playwright `locator()`
+  there), and `tests/test_invariants.py` keeps enforcing that statically.
+  Structure is read only inside the structure tools and their executor-side backends
+  (browser page structure, Linux AT-SPI, Windows UIA; the backends live outside `agent/perception`,
+  `agent/policy` and `agent/backends`, which the invariant test scans). Policy, loop and prompts never
+  read structure themselves, and no code outside those places may depend on it. Visual servo and the
+  other gates apply to an act-by-id as to a click, unless the story that builds it (KAN-270) says
+  otherwise in an RFC update.
+  Improving perception is still the fix for bad pixel targeting.
 - **One harness: the thin harness (KAN-183).** The Full harness (rules, guards, step critic,
   retries) was removed. `agent/policy/thin.py` is the only policy: the model's action is never
   replaced, retried or reset by the loop, and its own "done" ends the run. Fix failures by
@@ -248,7 +257,16 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - OSWorld drag pressed and released with no pauses and `\r\n` typed two Enters -> match the Windows drag sequence and fold `\r\n` to `\n` before typing (KAN-327, #447).
 - Browser lock, print-screen and xdotool side-key names were missing from the Playwright table, so Num Lock, Print and Super_L failed inside Playwright with "Unknown key", and f0/F013 missed the F13 check and failed there too -> map those names in the browser table and in Claude's key translation (Playwright spelling, so "caps lock" is CapsLock), and refuse every f+digits outside F1–F12 with the browser's own message before press (KAN-329) [guarded: `tests/executor/test_browser_lock_print_keys.py`, `tests/agent/backends/test_claude_lock_print_keys.py`].
 - Claude's shared key table mapped Menu and apps to Playwright's ContextMenu, which desktop and OSWorld then refused as an unknown key -> fold ContextMenu back to apps in the shared key aliases, the same way Control folds to ctrl (KAN-329) [guarded: `tests/executor/test_context_menu_key.py`].
+- pyautogui typed "<" as ">" on X11 layouts with a less/greater key (it presses Shift plus that key) -> type "<" with a remapped keycode on both Linux executors, as for accents (KAN-326, #453) [guarded: `tests/executor/test_linux_desktop.py::test_less_than_is_typed_with_xtest`, `tests/environments/test_osworld.py::test_less_than_uses_xtest_in_ascii_text`] [drift check: `tests/desktop_e2e/test_input_regressions.py::test_less_than_arrives_intact_on_linux_desktop`].
+- Channel counts (KAN-274) counted a hand-over step as nothing, a nested batch as one pixel action, and a batch's unrun children as run -> count a hand-over once as `other`, flatten a batch to its leaves, and count a tool call from its `tool_outputs` (what was attempted), not from the planned action tree, and an action the fresh look skipped (`STALE_TARGET_BEFORE_ACTION`) counts as nothing (KAN-274, #466) [guarded: `tests/agent/test_channels.py::test_nested_batch_counts_its_leaves_not_the_inner_batch`, `::test_a_failed_inner_batch_does_not_count_tools_that_never_ran`, `::test_an_action_the_fresh_look_skipped_is_not_counted`, `tests/agent/test_approval_and_stop_safety.py::test_a_handover_the_model_chose_counts_as_other`].
 - A pull_request_target workflow in this public repo ends in startup_failure on every run (GitHub blocks that trigger without an Actions policy) -> do not add pull_request_target.
+- A synthetic action built for a gate lost the full label and the person's approval, and risk categories judge only pointer-like actions -> gate a new action type through every rule (categories, deny/confirm on typed text and chosen option): keep the full label, judge typed values and options by the operator's phrases, never display them (KAN-270, #468) [guarded: `tests/agent/structure/test_runner.py::test_control_action_keeps_the_full_label_for_the_gates`, `tests/agent/test_structure_loop.py::test_a_deny_phrase_in_typed_text_pauses_at_the_gate_stage_without_showing_the_text`, `tests/agent/test_structure_loop.py::test_a_select_is_judged_by_the_option_it_picks`].
+- A multi-item call that failed midway hid earlier items, and the secret was scrubbed after the note was shortened -> report earlier items, and scrub secrets from the ORIGINAL text before shortening it (KAN-270, #468) [guarded: `tests/agent/structure/test_runner.py::test_an_exception_on_one_item_keeps_earlier_lines_and_hides_the_typed_value`, `tests/agent/structure/test_runner.py::test_a_multiline_or_long_typed_value_never_survives_scrubbing`].
+- In ask mode the approval named only the call, and a call that opened no pause ran controls the person never saw -> the approval names what runs (all controls), and the typed values and options are part of the approved fingerprint as a digest (KAN-270, #468) [guarded: `tests/agent/test_structure_loop.py::test_ask_mode_approval_names_the_control`, `tests/agent/test_structure_loop.py::test_ask_mode_blocks_a_control_the_approval_never_showed`, `tests/agent/test_structure_loop.py::test_an_approval_for_one_typed_value_does_not_cover_a_re_decided_other_value`].
+- Per-call state sat on a shared executor field, and a missing gate let a control run -> the gate-side lookup of a call's controls takes the run id explicitly (the executor's shared `_run_id` is still passed to the tool runner), and a missing gate fails closed (KAN-270, #468) [guarded: `tests/executor/test_tools_structure.py::test_a_control_is_refused_when_no_check_is_installed`, `::test_the_controls_of_a_call_come_from_the_run_it_is_gated_for`].
+- The browser structure backend cut long control names, numbered look-alike controls by place, let a select take an option by hidden value and ignored a cancelled page dialog, restarted its element numbers on a reload, clicked a button for a `type` call and let a tooltip, aria-label, aria-labelledby or label element hide the words on a control (Codex, KAN-271, #465) -> a backend keeps the full name for the gates, names a control by the element itself, accepts only the visible option label the gates judged, and reports a pending dialog as a stop, tags handles and the window with a per-document id, refuses `type` on a non-editable control, and shows the control's own words beside any label [drift check: `tests/executor/test_browser_structure.py::test_a_reload_with_the_same_url_and_title_invalidates_old_handles`, `::test_type_into_a_button_is_refused_and_clicks_nothing`, `::test_visible_text_is_not_hidden_by_a_tooltip_or_a_label`, `::test_a_referenced_label_does_not_hide_the_visible_words`,  `tests/executor/test_browser_structure.py::test_a_removed_duplicate_does_not_hand_its_handle_to_the_next_one`, `::test_a_select_only_takes_an_option_label_never_its_hidden_value`, `::test_a_long_name_is_kept_whole_for_the_gates`, `::test_a_dialog_the_click_raises_stops_the_sequence`].
+- A dialog that stopped an `act_on_controls` call after some of its controls ran was approved, and the whole call replayed, so the first control could run twice (Codex, KAN-271, #465) -> an approved dialog never replays a held `act_on_controls` call; the model reads the controls again and repeats only what is still needed [drift check: `tests/agent/test_loop_page_dialogs.py::test_a_dialog_stopped_act_on_controls_call_is_never_replayed`].
+- An accessibility handle was the control's place in the tree, so after a row went an identical "Delete" took its place; the helper also had a mouse-click fallback that skipped the click gate, and a cancelled call left the helper running -> a handle is the object's own id (bus name + object path), never its position; every click goes through the desktop click gate; kill a helper process when its await is cancelled (KAN-272, #467) [guarded: `tests/executor/test_atspi_backend.py::test_a_handle_follows_its_control_when_rows_move_or_go`, `test_the_helper_never_clicks_with_the_mouse`, `test_a_cancelled_call_kills_the_helper`].
 
 ## Dev workflow (Claude plans, Haiku scans, Sonnet codes)
 

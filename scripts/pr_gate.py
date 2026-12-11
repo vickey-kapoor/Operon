@@ -17,7 +17,7 @@ is ``not-ready``).
 ``fetch-proof`` reads the workflow run or job behind that line. ``paused`` prints ``paused`` or
 ``running`` (KAN-229). The reasons go to stderr and, when set, to ``$GITHUB_STEP_SUMMARY``.
 A clean Codex review and its Real check carry to a later head when every later first-parent commit
-leaves the PR's own diff unchanged; the stderr note names the reviewed sha.
+leaves the PR's own added and removed lines unchanged; the stderr note names the reviewed sha.
 """
 
 from __future__ import annotations
@@ -1268,8 +1268,95 @@ def fetch_proof(
     return proof
 
 
+# Metadata lines that never occur as a hunk body line. A carriage return on every one of them means
+# the diff's own line ending is CR, not a CR that belongs to a changed line.
+_DIFF_META_PREFIXES = (
+    "diff --git ",
+    "index ",
+    "similarity index ",
+    "dissimilarity index ",
+    "old mode ",
+    "new mode ",
+    "new file mode ",
+    "deleted file mode ",
+    "rename from ",
+    "rename to ",
+    "copy from ",
+    "copy to ",
+    "@@",
+)
+
+
+def _diff_lines(text: str) -> list[str]:
+    """Split a diff into lines, keeping a carriage return that belongs to a changed line.
+
+    A diff whose metadata lines all end in CR uses CR as its own line ending, and one CR is
+    removed from every line. A CR that remains, or a CR on a changed line of an LF diff, is
+    part of that line.
+    """
+    if "\n" not in text:
+        text = text.replace("\r", "\n")
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    meta = [line for line in lines if line.startswith(_DIFF_META_PREFIXES)]
+    if meta and all(line.endswith("\r") for line in meta):
+        lines = [line[:-1] if line.endswith("\r") else line for line in lines]
+    return lines
+
+
+def _fingerprint_section(lines: list[str]) -> list[str]:
+    """One file: its path and ordered added and removed lines.
+
+    A binary section is kept whole, so its ``index`` line still says which blobs differ.
+    Everything else drops index lines, similarity scores, hunk headers and context.
+    """
+    if any(line.startswith(("Binary files ", "GIT binary patch")) for line in lines):
+        return list(lines)
+    out: list[str] = []
+    in_hunk = False
+    for line in lines:
+        if not in_hunk and line.startswith(("index ", "similarity index ", "dissimilarity index ")):
+            continue
+        if line.startswith("@@"):
+            in_hunk = True
+            continue
+        if in_hunk and (line.startswith(" ") or line == ""):
+            continue
+        out.append(line)
+    return out
+
+
+def _carry_fingerprint(lines: list[str]) -> str:
+    """Path plus ordered added and removed lines for every file, in diff order."""
+    sections: list[list[str]] = []
+    current: list[str] = []
+    for line in lines:
+        if line.startswith("diff --git ") and current:
+            sections.append(current)
+            current = [line]
+        else:
+            current.append(line)
+    if current:
+        sections.append(current)
+    out: list[str] = []
+    for section in sections:
+        out.extend(_fingerprint_section(section))
+    if not out:
+        return ""
+    return "\n".join(out) + "\n"
+
+
 def _norm_diff(text: str) -> str:
-    return text.replace("\r\n", "\n").replace("\r", "\n")
+    """The PR's own changes, so a line-number shift does not look like a new edit.
+
+    Each file contributes its path (the ``diff --git`` line, rename or copy from/to, and the
+    ``---``/``+++`` headers) and its added and removed lines in order. Index lines, similarity
+    scores, hunk headers and context are ignored. File mode, a missing-newline marker and the
+    bytes of each added or removed line still count. A binary file is kept whole, including
+    its index line, because that line is the only identity of a ``Binary files differ`` diff.
+    """
+    return _carry_fingerprint(_diff_lines(text))
 
 
 def _git_out(repo: Path, *args: str) -> str | None:
@@ -1329,9 +1416,10 @@ def _first_parent_chain(repo: Path, reviewed: str, head: str) -> list[str] | Non
 def git_carry_steps(repo: Path, reviewed: str, head: str, main_ref: str = "main") -> CarrySteps | None:
     """PR-side diffs for the first-parent commits after ``reviewed``, or None (fail closed).
 
-    The diff is ``git diff --no-color --no-ext-diff --no-renames $(git merge-base main_ref sha) sha``.
-    A shallow repository, a missing object, or a chain that does not reach ``reviewed`` within
-    ``_CARRY_CAP`` commits returns None. This does not fetch.
+    The diff is ``git diff --no-color --no-ext-diff --no-renames $(git merge-base main_ref sha) sha``,
+    then ``_norm_diff``: index lines, hunk headers and context are dropped before the texts are
+    compared. A shallow repository, a missing object, or a chain that does not reach ``reviewed``
+    within ``_CARRY_CAP`` commits returns None. This does not fetch.
     """
     if not _is_sha40(reviewed) or not _is_sha40(head) or reviewed == head:
         return None
@@ -1415,7 +1503,8 @@ def api_carry_steps(
     """Same tuple as ``git_carry_steps``, from the GitHub API. None on any gap (fail closed).
 
     Walks first parents only, at most ``_CARRY_CAP`` commits. The diff is the compare API's
-    three-dot diff against ``main``. A file list of 300 or more is treated as truncated.
+    three-dot diff against ``main``, normalized the same way as ``git_carry_steps``. A file list
+    of 300 or more is treated as truncated.
     """
     if re.fullmatch(r"[\w.-]+/[\w.-]+", repo) is None:
         return None
@@ -1508,7 +1597,8 @@ def merge_ready(
     ``risk`` is a fresh classification of the PR's files. A fork PR and a ``needs-vickey`` PR are never ready.
     Codex's clean review of this head is the independent review for a low-risk or risky PR (Vickey, 2026-12-08).
     A clean review of an older commit carries to this head when ``carry`` shows every first-parent commit
-    after it left the pull request's own diff (``git diff`` against the merge-base with main) unchanged.
+    after it left the pull request's own added and removed lines (``_norm_diff`` of the diff against
+    the merge-base with main) unchanged.
     The Real check of that commit then counts for this head. The note is appended to ``notes``, not to the
     blocking reasons. With no ``carry`` evidence, a review of another commit is still not ready.
     The verifier, any model, and Fable are for needs-vickey PRs only (Vickey, 2026-12-06), and the gate never

@@ -3392,3 +3392,300 @@ def test_sweep_posts_a_carry_note_once_per_head_on_the_ready_path() -> None:
     assert "github-actions[bot]" in ready and "--body-file" in ready
     assert "operon-gate-carry: $sha" in run
     assert gate.CARRY_NOTE_PREFIX in run
+
+
+def _git(repo: Path, *args: str) -> str:
+    out = subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
+    return out.stdout.strip()
+
+
+def _raw_three_dot(repo: Path, sha: str) -> str:
+    """The same diff ``git_carry_steps`` reads, before ``_norm_diff``."""
+    base = _git(repo, "merge-base", "main", sha)
+    out = subprocess.run(
+        ["git", "-C", str(repo), "-c", "core.autocrlf=false", "diff", "--no-color", "--no-ext-diff", "--no-renames", base, sha],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return out.stdout
+
+
+def _shifted_hunk_repo(tmp_path: Path, *, alter: bool) -> tuple[Path, str, str]:
+    """The #456 shape. The PR edits line 249 of CLAUDE.md and line 336 of translation.py.
+
+    Three lines of context put those hunks at ``@@ -246`` and ``@@ -333``. Main then inserts 9 lines
+    above the CLAUDE.md edit and 3 above the translation.py edit, and rewrites a context line in each,
+    so the hunks move to ``@@ -255`` and ``@@ -336``. ``alter`` also changes the PR's own added line.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def g(*args: str) -> str:
+        return _git(repo, *args)
+
+    g("init", "-b", "main")
+    g("config", "user.email", "t@example.com")
+    g("config", "user.name", "Test")
+    g("config", "commit.gpgsign", "false")
+    g("config", "core.autocrlf", "false")
+    (repo / "CLAUDE.md").write_text("".join(f"line {i}\n" for i in range(1, 401)), encoding="utf-8")
+    (repo / "translation.py").write_text("".join(f"t {i}\n" for i in range(1, 401)), encoding="utf-8")
+    g("add", "CLAUDE.md", "translation.py")
+    g("commit", "-m", "base")
+    g("checkout", "-b", "pr")
+    claude = (repo / "CLAUDE.md").read_text(encoding="utf-8").splitlines(True)
+    claude[248] = "PR-EDIT claude\n"
+    (repo / "CLAUDE.md").write_text("".join(claude), encoding="utf-8")
+    trans = (repo / "translation.py").read_text(encoding="utf-8").splitlines(True)
+    trans[335] = "PR-EDIT translation\n"
+    (repo / "translation.py").write_text("".join(trans), encoding="utf-8")
+    g("add", "CLAUDE.md", "translation.py")
+    g("commit", "-m", "pr change")
+    reviewed = g("rev-parse", "HEAD")
+    if alter:
+        claude = (repo / "CLAUDE.md").read_text(encoding="utf-8").splitlines(True)
+        claude[248] = "PR-EDIT claude-2\n"
+        (repo / "CLAUDE.md").write_text("".join(claude), encoding="utf-8")
+        g("add", "CLAUDE.md")
+        g("commit", "-m", "pr line changed")
+    g("checkout", "main")
+    claude_text = "".join(f"MAIN {i}\n" for i in range(9)) + (repo / "CLAUDE.md").read_text(encoding="utf-8")
+    claude = claude_text.splitlines(True)
+    claude[255] = "MAIN-CONTEXT was line 247\n"
+    (repo / "CLAUDE.md").write_text("".join(claude), encoding="utf-8")
+    trans_text = "".join(f"MAIN {i}\n" for i in range(3)) + (repo / "translation.py").read_text(encoding="utf-8")
+    trans = trans_text.splitlines(True)
+    trans[336] = "MAIN-CONTEXT translation\n"
+    (repo / "translation.py").write_text("".join(trans), encoding="utf-8")
+    g("add", "CLAUDE.md", "translation.py")
+    g("commit", "-m", "main moves")
+    g("checkout", "pr")
+    g("merge", "--no-ff", "main", "-m", "merge main")
+    return repo, reviewed, g("rev-parse", "HEAD")
+
+
+def test_codex_review_carries_when_main_shifts_hunks_in_a_touched_file(tmp_path: Path) -> None:
+    """#456: main moved @@ -246 to @@ -255 in CLAUDE.md and @@ -333 to @@ -336 in translation.py.
+
+    The raw diffs differ (index hashes, hunk headers, context). The PR's added and removed lines
+    do not, so the review carries. On the old line-ending-only normalizer this assertion fails.
+    """
+    repo, reviewed, head = _shifted_hunk_repo(tmp_path, alter=False)
+    raw_reviewed = _raw_three_dot(repo, reviewed)
+    raw_head = _raw_three_dot(repo, head)
+    assert raw_reviewed != raw_head
+    assert "@@ -246," in raw_reviewed and "@@ -255," not in raw_reviewed
+    assert "@@ -255," in raw_head and "@@ -246," not in raw_head
+    assert "@@ -333," in raw_reviewed and "@@ -336," not in raw_reviewed
+    assert "@@ -336," in raw_head and "@@ -333," not in raw_head
+    assert "MAIN-CONTEXT was line 247" in raw_head
+    norm = gate._norm_diff(raw_reviewed)
+    assert norm == gate._norm_diff(raw_head)
+    assert "@@" not in norm and "\nindex " not in norm and "MAIN-CONTEXT" not in norm
+    assert "+PR-EDIT claude\n" in norm and "+PR-EDIT translation\n" in norm
+    carry = gate.git_carry_steps(repo, reviewed, head)
+    assert carry is not None and carry[0] == carry[1][0][1]
+    notes: list[str] = []
+    assert _at(head, reviewed, carry, [_codex(sha=reviewed)], notes) == (True, ["all gates passed"])
+    assert notes == [f"{gate.CARRY_NOTE_PREFIX}{reviewed}"]
+
+
+def test_codex_review_does_not_carry_when_the_prs_own_lines_change(tmp_path: Path) -> None:
+    """The same line-number shift as #456, plus a real change to the PR's added line. Carry fails."""
+    repo, reviewed, head = _shifted_hunk_repo(tmp_path, alter=True)
+    raw_reviewed = _raw_three_dot(repo, reviewed)
+    raw_head = _raw_three_dot(repo, head)
+    assert "@@ -255," in raw_head
+    assert "+PR-EDIT claude\n" in raw_reviewed and "+PR-EDIT claude-2\n" in raw_head
+    carry = gate.git_carry_steps(repo, reviewed, head)
+    assert carry is not None
+    assert any(diff != carry[0] for _, diff in carry[1])
+    notes: list[str] = []
+    ok, why = _at(head, reviewed, carry, [_codex(sha=reviewed)], notes)
+    assert not ok and any("another commit" in w for w in why) and notes == []
+
+
+def _uni(path: str, hunk: str, *, index: str = "1111111..2222222", header: str = "") -> str:
+    meta = header or f"index {index} 100644\n"
+    return f"diff --git a/{path} b/{path}\n{meta}--- a/{path}\n+++ b/{path}\n{hunk}"
+
+
+def _carry_decision(reviewed_diff: str, head_diff: str) -> tuple[bool, list[str], list[str]]:
+    reviewed, head = "b" * 40, "c" * 40
+
+    def fetch_json(endpoint: str) -> dict[str, Any] | None:
+        if endpoint.endswith(f"/commits/{head}"):
+            return {"sha": head, "parents": [{"sha": reviewed}]}
+        if "/compare/main..." in endpoint:
+            return {"files": [{"filename": "f"}]}
+        return None
+
+    def fetch_text(endpoint: str, accept: str) -> str | None:
+        assert accept == gate._DIFF_ACCEPT
+        if endpoint.endswith(reviewed):
+            return reviewed_diff
+        if endpoint.endswith(head):
+            return head_diff
+        return None
+
+    carry = gate.api_carry_steps("o/r", reviewed, head, fetch_json=fetch_json, fetch_text=fetch_text)
+    assert carry is not None
+    notes: list[str] = []
+    ok, why = _at(head, reviewed, carry, [_codex(sha=reviewed)], notes)
+    return ok, why, notes
+
+
+def _rename(target: str, similarity: str, index: str, hunk: str) -> str:
+    return (
+        f"diff --git a/old.py b/{target}\n"
+        f"similarity index {similarity}\n"
+        f"rename from old.py\n"
+        f"rename to {target}\n"
+        f"index {index}\n"
+        f"--- a/old.py\n"
+        f"+++ b/{target}\n"
+        f"{hunk}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("reviewed", "head"),
+    [
+        pytest.param(
+            _uni("f", "@@ -10,5 +10,5 @@\n ctx\n-old\n+new\n ctx\n"),
+            _uni("f", "@@ -40,5 +48,5 @@\n other\n-old\n+new\n other\n", index="aaaaaaa..bbbbbbb"),
+            id="index-hunk-and-context",
+        ),
+        pytest.param(
+            _uni("f", "@@ -10,8 +10,8 @@\n ctx\n-old1\n+new1\n ctx\n ctx\n-old2\n+new2\n ctx\n"),
+            _uni("f", "@@ -10,4 +10,4 @@\n ctx\n-old1\n+new1\n ctx\n@@ -40,4 +50,4 @@\n ctx\n-old2\n+new2\n ctx\n", index="ccc..ddd"),
+            id="one-hunk-split-into-two",
+        ),
+        pytest.param(
+            _uni("f", "@@ -1 +1 @@\n-old\n+new\n"),
+            _uni("f", "@@ -1 +1 @@\n-old\n+new\n").replace("\n", "\r\n"),
+            id="crlf-diff-encoding",
+        ),
+        pytest.param(
+            _rename("new.py", "90%", "111..222", "@@ -1,3 +1,3 @@\n ctx\n-old\n+new\n ctx\n"),
+            _rename("new.py", "70%", "333..444", "@@ -20,3 +30,3 @@\n other\n-old\n+new\n other\n"),
+            id="rename-similarity-and-context",
+        ),
+        pytest.param(
+            (
+                "diff --git a/a.txt b/b.txt\n"
+                "similarity index 100%\n"
+                "copy from a.txt\n"
+                "copy to b.txt\n"
+            ),
+            (
+                "diff --git a/a.txt b/b.txt\n"
+                "similarity index 80%\n"
+                "copy from a.txt\n"
+                "copy to b.txt\n"
+            ),
+            id="copy-similarity",
+        ),
+        pytest.param(
+            "diff --git a/bin.dat b/bin.dat\nindex 1111111..2222222 100644\nBinary files a/bin.dat and b/bin.dat differ\n"
+            + _uni("f", "@@ -1,3 +1,3 @@\n ctx\n-old\n+new\n ctx\n"),
+            "diff --git a/bin.dat b/bin.dat\nindex 1111111..2222222 100644\nBinary files a/bin.dat and b/bin.dat differ\n"
+            + _uni("f", "@@ -9,3 +12,3 @@\n other\n-old\n+new\n other\n", index="999..888"),
+            id="unchanged-binary-beside-a-shifted-hunk",
+        ),
+    ],
+)
+def test_carry_holds_for_the_same_added_and_removed_lines(reviewed: str, head: str) -> None:
+    ok, why, notes = _carry_decision(reviewed, head)
+    assert ok and why == ["all gates passed"] and len(notes) == 1, (why, notes)
+
+
+@pytest.mark.parametrize(
+    ("reviewed", "head"),
+    [
+        pytest.param(
+            _uni("f", "@@ -1 +1,2 @@\n+alpha\n+beta\n"),
+            _uni("f", "@@ -1 +1,2 @@\n+beta\n+alpha\n"),
+            id="reordered-added-lines",
+        ),
+        pytest.param(
+            _uni("a.txt", "@@ -1 +1,2 @@\n line\n+unique\n"),
+            _uni("b.txt", "@@ -1 +1,2 @@\n line\n+unique\n"),
+            id="same-line-moved-to-another-file",
+        ),
+        pytest.param(
+            _uni("f", "@@ -1 +1 @@\n-old\n+new\n"),
+            _uni("f", "@@ -1 +1 @@\n-old\n+new \n"),
+            id="trailing-space-on-an-added-line",
+        ),
+        pytest.param(
+            _uni(
+                "mode.txt",
+                "@@ -1 +1 @@\n-hello\n+hello2\n",
+                header="old mode 100644\nnew mode 100755\nindex aaa..bbb\n",
+            ),
+            _uni("mode.txt", "@@ -8 +8 @@\n-hello\n+hello2\n", index="ccc..ddd"),
+            id="mode-change-beside-the-same-lines",
+        ),
+        pytest.param(
+            "diff --git a/empty b/empty\nnew file mode 100644\nindex 0000000..e69de29\n",
+            "diff --git a/empty b/empty\nnew file mode 100755\nindex 0000000..e69de29\n",
+            id="empty-file-mode",
+        ),
+        pytest.param(
+            _rename("new.py", "100%", "111..222", ""),
+            _rename("other.py", "100%", "111..222", ""),
+            id="rename-target",
+        ),
+        pytest.param(
+            "diff --git a/a.txt b/b.txt\nsimilarity index 100%\ncopy from a.txt\ncopy to b.txt\n",
+            "diff --git a/a.txt b/c.txt\nsimilarity index 100%\ncopy from a.txt\ncopy to c.txt\n",
+            id="copy-destination",
+        ),
+        pytest.param(
+            "diff --git a/bin.dat b/bin.dat\nindex 1111111..2222222 100644\nBinary files a/bin.dat and b/bin.dat differ\n",
+            "diff --git a/bin.dat b/bin.dat\nindex 1111111..3333333 100644\nBinary files a/bin.dat and b/bin.dat differ\n",
+            id="binary-blob",
+        ),
+        pytest.param(
+            "diff --git a/bin.dat b/bin.dat\nindex aaa..bbb 100644\nGIT binary patch\nliteral 4\nabcd\n",
+            "diff --git a/bin.dat b/bin.dat\nindex aaa..ccc 100644\nGIT binary patch\nliteral 4\nwxyz\n",
+            id="binary-patch-body",
+        ),
+        pytest.param(
+            (
+                "diff --git a/f b/f\nnew file mode 100644\nindex 0000000..abc1234\n"
+                "--- /dev/null\n+++ b/f\n@@ -0,0 +1 @@\n+hello\n"
+            ),
+            (
+                "diff --git a/f b/f\ndeleted file mode 100644\nindex abc1234..0000000\n"
+                "--- a/f\n+++ /dev/null\n@@ -1 +0,0 @@\n-hello\n"
+            ),
+            id="added-file-versus-deleted-file",
+        ),
+        pytest.param(
+            _uni("f", "@@ -0,0 +1 @@\n+nonew\n\\ No newline at end of file\n"),
+            _uni("f", "@@ -0,0 +1 @@\n+nonew\n"),
+            id="missing-newline-marker",
+        ),
+        pytest.param(
+            _uni("tricky.txt", "@@ -1,3 +1,2 @@\n keep\n--- a/file\n end\n"),
+            _uni("tricky.txt", "@@ -1,2 +1,2 @@\n keep\n end\n", index="3333333..4444444"),
+            id="removed-line-that-looks-like-a-header",
+        ),
+        pytest.param(
+            _uni("tricky.txt", "@@ -1 +1,2 @@\n keep\n+++ b/file\n"),
+            _uni("tricky.txt", "@@ -1 +1 @@\n keep\n", index="3333333..4444444"),
+            id="added-line-that-looks-like-a-header",
+        ),
+        pytest.param(
+            _uni("f", "@@ -1 +1 @@\n-old\n+new\n"),
+            _uni("f", "@@ -1 +1 @@\n-old\n+new\r\n"),
+            id="carriage-return-on-an-added-line",
+        ),
+    ],
+)
+def test_carry_fails_when_the_prs_own_change_is_different(reviewed: str, head: str) -> None:
+    ok, why, notes = _carry_decision(reviewed, head)
+    assert not ok and any("another commit" in w for w in why) and notes == [], (why, notes)

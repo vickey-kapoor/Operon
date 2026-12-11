@@ -280,6 +280,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - An OSWorld `act_on_controls` type on a button clicked it first, so it pressed the button without the click's risk checks (Codex, KAN-273, #464) -> the OSWorld backend refuses type on anything but a text field, as the browser backend does [guarded: `tests/environments/test_osworld_structure.py::test_type_on_a_control_that_is_not_a_text_field_sends_nothing`]
 - The OSWorld structure backend did not list editable AT-SPI `text` nodes, which GTK and LibreOffice use for many fields, so the model could not type into them (Codex, KAN-273, #464) -> an editable `text` node is a text field [guarded: `tests/environments/test_osworld_structure.py::test_an_editable_text_node_is_a_text_field_and_a_read_only_one_is_not`]
 - An OSWorld `act_on_controls` type of about 1,000 characters outlasted the runner's 20 s act timeout, which cancels the wait but not the VM's command, so typing went on after the step was reported as timed out (Codex, KAN-273, #464) -> the OSWorld backend refuses text whose estimated typing time is over half the act timeout [guarded: `tests/environments/test_osworld_structure.py::test_type_text_longer_than_the_act_timeout_allows_sends_nothing`]
+- A Claude refusal raised BackendCompatibilityError, so the run was labelled perception failed while a Gemini block was model blocked -> raise ModelBlockedError for the refusal, which the loop already labels model blocked (KAN-190).
 
 ## Dev workflow (Claude plans, Haiku scans, Sonnet codes)
 

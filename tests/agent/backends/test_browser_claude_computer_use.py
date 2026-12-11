@@ -11,7 +11,7 @@ from operon.agent.actions.translation import (
     _claude_key,
     normalize_claude_computer_calls,
 )
-from operon.agent.backends.base import BackendCompatibilityError
+from operon.agent.backends.base import BackendCompatibilityError, ModelBlockedError
 from operon.agent.backends.browser_claude_computer_use import (
     BrowserClaudeComputerUseBackend,
 )
@@ -29,8 +29,11 @@ def _call(name: str, call_id: str, **tool_input) -> dict:
     return {"type": "tool_use", "id": call_id, "name": name, "toolset_name": "computer", "input": tool_input}
 
 
-def _reply(*blocks: dict, stop_reason: str = "tool_use") -> dict:
-    return {"content": list(blocks), "stop_reason": stop_reason, "usage": {"input_tokens": 10, "output_tokens": 5}}
+def _reply(*blocks: dict, stop_reason: str = "tool_use", stop_details: dict | None = None) -> dict:
+    reply = {"content": list(blocks), "stop_reason": stop_reason, "usage": {"input_tokens": 10, "output_tokens": 5}}
+    if stop_details is not None:
+        reply["stop_details"] = stop_details
+    return reply
 
 
 class ScriptedClient:
@@ -425,9 +428,21 @@ async def test_a_refusal_hands_over_to_the_fallback_and_keeps_the_conversation(t
     client = ScriptedClient([_reply(stop_reason="refusal")])
     backend = _backend(client)
 
-    with pytest.raises(BackendCompatibilityError):
+    with pytest.raises(ModelBlockedError) as caught:
         await backend.perceive(_frame(tmp_path), _state())
+    assert str(caught.value) == "Claude declined the turn (refusal)."
+    assert "Gemini" not in str(caught.value)
     assert backend._conversations["run-1"].messages == []
+
+
+async def test_a_safety_refusal_names_its_category(tmp_path: Path) -> None:
+    client = ScriptedClient([_reply(stop_reason="refusal", stop_details={"category": "safety"})])
+    backend = _backend(client)
+
+    with pytest.raises(ModelBlockedError) as caught:
+        await backend.perceive(_frame(tmp_path), _state())
+    assert str(caught.value) == "Claude declined the turn (safety)."
+    assert caught.value.block_reason == "safety"
 
 
 async def test_an_api_error_is_a_compatibility_error(tmp_path: Path) -> None:
@@ -1084,7 +1099,8 @@ async def test_pointer_rollback_on_failed_turn(tmp_path: Path, failure: str) -> 
         decision = await backend.choose_action(state, await backend.perceive(frame, state))
         state.action_history.append(ExecutedAction(action=decision.action, success=True, detail="ok"))
 
-    with pytest.raises(BackendCompatibilityError):
+    expected = ModelBlockedError if failure == "refusal" else BackendCompatibilityError
+    with pytest.raises(expected):
         await backend.perceive(frame, state)
 
     # A failed model turn must roll back the tentative acknowledgement, not just its

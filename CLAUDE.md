@@ -10,6 +10,11 @@ for the long-form design. Standing rules and infrastructure notes for any Claude
 
 @docs/CLAUDE-CODE-REFERENCE.md
 
+Coding now happens locally in Claude Code on Vickey's Windows PC (2026-12-11). The local playbook, imported here, holds the
+PC limits, the story-to-merge steps, gate gotchas, Jira and Dependabot rules; first-time setup is `docs/local-setup.md`.
+
+@docs/local-playbook.md
+
 ## Environment
 
 Always use the repo virtualenv — never bare `python`/`pip`:

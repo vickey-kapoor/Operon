@@ -681,11 +681,10 @@ def classify(
     return (RISKY if reasons else LOW), reasons or ["only docs, tests and non-gate source changed"]
 
 
-def _find_codex_state(comments: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
-    """The newest ``codex-review-state`` JSON object in a Codex-bot comment, or None."""
-    found: dict[str, Any] | None = None
+def _iter_codex_reviews(comments: Iterable[dict[str, Any]]) -> Iterable[dict[str, Any]]:
+    """Every ``code_review`` object in a Codex-bot comment, in comment order."""
     for c in comments:
-        if (c.get("user") or {}).get("login") != CODEX_BOT:
+        if not isinstance(c, dict) or (c.get("user") or {}).get("login") != CODEX_BOT:
             continue
         # The summary hides its state in an HTML comment whose braces are entities (&#123; ... &#125;).
         body = html.unescape(c.get("body") or "")
@@ -699,6 +698,25 @@ def _find_codex_state(comments: Iterable[dict[str, Any]]) -> dict[str, Any] | No
             continue
         review = obj.get("code_review") if isinstance(obj, dict) else None
         if isinstance(review, dict):
+            yield review
+
+
+def _find_codex_state(comments: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
+    """The newest ``codex-review-state`` JSON object in a Codex-bot comment, or None."""
+    found: dict[str, Any] | None = None
+    for review in _iter_codex_reviews(comments):
+        found = review
+    return found
+
+
+def _find_codex_state_for_head(comments: Iterable[dict[str, Any]], head: str) -> dict[str, Any] | None:
+    """The newest Codex review whose ``commit_sha`` is this head, or None.
+
+    A later summary for an older commit must not hide a completed review of the current head.
+    """
+    found: dict[str, Any] | None = None
+    for review in _iter_codex_reviews(comments):
+        if _sha_is(review.get("commit_sha"), head):
             found = review
     return found
 
@@ -1868,34 +1886,33 @@ def merge_ready(
     number = pr.get("number")
     pr_number = number if type(number) is int and number > 0 else None
     verdict, backup_problem = backup_verdict(comments, head, backup_runs, pr_number)
+    # A later summary for an older commit must not hide a completed review of this head.
+    head_state = _find_codex_state_for_head(comments, head)
     # An in-progress Codex review has not finished. Only a completed review of this head
-    # holds the gate, so a clean backup can stand in when Codex never completes.
-    codex_completed = (
-        isinstance(state, dict)
-        and _sha_is(state.get("commit_sha"), head)
-        and state.get("status") == "completed"
-    )
-    codex_clean = codex_completed and state.get("has_unresolved_findings") is False
+    # holds the gate, so a clean backup can stand in when Codex never completes (KAN-337).
+    codex_completed = isinstance(head_state, dict) and head_state.get("status") == "completed"
+    codex_clean = codex_completed and head_state.get("has_unresolved_findings") is False
     codex_holds = codex_completed and not codex_clean
     backup_clean = verdict is not None and verdict.get("has_unresolved_findings") is False
     if codex_clean:
         # A completed clean Codex review of this head stands. The backup review changes nothing.
         pass
-    elif carried is not None and not codex_holds:
+    elif carried is not None and head_state is None:
         if notes is not None:
             notes.append(f"{CARRY_NOTE_PREFIX}{carried}")
     elif backup_clean and not codex_holds:
-        # A clean trusted backup review of this head stands in for Codex.
+        # A clean trusted backup review of this head stands in for Codex (KAN-337).
         pass
     else:
-        if state is None:
+        reason_state = head_state if head_state is not None else state
+        if reason_state is None:
             why.append("no Codex review summary")
-        elif carried is None:
-            if not _sha_is(state.get("commit_sha"), head):
+        elif carried is None or head_state is not None:
+            if not _sha_is(reason_state.get("commit_sha"), head):
                 why.append("Codex review is for another commit")
-            if state.get("status") != "completed":
-                why.append(f"Codex review status is {state.get('status')!r}")
-            if state.get("has_unresolved_findings") is not False:
+            if reason_state.get("status") != "completed":
+                why.append(f"Codex review status is {reason_state.get('status')!r}")
+            if reason_state.get("has_unresolved_findings") is not False:
                 why.append("Codex review has unresolved findings")
         elif notes is not None:
             notes.append(f"{CARRY_NOTE_PREFIX}{carried}")

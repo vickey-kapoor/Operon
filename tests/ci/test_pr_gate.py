@@ -418,6 +418,16 @@ def test_an_in_progress_codex_review_does_not_block_a_clean_backup() -> None:
     assert ok, why
 
 
+def test_a_later_summary_for_an_older_head_does_not_hide_findings_on_this_head() -> None:
+    """A completed findings review of this head still blocks, even when a later summary names an older commit."""
+    ok, why = _ready(
+        comments=[_codex(unresolved=True), _codex(sha=OLD), _backup_comment()],
+        backup_runs=[_backup_run()],
+    )
+    assert not ok
+    assert any("unresolved" in w for w in why), why
+
+
 def test_codex_findings_are_not_cleared_by_a_clean_backup() -> None:
     ok, why = _ready(comments=[_codex(unresolved=True), _backup_comment()], backup_runs=[_backup_run()])
     assert not ok

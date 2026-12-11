@@ -23,12 +23,16 @@ from defusedxml import ElementTree as DefusedET
 from PIL import Image
 
 from operon.agent.structure.backend import ActResult, RawControl, StructureSnapshot
+from operon.agent.structure.runner import ACT_TIMEOUT_S
+from operon.environments.osworld import type_seconds
 from operon.models.policy import ActionType, AgentAction
 
 if TYPE_CHECKING:
     from operon.environments.osworld import OSWorldExecutor
 
 MAX_CONTROLS = 400
+# Typing must end well inside the runner's act timeout, leaving room for the click, the settle and the screenshot.
+TYPE_LIMIT_S = ACT_TIMEOUT_S / 2
 MAX_XML_BYTES = 8_000_000
 # The tree walk on the VM can take seconds; this is its own bound, apart from the 120 s action limit (KAN-266).
 READ_TIMEOUT = httpx.Timeout(20.0, connect=5.0)
@@ -105,9 +109,11 @@ def parse_tree(xml: str, *, screen: tuple[int, int] | None = None) -> StructureS
                 rect = (*at, *size) if at is not None and size is not None else None
                 wins.append(_Window(f"{app}:{name}", attrs.get("active") == "true", tag != "window", rect))
                 child_win = len(wins) - 1
-            control = _control(child, tag, attrs, name, child_path, screen, ancestors)
+            # GTK and LibreOffice give many editable fields the plain "text" role; only an editable one is a text field.
+            kind = "entry" if tag == "text" and attrs.get("editable") == "true" else tag
+            control = _control(child, kind, attrs, name, child_path, screen, ancestors)
             if control is not None:
-                found.append((control, tag in _INTERACTIVE, win))
+                found.append((control, kind in _INTERACTIVE, win))
             near = (*ancestors, f"{tag}:{name[:30]}")[-_ANCESTORS:] if name else ancestors
             visit(child, child_path, child_app, depth + 1, near, child_win)
 
@@ -252,6 +258,10 @@ class OSWorldStructureBackend:
         if op == "type" and control.role != "textbox":
             # A TYPE clicks first, so typing "into" a button would press it without the click's risk checks.
             return ActResult(False, "not an editable field; use click for this control")
+        if op == "type" and type_seconds(value or "") > TYPE_LIMIT_S:
+            # The runner's timeout cancels the wait, not the VM's command, which would keep typing after
+            # the step was reported as timed out.
+            return ActResult(False, "too long to type in one control action; use the type action for this text")
         if op == "type":
             # One atomic TYPE (focus and type together), like the model's own type action.
             action = AgentAction(action_type=ActionType.TYPE, x=x, y=y, text=value or "")

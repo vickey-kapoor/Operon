@@ -354,3 +354,31 @@ def test_type_on_a_control_that_is_not_a_text_field_sends_nothing(structure_on, 
     result = asyncio.run(OSWorldStructureBackend(executor).act(control, "type", "hello"))
     assert not result.ok and "not an editable field" in result.note
     assert vm.commands == []
+
+
+def test_an_editable_text_node_is_a_text_field_and_a_read_only_one_is_not():
+    snapshot = parse_tree(tree(node("frame", "Doc", at=(0, 0), size=(800, 600), showing="true", children=(
+        node("text", "Body", at=(20, 60), size=(300, 30), text="draft", editable="true", enabled="true", showing="true")
+        + node("text", "Caption", at=(20, 120), size=(300, 30), text="fixed", enabled="true", showing="true")))))
+    by_name = {c.name: c for c in snapshot.controls}
+    assert by_name["Body"].role == "textbox" and by_name["Body"].value == "draft"
+    assert "Caption" not in by_name
+
+
+def test_type_text_longer_than_the_act_timeout_allows_sends_nothing(structure_on, tmp_path):
+    vm = FakeVM(SAMPLE)
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(vm.handler))
+    control = RawControl(handle="h", role="textbox", name="Body", value=None, states=(), bounds=(10, 10, 60, 30))
+    result = asyncio.run(OSWorldStructureBackend(executor).act(control, "type", "x" * 1000))
+    assert not result.ok and "too long" in result.note
+    assert vm.commands == []
+
+
+def test_the_type_limit_fits_inside_the_act_timeout():
+    from operon.agent.structure.runner import ACT_TIMEOUT_S
+    from operon.environments.osworld import type_seconds
+    from operon.environments.osworld_structure import TYPE_LIMIT_S
+
+    assert TYPE_LIMIT_S < ACT_TIMEOUT_S
+    assert type_seconds("x" * 1000) > ACT_TIMEOUT_S  # the case Codex found: ~1,000 characters outlast it
+    assert type_seconds("hello world") < TYPE_LIMIT_S

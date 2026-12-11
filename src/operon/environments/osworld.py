@@ -220,8 +220,7 @@ def type_pieces(text: str, keep_spans: tuple[tuple[int, int], ...] = ()) -> list
     cost = _COMMAND_FIXED_S
     previous_ascii: bool | None = None
     while i < len(text):
-        is_ascii = text[i].isascii() and text[i] != "<"
-        step = _SPECIAL_CHAR_S if not is_ascii else _ASCII_CHAR_S + (_ASCII_RUN_S if previous_ascii is not True else 0.0)
+        is_ascii, step = _char_cost(text[i], previous_ascii)
         if i > start and cost + step > _TYPE_BUDGET_S:
             cut = i
             for span_start, span_end in spans:
@@ -237,6 +236,25 @@ def type_pieces(text: str, keep_spans: tuple[tuple[int, int], ...] = ()) -> list
     if start < len(text) or not pieces:
         pieces.append(text[start:])
     return pieces
+
+
+def _char_cost(char: str, previous_ascii: bool | None) -> tuple[bool, float]:
+    """Whether ``char`` is typed with pyautogui.write, and its estimated typing time after a character of that kind."""
+    is_ascii = char.isascii() and char != "<"
+    step = _SPECIAL_CHAR_S if not is_ascii else _ASCII_CHAR_S + (_ASCII_RUN_S if previous_ascii is not True else 0.0)
+    return is_ascii, step
+
+
+def type_seconds(text: str) -> float:
+    """The estimated time the VM takes to type ``text``, all its commands together, with ``type_pieces``'s costs."""
+    total = 0.0
+    for piece in type_pieces(text):
+        total += _COMMAND_FIXED_S
+        previous_ascii: bool | None = None
+        for char in piece:
+            previous_ascii, step = _char_cost(char, previous_ascii)
+            total += step
+    return total
 
 
 def snippets_for_pieces(action: AgentAction, pieces: list[str] | None) -> list[str] | None:

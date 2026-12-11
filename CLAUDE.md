@@ -268,6 +268,9 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - An accessibility handle was the control's place in the tree, so after a row went an identical "Delete" took its place; the helper also had a mouse-click fallback that skipped the click gate, and a cancelled call left the helper running -> a handle is the object's own id (bus name + object path), never its position; every click goes through the desktop click gate; kill a helper process when its await is cancelled (KAN-272, #467) [guarded: `tests/executor/test_atspi_backend.py::test_a_handle_follows_its_control_when_rows_move_or_go`, `test_the_helper_never_clicks_with_the_mouse`, `test_a_cancelled_call_kills_the_helper`].
 - A Codex findings review whose commit sha differed only by letter case did not block a clean backup review -> compare that sha with `_sha_is`, the same case-insensitive compare a carried review uses (KAN-337).
 - A backup review downloaded the pull request's live diff after it had recorded the head sha, so a push in that gap could stamp the clean diff on the other sha -> download the compare diff of that exact sha, and post only when the head is still that sha (KAN-337).
+- An in-progress Codex review held the gate forever, so a clean backup review of that head could not unblock it -> only a completed Codex review of this head holds; an unfinished one leaves room for the backup (KAN-337).
+- A backup marker was treated as a finished review even when its workflow run failed, so the head was never retried -> a marker counts only when that run completed with success (KAN-337).
+- The backup scan stopped after the first 20 open pull requests, so a later one with a silent Codex was never reviewed -> read every page of open pull requests (KAN-337).
 
 ## Dev workflow (Claude plans, Haiku scans, Sonnet codes)
 

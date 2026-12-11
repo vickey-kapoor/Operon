@@ -1816,13 +1816,15 @@ def merge_ready(
                     why.append(f"commit status {s.get('context')!r} is {s.get('state')!r}")
 
     verdict, backup_problem = backup_verdict(comments, head, backup_runs)
-    codex_clean = (
+    # An in-progress Codex review has not finished. Only a completed review of this head
+    # holds the gate, so a clean backup can stand in when Codex never completes.
+    codex_completed = (
         isinstance(state, dict)
         and _sha_is(state.get("commit_sha"), head)
         and state.get("status") == "completed"
-        and state.get("has_unresolved_findings") is False
     )
-    codex_holds = isinstance(state, dict) and _sha_is(state.get("commit_sha"), head) and not codex_clean
+    codex_clean = codex_completed and state.get("has_unresolved_findings") is False
+    codex_holds = codex_completed and not codex_clean
     backup_clean = verdict is not None and verdict.get("has_unresolved_findings") is False
     if codex_clean:
         # A completed clean Codex review of this head stands. The backup review changes nothing.

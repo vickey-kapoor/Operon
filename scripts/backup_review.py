@@ -116,17 +116,47 @@ def _codex_completed_for(comments: list[Any], head: str) -> bool:
     return False
 
 
-def _backup_posted_for(comments: list[Any], head: str) -> bool:
+def _run_id(value: object) -> int | None:
+    """A positive run id. ``bool`` is an ``int`` in Python and is never an id."""
+    if type(value) is int and value > 0:
+        return value
+    if isinstance(value, str) and value.isdigit() and int(value) > 0:
+        return int(value)
+    return None
+
+
+def _run_succeeded(run: object) -> bool:
+    """Whether a workflow run finished successfully. A failure, or a missing run, did not."""
+    return isinstance(run, dict) and run.get("status") == "completed" and run.get("conclusion") == "success"
+
+
+def _backup_run_ids(comments: list[Any], head: str) -> list[int]:
+    """Run ids named by backup markers for ``head``, in comment order."""
     head_l = head.lower()
     if not head_l:
-        return False
+        return []
+    found: list[int] = []
     for comment in comments:
         if not isinstance(comment, dict) or _login(comment) != _BACKUP_BOT:
             continue
         for obj in _marker_objects(_comment_body(comment), MARKER):
             sha = obj.get("commit_sha")
-            if isinstance(sha, str) and sha.lower() == head_l:
-                return True
+            run_id = _run_id(obj.get("run_id"))
+            if isinstance(sha, str) and sha.lower() == head_l and run_id is not None and run_id not in found:
+                found.append(run_id)
+    return found
+
+
+def _backup_posted_for(comments: list[Any], head: str, runs: dict[int, dict[str, Any]] | None) -> bool:
+    """Whether a backup marker for ``head`` names a workflow run that succeeded.
+
+    A marker whose run failed, or whose run was not read, does not count: the next pass retries it.
+    """
+    if not runs:
+        return False
+    for run_id in _backup_run_ids(comments, head):
+        if _run_succeeded(runs.get(run_id)):
+            return True
     return False
 
 
@@ -137,12 +167,17 @@ def should_review(
     comments: list[Any] | None,
     *,
     after_s: int = BACKUP_AFTER_S,
+    backup_runs: dict[int, dict[str, Any]] | None = None,
 ) -> bool:
-    """Whether to post a backup review. An in-progress Codex review does not block one."""
+    """Whether to post a backup review. An in-progress Codex review does not block one.
+
+    ``backup_runs`` maps a marker's run id to the workflow run object. A marker counts as already
+    posted only when that run completed successfully.
+    """
     if not review_due(now, first_run_at, after_s=after_s):
         return False
     posted = comments or []
-    if _codex_completed_for(posted, head) or _backup_posted_for(posted, head):
+    if _codex_completed_for(posted, head) or _backup_posted_for(posted, head, backup_runs):
         return False
     return True
 
@@ -332,6 +367,48 @@ def _head_full_name(item: dict[str, Any]) -> str:
     return ""
 
 
+def _normalize_pull(item: dict[str, Any], repo: str) -> dict[str, Any] | None:
+    """One open, non-draft, same-repo pull request, or None."""
+    if item.get("draft") is True or item.get("isDraft") is True:
+        return None
+    number = item.get("number")
+    if type(number) is not int or number <= 0:
+        return None
+    head = item.get("head")
+    if isinstance(head, dict):
+        sha = head.get("sha")
+        head_repo = head.get("repo")
+        full = head_repo.get("full_name") if isinstance(head_repo, dict) else ""
+        base = item.get("base")
+        base_ref = base.get("ref") if isinstance(base, dict) else None
+    else:
+        sha = item.get("headRefOid")
+        full = _head_full_name(item)
+        base_ref = item.get("baseRefName")
+    if not isinstance(full, str) or full.casefold() != repo.casefold():
+        return None
+    if not isinstance(sha, str) or _SHA_RE.fullmatch(sha) is None:
+        return None
+    base_ok = _base_ref(base_ref)
+    if base_ok is None:
+        return None
+    return {"number": number, "sha": sha, "base": base_ok}
+
+
+def open_pulls(text: str, repo: str) -> list[dict[str, Any]]:
+    """Every open pull request in one or more pulls-API pages. Drafts and forks are left out."""
+    raw = _json_arrays(text)
+    if not raw:
+        return []
+    found: list[dict[str, Any]] = []
+    for item in raw:
+        if isinstance(item, dict):
+            record = _normalize_pull(item, repo)
+            if record is not None:
+                found.append(record)
+    return found
+
+
 def _earliest_created(payload: dict[str, Any]) -> datetime | None:
     runs = payload.get("workflow_runs")
     if not isinstance(runs, list):
@@ -346,49 +423,41 @@ def _earliest_created(payload: dict[str, Any]) -> datetime | None:
     return min(times) if times else None
 
 
+def _runs_for(repo: str, comments: list[Any], sha: str) -> dict[int, dict[str, Any]]:
+    """Workflow runs named by backup markers for ``sha``. A run that cannot be read is omitted."""
+    found: dict[int, dict[str, Any]] = {}
+    for run_id in _backup_run_ids(comments, sha):
+        data = _stdout_json(_run_gh(["gh", "api", f"repos/{repo}/actions/runs/{run_id}"]))
+        if isinstance(data, dict):
+            found[run_id] = data
+    return found
+
+
 def _collect(repo: str, now: datetime) -> tuple[list[dict[str, Any]], list[int]]:
-    listed = _stdout_json(
-        _run_gh(
-            [
-                "gh",
-                "pr",
-                "list",
-                "--repo",
-                repo,
-                "--state",
-                "open",
-                "--draft=false",
-                "--limit",
-                "20",
-                "--json",
-                "number,headRefOid,isDraft,headRepositoryOwner,headRepository,baseRefName",
-            ]
-        )
+    # Every page. `gh pr list --limit` stops at a maximum, so a 21st open pull request was never reviewed.
+    listed_text = _stdout_text(
+        _run_gh(["gh", "api", "--paginate", f"repos/{repo}/pulls?state=open&per_page=100"])
     )
-    if not isinstance(listed, list):
+    listed = open_pulls(listed_text, repo) if listed_text is not None else None
+    if listed is None:
         print("backup review: could not list open pull requests", file=sys.stderr)
         return [], []
     verdicts: list[dict[str, Any]] = []
     waits: list[int] = []
     for item in listed:
-        if not isinstance(item, dict) or item.get("isDraft") is True:
-            continue
-        if _head_full_name(item).casefold() != repo.casefold():
-            continue
-        number = _digits(item.get("number"))
-        sha = _sha40(item.get("headRefOid"))
-        base = _base_ref(item.get("baseRefName"))
-        if number is None or sha is None or base is None:
-            continue
+        number = str(item["number"])
+        sha = item["sha"]
+        base = item["base"]
         comments_text = _stdout_text(_run_gh(["gh", "api", "--paginate", f"repos/{repo}/issues/{number}/comments"]))
         comments = _json_arrays(comments_text) if comments_text is not None else None
         if not isinstance(comments, list):
             continue
+        backup_runs = _runs_for(repo, comments, sha)
         runs_payload = _stdout_json(_run_gh(["gh", "api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100"]))
         if not isinstance(runs_payload, dict):
             continue
         first = _earliest_created(runs_payload)
-        if should_review(now, first, sha, comments):
+        if should_review(now, first, sha, comments, backup_runs=backup_runs):
             diff = _stdout_text(
                 _run_gh(
                     [

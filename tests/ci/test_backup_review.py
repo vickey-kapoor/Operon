@@ -87,8 +87,17 @@ def test_should_review_allows_another_sha_and_an_in_progress_codex_review() -> N
 
 
 def test_should_review_stops_when_a_backup_marker_names_this_head() -> None:
-    assert br.should_review(NOW, DUE_AT, HEAD, [_backup(HEAD)]) is False
-    assert br.should_review(NOW, DUE_AT, HEAD, [_backup(OTHER)]) is True
+    runs = {1: {"status": "completed", "conclusion": "success"}}
+    assert br.should_review(NOW, DUE_AT, HEAD, [_backup(HEAD)], backup_runs=runs) is False
+    assert br.should_review(NOW, DUE_AT, HEAD, [_backup(OTHER)], backup_runs=runs) is True
+
+
+def test_a_failed_backup_run_is_not_reviewed_and_is_retried() -> None:
+    """A marker whose workflow failed does not count. The next pass reviews that head again."""
+    failed = {1: {"status": "completed", "conclusion": "failure"}}
+    assert br.should_review(NOW, DUE_AT, HEAD, [_backup(HEAD)], backup_runs=failed) is True
+    assert br.should_review(NOW, DUE_AT, HEAD, [_backup(HEAD)], backup_runs={}) is True
+    assert br.should_review(NOW, DUE_AT, HEAD, [_backup(HEAD)]) is True
 
 
 def test_should_review_is_false_before_the_hour() -> None:
@@ -235,6 +244,25 @@ def test_an_empty_verdict_list_does_not_create_the_artifact(tmp_path: Path, monk
     br._write_verdicts([{"commit_sha": HEAD, "has_unresolved_findings": False, "pr": 1}])
     written = json.loads(out.read_text(encoding="utf-8"))
     assert written["verdicts"][0]["commit_sha"] == HEAD
+
+
+def _pull(number: int, *, draft: bool = False, full: str = "o/r") -> dict[str, Any]:
+    return {
+        "number": number,
+        "draft": draft,
+        "head": {"sha": "a" * 40, "repo": {"full_name": full}},
+        "base": {"ref": "main"},
+    }
+
+
+def test_open_pulls_reads_every_page_past_the_first_twenty() -> None:
+    """Two pulls-API pages are one list. The 21st pull request is not dropped, and a draft and a fork are."""
+    first = [_pull(n) for n in range(1, 21)]
+    second = [_pull(21), _pull(22, draft=True), _pull(23, full="other/repo")]
+    text = json.dumps(first) + json.dumps(second)
+    numbers = [item["number"] for item in br.open_pulls(text, "o/r")]
+    assert numbers == list(range(1, 22))
+    assert 21 in numbers
 
 
 def test_concatenated_comment_pages_are_one_list() -> None:

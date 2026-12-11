@@ -385,6 +385,11 @@ def test_a_backup_review_with_findings_is_not_clean() -> None:
     assert any("unresolved findings" in w for w in why), why
 
 
+def test_an_in_progress_codex_review_does_not_block_a_clean_backup() -> None:
+    ok, why = _ready(comments=[_codex(status="in_progress"), _backup_comment()], backup_runs=[_backup_run()])
+    assert ok, why
+
+
 def test_codex_findings_are_not_cleared_by_a_clean_backup() -> None:
     ok, why = _ready(comments=[_codex(unresolved=True), _backup_comment()], backup_runs=[_backup_run()])
     assert not ok

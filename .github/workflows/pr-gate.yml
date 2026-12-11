@@ -89,13 +89,15 @@ jobs:
 
   sweep:
     name: Sweep and merge
-    # workflow_run: only a PR's CI finishing (main's own CI finishing must not start a sweep: it would loop with the
-    # ci.yml start below). issue_comment: only a verifier or top-review PASS marker from a trusted commenter on a PR.
+    # workflow_run: a pull_request run, or a workflow_dispatch whose head branch is not main (the free checks
+    # dispatched for an updated branch). A dispatch on main must not start a sweep: it would loop with the
+    # ci.yml start below. issue_comment: only a verifier or top-review PASS marker from a trusted commenter on a PR.
     if: >-
       github.ref == 'refs/heads/main' && (
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'schedule' && github.event.schedule == '*/30 * * * *') ||
       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.head_branch != 'main') ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) && (contains(github.event.comment.body, 'operon-verifier: PASS') || contains(github.event.comment.body, 'operon-top-review: PASS'))))
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -237,13 +239,13 @@ jobs:
                     fi
                   fi
                   if [ -n "$new_sha" ]; then
-                    # A pause during the wait must not record a dispatch or post the note. Pairs already
-                    # recorded for earlier PRs stay in updated; the exit trap reports them.
+                    # Record this dispatch before a pause exit. The EXIT trap writes updated, so
+                    # start-updated-checks still runs. A pause posts no note. This path never merges.
+                    updated="${updated:+$updated }$n:$new_sha:$base_sha:$branch"
                     if [ "$(pause_state)" != running ]; then
                       echo "Auto-work is paused: merging nothing and posting no notes."
                       exit 0
                     fi
-                    updated="${updated:+$updated }$n:$new_sha:$base_sha:$branch"
                     printf '<!-- operon-gate-behind: %s -->\nThe branch is behind main, so the gate did not merge it. It asked GitHub to update the branch (expected head SHA %s).\n' "$sha" "$sha" > "$d/behind.md"
                     gh pr comment "$n" --repo "$REPO" --body-file "$d/behind.md" || echo "::warning::PR $n: the behind note failed"
                   fi

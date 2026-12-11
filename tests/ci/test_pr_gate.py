@@ -1517,6 +1517,10 @@ def test_sweep_if_allows_only_pr_ci_and_trusted_pass_markers() -> None:
     assert cond.startswith("github.ref == 'refs/heads/main' && (")
     for needle in (
         "github.event.workflow_run.event == 'pull_request'",
+        # gh workflow run is workflow_dispatch. Checks dispatched for an updated branch (head not main)
+        # must start a sweep; a dispatch on main (start-main-ci) must not.
+        "github.event.workflow_run.event == 'workflow_dispatch'",
+        "github.event.workflow_run.head_branch != 'main'",
         "operon-verifier: PASS",
         "operon-top-review: PASS",
         "author_association",
@@ -2966,10 +2970,11 @@ def test_sweep_records_a_new_head_sha_before_the_behind_note() -> None:
     assert behind.index("^[0-9a-f]{40}$") < behind.index('new_sha="$got"') < guard
     assert behind.index("within 120s") < guard
     assert behind.index("head did not move") < guard
-    # The wait can outlast a pause. Re-check before the token or the note, and do not record a bad ref.
+    # The wait can outlast a pause. Record the dispatch before that check (the exit trap writes it).
+    # The behind note comes after, so a pause posts no note and this path never merges.
     after = behind[guard:]
     assert '"$(pause_state)"' in after
-    assert after.index('"$(pause_state)"') < after.index(record) < after.index("<!-- operon-gate-behind:") < after.index("gh pr comment")
+    assert after.index(record) < after.index('"$(pause_state)"') < after.index("<!-- operon-gate-behind:") < after.index("gh pr comment")
     assert behind.count("gh pr comment") == 1
     assert behind.count(record) == 1
     assert "continue" in behind
@@ -3025,6 +3030,11 @@ def test_red_test_workflow_dispatch_keeps_the_job_unconditional() -> None:
     checkout = next(s for s in job["steps"] if "checkout" in s.get("uses", ""))
     assert checkout["with"]["persist-credentials"] is False
     assert checkout["with"]["ref"] == "${{ steps.pr.outputs.ref }}"
+    choose = next(s["run"] for s in job["steps"] if s.get("id") == "pr")
+    dispatch, pull = choose.split("else", 1)
+    assert "refs/pull/" in dispatch
+    assert "GITHUB_SHA" in pull
+    assert "GITHUB_REF" not in pull
     group = doc["concurrency"]["group"]
     assert "inputs.pr" in group and "github.event.pull_request.number" in group
 

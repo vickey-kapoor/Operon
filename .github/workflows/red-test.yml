@@ -3,8 +3,10 @@ name: Red test
 # KAN-280: the PR's changed tests must fail on the base branch's code, so each fix's test is proven to catch
 # its bug. Free: no model key, GitHub's runner. `labeled` is left out to keep one run per push. After adding
 # label `no-red-test`, re-run this job (it reads the labels when it runs).
-# workflow_dispatch (required input pr) checks out refs/pull/<pr>/merge, the same merge commit a pull_request
-# run uses. The pull number is rejected unless it is a plain number, before it is used as a ref.
+# workflow_dispatch (required input pr) checks out refs/pull/<pr>/merge. A pull_request run checks out
+# GITHUB_SHA, the merge commit that started that run: refs/pull/<n>/merge moves when the PR is updated,
+# so a rerun of an old run would otherwise test a later head. The pull number is rejected unless it is
+# a plain number, before it is used as a ref.
 on:
   pull_request:
     branches: ["main"]
@@ -50,7 +52,7 @@ jobs:
             printf 'ref=refs/pull/%s/merge\n' "$pr" >> "$GITHUB_OUTPUT"
           else
             pr=${PR_EVENT:-}
-            printf 'ref=%s\n' "$GITHUB_REF" >> "$GITHUB_OUTPUT"
+            printf 'ref=%s\n' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           fi
           printf 'number=%s\n' "$pr" >> "$GITHUB_OUTPUT"
 

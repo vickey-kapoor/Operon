@@ -5,7 +5,10 @@ name: Codex review
 # The job does not check out the repository: it only calls the GitHub API.
 # Forks are skipped so another repository's pull request never runs this job, and
 # drafts are skipped until the pull request is ready for review.
-# The push time is read from GraphQL because REST commit objects have no push timestamp.
+# A request is for one head SHA. GitHub no longer returns a commit push time, and the
+# committer date is not that time, so the comment records the head SHA and a later run
+# skips only a request for that same SHA. A real pushedDate, when one is present, still
+# counts a request posted after that instant.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -107,6 +110,9 @@ jobs:
           is_after_push() {
             local stamp="$1"
             local comment_epoch
+            if [[ -z "${push_epoch}" || -z "${stamp}" ]]; then
+              return 1
+            fi
             if ! comment_epoch="$(date -u -d "${stamp}" +%s)"; then
               echo "::error::Could not parse a comment time" >&2
               exit 1
@@ -114,44 +120,19 @@ jobs:
             [[ "${comment_epoch}" -gt "${push_epoch}" ]]
           }
 
-          push_time_from_commits() {
-            local page=1
-            local outfile url status found count
-            while [[ "${page}" -le 20 ]]; do
-              outfile="${workdir}/commits-${page}.json"
-              url="https://api.github.com/repos/${REPO}/pulls/${PR_NUMBER}/commits?per_page=100&page=${page}"
-              if ! status="$(curl_api GET "${url}" "${outfile}")"; then
-                echo "::error::The GitHub request failed for ${url}" >&2
-                if [[ -f "${outfile}" ]]; then
-                  cat "${outfile}" >&2
-                fi
-                exit 1
-              fi
-              if ! http_success "${status}"; then
-                echo "::error::GitHub API returned HTTP ${status} for ${url}" >&2
-                cat "${outfile}" >&2
-                exit 1
-              fi
-              if ! jq -e 'type == "array"' "${outfile}" >/dev/null; then
-                echo "::error::GitHub API did not return a list for ${url}" >&2
-                cat "${outfile}" >&2
-                exit 1
-              fi
-              found="$(jq -r --arg sha "${HEAD_SHA}" '[ .[] | select(.sha == $sha) | .commit.committer.date // empty ] | first // empty' "${outfile}")"
-              if [[ -n "${found}" ]]; then
-                printf '%s\n' "${found}"
-                return 0
-              fi
-              count="$(jq 'length' "${outfile}")"
-              if [[ ! "${count}" =~ ^[0-9]+$ ]]; then
-                echo "::error::Could not read a page length for ${url}" >&2
-                exit 1
-              fi
-              if [[ "${count}" -lt 100 ]]; then
-                return 0
-              fi
-              page=$((page + 1))
-            done
+          # A request covers this head when it names the head SHA, or when a real push
+          # time is known and the request was posted strictly after that instant.
+          # The committer date is never that instant.
+          already_requested() {
+            local body="$1"
+            local stamp="$2"
+            if body_matches "${body}" && [[ "${body}" == *"${HEAD_SHA}"* ]]; then
+              return 0
+            fi
+            if [[ -n "${push_epoch}" ]] && body_matches "${body}" && is_after_push "${stamp}"; then
+              return 0
+            fi
+            return 1
           }
 
           scan_pages() {
@@ -181,13 +162,13 @@ jobs:
                 exit 1
               fi
               count="$(jq 'length' "${outfile}")"
-              rows="$(jq -c --arg field "${field}" '.[] | select((.body | type) == "string" and (.[$field] | type) == "string") | {body: .body, time: .[$field]}' "${outfile}")"
+              rows="$(jq -c --arg field "${field}" '.[] | select((.body | type) == "string") | {body: .body, time: (.[$field] // "")}' "${outfile}")"
               if [[ -n "${rows}" ]]; then
                 while IFS= read -r row; do
                   body="$(jq -r '.body' <<< "${row}")"
                   stamp="$(jq -r '.time' <<< "${row}")"
-                  if body_matches "${body}" && is_after_push "${stamp}"; then
-                    echo "::notice::A Codex review was already requested after this push; not posting again"
+                  if already_requested "${body}" "${stamp}"; then
+                    echo "::notice::A Codex review was already requested for ${HEAD_SHA}; not posting again"
                     exit 0
                   fi
                 done <<< "${rows}"
@@ -216,7 +197,6 @@ jobs:
                     commit {
                       oid
                       pushedDate
-                      committedDate
                     }
                   }
                 }
@@ -249,28 +229,17 @@ jobs:
             fi
             oid="$(jq -r '.data.repository.pullRequest.commits.nodes[0].commit.oid // empty' "${graphql_file}" 2>/dev/null || true)"
             pushed="$(jq -r '.data.repository.pullRequest.commits.nodes[0].commit.pushedDate // empty' "${graphql_file}" 2>/dev/null || true)"
-            committed="$(jq -r '.data.repository.pullRequest.commits.nodes[0].commit.committedDate // empty' "${graphql_file}" 2>/dev/null || true)"
             if [[ "${oid}" == "${HEAD_SHA}" && -n "${pushed}" ]]; then
               push_time="${pushed}"
-            elif [[ "${oid}" == "${HEAD_SHA}" && -n "${committed}" ]]; then
-              push_time="${committed}"
-              echo "::notice::The push time was missing, so the commit time was used"
             fi
           fi
 
-          if [[ -z "${push_time}" ]]; then
-            rest_time="$(push_time_from_commits)"
-            if [[ -z "${rest_time}" ]]; then
-              echo "::notice::Head ${HEAD_SHA} is not on pull request ${PR_NUMBER}; not posting"
-              exit 0
+          push_epoch=""
+          if [[ -n "${push_time}" ]]; then
+            if ! push_epoch="$(date -u -d "${push_time}" +%s)"; then
+              echo "::error::Could not parse the push time" >&2
+              exit 1
             fi
-            push_time="${rest_time}"
-            echo "::notice::The push time came from the committer date"
-          fi
-
-          if ! push_epoch="$(date -u -d "${push_time}" +%s)"; then
-            echo "::error::Could not parse the push time" >&2
-            exit 1
           fi
 
           api="https://api.github.com/repos/${REPO}"
@@ -279,7 +248,7 @@ jobs:
           scan_pages "review-comments" "${api}/pulls/${PR_NUMBER}/comments" "created_at"
 
           post_file="${workdir}/post.json"
-          post_body="$(jq -n --arg body '@codex review' '{body: $body}')"
+          post_body="$(jq -n --arg sha "${HEAD_SHA}" '{body: ("@codex review\n<!-- operon-codex-head: " + $sha + " -->")}')"
           post_url="${api}/issues/${PR_NUMBER}/comments"
           post_status=""
           if ! post_status="$(curl_api POST "${post_url}" "${post_file}" "${post_body}")"; then

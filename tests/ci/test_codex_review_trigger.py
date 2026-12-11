@@ -261,11 +261,15 @@ def _run(
     return proc, calls
 
 
+def _review_body() -> str:
+    return f"@codex review\n<!-- operon-codex-head: {HEAD} -->"
+
+
 def _assert_one_review_post(calls: list[dict[str, Any]]) -> None:
     posts = _comment_posts(calls)
     assert len(posts) == 1
     assert posts[0]["data"] is not None
-    assert json.loads(posts[0]["data"]) == {"body": "@codex review"}
+    assert json.loads(posts[0]["data"]) == {"body": _review_body()}
     assert "--retry" not in posts[0]["args"]
 
 
@@ -309,6 +313,8 @@ def test_workflow_contract() -> None:
         "HEAD_SHA": "${{ github.event.pull_request.head.sha }}",
     }
     assert "${{" not in step["run"]
+    assert "committedDate" not in text
+    assert ".commit.committer" not in text
     docs = DOCS.read_text(encoding="utf-8").splitlines()
     paid = [index for index, line in enumerate(docs) if line.startswith("| Paid workflow |")]
     assert len(paid) == 1
@@ -441,19 +447,49 @@ def test_a_head_sha_that_is_not_40_hex_posts_nothing(tmp_path: Path) -> None:
 
 
 @needs_bash
-def test_graphql_http_failure_uses_the_committer_date(tmp_path: Path) -> None:
+def test_a_missing_push_time_does_not_treat_an_older_request_as_this_head(tmp_path: Path) -> None:
+    """Codex on #461: a commit at 10:00 and a review request at 11:00 for an older head must not cover a later push of this head."""
     fixtures = _fixtures(
-        graphql={"status": 403, "body": {"message": "forbidden"}},
-        commits={
+        graphql={"status": 200, "body": _graphql(pushed=None, committed="2026-06-01T10:00:00Z")},
+        issue_comments={
             "status": 200,
-            "body": [{"sha": HEAD, "commit": {"committer": {"date": "2020-01-01T00:00:00Z"}}}],
+            "body": [{"body": "@codex review", "created_at": "2026-06-01T11:00:00Z"}],
         },
     )
     proc, calls = _run(tmp_path, fixtures=fixtures)
     assert proc.returncode == 0
     _assert_one_review_post(calls)
-    assert "committer date" in (proc.stdout + proc.stderr)
-    assert any(call["url"].split("?", 1)[0].endswith("/commits") for call in calls)
+    combined = (proc.stdout + proc.stderr).lower()
+    assert "committer" not in combined
+    assert not any(call["url"].split("?", 1)[0].endswith("/commits") for call in calls)
+
+
+@needs_bash
+def test_a_request_that_names_this_head_is_not_repeated(tmp_path: Path) -> None:
+    fixtures = _fixtures(
+        graphql={"status": 200, "body": _graphql(pushed=None)},
+        issue_comments={
+            "status": 200,
+            "body": [{"body": _review_body(), "created_at": BEFORE}],
+        },
+    )
+    proc, calls = _run(tmp_path, fixtures=fixtures)
+    assert proc.returncode == 0
+    assert _comment_posts(calls) == []
+
+
+@needs_bash
+def test_a_request_for_another_head_does_not_cover_this_one(tmp_path: Path) -> None:
+    fixtures = _fixtures(
+        graphql={"status": 200, "body": _graphql(pushed=None)},
+        issue_comments={
+            "status": 200,
+            "body": [{"body": f"@codex review\n<!-- operon-codex-head: {OTHER} -->", "created_at": AFTER}],
+        },
+    )
+    proc, calls = _run(tmp_path, fixtures=fixtures)
+    assert proc.returncode == 0
+    _assert_one_review_post(calls)
 
 
 @needs_bash

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from fastapi import APIRouter, HTTPException, status
@@ -123,7 +124,8 @@ async def desktop_cleanup(request: CleanupRequest) -> CleanupResponse:
     executor = loop.executor
     if not hasattr(executor, "cleanup_run"):
         return CleanupResponse(run_id=request.run_id, closed_count=0, detail="Executor does not support cleanup")
-    closed = executor.cleanup_run(request.run_id)
+    # KAN-192: cleanup_run waits on processes; same off-loop call as aclose_run.
+    closed = await asyncio.to_thread(executor.cleanup_run, request.run_id)
     detail = f"Closed {closed} application(s)" if closed else "No applications to close"
     return CleanupResponse(run_id=request.run_id, closed_count=closed, detail=detail)
 

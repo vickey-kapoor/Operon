@@ -24,6 +24,7 @@ from operon.agent.backends.base import (
     snapshot_hints,
 )
 from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
+from operon.agent.structure import STRUCTURE_TOOL_NAMES
 from operon.clients.gemini_computer_use import (
     GeminiComputerUseClient,
     GeminiComputerUseError,
@@ -109,6 +110,8 @@ GIVE_UP_FUNCTION: dict = {
     },
 }
 # The summary the client writes for a reply with no text: not a reason.
+# Calls whose output comes back from the ToolExecutor: file tools and the structure tools (KAN-270).
+_ANSWERED_TOOLS = frozenset(_tools.TOOL_NAMES) | frozenset(STRUCTURE_TOOL_NAMES)
 _NO_TEXT_SUMMARY = "Computer Use step evaluated."
 
 
@@ -160,6 +163,7 @@ class BrowserComputerUseBackend(AgentBackend):
         prompt_path: Path,
         browser_runtime=None,
         tools: tuple[str, ...] = (),
+        extra_skill_text: str = "",
     ) -> None:
         self.client = client
         # Declare give_up next to the client's other custom functions (KAN-202). A client
@@ -172,7 +176,7 @@ class BrowserComputerUseBackend(AgentBackend):
         # The tools the client declares (RFC 0002); their skill notes join the prompt.
         self.tools = tuple(tools)
         self._prompt_template = prompt_path.read_text(encoding="utf-8")
-        self._skill_text = _tools.skill_text(self.tools)
+        self._skill_text = _tools.skill_text(self.tools) + extra_skill_text
         self._cached_decisions: dict[str, PolicyDecision] = {}
         self._last_frames: dict[str, CaptureFrame] = {}
         self._last_debug_artifacts: ModelDebugArtifacts | None = None
@@ -813,7 +817,7 @@ class BrowserComputerUseBackend(AgentBackend):
         outputs = iter(tool_outputs)
         for part in parts:
             response = part.get("function_response")
-            if not response or response.get("name") not in _tools.TOOL_NAMES:
+            if not response or response.get("name") not in _ANSWERED_TOOLS:
                 continue
             payload = response.setdefault("response", {})
             result = next(outputs, None)

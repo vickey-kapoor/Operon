@@ -1,7 +1,9 @@
 # PR gate (KAN-216, KAN-227): label every PR low-risk, risky or needs-vickey, and merge the low-risk and risky ones that are
 # fully reviewed: Codex clean on the head. The verifier (any model) and Fable are for needs-vickey PRs only (Vickey, 2026-12-08). A needs-vickey PR is never merged here: Vickey merges it.
 # A PR whose only gap is the "Real check:" line with a link (KAN-298) is not merged: the sweep leaves one note per head.
-# The link must be a successful workflow run or job of the head (a comment counts only when it embeds one); a branch
+# The link must be a successful workflow run or job of the head (a comment counts only when it embeds one). A clean
+# Codex review carries to a later head when every later first-parent commit leaves the PR's own diff unchanged, and
+# that review's Real check carries with it; the sweep leaves one note per head naming the reviewed sha. A branch
 # that conflicts with main is not merged. A behind branch is updated rather than merged. If that proof or the mergeable
 # state cannot be read, the sweep does not merge.
 #
@@ -266,6 +268,17 @@ jobs:
             if [ "$(pause_state)" != running ]; then
               echo "Auto-work is paused: merging nothing and posting no notes."
               exit 0
+            fi
+            if grep -F -q "Codex review carried over from " "$d/why.txt"; then
+              if ! jq -e --arg m "operon-gate-carry: $sha" \
+                'any(.[]; .user.login == "github-actions[bot]" and ((.body // "") | contains($m)))' "$d/comments.json" > /dev/null; then
+                from=$(awk '/Codex review carried over from / {print $NF; exit}' "$d/why.txt")
+                case "$from" in (*[!0-9a-f]* | "") from="";; esac
+                if [ "${#from}" -eq 40 ]; then
+                  printf '<!-- operon-gate-carry: %s -->\nCodex review carried over from %s. The commits after that review only bring in main, and the pull request'\''s own diff is unchanged, so that review and its Real check count for this head.\n' "$sha" "$from" > "$d/carry.md"
+                  gh pr comment "$n" --repo "$REPO" --body-file "$d/carry.md" || echo "::warning::PR $n: the carry note failed"
+                fi
+              fi
             fi
             if [ "$AUTO_MERGE" = on ]; then
               if gh pr merge "$n" --repo "$REPO" --squash --match-head-commit "$sha"; then

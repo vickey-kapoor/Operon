@@ -106,11 +106,12 @@ def build_guest_executor():
 
         executor = GuestWindowsExecutor()
     tools = enabled_tools()
-    if not tools:
-        return executor
     from operon.executor.tools import ToolExecutor
 
-    return ToolExecutor(executor, tools)
+    # Wrapped even with no tools: the host may declare the structure tools (OPERON_STRUCTURE), and
+    # this machine has no structure backend, so the model gets "not available on this screen, use
+    # the screenshot" instead of "no tool named read_controls" (KAN-270). Nothing acts here.
+    return ToolExecutor(executor, tools, structure_tools=True)
 
 
 def create_guest_app(executor: Any, token: str) -> FastAPI:

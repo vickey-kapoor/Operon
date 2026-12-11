@@ -94,12 +94,12 @@ def _operon_type(text):
     kc = spare[0] if spare else hi
     saved = list(table[kc - lo])
     try:
-        for run in re.findall(r"[\\x00-\\x7f]+|[^\\x00-\\x7f]", text):
-            if run.isascii():
+        for run in re.findall(r"[\\x00-\\x3b\\x3d-\\x7f]+|[^\\x00-\\x3b\\x3d-\\x7f]", text):
+            if run.isascii() and run != "<":
                 pyautogui.write(run, interval=0.02)
                 continue
             cp = ord(run)
-            keysym = cp if 0xA0 <= cp <= 0xFF else 0x01000000 + cp
+            keysym = cp if cp == 0x3C or 0xA0 <= cp <= 0xFF else 0x01000000 + cp
             d.change_keyboard_mapping(kc, [(keysym,) * len(saved)])
             d.sync()
             time.sleep(0.05)
@@ -218,7 +218,7 @@ def type_pieces(text: str, keep_spans: tuple[tuple[int, int], ...] = ()) -> list
     cost = _COMMAND_FIXED_S
     previous_ascii: bool | None = None
     while i < len(text):
-        is_ascii = text[i].isascii()
+        is_ascii = text[i].isascii() and text[i] != "<"
         step = _SPECIAL_CHAR_S if not is_ascii else _ASCII_CHAR_S + (_ASCII_RUN_S if previous_ascii is not True else 0.0)
         if i > start and cost + step > _TYPE_BUDGET_S:
             cut = i
@@ -268,10 +268,10 @@ def _type_snippets(action: AgentAction, pieces: list[str]) -> list[str]:
                 # As with DesktopExecutor, the selection stays highlighted after typing in Calc,
                 # so the model sees it in its next screenshot.
                 lines.append("pyautogui.hotkey('ctrl', 'a')")
-        if piece.isascii():
+        if piece.isascii() and "<" not in piece:
             lines.append(f"pyautogui.write({piece!r}, interval=0.02)")
         else:
-            # pyautogui.write drops characters X11 has no key for (en dash, curly quotes, accents).
+            # pyautogui.write drops characters X11 has no key for and can type "<" as ">".
             # Type them with XTest on a temporarily remapped keycode (what `xdotool type` does):
             # no clipboard, and no fallback, so a VM that cannot do it fails the step.
             lines.append(_UNICODE_TYPER + f"_operon_type({piece!r})")
@@ -587,8 +587,9 @@ class OSWorldExecutor:
                 if secret_values and not secret_endpoint_ok(self.base_url, self._trusted_host):
                     return _failed(action, "type failed: the OSWorld VM is not at a loopback address"), False
                 if secret_values and not resolved.isascii():
-                    # A character with no key goes through a remapped keycode, not pyautogui.write: keep a
-                    # secret out of that path, and out of any text that also uses it (fail closed).
+                    # Keep non-ASCII secrets and non-ASCII text mixed with secrets refused (fail closed).
+                    # ASCII secrets may contain "<" or share text with it: _operon_type types "<" via
+                    # XTest on a remapped keycode, never via the clipboard, and replies still mask secrets.
                     if any(not value.isascii() for value in secret_values):
                         return _failed(action, "type failed: this secret has a character with no key on this keyboard"), False
                     return _failed(action, "type failed: text with a secret can't also hold a character with no key "

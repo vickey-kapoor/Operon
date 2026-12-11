@@ -62,6 +62,11 @@ def main(argv: list[str]) -> int:
         note = f"known: {scenario.known_issue[:60]}..." if scenario.known_issue else ""
         if result.recovered_errors:
             note = f"recovered x{sum(result.recovered_errors.values())} " + note
+        if result.action_channels.get("structure") or result.structure_problems:
+            note = (
+                f"structure x{result.action_channels.get('structure', 0)}"
+                f" (problems {sum(result.structure_problems.values())}) " + note
+            )
         print(
             f"{result.scenario:30} {result.outcome:14} {ok:4} {result.steps:>5} {waste_cell(result.efficiency):>6} {result.pauses:>6} "
             f"{result.model_calls:>5}  {note}"

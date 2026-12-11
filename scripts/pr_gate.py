@@ -1359,6 +1359,40 @@ def _norm_diff(text: str) -> str:
     return _carry_fingerprint(_diff_lines(text))
 
 
+def _strict_diff(text: str) -> str:
+    """The diff with line endings normalized, still including hunk headers and context.
+
+    A commit that is not a merge of main has to match this text. Dropping the place of an edit
+    is only for a merge that brought main in.
+    """
+    lines = _diff_lines(text)
+    if not lines:
+        return ""
+    return "\n".join(lines) + "\n"
+
+
+def _hunk_changes(text: str) -> set[str]:
+    """Added and removed lines that sit inside hunks, in a set."""
+    found: set[str] = set()
+    in_hunk = False
+    for line in _diff_lines(text):
+        if line.startswith("diff --git "):
+            in_hunk = False
+            continue
+        if line.startswith("@@"):
+            in_hunk = True
+            continue
+        if in_hunk and line[:1] in "+-":
+            found.add(line)
+    return found
+
+
+def _retouches(reviewed_raw: str, parent_diff: str) -> bool:
+    """Whether ``parent_diff`` adds or removes a line the reviewed diff already changed."""
+    changed = _hunk_changes(reviewed_raw)
+    return bool(changed) and bool(changed & _hunk_changes(parent_diff))
+
+
 def _git_out(repo: Path, *args: str) -> str | None:
     """Stdout of one git command, or None on any failure. ``args`` are already validated."""
     try:
@@ -1378,7 +1412,7 @@ def _git_out(repo: Path, *args: str) -> str | None:
         return None
 
 
-def _git_pr_diff(repo: Path, sha: str, main_ref: str) -> str | None:
+def _git_raw_pr_diff(repo: Path, sha: str, main_ref: str) -> str | None:
     """``git diff $(git merge-base main_ref sha) sha``, or None if git cannot prove it."""
     base = _git_out(repo, "merge-base", main_ref, sha)
     if base is None:
@@ -1386,10 +1420,19 @@ def _git_pr_diff(repo: Path, sha: str, main_ref: str) -> str | None:
     base = base.strip()
     if not _is_sha40(base):
         return None
-    diff = _git_out(repo, "diff", "--no-color", "--no-ext-diff", "--no-renames", base, sha)
-    if diff is None:
-        return None
-    return _norm_diff(diff)
+    return _git_out(repo, "diff", "--no-color", "--no-ext-diff", "--no-renames", base, sha)
+
+
+def _merged_main(repo: Path, sha: str, main_ref: str) -> bool:
+    """Whether ``sha`` is a merge whose second parent is on ``main_ref``."""
+    second = _git_out(repo, "rev-parse", "--verify", f"{sha}^2")
+    if second is None:
+        return False
+    second = second.strip()
+    if not _is_sha40(second):
+        return False
+    # Exit 0 and empty stdout when the second parent is an ancestor of main, including equality.
+    return _git_out(repo, "merge-base", "--is-ancestor", second, main_ref) is not None
 
 
 def _first_parent_chain(repo: Path, reviewed: str, head: str) -> list[str] | None:
@@ -1416,10 +1459,12 @@ def _first_parent_chain(repo: Path, reviewed: str, head: str) -> list[str] | Non
 def git_carry_steps(repo: Path, reviewed: str, head: str, main_ref: str = "main") -> CarrySteps | None:
     """PR-side diffs for the first-parent commits after ``reviewed``, or None (fail closed).
 
-    The diff is ``git diff --no-color --no-ext-diff --no-renames $(git merge-base main_ref sha) sha``,
-    then ``_norm_diff``: index lines, hunk headers and context are dropped before the texts are
-    compared. A shallow repository, a missing object, or a chain that does not reach ``reviewed``
-    within ``_CARRY_CAP`` commits returns None. This does not fetch.
+    The diff is ``git diff --no-color --no-ext-diff --no-renames $(git merge-base main_ref sha) sha``.
+    A merge whose second parent is on ``main_ref`` may drop index lines, hunk headers and context,
+    unless that merge adds or removes a line the reviewed diff already changed. Any other commit
+    has to match the full diff, so moving the same edit to another place does not carry. A shallow
+    repository, a missing object, or a chain that does not reach ``reviewed`` within ``_CARRY_CAP``
+    commits returns None. This does not fetch.
     """
     if not _is_sha40(reviewed) or not _is_sha40(head) or reviewed == head:
         return None
@@ -1431,19 +1476,26 @@ def git_carry_steps(repo: Path, reviewed: str, head: str, main_ref: str = "main"
     chain = _first_parent_chain(repo, reviewed, head)
     if chain is None:
         return None
-    reviewed_diff = _git_pr_diff(repo, reviewed, main_ref)
-    if reviewed_diff is None:
+    reviewed_raw = _git_raw_pr_diff(repo, reviewed, main_ref)
+    if reviewed_raw is None:
         return None
+    reviewed_strict = _strict_diff(reviewed_raw)
     steps: list[tuple[str, str]] = []
     for sha in chain:
-        diff = _git_pr_diff(repo, sha, main_ref)
-        if diff is None:
+        raw = _git_raw_pr_diff(repo, sha, main_ref)
+        if raw is None:
             return None
-        steps.append((sha, diff))
-    return reviewed_diff, tuple(steps)
+        if _merged_main(repo, sha, main_ref):
+            parent_diff = _git_out(repo, "diff", "--no-color", "--no-ext-diff", "--no-renames", f"{sha}^1", sha)
+            if parent_diff is None or _retouches(reviewed_raw, parent_diff):
+                return None
+        elif _strict_diff(raw) != reviewed_strict:
+            return None
+        steps.append((sha, _norm_diff(raw)))
+    return _norm_diff(reviewed_raw), tuple(steps)
 
 
-def _api_pr_diff(
+def _api_raw_pr_diff(
     repo: str,
     sha: str,
     fetch_json: Callable[[str], dict[str, Any] | None],
@@ -1457,7 +1509,44 @@ def _api_pr_diff(
     text = fetch_text(f"repos/{repo}/compare/main...{sha}", _DIFF_ACCEPT)
     if text is None or (files and not text.strip()):
         return None
-    return _norm_diff(text)
+    return text
+
+
+def _api_on_main(repo: str, sha: str, fetch_json: Callable[[str], dict[str, Any] | None]) -> bool:
+    """Whether ``sha`` is main or an ancestor of main. ``ahead`` means main contains ``sha``."""
+    data = fetch_json(f"repos/{repo}/compare/{sha}...main")
+    return isinstance(data, dict) and data.get("status") in ("ahead", "identical")
+
+
+def _diff_paths(text: str) -> set[str]:
+    """Paths named by ``diff --git`` lines, without the ``a/`` and ``b/`` prefixes."""
+    found: set[str] = set()
+    for line in _diff_lines(text):
+        if not line.startswith("diff --git "):
+            continue
+        rest = line[len("diff --git ") :]
+        parts = rest.split(" b/", 1)
+        if len(parts) == 2 and parts[0].startswith("a/"):
+            found.add(parts[0][2:])
+            found.add(parts[1])
+    return found
+
+
+def _files_patch(files: list[Any], watched: set[str]) -> str | None:
+    """Patches from a commit payload, or None when a watched file changed and its patch is missing."""
+    parts: list[str] = []
+    for item in files:
+        if not isinstance(item, dict):
+            return None
+        patch = item.get("patch")
+        if isinstance(patch, str):
+            parts.append(patch)
+            continue
+        name = item.get("filename")
+        status = item.get("status")
+        if name in watched and status not in (None, "unchanged"):
+            return None
+    return "\n".join(parts)
 
 
 def _api_first_parents(
@@ -1465,10 +1554,10 @@ def _api_first_parents(
     reviewed: str,
     head: str,
     fetch_json: Callable[[str], dict[str, Any] | None],
-) -> list[str] | None:
-    """First-parent commits strictly after ``reviewed`` through ``head``, oldest first."""
+) -> list[tuple[str, list[str], list[Any] | None]] | None:
+    """First-parent commits after ``reviewed``, oldest first: sha, parent shas, and commit files."""
     sha = head
-    chain: list[str] = []
+    chain: list[tuple[str, list[str], list[Any] | None]] = []
     seen: set[str] = set()
     while sha.lower() != reviewed.lower():
         if sha.lower() in seen or len(chain) >= _CARRY_CAP:
@@ -1483,11 +1572,17 @@ def _api_first_parents(
         parents = data.get("parents")
         if not isinstance(parents, list) or not parents or not isinstance(parents[0], dict):
             return None
-        parent = parents[0].get("sha")
-        if not _is_sha40(parent):
+        parent_shas: list[str] = []
+        for item in parents:
+            if not isinstance(item, dict) or not _is_sha40(item.get("sha")):
+                return None
+            parent_shas.append(item["sha"])
+        files = data.get("files")
+        if files is not None and not isinstance(files, list):
             return None
-        chain.append(head if sha.lower() == head.lower() else sha)
-        sha = parent
+        shown = head if sha.lower() == head.lower() else sha
+        chain.append((shown, parent_shas, files))
+        sha = parent_shas[0]
     chain.reverse()
     return chain or None
 
@@ -1503,26 +1598,39 @@ def api_carry_steps(
     """Same tuple as ``git_carry_steps``, from the GitHub API. None on any gap (fail closed).
 
     Walks first parents only, at most ``_CARRY_CAP`` commits. The diff is the compare API's
-    three-dot diff against ``main``, normalized the same way as ``git_carry_steps``. A file list
-    of 300 or more is treated as truncated.
+    three-dot diff against ``main``. A merge whose other parent is on main may use the normalized
+    diff, unless that merge re-touches a reviewed line. Any other commit has to match the full
+    diff. A file list of 300 or more is treated as truncated.
     """
     if re.fullmatch(r"[\w.-]+/[\w.-]+", repo) is None:
         return None
     if not _is_sha40(reviewed) or not _is_sha40(head) or reviewed == head:
         return None
     chain = _api_first_parents(repo, reviewed, head, fetch_json)
-    if not chain or chain[-1] != head:
+    if not chain or chain[-1][0] != head:
         return None
-    reviewed_diff = _api_pr_diff(repo, reviewed, fetch_json, fetch_text)
-    if reviewed_diff is None:
+    reviewed_raw = _api_raw_pr_diff(repo, reviewed, fetch_json, fetch_text)
+    if reviewed_raw is None:
         return None
+    reviewed_strict = _strict_diff(reviewed_raw)
+    watched = _diff_paths(reviewed_raw)
     steps: list[tuple[str, str]] = []
-    for sha in chain:
-        diff = _api_pr_diff(repo, sha, fetch_json, fetch_text)
-        if diff is None:
+    for sha, parents, files in chain:
+        raw = _api_raw_pr_diff(repo, sha, fetch_json, fetch_text)
+        if raw is None:
             return None
-        steps.append((sha, diff))
-    return reviewed_diff, tuple(steps)
+        if len(parents) >= 2:
+            if not _api_on_main(repo, parents[1], fetch_json):
+                return None
+            if files is None or len(files) >= 300:
+                return None
+            parent_diff = _files_patch(files, watched)
+            if parent_diff is None or _retouches(reviewed_raw, parent_diff):
+                return None
+        elif _strict_diff(raw) != reviewed_strict:
+            return None
+        steps.append((sha, _norm_diff(raw)))
+    return _norm_diff(reviewed_raw), tuple(steps)
 
 
 def _carry_matches(head: str, reviewed: str, carry: CarrySteps | None) -> str | None:
@@ -1597,8 +1705,9 @@ def merge_ready(
     ``risk`` is a fresh classification of the PR's files. A fork PR and a ``needs-vickey`` PR are never ready.
     Codex's clean review of this head is the independent review for a low-risk or risky PR (Vickey, 2026-12-08).
     A clean review of an older commit carries to this head when ``carry`` shows every first-parent commit
-    after it left the pull request's own added and removed lines (``_norm_diff`` of the diff against
-    the merge-base with main) unchanged.
+    after it left the pull request's own diff unchanged. A merge of main may ignore index lines, hunk
+    headers and context, unless that merge re-touches a reviewed line. Any other commit has to match
+    the full diff.
     The Real check of that commit then counts for this head. The note is appended to ``notes``, not to the
     blocking reasons. With no ``carry`` evidence, a review of another commit is still not ready.
     The verifier, any model, and Fable are for needs-vickey PRs only (Vickey, 2026-12-06), and the gate never

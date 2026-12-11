@@ -3279,12 +3279,9 @@ def test_codex_review_carries_when_only_main_was_merged(tmp_path: Path) -> None:
 
 def test_codex_review_does_not_carry_when_a_pr_file_changed(tmp_path: Path) -> None:
     repo, reviewed, head = _pr_side_repo(tmp_path, "file")
-    carry = gate.git_carry_steps(repo, reviewed, head)
-    assert carry is not None
-    reviewed_diff, steps = carry
-    assert len(steps) == 1 and steps[0][1] != reviewed_diff
+    assert gate.git_carry_steps(repo, reviewed, head) is None
     notes: list[str] = []
-    ok, why = _at(head, reviewed, carry, [_codex(sha=reviewed)], notes)
+    ok, why = _at(head, reviewed, None, [_codex(sha=reviewed)], notes)
     assert not ok
     assert any("another commit" in w for w in why)
     assert any("not the head" in w for w in why)
@@ -3306,15 +3303,12 @@ def test_codex_review_does_not_carry_when_findings_are_unresolved(tmp_path: Path
 
 
 def test_codex_review_does_not_carry_when_a_change_was_reverted(tmp_path: Path) -> None:
+    """The final tree matches the review, but a commit in between changed the PR and then undid it."""
     repo, reviewed, head = _pr_side_repo(tmp_path, "revert")
-    carry = gate.git_carry_steps(repo, reviewed, head)
-    assert carry is not None
-    reviewed_diff, steps = carry
-    assert len(steps) >= 2
-    assert steps[-1][1] == reviewed_diff
-    assert any(diff != reviewed_diff for _, diff in steps)
+    assert gate._norm_diff(_raw_three_dot(repo, reviewed)) == gate._norm_diff(_raw_three_dot(repo, head))
+    assert gate.git_carry_steps(repo, reviewed, head) is None
     notes: list[str] = []
-    ok, why = _at(head, reviewed, carry, [_codex(sha=reviewed)], notes)
+    ok, why = _at(head, reviewed, None, [_codex(sha=reviewed)], notes)
     assert not ok and any("another commit" in w for w in why) and notes == []
 
 
@@ -3324,7 +3318,9 @@ def test_api_carry_walks_the_first_parent_and_refuses_a_capped_file_list() -> No
 
     def fetch_json(endpoint: str) -> dict[str, Any] | None:
         if endpoint.endswith(f"/commits/{head}"):
-            return {"sha": head, "parents": [{"sha": reviewed}, {"sha": "e" * 40}]}
+            return {"sha": head, "parents": [{"sha": reviewed}, {"sha": "e" * 40}], "files": []}
+        if endpoint.endswith("...main"):
+            return {"status": "ahead", "files": []}
         if "/compare/main..." in endpoint:
             return {"files": [{"filename": "pr.txt"}]}
         return None
@@ -3353,6 +3349,41 @@ def test_api_carry_walks_the_first_parent_and_refuses_a_capped_file_list() -> No
         return {"files": []}
 
     assert gate.api_carry_steps("o/r", reviewed, head, fetch_json=via_other_parent, fetch_text=fetch_text) is None
+
+    moved = "diff --git a/f.py b/f.py\n@@ -10,3 +10,3 @@\n def admin_page():\n-    require_auth = True\n+    require_auth = False\n"
+    original = "diff --git a/f.py b/f.py\n@@ -1,3 +1,3 @@\n def public_page():\n-    require_auth = True\n+    require_auth = False\n"
+
+    def moved_text(endpoint: str, accept: str) -> str | None:
+        assert accept == "application/vnd.github.diff"
+        if endpoint.endswith(reviewed):
+            return original
+        if endpoint.endswith(head):
+            return moved
+        return None
+
+    def plain_commit(endpoint: str) -> dict[str, Any] | None:
+        if endpoint.endswith(f"/commits/{head}"):
+            return {"sha": head, "parents": [{"sha": reviewed}], "files": []}
+        if "/compare/main..." in endpoint:
+            return {"files": [{"filename": "f.py"}]}
+        return None
+
+    assert gate.api_carry_steps("o/r", reviewed, head, fetch_json=plain_commit, fetch_text=moved_text) is None
+
+    def retouching_merge(endpoint: str) -> dict[str, Any] | None:
+        if endpoint.endswith(f"/commits/{head}"):
+            return {
+                "sha": head,
+                "parents": [{"sha": reviewed}, {"sha": "e" * 40}],
+                "files": [{"filename": "f.py", "status": "modified", "patch": "@@ -1 +1 @@\n-    require_auth = True\n+    require_auth = False\n"}],
+            }
+        if endpoint.endswith("...main"):
+            return {"status": "ahead"}
+        if "/compare/main..." in endpoint:
+            return {"files": [{"filename": "f.py"}]}
+        return None
+
+    assert gate.api_carry_steps("o/r", reviewed, head, fetch_json=retouching_merge, fetch_text=moved_text) is None
 
 
 def test_cli_reports_a_carried_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -3499,10 +3530,56 @@ def test_codex_review_does_not_carry_when_the_prs_own_lines_change(tmp_path: Pat
     assert "@@ -255," in raw_head
     assert "+PR-EDIT claude\n" in raw_reviewed and "+PR-EDIT claude-2\n" in raw_head
     carry = gate.git_carry_steps(repo, reviewed, head)
-    assert carry is not None
-    assert any(diff != carry[0] for _, diff in carry[1])
+    assert carry is None or any(diff != carry[0] for _, diff in carry[1])
     notes: list[str] = []
     ok, why = _at(head, reviewed, carry, [_codex(sha=reviewed)], notes)
+    assert not ok and any("another commit" in w for w in why) and notes == []
+
+
+def _auth_file(public: str, admin: str) -> str:
+    return (
+        "def public_page():\n"
+        f"    require_auth = {public}\n"
+        "    return\n"
+        "\n"
+        "def admin_page():\n"
+        f"    require_auth = {admin}\n"
+        "    return\n"
+    )
+
+
+def test_codex_review_does_not_carry_when_the_same_edit_moves_inside_the_file(tmp_path: Path) -> None:
+    """Codex on #473: moving True -> False from public_page to admin_page is a new edit.
+
+    The added and removed lines match, so a fingerprint that drops hunk headers would carry.
+    The commit is not a merge of main, so the full diff has to match and carry refuses.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "t@example.com")
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "config", "commit.gpgsign", "false")
+    _git(repo, "config", "core.autocrlf", "false")
+    (repo / "auth.py").write_text(_auth_file("True", "True"), encoding="utf-8")
+    _git(repo, "add", "auth.py")
+    _git(repo, "commit", "-m", "base")
+    _git(repo, "checkout", "-b", "pr")
+    (repo / "auth.py").write_text(_auth_file("False", "True"), encoding="utf-8")
+    _git(repo, "add", "auth.py")
+    _git(repo, "commit", "-m", "public off")
+    reviewed = _git(repo, "rev-parse", "HEAD")
+    (repo / "auth.py").write_text(_auth_file("True", "False"), encoding="utf-8")
+    _git(repo, "add", "auth.py")
+    _git(repo, "commit", "-m", "admin off")
+    head = _git(repo, "rev-parse", "HEAD")
+    raw_reviewed = _raw_three_dot(repo, reviewed)
+    raw_head = _raw_three_dot(repo, head)
+    assert gate._norm_diff(raw_reviewed) == gate._norm_diff(raw_head)
+    assert "public_page" in raw_reviewed and "admin_page" in raw_head
+    assert gate.git_carry_steps(repo, reviewed, head) is None
+    notes: list[str] = []
+    ok, why = _at(head, reviewed, None, [_codex(sha=reviewed)], notes)
     assert not ok and any("another commit" in w for w in why) and notes == []
 
 
@@ -3511,12 +3588,15 @@ def _uni(path: str, hunk: str, *, index: str = "1111111..2222222", header: str =
     return f"diff --git a/{path} b/{path}\n{meta}--- a/{path}\n+++ b/{path}\n{hunk}"
 
 
-def _carry_decision(reviewed_diff: str, head_diff: str) -> tuple[bool, list[str], list[str]]:
+def _carry_decision(reviewed_diff: str, head_diff: str, *, merge: bool = False) -> tuple[bool, list[str], list[str]]:
     reviewed, head = "b" * 40, "c" * 40
+    parents = [{"sha": reviewed}, {"sha": "e" * 40}] if merge else [{"sha": reviewed}]
 
     def fetch_json(endpoint: str) -> dict[str, Any] | None:
         if endpoint.endswith(f"/commits/{head}"):
-            return {"sha": head, "parents": [{"sha": reviewed}]}
+            return {"sha": head, "parents": parents, "files": []}
+        if endpoint.endswith("...main"):
+            return {"status": "ahead", "files": []}
         if "/compare/main..." in endpoint:
             return {"files": [{"filename": "f"}]}
         return None
@@ -3530,7 +3610,6 @@ def _carry_decision(reviewed_diff: str, head_diff: str) -> tuple[bool, list[str]
         return None
 
     carry = gate.api_carry_steps("o/r", reviewed, head, fetch_json=fetch_json, fetch_text=fetch_text)
-    assert carry is not None
     notes: list[str] = []
     ok, why = _at(head, reviewed, carry, [_codex(sha=reviewed)], notes)
     return ok, why, notes
@@ -3597,7 +3676,7 @@ def _rename(target: str, similarity: str, index: str, hunk: str) -> str:
     ],
 )
 def test_carry_holds_for_the_same_added_and_removed_lines(reviewed: str, head: str) -> None:
-    ok, why, notes = _carry_decision(reviewed, head)
+    ok, why, notes = _carry_decision(reviewed, head, merge=True)
     assert ok and why == ["all gates passed"] and len(notes) == 1, (why, notes)
 
 

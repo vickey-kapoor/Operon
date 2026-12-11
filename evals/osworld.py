@@ -77,8 +77,7 @@ def operon_env(server_url: str, runs_root: str | None = None, model: str = "", d
     # KAN-276: set both either way, so a run never inherits the runner's own tools or structure setting.
     env["OPERON_TOOLS"] = "all" if hybrid else "off"
     env["OPERON_STRUCTURE"] = "on" if hybrid else "off"
-    if hybrid:
-        env["OPERON_ALLOWED_FILE_ROOTS"] = ",".join(HYBRID_FILE_ROOTS)
+    env["OPERON_ALLOWED_FILE_ROOTS"] = ",".join(HYBRID_FILE_ROOTS) if hybrid else ""
     return env
 
 
@@ -357,7 +356,8 @@ def job_minutes(n_tasks: int, task_timeout_s: float = 1500.0) -> int:
 # KAN-276: the file guard judges a file tool's path on the runner and, for a path the task does not name, waits for a
 # person, which auto mode never answers, so the first file call would end the task. The files are the task VM's, so a
 # hybrid run allows the home folders and /tmp as the VM spells them, and "~", which the guard reads a relative path
-# against (the runner's home). Every other path, such as /etc, still waits. The VM is thrown away after each task.
+# against (the runner's home, /home/runner, as deep as the VM's /home/user, so both sides judge a path the same).
+# Every other path, such as /etc, still waits. The VM is thrown away after each task.
 HYBRID_FILE_ROOTS = ("/home", "/tmp", "~")
 # KAN-276: the modules that send file and shell tools, and screen structure, to the task VM (KAN-273).
 HYBRID_MODULES = ("operon.environments.osworld_tools", "operon.environments.osworld_structure")

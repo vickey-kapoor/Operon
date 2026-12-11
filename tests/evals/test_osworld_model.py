@@ -156,9 +156,9 @@ def test_a_hybrid_run_still_stops_file_tools_outside_home_and_tmp(monkeypatch, t
     assert _guard_after(env, monkeypatch, "/etc/passwd", tmp_path) == "/etc/passwd"
 
 
-def test_a_vision_only_run_sets_no_file_roots(monkeypatch) -> None:
-    monkeypatch.delenv("OPERON_ALLOWED_FILE_ROOTS", raising=False)
-    assert "OPERON_ALLOWED_FILE_ROOTS" not in osworld.operon_env("http://vm:5000", "/runs")
+def test_a_vision_only_run_allows_no_extra_file_roots_even_if_the_runner_has_some(monkeypatch) -> None:
+    monkeypatch.setenv("OPERON_ALLOWED_FILE_ROOTS", "/")
+    assert osworld.operon_env("http://vm:5000", "/runs")["OPERON_ALLOWED_FILE_ROOTS"] == ""
 
 
 class _HybridFakeEnv:

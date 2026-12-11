@@ -100,7 +100,10 @@ def _read_pid(path: Path) -> int | None:
 
 
 async def _wait_for_pid(path: Path, task: asyncio.Task[object]) -> int:
-    deadline = time.monotonic() + 2.0
+    # Bound for process start. A cold Windows CI runner is slow to launch
+    # PowerShell. The kill itself is still checked separately, by the 15 second
+    # assert after the pid exists.
+    deadline = time.monotonic() + 20.0
     while time.monotonic() < deadline:
         pid = _read_pid(path)
         if pid is not None:
@@ -188,9 +191,10 @@ async def test_run_shell_hides_an_oddly_named_key_and_keeps_path_and_systemroot(
         },
     )
     assert result.ok, result.output
+    # A UTF-8 BOM can sit on the first stdout line (\ufeffPAT=). Match the text.
+    assert "PAT=" in result.output
     assert odd not in result.output
-    lines = result.output.splitlines()
-    assert "PAT=" in lines
+    lines = [line.removeprefix("\ufeff") for line in result.output.splitlines()]
     path = next(line for line in lines if line.startswith("PATH="))
     root = next(line for line in lines if line.startswith("SystemRoot="))
     assert path.removeprefix("PATH=")

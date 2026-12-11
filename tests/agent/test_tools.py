@@ -260,10 +260,13 @@ async def test_http_get_returns_status_and_body_and_does_not_follow_redirects(mo
 async def test_run_shell_does_not_inherit_secret_environment_variables(monkeypatch, home: Path) -> None:
     monkeypatch.setenv("GEMINI_API_KEY", "sk-should-not-leak")
     monkeypatch.setenv("OPERON_X_TOKEN", "tok-should-not-leak")
+    odd_pat = "odd-pat"
+    monkeypatch.setenv("GH_PAT", odd_pat)
     result = await ToolRunner(("run_shell",)).run("run_shell", {"command": "env"})
     assert result.ok
-    for leaked in ("GEMINI_API_KEY", "OPERON_X_TOKEN", "sk-should-not-leak", "tok-should-not-leak"):
-        assert leaked not in result.output
+    blocked = ("GEMINI_API_KEY", "OPERON_X_TOKEN", "GH_PAT", "sk-should-not-leak", "tok-should-not-leak", odd_pat)
+    leaked = [name for name in blocked if name in result.output]
+    assert leaked == []
     assert "PATH=" in result.output
 
 

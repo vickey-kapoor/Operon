@@ -186,6 +186,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - Scroll amounts are pixels but pyautogui takes wheel clicks, so pages jumped hundreds of notches -> convert with `wheel_clicks()` in `executor/scroll_units.py` (KAN-171, #346) [guarded: `test_scroll_goes_through_wheel_clicks`].
 - NAVIGATE and `start_url` accepted `file:` and other schemes -> every path that opens a URL checks `is_web_url()` first (KAN-191, #359) [guarded for `.goto()`: `test_goto_is_guarded_by_is_web_url`].
 - `run_shell` inherited API keys from the environment -> every process the model can start (shell, launched apps) gets `env=launch_env()` (KAN-181, #356) [guarded for `Popen`/`create_subprocess_*` in the executors and tool runner: `test_spawned_processes_use_launch_env`].
+- A denylist of secret-looking names let a key named GH_PAT through to shells and launched apps -> launch_env passes only a short allowlist of known-safe names, so an odd name is hidden (KAN-187) [guarded: tests/core/test_launch_env.py].
 - `http_get` could reach private addresses through DNS, redirects, the env proxy and IPv4-mapped IPv6 -> check every resolved IP, `trust_env=False`, `follow_redirects=False` (KAN-181, #356) [client flags guarded: `test_tool_http_client_is_locked_down`].
 - The API key was printed, and serve and CORS were open -> never print a key, bind to loopback, refuse `CORS_ORIGINS=*` (KAN-180, #352).
 - A key file was readable by other users, and the fix missed files that already existed -> create secret files owner-only and tighten existing ones on update (#336).

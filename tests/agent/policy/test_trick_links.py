@@ -171,6 +171,33 @@ async def test_http_get_trick_link_connects_to_the_chrome_host(monkeypatch: pyte
     assert "good.com" not in seen[0].headers["host"]
 
 
+async def test_http_get_keeps_the_trailing_dns_dot(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+    hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.headers["host"])
+        return httpx.Response(200, text="ok")
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        "operon.agent.tools.runner.httpx.AsyncClient",
+        lambda **kwargs: real(transport=httpx.MockTransport(handler), **kwargs),
+    )
+
+    async def resolve(host: str, port: int) -> list[str]:
+        seen.append(host)
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr("operon.agent.tools.runner._resolve", resolve)
+    result = await ToolRunner(("http_get",)).run("http_get", {"url": "http://service./"})
+    assert result.ok
+    assert seen == ["service."]
+    assert hosts == ["service."]
+    gate = TrustGate(enabled=True, allow_domains=("service",))
+    assert gate.evaluate(_nav("http://service./")).verdict is TrustVerdict.ALLOW
+
+
 async def test_http_get_encoded_null_needs_a_valid_url_and_opens_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     def no_client(**kwargs: object) -> None:
         raise AssertionError("a connection was opened")

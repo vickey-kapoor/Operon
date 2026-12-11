@@ -254,7 +254,7 @@ class ToolRunner:
             if web.scheme in ("http", "https") or url.lower().startswith(("http://", "https://")):
                 raise ToolError("needs a valid URL")
             raise ToolError("only fetches http and https URLs")
-        host = web.host
+        host = web.network_host or web.host
         href = web.href
         try:
             # Redirects are not followed: a redirect could leave the trust gate's domain

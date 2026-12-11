@@ -46,6 +46,9 @@ class WebURL:
     scheme: str
     host: str | None
     href: str | None
+    # Name passed to DNS and put in the request. A single trailing dot is kept here
+    # (an absolute DNS name) and dropped from ``host``, which the allowlist compares.
+    network_host: str | None = None
 
 
 def parse_web_url(url: str) -> WebURL:
@@ -497,12 +500,12 @@ class _Parser:
         self.index = start
         self.scheme = scheme
         self.state = "slashes"
-        self.buffer = ""
+        self._chars: list[str] = []
         self.at_sign_seen = False
         self.password_token_seen = False
         self.inside_brackets = False
-        self.username = ""
-        self.password = ""
+        self._user: list[str] = []
+        self._pass: list[str] = []
         self.host = ""
         self.kind = ""
         self.port: int | None = None
@@ -529,7 +532,19 @@ class _Parser:
         site = _clear_site(self.host, self.kind)
         if site is None:
             return WebURL(self.scheme, None, None)
-        return WebURL(self.scheme, site, self._href(site))
+        # One trailing dot is the DNS root. The allowlist sees the name without it;
+        # the request keeps it so a search domain cannot answer for the short name.
+        dotted = self.kind == "domain" and self.host.endswith(".") and not self.host.endswith("..")
+        network = self.host if dotted else site
+        return WebURL(self.scheme, site, self._href(network), network)
+
+    def _text(self) -> str:
+        return "".join(self._chars)
+
+    def _clear(self) -> str:
+        text = self._text()
+        self._chars.clear()
+        return text
 
     def _step(self) -> bool:
         char = self._char()
@@ -575,38 +590,37 @@ class _Parser:
     def _authority(self, char: str) -> bool:
         if char == "@":
             if self.at_sign_seen:
-                self.buffer = "%40" + self.buffer
+                self._chars[:0] = list("%40")
             self.at_sign_seen = True
-            for code in self.buffer:
+            for code in self._clear():
                 if code == ":" and not self.password_token_seen:
                     self.password_token_seen = True
                     continue
                 encoded = _percent_encode(code, _USERINFO_EXTRA)
                 if self.password_token_seen:
-                    self.password += encoded
+                    self._pass.append(encoded)
                 else:
-                    self.username += encoded
-            self.buffer = ""
+                    self._user.append(encoded)
             return False
         if char in {"", "/", "?", "#", "\\"}:
-            if self.at_sign_seen and self.buffer == "":
+            if self.at_sign_seen and not self._chars:
                 self.failed = True
                 return True
-            self.index -= len(self.buffer) + 1
-            self.buffer = ""
+            self.index -= len(self._chars) + 1
+            self._chars.clear()
             self.state = "host"
             return False
-        self.buffer += char
+        self._chars.append(char)
         return False
 
     def _host(self, char: str) -> bool:
         if char == ":" and not self.inside_brackets:
-            if self.buffer == "":
+            if not self._chars:
                 self.failed = True
                 return True
             return self._finish_host("port")
         if char in {"", "/", "?", "#", "\\"}:
-            if self.buffer == "":
+            if not self._chars:
                 self.failed = True
                 return True
             self.index -= 1
@@ -615,12 +629,11 @@ class _Parser:
             self.inside_brackets = True
         elif char == "]":
             self.inside_brackets = False
-        self.buffer += char
+        self._chars.append(char)
         return False
 
     def _finish_host(self, next_state: str) -> bool:
-        parsed = _parse_host(self.buffer)
-        self.buffer = ""
+        parsed = _parse_host(self._clear())
         if parsed is None:
             self.failed = True
             return True
@@ -630,22 +643,22 @@ class _Parser:
 
     def _port(self, char: str) -> bool:
         if char.isascii() and char.isdigit():
-            self.buffer += char
+            self._chars.append(char)
             # Collapse a run of zeros so a multi-thousand-digit port cannot grow without bound.
-            if len(self.buffer) > 32:
-                self.buffer = self.buffer.lstrip("0") or "0"
-                if len(self.buffer) > 5:
+            if len(self._chars) > 32:
+                text = "".join(self._chars).lstrip("0") or "0"
+                self._chars = list(text)
+                if len(self._chars) > 5:
                     self.failed = True
                     return True
             return False
         if char in {"", "/", "?", "#", "\\"}:
-            if self.buffer != "":
-                port = _port_number(self.buffer)
+            if self._chars:
+                port = _port_number(self._clear())
                 if port is None:
                     self.failed = True
                     return True
                 self.port = None if port == _DEFAULT_PORT[self.scheme] else port
-                self.buffer = ""
             self.state = "path_start"
             self.index -= 1
             return False
@@ -654,17 +667,17 @@ class _Parser:
 
     def _path(self, char: str) -> bool:
         if char in {"", "/", "\\", "?", "#"}:
-            if _is_double_dot(self.buffer):
+            segment = self._clear()
+            if _is_double_dot(segment):
                 if self.path:
                     self.path.pop()
                 if char not in {"/", "\\"}:
                     self.path.append("")
-            elif _is_single_dot(self.buffer):
+            elif _is_single_dot(segment):
                 if char not in {"/", "\\"}:
                     self.path.append("")
             else:
-                self.path.append(self.buffer)
-            self.buffer = ""
+                self.path.append(segment)
             if char == "?":
                 self.state = "query"
                 return False
@@ -672,34 +685,34 @@ class _Parser:
                 self.state = "fragment"
                 return False
             return char == ""
-        self.buffer += _percent_encode(char, _PATH_EXTRA)
+        self._chars.append(_percent_encode(char, _PATH_EXTRA))
         return False
 
     def _query(self, char: str) -> bool:
         if char in {"", "#"}:
-            self.query = _percent_encode(self.buffer, _SPECIAL_QUERY_EXTRA)
-            self.buffer = ""
+            self.query = _percent_encode(self._clear(), _SPECIAL_QUERY_EXTRA)
             if char == "#":
                 self.state = "fragment"
                 return False
             return True
-        self.buffer += char
+        self._chars.append(char)
         return False
 
     def _fragment(self, char: str) -> bool:
         if char == "":
-            self.fragment = _percent_encode(self.buffer, _FRAGMENT_EXTRA)
-            self.buffer = ""
+            self.fragment = _percent_encode(self._clear(), _FRAGMENT_EXTRA)
             return True
-        self.buffer += char
+        self._chars.append(char)
         return False
 
     def _href(self, site: str) -> str:
         output = self.scheme + "://"
-        if self.username or self.password:
-            output += self.username
-            if self.password:
-                output += ":" + self.password
+        username = "".join(self._user)
+        password = "".join(self._pass)
+        if username or password:
+            output += username
+            if password:
+                output += ":" + password
             output += "@"
         output += "[" + site + "]" if self.kind == "ipv6" else site
         if self.port is not None:

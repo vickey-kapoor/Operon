@@ -67,6 +67,18 @@ def site_of(url: str) -> str | None:
     return parse_web_url(url).host
 
 
+def unicode_site(name: str) -> str | None:
+    """The Unicode spelling of an ASCII site, when it differs, so a task can name the host that way."""
+    try:
+        text = idna.decode(name)
+    except (idna.IDNAError, UnicodeError):
+        return None
+    folded = text.lower()
+    if folded == name:
+        return None
+    return folded
+
+
 def canonical_site(name: str) -> str | None:
     """The clear site of a bare allowlist entry or host, or None.
 
@@ -177,13 +189,19 @@ def _parse_ipv4_number(part: str) -> int | None:
     if digits == "":
         return 0
     alphabet = {16: "0123456789abcdef", 8: "01234567", 10: "0123456789"}[radix]
+    # 2**32 - 1 is the largest value an IPv4 address can hold. Past that, keep scanning
+    # digits (so a letter still means "not a number") without building a giant integer.
     value = 0
+    overflow = False
     for char in digits.lower():
         pos = alphabet.find(char)
         if pos < 0:
             return None
-        value = value * radix + pos
-    return value
+        if not overflow:
+            value = value * radix + pos
+            if value > 0xFFFFFFFF:
+                overflow = True
+    return 0xFFFFFFFF + 1 if overflow else value
 
 
 def _ipv4_to_int(text: str) -> int | None:
@@ -350,6 +368,13 @@ def _parse_host(text: str) -> tuple[str, str] | None:
 # UTS #46 label separators besides ".". Mapped before a per-label fallback so a
 # symbol and a deviation character (ß) are not punycoded as one IDNA2003 label.
 _LABEL_SEPARATORS = str.maketrans({"\u3002": ".", "\uff0e": ".", "\uff61": "."})
+# WHATWG domain to ASCII sets CheckHyphens false. These are the errors that check raises.
+_BROWSER_HYPHEN = frozenset({"hyphen_3_4", "hyphen_start_end"})
+
+
+def _browser_label_fallback(exc: BaseException) -> bool:
+    """True when Chrome would still punycode a label this library rejects."""
+    return isinstance(exc, idna.InvalidCodepoint) or getattr(exc, "code", None) in _BROWSER_HYPHEN
 
 
 def _domain_to_ascii(domain: str) -> str | None:
@@ -361,7 +386,9 @@ def _domain_to_ascii(domain: str) -> str | None:
     """
     try:
         encoded = idna.encode(domain, uts46=True, std3_rules=False)
-    except idna.InvalidCodepoint:
+    except idna.IDNAError as exc:
+        if not _browser_label_fallback(exc):
+            return None
         labels = []
         for label in domain.translate(_LABEL_SEPARATORS).split("."):
             encoded_label = _encode_label(label)
@@ -369,7 +396,7 @@ def _domain_to_ascii(domain: str) -> str | None:
                 return None
             labels.append(encoded_label)
         encoded = ".".join(labels).encode("ascii")
-    except (idna.IDNAError, UnicodeError):
+    except UnicodeError:
         return None
     try:
         ascii_domain = encoded.decode("ascii")
@@ -386,15 +413,16 @@ def _encode_label(label: str) -> str | None:
         return ""
     try:
         return idna.encode(label, uts46=True, std3_rules=False).decode("ascii")
-    except idna.InvalidCodepoint:
+    except idna.IDNAError as exc:
+        if not _browser_label_fallback(exc):
+            return None
         mapped = _map_keeping_symbols(label)
         if mapped is None:
             return None
         if mapped.isascii():
-            try:
-                return idna.encode(mapped, uts46=True, std3_rules=False).decode("ascii")
-            except (idna.IDNAError, UnicodeError):
+            if _forbidden(mapped):
                 return None
+            return mapped.lower()
         try:
             puny = mapped.encode("punycode").decode("ascii")
         except UnicodeError:
@@ -402,7 +430,7 @@ def _encode_label(label: str) -> str | None:
         if puny == "" or not puny.isascii():
             return None
         return "xn--" + puny
-    except (idna.IDNAError, UnicodeError):
+    except UnicodeError:
         return None
 
 

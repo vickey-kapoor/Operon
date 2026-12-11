@@ -117,6 +117,34 @@ def test_a_port_past_65535_is_not_a_web_url() -> None:
     assert is_web_url("http://example.com:" + "9" * 5000 + "/") is False
 
 
+def test_a_huge_numeric_host_is_refused_quickly() -> None:
+    import time
+
+    started = time.monotonic()
+    assert is_web_url("http://" + "9" * 200_000 + "/") is False
+    assert time.monotonic() - started < 2.0
+
+
+def test_a_hyphen_in_a_unicode_label_is_the_host_chrome_uses() -> None:
+    url = "https://ab--\u00e9.example/"
+    assert is_web_url(url) is True
+    result = TrustGate(enabled=True, allow_domains=("xn--ab---epa.example",)).evaluate(_nav(url))
+    assert result.verdict is TrustVerdict.ALLOW
+
+
+def test_an_international_host_the_task_names_is_on_task() -> None:
+    gate = TrustGate(enabled=True)
+    action = SimpleNamespace(
+        text="http_get: https://b\u00fccher.example/",
+        url="https://b\u00fccher.example/",
+        target_context=None,
+        tool="http_get",
+        action_type=SimpleNamespace(value="tool"),
+    )
+    result = gate.evaluate(action, intent="Read https://b\u00fccher.example/")
+    assert result.verdict is TrustVerdict.ALLOW
+
+
 async def test_http_get_trick_link_connects_to_the_chrome_host(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[httpx.Request] = []
 

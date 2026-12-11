@@ -61,7 +61,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from operon.core.settings import get_settings
-from operon.core.urls import canonical_site, parse_web_url, site_of
+from operon.core.urls import canonical_site, parse_web_url, site_of, unicode_site
 from operon.core.vault import action_uses_secret
 
 
@@ -120,6 +120,14 @@ def _mentioned(needle: str, text: str) -> bool:
     return re.search(r"(?<![\w.-])" + re.escape(needle) + r"(?![\w-]|\.\w)", text) is not None
 
 
+def _mentioned_site(name: str, text: str) -> bool:
+    """``name`` or its Unicode spelling appears in ``text`` on the same boundaries."""
+    if _mentioned(name, text):
+        return True
+    spelling = unicode_site(name)
+    return spelling is not None and _mentioned(spelling, text)
+
+
 def host_is_on_task(host: str, intent: str, current_url: str | None = None, allow_domains: tuple[str, ...] = ()) -> bool:
     """True when ``host`` is one the task plausibly means: any suffix of it with at least two
     labels (``api.weather.gov``, ``weather.gov``) appears in ``intent`` on non-``[\\w.-]``
@@ -145,11 +153,11 @@ def host_is_on_task(host: str, intent: str, current_url: str | None = None, allo
     except ValueError:
         pass
     else:
-        return _mentioned(host, lowered) or host == page
+        return _mentioned_site(host, lowered) or host == page
     labels = host.split(".")
     for start in range(len(labels) - 1):
         suffix = ".".join(labels[start:])
-        if not _is_shared_suffix(suffix) and _mentioned(suffix, lowered):
+        if not _is_shared_suffix(suffix) and _mentioned_site(suffix, lowered):
             return True
     if not page:
         return False

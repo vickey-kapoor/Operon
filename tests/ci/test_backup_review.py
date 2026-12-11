@@ -16,7 +16,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-PY = "/agent/repos/Operon/.venv/bin/python"
+PY = sys.executable
 WF = ROOT / ".github" / "workflows" / "backup-review.yml"
 
 
@@ -235,6 +235,18 @@ def test_an_empty_verdict_list_does_not_create_the_artifact(tmp_path: Path, monk
     br._write_verdicts([{"commit_sha": HEAD, "has_unresolved_findings": False, "pr": 1}])
     written = json.loads(out.read_text(encoding="utf-8"))
     assert written["verdicts"][0]["commit_sha"] == HEAD
+
+
+def test_concatenated_comment_pages_are_one_list() -> None:
+    text = '[{"id": 1}]' + '[{"id": 2}, {"id": 3}]'
+    assert br._json_arrays(text) == [{"id": 1}, {"id": 2}, {"id": 3}]
+
+
+def test_a_base_ref_with_dotdot_or_odd_characters_is_refused() -> None:
+    assert br._base_ref("main") == "main"
+    assert br._base_ref("feature/name") == "feature/name"
+    assert br._base_ref("a..b") is None
+    assert br._base_ref("has space") is None
 
 
 def test_fetch_backup_runs_reads_the_matching_artifact() -> None:

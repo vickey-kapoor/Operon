@@ -26,6 +26,7 @@ _BACKUP_BOT = "github-actions[bot]"
 _CODEX_MARKER = "codex-review-state"
 _REPO_RE = re.compile(r"[\w.-]+/[\w.-]+")
 _SHA_RE = re.compile(r"[0-9a-fA-F]{40}")
+_BASE_REF_RE = re.compile(r"[A-Za-z0-9._/-]+")
 _DYNAMIC = re.compile(r"(?<![\w.])(eval|exec)\s*\(")
 # Needles are built at runtime so this file's own diff does not contain them.
 _TARGET = "pull_request" + "_target"
@@ -287,6 +288,36 @@ def _stdout_json(proc: subprocess.CompletedProcess[bytes] | None) -> Any:
         return None
 
 
+def _json_arrays(text: str) -> list[Any] | None:
+    """One JSON array, or several concatenated arrays, as one list. None when the text is not arrays."""
+    decoder = json.JSONDecoder()
+    items: list[Any] = []
+    idx = 0
+    length = len(text)
+    found = False
+    while idx < length:
+        while idx < length and text[idx].isspace():
+            idx += 1
+        if idx >= length:
+            break
+        try:
+            obj, idx = decoder.raw_decode(text, idx)
+        except ValueError:
+            return None
+        if not isinstance(obj, list):
+            return None
+        items.extend(obj)
+        found = True
+    return items if found else None
+
+
+def _base_ref(value: object) -> str | None:
+    """A compare-API base ref. ``..`` and anything outside the safe character set is refused."""
+    if not isinstance(value, str) or ".." in value or _BASE_REF_RE.fullmatch(value) is None:
+        return None
+    return value
+
+
 def _head_full_name(item: dict[str, Any]) -> str:
     repo = item.get("headRepository")
     if isinstance(repo, dict):
@@ -330,7 +361,7 @@ def _collect(repo: str, now: datetime) -> tuple[list[dict[str, Any]], list[int]]
                 "--limit",
                 "20",
                 "--json",
-                "number,headRefOid,isDraft,headRepositoryOwner,headRepository",
+                "number,headRefOid,isDraft,headRepositoryOwner,headRepository,baseRefName",
             ]
         )
     )
@@ -346,9 +377,11 @@ def _collect(repo: str, now: datetime) -> tuple[list[dict[str, Any]], list[int]]
             continue
         number = _digits(item.get("number"))
         sha = _sha40(item.get("headRefOid"))
-        if number is None or sha is None:
+        base = _base_ref(item.get("baseRefName"))
+        if number is None or sha is None or base is None:
             continue
-        comments = _stdout_json(_run_gh(["gh", "api", "--paginate", f"repos/{repo}/issues/{number}/comments"]))
+        comments_text = _stdout_text(_run_gh(["gh", "api", "--paginate", f"repos/{repo}/issues/{number}/comments"]))
+        comments = _json_arrays(comments_text) if comments_text is not None else None
         if not isinstance(comments, list):
             continue
         runs_payload = _stdout_json(_run_gh(["gh", "api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100"]))
@@ -357,9 +390,21 @@ def _collect(repo: str, now: datetime) -> tuple[list[dict[str, Any]], list[int]]
         first = _earliest_created(runs_payload)
         if should_review(now, first, sha, comments):
             diff = _stdout_text(
-                _run_gh(["gh", "api", "-H", "Accept:application/vnd.github.diff", f"repos/{repo}/pulls/{number}"])
+                _run_gh(
+                    [
+                        "gh",
+                        "api",
+                        "-H",
+                        "Accept: application/vnd.github.diff",
+                        f"repos/{repo}/compare/{base}...{sha}",
+                    ]
+                )
             )
             if diff is None:
+                continue
+            fresh = _stdout_json(_run_gh(["gh", "pr", "view", number, "--repo", repo, "--json", "headRefOid"]))
+            fresh_sha = _sha40(fresh.get("headRefOid")) if isinstance(fresh, dict) else None
+            if fresh_sha is None or fresh_sha.lower() != sha.lower():
                 continue
             findings = review_diff(diff)
             verdicts.append(

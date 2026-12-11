@@ -391,6 +391,15 @@ def test_codex_findings_are_not_cleared_by_a_clean_backup() -> None:
     assert any("unresolved" in w for w in why), why
 
 
+def test_codex_findings_in_the_other_hex_case_are_not_cleared_by_a_clean_backup() -> None:
+    ok, why = _ready(
+        comments=[_codex(sha=HEAD.upper(), unresolved=True), _backup_comment()],
+        backup_runs=[_backup_run()],
+    )
+    assert not ok
+    assert any("unresolved findings" in w for w in why), why
+
+
 def test_a_backup_run_from_a_pull_request_event_is_rejected() -> None:
     ok, _why = _ready(comments=[_backup_comment()], backup_runs=[_backup_run(event="pull_request")])
     assert not ok

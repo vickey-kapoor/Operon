@@ -1818,11 +1818,11 @@ def merge_ready(
     verdict, backup_problem = backup_verdict(comments, head, backup_runs)
     codex_clean = (
         isinstance(state, dict)
-        and state.get("commit_sha") == head
+        and _sha_is(state.get("commit_sha"), head)
         and state.get("status") == "completed"
         and state.get("has_unresolved_findings") is False
     )
-    codex_holds = isinstance(state, dict) and state.get("commit_sha") == head and not codex_clean
+    codex_holds = isinstance(state, dict) and _sha_is(state.get("commit_sha"), head) and not codex_clean
     backup_clean = verdict is not None and verdict.get("has_unresolved_findings") is False
     if codex_clean:
         # A completed clean Codex review of this head stands. The backup review changes nothing.
@@ -1837,7 +1837,7 @@ def merge_ready(
         if state is None:
             why.append("no Codex review summary")
         elif carried is None:
-            if state.get("commit_sha") != head:
+            if not _sha_is(state.get("commit_sha"), head):
                 why.append("Codex review is for another commit")
             if state.get("status") != "completed":
                 why.append(f"Codex review status is {state.get('status')!r}")

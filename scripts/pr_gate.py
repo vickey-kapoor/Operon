@@ -1305,24 +1305,53 @@ def _diff_lines(text: str) -> list[str]:
     return lines
 
 
+def _hunk_anchor(line: str) -> str | None:
+    """The function-context text of a hunk header, without the numeric ``@@ -a,b +c,d @@`` ranges.
+
+    None when ``line`` is not a hunk header. An empty string means the header names no function.
+    """
+    if not line.startswith("@@"):
+        return None
+    end = line.find("@@", 2)
+    if end < 0:
+        return None
+    return line[end + 2 :]
+
+
 def _fingerprint_section(lines: list[str]) -> list[str]:
-    """One file: its path and ordered added and removed lines.
+    """One file: its path, the line the edit sits under, and the ordered added and removed lines.
 
     A binary section is kept whole, so its ``index`` line still says which blobs differ.
-    Everything else drops index lines, similarity scores, hunk headers and context.
+    Index lines, similarity scores, and hunk line numbers are dropped. Context lines are dropped
+    except the one immediately before a run of added or removed lines, and the function name on
+    the hunk header is kept. A merge that only shifts line numbers still matches. A merge that
+    moves the edit under a different function does not.
     """
     if any(line.startswith(("Binary files ", "GIT binary patch")) for line in lines):
         return list(lines)
     out: list[str] = []
     in_hunk = False
+    before: str | None = None
     for line in lines:
         if not in_hunk and line.startswith(("index ", "similarity index ", "dissimilarity index ")):
             continue
-        if line.startswith("@@"):
+        anchor = _hunk_anchor(line)
+        if anchor is not None:
             in_hunk = True
+            before = None
+            if anchor:
+                out.append(anchor)
             continue
         if in_hunk and (line.startswith(" ") or line == ""):
+            before = line
             continue
+        if in_hunk and line[:1] in "+-":
+            if before is not None:
+                out.append(before)
+                before = None
+            out.append(line)
+            continue
+        before = None
         out.append(line)
     return out
 
@@ -1350,11 +1379,11 @@ def _carry_fingerprint(lines: list[str]) -> str:
 def _norm_diff(text: str) -> str:
     """The PR's own changes, so a line-number shift does not look like a new edit.
 
-    Each file contributes its path (the ``diff --git`` line, rename or copy from/to, and the
-    ``---``/``+++`` headers) and its added and removed lines in order. Index lines, similarity
-    scores, hunk headers and context are ignored. File mode, a missing-newline marker and the
-    bytes of each added or removed line still count. A binary file is kept whole, including
-    its index line, because that line is the only identity of a ``Binary files differ`` diff.
+    Each file contributes its path, the function or line the edit sits under, and its added and
+    removed lines in order. Index lines, similarity scores, and the numeric hunk ranges are
+    ignored. Other context lines are ignored, so a merge of main that only shifts line numbers
+    still matches. File mode, a missing-newline marker and the bytes of each added or removed
+    line still count. A binary file is kept whole, including its index line.
     """
     return _carry_fingerprint(_diff_lines(text))
 

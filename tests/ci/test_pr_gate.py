@@ -3627,7 +3627,7 @@ def test_codex_review_does_not_carry_when_the_same_edit_moves_inside_the_file(tm
     head = _git(repo, "rev-parse", "HEAD")
     raw_reviewed = _raw_three_dot(repo, reviewed)
     raw_head = _raw_three_dot(repo, head)
-    assert gate._norm_diff(raw_reviewed) == gate._norm_diff(raw_head)
+    assert gate._norm_diff(raw_reviewed) != gate._norm_diff(raw_head)
     assert "public_page" in raw_reviewed and "admin_page" in raw_head
     assert gate.git_carry_steps(repo, reviewed, head) is None
     notes: list[str] = []
@@ -3718,6 +3718,100 @@ def test_a_quoted_path_retouch_does_not_carry() -> None:
     assert gate.api_carry_steps("o/r", reviewed, head, fetch_json=fetch_json, fetch_text=fetch_text) is None
 
 
+def test_a_merge_that_moves_the_edit_under_another_function_does_not_carry(tmp_path: Path) -> None:
+    """Codex on #473: main swaps two identical functions and the resolution leaves False on the first body.
+
+    The added and removed lines are still True to False. The line above the edit changes from
+    public_page to admin_page, so the old review must not carry.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "t@example.com")
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "config", "commit.gpgsign", "false")
+    _git(repo, "config", "core.autocrlf", "false")
+    original = (
+        "def public_page():\n"
+        "    require_auth = True\n"
+        "    return\n"
+        "\n"
+        "def admin_page():\n"
+        "    require_auth = True\n"
+        "    return\n"
+    )
+    (repo / "auth.py").write_text(original, encoding="utf-8")
+    _git(repo, "add", "auth.py")
+    _git(repo, "commit", "-m", "base")
+    _git(repo, "checkout", "-b", "pr")
+    (repo / "auth.py").write_text(
+        original.replace("def public_page():\n    require_auth = True\n", "def public_page():\n    require_auth = False\n", 1),
+        encoding="utf-8",
+    )
+    _git(repo, "add", "auth.py")
+    _git(repo, "commit", "-m", "public off")
+    reviewed = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "main")
+    (repo / "auth.py").write_text(
+        "def admin_page():\n"
+        "    require_auth = True\n"
+        "    return\n"
+        "\n"
+        "def public_page():\n"
+        "    require_auth = True\n"
+        "    return\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", "auth.py")
+    _git(repo, "commit", "-m", "swap")
+    _git(repo, "checkout", "pr")
+    merge = subprocess.run(["git", "-C", str(repo), "merge", "--no-ff", "main", "-m", "merge main"], check=False)
+    assert merge.returncode != 0
+    (repo / "auth.py").write_text(
+        "def admin_page():\n"
+        "    require_auth = False\n"
+        "    return\n"
+        "\n"
+        "def public_page():\n"
+        "    require_auth = True\n"
+        "    return\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", "auth.py")
+    _git(repo, "commit", "--no-edit")
+    head = _git(repo, "rev-parse", "HEAD")
+    raw_reviewed = _raw_three_dot(repo, reviewed)
+    raw_head = _raw_three_dot(repo, head)
+    assert "def public_page():" in raw_reviewed and "def admin_page():" in raw_head
+    assert "-    require_auth = True\n+    require_auth = False\n" in raw_reviewed
+    assert "-    require_auth = True\n+    require_auth = False\n" in raw_head
+    carry = gate.git_carry_steps(repo, reviewed, head)
+    notes: list[str] = []
+    ok, why = _at(head, reviewed, carry, [_codex(sha=reviewed)], notes)
+    assert not ok and any("another commit" in w for w in why) and notes == []
+    reviewed_sha, head_sha = "b" * 40, "c" * 40
+
+    def fetch_json(endpoint: str) -> dict[str, Any] | None:
+        if endpoint.endswith(f"/commits/{head_sha}"):
+            return {"sha": head_sha, "parents": [{"sha": reviewed_sha}, {"sha": "e" * 40}], "files": []}
+        if endpoint.endswith("...main"):
+            return {"status": "ahead"}
+        if "/compare/main..." in endpoint:
+            return {"files": [{"filename": "auth.py"}]}
+        return None
+
+    def fetch_text(endpoint: str, accept: str) -> str | None:
+        assert accept == "application/vnd.github.diff"
+        if endpoint.endswith(reviewed_sha):
+            return raw_reviewed
+        return raw_head
+
+    api = gate.api_carry_steps("o/r", reviewed_sha, head_sha, fetch_json=fetch_json, fetch_text=fetch_text)
+    api_notes: list[str] = []
+    api_ok, api_why = _at(head_sha, reviewed_sha, api, [_codex(sha=reviewed_sha)], api_notes)
+    assert not api_ok and any("another commit" in w for w in api_why) and api_notes == []
+
+
 def test_an_empty_commit_after_a_shifted_hunk_still_carries(tmp_path: Path) -> None:
     """Codex on #473: an empty commit after a merge of main changes no file, so the carry holds."""
     repo, reviewed, head = _shifted_hunk_repo(tmp_path, alter=False)
@@ -3766,7 +3860,6 @@ def test_a_spaced_path_retouch_does_not_carry(tmp_path: Path) -> None:
     head = _git(repo, "rev-parse", "HEAD")
     raw = _raw_three_dot(repo, reviewed)
     assert "a/auth check.py b/auth check.py" in raw.splitlines()[0]
-    assert gate._norm_diff(raw) == gate._norm_diff(_raw_three_dot(repo, head))
     assert gate.git_carry_steps(repo, reviewed, head) is None
     broken = "diff --git a/not a path\n@@ -1 +1 @@\n-old\n+new\n"
     assert gate._hunk_changes(broken) is None
@@ -3958,8 +4051,8 @@ def _rename(target: str, similarity: str, index: str, hunk: str) -> str:
     ("reviewed", "head"),
     [
         pytest.param(
-            _uni("f", "@@ -10,5 +10,5 @@\n ctx\n-old\n+new\n ctx\n"),
-            _uni("f", "@@ -40,5 +48,5 @@\n other\n-old\n+new\n other\n", index="aaaaaaa..bbbbbbb"),
+            _uni("f", "@@ -10,6 +10,6 @@\n far\n ctx\n-old\n+new\n ctx\n"),
+            _uni("f", "@@ -40,6 +48,6 @@\n other\n ctx\n-old\n+new\n ctx\n", index="aaaaaaa..bbbbbbb"),
             id="index-hunk-and-context",
         ),
         pytest.param(
@@ -3973,8 +4066,8 @@ def _rename(target: str, similarity: str, index: str, hunk: str) -> str:
             id="crlf-diff-encoding",
         ),
         pytest.param(
-            _rename("new.py", "90%", "111..222", "@@ -1,3 +1,3 @@\n ctx\n-old\n+new\n ctx\n"),
-            _rename("new.py", "70%", "333..444", "@@ -20,3 +30,3 @@\n other\n-old\n+new\n other\n"),
+            _rename("new.py", "90%", "111..222", "@@ -1,4 +1,4 @@\n far\n ctx\n-old\n+new\n ctx\n"),
+            _rename("new.py", "70%", "333..444", "@@ -20,4 +30,4 @@\n other\n ctx\n-old\n+new\n ctx\n"),
             id="rename-similarity-and-context",
         ),
         pytest.param(
@@ -3994,9 +4087,9 @@ def _rename(target: str, similarity: str, index: str, hunk: str) -> str:
         ),
         pytest.param(
             "diff --git a/bin.dat b/bin.dat\nindex 1111111..2222222 100644\nBinary files a/bin.dat and b/bin.dat differ\n"
-            + _uni("f", "@@ -1,3 +1,3 @@\n ctx\n-old\n+new\n ctx\n"),
+            + _uni("f", "@@ -1,4 +1,4 @@\n far\n ctx\n-old\n+new\n ctx\n"),
             "diff --git a/bin.dat b/bin.dat\nindex 1111111..2222222 100644\nBinary files a/bin.dat and b/bin.dat differ\n"
-            + _uni("f", "@@ -9,3 +12,3 @@\n other\n-old\n+new\n other\n", index="999..888"),
+            + _uni("f", "@@ -9,4 +12,4 @@\n other\n ctx\n-old\n+new\n ctx\n", index="999..888"),
             id="unchanged-binary-beside-a-shifted-hunk",
         ),
     ],

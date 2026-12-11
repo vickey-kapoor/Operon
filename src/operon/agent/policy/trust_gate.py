@@ -59,9 +59,9 @@ import ipaddress
 import re
 from dataclasses import dataclass
 from enum import Enum
-from urllib.parse import urlparse
 
 from operon.core.settings import get_settings
+from operon.core.urls import canonical_site, parse_web_url, site_of, unicode_site
 from operon.core.vault import action_uses_secret
 
 
@@ -120,6 +120,14 @@ def _mentioned(needle: str, text: str) -> bool:
     return re.search(r"(?<![\w.-])" + re.escape(needle) + r"(?![\w-]|\.\w)", text) is not None
 
 
+def _mentioned_site(name: str, text: str) -> bool:
+    """``name`` or its Unicode spelling appears in ``text`` on the same boundaries."""
+    if _mentioned(name, text):
+        return True
+    spelling = unicode_site(name)
+    return spelling is not None and _mentioned(spelling, text)
+
+
 def host_is_on_task(host: str, intent: str, current_url: str | None = None, allow_domains: tuple[str, ...] = ()) -> bool:
     """True when ``host`` is one the task plausibly means: any suffix of it with at least two
     labels (``api.weather.gov``, ``weather.gov``) appears in ``intent`` on non-``[\\w.-]``
@@ -130,24 +138,26 @@ def host_is_on_task(host: str, intent: str, current_url: str | None = None, allo
     or the allowlist): never by suffix or parent. A suffix that is a shared or public suffix
     (``github.io``, ``co.uk``) never counts, in the intent or as a page-host parent. The shared
     list is short, not the full Public Suffix List, so this errs toward asking."""
-    host = host.lower().strip(".").strip("[]")
+    canon = canonical_site(host)
+    host = canon if canon is not None else host.lower().strip(".").strip("[]")
     if not host:
         return False
     for domain in allow_domains:
-        if host == domain or host.endswith("." + domain):
+        allowed = canonical_site(domain)
+        if allowed is not None and (host == allowed or host.endswith("." + allowed)):
             return True
     lowered = intent.lower()
-    page = (urlparse(current_url).hostname or "").lower().strip(".").strip("[]") if current_url else ""
+    page = (site_of(current_url) or "") if current_url else ""
     try:
         ipaddress.ip_address(host)
     except ValueError:
         pass
     else:
-        return _mentioned(host, lowered) or host == page
+        return _mentioned_site(host, lowered) or host == page
     labels = host.split(".")
     for start in range(len(labels) - 1):
         suffix = ".".join(labels[start:])
-        if not _is_shared_suffix(suffix) and _mentioned(suffix, lowered):
+        if not _is_shared_suffix(suffix) and _mentioned_site(suffix, lowered):
             return True
     if not page:
         return False
@@ -285,11 +295,12 @@ class TrustGate:
         return self._host_blocked(str(url))
 
     def _host_blocked(self, url: str) -> str | None:
-        host = (urlparse(url).hostname or "").lower()
+        host = site_of(url)
         if not host:
             return "(unparseable url)"
-        for domain in self.allow_domains:
-            if host == domain or host.endswith("." + domain):
+        for entry in self.allow_domains:
+            domain = canonical_site(entry)
+            if domain is not None and (host == domain or host.endswith("." + domain)):
                 return None
         return host
 
@@ -297,7 +308,7 @@ class TrustGate:
         """True when an allowlist is set and the page itself is on it (a desktop app has no page)."""
         if not self.allow_domains or not current_url:
             return False
-        if urlparse(current_url).scheme not in ("http", "https"):
+        if parse_web_url(current_url).scheme not in ("http", "https"):
             return False
         return self._host_blocked(current_url) is None
 
@@ -320,7 +331,7 @@ class TrustGate:
         the like are not a destination)."""
         if not self.allow_domains or not current_url:
             return None
-        if urlparse(current_url).scheme not in ("http", "https"):
+        if parse_web_url(current_url).scheme not in ("http", "https"):
             return None
         return self._host_blocked(current_url)
 
@@ -364,7 +375,7 @@ class TrustGate:
         if get_settings().secrets and action_uses_secret(action) and not self._page_allows_secrets(current_url):
             # KAN-103: typing a stored secret always needs a person, in every permission mode,
             # unless the page is on a domain the operator put on OPERON_TRUST_ALLOW_DOMAINS.
-            host = (urlparse(current_url).hostname or "") if current_url else ""
+            host = site_of(current_url) if current_url else None
             reason = "typing a secret needs approval" + (f" (page: {host})" if host else "")
             return TrustResult(TrustVerdict.CONFIRM, reason, "secret", "account", always=True)
         for keyword in self.confirm:
@@ -379,7 +390,7 @@ class TrustGate:
             # it (``auto`` mode skips this, deny rules above still block).
             return TrustResult(TrustVerdict.CONFIRM, "shell commands need approval", "run_shell")
         if is_tool and intent is not None and getattr(action, "tool", None) == "http_get":
-            host = (urlparse(str(getattr(action, "url", None) or "")).hostname or "").lower()
+            host = site_of(str(getattr(action, "url", None) or "")) or ""
             if not host_is_on_task(host, intent, current_url, self.allow_domains):
                 return TrustResult(TrustVerdict.CONFIRM, "http_get to a host the task does not name", host or "(unparseable url)")
         if not names_no_target(action):

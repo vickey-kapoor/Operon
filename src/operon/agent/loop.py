@@ -11,7 +11,6 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
-from urllib.parse import urlparse
 
 from operon.agent import control as run_control
 from operon.agent.actions.grounding import element_center
@@ -87,7 +86,7 @@ from operon.core.contracts.perception import Environment as UnifiedEnvironment
 from operon.core.held_keys import held_key_refusal, held_keys_label
 from operon.core.logging_utils import url_origin_for_log
 from operon.core.settings import get_settings
-from operon.core.urls import is_web_url, web_url_refusal
+from operon.core.urls import is_web_url, site_of, web_url_refusal
 from operon.core.vault import action_uses_secret, available_names, secrets_hint
 from operon.executor.browser import Executor
 from operon.executor.browser_adapter import BrowserExecutor as UnifiedBrowserExecutor
@@ -2363,7 +2362,7 @@ class AgentLoop:
         result = self._trust_gate.evaluate(leaf, current_url=current_url)
         if not (result.verdict is TrustVerdict.CONFIRM and result.always):
             return False
-        host = (urlparse(current_url).hostname or None) if current_url else None
+        host = site_of(current_url) if current_url else None
         return host != self._secret_site_approved.get(run_id)
 
     def _secret_site_suffix(
@@ -2376,7 +2375,7 @@ class AgentLoop:
         executor re-checks it right before typing. Desktop: unchanged."""
         if not action_uses_secret(leaf) or not hasattr(self.executor, "current_url_for_run"):
             return ""
-        host = (urlparse(current_url).hostname or "") if current_url else ""
+        host = site_of(current_url) if current_url else None
         text = f" on {host}" if host else " on an unknown site"
         leaves = _leaf_actions(whole) if whole is not None else [leaf]
         if leaves and leaves[0] is not leaf:
@@ -2485,7 +2484,7 @@ class AgentLoop:
                 )
                 if action_uses_secret(action):
                     # What the person approves: the secret may only be typed on this host.
-                    self._secret_site_approved[run_id] = (urlparse(current_url).hostname or None) if current_url else None
+                    self._secret_site_approved[run_id] = site_of(current_url) if current_url else None
                 if trust.verdict is TrustVerdict.DENY:
                     secret_leaf = next((item for item in leaves if action_uses_secret(item)), None)
                     secret_note = (
@@ -2524,7 +2523,7 @@ class AgentLoop:
             # waited): ask again, naming the site it is on now (KAN-103).
             self._approved_gate_actions.pop(run_id, None)
             self._trust_approved[run_id] = False
-            self._secret_site_approved[run_id] = (urlparse(current_url).hostname or None) if current_url else None
+            self._secret_site_approved[run_id] = site_of(current_url) if current_url else None
             self._pending_gate_approvals[run_id] = (fingerprint, "trust", "account", TrustVerdict.CONFIRM.value)
             return (
                 f"Account: approve {_describe_for_approval(leaves[0])}"
@@ -2760,7 +2759,7 @@ class AgentLoop:
                 # A secret goes only to the site the person approved (KAN-103); an earlier
                 # step of the batch may have moved the page. The step then fails before
                 # anything is typed and the secret type is gated again on its own.
-                host = (urlparse(current_url).hostname or None) if current_url else None
+                host = site_of(current_url) if current_url else None
                 if (
                     result.verdict is TrustVerdict.CONFIRM
                     and result.always

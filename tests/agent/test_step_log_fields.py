@@ -159,7 +159,8 @@ def _debug(usage: ModelUsage | None) -> ModelDebugArtifacts:
 def test_decision_source_names_the_real_model() -> None:
     usage = ModelUsage(provider="anthropic", model="some-model", request_kind="policy")
     loop = _loop_with_policy(SimpleNamespace())
-    assert loop._decision_source(_decision("hint"), _debug(usage)) == "[RULE] hint"
+    # A leftover rule name does not hide the model (KAN-194).
+    assert loop._decision_source(_decision("hint"), _debug(usage)) == "[LLM] anthropic:some-model"
     assert loop._decision_source(_decision(), _debug(usage)) == "[LLM] anthropic:some-model"
     # Combined backends report usage on the perception call.
     assert loop._decision_source(_decision(), _debug(None), _debug(usage)) == "[LLM] anthropic:some-model"

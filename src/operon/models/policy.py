@@ -393,8 +393,8 @@ class PolicyDecision(StrictModel):
     # without error. When live Gemini output omits it, parse_policy_output logs a warning
     # and leaves it unset (NONE, absent from model_fields_set).
     expected_change: ExpectedChange = ExpectedChange.NONE
-    # Set when a deterministic rule (not the LLM) produced this decision.
-    # The loop uses this to build the rule trace injected into the next LLM prompt.
+    # Leftover from the full harness. Nothing sets it, and the loop does not label a
+    # decision from it. Kept so a decision saved before KAN-194 still loads.
     rule_name: str | None = None
     # Set only by a backend when the model's reply had no action at all: what it said
     # ("" when it wrote nothing). The loop counts these replies in a row (KAN-204).

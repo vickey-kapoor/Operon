@@ -406,7 +406,7 @@ def test_visual_servo_gates_a_drag_start(tmp_path, noisy, ok):
         assert "visual servo" in result.detail and posted == []
 
 
-def test_visual_servo_allows_content_and_input_zones(tmp_path):
+def test_visual_servo_allows_content_and_does_not_skip_an_input_zone_flag(tmp_path):
     posted = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -420,8 +420,9 @@ def test_visual_servo_allows_content_and_input_zones(tmp_path):
 
     blank = lambda request: (httpx.Response(200, content=_png()) if request.method == "GET"  # noqa: E731
                              else httpx.Response(200, json={"status": "success", "returncode": 0}))
-    assert asyncio.run(_executor(blank, tmp_path).execute(
-        AgentAction(action_type=ActionType.CLICK, x=200, y=150, is_input_zone=True))).success
+    blank_click = asyncio.run(_executor(blank, tmp_path).execute(
+        AgentAction(action_type=ActionType.CLICK, x=200, y=150, is_input_zone=True)))
+    assert not blank_click.success and "visual servo" in blank_click.detail
 
 
 def _screens(*pngs):

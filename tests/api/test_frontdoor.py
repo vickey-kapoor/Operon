@@ -309,7 +309,8 @@ def test_a_step_the_critic_failed_on_is_not_shown_as_checked() -> None:
 
     assert frontdoor._checked_by(result(critic_model_used=True)) == "critic"
     assert frontdoor._checked_by(result(critic_fallback_reason="critic_unavailable_or_unusable")) == "unchecked"
-    assert frontdoor._checked_by(result()) == "rules"
+    # The full harness is gone, so an unchecked step is not "rules" (KAN-194).
+    assert frontdoor._checked_by(result()) == "none"
 
 
 def test_a_step_the_thin_harness_took_on_trust_is_not_checked() -> None:

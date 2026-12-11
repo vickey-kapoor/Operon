@@ -363,6 +363,8 @@ async def test_launch_app_does_not_pass_secrets_to_the_app(app: str, monkeypatch
     monkeypatch.setenv("BLOB_READ_WRITE_TOKEN", "tok")
     monkeypatch.setenv("DATABASE_URL", "postgres://u:p@h/db")
     monkeypatch.setenv("OPERON_HARMLESS", "kept")
+    odd_pat = "odd-pat"
+    monkeypatch.setenv("GH_PAT", odd_pat)
     executor = _make_executor()
     action = AgentAction(action_type=ActionType.LAUNCH_APP, text=app)
 
@@ -374,10 +376,11 @@ async def test_launch_app_does_not_pass_secrets_to_the_app(app: str, monkeypatch
 
     assert result.success is True
     env = mock_popen.call_args.kwargs["env"]
-    assert "ANTHROPIC_API_KEY" not in env
-    assert "BLOB_READ_WRITE_TOKEN" not in env
-    assert "DATABASE_URL" not in env
-    assert env["OPERON_HARMLESS"] == "kept"
+    blocked = ("ANTHROPIC_API_KEY", "BLOB_READ_WRITE_TOKEN", "DATABASE_URL", "OPERON_HARMLESS", "GH_PAT")
+    leaked = [name for name in env if name in blocked or name.upper() in blocked]
+    assert leaked == []
+    assert [name for name, value in env.items() if value == odd_pat] == []
+    assert any(name.upper() == "PATH" for name in env)
 
 
 @pytest.mark.asyncio

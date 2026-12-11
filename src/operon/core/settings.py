@@ -171,6 +171,8 @@ class Settings(BaseModel):
     allowed_file_roots: tuple[str, ...] = _env_field("OPERON_ALLOWED_FILE_ROOTS", ())
     # None: unset (the tool list's own default, "on").
     tools: str | None = _env_field("OPERON_TOOLS")
+    # Structure tools read_controls / act_on_controls (KAN-270); off by default.
+    structure: bool = _env_field("OPERON_STRUCTURE", False)
     zoom: str = _env_field("OPERON_ZOOM", "dense")
     zoom_min_side: int = _env_field("OPERON_ZOOM_MIN_SIDE", 2000)
     zoom_factor: float = _env_field("OPERON_ZOOM_FACTOR", 2.0)
@@ -439,6 +441,7 @@ class _Parser:
             permission_mode=permission,
             allowed_file_roots=_split(self.text("OPERON_ALLOWED_FILE_ROOTS")),
             tools=self.raw("OPERON_TOOLS"),
+            structure=self.flag("OPERON_STRUCTURE", "off"),
             zoom=zoom_mode,
             zoom_min_side=max(1, self.number("OPERON_ZOOM_MIN_SIDE", str(zoom_mod.DEFAULT_MIN_SIDE), int, fatal=False)),
             zoom_factor=min(6.0, max(1.5, self.number("OPERON_ZOOM_FACTOR", str(zoom_mod.DEFAULT_FACTOR), float, fatal=False))),

@@ -3,7 +3,8 @@
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 Operon is a vision-first computer-use agent: it drives browsers and desktop apps
-from pixels only by default. See `AGENTS.md` for contributor conventions and `docs/architecture.md`
+from pixels by default, and is becoming a hybrid one (code, screen structure, pixels; the model picks, see the
+first invariant and `docs/rfcs/0004-hybrid-structure-tools.md`). See `AGENTS.md` for contributor conventions and `docs/architecture.md`
 for the long-form design. Standing rules and infrastructure notes for any Claude Code session (cloud or terminal) are in
 `docs/CLAUDE-CODE-REFERENCE.md`, imported here so it loads every session.
 
@@ -75,7 +76,7 @@ $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m evals
 .venv\Scripts\mypy
 
 # Workflow lint (KAN-319; CI job "Workflow lint", a required check): actionlint over every workflow, then the
-# gate's workflow drift tests (the five non-paid workflows name no paid-run environment or model key; two kinds of known actionlint misreading, ignored per file in `.github/actionlint.yaml`)
+# gate's workflow drift tests (the four non-paid workflows name no paid-run environment or model key; two kinds of known actionlint misreading, ignored per file in `.github/actionlint.yaml`)
 uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1 actionlint -shellcheck shellcheck
 $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m pytest tests/ci/test_pr_gate.py -q -k "workflow"
 
@@ -134,14 +135,22 @@ owns CDP on port 9222 and streams JPEG frames over `/ws/stream`.
 
 These are load-bearing — violating them silently breaks the agent.
 
-- **Vision-only by default.** With default settings, no DOM, CSS selectors, XPath,
-  accessibility tree, or Playwright `locator()` in the perception/policy path. All
-  targeting goes through `UIElement` coordinates from perception output. Improving
-  perception is the intended fix for bad targeting.
-  Exception: the opt-in perception modes (`OPERON_PERCEPTION=a11y|dom`, default off)
-  may read the accessibility tree or DOM, only inside their own perception backend.
-  They must still emit `UIElement` coordinates, and no code outside that backend may
-  depend on them.
+- **Hybrid, the model picks; pixels are the default and the fallback (KAN-269, RFC 0004).** Operon has
+  three ways to act: code (files, and shell when `OPERON_TOOLS=all`), screen structure (read the controls on
+  screen, act on them by id) and pixels (screenshot plus coordinates). The model chooses per step;
+  the loop never chooses for it. Pixels stay the fallback for any app that shows little structure.
+  Every action, whichever way, goes through the same safety gates and run logs as a click.
+  With default settings nothing changes: structure ships behind an env flag that starts off, as
+  model-called tools (RFC 0004). Whether that flag is on or off, structure never enters the
+  perception/policy path (no DOM, CSS selector, XPath, accessibility tree or Playwright `locator()`
+  there), and `tests/test_invariants.py` keeps enforcing that statically.
+  Structure is read only inside the structure tools and their executor-side backends
+  (browser page structure, Linux AT-SPI, Windows UIA; the backends live outside `agent/perception`,
+  `agent/policy` and `agent/backends`, which the invariant test scans). Policy, loop and prompts never
+  read structure themselves, and no code outside those places may depend on it. Visual servo and the
+  other gates apply to an act-by-id as to a click, unless the story that builds it (KAN-270) says
+  otherwise in an RFC update.
+  Improving perception is still the fix for bad pixel targeting.
 - **One harness: the thin harness (KAN-183).** The Full harness (rules, guards, step critic,
   retries) was removed. `agent/policy/thin.py` is the only policy: the model's action is never
   replaced, retried or reset by the loop, and its own "done" ends the run. Fix failures by
@@ -200,7 +209,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - PRs 389 and 390 merged still saying "Review: Fable 5.2 (pending)" -> update the "Who did what" line as each stage passes, before each marker; the gate refuses a line that still says pending or in progress (KAN-300) [guarded: `tests/ci/test_pr_gate.py::test_merge_refuses_a_pending_who_did_what_line`].
 - The gate treated any link as a Real check, so #389 and #390 auto-merged with no run and a pending Fable line and #434, #431 and #429 cited a commit or a replay of an older SHA -> the gate requires a successful workflow run or job of the head (a link to a job of a cancelled run is judged by that job, a bare cancelled run is refused; a comment counts only when it embeds one), keeps verifier, Codex and Fable passes on that head, refuses mergeable_state dirty, and fails closed when the proof or the mergeable state cannot be read (#436) [guarded: `tests/ci/test_pr_gate.py::test_a_commit_url_is_not_a_real_check_of_the_head`, `test_dirty_blocks_low_risk_and_risky`].
 - A job URL with a log fragment (`#step:3:1`), or a job from an earlier attempt of the same run, was rejected even when that job succeeded on the head -> strip the query and fragment before matching a run or job URL (keep `#issuecomment`), and fetch a linked job by its id, checking the job's own `run_id` (#436) [guarded: `tests/ci/test_pr_gate.py::test_a_job_log_fragment_is_still_that_job`, `test_a_job_from_an_earlier_attempt_still_counts`].
-- A text check of workflow YAML kept missing tricks (escapes, tags, fake block headers, flow mappings) over four review rounds -> every workflow file except the five non-paid ones waits for Vickey; never approve workflow edits by scanning their text (#402) [guarded: `tests/ci/test_pr_gate.py::test_every_workflow_edit_waits_whatever_its_text_except_free_workflow_edits`].
+- A text check of workflow YAML kept missing tricks (escapes, tags, fake block headers, flow mappings) over four review rounds -> every workflow file except the four non-paid ones waits for Vickey; never approve workflow edits by scanning their text (#402) [guarded: `tests/ci/test_pr_gate.py::test_every_workflow_edit_waits_whatever_its_text_except_free_workflow_edits`].
 - A scan of code that merges without Vickey was treated as a security check over several review rounds -> keep such tests as drift checks; gate only on what starts a paid run or sets its cost or model (#402) [drift check: `tests/ci/test_pr_gate.py::test_no_free_eval_module_is_imported_by_a_paid_entry_point`].
 - A new report type (OSWorld) was imported without what the dashboard's readers need (Evals filter, own cell per experiment arm, partial flag, outcome counters), found by Codex -> when a new run type is imported, check every reader of `bench_runs`: Evals filter, Leaderboard grouping, flags, outcome chart (KAN-287, #401).
 - The OSWorld executor's failed batch had no `batch_failed_index`, so Claude was told calls that had already run were skipped and could repeat them -> every executor that runs a BATCH sets `batch_failed_index` on a failed or stopped child, like `DesktopExecutor` (KAN-291, #404).
@@ -214,7 +223,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - A launch wait that polled a remote screenshot checked its deadline only between polls, so a hanging grab could stretch 10 s to 25 s (found by Codex) -> bound every await inside a time-limited wait by the time left (KAN-294, #408) [drift check: `test_launch_wait_is_bounded_when_the_screenshot_endpoint_hangs`, `test_launch_before_grab_is_bounded_too`].
 - Dependabot bumped CodeQL's init and analyze in separate PRs (#410, #411) and each failed CodeQL on a version mismatch -> group all action bumps into one Dependabot PR, and every `github/codeql-action` step pins the same ref (#413) [guarded: `test_codeql_action_steps_share_one_version`, `test_dependabot_groups_every_action_bump_into_one_pr`].
 - A review note quoted a Dependabot limit (no fix that needs a newer parent) that GitHub states only for other ecosystems, and a comment repeated it for npm -> read the per-ecosystem sentence in GitHub's docs before putting a docs claim in a comment (#416).
-- The alt+F4 block compared the text "alt+f4", so `altleft+f4`, `f4+alt` or `ctrl+alt+f4` closed the focused app -> a safety block on keys compares canonical key names (`held_keys_label`), in any order and with extra keys, never the raw text (KAN-315, #419).
+- The alt+F4 block compared the text "alt+f4", so `altleft+f4`, `f4+alt` or `ctrl+alt+f4` closed the focused app -> a safety block on keys compares canonical key names (`chord_names`, which `blocked_chord` uses), in any order and with extra keys, never the raw text (KAN-315, #419) [guarded: `tests/core/test_held_keys.py::test_hotkey_chords_are_not_compared_as_raw_text`].
 - `infra/` (KAN-224) was added without being put on the gate's needs-vickey list, so a later infra-only PR could have merged without Vickey although it sets what the paid VM costs and may reach (a KAN-224 verifier note, see KAN-279) -> when a new folder holds code that decides paid-run cost or access, add it to the gate's needs-vickey list in the same PR (KAN-279, #420) [guarded for `infra/`: `tests/ci/test_pr_gate.py::test_kan_279_terraform_infra_waits_for_vickey`].
 - The gate's path lists grew one tuple entry per patch (#402, #420, #429) -> a path rule is a `ClassRule` row and the lists are that table filtered by kind; a hand-written tuple is refused [guarded: `tests/ci/test_gate_rules.py::test_path_lists_are_rows_not_hand_written_tuples`].
 - A longer `needs-vickey` label description (KAN-279's first try) hit GitHub's 100-character limit and failed the PR gate's "Label PR" job with HTTP 422 -> keep every `gh label create` or `gh label edit` description at 100 characters or fewer (#420) [guarded: `tests/ci/test_pr_gate.py::test_workflow_label_descriptions_fit_githubs_limit`, proved to fire by `test_label_description_check_refuses_what_it_cannot_measure`].
@@ -246,23 +255,35 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - A test string passed as `key="..."` matched gitleaks' generic-api-key rule and failed the Secrets check on every commit that held it -> put such test values in a variable, and keep one test that pins the exact error wording; fix it before the first push, since the scan reads every commit of the PR (KAN-324, #443) [drift check: `tests/executor/test_desktop.py::test_key_refusal_message_templates`].
 - Raw browser chords bypassed the shared splitter, and the Playwright alias test silently passed without a driver layout -> use `hotkey_keys` for browser chords while retaining Playwright spellings, and fail the test if the installed keyboard layout cannot be read (KAN-324, #443) [guarded: `tests/executor/test_browser_native_audit_fixes.py::test_key_reaches_playwright_normalized`, `pytest.fail` in `test_punctuation_alias_is_a_playwright_key`].
 - Single spaced browser/Claude names and literal whitespace keys reached Playwright unchanged -> compact known names as for chords, map tab/newline/carriage return to Tab/Enter, and refuse browser function keys above F12 before pressing (KAN-324, #443) [guarded: `test_single_key_normalizes_known_names_only`, `test_key_names_map_to_playwright`, `test_key_accepts_lone_whitespace`, `test_unsupported_browser_function_key_refused_before_press`].
+- OSWorld drag pressed and released with no pauses and `\r\n` typed two Enters -> match the Windows drag sequence and fold `\r\n` to `\n` before typing (KAN-327, #447).
+- pyautogui typed "<" as ">" on X11 layouts with a less/greater key (it presses Shift plus that key) -> type "<" with a remapped keycode on both Linux executors, as for accents (KAN-326, #453) [guarded: `tests/executor/test_linux_desktop.py::test_less_than_is_typed_with_xtest`, `tests/environments/test_osworld.py::test_less_than_uses_xtest_in_ascii_text`] [drift check: `tests/desktop_e2e/test_input_regressions.py::test_less_than_arrives_intact_on_linux_desktop`].
+- Channel counts (KAN-274) counted a hand-over step as nothing, a nested batch as one pixel action, and a batch's unrun children as run -> count a hand-over once as `other`, flatten a batch to its leaves, and count a tool call from its `tool_outputs` (what was attempted), not from the planned action tree, and an action the fresh look skipped (`STALE_TARGET_BEFORE_ACTION`) counts as nothing (KAN-274, #466) [guarded: `tests/agent/test_channels.py::test_nested_batch_counts_its_leaves_not_the_inner_batch`, `::test_a_failed_inner_batch_does_not_count_tools_that_never_ran`, `::test_an_action_the_fresh_look_skipped_is_not_counted`, `tests/agent/test_approval_and_stop_safety.py::test_a_handover_the_model_chose_counts_as_other`].
+- A pull_request_target workflow in this public repo ends in startup_failure on every run (GitHub blocks that trigger without an Actions policy) -> do not add pull_request_target.
+- A synthetic action built for a gate lost the full label and the person's approval, and risk categories judge only pointer-like actions -> gate a new action type through every rule (categories, deny/confirm on typed text and chosen option): keep the full label, judge typed values and options by the operator's phrases, never display them (KAN-270, #468) [guarded: `tests/agent/structure/test_runner.py::test_control_action_keeps_the_full_label_for_the_gates`, `tests/agent/test_structure_loop.py::test_a_deny_phrase_in_typed_text_pauses_at_the_gate_stage_without_showing_the_text`, `tests/agent/test_structure_loop.py::test_a_select_is_judged_by_the_option_it_picks`].
+- A multi-item call that failed midway hid earlier items, and the secret was scrubbed after the note was shortened -> report earlier items, and scrub secrets from the ORIGINAL text before shortening it (KAN-270, #468) [guarded: `tests/agent/structure/test_runner.py::test_an_exception_on_one_item_keeps_earlier_lines_and_hides_the_typed_value`, `tests/agent/structure/test_runner.py::test_a_multiline_or_long_typed_value_never_survives_scrubbing`].
+- In ask mode the approval named only the call, and a call that opened no pause ran controls the person never saw -> the approval names what runs (all controls), and the typed values and options are part of the approved fingerprint as a digest (KAN-270, #468) [guarded: `tests/agent/test_structure_loop.py::test_ask_mode_approval_names_the_control`, `tests/agent/test_structure_loop.py::test_ask_mode_blocks_a_control_the_approval_never_showed`, `tests/agent/test_structure_loop.py::test_an_approval_for_one_typed_value_does_not_cover_a_re_decided_other_value`].
+- Per-call state sat on a shared executor field, and a missing gate let a control run -> the gate-side lookup of a call's controls takes the run id explicitly (the executor's shared `_run_id` is still passed to the tool runner), and a missing gate fails closed (KAN-270, #468) [guarded: `tests/executor/test_tools_structure.py::test_a_control_is_refused_when_no_check_is_installed`, `::test_the_controls_of_a_call_come_from_the_run_it_is_gated_for`].
+- The browser structure backend cut long control names, numbered look-alike controls by place, let a select take an option by hidden value and ignored a cancelled page dialog, restarted its element numbers on a reload, clicked a button for a `type` call and let a tooltip, aria-label, aria-labelledby or label element hide the words on a control (Codex, KAN-271, #465) -> a backend keeps the full name for the gates, names a control by the element itself, accepts only the visible option label the gates judged, and reports a pending dialog as a stop, tags handles and the window with a per-document id, refuses `type` on a non-editable control, and shows the control's own words beside any label [drift check: `tests/executor/test_browser_structure.py::test_a_reload_with_the_same_url_and_title_invalidates_old_handles`, `::test_type_into_a_button_is_refused_and_clicks_nothing`, `::test_visible_text_is_not_hidden_by_a_tooltip_or_a_label`, `::test_a_referenced_label_does_not_hide_the_visible_words`,  `tests/executor/test_browser_structure.py::test_a_removed_duplicate_does_not_hand_its_handle_to_the_next_one`, `::test_a_select_only_takes_an_option_label_never_its_hidden_value`, `::test_a_long_name_is_kept_whole_for_the_gates`, `::test_a_dialog_the_click_raises_stops_the_sequence`].
+- A dialog that stopped an `act_on_controls` call after some of its controls ran was approved, and the whole call replayed, so the first control could run twice (Codex, KAN-271, #465) -> an approved dialog never replays a held `act_on_controls` call; the model reads the controls again and repeats only what is still needed [drift check: `tests/agent/test_loop_page_dialogs.py::test_a_dialog_stopped_act_on_controls_call_is_never_replayed`].
+- An accessibility handle was the control's place in the tree, so after a row went an identical "Delete" took its place; the helper also had a mouse-click fallback that skipped the click gate, and a cancelled call left the helper running -> a handle is the object's own id (bus name + object path), never its position; every click goes through the desktop click gate; kill a helper process when its await is cancelled (KAN-272, #467) [guarded: `tests/executor/test_atspi_backend.py::test_a_handle_follows_its_control_when_rows_move_or_go`, `test_the_helper_never_clicks_with_the_mouse`, `test_a_cancelled_call_kills_the_helper`].
 
-## Dev workflow (Claude plans, Haiku scans, Codex codes, Opus verifies)
+## Dev workflow (Claude plans, Haiku scans, Sonnet codes)
 
 For any code change, small ones too, follow the `pipeline` skill (`.claude/skills/pipeline/SKILL.md`, `/pipeline <task>`):
-Claude (Opus) plans, Haiku scanners find, Codex writes the code (driven by Claude, in isolated worktrees; Vickey, 2026-12-06), a fresh Opus verifier checks.
+Claude (Opus) plans, Haiku scanners find, Sonnet `coder` subagents write the code (in isolated worktrees).
+Codex is the independent review for a low-risk or risky PR (Vickey, 2026-12-08). A needs-vickey PR also gets a verifier (any model) and a Fable review before Vickey's decision.
+(Codex coded from 2026-12-06 to 2026-12-08; Vickey, 2026-12-08: back to the Sonnet coder. Codex still reviews every PR.)
 The main session does not edit code, except under the light pipeline: a bug fix that changes one file (plus its test)
 may skip the scanners and coders, and the main session writes it (a Lessons line for it here does not count as a
-second file); the red test, the fresh verifier, the real $0 check and, for a risky PR, the Fable review still run
-(Vickey, 2026-11-30, to cut token use). Each PR body names who did each step ("Who did what").
+second file); the red test and the real $0 check still run
+(Vickey, 2026-11-30, to cut token use). Fable reviews only needs-vickey PRs (Vickey, 2026-12-06). Each PR body names who did each step ("Who did what").
 
 **Merging (Vickey, 2026-11-26: "Every PR can auto-merge but no paid runs without my explicit approval").** This is the
 full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
 - A PR may merge once every automated check is green (`REQUIRED_CHECKS` in `scripts/pr_gate.py`: every job in `ci.yml`,
-  `security.yml` and `red-test.yml` except "Nightly report", which never runs on a PR; a test keeps the list complete), every Codex finding is answered (at most 3 Codex rounds, then ask Vickey; the Codex review after a Fable fix commit does not count; see the pipeline skill), its description has a "Real check:" line whose link is a successful workflow run or job of the head commit, or a comment that embeds one (KAN-298), and a fresh verifier has passed on the
-  head commit (the main session then posts `<!-- operon-verifier: PASS <full head sha> -->` on the PR).
+  `security.yml` and `red-test.yml` except "Nightly report", which never runs on a PR; a test keeps the list complete), every Codex finding is answered (at most 3 Codex rounds, then ask Vickey; the Codex review after a Fable fix commit does not count; see the pipeline skill), its description has a "Real check:" line whose link is a successful workflow run or job of the head commit, or a comment that embeds one (KAN-298), and Codex's review of the head has no unresolved findings. The gate does not require an `operon-verifier` marker (Vickey, 2026-12-08).
 - The PR gate (`.github/workflows/pr-gate.yml`, `scripts/pr_gate.py`, KAN-216/KAN-227) labels each PR `low-risk`,
-  `risky` or `needs-vickey` (the PRs that wait for Vickey's own "merge": every workflow and action file except an edit to the five non-paid workflows, the paid-run machinery, the merge check and the Terraform in `infra/`, see the Paid-run exception below), and merges ready `low-risk` and `risky` PRs itself when the repo variable `OPERON_AUTO_MERGE`
+  `risky` or `needs-vickey` (the PRs that wait for Vickey's own "merge": every workflow and action file except an edit to the four non-paid workflows, the paid-run machinery, the merge check and the Terraform in `infra/`, see the Paid-run exception below), and merges ready `low-risk` and `risky` PRs itself when the repo variable `OPERON_AUTO_MERGE`
   is `on` (it is). It leaves out the `Vercel` commit status on a PR that changes no file under `dashboard/` and no Vercel config file, and counts it when it cannot see the whole file or status list (KAN-320). The gate does the merging; agents never merge by hand, except that a story thread may run
   `gh pr merge --squash --match-head-commit <sha>` only while no open `auto-work-paused` issue exists, the gate has posted its "would merge" note
   (`<!-- operon-gate-trial: <head sha> -->`) for that exact head, the PR is not labelled `needs-vickey`, the PR description has a "Real check:" line whose link is a run or job of that head (or a comment embedding one), the branch does not conflict with main, and the thread
@@ -271,22 +292,22 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   never merged by the gate. Never enable GitHub's own auto-merge (it is off repo-wide): it only waits for required
   checks and skips the markers.
 - While an open issue labelled `auto-work-paused` exists (Vickey wrote "pause"), the gate merges nothing and posts no would-merge or real-check notes, so no PR merges, and no agent merges by hand, even with an earlier would-merge note.
-- A `risky` PR also needs a review by the top model available in this app (today Fable 5.2), in a fresh session that is
+- Fable reviews only needs-vickey PRs (Vickey, 2026-12-06), and so does the verifier, which can be any model (Vickey, 2026-12-08). A plain risky PR merges on Codex's clean review of the head. The gate
+  does not require an operon-top-review marker or an operon-verifier marker to merge it. The needs-vickey review is in a fresh session that is
   not the coordinator and did not write or verify the change, so someone checks on Vickey's behalf. Post its verdict on
   the PR verbatim, with the marker, in its own comment. Fix what it finds; once it passes on the head, post
-  `<!-- operon-top-review: PASS <full head sha> -->` in that comment; the gate ignores a top-review marker in the same
-  comment as the verifier marker. Run the review once, at the end, on the final commit, not after every fix (Vickey,
+  `<!-- operon-top-review: PASS <full head sha> -->` in that comment. Run the review once, at the end, on the final commit, not after every fix (Vickey,
   2026-11-30). If fixing its notes needs a new commit, re-run the verifier, a Codex review (the gate needs one on the
   head) and one more review on the new head. If that second review or its Codex review still finds problems, ask
   Vickey instead of starting another round. Any other new commit also needs a new review.
 - **Paid-run exception (label `needs-vickey`).** Only a PR that could start or change a paid run, change the merge
   check, or change a Claude Code config file waits for Vickey, and so does a change to the cloud infrastructure paid
   runs use (`infra/`) (Vickey, 2026-11-26; shrunk 2026-11-30, "Yes": script, eval and skill changes that cannot start
-  or fund a paid run auto-merge after a Fable 5.2 PASS). A PR waits for Vickey to write "merge" for that PR.
+  or fund a paid run still auto-merge, and the verifier and Fable review only needs-vickey PRs, so they do not wait for either review). A PR waits for Vickey to write "merge" for that PR.
   - Waits for Vickey (`needs-vickey`): `.github/workflows/**` and `.github/actions/**` (a rename into or out of them
     too), every one, whatever its text (a text check of workflow YAML kept missing tricks, so none is approved by
-    scanning it), except an edit to the five non-paid workflows (`ci.yml`, `security.yml`, `red-test.yml`,
-    `fork-pr-guard.yml`, `dashboard-data.yml`, `WORKFLOWS_FREE` in `scripts/pr_gate.py`), which is risky (Vickey,
+    scanning it), except an edit to the four non-paid workflows (`ci.yml`, `security.yml`, `red-test.yml`,
+    `dashboard-data.yml`, `WORKFLOWS_FREE` in `scripts/pr_gate.py`), which is risky (Vickey,
     2026-12-02: they run no paid job, and every paid job waits for her Approve in the `paid-runs` environment; adding,
     removing or renaming one still waits); any `.claude/` folder at any depth or file in it other than a plain agent definition
     `.claude/agents/<name>.md` or a safe skill file `.claude/skills/<skill>/<file>.md`, and any `.mcp.json`; a plain
@@ -322,7 +343,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
     new skill file other than `.claude/skills/pipeline/SKILL.md` needs
     `test_every_tracked_claude_file_is_a_safe_plain_agent_definition` changed; that test is in the merge check's
     tests, so that PR waits for Vickey.
-  - Risky (Fable 5.2 review), not Vickey: other GitHub settings files (`dependabot.yml`, `CODEOWNERS`, issue and PR
+  - Risky, not Vickey: other GitHub settings files (`dependabot.yml`, `CODEOWNERS`, issue and PR
     templates), the rules files (`CLAUDE.md`, `AGENTS.md`, `docs/CLAUDE-CODE-REFERENCE.md`, any `CLAUDE.md` or
     `AGENTS.md` in a subfolder), plain agent definitions `.claude/agents/<name>.md`, safe skill files, and the free
     evals and script edits above.

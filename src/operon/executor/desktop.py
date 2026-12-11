@@ -757,6 +757,18 @@ class DesktopExecutor(Executor):
         pyautogui.FAILSAFE = True
         pyautogui.PAUSE = 0
 
+    @property
+    def structure_backend(self) -> Any:
+        """The Windows UI Automation backend (KAN-275), only when OPERON_STRUCTURE is on and on Windows."""
+        if not get_settings().structure or sys.platform != "win32":
+            return None
+        backend = getattr(self, "_structure_backend", None)
+        if backend is None:
+            from operon.executor.windows_uia import WindowsUiaBackend
+
+            backend = self._structure_backend = WindowsUiaBackend()
+        return backend
+
     def set_current_run_id(self, run_id: str) -> None:
         """Set the active run ID so launched processes are tracked per run."""
         self._current_run_id = run_id

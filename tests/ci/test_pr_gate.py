@@ -321,11 +321,6 @@ def test_skipped_and_neutral_checks_count_as_good() -> None:
         ({"status": {"state": "pending", "statuses": [{"state": "pending"}]}}, "combined status"),
         ({"status": {"state": "failure", "statuses": [{"state": "failure"}]}}, "combined status"),
         ({"status": None}, "combined status not read"),
-        ({"comments": [_codex(), _marker(kind="Bot")]}, "verifier"),
-        ({"comments": [_codex()]}, "verifier"),
-        ({"comments": [_codex(), _marker(assoc="NONE")]}, "verifier"),
-        ({"comments": [_codex(), _marker(assoc="CONTRIBUTOR")]}, "verifier"),
-        ({"comments": [_codex(), _marker(sha=OLD)]}, "verifier"),
         ({"pr": _pr(draft=True)}, "draft"),
         ({"pr": _pr(labels=[{"name": "risky"}])}, "does not match the label"),
         ({"pr": _pr(labels=[{"name": "low-risk"}, {"name": "risky"}])}, "labelled"),
@@ -396,10 +391,21 @@ def _top(sha: str = HEAD, assoc: str = "OWNER", kind: str = "User", body: str = 
 RISKY_PR = _pr(labels=[{"name": "risky"}])
 
 
-def test_risky_with_verifier_marker_but_no_top_review_is_not_ready() -> None:
-    ok, why = _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), _marker()])
-    assert not ok
-    assert any("top-review" in w for w in why), why
+def test_risky_with_every_other_proof_and_no_top_review_is_ready() -> None:
+    assert _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), _marker()]) == (True, ["all gates passed"])
+
+
+@pytest.mark.parametrize("risk", ["low-risk", "risky"])
+def test_codex_clean_and_no_verifier_marker_is_ready(risk: str) -> None:
+    pr = _pr(labels=[{"name": risk}])
+    assert _ready(pr=pr, risk=risk, comments=[_codex()]) == (True, ["all gates passed"])
+
+
+def test_codex_findings_open_or_an_older_head_is_not_ready() -> None:
+    ok, why = _ready(comments=[_codex(unresolved=True)])
+    assert not ok and any("unresolved" in w for w in why), why
+    ok, why = _ready(comments=[_codex(sha=OLD)])
+    assert not ok and any("another commit" in w for w in why), why
 
 
 def test_risky_with_top_review_for_the_head_is_ready() -> None:
@@ -416,19 +422,13 @@ def test_risky_with_top_review_for_the_head_is_ready() -> None:
     ],
     ids=["old-sha", "bot", "non-collaborator", "contributor"],
 )
-def test_risky_with_a_bad_top_review_is_not_ready(top: dict[str, Any]) -> None:
-    ok, why = _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), _marker(), top])
-    assert not ok
-    assert any("top-review" in w for w in why), why
+def test_a_bad_top_review_marker_does_not_block_a_risky_pr(top: dict[str, Any]) -> None:
+    assert _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), _marker(), top]) == (True, ["all gates passed"])
 
 
-def test_top_review_in_the_verifier_comment_does_not_count() -> None:
+def test_a_verifier_or_top_review_marker_does_not_block_a_risky_pr() -> None:
     both = _top(body=f"\n<!-- operon-verifier: PASS {HEAD} -->")
-    ok, why = _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), both])
-    assert not ok
-    assert any("top-review" in w for w in why), why
-    assert not any("verifier PASS" in w for w in why), why  # it still counts as the verifier marker
-    assert _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), both, _top()])[0]
+    assert _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), both]) == (True, ["all gates passed"])
 
 
 @pytest.mark.parametrize(
@@ -502,6 +502,9 @@ def test_cli_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     assert gate.main([*args, "--comments", str(comments)]) == 0
     assert capsys.readouterr().out.strip() == "ready"
     comments.write_text(json.dumps([_codex()]))
+    gate.main([*args, "--comments", str(comments)])
+    assert capsys.readouterr().out.strip() == "ready"
+    comments.write_text(json.dumps([]))
     gate.main([*args, "--comments", str(comments)])
     assert capsys.readouterr().out.strip() == "not-ready"
 
@@ -1283,7 +1286,8 @@ def test_pr_gate_header_says_the_label_is_advisory() -> None:
 def test_claude_md_hand_merge_needs_a_fresh_classify_and_lists_the_split() -> None:
     text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
     assert "has first run main's `scripts/pr_gate.py classify`" in text
-    assert "Waits for Vickey (`needs-vickey`)" in text and "Risky (Fable 5.2 review), not Vickey" in text
+    assert "Waits for Vickey (`needs-vickey`)" in text and "Risky, not Vickey:" in text
+    assert "Fable reviews only needs-vickey PRs" in text
     assert "Only a PR that could start or change a paid run" in text
 
 
@@ -1734,7 +1738,7 @@ def test_cli_prints_no_real_check_only_when_it_is_the_only_reason(tmp_path: Path
     good = [_codex(), _marker()]
     assert _cli_verdict(tmp_path, _pr(body=""), good, capsys) == "no-real-check"
     assert _cli_verdict(tmp_path, _pr(body="", draft=True), good, capsys) == "not-ready"
-    assert _cli_verdict(tmp_path, _pr(body=""), [_codex()], capsys) == "not-ready"
+    assert _cli_verdict(tmp_path, _pr(body=""), [], capsys) == "not-ready"
 
 
 _RC = "Real check: https://github.com/o/r/actions/runs/1 showed X"
@@ -2457,6 +2461,12 @@ _PAID_WORDS = (
 )
 
 
+def test_fork_pr_guard_is_not_a_free_workflow() -> None:
+    path = ".github/workflows/fork-pr-guard.yml"
+    assert path not in gate.WORKFLOWS_FREE
+    assert not (ROOT / path).is_file()
+
+
 def test_drift_every_free_workflow_exists_and_is_not_a_paid_one() -> None:
     for path in gate.WORKFLOWS_FREE:
         assert (ROOT / path).is_file(), path
@@ -2488,7 +2498,6 @@ _FREE_WORKFLOW_SECRETS = {
     ".github/workflows/ci.yml": set(),
     ".github/workflows/security.yml": set(),
     ".github/workflows/red-test.yml": set(),
-    ".github/workflows/fork-pr-guard.yml": set(),
     ".github/workflows/dashboard-data.yml": {"BLOB_READ_WRITE_TOKEN", "DATABASE_URL", "SLACK_WEBHOOK_URL"},
 }
 
@@ -2539,14 +2548,12 @@ _FREE_WORKFLOW_PERMISSIONS: dict[str, object] = {
     ".github/workflows/ci.yml": {"contents": "read"},
     ".github/workflows/security.yml": {"contents": "read"},
     ".github/workflows/red-test.yml": {"contents": "read"},
-    ".github/workflows/fork-pr-guard.yml": {},
     ".github/workflows/dashboard-data.yml": {"contents": "read", "actions": "read", "pull-requests": "write"},
 }
 _FREE_WORKFLOW_TRIGGERS = {
     ".github/workflows/ci.yml": {"push", "pull_request", "schedule", "workflow_dispatch"},
     ".github/workflows/security.yml": {"push", "pull_request", "schedule", "workflow_dispatch"},
     ".github/workflows/red-test.yml": {"pull_request"},
-    ".github/workflows/fork-pr-guard.yml": {"pull_request_target"},
     ".github/workflows/dashboard-data.yml": {"workflow_run", "workflow_dispatch"},
 }
 
@@ -3060,3 +3067,199 @@ def test_fetch_proof_reuses_a_comment_it_already_has() -> None:
     assert not any("comments/5" in c for c in calls)
     assert "repos/o/r/actions/runs/8" in calls
     assert proof["comments"]["5"].startswith("https://github.com/o/r/actions/runs/8")
+
+
+def _proof_at(sha: str) -> dict[str, Any]:
+    run = GOOD_PROOF["runs"]["1"]
+    job = dict(run["jobs"][0])
+    job["head_sha"] = sha
+    return {"runs": {"1": {**run, "head_sha": sha, "jobs": [job]}}, "comments": {}, "unreadable": {}}
+
+
+def _pr_side_repo(tmp_path: Path, kind: str) -> tuple[Path, str, str]:
+    """A tiny git repo. ``kind`` is ``merge`` (main merged in), ``file`` (a later PR edit) or ``revert``."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def g(*args: str) -> str:
+        out = subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
+        return out.stdout.strip()
+
+    g("init", "-b", "main")
+    g("config", "user.email", "t@example.com")
+    g("config", "user.name", "Test")
+    g("config", "commit.gpgsign", "false")
+    (repo / "pr.txt").write_text("p0\n", encoding="utf-8")
+    (repo / "main.txt").write_text("m0\n", encoding="utf-8")
+    g("add", "pr.txt", "main.txt")
+    g("commit", "-m", "base")
+    g("checkout", "-b", "pr")
+    (repo / "pr.txt").write_text("p1\n", encoding="utf-8")
+    g("add", "pr.txt")
+    g("commit", "-m", "pr change")
+    reviewed = g("rev-parse", "HEAD")
+    if kind == "file":
+        (repo / "pr.txt").write_text("p2\n", encoding="utf-8")
+        g("add", "pr.txt")
+        g("commit", "-m", "pr again")
+    elif kind == "revert":
+        (repo / "pr.txt").write_text("p2\n", encoding="utf-8")
+        g("add", "pr.txt")
+        g("commit", "-m", "pr again")
+        (repo / "pr.txt").write_text("p1\n", encoding="utf-8")
+        g("add", "pr.txt")
+        g("commit", "-m", "revert pr")
+    else:
+        g("checkout", "main")
+        (repo / "main.txt").write_text("m1\n", encoding="utf-8")
+        g("add", "main.txt")
+        g("commit", "-m", "main moves")
+        g("checkout", "pr")
+        g("merge", "--no-ff", "main", "-m", "merge main")
+    return repo, reviewed, g("rev-parse", "HEAD")
+
+
+def _at(
+    head: str, reviewed: str, carry: Any, comments: list[dict[str, Any]], notes: list[str]
+) -> tuple[bool, list[str]]:
+    pr = _pr(head={"sha": head, "repo": {"full_name": "o/r"}})
+    return gate.merge_ready(
+        pr,
+        GOOD_CHECKS,
+        comments,
+        risk="low-risk",
+        status=GOOD_STATUS,
+        proof=_proof_at(reviewed),
+        carry=carry,
+        notes=notes,
+    )
+
+
+def test_codex_review_carries_when_only_main_was_merged(tmp_path: Path) -> None:
+    repo, reviewed, head = _pr_side_repo(tmp_path, "merge")
+    carry = gate.git_carry_steps(repo, reviewed, head)
+    assert carry is not None
+    reviewed_diff, steps = carry
+    assert len(steps) == 1 and steps[0][0] == head
+    assert steps[0][1] == reviewed_diff
+    assert "pr.txt" in reviewed_diff and reviewed_diff.strip()
+    notes: list[str] = []
+    assert _at(head, reviewed, carry, [_codex(sha=reviewed)], notes) == (True, ["all gates passed"])
+    assert notes == [f"{gate.CARRY_NOTE_PREFIX}{reviewed}"]
+
+
+def test_codex_review_does_not_carry_when_a_pr_file_changed(tmp_path: Path) -> None:
+    repo, reviewed, head = _pr_side_repo(tmp_path, "file")
+    carry = gate.git_carry_steps(repo, reviewed, head)
+    assert carry is not None
+    reviewed_diff, steps = carry
+    assert len(steps) == 1 and steps[0][1] != reviewed_diff
+    notes: list[str] = []
+    ok, why = _at(head, reviewed, carry, [_codex(sha=reviewed)], notes)
+    assert not ok
+    assert any("another commit" in w for w in why)
+    assert any("not the head" in w for w in why)
+    assert notes == []
+    assert all("carried over" not in w for w in why)
+
+
+def test_codex_review_does_not_carry_when_findings_are_unresolved(tmp_path: Path) -> None:
+    repo, reviewed, head = _pr_side_repo(tmp_path, "merge")
+    carry = gate.git_carry_steps(repo, reviewed, head)
+    assert carry is not None and carry[1][0][1] == carry[0]
+    notes: list[str] = []
+    ok, why = _at(head, reviewed, carry, [_codex(sha=reviewed, unresolved=True)], notes)
+    assert not ok and any("unresolved" in w for w in why)
+    assert notes == [] and all("carried over" not in w for w in why)
+    notes = []
+    ok, why = _at(head, reviewed, carry, [_codex(sha=reviewed, status="in_progress")], notes)
+    assert not ok and any("another commit" in w for w in why) and notes == []
+
+
+def test_codex_review_does_not_carry_when_a_change_was_reverted(tmp_path: Path) -> None:
+    repo, reviewed, head = _pr_side_repo(tmp_path, "revert")
+    carry = gate.git_carry_steps(repo, reviewed, head)
+    assert carry is not None
+    reviewed_diff, steps = carry
+    assert len(steps) >= 2
+    assert steps[-1][1] == reviewed_diff
+    assert any(diff != reviewed_diff for _, diff in steps)
+    notes: list[str] = []
+    ok, why = _at(head, reviewed, carry, [_codex(sha=reviewed)], notes)
+    assert not ok and any("another commit" in w for w in why) and notes == []
+
+
+def test_api_carry_walks_the_first_parent_and_refuses_a_capped_file_list() -> None:
+    reviewed, head, mid = "b" * 40, "c" * 40, "d" * 40
+    diff = "diff --git a/pr.txt b/pr.txt\n+p1\n"
+
+    def fetch_json(endpoint: str) -> dict[str, Any] | None:
+        if endpoint.endswith(f"/commits/{head}"):
+            return {"sha": head, "parents": [{"sha": reviewed}, {"sha": "e" * 40}]}
+        if "/compare/main..." in endpoint:
+            return {"files": [{"filename": "pr.txt"}]}
+        return None
+
+    def fetch_text(endpoint: str, accept: str) -> str | None:
+        assert accept == "application/vnd.github.diff"
+        assert "/compare/main..." in endpoint
+        return diff
+
+    got = gate.api_carry_steps("o/r", reviewed, head, fetch_json=fetch_json, fetch_text=fetch_text)
+    assert got == (diff, ((head, diff),))
+    assert gate.api_carry_steps("not a repo", reviewed, head, fetch_json=fetch_json, fetch_text=fetch_text) is None
+
+    def capped(endpoint: str) -> dict[str, Any] | None:
+        if endpoint.endswith(f"/commits/{head}"):
+            return {"sha": head, "parents": [{"sha": reviewed}]}
+        return {"files": [{}] * 300}
+
+    assert gate.api_carry_steps("o/r", reviewed, head, fetch_json=capped, fetch_text=fetch_text) is None
+
+    def via_other_parent(endpoint: str) -> dict[str, Any] | None:
+        if endpoint.endswith(f"/commits/{head}"):
+            return {"sha": head, "parents": [{"sha": mid}, {"sha": reviewed}]}
+        if endpoint.endswith(f"/commits/{mid}"):
+            return {"sha": mid, "parents": [{"sha": "e" * 40}]}
+        return {"files": []}
+
+    assert gate.api_carry_steps("o/r", reviewed, head, fetch_json=via_other_parent, fetch_text=fetch_text) is None
+
+
+def test_cli_reports_a_carried_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    repo, reviewed, head = _pr_side_repo(tmp_path, "merge")
+    carry = gate.git_carry_steps(repo, reviewed, head)
+    assert carry is not None
+    monkeypatch.setattr(gate, "api_carry_steps", lambda *args, **kwargs: carry)
+
+    def w(name: str, data: Any) -> str:
+        f = tmp_path / name
+        f.write_text(json.dumps(data), encoding="utf-8")
+        return str(f)
+
+    pr = _pr(head={"sha": head, "repo": {"full_name": "o/r"}})
+    argv = [
+        "merge-ready",
+        "--pr", w("pr.json", pr),
+        "--files", w("files.json", [{"filename": "docs/a.md"}]),
+        "--checks", w("checks.json", GOOD_CHECKS),
+        "--comments", w("comments.json", [_codex(sha=reviewed)]),
+        "--status", w("status.json", GOOD_STATUS),
+        "--proof", w("proof.json", _proof_at(reviewed)),
+    ]
+    assert gate.main(argv) == 0
+    out = capsys.readouterr()
+    assert out.out.strip() == "ready"
+    assert f"{gate.CARRY_NOTE_PREFIX}{reviewed}" in out.err
+
+
+def test_sweep_posts_a_carry_note_once_per_head_on_the_ready_path() -> None:
+    run = _sweep_run()
+    loop = run.split("while read -r n", 1)[1]
+    ready = loop.split('[ "$verdict" = ready ] || continue', 1)[1]
+    assert ready.index('"$(pause_state)"') < ready.index("operon-gate-carry") < ready.index("gh pr merge")
+    no_real = loop.split('[ "$verdict" = no-real-check ]', 1)[1].split('[ "$verdict" = ready ] || continue', 1)[0]
+    assert "operon-gate-carry" not in no_real
+    assert "github-actions[bot]" in ready and "--body-file" in ready
+    assert "operon-gate-carry: $sha" in run
+    assert gate.CARRY_NOTE_PREFIX in run

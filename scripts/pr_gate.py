@@ -15,6 +15,8 @@ missing is the "Real check:" line, KAN-298; a stale or unreadable proof, a "Who 
 that still says pending or in progress, or a branch that conflicts with main is ``not-ready``).
 ``fetch-proof`` reads the workflow run or job behind that line. ``paused`` prints ``paused`` or
 ``running`` (KAN-229). The reasons go to stderr and, when set, to ``$GITHUB_STEP_SUMMARY``.
+A clean Codex review and its Real check carry to a later head when every later first-parent commit
+leaves the PR's own diff unchanged; the stderr note names the reviewed sha.
 """
 
 from __future__ import annotations
@@ -166,7 +168,6 @@ CLASS_RULES: tuple[ClassRule, ...] = (
     ClassRule("KAN-319", ".github/workflows/ci.yml", "workflows-free"),
     ClassRule("KAN-319", ".github/workflows/security.yml", "workflows-free"),
     ClassRule("KAN-319", ".github/workflows/red-test.yml", "workflows-free"),
-    ClassRule("KAN-319", ".github/workflows/fork-pr-guard.yml", "workflows-free"),
     ClassRule("KAN-319", ".github/workflows/dashboard-data.yml", "workflows-free"),
     ClassRule("KAN-319", "evals/", "docs-folder"),
     ClassRule("KAN-319", "infra/", "docs-folder"),
@@ -184,7 +185,7 @@ def _patterns(kind: str) -> tuple[str, ...]:
 # start a paid run, change how paid runs start or what they may spend, change the cloud infrastructure that paid runs
 # use (infra/, KAN-279), or change the merge check itself is never merged by the gate; it waits for Vickey
 # ("needs-vickey"). Shrunk on 2026-11-30 (Vickey: "Yes" to shrinking the list): script and skill changes that cannot
-# start or fund a paid run now merge after a Fable 5.2 PASS like any risky PR. Every workflow and action file still
+# start or fund a paid run now merge as a risky PR. Fable reviews only needs-vickey PRs (Vickey, 2026-12-06). Every workflow and action file still
 # waits, except an edit to a WORKFLOWS_FREE file: a text check of workflow YAML kept missing tricks, so none is
 # approved by scanning its text. PAID_RUN_PATTERNS is the broad list; the exceptions below it (EVALS_FREE,
 # SCRIPTS_FREE, safe skill files) turn a modified file back into a plain risky one. Everything else, and every added,
@@ -270,11 +271,15 @@ REQUIRED_CHECKS: tuple[str, ...] = (
 # KAN-229: while an open issue carries this label, the gate merges nothing and posts no would-merge notes.
 PAUSE_LABEL = "auto-work-paused"
 
-OWNER_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 CODEX_BOT = "chatgpt-codex-connector[bot]"
+# The sweep greps this exact prefix out of the merge-ready report. Keep the trailing space.
+CARRY_NOTE_PREFIX = "Codex review carried over from "
+# First-parent commits after the reviewed sha. Longer than this, the gate asks for a fresh review.
+_CARRY_CAP = 30
+_DIFF_ACCEPT = "application/vnd.github.diff"
+# (reviewed diff, steps). Each step is one first-parent commit after the review, oldest first.
+CarrySteps = tuple[str, tuple[tuple[str, str], ...]]
 GOOD_CONCLUSIONS = frozenset({"success", "skipped", "neutral"})
-VERIFIER_RE = re.compile(r"<!--\s*operon-verifier:\s*PASS\s+([0-9a-fA-F]{40})\s*-->")
-TOP_REVIEW_RE = re.compile(r"<!--\s*operon-top-review:\s*PASS\s+([0-9a-fA-F]{40})\s*-->")
 
 
 @dataclass(frozen=True)
@@ -293,7 +298,7 @@ DASHBOARD_DIR = "dashboard/"
 # Root build files (a root package.json, .npmrc, lockfiles) are deliberately not counted here: none exists, and
 # tests/ci/test_pr_gate.py::test_the_dashboard_build_reads_nothing_outside_its_folder fails in the CI of any PR that adds
 # one, so such a PR cannot pass the gate without changing that test (needs-vickey) or the CI that runs it (an edit to
-# a free workflow: risky, so a Fable review reads it). This is a drift check, not a guard.
+# a free workflow: risky). Fable reviews only needs-vickey PRs (Vickey, 2026-12-06). This is a drift check, not a guard.
 def touches_dashboard(files: Iterable[ChangedFile]) -> bool:
     """Whether any changed file (or the old name of a renamed one) is ``dashboard`` itself, is under it, or is a
     Vercel config file anywhere (``vercel.json``, ``.vercelignore``, a ``.vercel/`` folder), compared without case."""
@@ -480,6 +485,22 @@ def _gh_json(endpoint: str) -> dict[str, Any] | None:
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _gh_text(endpoint: str, accept: str) -> str | None:
+    """``gh api`` response body for ``endpoint``, or None on any failure. Nothing is logged."""
+    try:
+        out = subprocess.run(
+            ["gh", "api", "-H", f"Accept: {accept}", endpoint],  # noqa: S603, S607
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        if out.returncode != 0:
+            return None
+        return out.stdout.decode("utf-8")
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return None
 
 
 def agent_name_matches(text: str, path: str) -> bool:
@@ -873,6 +894,15 @@ def _sha_is(sha: object, head: str) -> bool:
     return isinstance(sha, str) and bool(head) and sha.lower() == head.lower()
 
 
+def _sha_ok(sha: object, head: str, also: str | None) -> bool:
+    """True when ``sha`` is this head, or the reviewed sha a carried Codex review names."""
+    return _sha_is(sha, head) or (also is not None and _sha_is(sha, also))
+
+
+def _is_sha40(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{40}", value) is not None
+
+
 def _proof_maps(proof: dict[str, Any] | None) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     if not isinstance(proof, dict):
         return {}, {}, {}
@@ -911,6 +941,7 @@ def _judge_job(
     unread_runs: dict[str, Any],
     linked: dict[str, Any] | None = None,
     unread_jobs: dict[str, Any] | None = None,
+    also_sha: str | None = None,
 ) -> tuple[list[str], bool]:
     """Reasons a job URL is not proof of ``head``, and whether it qualifies.
 
@@ -941,7 +972,7 @@ def _judge_job(
     sha = job.get("head_sha")
     if not isinstance(sha, str) or not sha:
         reasons.append(f"real check job {job_id} has no head sha")
-    elif not _sha_is(sha, head):
+    elif not _sha_ok(sha, head, also_sha):
         reasons.append(f"real check job {job_id} is for {sha}, not the head")
     name = _job_named(job, job_id)
     conclusion = job.get("conclusion")
@@ -953,7 +984,9 @@ def _judge_job(
     return reasons, not reasons
 
 
-def _judge_run(run_id: str, head: str, runs: dict[str, Any], unread_runs: dict[str, Any]) -> tuple[list[str], bool]:
+def _judge_run(
+    run_id: str, head: str, runs: dict[str, Any], unread_runs: dict[str, Any], also_sha: str | None = None
+) -> tuple[list[str], bool]:
     """Reasons a run URL is not proof of ``head``. A failed job blocks even when the run was cancelled."""
     if run_id in unread_runs:
         return [f"real check run {run_id} could not be read"], False
@@ -964,21 +997,21 @@ def _judge_run(run_id: str, head: str, runs: dict[str, Any], unread_runs: dict[s
     sha = run.get("head_sha")
     if not isinstance(sha, str) or not sha:
         reasons.append(f"real check run {run_id} has no head sha")
-    elif not _sha_is(sha, head):
+    elif not _sha_ok(sha, head, also_sha):
         reasons.append(f"real check run {run_id} is for {sha}, not the head")
     jobs = run.get("jobs") if isinstance(run.get("jobs"), list) else None
     if jobs is None or run.get("jobs_complete") is not True:
         reasons.append(f"real check run {run_id} jobs were not read")
         jobs = [] if jobs is None else jobs
     failed: tuple[str, str, str] | None = None
-    run_sha_wrong = isinstance(sha, str) and bool(sha) and not _sha_is(sha, head)
+    run_sha_wrong = isinstance(sha, str) and bool(sha) and not _sha_ok(sha, head, also_sha)
     for job in jobs:
         if not isinstance(job, dict):
             continue
         jid = _id_str(job.get("id")) or "?"
         jsha = job.get("head_sha")
         # A run of another commit has that same sha on every job. Say it once, on the run.
-        if isinstance(jsha, str) and jsha and not _sha_is(jsha, head):
+        if isinstance(jsha, str) and jsha and not _sha_ok(jsha, head, also_sha):
             if not (run_sha_wrong and jsha.lower() == sha.lower()):
                 reasons.append(f"real check run {run_id} job {jid} is for {jsha}, not the head")
         conclusion = job.get("conclusion")
@@ -1005,6 +1038,7 @@ def _judge_embedded(
     runs: dict[str, Any],
     unread: dict[str, Any],
     linked: dict[str, Any] | None = None,
+    also_sha: str | None = None,
 ) -> tuple[list[str], bool]:
     """Run and job URLs inside a comment. No embedded run means the comment is not proof and not a problem."""
     unread_runs = unread.get("runs") if isinstance(unread.get("runs"), dict) else {}
@@ -1025,9 +1059,9 @@ def _judge_embedded(
             reasons.append(f"real check link is for {owner}/{name}, not {repo or 'this repo'}")
             continue
         part, ok = (
-            _judge_job(run_id, job_id or "", head, runs, unread_runs, linked, unread_jobs)
+            _judge_job(run_id, job_id or "", head, runs, unread_runs, linked, unread_jobs, also_sha)
             if kind == "job"
-            else _judge_run(run_id, head, runs, unread_runs)
+            else _judge_run(run_id, head, runs, unread_runs, also_sha)
         )
         reasons.extend(part)
         qualified = qualified or ok
@@ -1037,7 +1071,10 @@ def _judge_embedded(
 
 
 def proof_problems(
-    pr: dict[str, Any], comments: list[dict[str, Any]], proof: dict[str, Any] | None
+    pr: dict[str, Any],
+    comments: list[dict[str, Any]],
+    proof: dict[str, Any] | None,
+    also_sha: str | None = None,
 ) -> list[str]:
     """Why the Real check line is not a successful run or job of the head. Empty when it is.
 
@@ -1081,11 +1118,11 @@ def proof_problems(
             if problem:
                 blocking.append(problem)
                 continue
-            part, ok = _judge_embedded(body or "", head, repo, runs, unread, linked)
+            part, ok = _judge_embedded(body or "", head, repo, runs, unread, linked, also_sha)
         elif kind == "job":
-            part, ok = _judge_job(primary, job_id or "", head, runs, unread_runs, linked, unread_jobs)
+            part, ok = _judge_job(primary, job_id or "", head, runs, unread_runs, linked, unread_jobs, also_sha)
         else:
-            part, ok = _judge_run(primary, head, runs, unread_runs)
+            part, ok = _judge_run(primary, head, runs, unread_runs, also_sha)
         blocking.extend(part)
         qualified = qualified or ok
     blocking = list(dict.fromkeys(blocking))
@@ -1227,6 +1264,227 @@ def fetch_proof(
     return proof
 
 
+def _norm_diff(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _git_out(repo: Path, *args: str) -> str | None:
+    """Stdout of one git command, or None on any failure. ``args`` are already validated."""
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(repo), "-c", "core.autocrlf=false", *args],
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    try:
+        return out.stdout.decode("utf-8")
+    except UnicodeError:
+        return None
+
+
+def _git_pr_diff(repo: Path, sha: str, main_ref: str) -> str | None:
+    """``git diff $(git merge-base main_ref sha) sha``, or None if git cannot prove it."""
+    base = _git_out(repo, "merge-base", main_ref, sha)
+    if base is None:
+        return None
+    base = base.strip()
+    if not _is_sha40(base):
+        return None
+    diff = _git_out(repo, "diff", "--no-color", "--no-ext-diff", "--no-renames", base, sha)
+    if diff is None:
+        return None
+    return _norm_diff(diff)
+
+
+def _first_parent_chain(repo: Path, reviewed: str, head: str) -> list[str] | None:
+    """First-parent commits strictly after ``reviewed`` through ``head``, oldest first."""
+    sha = head
+    chain: list[str] = []
+    seen: set[str] = set()
+    while sha != reviewed:
+        if sha in seen or len(chain) >= _CARRY_CAP:
+            return None
+        seen.add(sha)
+        parent = _git_out(repo, "rev-parse", "--verify", f"{sha}^1")
+        if parent is None:
+            return None
+        parent = parent.strip()
+        if not _is_sha40(parent):
+            return None
+        chain.append(sha)
+        sha = parent
+    chain.reverse()
+    return chain or None
+
+
+def git_carry_steps(repo: Path, reviewed: str, head: str, main_ref: str = "main") -> CarrySteps | None:
+    """PR-side diffs for the first-parent commits after ``reviewed``, or None (fail closed).
+
+    The diff is ``git diff --no-color --no-ext-diff --no-renames $(git merge-base main_ref sha) sha``.
+    A shallow repository, a missing object, or a chain that does not reach ``reviewed`` within
+    ``_CARRY_CAP`` commits returns None. This does not fetch.
+    """
+    if not _is_sha40(reviewed) or not _is_sha40(head) or reviewed == head:
+        return None
+    if not isinstance(main_ref, str) or re.fullmatch(r"[A-Za-z0-9._/-]+", main_ref) is None or ".." in main_ref:
+        return None
+    shallow = _git_out(repo, "rev-parse", "--is-shallow-repository")
+    if shallow is None or shallow.strip() != "false":
+        return None
+    chain = _first_parent_chain(repo, reviewed, head)
+    if chain is None:
+        return None
+    reviewed_diff = _git_pr_diff(repo, reviewed, main_ref)
+    if reviewed_diff is None:
+        return None
+    steps: list[tuple[str, str]] = []
+    for sha in chain:
+        diff = _git_pr_diff(repo, sha, main_ref)
+        if diff is None:
+            return None
+        steps.append((sha, diff))
+    return reviewed_diff, tuple(steps)
+
+
+def _api_pr_diff(
+    repo: str,
+    sha: str,
+    fetch_json: Callable[[str], dict[str, Any] | None],
+    fetch_text: Callable[[str, str], str | None],
+) -> str | None:
+    """GitHub's three-dot diff of ``main...sha`` (``git diff`` against the merge-base with main)."""
+    meta = fetch_json(f"repos/{repo}/compare/main...{sha}")
+    files = meta.get("files") if isinstance(meta, dict) else None
+    if not isinstance(files, list) or len(files) >= 300:
+        return None
+    text = fetch_text(f"repos/{repo}/compare/main...{sha}", _DIFF_ACCEPT)
+    if text is None or (files and not text.strip()):
+        return None
+    return _norm_diff(text)
+
+
+def _api_first_parents(
+    repo: str,
+    reviewed: str,
+    head: str,
+    fetch_json: Callable[[str], dict[str, Any] | None],
+) -> list[str] | None:
+    """First-parent commits strictly after ``reviewed`` through ``head``, oldest first."""
+    sha = head
+    chain: list[str] = []
+    seen: set[str] = set()
+    while sha.lower() != reviewed.lower():
+        if sha.lower() in seen or len(chain) >= _CARRY_CAP:
+            return None
+        seen.add(sha.lower())
+        data = fetch_json(f"repos/{repo}/commits/{sha}")
+        if not isinstance(data, dict):
+            return None
+        got = data.get("sha")
+        if not _is_sha40(got) or got.lower() != sha.lower():
+            return None
+        parents = data.get("parents")
+        if not isinstance(parents, list) or not parents or not isinstance(parents[0], dict):
+            return None
+        parent = parents[0].get("sha")
+        if not _is_sha40(parent):
+            return None
+        chain.append(head if sha.lower() == head.lower() else sha)
+        sha = parent
+    chain.reverse()
+    return chain or None
+
+
+def api_carry_steps(
+    repo: str,
+    reviewed: str,
+    head: str,
+    *,
+    fetch_json: Callable[[str], dict[str, Any] | None] = _gh_json,
+    fetch_text: Callable[[str, str], str | None] = _gh_text,
+) -> CarrySteps | None:
+    """Same tuple as ``git_carry_steps``, from the GitHub API. None on any gap (fail closed).
+
+    Walks first parents only, at most ``_CARRY_CAP`` commits. The diff is the compare API's
+    three-dot diff against ``main``. A file list of 300 or more is treated as truncated.
+    """
+    if re.fullmatch(r"[\w.-]+/[\w.-]+", repo) is None:
+        return None
+    if not _is_sha40(reviewed) or not _is_sha40(head) or reviewed == head:
+        return None
+    chain = _api_first_parents(repo, reviewed, head, fetch_json)
+    if not chain or chain[-1] != head:
+        return None
+    reviewed_diff = _api_pr_diff(repo, reviewed, fetch_json, fetch_text)
+    if reviewed_diff is None:
+        return None
+    steps: list[tuple[str, str]] = []
+    for sha in chain:
+        diff = _api_pr_diff(repo, sha, fetch_json, fetch_text)
+        if diff is None:
+            return None
+        steps.append((sha, diff))
+    return reviewed_diff, tuple(steps)
+
+
+def _carry_matches(head: str, reviewed: str, carry: CarrySteps | None) -> str | None:
+    """``reviewed`` when every step's PR-side diff equals the reviewed diff and the chain ends at ``head``."""
+    if carry is None:
+        return None
+    try:
+        reviewed_diff, steps = carry
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(reviewed_diff, str) or not isinstance(steps, tuple) or not steps:
+        return None
+    seen: set[str] = set()
+    for item in steps:
+        if not isinstance(item, tuple) or len(item) != 2:
+            return None
+        sha, diff = item
+        if not _is_sha40(sha) or not isinstance(diff, str) or sha == reviewed or sha in seen or diff != reviewed_diff:
+            return None
+        seen.add(sha)
+    if steps[-1][0] != head:
+        return None
+    return reviewed
+
+
+def _carried_from(state: dict[str, Any] | None, head: str, carry: CarrySteps | None) -> str | None:
+    """The reviewed sha when the newest Codex state is clean for another commit and ``carry`` proves it."""
+    if not isinstance(state, dict):
+        return None
+    if state.get("status") != "completed" or state.get("has_unresolved_findings") is not False:
+        return None
+    reviewed = state.get("commit_sha")
+    if not _is_sha40(reviewed) or reviewed == head:
+        return None
+    return _carry_matches(head, reviewed, carry)
+
+
+def _load_carry(pr: dict[str, Any], comments: list[Any]) -> CarrySteps | None:
+    """Fetch carry evidence only for a clean Codex review of a different sha. Otherwise no network call."""
+    if is_fork_pr(pr) or not isinstance(comments, list):
+        return None
+    head = (pr.get("head") or {}).get("sha")
+    if not isinstance(head, str):
+        return None
+    state = _find_codex_state(comments)
+    if not isinstance(state, dict):
+        return None
+    reviewed = state.get("commit_sha")
+    if not _is_sha40(reviewed) or reviewed == head:
+        return None
+    if state.get("status") != "completed" or state.get("has_unresolved_findings") is not False:
+        return None
+    return api_carry_steps(_pr_repo(pr), reviewed, head)
+
+
 def merge_ready(
     pr: dict[str, Any],
     checks: list[dict[str, Any]],
@@ -1237,13 +1495,20 @@ def merge_ready(
     status: dict[str, Any] | None = None,
     files: Iterable[ChangedFile] | None = None,
     proof: dict[str, Any] | None = None,
+    carry: CarrySteps | None = None,
+    notes: list[str] | None = None,
 ) -> tuple[bool, list[str]]:
     """Whether the gate may merge ``pr``. ``pr`` is a pulls API object; ``checks`` the head's check runs;
     ``status`` the head's combined status (the older status API, which check runs do not cover).
 
-    ``risk`` is a fresh classification of the PR's files. A fork PR and a ``needs-vickey`` PR are never ready. A
-    ``risky`` PR (labelled risky, classified risky) also needs a top-review marker for the head from an owner or
-    collaborator, in a comment of its own (one that does not also carry the verifier marker). Every PR also needs a
+    ``risk`` is a fresh classification of the PR's files. A fork PR and a ``needs-vickey`` PR are never ready.
+    Codex's clean review of this head is the independent review for a low-risk or risky PR (Vickey, 2026-12-08).
+    A clean review of an older commit carries to this head when ``carry`` shows every first-parent commit
+    after it left the pull request's own diff (``git diff`` against the merge-base with main) unchanged.
+    The Real check of that commit then counts for this head. The note is appended to ``notes``, not to the
+    blocking reasons. With no ``carry`` evidence, a review of another commit is still not ready.
+    The verifier, any model, and Fable are for needs-vickey PRs only (Vickey, 2026-12-06), and the gate never
+    merges those. Every PR also needs a
     "Real check:" line with a link in its description (``has_real_check``, KAN-298); when it is the only reason, the
     CLI prints ``no-real-check``. The link is then checked against ``proof`` (``proof_problems``): it must be a
     successful workflow run or job of this head, or a comment that embeds one. A commit URL, a run of another commit,
@@ -1264,16 +1529,17 @@ def merge_ready(
     labels = {(x.get("name") if isinstance(x, dict) else x) for x in pr.get("labels") or []}
     if PAID in labels or LEGACY_PAID in labels or risk == PAID:
         return False, ["needs Vickey's merge: touches paid-run, merge-check or infrastructure files"]
+    state = _find_codex_state(comments)
+    carried = _carried_from(state, head, carry)
     if not has_real_check(pr.get("body")):
         why.append(REAL_CHECK_REASON)
     else:
-        why.extend(proof_problems(pr, comments, proof))
+        why.extend(proof_problems(pr, comments, proof, carried))
     if has_pending_step(pr.get("body")):
         why.append(PENDING_STEP_REASON)
     conflict = mergeable_problem(pr)
     if conflict:
         why.append(conflict)
-    level = RISKY if RISKY in labels or risk == RISKY else LOW
     if len(labels & {LOW, RISKY}) != 1:
         why.append(f"not labelled exactly one of {LOW} or {RISKY}")
     elif (RISKY in labels) != (risk == RISKY):
@@ -1325,36 +1591,21 @@ def merge_ready(
                 if s.get("state") != "success":
                     why.append(f"commit status {s.get('context')!r} is {s.get('state')!r}")
 
-    state = _find_codex_state(comments)
     if state is None:
         why.append("no Codex review summary")
-    else:
+    elif carried is None:
         if state.get("commit_sha") != head:
             why.append("Codex review is for another commit")
         if state.get("status") != "completed":
             why.append(f"Codex review status is {state.get('status')!r}")
         if state.get("has_unresolved_findings") is not False:
             why.append("Codex review has unresolved findings")
+    elif notes is not None:
+        notes.append(f"{CARRY_NOTE_PREFIX}{carried}")
 
-    # Verifier and top-review passes are comment markers for this head SHA. #388 (KAN-260) replaces these
-    # markers with check runs from the operon-verifier app; that change must keep this rule (the pass is for
-    # this head, and a check from another app cannot satisfy it). The proof and mergeable checks above do not
-    # depend on which of the two carries the pass.
-    def marked(regex: re.Pattern[str], alone: bool = False) -> bool:
-        """A comment from an owner or collaborator carries ``regex``'s marker for the head; with ``alone``,
-        the comment must not also carry a verifier marker (the top review is posted in its own comment)."""
-        return any(
-            c.get("author_association") in OWNER_ASSOCIATIONS
-            and (c.get("user") or {}).get("type") == "User"
-            and any(m.lower() == head.lower() for m in regex.findall(c.get("body") or ""))
-            and not (alone and VERIFIER_RE.search(c.get("body") or ""))
-            for c in comments
-        )
-
-    if not marked(VERIFIER_RE):
-        why.append("no verifier PASS marker for the head commit from an owner or collaborator")
-    if level == RISKY and not marked(TOP_REVIEW_RE, alone=True):
-        why.append("no top-review PASS marker for the head commit from an owner or collaborator")
+    # Codex's clean review of this head is the independent review for a low-risk or risky PR
+    # (Vickey, 2026-12-08). The verifier, any model, and Fable are for needs-vickey PRs only;
+    # the gate never merges those, so it does not read an operon-verifier or operon-top-review marker.
 
     return (not why), why or ["all gates passed"]
 
@@ -1464,24 +1715,28 @@ def main(argv: list[str] | None = None) -> int:
     files = _files(a.files)
     risk, _ = classify(files, is_fork_pr(pr), reader)
     checks = _load(a.checks)
+    comments = _load(a.comments)
     try:
         proof = _load(a.proof)
     except (OSError, ValueError):
         proof = None
     if not isinstance(proof, dict):
         proof = None
+    notes: list[str] = []
     ok, why = merge_ready(
         pr,
         checks.get("check_runs", []) if isinstance(checks, dict) else checks,
-        _load(a.comments),
+        comments,
         a.ignore_check,
         risk=risk,
         status=_load(a.status),
         files=files,
         proof=proof,
+        carry=_load_carry(pr, comments) if isinstance(comments, list) else None,
+        notes=notes,
     )
     verdict = "ready" if ok else "no-real-check" if why == [REAL_CHECK_REASON] else "not-ready"
-    _report(verdict, why, f"Merge gate for #{pr.get('number')}")
+    _report(verdict, [*why, *notes], f"Merge gate for #{pr.get('number')}")
     print(verdict)
     return 0
 

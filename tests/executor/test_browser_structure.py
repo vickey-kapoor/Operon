@@ -1,0 +1,238 @@
+"""BrowserStructureBackend on real headless Chromium with set_content pages (KAN-271)."""
+
+from __future__ import annotations
+
+import pytest
+
+from operon.agent.structure.registry import backend_of
+from operon.executor.browser_native import NativeBrowserExecutor
+from operon.executor.browser_structure import MAX_CONTROLS, BrowserStructureBackend
+
+HTML = """<!doctype html><title>Form page</title><body>
+<a href="#next" id=lnk onclick="document.title='clicked'">Go next</a>
+<button id=b1 onclick="document.title='first'">Save</button>
+<button id=b2 onclick="document.title='second'">Save</button>
+<label for=nm>Your name</label><input id=nm type=text>
+<input id=pw type=password aria-label="Secret" value="hunter2">
+<label><input id=cb type=checkbox> Agree</label>
+<select id=sel aria-label="Size"><option>Small</option><option value=lg>Large</option></select>
+<button style="display:none">Hidden one</button>
+<button aria-hidden="true">Aria hidden</button>
+<div role="combobox" aria-label="Fancy">pick</div>
+</body>"""
+
+
+@pytest.fixture
+async def backend():
+    pw_mod = pytest.importorskip("playwright.async_api")
+    async with pw_mod.async_playwright() as pw:
+        try:
+            browser = await pw.chromium.launch()
+        except Exception as exc:  # noqa: BLE001
+            pytest.skip(f"Chromium unavailable: {exc}")
+        page = await browser.new_page()
+        await page.set_content(HTML)
+
+        class _Ex:
+            async def _current_page(self):
+                return page
+
+            async def settle_now(self, delay):
+                return None
+
+            dialog = False
+
+            def _dialog_pending(self):
+                return self.dialog
+
+        ex = _Ex()
+        be = BrowserStructureBackend(ex)  # type: ignore[arg-type]
+        be.ex = ex  # type: ignore[attr-defined]
+        be.page = page  # type: ignore[attr-defined]
+        yield be
+        await browser.close()
+
+
+def _find(snapshot, role, name, n=0):
+    return [c for c in snapshot.controls if c.role == role and c.name == name][n]
+
+
+async def test_read_lists_roles_names_and_skips_hidden(backend):
+    snap = await backend.read()
+    assert "|Form page|" in snap.window and not snap.truncated
+    assert _find(snap, "link", "Go next")
+    assert _find(snap, "textbox", "Your name")
+    assert _find(snap, "checkbox", "Agree")
+    size = _find(snap, "combobox", "Size")
+    assert size.options == ("Small", "Large") and size.value == "Small"
+    assert _find(snap, "combobox", "Fancy - pick")
+    names = {c.name for c in snap.controls}
+    assert "Hidden one" not in names and "Aria hidden" not in names
+    assert all(c.bounds and c.bounds[2] > 0 for c in snap.controls)
+
+
+async def test_password_value_is_never_returned(backend):
+    snap = await backend.read()
+    pw = _find(snap, "textbox", "Secret")
+    assert pw.value is None and "password" in pw.states
+    assert all("hunter2" not in repr(c) for c in snap.controls)
+
+
+async def test_handles_are_stable_and_distinct_for_duplicates(backend):
+    first = await backend.read()
+    second = await backend.read()
+    assert [c.handle for c in first.controls] == [c.handle for c in second.controls]
+    a, b = _find(first, "button", "Save", 0), _find(first, "button", "Save", 1)
+    assert a.handle != b.handle
+
+
+async def test_click_changes_the_page(backend):
+    snap = await backend.read()
+    result = await backend.act(_find(snap, "button", "Save", 1), "click", None)
+    assert result.ok, result.note
+    assert await backend.page.title() == "second"
+    assert "|second|" in (await backend.read()).window
+
+
+async def test_type_fills_and_select_picks(backend):
+    snap = await backend.read()
+    assert (await backend.act(_find(snap, "textbox", "Your name"), "type", "Ada")).ok
+    assert (await backend.act(_find(snap, "combobox", "Size"), "select", "Large")).ok
+    assert (await backend.act(_find(snap, "checkbox", "Agree"), "click", None)).ok
+    after = await backend.read()
+    assert _find(after, "textbox", "Your name").value == "Ada"
+    assert _find(after, "combobox", "Size").value == "Large"
+    assert "checked" in _find(after, "checkbox", "Agree").states
+
+
+async def test_aria_combobox_select_fails_with_a_note(backend):
+    snap = await backend.read()
+    result = await backend.act(_find(snap, "combobox", "Fancy - pick"), "select", "x")
+    assert not result.ok and "native select" in result.note
+
+
+async def test_act_on_a_removed_element_fails(backend):
+    snap = await backend.read()
+    target = _find(snap, "link", "Go next")
+    await backend.page.evaluate("document.getElementById('lnk').remove()")
+    result = await backend.act(target, "click", None)
+    assert result.ok is False and "gone" in result.note
+
+
+async def test_truncates_at_the_cap_and_keeps_viewport_controls_first(backend):
+    buttons = "".join(f'<button>B{i}</button><br>' for i in range(MAX_CONTROLS + 20))
+    await backend.page.set_content(f"<title>big</title><body>{buttons}</body>")
+    snap = await backend.read()
+    assert len(snap.controls) == MAX_CONTROLS and snap.truncated
+    assert snap.controls[0].name == "B0"
+
+
+def test_executor_exposes_the_backend_only_when_structure_is_on(monkeypatch, tmp_path):
+    ex = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True, record_video=False)
+    monkeypatch.delenv("OPERON_STRUCTURE", raising=False)
+    assert backend_of(ex) is None
+    monkeypatch.setenv("OPERON_STRUCTURE", "on")
+    be = backend_of(ex)
+    assert isinstance(be, BrowserStructureBackend)
+    assert backend_of(ex) is be
+
+
+async def test_a_select_only_takes_an_option_label_never_its_hidden_value(backend):
+    await backend.page.set_content(
+        '<title>s</title><select aria-label="Action"><option value="1">Keep</option>'
+        '<option value="2">Delete account</option></select>'
+    )
+    snap = await backend.read()
+    action = _find(snap, "combobox", "Action")
+    by_value = await backend.act(action, "select", "2")
+    assert not by_value.ok and "no option with that label" in by_value.note
+    assert (await backend.read()).controls[0].value == "Keep"
+    assert (await backend.act(action, "select", "Delete account")).ok
+
+
+async def test_a_long_name_is_kept_whole_for_the_gates(backend):
+    label = ("x" * 120) + " Delete account"
+    await backend.page.set_content(f"<title>l</title><button>{label}</button>")
+    snap = await backend.read()
+    assert snap.controls[0].name == label
+
+
+async def test_a_removed_duplicate_does_not_hand_its_handle_to_the_next_one(backend):
+    await backend.page.set_content(
+        "<title>d</title><button id=a>Delete</button><button id=b>Delete</button>"
+    )
+    snap = await backend.read()
+    first, second = snap.controls
+    await backend.page.evaluate("document.getElementById('a').remove()")
+    after = await backend.read()
+    assert [c.handle for c in after.controls] == [second.handle]
+    assert (await backend.act(first, "click", None)).note == "control is gone from the page"
+
+
+async def test_a_dialog_the_click_raises_stops_the_sequence(backend):
+    await backend.page.set_content(
+        "<title>q</title><button onclick=\"document.title='ran'\">Go</button>"
+    )
+    snap = await backend.read()
+    backend.ex.dialog = True  # the executor cancelled a confirm() this click raised
+    result = await backend.act(snap.controls[0], "click", None)
+    assert result.ok is False and "page asked a question" in result.note
+
+
+async def test_a_reload_with_the_same_url_and_title_invalidates_old_handles(backend):
+    page_url = "data:text/html,<title>r</title><button>Delete</button>"
+    await backend.page.goto(page_url)
+    before = await backend.read()
+    await backend.page.goto(page_url)  # a fresh load of the same page: same address, same title
+    after = await backend.read()
+    assert before.window != after.window
+    assert before.controls[0].handle != after.controls[0].handle
+    assert (await backend.act(before.controls[0], "click", None)).note == "control is gone from the page"
+
+
+async def test_type_into_a_button_is_refused_and_clicks_nothing(backend):
+    await backend.page.set_content("<title>t</title><button onclick=\"document.title='paid'\">Pay now</button>")
+    snap = await backend.read()
+    result = await backend.act(snap.controls[0], "type", "")
+    assert result.ok is False and "not an editable field" in result.note
+    assert await backend.page.title() == "t"
+
+
+async def test_type_fills_a_contenteditable_box(backend):
+    await backend.page.set_content('<title>c</title><div role="textbox" contenteditable aria-label="Note"></div>')
+    snap = await backend.read()
+    assert (await backend.act(snap.controls[0], "type", "hello")).ok
+    assert await backend.page.inner_text("div") == "hello"
+
+
+async def test_visible_text_is_not_hidden_by_a_tooltip_or_a_label(backend):
+    await backend.page.set_content(
+        '<title>n</title><button title="Manage profile">Delete account</button>'
+        '<button aria-label="Manage profile">Delete account</button><button aria-label="Close"><svg></svg></button>'
+    )
+    names = [c.name for c in (await backend.read()).controls]
+    assert names[0] == "Delete account"
+    assert names[1] == "Manage profile - Delete account"
+    assert names[2] == "Close"
+
+
+async def test_a_referenced_label_does_not_hide_the_visible_words(backend):
+    await backend.page.set_content(
+        '<title>n</title><span id="h">Manage profile</span><button aria-labelledby="h">Delete account</button>'
+    )
+    snap = await backend.read()
+    assert [c.name for c in snap.controls] == ["Manage profile - Delete account"]
+    await backend.page.set_content(
+        '<title>n</title><label for="b">Manage profile</label><button id="b">Delete account</button>'
+    )
+    names = [c.name for c in (await backend.read()).controls]
+    assert names == ["Manage profile - Delete account"]
+
+
+async def test_an_input_button_value_is_not_hidden_by_a_label(backend):
+    await backend.page.set_content(
+        '<title>n</title><input type="submit" aria-label="Manage profile" value="Delete account">'
+        '<input type="text" aria-label="Notes" value="secret words">'
+    )
+    names = [c.name for c in (await backend.read()).controls]
+    assert names == ["Manage profile - Delete account", "Notes"]

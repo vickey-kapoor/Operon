@@ -200,6 +200,29 @@ def test_hybrid_stops_before_any_task_without_the_osworld_tool_runner(tmp_path, 
     assert not (tmp_path / "out").exists()
 
 
+@pytest.mark.parametrize("model", ["claude-sonnet-5-5", "openai-computer-use"])
+def test_hybrid_with_a_registry_model_is_refused_before_the_check_and_any_vm(tmp_path, monkeypatch, capsys,
+                                                                             model) -> None:
+    """KAN-276: the model adapter gets no tool or structure declarations, so hybrid would silently run vision-only."""
+    seen: dict = {}
+    with pytest.raises(SystemExit):
+        _hybrid_main(tmp_path, monkeypatch, ["--hybrid", "on", "--model", model], seen=seen)
+    err = capsys.readouterr().err
+    assert "Gemini only for now (KAN-276)" in err and "Nothing ran" in err
+    assert seen["guard"] == [] and seen["factory"] == 0 and seen["envs"] == []
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("flag", ["--list", "--job-minutes"])
+def test_free_commands_stay_free_with_hybrid_and_a_model(monkeypatch, flag) -> None:
+    def no_run(*a, **kw):
+        raise AssertionError("a free command ran something")
+
+    monkeypatch.setattr(osworld, "load_subset", lambda *a: [{"domain": "chrome", "id": "abcd1234", "instruction": "x"}])
+    assert osworld.main([flag, "--hybrid", "on", "--model", "claude-sonnet-5-5"], env_factory=lambda r: None,
+                        run=no_run) == 0
+
+
 @pytest.mark.parametrize("flag", ["--list", "--job-minutes"])
 def test_free_commands_never_run_the_hybrid_check(tmp_path, monkeypatch, flag) -> None:
     def no_run(*a, **kw):

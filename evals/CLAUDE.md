@@ -13,7 +13,7 @@ checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are 
 .venv\Scripts\python -m evals.osworld [--limit 5] [--only <task id prefix>] [--max-cost-usd 3] [--model claude-sonnet-5-5|openai-computer-use] [--list]
 # A task that errors is recorded (status/stop_reason/error per result) and the run goes on; --job-minutes prints the CI job timeout for the chosen tasks (30 + 35 min a task).
 # --done-check on (default off; batch word `donecheck`) sets OPERON_DONE_CHECK (KAN-208): one independent check of the model's done; each task result carries done_checks (checked/accepted/rejected/error).
-# --hybrid on (default off; batch word `hybrid`, workflow input hybrid) sets OPERON_TOOLS=all and OPERON_STRUCTURE=on (KAN-276): screen structure plus file and shell tools on the task VM. Needs KAN-273 merged; without it the run stops before any task. Off sets both to off.
+# --hybrid on (default off; batch word `hybrid`, workflow input hybrid) sets OPERON_TOOLS=all and OPERON_STRUCTURE=on (KAN-276): screen structure, file and shell tools on the task VM, http_get from the runner. Gemini only for now (refused with --model/model=). Needs KAN-273 merged; without it every task would fail Operon's environment check, so the run stops before any task VM boots. Off sets both to off.
 # --model (empty = Gemini) runs Claude or GPT through the KAN-168 model adapter (OPERON_DESKTOP_BACKEND=model); they spend Anthropic/OpenAI credits: need Vickey's cost OK (about $3-6 per 25 tasks per model). Batch cell: osworld model=<profile>
 
 # Grounding eval: ScreenSpot-v2/Pro samples, one model call each through the real backend, click scored vs the box

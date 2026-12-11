@@ -6,8 +6,9 @@
 Per task: OSWorld's ``DesktopEnv`` boots the Ubuntu task VM and sets the task up; Operon
 (``operon run --desktop --env osworld``, thin harness) drives that VM from screenshots;
 then OSWorld's own evaluator scores the end state. Operon's done-check is not the score.
-``--hybrid on`` (KAN-276, off by default) also gives the model screen structure and file and shell
-tools on the task VM; it needs the OSWorld tool runner from KAN-273 and stops before any task without it.
+``--hybrid on`` (KAN-276, off by default, Gemini only for now) also gives the model screen structure, file
+and shell tools on the task VM and ``http_get`` from the runner; it needs the OSWorld tool runner from KAN-273
+and stops before any task VM boots without it.
 The task list is fixed in ``evals/osworld_subset.json`` (chosen before any run).
 Costs real credits: it is started by hand and needs Vickey's OK.
 """
@@ -356,8 +357,9 @@ HYBRID_MODULES = ("operon.environments.osworld_tools", "operon.environments.oswo
 
 
 def hybrid_tools_ready(python: str, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> bool:
-    """True when Operon's Python has the OSWorld tool runner (KAN-273). Without it, ``OPERON_TOOLS=all``
-    would run the model's shell on this machine, not on the task VM. Free: one import, no VM, no model."""
+    """True when Operon's Python has the OSWorld tool runner (KAN-273). Without it, Operon's environment check
+    refuses ``OPERON_TOOLS=all`` for osworld, so every task would fail; checking first stops before any task VM
+    boots. Free: one import, no VM, no model."""
     try:
         done = run([python, "-c", "import " + ", ".join(HYBRID_MODULES)], capture_output=True, text=True,
                    timeout=120, check=False)
@@ -391,7 +393,8 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
     parser.add_argument("--done-check", choices=("on", "off"), default="off",
                         help="OPERON_DONE_CHECK: one independent check of the model's done (KAN-208)")
     parser.add_argument("--hybrid", choices=("on", "off"), default="off",
-                        help="structure tools plus file and shell tools on the task VM (KAN-276; needs KAN-273)")
+                        help="screen structure, file and shell tools on the task VM, http_get from the runner "
+                        "(KAN-276; Gemini only for now; needs KAN-273)")
     parser.add_argument("--job-minutes", action="store_true",
                         help="print the CI job timeout in minutes for the chosen tasks and exit (free)")
     parser.add_argument("--videos", action="store_true", help="write one MP4 per task under <out>/videos")
@@ -413,14 +416,19 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
         return 0
     if args.model and args.model not in MODEL_LABELS:
         parser.error(f"--model must be one of: {', '.join(MODEL_LABELS)} (or empty for Gemini)")
+    hybrid = args.hybrid == "on"
+    if hybrid and args.model:
+        # The model adapter (KAN-168) sends no tool or structure declarations, so hybrid would run vision-only.
+        parser.error("--hybrid on is Gemini only for now (KAN-276): the model adapter does not give "
+                     f"{args.model} the tools or screen structure. Drop --model or --hybrid. Nothing ran.")
     if not args.osworld_repo:
         parser.error("--osworld-repo (or $OSWORLD_REPO) is required to run")
     repo = Path(args.osworld_repo).expanduser()
     done_check = args.done_check == "on"
-    hybrid = args.hybrid == "on"
     if hybrid and not hybrid_tools_ready(args.operon_python, run):
         parser.error("--hybrid on needs the OSWorld tool runner from KAN-273 (operon.environments.osworld_tools "
-                     "and osworld_structure); without it the shell would run on this machine. Nothing ran.")
+                     "and osworld_structure); without it every task would fail Operon's environment check, so "
+                     "this stops before any task VM boots. Nothing ran.")
     env = env_factory(repo)
     results: list[dict[str, Any]] = []
     spent = 0.0

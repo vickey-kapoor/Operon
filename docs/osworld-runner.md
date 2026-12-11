@@ -56,8 +56,13 @@ OSWorld app catalog. Report scores as run with those.
 
 Hybrid switch (KAN-276): `--hybrid on` (workflow input `hybrid`, batch word `hybrid`) is off by default. It sets
 `OPERON_TOOLS=all` and `OPERON_STRUCTURE=on`, so the model can also read screen structure and use file and shell tools
-on the task VM. It needs KAN-273 merged: without the OSWorld tool runner the shell would run on the runner machine, so
-the runner checks for it first and stops before any task. A hybrid run is its own cell and label (`· hybrid`).
+on the task VM, plus `http_get`, which is fetched from the runner machine behind the address guard. It is Gemini only
+for now: with `--model` (batch `model=`, workflow input `model`) it is refused before anything runs, because the model
+adapter does not pass the tools or structure on. It needs KAN-273 merged: without the OSWorld tool runner every task
+would fail Operon's environment check (it refuses `OPERON_TOOLS` other than `off` for osworld), so the runner checks
+for it first and stops before any task VM boots. A hybrid run is its own cell and label (`· hybrid`).
+In the workflow that check runs on the VM, after it has started: a hybrid run started before KAN-273 merges still
+starts and stops the VM (a few cents) and then stops.
 
 ## One-time setup
 

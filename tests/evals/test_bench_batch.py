@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import io
 import json
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -421,6 +424,40 @@ def test_a_hybrid_cell_is_not_a_repeat_of_the_same_cell_without_it() -> None:
     assert len(parse_batch("osworld limit=5\nosworld limit=5 hybrid", 0)) == 2
     with pytest.raises(BatchError, match="twice"):
         parse_batch("osworld limit=5 hybrid\nosworld limit=5 hybrid cap=1", 0)
+
+
+@pytest.mark.parametrize("model", ["claude-sonnet-5-5", "openai-computer-use"])
+def test_hybrid_with_a_registry_model_is_refused(model) -> None:
+    """KAN-276: the model adapter sends no tool or structure declarations, so hybrid would run vision-only."""
+    for line in (f"osworld hybrid model={model}", f"osworld model={model} limit=5 hybrid"):
+        with pytest.raises(BatchError, match="hybrid is Gemini only for now"):
+            parse_line(line, 1)
+    with pytest.raises(BatchError, match="Gemini only"):
+        parse_batch(f"osworld limit=5\nosworld hybrid model={model}", 0)
+    assert parse_line(f"osworld model={model}", 1).model == model  # without hybrid it still parses
+
+
+def _check_the_inputs(**env: str) -> subprocess.CompletedProcess[str]:
+    """Run the bench job's "Check the inputs" step of osworld-bench.yml in bash with these inputs."""
+    if sys.platform == "win32" or not shutil.which("bash"):
+        pytest.skip("needs bash")
+    steps = _workflow("osworld-bench.yml")["jobs"]["bench"]["steps"]
+    script = next(step["run"] for step in steps if step.get("name") == "Check the inputs")
+    inputs = {"LIMIT": "5", "ONLY": "", "MAX_COST": "3", "MAX_STEPS": "50", "DONE_CHECK": "off", "HYBRID": "off",
+              "MODEL": "", **env}
+    return subprocess.run(["bash", "-e", "-c", script], env={"PATH": "/usr/bin:/bin", **inputs},  # noqa: S603, S607
+                          capture_output=True, text=True, timeout=30, check=False)
+
+
+@pytest.mark.parametrize(("hybrid", "model", "ok"), [
+    ("off", "", True), ("on", "", True), ("off", "claude-sonnet-5-5", True),
+    ("on", "claude-sonnet-5-5", False), ("on", "openai-computer-use", False),
+])
+def test_the_osworld_workflow_refuses_hybrid_with_a_model(hybrid, model, ok) -> None:
+    done = _check_the_inputs(HYBRID=hybrid, MODEL=model)
+    assert (done.returncode == 0) is ok, done.stdout + done.stderr
+    if not ok:
+        assert "::error::hybrid is Gemini only for now (KAN-276)" in done.stdout
 
 
 def test_the_osworld_workflow_takes_and_checks_the_hybrid_input() -> None:

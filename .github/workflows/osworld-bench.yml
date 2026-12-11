@@ -47,7 +47,7 @@ on:
         default: "off"
         options: ["off", "on"]
       hybrid:
-        description: "Hybrid (KAN-276): screen structure plus file and shell tools on the task VM. Needs KAN-273 merged, else the run stops before any task"
+        description: "Hybrid (KAN-276, Gemini only for now): screen structure, file and shell tools on the task VM, http_get from the runner. Needs KAN-273 merged, else the run stops before any task"
         type: choice
         default: "off"
         options: ["off", "on"]
@@ -251,6 +251,7 @@ jobs:
           case "$ONLY" in (*[!0-9a-fA-F-]*) echo "::error::only must be the start of a task id"; exit 1;; esac
           case "$DONE_CHECK" in (on | off) ;; (*) echo "::error::done_check must be on or off"; exit 1;; esac
           case "$HYBRID" in (on | off) ;; (*) echo "::error::hybrid must be on or off"; exit 1;; esac
+          if [ "$HYBRID" = on ] && [ -n "$MODEL" ]; then echo "::error::hybrid is Gemini only for now (KAN-276): leave model empty or hybrid off"; exit 1; fi
           case "$MODEL" in ("" | claude-sonnet-5-5 | openai-computer-use) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5 or openai-computer-use"; exit 1;; esac
       - name: Set up the VM (idempotent)
         run: scripts/osworld-vm/setup.sh "$GITHUB_WORKSPACE"

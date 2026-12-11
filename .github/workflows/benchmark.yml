@@ -27,8 +27,8 @@ run-name: >-
 # grounding cells take zoom, per_set=<n>, pr=<n> (that PR's head; forks refused) or ref=<branch|tag|commit>
 # and cap=<USD> (default $3). osworld cells take limit=<0..25>, only=<task id prefix>, steps=<n>,
 # model=claude-sonnet-5-5|openai-computer-use (default Gemini; raise cap=, e.g. cap=6, for a 25-task Claude/GPT cell),
-# donecheck (KAN-208: OPERON_DONE_CHECK on for that cell), hybrid (KAN-276: screen structure plus file and
-# shell tools on the task VM for that cell; off by default, needs KAN-273) and
+# donecheck (KAN-208: OPERON_DONE_CHECK on for that cell), hybrid (KAN-276: screen structure, file and shell
+# tools on the task VM, http_get from the runner, for that cell; off by default, Gemini only, needs KAN-273) and
 # cap=<USD>. Grounding cells run side by side on hosted runners; OSWorld cells run one after another
 # on the OSWorld VM (the OSWorld workflow starts and stops it). The batch is refused before anything
 # starts when the cells' caps add up to more than the batch cap, so the most it can spend is known up front.

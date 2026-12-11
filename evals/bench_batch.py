@@ -24,8 +24,8 @@ One cell per line (or separated by ``;``), plus where to run it and its cost cap
 ``only=<task id prefix>`` (one task; overrides limit), ``steps=<1..200>`` (per task, default 50),
 ``model=<profile>`` (``claude-sonnet-5-5`` or ``openai-computer-use`` through the model adapter, KAN-168;
 default Gemini), ``donecheck`` (KAN-208: OPERON_DONE_CHECK on, one independent check of the model's done;
-default off), ``hybrid`` (KAN-276: screen structure plus file and shell tools on the task VM; default off,
-needs KAN-273), ``cap=<USD>`` (default 3). OSWorld runs the default branch on its own VM, so ``pr=`` and ``ref=`` are refused.
+default off), ``hybrid`` (KAN-276: screen structure, file and shell tools on the task VM, http_get from the runner;
+default off, Gemini only for now, needs KAN-273), ``cap=<USD>`` (default 3). OSWorld runs the default branch on its own VM, so ``pr=`` and ``ref=`` are refused.
 
 ``gemini`` and ``thin`` are accepted and change nothing (``full`` and ``same-critic`` are errors:
 the Full harness was removed, KAN-183). A line for Operon's own suites (browser, desktop, hybrid, ...)
@@ -199,6 +199,9 @@ def parse_line(line: str, number: int) -> Cell | None:
             raise BatchError(f"{where}: unknown word {word!r} for a {cell.kind} cell.")
     if cell.pr and cell.ref:
         raise BatchError(f"{where}: give pr= or ref=, not both.")
+    if cell.hybrid and cell.model:
+        raise BatchError(f"{where}: hybrid is Gemini only for now (KAN-276): the model adapter does not give "
+                         f"{cell.model} the tools or screen structure. Drop model= or hybrid.")
     if cell.kind == "osworld" and (cell.pr or cell.ref):
         raise BatchError(f"{where}: OSWorld runs the default branch on its own VM; pr= and ref= are for grounding cells.")
     return cell

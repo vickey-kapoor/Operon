@@ -866,3 +866,26 @@ def test_observer_labels_an_unchecked_done_like_operon_run(monkeypatch) -> None:
     assert usage_runs["run-unchecked"]["done_checked"] is False
     assert usage_runs["run-checked"]["outcome"] == "Done"
     assert usage_runs["run-checked"]["done_checked"] is True
+
+
+def test_observer_run_summary_has_action_channels(monkeypatch) -> None:
+    root_dir = _local_test_dir("test-observer-channels") / "runs"
+    run_id = "run-channels"
+    _write_state(
+        root_dir / run_id,
+        AgentState(
+            run_id=run_id,
+            intent="Count channels",
+            status=RunStatus.RUNNING,
+            step_count=0,
+            action_channels={"pixels": 2, "structure": 1},
+            structure_problems={"refused": 1},
+        ),
+    )
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(root_dir))
+
+    from operon.api.observer import list_runs
+
+    run = list_runs()[0]
+    assert run["action_channels"] == {"pixels": 2, "structure": 1}
+    assert run["structure_problems"] == {"refused": 1}

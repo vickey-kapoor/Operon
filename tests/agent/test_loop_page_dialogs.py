@@ -531,3 +531,21 @@ async def test_the_pending_dialog_pause_reports_as_an_approval(monkeypatch: pyte
     assert waiting is not None and waiting["kind"] == "approval" and waiting["gate"] == "dialog"
     await loop.resume_run("run-1")  # approving through the usual resume still works
     assert loop.pending_gate("run-1") is None
+
+
+async def test_a_dialog_stopped_act_on_controls_call_is_never_replayed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The controls before the one that raised the dialog already ran: replaying the call could repeat them."""
+    act = AgentAction(
+        action_type=ActionType.TOOL,
+        tool="act_on_controls",
+        tool_args={"actions": [{"id": "a1", "op": "click"}, {"id": "a2", "op": "click"}]},
+    )
+    loop, executor, state, hints, policy = _loop(monkeypatch, [act])
+    executor.dialog_for = lambda action: ("confirm", ASKED, None) if action.action_type is ActionType.TOOL else None
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    await loop.resume_run("run-1")
+
+    policy.discard_held_actions.assert_called_once()  # nothing replays: the first control is never run twice
+    policy.drop_held_calls_before.assert_not_called()
+    assert any("Repeat the action" in h for h in _hints(hints, "dialog_answer"))

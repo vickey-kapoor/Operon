@@ -4,8 +4,10 @@
 
 **A vision-first computer-use agent for the browser and the desktop.**
 
-Operon sees only pixels. It reads the screen, picks a coordinate action, runs it and checks
-the result. No DOM, no selectors, no accessibility tree.
+By default Operon sees pixels. It reads the screen, picks a coordinate action, runs it and checks
+the result. No DOM, no selectors, no accessibility tree in its screen perception. It is becoming a hybrid agent: the model
+will also be able to pick screen-structure tools and code, with pixels as the fallback, behind a setting
+that starts off ([RFC 0004](docs/rfcs/0004-hybrid-structure-tools.md)).
 
 The focus is reliability you can measure: an agent engine, benchmarks, and a record of every
 failure and its fix. It is not a consumer product.
@@ -19,7 +21,7 @@ failure and its fix. It is not a consumer product.
 
 ## Highlights
 
-- **Pixels only.** Every action targets screen coordinates, so the same agent drives web
+- **Pixels by default.** Every GUI action targets screen coordinates, so the same agent drives web
   pages, native Windows apps and a Linux desktop.
 - **Gemini computer use.** Runs use Gemini 3.5 Flash by default, which has computer use built in.
   Claude, OpenAI and open-weight models can be switched on instead ([configuration](docs/configuration.md)).
@@ -206,12 +208,14 @@ ruff check src tests evals --select E,F,W,I --ignore E501
 
 ```mermaid
 flowchart LR
-    P[Claude plans] --> C[Codex codes] --> T[Tests, lint, types] --> R[Real $0 run] --> V[Fresh verifier] --> G[PR gate merges]
+    P[Claude plans] --> C[Sonnet codes] --> T[Tests, lint, types] --> R[Real $0 run] --> X[Codex review] --> G[PR gate merges]
 ```
 
-Also run `mypy` before a PR. Every code change follows the pipeline: Claude plans, Codex writes the
-code (driven by Claude), a fresh Opus verifier checks it, and a real $0 run of the change is linked in the PR.
-The step list is in [CLAUDE.md](CLAUDE.md#dev-workflow-claude-plans-haiku-scans-codex-codes-opus-verifies).
+Also run `mypy` before a PR. Every code change follows the pipeline: Claude (Opus) plans, a Sonnet coder writes the
+code, Codex's clean review of the head is the independent review for an ordinary PR, and a real $0 run of the change is linked in the PR
+(a one-file bug fix may use the light pipeline, where Claude writes the fix itself; the real $0
+check still runs). A needs-vickey PR also gets a verifier of any model and a Fable review before Vickey's decision.
+The step list is in [CLAUDE.md](CLAUDE.md#dev-workflow-claude-plans-haiku-scans-sonnet-codes).
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for conventions and how to report agent failures.
 
 ## License

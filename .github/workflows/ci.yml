@@ -248,7 +248,7 @@ jobs:
 
   workflow-lint:
     # KAN-319: auto-merged PRs need an automatic pass or fail. actionlint reads every workflow; the pr-gate tests named
-    # "workflow" check that the five non-paid workflows (WORKFLOWS_FREE in scripts/pr_gate.py) name no paid-run
+    # "workflow" check that the four non-paid workflows (WORKFLOWS_FREE in scripts/pr_gate.py) name no paid-run
     # environment, model key or paid caller. CI runs the PR head's tests, so a PR that breaks that fails here.
     # No path filter: the name is a required check and must exist on every PR.
     name: Workflow lint

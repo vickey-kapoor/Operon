@@ -5,9 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-import sys
 import time
-import types
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -28,6 +26,7 @@ from operon.environments.osworld import (
 from operon.environments.registry import get_provider, provider_names
 from operon.models.common import FailureCategory
 from operon.models.policy import ActionType, AgentAction
+from tests.fixtures.fake_x import FakeX
 
 
 def pyautogui_snippets(action, keep_spans=()):
@@ -203,6 +202,53 @@ def test_execute_posts_python_to_vm(tmp_path):
         AgentAction(action_type=ActionType.CLICK, x=7, y=8)))
     assert result.success
     assert seen["command"][:2] == ["python3", "-c"] and "pyautogui.click(7, 8)" in seen["command"][2]
+
+
+def test_drag_command_matches_windows_gesture(tmp_path):
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/screenshot":
+            return httpx.Response(404)
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    result = asyncio.run(_executor(handler, tmp_path).execute(
+        AgentAction(action_type=ActionType.DRAG, x=10, y=20, x_end=30, y_end=40)))
+
+    assert result.success
+    assert seen["command"][2].splitlines()[1:] == [
+        "import time",
+        "pyautogui.moveTo(10, 20)",
+        "time.sleep(0.15)",
+        "try:",
+        "    pyautogui.mouseDown()",
+        "    time.sleep(0.1)",
+        "    pyautogui.moveTo(30, 40, duration=0.6)",
+        "    time.sleep(0.1)",
+        "finally:",
+        "    pyautogui.mouseUp()",
+        "time.sleep(0.3)",
+    ]
+
+
+def test_type_command_folds_crlf_but_preserves_blank_lines(tmp_path):
+    scripts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/screenshot":
+            return httpx.Response(404)
+        scripts.append(json.loads(request.content)["command"][2])
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    executor = _executor(handler, tmp_path)
+    for original, expected in (("a\r\nb", "a\nb"), ("a\n\nb", "a\n\nb")):
+        action = AgentAction(action_type=ActionType.TYPE, text=original)
+        result = asyncio.run(executor.execute(action))
+        assert result.success
+        assert scripts[-1].splitlines()[1:] == [f"pyautogui.write({expected!r}, interval=0.02)"]
+        assert action.text == original
+        assert result.action.text == original
 
 
 def test_vm_error_is_a_failed_action(tmp_path):
@@ -512,49 +558,8 @@ def test_non_ascii_snippet_has_no_clipboard_and_no_fallback(text):
     compile(snippet, "<snippet>", "exec")
 
 
-class _FakeX:
-    """Fake pyautogui and Xlib modules that record what the VM script does."""
-
-    def __init__(self, monkeypatch, *, xlib=True, spare=True):
-        self.calls = []
-        calls = self.calls
-        pyautogui = SimpleNamespace(write=lambda text, interval=0: calls.append(("write", text)), FAILSAFE=True)
-        self.pyautogui = pyautogui
-        if not xlib:
-            monkeypatch.setitem(sys.modules, "Xlib", None)
-            return
-        rows = [(0, 0), (97, 65), (0, 0)] if spare else [(98, 66), (97, 65), (99, 67)]  # keycodes 8..10; 8 is spare
-
-        class Display:
-            display = SimpleNamespace(info=SimpleNamespace(min_keycode=8, max_keycode=10))
-
-            def get_keyboard_mapping(self, first, count):
-                return rows[first - 8:first - 8 + count]
-
-            def change_keyboard_mapping(self, kc, mapping):
-                calls.append(("map", kc, mapping[0]))
-
-            def sync(self):
-                pass
-
-        fake_x = SimpleNamespace(KeyPress=2, KeyRelease=3)
-        xtest = SimpleNamespace(fake_input=lambda d, kind, kc: calls.append(("xtest", kind, kc)))
-        pkg = types.ModuleType("Xlib")
-        for name, mod in (("X", fake_x), ("display", SimpleNamespace(Display=Display)), ("ext", types.ModuleType("Xlib.ext"))):
-            setattr(pkg, name, mod)
-            monkeypatch.setitem(sys.modules, f"Xlib.{name}", mod)
-        pkg.ext.xtest = xtest
-        monkeypatch.setitem(sys.modules, "Xlib", pkg)
-        monkeypatch.setitem(sys.modules, "Xlib.ext.xtest", xtest)
-        monkeypatch.setattr("time.sleep", lambda s: calls.append(("sleep", s)))
-
-    def run(self, snippet, monkeypatch):
-        monkeypatch.setitem(sys.modules, "pyautogui", self.pyautogui)
-        exec("import pyautogui; pyautogui.FAILSAFE = False\n" + snippet, {})
-
-
 def test_non_ascii_text_is_typed_with_xtest(monkeypatch):
-    fake = _FakeX(monkeypatch)
+    fake = FakeX(monkeypatch)
     fake.run(_type_snippet("252–272"), monkeypatch)
     assert fake.calls == [
         ("write", "252"),
@@ -565,13 +570,13 @@ def test_non_ascii_text_is_typed_with_xtest(monkeypatch):
 
 
 def test_latin1_char_uses_its_latin1_keysym(monkeypatch):
-    fake = _FakeX(monkeypatch)
+    fake = FakeX(monkeypatch)
     fake.run(_type_snippet("é"), monkeypatch)
     assert ("map", 8, (0xE9, 0xE9)) in fake.calls and fake.calls[-1] == ("map", 8, (0, 0))
 
 
 def test_missing_xlib_fails_instead_of_dropping_characters(monkeypatch):
-    fake = _FakeX(monkeypatch, xlib=False)
+    fake = FakeX(monkeypatch, xlib=False)
     with pytest.raises(ImportError):
         fake.run(_type_snippet("252–272"), monkeypatch)
     assert fake.calls == []
@@ -622,7 +627,7 @@ def test_kan_301_each_command_types_its_piece_and_restores_the_key(monkeypatch):
     text = "ab–" * 600
     typed = []
     for snippet in pyautogui_snippets(AgentAction(action_type=ActionType.TYPE, text=text)):
-        fake = _FakeX(monkeypatch)
+        fake = FakeX(monkeypatch)
         fake.run(snippet, monkeypatch)
         assert fake.calls[-1] == ("map", 8, (0, 0))  # every command gives the borrowed key back
         typed += [c[1] if c[0] == "write" else "–" for c in fake.calls if c[0] == "write" or c[:2] == ("xtest", 2)]
@@ -1623,7 +1628,7 @@ def test_a_hover_with_held_keys_is_refused_before_the_vm_is_called(tmp_path):
 
 
 def test_kan_301_with_no_spare_keycode_the_key_is_restored_after_each_special_character(monkeypatch):
-    fake = _FakeX(monkeypatch, spare=False)
+    fake = FakeX(monkeypatch, spare=False)
     fake.run(_type_snippet("a–b—c"), monkeypatch)
     kinds = [c[0] for c in fake.calls if c[0] in ("write", "map")]
     # Highest keycode (10) is borrowed; every special character is followed by a restore before the next write.
@@ -1634,7 +1639,7 @@ def test_kan_301_with_no_spare_keycode_the_key_is_restored_after_each_special_ch
 
 
 def test_kan_301_with_a_spare_keycode_the_key_is_restored_once_at_the_end(monkeypatch):
-    fake = _FakeX(monkeypatch)
+    fake = FakeX(monkeypatch)
     fake.run(_type_snippet("a–b—c"), monkeypatch)
     maps = [c for c in fake.calls if c[0] == "map"]
     assert len(maps) == 3 and maps[-1] == ("map", 8, (0, 0)) and fake.calls[-1] == maps[-1]
@@ -2125,3 +2130,40 @@ def test_vm_keyboard_mapping_accepts_zero_on_non_x11():
     )
     exec(_snippet(AgentAction(action_type=ActionType.PRESS_KEY, key=raw)), {"pyautogui": fake})
     assert calls == [raw]
+
+
+def test_less_than_uses_xtest_in_ascii_text(monkeypatch):
+    fake = FakeX(monkeypatch)
+    fake.run(_type_snippet("a<b>c"), monkeypatch)
+    assert fake.calls == [
+        ("write", "a"),
+        ("map", 8, (0x3C, 0x3C)), ("sleep", 0.05), ("xtest", 2, 8), ("xtest", 3, 8), ("sleep", 0.05),
+        ("write", "b>c"),
+        ("sleep", 0.2), ("map", 8, (0, 0)),
+    ]
+
+
+@pytest.mark.parametrize(("secret", "template", "expected"), [
+    ("left<right", "{{secret:pw}}", "left<right"),
+    ("hidden-value", "{{secret:pw}}<tail", "hidden-value<tail"),
+])
+def test_ascii_secret_with_less_than_uses_xtest_and_masks_failed_reply(tmp_path, monkeypatch, secret, template, expected):
+    fake = FakeX(monkeypatch)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(404)
+        script = json.loads(request.content)["command"][2]
+        fake.run(script, monkeypatch)
+        return httpx.Response(200, json={"status": "error", "returncode": 1, "error": f"bad: {secret}"})
+
+    executor = _secret_executor(tmp_path, monkeypatch, secret, handler)
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.TYPE, text=template)))
+    assert not result.success and "VM refused" in result.detail
+    assert "[secret]" in result.detail and secret not in result.model_dump_json()
+    assert result.action.text == template
+    typed = [c[1] if c[0] == "write" else "<" for c in fake.calls if c[0] == "write" or c[:2] == ("xtest", 2)]
+    assert "".join(typed) == expected
+    assert ("map", 8, (0x3C, 0x3C)) in fake.calls
+    assert ("xtest", 3, 8) in fake.calls
+    assert fake.calls[-1] == ("map", 8, (0, 0))

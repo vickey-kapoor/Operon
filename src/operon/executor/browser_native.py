@@ -43,6 +43,7 @@ from operon.core.held_keys import (
     holding_phrase,
     hover_refusal,
 )
+from operon.core.key_names import history_direction
 from operon.core.logging_utils import url_origin_for_log
 from operon.core.paths import browser_artifacts_dir
 from operon.core.settings import get_settings
@@ -582,10 +583,10 @@ class NativeBrowserExecutor(Executor):
                 page = await self._current_page()
                 if action.key is None:
                     return self._fail(action, "hotkey requires key", FailureCategory.EXECUTION_ERROR)
-                normalized = action.key.lower().replace(" ", "")
-                if normalized == "alt+left":
+                direction = history_direction(action.key)
+                if direction == "back":
                     await page.go_back()
-                elif normalized == "alt+right":
+                elif direction == "forward":
                     await page.go_forward()
                 else:
                     await page.keyboard.press(_normalize_key_playwright(action.key))
@@ -1104,6 +1105,20 @@ class NativeBrowserExecutor(Executor):
         if session is None:
             return None
         return session.page.url
+
+    @property
+    def structure_backend(self) -> Any:
+        """The DOM-reading structure backend (KAN-271), only when ``OPERON_STRUCTURE`` is on."""
+        from operon.agent.structure import structure_enabled
+
+        if not structure_enabled():
+            return None
+        backend = getattr(self, "_structure_backend", None)
+        if backend is None:
+            from operon.executor.browser_structure import BrowserStructureBackend
+
+            backend = self._structure_backend = BrowserStructureBackend(self)
+        return backend
 
     async def settle_now(self, fallback_delay: float, *, min_s: float | None = None) -> None:
         """Wait for the page to settle (OPERON_SETTLE_DETECT), else sleep ``fallback_delay``."""

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -141,6 +142,7 @@ def _guard_after(env: dict[str, str], monkeypatch, path: str, tmp_path: Path) ->
     return blocked_file_path(action, intent="Rename the quarterly report", run_dir=tmp_path / "run")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="OSWorld runs from a Linux runner; these are its POSIX paths")
 @pytest.mark.parametrize("path", ["/home/user/Desktop/notes.txt", "Desktop", "~/Documents/a.csv", "/tmp/out.txt"])
 def test_a_hybrid_run_lets_the_file_tools_reach_the_task_vms_files(monkeypatch, tmp_path, path) -> None:
     """KAN-276: the file guard waits for a person on a path the task does not name, and auto mode never answers it,

@@ -1,0 +1,307 @@
+"""Free backup review (KAN-337). Offline: no network, no GitHub."""
+
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+import subprocess
+import sys
+import zipfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+PY = "/agent/repos/Operon/.venv/bin/python"
+WF = ROOT / ".github" / "workflows" / "backup-review.yml"
+
+
+def _load(name: str, filename: str) -> Any:
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / filename)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+gate = _load("pr_gate", "pr_gate.py")
+br = _load("backup_review", "backup_review.py")
+
+HEAD = "a" * 40
+OTHER = "b" * 40
+NOW = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+DUE_AT = NOW - timedelta(seconds=br.BACKUP_AFTER_S)
+
+
+def test_marker_and_hour_match_the_gate() -> None:
+    assert br.MARKER == gate.BACKUP_MARKER
+    assert br.BACKUP_AFTER_S == 3600
+
+
+def test_review_due_at_the_hour_boundary() -> None:
+    assert br.review_due(NOW, NOW - timedelta(seconds=br.BACKUP_AFTER_S - 1)) is False
+    assert br.review_due(NOW, NOW - timedelta(seconds=br.BACKUP_AFTER_S)) is True
+    assert br.review_due(NOW, NOW - timedelta(seconds=br.BACKUP_AFTER_S + 1)) is True
+
+
+def test_review_due_needs_an_aware_clock() -> None:
+    assert br.review_due(NOW, None) is False
+    assert br.review_due(NOW.replace(tzinfo=None), DUE_AT) is False
+    assert br.review_due(NOW, DUE_AT.replace(tzinfo=None)) is False
+
+
+def test_wait_seconds_none_without_a_clock_zero_when_due_and_the_remainder_before() -> None:
+    assert br.wait_seconds(NOW, None) is None
+    assert br.wait_seconds(NOW.replace(tzinfo=None), DUE_AT) is None
+    assert br.wait_seconds(NOW, DUE_AT) == 0
+    assert br.wait_seconds(NOW, NOW - timedelta(seconds=br.BACKUP_AFTER_S - 1)) == 1
+    assert br.wait_seconds(NOW, NOW - timedelta(seconds=br.BACKUP_AFTER_S - 10)) == 10
+
+
+def _codex(sha: str, status: str = "completed", unresolved: bool = False) -> dict[str, Any]:
+    state = {"commit_sha": sha, "status": status, "has_unresolved_findings": unresolved}
+    return {
+        "user": {"login": "chatgpt-codex-connector[bot]"},
+        "body": "<!-- codex-review-state:v1 " + json.dumps({"code_review": state}) + " -->",
+    }
+
+
+def _backup(sha: str) -> dict[str, Any]:
+    payload = {"commit_sha": sha, "status": "completed", "has_unresolved_findings": False, "run_id": 1}
+    return {"user": {"login": "github-actions[bot]"}, "body": "<!-- " + br.MARKER + " " + json.dumps(payload) + " -->"}
+
+
+def test_should_review_stops_for_a_completed_codex_review_of_this_head() -> None:
+    assert br.should_review(NOW, DUE_AT, HEAD, [_codex(HEAD, unresolved=False)]) is False
+    assert br.should_review(NOW, DUE_AT, HEAD, [_codex(HEAD, unresolved=True)]) is False
+
+
+def test_should_review_allows_another_sha_and_an_in_progress_codex_review() -> None:
+    assert br.should_review(NOW, DUE_AT, HEAD, [_codex(OTHER)]) is True
+    assert br.should_review(NOW, DUE_AT, HEAD, [_codex(HEAD, status="in_progress")]) is True
+
+
+def test_should_review_stops_when_a_backup_marker_names_this_head() -> None:
+    assert br.should_review(NOW, DUE_AT, HEAD, [_backup(HEAD)]) is False
+    assert br.should_review(NOW, DUE_AT, HEAD, [_backup(OTHER)]) is True
+
+
+def test_should_review_is_false_before_the_hour() -> None:
+    early = NOW - timedelta(seconds=br.BACKUP_AFTER_S - 1)
+    assert br.should_review(NOW, early, HEAD, []) is False
+
+
+def _added(path: str, line: str) -> str:
+    return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -0,0 +1 @@\n+{line}\n"
+
+
+def test_review_diff_flags_pull_request_target() -> None:
+    assert br.review_diff(_added("ci.yml", "  pull_request_target:")) == ["ci.yml: pull_request_target"]
+
+
+def test_review_diff_flags_secrets_inherit() -> None:
+    assert "a.yml: secrets inherit" in br.review_diff(_added("a.yml", "    secrets: inherit"))
+    assert "a.yml: secrets inherit" in br.review_diff(_added("a.yml", "SECRETS:INHERIT"))
+
+
+def test_review_diff_flags_shell_true() -> None:
+    assert br.review_diff(_added("a.py", "subprocess.run(cmd, shell=True)")) == ["a.py: shell true"]
+    assert br.review_diff(_added("a.py", "subprocess.run(cmd, shell=true)")) == []
+
+
+def test_review_diff_flags_dynamic_exec() -> None:
+    assert br.review_diff(_added("a.py", "eval(code)")) == ["a.py: dynamic exec"]
+    assert br.review_diff(_added("a.py", "exec(code)")) == ["a.py: dynamic exec"]
+    assert br.review_diff(_added("a.py", "model.eval(code)")) == []
+
+
+def test_review_diff_flags_bind_all_interfaces() -> None:
+    assert br.review_diff(_added("a.py", 'host = "0.0.0.0"')) == ["a.py: bind all interfaces"]
+
+
+def test_review_diff_flags_tls_verify_disabled() -> None:
+    assert br.review_diff(_added("a.py", "requests.get(url, verify=False)")) == ["a.py: tls verify disabled"]
+
+
+def test_review_diff_ignores_a_removed_pull_request_target_line() -> None:
+    diff = """diff --git a/ci.yml b/ci.yml
+--- a/ci.yml
++++ b/ci.yml
+@@ -1 +0,0 @@
+-  pull_request_target:
+"""
+    assert br.review_diff(diff) == []
+
+
+def test_review_diff_a_small_python_change_is_clean() -> None:
+    diff = """diff --git a/src/operon/foo.py b/src/operon/foo.py
+--- a/src/operon/foo.py
++++ b/src/operon/foo.py
+@@ -1,2 +1,2 @@
+-def old():
+-    return 1
++def greet():
++    return 2
+"""
+    assert br.review_diff(diff) == []
+
+
+def test_review_diff_flags_a_binary_patch() -> None:
+    assert "diff: binary file" in br.review_diff("diff --git a/a.bin b/a.bin\nGIT binary patch\n")
+    assert br.review_diff("Binary files a/a.png and b/a.png differ\n") == ["diff: binary file"]
+
+
+def test_review_diff_a_huge_diff_is_only_too_large() -> None:
+    prefix = "+subprocess.run(cmd, shell=True)\n"
+    diff = prefix + ("x" * (1_000_001 - len(prefix)))
+    assert len(diff) == 1_000_001
+    assert br.review_diff(diff) == ["diff: diff too large"]
+
+
+def _run_for(sha: str, unresolved: bool, run_id: int = 42) -> dict[str, Any]:
+    return {
+        "id": run_id,
+        "path": gate.BACKUP_WORKFLOW,
+        "event": "workflow_dispatch",
+        "head_branch": "main",
+        "status": "completed",
+        "conclusion": "success",
+        "verdicts": [{"commit_sha": sha, "has_unresolved_findings": unresolved, "pr": 3}],
+    }
+
+
+@pytest.mark.parametrize("findings", [[], ["a.py: shell true"]])
+def test_comment_body_round_trips_through_the_gate(findings: list[str]) -> None:
+    body = br.comment_body(HEAD, findings, 42)
+    comment = {"user": {"login": gate.BACKUP_BOT}, "body": body}
+    verdict, problem = gate.backup_verdict([comment], HEAD, [_run_for(HEAD, bool(findings))])
+    assert problem is None
+    assert verdict == {"commit_sha": HEAD, "has_unresolved_findings": bool(findings), "run_id": 42}
+
+
+def _cli(cmd: str, stdin: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [PY, str(ROOT / "scripts" / "backup_review.py"), cmd],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+
+
+def _due_payload(elapsed: int | None) -> str:
+    first = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    now = first + timedelta(seconds=0 if elapsed is None else elapsed)
+    return json.dumps(
+        {
+            "now": now.isoformat(),
+            "first_run_at": None if elapsed is None else first.isoformat(),
+            "head": HEAD,
+            "comments": [],
+        }
+    )
+
+
+def test_cli_due_and_review_use_stdin_and_no_network() -> None:
+    """Not due just before the hour, due at the hour.
+
+    With a usable clock one second early the line is ``wait 1`` (seconds left).
+    At the hour it is ``due``. With no clock it is ``not-due``.
+    """
+    before = _cli("due", _due_payload(br.BACKUP_AFTER_S - 1))
+    at = _cli("due", _due_payload(br.BACKUP_AFTER_S))
+    missing = _cli("due", _due_payload(None))
+    assert before.returncode == 0 and before.stdout.strip() == "wait 1"
+    assert at.returncode == 0 and at.stdout.strip() == "due"
+    assert missing.returncode == 0 and missing.stdout.strip() == "not-due"
+    reviewed = _cli("review", _added("a.py", "subprocess.run(cmd, shell=True)"))
+    assert reviewed.returncode == 0
+    payload = json.loads(reviewed.stdout)
+    assert payload["has_unresolved_findings"] is True
+    assert "a.py: shell true" in payload["findings"]
+
+
+def test_fetch_backup_runs_reads_the_matching_artifact() -> None:
+    body = br.comment_body(HEAD, [], 9)
+    comment = {"user": {"login": gate.BACKUP_BOT}, "body": body}
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr(
+            "verdicts.json",
+            json.dumps({"verdicts": [{"commit_sha": HEAD, "has_unresolved_findings": False, "pr": 3}]}),
+        )
+    blob = buf.getvalue()
+
+    def fetch(endpoint: str) -> dict[str, Any] | None:
+        if endpoint == "repos/o/r/actions/runs/9":
+            return {
+                "id": 9,
+                "path": gate.BACKUP_WORKFLOW,
+                "event": "schedule",
+                "head_branch": "main",
+                "status": "completed",
+                "conclusion": "success",
+            }
+        if endpoint == "repos/o/r/actions/runs/9/artifacts?per_page=100":
+            return {"artifacts": [{"name": "other", "id": 1}, {"name": "backup-review", "id": 4}]}
+        return None
+
+    def fetch_zip(endpoint: str) -> bytes | None:
+        assert endpoint == "repos/o/r/actions/artifacts/4/zip"
+        return blob
+
+    runs = gate.fetch_backup_runs("o/r", [comment], fetch=fetch, fetch_zip=fetch_zip)
+    assert runs == [
+        {
+            "id": 9,
+            "path": gate.BACKUP_WORKFLOW,
+            "event": "schedule",
+            "head_branch": "main",
+            "status": "completed",
+            "conclusion": "success",
+            "verdicts": [{"commit_sha": HEAD, "has_unresolved_findings": False, "pr": 3}],
+        }
+    ]
+    assert gate.fetch_backup_runs("not a repo", [comment], fetch=fetch, fetch_zip=fetch_zip) == []
+    bad = {"user": {"login": gate.BACKUP_BOT}, "body": "<!-- " + br.MARKER + ' {"run_id": true} -->'}
+    assert gate.fetch_backup_runs("o/r", [bad], fetch=fetch, fetch_zip=fetch_zip) == []
+
+
+def test_backup_review_workflow_exists_and_is_not_free() -> None:
+    assert WF.is_file()
+    path = ".github/workflows/backup-review.yml"
+    assert path not in gate.WORKFLOWS_FREE
+    assert gate.classify([gate.ChangedFile(path, "added")], False)[0] == "needs-vickey"
+
+
+def test_backup_review_workflow_shape() -> None:
+    text = WF.read_text(encoding="utf-8")
+    assert "pull_request_target" not in text.replace("never pull_request_target", "")
+    assert "secrets." not in text
+    assert "self-hosted" not in text
+    assert "jit-runner" not in text
+    doc = yaml.safe_load(text)
+    on = doc[True]
+    assert set(on) == {"workflow_run", "schedule", "workflow_dispatch"}
+    assert on["workflow_run"]["workflows"] == ["Check code (tests, lint, types)", "Security", "Red test"]
+    assert on["workflow_run"]["types"] == ["completed"]
+    assert [item["cron"] for item in on["schedule"]] == ["*/30 * * * *"]
+    assert doc["permissions"] == {}
+    job = doc["jobs"]["review"]
+    assert str(job["if"]).startswith("github.ref == 'refs/heads/main'")
+    assert job["permissions"] == {"contents": "read", "pull-requests": "write", "actions": "read"}
+    checkout = next(step for step in job["steps"] if "checkout" in step.get("uses", ""))
+    assert checkout["uses"].startswith("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1")
+    assert checkout["with"]["persist-credentials"] is False
+    assert checkout["with"]["ref"] == "${{ github.event.repository.default_branch }}"
+    upload = next(step for step in job["steps"] if "upload-artifact" in step.get("uses", ""))
+    assert upload["uses"].startswith("actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9")
+    assert upload["with"]["name"] == "backup-review"
+    run = next(step for step in job["steps"] if step.get("run"))
+    assert run["run"] == "python3 scripts/backup_review.py run"

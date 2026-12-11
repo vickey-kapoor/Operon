@@ -252,6 +252,39 @@ def _codex(sha: str = HEAD, status: str = "completed", unresolved: bool = False)
     }
 
 
+def _backup_comment(
+    sha: str = HEAD,
+    unresolved: bool = False,
+    run_id: int = 7,
+    login: str = gate.BACKUP_BOT,
+    status: str = "completed",
+) -> dict[str, Any]:
+    payload = {
+        "commit_sha": sha,
+        "status": status,
+        "has_unresolved_findings": unresolved,
+        "run_id": run_id,
+    }
+    return {"user": {"login": login}, "body": "<!-- " + gate.BACKUP_MARKER + " " + json.dumps(payload) + " -->"}
+
+
+def _backup_run(
+    sha: str = HEAD,
+    unresolved: bool = False,
+    run_id: int = 7,
+    event: str = "workflow_run",
+) -> dict[str, Any]:
+    return {
+        "id": run_id,
+        "path": gate.BACKUP_WORKFLOW,
+        "event": event,
+        "head_branch": gate.BACKUP_BRANCH,
+        "status": "completed",
+        "conclusion": "success",
+        "verdicts": [{"commit_sha": sha, "has_unresolved_findings": unresolved, "pr": 7}],
+    }
+
+
 def _marker(sha: str = HEAD, assoc: str = "OWNER", kind: str = "User") -> dict[str, Any]:
     return {
         "user": {"login": "someone", "type": kind},
@@ -281,6 +314,10 @@ GOOD_PROOF = {
 
 
 def _ready(**kw: Any) -> tuple[bool, list[str]]:
+    extra: dict[str, Any] = {}
+    for name in ("files", "backup_runs", "carry", "notes"):
+        if name in kw:
+            extra[name] = kw[name]
     return gate.merge_ready(
         kw.get("pr", _pr()),
         kw.get("checks", GOOD_CHECKS),
@@ -289,12 +326,85 @@ def _ready(**kw: Any) -> tuple[bool, list[str]]:
         risk=kw.get("risk", "low-risk"),
         status=kw.get("status", GOOD_STATUS),
         proof=kw["proof"] if "proof" in kw else GOOD_PROOF,
-        **({"files": kw["files"]} if "files" in kw else {}),
+        **extra,
     )
 
 
 def test_all_good_is_ready() -> None:
     assert _ready() == (True, ["all gates passed"])
+
+
+def test_a_clean_codex_review_of_the_head_is_accepted() -> None:
+    assert _ready(comments=[_codex()], backup_runs=[]) == (True, ["all gates passed"])
+
+
+@pytest.mark.parametrize("risk", ["low-risk", "risky"])
+def test_a_clean_backup_review_of_the_head_is_accepted_for_an_ordinary_pr(risk: str) -> None:
+    ok, why = _ready(
+        pr=_pr(labels=[{"name": risk}]),
+        risk=risk,
+        comments=[_backup_comment()],
+        backup_runs=[_backup_run()],
+    )
+    assert (ok, why) == (True, ["all gates passed"])
+
+
+def test_a_backup_review_of_an_older_head_is_rejected() -> None:
+    ok, why = _ready(comments=[_backup_comment(sha=OLD)], backup_runs=[_backup_run(sha=OLD)])
+    assert not ok
+    assert any("another commit" in w for w in why), why
+
+
+@pytest.mark.parametrize(
+    ("labels", "risk"),
+    [(["needs-vickey"], "low-risk"), (["low-risk"], "needs-vickey")],
+)
+def test_a_backup_review_does_not_merge_a_needs_vickey_pr(labels: list[str], risk: str) -> None:
+    ok, why = _ready(
+        pr=_pr(labels=[{"name": name} for name in labels]),
+        risk=risk,
+        comments=[_backup_comment()],
+        backup_runs=[_backup_run()],
+    )
+    assert not ok
+    assert any("needs Vickey" in w for w in why), why
+
+
+def test_a_lookalike_backup_comment_is_rejected() -> None:
+    ok, why = _ready(comments=[_backup_comment(login="attacker")], backup_runs=[_backup_run()])
+    assert not ok
+    assert any("no Codex review summary" in w for w in why), why
+
+
+def test_a_backup_review_with_findings_is_not_clean() -> None:
+    ok, why = _ready(
+        comments=[_backup_comment(unresolved=True)],
+        backup_runs=[_backup_run(unresolved=True)],
+    )
+    assert not ok
+    assert any("unresolved findings" in w for w in why), why
+
+
+def test_codex_findings_are_not_cleared_by_a_clean_backup() -> None:
+    ok, why = _ready(comments=[_codex(unresolved=True), _backup_comment()], backup_runs=[_backup_run()])
+    assert not ok
+    assert any("unresolved" in w for w in why), why
+
+
+def test_a_backup_run_from_a_pull_request_event_is_rejected() -> None:
+    ok, _why = _ready(comments=[_backup_comment()], backup_runs=[_backup_run(event="pull_request")])
+    assert not ok
+
+
+def test_a_backup_comment_that_disagrees_with_the_artifact_is_rejected() -> None:
+    ok, why = _ready(comments=[_backup_comment(unresolved=False)], backup_runs=[_backup_run(unresolved=True)])
+    assert not ok
+    assert any("match" in w or "workflow run" in w for w in why), why
+
+
+def test_backup_marker_constants() -> None:
+    assert gate.BACKUP_MARKER == "operon-backup-review:v1"
+    assert gate.BACKUP_BOT == "github-actions[bot]"
 
 
 def test_skipped_and_neutral_checks_count_as_good() -> None:

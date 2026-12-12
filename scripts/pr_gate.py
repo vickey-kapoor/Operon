@@ -17,7 +17,7 @@ is ``not-ready``).
 ``fetch-proof`` reads the workflow run or job behind that line. ``paused`` prints ``paused`` or
 ``running`` (KAN-229). The reasons go to stderr and, when set, to ``$GITHUB_STEP_SUMMARY``.
 A clean Codex review and its Real check carry to a later head when every later first-parent commit
-leaves the PR's own diff unchanged; the stderr note names the reviewed sha.
+leaves the PR's own added and removed lines unchanged; the stderr note names the reviewed sha.
 """
 
 from __future__ import annotations
@@ -1306,8 +1306,348 @@ def fetch_proof(
     return proof
 
 
+# Metadata lines that never occur as a hunk body line. A carriage return on every one of them means
+# the diff's own line ending is CR, not a CR that belongs to a changed line.
+_DIFF_META_PREFIXES = (
+    "diff --git ",
+    "index ",
+    "similarity index ",
+    "dissimilarity index ",
+    "old mode ",
+    "new mode ",
+    "new file mode ",
+    "deleted file mode ",
+    "rename from ",
+    "rename to ",
+    "copy from ",
+    "copy to ",
+    "@@",
+)
+
+
+def _diff_lines(text: str) -> list[str]:
+    """Split a diff into lines, keeping a carriage return that belongs to a changed line.
+
+    A diff whose metadata lines all end in CR uses CR as its own line ending, and one CR is
+    removed from every line. A CR that remains, or a CR on a changed line of an LF diff, is
+    part of that line.
+    """
+    if "\n" not in text:
+        text = text.replace("\r", "\n")
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    meta = [line for line in lines if line.startswith(_DIFF_META_PREFIXES)]
+    if meta and all(line.endswith("\r") for line in meta):
+        lines = [line[:-1] if line.endswith("\r") else line for line in lines]
+    return lines
+
+
+def _hunk_anchor(line: str) -> str | None:
+    """The function-context text of a hunk header, without the numeric ``@@ -a,b +c,d @@`` ranges.
+
+    None when ``line`` is not a hunk header. An empty string means the header names no function.
+    """
+    if not line.startswith("@@"):
+        return None
+    end = line.find("@@", 2)
+    if end < 0:
+        return None
+    return line[end + 2 :]
+
+
+def _fingerprint_section(lines: list[str]) -> list[str]:
+    """One file: its path, the line the edit sits under, and the ordered added and removed lines.
+
+    A binary section is kept whole, so its ``index`` line still says which blobs differ.
+    Index lines, similarity scores, and hunk line numbers are dropped. Context lines are dropped
+    except the one immediately before a run of added or removed lines. The function name on the
+    hunk header is kept once for each such run, not once per hunk, so Git splitting or joining
+    hunks does not change the fingerprint. A merge that only shifts line numbers still matches.
+    A merge that moves the edit under a different function does not.
+    """
+    if any(line.startswith(("Binary files ", "GIT binary patch")) for line in lines):
+        return list(lines)
+    out: list[str] = []
+    in_hunk = False
+    anchor = ""
+    before: str | None = None
+    in_run = False
+    for line in lines:
+        if not in_hunk and line.startswith(("index ", "similarity index ", "dissimilarity index ")):
+            continue
+        got = _hunk_anchor(line)
+        if got is not None:
+            in_hunk = True
+            anchor = got
+            before = None
+            in_run = False
+            continue
+        if in_hunk and (line.startswith(" ") or line == ""):
+            before = line
+            in_run = False
+            continue
+        if in_hunk and line[:1] in "+-":
+            if not in_run:
+                if anchor:
+                    out.append(anchor)
+                in_run = True
+            if before is not None:
+                out.append(before)
+                before = None
+            out.append(line)
+            continue
+        before = None
+        in_run = False
+        out.append(line)
+    return out
+
+
+def _carry_fingerprint(lines: list[str]) -> str:
+    """Path plus ordered added and removed lines for every file, in diff order."""
+    sections: list[list[str]] = []
+    current: list[str] = []
+    for line in lines:
+        if line.startswith("diff --git ") and current:
+            sections.append(current)
+            current = [line]
+        else:
+            current.append(line)
+    if current:
+        sections.append(current)
+    out: list[str] = []
+    for section in sections:
+        out.extend(_fingerprint_section(section))
+    if not out:
+        return ""
+    return "\n".join(out) + "\n"
+
+
 def _norm_diff(text: str) -> str:
-    return text.replace("\r\n", "\n").replace("\r", "\n")
+    """The PR's own changes, so a line-number shift does not look like a new edit.
+
+    Each file contributes its path, the function or line each run of edits sits under, and its
+    added and removed lines in order. Index lines, similarity scores, and the numeric hunk
+    ranges are ignored. Other context lines are ignored, so a merge of main that only shifts
+    line numbers, or that splits one hunk into two, still matches. File mode, a missing-newline
+    marker and the bytes of each added or removed line still count. A binary file is kept whole,
+    including its index line.
+    """
+    return _carry_fingerprint(_diff_lines(text))
+
+
+def _strict_diff(text: str) -> str:
+    """The diff with line endings normalized, still including hunk headers and context.
+
+    A commit that is not a merge of main has to match this text. Dropping the place of an edit
+    is only for a merge that brought main in.
+    """
+    lines = _diff_lines(text)
+    if not lines:
+        return ""
+    return "\n".join(lines) + "\n"
+
+
+def _unquote_git_token(token: str) -> str:
+    """Decode one git path token. Quoted tokens use C-style escapes, including octal bytes."""
+    if len(token) < 2 or token[0] != '"' or token[-1] != '"':
+        return token
+    raw = bytearray()
+    i = 1
+    last = len(token) - 1
+    while i < last:
+        if token[i] != "\\":
+            raw.extend(token[i].encode("utf-8"))
+            i += 1
+            continue
+        i += 1
+        if i >= last:
+            return token
+        esc = token[i]
+        plain = {"\\": b"\\", '"': b'"', "n": b"\n", "t": b"\t", "r": b"\r", "a": b"\a", "b": b"\b", "f": b"\f", "v": b"\v"}
+        if esc in plain:
+            raw.extend(plain[esc])
+            i += 1
+            continue
+        if esc not in "01234567":
+            return token
+        octal = esc
+        i += 1
+        for _ in range(2):
+            if i < last and token[i] in "01234567":
+                octal += token[i]
+                i += 1
+            else:
+                break
+        raw.append(int(octal, 8))
+    try:
+        return raw.decode("utf-8")
+    except UnicodeError:
+        return token
+
+
+def _git_path_token(text: str) -> tuple[str, str] | None:
+    """The next path token and the unparsed remainder. Quoted tokens keep their escapes until decoded."""
+    if not text:
+        return None
+    if text[0] == '"':
+        i = 1
+        while i < len(text):
+            if text[i] == "\\":
+                i += 2
+                continue
+            if text[i] == '"':
+                return _unquote_git_token(text[: i + 1]), text[i + 1 :]
+            i += 1
+        return None
+    space = text.find(" ")
+    if space == -1:
+        return text, ""
+    return text[:space], text[space:]
+
+
+def _strip_ab(left: str, right: str) -> tuple[str, str] | None:
+    if left.startswith("a/"):
+        left = left[2:]
+    else:
+        return None
+    if right.startswith("b/"):
+        right = right[2:]
+    else:
+        return None
+    return left, right
+
+
+def _parse_quoted_paths(rest: str) -> tuple[str, str] | None:
+    first = _git_path_token(rest)
+    if first is None:
+        return None
+    left, rest = first
+    if rest.startswith(" "):
+        rest = rest[1:]
+    second = _git_path_token(rest)
+    if second is None:
+        return None
+    right, leftover = second
+    if leftover.strip():
+        return None
+    return _strip_ab(left, right)
+
+
+def _parse_unquoted_paths(rest: str) -> tuple[str, str] | None:
+    """Split ``a/<path> b/<path>`` when a path may contain spaces.
+
+    One split where the two paths are equal is that file. A single unequal split is a rename.
+    Anything else cannot be recovered.
+    """
+    equals: list[tuple[str, str]] = []
+    others: list[tuple[str, str]] = []
+    start = 0
+    while True:
+        found = rest.find(" b/", start)
+        if found < 0:
+            break
+        pair = _strip_ab(rest[:found], rest[found + 1 :])
+        if pair is not None:
+            if pair[0] == pair[1]:
+                equals.append(pair)
+            else:
+                others.append(pair)
+        start = found + 1
+    if len(equals) == 1:
+        return equals[0]
+    if not equals and len(others) == 1:
+        return others[0]
+    return None
+
+
+def _diff_git_paths(line: str) -> tuple[str, str] | None:
+    """Decoded ``a`` and ``b`` paths from a ``diff --git`` line, or None if they cannot be read."""
+    if not line.startswith("diff --git "):
+        return None
+    rest = line[len("diff --git ") :]
+    if '"' in rest:
+        return _parse_quoted_paths(rest)
+    return _parse_unquoted_paths(rest)
+
+
+def _marker_path(line: str, marker: str) -> str | None:
+    """The path on a ``---`` or ``+++`` line. ``/dev/null`` stays. None if the line cannot be read."""
+    if not line.startswith(marker):
+        return None
+    rest = line[len(marker) :]
+    if "\t" in rest:
+        rest = rest.split("\t", 1)[0]
+    if rest.startswith('"'):
+        parsed = _git_path_token(rest)
+        if parsed is None:
+            return None
+        rest, leftover = parsed
+        if leftover.strip():
+            return None
+    if rest == "/dev/null":
+        return "/dev/null"
+    if rest.startswith("a/") or rest.startswith("b/"):
+        return rest[2:]
+    return None
+
+
+def _diff_git_b_path(line: str) -> str | None:
+    """The decoded ``b/`` path from a ``diff --git`` line, or None when the line is not one."""
+    paths = _diff_git_paths(line)
+    if paths is None:
+        return None
+    return paths[1]
+
+
+def _hunk_changes(text: str) -> set[tuple[str, str]] | None:
+    """Added and removed lines inside hunks, each paired with its file path.
+
+    None means a changed line's path could not be read. Callers refuse the carry.
+    """
+    found: set[tuple[str, str]] = set()
+    path: str | None = None
+    in_hunk = False
+    for line in _diff_lines(text):
+        if line.startswith("diff --git "):
+            parsed = _diff_git_paths(line)
+            path = parsed[1] if parsed else None
+            in_hunk = False
+            continue
+        # Inside a hunk, "+++" and "---" are changed lines (content such as "++ b/other"), not headers.
+        if not in_hunk and line.startswith("+++ "):
+            got = _marker_path(line, "+++ ")
+            if got is None:
+                path = None
+            elif got != "/dev/null":
+                path = got
+            continue
+        if not in_hunk and line.startswith("--- ") and path is None:
+            got = _marker_path(line, "--- ")
+            if got and got != "/dev/null":
+                path = got
+            continue
+        if line.startswith("@@"):
+            in_hunk = True
+            continue
+        if in_hunk and line[:1] in "+-":
+            if not path:
+                return None
+            found.add((path, line))
+    return found
+
+
+def _retouches(reviewed_raw: str, parent_diff: str) -> bool | None:
+    """Whether ``parent_diff`` adds or removes a reviewed line in that same file.
+
+    None means a path could not be read (fail closed). The same text in another file is
+    main's own edit. A blank line counts only in the file the review changed.
+    """
+    changed = _hunk_changes(reviewed_raw)
+    parent = _hunk_changes(parent_diff)
+    if changed is None or parent is None:
+        return None
+    return bool(changed) and bool(changed & parent)
 
 
 def _git_out(repo: Path, *args: str) -> str | None:
@@ -1329,7 +1669,7 @@ def _git_out(repo: Path, *args: str) -> str | None:
         return None
 
 
-def _git_pr_diff(repo: Path, sha: str, main_ref: str) -> str | None:
+def _git_raw_pr_diff(repo: Path, sha: str, main_ref: str) -> str | None:
     """``git diff $(git merge-base main_ref sha) sha``, or None if git cannot prove it."""
     base = _git_out(repo, "merge-base", main_ref, sha)
     if base is None:
@@ -1337,10 +1677,19 @@ def _git_pr_diff(repo: Path, sha: str, main_ref: str) -> str | None:
     base = base.strip()
     if not _is_sha40(base):
         return None
-    diff = _git_out(repo, "diff", "--no-color", "--no-ext-diff", "--no-renames", base, sha)
-    if diff is None:
-        return None
-    return _norm_diff(diff)
+    return _git_out(repo, "diff", "--no-color", "--no-ext-diff", "--no-renames", base, sha)
+
+
+def _merged_main(repo: Path, sha: str, main_ref: str) -> bool:
+    """Whether ``sha`` is a merge whose second parent is on ``main_ref``."""
+    second = _git_out(repo, "rev-parse", "--verify", f"{sha}^2")
+    if second is None:
+        return False
+    second = second.strip()
+    if not _is_sha40(second):
+        return False
+    # Exit 0 and empty stdout when the second parent is an ancestor of main, including equality.
+    return _git_out(repo, "merge-base", "--is-ancestor", second, main_ref) is not None
 
 
 def _first_parent_chain(repo: Path, reviewed: str, head: str) -> list[str] | None:
@@ -1368,8 +1717,13 @@ def git_carry_steps(repo: Path, reviewed: str, head: str, main_ref: str = "main"
     """PR-side diffs for the first-parent commits after ``reviewed``, or None (fail closed).
 
     The diff is ``git diff --no-color --no-ext-diff --no-renames $(git merge-base main_ref sha) sha``.
-    A shallow repository, a missing object, or a chain that does not reach ``reviewed`` within
-    ``_CARRY_CAP`` commits returns None. This does not fetch.
+    A merge whose second parent is on ``main_ref`` may drop index lines, hunk headers and context,
+    unless that merge adds or removes a line the reviewed diff already changed in that same file.
+    Quoted diff paths are decoded first. An empty commit changes no file and keeps the carry.
+    Any other commit has to match the full diff, so moving the same edit to another place does
+    not carry. A shallow
+    repository, a missing object, or a chain that does not reach ``reviewed`` within ``_CARRY_CAP``
+    commits returns None. This does not fetch.
     """
     if not _is_sha40(reviewed) or not _is_sha40(head) or reviewed == head:
         return None
@@ -1381,19 +1735,34 @@ def git_carry_steps(repo: Path, reviewed: str, head: str, main_ref: str = "main"
     chain = _first_parent_chain(repo, reviewed, head)
     if chain is None:
         return None
-    reviewed_diff = _git_pr_diff(repo, reviewed, main_ref)
-    if reviewed_diff is None:
+    reviewed_raw = _git_raw_pr_diff(repo, reviewed, main_ref)
+    if reviewed_raw is None or _hunk_changes(reviewed_raw) is None:
         return None
+    reviewed_strict = _strict_diff(reviewed_raw)
     steps: list[tuple[str, str]] = []
     for sha in chain:
-        diff = _git_pr_diff(repo, sha, main_ref)
-        if diff is None:
+        raw = _git_raw_pr_diff(repo, sha, main_ref)
+        if raw is None:
             return None
-        steps.append((sha, diff))
-    return reviewed_diff, tuple(steps)
+        parent_diff = _git_out(repo, "diff", "--no-color", "--no-ext-diff", "--no-renames", f"{sha}^1", sha)
+        if parent_diff is None:
+            return None
+        if _hunk_changes(raw) is None:
+            return None
+        touched = _retouches(reviewed_raw, parent_diff)
+        if _merged_main(repo, sha, main_ref):
+            if touched is None or touched:
+                return None
+        elif parent_diff.strip() == "":
+            # An empty commit changes no file. The three-dot diff stays what the merge left.
+            pass
+        elif _strict_diff(raw) != reviewed_strict:
+            return None
+        steps.append((sha, _norm_diff(raw)))
+    return _norm_diff(reviewed_raw), tuple(steps)
 
 
-def _api_pr_diff(
+def _api_raw_pr_diff(
     repo: str,
     sha: str,
     fetch_json: Callable[[str], dict[str, Any] | None],
@@ -1407,7 +1776,75 @@ def _api_pr_diff(
     text = fetch_text(f"repos/{repo}/compare/main...{sha}", _DIFF_ACCEPT)
     if text is None or (files and not text.strip()):
         return None
-    return _norm_diff(text)
+    return text
+
+
+def _api_on_main(repo: str, sha: str, fetch_json: Callable[[str], dict[str, Any] | None]) -> bool:
+    """Whether ``sha`` is main or an ancestor of main. ``ahead`` means main contains ``sha``."""
+    data = fetch_json(f"repos/{repo}/compare/{sha}...main")
+    return isinstance(data, dict) and data.get("status") in ("ahead", "identical")
+
+
+def _diff_paths(text: str) -> set[str]:
+    """Decoded paths named by ``diff --git`` lines."""
+    found: set[str] = set()
+    for line in _diff_lines(text):
+        paths = _diff_git_paths(line)
+        if paths is not None:
+            found.update(paths)
+    return found
+
+
+def _quote_git_path(prefix: str, path: str) -> str:
+    """A git path token. Bytes that would break a header, including newlines, are C-quoted."""
+    raw = f"{prefix}{path}".encode("utf-8")
+    if all(byte in _UNQUOTED_PATH_BYTES for byte in raw):
+        return raw.decode("ascii")
+    out = ['"']
+    for byte in raw:
+        if byte == ord("\\") or byte == ord('"'):
+            out.append("\\" + chr(byte))
+        elif byte == ord("\n"):
+            out.append("\\n")
+        elif byte == ord("\t"):
+            out.append("\\t")
+        elif byte == ord("\r"):
+            out.append("\\r")
+        elif 0x20 <= byte < 0x7F:
+            out.append(chr(byte))
+        else:
+            out.append(f"\\{byte:03o}")
+    out.append('"')
+    return "".join(out)
+
+
+_UNQUOTED_PATH_BYTES = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/._-+@")
+
+
+def _files_patch(files: list[Any], watched: set[str]) -> str | None:
+    """Patches from a commit payload, or None when a watched file changed and its patch is missing.
+
+    The filename is git-quoted before it is placed in a header, so a newline in the name cannot
+    inject another ``diff`` or ``+++`` line.
+    """
+    parts: list[str] = []
+    for item in files:
+        if not isinstance(item, dict):
+            return None
+        patch = item.get("patch")
+        name = item.get("filename")
+        if isinstance(patch, str):
+            if not isinstance(name, str) or not name:
+                return None
+            header = f"diff --git {_quote_git_path('a/', name)} {_quote_git_path('b/', name)}"
+            if _diff_git_paths(header) != (name, name):
+                return None
+            parts.append(f"{header}\n{patch}")
+            continue
+        status = item.get("status")
+        if name in watched and status not in (None, "unchanged"):
+            return None
+    return "\n".join(parts)
 
 
 def _api_first_parents(
@@ -1415,10 +1852,10 @@ def _api_first_parents(
     reviewed: str,
     head: str,
     fetch_json: Callable[[str], dict[str, Any] | None],
-) -> list[str] | None:
-    """First-parent commits strictly after ``reviewed`` through ``head``, oldest first."""
+) -> list[tuple[str, list[str], list[Any] | None]] | None:
+    """First-parent commits after ``reviewed``, oldest first: sha, parent shas, and commit files."""
     sha = head
-    chain: list[str] = []
+    chain: list[tuple[str, list[str], list[Any] | None]] = []
     seen: set[str] = set()
     while sha.lower() != reviewed.lower():
         if sha.lower() in seen or len(chain) >= _CARRY_CAP:
@@ -1433,11 +1870,17 @@ def _api_first_parents(
         parents = data.get("parents")
         if not isinstance(parents, list) or not parents or not isinstance(parents[0], dict):
             return None
-        parent = parents[0].get("sha")
-        if not _is_sha40(parent):
+        parent_shas: list[str] = []
+        for item in parents:
+            if not isinstance(item, dict) or not _is_sha40(item.get("sha")):
+                return None
+            parent_shas.append(item["sha"])
+        files = data.get("files")
+        if files is not None and not isinstance(files, list):
             return None
-        chain.append(head if sha.lower() == head.lower() else sha)
-        sha = parent
+        shown = head if sha.lower() == head.lower() else sha
+        chain.append((shown, parent_shas, files))
+        sha = parent_shas[0]
     chain.reverse()
     return chain or None
 
@@ -1453,25 +1896,45 @@ def api_carry_steps(
     """Same tuple as ``git_carry_steps``, from the GitHub API. None on any gap (fail closed).
 
     Walks first parents only, at most ``_CARRY_CAP`` commits. The diff is the compare API's
-    three-dot diff against ``main``. A file list of 300 or more is treated as truncated.
+    three-dot diff against ``main``. A merge whose other parent is on main may use the normalized
+    diff, unless that merge re-touches a reviewed line. Any other commit, including a merge of
+    some other branch, has to match the full diff. A file list of 300 or more is treated as truncated.
     """
     if re.fullmatch(r"[\w.-]+/[\w.-]+", repo) is None:
         return None
     if not _is_sha40(reviewed) or not _is_sha40(head) or reviewed == head:
         return None
     chain = _api_first_parents(repo, reviewed, head, fetch_json)
-    if not chain or chain[-1] != head:
+    if not chain or chain[-1][0] != head:
         return None
-    reviewed_diff = _api_pr_diff(repo, reviewed, fetch_json, fetch_text)
-    if reviewed_diff is None:
+    reviewed_raw = _api_raw_pr_diff(repo, reviewed, fetch_json, fetch_text)
+    if reviewed_raw is None or _hunk_changes(reviewed_raw) is None:
         return None
+    reviewed_strict = _strict_diff(reviewed_raw)
+    watched = _diff_paths(reviewed_raw)
     steps: list[tuple[str, str]] = []
-    for sha in chain:
-        diff = _api_pr_diff(repo, sha, fetch_json, fetch_text)
-        if diff is None:
+    for sha, parents, files in chain:
+        raw = _api_raw_pr_diff(repo, sha, fetch_json, fetch_text)
+        if raw is None:
             return None
-        steps.append((sha, diff))
-    return reviewed_diff, tuple(steps)
+        if _hunk_changes(raw) is None:
+            return None
+        if len(parents) >= 2 and _api_on_main(repo, parents[1], fetch_json):
+            if files is None or len(files) >= 300:
+                return None
+            parent_diff = _files_patch(files, watched)
+            if parent_diff is None:
+                return None
+            touched = _retouches(reviewed_raw, parent_diff)
+            if touched is None or touched:
+                return None
+        elif isinstance(files, list) and len(files) == 0:
+            # An empty commit changes no file. The three-dot diff stays what the merge left.
+            pass
+        elif _strict_diff(raw) != reviewed_strict:
+            return None
+        steps.append((sha, _norm_diff(raw)))
+    return _norm_diff(reviewed_raw), tuple(steps)
 
 
 def _carry_matches(head: str, reviewed: str, carry: CarrySteps | None) -> str | None:
@@ -1805,7 +2268,9 @@ def merge_ready(
     ``risk`` is a fresh classification of the PR's files. A fork PR and a ``needs-vickey`` PR are never ready.
     Codex's clean review of this head is the independent review for a low-risk or risky PR (Vickey, 2026-12-08).
     A clean review of an older commit carries to this head when ``carry`` shows every first-parent commit
-    after it left the pull request's own diff (``git diff`` against the merge-base with main) unchanged.
+    after it left the pull request's own diff unchanged. A merge of main may ignore index lines, hunk
+    headers and context, unless that merge re-touches a reviewed line. Any other commit has to match
+    the full diff.
     The Real check of that commit then counts for this head. The note is appended to ``notes``, not to the
     blocking reasons. With no ``carry`` evidence, a review of another commit is still not ready.
     A clean trusted backup review of this head stands in for Codex when Codex has not completed a review of this

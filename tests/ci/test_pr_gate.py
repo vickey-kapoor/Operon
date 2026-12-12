@@ -1703,6 +1703,139 @@ def test_sweep_if_allows_only_pr_ci_and_trusted_pass_markers() -> None:
     assert "'17 6 * * *'" in jobs["daily"]["if"]
 
 
+def _parens_outside_quotes(expr: str) -> int:
+    depth = 0
+    quote: str | None = None
+    for char in expr:
+        if quote:
+            if char == quote:
+                quote = None
+            continue
+        if char in "'\"":
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            assert depth >= 0, expr
+    return depth
+
+
+def test_sweep_starts_on_a_codex_receipt_or_a_trusted_real_check_comment() -> None:
+    """A Codex receipt or a trusted Real check comment starts the sweep; the gate's own note does not."""
+    cond = _wf()["jobs"]["sweep"]["if"]
+    assert _parens_outside_quotes(cond) == 0
+    arm = cond.split("github.event_name == 'issue_comment'", 1)[1]
+    assert "github.event.issue.pull_request" in arm
+    assert arm.index("author_association") < arm.index("Real check:")
+    assert arm.index("Real check:") < arm.index(gate.CODEX_BOT)
+    assert arm.index(gate.CODEX_BOT) < arm.index("codex-review-receipt:v1")
+    assert "operon-verifier: PASS" in arm and "operon-top-review: PASS" in arm
+    # The receipt arm is the bot login, not the trusted-association list.
+    assert "github.event.comment.user.login == '%s'" % gate.CODEX_BOT in arm
+
+
+def _job_run(name: str) -> str:
+    return next(s["run"] for s in _wf()["jobs"][name]["steps"] if "run" in s)
+
+
+def _gh_retry_source(run: str) -> str:
+    start = run.index("gh_retry() {")
+    depth = 0
+    for index, char in enumerate(run[start:], start):
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return run[start : index + 1]
+    raise AssertionError("gh_retry() never closed")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
+def test_setup_gh_calls_retry_on_http_5xx(tmp_path: Path) -> None:
+    import os
+    import shutil
+
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("needs bash")
+    label, sweep, daily = _job_run("label"), _sweep_run(), _job_run("daily")
+    body = _gh_retry_source(sweep)
+    assert _gh_retry_source(label) == body
+    assert _gh_retry_source(daily) == body
+    assert sweep.index("# --- end of the pause check ---") < sweep.index("gh_retry() {")
+    assert sweep.index("gh_retry() {") < sweep.index("gh_retry gh pr list") < sweep.index("while read -r n")
+    assert "gh_retry" not in sweep[: sweep.index("# --- end of the pause check ---")]
+    assert "gh_retry" not in sweep.split("while read -r n", 1)[1]
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert text.count("gh_retry gh label create") == 5
+    assert text.count("gh_retry gh pr list") == 3
+    assert text.count("gh_retry gh api") == 2
+    pause = sweep.split("pause_state() {", 1)[1].split("# --- end of the pause check ---", 1)[0]
+    assert "gh_retry" not in pause
+    assert 'gh_retry gh api --paginate "repos/$REPO/issues?state=open' not in daily
+    assert "|| rm -f" in daily and "|| pause=paused" in daily
+
+    def run_attempts(attempts: list[tuple[int, str, str]]) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+        work = tmp_path / ("case-%d" % len(list(tmp_path.iterdir())))
+        work.mkdir()
+        attempts_dir = work / "attempts"
+        attempts_dir.mkdir()
+        for number, (code, out, err) in enumerate(attempts, start=1):
+            slot = attempts_dir / str(number)
+            slot.mkdir()
+            (slot / "code").write_text(str(code), encoding="utf-8")
+            (slot / "out").write_text(out, encoding="utf-8")
+            (slot / "err").write_text(err, encoding="utf-8")
+        fakebin = work / "bin"
+        fakebin.mkdir()
+        log = work / "gh.log"
+        fake = fakebin / "gh"
+        fake.write_text(
+            "#!/bin/sh\n"
+            'echo "$@" >> "$FAKE_GH_LOG"\n'
+            'i=$(grep -c . "$FAKE_GH_LOG")\n'
+            'slot="$FAKE_GH_DIR/$i"\n'
+            'cat "$slot/out"\n'
+            'cat "$slot/err" >&2\n'
+            'exit "$(cat "$slot/code")"\n',
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+        script = work / "retry.sh"
+        script.write_text("set -euo pipefail\n" + body + "\ngh_retry gh pr list --label low-risk\n", encoding="utf-8")
+        env = {
+            "PATH": os.pathsep.join([str(fakebin), "/usr/bin", "/bin"]),
+            "RUNNER_TEMP": str(work),
+            "GH_RETRY_DELAY": "0",
+            "FAKE_GH_LOG": str(log),
+            "FAKE_GH_DIR": str(attempts_dir),
+        }
+        done = subprocess.run([bash, str(script)], env=env, capture_output=True, text=True, check=False)
+        calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        return done, calls
+
+    retried, calls = run_attempts([(1, "partial", "HTTP 504: Gateway Timeout\n"), (0, "7\n", "")])
+    assert retried.returncode == 0, retried.stderr
+    assert retried.stdout == "7\n"
+    assert calls == ["pr list --label low-risk", "pr list --label low-risk"]
+
+    refused, calls = run_attempts([(1, "nope", "HTTP 422: Validation Failed\n")])
+    assert refused.returncode != 0
+    assert refused.stdout == ""
+    assert calls == ["pr list --label low-risk"]
+
+    exhausted, calls = run_attempts([(1, "", "HTTP 503: unavailable\n")] * 3)
+    assert exhausted.returncode != 0
+    assert len(calls) == 3
+
+    server, calls = run_attempts([(1, "partial", "HTTP 500: boom\n"), (0, "ok\n", "")])
+    assert server.returncode == 0, server.stderr
+    assert server.stdout == "ok\n"
+    assert len(calls) == 2
+
+
 START_CI = 'gh workflow run ci.yml --repo "$REPO" --ref main'
 
 

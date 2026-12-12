@@ -18,6 +18,8 @@ is ``not-ready``).
 ``running`` (KAN-229). The reasons go to stderr and, when set, to ``$GITHUB_STEP_SUMMARY``.
 A clean Codex review and its Real check carry to a later head when every later first-parent commit
 leaves the PR's own added and removed lines unchanged; the stderr note names the reviewed sha.
+A ready PR needs the operon-verifier app's "Operon verifier" check run on the head, and a risky PR
+also needs "Operon top review" (KAN-260; see docs/verifier-app.md). A comment does not count.
 """
 
 from __future__ import annotations
@@ -159,6 +161,7 @@ CLASS_RULES: tuple[ClassRule, ...] = (
     ClassRule("KAN-230", "src/operon/agent/backends/model_adapter/transports/**", "paid"),
     ClassRule("KAN-319", "src/operon/api/run_usage.py", "paid"),
     ClassRule("KAN-279", "infra/**", "paid"),
+    ClassRule("KAN-260", "docs/verifier-app.md", "paid"),
     ClassRule("KAN-319", "evals/__main__.py", "evals-free"),
     ClassRule("KAN-319", "evals/harness.py", "evals-free"),
     ClassRule("KAN-319", "evals/scenarios.py", "evals-free"),
@@ -274,6 +277,14 @@ REQUIRED_CHECKS: tuple[str, ...] = (
 # KAN-229: while an open issue carries this label, the gate merges nothing and posts no would-merge notes.
 PAUSE_LABEL = "auto-work-paused"
 
+# KAN-260: the verifier's pass is a check run posted by a separate GitHub App, not a comment the coding account
+# could post itself. VERIFIER_APP_SLUG is the slug of the GitHub App Vickey creates (see docs/verifier-app.md);
+# changing it needs Vickey. Only the verifier-only session holds that app's key.
+VERIFIER_APP_SLUG = "operon-verifier"
+# The numeric App ID is pinned too: a slug alone could be squatted by another app, an ID cannot.
+VERIFIER_APP_ID = 5966259
+VERIFIER_CHECK = "Operon verifier"
+TOP_REVIEW_CHECK = "Operon top review"
 CODEX_BOT = "chatgpt-codex-connector[bot]"
 # KAN-337: a free backup review posted by the backup-review workflow on main.
 BACKUP_BOT = "github-actions[bot]"
@@ -657,7 +668,7 @@ def classify(
         names = [(f.filename, f.status)] + ([(f.previous_filename, "removed")] if f.previous_filename else [])
         for name, status in names:
             if is_plain_agent_path(name) and name.replace("\\", "/").casefold().endswith("/verifier.md"):
-                paid.append(f"needs Vickey's merge (the verifier's PASS is a merge marker): {name}")
+                paid.append(f"needs Vickey's merge (the verifier posts the pass check, so its definition is a merge input): {name}")
             if is_paid_run_path(name):
                 why = _free_exception(name, status, bool(f.previous_filename), read_file)
                 if why is None:
@@ -2248,6 +2259,42 @@ def fetch_backup_runs(
     return loaded
 
 
+def _is_verifier_app_id(app_id: object) -> bool:
+    """True only for the int App ID (a string, bool, None or other id never matches)."""
+    return type(app_id) is int and app_id == VERIFIER_APP_ID
+
+
+def _review_check_problems(checks: list[dict[str, Any]], head: str, name: str) -> list[str]:
+    """Reasons the head has no passing ``name`` check run from the verifier app (empty when it has one).
+
+    Only runs with this name, from ``VERIFIER_APP_SLUG`` and ``VERIFIER_APP_ID`` (an int; anything else never
+    counts), for exactly ``head`` (case-insensitive) count. The
+    newest of them (highest id, then latest completed_at) must be completed with conclusion ``success``.
+    """
+    mine = [
+        c
+        for c in checks
+        if c.get("name") == name
+        and (c.get("app") or {}).get("slug") == VERIFIER_APP_SLUG
+        and _is_verifier_app_id((c.get("app") or {}).get("id"))
+        and isinstance(c.get("head_sha"), str)
+        and c["head_sha"].lower() == head.lower()
+    ]
+    if not mine:
+        return [f"no {name!r} check run from the {VERIFIER_APP_SLUG} app on the head commit"]
+
+    def age(c: dict[str, Any]) -> tuple[int, str]:
+        cid = c.get("id")
+        return (cid if isinstance(cid, int) else -1, str(c.get("completed_at") or ""))
+
+    newest = max(mine, key=age)
+    if newest.get("status") != "completed":
+        return [f"{name!r} check is not completed"]
+    if newest.get("conclusion") != "success":
+        return [f"{name!r} check is {newest.get('conclusion')}"]
+    return []
+
+
 def merge_ready(
     pr: dict[str, Any],
     checks: list[dict[str, Any]],
@@ -2266,6 +2313,11 @@ def merge_ready(
     ``status`` the head's combined status (the older status API, which check runs do not cover).
 
     ``risk`` is a fresh classification of the PR's files. A fork PR and a ``needs-vickey`` PR are never ready.
+    Every PR needs a completed, successful "Operon verifier" check run for the head commit from the
+    ``operon-verifier`` GitHub App (KAN-260); a risky PR also needs that app's "Operon top review" check run.
+    If several such runs exist the newest decides. A run with that name from any other app, or for another commit,
+    never counts. A comment does not count. A failed or running run of any name still blocks (the loop over all
+    relevant runs below), so another app can block a PR but cannot make one ready.
     Codex's clean review of this head is the independent review for a low-risk or risky PR (Vickey, 2026-12-08).
     A clean review of an older commit carries to this head when ``carry`` shows every first-parent commit
     after it left the pull request's own diff unchanged. A merge of main may ignore index lines, hunk
@@ -2275,8 +2327,8 @@ def merge_ready(
     blocking reasons. With no ``carry`` evidence, a review of another commit is still not ready.
     A clean trusted backup review of this head stands in for Codex when Codex has not completed a review of this
     head. It never overrides a completed Codex review of this head. needs-vickey still returns earlier.
-    The verifier, any model, and Fable are for needs-vickey PRs only (Vickey, 2026-12-06), and the gate never
-    merges those. Every PR also needs a
+    needs-vickey PRs are never merged here. The story-thread verifier and Fable are still the review before
+    Vickey decides those; the auto-merge gate trusts the app check runs above, not a comment. Every PR also needs a
     "Real check:" line with a link in its description (``has_real_check``, KAN-298); when it is the only reason, the
     CLI prints ``no-real-check``. The link is then checked against ``proof`` (``proof_problems``): it must be a
     successful workflow run or job of this head, or a comment that embeds one. A commit URL, a run of another commit,
@@ -2400,9 +2452,11 @@ def merge_ready(
         if verdict is not None and verdict.get("has_unresolved_findings") is not False:
             why.append("backup review has unresolved findings")
 
-    # Codex's clean review of this head is the independent review for a low-risk or risky PR
-    # (Vickey, 2026-12-08). The verifier, any model, and Fable are for needs-vickey PRs only;
-    # the gate never merges those, so it does not read an operon-verifier or operon-top-review marker.
+    # A comment cannot stand in for these. The loop above still fails any non-success run of any name, so an
+    # older failed run that is still listed blocks even when the newest run succeeded.
+    why.extend(_review_check_problems(checks, head, VERIFIER_CHECK))
+    if risk == RISKY:
+        why.extend(_review_check_problems(checks, head, TOP_REVIEW_CHECK))
 
     return (not why), why or ["all gates passed"]
 

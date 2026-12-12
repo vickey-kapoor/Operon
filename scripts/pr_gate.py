@@ -1361,35 +1361,44 @@ def _fingerprint_section(lines: list[str]) -> list[str]:
 
     A binary section is kept whole, so its ``index`` line still says which blobs differ.
     Index lines, similarity scores, and hunk line numbers are dropped. Context lines are dropped
-    except the one immediately before a run of added or removed lines, and the function name on
-    the hunk header is kept. A merge that only shifts line numbers still matches. A merge that
-    moves the edit under a different function does not.
+    except the one immediately before a run of added or removed lines. The function name on the
+    hunk header is kept once for each such run, not once per hunk, so Git splitting or joining
+    hunks does not change the fingerprint. A merge that only shifts line numbers still matches.
+    A merge that moves the edit under a different function does not.
     """
     if any(line.startswith(("Binary files ", "GIT binary patch")) for line in lines):
         return list(lines)
     out: list[str] = []
     in_hunk = False
+    anchor = ""
     before: str | None = None
+    in_run = False
     for line in lines:
         if not in_hunk and line.startswith(("index ", "similarity index ", "dissimilarity index ")):
             continue
-        anchor = _hunk_anchor(line)
-        if anchor is not None:
+        got = _hunk_anchor(line)
+        if got is not None:
             in_hunk = True
+            anchor = got
             before = None
-            if anchor:
-                out.append(anchor)
+            in_run = False
             continue
         if in_hunk and (line.startswith(" ") or line == ""):
             before = line
+            in_run = False
             continue
         if in_hunk and line[:1] in "+-":
+            if not in_run:
+                if anchor:
+                    out.append(anchor)
+                in_run = True
             if before is not None:
                 out.append(before)
                 before = None
             out.append(line)
             continue
         before = None
+        in_run = False
         out.append(line)
     return out
 
@@ -1417,11 +1426,12 @@ def _carry_fingerprint(lines: list[str]) -> str:
 def _norm_diff(text: str) -> str:
     """The PR's own changes, so a line-number shift does not look like a new edit.
 
-    Each file contributes its path, the function or line the edit sits under, and its added and
-    removed lines in order. Index lines, similarity scores, and the numeric hunk ranges are
-    ignored. Other context lines are ignored, so a merge of main that only shifts line numbers
-    still matches. File mode, a missing-newline marker and the bytes of each added or removed
-    line still count. A binary file is kept whole, including its index line.
+    Each file contributes its path, the function or line each run of edits sits under, and its
+    added and removed lines in order. Index lines, similarity scores, and the numeric hunk
+    ranges are ignored. Other context lines are ignored, so a merge of main that only shifts
+    line numbers, or that splits one hunk into two, still matches. File mode, a missing-newline
+    marker and the bytes of each added or removed line still count. A binary file is kept whole,
+    including its index line.
     """
     return _carry_fingerprint(_diff_lines(text))
 

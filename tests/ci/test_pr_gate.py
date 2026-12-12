@@ -3984,6 +3984,100 @@ def test_a_merge_that_moves_the_edit_under_another_function_does_not_carry(tmp_p
     assert not api_ok and any("another commit" in w for w in api_why) and api_notes == []
 
 
+def test_a_merge_that_splits_one_hunk_still_carries(tmp_path: Path) -> None:
+    """Codex on #473: main inserts lines between two edits and Git splits their one hunk into two.
+
+    Both hunks name ``def page():`` and the line above each edit is unchanged. Counting the
+    function name once per hunk makes the merged fingerprint longer, so the old review is dropped.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "t@example.com")
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "config", "commit.gpgsign", "false")
+    _git(repo, "config", "core.autocrlf", "false")
+    original = (
+        "# banner\n"
+        "def page():\n"
+        "    keep1 = 1\n"
+        "    keep2 = 2\n"
+        "    keep3 = 3\n"
+        "    keep4 = 4\n"
+        "    first = True\n"
+        "    mid1 = 1\n"
+        "    mid2 = 2\n"
+        "    mid3 = 3\n"
+        "    second = True\n"
+        "    tail = 1\n"
+    )
+    (repo / "page.py").write_text(original, encoding="utf-8")
+    _git(repo, "add", "page.py")
+    _git(repo, "commit", "-m", "base")
+    _git(repo, "checkout", "-b", "pr")
+    (repo / "page.py").write_text(
+        original.replace("    first = True\n", "    first = False\n").replace("    second = True\n", "    second = False\n"),
+        encoding="utf-8",
+    )
+    _git(repo, "add", "page.py")
+    _git(repo, "commit", "-m", "both off")
+    reviewed = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "main")
+    inserted = original.replace(
+        "    mid1 = 1\n    mid2 = 2\n",
+        "    mid1 = 1\n" + "".join(f"    extra_{i} = 0\n" for i in range(8)) + "    mid2 = 2\n",
+    )
+    (repo / "page.py").write_text(inserted, encoding="utf-8")
+    _git(repo, "add", "page.py")
+    _git(repo, "commit", "-m", "main inserts")
+    _git(repo, "checkout", "pr")
+    _git(repo, "merge", "--no-ff", "main", "-m", "merge main")
+    head = _git(repo, "rev-parse", "HEAD")
+    raw_reviewed = _raw_three_dot(repo, reviewed)
+    raw_head = _raw_three_dot(repo, head)
+    reviewed_hunks = [line for line in raw_reviewed.splitlines() if line.startswith("@@")]
+    head_hunks = [line for line in raw_head.splitlines() if line.startswith("@@")]
+    assert len(reviewed_hunks) == 1 and len(head_hunks) == 2
+    assert all("def page():" in line for line in reviewed_hunks + head_hunks)
+    assert "-    first = True\n+    first = False\n" in raw_reviewed
+    assert "-    second = True\n+    second = False\n" in raw_reviewed
+    assert "-    first = True\n+    first = False\n" in raw_head
+    assert "-    second = True\n+    second = False\n" in raw_head
+    parent = _git(repo, "diff", "--no-color", "--no-ext-diff", "HEAD^1", "HEAD", "--", "page.py")
+    assert "+    extra_0 = 0\n" in parent
+    assert gate._retouches(raw_reviewed, parent) is False
+    assert gate._norm_diff(raw_reviewed) == gate._norm_diff(raw_head)
+    carry = gate.git_carry_steps(repo, reviewed, head)
+    assert carry is not None and carry[0] == carry[1][-1][1]
+    notes: list[str] = []
+    assert _at(head, reviewed, carry, [_codex(sha=reviewed)], notes) == (True, ["all gates passed"])
+    reviewed_sha, head_sha = "b" * 40, "c" * 40
+    patch = "@@" + parent.split("@@", 1)[1]
+
+    def fetch_json(endpoint: str) -> dict[str, Any] | None:
+        if endpoint.endswith(f"/commits/{head_sha}"):
+            return {
+                "sha": head_sha,
+                "parents": [{"sha": reviewed_sha}, {"sha": "e" * 40}],
+                "files": [{"filename": "page.py", "status": "modified", "patch": patch}],
+            }
+        if endpoint.endswith("...main"):
+            return {"status": "ahead"}
+        if "/compare/main..." in endpoint:
+            return {"files": [{"filename": "page.py"}]}
+        return None
+
+    def fetch_text(endpoint: str, accept: str) -> str | None:
+        assert accept == "application/vnd.github.diff"
+        if endpoint.endswith(reviewed_sha):
+            return raw_reviewed
+        return raw_head
+
+    api = gate.api_carry_steps("o/r", reviewed_sha, head_sha, fetch_json=fetch_json, fetch_text=fetch_text)
+    api_notes: list[str] = []
+    assert _at(head_sha, reviewed_sha, api, [_codex(sha=reviewed_sha)], api_notes) == (True, ["all gates passed"])
+
+
 def test_an_empty_commit_after_a_shifted_hunk_still_carries(tmp_path: Path) -> None:
     """Codex on #473: an empty commit after a merge of main changes no file, so the carry holds."""
     repo, reviewed, head = _shifted_hunk_repo(tmp_path, alter=False)

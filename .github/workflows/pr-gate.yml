@@ -16,7 +16,8 @@
 # script from the PR's files and refuses needs-vickey, whatever the labels or notes say.
 #
 # KAN-283: GitHub throttles scheduled runs (the */30 sweep ran 7 times in 2 days), so the sweep now starts from events: a
-# finished CI, Security or Red test run on a PR, and a verifier or top-review PASS marker comment. The timer is a backup.
+# finished CI, Security or Red test run on a PR, a verifier or top-review PASS, a trusted Real check comment, or a
+# Codex review receipt. The timer is a backup.
 # After a merge the start-main-ci job starts ci.yml on main (a merge made with GITHUB_TOKEN starts no push CI).
 # After update-branch, start-updated-checks starts the free required workflows on the branch: that same token
 # starts no pull_request workflow, and a commit SHA is not a workflow dispatch ref.
@@ -67,10 +68,35 @@ jobs:
       - name: Classify and label
         run: |
           set -euo pipefail
-          gh label create low-risk --repo "$REPO" --color 0E8A16 --description "Auto-merge candidate (KAN-216)" --force
-          gh label create risky --repo "$REPO" --color D93F0B --description "Codex on the head; verifier and Fable for needs-vickey" --force
-          gh label create needs-vickey --repo "$REPO" --color B60205 --description "Paid-run workflows, merge check, cost files, workflow secrets, cloud infra: Vickey merges (KAN-227)" --force
-          gh api --paginate "repos/$REPO/pulls/$PR/files" | jq -s 'add // []' > "$RUNNER_TEMP/files.json"
+          # Retry a setup gh call when GitHub answers HTTP 5xx. Other errors fail immediately.
+          gh_retry() {
+            local try=1 status=1
+            local out="$RUNNER_TEMP/gh-retry.out"
+            local err="$RUNNER_TEMP/gh-retry.err"
+            while true; do
+              # A bare `if` with no else returns 0, so the failing status has to be read in the else.
+              if "$@" >"$out" 2>"$err"; then
+                status=0
+              else
+                status=$?
+              fi
+              cat "$err" >&2
+              if [ "$status" -eq 0 ]; then
+                cat "$out"
+                return 0
+              fi
+              if [ "$try" -ge 3 ] || ! grep -Eq 'HTTP 5[0-9][0-9]' "$err"; then
+                return "$status"
+              fi
+              echo "::warning::GitHub HTTP 5xx from gh; retrying ($try)" >&2
+              sleep "$(( try * ${GH_RETRY_DELAY:-5} ))"
+              try=$((try + 1))
+            done
+          }
+          gh_retry gh label create low-risk --repo "$REPO" --color 0E8A16 --description "Auto-merge candidate (KAN-216)" --force
+          gh_retry gh label create risky --repo "$REPO" --color D93F0B --description "Codex on the head; verifier and Fable for needs-vickey" --force
+          gh_retry gh label create needs-vickey --repo "$REPO" --color B60205 --description "Paid-run workflows, merge check, cost files, workflow secrets, cloud infra: Vickey merges (KAN-227)" --force
+          gh_retry gh api --paginate "repos/$REPO/pulls/$PR/files" | jq -s 'add // []' > "$RUNNER_TEMP/files.json"
           # The base script may predate --repo/--ref (it then cannot read agent files, which only matters after merge).
           extra=()
           if python3 scripts/pr_gate.py classify --help | grep -q -e '--ref'; then extra=(--repo "$REPO" --ref "$HEAD_SHA"); fi
@@ -91,14 +117,19 @@ jobs:
     name: Sweep and merge
     # workflow_run: a pull_request run, or a workflow_dispatch whose head branch is not main (the free checks
     # dispatched for an updated branch). A dispatch on main must not start a sweep: it would loop with the
-    # ci.yml start below. issue_comment: only a verifier or top-review PASS marker from a trusted commenter on a PR.
+    # ci.yml start below. issue_comment: a trusted verifier or top-review PASS, a trusted Real check line,
+    # or a codex-review-receipt from the Codex bot. That Real check arm stays on OWNER, MEMBER and COLLABORATOR
+    # (the gate's own note quotes the words and comes from github-actions[bot]).
     if: >-
       github.ref == 'refs/heads/main' && (
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'schedule' && github.event.schedule == '*/30 * * * *') ||
       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') ||
       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.head_branch != 'main') ||
-      (github.event_name == 'issue_comment' && github.event.issue.pull_request && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) && (contains(github.event.comment.body, 'operon-verifier: PASS') || contains(github.event.comment.body, 'operon-top-review: PASS'))))
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request && (
+      (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) && (
+      contains(github.event.comment.body, 'operon-verifier: PASS') || contains(github.event.comment.body, 'operon-top-review: PASS') || contains(github.event.comment.body, 'Real check:'))) ||
+      (github.event.comment.user.login == 'chatgpt-codex-connector[bot]' && contains(github.event.comment.body, 'codex-review-receipt:v1')))))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -144,11 +175,36 @@ jobs:
             exit 0
           fi
           # --- end of the pause check ---
-          gh label create auto-merged --repo "$REPO" --color 5319E7 --description "Merged by the PR gate" --force
-          gh label create gate-would-merge --repo "$REPO" --color FBCA04 --description "Would merge: the gate would have merged this (KAN-216/KAN-227)" --force
+          # Retry a setup gh call when GitHub answers HTTP 5xx. Other errors fail immediately.
+          gh_retry() {
+            local try=1 status=1
+            local out="$RUNNER_TEMP/gh-retry.out"
+            local err="$RUNNER_TEMP/gh-retry.err"
+            while true; do
+              # A bare `if` with no else returns 0, so the failing status has to be read in the else.
+              if "$@" >"$out" 2>"$err"; then
+                status=0
+              else
+                status=$?
+              fi
+              cat "$err" >&2
+              if [ "$status" -eq 0 ]; then
+                cat "$out"
+                return 0
+              fi
+              if [ "$try" -ge 3 ] || ! grep -Eq 'HTTP 5[0-9][0-9]' "$err"; then
+                return "$status"
+              fi
+              echo "::warning::GitHub HTTP 5xx from gh; retrying ($try)" >&2
+              sleep "$(( try * ${GH_RETRY_DELAY:-5} ))"
+              try=$((try + 1))
+            done
+          }
+          gh_retry gh label create auto-merged --repo "$REPO" --color 5319E7 --description "Merged by the PR gate" --force
+          gh_retry gh label create gate-would-merge --repo "$REPO" --color FBCA04 --description "Would merge: the gate would have merged this (KAN-216/KAN-227)" --force
           # Open, non-draft PRs labelled low-risk or risky; needs-vickey is never listed (and merge-ready refuses it anyway).
-          gh pr list --repo "$REPO" --state open --draft=false --label low-risk --limit 100 --json number --jq '.[].number' > "$work/prs"
-          gh pr list --repo "$REPO" --state open --draft=false --label risky --limit 100 --json number --jq '.[].number' >> "$work/prs"
+          gh_retry gh pr list --repo "$REPO" --state open --draft=false --label low-risk --limit 100 --json number --jq '.[].number' > "$work/prs"
+          gh_retry gh pr list --repo "$REPO" --state open --draft=false --label risky --limit 100 --json number --jq '.[].number' >> "$work/prs"
           while read -r n; do
             [ -n "$n" ] || continue
             d="$work/$n"
@@ -383,13 +439,38 @@ jobs:
       - name: Summarise the last 24 hours
         run: |
           set -euo pipefail
+          # Retry a setup gh call when GitHub answers HTTP 5xx. Other errors fail immediately.
+          gh_retry() {
+            local try=1 status=1
+            local out="$RUNNER_TEMP/gh-retry.out"
+            local err="$RUNNER_TEMP/gh-retry.err"
+            while true; do
+              # A bare `if` with no else returns 0, so the failing status has to be read in the else.
+              if "$@" >"$out" 2>"$err"; then
+                status=0
+              else
+                status=$?
+              fi
+              cat "$err" >&2
+              if [ "$status" -eq 0 ]; then
+                cat "$out"
+                return 0
+              fi
+              if [ "$try" -ge 3 ] || ! grep -Eq 'HTTP 5[0-9][0-9]' "$err"; then
+                return "$status"
+              fi
+              echo "::warning::GitHub HTTP 5xx from gh; retrying ($try)" >&2
+              sleep "$(( try * ${GH_RETRY_DELAY:-5} ))"
+              try=$((try + 1))
+            done
+          }
           cutoff=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
           # Auto-merged: merged in the last 24 h by the workflow's own token (not by a label).
-          merged=$(gh pr list --repo "$REPO" --state merged --search "merged:>=$cutoff" --limit 100 --json number,title,mergedAt,mergedBy \
+          merged=$(gh_retry gh pr list --repo "$REPO" --state merged --search "merged:>=$cutoff" --limit 100 --json number,title,mergedAt,mergedBy \
             | jq -r --arg c "$cutoff" '[.[] | select(.mergedAt >= $c and ((.mergedBy.login // "") | startswith("github-actions")))
                 | "- #\(.number) \(.title | gsub("[^A-Za-z0-9 .,:()_/-]"; ""))"] | join("\n")')
           # Would merge: a trial note (operon-gate-trial comment) was posted in the last 24 h.
-          would=$(gh api --paginate "repos/$REPO/issues/comments?since=$cutoff&per_page=100" \
+          would=$(gh_retry gh api --paginate "repos/$REPO/issues/comments?since=$cutoff&per_page=100" \
             | jq -rs --arg c "$cutoff" '[.[][] | select(.created_at >= $c and .user.login == "github-actions[bot]" and ((.body // "") | contains("operon-gate-trial:")))
                 | "- #\(.issue_url | split("/") | last)"] | unique | join("\n")')
           mode=trial

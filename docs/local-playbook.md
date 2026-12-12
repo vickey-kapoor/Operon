@@ -28,7 +28,7 @@ every session. It adds what used to live only in the cloud project's memory and 
 - Smart App Control can block `pip.exe` and `operon.exe`: use `.venv\Scripts\python.exe -m pip` and `-m operon.cli`.
 
 ## From story to merged PR (what each step needs)
-1. **Story.** Take the next story from Jira (project KAN, status To Do, labels `tech-debt` or `spec-approved`, board order; bugs first). The cloud project's nightly list `planning/ready.md` lives in its own files, not in this repo, so Vickey can paste it in; Jira is the source of truth. Work only on an approved Jira story (see "Jira" below). Check main is green first: the newest `ci.yml`
+1. **Story.** Take the next story with this exact Jira search, and never one outside it (an unlabelled story is NOT approved, even if it is first on the board; do not ask Vickey about it, just skip it): `project = KAN AND status = "To Do" AND labels in (tech-debt, spec-approved) AND labels not in (decision, paid-run) ORDER BY Rank ASC`. Take the first result; a bug (wrong behaviour) before tests or cleanup. A label is the approval: do not ask Vickey to approve a story that has one. The cloud project's nightly list `planning/ready.md` lives in its own files, not in this repo, so Vickey can paste it in; Jira is the source of truth. Work only on an approved Jira story (see "Jira" below). Check main is green first: the newest `ci.yml`
    and `security.yml` runs on main's head (`gh run list --workflow ci.yml --branch main --limit 3`). If main is red, fix
    main first (see "Broken main"). Check the bug is still real on main; if it is already fixed, comment on the story, mark it
    Done with label `cancelled`, and stop.

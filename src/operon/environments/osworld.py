@@ -552,7 +552,14 @@ class OSWorldExecutor:
                     # KAN-291: batch_failed_index lets the adapter answer the calls before this one as "OK".
                     return ExecutedAction(
                         action=action, success=False,
-                        detail=f"Batch failed on {child.action_type.value}: {result.detail}",
+                        detail=(
+                            f"Batch failed on {child.action_type.value}: {result.detail}"
+                            + (
+                                f"; inner batch failed at {result.batch_failed_index}"
+                                if child.action_type.value == "batch" and result.batch_failed_index is not None
+                                else ""
+                            )
+                        ),
                         artifact_path=result.artifact_path, execution_trace=result.execution_trace,
                         failure_category=result.failure_category, failure_stage=result.failure_stage,
                         batch_failed_index=index), any_input

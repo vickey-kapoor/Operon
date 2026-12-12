@@ -1,4 +1,4 @@
-"""KAN-282: the $0 Check the paid-run Approve gate (gate-dryrun.yml) and the dry_run mode of the two paid workflows.
+"""KAN-282: the $0 Approve gate check (gate-dryrun.yml) and the dry_run mode of the two paid workflows.
 
 Offline: the workflow files are parsed as YAML; nothing calls GitHub.
 """

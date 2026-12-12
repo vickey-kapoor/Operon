@@ -1,5 +1,5 @@
-name: Approve gate check ($0)
-run-name: Approve gate check (${{ github.event_name == 'workflow_dispatch' && inputs.target || 'test' }})
+name: Check the paid-run Approve gate ($0)
+run-name: Check the paid-run Approve gate (${{ github.event_name == 'workflow_dispatch' && inputs.target || 'test' }})
 
 # Proves the paid-runs Approve gate on GitHub without spending anything (KAN-282). No job here calls a model, starts a
 # machine or checks out code; every check prints a length at most, never a secret value.
@@ -113,7 +113,7 @@ jobs:
           approvals="$(gh api "repos/$REPO/actions/runs/$RUN_ID/approvals")"
           jobs_json="$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100")"
           {
-            echo "## Approve gate check (test mode)"
+            echo "## Check the paid-run Approve gate (test mode)"
             echo "| Job | Expected | Result |"
             echo "| --- | --- | --- |"
             echo "| direct | success after Approve | $DIRECT |"
@@ -245,7 +245,7 @@ jobs:
           approvals="$(gh api "repos/$REPO/actions/runs/$RUN_ID/approvals")"
           jobs_json="$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100")"
           {
-            echo "## Approve gate check (real mode)"
+            echo "## Check the paid-run Approve gate (real mode)"
             echo "| Job | Expected | Result |"
             echo "| --- | --- | --- |"
             echo "| real-grounding | success after Approve | $GROUNDING |"

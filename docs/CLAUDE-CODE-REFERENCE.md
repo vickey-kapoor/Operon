@@ -83,7 +83,7 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   an old `operon-desktop` one by hand if it is still listed. Before starting `operon-desktop` by hand, re-run
   `setup-runner.ps1` (no token) if it has not been re-run since KAN-195 (see `docs/azure-desktop-runner.md`). The
   runner token `RUNNER_ADMIN_TOKEN` lives only in the `paid-runs` environment, never as a repo secret; if the old repo
-  secret still exists, delete it (the "Approve gate check" fails on purpose until then). `jit-runner.sh cleanup`
+  secret still exists, delete it (the "Check the paid-run Approve gate" fails on purpose until then). `jit-runner.sh cleanup`
   removes the old `operon-osworld` runner at the next OSWorld run, and GitHub drops a runner offline for 14 days.
 - Multiple PRs a day are fine. `main` is protected: PR required, required checks, no force push.
 - Commit subjects: `Fix:`/`Feat:`/`Docs:`/`CI:`/`Chore:`/`Refactor:`, one line, with the Jira key when there is one.

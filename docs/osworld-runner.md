@@ -132,12 +132,12 @@ merge, then step 7.
 6. Add `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `RUNNER_ADMIN_TOKEN` as environment secrets (for
    `RUNNER_ADMIN_TOKEN` make a new token and revoke the old one; do not copy the old value).
 7. After the merge, delete the four repo secrets: while they exist, any job without the environment can read them.
-8. Check the gate at $0 with `gate-dryrun.yml` ("Approve gate check"). No model call, no machine start, no checkout.
+8. Check the gate at $0 with `gate-dryrun.yml` ("Check the paid-run Approve gate"). No model call, no machine start, no checkout.
    Only Vickey starts the check; agents do not.
    - Before the merge: create both test environments first, then start the workflow (if a job names an environment that
      does not exist yet, GitHub creates it without protection). `dryrun-gate`: required reviewer Vickey, no branch
      rule, secret `DRYRUN_KEY` with any dummy value. `dryrun-main-only`: required reviewer Vickey, deployment
-     branches `main` only, secret `DRYRUN_KEY`. Then start "Approve gate check" by hand (`workflow_dispatch`, target
+     branches `main` only, secret `DRYRUN_KEY`. Then start "Check the paid-run Approve gate" by hand (`workflow_dispatch`, target
      `test`) from a branch that is not `main`, and Approve `direct`, `by-name` and `not-passed`.
    - `main-only` must be refused by its branch rule, so a run from a branch that is not `main` ends with a red
      `main-only` job by design. Read the `report` job: it is green when everything held, and its summary names who
@@ -149,7 +149,7 @@ merge, then step 7.
      lesson in CLAUDE.md, not that the Approve gate failed; tell Claude.
    - After the check, keep or delete the two test environments as you like. If you delete them and start the workflow
      again by hand, GitHub recreates them unprotected and the report goes red.
-   - After the merge and step 7: start "Approve gate check" by hand with target `real`, from main, and Approve the
+   - After the merge and step 7: start "Check the paid-run Approve gate" by hand with target `real`, from main, and Approve the
      waiting jobs. It runs the OSWorld workflow's `start-vm` job with `dry_run` true (it checks the keys, then stops
      before any sign-in or VM start) and `grounding.yml`'s separate `dry-run` job (it checks the key and stops), and checks that a job outside `paid-runs` has none of the three model keys and that the `RUNNER_ADMIN_TOKEN` repo
      secret is not set (true or false only), which shows the repo secrets are gone.

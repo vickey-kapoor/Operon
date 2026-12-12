@@ -1,4 +1,4 @@
-name: Approve gate check, called part ($0)
+name: Check the paid-run Approve gate, called part ($0)
 
 # Called by gate-dryrun.yml (KAN-282). One job in a named environment that checks whether the secret DRYRUN_KEY
 # arrived: a caller must pass an environment secret by name, or the called job gets an empty value. No model call,

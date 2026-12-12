@@ -26,6 +26,7 @@ import argparse
 import base64
 import fnmatch
 import html
+import io
 import json
 import os
 import posixpath
@@ -33,6 +34,7 @@ import re
 import subprocess
 import sys
 import unicodedata
+import zipfile
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -273,6 +275,12 @@ REQUIRED_CHECKS: tuple[str, ...] = (
 PAUSE_LABEL = "auto-work-paused"
 
 CODEX_BOT = "chatgpt-codex-connector[bot]"
+# KAN-337: a free backup review posted by the backup-review workflow on main.
+BACKUP_BOT = "github-actions[bot]"
+BACKUP_WORKFLOW = ".github/workflows/backup-review.yml"
+BACKUP_MARKER = "operon-backup-review:v1"
+BACKUP_EVENTS = frozenset({"workflow_run", "schedule", "workflow_dispatch"})
+BACKUP_BRANCH = "main"
 # The sweep greps this exact prefix out of the merge-ready report. Keep the trailing space.
 CARRY_NOTE_PREFIX = "Codex review carried over from "
 # First-parent commits after the reviewed sha. Longer than this, the gate asks for a fresh review.
@@ -673,11 +681,10 @@ def classify(
     return (RISKY if reasons else LOW), reasons or ["only docs, tests and non-gate source changed"]
 
 
-def _find_codex_state(comments: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
-    """The newest ``codex-review-state`` JSON object in a Codex-bot comment, or None."""
-    found: dict[str, Any] | None = None
+def _iter_codex_reviews(comments: Iterable[dict[str, Any]]) -> Iterable[dict[str, Any]]:
+    """Every ``code_review`` object in a Codex-bot comment, in comment order."""
     for c in comments:
-        if (c.get("user") or {}).get("login") != CODEX_BOT:
+        if not isinstance(c, dict) or (c.get("user") or {}).get("login") != CODEX_BOT:
             continue
         # The summary hides its state in an HTML comment whose braces are entities (&#123; ... &#125;).
         body = html.unescape(c.get("body") or "")
@@ -691,6 +698,37 @@ def _find_codex_state(comments: Iterable[dict[str, Any]]) -> dict[str, Any] | No
             continue
         review = obj.get("code_review") if isinstance(obj, dict) else None
         if isinstance(review, dict):
+            yield review
+
+
+def _find_codex_state(comments: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
+    """The newest ``codex-review-state`` JSON object in a Codex-bot comment, or None."""
+    found: dict[str, Any] | None = None
+    for review in _iter_codex_reviews(comments):
+        found = review
+    return found
+
+
+def _find_codex_state_for_head(comments: Iterable[dict[str, Any]], head: str) -> dict[str, Any] | None:
+    """The newest Codex review whose ``commit_sha`` is this head, or None.
+
+    A later summary for an older commit must not hide a completed review of the current head.
+    """
+    found: dict[str, Any] | None = None
+    for review in _iter_codex_reviews(comments):
+        if _sha_is(review.get("commit_sha"), head):
+            found = review
+    return found
+
+
+def _latest_completed_codex_for_head(comments: Iterable[dict[str, Any]], head: str) -> dict[str, Any] | None:
+    """The newest completed Codex review of this head, or None.
+
+    A later in-progress summary of the same head must not erase completed findings.
+    """
+    found: dict[str, Any] | None = None
+    for review in _iter_codex_reviews(comments):
+        if _sha_is(review.get("commit_sha"), head) and review.get("status") == "completed":
             found = review
     return found
 
@@ -1489,6 +1527,264 @@ def _load_carry(pr: dict[str, Any], comments: list[Any]) -> CarrySteps | None:
     return api_carry_steps(_pr_repo(pr), reviewed, head)
 
 
+def _positive_int(value: object) -> int | None:
+    """A positive int. ``bool`` is an ``int`` in Python and is never an id."""
+    if type(value) is int and value > 0:
+        return value
+    return None
+
+
+def _backup_markers(comments: Iterable[Any]) -> list[dict[str, Any]]:
+    """Every decoded backup-review marker from ``BACKUP_BOT``, in order."""
+    found: list[dict[str, Any]] = []
+    for comment in comments:
+        if not isinstance(comment, dict):
+            continue
+        user = comment.get("user")
+        if not isinstance(user, dict) or user.get("login") != BACKUP_BOT:
+            continue
+        raw_body = comment.get("body")
+        body = html.unescape(raw_body if isinstance(raw_body, str) else "")
+        search = 0
+        while True:
+            idx = body.find(BACKUP_MARKER, search)
+            if idx < 0:
+                break
+            brace = body.find("{", idx + len(BACKUP_MARKER))
+            if brace < 0:
+                break
+            try:
+                obj, end = json.JSONDecoder().raw_decode(body[brace:])
+            except ValueError:
+                search = idx + len(BACKUP_MARKER)
+                continue
+            if isinstance(obj, dict):
+                found.append(obj)
+            search = brace + max(end, 1)
+    return found
+
+
+def _same_pr(value: object, number: int | None) -> bool:
+    """Whether a verdict's ``pr`` is this pull request. ``bool`` is not a pull request number."""
+    return type(value) is int and type(number) is int and value > 0 and value == number
+
+
+def _judge_backup_marker(
+    marker: dict[str, Any], head: str, backup_runs: list[dict[str, Any]] | None, pr_number: int | None
+) -> tuple[dict[str, Any] | None, str | None]:
+    """One marker: a trusted verdict, or why this marker is not one."""
+    sha = marker.get("commit_sha")
+    if (
+        not isinstance(sha, str)
+        or re.fullmatch(r"[0-9a-fA-F]{40}", sha) is None
+        or sha.lower() != head.lower()
+    ):
+        return None, "backup review is for another commit"
+    if marker.get("status") != "completed":
+        return None, f"backup review status is {marker.get('status')!r}"
+    run_id = _positive_int(marker.get("run_id"))
+    if run_id is None:
+        return None, "backup review workflow run was not read"
+    runs = backup_runs if isinstance(backup_runs, list) else []
+    match: dict[str, Any] | None = None
+    for run in runs:
+        if isinstance(run, dict) and run.get("id") == run_id:
+            match = run
+            break
+    if match is None:
+        return None, "backup review workflow run was not read"
+    if (
+        match.get("path") != BACKUP_WORKFLOW
+        or match.get("event") not in BACKUP_EVENTS
+        or match.get("head_branch") != BACKUP_BRANCH
+        or match.get("status") != "completed"
+        or match.get("conclusion") != "success"
+    ):
+        return None, "backup review is not from the main backup workflow"
+    verdicts = match.get("verdicts")
+    chosen: dict[str, Any] | None = None
+    if isinstance(verdicts, list):
+        for item in verdicts:
+            if not isinstance(item, dict):
+                continue
+            item_sha = item.get("commit_sha")
+            if not isinstance(item_sha, str) or item_sha.lower() != head.lower():
+                continue
+            if pr_number is not None and not _same_pr(item.get("pr"), pr_number):
+                continue
+            chosen = item
+            break
+    if chosen is None:
+        return None, "backup review workflow run is for another commit"
+    if chosen.get("base") != BACKUP_BRANCH:
+        return None, "backup review is not of the diff against main"
+    marker_flag = marker.get("has_unresolved_findings")
+    verdict_flag = chosen.get("has_unresolved_findings")
+    if type(marker_flag) is not bool or type(verdict_flag) is not bool or marker_flag != verdict_flag:
+        return None, "backup review does not match its workflow run"
+    return (
+        {"commit_sha": head.lower(), "has_unresolved_findings": marker_flag, "run_id": run_id},
+        None,
+    )
+
+
+def backup_verdict(
+    comments: Iterable[dict[str, Any]],
+    head: str,
+    backup_runs: list[dict[str, Any]] | None,
+    pr_number: int | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """The newest trusted backup marker for ``head``, or ``(None, problem)``.
+
+    ``(None, None)`` when no ``BACKUP_BOT`` marker is present. Markers are tried newest first, so a
+    later failed run does not hide an earlier successful review of the same head. A marker is trusted
+    only when its ``run_id`` is a successful run of the main backup workflow whose artifact agrees,
+    including the pull request number when ``pr_number`` is set.
+    """
+    markers = _backup_markers(comments)
+    if not markers:
+        return None, None
+    newest_problem: str | None = None
+    other_commit: str | None = None
+    for marker in reversed(markers):
+        verdict, problem = _judge_backup_marker(marker, head, backup_runs, pr_number)
+        if verdict is not None:
+            return verdict, None
+        if problem == "backup review is for another commit":
+            other_commit = other_commit or problem
+        elif newest_problem is None:
+            newest_problem = problem
+    return None, newest_problem or other_commit
+
+
+def _backup_marker_present(comments: object) -> bool:
+    """Whether any comment is from the backup bot and carries the marker text."""
+    if not isinstance(comments, list):
+        return False
+    for comment in comments:
+        if not isinstance(comment, dict):
+            continue
+        user = comment.get("user")
+        login = user.get("login") if isinstance(user, dict) else None
+        body = comment.get("body")
+        if login == BACKUP_BOT and isinstance(body, str) and BACKUP_MARKER in body:
+            return True
+    return False
+
+
+def _gh_zip(endpoint: str) -> bytes | None:
+    """``gh api`` response bytes for ``endpoint``, or None on any failure. Nothing is logged."""
+    try:
+        out = subprocess.run(["gh", "api", endpoint], capture_output=True, timeout=60, check=False)  # noqa: S603, S607
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    return out.stdout
+
+
+def _verdicts_name(name: str) -> bool:
+    parts = name.replace("\\", "/").split("/")
+    if ".." in parts:
+        return False
+    return name == "verdicts.json" or name.endswith("/verdicts.json")
+
+
+def _verdicts_from_zip(blob: bytes) -> list[dict[str, Any]] | None:
+    """The ``verdicts`` list in ``verdicts.json``, or None when the zip is unusable."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+            names = [name for name in zf.namelist() if _verdicts_name(name)]
+            if not names:
+                return None
+            names.sort(key=lambda name: (name != "verdicts.json", name.count("/"), len(name)))
+            info = zf.getinfo(names[0])
+            if info.file_size > 2_000_000:
+                return None
+            raw = zf.read(names[0])
+        doc = json.loads(raw.decode("utf-8"))
+    except (OSError, UnicodeError, ValueError, RuntimeError, zipfile.BadZipFile):
+        return None
+    if not isinstance(doc, dict) or not isinstance(doc.get("verdicts"), list):
+        return None
+    verdicts: list[dict[str, Any]] = []
+    for item in doc["verdicts"]:
+        if not isinstance(item, dict):
+            return None
+        verdicts.append(item)
+    return verdicts
+
+
+def _one_backup_run(
+    repo: str,
+    run_id: int,
+    fetch: Callable[[str], dict[str, Any] | None],
+    fetch_zip: Callable[[str], bytes | None],
+) -> dict[str, Any] | None:
+    run = fetch(f"repos/{repo}/actions/runs/{run_id}")
+    if not isinstance(run, dict) or run.get("id") != run_id:
+        return None
+    listed = fetch(f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100")
+    if not isinstance(listed, dict) or not isinstance(listed.get("artifacts"), list):
+        return None
+    artifact_id: int | None = None
+    for artifact in listed["artifacts"]:
+        if not isinstance(artifact, dict) or artifact.get("name") != "backup-review":
+            continue
+        aid = _positive_int(artifact.get("id"))
+        if aid is not None:
+            artifact_id = aid
+            break
+    if artifact_id is None:
+        return None
+    blob = fetch_zip(f"repos/{repo}/actions/artifacts/{artifact_id}/zip")
+    if not isinstance(blob, (bytes, bytearray)):
+        return None
+    verdicts = _verdicts_from_zip(bytes(blob))
+    if verdicts is None:
+        return None
+    return {
+        "id": run_id,
+        "path": run.get("path"),
+        "event": run.get("event"),
+        "head_branch": run.get("head_branch"),
+        "status": run.get("status"),
+        "conclusion": run.get("conclusion"),
+        "verdicts": verdicts,
+    }
+
+
+def fetch_backup_runs(
+    repo: str,
+    comments: list[Any],
+    *,
+    fetch: Callable[[str], dict[str, Any] | None] = _gh_json,
+    fetch_zip: Callable[[str], bytes | None] | None = None,
+) -> list[dict[str, Any]]:
+    """Workflow runs named by backup markers, each with the verdicts from its artifact.
+
+    A run that cannot be read, or whose artifact is missing or odd, is omitted. Nothing is logged.
+    """
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or not isinstance(comments, list):
+        return []
+    if fetch_zip is None:
+        fetch_zip = _gh_zip
+    seen: set[int] = set()
+    run_ids: list[int] = []
+    for marker in _backup_markers(comments):
+        run_id = _positive_int(marker.get("run_id"))
+        if run_id is None or run_id in seen:
+            continue
+        seen.add(run_id)
+        run_ids.append(run_id)
+    loaded: list[dict[str, Any]] = []
+    for run_id in run_ids:
+        run = _one_backup_run(repo, run_id, fetch, fetch_zip)
+        if run is not None:
+            loaded.append(run)
+    return loaded
+
+
 def merge_ready(
     pr: dict[str, Any],
     checks: list[dict[str, Any]],
@@ -1501,6 +1797,7 @@ def merge_ready(
     proof: dict[str, Any] | None = None,
     carry: CarrySteps | None = None,
     notes: list[str] | None = None,
+    backup_runs: list[dict[str, Any]] | None = None,
 ) -> tuple[bool, list[str]]:
     """Whether the gate may merge ``pr``. ``pr`` is a pulls API object; ``checks`` the head's check runs;
     ``status`` the head's combined status (the older status API, which check runs do not cover).
@@ -1511,6 +1808,8 @@ def merge_ready(
     after it left the pull request's own diff (``git diff`` against the merge-base with main) unchanged.
     The Real check of that commit then counts for this head. The note is appended to ``notes``, not to the
     blocking reasons. With no ``carry`` evidence, a review of another commit is still not ready.
+    A clean trusted backup review of this head stands in for Codex when Codex has not completed a review of this
+    head. It never overrides a completed Codex review of this head. needs-vickey still returns earlier.
     The verifier, any model, and Fable are for needs-vickey PRs only (Vickey, 2026-12-06), and the gate never
     merges those. Every PR also needs a
     "Real check:" line with a link in its description (``has_real_check``, KAN-298); when it is the only reason, the
@@ -1596,17 +1895,45 @@ def merge_ready(
                 if s.get("state") != "success":
                     why.append(f"commit status {s.get('context')!r} is {s.get('state')!r}")
 
-    if state is None:
-        why.append("no Codex review summary")
-    elif carried is None:
-        if state.get("commit_sha") != head:
-            why.append("Codex review is for another commit")
-        if state.get("status") != "completed":
-            why.append(f"Codex review status is {state.get('status')!r}")
-        if state.get("has_unresolved_findings") is not False:
-            why.append("Codex review has unresolved findings")
-    elif notes is not None:
-        notes.append(f"{CARRY_NOTE_PREFIX}{carried}")
+    number = pr.get("number")
+    pr_number = number if type(number) is int and number > 0 else None
+    verdict, backup_problem = backup_verdict(comments, head, backup_runs, pr_number)
+    # A later summary for an older commit must not hide a completed review of this head.
+    head_state = _find_codex_state_for_head(comments, head)
+    # A later in-progress summary of this head must not erase a completed review of it.
+    completed = _latest_completed_codex_for_head(comments, head)
+    # An in-progress Codex review has not finished. Only a completed review of this head
+    # holds the gate, so a clean backup can stand in when Codex never completes (KAN-337).
+    codex_completed = isinstance(completed, dict)
+    codex_clean = codex_completed and completed.get("has_unresolved_findings") is False
+    codex_holds = codex_completed and not codex_clean
+    backup_clean = verdict is not None and verdict.get("has_unresolved_findings") is False
+    if codex_clean:
+        # A completed clean Codex review of this head stands. The backup review changes nothing.
+        pass
+    elif carried is not None and head_state is None:
+        if notes is not None:
+            notes.append(f"{CARRY_NOTE_PREFIX}{carried}")
+    elif backup_clean and not codex_holds:
+        # A clean trusted backup review of this head stands in for Codex (KAN-337).
+        pass
+    else:
+        reason_state = completed if completed is not None else head_state if head_state is not None else state
+        if reason_state is None:
+            why.append("no Codex review summary")
+        elif carried is None or head_state is not None:
+            if not _sha_is(reason_state.get("commit_sha"), head):
+                why.append("Codex review is for another commit")
+            if reason_state.get("status") != "completed":
+                why.append(f"Codex review status is {reason_state.get('status')!r}")
+            if reason_state.get("has_unresolved_findings") is not False:
+                why.append("Codex review has unresolved findings")
+        elif notes is not None:
+            notes.append(f"{CARRY_NOTE_PREFIX}{carried}")
+        if backup_problem is not None:
+            why.append(backup_problem)
+        if verdict is not None and verdict.get("has_unresolved_findings") is not False:
+            why.append("backup review has unresolved findings")
 
     # Codex's clean review of this head is the independent review for a low-risk or risky PR
     # (Vickey, 2026-12-08). The verifier, any model, and Fable are for needs-vickey PRs only;
@@ -1679,6 +2006,7 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--comments", required=True)
     m.add_argument("--status", required=True)
     m.add_argument("--proof", required=True)
+    m.add_argument("--backup-runs", help="JSON list of backup-review workflow runs")
     m.add_argument("--ignore-check", action="append", default=[])
     f = sub.add_parser("fetch-proof")
     f.add_argument("--pr", required=True)
@@ -1728,6 +2056,16 @@ def main(argv: list[str] | None = None) -> int:
     if not isinstance(proof, dict):
         proof = None
     notes: list[str] = []
+    if a.backup_runs:
+        try:
+            loaded_runs = _load(a.backup_runs)
+        except (OSError, ValueError):
+            loaded_runs = []
+        backup_runs = loaded_runs if isinstance(loaded_runs, list) else []
+    elif _backup_marker_present(comments):
+        backup_runs = fetch_backup_runs(base_repo, comments if isinstance(comments, list) else [])
+    else:
+        backup_runs = []
     ok, why = merge_ready(
         pr,
         checks.get("check_runs", []) if isinstance(checks, dict) else checks,
@@ -1739,6 +2077,7 @@ def main(argv: list[str] | None = None) -> int:
         proof=proof,
         carry=_load_carry(pr, comments) if isinstance(comments, list) else None,
         notes=notes,
+        backup_runs=backup_runs,
     )
     verdict = "ready" if ok else "no-real-check" if why == [REAL_CHECK_REASON] else "not-ready"
     _report(verdict, [*why, *notes], f"Merge gate for #{pr.get('number')}")

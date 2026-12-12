@@ -266,7 +266,7 @@ Do not commit, push, merge, or create a pull request unless the user has authori
 Exception, merging (owner's rule, 2026-11-26: "Every PR can auto-merge but no paid runs without my explicit
 approval"): the full rule is the "Merging" part of the Dev workflow section in `CLAUDE.md`; follow it exactly. In
 short: a PR merges once checks are green, Codex is answered, its description has a "Real check:" line whose link is a
-successful workflow run or job of the head (or a comment embedding one) and the branch does not conflict with main (KAN-298), and Codex's review of the head is clean; the verifier (any model) and Fable review only needs-vickey PRs (Vickey, 2026-12-08), in a fresh session that is not the coordinator and did not write or verify the change; a PR that could start or
+successful workflow run or job of the head (or a comment embedding one) and the branch does not conflict with main (KAN-298), and Codex's review of the head is clean, or, on a low-risk or risky PR, a clean backup review of that head against main when Codex has not completed a review of it (KAN-337); a needs-vickey PR still waits for the owner; the verifier (any model) and Fable review only needs-vickey PRs (Vickey, 2026-12-08), in a fresh session that is not the coordinator and did not write or verify the change; a PR that could start or
 change a paid run, change the merge check, or change a Claude Code config file (every workflow and action file except an edit to the four non-paid workflows,
 `evals/**` and `scripts/**` apart from a few offline files, price tables, model defaults and ids, model clients,
 settings, the Terraform in `infra/**`; the exact list is in `CLAUDE.md`) is labelled `needs-vickey` and waits for the

@@ -1,0 +1,48 @@
+name: Backup review
+
+# Runs from main (workflow_run, schedule, workflow_dispatch use the default branch).
+# Checks out the default branch, never the PR head, never pull_request_target.
+# Posts a review only when Codex has not completed one for about an hour.
+# No model key and no secret.
+
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: ["Check code (tests, lint, types)", "Security", "Red test"]
+    types: [completed]
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  review:
+    name: Backup review
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Review pulls Codex has not reviewed
+        env:
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_ID: ${{ github.run_id }}
+          GITHUB_REF: ${{ github.ref }}
+          BACKUP_OUT: backup-review-out/verdicts.json
+        run: python3 scripts/backup_review.py run
+      - name: Upload the verdict artifact
+        if: hashFiles('backup-review-out/verdicts.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: backup-review
+          path: backup-review-out/verdicts.json
+          retention-days: 14

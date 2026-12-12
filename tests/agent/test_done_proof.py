@@ -1128,3 +1128,22 @@ def test_a_refused_click_or_type_does_not_prove_the_claim(tmp_path: Path) -> Non
     }
     landed = read_run(_write(tmp_path / "landed", [_executed_row(1, attempted), _done(2, "I clicked the button.")]))
     assert landed is not None and landed.findings == ()
+
+
+def test_a_visual_servo_refusal_is_not_a_click(tmp_path: Path) -> None:
+    refused = {
+        "action": {"action_type": "click", "x": 10, "y": 20},
+        "success": False,
+        "detail": "visual servo: blank region at (10, 20); target may have shifted",
+        "failure_category": "execution_target_not_found",
+    }
+    proof = read_run(_write(tmp_path / "servo", [_executed_row(1, refused), _done(2, "I clicked the button.")]))
+    assert proof is not None and proof.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
+    after = {
+        "action": {"action_type": "click", "x": 10, "y": 20},
+        "success": False,
+        "detail": "Click failed: the pointer moved after the click",
+        "failure_category": "execution_error",
+    }
+    sent = read_run(_write(tmp_path / "after", [_executed_row(1, after), _done(2, "I clicked the button.")]))
+    assert sent is not None and sent.findings == ()

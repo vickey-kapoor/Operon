@@ -329,6 +329,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - A browser batch whose type opened a dialog counted the full text and Enter, because the batch result was a success (Codex, KAN-331) -> `Batch stopped after type: the page asked a question` keeps the focus click only [guarded: `tests/agent/test_done_proof.py::test_a_batch_type_a_dialog_stopped_keeps_only_the_focus_click`].
 - `I did not change the title but saved the file` was a gap, because `did not` reached `saved` across `but` (Codex, KAN-331) -> a gap negation stops at `but` or `and` [guarded: `tests/agent/test_done_proof.py::test_a_negation_stops_before_but_or_and`].
 - A `write_file` nested as a batch inside a batch was only a generic tool, so `I wrote "hello"` looked unlogged (Codex, KAN-331) -> tool outputs are paired with the tool leaves, including nested batches [guarded: `tests/agent/test_done_proof.py::test_a_nested_batch_keeps_the_tool_it_ran`].
+- A click the visual servo refused before the pointer moved still counted as a click (Codex, KAN-331) -> a detail that starts `visual servo:` is a refusal, and a failure after the click still counts [guarded: `tests/agent/test_done_proof.py::test_a_visual_servo_refusal_is_not_a_click`].
 
 ## Dev workflow (Claude plans, Haiku scans, Sonnet codes)
 

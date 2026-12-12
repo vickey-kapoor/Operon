@@ -664,6 +664,7 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
     A fresh-look skip says nothing was clicked. A secret the vault refuses fails the type
     before any key is sent (lowercase ``type failed:``). Desktop's later ``Type failed:``
     can be a screenshot error after the text was entered, so that one still counts.
+    The visual servo refuses a blank click target before the pointer moves.
     """
     if executed.get("success") is True:
         return False
@@ -674,7 +675,7 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
     lowered = text.lower()
     # Desktop's catch-all is "Type failed:" and can fire after the keys were sent
     # (a settle or screenshot error). The secret check, before any input, is lowercase.
-    if "nothing was" in lowered:
+    if "nothing was" in lowered or lowered.startswith("visual servo:"):
         return True
     return text.startswith(("type failed:", "type skipped:", "type requires text"))
 

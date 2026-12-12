@@ -337,7 +337,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   has first run main's `scripts/pr_gate.py classify` on the PR's files itself and got `low-risk` or `risky` (a same-repo
   PR's own CI could post a fake note or remove labels, so the note and labels alone prove nothing). A fork PR is
   never merged by the gate. Never enable GitHub's own auto-merge (it is off repo-wide): it only waits for required
-  checks and skips the markers.
+  checks and skips the verifier check runs.
 - While an open issue labelled `auto-work-paused` exists (Vickey wrote "pause"), the gate merges nothing and posts no would-merge or real-check notes, so no PR merges, and no agent merges by hand, even with an earlier would-merge note.
 - Fable reviews only needs-vickey PRs (Vickey, 2026-12-06), and so does the verifier, which can be any model (Vickey, 2026-12-08). needs-vickey PRs are still never merged by the gate. The story-thread verifier and Fable are still the review before Vickey decides those. The auto-merge gate for a low-risk or risky PR requires the operon-verifier app's check runs (a successful "Operon verifier" check on the head, and "Operon top review" when the PR is risky; KAN-260). A plain risky PR merges on Codex's clean review of the head, or on a clean backup review of that head against main when Codex has not completed a review of it (KAN-337), together with those app check runs. A comment does not count. The needs-vickey review is in a fresh session that is
   not the coordinator and did not write or verify the change, so someone checks on Vickey's behalf. Post its verdict on

@@ -46,6 +46,11 @@ on:
         type: choice
         default: "off"
         options: ["off", "on"]
+      hybrid:
+        description: "Hybrid (KAN-276, Gemini only for now): screen structure, file and shell tools on the task VM, http_get from the runner. Needs KAN-273 merged, else the run stops before any task"
+        type: choice
+        default: "off"
+        options: ["off", "on"]
       dry_run:
         description: "Check the model keys (not the runner token) and stop: no VM start, no model call (KAN-282 gate check)"
         type: choice
@@ -62,6 +67,8 @@ on:
       model: {type: string, default: ""}
       # OPERON_DONE_CHECK (KAN-208): "on" or "off".
       done_check: {type: string, default: "off"}
+      # Hybrid (KAN-276): "on" or "off". "on" needs the OSWorld tool runner from KAN-273.
+      hybrid: {type: string, default: "off"}
       # Set by the paid-run workflow (benchmark.yml) so its cells' artifacts do not share a name.
       artifact_suffix: {type: string, default: ""}
       # benchmark.yml keeps the videos of all its cells in one release itself, so it passes "false".
@@ -105,6 +112,7 @@ jobs:
       GCP_PROJECT: ${{ vars.GCP_PROJECT_ID || 'propane-cubist-479515-c5' }}
       LIMIT: ${{ inputs.limit }}
       ONLY: ${{ inputs.only }}
+      HYBRID: ${{ inputs.hybrid }}
     outputs:
       bench_minutes: ${{ steps.minutes.outputs.minutes }}
       runner_label: ${{ steps.label.outputs.label }}
@@ -130,6 +138,8 @@ jobs:
           esac
           # A dry run starts no runner, and gate-dryrun.yml does not pass the token, so only a real run needs it.
           if [ "$DRY_RUN" != "true" ] && [ "$RUNNER_ADMIN_TOKEN_SET" != "true" ]; then missing="$missing RUNNER_ADMIN_TOKEN"; fi
+          # KAN-276: refused here too, so a wrong pair never starts the VM (the bench job checks it again).
+          if [ "$HYBRID" = on ] && [ -n "$MODEL" ]; then echo "::error::hybrid is Gemini only for now (KAN-276): leave model empty or hybrid off"; exit 1; fi
           if [ -n "$missing" ]; then
             echo "::error::Missing from the paid-runs environment: ${missing# }."; exit 1
           fi
@@ -139,6 +149,14 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
+      # KAN-276: a hybrid run needs KAN-273's tool runner on the default branch. Checked before the VM starts; the
+      # runner's own import check on the VM still runs.
+      - name: Check a hybrid run can use the OSWorld tool runner
+        if: inputs.dry_run != 'true'
+        run: |
+          if [ "$HYBRID" = on ] && [ ! -f src/operon/environments/osworld_tools.py ]; then
+            echo "::error::hybrid needs KAN-273 (the OSWorld tool runner) on the default branch: the VM was not started"; exit 1
+          fi
       - name: Size the bench job's timeout
         if: inputs.dry_run != 'true'
         id: minutes
@@ -222,6 +240,7 @@ jobs:
       # A registry model (KAN-168) acts through the model backend, always thin with its own done.
       MODEL: ${{ inputs.model }}
       DONE_CHECK: ${{ inputs.done_check }}
+      HYBRID: ${{ inputs.hybrid }}
       # Another provider's key reaches a run only when that run uses that provider's model.
       ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
       OPENAI_API_KEY: ${{ startsWith(inputs.model, 'openai') && secrets.OPENAI_API_KEY || '' }}
@@ -242,6 +261,8 @@ jobs:
           case "$MAX_COST" in (*[!0-9.]*|"") echo "::error::max_cost_usd must be a number"; exit 1;; esac
           case "$ONLY" in (*[!0-9a-fA-F-]*) echo "::error::only must be the start of a task id"; exit 1;; esac
           case "$DONE_CHECK" in (on | off) ;; (*) echo "::error::done_check must be on or off"; exit 1;; esac
+          case "$HYBRID" in (on | off) ;; (*) echo "::error::hybrid must be on or off"; exit 1;; esac
+          if [ "$HYBRID" = on ] && [ -n "$MODEL" ]; then echo "::error::hybrid is Gemini only for now (KAN-276): leave model empty or hybrid off"; exit 1; fi
           case "$MODEL" in ("" | claude-sonnet-5-5 | openai-computer-use) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5 or openai-computer-use"; exit 1;; esac
       - name: Set up the VM (idempotent)
         run: scripts/osworld-vm/setup.sh "$GITHUB_WORKSPACE"
@@ -252,6 +273,7 @@ jobs:
                 --operon-python "$HOME/operon-venv/bin/python" --out "$PWD/.var/bench")
           if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
           args+=(--done-check "$DONE_CHECK")
+          args+=(--hybrid "$HYBRID")
           if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); elif [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
           OPERON_DESKTOP_PLATFORM=linux "$HOME/osw-venv/bin/python" -m evals.osworld --videos "${args[@]}" | tee osworld.log
       - name: Summary

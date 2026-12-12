@@ -256,9 +256,11 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
     config = {
         "backend": "computer_use",
         "model": profile or OSWORLD_DEFAULT_MODEL,
-        # A done-check run is its own cell: it must not be compared with, or replace, a plain thin run.
-        "harness_profile": (report.get("harness") or "thin") + ("-donecheck" if report.get("done_check") else ""),
+        # A done-check or hybrid (KAN-276) run is its own cell: it must not be compared with, or replace, a plain thin run.
+        "harness_profile": (report.get("harness") or "thin") + ("-hybrid" if report.get("hybrid") else "")
+        + ("-donecheck" if report.get("done_check") else ""),
         "done_check": bool(report.get("done_check")),
+        "hybrid": bool(report.get("hybrid")),
         "label": report.get("label"),
         **({"model_profile": profile} if profile else {}),
         **(report.get("config") or {}),

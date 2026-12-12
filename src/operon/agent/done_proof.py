@@ -1,0 +1,1248 @@
+"""Free check of a saved run's "done": admitted gaps and actions the log does not show (KAN-331).
+
+No model call. Story 2 (KAN-332) can call :func:`check_done` from the loop later, behind a
+setting that starts off. This module only reads run folders.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+from operon.core.key_names import chord_names
+
+# Same literal as ``GAVE_UP_PREFIX`` in the model adapter. A gave-up stop is not a done.
+GAVE_UP_PREFIX = "Model gave up: "
+_DONE_WRAPPER = "Model says done (not checked; graders decide): "
+_DETAIL_LIMIT = 200
+_MAX_WORDS_BETWEEN = 6
+_SUBJECT_WINDOW = 8
+_NEGATION_WINDOW = 3
+
+# Longest phrases are tried first at each spot so "re-check" is not also "check",
+# and "did not" is not a second, shorter negation.
+_NEGATIONS = (
+    "could not",
+    "unable to",
+    "have not",
+    "were not",
+    "did not",
+    "was not",
+    "i'm not",
+    "am not",
+    "do not",
+    "has not",
+    "couldn't",
+    "haven't",
+    "weren't",
+    "didn't",
+    "wasn't",
+    "cannot",
+    "hasn't",
+    "don't",
+    "can't",
+    "never",
+    "without",
+)
+_GAP_VERBS = (
+    "re-checking",
+    "re-checked",
+    "rechecking",
+    "rechecked",
+    "re-check",
+    "getting to",
+    "confirming",
+    "completing",
+    "recheck",
+    "verifying",
+    "reviewing",
+    "finishing",
+    "confirmed",
+    "completed",
+    "checking",
+    "verified",
+    "reviewed",
+    "finished",
+    "updating",
+    "updated",
+    "opening",
+    "looking",
+    "reading",
+    "checked",
+    "confirm",
+    "complete",
+    "verify",
+    "review",
+    "finish",
+    "opened",
+    "looked",
+    "saving",
+    "seeing",
+    "update",
+    "check",
+    "saved",
+    "get to",
+    "open",
+    "look",
+    "save",
+    "read",
+    "seen",
+    "see",
+)
+# Words between a negation and a gap verb that mean the clause is not an admission.
+_GAP_BLOCKERS = frozenset({"need", "meant", "intend", "supposed"})
+# ``but`` and ``and`` start a new clause. ``I did not change it but saved`` did save.
+_COORDINATORS = frozenset({"but", "and"})
+_LEFT_UNCHECKED = re.compile(r"\bleft\s+unchecked\b", re.IGNORECASE)
+_WORD = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
+_DOUBLE_QUOTED = re.compile(r'"([^"]*)"')
+# An apostrophe between two letters (don't) stays inside the quote. The closer is a
+# quote that is not followed by a letter.
+_SINGLE_QUOTED = re.compile(r"(?<![A-Za-z])'((?:[A-Za-z]'[A-Za-z]|[^'])*)'(?![A-Za-z])")
+_CLAUSE_BREAKS = frozenset(".!?;\n,")
+
+_CLICK_FAMILY = frozenset(
+    {"click", "double_click", "triple_click", "right_click", "press_key", "hotkey", "select"}
+)
+# A structure ``act_on_controls`` line for one control that did run (KAN-270).
+_STRUCTURE_OK = re.compile(r"(?m)^(\S+)\s+(click|type|select):\s+ok\b", re.IGNORECASE)
+# OSWorld stops between type chunks: only the first N characters were sent.
+_TYPED_PREFIX = re.compile(r"after typing at least (\d+) of \d+ characters", re.IGNORECASE)
+# A dialog stopped a nested batch at this child. Later siblings in that batch did not run.
+_INNER_BATCH_STOP = re.compile(r"inner batch stopped at (\d+)", re.IGNORECASE)
+# A nested batch failed at this child. That child did not finish; earlier siblings did.
+_INNER_BATCH_FAIL = re.compile(r"inner batch failed at (\d+)", re.IGNORECASE)
+# Past-tense claim verb, then the logged-action family that satisfies it.
+_CLAIM_VERBS: tuple[tuple[str, str], ...] = (
+    ("double-clicked", "click"),
+    ("double clicked", "click"),
+    ("navigated", "navigate"),
+    ("launched", "launch"),
+    ("selected", "click"),
+    ("scrolled", "scroll"),
+    ("pressed", "click"),
+    ("clicked", "click"),
+    ("dragged", "drag"),
+    ("entered", "type"),
+    ("opened", "open"),
+    ("pasted", "type"),
+    ("typed", "type"),
+    ("wrote", "type"),
+    ("saved", "save"),
+)
+_CLAIM_BY_PHRASE = dict(_CLAIM_VERBS)
+
+
+@dataclass(frozen=True)
+class LoggedAction:
+    action_type: str
+    text: str | None = None
+    key: str | None = None
+    tool: str | None = None
+    # A desktop type pastes through the clipboard and leaves that text there.
+    replaces_clipboard: bool = False
+
+
+@dataclass(frozen=True)
+class DoneFinding:
+    kind: Literal["admitted_gap", "unlogged_action"]
+    detail: str
+
+
+@dataclass(frozen=True)
+class DoneProof:
+    run_id: str
+    step_index: int | None
+    message: str
+    findings: tuple[DoneFinding, ...]
+
+    @property
+    def proven(self) -> bool:
+        return not self.findings
+
+
+def check_done(message: str, actions: Sequence[LoggedAction]) -> tuple[DoneFinding, ...]:
+    """No model call. Empty when the done admits no gap and every claimed action is in the log."""
+    actions = _with_pastes(actions)
+    findings: list[DoneFinding] = []
+    for clause in _clauses(message):
+        if _admits_gap(clause):
+            findings.append(DoneFinding("admitted_gap", _detail(clause)))
+    # Claims stay in the sentence, so "I clicked, typed, and saved" keeps its subject.
+    # Gap clauses still split on commas.
+    for sentence in _sentences(message):
+        findings.extend(_unlogged_claims(sentence, actions))
+    return tuple(findings)
+
+
+def unproven_note(findings: Sequence[DoneFinding]) -> str:
+    """One note for the model. Empty string when there are no findings."""
+    if not findings:
+        return ""
+    parts = [
+        f"admitted a gap ({finding.detail})"
+        if finding.kind == "admitted_gap"
+        else f"claimed an action the log does not show ({finding.detail})"
+        for finding in findings
+    ]
+    return "Unproven done: " + "; ".join(parts)
+
+
+def read_run(run_dir: Path) -> DoneProof | None:
+    """None when the folder has no done (gave up, max steps, or no stop). Raises FileNotFoundError if run.jsonl is missing."""
+    root = Path(run_dir)
+    text = (root / "run.jsonl").read_text(encoding="utf-8")
+    actions: list[LoggedAction] = []
+    done_message: str | None = None
+    done_step: int | None = None
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if not isinstance(row, dict):
+            continue
+        if _terminal_failure(row):
+            # A max-step or crash row is the run's end. An earlier done does not stand.
+            done_message = None
+            done_step = None
+            continue
+        if row.get("record_type") == "run_end":
+            continue
+        actions.extend(_actions_in_row(row))
+        kind, message = _stop_outcome(row)
+        if kind == "gave_up":
+            # A later give-up is the run's end. An earlier done does not stand.
+            done_message = None
+            done_step = None
+            continue
+        if kind != "done":
+            continue
+        done_message = message
+        step_index = row.get("step_index")
+        done_step = step_index if isinstance(step_index, int) else None
+    if done_message is None:
+        return None
+    return DoneProof(
+        run_id=root.name,
+        step_index=done_step,
+        message=done_message,
+        findings=check_done(done_message, actions),
+    )
+
+
+def iter_runs(path: Path) -> list[Path]:
+    """The run folder, or each child that has run.jsonl."""
+    root = Path(path)
+    if (root / "run.jsonl").is_file():
+        return [root]
+    if not root.is_dir():
+        return []
+    children = [
+        child
+        for child in root.iterdir()
+        if child.is_dir() and (child / "run.jsonl").is_file()
+    ]
+    children.sort(key=lambda child: child.name)
+    return children
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Print one line per finding and a summary. Exit 2 when no run folder was found."""
+    parser = argparse.ArgumentParser(
+        prog="operon.agent.done_proof",
+        description="Report unproven done messages in saved run folders.",
+    )
+    parser.add_argument("paths", nargs="+", type=Path)
+    parsed = parser.parse_args(list(argv) if argv is not None else None)
+    dones = 0
+    flagged = 0
+    ok = 0
+    no_done = 0
+    found = 0
+    for raw in parsed.paths:
+        run_dir = Path(str(raw))
+        runs = iter_runs(run_dir)
+        if not runs:
+            print(f"ERROR {run_dir}: run.jsonl not found")
+            continue
+        for run in runs:
+            found += 1
+            try:
+                proof = read_run(run)
+            except FileNotFoundError as exc:
+                print(f"ERROR {run}: {exc}")
+                continue
+            except json.JSONDecodeError as exc:
+                print(f"ERROR {run}: {exc}")
+                continue
+            if proof is None:
+                print(f"NO-DONE {run.name}")
+                no_done += 1
+                continue
+            dones += 1
+            step = proof.step_index if proof.step_index is not None else "?"
+            if proof.findings:
+                flagged += 1
+                for finding in proof.findings:
+                    print(f"FLAG {proof.run_id} step {step}: {finding.kind}: {finding.detail}")
+            else:
+                ok += 1
+                print(f"OK {proof.run_id} step {step}")
+    print(f"dones={dones} flagged={flagged} ok={ok} no_done={no_done}")
+    return 0 if found else 2
+
+
+def _normalize(message: str) -> str:
+    return (
+        message.replace("\u2019", "'")
+        .replace("\u2018", "'")
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
+    )
+
+
+def _sentences(message: str) -> list[str]:
+    """Split on sentence punctuation only, so a comma list stays one claim."""
+    return _split(message, frozenset(".!?;\n"))
+
+
+def _clauses(message: str) -> list[str]:
+    """Split on sentence punctuation and commas.
+
+    A comma is a clause break so each admitted gap in one sentence is its own finding.
+    The Nov 25 done joins two gaps with ", and"; that "and" is the join, not part of
+    the next clause. Commas inside double quotes stay.
+    """
+    return _split(message, _CLAUSE_BREAKS)
+
+
+def _opens_single_quote(text: str, index: int) -> bool:
+    """A quotation mark, not an apostrophe in ``didn't`` or ``model's``."""
+    if text[index] != "'":
+        return False
+    if index > 0 and text[index - 1].isalpha():
+        return False
+    return index + 1 < len(text) and text[index + 1] != "'"
+
+
+def _split(message: str, breaks: frozenset[str]) -> list[str]:
+    text = _normalize(message)
+    parts: list[str] = []
+    buf: list[str] = []
+    in_quotes = False
+    in_single = False
+    index = 0
+    limit = len(text)
+    while index < limit:
+        char = text[index]
+        if char == '"' and not in_single:
+            in_quotes = not in_quotes
+            buf.append(char)
+            index += 1
+            continue
+        if char == "'" and not in_quotes:
+            if in_single:
+                # don't: the apostrophe is between letters, so the quote is still open.
+                prev_letter = index > 0 and text[index - 1].isalpha()
+                next_letter = index + 1 < limit and text[index + 1].isalpha()
+                if not (prev_letter and next_letter):
+                    in_single = False
+                buf.append(char)
+                index += 1
+                continue
+            if _opens_single_quote(text, index):
+                in_single = True
+                buf.append(char)
+                index += 1
+                continue
+        if not in_quotes and not in_single and char in breaks:
+            # example.com and report.txt keep their dots. A sentence still ends at ". ".
+            if char == "." and index + 1 < limit and not text[index + 1].isspace():
+                buf.append(char)
+                index += 1
+                continue
+            parts.append("".join(buf))
+            buf = []
+            index += 1
+            if char == ",":
+                join = re.match(r"\s*and\b", text[index:], re.IGNORECASE)
+                if join is not None:
+                    index += join.end()
+            continue
+        buf.append(char)
+        index += 1
+    parts.append("".join(buf))
+    return [part.strip() for part in parts if part.strip()]
+
+
+def _detail(clause: str) -> str:
+    return " ".join(clause.split())[:_DETAIL_LIMIT]
+
+
+def _word_char(char: str) -> bool:
+    return char.isalnum() or char == "_"
+
+
+def _scan(text: str, phrases: Sequence[str]) -> list[tuple[int, int, str]]:
+    """Non-overlapping phrase matches, longest phrase first, on word boundaries."""
+    ordered = sorted(phrases, key=len, reverse=True)
+    found: list[tuple[int, int, str]] = []
+    index = 0
+    limit = len(text)
+    while index < limit:
+        if index > 0 and _word_char(text[index - 1]):
+            index += 1
+            continue
+        matched: tuple[int, int, str] | None = None
+        for phrase in ordered:
+            end = index + len(phrase)
+            if end > limit or text[index:end].lower() != phrase:
+                continue
+            if end < limit and _word_char(text[end]):
+                continue
+            matched = (index, end, phrase)
+            break
+        if matched is None:
+            index += 1
+            continue
+        found.append(matched)
+        index = matched[1]
+    return found
+
+
+def _words_between(text: str, start: int, end: int) -> list[str]:
+    return _WORD.findall(text[start:end])
+
+
+def _without_quotes(text: str) -> str:
+    """The clause with quoted spans blanked, so typed words are not an admission."""
+    spans = _quoted_spans(text)
+    if not spans:
+        return text
+    chars = list(text)
+    for start, end in spans:
+        for index in range(start, min(end, len(chars))):
+            chars[index] = " "
+    return "".join(chars)
+
+
+def _admits_gap(clause: str) -> bool:
+    visible = _without_quotes(clause)
+    unchecked = _LEFT_UNCHECKED.search(visible)
+    if unchecked is not None and not _phrase_is_negated(visible[: unchecked.start()]):
+        return True
+    negations = _scan(visible, _NEGATIONS)
+    verbs = _scan(visible, _GAP_VERBS)
+    for _neg_start, neg_end, _neg in negations:
+        for verb_start, _verb_end, _verb in verbs:
+            if verb_start < neg_end:
+                continue
+            between = _words_between(visible, neg_end, verb_start)
+            if len(between) > _MAX_WORDS_BETWEEN:
+                continue
+            if any(word.lower() in _GAP_BLOCKERS for word in between):
+                continue
+            if any(word.lower() in _COORDINATORS for word in between):
+                continue
+            # "I have not only opened it but also reviewed it" affirms both verbs.
+            if (
+                between
+                and between[0].lower() == "only"
+                and "but also" in visible[neg_end:].lower()
+            ):
+                continue
+            # "could not see any errors" says none were there, not that a check was skipped.
+            if _observes_no_problems(visible, _verb, _verb_end):
+                continue
+            return True
+    return False
+
+
+_SEEING_VERBS = frozenset({"see", "seeing", "seen", "saw"})
+_PROBLEM_WORDS = frozenset({"error", "errors", "issue", "issues", "problem", "problems"})
+
+
+def _observes_no_problems(visible: str, verb: str, verb_end: int) -> bool:
+    """A look that found no errors, issues, or problems is not an admission of skipped work."""
+    if verb not in _SEEING_VERBS:
+        return False
+    window = [word.lower() for word in _WORD.findall(visible[verb_end:])[:5]]
+    if not window or window[0] not in {"any", "no"}:
+        return False
+    return any(word in _PROBLEM_WORDS for word in window[1:4])
+
+
+def _quotes(clause: str) -> list[str]:
+    found = [quote for quote in _DOUBLE_QUOTED.findall(clause) if quote.strip()]
+    found.extend(quote for quote in _SINGLE_QUOTED.findall(clause) if quote.strip())
+    return found
+
+
+def _is_first_person(word: str) -> bool:
+    """``I``, ``we``, and the contractions ``I've`` and ``We've``."""
+    lowered = word.lower().replace("\u2019", "'")
+    return lowered in {"i", "we"} or lowered.startswith(("i'", "we'"))
+
+
+def _is_negation_word(word: str) -> bool:
+    lowered = word.lower()
+    return lowered in {"not", "never", "without"} or "n't" in lowered
+
+
+def _phrase_is_negated(before: str) -> bool:
+    """True when ``nothing``, ``no``, or another negation sits just before a phrase."""
+    tail = [word.lower() for word in _WORD.findall(before)[-6:]]
+    return any(word in {"nothing", "no", "not", "never", "without"} or "n't" in word for word in tail)
+
+
+def _terminal_failure(row: dict[str, Any]) -> bool:
+    """A ``run_end`` or pre-step row that ended the run as a failure, not a success."""
+    kind = row.get("record_type")
+    if kind == "pre_step_failure":
+        return True
+    return kind == "run_end" and row.get("status") in {"failed", "cancelled"}
+
+
+def _affirms_not_only(clause: str, verb_start: int) -> bool:
+    """``not only opened ... but also saved`` affirms both verbs."""
+    before = [word.lower() for word in _WORD.findall(_without_quotes(clause)[:verb_start])]
+    if len(before) < 2:
+        return False
+    after = _without_quotes(clause)[verb_start:].lower()
+    if before[-2:] == ["not", "only"] and "but also" in after:
+        return True
+    return before[-2:] == ["but", "also"] and any(
+        before[index : index + 2] == ["not", "only"] for index in range(len(before) - 1)
+    )
+
+
+def _after_coordinator(words: list[str]) -> list[str]:
+    """Words after the last ``but`` or ``and``. A negation does not cross that word."""
+    last = -1
+    for index, word in enumerate(words):
+        if word.lower() in _COORDINATORS:
+            last = index
+    if last < 0:
+        return words
+    return words[last + 1 :]
+
+
+def _is_first_person_claim(clause: str, verb_start: int) -> bool:
+    # Quoted words are not the subject's negation: ``I typed "not" and clicked``.
+    words = _WORD.findall(_without_quotes(clause)[:verb_start])
+    affirmative = _affirms_not_only(clause, verb_start)
+    # "but also saved" sits further from "I" than the usual window.
+    # A coordinator keeps the subject from before it: ``I did not click but saved``.
+    scoped = _after_coordinator(words)
+    window = words if affirmative or scoped is not words else words[-_SUBJECT_WINDOW:]
+    if not any(_is_first_person(word) for word in window):
+        return False
+    if affirmative:
+        return True
+    return not any(_is_negation_word(word) for word in scoped[-_NEGATION_WINDOW:])
+
+
+# A quote after "into the" and before "field" or "box" names the control, not the typed text.
+_PLACE_PREPS = frozenset({"into", "in", "on", "to"})
+_PLACE_WORDS = frozenset({"field", "box", "button", "menu", "dialog", "window", "bar", "column", "cell"})
+
+
+def _type_quotes(region: str) -> list[str]:
+    """Quotes that name what was typed. A later quoted control label is not one of them."""
+    found: list[str] = []
+    for start, end in sorted(_quoted_spans(region)):
+        quote = region[start + 1 : end - 1]
+        if not quote.strip():
+            continue
+        before = [word.lower() for word in _WORD.findall(region[:start])]
+        after = [word.lower() for word in _WORD.findall(region[end:])]
+        if any(word in _PLACE_PREPS for word in before[-4:]) and after and after[0] in _PLACE_WORDS:
+            continue
+        found.append(quote)
+    return found
+
+
+def _type_quote_missing(quotes: Sequence[str], actions: Sequence[LoggedAction]) -> str | None:
+    texts = [
+        _normalize(action.text).lower()
+        for action in actions
+        if action.action_type == "type" and action.text is not None
+    ]
+    for quote in quotes:
+        needle = _normalize(quote).lower()
+        if not any(needle in text for text in texts):
+            return quote
+    return None
+
+
+def _quoted_spans(text: str) -> list[tuple[int, int]]:
+    """Spans of quoted text, including the quote marks. Verbs inside them are not claims."""
+    spans = [(match.start(), match.end()) for match in _DOUBLE_QUOTED.finditer(text)]
+    spans.extend((match.start(), match.end()) for match in _SINGLE_QUOTED.finditer(text))
+    return spans
+
+
+def _in_quote(spans: Sequence[tuple[int, int]], start: int, end: int) -> bool:
+    return any(start < quote_end and end > quote_start for quote_start, quote_end in spans)
+
+
+def _claim_verbs(clause: str) -> list[tuple[int, int, str]]:
+    """Claim verbs outside quotes. ``I typed "clicked"`` is one type claim, not a click."""
+    spans = _quoted_spans(clause)
+    return [match for match in _scan(clause, tuple(_CLAIM_BY_PHRASE)) if not _in_quote(spans, match[0], match[1])]
+
+
+def _claim_region(clause: str, verb_end: int, verbs: Sequence[tuple[int, int, str]]) -> str:
+    """Text after this claim verb and before the next one outside quotes.
+
+    A quote that belongs to a later verb (``clicked "Save"`` after ``typed "hello"``)
+    is not part of the typing claim. A verb inside the quote stays in the region so
+    the typed text is still checked.
+    """
+    later = [verb for verb in verbs if verb[0] >= verb_end]
+    end = later[0][0] if later else len(clause)
+    return clause[verb_end:end]
+
+
+def _family_satisfied(family: str, region: str, actions: Sequence[LoggedAction]) -> bool:
+    if family == "open":
+        return any(
+            action.action_type in _CLICK_FAMILY or action.action_type in {"navigate", "launch_app"}
+            for action in actions
+        )
+    if family == "click":
+        return any(action.action_type in _CLICK_FAMILY for action in actions)
+    if family == "type":
+        if not any(action.action_type == "type" for action in actions):
+            return False
+        return _type_quote_missing(_type_quotes(region), actions) is None
+    if family == "save":
+        return any(
+            action.action_type == "write_file"
+            or (
+                action.action_type in {"hotkey", "press_key"}
+                and action.key is not None
+                and _is_save_shortcut(action.key)
+            )
+            for action in actions
+        )
+    if family == "launch":
+        return any(action.action_type == "launch_app" for action in actions)
+    if family == "scroll":
+        return any(action.action_type == "scroll" for action in actions)
+    if family == "drag":
+        return any(action.action_type == "drag" for action in actions)
+    if family == "navigate":
+        return any(action.action_type == "navigate" for action in actions)
+    return False
+
+
+def _claim_detail(verb: str, family: str, region: str, actions: Sequence[LoggedAction]) -> str:
+    if family == "type":
+        missing = _type_quote_missing(_type_quotes(region), actions)
+        if missing is not None:
+            return f'claimed {verb} "{missing}"'
+    return f"claimed {verb}"
+
+
+def _unlogged_claims(clause: str, actions: Sequence[LoggedAction]) -> list[DoneFinding]:
+    findings: list[DoneFinding] = []
+    verbs = _claim_verbs(clause)
+    for verb_start, verb_end, verb in verbs:
+        if not _is_first_person_claim(clause, verb_start):
+            continue
+        family = _CLAIM_BY_PHRASE[verb]
+        region = _claim_region(clause, verb_end, verbs)
+        if _family_satisfied(family, region, actions):
+            continue
+        findings.append(
+            DoneFinding("unlogged_action", _claim_detail(verb, family, region, actions))
+        )
+    return findings
+
+
+def _chord_has(action: LoggedAction, letter: str) -> bool:
+    """True for Ctrl/Command plus ``letter``, including extra modifiers. A bare letter is not."""
+    if action.action_type not in {"hotkey", "press_key"} or not action.key:
+        return False
+    names = chord_names(action.key)
+    return letter in names and ("ctrl" in names or "win" in names)
+
+
+def _is_paste_shortcut(action: LoggedAction) -> bool:
+    """Ctrl/Command+V. A bare v is not a paste."""
+    return _chord_has(action, "v")
+
+
+def _is_copy_or_cut(action: LoggedAction) -> bool:
+    """Ctrl/Command+C or +X. The selection replaces the clipboard, and the new text is not in the log."""
+    return _chord_has(action, "c") or _chord_has(action, "x")
+
+
+def _with_pastes(actions: Sequence[LoggedAction]) -> list[LoggedAction]:
+    """A paste shortcut types whatever this run last copied, once that copy succeeded.
+
+    A later type may have pasted through the clipboard and left its own text there.
+    Ctrl+C and Ctrl+X replace it with a selection the log does not record.
+    The copied text is then no longer known, so the paste is not evidence of it.
+    """
+    clipboard: str | None = None
+    pasted: list[LoggedAction] = []
+    for action in actions:
+        if action.replaces_clipboard or _is_copy_or_cut(action):
+            clipboard = None
+        if action.action_type == "write_clipboard" and action.text is not None:
+            clipboard = action.text
+        elif clipboard is not None and _is_paste_shortcut(action):
+            pasted.append(LoggedAction("type", text=clipboard))
+    if not pasted:
+        return list(actions)
+    return [*actions, *pasted]
+
+
+def _is_save_shortcut(key: str) -> bool:
+    """Ctrl/Command+S, including extra modifiers. Escape, Backspace, Shift+Tab and a bare s are not."""
+    names = chord_names(key)
+    return "s" in names and ("ctrl" in names or "win" in names)
+
+
+def _stop_outcome(row: dict[str, Any]) -> tuple[str, str]:
+    """``("done", message)``, ``("gave_up", "")``, or ``("", "")`` when the row is not a stop."""
+    policy = row.get("policy_decision")
+    if not isinstance(policy, dict):
+        return "", ""
+    action = policy.get("action")
+    if not isinstance(action, dict) or action.get("action_type") != "stop":
+        return "", ""
+    rationale = policy.get("rationale")
+    closing = rationale if isinstance(rationale, str) else ""
+    if closing.startswith(GAVE_UP_PREFIX):
+        return "gave_up", ""
+    # The model adapter stores the thought in the rationale and the done answer in
+    # action.text. Same join as AgentLoop._check_done_claim.
+    action_text = action.get("text")
+    text = action_text if isinstance(action_text, str) else ""
+    if text and text not in closing:
+        closing = f"{closing} {text}".strip()
+    message = closing.strip()
+    if message.startswith(_DONE_WRAPPER):
+        message = message[len(_DONE_WRAPPER) :].strip()
+    return "done", message
+
+
+def _collect_action(action: Any, found: list[LoggedAction]) -> None:
+    if not isinstance(action, dict):
+        return
+    children = action.get("actions")
+    if isinstance(children, list):
+        for child in children:
+            _collect_action(child, found)
+    action_type = action.get("action_type")
+    if not isinstance(action_type, str) or action_type in {"", "stop", "batch"}:
+        return
+    text = action.get("text")
+    key = action.get("key")
+    tool = action.get("tool")
+    found.append(
+        LoggedAction(
+            action_type=action_type,
+            text=text if isinstance(text, str) else None,
+            key=key if isinstance(key, str) else None,
+            tool=tool if isinstance(tool, str) else None,
+            replaces_clipboard=action_type == "type",
+        )
+    )
+
+
+def _ran_children(executed: dict[str, Any], action: dict[str, Any]) -> list[Any] | None:
+    """Direct batch children that ran, or None when ``action`` is not a batch.
+
+    ``batch_failed_index`` is the child a batch stopped on. A failed or missing ``success``
+    means that child did not run; a success means it did (a dialog opened). Same cutoff as
+    ``count_channels``.
+    """
+    if action.get("action_type") != "batch":
+        return None
+    children = action.get("actions")
+    if not isinstance(children, list):
+        return []
+    index = executed.get("batch_failed_index")
+    if isinstance(index, int) and not isinstance(index, bool):
+        success = executed.get("success") is True
+        stop = index + (1 if success else 0)
+        return list(children[:stop])
+    return list(children)
+
+
+def _refused_before_running(executed: dict[str, Any]) -> bool:
+    """A standalone action the executor recorded but did not perform.
+
+    A fresh-look skip says nothing was clicked. A secret the vault refuses fails the type
+    before any key is sent (lowercase ``type failed:``). Desktop's later ``Type failed:``
+    can be a screenshot error after the text was entered, so that one still counts.
+    The visual servo refuses a blank click target before the pointer moves.
+    ``OSWorld VM unreachable:`` is a connect error or a 4xx: the first command never ran.
+    ``unreachable after typing`` and ``gave no good answer`` may already have sent input.
+    ``is blocked for safety`` is alt+F4 refused before any key goes down.
+    ``outside all monitor bounds`` is a click the desktop refused before the pointer moved.
+    A held key that is not a modifier is refused before the pointer moves.
+    ``is not supported on an OSWorld machine`` is refused before any command is sent.
+    """
+    if executed.get("success") is True:
+        return False
+    if executed.get("failure_category") == "stale_target_before_action":
+        return True
+    detail = executed.get("detail")
+    text = detail if isinstance(detail, str) else ""
+    lowered = text.lower()
+    # Desktop's catch-all is "Type failed:" and can fire after the keys were sent
+    # (a settle or screenshot error). The secret check, before any input, is lowercase.
+    if "outside all monitor bounds" in lowered:
+        return True
+    if "nothing was" in lowered or lowered.startswith((
+        "visual servo:",
+        "navigate blocked:",
+        "navigate requires url",
+        "launch_app:",
+        "launch_app requires",
+        "osworld vm unreachable:",
+    )) or "only supports launch_app" in lowered or "is blocked for safety" in lowered or (
+        "only shift, ctrl, alt or the windows/command key can be held" in lowered
+    ) or "is not supported on an osworld machine" in lowered:
+        return True
+    return text.startswith(("type failed:", "type skipped:", "type requires text"))
+
+
+def _planned_controls(action: dict[str, Any]) -> list[dict[str, Any]]:
+    args = action.get("tool_args")
+    if not isinstance(args, dict):
+        return []
+    items = args.get("actions")
+    if not isinstance(items, list):
+        return []
+    return [item for item in items if isinstance(item, dict)]
+
+
+def _structure_from(action: dict[str, Any], outputs: Sequence[Any]) -> list[LoggedAction]:
+    """Controls this ``act_on_controls`` call acted on, keeping a type's value."""
+    if action.get("action_type") != "tool" or action.get("tool") != "act_on_controls":
+        return []
+    planned = _planned_controls(action)
+    cursor = 0
+    found: list[LoggedAction] = []
+    for output in outputs:
+        if not isinstance(output, dict) or output.get("tool") != "act_on_controls":
+            continue
+        text = output.get("output")
+        if not isinstance(text, str):
+            continue
+        for match in _STRUCTURE_OK.finditer(text):
+            cid, op = match.group(1), match.group(2).lower()
+            value: str | None = None
+            while cursor < len(planned):
+                item = planned[cursor]
+                cursor += 1
+                item_id = str(item.get("id", "")).strip()
+                item_op = str(item.get("op", "")).strip().lower()
+                if item_id == cid and item_op == op:
+                    raw = item.get("value")
+                    value = raw if isinstance(raw, str) else None
+                    break
+            if op == "type":
+                found.append(LoggedAction("type", text=value))
+            elif op == "select":
+                found.append(LoggedAction("select", text=value))
+            else:
+                found.append(LoggedAction("click"))
+    return found
+
+
+def _write_actions(action: dict[str, Any], outputs: Sequence[Any]) -> list[LoggedAction]:
+    """A successful ``write_file`` is a write, and its ``content`` is the text."""
+    if action.get("action_type") != "tool" or action.get("tool") != "write_file":
+        return []
+    if not any(isinstance(output, dict) and output.get("tool") == "write_file" and output.get("ok") is True for output in outputs):
+        return []
+    args = action.get("tool_args")
+    content = args.get("content") if isinstance(args, dict) else None
+    return [
+        LoggedAction("type", text=content if isinstance(content, str) else None),
+        LoggedAction("write_file"),
+    ]
+
+
+def _tool_leaves(children: Sequence[Any]) -> list[dict[str, Any]]:
+    """Tool calls in run order, including those nested in a batch. Outputs are stored that way."""
+    found: list[dict[str, Any]] = []
+    for child in children:
+        if not isinstance(child, dict):
+            continue
+        if child.get("action_type") == "batch":
+            nested = child.get("actions")
+            if isinstance(nested, list):
+                found.extend(_tool_leaves(nested))
+            continue
+        if child.get("action_type") == "tool":
+            found.append(child)
+    return found
+
+
+def _attach_structure(children: Sequence[Any], outputs: Sequence[Any], found: list[LoggedAction]) -> None:
+    """Pair each tool call that ran with the tool output it produced."""
+    index = 0
+    for child in _tool_leaves(children):
+        while index < len(outputs):
+            output = outputs[index]
+            index += 1
+            if isinstance(output, dict) and output.get("tool") == child.get("tool"):
+                found.extend(_structure_from(child, [output]))
+                found.extend(_write_actions(child, [output]))
+                break
+
+
+def _failed_tool_child(executed: dict[str, Any], action: dict[str, Any]) -> dict[str, Any] | None:
+    """The tool call a failed batch stopped on. Its earlier controls may still have run."""
+    if executed.get("success") is True or action.get("action_type") != "batch":
+        return None
+    index = executed.get("batch_failed_index")
+    children = action.get("actions")
+    if not isinstance(index, int) or isinstance(index, bool) or not isinstance(children, list):
+        return None
+    if not 0 <= index < len(children):
+        return None
+    child = children[index]
+    if isinstance(child, dict) and child.get("action_type") == "tool":
+        return child
+    return None
+
+
+def _stopped_before_typing(executed: dict[str, Any]) -> bool:
+    """A focus click raised a dialog, so the type returned success without sending text."""
+    detail = executed.get("detail")
+    return isinstance(detail, str) and "stopped before typing" in detail.lower()
+
+
+def _confirmed_type_text(action: dict[str, Any], detail: object) -> str | None:
+    """The prefix OSWorld confirms it sent, when a type stopped between chunks.
+
+    The count is of the text OSWorld types, which folds ``\\r\\n`` to ``\\n`` before it
+    chunks. Slicing the original text stops short of what that count covers.
+    """
+    if action.get("action_type") != "type" or not isinstance(detail, str):
+        return None
+    text = action.get("text")
+    if not isinstance(text, str):
+        return None
+    # A secret has no character count: the phrase says only that part was sent.
+    # The requested text, including anything after the secret, is not confirmed.
+    if "after typing part of the text" in detail.lower():
+        return ""
+    match = _TYPED_PREFIX.search(detail)
+    if match is None:
+        return None
+    return text.replace("\r\n", "\n")[: int(match.group(1))]
+
+
+def _keep_typed_prefix(action: dict[str, Any], detail: object, found: list[LoggedAction]) -> None:
+    prefix = _confirmed_type_text(action, detail)
+    if prefix is None:
+        return
+    full = action.get("text")
+    for index in range(len(found) - 1, -1, -1):
+        logged = found[index]
+        if logged.action_type == "type" and logged.text == full:
+            found[index] = LoggedAction(
+                "type", text=prefix, key=logged.key, tool=logged.tool, replaces_clipboard=logged.replaces_clipboard
+            )
+            return
+
+
+def _type_leaves(action: dict[str, Any]) -> list[dict[str, Any]]:
+    """Type calls in a child, including ones nested in a batch that ran."""
+    if action.get("action_type") == "batch":
+        nested = action.get("actions")
+        found: list[dict[str, Any]] = []
+        if isinstance(nested, list):
+            for child in nested:
+                if isinstance(child, dict):
+                    found.extend(_type_leaves(child))
+        return found
+    if action.get("action_type") == "type":
+        return [action]
+    return []
+
+
+def _focus_click(action: dict[str, Any], found: list[LoggedAction]) -> None:
+    """A coordinate type clicks its field first. That click is part of the type."""
+    if action.get("action_type") != "type":
+        return
+    if action.get("x") is None or action.get("y") is None:
+        return
+    found.append(LoggedAction("click"))
+
+
+def _enter_after_type(action: dict[str, Any], found: list[LoggedAction]) -> None:
+    """Enter is sent after a type that finished. A stop between chunks never reaches it."""
+    if action.get("action_type") != "type" or action.get("press_enter") is not True:
+        return
+    found.append(LoggedAction("press_key", key="enter"))
+
+
+def _indexed_child(executed: dict[str, Any], action: dict[str, Any]) -> dict[str, Any] | None:
+    """The batch child ``batch_failed_index`` points at."""
+    index = executed.get("batch_failed_index")
+    children = action.get("actions")
+    if not isinstance(index, int) or isinstance(index, bool) or not isinstance(children, list):
+        return None
+    if not 0 <= index < len(children):
+        return None
+    child = children[index]
+    return child if isinstance(child, dict) else None
+
+
+def _inner_batch_fail(executed: dict[str, Any], child: dict[str, Any]) -> int | None:
+    """Where a nested batch failed. That child did not finish."""
+    if executed.get("success") is True or child.get("action_type") != "batch":
+        return None
+    detail = executed.get("detail")
+    if not isinstance(detail, str):
+        return None
+    return _last_marked_index(_INNER_BATCH_FAIL, detail)
+
+
+def _inner_batch_stop(executed: dict[str, Any], child: dict[str, Any]) -> int | None:
+    """Where a dialog stopped a nested batch, if this child is that batch."""
+    if executed.get("success") is not True or child.get("action_type") != "batch":
+        return None
+    detail = executed.get("detail")
+    if not isinstance(detail, str):
+        return None
+    return _last_marked_index(_INNER_BATCH_STOP, detail)
+
+
+def _fail_indexes(detail: object) -> list[int]:
+    """Failure indexes from the inside out. The last one is the outer batch's child."""
+    if not isinstance(detail, str):
+        return []
+    return [int(match.group(1)) for match in _INNER_BATCH_FAIL.finditer(detail)]
+
+
+def _collect_failed_level(
+    batch: dict[str, Any], indexes: list[int], executed: dict[str, Any], found: list[LoggedAction]
+) -> None:
+    """Keep children before the failure, then apply the deeper indexes inside that child.
+
+    The indexed child did not finish. A nested batch carries its own index further in.
+    """
+    children = batch.get("actions")
+    if not isinstance(children, list) or not indexes:
+        return
+    index = indexes[-1]
+    if isinstance(index, bool) or index < 0:
+        return
+    for item in children[:index]:
+        _collect_ran_child(item, found)
+    if index >= len(children):
+        return
+    failed = children[index]
+    deeper = indexes[:-1]
+    if isinstance(failed, dict) and failed.get("action_type") == "batch" and deeper:
+        _collect_failed_level(failed, deeper, executed, found)
+        return
+    if isinstance(failed, dict):
+        _collect_stopping_input(failed, executed, found)
+
+
+def _stop_indexes(detail: object) -> list[int]:
+    """Dialog-stop indexes from the inside out. The last one is the outer batch's child."""
+    if not isinstance(detail, str):
+        return []
+    return [int(match.group(1)) for match in _INNER_BATCH_STOP.finditer(detail)]
+
+
+def _collect_stopped_level(
+    batch: dict[str, Any], indexes: list[int], executed: dict[str, Any], found: list[LoggedAction]
+) -> None:
+    """Keep what ran at this batch, then apply the deeper stop indexes inside the last child."""
+    children = batch.get("actions")
+    if not isinstance(children, list) or not indexes:
+        _collect_ran_child(batch, found)
+        return
+    ran = [item for item in children[: indexes[-1] + 1]]
+    for item in ran[:-1]:
+        _collect_ran_child(item, found)
+    last = ran[-1] if ran else None
+    deeper = indexes[:-1]
+    if isinstance(last, dict) and last.get("action_type") == "batch" and deeper:
+        _collect_stopped_level(last, deeper, executed, found)
+        return
+    if isinstance(last, dict) and last.get("action_type") == "type" and _stopped_before_typing(executed):
+        _focus_click(last, found)
+        return
+    if last is not None:
+        _collect_ran_child(last, found)
+
+
+def _last_marked_index(pattern: re.Pattern[str], detail: str) -> int | None:
+    """The index this executor appended. A nested detail can carry an earlier one."""
+    found = list(pattern.finditer(detail))
+    if not found:
+        return None
+    return int(found[-1].group(1))
+
+
+def _failure_of(detail: object, action_type: str) -> str | None:
+    """The failing child's own detail inside ``Batch failed on {type}: ...``.
+
+    ``Batch stopped before`` has no such clause: that child never started. A nested batch
+    appends ``; inner batch failed at N`` after the child's detail.
+    """
+    if not isinstance(detail, str):
+        return None
+    marker = f"batch failed on {action_type}:"
+    at = detail.lower().rfind(marker)
+    if at < 0:
+        return None
+    body = detail[at + len(marker) :].strip()
+    return re.sub(r";\s*inner batch failed at \d+\s*$", "", body, count=1, flags=re.IGNORECASE).strip()
+
+
+def _collect_stopping_input(child: dict[str, Any], executed: dict[str, Any], found: list[LoggedAction]) -> None:
+    """Keep input a failed batch child may already have sent.
+
+    The same pre-input refusals as a standalone action still drop it. A type that names how
+    many characters were sent keeps only that prefix, and not Enter, which comes last.
+    A failed ``write_clipboard`` did not copy, so it does not become known clipboard text.
+    """
+    action_type = child.get("action_type")
+    if not isinstance(action_type, str) or action_type in {"", "batch"}:
+        return
+    detail = executed.get("detail")
+    if action_type == "type":
+        prefix = _confirmed_type_text(child, detail)
+        if prefix is not None:
+            found.append(LoggedAction("type", text=prefix, replaces_clipboard=True))
+            _focus_click(child, found)
+            return
+    body = _failure_of(detail, action_type)
+    if body is None:
+        return
+    recorded = {"success": False, "detail": body, "failure_category": executed.get("failure_category")}
+    if _stopped_before_typing(recorded):
+        _focus_click(child, found)
+        return
+    if _refused_before_running(recorded) or action_type == "write_clipboard":
+        return
+    _collect_action(child, found)
+    if action_type == "type":
+        _focus_click(child, found)
+
+
+def _collect_ran_child(child: Any, found: list[LoggedAction]) -> None:
+    _collect_action(child, found)
+    if isinstance(child, dict):
+        for leaf in _type_leaves(child):
+            _focus_click(leaf, found)
+            _enter_after_type(leaf, found)
+
+
+def _batch_type_asked(executed: dict[str, Any]) -> bool:
+    """A browser batch whose type focus click opened a dialog before any text was sent.
+
+    Enter opening a confirm dialog uses the same batch line, without ``Stopped before typing``.
+    That type and its Enter did run.
+    """
+    if executed.get("success") is not True:
+        return False
+    detail = executed.get("detail")
+    if not isinstance(detail, str):
+        return False
+    lowered = detail.lower()
+    return "stopped after type" in lowered and "stopped before typing" in lowered
+
+
+def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
+    if not isinstance(executed, dict):
+        return
+    # A fresh look can skip a whole batch before any child runs, with no failed index.
+    if executed.get("failure_category") == "stale_target_before_action":
+        return
+    action = executed.get("action")
+    outputs = executed.get("tool_outputs")
+    output_list = outputs if isinstance(outputs, list) else []
+    if not isinstance(action, dict):
+        return
+    children = _ran_children(executed, action)
+    if children is None:
+        if _stopped_before_typing(executed):
+            _focus_click(action, found)
+        elif not _refused_before_running(executed):
+            # A failed copy did not put this text on the clipboard.
+            if action.get("action_type") != "write_clipboard" or executed.get("success") is True:
+                _collect_action(action, found)
+            _keep_typed_prefix(action, executed.get("detail"), found)
+            if executed.get("success") is True:
+                _focus_click(action, found)
+                # Enter is the last step of a finished type. A between-chunk stop is not a success.
+                _enter_after_type(action, found)
+            elif action.get("action_type") == "type":
+                # The focus click is sent before the text. A later screenshot failure still clicked.
+                # Enter may not have been reached, so a failure does not count it.
+                _focus_click(action, found)
+        # A later control can be refused after an earlier one ran. The ok lines still count.
+        found.extend(_structure_from(action, output_list))
+        found.extend(_write_actions(action, output_list))
+        return
+    stopping = _indexed_child(executed, action)
+    asked = _batch_type_asked(executed) and stopping is not None and stopping.get("action_type") == "type"
+    for child in children:
+        if asked and isinstance(child, dict) and child is stopping:
+            _focus_click(child, found)
+            continue
+        if isinstance(child, dict) and child is stopping and _inner_batch_stop(executed, child) is not None:
+            _collect_stopped_level(child, _stop_indexes(executed.get("detail")), executed, found)
+            continue
+        _collect_ran_child(child, found)
+    # A failed batch drops the stopping child. It may already have sent input; a stop before it
+    # started has no "Batch failed on" clause, so nothing is added back.
+    if (
+        executed.get("success") is not True
+        and isinstance(stopping, dict)
+        and stopping.get("action_type") != "batch"
+    ):
+        _collect_stopping_input(stopping, executed, found)
+    attach = list(children)
+    failed_tool = _failed_tool_child(executed, action)
+    if failed_tool is not None:
+        attach.append(failed_tool)
+    elif (
+        executed.get("success") is not True
+        and isinstance(stopping, dict)
+        and stopping.get("action_type") == "batch"
+    ):
+        # The inner batch failed part way. Each deeper index names the child that did not finish.
+        if _inner_batch_fail(executed, stopping) is not None:
+            _collect_failed_level(stopping, _fail_indexes(executed.get("detail")), executed, found)
+        attach.append(stopping)
+    _attach_structure(attach, output_list, found)
+
+
+def _actions_in_row(row: dict[str, Any]) -> list[LoggedAction]:
+    """Earlier attempts ran first, oldest first. The saved action is the last one."""
+    found: list[LoggedAction] = []
+    attempts = row.get("earlier_attempts")
+    if isinstance(attempts, list):
+        for attempt in attempts:
+            _collect_executed(attempt, found)
+    _collect_executed(row.get("executed_action"), found)
+    return found
+
+
+if __name__ == "__main__":
+    sys.exit(main())

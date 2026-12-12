@@ -153,13 +153,18 @@ def _screenshot(entry: StepLog) -> str:
 
 
 def _checked_by(result) -> str:
-    """Who judged the step: the screenshot critic, Operon's own rules, or nobody (the
-    critic was wanted but failed, so the verdict only says the action ran)."""
+    """Who judged the step: the done-check critic, or nobody.
+
+    The full harness's rules are gone (KAN-183). A step nothing checked is ``none``,
+    including a failed action the thin harness only reports to the model. ``unchecked``
+    stays for an old run whose critic was asked and could not answer (KAN-194)."""
     if result.critic_model_used:
         return "critic"
     if result.unchecked:
         return "none"  # the thin harness: the model judges its own steps
-    return "unchecked" if result.critic_fallback_reason else "rules"
+    if result.critic_fallback_reason:
+        return "unchecked"
+    return "none"
 
 
 def _steps(loop, run_id: str) -> list[dict[str, Any]]:

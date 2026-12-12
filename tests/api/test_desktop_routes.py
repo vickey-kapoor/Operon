@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import BaseModel
 
 from operon.core.runtime import current_runtime
-from operon.models.common import RunResponse, RunStatus
+from operon.models.common import (
+    FailureCategory,
+    RunFailureCause,
+    RunResponse,
+    RunStatus,
+)
+from operon.store.run_store import FileBackedRunStore
 
 
 @pytest.fixture
@@ -74,6 +83,88 @@ def test_desktop_step_not_found(client: TestClient) -> None:
         )
 
     assert resp.status_code == 404
+
+
+async def _running_desktop_store(tmp_path):
+    """A desktop run store with one live run, the state a step crash must finish."""
+    store = FileBackedRunStore(tmp_path, environment="desktop")
+    record = store.create_run("Open Calculator")
+    record = await store.set_status(record.run_id, RunStatus.RUNNING)
+    return store, record
+
+
+def _crashing_desktop_loop(store: FileBackedRunStore, error: BaseException):
+    return SimpleNamespace(
+        run_store=store,
+        step_run=AsyncMock(side_effect=error),
+        _run_log_path=lambda run_id: str(store.run_log_path(run_id)),
+    )
+
+
+async def test_a_crashing_desktop_step_marks_the_run_failed_and_saves_why(client: TestClient, tmp_path) -> None:
+    """A desktop step that raises must fail the run and record why, as the browser step does."""
+    store, record = await _running_desktop_store(tmp_path)
+    loop = _crashing_desktop_loop(store, RuntimeError("model exploded"))
+
+    with (
+        patch("operon.api.routes.desktop.get_desktop_agent_loop", return_value=loop),
+        patch("operon.api.runtime.events.publish_run_completed"),
+    ):
+        resp = client.post("/desktop/step", json={"run_id": record.run_id})
+
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "failed"
+    assert resp.json()["run_id"] == record.run_id
+    state = await store.get_run(record.run_id)
+    assert state is not None
+    assert state.status is RunStatus.FAILED
+    assert state.failure_cause is RunFailureCause.RUN_CRASHED
+    assert state.failure_detail == "RuntimeError: model exploded"
+    last = json.loads(store.run_log_path(record.run_id).read_text(encoding="utf-8").splitlines()[-1])
+    assert last["record_type"] == "run_end"
+    assert last["failure"]["category"] == FailureCategory.EXECUTION_ERROR.value
+    assert last["failure_cause"] == "run_crashed"
+    assert last["message"] == "RuntimeError: model exploded"
+
+
+async def test_a_desktop_step_crashing_on_a_validation_error_marks_the_run_failed(client: TestClient, tmp_path) -> None:
+    """A pydantic ValidationError is a ValueError, but it is a crash mid-step, not a missing run."""
+
+    class _Strict(BaseModel):
+        x: int
+
+    try:
+        _Strict(x="not a number")
+    except ValueError as exc:
+        crash = exc
+
+    store, record = await _running_desktop_store(tmp_path)
+    loop = _crashing_desktop_loop(store, crash)
+
+    with (
+        patch("operon.api.routes.desktop.get_desktop_agent_loop", return_value=loop),
+        patch("operon.api.runtime.events.publish_run_completed"),
+    ):
+        resp = client.post("/desktop/step", json={"run_id": record.run_id})
+
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "failed"
+    state = await store.get_run(record.run_id)
+    assert state is not None
+    assert state.status is RunStatus.FAILED
+    assert state.failure_cause is RunFailureCause.RUN_CRASHED
+
+
+def test_a_crashing_desktop_step_that_cannot_be_marked_failed_is_500(client: TestClient, tmp_path) -> None:
+    """When the run is already gone, the crash is still reported instead of left running."""
+    store = FileBackedRunStore(tmp_path, environment="desktop")
+    loop = _crashing_desktop_loop(store, RuntimeError("model exploded"))
+
+    with patch("operon.api.routes.desktop.get_desktop_agent_loop", return_value=loop):
+        resp = client.post("/desktop/step", json={"run_id": "test-run-1"})
+
+    assert resp.status_code == 500
+    assert resp.json()["detail"] == "model exploded"
 
 
 def test_desktop_get_run(client: TestClient) -> None:
@@ -249,6 +340,33 @@ def test_browser_cleanup_without_support(client: TestClient) -> None:
     assert data["run_id"] == "browser-run-2"
     assert data["closed_count"] == 0
     assert "does not support cleanup" in data["detail"]
+
+
+def test_browser_cleanup_waits_until_the_session_is_closed(client: TestClient) -> None:
+    """POST /cleanup awaits aclose_run before it reports the browser closed."""
+    events: list[str] = []
+
+    async def aclose_run(run_id: str) -> int:
+        events.append("start")
+        await asyncio.sleep(0)
+        events.append("done")
+        return 1
+
+    with patch("operon.api.routes.browser.get_agent_loop") as mock_loop:
+        mock_executor = mock_loop.return_value.executor
+        mock_executor.aclose_run = aclose_run
+        mock_executor.cleanup_run = MagicMock(return_value=1)
+        resp = client.post(
+            "/cleanup",
+            json={"run_id": "browser-run-1"},
+        )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["closed_count"] == 1
+    assert "1 browser session" in data["detail"]
+    assert events == ["start", "done"]
+    mock_executor.cleanup_run.assert_not_called()
 
 
 # ── desktop agent loop configuration tests ──────────────────────

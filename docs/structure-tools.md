@@ -62,6 +62,27 @@ Every structure action passes the gates a click does.
 
 Each call is saved like other tool calls (`tool_outputs` in `run.jsonl`).
 
+## The OSWorld VM (KAN-273)
+
+On an OSWorld VM the backend (`environments/osworld_structure.py`) reads the VM server's `GET /accessibility`
+(the pyatspi tree as XML) and keeps the controls that are showing, have a size and are on screen. Buttons,
+fields, links, checkboxes, combo boxes, menu items and tabs always count; labels and headings count when they
+have text. The list is cut at 400 controls. The handle is the role, the name, up to three named ancestors and the control's place in the tree.
+The window fingerprint is the names of the visible app windows plus a digest of every handle, so a new dialog,
+or rows added, removed, reordered or renamed, make the old ids stale (a typed value or a focus change does not).
+A control of a frame or dialog that is not the active window is left out when its centre lies inside the
+active window, because the active window covers it there; which window is active is part of the fingerprint,
+so bringing another window forward also makes the old ids stale. Popup menus and tooltips are always kept.
+The tree is parsed with `defusedxml` after refusing DOCTYPE and ENTITY text and anything over 8 MB.
+A VM without `/accessibility`, or one that errors or times out (20 s), gives a failed `read_controls` that says so.
+
+`act_on_controls` does not send input itself. `click` and `select` become a click on the control's centre, and
+`type` becomes one TYPE at the centre (focus and type together), on a text field only, since a TYPE clicks first, and only for text short enough to type well inside the 20 s action limit (about 250 plain characters; longer text goes through the normal type action), both through the OSWorld executor, so the visual
+servo, the key checks and the secret rules still apply; a click on a blank spot is refused as usual. `select`
+only clicks: it does not pick an option by name. The per-control trust gate runs on the host, as it does for
+every other environment, because the OSWorld executor stays on the host. An AT-SPI `text` node counts as a text field only when it is editable. Coordinates are the VM's screen
+pixels, which are the screenshot's pixels.
+
 ## Guest machines (KAN-273)
 
 A machine reached through the guest agent has no structure backend. Its `ToolExecutor` still enables the

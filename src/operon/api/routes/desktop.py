@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from fastapi import APIRouter, HTTPException, status
+from pydantic import ValidationError
 
 from operon.agent.efficiency import efficiency_for_response
 from operon.agent.loop import StartUrlBlockedError, TakeoverActiveError
 from operon.api.dependencies import (
     get_desktop_agent_loop,
+    mark_run_failed,
     require_checkpoints,
     resume_interrupted_and_schedule,
     validate_run_id,
@@ -42,10 +45,22 @@ async def desktop_run_task(request: RunTaskRequest) -> RunResponse:
 async def desktop_step_run(request: StepRequest) -> RunResponse:
     """Advance an existing desktop run by one step."""
     validate_run_id(request.run_id)
+    loop = get_desktop_agent_loop()
     try:
-        return await get_desktop_agent_loop().step_run(request)
+        return await loop.step_run(request)
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        # A missing run is a ValueError; a pydantic ValidationError is one too, but
+        # that is a crash mid-step and must fail the run like any other.
+        if not isinstance(exc, ValidationError):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        crash: Exception = exc
+    except Exception as exc:
+        crash = exc
+    logger.error("unhandled exception in desktop step_run for %s: %s", request.run_id, crash, exc_info=crash)
+    failed = await mark_run_failed(loop, request.run_id, crash)
+    if failed is not None:
+        return failed
+    raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(crash)) from crash
 
 
 @router.post("/desktop/resume", response_model=RunResponse)
@@ -109,7 +124,8 @@ async def desktop_cleanup(request: CleanupRequest) -> CleanupResponse:
     executor = loop.executor
     if not hasattr(executor, "cleanup_run"):
         return CleanupResponse(run_id=request.run_id, closed_count=0, detail="Executor does not support cleanup")
-    closed = executor.cleanup_run(request.run_id)
+    # KAN-192: cleanup_run waits on processes; same off-loop call as aclose_run.
+    closed = await asyncio.to_thread(executor.cleanup_run, request.run_id)
     detail = f"Closed {closed} application(s)" if closed else "No applications to close"
     return CleanupResponse(run_id=request.run_id, closed_count=closed, detail=detail)
 

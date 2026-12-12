@@ -363,6 +363,8 @@ async def test_launch_app_does_not_pass_secrets_to_the_app(app: str, monkeypatch
     monkeypatch.setenv("BLOB_READ_WRITE_TOKEN", "tok")
     monkeypatch.setenv("DATABASE_URL", "postgres://u:p@h/db")
     monkeypatch.setenv("OPERON_HARMLESS", "kept")
+    odd_pat = "odd-pat"
+    monkeypatch.setenv("GH_PAT", odd_pat)
     executor = _make_executor()
     action = AgentAction(action_type=ActionType.LAUNCH_APP, text=app)
 
@@ -374,10 +376,11 @@ async def test_launch_app_does_not_pass_secrets_to_the_app(app: str, monkeypatch
 
     assert result.success is True
     env = mock_popen.call_args.kwargs["env"]
-    assert "ANTHROPIC_API_KEY" not in env
-    assert "BLOB_READ_WRITE_TOKEN" not in env
-    assert "DATABASE_URL" not in env
-    assert env["OPERON_HARMLESS"] == "kept"
+    blocked = ("ANTHROPIC_API_KEY", "BLOB_READ_WRITE_TOKEN", "DATABASE_URL", "OPERON_HARMLESS", "GH_PAT")
+    leaked = [name for name in env if name in blocked or name.upper() in blocked]
+    assert leaked == []
+    assert [name for name, value in env.items() if value == odd_pat] == []
+    assert any(name.upper() == "PATH" for name in env)
 
 
 @pytest.mark.asyncio
@@ -934,17 +937,15 @@ async def test_visual_servo_resilient_to_mss_failure() -> None:
 
 
 @pytest.mark.asyncio
-async def test_region_has_content_bypasses_variance_for_input_zone() -> None:
-    """Confirmed input zones (empty text fields) must skip the variance gate
-    entirely — a blank input is not a shifted element."""
+async def test_region_has_content_does_not_skip_a_blank_input_zone_flag() -> None:
+    """Nothing sets is_input_zone, and the flag does not skip the servo (KAN-194)."""
     executor = _make_executor()
 
-    # Make _sample_region observable so we can confirm it is not consulted.
-    with patch.object(executor, "_sample_region", side_effect=AssertionError("must not sample")):
-        has_content, variance = executor._region_has_content(100, 200, is_input_zone=True)
+    with patch.object(executor, "_sample_region", return_value=bytes(200)) as sample:
+        has_content, _variance = executor._region_has_content(100, 200, is_input_zone=True)
 
-    assert has_content is True
-    assert variance == 0.0
+    sample.assert_called_once()
+    assert has_content is False
 
 
 @pytest.mark.asyncio

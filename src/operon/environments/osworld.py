@@ -31,6 +31,8 @@ from operon.agent.perception.settle import (
     frame_signature,
     settle_after_action,
 )
+from operon.agent.structure import structure_enabled
+from operon.agent.tools import enabled_tools
 from operon.core.held_keys import (
     held_key_pyautogui,
     held_key_refusal,
@@ -218,8 +220,7 @@ def type_pieces(text: str, keep_spans: tuple[tuple[int, int], ...] = ()) -> list
     cost = _COMMAND_FIXED_S
     previous_ascii: bool | None = None
     while i < len(text):
-        is_ascii = text[i].isascii() and text[i] != "<"
-        step = _SPECIAL_CHAR_S if not is_ascii else _ASCII_CHAR_S + (_ASCII_RUN_S if previous_ascii is not True else 0.0)
+        is_ascii, step = _char_cost(text[i], previous_ascii)
         if i > start and cost + step > _TYPE_BUDGET_S:
             cut = i
             for span_start, span_end in spans:
@@ -235,6 +236,25 @@ def type_pieces(text: str, keep_spans: tuple[tuple[int, int], ...] = ()) -> list
     if start < len(text) or not pieces:
         pieces.append(text[start:])
     return pieces
+
+
+def _char_cost(char: str, previous_ascii: bool | None) -> tuple[bool, float]:
+    """Whether ``char`` is typed with pyautogui.write, and its estimated typing time after a character of that kind."""
+    is_ascii = char.isascii() and char != "<"
+    step = _SPECIAL_CHAR_S if not is_ascii else _ASCII_CHAR_S + (_ASCII_RUN_S if previous_ascii is not True else 0.0)
+    return is_ascii, step
+
+
+def type_seconds(text: str) -> float:
+    """The estimated time the VM takes to type ``text``, all its commands together, with ``type_pieces``'s costs."""
+    total = 0.0
+    for piece in type_pieces(text):
+        total += _COMMAND_FIXED_S
+        previous_ascii: bool | None = None
+        for char in piece:
+            previous_ascii, step = _char_cost(char, previous_ascii)
+            total += step
+    return total
 
 
 def snippets_for_pieces(action: AgentAction, pieces: list[str] | None) -> list[str] | None:
@@ -331,8 +351,8 @@ def _plain_snippet(action: AgentAction) -> str | None:
 class OSWorldProvider(EnvironmentProvider):
     name = "osworld"
     summary = "An OSWorld task VM reached at OPERON_OSWORLD_URL (benchmark runs, KAN-169)."
-    # Not the host: Operon's file and shell tools would act on the machine running Operon, not
-    # on the OSWorld VM, so the loop must never wrap this executor in the host ToolExecutor.
+    # Not the host: the loop must not wrap this executor in the host ToolExecutor (host files and
+    # shell). build_executor() wraps it itself, with a runner that acts on the VM (KAN-273).
     runs_on_host = False
 
     def __init__(self, *, url: str | None = None) -> None:
@@ -342,10 +362,6 @@ class OSWorldProvider(EnvironmentProvider):
         return "linux"
 
     def check(self) -> ProviderCheck:
-        tools = (get_settings().tools or "").strip().lower()
-        if tools not in ("", "off"):
-            return ProviderCheck(False, ("OPERON_TOOLS must be off for the osworld environment: "
-                                         "the tools would run on this host, not on the OSWorld VM.",))
         if not self.url:
             return ProviderCheck(False, ("Set OPERON_OSWORLD_URL to the OSWorld VM's server, "
                                          "for example http://127.0.0.1:5000.",))
@@ -356,7 +372,20 @@ class OSWorldProvider(EnvironmentProvider):
         return ProviderCheck(ok, () if ok else (f"The OSWorld VM at {self.url} did not return a screenshot.",))
 
     def build_executor(self):
-        return OSWorldExecutor(self.url)
+        executor = OSWorldExecutor(self.url)
+        tools = enabled_tools()
+        structure = structure_enabled()
+        if not tools and not structure:
+            return executor
+        from operon.executor.tools import ToolExecutor
+
+        runner = None
+        if tools:
+            from operon.environments.osworld_tools import OSWorldToolRunner
+
+            runner = OSWorldToolRunner(tools, executor._shell)
+        # Structure tools alone (tools off) still need the wrapper; its default runner refuses file/shell calls.
+        return ToolExecutor(executor, tools, structure_tools=structure, runner=runner)
 
 
 class _StoppedBeforeLaunch(Exception):
@@ -388,6 +417,7 @@ class OSWorldExecutor:
         self.batch_child_check = None
         # The screenshot the model last saw (KAN-293): the servo compares the target square with it.
         self._seen_png: bytes | None = None
+        self._structure_backend: Any = None
         self._post_action_wait_s = (get_settings().osworld_post_action_wait_s
                                     if post_action_wait_s is None else max(0.0, post_action_wait_s))
 
@@ -396,6 +426,18 @@ class OSWorldExecutor:
             self._client = httpx.AsyncClient(base_url=self.base_url, timeout=_TIMEOUT,
                                              transport=self._transport, trust_env=False)
         return self._client
+
+    @property
+    def structure_backend(self) -> Any:
+        """The control reader/actor for read_controls / act_on_controls (KAN-273), or None when
+        ``OPERON_STRUCTURE`` is off. Made on first use."""
+        if not structure_enabled():
+            return None
+        if self._structure_backend is None:
+            from operon.environments.osworld_structure import OSWorldStructureBackend
+
+            self._structure_backend = OSWorldStructureBackend(self)
+        return self._structure_backend
 
     async def _shell(self, argv: list[str]) -> dict[str, Any]:
         response = await self._http().post("/execute", json={"command": argv, "shell": False})
@@ -571,7 +613,8 @@ class OSWorldExecutor:
             not_modifier = not_modifier or held_key_refusal(action.modifiers, t.value.replace("_", " "))
             if not_modifier is not None:
                 return _failed(action, not_modifier), False
-            if t in _SERVO_ACTIONS and action.x is not None and action.y is not None and not action.is_input_zone:
+            # is_input_zone is never set. It does not skip the servo (KAN-194).
+            if t in _SERVO_ACTIONS and action.x is not None and action.y is not None:
                 blank = await self._blank_target(action)
                 if blank is not None:
                     return blank, False

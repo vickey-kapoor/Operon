@@ -6,6 +6,9 @@
 Per task: OSWorld's ``DesktopEnv`` boots the Ubuntu task VM and sets the task up; Operon
 (``operon run --desktop --env osworld``, thin harness) drives that VM from screenshots;
 then OSWorld's own evaluator scores the end state. Operon's done-check is not the score.
+``--hybrid on`` (KAN-276, off by default, Gemini only for now) also gives the model screen structure, file
+and shell tools on the task VM and ``http_get`` from the runner; it needs the OSWorld tool runner from KAN-273
+and stops before any task VM boots without it.
 The task list is fixed in ``evals/osworld_subset.json`` (chosen before any run).
 Costs real credits: it is started by hand and needs Vickey's OK.
 """
@@ -58,17 +61,23 @@ def operon_command(instruction: str, max_steps: int, python: str | None = None) 
             "--mode", "auto", "--max-steps", str(max_steps), instruction]
 
 
-def operon_env(server_url: str, runs_root: str | None = None, model: str = "", done_check: bool = False) -> dict[str, str]:
+def operon_env(server_url: str, runs_root: str | None = None, model: str = "", done_check: bool = False,
+               hybrid: bool = False) -> dict[str, str]:
     """The environment of one ``operon run``. ``model`` (a registry profile; empty is Gemini) selects the
-    model backend (KAN-168) for the desktop; a Gemini run forces computer_use and an empty profile."""
+    model backend (KAN-168) for the desktop; a Gemini run forces computer_use and an empty profile.
+    ``hybrid`` turns on the structure tools and the file and shell tools (KAN-276)."""
     env = {**os.environ, **({"OPERON_RUNS_ROOT": runs_root} if runs_root else {}), "OPERON_ENVIRONMENT": "osworld", "OPERON_OSWORLD_URL": server_url,
-           "OPERON_AUTO_CONFIRM": "on", "OPERON_TOOLS": "off",
+           "OPERON_AUTO_CONFIRM": "on",
            "PYTHONUNBUFFERED": "1", "OPERON_DESKTOP_PLATFORM": "linux"}
     # Always set both, so a run never inherits the runner's backend settings.
     env["OPERON_DESKTOP_BACKEND"] = "model" if model else "computer_use"
     env["OPERON_MODEL_PROFILE"] = model
     # KAN-208: set either way, so a run never inherits the runner's own setting of the done check.
     env["OPERON_DONE_CHECK"] = "on" if done_check else "off"
+    # KAN-276: set both either way, so a run never inherits the runner's own tools or structure setting.
+    env["OPERON_TOOLS"] = "all" if hybrid else "off"
+    env["OPERON_STRUCTURE"] = "on" if hybrid else "off"
+    env["OPERON_ALLOWED_FILE_ROOTS"] = ",".join(HYBRID_FILE_ROOTS) if hybrid else ""
     return env
 
 
@@ -224,7 +233,7 @@ def error_result(task: dict[str, str], note: str, error: str, *, seconds: int = 
 
 def run_one(env: Any, task: dict[str, str], config: dict[str, Any], *, max_steps: int, timeout_s: float,
             python: str | None = None, runs_root: str | None = None, settle_s: float = EVALUATE_SETTLE_S,
-            logs_dir: str | None = None, model: str = "", done_check: bool = False,
+            logs_dir: str | None = None, model: str = "", done_check: bool = False, hybrid: bool = False,
             run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> dict[str, Any]:
     """One task. An ``Exception`` in reset, Operon or evaluate is recorded as an error result (score 0, the
     cost and run id so far kept); ``BaseException`` (Ctrl+C) still propagates."""
@@ -242,7 +251,7 @@ def run_one(env: Any, task: dict[str, str], config: dict[str, Any], *, max_steps
         phase = "operon"
         try:
             ran = True
-            done = run(operon_command(task["instruction"], max_steps, python), env=operon_env(url, runs_root, model, done_check),
+            done = run(operon_command(task["instruction"], max_steps, python), env=operon_env(url, runs_root, model, done_check, hybrid),
                        capture_output=True, text=True, timeout=timeout_s, check=False)
             out_text, err_text = done.stdout or "", done.stderr or ""
             run_id = parse_run_id(out_text + err_text)
@@ -344,6 +353,28 @@ def job_minutes(n_tasks: int, task_timeout_s: float = 1500.0) -> int:
     return 30 + n_tasks * math.ceil((task_timeout_s + 600) / 60)
 
 
+# KAN-276: the file guard judges a file tool's path on the runner and, for a path the task does not name, waits for a
+# person, which auto mode never answers, so the first file call would end the task. The files are the task VM's, so a
+# hybrid run allows the home folders and /tmp as the VM spells them, and "~", which the guard reads a relative path
+# against (the runner's home, /home/runner, as deep as the VM's /home/user, so both sides judge a path the same).
+# Every other path, such as /etc, still waits. The VM is thrown away after each task.
+HYBRID_FILE_ROOTS = ("/home", "/tmp", "~")
+# KAN-276: the modules that send file and shell tools, and screen structure, to the task VM (KAN-273).
+HYBRID_MODULES = ("operon.environments.osworld_tools", "operon.environments.osworld_structure")
+
+
+def hybrid_tools_ready(python: str, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> bool:
+    """True when Operon's Python has the OSWorld tool runner (KAN-273). Without it, Operon's environment check
+    refuses ``OPERON_TOOLS=all`` for osworld, so every task would fail; checking first stops before any task VM
+    boots. Free: one import, no VM, no model."""
+    try:
+        done = run([python, "-c", "import " + ", ".join(HYBRID_MODULES)], capture_output=True, text=True,
+                   timeout=120, check=False)
+    except Exception:  # noqa: BLE001 - any failure means not ready
+        return False
+    return done.returncode == 0
+
+
 def make_env(repo: Path):  # pragma: no cover - needs OSWorld and a VM
     sys.path.insert(0, str(repo))
     from desktop_env.desktop_env import DesktopEnv
@@ -368,6 +399,9 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
                         + "); empty = Gemini. Spends that provider's credits: needs Vickey's OK")
     parser.add_argument("--done-check", choices=("on", "off"), default="off",
                         help="OPERON_DONE_CHECK: one independent check of the model's done (KAN-208)")
+    parser.add_argument("--hybrid", choices=("on", "off"), default="off",
+                        help="screen structure, file and shell tools on the task VM, http_get from the runner "
+                        "(KAN-276; Gemini only for now; needs KAN-273)")
     parser.add_argument("--job-minutes", action="store_true",
                         help="print the CI job timeout in minutes for the chosen tasks and exit (free)")
     parser.add_argument("--videos", action="store_true", help="write one MP4 per task under <out>/videos")
@@ -389,10 +423,19 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
         return 0
     if args.model and args.model not in MODEL_LABELS:
         parser.error(f"--model must be one of: {', '.join(MODEL_LABELS)} (or empty for Gemini)")
+    hybrid = args.hybrid == "on"
+    if hybrid and args.model:
+        # The model adapter (KAN-168) sends no tool or structure declarations, so hybrid would run vision-only.
+        parser.error("--hybrid on is Gemini only for now (KAN-276): the model adapter does not give "
+                     f"{args.model} the tools or screen structure. Drop --model or --hybrid. Nothing ran.")
     if not args.osworld_repo:
         parser.error("--osworld-repo (or $OSWORLD_REPO) is required to run")
     repo = Path(args.osworld_repo).expanduser()
     done_check = args.done_check == "on"
+    if hybrid and not hybrid_tools_ready(args.operon_python, run):
+        parser.error("--hybrid on needs the OSWorld tool runner from KAN-273 (operon.environments.osworld_tools "
+                     "and osworld_structure); without it every task would fail Operon's environment check, so "
+                     "this stops before any task VM boots. Nothing ran.")
     env = env_factory(repo)
     results: list[dict[str, Any]] = []
     spent = 0.0
@@ -407,8 +450,9 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
     def save(complete: bool = False) -> dict[str, Any]:
         report = {"benchmark": "osworld-verified-subset", "harness": "thin", "auto_confirm": True,
                   "started_at": started_at,
-                  "model": args.model, "done_check": done_check,
-                  "label": f"{MODEL_LABELS.get(args.model, 'Gemini')} · OSWorld" + (" · done check" if done_check else ""),
+                  "model": args.model, "done_check": done_check, "hybrid": hybrid,
+                  "label": f"{MODEL_LABELS.get(args.model, 'Gemini')} · OSWorld" + (" · hybrid" if hybrid else "")
+                  + (" · done check" if done_check else ""),
                   "summary": summarize(results), "results": results,
                   # KAN-287: the dashboard flags a run that did not finish its planned tasks (live_bench's fields).
                   "tasks_planned": planned, "suite_size": suite_size, "complete": complete, "budget_stop": stopped}
@@ -428,7 +472,7 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
                 result = run_one(env, task, task_config(repo, task), max_steps=args.max_steps,
                                  timeout_s=args.task_timeout, python=args.operon_python,
                                  runs_root=str(out / "osworld-runs"),
-                                 logs_dir=str(out / "osworld-logs"), model=args.model, done_check=done_check, run=run)
+                                 logs_dir=str(out / "osworld-logs"), model=args.model, done_check=done_check, hybrid=hybrid, run=run)
             except Exception as exc:  # noqa: BLE001 - keep going with the next task
                 error = f"{type(exc).__name__}: {exc}"[:300]
                 result = error_result(task, f"setup error: {error}", error, seconds=round(time.monotonic() - started))

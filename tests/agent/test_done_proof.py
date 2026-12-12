@@ -567,6 +567,31 @@ def test_a_stop_action_itself_is_not_a_logged_action(tmp_path: Path) -> None:
     assert proof.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
 
 
+def test_a_terminal_failure_drops_the_earlier_done(tmp_path: Path) -> None:
+    rows = [
+        _row(1, rationale="act", executed={"action_type": "click"}),
+        _done(2, "I clicked the button."),
+        {"record_type": "run_end", "run_id": "budget", "step_index": 2, "status": "failed",
+         "stop_reason": "max_step_limit_reached", "message": "Step limit reached after 2 steps."},
+    ]
+    assert read_run(_write(tmp_path / "budget", rows)) is None
+
+
+def test_a_quoted_negation_does_not_cancel_the_next_claim() -> None:
+    findings = check_done(
+        'I typed "I did not check" and clicked the button.',
+        [LoggedAction("type", text="I did not check")],
+    )
+    assert findings == (DoneFinding("unlogged_action", "claimed clicked"),)
+
+
+def test_a_negated_left_unchecked_is_not_a_gap() -> None:
+    assert check_done("Nothing was left unchecked.", []) == ()
+    assert check_done("No slides were left unchecked.", []) == ()
+    still = check_done("The box was left unchecked.", [])
+    assert still and still[0].kind == "admitted_gap"
+
+
 def test_a_later_give_up_drops_the_earlier_done(tmp_path: Path) -> None:
     click = {"action_type": "click"}
     rows = [

@@ -192,7 +192,12 @@ def read_run(run_dir: Path) -> DoneProof | None:
         row = json.loads(line)
         if not isinstance(row, dict):
             continue
-        if row.get("record_type") in {"run_end", "pre_step_failure"}:
+        if _terminal_failure(row):
+            # A max-step or crash row is the run's end. An earlier done does not stand.
+            done_message = None
+            done_step = None
+            continue
+        if row.get("record_type") == "run_end":
             continue
         actions.extend(_actions_in_row(row))
         kind, message = _stop_outcome(row)
@@ -384,7 +389,8 @@ def _without_quotes(text: str) -> str:
 
 def _admits_gap(clause: str) -> bool:
     visible = _without_quotes(clause)
-    if _LEFT_UNCHECKED.search(visible):
+    unchecked = _LEFT_UNCHECKED.search(visible)
+    if unchecked is not None and not _phrase_is_negated(visible[: unchecked.start()]):
         return True
     negations = _scan(visible, _NEGATIONS)
     verbs = _scan(visible, _GAP_VERBS)
@@ -412,8 +418,23 @@ def _is_negation_word(word: str) -> bool:
     return lowered in {"not", "never", "without"} or "n't" in lowered
 
 
+def _phrase_is_negated(before: str) -> bool:
+    """True when ``nothing``, ``no``, or another negation sits just before a phrase."""
+    tail = [word.lower() for word in _WORD.findall(before)[-6:]]
+    return any(word in {"nothing", "no", "not", "never", "without"} or "n't" in word for word in tail)
+
+
+def _terminal_failure(row: dict[str, Any]) -> bool:
+    """A ``run_end`` or pre-step row that ended the run as a failure, not a success."""
+    kind = row.get("record_type")
+    if kind == "pre_step_failure":
+        return True
+    return kind == "run_end" and row.get("status") in {"failed", "cancelled"}
+
+
 def _is_first_person_claim(clause: str, verb_start: int) -> bool:
-    words = _WORD.findall(clause[:verb_start])
+    # Quoted words are not the subject's negation: ``I typed "not" and clicked``.
+    words = _WORD.findall(_without_quotes(clause)[:verb_start])
     window = words[-_SUBJECT_WINDOW:]
     if not any(word.lower() in {"i", "we"} for word in window):
         return False

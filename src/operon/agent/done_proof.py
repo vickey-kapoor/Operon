@@ -996,12 +996,13 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
 
 
 def _actions_in_row(row: dict[str, Any]) -> list[LoggedAction]:
+    """Earlier attempts ran first, oldest first. The saved action is the last one."""
     found: list[LoggedAction] = []
-    _collect_executed(row.get("executed_action"), found)
     attempts = row.get("earlier_attempts")
     if isinstance(attempts, list):
         for attempt in attempts:
             _collect_executed(attempt, found)
+    _collect_executed(row.get("executed_action"), found)
     return found
 
 

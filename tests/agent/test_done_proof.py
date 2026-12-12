@@ -1308,6 +1308,11 @@ def test_a_clipboard_paste_counts_as_typed_text(tmp_path: Path) -> None:
         )
     )
     assert stale is not None and stale.findings == (DoneFinding("unlogged_action", 'claimed pasted "hello"'),)
+    retry = _row(1, rationale="act", executed={"action_type": "scroll"})
+    retry["earlier_attempts"] = [copy]
+    retry["executed_action"] = paste
+    retried = read_run(_write(tmp_path / "retry", [retry, _done(2, done)]))
+    assert retried is not None and retried.findings == ()
 
 
 def test_a_blocked_hotkey_is_not_a_press(tmp_path: Path) -> None:

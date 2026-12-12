@@ -163,6 +163,7 @@ class DoneProof:
 
 def check_done(message: str, actions: Sequence[LoggedAction]) -> tuple[DoneFinding, ...]:
     """No model call. Empty when the done admits no gap and every claimed action is in the log."""
+    actions = _with_pastes(actions)
     findings: list[DoneFinding] = []
     for clause in _clauses(message):
         if _admits_gap(clause):
@@ -605,6 +606,28 @@ def _unlogged_claims(clause: str, actions: Sequence[LoggedAction]) -> list[DoneF
     return findings
 
 
+def _is_paste_shortcut(action: LoggedAction) -> bool:
+    """Ctrl/Command+V, including extra modifiers. A bare v is not a paste."""
+    if action.action_type not in {"hotkey", "press_key"} or not action.key:
+        return False
+    names = chord_names(action.key)
+    return "v" in names and ("ctrl" in names or "win" in names)
+
+
+def _with_pastes(actions: Sequence[LoggedAction]) -> list[LoggedAction]:
+    """A paste shortcut types whatever this run last copied, once that copy succeeded."""
+    clipboard: str | None = None
+    pasted: list[LoggedAction] = []
+    for action in actions:
+        if action.action_type == "write_clipboard" and action.text is not None:
+            clipboard = action.text
+        elif clipboard is not None and _is_paste_shortcut(action):
+            pasted.append(LoggedAction("type", text=clipboard))
+    if not pasted:
+        return list(actions)
+    return [*actions, *pasted]
+
+
 def _is_save_shortcut(key: str) -> bool:
     """Ctrl/Command+S, including extra modifiers. Escape, Backspace, Shift+Tab and a bare s are not."""
     names = chord_names(key)
@@ -898,7 +921,9 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
         if _stopped_before_typing(executed):
             _focus_click(action, found)
         elif not _refused_before_running(executed):
-            _collect_action(action, found)
+            # A failed copy did not put this text on the clipboard.
+            if action.get("action_type") != "write_clipboard" or executed.get("success") is True:
+                _collect_action(action, found)
             _keep_typed_prefix(action, executed.get("detail"), found)
             if executed.get("success") is True:
                 _focus_click(action, found)

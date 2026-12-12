@@ -1177,6 +1177,40 @@ def test_a_visual_servo_refusal_is_not_a_click(tmp_path: Path) -> None:
     assert sent is not None and sent.findings == ()
 
 
+def test_a_clipboard_paste_counts_as_typed_text(tmp_path: Path) -> None:
+    copy = {
+        "action": {"action_type": "write_clipboard", "text": "hello"},
+        "success": True,
+        "detail": "Copied to clipboard: 'hello'",
+    }
+    paste = {
+        "action": {"action_type": "hotkey", "key": "ctrl+v"},
+        "success": True,
+        "detail": "Pressed hotkey 'ctrl+v'",
+    }
+    done = 'I pasted "hello" into the editor.'
+    proof = read_run(
+        _write(tmp_path / "pasted", [_executed_row(1, copy), _executed_row(2, paste), _done(3, done)])
+    )
+    assert proof is not None and proof.findings == ()
+    other = read_run(
+        _write(
+            tmp_path / "other",
+            [_executed_row(1, copy), _executed_row(2, paste), _done(3, 'I pasted "world" into the editor.')],
+        )
+    )
+    assert other is not None and other.findings == (DoneFinding("unlogged_action", 'claimed pasted "world"'),)
+    copied_only = read_run(_write(tmp_path / "copy", [_executed_row(1, copy), _done(2, done)]))
+    assert copied_only is not None and copied_only.findings == (DoneFinding("unlogged_action", 'claimed pasted "hello"'),)
+    failed = {**copy, "success": False, "detail": "Write clipboard failed: no clipboard"}
+    not_copied = read_run(
+        _write(tmp_path / "failed", [_executed_row(1, failed), _executed_row(2, paste), _done(3, done)])
+    )
+    assert not_copied is not None and not_copied.findings == (
+        DoneFinding("unlogged_action", 'claimed pasted "hello"'),
+    )
+
+
 def test_a_blocked_hotkey_is_not_a_press(tmp_path: Path) -> None:
     blocked = {
         "action": {"action_type": "hotkey", "key": "alt+f4"},

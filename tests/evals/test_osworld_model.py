@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -110,6 +111,160 @@ def test_main_passes_the_done_check_and_records_it(tmp_path, monkeypatch) -> Non
     report = json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
     assert report["done_check"] is True and report["label"] == "Gemini · OSWorld · done check"
     assert report["results"][0]["done_checks"] == {}
+
+
+def test_hybrid_is_off_unless_asked_even_if_the_runner_has_tools_and_structure_on(monkeypatch) -> None:
+    """KAN-276: both vars are set either way, so a run never inherits the runner's own settings."""
+    monkeypatch.setenv("OPERON_TOOLS", "all")
+    monkeypatch.setenv("OPERON_STRUCTURE", "on")
+    env = osworld.operon_env("http://vm:5000", "/runs")
+    assert (env["OPERON_TOOLS"], env["OPERON_STRUCTURE"]) == ("off", "off")
+
+
+def test_hybrid_on_turns_on_tools_and_structure(monkeypatch) -> None:
+    monkeypatch.delenv("OPERON_TOOLS", raising=False)
+    monkeypatch.delenv("OPERON_STRUCTURE", raising=False)
+    env = osworld.operon_env("http://vm:5000", "/runs", hybrid=True)
+    assert (env["OPERON_TOOLS"], env["OPERON_STRUCTURE"]) == ("all", "on")
+    assert env["OPERON_DONE_CHECK"] == "off" and env["OPERON_ENVIRONMENT"] == "osworld"
+
+
+def _guard_after(env: dict[str, str], monkeypatch, path: str, tmp_path: Path) -> str | None:
+    """What Operon's file guard says about a read_file of ``path`` in a run with ``env``."""
+    from types import SimpleNamespace
+
+    from operon.agent.policy.file_guard import blocked_file_path
+    from operon.models.policy import ActionType
+
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    action = SimpleNamespace(action_type=ActionType.TOOL, tool="read_file", tool_args={"path": path})
+    return blocked_file_path(action, intent="Rename the quarterly report", run_dir=tmp_path / "run")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="OSWorld runs from a Linux runner; these are its POSIX paths")
+@pytest.mark.parametrize("path", ["/home/user/Desktop/notes.txt", "Desktop", "~/Documents/a.csv", "/tmp/out.txt"])
+def test_a_hybrid_run_lets_the_file_tools_reach_the_task_vms_files(monkeypatch, tmp_path, path) -> None:
+    """KAN-276: the file guard waits for a person on a path the task does not name, and auto mode never answers it,
+    so before these roots the first file call ended a hybrid task."""
+    monkeypatch.delenv("OPERON_ALLOWED_FILE_ROOTS", raising=False)
+    env = osworld.operon_env("http://vm:5000", str(tmp_path), hybrid=True)
+    assert _guard_after(env, monkeypatch, path, tmp_path) is None
+
+
+def test_a_hybrid_run_still_stops_file_tools_outside_home_and_tmp(monkeypatch, tmp_path) -> None:
+    monkeypatch.delenv("OPERON_ALLOWED_FILE_ROOTS", raising=False)
+    env = osworld.operon_env("http://vm:5000", str(tmp_path), hybrid=True)
+    assert _guard_after(env, monkeypatch, "/etc/passwd", tmp_path) == "/etc/passwd"
+
+
+def test_a_vision_only_run_allows_no_extra_file_roots_even_if_the_runner_has_some(monkeypatch) -> None:
+    monkeypatch.setenv("OPERON_ALLOWED_FILE_ROOTS", "/")
+    assert osworld.operon_env("http://vm:5000", "/runs")["OPERON_ALLOWED_FILE_ROOTS"] == ""
+
+
+class _HybridFakeEnv:
+    vm_ip, server_port = "1.2.3.4", 5000
+
+    def reset(self, task_config): ...
+
+    def evaluate(self):
+        return 1.0
+
+
+def _hybrid_main(tmp_path, monkeypatch, argv, *, import_ok=True, import_raises=False, seen=None):
+    """Run main with a fake ``run``: the guard's import check answers ``import_ok``; a task run records its env."""
+    seen = {} if seen is None else seen
+    seen.update({"guard": [], "envs": [], "factory": 0})
+
+    def fake_run(cmd, env=None, **kw):
+        class Done:
+            returncode, stdout, stderr = 0, "", ""
+
+        if cmd[1:2] == ["-c"]:
+            seen["guard"].append(cmd)
+            if import_raises:
+                raise FileNotFoundError(cmd[0])
+            Done.returncode = 0 if import_ok else 1
+            return Done()
+        seen["envs"].append(env)
+        return Done()
+
+    def factory(repo):
+        seen["factory"] += 1
+        return _HybridFakeEnv()
+
+    task = {"domain": "chrome", "id": "abcd1234", "instruction": "x"}
+    monkeypatch.setattr(osworld, "load_subset", lambda *a: [task])
+    monkeypatch.setattr(osworld, "task_config", lambda repo, t: {})
+    monkeypatch.setattr(osworld, "wait_for_desktop", lambda url: True)
+    monkeypatch.setattr(osworld.time, "sleep", lambda s: None)
+    code = osworld.main(["--osworld-repo", str(tmp_path), "--operon-python", "/opt/operon/python",
+                         "--out", str(tmp_path / "out"), *argv], env_factory=factory, run=fake_run)
+    return code, seen
+
+
+def test_main_passes_hybrid_and_records_it(tmp_path, monkeypatch) -> None:
+    code, seen = _hybrid_main(tmp_path, monkeypatch, ["--hybrid", "on", "--done-check", "on"])
+    assert code == 0 and seen["factory"] == 1
+    assert seen["guard"] == [["/opt/operon/python", "-c",
+                              "import operon.environments.osworld_tools, operon.environments.osworld_structure"]]
+    assert (seen["envs"][0]["OPERON_TOOLS"], seen["envs"][0]["OPERON_STRUCTURE"]) == ("all", "on")
+    report = json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
+    assert report["hybrid"] is True and report["label"] == "Gemini · OSWorld · hybrid · done check"
+
+
+def test_main_without_hybrid_records_it_off_and_skips_the_check(tmp_path, monkeypatch) -> None:
+    code, seen = _hybrid_main(tmp_path, monkeypatch, [])
+    assert code == 0 and seen["guard"] == []
+    assert (seen["envs"][0]["OPERON_TOOLS"], seen["envs"][0]["OPERON_STRUCTURE"]) == ("off", "off")
+    report = json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
+    assert report["hybrid"] is False and report["label"] == "Gemini · OSWorld"
+
+
+@pytest.mark.parametrize("failure", ["exit", "raises"])
+def test_hybrid_stops_before_any_task_without_the_osworld_tool_runner(tmp_path, monkeypatch, capsys, failure) -> None:
+    """KAN-276: without KAN-273, every task would fail Operon's environment check, so nothing may start."""
+    seen: dict = {}
+    with pytest.raises(SystemExit):
+        _hybrid_main(tmp_path, monkeypatch, ["--hybrid", "on"], import_ok=False, import_raises=failure == "raises",
+                     seen=seen)
+    err = capsys.readouterr().err
+    assert "KAN-273" in err and "Nothing ran" in err
+    assert len(seen["guard"]) == 1 and seen["factory"] == 0 and seen["envs"] == []
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("model", ["claude-sonnet-5-5", "openai-computer-use"])
+def test_hybrid_with_a_registry_model_is_refused_before_the_check_and_any_vm(tmp_path, monkeypatch, capsys,
+                                                                             model) -> None:
+    """KAN-276: the model adapter gets no tool or structure declarations, so hybrid would silently run vision-only."""
+    seen: dict = {}
+    with pytest.raises(SystemExit):
+        _hybrid_main(tmp_path, monkeypatch, ["--hybrid", "on", "--model", model], seen=seen)
+    err = capsys.readouterr().err
+    assert "Gemini only for now (KAN-276)" in err and "Nothing ran" in err
+    assert seen["guard"] == [] and seen["factory"] == 0 and seen["envs"] == []
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("flag", ["--list", "--job-minutes"])
+def test_free_commands_stay_free_with_hybrid_and_a_model(monkeypatch, flag) -> None:
+    def no_run(*a, **kw):
+        raise AssertionError("a free command ran something")
+
+    monkeypatch.setattr(osworld, "load_subset", lambda *a: [{"domain": "chrome", "id": "abcd1234", "instruction": "x"}])
+    assert osworld.main([flag, "--hybrid", "on", "--model", "claude-sonnet-5-5"], env_factory=lambda r: None,
+                        run=no_run) == 0
+
+
+@pytest.mark.parametrize("flag", ["--list", "--job-minutes"])
+def test_free_commands_never_run_the_hybrid_check(tmp_path, monkeypatch, flag) -> None:
+    def no_run(*a, **kw):
+        raise AssertionError("a free command ran something")
+
+    monkeypatch.setattr(osworld, "load_subset", lambda *a: [{"domain": "chrome", "id": "abcd1234", "instruction": "x"}])
+    assert osworld.main([flag, "--hybrid", "on"], env_factory=lambda r: None, run=no_run) == 0
 
 
 def test_a_task_result_carries_the_runs_done_check_counts(tmp_path) -> None:

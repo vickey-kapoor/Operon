@@ -760,6 +760,39 @@ def test_an_osworld_prefix_counts_characters_after_crlf_is_folded(tmp_path: Path
     assert missed is not None and missed.findings == (DoneFinding("unlogged_action", 'claimed typed "UNSENT"'),)
 
 
+def test_a_negation_stops_at_but_for_a_later_claim() -> None:
+    saved = check_done("I did not click but saved the file.", [])
+    assert saved == (DoneFinding("unlogged_action", "claimed saved"),)
+    typed = check_done('I didn\'t click but typed "hello".', [])
+    assert typed == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+    denied = check_done("I clicked but did not save the file.", [])
+    assert any(item.kind == "admitted_gap" for item in denied)
+    assert all(item.detail != "claimed saved" for item in denied)
+    assert any(item.detail == "claimed clicked" for item in denied)
+
+
+def test_a_secret_type_stopped_between_chunks_does_not_keep_the_suffix(tmp_path: Path) -> None:
+    text = "{{secret:NAME}}-UNSENT"
+    detail = "Stopped after typing part of the text: the run was stopped"
+    executed = {
+        "action": {"action_type": "type", "text": text},
+        "success": False,
+        "detail": detail,
+        "failure_category": "execution_error",
+    }
+    suffix = read_run(_write(tmp_path / "suffix", [_executed_row(1, executed), _done(2, 'I typed "UNSENT".')]))
+    assert suffix is not None and suffix.findings == (DoneFinding("unlogged_action", 'claimed typed "UNSENT"'),)
+    batch = {
+        "action": {"action_type": "batch", "actions": [{"action_type": "type", "text": text}]},
+        "success": False,
+        "detail": f"Batch failed on type: {detail}",
+        "failure_category": "execution_error",
+        "batch_failed_index": 0,
+    }
+    batched = read_run(_write(tmp_path / "batch", [_executed_row(1, batch), _done(2, 'I typed "UNSENT".')]))
+    assert batched is not None and batched.findings == (DoneFinding("unlogged_action", 'claimed typed "UNSENT"'),)
+
+
 def test_not_only_but_also_still_checks_the_actions() -> None:
     message = "I have not only opened the file but also saved it."
     both = check_done(message, [])

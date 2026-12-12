@@ -522,17 +522,30 @@ def _affirms_not_only(clause: str, verb_start: int) -> bool:
     )
 
 
+def _after_coordinator(words: list[str]) -> list[str]:
+    """Words after the last ``but`` or ``and``. A negation does not cross that word."""
+    last = -1
+    for index, word in enumerate(words):
+        if word.lower() in _COORDINATORS:
+            last = index
+    if last < 0:
+        return words
+    return words[last + 1 :]
+
+
 def _is_first_person_claim(clause: str, verb_start: int) -> bool:
     # Quoted words are not the subject's negation: ``I typed "not" and clicked``.
     words = _WORD.findall(_without_quotes(clause)[:verb_start])
     affirmative = _affirms_not_only(clause, verb_start)
     # "but also saved" sits further from "I" than the usual window.
-    window = words if affirmative else words[-_SUBJECT_WINDOW:]
+    # A coordinator keeps the subject from before it: ``I did not click but saved``.
+    scoped = _after_coordinator(words)
+    window = words if affirmative or scoped is not words else words[-_SUBJECT_WINDOW:]
     if not any(_is_first_person(word) for word in window):
         return False
     if affirmative:
         return True
-    return not any(_is_negation_word(word) for word in words[-_NEGATION_WINDOW:])
+    return not any(_is_negation_word(word) for word in scoped[-_NEGATION_WINDOW:])
 
 
 # A quote after "into the" and before "field" or "box" names the control, not the typed text.
@@ -923,8 +936,14 @@ def _confirmed_type_text(action: dict[str, Any], detail: object) -> str | None:
     if action.get("action_type") != "type" or not isinstance(detail, str):
         return None
     text = action.get("text")
+    if not isinstance(text, str):
+        return None
+    # A secret has no character count: the phrase says only that part was sent.
+    # The requested text, including anything after the secret, is not confirmed.
+    if "after typing part of the text" in detail.lower():
+        return ""
     match = _TYPED_PREFIX.search(detail)
-    if not isinstance(text, str) or match is None:
+    if match is None:
         return None
     return text.replace("\r\n", "\n")[: int(match.group(1))]
 

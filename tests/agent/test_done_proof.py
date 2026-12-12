@@ -567,6 +567,51 @@ def test_a_stop_action_itself_is_not_a_logged_action(tmp_path: Path) -> None:
     assert proof.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
 
 
+def test_a_fresh_look_skip_of_a_batch_counts_no_child(tmp_path: Path) -> None:
+    executed = {
+        "action": {
+            "action_type": "batch",
+            "actions": [
+                {"action_type": "click", "x": 10, "y": 20},
+                {"action_type": "type", "text": "hello", "x": 10, "y": 20},
+            ],
+        },
+        "success": False,
+        "detail": "screen_changed: nothing was clicked",
+        "failure_category": "stale_target_before_action",
+    }
+    proof = read_run(
+        _write(
+            tmp_path / "stale-batch",
+            [_executed_row(1, executed), _done(2, 'I clicked the button and typed "hello".')],
+        )
+    )
+    assert proof is not None
+    assert {finding.detail for finding in proof.findings} == {"claimed clicked", 'claimed typed "hello"'}
+
+
+def test_a_contracted_subject_is_still_a_claim() -> None:
+    assert check_done("I've typed the title.", []) == (DoneFinding("unlogged_action", "claimed typed"),)
+    assert check_done("We've saved the file.", []) == (DoneFinding("unlogged_action", "claimed saved"),)
+
+
+def test_a_curly_apostrophe_in_typed_text_matches_the_log() -> None:
+    curly = "It\u2019s ready"
+    assert check_done(f'I typed "{curly}".', [LoggedAction("type", text=curly)]) == ()
+
+
+def test_a_coordinate_type_counts_as_the_focus_click(tmp_path: Path) -> None:
+    executed = {
+        "action": {"action_type": "type", "text": "hello", "x": 100, "y": 200},
+        "success": True,
+        "detail": "typed",
+    }
+    proof = read_run(
+        _write(tmp_path / "focus", [_executed_row(1, executed), _done(2, 'I clicked the field and typed "hello".')])
+    )
+    assert proof is not None and proof.findings == ()
+
+
 def test_an_apostrophe_inside_single_quotes_stays_quoted() -> None:
     text = "don't stop. I did not check the list"
     assert check_done(f"I typed '{text}'.", [LoggedAction("type", text=text)]) == ()

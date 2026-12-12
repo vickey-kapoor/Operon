@@ -440,6 +440,12 @@ def _quotes(clause: str) -> list[str]:
     return found
 
 
+def _is_first_person(word: str) -> bool:
+    """``I``, ``we``, and the contractions ``I've`` and ``We've``."""
+    lowered = word.lower().replace("\u2019", "'")
+    return lowered in {"i", "we"} or lowered.startswith(("i'", "we'"))
+
+
 def _is_negation_word(word: str) -> bool:
     lowered = word.lower()
     return lowered in {"not", "never", "without"} or "n't" in lowered
@@ -463,16 +469,20 @@ def _is_first_person_claim(clause: str, verb_start: int) -> bool:
     # Quoted words are not the subject's negation: ``I typed "not" and clicked``.
     words = _WORD.findall(_without_quotes(clause)[:verb_start])
     window = words[-_SUBJECT_WINDOW:]
-    if not any(word.lower() in {"i", "we"} for word in window):
+    if not any(_is_first_person(word) for word in window):
         return False
     return not any(_is_negation_word(word) for word in words[-_NEGATION_WINDOW:])
 
 
 def _type_quote_missing(quotes: Sequence[str], actions: Sequence[LoggedAction]) -> str | None:
-    texts = [action.text for action in actions if action.action_type == "type" and action.text is not None]
+    texts = [
+        _normalize(action.text).lower()
+        for action in actions
+        if action.action_type == "type" and action.text is not None
+    ]
     for quote in quotes:
-        needle = quote.lower()
-        if not any(needle in text.lower() for text in texts):
+        needle = _normalize(quote).lower()
+        if not any(needle in text for text in texts):
             return quote
     return None
 
@@ -729,8 +739,20 @@ def _failed_tool_child(executed: dict[str, Any], action: dict[str, Any]) -> dict
     return None
 
 
+def _focus_click(action: dict[str, Any], found: list[LoggedAction]) -> None:
+    """A coordinate type clicks its field first. That click is part of the type."""
+    if action.get("action_type") != "type":
+        return
+    if action.get("x") is None or action.get("y") is None:
+        return
+    found.append(LoggedAction("click"))
+
+
 def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
     if not isinstance(executed, dict):
+        return
+    # A fresh look can skip a whole batch before any child runs, with no failed index.
+    if executed.get("failure_category") == "stale_target_before_action":
         return
     action = executed.get("action")
     outputs = executed.get("tool_outputs")
@@ -741,12 +763,16 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
     if children is None:
         if not _refused_before_running(executed):
             _collect_action(action, found)
+            if executed.get("success") is True:
+                _focus_click(action, found)
         # A later control can be refused after an earlier one ran. The ok lines still count.
         found.extend(_structure_from(action, output_list))
         found.extend(_write_actions(action, output_list))
         return
     for child in children:
         _collect_action(child, found)
+        if isinstance(child, dict):
+            _focus_click(child, found)
     attach = list(children)
     failed_tool = _failed_tool_child(executed, action)
     if failed_tool is not None:

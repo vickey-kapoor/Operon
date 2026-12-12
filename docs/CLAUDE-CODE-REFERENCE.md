@@ -29,7 +29,7 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   asking her to merge. No follow-up stories for them. Reply on each finding: fixed and how, or not fixed and why.
 - Codex reviews every PR: at most 3 rounds, then ask Vickey. Codex's clean review of the head is the independent review for a low-risk or risky PR (Vickey, 2026-12-08). Fable reviews only needs-vickey PRs (Vickey, 2026-12-06), and so does a verifier of any model. Fable is
   the top model available (today Fable 5.2), in a fresh session that is not the coordinator and did not write or verify the change,
-  once, at the end, on the final commit, with its `operon-top-review` marker, before she is asked to merge. A plain risky PR merges on Codex. If fixing its notes needs a new commit, re-run the verifier and Codex and
+  once, at the end, on the final commit, with its `operon-top-review` comment, before she is asked to merge. That comment is for her decision on a needs-vickey PR; the auto-merge gate does not read it. A plain risky PR merges on Codex and the operon-verifier app's check runs (Operon verifier, and Operon top review when the PR is risky). If fixing its notes needs a new commit, re-run the verifier and Codex and
   do one more review on the new head; if problems remain, ask Vickey instead of starting another round (she wants no
   open notes before she reviews, so she decides then). The Codex review after a Fable fix commit does not count toward
   the 3.
@@ -70,8 +70,8 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 ### Merging and PRs
 - Every PR can merge itself, but no paid run without her explicit OK (2026-11-26). Full rule: "Merging" in
   `CLAUDE.md`; follow it exactly. In short: checks green, Codex answered, a "Real check:" line whose link is a
-  successful run or job of the head commit, or a comment that embeds one (it must cost $0), and Codex clean on
-  the head (Vickey, 2026-12-08). The verifier (any model) and Fable are for a needs-vickey PR only, before her decision. The gate does the merging; agents never merge by hand except as `CLAUDE.md` allows. `needs-vickey` PRs
+  successful run or job of the head commit, or a comment that embeds one (it must cost $0), Codex clean on
+  the head (Vickey, 2026-12-08), and the operon-verifier app's check runs (Operon verifier, plus Operon top review when the PR is risky). A comment does not count for those checks. The verifier (any model) and Fable remain the review before Vickey on a needs-vickey PR. The gate does the merging; agents never merge by hand except as `CLAUDE.md` allows. `needs-vickey` PRs
   (workflow and action files except an edit to the four non-paid workflows, paid-run machinery, evals and scripts
   except the free ones, model clients, cost and model settings, the merge check, `infra/**`, Claude settings) wait for
   her "merge". Approval is per PR and per run: an earlier "merge", a "yes" to another question, green checks, a clean

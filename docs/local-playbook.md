@@ -53,7 +53,7 @@ every session. It adds what used to live only in the cloud project's memory and 
 7. **Needs-vickey PRs only** (workflows except the four non-paid ones, paid-run machinery, merge check, `infra/`,
    model and cost settings, Claude config): run the `verifier` subagent, then the `reviewer` subagent (Fable 5.2)
    once on the final commit. Post the verdict verbatim in its own comment with
-   `<!-- operon-top-review: PASS <full head sha> -->`. Fix every note, then re-verify, ask Codex again and run one more review
+   `<!-- operon-top-review: PASS <full head sha> -->`. The auto-merge gate trusts the operon-verifier app's check runs, not that comment (`docs/verifier-app.md`). The story thread does not post the check; only the keyed verifier-only session holds the app key. Fix every note, then re-verify, ask Codex again and run one more review
    on the new head; if problems remain, ask Vickey. Then wait for her word "merge" on that PR.
 8. **Merge.** The gate merges `low-risk` and `risky` PRs by itself. Do not enable GitHub auto-merge and do not merge by
    hand, except as `CLAUDE.md` "Merging" allows. When everything is green and answered, start the gate yourself because its

@@ -293,10 +293,26 @@ def _marker(sha: str = HEAD, assoc: str = "OWNER", kind: str = "User") -> dict[s
     }
 
 
+def _run(name: str, sha: str = HEAD, **over: Any) -> dict[str, Any]:
+    """A check run from the verifier app by default."""
+    run: dict[str, Any] = {
+        "id": 100,
+        "name": name,
+        "head_sha": sha,
+        "status": "completed",
+        "conclusion": "success",
+        "app": {"slug": gate.VERIFIER_APP_SLUG, "id": gate.VERIFIER_APP_ID},
+    }
+    run.update(over)
+    return run
+
+
 ACTIONS = {"slug": "github-actions"}
-GOOD_CHECKS = [
+BASE_CHECKS = [
     {"name": n, "status": "completed", "conclusion": "success", "app": ACTIONS} for n in gate.REQUIRED_CHECKS
 ]
+GOOD_CHECKS = [*BASE_CHECKS, _run(gate.VERIFIER_CHECK)]
+TOP_CHECKS = [*GOOD_CHECKS, _run(gate.TOP_REVIEW_CHECK, id=101)]
 GOOD_STATUS = {"state": "pending", "statuses": []}  # no statuses at all
 GOOD_PROOF = {
     "runs": {
@@ -318,12 +334,17 @@ def _ready(**kw: Any) -> tuple[bool, list[str]]:
     for name in ("files", "backup_runs", "carry", "notes"):
         if name in kw:
             extra[name] = kw[name]
+    risk = kw.get("risk", "low-risk")
+    if "checks" in kw:
+        checks = kw["checks"]
+    else:
+        checks = TOP_CHECKS if risk == "risky" else GOOD_CHECKS
     return gate.merge_ready(
         kw.get("pr", _pr()),
-        kw.get("checks", GOOD_CHECKS),
-        kw.get("comments", [_codex(), _marker()]),
+        checks,
+        kw.get("comments", [_codex()]),
         kw.get("ignore", ()),
-        risk=kw.get("risk", "low-risk"),
+        risk=risk,
         status=kw.get("status", GOOD_STATUS),
         proof=kw["proof"] if "proof" in kw else GOOD_PROOF,
         **extra,
@@ -537,7 +558,8 @@ def _real_codex() -> dict[str, Any]:
 def test_real_codex_comment_ready_when_sha_matches() -> None:
     pr = _pr(head={"sha": REAL_SHA, "repo": {"full_name": "o/r"}})
     proof = {"runs": {"1": _one_run(REAL_SHA)}, "comments": {}, "unreadable": {}}
-    assert _ready(pr=pr, comments=[_real_codex(), _marker(sha=REAL_SHA)], proof=proof) == (True, ["all gates passed"])
+    checks = [*BASE_CHECKS, _run(gate.VERIFIER_CHECK, sha=REAL_SHA)]
+    assert _ready(pr=pr, checks=checks, comments=[_real_codex()], proof=proof) == (True, ["all gates passed"])
 
 
 def test_real_codex_comment_stale_sha_is_not_ready() -> None:
@@ -564,13 +586,25 @@ RISKY_PR = _pr(labels=[{"name": "risky"}])
 
 
 def test_risky_with_every_other_proof_and_no_top_review_is_ready() -> None:
-    assert _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), _marker()]) == (True, ["all gates passed"])
+    ok, why = _ready(pr=RISKY_PR, risk="risky", checks=GOOD_CHECKS, comments=[_codex(), _marker()])
+    assert not ok
+    assert any("no 'Operon top review' check run" in w for w in why), why
 
 
 @pytest.mark.parametrize("risk", ["low-risk", "risky"])
 def test_codex_clean_and_no_verifier_marker_is_ready(risk: str) -> None:
+    """A marker comment grants nothing. The app's check run is what makes the PR ready."""
     pr = _pr(labels=[{"name": risk}])
-    assert _ready(pr=pr, risk=risk, comments=[_codex()]) == (True, ["all gates passed"])
+    ok, why = _ready(pr=pr, risk=risk, checks=BASE_CHECKS, comments=[_codex(), _marker()])
+    assert not ok
+    assert any("no 'Operon verifier' check run" in w for w in why), why
+    if risk == "risky":
+        ok, why = _ready(pr=pr, risk=risk, checks=GOOD_CHECKS, comments=[_codex()])
+        assert not ok
+        assert any("no 'Operon top review' check run" in w for w in why), why
+        assert _ready(pr=pr, risk=risk, checks=TOP_CHECKS, comments=[_codex()]) == (True, ["all gates passed"])
+    else:
+        assert _ready(pr=pr, risk=risk, checks=GOOD_CHECKS, comments=[_codex()]) == (True, ["all gates passed"])
 
 
 def test_codex_findings_open_or_an_older_head_is_not_ready() -> None:
@@ -581,7 +615,11 @@ def test_codex_findings_open_or_an_older_head_is_not_ready() -> None:
 
 
 def test_risky_with_top_review_for_the_head_is_ready() -> None:
-    assert _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), _marker(), _top()]) == (True, ["all gates passed"])
+    comments = [_codex(), _marker(), _top()]
+    assert _ready(pr=RISKY_PR, risk="risky", checks=TOP_CHECKS, comments=comments) == (True, ["all gates passed"])
+    ok, why = _ready(pr=RISKY_PR, risk="risky", checks=GOOD_CHECKS, comments=comments)
+    assert not ok
+    assert any("no 'Operon top review' check run" in w for w in why), why
 
 
 @pytest.mark.parametrize(
@@ -595,12 +633,18 @@ def test_risky_with_top_review_for_the_head_is_ready() -> None:
     ids=["old-sha", "bot", "non-collaborator", "contributor"],
 )
 def test_a_bad_top_review_marker_does_not_block_a_risky_pr(top: dict[str, Any]) -> None:
-    assert _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), _marker(), top]) == (True, ["all gates passed"])
+    assert _ready(pr=RISKY_PR, risk="risky", checks=TOP_CHECKS, comments=[_codex(), _marker(), top]) == (
+        True,
+        ["all gates passed"],
+    )
 
 
 def test_a_verifier_or_top_review_marker_does_not_block_a_risky_pr() -> None:
     both = _top(body=f"\n<!-- operon-verifier: PASS {HEAD} -->")
-    assert _ready(pr=RISKY_PR, risk="risky", comments=[_codex(), both]) == (True, ["all gates passed"])
+    assert _ready(pr=RISKY_PR, risk="risky", checks=TOP_CHECKS, comments=[_codex(), both]) == (True, ["all gates passed"])
+    ok, why = _ready(pr=RISKY_PR, risk="risky", checks=BASE_CHECKS, comments=[_codex(), both])
+    assert not ok
+    assert any("no 'Operon verifier' check run" in w for w in why), why
 
 
 @pytest.mark.parametrize(
@@ -613,11 +657,159 @@ def test_a_verifier_or_top_review_marker_does_not_block_a_risky_pr() -> None:
         ([{"name": "risky"}], "needs-vickey"),
     ],
 )
-def test_needs_vickey_is_never_ready_even_with_every_marker(labels: list[dict[str, str]], risk: str) -> None:
-    comments = [_codex(), _marker(), _top()]
-    ok, why = _ready(pr=_pr(labels=labels), risk=risk, comments=comments)
+def test_needs_vickey_is_never_ready_even_with_every_check(labels: list[dict[str, str]], risk: str) -> None:
+    ok, why = _ready(pr=_pr(labels=labels), risk=risk, checks=TOP_CHECKS, comments=[_codex(), _marker(), _top()])
     assert not ok
     assert any("needs Vickey" in w for w in why), why
+
+
+def _risky(checks: list[dict[str, Any]]) -> tuple[bool, list[str]]:
+    return _ready(pr=RISKY_PR, risk="risky", checks=checks)
+
+
+def _bad(result: tuple[bool, list[str]], reason: str) -> None:
+    ok, why = result
+    assert not ok
+    assert any(reason in w for w in why), why
+
+
+def test_an_old_marker_comment_alone_no_longer_makes_anything_ready() -> None:
+    marker = {
+        "user": {"login": "someone", "type": "User"},
+        "author_association": "OWNER",
+        "body": f"<!-- operon-verifier: PASS {HEAD} -->",
+    }
+    _bad(_ready(checks=BASE_CHECKS, comments=[_codex(), marker]), "no 'Operon verifier' check run")
+
+
+def test_the_verifier_app_check_run_passes() -> None:
+    assert _ready(checks=[*BASE_CHECKS, _run(gate.VERIFIER_CHECK, head_sha=HEAD.upper())]) == (True, ["all gates passed"])
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        _run(gate.VERIFIER_CHECK, app={"slug": "github-actions"}),
+        _run(gate.VERIFIER_CHECK, app={"slug": "some-other-app"}),
+        _run(gate.VERIFIER_CHECK, app=None),
+        _run(gate.VERIFIER_CHECK, app={}),
+        _run(gate.VERIFIER_CHECK, app={"slug": gate.VERIFIER_APP_SLUG.upper()}),
+        _run(gate.VERIFIER_CHECK, app={"slug": gate.VERIFIER_APP_SLUG, "id": 1}),
+        _run(gate.VERIFIER_CHECK, app={"slug": gate.VERIFIER_APP_SLUG}),
+        _run(gate.VERIFIER_CHECK, app={"slug": gate.VERIFIER_APP_SLUG, "id": None}),
+        _run(gate.VERIFIER_CHECK, app={"slug": gate.VERIFIER_APP_SLUG, "id": str(gate.VERIFIER_APP_ID)}),
+        _run(gate.VERIFIER_CHECK, sha=OLD),
+        _run(gate.VERIFIER_CHECK, head_sha=None),
+        _run(gate.VERIFIER_CHECK, head_sha=""),
+        _run("Operon verifier (copy)"),
+    ],
+    ids=["actions", "other-app", "no-app", "empty-app", "slug-case", "wrong-id", "no-id", "null-id", "string-id", "old-head", "null-head", "empty-head", "other-name"],
+)
+def test_a_verifier_run_that_does_not_count_is_not_ready(run: dict[str, Any]) -> None:
+    _bad(_ready(checks=[*BASE_CHECKS, run]), "no 'Operon verifier' check run from the operon-verifier app")
+
+
+def test_a_verifier_run_without_a_head_sha_key_does_not_count() -> None:
+    run = _run(gate.VERIFIER_CHECK)
+    del run["head_sha"]
+    _bad(_ready(checks=[*BASE_CHECKS, run]), "no 'Operon verifier' check run")
+
+
+def test_no_verifier_run_at_all_is_not_ready() -> None:
+    _bad(_ready(checks=BASE_CHECKS), "no 'Operon verifier' check run")
+
+
+@pytest.mark.parametrize(
+    ("over", "reason"),
+    [
+        ({"conclusion": "failure"}, "check is failure"),
+        ({"conclusion": "cancelled"}, "check is cancelled"),
+        ({"conclusion": "neutral"}, "check is neutral"),
+        ({"conclusion": "skipped"}, "check is skipped"),
+        ({"conclusion": None}, "check is None"),
+        ({"status": "in_progress", "conclusion": None}, "still running"),
+        ({"status": "queued", "conclusion": None}, "still running"),
+    ],
+)
+def test_a_verifier_run_that_is_not_a_success_is_not_ready(over: dict[str, Any], reason: str) -> None:
+    _bad(_ready(checks=[*BASE_CHECKS, _run(gate.VERIFIER_CHECK, **over)]), reason)
+
+
+def test_a_success_from_another_app_does_not_hide_the_missing_verifier() -> None:
+    other = _run(gate.VERIFIER_CHECK, app={"slug": "github-actions"})
+    _bad(_ready(checks=[*BASE_CHECKS, other]), "from the operon-verifier app")
+
+
+def test_another_app_can_block_but_not_make_a_pr_ready() -> None:
+    fake = _run(gate.VERIFIER_CHECK, id=999, app={"slug": "evil"}, conclusion="failure")
+    ok, why = _ready(checks=[*GOOD_CHECKS, fake])
+    assert not ok and any("failure: Operon verifier" in w for w in why), why  # blocks, as any bad run does
+
+
+def test_the_newest_verifier_run_wins_a_later_failure_blocks() -> None:
+    old = _run(gate.VERIFIER_CHECK, id=1)
+    new = _run(gate.VERIFIER_CHECK, id=2, conclusion="failure")
+    _bad(_ready(checks=[*BASE_CHECKS, old, new]), "check is failure")
+    _bad(_ready(checks=[*BASE_CHECKS, new, old]), "check is failure")  # the order of the list does not matter
+
+
+def test_an_older_failure_still_blocks_even_when_a_newer_success_exists() -> None:
+    """Documented: the loop over all relevant runs fails the PR on any bad run, so with both runs listed the PR is blocked.
+    (GitHub's default listing returns only the newest run per name, so in practice a re-post replaces it.)
+    The newest-run rule is satisfied here; the generic loop is what blocks."""
+    old = _run(gate.VERIFIER_CHECK, id=1, conclusion="failure")
+    new = _run(gate.VERIFIER_CHECK, id=2)
+    ok, why = _ready(checks=[*BASE_CHECKS, old, new])
+    assert not ok
+    assert why == ["check failure: Operon verifier"], why
+
+
+def test_newest_run_is_picked_by_completed_at_when_ids_tie() -> None:
+    old = _run(gate.VERIFIER_CHECK, completed_at="2026-01-01T00:00:00Z", conclusion="failure")
+    new = _run(gate.VERIFIER_CHECK, completed_at="2026-01-02T00:00:00Z")
+    ok, why = _ready(checks=[*BASE_CHECKS, new, old])
+    assert why == ["check failure: Operon verifier"], why  # only the generic loop objects, not the newest-run rule
+
+
+def test_risky_needs_the_top_review_run_too() -> None:
+    _bad(_risky(GOOD_CHECKS), "no 'Operon top review' check run from the operon-verifier app")
+    assert _risky(TOP_CHECKS) == (True, ["all gates passed"])
+
+
+def test_low_risk_does_not_need_the_top_review_run() -> None:
+    assert _ready(checks=GOOD_CHECKS)[0]
+
+
+@pytest.mark.parametrize(
+    "top",
+    [
+        _run(gate.TOP_REVIEW_CHECK, sha=OLD),
+        _run(gate.TOP_REVIEW_CHECK, head_sha=None),
+        _run(gate.TOP_REVIEW_CHECK, app={"slug": "github-actions"}),
+        _run(gate.TOP_REVIEW_CHECK, app=None),
+    ],
+    ids=["old-head", "no-head", "actions", "no-app"],
+)
+def test_risky_with_a_top_review_that_does_not_count_is_not_ready(top: dict[str, Any]) -> None:
+    _bad(_risky([*GOOD_CHECKS, top]), "no 'Operon top review' check run")
+
+
+@pytest.mark.parametrize("over", [{"conclusion": "failure"}, {"status": "in_progress", "conclusion": None}])
+def test_risky_with_a_top_review_that_is_not_a_success_is_not_ready(over: dict[str, Any]) -> None:
+    assert not _risky([*GOOD_CHECKS, _run(gate.TOP_REVIEW_CHECK, **over)])[0]
+
+
+def test_a_verifier_run_does_not_stand_in_for_the_top_review() -> None:
+    _bad(_risky([*GOOD_CHECKS, _run(gate.VERIFIER_CHECK, id=5)]), "no 'Operon top review'")
+
+
+def test_a_top_review_run_does_not_stand_in_for_the_verifier() -> None:
+    _bad(_risky([*BASE_CHECKS, _run(gate.TOP_REVIEW_CHECK)]), "no 'Operon verifier'")
+
+
+def test_the_gate_no_longer_reads_markers() -> None:
+    assert not hasattr(gate, "VERIFIER_RE") and not hasattr(gate, "TOP_REVIEW_RE")
+    assert not hasattr(gate, "OWNER_ASSOCIATIONS")
 
 
 @pytest.mark.parametrize(
@@ -3424,9 +3616,11 @@ def _at(
     head: str, reviewed: str, carry: Any, comments: list[dict[str, Any]], notes: list[str]
 ) -> tuple[bool, list[str]]:
     pr = _pr(head={"sha": head, "repo": {"full_name": "o/r"}})
+    checks = [c for c in GOOD_CHECKS if c.get("name") != gate.VERIFIER_CHECK]
+    checks.append(_run(gate.VERIFIER_CHECK, sha=head))
     return gate.merge_ready(
         pr,
-        GOOD_CHECKS,
+        checks,
         comments,
         risk="low-risk",
         status=GOOD_STATUS,
@@ -3622,11 +3816,13 @@ def test_cli_reports_a_carried_review(tmp_path: Path, monkeypatch: pytest.Monkey
         return str(f)
 
     pr = _pr(head={"sha": head, "repo": {"full_name": "o/r"}})
+    checks = [c for c in GOOD_CHECKS if c.get("name") != gate.VERIFIER_CHECK]
+    checks.append(_run(gate.VERIFIER_CHECK, sha=head))
     argv = [
         "merge-ready",
         "--pr", w("pr.json", pr),
         "--files", w("files.json", [{"filename": "docs/a.md"}]),
-        "--checks", w("checks.json", GOOD_CHECKS),
+        "--checks", w("checks.json", checks),
         "--comments", w("comments.json", [_codex(sha=reviewed)]),
         "--status", w("status.json", GOOD_STATUS),
         "--proof", w("proof.json", _proof_at(reviewed)),

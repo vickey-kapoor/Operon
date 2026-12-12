@@ -806,6 +806,29 @@ def _enter_after_type(action: dict[str, Any], found: list[LoggedAction]) -> None
     found.append(LoggedAction("press_key", key="enter"))
 
 
+def _indexed_child(executed: dict[str, Any], action: dict[str, Any]) -> dict[str, Any] | None:
+    """The batch child ``batch_failed_index`` points at."""
+    index = executed.get("batch_failed_index")
+    children = action.get("actions")
+    if not isinstance(index, int) or isinstance(index, bool) or not isinstance(children, list):
+        return None
+    if not 0 <= index < len(children):
+        return None
+    child = children[index]
+    return child if isinstance(child, dict) else None
+
+
+def _batch_type_asked(executed: dict[str, Any]) -> bool:
+    """A browser batch whose type focus click opened a dialog. The text and Enter were not sent."""
+    if executed.get("success") is not True:
+        return False
+    detail = executed.get("detail")
+    if not isinstance(detail, str):
+        return False
+    lowered = detail.lower()
+    return "stopped after type" in lowered and "the page asked a question" in lowered
+
+
 def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
     if not isinstance(executed, dict):
         return
@@ -832,11 +855,21 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
         found.extend(_structure_from(action, output_list))
         found.extend(_write_actions(action, output_list))
         return
+    stopping = _indexed_child(executed, action)
+    asked = _batch_type_asked(executed) and stopping is not None and stopping.get("action_type") == "type"
     for child in children:
+        if asked and isinstance(child, dict) and child is stopping:
+            _focus_click(child, found)
+            continue
         _collect_action(child, found)
         if isinstance(child, dict):
             _focus_click(child, found)
             _enter_after_type(child, found)
+    # A failed batch drops the stopping child. OSWorld still names how much of that type was sent.
+    if executed.get("success") is not True and stopping is not None and stopping.get("action_type") == "type":
+        prefix = _confirmed_type_text(stopping, executed.get("detail"))
+        if prefix is not None:
+            found.append(LoggedAction("type", text=prefix))
     attach = list(children)
     failed_tool = _failed_tool_child(executed, action)
     if failed_tool is not None:

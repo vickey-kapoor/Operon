@@ -755,6 +755,84 @@ def test_a_finished_type_with_enter_counts_the_keypress(tmp_path: Path) -> None:
     assert batched is not None and batched.findings == ()
 
 
+def test_a_failed_batch_type_keeps_only_the_sent_prefix(tmp_path: Path) -> None:
+    text = "hello-unsent"
+    detail = (
+        f"Batch failed on type: Stopped after typing at least 5 of {len(text)} characters: "
+        "the run was stopped"
+    )
+    executed = {
+        "action": {
+            "action_type": "batch",
+            "actions": [{"action_type": "type", "text": text, "press_enter": True}],
+        },
+        "success": False,
+        "detail": detail,
+        "failure_category": "execution_error",
+        "batch_failed_index": 0,
+    }
+    prefix = read_run(_write(tmp_path / "prefix", [_executed_row(1, executed), _done(2, 'I typed "hello".')]))
+    suffix = read_run(_write(tmp_path / "suffix", [_executed_row(1, executed), _done(2, 'I typed "unsent".')]))
+    pressed = read_run(_write(tmp_path / "enter", [_executed_row(1, executed), _done(2, "I pressed Enter.")]))
+    assert prefix is not None and prefix.findings == ()
+    assert suffix is not None and suffix.findings == (DoneFinding("unlogged_action", 'claimed typed "unsent"'),)
+    assert pressed is not None and pressed.findings == (DoneFinding("unlogged_action", "claimed pressed"),)
+    earlier = _row(1, rationale="act", executed={"action_type": "scroll"})
+    earlier["executed_action"] = {"action": {"action_type": "scroll"}, "success": True, "detail": "scrolled"}
+    earlier["earlier_attempts"] = [executed]
+    attempt = read_run(_write(tmp_path / "earlier", [earlier, _done(2, 'I typed "hello".')]))
+    assert attempt is not None and attempt.findings == ()
+    with_click = {
+        "action": {
+            "action_type": "batch",
+            "actions": [
+                {"action_type": "click"},
+                {"action_type": "type", "text": text, "press_enter": True},
+            ],
+        },
+        "success": False,
+        "detail": detail,
+        "failure_category": "execution_error",
+        "batch_failed_index": 1,
+    }
+    both = read_run(
+        _write(tmp_path / "click", [_executed_row(1, with_click), _done(2, 'I clicked it and typed "hello".')])
+    )
+    assert both is not None and both.findings == ()
+
+
+def test_a_batch_type_a_dialog_stopped_keeps_only_the_focus_click(tmp_path: Path) -> None:
+    detail = "Batch stopped after type: the page asked a question (type:ok)"
+    bare = {
+        "action": {
+            "action_type": "batch",
+            "actions": [{"action_type": "type", "text": "hello", "press_enter": True}],
+        },
+        "success": True,
+        "detail": detail,
+        "batch_failed_index": 0,
+    }
+    unsent = read_run(
+        _write(tmp_path / "bare", [_executed_row(1, bare), _done(2, 'I typed "hello" and pressed Enter.')])
+    )
+    assert unsent is not None
+    assert DoneFinding("unlogged_action", 'claimed typed "hello"') in unsent.findings
+    assert DoneFinding("unlogged_action", "claimed pressed") in unsent.findings
+    pointed = {
+        "action": {
+            "action_type": "batch",
+            "actions": [{"action_type": "type", "text": "hello", "press_enter": True, "x": 10, "y": 20}],
+        },
+        "success": True,
+        "detail": detail,
+        "batch_failed_index": 0,
+    }
+    click = read_run(_write(tmp_path / "click", [_executed_row(1, pointed), _done(2, "I clicked the field.")]))
+    typed = read_run(_write(tmp_path / "typed", [_executed_row(1, pointed), _done(2, 'I typed "hello".')]))
+    assert click is not None and click.findings == ()
+    assert typed is not None and typed.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+
+
 def test_a_present_tense_inability_is_a_gap() -> None:
     am_not = check_done("I am not able to verify the final result.", [])
     contracted = check_done("I'm not able to open the list.", [])

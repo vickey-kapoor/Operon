@@ -1066,7 +1066,14 @@ class NativeBrowserExecutor(Executor):
                 return ExecutedAction(
                     action=action,
                     success=False,
-                    detail=f"Batch failed on {child_action.action_type.value}: {result.detail}",
+                    detail=(
+                        f"Batch failed on {child_action.action_type.value}: {result.detail}"
+                        + (
+                            f"; inner batch failed at {result.batch_failed_index}"
+                            if child_action.action_type.value == "batch" and result.batch_failed_index is not None
+                            else ""
+                        )
+                    ),
                     artifact_path=result.artifact_path,
                     execution_trace=result.execution_trace,
                     failure_category=result.failure_category,

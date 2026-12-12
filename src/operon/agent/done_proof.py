@@ -116,6 +116,8 @@ _STRUCTURE_OK = re.compile(r"(?m)^(\S+)\s+(click|type|select):\s+ok\b", re.IGNOR
 _TYPED_PREFIX = re.compile(r"after typing at least (\d+) of \d+ characters", re.IGNORECASE)
 # A dialog stopped a nested batch at this child. Later siblings in that batch did not run.
 _INNER_BATCH_STOP = re.compile(r"inner batch stopped at (\d+)", re.IGNORECASE)
+# A nested batch failed at this child. That child did not finish; earlier siblings did.
+_INNER_BATCH_FAIL = re.compile(r"inner batch failed at (\d+)", re.IGNORECASE)
 # Past-tense claim verb, then the logged-action family that satisfies it.
 _CLAIM_VERBS: tuple[tuple[str, str], ...] = (
     ("double-clicked", "click"),
@@ -736,6 +738,7 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
     ``OSWorld VM unreachable:`` is a connect error or a 4xx: the first command never ran.
     ``unreachable after typing`` and ``gave no good answer`` may already have sent input.
     ``is blocked for safety`` is alt+F4 refused before any key goes down.
+    ``outside all monitor bounds`` is a click the desktop refused before the pointer moved.
     """
     if executed.get("success") is True:
         return False
@@ -746,6 +749,8 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
     lowered = text.lower()
     # Desktop's catch-all is "Type failed:" and can fire after the keys were sent
     # (a settle or screenshot error). The secret check, before any input, is lowercase.
+    if "outside all monitor bounds" in lowered:
+        return True
     if "nothing was" in lowered or lowered.startswith((
         "visual servo:",
         "navigate blocked:",
@@ -935,6 +940,16 @@ def _indexed_child(executed: dict[str, Any], action: dict[str, Any]) -> dict[str
     return child if isinstance(child, dict) else None
 
 
+def _inner_batch_fail(executed: dict[str, Any], child: dict[str, Any]) -> int | None:
+    """Where a nested batch failed. That child did not finish."""
+    if executed.get("success") is True or child.get("action_type") != "batch":
+        return None
+    detail = executed.get("detail")
+    if not isinstance(detail, str):
+        return None
+    return _last_marked_index(_INNER_BATCH_FAIL, detail)
+
+
 def _inner_batch_stop(executed: dict[str, Any], child: dict[str, Any]) -> int | None:
     """Where a dialog stopped a nested batch, if this child is that batch."""
     if executed.get("success") is not True or child.get("action_type") != "batch":
@@ -942,10 +957,15 @@ def _inner_batch_stop(executed: dict[str, Any], child: dict[str, Any]) -> int | 
     detail = executed.get("detail")
     if not isinstance(detail, str):
         return None
-    match = _INNER_BATCH_STOP.search(detail)
-    if match is None:
+    return _last_marked_index(_INNER_BATCH_STOP, detail)
+
+
+def _last_marked_index(pattern: re.Pattern[str], detail: str) -> int | None:
+    """The index this executor appended. A nested detail can carry an earlier one."""
+    found = list(pattern.finditer(detail))
+    if not found:
         return None
-    return int(match.group(1))
+    return int(found[-1].group(1))
 
 
 def _collect_ran_child(child: Any, found: list[LoggedAction]) -> None:
@@ -1038,7 +1058,18 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
         and isinstance(stopping, dict)
         and stopping.get("action_type") == "batch"
     ):
-        # The inner batch stopped part way. Its tool outputs are the calls that finished.
+        # The inner batch failed part way. Children before the failure did run.
+        nested = stopping.get("actions")
+        inner_at = _inner_batch_fail(executed, stopping)
+        if inner_at is not None and isinstance(nested, list):
+            for item in nested[:inner_at]:
+                _collect_ran_child(item, found)
+            if 0 <= inner_at < len(nested):
+                failed = nested[inner_at]
+                if isinstance(failed, dict) and failed.get("action_type") == "type":
+                    prefix = _confirmed_type_text(failed, executed.get("detail"))
+                    if prefix is not None:
+                        found.append(LoggedAction("type", text=prefix, replaces_clipboard=True))
         attach.append(stopping)
     _attach_structure(attach, output_list, found)
 

@@ -1264,6 +1264,54 @@ def test_a_refused_click_or_type_does_not_prove_the_claim(tmp_path: Path) -> Non
     assert landed is not None and landed.findings == ()
 
 
+def test_a_click_outside_the_monitors_is_not_a_click(tmp_path: Path) -> None:
+    refused = {
+        "action": {"action_type": "click", "x": 10, "y": 20},
+        "success": False,
+        "detail": "click skipped: coord (10, 20) is outside all monitor bounds",
+        "failure_category": "execution_error",
+    }
+    proof = read_run(_write(tmp_path / "bounds", [_executed_row(1, refused), _done(2, "I clicked the button.")]))
+    assert proof is not None and proof.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
+    after = {
+        "action": {"action_type": "click", "x": 10, "y": 20},
+        "success": False,
+        "detail": "Click failed: the pointer moved after the click",
+        "failure_category": "execution_error",
+    }
+    sent = read_run(_write(tmp_path / "after", [_executed_row(1, after), _done(2, "I clicked the button.")]))
+    assert sent is not None and sent.findings == ()
+
+
+def test_a_type_before_a_blocked_hotkey_in_a_nested_batch_counts(tmp_path: Path) -> None:
+    executed = {
+        "action": {
+            "action_type": "batch",
+            "actions": [
+                {
+                    "action_type": "batch",
+                    "actions": [
+                        {"action_type": "type", "text": "hello"},
+                        {"action_type": "hotkey", "key": "alt+f4"},
+                    ],
+                }
+            ],
+        },
+        "success": False,
+        "detail": (
+            "Batch failed on batch: Batch failed on hotkey: "
+            "alt+f4 is blocked for safety — use the stop action instead of closing windows"
+            "; inner batch failed at 1"
+        ),
+        "failure_category": "execution_error",
+        "batch_failed_index": 0,
+    }
+    typed = read_run(_write(tmp_path / "typed", [_executed_row(1, executed), _done(2, 'I typed "hello".')]))
+    pressed = read_run(_write(tmp_path / "pressed", [_executed_row(1, executed), _done(2, "I pressed Alt+F4.")]))
+    assert typed is not None and typed.findings == ()
+    assert pressed is not None and pressed.findings == (DoneFinding("unlogged_action", "claimed pressed"),)
+
+
 def test_a_visual_servo_refusal_is_not_a_click(tmp_path: Path) -> None:
     refused = {
         "action": {"action_type": "click", "x": 10, "y": 20},

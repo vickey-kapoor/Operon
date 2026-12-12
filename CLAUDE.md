@@ -10,6 +10,11 @@ for the long-form design. Standing rules and infrastructure notes for any Claude
 
 @docs/CLAUDE-CODE-REFERENCE.md
 
+Coding now happens locally in Claude Code on Vickey's Windows PC (2026-12-11). The local playbook, imported here, holds the
+PC limits, the story-to-merge steps, gate gotchas, Jira and Dependabot rules; first-time setup is `docs/local-setup.md`.
+
+@docs/local-playbook.md
+
 ## Environment
 
 Always use the repo virtualenv — never bare `python`/`pip`:
@@ -283,6 +288,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - An API filename containing a newline was pasted into a diff header, so the name could inject another path and hide a retouch (Codex on #473) -> git-quote the filename before building the header, and refuse the carry if that header does not round-trip (KAN-338) [guarded: `tests/ci/test_pr_gate.py::test_a_filename_with_a_newline_cannot_inject_another_path`].
 - A merge that swapped two identical functions moved the reviewed True to False onto the other function, and the diff only renamed the defs, so the retouch check missed it (Codex on #473) -> keep the line immediately above each edit and the function name on the hunk header, and still drop the numeric hunk ranges and the other context lines (KAN-338) [guarded: `tests/ci/test_pr_gate.py::test_a_merge_that_moves_the_edit_under_another_function_does_not_carry`].
 - Python's URL parser reads `https://evil.com\@good.com/` as good.com while Chrome opens evil.com -> the allowlist, the password filler and http_get share one WHATWG host parser, and a site that cannot be read clearly is refused (KAN-209).
+- A new agent file named `top-reviewer` made the gate read it as unsafe (agent names must be plain words, `\w+`, no hyphen), so the PR would have waited for Vickey -> name agents with letters, digits and underscores only, and run `scripts/pr_gate.py classify` with `--repo` and `--ref` before pushing a `.claude/` change (docs/local-playbook.md).
 - A crashed desktop step left the run running with no saved cause, while the browser step marked it failed -> the desktop step route marks that crash failed and records why, including a validation error mid-step (KAN-189) [guarded: `tests/api/test_desktop_routes.py::test_a_crashing_desktop_step_marks_the_run_failed_and_saves_why`].
 - The OSWorld structure backend listed the controls of a window behind the active one at the same pixels, and the active window was not part of the fingerprint, so a click could land in the covering window (Codex, KAN-273, #464) -> a control of an inactive frame or dialog whose centre lies inside the active window is left out, and the active window is part of the fingerprint [guarded: `tests/environments/test_osworld_structure.py::test_a_control_covered_by_the_active_window_is_not_listed`]
 - An OSWorld `act_on_controls` type on a button clicked it first, so it pressed the button without the click's risk checks (Codex, KAN-273, #464) -> the OSWorld backend refuses type on anything but a text field, as the browser backend does [guarded: `tests/environments/test_osworld_structure.py::test_type_on_a_control_that_is_not_a_text_field_sends_nothing`]

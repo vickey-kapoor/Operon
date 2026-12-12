@@ -1,0 +1,109 @@
+# Local playbook: coding Operon with Claude Code on the Windows PC
+
+Document control: created 2026-12-11 · approver: Vickey · status: draft for her merge · version 1.
+
+Since 2026-12-11 all coding happens in Claude Code on Vickey's PC (VS Code). The Claude project in the cloud keeps only
+planning, specs, Jira and Confluence upkeep, health checks and summaries. `CLAUDE.md` imports this file, so it loads
+every session. It adds what used to live only in the cloud project's memory and instructions. Rules in `CLAUDE.md`,
+`docs/CLAUDE-CODE-REFERENCE.md` and the pipeline skill win if they differ. First-time setup: `docs/local-setup.md`.
+
+## What does not apply on the PC
+- Cloud-only things: the PR attribution lines ("Requested by", "Generated with Claude Code" session links), assigning
+  a PR to Vickey, `/mnt/project-files/`, project memory, thread checklists and thread messages, the run-time log, the
+  story pickup and its scheduled tasks. Do not recreate them locally.
+- Do not touch the cloud's repo copy, and do not start paid runs, ever, without her explicit OK for that run and cost.
+- The PC is the one place that edits her checkout, so run `git status` first and never overwrite her uncommitted work.
+  Never delete her old local branches or stashes.
+
+## The PC has 8 GB RAM: how to stay light
+- Work in worktrees only when a coder subagent needs one; close other heavy programs before a test run.
+- Run lint (`ruff`), `mypy` and the tests for the touched area locally. For the full offline suite run it alone with
+  nothing else open; if it runs out of memory, run it one folder at a time (`tests/agent`, `tests/api`, ...), which covers the
+  same tests. Or let GitHub do it for free: `gh workflow run ci.yml --ref <branch>` runs every free job (Linux and
+  Windows tests, lint, types, browser and desktop e2e) on the pushed branch.
+- Never run Docker (the desktop container test), Windows Sandbox tests, the browser e2e suite, `live_server` tests or
+  any benchmark locally. CI runs them for $0. The first push is fine before a PR exists: "never open a PR with failing
+  tests" means open the PR only after the dispatch run above is green.
+- Any run that uses a real `GEMINI_API_KEY` is a paid run. Keep `GEMINI_API_KEY=fake-test-key` in every test command.
+- Smart App Control can block `pip.exe` and `operon.exe`: use `.venv\Scripts\python.exe -m pip` and `-m operon.cli`.
+
+## From story to merged PR (what each step needs)
+1. **Story.** Work only on an approved Jira story (see "Jira" below). Check main is green first: the newest `ci.yml`
+   and `security.yml` runs on main's head (`gh run list --workflow ci.yml --branch main --limit 3`). If main is red, fix
+   main first (see "Broken main"). Check the bug is still real on main; if it is already fixed, comment on the story, mark it
+   Done with label `cancelled`, and stop.
+2. **Plan, scan, code.** Follow `.claude/skills/pipeline/SKILL.md`: Claude plans, `scanner` subagents (Haiku) look,
+   `coder` subagents (Sonnet) write code in worktrees, and a one-file bug fix may use the light pipeline. Codex
+   reviews; it does not code. The coder worktree has no `.venv`: use the main checkout's
+   `.venv\Scripts\python.exe` by absolute path with `PYTHONPATH=src`.
+3. **Integrate.** Run lint, types and the tests. Run the red-test check (`.venv\Scripts\python scripts/red_test_check.py --base origin/main`):
+   every changed test must fail on main's code. Put the lesson in `CLAUDE.md` "Lessons" (or a guard in `tests/test_invariants.py`) if the fix is for a mistake found in review or by a failed run. Put a gitleaks-looking test string such as `key="..."` in a variable before the first push, because the scan reads every commit.
+4. **Real $0 check.** Push the branch and dispatch the free CI on it: `gh workflow run ci.yml --ref <branch>`, then
+   `gh run list --workflow ci.yml --branch <branch>`. A green run (or job, e.g. "Browser end to end" or
+   "Desktop (Linux container)") of the head commit is the link for the "Real check:" line. Any new commit needs a new run.
+5. **Open the PR as a draft**, then mark it ready once tests and checks pass (the gate skips drafts and Codex reviews
+   only a ready PR). Fill `.github/pull_request_template.md`. The "Real check:" line goes at the top level, before
+   any code block, and links a run of the head commit. Add a "Who did what" line (for example
+   `Who did what: Plan: Claude (Opus) · Scan: Haiku x2 · Code: Sonnet x1`), with results and never "pending" or "in
+   progress". Keep it current after every stage. Commit subjects: `Fix:`, `Feat:`, `Docs:`, `CI:`, `Chore:`,
+   `Refactor:`, `Test:`, one line, with the Jira key when there is one.
+6. **Codex.** `codex-review-trigger.yml` asks for a review when the PR is ready. Request another with a comment
+   `@codex review` after each new head. Reply on every finding (fixed and how, or not fixed and why), optional and
+   cosmetic ones too. At most 3 rounds, then ask Vickey. The Codex review after a Fable fix commit does not count.
+7. **Needs-vickey PRs only** (workflows except the four non-paid ones, paid-run machinery, merge check, `infra/`,
+   model and cost settings, Claude config): run the `verifier` subagent, then the `reviewer` subagent (Fable 5.2)
+   once on the final commit. Post the verdict verbatim in its own comment with
+   `<!-- operon-top-review: PASS <full head sha> -->`. Fix every note, then re-verify, ask Codex again and run one more review
+   on the new head; if problems remain, ask Vickey. Then wait for her word "merge" on that PR.
+8. **Merge.** The gate merges `low-risk` and `risky` PRs by itself. Do not enable GitHub auto-merge and do not merge by
+   hand, except as `CLAUDE.md` "Merging" allows. When everything is green and answered, start the gate yourself because its
+   schedule fires late: `gh workflow run pr-gate.yml --ref main`. It is the gate, not a paid run.
+9. **After the merge.** Move the Jira story to Done with a "(from Claude)" summary comment. Tell Vickey only if she
+   must act.
+
+## Gate gotchas (learned the hard way)
+- Any new head commit, including "Update branch", resets CI, the Codex review, the verifier and the top-review marker for the new sha. Merge main in
+  before the final reviews.
+- A branch behind main is not ready: the sweep updates it and leaves a note. Branch rules need an up-to-date branch.
+- Right before telling Vickey a needs-vickey PR is ready, re-check `gh api repos/vickey-kapoor/Operon/pulls/<n> --jq .mergeable_state`. Conflicts in the CLAUDE.md Lessons list are common: keep both lines.
+- A check can stay "in progress" with a success result (gitleaks did); re-run that free workflow.
+- A `Real check:` link must be a successful run or job of the head sha. A commit link, an older run or a comment
+  with no run link does not count.
+- While an open issue labelled `auto-work-paused` exists (`gh issue list --label auto-work-paused --state open`), the gate
+  merges nothing and no agent merges by hand. Vickey writing "pause" starts it, "resume" ends it.
+
+## Broken main
+Fix the real cause in a normal PR. Never skip, disable, xfail, delete or weaken a test or check; no `continue-on-error`,
+no longer time limit, no looser threshold, no new ignore or baseline entry (bandit baseline, mypy list, gitleaks
+allowlist, ruff ignores, `# noqa`, `# type: ignore`, audit ignores, lower coverage floor). First start a fresh free run of
+the failing workflow on main to check it is still red; never re-run the old run. One fix try per break. Give up when the
+cause is outside the code or needs a paid run, and file a Jira story titled "Main broken: <check>". Add a Lessons line.
+Open a `main-broken` issue only if one is not open already.
+
+## Dependabot
+Handled without asking Vickey. Minor or patch bumps with green CI and no breaking notes that touch Operon go through the
+normal pipeline (light is fine); a major bump or a breaking note is held and she is told in one line. Split bumps that must move together
+(CodeQL `init` and `analyze`) become one PR of ours. Action bumps are one grouped PR a month and wait for her "merge".
+
+## Jira rules for code work (project KAN, plain words)
+- Only approved stories: label `tech-debt` (small free bug fixes), label `spec-approved` (its spec page has her own
+  "Approved"), or her own plain "Approved" comment on older stories. Never approve by chat, never type "Approved" for her.
+  Any other comment from her on a story stops it. Skip `decision`, `paid-run` and blocked stories. Bugs come before new work.
+- Every comment starts with "(from Claude)". The Atlassian connector posts as her account, so a comment that does not start
+  that way would read as her approval. Waiting on her is In Review, started is In Progress.
+- Story text: a few short plain paragraphs, no headings: "We ..." with what happens today, how the fix works, why not the
+  obvious alternative, and "Small and free to build" or the cost. Plain title, no `Fix:` prefix, every story under an epic.
+- A new bug found while coding becomes a `tech-debt` story without asking (only if small, free, no model call and not a
+  gated file; else label `inbox`). A feature idea is not a story: tell Vickey in the summary.
+- Cancelled work: comment, move to Done, add label `cancelled`. No "deferred" stories.
+- The Atlassian connector cannot move new stories onto the board. Say so; the cloud project does that.
+
+## Hybrid agent work (KAN-268, spec Confluence 10485809)
+Build order: KAN-269 rules, 270 core tools, then 271 browser, 272 Linux, 273 OSWorld VM, 274 channel counts, 275 Windows.
+271 to 275 depend on 270's tool interface. KAN-276 is a paid OSWorld check: only with her own OK. Structure stays behind
+the env flag that defaults to off (first invariant in `CLAUDE.md`). Wrap-up mode (2026-12-09) is lifted for hybrid work only.
+
+## Writing
+Plain, short, everyday words. Say what happened, what it means, what she must do. Upside first, caveats last. Name things
+fully ("the Operon CLI"). Commands she must run: one per message, each part explained, with cost and expected output.
+When she critiques a draft, propose wording first and edit only after she agrees. Detail goes on the PR, not in chat.

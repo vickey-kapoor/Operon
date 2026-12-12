@@ -139,6 +139,7 @@ def _case_stale_proof() -> bool:
     ("ticket", "files", "expected"),
     [
         ("KAN-279", [gate.ChangedFile("infra/gcp/main.tf")], "needs-vickey"),
+        ("KAN-260", [gate.ChangedFile("docs/verifier-app.md")], "needs-vickey"),
         ("KAN-319", [gate.ChangedFile("evals/harness.py")], "risky"),
         ("KAN-319", [gate.ChangedFile(".github/workflows/ci.yml")], "risky"),
         ("KAN-227", [gate.ChangedFile(".github/workflows/benchmark.yml")], "needs-vickey"),

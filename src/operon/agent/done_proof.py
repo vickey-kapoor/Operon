@@ -105,7 +105,7 @@ _CLICK_FAMILY = frozenset(
     {"click", "double_click", "triple_click", "right_click", "press_key", "hotkey", "select"}
 )
 # A structure ``act_on_controls`` line for one control that did run (KAN-270).
-_STRUCTURE_OK = re.compile(r"(?m)^\S+\s+(click|type|select):\s+ok\b", re.IGNORECASE)
+_STRUCTURE_OK = re.compile(r"(?m)^(\S+)\s+(click|type|select):\s+ok\b", re.IGNORECASE)
 # Past-tense claim verb, then the logged-action family that satisfies it.
 _CLAIM_VERBS: tuple[tuple[str, str], ...] = (
     ("double-clicked", "click"),
@@ -353,16 +353,29 @@ def _words_between(text: str, start: int, end: int) -> list[str]:
     return _WORD.findall(text[start:end])
 
 
+def _without_quotes(text: str) -> str:
+    """The clause with quoted spans blanked, so typed words are not an admission."""
+    spans = _quoted_spans(text)
+    if not spans:
+        return text
+    chars = list(text)
+    for start, end in spans:
+        for index in range(start, min(end, len(chars))):
+            chars[index] = " "
+    return "".join(chars)
+
+
 def _admits_gap(clause: str) -> bool:
-    if _LEFT_UNCHECKED.search(clause):
+    visible = _without_quotes(clause)
+    if _LEFT_UNCHECKED.search(visible):
         return True
-    negations = _scan(clause, _NEGATIONS)
-    verbs = _scan(clause, _GAP_VERBS)
+    negations = _scan(visible, _NEGATIONS)
+    verbs = _scan(visible, _GAP_VERBS)
     for _neg_start, neg_end, _neg in negations:
         for verb_start, _verb_end, _verb in verbs:
             if verb_start < neg_end:
                 continue
-            between = _words_between(clause, neg_end, verb_start)
+            between = _words_between(visible, neg_end, verb_start)
             if len(between) > _MAX_WORDS_BETWEEN:
                 continue
             if any(word.lower() in _GAP_BLOCKERS for word in between):
@@ -565,11 +578,22 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
     return "nothing was" in text or text.startswith("type failed:")
 
 
-def _structure_actions(executed: dict[str, Any]) -> list[LoggedAction]:
-    """Controls an ``act_on_controls`` call actually acted on, as click, type, or select."""
-    outputs = executed.get("tool_outputs")
-    if not isinstance(outputs, list):
+def _planned_controls(action: dict[str, Any]) -> list[dict[str, Any]]:
+    args = action.get("tool_args")
+    if not isinstance(args, dict):
         return []
+    items = args.get("actions")
+    if not isinstance(items, list):
+        return []
+    return [item for item in items if isinstance(item, dict)]
+
+
+def _structure_from(action: dict[str, Any], outputs: Sequence[Any]) -> list[LoggedAction]:
+    """Controls this ``act_on_controls`` call acted on, keeping a type's value."""
+    if action.get("action_type") != "tool" or action.get("tool") != "act_on_controls":
+        return []
+    planned = _planned_controls(action)
+    cursor = 0
     found: list[LoggedAction] = []
     for output in outputs:
         if not isinstance(output, dict) or output.get("tool") != "act_on_controls":
@@ -578,29 +602,57 @@ def _structure_actions(executed: dict[str, Any]) -> list[LoggedAction]:
         if not isinstance(text, str):
             continue
         for match in _STRUCTURE_OK.finditer(text):
-            op = match.group(1).lower()
+            cid, op = match.group(1), match.group(2).lower()
+            value: str | None = None
+            while cursor < len(planned):
+                item = planned[cursor]
+                cursor += 1
+                item_id = str(item.get("id", "")).strip()
+                item_op = str(item.get("op", "")).strip().lower()
+                if item_id == cid and item_op == op:
+                    raw = item.get("value")
+                    value = raw if isinstance(raw, str) else None
+                    break
             if op == "type":
-                found.append(LoggedAction("type"))
+                found.append(LoggedAction("type", text=value))
             elif op == "select":
-                found.append(LoggedAction("select"))
+                found.append(LoggedAction("select", text=value))
             else:
                 found.append(LoggedAction("click"))
     return found
+
+
+def _attach_structure(children: Sequence[Any], outputs: Sequence[Any], found: list[LoggedAction]) -> None:
+    """Pair each tool child that ran with the tool output it produced."""
+    index = 0
+    for child in children:
+        if not isinstance(child, dict) or child.get("action_type") != "tool":
+            continue
+        while index < len(outputs):
+            output = outputs[index]
+            index += 1
+            if isinstance(output, dict) and output.get("tool") == child.get("tool"):
+                found.extend(_structure_from(child, [output]))
+                break
 
 
 def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
     if not isinstance(executed, dict):
         return
     action = executed.get("action")
-    if isinstance(action, dict):
-        children = _ran_children(executed, action)
-        if children is None:
-            if not _refused_before_running(executed):
-                _collect_action(action, found)
-        else:
-            for child in children:
-                _collect_action(child, found)
-    found.extend(_structure_actions(executed))
+    outputs = executed.get("tool_outputs")
+    output_list = outputs if isinstance(outputs, list) else []
+    if not isinstance(action, dict):
+        return
+    children = _ran_children(executed, action)
+    if children is None:
+        if not _refused_before_running(executed):
+            _collect_action(action, found)
+            found.extend(_structure_from(action, output_list))
+        return
+    for child in children:
+        _collect_action(child, found)
+    _attach_structure(children, output_list, found)
 
 
 def _actions_in_row(row: dict[str, Any]) -> list[LoggedAction]:

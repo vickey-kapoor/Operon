@@ -567,6 +567,48 @@ def test_a_stop_action_itself_is_not_a_logged_action(tmp_path: Path) -> None:
     assert proof.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
 
 
+def test_a_gap_inside_typed_quotes_is_not_an_admission() -> None:
+    typed = [LoggedAction("type", text="I did not check the list")]
+    assert check_done('I typed "I did not check the list".', typed) == ()
+    unchecked = [LoggedAction("type", text="left unchecked")]
+    assert check_done('I typed "left unchecked".', unchecked) == ()
+    still = check_done("I did not check the list.", typed)
+    assert still and still[0].kind == "admitted_gap"
+
+
+def test_a_structure_type_keeps_the_value_that_was_sent(tmp_path: Path) -> None:
+    executed = {
+        "action": {
+            "action_type": "tool",
+            "tool": "act_on_controls",
+            "tool_args": {"actions": [{"id": "a1", "op": "type", "value": "hello"}]},
+        },
+        "success": True,
+        "detail": "acted",
+        "tool_outputs": [{"tool": "act_on_controls", "ok": True, "output": "a1 type: ok"}],
+    }
+    proof = read_run(_write(tmp_path / "typed", [_executed_row(1, executed), _done(2, 'I typed "hello".')]))
+    assert proof is not None and proof.findings == ()
+    batch = {
+        "action": {
+            "action_type": "batch",
+            "actions": [
+                {"action_type": "click"},
+                {
+                    "action_type": "tool",
+                    "tool": "act_on_controls",
+                    "tool_args": {"actions": [{"id": "a2", "op": "type", "value": "hello"}]},
+                },
+            ],
+        },
+        "success": True,
+        "detail": "ran",
+        "tool_outputs": [{"tool": "act_on_controls", "ok": True, "output": "a2 type: ok"}],
+    }
+    nested = read_run(_write(tmp_path / "batch", [_executed_row(1, batch), _done(2, 'I typed "hello".')]))
+    assert nested is not None and nested.findings == ()
+
+
 def test_a_verb_inside_typed_quotes_is_not_its_own_claim() -> None:
     typed = check_done('I typed "clicked".', [LoggedAction("type", text="clicked")])
     assert typed == ()

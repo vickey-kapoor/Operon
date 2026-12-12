@@ -567,6 +567,70 @@ def test_a_stop_action_itself_is_not_a_logged_action(tmp_path: Path) -> None:
     assert proof.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
 
 
+def test_a_later_give_up_drops_the_earlier_done(tmp_path: Path) -> None:
+    click = {"action_type": "click"}
+    rows = [
+        _row(1, rationale="act", executed=click),
+        _done(2, "I clicked the button."),
+        _done(3, f"{GAVE_UP_PREFIX}stuck"),
+    ]
+    assert read_run(_write(tmp_path / "gave-up", rows)) is None
+
+
+def test_a_comma_list_keeps_the_subject_for_later_claims() -> None:
+    findings = check_done(
+        "I clicked the button, typed the title, and saved the file.",
+        [LoggedAction("click")],
+    )
+    assert findings == (
+        DoneFinding("unlogged_action", "claimed typed"),
+        DoneFinding("unlogged_action", "claimed saved"),
+    )
+
+
+def test_a_successful_write_file_is_a_typed_claim(tmp_path: Path) -> None:
+    executed = {
+        "action": {
+            "action_type": "tool",
+            "tool": "write_file",
+            "tool_args": {"path": "note.txt", "content": "hello"},
+        },
+        "success": True,
+        "detail": "write_file: ran",
+        "tool_outputs": [{"tool": "write_file", "ok": True, "output": "Wrote 5 bytes to note.txt"}],
+    }
+    proof = read_run(_write(tmp_path / "wrote", [_executed_row(1, executed), _done(2, 'I wrote "hello" to the file.')]))
+    assert proof is not None and proof.findings == ()
+
+
+def test_a_failed_structure_batch_keeps_the_controls_that_ran(tmp_path: Path) -> None:
+    executed = {
+        "action": {
+            "action_type": "batch",
+            "actions": [
+                {
+                    "action_type": "tool",
+                    "tool": "act_on_controls",
+                    "tool_args": {
+                        "actions": [
+                            {"id": "a1", "op": "type", "value": "hello"},
+                            {"id": "a2", "op": "click"},
+                        ]
+                    },
+                }
+            ],
+        },
+        "success": False,
+        "detail": "Batch failed on tool",
+        "batch_failed_index": 0,
+        "tool_outputs": [
+            {"tool": "act_on_controls", "ok": False, "output": "a1 type: ok\na2 click: FAILED - missing"}
+        ],
+    }
+    proof = read_run(_write(tmp_path / "partial", [_executed_row(1, executed), _done(2, 'I typed "hello".')]))
+    assert proof is not None and proof.findings == ()
+
+
 def test_a_gap_inside_typed_quotes_is_not_an_admission() -> None:
     typed = [LoggedAction("type", text="I did not check the list")]
     assert check_done('I typed "I did not check the list".', typed) == ()

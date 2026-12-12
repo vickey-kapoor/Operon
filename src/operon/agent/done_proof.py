@@ -159,7 +159,10 @@ def check_done(message: str, actions: Sequence[LoggedAction]) -> tuple[DoneFindi
     for clause in _clauses(message):
         if _admits_gap(clause):
             findings.append(DoneFinding("admitted_gap", _detail(clause)))
-        findings.extend(_unlogged_claims(clause, actions))
+    # Claims stay in the sentence, so "I clicked, typed, and saved" keeps its subject.
+    # Gap clauses still split on commas.
+    for sentence in _sentences(message):
+        findings.extend(_unlogged_claims(sentence, actions))
     return tuple(findings)
 
 
@@ -192,8 +195,13 @@ def read_run(run_dir: Path) -> DoneProof | None:
         if row.get("record_type") in {"run_end", "pre_step_failure"}:
             continue
         actions.extend(_actions_in_row(row))
-        message = _done_message(row)
-        if message is None:
+        kind, message = _stop_outcome(row)
+        if kind == "gave_up":
+            # A later give-up is the run's end. An earlier done does not stand.
+            done_message = None
+            done_step = None
+            continue
+        if kind != "done":
             continue
         done_message = message
         step_index = row.get("step_index")
@@ -279,6 +287,11 @@ def _normalize(message: str) -> str:
     )
 
 
+def _sentences(message: str) -> list[str]:
+    """Split on sentence punctuation only, so a comma list stays one claim."""
+    return _split(message, frozenset(".!?;\n"))
+
+
 def _clauses(message: str) -> list[str]:
     """Split on sentence punctuation and commas.
 
@@ -286,6 +299,10 @@ def _clauses(message: str) -> list[str]:
     The Nov 25 done joins two gaps with ", and"; that "and" is the join, not part of
     the next clause. Commas inside double quotes stay.
     """
+    return _split(message, _CLAUSE_BREAKS)
+
+
+def _split(message: str, breaks: frozenset[str]) -> list[str]:
     text = _normalize(message)
     parts: list[str] = []
     buf: list[str] = []
@@ -299,7 +316,7 @@ def _clauses(message: str) -> list[str]:
             buf.append(char)
             index += 1
             continue
-        if not in_quotes and char in _CLAUSE_BREAKS:
+        if not in_quotes and char in breaks:
             parts.append("".join(buf))
             buf = []
             index += 1
@@ -496,18 +513,18 @@ def _is_save_shortcut(key: str) -> bool:
     return "s" in names and ("ctrl" in names or "win" in names)
 
 
-def _done_message(row: dict[str, Any]) -> str | None:
-    """The closing words of a done step, or None when this row is not a done."""
+def _stop_outcome(row: dict[str, Any]) -> tuple[str, str]:
+    """``("done", message)``, ``("gave_up", "")``, or ``("", "")`` when the row is not a stop."""
     policy = row.get("policy_decision")
     if not isinstance(policy, dict):
-        return None
+        return "", ""
     action = policy.get("action")
     if not isinstance(action, dict) or action.get("action_type") != "stop":
-        return None
+        return "", ""
     rationale = policy.get("rationale")
     closing = rationale if isinstance(rationale, str) else ""
     if closing.startswith(GAVE_UP_PREFIX):
-        return None
+        return "gave_up", ""
     # The model adapter stores the thought in the rationale and the done answer in
     # action.text. Same join as AgentLoop._check_done_claim.
     action_text = action.get("text")
@@ -517,7 +534,7 @@ def _done_message(row: dict[str, Any]) -> str | None:
     message = closing.strip()
     if message.startswith(_DONE_WRAPPER):
         message = message[len(_DONE_WRAPPER) :].strip()
-    return message
+    return "done", message
 
 
 def _collect_action(action: Any, found: list[LoggedAction]) -> None:
@@ -622,6 +639,17 @@ def _structure_from(action: dict[str, Any], outputs: Sequence[Any]) -> list[Logg
     return found
 
 
+def _write_actions(action: dict[str, Any], outputs: Sequence[Any]) -> list[LoggedAction]:
+    """A successful ``write_file`` is a write, and its ``content`` is the text."""
+    if action.get("action_type") != "tool" or action.get("tool") != "write_file":
+        return []
+    if not any(isinstance(output, dict) and output.get("tool") == "write_file" and output.get("ok") is True for output in outputs):
+        return []
+    args = action.get("tool_args")
+    content = args.get("content") if isinstance(args, dict) else None
+    return [LoggedAction("type", text=content if isinstance(content, str) else None)]
+
+
 def _attach_structure(children: Sequence[Any], outputs: Sequence[Any], found: list[LoggedAction]) -> None:
     """Pair each tool child that ran with the tool output it produced."""
     index = 0
@@ -633,7 +661,24 @@ def _attach_structure(children: Sequence[Any], outputs: Sequence[Any], found: li
             index += 1
             if isinstance(output, dict) and output.get("tool") == child.get("tool"):
                 found.extend(_structure_from(child, [output]))
+                found.extend(_write_actions(child, [output]))
                 break
+
+
+def _failed_tool_child(executed: dict[str, Any], action: dict[str, Any]) -> dict[str, Any] | None:
+    """The tool call a failed batch stopped on. Its earlier controls may still have run."""
+    if executed.get("success") is True or action.get("action_type") != "batch":
+        return None
+    index = executed.get("batch_failed_index")
+    children = action.get("actions")
+    if not isinstance(index, int) or isinstance(index, bool) or not isinstance(children, list):
+        return None
+    if not 0 <= index < len(children):
+        return None
+    child = children[index]
+    if isinstance(child, dict) and child.get("action_type") == "tool":
+        return child
+    return None
 
 
 def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
@@ -649,10 +694,15 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
         if not _refused_before_running(executed):
             _collect_action(action, found)
             found.extend(_structure_from(action, output_list))
+            found.extend(_write_actions(action, output_list))
         return
     for child in children:
         _collect_action(child, found)
-    _attach_structure(children, output_list, found)
+    attach = list(children)
+    failed_tool = _failed_tool_child(executed, action)
+    if failed_tool is not None:
+        attach.append(failed_tool)
+    _attach_structure(attach, output_list, found)
 
 
 def _actions_in_row(row: dict[str, Any]) -> list[LoggedAction]:

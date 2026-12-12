@@ -567,6 +567,42 @@ def test_a_stop_action_itself_is_not_a_logged_action(tmp_path: Path) -> None:
     assert proof.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
 
 
+def test_a_single_quoted_type_keeps_its_punctuation() -> None:
+    wrong = check_done("I typed 'hello.txt'.", [LoggedAction("type", text="wrong")])
+    assert wrong == (DoneFinding("unlogged_action", "claimed typed \"hello.txt\""),)
+    quoted_gap = check_done(
+        "I typed 'hello. I did not check the list'.",
+        [LoggedAction("type", text="hello. I did not check the list")],
+    )
+    assert quoted_gap == ()
+
+
+def test_a_structure_type_before_a_refusal_still_counts(tmp_path: Path) -> None:
+    executed = {
+        "action": {
+            "action_type": "tool",
+            "tool": "act_on_controls",
+            "tool_args": {
+                "actions": [
+                    {"id": "a1", "op": "type", "value": "hello"},
+                    {"id": "a2", "op": "click"},
+                ]
+            },
+        },
+        "success": False,
+        "detail": "a2 is no longer on the screen; nothing was sent",
+        "tool_outputs": [
+            {
+                "tool": "act_on_controls",
+                "ok": False,
+                "output": "a1 type: ok\na2 click: FAILED - nothing was sent",
+            }
+        ],
+    }
+    proof = read_run(_write(tmp_path / "partial-tool", [_executed_row(1, executed), _done(2, 'I typed "hello".')]))
+    assert proof is not None and proof.findings == ()
+
+
 def test_a_terminal_failure_drops_the_earlier_done(tmp_path: Path) -> None:
     rows = [
         _row(1, rationale="act", executed={"action_type": "click"}),

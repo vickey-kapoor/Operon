@@ -307,21 +307,42 @@ def _clauses(message: str) -> list[str]:
     return _split(message, _CLAUSE_BREAKS)
 
 
+def _opens_single_quote(text: str, index: int) -> bool:
+    """A quotation mark, not an apostrophe in ``didn't`` or ``model's``."""
+    if text[index] != "'":
+        return False
+    if index > 0 and text[index - 1].isalpha():
+        return False
+    return index + 1 < len(text) and text[index + 1] != "'"
+
+
 def _split(message: str, breaks: frozenset[str]) -> list[str]:
     text = _normalize(message)
     parts: list[str] = []
     buf: list[str] = []
     in_quotes = False
+    in_single = False
     index = 0
     limit = len(text)
     while index < limit:
         char = text[index]
-        if char == '"':
+        if char == '"' and not in_single:
             in_quotes = not in_quotes
             buf.append(char)
             index += 1
             continue
-        if not in_quotes and char in breaks:
+        if char == "'" and not in_quotes:
+            if in_single:
+                in_single = False
+                buf.append(char)
+                index += 1
+                continue
+            if _opens_single_quote(text, index):
+                in_single = True
+                buf.append(char)
+                index += 1
+                continue
+        if not in_quotes and not in_single and char in breaks:
             parts.append("".join(buf))
             buf = []
             index += 1
@@ -714,8 +735,9 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
     if children is None:
         if not _refused_before_running(executed):
             _collect_action(action, found)
-            found.extend(_structure_from(action, output_list))
-            found.extend(_write_actions(action, output_list))
+        # A later control can be refused after an earlier one ran. The ok lines still count.
+        found.extend(_structure_from(action, output_list))
+        found.extend(_write_actions(action, output_list))
         return
     for child in children:
         _collect_action(child, found)

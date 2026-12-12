@@ -300,6 +300,8 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - A curly apostrophe in typed text was straightened in the done message and left as-is in the log, so an exact type looked unlogged (Codex, KAN-331) -> compare the quote and the logged text after the same straightening [guarded: `tests/agent/test_done_proof.py::test_a_curly_apostrophe_in_typed_text_matches_the_log`].
 - A coordinate type clicks its field and then types, and the done check only kept the type, so `I clicked the field and typed` looked unlogged (Codex, KAN-331) -> a successful type with a point also counts as that focus click [guarded: `tests/agent/test_done_proof.py::test_a_coordinate_type_counts_as_the_focus_click`].
 - A desktop type that had already been entered was dropped when the later screenshot failed, because that error is also `Type failed:` (Codex, KAN-331) -> only the lowercase `type failed:` from the secret check, before any key is sent, is a refusal [guarded: `tests/agent/test_done_proof.py::test_a_type_that_failed_after_the_keys_were_sent_still_counts`].
+- A browser type whose focus click opened a dialog returned success without sending the text, and the done check still counted the type (Codex, KAN-331) -> `Stopped before typing` keeps the focus click and not the text [guarded: `tests/agent/test_done_proof.py::test_a_dialog_on_the_focus_click_does_not_count_as_typing`].
+- `I opened the website` required a click, so a navigate or a launched app looked unlogged (Codex, KAN-331) -> `opened` is satisfied by a click, a navigate, or a launch [guarded: `tests/agent/test_done_proof.py::test_opened_accepts_a_navigation_or_a_launch`].
 
 ## Dev workflow (Claude plans, Haiku scans, Sonnet codes)
 

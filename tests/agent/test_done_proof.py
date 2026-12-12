@@ -863,6 +863,27 @@ def test_a_structure_act_that_ran_is_read_from_the_tool_output(tmp_path: Path) -
     assert failed.findings == (DoneFinding("unlogged_action", "claimed typed"),)
 
 
+def test_a_dialog_on_the_focus_click_does_not_count_as_typing(tmp_path: Path) -> None:
+    executed = {
+        "action": {"action_type": "type", "text": "hello", "x": 100, "y": 200},
+        "success": True,
+        "detail": "Stopped before typing: the page asked a question",
+    }
+    typed = read_run(_write(tmp_path / "dialog", [_executed_row(1, executed), _done(2, 'I typed "hello".')]))
+    clicked = read_run(_write(tmp_path / "dialog-click", [_executed_row(1, executed), _done(2, "I clicked the field.")]))
+    assert typed is not None and typed.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+    assert clicked is not None and clicked.findings == ()
+
+
+def test_opened_accepts_a_navigation_or_a_launch() -> None:
+    assert check_done("I opened the website.", [LoggedAction("navigate")]) == ()
+    assert check_done("I opened Notepad.", [LoggedAction("launch_app")]) == ()
+    assert check_done("I opened the dialog.", [LoggedAction("click")]) == ()
+    assert check_done("I clicked the link.", [LoggedAction("navigate")]) == (
+        DoneFinding("unlogged_action", "claimed clicked"),
+    )
+
+
 def test_a_type_that_failed_after_the_keys_were_sent_still_counts(tmp_path: Path) -> None:
     executed = {
         "action": {"action_type": "type", "text": "hello"},

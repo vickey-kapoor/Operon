@@ -120,7 +120,7 @@ _CLAIM_VERBS: tuple[tuple[str, str], ...] = (
     ("clicked", "click"),
     ("dragged", "drag"),
     ("entered", "type"),
-    ("opened", "click"),
+    ("opened", "open"),
     ("pasted", "type"),
     ("typed", "type"),
     ("wrote", "type"),
@@ -517,6 +517,11 @@ def _claim_region(clause: str, verb_end: int, verbs: Sequence[tuple[int, int, st
 
 
 def _family_satisfied(family: str, region: str, actions: Sequence[LoggedAction]) -> bool:
+    if family == "open":
+        return any(
+            action.action_type in _CLICK_FAMILY or action.action_type in {"navigate", "launch_app"}
+            for action in actions
+        )
     if family == "click":
         return any(action.action_type in _CLICK_FAMILY for action in actions)
     if family == "type":
@@ -745,6 +750,12 @@ def _failed_tool_child(executed: dict[str, Any], action: dict[str, Any]) -> dict
     return None
 
 
+def _stopped_before_typing(executed: dict[str, Any]) -> bool:
+    """A focus click raised a dialog, so the type returned success without sending text."""
+    detail = executed.get("detail")
+    return isinstance(detail, str) and "stopped before typing" in detail.lower()
+
+
 def _focus_click(action: dict[str, Any], found: list[LoggedAction]) -> None:
     """A coordinate type clicks its field first. That click is part of the type."""
     if action.get("action_type") != "type":
@@ -767,7 +778,9 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
         return
     children = _ran_children(executed, action)
     if children is None:
-        if not _refused_before_running(executed):
+        if _stopped_before_typing(executed):
+            _focus_click(action, found)
+        elif not _refused_before_running(executed):
             _collect_action(action, found)
             if executed.get("success") is True:
                 _focus_click(action, found)

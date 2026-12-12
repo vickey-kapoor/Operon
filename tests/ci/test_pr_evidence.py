@@ -19,6 +19,12 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 VAR = "OPERON_E2E_ARTIFACTS_DIR"
 E2E_JOBS = ["desktop", "browser-e2e"]
 
+_spec = importlib.util.spec_from_file_location("pr_gate_template_under_test", ROOT / "scripts" / "pr_gate.py")
+assert _spec and _spec.loader
+gate = importlib.util.module_from_spec(_spec)
+sys.modules["pr_gate_template_under_test"] = gate
+_spec.loader.exec_module(gate)
+
 
 def _ci_jobs() -> dict[str, Any]:
     return yaml.safe_load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))["jobs"]
@@ -39,14 +45,6 @@ def test_pr_template_has_the_four_headings_in_order() -> None:
 
 def test_a_filled_template_keeps_its_real_check_when_proof_has_a_code_block() -> None:
     """KAN-302: the gate stops reading at the first code block, so Real check must come before Proof's."""
-    if "pr_gate" in sys.modules:
-        gate = sys.modules["pr_gate"]
-    else:
-        spec = importlib.util.spec_from_file_location("pr_gate", ROOT / "scripts" / "pr_gate.py")
-        assert spec and spec.loader
-        gate = importlib.util.module_from_spec(spec)
-        sys.modules["pr_gate"] = gate
-        spec.loader.exec_module(gate)
     text = (ROOT / ".github" / "pull_request_template.md").read_text(encoding="utf-8")
     real_line = re.search(r"^Real check: <!--.*?-->$", text, flags=re.MULTILINE | re.DOTALL)
     assert real_line, "Real check placeholder not found"

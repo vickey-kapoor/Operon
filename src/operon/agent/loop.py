@@ -845,15 +845,8 @@ class AgentLoop:
         if not getattr(record, "in_takeover", False):
             record.in_takeover = True
             record.takeover_count = getattr(record, "takeover_count", 0) + 1
-            # A restart during a takeover must not turn a plain resume into an approval: keep
-            # only the start page (hand back then tells the model it was not opened); the gate,
-            # dialog, audit request and the question asked go, so a restart shows the plain
-            # "continue from the current screen" instead of a question a yes no longer answers
-            # (KAN-236).
-            if record.pending_approval is not None:
-                record.pending_approval = PendingApproval(start_url=record.pending_approval.start_url)
-            record.hitl_message = None  # the same cancelled question, as the status API shows it
-            record.pause_reason = None  # and as a run report's last word if the run is stopped now
+            # Keeps only the start page. The question goes with the approval (KAN-236).
+            record.cancel_ask()
             await self.run_store.save_state(record)
         self._set_person_driving(run_id, True)
         return record
@@ -883,27 +876,17 @@ class AgentLoop:
         )
         if note and note.strip():
             hint += f" The user says: {note.strip()}"
-        previous_hint = run_control.peek_override_hint(run_id)
-        previous_fresh = record.force_fresh_perception
-        run_control.set_override_hint(run_id, hint)
-        record.in_takeover = False
-        self._set_person_driving(run_id, False)
-        record.force_fresh_perception = True
-        try:
+        async with run_control.attempt_while_waiting(
+            self.run_store,
+            run_id,
+            record,
+            hint,
+            on_abort=lambda: self._set_person_driving(run_id, True),
+            in_takeover=False,
+            force_fresh_perception=True,
+        ):
+            self._set_person_driving(run_id, False)
             return await self.resume_run(run_id, approve_gated_action=False)
-        except BaseException:  # includes CancelledError; always re-raised
-            # An error or cancel before the resume is accepted (still waiting) leaves the person in control
-            # and no "handed back" note behind (KAN-308). The rollback covers only the note, the
-            # takeover and the fresh-look flag, not loop state resume_run may already have used
-            # (dialog pauses, held actions, pending gate approval).
-            # set_status updates this same cached record, so RUNNING here means it was accepted.
-            if record.status is RunStatus.WAITING_FOR_USER:
-                if run_control.peek_override_hint(run_id) == hint:
-                    run_control.set_override_hint(run_id, previous_hint)
-                record.in_takeover = True
-                self._set_person_driving(run_id, True)
-                record.force_fresh_perception = previous_fresh
-            raise
 
     async def resume_run(self, run_id: str, *, approve_gated_action: bool = True) -> RunResponse:
         """Resume a run that was paused waiting for user input.

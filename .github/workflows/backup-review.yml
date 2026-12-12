@@ -15,6 +15,12 @@ on:
 
 permissions: {}
 
+# One group for every trigger. Each run reviews every open pull request, so a later
+# workflow_run completion cancels the run in progress instead of starting another runner.
+concurrency:
+  group: backup-review
+  cancel-in-progress: true
+
 jobs:
   review:
     name: Backup review

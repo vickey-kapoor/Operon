@@ -355,6 +355,12 @@ def test_backup_review_workflow_exists_and_is_not_free() -> None:
     assert gate.classify([gate.ChangedFile(path, "added")], False)[0] == "needs-vickey"
 
 
+def test_backup_review_cancels_an_older_run() -> None:
+    """One workflow group: a later completion replaces the run in progress."""
+    doc = yaml.safe_load(WF.read_text(encoding="utf-8"))
+    assert doc["concurrency"] == {"group": "backup-review", "cancel-in-progress": True}
+
+
 def test_backup_review_workflow_shape() -> None:
     text = WF.read_text(encoding="utf-8")
     assert "pull_request_target" not in text.replace("never pull_request_target", "")

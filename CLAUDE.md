@@ -304,6 +304,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - The coordinate-thrash pause said the target failed 3 consecutive times, but the count is per point for the whole run and never resets -> the pause says how many times this run (KAN-194) [guarded: `tests/agent/test_kan194_leftovers.py::test_coordinate_thrash_pause_counts_the_run`].
 - A step the thin harness did not check was labelled "rules", the full harness's critic fallback -> a step nobody checked is "none" (KAN-194) [guarded: `tests/api/test_frontdoor.py::test_a_step_the_critic_failed_on_is_not_shown_as_checked`].
 - A GitHub 504 on the sweep's setup gh calls aborted the cron, and a Codex receipt or a Real check comment waited for the throttled timer -> retry those setup calls on HTTP 5xx, and start the sweep from a chatgpt-codex-connector receipt (`codex-review-receipt:v1`) or a trusted comment that contains a Real check line.
+- Repeated workflow_run completions each started a backup review, so a busy hour filled the runner queue -> one concurrency group for that workflow, cancel the run in progress, and let the newest run review the latest heads.
 
 ## Dev workflow (Claude plans, Haiku scans, Sonnet codes)
 

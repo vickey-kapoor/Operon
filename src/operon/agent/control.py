@@ -16,6 +16,8 @@ session settings on ``current_runtime().control``, a run's hint on its ``RunCont
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
 from operon.core.runtime import current_runtime
@@ -72,6 +74,47 @@ async def restore_override_hint_if_still_waiting(
         and peek_override_hint(run_id) == ours
     ):
         set_override_hint(run_id, previous)
+
+
+@asynccontextmanager
+async def attempt_while_waiting(
+    run_store: Any,
+    run_id: str,
+    record: Any,
+    hint: str | None,
+    *,
+    on_abort: Callable[[], None] | None = None,
+    **fields: Any,
+) -> AsyncIterator[None]:
+    """Apply a note and record fields that belong to a resume, and put them back if it is refused.
+
+    The resume is the ``yield``. When it raises and the run is still ``WAITING_FOR_USER``, the note
+    queued here is replaced with the one that was there before (a newer note is left alone) and each
+    keyword field (``in_takeover``, ``force_fresh_perception``) returns to its previous value.
+    ``on_abort`` runs then too, for state that is not on the record (who is driving the screen).
+    A resume that was accepted (the run is no longer waiting) keeps the note and the fields (KAN-308).
+    """
+    stored = hint if hint else None
+    previous_hint = peek_override_hint(run_id)
+    previous_fields = {name: getattr(record, name) for name in fields}
+    set_override_hint(run_id, stored)
+    for name, value in fields.items():
+        setattr(record, name, value)
+    try:
+        yield
+    except BaseException:
+        try:
+            current = await run_store.get_run(run_id)
+        except Exception:
+            current = None
+        if current is not None and current.status is RunStatus.WAITING_FOR_USER:
+            if peek_override_hint(run_id) == stored:
+                set_override_hint(run_id, previous_hint)
+            for name, value in previous_fields.items():
+                setattr(record, name, value)
+            if on_abort is not None:
+                on_abort()
+        raise
 
 
 def consume_override_hint(run_id: str) -> str | None:

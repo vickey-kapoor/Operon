@@ -1084,10 +1084,14 @@ class NativeBrowserExecutor(Executor):
                 before_typing = ""
                 if "stopped before typing" in child_detail.lower():
                     before_typing = f"; {child_detail}"
+                # A nested batch stops at its own child. The outer index only names the batch.
+                nested_stop = ""
+                if child_action.action_type.value == "batch" and result.batch_failed_index is not None:
+                    nested_stop = f"; inner batch stopped at {result.batch_failed_index}"
                 stopped = self._ok(
                     action,
                     f"Batch stopped after {child_action.action_type.value}: the page asked a question"
-                    f"{before_typing} ({', '.join(completed)})",
+                    f"{before_typing}{nested_stop} ({', '.join(completed)})",
                     last_artifact_path,
                 )
                 return stopped.model_copy(update={"batch_failed_index": index})

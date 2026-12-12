@@ -114,6 +114,8 @@ _CLICK_FAMILY = frozenset(
 _STRUCTURE_OK = re.compile(r"(?m)^(\S+)\s+(click|type|select):\s+ok\b", re.IGNORECASE)
 # OSWorld stops between type chunks: only the first N characters were sent.
 _TYPED_PREFIX = re.compile(r"after typing at least (\d+) of \d+ characters", re.IGNORECASE)
+# A dialog stopped a nested batch at this child. Later siblings in that batch did not run.
+_INNER_BATCH_STOP = re.compile(r"inner batch stopped at (\d+)", re.IGNORECASE)
 # Past-tense claim verb, then the logged-action family that satisfies it.
 _CLAIM_VERBS: tuple[tuple[str, str], ...] = (
     ("double-clicked", "click"),
@@ -922,6 +924,27 @@ def _indexed_child(executed: dict[str, Any], action: dict[str, Any]) -> dict[str
     return child if isinstance(child, dict) else None
 
 
+def _inner_batch_stop(executed: dict[str, Any], child: dict[str, Any]) -> int | None:
+    """Where a dialog stopped a nested batch, if this child is that batch."""
+    if executed.get("success") is not True or child.get("action_type") != "batch":
+        return None
+    detail = executed.get("detail")
+    if not isinstance(detail, str):
+        return None
+    match = _INNER_BATCH_STOP.search(detail)
+    if match is None:
+        return None
+    return int(match.group(1))
+
+
+def _collect_ran_child(child: Any, found: list[LoggedAction]) -> None:
+    _collect_action(child, found)
+    if isinstance(child, dict):
+        for leaf in _type_leaves(child):
+            _focus_click(leaf, found)
+            _enter_after_type(leaf, found)
+
+
 def _batch_type_asked(executed: dict[str, Any]) -> bool:
     """A browser batch whose type focus click opened a dialog before any text was sent.
 
@@ -971,11 +994,25 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
         if asked and isinstance(child, dict) and child is stopping:
             _focus_click(child, found)
             continue
-        _collect_action(child, found)
-        if isinstance(child, dict):
-            for leaf in _type_leaves(child):
-                _focus_click(leaf, found)
-                _enter_after_type(leaf, found)
+        if isinstance(child, dict) and child is stopping:
+            inner_at = _inner_batch_stop(executed, child)
+            nested = child.get("actions")
+            if inner_at is not None and isinstance(nested, list):
+                ran = [item for item in nested[: inner_at + 1]]
+                earlier = ran[:-1]
+                last = ran[-1] if ran else None
+                for item in earlier:
+                    _collect_ran_child(item, found)
+                if (
+                    isinstance(last, dict)
+                    and last.get("action_type") == "type"
+                    and _stopped_before_typing(executed)
+                ):
+                    _focus_click(last, found)
+                elif last is not None:
+                    _collect_ran_child(last, found)
+                continue
+        _collect_ran_child(child, found)
     # A failed batch drops the stopping child. OSWorld still names how much of that type was sent.
     if executed.get("success") is not True and stopping is not None and stopping.get("action_type") == "type":
         prefix = _confirmed_type_text(stopping, executed.get("detail"))

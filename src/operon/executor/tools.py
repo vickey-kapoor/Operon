@@ -153,7 +153,14 @@ class ToolExecutor:
             done.append(f"{child.action_type.value}:{'ok' if result.success else 'failed'}")
             if not result.success:
                 return self._batch_failed(
-                    action, index, f"Batch failed on {child.action_type.value}: {result.detail}", outputs, artifact_path,
+                    action, index, (
+                        f"Batch failed on {child.action_type.value}: {result.detail}"
+                        + (
+                            f"; inner batch failed at {result.batch_failed_index}"
+                            if child.action_type.value == "batch" and result.batch_failed_index is not None
+                            else ""
+                        )
+                    ), outputs, artifact_path,
                     result,
                 )
         return ExecutedAction(

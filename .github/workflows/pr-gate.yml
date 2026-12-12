@@ -20,7 +20,7 @@
 # After a merge the start-main-ci job starts ci.yml on main (a merge made with GITHUB_TOKEN starts no push CI).
 # After update-branch, start-updated-checks starts the free required workflows on the branch: that same token
 # starts no pull_request workflow, and a commit SHA is not a workflow dispatch ref.
-name: PR gate
+name: Label and merge PRs
 
 on:
   pull_request:

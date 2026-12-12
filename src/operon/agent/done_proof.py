@@ -102,8 +102,10 @@ _SINGLE_QUOTED = re.compile(r"(?<![A-Za-z])'([^']+)'")
 _CLAUSE_BREAKS = frozenset(".!?;\n,")
 
 _CLICK_FAMILY = frozenset(
-    {"click", "double_click", "triple_click", "right_click", "press_key", "hotkey"}
+    {"click", "double_click", "triple_click", "right_click", "press_key", "hotkey", "select"}
 )
+# A structure ``act_on_controls`` line for one control that did run (KAN-270).
+_STRUCTURE_OK = re.compile(r"(?m)^\S+\s+(click|type|select):\s+ok\b", re.IGNORECASE)
 # Past-tense claim verb, then the logged-action family that satisfies it.
 _CLAIM_VERBS: tuple[tuple[str, str], ...] = (
     ("double-clicked", "click"),
@@ -397,13 +399,24 @@ def _type_quote_missing(quotes: Sequence[str], actions: Sequence[LoggedAction]) 
     return None
 
 
-def _family_satisfied(family: str, clause: str, actions: Sequence[LoggedAction]) -> bool:
+def _claim_region(clause: str, verb_end: int) -> str:
+    """Text after this claim verb and before the next one.
+
+    A quote that belongs to a later verb (``clicked "Save"`` after ``typed "hello"``)
+    is not part of the typing claim.
+    """
+    later = _scan(clause[verb_end:], tuple(_CLAIM_BY_PHRASE))
+    end = verb_end + later[0][0] if later else len(clause)
+    return clause[verb_end:end]
+
+
+def _family_satisfied(family: str, region: str, actions: Sequence[LoggedAction]) -> bool:
     if family == "click":
         return any(action.action_type in _CLICK_FAMILY for action in actions)
     if family == "type":
         if not any(action.action_type == "type" for action in actions):
             return False
-        return _type_quote_missing(_quotes(clause), actions) is None
+        return _type_quote_missing(_quotes(region), actions) is None
     if family == "save":
         return any(
             action.action_type in {"hotkey", "press_key"}
@@ -422,9 +435,9 @@ def _family_satisfied(family: str, clause: str, actions: Sequence[LoggedAction])
     return False
 
 
-def _claim_detail(verb: str, family: str, clause: str, actions: Sequence[LoggedAction]) -> str:
+def _claim_detail(verb: str, family: str, region: str, actions: Sequence[LoggedAction]) -> str:
     if family == "type":
-        missing = _type_quote_missing(_quotes(clause), actions)
+        missing = _type_quote_missing(_quotes(region), actions)
         if missing is not None:
             return f'claimed {verb} "{missing}"'
     return f"claimed {verb}"
@@ -432,14 +445,15 @@ def _claim_detail(verb: str, family: str, clause: str, actions: Sequence[LoggedA
 
 def _unlogged_claims(clause: str, actions: Sequence[LoggedAction]) -> list[DoneFinding]:
     findings: list[DoneFinding] = []
-    for verb_start, _verb_end, verb in _scan(clause, tuple(_CLAIM_BY_PHRASE)):
+    for verb_start, verb_end, verb in _scan(clause, tuple(_CLAIM_BY_PHRASE)):
         if not _is_first_person_claim(clause, verb_start):
             continue
         family = _CLAIM_BY_PHRASE[verb]
-        if _family_satisfied(family, clause, actions):
+        region = _claim_region(clause, verb_end)
+        if _family_satisfied(family, region, actions):
             continue
         findings.append(
-            DoneFinding("unlogged_action", _claim_detail(verb, family, clause, actions))
+            DoneFinding("unlogged_action", _claim_detail(verb, family, region, actions))
         )
     return findings
 
@@ -517,18 +531,57 @@ def _ran_children(executed: dict[str, Any], action: dict[str, Any]) -> list[Any]
     return list(children)
 
 
+def _refused_before_running(executed: dict[str, Any]) -> bool:
+    """A standalone action the executor recorded but did not perform.
+
+    A fresh-look skip says nothing was clicked. A secret the vault refuses fails the type
+    before any key is sent. A click or type that was attempted and then failed still counts.
+    """
+    if executed.get("success") is True:
+        return False
+    if executed.get("failure_category") == "stale_target_before_action":
+        return True
+    detail = executed.get("detail")
+    text = detail.lower() if isinstance(detail, str) else ""
+    return "nothing was" in text or text.startswith("type failed:")
+
+
+def _structure_actions(executed: dict[str, Any]) -> list[LoggedAction]:
+    """Controls an ``act_on_controls`` call actually acted on, as click, type, or select."""
+    outputs = executed.get("tool_outputs")
+    if not isinstance(outputs, list):
+        return []
+    found: list[LoggedAction] = []
+    for output in outputs:
+        if not isinstance(output, dict) or output.get("tool") != "act_on_controls":
+            continue
+        text = output.get("output")
+        if not isinstance(text, str):
+            continue
+        for match in _STRUCTURE_OK.finditer(text):
+            op = match.group(1).lower()
+            if op == "type":
+                found.append(LoggedAction("type"))
+            elif op == "select":
+                found.append(LoggedAction("select"))
+            else:
+                found.append(LoggedAction("click"))
+    return found
+
+
 def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
     if not isinstance(executed, dict):
         return
     action = executed.get("action")
-    if not isinstance(action, dict):
-        return
-    children = _ran_children(executed, action)
-    if children is None:
-        _collect_action(action, found)
-        return
-    for child in children:
-        _collect_action(child, found)
+    if isinstance(action, dict):
+        children = _ran_children(executed, action)
+        if children is None:
+            if not _refused_before_running(executed):
+                _collect_action(action, found)
+        else:
+            for child in children:
+                _collect_action(child, found)
+    found.extend(_structure_actions(executed))
 
 
 def _actions_in_row(row: dict[str, Any]) -> list[LoggedAction]:

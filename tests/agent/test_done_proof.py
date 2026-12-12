@@ -565,3 +565,99 @@ def test_a_stop_action_itself_is_not_a_logged_action(tmp_path: Path) -> None:
     proof = read_run(_write(tmp_path / "stop", [_done(1, "I clicked the button.")]))
     assert proof is not None
     assert proof.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
+
+
+def test_a_quote_after_another_verb_is_not_part_of_the_type_claim() -> None:
+    message = 'I typed "hello" and clicked "Save"'
+    both = [LoggedAction("type", text="hello"), LoggedAction("click")]
+    assert check_done(message, both) == ()
+    typed_only = check_done(message, [LoggedAction("type", text="hello")])
+    assert typed_only == (DoneFinding("unlogged_action", "claimed clicked"),)
+
+
+def test_a_structure_click_and_type_satisfy_the_claim() -> None:
+    actions = [
+        LoggedAction("tool", tool="act_on_controls"),
+        LoggedAction("click"),
+        LoggedAction("type"),
+    ]
+    assert check_done("I clicked the button and typed the name", actions) == ()
+    assert check_done('I typed "hello"', [LoggedAction("type")]) == (
+        DoneFinding("unlogged_action", 'claimed typed "hello"'),
+    )
+
+
+def _executed_row(step_index: int, executed: dict[str, Any]) -> dict[str, Any]:
+    """A log row whose ``executed_action`` is the record itself, not only its action."""
+    row = _row(step_index, rationale="act")
+    row["executed_action"] = executed
+    return row
+
+
+def test_a_structure_act_that_ran_is_read_from_the_tool_output(tmp_path: Path) -> None:
+    executed = {
+        "action": {"action_type": "tool", "tool": "act_on_controls"},
+        "success": True,
+        "detail": "acted",
+        "tool_outputs": [
+            {
+                "tool": "act_on_controls",
+                "ok": True,
+                "output": "a1 click: ok\na2 type: ok\na3 select: FAILED - missing\nNot run: a4.",
+            }
+        ],
+    }
+    proof = read_run(
+        _write(
+            tmp_path / "structure",
+            [_executed_row(1, executed), _done(2, "I clicked it and typed the name.")],
+        )
+    )
+    assert proof is not None
+    assert proof.findings == ()
+    failed = read_run(
+        _write(
+            tmp_path / "failed-type",
+            [
+                _executed_row(
+                    1,
+                    {
+                        "action": {"action_type": "tool", "tool": "act_on_controls"},
+                        "success": False,
+                        "detail": "a2 type: FAILED",
+                        "tool_outputs": [{"tool": "act_on_controls", "ok": False, "output": "a2 type: FAILED - missing"}],
+                    },
+                ),
+                _done(2, "I typed the name."),
+            ],
+        )
+    )
+    assert failed is not None
+    assert failed.findings == (DoneFinding("unlogged_action", "claimed typed"),)
+
+
+def test_a_refused_click_or_type_does_not_prove_the_claim(tmp_path: Path) -> None:
+    skipped = {
+        "action": {"action_type": "click"},
+        "success": False,
+        "detail": "screen_changed: nothing was clicked",
+        "failure_category": "stale_target_before_action",
+    }
+    secret = {
+        "action": {"action_type": "type", "text": "hello"},
+        "success": False,
+        "detail": "type failed: unknown secret NAME",
+        "failure_category": "execution_error",
+    }
+    click = read_run(_write(tmp_path / "skip", [_executed_row(1, skipped), _done(2, "I clicked the button.")]))
+    typed = read_run(_write(tmp_path / "secret", [_executed_row(1, secret), _done(2, 'I typed "hello".')]))
+    assert click is not None and click.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
+    assert typed is not None and typed.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+    attempted = {
+        "action": {"action_type": "click"},
+        "success": False,
+        "detail": "the click landed off the button",
+        "failure_category": "execution_error",
+    }
+    landed = read_run(_write(tmp_path / "landed", [_executed_row(1, attempted), _done(2, "I clicked the button.")]))
+    assert landed is not None and landed.findings == ()

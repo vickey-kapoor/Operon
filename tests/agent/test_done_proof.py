@@ -567,6 +567,11 @@ def test_a_stop_action_itself_is_not_a_logged_action(tmp_path: Path) -> None:
     assert proof.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
 
 
+def test_an_apostrophe_inside_single_quotes_stays_quoted() -> None:
+    text = "don't stop. I did not check the list"
+    assert check_done(f"I typed '{text}'.", [LoggedAction("type", text=text)]) == ()
+
+
 def test_a_single_quoted_type_keeps_its_punctuation() -> None:
     wrong = check_done("I typed 'hello.txt'.", [LoggedAction("type", text="wrong")])
     assert wrong == (DoneFinding("unlogged_action", "claimed typed \"hello.txt\""),)

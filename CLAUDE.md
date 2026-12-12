@@ -294,6 +294,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - The coordinate-thrash pause said the target failed 3 consecutive times, but the count is per point for the whole run and never resets -> the pause says how many times this run (KAN-194) [guarded: `tests/agent/test_kan194_leftovers.py::test_coordinate_thrash_pause_counts_the_run`].
 - A step the thin harness did not check was labelled "rules", the full harness's critic fallback -> a step nobody checked is "none" (KAN-194) [guarded: `tests/api/test_frontdoor.py::test_a_step_the_critic_failed_on_is_not_shown_as_checked`].
 - A done check split on the period inside a single-quoted `'hello.txt'`, so the typed text was no longer required and a period inside a quoted gap was read as the model's own admission (Codex, KAN-331) -> keep single-quoted spans whole when splitting a done message, the same way double quotes are kept, and do not treat an apostrophe in `didn't` as a quote [guarded: `tests/agent/test_done_proof.py::test_a_single_quoted_type_keeps_its_punctuation`].
+- A single-quoted done closed at the apostrophe in `don't`, so the rest of the quote was read as the model's own gap (Codex, KAN-331) -> an apostrophe between two letters stays inside the quote, in the split and in the quote span [guarded: `tests/agent/test_done_proof.py::test_an_apostrophe_inside_single_quotes_stays_quoted`].
 
 ## Dev workflow (Claude plans, Haiku scans, Sonnet codes)
 

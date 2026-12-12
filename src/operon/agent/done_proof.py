@@ -98,7 +98,9 @@ _GAP_BLOCKERS = frozenset({"need", "meant", "intend", "supposed"})
 _LEFT_UNCHECKED = re.compile(r"\bleft\s+unchecked\b", re.IGNORECASE)
 _WORD = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
 _DOUBLE_QUOTED = re.compile(r'"([^"]*)"')
-_SINGLE_QUOTED = re.compile(r"(?<![A-Za-z])'([^']+)'")
+# An apostrophe between two letters (don't) stays inside the quote. The closer is a
+# quote that is not followed by a letter.
+_SINGLE_QUOTED = re.compile(r"(?<![A-Za-z])'((?:[A-Za-z]'[A-Za-z]|[^'])*)'(?![A-Za-z])")
 _CLAUSE_BREAKS = frozenset(".!?;\n,")
 
 _CLICK_FAMILY = frozenset(
@@ -333,7 +335,11 @@ def _split(message: str, breaks: frozenset[str]) -> list[str]:
             continue
         if char == "'" and not in_quotes:
             if in_single:
-                in_single = False
+                # don't: the apostrophe is between letters, so the quote is still open.
+                prev_letter = index > 0 and text[index - 1].isalpha()
+                next_letter = index + 1 < limit and text[index + 1].isalpha()
+                if not (prev_letter and next_letter):
+                    in_single = False
                 buf.append(char)
                 index += 1
                 continue

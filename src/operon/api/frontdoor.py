@@ -339,17 +339,8 @@ async def decline(run_id: str, hint: str | None = None) -> dict[str, Any]:
     if hint and hint.strip():
         text += f" Instead: {hint.strip()}"
     _check_environment(loop, record)  # before the hint: a refusal must leave nothing behind
-    previous = run_control.peek_override_hint(run_id)
-    run_control.set_override_hint(run_id, text)
-    try:
+    async with run_control.attempt_while_waiting(loop.run_store, run_id, record, text):
         await _resume(loop, record, approve=False)
-    except BaseException:  # CancelledError restores too, then re-raises
-        # Any failure before the resume was accepted (the run is still waiting) must not leave this
-        # decline's note queued for an action that was not declined (KAN-308); after acceptance the
-        # note stays. The rollback covers only the note, not loop state resume_run may already have
-        # used (held actions, the pending gate approval).
-        await run_control.restore_override_hint_if_still_waiting(loop.run_store, run_id, text, previous)
-        raise
     _ws_stream.publish_event({"type": "control_ack", "action": "decline", "run_id": run_id})
     return await run_status(run_id)
 

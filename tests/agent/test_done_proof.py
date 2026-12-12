@@ -1159,6 +1159,25 @@ def test_a_visual_servo_refusal_is_not_a_click(tmp_path: Path) -> None:
     assert sent is not None and sent.findings == ()
 
 
+def test_a_blocked_hotkey_is_not_a_press(tmp_path: Path) -> None:
+    blocked = {
+        "action": {"action_type": "hotkey", "key": "alt+f4"},
+        "success": False,
+        "detail": "alt+f4 is blocked for safety — use the stop action instead of closing windows",
+        "failure_category": "execution_error",
+    }
+    proof = read_run(_write(tmp_path / "blocked", [_executed_row(1, blocked), _done(2, "I pressed Alt+F4.")]))
+    assert proof is not None and proof.findings == (DoneFinding("unlogged_action", "claimed pressed"),)
+    after = {
+        "action": {"action_type": "hotkey", "key": "ctrl+s"},
+        "success": False,
+        "detail": "Hotkey failed: the key was already up",
+        "failure_category": "execution_error",
+    }
+    sent = read_run(_write(tmp_path / "sent", [_executed_row(1, after), _done(2, "I pressed Ctrl+S.")]))
+    assert sent is not None and sent.findings == ()
+
+
 def test_an_osworld_connect_error_sent_no_input(tmp_path: Path) -> None:
     refused = {
         "action": {"action_type": "type", "text": "hello"},

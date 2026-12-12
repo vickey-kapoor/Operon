@@ -687,6 +687,7 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
     The visual servo refuses a blank click target before the pointer moves.
     ``OSWorld VM unreachable:`` is a connect error or a 4xx: the first command never ran.
     ``unreachable after typing`` and ``gave no good answer`` may already have sent input.
+    ``is blocked for safety`` is alt+F4 refused before any key goes down.
     """
     if executed.get("success") is True:
         return False
@@ -704,7 +705,7 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
         "launch_app:",
         "launch_app requires",
         "osworld vm unreachable:",
-    )) or "only supports launch_app" in lowered:
+    )) or "only supports launch_app" in lowered or "is blocked for safety" in lowered:
         return True
     return text.startswith(("type failed:", "type skipped:", "type requires text"))
 

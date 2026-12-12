@@ -333,6 +333,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - A navigate or launch refused before it ran still counted, so `I launched Notepad` looked proven (Codex, KAN-331) -> `navigate blocked:` and a launch refused before the app starts are not evidence, and a launch that then failed still is [guarded: `tests/agent/test_done_proof.py::test_a_blocked_navigate_or_launch_is_not_evidence`].
 - `I typed "hello" into the "Search" field` required the field name to have been typed (Codex, KAN-331) -> a quote after into/in/on/to and before field, box, or a similar label is the control's name [guarded: `tests/agent/test_done_proof.py::test_a_quoted_field_name_is_not_the_typed_text`].
 - An OSWorld connect error or 4xx (`OSWorld VM unreachable:`) never reached the VM, and the done check still counted the action (Codex, KAN-331) -> that detail is a refusal; `gave no good answer` and `unreachable after typing` still count what may have been sent [guarded: `tests/agent/test_done_proof.py::test_an_osworld_connect_error_sent_no_input`].
+- Alt+F4 blocked before any key went down still counted as a press (Codex, KAN-331) -> `is blocked for safety` is a refusal, and a hotkey that failed after it was sent still counts [guarded: `tests/agent/test_done_proof.py::test_a_blocked_hotkey_is_not_a_press`].
 
 ## Dev workflow (Claude plans, Haiku scans, Sonnet codes)
 

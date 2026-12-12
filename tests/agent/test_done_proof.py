@@ -933,6 +933,32 @@ def test_a_nested_batch_keeps_the_tool_it_ran(tmp_path: Path) -> None:
     }
     clicked = read_run(_write(tmp_path / "clicked", [_executed_row(1, structure), _done(2, "I clicked it.")]))
     assert clicked is not None and clicked.findings == ()
+    failed_inner = {
+        "action": {
+            "action_type": "batch",
+            "actions": [
+                {
+                    "action_type": "batch",
+                    "actions": [
+                        write,
+                        {"action_type": "tool", "tool": "read_file", "tool_args": {"path": "missing"}},
+                    ],
+                }
+            ],
+        },
+        "success": False,
+        "detail": "Batch failed on batch: Batch failed on tool: missing",
+        "batch_failed_index": 0,
+        "tool_outputs": [{"tool": "write_file", "ok": True, "output": "Wrote 5 bytes to note.txt"}],
+    }
+    partial = read_run(
+        _write(tmp_path / "partial", [_executed_row(1, failed_inner), _done(2, 'I wrote "hello" to the file.')])
+    )
+    assert partial is not None and partial.findings == ()
+    unread = read_run(
+        _write(tmp_path / "unread", [_executed_row(1, failed_inner), _done(2, 'I wrote "world" to the file.')])
+    )
+    assert unread is not None and unread.findings == (DoneFinding("unlogged_action", 'claimed wrote "world"'),)
 
 
 def test_a_successful_write_file_is_a_typed_claim(tmp_path: Path) -> None:
@@ -1209,6 +1235,23 @@ def test_a_clipboard_paste_counts_as_typed_text(tmp_path: Path) -> None:
     assert not_copied is not None and not_copied.findings == (
         DoneFinding("unlogged_action", 'claimed pasted "hello"'),
     )
+    typed = {
+        "action": {"action_type": "type", "text": "world"},
+        "success": True,
+        "detail": "Typed 'world'",
+    }
+    stale = read_run(
+        _write(
+            tmp_path / "stale",
+            [
+                _executed_row(1, copy),
+                _executed_row(2, typed),
+                _executed_row(3, paste),
+                _done(4, 'I pasted "hello".'),
+            ],
+        )
+    )
+    assert stale is not None and stale.findings == (DoneFinding("unlogged_action", 'claimed pasted "hello"'),)
 
 
 def test_a_blocked_hotkey_is_not_a_press(tmp_path: Path) -> None:

@@ -336,6 +336,8 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - An OSWorld connect error or 4xx (`OSWorld VM unreachable:`) never reached the VM, and the done check still counted the action (Codex, KAN-331) -> that detail is a refusal; `gave no good answer` and `unreachable after typing` still count what may have been sent [guarded: `tests/agent/test_done_proof.py::test_an_osworld_connect_error_sent_no_input`].
 - Alt+F4 blocked before any key went down still counted as a press (Codex, KAN-331) -> `is blocked for safety` is a refusal, and a hotkey that failed after it was sent still counts [guarded: `tests/agent/test_done_proof.py::test_a_blocked_hotkey_is_not_a_press`].
 - `I pasted "hello"` required a type action, so a successful clipboard copy plus ctrl+v looked unlogged (Codex, KAN-331) -> that paste types the text this run last copied [guarded: `tests/agent/test_done_proof.py::test_a_clipboard_paste_counts_as_typed_text`].
+- A desktop type replaces the clipboard and does not put the old text back, so a later paste still looked like the earlier copy (Codex, KAN-331) -> a type clears the remembered clipboard text [guarded: `tests/agent/test_done_proof.py::test_a_clipboard_paste_counts_as_typed_text`].
+- A write that finished inside a nested batch was dropped when a later tool in that batch failed (Codex, KAN-331) -> the stopping nested batch is paired with the tool outputs that did run [guarded: `tests/agent/test_done_proof.py::test_a_nested_batch_keeps_the_tool_it_ran`].
 
 ## Dev workflow (Claude plans, Haiku scans, Sonnet codes)
 

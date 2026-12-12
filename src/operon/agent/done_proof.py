@@ -141,6 +141,8 @@ class LoggedAction:
     text: str | None = None
     key: str | None = None
     tool: str | None = None
+    # A desktop type pastes through the clipboard and leaves that text there.
+    replaces_clipboard: bool = False
 
 
 @dataclass(frozen=True)
@@ -615,10 +617,16 @@ def _is_paste_shortcut(action: LoggedAction) -> bool:
 
 
 def _with_pastes(actions: Sequence[LoggedAction]) -> list[LoggedAction]:
-    """A paste shortcut types whatever this run last copied, once that copy succeeded."""
+    """A paste shortcut types whatever this run last copied, once that copy succeeded.
+
+    A later type may have pasted through the clipboard and left its own text there.
+    The copied text is then no longer known, so the paste is not evidence of it.
+    """
     clipboard: str | None = None
     pasted: list[LoggedAction] = []
     for action in actions:
+        if action.replaces_clipboard:
+            clipboard = None
         if action.action_type == "write_clipboard" and action.text is not None:
             clipboard = action.text
         elif clipboard is not None and _is_paste_shortcut(action):
@@ -677,6 +685,7 @@ def _collect_action(action: Any, found: list[LoggedAction]) -> None:
             text=text if isinstance(text, str) else None,
             key=key if isinstance(key, str) else None,
             tool=tool if isinstance(tool, str) else None,
+            replaces_clipboard=action_type == "type",
         )
     )
 
@@ -858,7 +867,9 @@ def _keep_typed_prefix(action: dict[str, Any], detail: object, found: list[Logge
     for index in range(len(found) - 1, -1, -1):
         logged = found[index]
         if logged.action_type == "type" and logged.text == full:
-            found[index] = LoggedAction("type", text=prefix, key=logged.key, tool=logged.tool)
+            found[index] = LoggedAction(
+                "type", text=prefix, key=logged.key, tool=logged.tool, replaces_clipboard=logged.replaces_clipboard
+            )
             return
 
 
@@ -952,6 +963,13 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
     failed_tool = _failed_tool_child(executed, action)
     if failed_tool is not None:
         attach.append(failed_tool)
+    elif (
+        executed.get("success") is not True
+        and isinstance(stopping, dict)
+        and stopping.get("action_type") == "batch"
+    ):
+        # The inner batch stopped part way. Its tool outputs are the calls that finished.
+        attach.append(stopping)
     _attach_structure(attach, output_list, found)
 
 

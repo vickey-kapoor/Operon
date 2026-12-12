@@ -497,15 +497,40 @@ def recent_runs(limit: int = 20) -> list[dict[str, Any]]:
     return runs
 
 
+def _model_names() -> frozenset[str]:
+    """Model profile names. A model adapter stores its profile name as a step's rationale
+    when the model wrote no reason (a GPT step often has none), so that name is not the
+    model's own words (KAN-328)."""
+    try:
+        from operon.agent.backends.model_adapter.registry import load_registry
+
+        return frozenset(load_registry())
+    except Exception:  # noqa: BLE001 - an unreadable model list must not break the report
+        logger.debug("model registry unreadable for the last word", exc_info=True)
+        return frozenset()
+
+
 def _final_message(steps: list[dict[str, Any]], record) -> str | None:
-    """The model's own last word: its STOP text or rationale, else the last pause reason."""
+    """The model's own last word: its STOP text or rationale, else the last pause reason.
+
+    A rationale that is only a model's name is not something the model said: skip it
+    and use the model's last real words, else the pause reason, else nothing."""
+    names = _model_names()
+
+    def said(why: str | None) -> str | None:
+        return why if why and why not in names else None
+
     for step in reversed(steps):
         if step["action_type"] == "stop":
             # The answer of an information task is the STOP text, not the rationale.
-            return step.get("text") or step["why"] or step["detail"]
+            return step.get("text") or said(step["why"]) or step["detail"]
+    pause = getattr(record, "pause_reason", None) or record.hitl_message
     if steps:
-        return steps[-1]["why"] or steps[-1]["detail"]
-    return getattr(record, "pause_reason", None) or record.hitl_message
+        last = steps[-1]
+        if last["why"] and last["why"] in names:
+            return next((said(s["why"]) for s in reversed(steps) if said(s["why"])), None) or pause
+        return last["why"] or last["detail"]
+    return pause
 
 
 def _usage_cost(run_id: str) -> float | None:

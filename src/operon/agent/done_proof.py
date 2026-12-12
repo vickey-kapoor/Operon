@@ -613,24 +613,35 @@ def _unlogged_claims(clause: str, actions: Sequence[LoggedAction]) -> list[DoneF
     return findings
 
 
-def _is_paste_shortcut(action: LoggedAction) -> bool:
-    """Ctrl/Command+V, including extra modifiers. A bare v is not a paste."""
+def _chord_has(action: LoggedAction, letter: str) -> bool:
+    """True for Ctrl/Command plus ``letter``, including extra modifiers. A bare letter is not."""
     if action.action_type not in {"hotkey", "press_key"} or not action.key:
         return False
     names = chord_names(action.key)
-    return "v" in names and ("ctrl" in names or "win" in names)
+    return letter in names and ("ctrl" in names or "win" in names)
+
+
+def _is_paste_shortcut(action: LoggedAction) -> bool:
+    """Ctrl/Command+V. A bare v is not a paste."""
+    return _chord_has(action, "v")
+
+
+def _is_copy_or_cut(action: LoggedAction) -> bool:
+    """Ctrl/Command+C or +X. The selection replaces the clipboard, and the new text is not in the log."""
+    return _chord_has(action, "c") or _chord_has(action, "x")
 
 
 def _with_pastes(actions: Sequence[LoggedAction]) -> list[LoggedAction]:
     """A paste shortcut types whatever this run last copied, once that copy succeeded.
 
     A later type may have pasted through the clipboard and left its own text there.
+    Ctrl+C and Ctrl+X replace it with a selection the log does not record.
     The copied text is then no longer known, so the paste is not evidence of it.
     """
     clipboard: str | None = None
     pasted: list[LoggedAction] = []
     for action in actions:
-        if action.replaces_clipboard:
+        if action.replaces_clipboard or _is_copy_or_cut(action):
             clipboard = None
         if action.action_type == "write_clipboard" and action.text is not None:
             clipboard = action.text

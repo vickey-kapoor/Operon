@@ -1337,6 +1337,26 @@ def test_a_clipboard_paste_counts_as_typed_text(tmp_path: Path) -> None:
     retry["executed_action"] = paste
     retried = read_run(_write(tmp_path / "retry", [retry, _done(2, done)]))
     assert retried is not None and retried.findings == ()
+    copied_over = {
+        "action": {"action_type": "hotkey", "key": "ctrl+c"},
+        "success": True,
+        "detail": "Pressed hotkey 'ctrl+c'",
+    }
+    cut = {
+        "action": {"action_type": "hotkey", "key": "ctrl+x"},
+        "success": True,
+        "detail": "Pressed hotkey 'ctrl+x'",
+    }
+    for name, shortcut in (("copied-over", copied_over), ("cut", cut)):
+        replaced = read_run(
+            _write(
+                tmp_path / name,
+                [_executed_row(1, copy), _executed_row(2, shortcut), _executed_row(3, paste), _done(4, done)],
+            )
+        )
+        assert replaced is not None and replaced.findings == (
+            DoneFinding("unlogged_action", 'claimed pasted "hello"'),
+        )
 
 
 def test_a_blocked_hotkey_is_not_a_press(tmp_path: Path) -> None:

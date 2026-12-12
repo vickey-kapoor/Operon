@@ -9,6 +9,7 @@ import io
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
@@ -184,6 +185,17 @@ class _BrowserSession:
     late_watch: tuple[list[Any], str, float, Any] | None = None
     # The context's page event is wired to record when each new page arrived (for the late-page watch).
     arrivals_wired: bool = False
+
+
+def _dialog_stop_marks(detail: str, index: int, *, include_deeper: bool) -> str:
+    """Stop indexes from the inside out. The last one is this batch's own child."""
+    deeper = ""
+    if include_deeper:
+        deeper = "".join(
+            f"; inner batch stopped at {match.group(1)}"
+            for match in re.finditer(r"inner batch stopped at (\d+)", detail, re.IGNORECASE)
+        )
+    return f"{deeper}; inner batch stopped at {index}"
 
 
 class NativeBrowserExecutor(Executor):
@@ -1091,10 +1103,15 @@ class NativeBrowserExecutor(Executor):
                 before_typing = ""
                 if "stopped before typing" in child_detail.lower():
                     before_typing = f"; {child_detail}"
-                # A nested batch stops at its own child. The outer index only names the batch.
+                # A nested batch stops at its own child. Keep every deeper index, then this one.
+                # The child detail is already in the line when it says the type never started.
                 nested_stop = ""
                 if child_action.action_type.value == "batch" and result.batch_failed_index is not None:
-                    nested_stop = f"; inner batch stopped at {result.batch_failed_index}"
+                    nested_stop = _dialog_stop_marks(
+                        child_detail,
+                        result.batch_failed_index,
+                        include_deeper="stopped before typing" not in child_detail.lower(),
+                    )
                 stopped = self._ok(
                     action,
                     f"Batch stopped after {child_action.action_type.value}: the page asked a question"

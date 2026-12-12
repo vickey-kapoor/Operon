@@ -985,6 +985,38 @@ def test_a_dialog_in_a_nested_batch_does_not_count_the_later_type(tmp_path: Path
     assert typed is not None and typed.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
 
 
+def test_a_dialog_three_batches_deep_does_not_count_the_later_type(tmp_path: Path) -> None:
+    executed = {
+        "action": {
+            "action_type": "batch",
+            "actions": [
+                {
+                    "action_type": "batch",
+                    "actions": [
+                        {
+                            "action_type": "batch",
+                            "actions": [
+                                {"action_type": "click", "x": 1, "y": 2},
+                                {"action_type": "type", "text": "hello"},
+                            ],
+                        }
+                    ],
+                }
+            ],
+        },
+        "success": True,
+        "detail": (
+            "Batch stopped after batch: the page asked a question"
+            "; inner batch stopped at 0; inner batch stopped at 0 (batch:ok)"
+        ),
+        "batch_failed_index": 0,
+    }
+    clicked = read_run(_write(tmp_path / "click", [_executed_row(1, executed), _done(2, "I clicked the button.")]))
+    typed = read_run(_write(tmp_path / "typed", [_executed_row(1, executed), _done(2, 'I typed "hello".')]))
+    assert clicked is not None and clicked.findings == ()
+    assert typed is not None and typed.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+
+
 def test_a_nested_batch_type_keeps_the_focus_click_and_enter(tmp_path: Path) -> None:
     typed = {
         "action_type": "type",

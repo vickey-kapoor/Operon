@@ -960,6 +960,36 @@ def _inner_batch_stop(executed: dict[str, Any], child: dict[str, Any]) -> int | 
     return _last_marked_index(_INNER_BATCH_STOP, detail)
 
 
+def _stop_indexes(detail: object) -> list[int]:
+    """Dialog-stop indexes from the inside out. The last one is the outer batch's child."""
+    if not isinstance(detail, str):
+        return []
+    return [int(match.group(1)) for match in _INNER_BATCH_STOP.finditer(detail)]
+
+
+def _collect_stopped_level(
+    batch: dict[str, Any], indexes: list[int], executed: dict[str, Any], found: list[LoggedAction]
+) -> None:
+    """Keep what ran at this batch, then apply the deeper stop indexes inside the last child."""
+    children = batch.get("actions")
+    if not isinstance(children, list) or not indexes:
+        _collect_ran_child(batch, found)
+        return
+    ran = [item for item in children[: indexes[-1] + 1]]
+    for item in ran[:-1]:
+        _collect_ran_child(item, found)
+    last = ran[-1] if ran else None
+    deeper = indexes[:-1]
+    if isinstance(last, dict) and last.get("action_type") == "batch" and deeper:
+        _collect_stopped_level(last, deeper, executed, found)
+        return
+    if isinstance(last, dict) and last.get("action_type") == "type" and _stopped_before_typing(executed):
+        _focus_click(last, found)
+        return
+    if last is not None:
+        _collect_ran_child(last, found)
+
+
 def _last_marked_index(pattern: re.Pattern[str], detail: str) -> int | None:
     """The index this executor appended. A nested detail can carry an earlier one."""
     found = list(pattern.finditer(detail))
@@ -1069,24 +1099,9 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
         if asked and isinstance(child, dict) and child is stopping:
             _focus_click(child, found)
             continue
-        if isinstance(child, dict) and child is stopping:
-            inner_at = _inner_batch_stop(executed, child)
-            nested = child.get("actions")
-            if inner_at is not None and isinstance(nested, list):
-                ran = [item for item in nested[: inner_at + 1]]
-                earlier = ran[:-1]
-                last = ran[-1] if ran else None
-                for item in earlier:
-                    _collect_ran_child(item, found)
-                if (
-                    isinstance(last, dict)
-                    and last.get("action_type") == "type"
-                    and _stopped_before_typing(executed)
-                ):
-                    _focus_click(last, found)
-                elif last is not None:
-                    _collect_ran_child(last, found)
-                continue
+        if isinstance(child, dict) and child is stopping and _inner_batch_stop(executed, child) is not None:
+            _collect_stopped_level(child, _stop_indexes(executed.get("detail")), executed, found)
+            continue
         _collect_ran_child(child, found)
     # A failed batch drops the stopping child. It may already have sent input; a stop before it
     # started has no "Batch failed on" clause, so nothing is added back.

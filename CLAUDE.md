@@ -346,6 +346,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - A write that finished inside a nested batch was dropped when a later tool in that batch failed (Codex, KAN-331) -> the stopping nested batch is paired with the tool outputs that did run [guarded: `tests/agent/test_done_proof.py::test_a_nested_batch_keeps_the_tool_it_ran`].
 - A type nested in a batch kept the text and dropped the focus click and Enter (Codex, KAN-331) -> those belong to every type leaf that ran, not only a direct child [guarded: `tests/agent/test_done_proof.py::test_a_nested_batch_type_keeps_the_focus_click_and_enter`].
 - A dialog that stopped a nested batch after its click still counted the later type (Codex, KAN-331) -> `inner batch stopped at N` keeps only the children through that one [guarded: `tests/agent/test_done_proof.py::test_a_dialog_in_a_nested_batch_does_not_count_the_later_type`].
+- A dialog three batches deep still counted the type after the click, because only the outer stop index was kept (Codex, KAN-331) -> each nested stop index is kept, inside out, and applied at that level [guarded: `tests/agent/test_done_proof.py::test_a_dialog_three_batches_deep_does_not_count_the_later_type`].
 - `I saved the file` required a save shortcut, so a successful `write_file` looked unsaved (Codex, KAN-331) -> a write that succeeded is a save, and a failed one is not [guarded: `tests/agent/test_done_proof.py::test_a_successful_write_file_counts_as_saved`].
 
 ## Dev workflow (Claude plans, Haiku scans, Sonnet codes)

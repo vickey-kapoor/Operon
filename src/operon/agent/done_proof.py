@@ -968,6 +968,49 @@ def _last_marked_index(pattern: re.Pattern[str], detail: str) -> int | None:
     return int(found[-1].group(1))
 
 
+def _failure_of(detail: object, action_type: str) -> str | None:
+    """The failing child's own detail inside ``Batch failed on {type}: ...``.
+
+    ``Batch stopped before`` has no such clause: that child never started. A nested batch
+    appends ``; inner batch failed at N`` after the child's detail.
+    """
+    if not isinstance(detail, str):
+        return None
+    marker = f"batch failed on {action_type}:"
+    at = detail.lower().rfind(marker)
+    if at < 0:
+        return None
+    body = detail[at + len(marker) :].strip()
+    return re.sub(r";\s*inner batch failed at \d+\s*$", "", body, count=1, flags=re.IGNORECASE).strip()
+
+
+def _collect_stopping_input(child: dict[str, Any], executed: dict[str, Any], found: list[LoggedAction]) -> None:
+    """Keep input a failed batch child may already have sent.
+
+    The same pre-input refusals as a standalone action still drop it. A type that names how
+    many characters were sent keeps only that prefix, and not Enter, which comes last.
+    """
+    action_type = child.get("action_type")
+    if not isinstance(action_type, str) or action_type in {"", "batch"}:
+        return
+    detail = executed.get("detail")
+    if action_type == "type":
+        prefix = _confirmed_type_text(child, detail)
+        if prefix is not None:
+            found.append(LoggedAction("type", text=prefix, replaces_clipboard=True))
+            return
+    body = _failure_of(detail, action_type)
+    if body is None:
+        return
+    recorded = {"success": False, "detail": body, "failure_category": executed.get("failure_category")}
+    if _stopped_before_typing(recorded):
+        _focus_click(child, found)
+        return
+    if _refused_before_running(recorded):
+        return
+    _collect_action(child, found)
+
+
 def _collect_ran_child(child: Any, found: list[LoggedAction]) -> None:
     _collect_action(child, found)
     if isinstance(child, dict):
@@ -1044,11 +1087,14 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
                     _collect_ran_child(last, found)
                 continue
         _collect_ran_child(child, found)
-    # A failed batch drops the stopping child. OSWorld still names how much of that type was sent.
-    if executed.get("success") is not True and stopping is not None and stopping.get("action_type") == "type":
-        prefix = _confirmed_type_text(stopping, executed.get("detail"))
-        if prefix is not None:
-            found.append(LoggedAction("type", text=prefix))
+    # A failed batch drops the stopping child. It may already have sent input; a stop before it
+    # started has no "Batch failed on" clause, so nothing is added back.
+    if (
+        executed.get("success") is not True
+        and isinstance(stopping, dict)
+        and stopping.get("action_type") != "batch"
+    ):
+        _collect_stopping_input(stopping, executed, found)
     attach = list(children)
     failed_tool = _failed_tool_child(executed, action)
     if failed_tool is not None:
@@ -1066,10 +1112,8 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
                 _collect_ran_child(item, found)
             if 0 <= inner_at < len(nested):
                 failed = nested[inner_at]
-                if isinstance(failed, dict) and failed.get("action_type") == "type":
-                    prefix = _confirmed_type_text(failed, executed.get("detail"))
-                    if prefix is not None:
-                        found.append(LoggedAction("type", text=prefix, replaces_clipboard=True))
+                if isinstance(failed, dict):
+                    _collect_stopping_input(failed, executed, found)
         attach.append(stopping)
     _attach_structure(attach, output_list, found)
 

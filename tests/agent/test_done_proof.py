@@ -1283,6 +1283,55 @@ def test_a_click_outside_the_monitors_is_not_a_click(tmp_path: Path) -> None:
     assert sent is not None and sent.findings == ()
 
 
+def test_a_batch_child_that_failed_after_input_still_counts(tmp_path: Path) -> None:
+    typed = {
+        "action": {
+            "action_type": "batch",
+            "actions": [{"action_type": "type", "text": "hello", "press_enter": True}],
+        },
+        "success": False,
+        "detail": "Batch failed on type: Type failed: screenshot timed out",
+        "failure_category": "execution_error",
+        "batch_failed_index": 0,
+    }
+    sent = read_run(_write(tmp_path / "sent", [_executed_row(1, typed), _done(2, 'I typed "hello".')]))
+    pressed = read_run(_write(tmp_path / "enter", [_executed_row(1, typed), _done(2, "I pressed Enter.")]))
+    assert sent is not None and sent.findings == ()
+    assert pressed is not None and pressed.findings == (DoneFinding("unlogged_action", "claimed pressed"),)
+    secret = {
+        "action": {"action_type": "batch", "actions": [{"action_type": "type", "text": "hello"}]},
+        "success": False,
+        "detail": "Batch failed on type: type failed: unknown secret NAME",
+        "failure_category": "execution_error",
+        "batch_failed_index": 0,
+    }
+    refused = read_run(_write(tmp_path / "secret", [_executed_row(1, secret), _done(2, 'I typed "hello".')]))
+    assert refused is not None and refused.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+    click = {
+        "action": {"action_type": "batch", "actions": [{"action_type": "click", "x": 10, "y": 20}]},
+        "success": False,
+        "detail": "Batch failed on click: Click failed: the pointer moved after the click",
+        "failure_category": "execution_error",
+        "batch_failed_index": 0,
+    }
+    moved = read_run(_write(tmp_path / "click", [_executed_row(1, click), _done(2, "I clicked the button.")]))
+    assert moved is not None and moved.findings == ()
+    bounds = {
+        "action": {"action_type": "batch", "actions": [{"action_type": "click", "x": 10, "y": 20}]},
+        "success": False,
+        "detail": "Batch failed on click: click skipped: coord (10, 20) is outside all monitor bounds",
+        "failure_category": "execution_error",
+        "batch_failed_index": 0,
+    }
+    outside = read_run(_write(tmp_path / "bounds", [_executed_row(1, bounds), _done(2, "I clicked the button.")]))
+    assert outside is not None and outside.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
+    earlier = _row(1, rationale="act", executed={"action_type": "scroll"})
+    earlier["executed_action"] = {"action": {"action_type": "scroll"}, "success": True, "detail": "scrolled"}
+    earlier["earlier_attempts"] = [typed]
+    attempt = read_run(_write(tmp_path / "earlier", [earlier, _done(2, 'I typed "hello".')]))
+    assert attempt is not None and attempt.findings == ()
+
+
 def test_a_type_before_a_blocked_hotkey_in_a_nested_batch_counts(tmp_path: Path) -> None:
     executed = {
         "action": {

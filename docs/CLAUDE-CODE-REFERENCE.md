@@ -124,7 +124,7 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   Always answer her own messages.
 - Scheduled messages, one job each (her rule of 2026-12-08; Operon is her personal project, so scheduled messages
   are timed for early mornings, evenings and weekends). Urgent alerts above still go right away. The weekly
-  summary (Sundays 6 PM Chicago) is a report only: what got done, the pipeline's state, spend, coming tech debt,
+  summary (Sundays 6:34 PM Chicago, after the 6 PM health check) is a report only: what got done, the pipeline's state, spend, coming tech debt,
   flaky results, the Substack and LinkedIn drafts, and one line "daily 7 AM check ran N of 7 days" (it
   counts every run, silent ones too, from the run-time log, the project file `usage/runtime-log.md`). It lists no
   open threads and nothing waiting on her. The daily 7 AM check (7 AM Chicago, every day, weekends too) is

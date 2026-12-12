@@ -157,6 +157,15 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   never touch or sync her local repo; she updates it herself with `git pull`. Smart App Control can block
   `.venv\Scripts\pip.exe` and `operon.exe` there: use `.venv\Scripts\python.exe -m pip` and `-m operon.cli`.
 
+## Local coding on the PC (Vickey, 2026-12-11)
+"I am taking all my coding work to Claude Code in my machine vs code." All coding runs in Claude Code on her Windows PC.
+The cloud Claude project keeps planning, specs, Jira and Confluence, health checks and summaries, and no longer codes.
+The same rules apply: this file, `CLAUDE.md`, the pipeline skill and the gate win. `docs/local-playbook.md` (imported by
+`CLAUDE.md`) has the PC limits, the steps from story to merged PR, the gate gotchas, Dependabot, Jira rules for code work
+and the broken-main rules; `docs/local-setup.md` is her install and sign-in checklist. The agents are `scanner`, `coder`,
+`verifier` and `reviewer` (Fable 5.2) under `.claude/agents/`. Cloud-only habits (PR attribution lines, project
+memory, the run-time log, the story pickup) do not apply on the PC.
+
 ## Infrastructure
 
 | What | Where / how |

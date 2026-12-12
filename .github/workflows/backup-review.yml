@@ -15,6 +15,14 @@ on:
 
 permissions: {}
 
+# Check completions share one group and cancel the run they replace, so a burst of
+# finished checks does not start a runner each. The run that continues is still a
+# workflow_run, so it keeps the one-hour wait. A schedule or a manual run is another
+# group and does not cancel that wait.
+concurrency:
+  group: ${{ github.event_name == 'workflow_run' && 'backup-review-checks' || 'backup-review-timer' }}
+  cancel-in-progress: true
+
 jobs:
   review:
     name: Backup review

@@ -355,6 +355,16 @@ def test_backup_review_workflow_exists_and_is_not_free() -> None:
     assert gate.classify([gate.ChangedFile(path, "added")], False)[0] == "needs-vickey"
 
 
+def test_backup_review_cancels_an_older_run() -> None:
+    """Check completions cancel each other. A schedule does not cancel the run waiting out the hour."""
+    doc = yaml.safe_load(WF.read_text(encoding="utf-8"))
+    concurrency = doc["concurrency"]
+    assert concurrency["cancel-in-progress"] is True
+    group = concurrency["group"]
+    assert group == "${{ github.event_name == 'workflow_run' && 'backup-review-checks' || 'backup-review-timer' }}"
+    assert "github.event_name" in group and "workflow_run" in group
+
+
 def test_backup_review_workflow_shape() -> None:
     text = WF.read_text(encoding="utf-8")
     assert "pull_request_target" not in text.replace("never pull_request_target", "")

@@ -359,6 +359,8 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - A dialog that stopped a nested batch after its click still counted the later type (Codex, KAN-331) -> `inner batch stopped at N` keeps only the children through that one [guarded: `tests/agent/test_done_proof.py::test_a_dialog_in_a_nested_batch_does_not_count_the_later_type`].
 - A dialog three batches deep still counted the type after the click, because only the outer stop index was kept (Codex, KAN-331) -> each nested stop index is kept, inside out, and applied at that level [guarded: `tests/agent/test_done_proof.py::test_a_dialog_three_batches_deep_does_not_count_the_later_type`].
 - `I saved the file` required a save shortcut, so a successful `write_file` looked unsaved (Codex, KAN-331) -> a write that succeeded is a save, and a failed one is not [guarded: `tests/agent/test_done_proof.py::test_a_successful_write_file_counts_as_saved`].
+- A GitHub 504 on the sweep's setup gh calls aborted the cron, and a Codex receipt or a Real check comment waited for the throttled timer -> retry those setup calls on HTTP 5xx, and start the sweep from a chatgpt-codex-connector receipt (`codex-review-receipt:v1`) or a trusted comment that contains a Real check line.
+- Repeated workflow_run completions each started a backup review, so a busy hour filled the runner queue -> those completions share one concurrency group and cancel the run they replace. A schedule stays in another group, so it does not cancel the workflow_run that is waiting out the one-hour deadline.
 
 ## Dev workflow (Claude plans, Haiku scans, Sonnet codes)
 

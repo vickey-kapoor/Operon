@@ -9,6 +9,7 @@ import io
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
@@ -184,6 +185,17 @@ class _BrowserSession:
     late_watch: tuple[list[Any], str, float, Any] | None = None
     # The context's page event is wired to record when each new page arrived (for the late-page watch).
     arrivals_wired: bool = False
+
+
+def _dialog_stop_marks(detail: str, index: int, *, include_deeper: bool) -> str:
+    """Stop indexes from the inside out. The last one is this batch's own child."""
+    deeper = ""
+    if include_deeper:
+        deeper = "".join(
+            f"; inner batch stopped at {match.group(1)}"
+            for match in re.finditer(r"inner batch stopped at (\d+)", detail, re.IGNORECASE)
+        )
+    return f"{deeper}; inner batch stopped at {index}"
 
 
 class NativeBrowserExecutor(Executor):
@@ -1066,7 +1078,14 @@ class NativeBrowserExecutor(Executor):
                 return ExecutedAction(
                     action=action,
                     success=False,
-                    detail=f"Batch failed on {child_action.action_type.value}: {result.detail}",
+                    detail=(
+                        f"Batch failed on {child_action.action_type.value}: {result.detail}"
+                        + (
+                            f"; inner batch failed at {result.batch_failed_index}"
+                            if child_action.action_type.value == "batch" and result.batch_failed_index is not None
+                            else ""
+                        )
+                    ),
                     artifact_path=result.artifact_path,
                     execution_trace=result.execution_trace,
                     failure_category=result.failure_category,
@@ -1078,10 +1097,25 @@ class NativeBrowserExecutor(Executor):
                 # A dialog was cancelled in this child: the later children must not run. The
                 # person's answer then replays from this index exactly, and "not executed"
                 # is true for the rest. (A second dialog cannot overwrite the first.)
+                # A focus click can raise the dialog before any text is sent. Keep that
+                # phrase: the same batch line is also used when Enter opens a dialog after typing.
+                child_detail = result.detail if isinstance(result.detail, str) else ""
+                before_typing = ""
+                if "stopped before typing" in child_detail.lower():
+                    before_typing = f"; {child_detail}"
+                # A nested batch stops at its own child. Keep every deeper index, then this one.
+                # The child detail is already in the line when it says the type never started.
+                nested_stop = ""
+                if child_action.action_type.value == "batch" and result.batch_failed_index is not None:
+                    nested_stop = _dialog_stop_marks(
+                        child_detail,
+                        result.batch_failed_index,
+                        include_deeper="stopped before typing" not in child_detail.lower(),
+                    )
                 stopped = self._ok(
                     action,
-                    f"Batch stopped after {child_action.action_type.value}: the page asked a question "
-                    f"({', '.join(completed)})",
+                    f"Batch stopped after {child_action.action_type.value}: the page asked a question"
+                    f"{before_typing}{nested_stop} ({', '.join(completed)})",
                     last_artifact_path,
                 )
                 return stopped.model_copy(update={"batch_failed_index": index})

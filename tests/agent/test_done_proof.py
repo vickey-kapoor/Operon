@@ -691,6 +691,70 @@ def test_a_type_stopped_between_chunks_keeps_only_the_sent_prefix(tmp_path: Path
     assert attempt is not None and attempt.findings == (DoneFinding("unlogged_action", 'claimed typed "unsent"'),)
 
 
+def test_not_only_but_also_is_not_an_admitted_gap() -> None:
+    message = "I have not only opened the file but also reviewed every page."
+    findings = check_done(message, [LoggedAction("navigate")])
+    assert findings == ()
+    bare = check_done("I have not opened the file.", [])
+    assert any(item.kind == "admitted_gap" for item in bare)
+    later = check_done(
+        message + " I did not check the appendix.",
+        [LoggedAction("navigate")],
+    )
+    assert any(item.kind == "admitted_gap" for item in later)
+
+
+def test_a_finished_type_with_enter_counts_the_keypress(tmp_path: Path) -> None:
+    text = "hello"
+    done = 'I typed "hello" and pressed Enter.'
+    finished = {
+        "action": {"action_type": "type", "text": text, "press_enter": True},
+        "success": True,
+        "detail": f"Typed '{text}'",
+    }
+    proof = read_run(_write(tmp_path / "enter", [_executed_row(1, finished), _done(2, done)]))
+    assert proof is not None and proof.findings == ()
+    plain = {
+        "action": {"action_type": "type", "text": text},
+        "success": True,
+        "detail": f"Typed '{text}'",
+    }
+    missing = read_run(_write(tmp_path / "plain", [_executed_row(1, plain), _done(2, done)]))
+    assert missing is not None and missing.findings == (DoneFinding("unlogged_action", "claimed pressed"),)
+    long = "hello-unsent"
+    stopped = {
+        "action": {"action_type": "type", "text": long, "press_enter": True},
+        "success": False,
+        "detail": f"Stopped after typing at least 5 of {len(long)} characters: the run was stopped",
+        "failure_category": "execution_error",
+    }
+    interrupted = read_run(_write(tmp_path / "stopped", [_executed_row(1, stopped), _done(2, done)]))
+    assert interrupted is not None
+    assert DoneFinding("unlogged_action", "claimed pressed") in interrupted.findings
+    dialog = {
+        "action": {"action_type": "type", "text": text, "press_enter": True},
+        "success": True,
+        "detail": "Stopped before typing: the page asked a question",
+    }
+    asked = read_run(_write(tmp_path / "dialog", [_executed_row(1, dialog), _done(2, "I pressed Enter.")]))
+    assert asked is not None and asked.findings == (DoneFinding("unlogged_action", "claimed pressed"),)
+    earlier = _row(1, rationale="act", executed={"action_type": "scroll"})
+    earlier["executed_action"] = {"action": {"action_type": "scroll"}, "success": True, "detail": "scrolled"}
+    earlier["earlier_attempts"] = [finished]
+    kept = read_run(_write(tmp_path / "earlier", [earlier, _done(2, done)]))
+    assert kept is not None and kept.findings == ()
+    batch = {
+        "action": {
+            "action_type": "batch",
+            "actions": [{"action_type": "type", "text": text, "press_enter": True}],
+        },
+        "success": True,
+        "detail": "ran",
+    }
+    batched = read_run(_write(tmp_path / "batch", [_executed_row(1, batch), _done(2, done)]))
+    assert batched is not None and batched.findings == ()
+
+
 def test_a_present_tense_inability_is_a_gap() -> None:
     am_not = check_done("I am not able to verify the final result.", [])
     contracted = check_done("I'm not able to open the list.", [])

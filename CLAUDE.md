@@ -314,6 +314,8 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - `I opened the website` required a click, so a navigate or a launched app looked unlogged (Codex, KAN-331) -> `opened` is satisfied by a click, a navigate, or a launch [guarded: `tests/agent/test_done_proof.py::test_opened_accepts_a_navigation_or_a_launch`].
 - `I am not able to verify` and `I'm not able to open` were not gaps, because only `was not` counted (Codex, KAN-331) -> `am not` and `I'm not` are negations too [guarded: `tests/agent/test_done_proof.py::test_a_present_tense_inability_is_a_gap`].
 - An OSWorld type that stopped between chunks was counted as the whole requested text, so an unsent suffix looked typed (Codex, KAN-331) -> `after typing at least N of M characters` keeps only the first N characters, including on an earlier attempt [guarded: `tests/agent/test_done_proof.py::test_a_type_stopped_between_chunks_keeps_only_the_sent_prefix`].
+- `I have not only opened the file but also reviewed every page` was read as a gap, because `have not` was followed by `opened` (Codex, KAN-331) -> `not only … but also` affirms those verbs [guarded: `tests/agent/test_done_proof.py::test_not_only_but_also_is_not_an_admitted_gap`].
+- A finished type with `press_enter` sends Enter, and the done check kept only the text, so `I pressed Enter` looked unlogged (Codex, KAN-331) -> a successful type with `press_enter` counts as that Enter, and a type that stopped before Enter does not [guarded: `tests/agent/test_done_proof.py::test_a_finished_type_with_enter_counts_the_keypress`].
 
 ## Dev workflow (Claude plans, Haiku scans, Sonnet codes)
 

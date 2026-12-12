@@ -434,6 +434,13 @@ def _admits_gap(clause: str) -> bool:
                 continue
             if any(word.lower() in _GAP_BLOCKERS for word in between):
                 continue
+            # "I have not only opened it but also reviewed it" affirms both verbs.
+            if (
+                between
+                and between[0].lower() == "only"
+                and "but also" in visible[neg_end:].lower()
+            ):
+                continue
             return True
     return False
 
@@ -792,6 +799,13 @@ def _focus_click(action: dict[str, Any], found: list[LoggedAction]) -> None:
     found.append(LoggedAction("click"))
 
 
+def _enter_after_type(action: dict[str, Any], found: list[LoggedAction]) -> None:
+    """Enter is sent after a type that finished. A stop between chunks never reaches it."""
+    if action.get("action_type") != "type" or action.get("press_enter") is not True:
+        return
+    found.append(LoggedAction("press_key", key="enter"))
+
+
 def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
     if not isinstance(executed, dict):
         return
@@ -812,6 +826,8 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
             _keep_typed_prefix(action, executed.get("detail"), found)
             if executed.get("success") is True:
                 _focus_click(action, found)
+                # Enter is the last step of a finished type. A between-chunk stop is not a success.
+                _enter_after_type(action, found)
         # A later control can be refused after an earlier one ran. The ok lines still count.
         found.extend(_structure_from(action, output_list))
         found.extend(_write_actions(action, output_list))
@@ -820,6 +836,7 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
         _collect_action(child, found)
         if isinstance(child, dict):
             _focus_click(child, found)
+            _enter_after_type(child, found)
     attach = list(children)
     failed_tool = _failed_tool_child(executed, action)
     if failed_tool is not None:

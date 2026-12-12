@@ -262,6 +262,33 @@ async def test_the_report_gives_the_stop_answer(monkeypatch, tmp_path, scheduled
     assert report["timeline"][-1]["text"] == answer
 
 
+def _row(why: str, action_type: str = "click", detail: str = "Clicked at (10, 20)") -> dict:
+    return {"action_type": action_type, "why": why, "detail": detail, "text": None}
+
+
+def _record(pause_reason: str | None = None) -> SimpleNamespace:
+    return SimpleNamespace(pause_reason=pause_reason, hitl_message=None)
+
+
+def test_a_failed_gpt_run_never_gives_the_model_name_as_its_last_word() -> None:
+    # KAN-328: GPT steps carry no written reason, so the adapter stores the profile name.
+    steps = [_row("openai-computer-use"), _row("openai-computer-use")]
+
+    assert frontdoor._final_message(steps, _record()) is None
+    assert frontdoor._final_message(steps, _record("Step limit reached.")) == "Step limit reached."
+
+
+def test_a_failed_gpt_run_gives_the_models_last_real_words() -> None:
+    steps = [_row("I'll open the Format menu."), _row("openai-computer-use"), _row("openai-computer-use")]
+
+    assert frontdoor._final_message(steps, _record()) == "I'll open the Format menu."
+
+
+def test_a_real_last_reason_is_still_the_last_word() -> None:
+    assert frontdoor._final_message([_row("Clicking Save.")], _record()) == "Clicking Save."
+    assert frontdoor._final_message([_row("")], _record()) == "Clicked at (10, 20)"
+
+
 async def test_pause_waits_for_you_and_continue_resumes(monkeypatch, tmp_path, scheduled) -> None:
     loop, executor = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
     _use(monkeypatch, loop)

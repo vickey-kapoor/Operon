@@ -19,7 +19,7 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 - **Cloud project = planning only (Vickey, 2026-12-11: "I will use you for all research, planning, brainstorming,
   discussing work for Operon except Coding").** The claude.ai project does research, planning, specs, Jira,
   Confluence, health checks and summaries. It starts no coding thread, opens no code PR and runs no story pickup, fix-main
-  or Dependabot thread. All coding runs in Claude Code on her PC; the nightly tidy's `ready.md` is its to-do list. Rule
+  or Dependabot thread. All coding runs in Claude Code on her PC; its to-do list is Jira (To Do, `tech-debt` or `spec-approved`, bugs first); the nightly tidy's `ready.md` is only a copy you can paste. Rule
   changes still go through a docs-only PR.
 - Every code change follows the pipeline skill (`.claude/skills/pipeline/SKILL.md`): Claude plans, Haiku scans, Sonnet
   codes (Vickey, 2026-12-08; Codex is the reviewer, not the coder). Codex is the independent review for a low-risk or risky PR. A needs-vickey PR also gets a verifier of any model, and Fable. Never open a PR with failing tests.
@@ -47,10 +47,10 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 - Official benchmark graders only, no home-made judge. Experimental features ship behind an env flag, default off.
 
 ### Approvals
-- Only work on Jira stories she approved: her own "Approved" comment, or the `pre-approved` label below. Story
+- Only work on Jira stories she approved: her own "Approved" comment, the `spec-approved` label, the `tech-debt` label, or the `pre-approved` label below. Story
   approval is never given by chat (a "merge" or a paid-run OK is a different thing and is given in chat). Claude never
-  types "Approved" for her. Story discussion goes in Jira comments. A `tech-debt` label only files a bug; it does not
-  approve the story.
+  types "Approved" for her. Story discussion goes in Jira comments. A `tech-debt` or `spec-approved` label counts as her approval (Vickey, 2026-12-12, so local Claude stops asking
+  per story); the label is added only under the rules in `tech-debt.md`. A PR that touches a needs-vickey file still waits for her "merge".
 - A `needs-vickey` PR merges only on her word "merge" for that PR. Never enable GitHub's own auto-merge (off
   repo-wide).
 - "pause" stops all auto-work (an open `auto-work-paused` issue stops every merge); "resume" restarts it.
@@ -124,7 +124,7 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   Always answer her own messages.
 - Scheduled messages, one job each (her rule of 2026-12-08; Operon is her personal project, so scheduled messages
   are timed for early mornings, evenings and weekends). Urgent alerts above still go right away. The weekly
-  summary (Sundays 6 PM Chicago) is a report only: what got done, the pipeline's state, spend, coming tech debt,
+  summary (Sundays 6:34 PM Chicago, after the 6 PM health check) is a report only: what got done, the pipeline's state, spend, coming tech debt,
   flaky results, the Substack and LinkedIn drafts, and one line "daily 7 AM check ran N of 7 days" (it
   counts every run, silent ones too, from the run-time log, the project file `usage/runtime-log.md`). It lists no
   open threads and nothing waiting on her. The daily 7 AM check (7 AM Chicago, every day, weekends too) is

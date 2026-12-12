@@ -792,6 +792,7 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
     ``is blocked for safety`` is alt+F4 refused before any key goes down.
     ``outside all monitor bounds`` is a click the desktop refused before the pointer moved.
     A held key that is not a modifier is refused before the pointer moves.
+    ``is not supported on an OSWorld machine`` is refused before any command is sent.
     """
     if executed.get("success") is True:
         return False
@@ -813,7 +814,7 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
         "osworld vm unreachable:",
     )) or "only supports launch_app" in lowered or "is blocked for safety" in lowered or (
         "only shift, ctrl, alt or the windows/command key can be held" in lowered
-    ):
+    ) or "is not supported on an osworld machine" in lowered:
         return True
     return text.startswith(("type failed:", "type skipped:", "type requires text"))
 

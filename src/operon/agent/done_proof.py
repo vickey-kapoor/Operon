@@ -489,6 +489,26 @@ def _is_first_person_claim(clause: str, verb_start: int) -> bool:
     return not any(_is_negation_word(word) for word in words[-_NEGATION_WINDOW:])
 
 
+# A quote after "into the" and before "field" or "box" names the control, not the typed text.
+_PLACE_PREPS = frozenset({"into", "in", "on", "to"})
+_PLACE_WORDS = frozenset({"field", "box", "button", "menu", "dialog", "window", "bar", "column", "cell"})
+
+
+def _type_quotes(region: str) -> list[str]:
+    """Quotes that name what was typed. A later quoted control label is not one of them."""
+    found: list[str] = []
+    for start, end in sorted(_quoted_spans(region)):
+        quote = region[start + 1 : end - 1]
+        if not quote.strip():
+            continue
+        before = [word.lower() for word in _WORD.findall(region[:start])]
+        after = [word.lower() for word in _WORD.findall(region[end:])]
+        if any(word in _PLACE_PREPS for word in before[-4:]) and after and after[0] in _PLACE_WORDS:
+            continue
+        found.append(quote)
+    return found
+
+
 def _type_quote_missing(quotes: Sequence[str], actions: Sequence[LoggedAction]) -> str | None:
     texts = [
         _normalize(action.text).lower()
@@ -542,7 +562,7 @@ def _family_satisfied(family: str, region: str, actions: Sequence[LoggedAction])
     if family == "type":
         if not any(action.action_type == "type" for action in actions):
             return False
-        return _type_quote_missing(_quotes(region), actions) is None
+        return _type_quote_missing(_type_quotes(region), actions) is None
     if family == "save":
         return any(
             action.action_type in {"hotkey", "press_key"}
@@ -563,7 +583,7 @@ def _family_satisfied(family: str, region: str, actions: Sequence[LoggedAction])
 
 def _claim_detail(verb: str, family: str, region: str, actions: Sequence[LoggedAction]) -> str:
     if family == "type":
-        missing = _type_quote_missing(_quotes(region), actions)
+        missing = _type_quote_missing(_type_quotes(region), actions)
         if missing is not None:
             return f'claimed {verb} "{missing}"'
     return f"claimed {verb}"
@@ -675,7 +695,13 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
     lowered = text.lower()
     # Desktop's catch-all is "Type failed:" and can fire after the keys were sent
     # (a settle or screenshot error). The secret check, before any input, is lowercase.
-    if "nothing was" in lowered or lowered.startswith("visual servo:"):
+    if "nothing was" in lowered or lowered.startswith((
+        "visual servo:",
+        "navigate blocked:",
+        "navigate requires url",
+        "launch_app:",
+        "launch_app requires",
+    )) or "only supports launch_app" in lowered:
         return True
     return text.startswith(("type failed:", "type skipped:", "type requires text"))
 

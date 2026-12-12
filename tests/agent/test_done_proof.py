@@ -210,6 +210,16 @@ def test_a_quoted_type_must_match_the_logged_text() -> None:
     assert missing_case == (DoneFinding("unlogged_action", 'claimed typed "Hello"'),)
 
 
+def test_a_quoted_field_name_is_not_the_typed_text() -> None:
+    hello = [LoggedAction("type", text="hello")]
+    assert check_done('I typed "hello" into the "Search" field.', hello) == ()
+    assert check_done('I entered "Alice" in the "Name" box.', [LoggedAction("type", text="Alice")]) == ()
+    label = check_done('I typed "hello" into the "Search" field.', [LoggedAction("type", text="Search")])
+    assert label == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+    both = check_done('I typed "hello" and "world".', hello)
+    assert both == (DoneFinding("unlogged_action", 'claimed typed "world"'),)
+
+
 def test_i_saved_needs_a_save_key() -> None:
     clicks = check_done("I saved the file.", [LoggedAction("click")])
     assert clicks == (DoneFinding("unlogged_action", "claimed saved"),)
@@ -1147,3 +1157,30 @@ def test_a_visual_servo_refusal_is_not_a_click(tmp_path: Path) -> None:
     }
     sent = read_run(_write(tmp_path / "after", [_executed_row(1, after), _done(2, "I clicked the button.")]))
     assert sent is not None and sent.findings == ()
+
+
+def test_a_blocked_navigate_or_launch_is_not_evidence(tmp_path: Path) -> None:
+    navigate = {
+        "action": {"action_type": "navigate", "url": "file:///tmp/x"},
+        "success": False,
+        "detail": "navigate blocked: only http and https links can be opened (got 'file:')",
+        "failure_category": "execution_error",
+    }
+    launch = {
+        "action": {"action_type": "launch_app", "text": "Notepad"},
+        "success": False,
+        "detail": "native browser executor only supports launch_app for browser",
+        "failure_category": "execution_error",
+    }
+    blocked_nav = read_run(_write(tmp_path / "nav", [_executed_row(1, navigate), _done(2, "I navigated to the page.")]))
+    blocked_app = read_run(_write(tmp_path / "app", [_executed_row(1, launch), _done(2, "I launched Notepad.")]))
+    assert blocked_nav is not None and blocked_nav.findings == (DoneFinding("unlogged_action", "claimed navigated"),)
+    assert blocked_app is not None and blocked_app.findings == (DoneFinding("unlogged_action", "claimed launched"),)
+    after = {
+        "action": {"action_type": "launch_app", "text": "Notepad"},
+        "success": False,
+        "detail": "launched 'notepad' but it exited with code 1; the app may not be installed",
+        "failure_category": "execution_target_not_found",
+    }
+    ran = read_run(_write(tmp_path / "ran", [_executed_row(1, after), _done(2, "I launched Notepad.")]))
+    assert ran is not None and ran.findings == ()

@@ -330,6 +330,8 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - `I did not change the title but saved the file` was a gap, because `did not` reached `saved` across `but` (Codex, KAN-331) -> a gap negation stops at `but` or `and` [guarded: `tests/agent/test_done_proof.py::test_a_negation_stops_before_but_or_and`].
 - A `write_file` nested as a batch inside a batch was only a generic tool, so `I wrote "hello"` looked unlogged (Codex, KAN-331) -> tool outputs are paired with the tool leaves, including nested batches [guarded: `tests/agent/test_done_proof.py::test_a_nested_batch_keeps_the_tool_it_ran`].
 - A click the visual servo refused before the pointer moved still counted as a click (Codex, KAN-331) -> a detail that starts `visual servo:` is a refusal, and a failure after the click still counts [guarded: `tests/agent/test_done_proof.py::test_a_visual_servo_refusal_is_not_a_click`].
+- A navigate or launch refused before it ran still counted, so `I launched Notepad` looked proven (Codex, KAN-331) -> `navigate blocked:` and a launch refused before the app starts are not evidence, and a launch that then failed still is [guarded: `tests/agent/test_done_proof.py::test_a_blocked_navigate_or_launch_is_not_evidence`].
+- `I typed "hello" into the "Search" field` required the field name to have been typed (Codex, KAN-331) -> a quote after into/in/on/to and before field, box, or a similar label is the control's name [guarded: `tests/agent/test_done_proof.py::test_a_quoted_field_name_is_not_the_typed_text`].
 
 ## Dev workflow (Claude plans, Haiku scans, Sonnet codes)
 

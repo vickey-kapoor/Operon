@@ -671,6 +671,26 @@ def test_a_quoted_negation_does_not_cancel_the_next_claim() -> None:
     assert findings == (DoneFinding("unlogged_action", "claimed clicked"),)
 
 
+def test_a_type_stopped_between_chunks_keeps_only_the_sent_prefix(tmp_path: Path) -> None:
+    text = "hello-unsent"
+    detail = f"Stopped after typing at least 5 of {len(text)} characters: the run was stopped"
+    executed = {
+        "action": {"action_type": "type", "text": text},
+        "success": False,
+        "detail": detail,
+        "failure_category": "execution_error",
+    }
+    suffix = read_run(_write(tmp_path / "suffix", [_executed_row(1, executed), _done(2, 'I typed "unsent".')]))
+    prefix = read_run(_write(tmp_path / "prefix", [_executed_row(1, executed), _done(2, 'I typed "hello".')]))
+    assert suffix is not None and suffix.findings == (DoneFinding("unlogged_action", 'claimed typed "unsent"'),)
+    assert prefix is not None and prefix.findings == ()
+    row = _row(1, rationale="act", executed={"action_type": "click"})
+    row["executed_action"] = {"action": {"action_type": "click"}, "success": True, "detail": "clicked"}
+    row["earlier_attempts"] = [executed]
+    attempt = read_run(_write(tmp_path / "earlier", [row, _done(2, 'I typed "unsent".')]))
+    assert attempt is not None and attempt.findings == (DoneFinding("unlogged_action", 'claimed typed "unsent"'),)
+
+
 def test_a_present_tense_inability_is_a_gap() -> None:
     am_not = check_done("I am not able to verify the final result.", [])
     contracted = check_done("I'm not able to open the list.", [])

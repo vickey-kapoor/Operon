@@ -110,6 +110,8 @@ _CLICK_FAMILY = frozenset(
 )
 # A structure ``act_on_controls`` line for one control that did run (KAN-270).
 _STRUCTURE_OK = re.compile(r"(?m)^(\S+)\s+(click|type|select):\s+ok\b", re.IGNORECASE)
+# OSWorld stops between type chunks: only the first N characters were sent.
+_TYPED_PREFIX = re.compile(r"after typing at least (\d+) of \d+ characters", re.IGNORECASE)
 # Past-tense claim verb, then the logged-action family that satisfies it.
 _CLAIM_VERBS: tuple[tuple[str, str], ...] = (
     ("double-clicked", "click"),
@@ -758,6 +760,29 @@ def _stopped_before_typing(executed: dict[str, Any]) -> bool:
     return isinstance(detail, str) and "stopped before typing" in detail.lower()
 
 
+def _confirmed_type_text(action: dict[str, Any], detail: object) -> str | None:
+    """The prefix OSWorld confirms it sent, when a type stopped between chunks."""
+    if action.get("action_type") != "type" or not isinstance(detail, str):
+        return None
+    text = action.get("text")
+    match = _TYPED_PREFIX.search(detail)
+    if not isinstance(text, str) or match is None:
+        return None
+    return text[: int(match.group(1))]
+
+
+def _keep_typed_prefix(action: dict[str, Any], detail: object, found: list[LoggedAction]) -> None:
+    prefix = _confirmed_type_text(action, detail)
+    if prefix is None:
+        return
+    full = action.get("text")
+    for index in range(len(found) - 1, -1, -1):
+        logged = found[index]
+        if logged.action_type == "type" and logged.text == full:
+            found[index] = LoggedAction("type", text=prefix, key=logged.key, tool=logged.tool)
+            return
+
+
 def _focus_click(action: dict[str, Any], found: list[LoggedAction]) -> None:
     """A coordinate type clicks its field first. That click is part of the type."""
     if action.get("action_type") != "type":
@@ -784,6 +809,7 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
             _focus_click(action, found)
         elif not _refused_before_running(executed):
             _collect_action(action, found)
+            _keep_typed_prefix(action, executed.get("detail"), found)
             if executed.get("success") is True:
                 _focus_click(action, found)
         # A later control can be refused after an earlier one ran. The ok lines still count.

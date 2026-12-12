@@ -312,6 +312,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - A desktop type that had already been entered was dropped when the later screenshot failed, because that error is also `Type failed:` (Codex, KAN-331) -> only the lowercase `type failed:` from the secret check, before any key is sent, is a refusal [guarded: `tests/agent/test_done_proof.py::test_a_type_that_failed_after_the_keys_were_sent_still_counts`].
 - A browser type whose focus click opened a dialog returned success without sending the text, and the done check still counted the type (Codex, KAN-331) -> `Stopped before typing` keeps the focus click and not the text [guarded: `tests/agent/test_done_proof.py::test_a_dialog_on_the_focus_click_does_not_count_as_typing`].
 - `I opened the website` required a click, so a navigate or a launched app looked unlogged (Codex, KAN-331) -> `opened` is satisfied by a click, a navigate, or a launch [guarded: `tests/agent/test_done_proof.py::test_opened_accepts_a_navigation_or_a_launch`].
+- `I am not able to verify` and `I'm not able to open` were not gaps, because only `was not` counted (Codex, KAN-331) -> `am not` and `I'm not` are negations too [guarded: `tests/agent/test_done_proof.py::test_a_present_tense_inability_is_a_gap`].
 
 ## Dev workflow (Claude plans, Haiku scans, Sonnet codes)
 

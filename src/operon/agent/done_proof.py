@@ -34,6 +34,8 @@ _NEGATIONS = (
     "were not",
     "did not",
     "was not",
+    "i'm not",
+    "am not",
     "do not",
     "has not",
     "couldn't",

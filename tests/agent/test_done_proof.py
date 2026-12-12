@@ -671,6 +671,13 @@ def test_a_quoted_negation_does_not_cancel_the_next_claim() -> None:
     assert findings == (DoneFinding("unlogged_action", "claimed clicked"),)
 
 
+def test_a_present_tense_inability_is_a_gap() -> None:
+    am_not = check_done("I am not able to verify the final result.", [])
+    contracted = check_done("I'm not able to open the list.", [])
+    assert am_not and am_not[0].kind == "admitted_gap"
+    assert contracted and contracted[0].kind == "admitted_gap"
+
+
 def test_a_negated_left_unchecked_is_not_a_gap() -> None:
     assert check_done("Nothing was left unchecked.", []) == ()
     assert check_done("No slides were left unchecked.", []) == ()

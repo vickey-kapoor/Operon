@@ -1078,10 +1078,16 @@ class NativeBrowserExecutor(Executor):
                 # A dialog was cancelled in this child: the later children must not run. The
                 # person's answer then replays from this index exactly, and "not executed"
                 # is true for the rest. (A second dialog cannot overwrite the first.)
+                # A focus click can raise the dialog before any text is sent. Keep that
+                # phrase: the same batch line is also used when Enter opens a dialog after typing.
+                child_detail = result.detail if isinstance(result.detail, str) else ""
+                before_typing = ""
+                if "stopped before typing" in child_detail.lower():
+                    before_typing = f"; {child_detail}"
                 stopped = self._ok(
                     action,
-                    f"Batch stopped after {child_action.action_type.value}: the page asked a question "
-                    f"({', '.join(completed)})",
+                    f"Batch stopped after {child_action.action_type.value}: the page asked a question"
+                    f"{before_typing} ({', '.join(completed)})",
                     last_artifact_path,
                 )
                 return stopped.model_copy(update={"batch_failed_index": index})

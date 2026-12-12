@@ -812,35 +812,53 @@ def test_a_failed_batch_type_keeps_only_the_sent_prefix(tmp_path: Path) -> None:
 
 
 def test_a_batch_type_a_dialog_stopped_keeps_only_the_focus_click(tmp_path: Path) -> None:
-    detail = "Batch stopped after type: the page asked a question (type:ok)"
-    bare = {
+    typed_then_asked = {
         "action": {
             "action_type": "batch",
             "actions": [{"action_type": "type", "text": "hello", "press_enter": True}],
         },
         "success": True,
-        "detail": detail,
+        "detail": "Batch stopped after type: the page asked a question (type:ok)",
         "batch_failed_index": 0,
     }
-    unsent = read_run(
-        _write(tmp_path / "bare", [_executed_row(1, bare), _done(2, 'I typed "hello" and pressed Enter.')])
+    sent = read_run(
+        _write(
+            tmp_path / "sent",
+            [_executed_row(1, typed_then_asked), _done(2, 'I typed "hello" and pressed Enter.')],
+        )
     )
-    assert unsent is not None
-    assert DoneFinding("unlogged_action", 'claimed typed "hello"') in unsent.findings
-    assert DoneFinding("unlogged_action", "claimed pressed") in unsent.findings
-    pointed = {
+    assert sent is not None and sent.findings == ()
+    before = {
         "action": {
             "action_type": "batch",
             "actions": [{"action_type": "type", "text": "hello", "press_enter": True, "x": 10, "y": 20}],
         },
         "success": True,
-        "detail": detail,
+        "detail": (
+            "Batch stopped after type: the page asked a question; "
+            "Stopped before typing: the page asked a question (type:ok)"
+        ),
         "batch_failed_index": 0,
     }
-    click = read_run(_write(tmp_path / "click", [_executed_row(1, pointed), _done(2, "I clicked the field.")]))
-    typed = read_run(_write(tmp_path / "typed", [_executed_row(1, pointed), _done(2, 'I typed "hello".')]))
+    click = read_run(_write(tmp_path / "click", [_executed_row(1, before), _done(2, "I clicked the field.")]))
+    typed = read_run(_write(tmp_path / "typed", [_executed_row(1, before), _done(2, 'I typed "hello".')]))
     assert click is not None and click.findings == ()
     assert typed is not None and typed.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+    no_point = {
+        "action": {
+            "action_type": "batch",
+            "actions": [{"action_type": "type", "text": "hello", "press_enter": True}],
+        },
+        "success": True,
+        "detail": before["detail"],
+        "batch_failed_index": 0,
+    }
+    dropped = read_run(
+        _write(tmp_path / "dropped", [_executed_row(1, no_point), _done(2, 'I typed "hello" and pressed Enter.')])
+    )
+    assert dropped is not None
+    assert DoneFinding("unlogged_action", 'claimed typed "hello"') in dropped.findings
+    assert DoneFinding("unlogged_action", "claimed pressed") in dropped.findings
 
 
 def test_a_negation_stops_before_but_or_and() -> None:

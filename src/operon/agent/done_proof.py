@@ -868,14 +868,18 @@ def _indexed_child(executed: dict[str, Any], action: dict[str, Any]) -> dict[str
 
 
 def _batch_type_asked(executed: dict[str, Any]) -> bool:
-    """A browser batch whose type focus click opened a dialog. The text and Enter were not sent."""
+    """A browser batch whose type focus click opened a dialog before any text was sent.
+
+    Enter opening a confirm dialog uses the same batch line, without ``Stopped before typing``.
+    That type and its Enter did run.
+    """
     if executed.get("success") is not True:
         return False
     detail = executed.get("detail")
     if not isinstance(detail, str):
         return False
     lowered = detail.lower()
-    return "stopped after type" in lowered and "the page asked a question" in lowered
+    return "stopped after type" in lowered and "stopped before typing" in lowered
 
 
 def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:

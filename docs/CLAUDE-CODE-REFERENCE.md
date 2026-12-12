@@ -19,7 +19,7 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 - **Cloud project = planning only (Vickey, 2026-12-11: "I will use you for all research, planning, brainstorming,
   discussing work for Operon except Coding").** The claude.ai project does research, planning, specs, Jira,
   Confluence, health checks and summaries. It starts no coding thread, opens no code PR and runs no story pickup, fix-main
-  or Dependabot thread. All coding runs in Claude Code on her PC; the nightly tidy's `ready.md` is its to-do list. Rule
+  or Dependabot thread. All coding runs in Claude Code on her PC; its to-do list is Jira (To Do, `tech-debt` or `spec-approved`, bugs first); the nightly tidy's `ready.md` is only a copy you can paste. Rule
   changes still go through a docs-only PR.
 - Every code change follows the pipeline skill (`.claude/skills/pipeline/SKILL.md`): Claude plans, Haiku scans, Sonnet
   codes (Vickey, 2026-12-08; Codex is the reviewer, not the coder). Codex is the independent review for a low-risk or risky PR. A needs-vickey PR also gets a verifier of any model, and Fable. Never open a PR with failing tests.

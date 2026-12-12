@@ -356,9 +356,13 @@ def test_backup_review_workflow_exists_and_is_not_free() -> None:
 
 
 def test_backup_review_cancels_an_older_run() -> None:
-    """One workflow group: a later completion replaces the run in progress."""
+    """Check completions cancel each other. A schedule does not cancel the run waiting out the hour."""
     doc = yaml.safe_load(WF.read_text(encoding="utf-8"))
-    assert doc["concurrency"] == {"group": "backup-review", "cancel-in-progress": True}
+    concurrency = doc["concurrency"]
+    assert concurrency["cancel-in-progress"] is True
+    group = concurrency["group"]
+    assert group == "${{ github.event_name == 'workflow_run' && 'backup-review-checks' || 'backup-review-timer' }}"
+    assert "github.event_name" in group and "workflow_run" in group
 
 
 def test_backup_review_workflow_shape() -> None:

@@ -15,10 +15,12 @@ on:
 
 permissions: {}
 
-# One group for every trigger. Each run reviews every open pull request, so a later
-# workflow_run completion cancels the run in progress instead of starting another runner.
+# Check completions share one group and cancel the run they replace, so a burst of
+# finished checks does not start a runner each. The run that continues is still a
+# workflow_run, so it keeps the one-hour wait. A schedule or a manual run is another
+# group and does not cancel that wait.
 concurrency:
-  group: backup-review
+  group: ${{ github.event_name == 'workflow_run' && 'backup-review-checks' || 'backup-review-timer' }}
   cancel-in-progress: true
 
 jobs:

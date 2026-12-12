@@ -399,14 +399,32 @@ def _type_quote_missing(quotes: Sequence[str], actions: Sequence[LoggedAction]) 
     return None
 
 
-def _claim_region(clause: str, verb_end: int) -> str:
-    """Text after this claim verb and before the next one.
+def _quoted_spans(text: str) -> list[tuple[int, int]]:
+    """Spans of quoted text, including the quote marks. Verbs inside them are not claims."""
+    spans = [(match.start(), match.end()) for match in _DOUBLE_QUOTED.finditer(text)]
+    spans.extend((match.start(), match.end()) for match in _SINGLE_QUOTED.finditer(text))
+    return spans
+
+
+def _in_quote(spans: Sequence[tuple[int, int]], start: int, end: int) -> bool:
+    return any(start < quote_end and end > quote_start for quote_start, quote_end in spans)
+
+
+def _claim_verbs(clause: str) -> list[tuple[int, int, str]]:
+    """Claim verbs outside quotes. ``I typed "clicked"`` is one type claim, not a click."""
+    spans = _quoted_spans(clause)
+    return [match for match in _scan(clause, tuple(_CLAIM_BY_PHRASE)) if not _in_quote(spans, match[0], match[1])]
+
+
+def _claim_region(clause: str, verb_end: int, verbs: Sequence[tuple[int, int, str]]) -> str:
+    """Text after this claim verb and before the next one outside quotes.
 
     A quote that belongs to a later verb (``clicked "Save"`` after ``typed "hello"``)
-    is not part of the typing claim.
+    is not part of the typing claim. A verb inside the quote stays in the region so
+    the typed text is still checked.
     """
-    later = _scan(clause[verb_end:], tuple(_CLAIM_BY_PHRASE))
-    end = verb_end + later[0][0] if later else len(clause)
+    later = [verb for verb in verbs if verb[0] >= verb_end]
+    end = later[0][0] if later else len(clause)
     return clause[verb_end:end]
 
 
@@ -445,11 +463,12 @@ def _claim_detail(verb: str, family: str, region: str, actions: Sequence[LoggedA
 
 def _unlogged_claims(clause: str, actions: Sequence[LoggedAction]) -> list[DoneFinding]:
     findings: list[DoneFinding] = []
-    for verb_start, verb_end, verb in _scan(clause, tuple(_CLAIM_BY_PHRASE)):
+    verbs = _claim_verbs(clause)
+    for verb_start, verb_end, verb in verbs:
         if not _is_first_person_claim(clause, verb_start):
             continue
         family = _CLAIM_BY_PHRASE[verb]
-        region = _claim_region(clause, verb_end)
+        region = _claim_region(clause, verb_end, verbs)
         if _family_satisfied(family, region, actions):
             continue
         findings.append(

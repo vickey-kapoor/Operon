@@ -567,6 +567,16 @@ def test_a_stop_action_itself_is_not_a_logged_action(tmp_path: Path) -> None:
     assert proof.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
 
 
+def test_a_verb_inside_typed_quotes_is_not_its_own_claim() -> None:
+    typed = check_done('I typed "clicked".', [LoggedAction("type", text="clicked")])
+    assert typed == ()
+    other = check_done(
+        'I typed "clicked".',
+        [LoggedAction("type", text="something else"), LoggedAction("click")],
+    )
+    assert other == (DoneFinding("unlogged_action", 'claimed typed "clicked"'),)
+
+
 def test_a_quote_after_another_verb_is_not_part_of_the_type_claim() -> None:
     message = 'I typed "hello" and clicked "Save"'
     both = [LoggedAction("type", text="hello"), LoggedAction("click")]

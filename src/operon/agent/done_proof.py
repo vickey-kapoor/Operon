@@ -568,9 +568,12 @@ def _family_satisfied(family: str, region: str, actions: Sequence[LoggedAction])
         return _type_quote_missing(_type_quotes(region), actions) is None
     if family == "save":
         return any(
-            action.action_type in {"hotkey", "press_key"}
-            and action.key is not None
-            and _is_save_shortcut(action.key)
+            action.action_type == "write_file"
+            or (
+                action.action_type in {"hotkey", "press_key"}
+                and action.key is not None
+                and _is_save_shortcut(action.key)
+            )
             for action in actions
         )
     if family == "launch":
@@ -794,7 +797,10 @@ def _write_actions(action: dict[str, Any], outputs: Sequence[Any]) -> list[Logge
         return []
     args = action.get("tool_args")
     content = args.get("content") if isinstance(args, dict) else None
-    return [LoggedAction("type", text=content if isinstance(content, str) else None)]
+    return [
+        LoggedAction("type", text=content if isinstance(content, str) else None),
+        LoggedAction("write_file"),
+    ]
 
 
 def _tool_leaves(children: Sequence[Any]) -> list[dict[str, Any]]:
@@ -871,6 +877,21 @@ def _keep_typed_prefix(action: dict[str, Any], detail: object, found: list[Logge
                 "type", text=prefix, key=logged.key, tool=logged.tool, replaces_clipboard=logged.replaces_clipboard
             )
             return
+
+
+def _type_leaves(action: dict[str, Any]) -> list[dict[str, Any]]:
+    """Type calls in a child, including ones nested in a batch that ran."""
+    if action.get("action_type") == "batch":
+        nested = action.get("actions")
+        found: list[dict[str, Any]] = []
+        if isinstance(nested, list):
+            for child in nested:
+                if isinstance(child, dict):
+                    found.extend(_type_leaves(child))
+        return found
+    if action.get("action_type") == "type":
+        return [action]
+    return []
 
 
 def _focus_click(action: dict[str, Any], found: list[LoggedAction]) -> None:
@@ -952,8 +973,9 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
             continue
         _collect_action(child, found)
         if isinstance(child, dict):
-            _focus_click(child, found)
-            _enter_after_type(child, found)
+            for leaf in _type_leaves(child):
+                _focus_click(leaf, found)
+                _enter_after_type(leaf, found)
     # A failed batch drops the stopping child. OSWorld still names how much of that type was sent.
     if executed.get("success") is not True and stopping is not None and stopping.get("action_type") == "type":
         prefix = _confirmed_type_text(stopping, executed.get("detail"))

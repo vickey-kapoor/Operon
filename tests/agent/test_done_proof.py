@@ -961,6 +961,62 @@ def test_a_nested_batch_keeps_the_tool_it_ran(tmp_path: Path) -> None:
     assert unread is not None and unread.findings == (DoneFinding("unlogged_action", 'claimed wrote "world"'),)
 
 
+def test_a_nested_batch_type_keeps_the_focus_click_and_enter(tmp_path: Path) -> None:
+    typed = {
+        "action_type": "type",
+        "text": "hello",
+        "x": 100,
+        "y": 200,
+        "press_enter": True,
+    }
+    executed = {
+        "action": {"action_type": "batch", "actions": [{"action_type": "batch", "actions": [typed]}]},
+        "success": True,
+        "detail": "Executed batch: batch:ok",
+    }
+    proof = read_run(
+        _write(
+            tmp_path / "both",
+            [_executed_row(1, executed), _done(2, 'I clicked the field and typed "hello" and pressed Enter.')],
+        )
+    )
+    assert proof is not None and proof.findings == ()
+    enter_only = {
+        "action": {"action_type": "batch", "actions": [{"action_type": "batch", "actions": [
+            {"action_type": "type", "text": "hello", "press_enter": True},
+        ]}]},
+        "success": True,
+        "detail": "Executed batch: batch:ok",
+    }
+    pressed = read_run(
+        _write(tmp_path / "enter", [_executed_row(1, enter_only), _done(2, 'I typed "hello" and pressed Enter.')])
+    )
+    assert pressed is not None and pressed.findings == ()
+
+
+def test_a_successful_write_file_counts_as_saved(tmp_path: Path) -> None:
+    executed = {
+        "action": {
+            "action_type": "tool",
+            "tool": "write_file",
+            "tool_args": {"path": "note.txt", "content": "hello"},
+        },
+        "success": True,
+        "detail": "write_file: ran",
+        "tool_outputs": [{"tool": "write_file", "ok": True, "output": "Wrote 5 bytes to note.txt"}],
+    }
+    saved = read_run(_write(tmp_path / "saved", [_executed_row(1, executed), _done(2, "I saved the file.")]))
+    assert saved is not None and saved.findings == ()
+    failed = {
+        "action": executed["action"],
+        "success": False,
+        "detail": "write_file failed",
+        "tool_outputs": [{"tool": "write_file", "ok": False, "output": "refused"}],
+    }
+    not_saved = read_run(_write(tmp_path / "failed", [_executed_row(1, failed), _done(2, "I saved the file.")]))
+    assert not_saved is not None and not_saved.findings == (DoneFinding("unlogged_action", "claimed saved"),)
+
+
 def test_a_successful_write_file_is_a_typed_claim(tmp_path: Path) -> None:
     executed = {
         "action": {

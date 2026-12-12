@@ -760,6 +760,21 @@ def test_an_osworld_prefix_counts_characters_after_crlf_is_folded(tmp_path: Path
     assert missed is not None and missed.findings == (DoneFinding("unlogged_action", 'claimed typed "UNSENT"'),)
 
 
+def test_not_only_but_also_still_checks_the_actions() -> None:
+    message = "I have not only opened the file but also saved it."
+    both = check_done(message, [])
+    assert both == (
+        DoneFinding("unlogged_action", "claimed opened"),
+        DoneFinding("unlogged_action", "claimed saved"),
+    )
+    opened = check_done(message, [LoggedAction("navigate")])
+    assert opened == (DoneFinding("unlogged_action", "claimed saved"),)
+    done = check_done(message, [LoggedAction("navigate"), LoggedAction("hotkey", key="ctrl+s")])
+    assert done == ()
+    denied = check_done("I have not opened the file.", [LoggedAction("navigate")])
+    assert denied and denied[0].kind == "admitted_gap"
+
+
 def test_not_only_but_also_is_not_an_admitted_gap() -> None:
     message = "I have not only opened the file but also reviewed every page."
     findings = check_done(message, [LoggedAction("navigate")])
@@ -1315,6 +1330,29 @@ def test_opened_accepts_a_navigation_or_a_launch() -> None:
     assert check_done("I clicked the link.", [LoggedAction("navigate")]) == (
         DoneFinding("unlogged_action", "claimed clicked"),
     )
+
+
+def test_a_type_that_failed_after_the_keys_were_sent_keeps_the_focus_click(tmp_path: Path) -> None:
+    executed = {
+        "action": {"action_type": "type", "text": "hello", "x": 10, "y": 20, "press_enter": True},
+        "success": False,
+        "detail": "Type failed: screenshot timed out",
+        "failure_category": "execution_error",
+    }
+    proof = read_run(
+        _write(tmp_path / "clicked", [_executed_row(1, executed), _done(2, 'I clicked the field and typed "hello".')])
+    )
+    assert proof is not None and proof.findings == ()
+    refused = {
+        "action": {"action_type": "type", "text": "hello", "x": 10, "y": 20},
+        "success": False,
+        "detail": "type failed: unknown secret NAME",
+        "failure_category": "execution_error",
+    }
+    secret = read_run(
+        _write(tmp_path / "secret", [_executed_row(1, refused), _done(2, "I clicked the field.")])
+    )
+    assert secret is not None and secret.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
 
 
 def test_a_type_that_failed_after_the_keys_were_sent_still_counts(tmp_path: Path) -> None:

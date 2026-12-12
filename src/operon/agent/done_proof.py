@@ -509,12 +509,29 @@ def _terminal_failure(row: dict[str, Any]) -> bool:
     return kind == "run_end" and row.get("status") in {"failed", "cancelled"}
 
 
+def _affirms_not_only(clause: str, verb_start: int) -> bool:
+    """``not only opened ... but also saved`` affirms both verbs."""
+    before = [word.lower() for word in _WORD.findall(_without_quotes(clause)[:verb_start])]
+    if len(before) < 2:
+        return False
+    after = _without_quotes(clause)[verb_start:].lower()
+    if before[-2:] == ["not", "only"] and "but also" in after:
+        return True
+    return before[-2:] == ["but", "also"] and any(
+        before[index : index + 2] == ["not", "only"] for index in range(len(before) - 1)
+    )
+
+
 def _is_first_person_claim(clause: str, verb_start: int) -> bool:
     # Quoted words are not the subject's negation: ``I typed "not" and clicked``.
     words = _WORD.findall(_without_quotes(clause)[:verb_start])
-    window = words[-_SUBJECT_WINDOW:]
+    affirmative = _affirms_not_only(clause, verb_start)
+    # "but also saved" sits further from "I" than the usual window.
+    window = words if affirmative else words[-_SUBJECT_WINDOW:]
     if not any(_is_first_person(word) for word in window):
         return False
+    if affirmative:
+        return True
     return not any(_is_negation_word(word) for word in words[-_NEGATION_WINDOW:])
 
 
@@ -1091,6 +1108,7 @@ def _collect_stopping_input(child: dict[str, Any], executed: dict[str, Any], fou
         prefix = _confirmed_type_text(child, detail)
         if prefix is not None:
             found.append(LoggedAction("type", text=prefix, replaces_clipboard=True))
+            _focus_click(child, found)
             return
     body = _failure_of(detail, action_type)
     if body is None:
@@ -1102,6 +1120,8 @@ def _collect_stopping_input(child: dict[str, Any], executed: dict[str, Any], fou
     if _refused_before_running(recorded) or action_type == "write_clipboard":
         return
     _collect_action(child, found)
+    if action_type == "type":
+        _focus_click(child, found)
 
 
 def _collect_ran_child(child: Any, found: list[LoggedAction]) -> None:
@@ -1151,6 +1171,10 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
                 _focus_click(action, found)
                 # Enter is the last step of a finished type. A between-chunk stop is not a success.
                 _enter_after_type(action, found)
+            elif action.get("action_type") == "type":
+                # The focus click is sent before the text. A later screenshot failure still clicked.
+                # Enter may not have been reached, so a failure does not count it.
+                _focus_click(action, found)
         # A later control can be refused after an earlier one ran. The ok lines still count.
         found.extend(_structure_from(action, output_list))
         found.extend(_write_actions(action, output_list))

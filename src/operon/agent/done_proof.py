@@ -873,14 +873,18 @@ def _stopped_before_typing(executed: dict[str, Any]) -> bool:
 
 
 def _confirmed_type_text(action: dict[str, Any], detail: object) -> str | None:
-    """The prefix OSWorld confirms it sent, when a type stopped between chunks."""
+    """The prefix OSWorld confirms it sent, when a type stopped between chunks.
+
+    The count is of the text OSWorld types, which folds ``\\r\\n`` to ``\\n`` before it
+    chunks. Slicing the original text stops short of what that count covers.
+    """
     if action.get("action_type") != "type" or not isinstance(detail, str):
         return None
     text = action.get("text")
     match = _TYPED_PREFIX.search(detail)
     if not isinstance(text, str) or match is None:
         return None
-    return text[: int(match.group(1))]
+    return text.replace("\r\n", "\n")[: int(match.group(1))]
 
 
 def _keep_typed_prefix(action: dict[str, Any], detail: object, found: list[LoggedAction]) -> None:

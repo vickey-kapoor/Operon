@@ -701,6 +701,39 @@ def test_a_type_stopped_between_chunks_keeps_only_the_sent_prefix(tmp_path: Path
     assert attempt is not None and attempt.findings == (DoneFinding("unlogged_action", 'claimed typed "unsent"'),)
 
 
+def test_an_osworld_prefix_counts_characters_after_crlf_is_folded(tmp_path: Path) -> None:
+    from operon.environments.osworld import type_pieces
+
+    text = ("a\r\n" * 800) + "HELLO\r\n" + ("b\r\n" * 200) + "UNSENT\r\n" + ("c\r\n" * 800)
+    normalized = text.replace("\r\n", "\n")
+    pieces = type_pieces(normalized)
+    sent = len(pieces[0])
+    assert "HELLO" in pieces[0] and "HELLO" not in text[:sent]
+    assert "UNSENT" not in pieces[0]
+    detail = f"Stopped after typing at least {sent} of {len(normalized)} characters: the run was stopped"
+    executed = {
+        "action": {"action_type": "type", "text": text},
+        "success": False,
+        "detail": detail,
+        "failure_category": "execution_error",
+    }
+    hello = read_run(_write(tmp_path / "hello", [_executed_row(1, executed), _done(2, 'I typed "HELLO".')]))
+    unsent = read_run(_write(tmp_path / "unsent", [_executed_row(1, executed), _done(2, 'I typed "UNSENT".')]))
+    assert hello is not None and hello.findings == ()
+    assert unsent is not None and unsent.findings == (DoneFinding("unlogged_action", 'claimed typed "UNSENT"'),)
+    batch = {
+        "action": {"action_type": "batch", "actions": [{"action_type": "type", "text": text}]},
+        "success": False,
+        "detail": f"Batch failed on type: {detail}",
+        "failure_category": "execution_error",
+        "batch_failed_index": 0,
+    }
+    batched = read_run(_write(tmp_path / "batch", [_executed_row(1, batch), _done(2, 'I typed "HELLO".')]))
+    missed = read_run(_write(tmp_path / "batch-miss", [_executed_row(1, batch), _done(2, 'I typed "UNSENT".')]))
+    assert batched is not None and batched.findings == ()
+    assert missed is not None and missed.findings == (DoneFinding("unlogged_action", 'claimed typed "UNSENT"'),)
+
+
 def test_not_only_but_also_is_not_an_admitted_gap() -> None:
     message = "I have not only opened the file but also reviewed every page."
     findings = check_done(message, [LoggedAction("navigate")])

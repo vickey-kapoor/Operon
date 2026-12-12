@@ -24,11 +24,12 @@ One cell per line (or separated by ``;``), plus where to run it and its cost cap
 ``only=<task id prefix>`` (one task; overrides limit), ``steps=<1..200>`` (per task, default 50),
 ``model=<profile>`` (``claude-sonnet-5-5`` or ``openai-computer-use`` through the model adapter, KAN-168;
 default Gemini), ``donecheck`` (KAN-208: OPERON_DONE_CHECK on, one independent check of the model's done;
-default off), ``cap=<USD>`` (default 3). OSWorld runs the default branch on its own VM, so ``pr=`` and ``ref=`` are refused.
+default off), ``hybrid`` (KAN-276: screen structure, file and shell tools on the task VM, http_get from the runner;
+default off, Gemini only for now, needs KAN-273), ``cap=<USD>`` (default 3). OSWorld runs the default branch on its own VM, so ``pr=`` and ``ref=`` are refused.
 
 ``gemini`` and ``thin`` are accepted and change nothing (``full`` and ``same-critic`` are errors:
 the Full harness was removed, KAN-183). A line for Operon's own suites (browser, desktop, hybrid, ...)
-is refused, and so is ``model=`` on a grounding cell (grounding calls Gemini's API directly). Blank lines and ``#`` comments are skipped. The batch is refused when its cells' caps
+is refused (``hybrid`` on an osworld line is the switch above), and so is ``model=`` on a grounding cell (grounding calls Gemini's API directly). Blank lines and ``#`` comments are skipped. The batch is refused when its cells' caps
 add up to more than the batch cap, so the most it can spend is known before anything starts.
 
 Run it as ``python -m evals.bench_batch --max-total-usd 10 < cells.txt``: it prints a
@@ -54,6 +55,7 @@ from evals.osworld import (
 
 KINDS = ("grounding", "osworld")
 # Words that name one of Operon's own suites (or its per-suite switches): refused since KAN-184.
+# On an osworld line, "hybrid" is that cell's switch instead (KAN-276).
 OWN_SUITE_WORDS = {
     "browser", "desktop", "hybrid", "core", "smoke", "all", "safety", "apps", "hard", "long", "dynamic",
     "tools", "settle", "note", "planner", "expect", "x2", "x3", "x5",
@@ -90,6 +92,7 @@ class Cell:
     steps: int = DEFAULT_STEPS  # osworld only
     model: str = ""  # osworld only: a registry profile; empty is Gemini
     done_check: bool = False  # osworld only: OPERON_DONE_CHECK (KAN-208)
+    hybrid: bool = False  # osworld only: structure plus file and shell tools (KAN-276)
     pr: str = ""
     ref: str = ""
     cap: float = DEFAULT_CAP_USD
@@ -101,6 +104,8 @@ class Cell:
             label = f"{MODEL_LABELS.get(self.model, 'Gemini')} · OSWorld · " + (f"task {self.only}" if self.only else f"{self.limit} tasks")
             if self.steps != DEFAULT_STEPS:
                 label += f" · {self.steps} steps"
+            if self.hybrid:
+                label += " · hybrid"
             if self.done_check:
                 label += " · done check"
             return label
@@ -134,6 +139,8 @@ def parse_line(line: str, number: int) -> Cell | None:
     for word in words:
         if word in ("full", "same-critic"):
             raise BatchError(f"{where}: the Full harness was removed (KAN-183); {word!r} no longer exists. Runs are thin.")
+        if word == "hybrid" and any(w in KINDS for w in words):
+            continue  # a cell's switch (KAN-276), checked below
         if word in OWN_SUITE_WORDS or word == "azure" or word.startswith("season="):
             raise BatchError(f"{where}: {OWN_SUITE_MESSAGE}")
     kinds = [w for w in words if w in KINDS]
@@ -156,6 +163,11 @@ def parse_line(line: str, number: int) -> Cell | None:
             if cell.kind != "osworld":
                 raise BatchError(f"{where}: donecheck is for osworld cells.")
             cell.done_check = True
+            continue
+        if word == "hybrid":
+            if cell.kind != "osworld":
+                raise BatchError(f"{where}: hybrid is for osworld cells.")
+            cell.hybrid = True
             continue
         if cell.kind == "grounding" and word in ("zoom", "zoom=dense", "zoom=always"):
             cell.zoom = "always" if word == "zoom=always" else "dense"
@@ -187,6 +199,9 @@ def parse_line(line: str, number: int) -> Cell | None:
             raise BatchError(f"{where}: unknown word {word!r} for a {cell.kind} cell.")
     if cell.pr and cell.ref:
         raise BatchError(f"{where}: give pr= or ref=, not both.")
+    if cell.hybrid and cell.model:
+        raise BatchError(f"{where}: hybrid is Gemini only for now (KAN-276): the model adapter does not give "
+                         f"{cell.model} the tools or screen structure. Drop model= or hybrid.")
     if cell.kind == "osworld" and (cell.pr or cell.ref):
         raise BatchError(f"{where}: OSWorld runs the default branch on its own VM; pr= and ref= are for grounding cells.")
     return cell
@@ -204,7 +219,7 @@ def parse_batch(text: str, max_total_usd: float = DEFAULT_MAX_TOTAL_USD) -> list
     seen: set[tuple] = set()
     for cell in cells:
         # only= overrides limit, so limit is not part of the cell's identity then.
-        key = (cell.kind, cell.zoom, cell.per_set, cell.limit if not cell.only else 0, cell.only, cell.steps, cell.model, cell.done_check, cell.pr, cell.ref)
+        key = (cell.kind, cell.zoom, cell.per_set, cell.limit if not cell.only else 0, cell.only, cell.steps, cell.model, cell.done_check, cell.hybrid, cell.pr, cell.ref)
         if key in seen:
             raise BatchError(f"{cell.label} is in the batch twice.")
         seen.add(key)
@@ -257,7 +272,7 @@ def matrices(cells: list[Cell]) -> dict:
             )
         else:
             osworld.append(
-                {"label": cell.label, "limit": str(cell.limit), "only": cell.only, "steps": str(cell.steps), "model": cell.model, "done_check": "on" if cell.done_check else "off", "cap": cap, "suffix": suffix}
+                {"label": cell.label, "limit": str(cell.limit), "only": cell.only, "steps": str(cell.steps), "model": cell.model, "done_check": "on" if cell.done_check else "off", "hybrid": "on" if cell.hybrid else "off", "cap": cap, "suffix": suffix}
             )
     return {
         "grounding": {"include": grounding},

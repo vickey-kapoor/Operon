@@ -42,7 +42,7 @@ Real check: https://github.com/vickey-kapoor/Operon/actions/runs/12345678902 (dr
 - `Real check: I ran the unit tests and they pass.` There is no link, so the gate cannot tell a real run from a claim.
 - A "Real check:" line inside a code block. The gate treats code as literal text and stops there.
 - A "Real check:" line placed after a code block in a Proof section. The gate stops reading at the first code block,
-  so a line after it is never seen. Move it above.
+  so a line after it is never seen. Move it above. The PR template now puts Real check above Proof for this reason (KAN-302).
 - A line wrapped in backticks. The backtick before "Real" breaks the match.
 - A leftover placeholder such as `<id>` in the link. A bare `<word>` reads as raw HTML and stops the scan.
 - A link to a commit, for example `https://github.com/vickey-kapoor/Operon/commit/<sha>`. That is not a run.

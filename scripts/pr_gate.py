@@ -844,12 +844,14 @@ def has_real_check(body: str | None) -> bool:
 
     The line must be a top-level line (column 0, no quote, at most one list marker and one heading mark before the
     words), must match as written (a comment before the words does not count, and the link must be outside comments),
-    and must come before any code block, quote or HTML. Fail closed by construction: lines are split on CR, LF or CRLF
-    only, HTML comments (may span lines, an unclosed one runs to the end) never count, and the scan stops, so that line
+    and must come before any code block, quote or HTML. The scan fails closed where it can: lines are split on CR, LF or
+    CRLF only, HTML comments (may span lines, an unclosed one runs to the end) never count, and the scan stops, so that line
     and everything after it cannot count, at the first line that is fence-like (``` or ~~~ after any spaces, quote
     marks and list markers, even inside a comment) or, outside comments and code spans (``_scan_line``), has a raw HTML
     tag, ``<?`` or ``<!`` (other than a comment), starts with a quote mark, or leaves a backtick run unmatched. Text
-    inside a matched code span is literal. This is not a Markdown parser.
+    inside a matched code span is literal. It is a line scan, not a Markdown parser, so it can disagree with GitHub's
+    rendering (an escaped backtick or a math block can leave a line GitHub hides but the scan reads). The link must still
+    be a successful run or job of the head, which the gate checks separately.
     """
     return real_check_rest(body) is not None
 

@@ -361,6 +361,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - `I saved the file` required a save shortcut, so a successful `write_file` looked unsaved (Codex, KAN-331) -> a write that succeeded is a save, and a failed one is not [guarded: `tests/agent/test_done_proof.py::test_a_successful_write_file_counts_as_saved`].
 - A GitHub 504 on the sweep's setup gh calls aborted the cron, and a Codex receipt or a Real check comment waited for the throttled timer -> retry those setup calls on HTTP 5xx, and start the sweep from a chatgpt-codex-connector receipt (`codex-review-receipt:v1`) or a trusted comment that contains a Real check line.
 - Repeated workflow_run completions each started a backup review, so a busy hour filled the runner queue -> those completions share one concurrency group and cancel the run they replace. A schedule stays in another group, so it does not cancel the workflow_run that is waiting out the one-hour deadline.
+- The PR template put Real check after Proof, so a code block in Proof hid the line from the gate -> keep the Real check section above any section that may hold code (KAN-302) [guarded: `tests/ci/test_pr_evidence.py::test_a_filled_template_keeps_its_real_check_when_proof_has_a_code_block`].
 
 ## Dev workflow (Claude plans, Haiku scans, Sonnet codes)
 

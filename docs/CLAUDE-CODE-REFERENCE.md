@@ -7,7 +7,7 @@ changes, change this file in the same PR. Open items and current state live in J
 for commands, architecture, invariants, the dev workflow and the full "Merging" rule; this file adds what lives
 outside the code.
 
-Last updated: 2026-12-09. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
+Last updated: 2026-12-12. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
 project id and similar names are already public in the repo). Keys live in GitHub secrets (the model keys and the
 runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 
@@ -16,6 +16,11 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 ### Who does what
 - Be a senior engineering partner on Operon. Bring direction, improvements and computer-use research with the prep
   done, then brainstorm. Goal (2026-11-28): beat 44.4% FULL PASS on OSWorld 2.0.
+- **Cloud project = planning only (Vickey, 2026-12-11: "I will use you for all research, planning, brainstorming,
+  discussing work for Operon except Coding").** The claude.ai project does research, planning, specs, Jira,
+  Confluence, health checks and summaries. It starts no coding thread, opens no code PR and runs no story pickup, fix-main
+  or Dependabot thread. All coding runs in Claude Code on her PC; the nightly tidy's `ready.md` is its to-do list. Rule
+  changes still go through a docs-only PR.
 - Every code change follows the pipeline skill (`.claude/skills/pipeline/SKILL.md`): Claude plans, Haiku scans, Sonnet
   codes (Vickey, 2026-12-08; Codex is the reviewer, not the coder). Codex is the independent review for a low-risk or risky PR. A needs-vickey PR also gets a verifier of any model, and Fable. Never open a PR with failing tests.
 - **Reviews are not verification**: every PR needs a real $0 end-to-end check with a run link before Vickey is asked
@@ -31,8 +36,8 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 - When main is broken, fix the real cause in a normal PR, never by skipping, disabling, ignoring or weakening a test
   or check; Codex, and on a needs-vickey PR the verifier and Fable, fail any PR that does. One try per break; a flaky result waits for the
   weekly summary, and she is told only if the try failed or stalled. No new story starts while a try is running. The
-  pickup never starts a `paid-run` story on its own. The story pickup and the daily and weekly checks (KAN-217,
-  KAN-222, KAN-223) run as scheduled tasks; their prompts live in the project.
+  pickup never starts a `paid-run` story on its own. The daily and weekly checks (KAN-222, KAN-223) run as scheduled tasks; their prompts live
+  in the project. The story pickup (KAN-217) is retired (2026-12-11): stories are built locally.
 - Never drop or change a step of an approved plan without asking; if a run or step can't go as planned, stop and ask
   with options and a cost estimate.
 - One story at a time; a story waiting only on her "merge" does not count. Bugs are filed in Jira with the `tech-debt`

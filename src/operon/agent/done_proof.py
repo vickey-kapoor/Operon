@@ -362,6 +362,11 @@ def _split(message: str, breaks: frozenset[str]) -> list[str]:
                 index += 1
                 continue
         if not in_quotes and not in_single and char in breaks:
+            # example.com and report.txt keep their dots. A sentence still ends at ". ".
+            if char == "." and index + 1 < limit and not text[index + 1].isspace():
+                buf.append(char)
+                index += 1
+                continue
             parts.append("".join(buf))
             buf = []
             index += 1
@@ -452,8 +457,25 @@ def _admits_gap(clause: str) -> bool:
                 and "but also" in visible[neg_end:].lower()
             ):
                 continue
+            # "could not see any errors" says none were there, not that a check was skipped.
+            if _observes_no_problems(visible, _verb, _verb_end):
+                continue
             return True
     return False
+
+
+_SEEING_VERBS = frozenset({"see", "seeing", "seen", "saw"})
+_PROBLEM_WORDS = frozenset({"error", "errors", "issue", "issues", "problem", "problems"})
+
+
+def _observes_no_problems(visible: str, verb: str, verb_end: int) -> bool:
+    """A look that found no errors, issues, or problems is not an admission of skipped work."""
+    if verb not in _SEEING_VERBS:
+        return False
+    window = [word.lower() for word in _WORD.findall(visible[verb_end:])[:5]]
+    if not window or window[0] not in {"any", "no"}:
+        return False
+    return any(word in _PROBLEM_WORDS for word in window[1:4])
 
 
 def _quotes(clause: str) -> list[str]:
@@ -967,6 +989,39 @@ def _inner_batch_stop(executed: dict[str, Any], child: dict[str, Any]) -> int | 
     return _last_marked_index(_INNER_BATCH_STOP, detail)
 
 
+def _fail_indexes(detail: object) -> list[int]:
+    """Failure indexes from the inside out. The last one is the outer batch's child."""
+    if not isinstance(detail, str):
+        return []
+    return [int(match.group(1)) for match in _INNER_BATCH_FAIL.finditer(detail)]
+
+
+def _collect_failed_level(
+    batch: dict[str, Any], indexes: list[int], executed: dict[str, Any], found: list[LoggedAction]
+) -> None:
+    """Keep children before the failure, then apply the deeper indexes inside that child.
+
+    The indexed child did not finish. A nested batch carries its own index further in.
+    """
+    children = batch.get("actions")
+    if not isinstance(children, list) or not indexes:
+        return
+    index = indexes[-1]
+    if isinstance(index, bool) or index < 0:
+        return
+    for item in children[:index]:
+        _collect_ran_child(item, found)
+    if index >= len(children):
+        return
+    failed = children[index]
+    deeper = indexes[:-1]
+    if isinstance(failed, dict) and failed.get("action_type") == "batch" and deeper:
+        _collect_failed_level(failed, deeper, executed, found)
+        return
+    if isinstance(failed, dict):
+        _collect_stopping_input(failed, executed, found)
+
+
 def _stop_indexes(detail: object) -> list[int]:
     """Dialog-stop indexes from the inside out. The last one is the outer batch's child."""
     if not isinstance(detail, str):
@@ -1127,16 +1182,9 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
         and isinstance(stopping, dict)
         and stopping.get("action_type") == "batch"
     ):
-        # The inner batch failed part way. Children before the failure did run.
-        nested = stopping.get("actions")
-        inner_at = _inner_batch_fail(executed, stopping)
-        if inner_at is not None and isinstance(nested, list):
-            for item in nested[:inner_at]:
-                _collect_ran_child(item, found)
-            if 0 <= inner_at < len(nested):
-                failed = nested[inner_at]
-                if isinstance(failed, dict):
-                    _collect_stopping_input(failed, executed, found)
+        # The inner batch failed part way. Each deeper index names the child that did not finish.
+        if _inner_batch_fail(executed, stopping) is not None:
+            _collect_failed_level(stopping, _fail_indexes(executed.get("detail")), executed, found)
         attach.append(stopping)
     _attach_structure(attach, output_list, found)
 

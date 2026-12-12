@@ -175,6 +175,32 @@ def test_a_negated_typed_claim_is_not_unlogged() -> None:
     assert check_done("I never typed the title.", []) == ()
 
 
+def test_seeing_no_errors_is_not_an_admitted_gap() -> None:
+    saved = check_done(
+        "I saved the file without seeing any errors.",
+        [LoggedAction("hotkey", key="ctrl+s")],
+    )
+    assert saved == ()
+    checked = check_done("I checked the result and could not see any errors.", [])
+    assert checked == ()
+    assert check_done("I didn't see any issues.", []) == ()
+    still = check_done("I could not see the file.", [])
+    assert still and still[0].kind == "admitted_gap"
+    assert check_done("without checking the last page", [])
+
+
+def test_a_dot_in_a_url_or_filename_does_not_end_the_sentence() -> None:
+    typed = check_done(
+        'I opened https://example.com and typed "hello".',
+        [LoggedAction("navigate")],
+    )
+    assert typed == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+    saved = check_done("I opened report.txt and saved it.", [LoggedAction("navigate")])
+    assert saved == (DoneFinding("unlogged_action", "claimed saved"),)
+    split = check_done("I opened the file. I typed the title.", [LoggedAction("click")])
+    assert split == (DoneFinding("unlogged_action", "claimed typed"),)
+
+
 def test_without_before_a_verb_is_not_a_claim() -> None:
     findings = check_done("I clicked the button without having typed the title.", [])
     assert [finding.detail for finding in findings] == ["claimed clicked"]
@@ -1381,6 +1407,40 @@ def test_a_click_outside_the_monitors_is_not_a_click(tmp_path: Path) -> None:
     }
     sent = read_run(_write(tmp_path / "after", [_executed_row(1, after), _done(2, "I clicked the button.")]))
     assert sent is not None and sent.findings == ()
+
+
+def test_a_type_three_batches_deep_still_counts_when_a_later_hotkey_is_blocked(tmp_path: Path) -> None:
+    executed = {
+        "action": {
+            "action_type": "batch",
+            "actions": [
+                {
+                    "action_type": "batch",
+                    "actions": [
+                        {
+                            "action_type": "batch",
+                            "actions": [
+                                {"action_type": "type", "text": "hello"},
+                                {"action_type": "hotkey", "key": "alt+f4"},
+                            ],
+                        }
+                    ],
+                }
+            ],
+        },
+        "success": False,
+        "detail": (
+            "Batch failed on batch: Batch failed on batch: Batch failed on hotkey: "
+            "alt+f4 is blocked for safety — use the stop action instead of closing windows"
+            "; inner batch failed at 1; inner batch failed at 0"
+        ),
+        "failure_category": "execution_error",
+        "batch_failed_index": 0,
+    }
+    typed = read_run(_write(tmp_path / "typed", [_executed_row(1, executed), _done(2, 'I typed "hello".')]))
+    pressed = read_run(_write(tmp_path / "pressed", [_executed_row(1, executed), _done(2, "I pressed Alt+F4.")]))
+    assert typed is not None and typed.findings == ()
+    assert pressed is not None and pressed.findings == (DoneFinding("unlogged_action", "claimed pressed"),)
 
 
 def test_a_batch_child_that_failed_after_input_still_counts(tmp_path: Path) -> None:

@@ -642,15 +642,21 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
     """A standalone action the executor recorded but did not perform.
 
     A fresh-look skip says nothing was clicked. A secret the vault refuses fails the type
-    before any key is sent. A click or type that was attempted and then failed still counts.
+    before any key is sent (lowercase ``type failed:``). Desktop's later ``Type failed:``
+    can be a screenshot error after the text was entered, so that one still counts.
     """
     if executed.get("success") is True:
         return False
     if executed.get("failure_category") == "stale_target_before_action":
         return True
     detail = executed.get("detail")
-    text = detail.lower() if isinstance(detail, str) else ""
-    return "nothing was" in text or text.startswith("type failed:")
+    text = detail if isinstance(detail, str) else ""
+    lowered = text.lower()
+    # Desktop's catch-all is "Type failed:" and can fire after the keys were sent
+    # (a settle or screenshot error). The secret check, before any input, is lowercase.
+    if "nothing was" in lowered:
+        return True
+    return text.startswith(("type failed:", "type skipped:", "type requires text"))
 
 
 def _planned_controls(action: dict[str, Any]) -> list[dict[str, Any]]:

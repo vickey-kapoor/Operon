@@ -863,6 +863,17 @@ def test_a_structure_act_that_ran_is_read_from_the_tool_output(tmp_path: Path) -
     assert failed.findings == (DoneFinding("unlogged_action", "claimed typed"),)
 
 
+def test_a_type_that_failed_after_the_keys_were_sent_still_counts(tmp_path: Path) -> None:
+    executed = {
+        "action": {"action_type": "type", "text": "hello"},
+        "success": False,
+        "detail": "Type failed: screenshot timed out",
+        "failure_category": "execution_error",
+    }
+    proof = read_run(_write(tmp_path / "after", [_executed_row(1, executed), _done(2, 'I typed "hello".')]))
+    assert proof is not None and proof.findings == ()
+
+
 def test_a_refused_click_or_type_does_not_prove_the_claim(tmp_path: Path) -> None:
     skipped = {
         "action": {"action_type": "click"},

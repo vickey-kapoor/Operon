@@ -299,6 +299,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - `I've typed` and `We've saved` were not claims, because the contraction was one word (Codex, KAN-331) -> `I've` and `We've` are first person, like `I` and `we` [guarded: `tests/agent/test_done_proof.py::test_a_contracted_subject_is_still_a_claim`].
 - A curly apostrophe in typed text was straightened in the done message and left as-is in the log, so an exact type looked unlogged (Codex, KAN-331) -> compare the quote and the logged text after the same straightening [guarded: `tests/agent/test_done_proof.py::test_a_curly_apostrophe_in_typed_text_matches_the_log`].
 - A coordinate type clicks its field and then types, and the done check only kept the type, so `I clicked the field and typed` looked unlogged (Codex, KAN-331) -> a successful type with a point also counts as that focus click [guarded: `tests/agent/test_done_proof.py::test_a_coordinate_type_counts_as_the_focus_click`].
+- A desktop type that had already been entered was dropped when the later screenshot failed, because that error is also `Type failed:` (Codex, KAN-331) -> only the lowercase `type failed:` from the secret check, before any key is sent, is a refusal [guarded: `tests/agent/test_done_proof.py::test_a_type_that_failed_after_the_keys_were_sent_still_counts`].
 
 ## Dev workflow (Claude plans, Haiku scans, Sonnet codes)
 

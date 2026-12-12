@@ -1380,6 +1380,44 @@ def test_a_visual_servo_refusal_is_not_a_click(tmp_path: Path) -> None:
     assert sent is not None and sent.findings == ()
 
 
+def test_a_failed_batch_clipboard_write_is_not_a_copy(tmp_path: Path) -> None:
+    failed = {
+        "action": {
+            "action_type": "batch",
+            "actions": [{"action_type": "write_clipboard", "text": "hello"}],
+        },
+        "success": False,
+        "detail": "Batch failed on write_clipboard: Write clipboard failed: no clipboard",
+        "failure_category": "execution_error",
+        "batch_failed_index": 0,
+    }
+    paste = {
+        "action": {"action_type": "hotkey", "key": "ctrl+v"},
+        "success": True,
+        "detail": "Pressed hotkey 'ctrl+v'",
+    }
+    done = 'I pasted "hello".'
+    proof = read_run(
+        _write(tmp_path / "failed", [_executed_row(1, failed), _executed_row(2, paste), _done(3, done)])
+    )
+    assert proof is not None and proof.findings == (DoneFinding("unlogged_action", 'claimed pasted "hello"'),)
+    kept = {
+        "action": {
+            "action_type": "batch",
+            "actions": [
+                {"action_type": "write_clipboard", "text": "hello"},
+                {"action_type": "hotkey", "key": "ctrl+v"},
+            ],
+        },
+        "success": False,
+        "detail": "Batch failed on hotkey: Hotkey failed: the key went up late",
+        "failure_category": "execution_error",
+        "batch_failed_index": 1,
+    }
+    sent = read_run(_write(tmp_path / "kept", [_executed_row(1, kept), _done(2, done)]))
+    assert sent is not None and sent.findings == ()
+
+
 def test_a_clipboard_paste_counts_as_typed_text(tmp_path: Path) -> None:
     copy = {
         "action": {"action_type": "write_clipboard", "text": "hello"},

@@ -989,6 +989,7 @@ def _collect_stopping_input(child: dict[str, Any], executed: dict[str, Any], fou
 
     The same pre-input refusals as a standalone action still drop it. A type that names how
     many characters were sent keeps only that prefix, and not Enter, which comes last.
+    A failed ``write_clipboard`` did not copy, so it does not become known clipboard text.
     """
     action_type = child.get("action_type")
     if not isinstance(action_type, str) or action_type in {"", "batch"}:
@@ -1006,7 +1007,7 @@ def _collect_stopping_input(child: dict[str, Any], executed: dict[str, Any], fou
     if _stopped_before_typing(recorded):
         _focus_click(child, found)
         return
-    if _refused_before_running(recorded):
+    if _refused_before_running(recorded) or action_type == "write_clipboard":
         return
     _collect_action(child, found)
 

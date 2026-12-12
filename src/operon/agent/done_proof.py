@@ -685,6 +685,8 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
     before any key is sent (lowercase ``type failed:``). Desktop's later ``Type failed:``
     can be a screenshot error after the text was entered, so that one still counts.
     The visual servo refuses a blank click target before the pointer moves.
+    ``OSWorld VM unreachable:`` is a connect error or a 4xx: the first command never ran.
+    ``unreachable after typing`` and ``gave no good answer`` may already have sent input.
     """
     if executed.get("success") is True:
         return False
@@ -701,6 +703,7 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
         "navigate requires url",
         "launch_app:",
         "launch_app requires",
+        "osworld vm unreachable:",
     )) or "only supports launch_app" in lowered:
         return True
     return text.startswith(("type failed:", "type skipped:", "type requires text"))

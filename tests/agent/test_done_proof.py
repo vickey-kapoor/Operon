@@ -1159,6 +1159,36 @@ def test_a_visual_servo_refusal_is_not_a_click(tmp_path: Path) -> None:
     assert sent is not None and sent.findings == ()
 
 
+def test_an_osworld_connect_error_sent_no_input(tmp_path: Path) -> None:
+    refused = {
+        "action": {"action_type": "type", "text": "hello"},
+        "success": False,
+        "detail": "OSWorld VM unreachable: refused",
+        "failure_category": "execution_error",
+    }
+    proof = read_run(_write(tmp_path / "refused", [_executed_row(1, refused), _done(2, 'I typed "hello".')]))
+    assert proof is not None and proof.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+    uncertain = {
+        "action": {"action_type": "type", "text": "hello"},
+        "success": False,
+        "detail": "OSWorld VM gave no good answer, the type may have partly run: timed out",
+        "failure_category": "execution_error",
+    }
+    maybe = read_run(_write(tmp_path / "maybe", [_executed_row(1, uncertain), _done(2, 'I typed "hello".')]))
+    assert maybe is not None and maybe.findings == ()
+    text = "hello-unsent"
+    later = {
+        "action": {"action_type": "type", "text": text},
+        "success": False,
+        "detail": f"OSWorld VM unreachable after typing at least 5 of {len(text)} characters: refused",
+        "failure_category": "execution_error",
+    }
+    prefix = read_run(_write(tmp_path / "prefix", [_executed_row(1, later), _done(2, 'I typed "hello".')]))
+    suffix = read_run(_write(tmp_path / "suffix", [_executed_row(1, later), _done(2, 'I typed "unsent".')]))
+    assert prefix is not None and prefix.findings == ()
+    assert suffix is not None and suffix.findings == (DoneFinding("unlogged_action", 'claimed typed "unsent"'),)
+
+
 def test_a_blocked_navigate_or_launch_is_not_evidence(tmp_path: Path) -> None:
     navigate = {
         "action": {"action_type": "navigate", "url": "file:///tmp/x"},

@@ -28,7 +28,7 @@ every session. It adds what used to live only in the cloud project's memory and 
 - Smart App Control can block `pip.exe` and `operon.exe`: use `.venv\Scripts\python.exe -m pip` and `-m operon.cli`.
 
 ## From story to merged PR (what each step needs)
-1. **Story.** Work only on an approved Jira story (see "Jira" below). Check main is green first: the newest `ci.yml`
+1. **Story.** Take the top story of `planning/ready.md` (the cloud project's nightly list, best first; ask Vickey if you cannot see it). Work only on an approved Jira story (see "Jira" below). Check main is green first: the newest `ci.yml`
    and `security.yml` runs on main's head (`gh run list --workflow ci.yml --branch main --limit 3`). If main is red, fix
    main first (see "Broken main"). Check the bug is still real on main; if it is already fixed, comment on the story, mark it
    Done with label `cancelled`, and stop.
@@ -58,8 +58,12 @@ every session. It adds what used to live only in the cloud project's memory and 
 8. **Merge.** The gate merges `low-risk` and `risky` PRs by itself. Do not enable GitHub auto-merge and do not merge by
    hand, except as `CLAUDE.md` "Merging" allows. When everything is green and answered, start the gate yourself because its
    schedule fires late: `gh workflow run pr-gate.yml --ref main`. It is the gate, not a paid run.
-9. **After the merge.** Move the Jira story to Done with a "(from Claude)" summary comment. Tell Vickey only if she
+9. **After the merge.** Move the Jira story to Done with a "(from Claude)" summary comment: this is a fixed last step, it keeps the daily 7 AM list and the Sunday summary right. Tell Vickey only if she
    must act.
+
+## Do not pile up PRs
+At most 3 of your PRs wait on Vickey (her "merge" or a decision) at once. At the cap, finish or unblock those before starting
+another story, and say so. The daily 7 AM list flags it when she is over.
 
 ## Gate gotchas (learned the hard way)
 - Any new head commit, including "Update branch", resets CI, the Codex review, the verifier and the top-review marker for the new sha. Merge main in

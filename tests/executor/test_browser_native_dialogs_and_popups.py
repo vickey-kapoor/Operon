@@ -308,6 +308,36 @@ async def test_a_cancelled_dialog_stops_the_batch_and_the_replay_runs_each_child
 
 
 @pytest.mark.asyncio
+async def test_a_dialog_three_batches_deep_keeps_every_stop_index(executor):
+    from operon.models.execution import ExecutedAction
+    from operon.models.policy import ActionType, AgentAction
+
+    page = _page()
+    executor._attach_page_listeners(page, "r1")
+    executor.set_current_run_id("r1")
+    inner = AgentAction(
+        action_type=ActionType.BATCH,
+        actions=[AgentAction(action_type=ActionType.CLICK, x=1, y=2)],
+    )
+
+    async def run_child(child):
+        await page.handlers["dialog"](_dialog("confirm", "Sure?"))
+        return ExecutedAction(
+            action=child,
+            success=True,
+            detail="Batch stopped after click: the page asked a question; inner batch stopped at 0 (click:ok)",
+            batch_failed_index=0,
+        )
+
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[inner])
+    with patch.object(executor, "execute", new=run_child):
+        result = await executor._execute_batch(batch)
+
+    assert result.success and result.batch_failed_index == 0
+    assert result.detail.count("inner batch stopped at 0") == 2
+
+
+@pytest.mark.asyncio
 async def test_a_second_dialog_in_a_batch_cannot_overwrite_the_first(executor):
     from operon.models.execution import ExecutedAction
     from operon.models.policy import ActionType, AgentAction

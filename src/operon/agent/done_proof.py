@@ -739,6 +739,7 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
     ``unreachable after typing`` and ``gave no good answer`` may already have sent input.
     ``is blocked for safety`` is alt+F4 refused before any key goes down.
     ``outside all monitor bounds`` is a click the desktop refused before the pointer moved.
+    A held key that is not a modifier is refused before the pointer moves.
     """
     if executed.get("success") is True:
         return False
@@ -758,7 +759,9 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
         "launch_app:",
         "launch_app requires",
         "osworld vm unreachable:",
-    )) or "only supports launch_app" in lowered or "is blocked for safety" in lowered:
+    )) or "only supports launch_app" in lowered or "is blocked for safety" in lowered or (
+        "only shift, ctrl, alt or the windows/command key can be held" in lowered
+    ):
         return True
     return text.startswith(("type failed:", "type skipped:", "type requires text"))
 

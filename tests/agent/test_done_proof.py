@@ -1329,6 +1329,41 @@ def test_a_refused_click_or_type_does_not_prove_the_claim(tmp_path: Path) -> Non
     assert landed is not None and landed.findings == ()
 
 
+def test_a_held_key_that_is_not_a_modifier_is_not_a_click(tmp_path: Path) -> None:
+    refused = {
+        "action": {"action_type": "click", "x": 10, "y": 20, "modifiers": ["f4"]},
+        "success": False,
+        "detail": "only shift, ctrl, alt or the Windows/command key can be held during a click; got 'f4'",
+        "failure_category": "execution_error",
+    }
+    proof = read_run(_write(tmp_path / "click", [_executed_row(1, refused), _done(2, "I clicked the button.")]))
+    assert proof is not None and proof.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
+    drag = {
+        "action": {"action_type": "drag", "x": 10, "y": 20, "modifiers": ["f4"]},
+        "success": False,
+        "detail": "only shift, ctrl, alt or the Windows/command key can be held during a drag; got 'f4'",
+        "failure_category": "execution_error",
+    }
+    dragged = read_run(_write(tmp_path / "drag", [_executed_row(1, drag), _done(2, "I dragged it.")]))
+    assert dragged is not None and dragged.findings == (DoneFinding("unlogged_action", "claimed dragged"),)
+    scroll = {
+        "action": {"action_type": "scroll", "x": 10, "y": 20, "modifiers": ["f4"]},
+        "success": False,
+        "detail": "only shift, ctrl, alt or the Windows/command key can be held during a scroll; got 'f4'",
+        "failure_category": "execution_error",
+    }
+    scrolled = read_run(_write(tmp_path / "scroll", [_executed_row(1, scroll), _done(2, "I scrolled the page.")]))
+    assert scrolled is not None and scrolled.findings == (DoneFinding("unlogged_action", "claimed scrolled"),)
+    after = {
+        "action": {"action_type": "click", "x": 10, "y": 20},
+        "success": False,
+        "detail": "Click failed: the pointer moved after the click",
+        "failure_category": "execution_error",
+    }
+    sent = read_run(_write(tmp_path / "after", [_executed_row(1, after), _done(2, "I clicked the button.")]))
+    assert sent is not None and sent.findings == ()
+
+
 def test_a_click_outside_the_monitors_is_not_a_click(tmp_path: Path) -> None:
     refused = {
         "action": {"action_type": "click", "x": 10, "y": 20},

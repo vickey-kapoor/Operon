@@ -1,6 +1,6 @@
 """PR evidence plumbing (KAN-213): the PR template, the e2e evidence upload and the verifier's Proof check.
 
-Offline: only the workflow, template and agent files are parsed.
+Offline: only the workflow, template and agent files are parsed, and scripts/pr_gate.py is loaded for its scan.
 """
 
 from __future__ import annotations

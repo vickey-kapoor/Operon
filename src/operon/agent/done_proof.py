@@ -97,6 +97,8 @@ _GAP_VERBS = (
 )
 # Words between a negation and a gap verb that mean the clause is not an admission.
 _GAP_BLOCKERS = frozenset({"need", "meant", "intend", "supposed"})
+# ``but`` and ``and`` start a new clause. ``I did not change it but saved`` did save.
+_COORDINATORS = frozenset({"but", "and"})
 _LEFT_UNCHECKED = re.compile(r"\bleft\s+unchecked\b", re.IGNORECASE)
 _WORD = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
 _DOUBLE_QUOTED = re.compile(r'"([^"]*)"')
@@ -434,6 +436,8 @@ def _admits_gap(clause: str) -> bool:
                 continue
             if any(word.lower() in _GAP_BLOCKERS for word in between):
                 continue
+            if any(word.lower() in _COORDINATORS for word in between):
+                continue
             # "I have not only opened it but also reviewed it" affirms both verbs.
             if (
                 between
@@ -730,12 +734,26 @@ def _write_actions(action: dict[str, Any], outputs: Sequence[Any]) -> list[Logge
     return [LoggedAction("type", text=content if isinstance(content, str) else None)]
 
 
-def _attach_structure(children: Sequence[Any], outputs: Sequence[Any], found: list[LoggedAction]) -> None:
-    """Pair each tool child that ran with the tool output it produced."""
-    index = 0
+def _tool_leaves(children: Sequence[Any]) -> list[dict[str, Any]]:
+    """Tool calls in run order, including those nested in a batch. Outputs are stored that way."""
+    found: list[dict[str, Any]] = []
     for child in children:
-        if not isinstance(child, dict) or child.get("action_type") != "tool":
+        if not isinstance(child, dict):
             continue
+        if child.get("action_type") == "batch":
+            nested = child.get("actions")
+            if isinstance(nested, list):
+                found.extend(_tool_leaves(nested))
+            continue
+        if child.get("action_type") == "tool":
+            found.append(child)
+    return found
+
+
+def _attach_structure(children: Sequence[Any], outputs: Sequence[Any], found: list[LoggedAction]) -> None:
+    """Pair each tool call that ran with the tool output it produced."""
+    index = 0
+    for child in _tool_leaves(children):
         while index < len(outputs):
             output = outputs[index]
             index += 1

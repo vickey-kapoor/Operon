@@ -833,6 +833,16 @@ def test_a_batch_type_a_dialog_stopped_keeps_only_the_focus_click(tmp_path: Path
     assert typed is not None and typed.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
 
 
+def test_a_negation_stops_before_but_or_and() -> None:
+    saved = [LoggedAction("hotkey", key="ctrl+s")]
+    assert check_done("I did not change the title but saved the file.", saved) == ()
+    assert check_done("I didn't delete anything and saved the file.", saved) == ()
+    still = check_done("I did not check the file but saved it.", saved)
+    assert any(item.kind == "admitted_gap" for item in still)
+    both = check_done("I did not check and I did not save.", [])
+    assert any(item.kind == "admitted_gap" for item in both)
+
+
 def test_a_present_tense_inability_is_a_gap() -> None:
     am_not = check_done("I am not able to verify the final result.", [])
     contracted = check_done("I'm not able to open the list.", [])
@@ -866,6 +876,35 @@ def test_a_comma_list_keeps_the_subject_for_later_claims() -> None:
         DoneFinding("unlogged_action", "claimed typed"),
         DoneFinding("unlogged_action", "claimed saved"),
     )
+
+
+def test_a_nested_batch_keeps_the_tool_it_ran(tmp_path: Path) -> None:
+    write = {
+        "action_type": "tool",
+        "tool": "write_file",
+        "tool_args": {"path": "note.txt", "content": "hello"},
+    }
+    executed = {
+        "action": {"action_type": "batch", "actions": [{"action_type": "batch", "actions": [write]}]},
+        "success": True,
+        "detail": "Executed batch: batch:ok",
+        "tool_outputs": [{"tool": "write_file", "ok": True, "output": "Wrote 5 bytes to note.txt"}],
+    }
+    wrote = read_run(_write(tmp_path / "wrote", [_executed_row(1, executed), _done(2, 'I wrote "hello" to the file.')]))
+    assert wrote is not None and wrote.findings == ()
+    click = {
+        "action_type": "tool",
+        "tool": "act_on_controls",
+        "tool_args": {"actions": [{"id": "a1", "op": "click"}]},
+    }
+    structure = {
+        "action": {"action_type": "batch", "actions": [{"action_type": "batch", "actions": [click]}]},
+        "success": True,
+        "detail": "Executed batch: batch:ok",
+        "tool_outputs": [{"tool": "act_on_controls", "ok": True, "output": "a1 click: ok"}],
+    }
+    clicked = read_run(_write(tmp_path / "clicked", [_executed_row(1, structure), _done(2, "I clicked it.")]))
+    assert clicked is not None and clicked.findings == ()
 
 
 def test_a_successful_write_file_is_a_typed_claim(tmp_path: Path) -> None:

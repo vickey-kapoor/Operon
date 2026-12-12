@@ -327,6 +327,8 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - A finished type with `press_enter` sends Enter, and the done check kept only the text, so `I pressed Enter` looked unlogged (Codex, KAN-331) -> a successful type with `press_enter` counts as that Enter, and a type that stopped before Enter does not [guarded: `tests/agent/test_done_proof.py::test_a_finished_type_with_enter_counts_the_keypress`].
 - A batch type that stopped between chunks was dropped with the failed child, so the sent prefix looked untyped (Codex, KAN-331) -> `after typing at least N of M characters` on a failed batch keeps that prefix of the stopping type, and not its Enter [guarded: `tests/agent/test_done_proof.py::test_a_failed_batch_type_keeps_only_the_sent_prefix`].
 - A browser batch whose type opened a dialog counted the full text and Enter, because the batch result was a success (Codex, KAN-331) -> `Batch stopped after type: the page asked a question` keeps the focus click only [guarded: `tests/agent/test_done_proof.py::test_a_batch_type_a_dialog_stopped_keeps_only_the_focus_click`].
+- `I did not change the title but saved the file` was a gap, because `did not` reached `saved` across `but` (Codex, KAN-331) -> a gap negation stops at `but` or `and` [guarded: `tests/agent/test_done_proof.py::test_a_negation_stops_before_but_or_and`].
+- A `write_file` nested as a batch inside a batch was only a generic tool, so `I wrote "hello"` looked unlogged (Codex, KAN-331) -> tool outputs are paired with the tool leaves, including nested batches [guarded: `tests/agent/test_done_proof.py::test_a_nested_batch_keeps_the_tool_it_ran`].
 
 ## Dev workflow (Claude plans, Haiku scans, Sonnet codes)
 

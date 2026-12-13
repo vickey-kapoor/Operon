@@ -362,6 +362,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - A GitHub 504 on the sweep's setup gh calls aborted the cron, and a Codex receipt or a Real check comment waited for the throttled timer -> retry those setup calls on HTTP 5xx, and start the sweep from a chatgpt-codex-connector receipt (`codex-review-receipt:v1`) or a trusted comment that contains a Real check line.
 - Repeated workflow_run completions each started a backup review, so a busy hour filled the runner queue -> those completions share one concurrency group and cancel the run they replace. A schedule stays in another group, so it does not cancel the workflow_run that is waiting out the one-hour deadline.
 - The PR template put Real check after Proof, so a code block in Proof hid the line from the gate -> keep the Real check section above Proof (KAN-302, #490) [guarded: `tests/ci/test_pr_evidence.py::test_a_filled_template_keeps_its_real_check_when_proof_has_a_code_block`].
+- The infra README wrote Terraform plan files that .gitignore did not cover, and two custom roles could be created before the IAM API was on -> ignore every file the README tells you to write, and give every resource that needs a Google API depends_on that API (KAN-311) [guarded: `tests/ci/test_osworld_gcp.py::test_every_terraform_plan_file_the_readme_writes_is_git_ignored`, `::test_every_custom_iam_role_waits_for_the_apis`].
 
 ## Dev workflow (Claude plans, Haiku scans, Sonnet codes)
 

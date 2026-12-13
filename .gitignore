@@ -89,7 +89,8 @@ desktop.ini
 demo-*.png
 .gcloudignore
 
-# Terraform (infra/, KAN-224): provider downloads and state never go in git; .terraform.lock.hcl does.
+# Terraform (infra/, KAN-224): provider downloads, state and plan files never go in git; .terraform.lock.hcl does.
 .terraform/
 *.tfstate
 *.tfstate.*
+*.tfplan

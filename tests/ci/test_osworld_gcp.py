@@ -187,3 +187,33 @@ def test_the_startup_script_and_its_helpers_parse() -> None:
     for code in (script, *helpers):
         result = subprocess.run(["bash", "-n"], input=code, capture_output=True, text=True, check=False)
         assert result.returncode == 0, result.stderr
+
+
+def test_every_terraform_plan_file_the_readme_writes_is_git_ignored() -> None:
+    """KAN-311: a plan can hold secrets, so each file the README tells you to write stays out of git."""
+    readme = (INFRA / "README.md").read_text(encoding="utf-8")
+    paths = []
+    for line in readme.splitlines():
+        chdir = re.search(r"-chdir=(\S+)", line)
+        out = re.search(r"-out\s+(\S+)", line)
+        if chdir and out:
+            paths.append(f"{chdir.group(1)}/{out.group(1)}")
+    assert len(paths) >= 2, paths
+    for path in [*paths, "infra/gcp/any-name.tfplan"]:
+        result = subprocess.run(["git", "check-ignore", "-q", "--no-index", path], cwd=ROOT, check=False)
+        assert result.returncode == 0, f"{path} is not git-ignored"
+
+
+def test_every_custom_iam_role_waits_for_the_apis() -> None:
+    """KAN-311: on a fresh project a custom role made before the IAM API is on fails the first apply."""
+    blocks: dict[str, str] = {}
+    for tf in [*INFRA.glob("*.tf"), *(INFRA / "bootstrap").glob("*.tf")]:
+        text = tf.read_text(encoding="utf-8")
+        pattern = r'^resource "google_project_iam_custom_role" "(\w+)" \{\r?\n(.*?)^\}'
+        for match in re.finditer(pattern, text, re.M | re.S):
+            blocks[match.group(1)] = match.group(2)
+    assert len(blocks) >= 2, list(blocks)
+    for name, body in blocks.items():
+        assert re.search(r"^\s*depends_on\s*=\s*\[\s*google_project_service\.apis\s*\]", body, re.M), (
+            f"custom role {name} has no depends_on = [google_project_service.apis]"
+        )

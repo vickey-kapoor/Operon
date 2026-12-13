@@ -74,6 +74,8 @@ resource "google_project_iam_custom_role" "osworld_operator" {
     "compute.instances.start",
     "compute.instances.stop",
   ]
+
+  depends_on = [google_project_service.apis]
 }
 
 # gcloud waits for the operation a start, stop or metadata change returns; reading an operation is a
@@ -83,6 +85,8 @@ resource "google_project_iam_custom_role" "zone_ops_reader" {
   title       = "Operon zone operation reader"
   description = "Read zone operations, so gcloud can wait for its own VM calls (KAN-224)."
   permissions = ["compute.zoneOperations.get"]
+
+  depends_on = [google_project_service.apis]
 }
 
 # On the one instance only, not the project.

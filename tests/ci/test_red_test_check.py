@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -283,11 +285,17 @@ def test_cleanup_warning_survives_unexpected_exception(repo: Path, monkeypatch: 
         if cmd[:4] == ["git", "worktree", "remove", "--force"]:
             removed.append(cmd[4])
             return subprocess.CompletedProcess(cmd, 1)
-        if cmd[:3] == [sys.executable, "-m", "pytest"]:
-            raise OSError("pytest launch failed")
         return real_run(cmd, **kwargs)
 
+    real_popen = subprocess.Popen
+
+    def fail_pytest_launch(cmd: list[str], *args: Any, **kwargs: Any) -> Any:
+        if cmd[:3] == [sys.executable, "-m", "pytest"]:
+            raise OSError("pytest launch failed")
+        return real_popen(cmd, *args, **kwargs)
+
     monkeypatch.setattr(subprocess, "run", fail_run_and_cleanup)
+    monkeypatch.setattr(subprocess, "Popen", fail_pytest_launch)
     with pytest.raises(OSError, match="pytest launch failed"):
         _run(repo, base)
     assert len(removed) == 1
@@ -758,3 +766,67 @@ def test_report_without_junit_file_is_as_before(repo: Path, monkeypatch: pytest.
     assert "on base:" not in err
     assert "red on base (fail without the fix): tests/test_add.py" in err
     assert "(tail):" in err
+
+
+def _pid_alive(pid: int) -> bool:
+    if sys.platform == "win32":
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
+        return str(pid) in out.split()
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@needs_git
+def test_a_timeout_kills_the_processes_the_test_started(repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    pid_file = tmp_path / "child.pid"
+    hang = (
+        "import subprocess, sys, time\n"
+        "from toy.mod import add\n\n\n"
+        "def test_hang():\n"
+        "    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'],\n"
+        "        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)\n"
+        f"    open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+        "    if add(2, 2) != 4:\n"
+        "        time.sleep(120)\n"
+    )
+    base = _pr(repo, {"src/toy/mod.py": FIXED, "tests/test_hang.py": hang})
+    monkeypatch.setattr(rtc, "TIMEOUT_S", 8)
+    pid = 0
+    try:
+        assert _run(repo, base) == 0
+        pid = int(pid_file.read_text())
+        deadline = time.monotonic() + 5
+        while _pid_alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert not _pid_alive(pid), "the child the test started outlived the timeout"
+    finally:
+        if pid and _pid_alive(pid):
+            if sys.platform == "win32":
+                subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+            else:
+                os.kill(pid, 9)
+
+
+@needs_git
+def test_the_total_budget_cuts_runs_short_and_fails_closed(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    slow = "import time\nfrom toy.mod import add\n\n\ndef test_slow():\n    time.sleep(60)\n"
+    base = _pr(repo, {"src/toy/mod.py": FIXED, "tests/test_a_slow.py": slow, "tests/test_b_slow.py": slow})
+    # Measured locally: 5.2 s (the 4 s budget plus git and pytest start-up). Without the budget the call takes about
+    # 120 s (two 60 s timeouts), so 45 s leaves room for slow Windows CI and still proves the budget cut.
+    monkeypatch.setattr(rtc, "TOTAL_BUDGET_S", 4)
+    monkeypatch.setattr(rtc, "TIMEOUT_S", 60)
+    started = time.monotonic()
+    assert _run(repo, base) == 1
+    assert time.monotonic() - started < 45
+    err = capsys.readouterr().err
+    assert "the check's 4-second budget ran out before any changed test failed on base" in err
+    lines = err.splitlines()
+    assert [line for line in lines if "cut short" in line and line.endswith("tests/test_a_slow.py")]
+    assert [line for line in lines if "not run" in line and line.endswith("tests/test_b_slow.py")]
+    assert err.count("tests/test_a_slow.py") == 1 and err.count("tests/test_b_slow.py") == 1
+    assert "red on base" not in err
+    assert "timed out on base" not in err
+    assert _worktrees(repo) == 1

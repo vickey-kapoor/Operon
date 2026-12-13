@@ -18,8 +18,14 @@ A PR that changes a Python file under src/ (src/**/*.py, deleted or moved out to
 file (prompt text, yaml, data) is skipped. A module whose tests are all skipped on the base counts as
 "not run" (like nothing collected), not as passed. The import-error rule also applies to the changed
 test module when ``tests/conftest.py`` fails to import something only the PR adds. A real test failure
-(pytest exit 1) or timeout on base counts as red directly. A failure from a lazy import inside a test
-body counts as red directly too.
+(pytest exit 1) counts as red directly. So does a timeout at the full per-module limit (TIMEOUT_S, 5 minutes):
+a hang the fix removes is proof too. A failure from a lazy import inside a test body counts as red directly too.
+
+A timeout kills the test's whole process group (on Windows the whole process tree), so a process a test
+started cannot outlive it. All runs, on base and on the PR's code, share one budget (TOTAL_BUDGET_S, 15
+minutes; the CI job stops at 20, and setup takes a few). Each module may use at most the time left. A module
+the budget cuts short, or never starts, is not red: it is "out of time". If any module is red the check still
+passes and lists them. If none is red and any ran out of time, the check fails (it cannot tell).
 
 Otherwise, exit 1 if no module is red and the check is not skipped, or if a git command fails.
 The reasons go to stderr and, when set, to ``$GITHUB_STEP_SUMMARY``.
@@ -35,13 +41,18 @@ import fnmatch
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path, PurePosixPath
+from typing import Any, NamedTuple
 
 TIMEOUT_S = 5 * 60
+TOTAL_BUDGET_S = 15 * 60  # the CI job limit is 20 minutes and its setup takes a few, so every run shares 15
+DRAIN_S = 5  # after a kill, wait this long for the output; a stray process holding the pipe must not hang the check
 TAIL_LINES = 40
 CODE_DIRS = ("src", "scripts", "evals", ".github")
 PASSED_ROWS = 30  # passing tests listed by name per module; the rest are counted
@@ -200,9 +211,72 @@ def _remove_worktree(repo: Path, wt: Path, cleanup_warnings: list[str]) -> None:
     cleanup_warnings.append(f"warning: git could not remove worktree {wt}; {outcome}")
 
 
-def run_on_head(repo: Path, head: str, modules: list[str], cleanup_warnings: list[str]) -> dict[str, tuple[int | None, str, tuple[int, int] | None]]:
+class Run(NamedTuple):
+    """One pytest run. state: done (it exited), timeout (hit the full TIMEOUT_S, code None), cut (the total budget
+    ended it early, code None) or skipped (no time was left, it never started, code None)."""
+
+    code: int | None
+    output: str
+    counts: tuple[int, int] | None
+    cases: list[Case] | None
+    state: str
+
+
+class Budget:
+    """The total time all pytest runs of one check share, counted from the first run."""
+
+    def __init__(self) -> None:
+        self.start: float | None = None
+
+    def left(self) -> float:
+        if self.start is None:
+            self.start = time.monotonic()
+        return TOTAL_BUDGET_S - (time.monotonic() - self.start)
+
+
+def _text(data: str | bytes | None) -> str:
+    return data if isinstance(data, str) else (data or b"").decode("utf-8", "replace")
+
+
+def _kill_tree(proc: subprocess.Popen[str]) -> None:
+    """Kill pytest and everything it started."""
+    if sys.platform == "win32":
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    proc.kill()
+
+
+def _run_pytest(cmd: list[str], cwd: Path, env: dict[str, str], budget: Budget, xml_path: Path) -> Run:
+    """Run one pytest command in its own process group, inside the time left. On a timeout the whole group is killed."""
+    left = budget.left()
+    if left <= 0:
+        return Run(None, "", None, None, "skipped")
+    limit = min(TIMEOUT_S, left)
+    kwargs: dict[str, Any] = {"start_new_session": True} if sys.platform != "win32" else {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **kwargs)
+    try:
+        out, _ = proc.communicate(timeout=limit)
+    except subprocess.TimeoutExpired as exc:
+        _kill_tree(proc)
+        partial = _text(exc.output)
+        try:
+            out, _ = proc.communicate(timeout=DRAIN_S)
+        except subprocess.TimeoutExpired as late:
+            out = _text(late.output) or partial
+        return Run(None, out or partial, None, None, "timeout" if limit >= TIMEOUT_S else "cut")
+    return Run(proc.returncode, out, _outcomes(xml_path), _cases(xml_path), "done")
+
+
+def run_on_head(repo: Path, head: str, modules: list[str], cleanup_warnings: list[str], budget: Budget) -> dict[str, Run]:
     """Run import-only modules in one worktree at the requested PR revision."""
-    results: dict[str, tuple[int | None, str, tuple[int, int] | None]] = {}
+    results: dict[str, Run] = {}
     with tempfile.TemporaryDirectory(prefix="red-test-head-", ignore_cleanup_errors=True) as tmp:
         wt = Path(tmp) / "wt"
         _git(repo, "worktree", "add", "--detach", str(wt), head)
@@ -212,22 +286,15 @@ def run_on_head(repo: Path, head: str, modules: list[str], cleanup_warnings: lis
             for i, module in enumerate(modules):
                 xml_path = Path(tmp) / f"junit-{i}.xml"
                 cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={xml_path}", module]
-                try:
-                    proc = subprocess.run(cmd, cwd=wt, env=env, capture_output=True, text=True, timeout=TIMEOUT_S)
-                except subprocess.TimeoutExpired as exc:
-                    out = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout or b"").decode("utf-8", "replace")
-                    results[module] = (None, out, None)
-                    continue
-                results[module] = (proc.returncode, proc.stdout + proc.stderr, _outcomes(xml_path))
+                results[module] = _run_pytest(cmd, wt, env, budget, xml_path)
         finally:
             _remove_worktree(repo, wt, cleanup_warnings)
     return results
 
 
-def run_on_base(repo: Path, base: str, head: str, tests: list[str], test_modules: list[str], cleanup_warnings: list[str]) -> list[tuple[str, int | None, str, tuple[int, int] | None, list[Case] | None]]:
-    """Run each changed test module on the base code. Returns (module, exit code or None on timeout, output,
-    (passed, failed), each test case or None without a junit file)."""
-    results: list[tuple[str, int | None, str, tuple[int, int] | None, list[Case] | None]] = []
+def run_on_base(repo: Path, base: str, head: str, tests: list[str], test_modules: list[str], cleanup_warnings: list[str], budget: Budget) -> list[tuple[str, Run]]:
+    """Run each changed test module on the base code. Returns (module, its Run)."""
+    results: list[tuple[str, Run]] = []
     with tempfile.TemporaryDirectory(prefix="red-test-", ignore_cleanup_errors=True) as tmp:
         wt = Path(tmp) / "wt"
         _git(repo, "worktree", "add", "--detach", str(wt), base)
@@ -242,41 +309,37 @@ def run_on_base(repo: Path, base: str, head: str, tests: list[str], test_modules
             for i, module in enumerate(test_modules):
                 xml_path = Path(tmp) / f"junit-{i}.xml"
                 cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={xml_path}", module]
-                try:
-                    proc = subprocess.run(cmd, cwd=wt, env=env, capture_output=True, text=True, timeout=TIMEOUT_S)
-                except subprocess.TimeoutExpired as exc:
-                    out = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout or b"").decode("utf-8", "replace")
-                    results.append((module, None, out, None, None))
-                    continue
-                results.append((module, proc.returncode, proc.stdout + proc.stderr, _outcomes(xml_path), _cases(xml_path)))
+                results.append((module, _run_pytest(cmd, wt, env, budget, xml_path)))
         finally:
             _remove_worktree(repo, wt, cleanup_warnings)
     return results
 
 
-def _describe(code: int | None) -> str:
-    return "timed out" if code is None else f"pytest exited {code}"
+def _describe(code: int) -> str:
+    return f"pytest exited {code}"
 
 
-def _head_passed(result: tuple[int | None, str, tuple[int, int] | None]) -> bool:
-    code, _, counts = result
-    return code == 0 and counts is not None and counts[0] > 0
+def _head_passed(result: Run) -> bool:
+    return result.code == 0 and result.counts is not None and result.counts[0] > 0
 
 
-def _head_failure_reason(result: tuple[int | None, str, tuple[int, int] | None]) -> str:
-    code, _, counts = result
-    if code is None:
+def _head_failure_reason(result: Run) -> str:
+    if result.state == "skipped":
+        return "the check's time budget ran out before it could run on the PR's code"
+    if result.state == "cut":
+        return "the check's time budget ran out while it ran on the PR's code"
+    if result.state == "timeout":
         return "it timed out on the PR's code"
-    if code == 5:
+    if result.code == 5:
         return "on the PR's code it ran no test (pytest exit 5)"
-    if counts is None:
+    if result.counts is None:
         return "it gave no result on the PR's code"
-    if code == 0 and counts[0] == 0:
+    if result.code == 0 and result.counts[0] == 0:
         return "on the PR's code it ran no passing test"
     return "on the PR's code it failed"
 
 
-def _resolve_kind(kind: str, head_result: tuple[int | None, str, tuple[int, int] | None]) -> str:
+def _resolve_kind(kind: str, head_result: Run) -> str:
     if kind != "importonly":
         return kind
     if _head_passed(head_result):
@@ -330,21 +393,25 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     try:
+        budget = Budget()
         try:
-            results = run_on_base(repo, a.base, a.head, tests, test_modules, cleanup_warnings)
-            kinds = [(m, c, o, classify(c, o, n), n) for m, c, o, n, _ in results]
+            results = run_on_base(repo, a.base, a.head, tests, test_modules, cleanup_warnings, budget)
+            kinds = [(m, r.code, r.output, "outoftime" if r.state in ("cut", "skipped") else classify(r.code, r.output, r.counts), r.state) for m, r in results]
             import_only = [m for m, _, _, k, _ in kinds if k == "importonly"]
-            head_results = run_on_head(repo, a.head, import_only, cleanup_warnings) if import_only else {}
+            head_results = run_on_head(repo, a.head, import_only, cleanup_warnings, budget) if import_only else {}
         except subprocess.CalledProcessError as exc:
             return _report_git_failure(exc, cleanup_warnings)
-        missing_head_result = (1, "missing head result", None)
-        kinds = [(m, c, o, _resolve_kind(k, head_results.get(m, missing_head_result)), n) for m, c, o, k, n in kinds]
-        case_blocks = [b for m, _, _, _, cs in results if (b := _format_cases(m, cs))]
+        missing_head_result = Run(1, "missing head result", None, None, "done")
+        kinds = [(m, c, o, _resolve_kind(k, head_results.get(m, missing_head_result)), st) for m, c, o, k, st in kinds]
+        case_blocks = [b for m, r in results if (b := _format_cases(m, r.cases))]
         red = [m for m, _, _, k, _ in kinds if k == "red"]
         notrun = [m for m, _, _, k, _ in kinds if k == "notrun"]
         importfailed = [(m, o) for m, _, o, k, _ in kinds if k == "importfailed"]
-        other = [(m, c, o) for m, c, o, k, _ in kinds if k in ("passed", "other")]
+        other = [(m, c, o) for m, c, o, k, _ in kinds if k in ("passed", "other") and c is not None]
         passed = [m for m, _, _, k, _ in kinds if k == "passed"]
+        cut = [m for m, _, _, k, st in kinds if k == "outoftime" and st == "cut"]
+        unstarted = [m for m, _, _, k, st in kinds if k == "outoftime" and st == "skipped"]
+        budget_text = f"{TOTAL_BUDGET_S // 60}-minute" if TOTAL_BUDGET_S % 60 == 0 else f"{TOTAL_BUDGET_S:g}-second"
         lines = []
         if red:
             timed_out = {m for m, c, _, k, _ in kinds if k == "red" and c is None}
@@ -352,13 +419,29 @@ def main(argv: list[str] | None = None) -> int:
             lines.append("red on base (fail without the fix): " + ", ".join(names))
         if passed:
             lines.append("passed on base (prove nothing alone): " + ", ".join(passed))
+        if cut:
+            lines.append(f"out of time (cut short by the check's {budget_text} budget; not counted as red): " + ", ".join(cut))
+        if unstarted:
+            lines.append(f"out of time (not run, the check's {budget_text} budget was used up; not counted as red): " + ", ".join(unstarted))
         for m, o in importfailed:
             head_result = head_results.get(m, missing_head_result)
             lines.append(f"{m} fails on base only because it cannot import, and {_head_failure_reason(head_result)}")
             lines.append(f"base pytest output of {m} (tail):\n{_tail(o)}")
-            lines.append(f"head pytest output of {m} (tail):\n{_tail(head_result[1])}")
+            lines.append(f"head pytest output of {m} (tail):\n{_tail(head_result.output)}")
         if notrun:
             lines.append("not run on base (nothing collected, or every test skipped): " + ", ".join(notrun))
+        if not red and (cut or unstarted):
+            _report(
+                "FAIL",
+                [
+                    f"the check's {budget_text} budget ran out before any changed test failed on base",
+                    *lines,
+                    "split the slow tests so the check can finish, or add label `no-red-test`, say why in the PR body, and re-run this job",
+                    *case_blocks,
+                ],
+                cleanup_warnings=cleanup_warnings,
+            )
+            return 1
         if not red and not other and not importfailed:
             _report("skipped", ["no changed test module ran on the base (nothing collected, or every test skipped)", *lines, *case_blocks], cleanup_warnings=cleanup_warnings)
             return 0

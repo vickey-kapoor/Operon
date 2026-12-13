@@ -770,15 +770,18 @@ def test_report_without_junit_file_is_as_before(repo: Path, monkeypatch: pytest.
 
 
 def _pid_alive(pid: int) -> bool:
-    """True while pid is a live python process (a reused pid of another program is not ours; a zombie is gone)."""
+    """True while pid is a live python process. On Windows and Linux a reused pid of another program is not ours and a
+    zombie is gone; elsewhere only whether the pid exists is checked."""
     if sys.platform == "win32":
         out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, text=True).stdout
         return any(len(row) > 1 and row[1] == str(pid) and row[0].lower().startswith("python") for row in csv.reader(out.splitlines()))
     stat = Path(f"/proc/{pid}/stat")
     if stat.exists():
         try:
-            return stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
-        except (OSError, IndexError):
+            text = stat.read_text()
+            name, rest = text[text.index("(") + 1 : text.rindex(")")], text[text.rindex(")") + 1 :]
+            return rest.split()[0] != "Z" and name.lower().startswith("python")
+        except (OSError, ValueError, IndexError):
             return False
     try:
         os.kill(pid, 0)
@@ -834,7 +837,7 @@ def test_the_total_budget_cuts_runs_short_and_fails_closed(repo: Path, monkeypat
     assert _run(repo, base) == 1
     assert time.monotonic() - started < 45
     err = capsys.readouterr().err
-    assert "the check's 4-second budget ran out before any changed test failed on base" in err
+    assert "the check's 4-second budget ran out before it could show a changed test fails without the fix" in err
     lines = err.splitlines()
     assert [line for line in lines if "cut short" in line and line.endswith("tests/test_a_slow.py")]
     assert [line for line in lines if "not run" in line and line.endswith("tests/test_b_slow.py")]
@@ -880,6 +883,6 @@ def test_a_head_run_the_budget_cut_fails_with_the_budget_headline(repo: Path, mo
     monkeypatch.setattr(rtc, "run_on_head", lambda repo, head, modules, warnings, budget: {m: rtc.Run(None, "", None, None, "cut") for m in modules})
     assert _run(repo, base) == 1
     err = capsys.readouterr().err
-    assert "budget ran out before any changed test failed on base" in err
+    assert "budget ran out before it could show a changed test fails without the fix" in err
     assert "the check's time budget ran out while it ran on the PR's code" in err
     assert _worktrees(repo) == 1

@@ -445,7 +445,7 @@ def main(argv: list[str] | None = None) -> int:
             _report(
                 "FAIL",
                 [
-                    f"the check's {budget_text} budget ran out before any changed test failed on base",
+                    f"the check's {budget_text} budget ran out before it could show a changed test fails without the fix",
                     *lines,
                     *errors,
                     "split the slow tests so the check can finish, or add label `no-red-test`, say why in the PR body, and re-run this job",

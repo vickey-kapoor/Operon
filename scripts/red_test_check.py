@@ -254,12 +254,16 @@ def _kill_tree(proc: subprocess.Popen[str]) -> None:
 
 
 def _run_pytest(cmd: list[str], cwd: Path, env: dict[str, str], budget: Budget, xml_path: Path) -> Run:
-    """Run one pytest command in its own process group, inside the time left. On a timeout the whole group is killed."""
+    """Run one pytest command in its own process group, inside the time left. On a timeout, or any other exit while waiting, the whole group is killed."""
     left = budget.left()
     if left <= 0:
         return Run(None, "", None, None, "skipped")
     limit = min(TIMEOUT_S, left)
-    kwargs: dict[str, Any] = {"start_new_session": True} if sys.platform != "win32" else {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    kwargs: dict[str, Any]
+    if sys.platform == "win32":
+        kwargs = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    else:
+        kwargs = {"start_new_session": True}
     proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **kwargs)
     try:
         out, _ = proc.communicate(timeout=limit)
@@ -271,6 +275,10 @@ def _run_pytest(cmd: list[str], cwd: Path, env: dict[str, str], budget: Budget, 
         except subprocess.TimeoutExpired as late:
             out = _text(late.output) or partial
         return Run(None, out or partial, None, None, "timeout" if limit >= TIMEOUT_S else "cut")
+    except BaseException:
+        # In its own group pytest gets no Ctrl+C, so any other exit while waiting kills the tree too.
+        _kill_tree(proc)
+        raise
     return Run(proc.returncode, out, _outcomes(xml_path), _cases(xml_path), "done")
 
 
@@ -430,14 +438,19 @@ def main(argv: list[str] | None = None) -> int:
             lines.append(f"head pytest output of {m} (tail):\n{_tail(head_result.output)}")
         if notrun:
             lines.append("not run on base (nothing collected, or every test skipped): " + ", ".join(notrun))
-        if not red and (cut or unstarted):
+        errors = [f"{m}: {_describe(c)}" for m, c, _ in other if c != 0]
+        detail = [f"base pytest output of {m} (tail):\n{_tail(o)}" for m, _, o in other]
+        head_out_of_time = [m for m, _ in importfailed if head_results.get(m, missing_head_result).state in ("cut", "skipped")]
+        if not red and (cut or unstarted or head_out_of_time):
             _report(
                 "FAIL",
                 [
                     f"the check's {budget_text} budget ran out before any changed test failed on base",
                     *lines,
+                    *errors,
                     "split the slow tests so the check can finish, or add label `no-red-test`, say why in the PR body, and re-run this job",
                     *case_blocks,
+                    *detail,
                 ],
                 cleanup_warnings=cleanup_warnings,
             )
@@ -449,8 +462,6 @@ def main(argv: list[str] | None = None) -> int:
             first = next(o for m, _, o, k, _ in kinds if k == "red")
             _report("pass", ["at least one changed test fails without the fix, good", *lines, *case_blocks, f"base pytest output of {red[0]} (tail):\n{_tail(first)}"], cleanup_warnings=cleanup_warnings)
             return 0
-        errors = [f"{m}: {_describe(c)}" for m, c, _ in other if c != 0]
-        detail = [f"base pytest output of {m} (tail):\n{_tail(o)}" for m, _, o in other]
         _report(
             "FAIL",
             [

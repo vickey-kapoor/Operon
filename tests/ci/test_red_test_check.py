@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import importlib.util
 import os
 import shutil
@@ -769,9 +770,16 @@ def test_report_without_junit_file_is_as_before(repo: Path, monkeypatch: pytest.
 
 
 def _pid_alive(pid: int) -> bool:
+    """True while pid is a live python process (a reused pid of another program is not ours; a zombie is gone)."""
     if sys.platform == "win32":
-        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
-        return str(pid) in out.split()
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, text=True).stdout
+        return any(len(row) > 1 and row[1] == str(pid) and row[0].lower().startswith("python") for row in csv.reader(out.splitlines()))
+    stat = Path(f"/proc/{pid}/stat")
+    if stat.exists():
+        try:
+            return stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
+        except (OSError, IndexError):
+            return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -793,10 +801,14 @@ def test_a_timeout_kills_the_processes_the_test_started(repo: Path, monkeypatch:
         "        time.sleep(120)\n"
     )
     base = _pr(repo, {"src/toy/mod.py": FIXED, "tests/test_hang.py": hang})
-    monkeypatch.setattr(rtc, "TIMEOUT_S", 8)
+    # Measured locally: 0.85 to 1.1 s from the start of the check (worktree and pytest start-up) until the pid file exists;
+    # 15 s is more than ten times that, for slow Windows CI.
+    monkeypatch.setattr(rtc, "TIMEOUT_S", 15)
     pid = 0
     try:
         assert _run(repo, base) == 0
+        if not pid_file.exists():
+            pytest.fail("the hanging test never wrote its child's pid file, so the kill cannot be checked")
         pid = int(pid_file.read_text())
         deadline = time.monotonic() + 5
         while _pid_alive(pid) and time.monotonic() < deadline:
@@ -829,4 +841,45 @@ def test_the_total_budget_cuts_runs_short_and_fails_closed(repo: Path, monkeypat
     assert err.count("tests/test_a_slow.py") == 1 and err.count("tests/test_b_slow.py") == 1
     assert "red on base" not in err
     assert "timed out on base" not in err
+    assert _worktrees(repo) == 1
+
+
+@needs_git
+def test_an_interrupt_while_waiting_kills_the_process_group(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    base = _pr(repo, {"src/toy/mod.py": FIXED, "tests/test_add.py": TEST_ADD})
+    killed: list[Any] = []
+    real_kill_tree = rtc._kill_tree
+
+    class InterruptedPopen(subprocess.Popen[str]):
+        def communicate(self, *args: Any, **kwargs: Any) -> Any:
+            if list(self.args)[:3] == [sys.executable, "-m", "pytest"]:
+                raise KeyboardInterrupt
+            return super().communicate(*args, **kwargs)
+
+    def record_kill(proc: Any) -> None:
+        killed.append(proc)
+        real_kill_tree(proc)
+
+    monkeypatch.setattr(subprocess, "Popen", InterruptedPopen)
+    monkeypatch.setattr(rtc, "_kill_tree", record_kill)
+    with pytest.raises(KeyboardInterrupt):
+        _run(repo, base)
+    assert len(killed) == 1 and isinstance(killed[0], InterruptedPopen)
+    assert killed[0].poll() is not None
+    assert _worktrees(repo) == 1
+
+
+@needs_git
+def test_a_head_run_the_budget_cut_fails_with_the_budget_headline(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": "from toy.mod import mul\n\n\ndef test_mul():\n    assert mul(2, 3) == 6\n",
+    })
+    # The module cannot import on base only if the PR adds what it imports; here it runs fine on base, so force the path:
+    monkeypatch.setattr(rtc, "classify", lambda code, output, counts: "importonly")
+    monkeypatch.setattr(rtc, "run_on_head", lambda repo, head, modules, warnings, budget: {m: rtc.Run(None, "", None, None, "cut") for m in modules})
+    assert _run(repo, base) == 1
+    err = capsys.readouterr().err
+    assert "budget ran out before any changed test failed on base" in err
+    assert "the check's time budget ran out while it ran on the PR's code" in err
     assert _worktrees(repo) == 1

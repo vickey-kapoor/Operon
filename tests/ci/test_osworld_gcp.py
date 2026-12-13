@@ -195,7 +195,7 @@ def test_every_terraform_plan_file_the_readme_writes_is_git_ignored() -> None:
     paths = []
     for line in readme.splitlines():
         chdir = re.search(r"-chdir=(\S+)", line)
-        out = re.search(r"-out\s+(\S+)", line)
+        out = re.search(r"-out[=\s]+(\S+)", line)  # `-out file` and `-out=file`
         if chdir and out:
             paths.append(f"{chdir.group(1)}/{out.group(1)}")
     assert len(paths) >= 2, paths
@@ -206,14 +206,18 @@ def test_every_terraform_plan_file_the_readme_writes_is_git_ignored() -> None:
 
 def test_every_custom_iam_role_waits_for_the_apis() -> None:
     """KAN-311: on a fresh project a custom role made before the IAM API is on fails the first apply."""
-    blocks: dict[str, str] = {}
+    blocks: list[tuple[str, str]] = []
+    declared = 0
     for tf in [*INFRA.glob("*.tf"), *(INFRA / "bootstrap").glob("*.tf")]:
-        text = tf.read_text(encoding="utf-8")
-        pattern = r'^resource "google_project_iam_custom_role" "(\w+)" \{\r?\n(.*?)^\}'
+        # A depends_on inside a /* */ comment does not count.
+        text = re.sub(r"/\*.*?\*/", "", tf.read_text(encoding="utf-8"), flags=re.S)
+        declared += len(re.findall(r'^resource\s+"google_project_iam_custom_role"', text, re.M))
+        pattern = r'^resource "google_project_iam_custom_role" "([\w-]+)" \{\r?\n(.*?)^\}'
         for match in re.finditer(pattern, text, re.M | re.S):
-            blocks[match.group(1)] = match.group(2)
-    assert len(blocks) >= 2, list(blocks)
-    for name, body in blocks.items():
+            blocks.append((f"{tf.name}: {match.group(1)}", match.group(2)))
+    assert len(blocks) >= 2, blocks
+    assert len(blocks) == declared, f"read {len(blocks)} of {declared} custom role blocks"
+    for name, body in blocks:
         assert re.search(r"^\s*depends_on\s*=\s*\[\s*google_project_service\.apis\s*\]", body, re.M), (
             f"custom role {name} has no depends_on = [google_project_service.apis]"
         )

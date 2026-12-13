@@ -1,11 +1,13 @@
 """PR evidence plumbing (KAN-213): the PR template, the e2e evidence upload and the verifier's Proof check.
 
-Offline: only the workflow, template and agent files are parsed.
+Offline: only the workflow, template and agent files are parsed, and scripts/pr_gate.py is loaded for its scan.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -17,19 +19,41 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 VAR = "OPERON_E2E_ARTIFACTS_DIR"
 E2E_JOBS = ["desktop", "browser-e2e"]
 
+_spec = importlib.util.spec_from_file_location("pr_gate_template_under_test", ROOT / "scripts" / "pr_gate.py")
+assert _spec and _spec.loader
+gate = importlib.util.module_from_spec(_spec)
+sys.modules["pr_gate_template_under_test"] = gate
+_spec.loader.exec_module(gate)
+
 
 def _ci_jobs() -> dict[str, Any]:
     return yaml.safe_load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))["jobs"]
 
 
 def test_pr_template_has_the_four_headings_in_order() -> None:
-    """KAN-213: PRs without a Proof section slip through; the template asks for it."""
+    """KAN-213: PRs without a Proof section slip through; the template asks for it.
+
+    KAN-302: Real check sits above Proof, so a code block in Proof cannot hide it from the gate.
+    """
     path = ROOT / ".github" / "pull_request_template.md"
     assert path.is_file()
     text = path.read_text(encoding="utf-8")
     assert text.startswith("## What and why")
     headings = re.findall(r"^## .+$", text, flags=re.MULTILINE)
-    assert headings == ["## What and why", "## Proof", "## Real check", "## Risk?"]
+    assert headings == ["## What and why", "## Real check", "## Proof", "## Risk?"]
+
+
+def test_a_filled_template_keeps_its_real_check_when_proof_has_a_code_block() -> None:
+    """KAN-302: the gate stops reading at the first code block, so Real check must come before Proof's."""
+    text = (ROOT / ".github" / "pull_request_template.md").read_text(encoding="utf-8")
+    real_line = re.search(r"^Real check: <!--.*?-->$", text, flags=re.MULTILINE | re.DOTALL)
+    assert real_line, "Real check placeholder not found"
+    filled = text.replace(real_line.group(0), "Real check: https://github.com/o/r/actions/runs/1 showed X")
+    proof = re.search(r"(?<=## Proof\n\n)<!--.*?-->", filled, flags=re.DOTALL)
+    assert proof, "Proof placeholder not found"
+    filled = filled.replace(proof.group(0), "```\nsome proof output\n```")
+    assert "```" in filled
+    assert gate.has_real_check(filled)
 
 
 @pytest.mark.parametrize("job", E2E_JOBS)

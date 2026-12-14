@@ -22,8 +22,10 @@ test module when ``tests/conftest.py`` fails to import something only the PR add
 a hang the fix removes is proof too. A failure from a lazy import inside a test body counts as red directly too.
 
 A timeout kills the test's whole process group (on Windows the whole process tree), so a process a test
-started cannot outlive it. All runs, on base and on the PR's code, share one budget (TOTAL_BUDGET_S, 15
-minutes; the CI job stops at 20, and setup takes a few). Each module may use at most the time left. A module
+started is killed with it, unless it left the group (its own session on Linux, or a parent that had already
+exited on Windows); a short wait after the kill keeps such a process from hanging the check. All runs, on base
+and on the PR's code, share one budget (TOTAL_BUDGET_S, 15 minutes; the CI job stops at 20, and setup takes a
+few). Each module may use at most the time left. A module
 the budget cuts short, or never starts, is not red: it is "out of time". If any module is red the check still
 passes and lists them. If none is red and any ran out of time, the check fails (it cannot tell).
 

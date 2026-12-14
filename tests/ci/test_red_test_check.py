@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import csv
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -283,11 +286,17 @@ def test_cleanup_warning_survives_unexpected_exception(repo: Path, monkeypatch: 
         if cmd[:4] == ["git", "worktree", "remove", "--force"]:
             removed.append(cmd[4])
             return subprocess.CompletedProcess(cmd, 1)
-        if cmd[:3] == [sys.executable, "-m", "pytest"]:
-            raise OSError("pytest launch failed")
         return real_run(cmd, **kwargs)
 
+    real_popen = subprocess.Popen
+
+    def fail_pytest_launch(cmd: list[str], *args: Any, **kwargs: Any) -> Any:
+        if cmd[:3] == [sys.executable, "-m", "pytest"]:
+            raise OSError("pytest launch failed")
+        return real_popen(cmd, *args, **kwargs)
+
     monkeypatch.setattr(subprocess, "run", fail_run_and_cleanup)
+    monkeypatch.setattr(subprocess, "Popen", fail_pytest_launch)
     with pytest.raises(OSError, match="pytest launch failed"):
         _run(repo, base)
     assert len(removed) == 1
@@ -758,3 +767,130 @@ def test_report_without_junit_file_is_as_before(repo: Path, monkeypatch: pytest.
     assert "on base:" not in err
     assert "red on base (fail without the fix): tests/test_add.py" in err
     assert "(tail):" in err
+
+
+def _is_our_interpreter(name: str) -> bool:
+    """The child runs sys.executable, so its process name is that file's name (Linux keeps 15 characters of it);
+    a name starting with python also counts."""
+    own = Path(sys.executable).name.lower()
+    name = name.lower()
+    return name.startswith("python") or name == own or (len(name) == 15 and own.startswith(name))
+
+
+def _pid_alive(pid: int) -> bool:
+    """True while pid is a live process of our interpreter. On Windows and Linux a reused pid of another program is
+    not ours and a zombie is gone; elsewhere a pid that is gone or owned by another user is not ours."""
+    if sys.platform == "win32":
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, text=True).stdout
+        return any(len(row) > 1 and row[1] == str(pid) and _is_our_interpreter(row[0]) for row in csv.reader(out.splitlines()))
+    stat = Path(f"/proc/{pid}/stat")
+    if stat.exists():
+        try:
+            text = stat.read_text()
+            name, rest = text[text.index("(") + 1 : text.rindex(")")], text[text.rindex(")") + 1 :]
+            return rest.split()[0] != "Z" and _is_our_interpreter(name)
+        except (OSError, ValueError, IndexError):
+            return False
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
+
+
+@needs_git
+def test_a_timeout_kills_the_processes_the_test_started(repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    pid_file = tmp_path / "child.pid"
+    hang = (
+        "import subprocess, sys, time\n"
+        "from toy.mod import add\n\n\n"
+        "def test_hang():\n"
+        "    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'],\n"
+        "        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)\n"
+        f"    open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+        "    if add(2, 2) != 4:\n"
+        "        time.sleep(120)\n"
+    )
+    base = _pr(repo, {"src/toy/mod.py": FIXED, "tests/test_hang.py": hang})
+    # Measured locally: 0.85 to 1.1 s from the start of the check (worktree and pytest start-up) until the pid file exists;
+    # 15 s is more than ten times that, for slow Windows CI.
+    monkeypatch.setattr(rtc, "TIMEOUT_S", 15)
+    pid = 0
+    try:
+        assert _run(repo, base) == 0
+        if not pid_file.exists():
+            pytest.fail("the hanging test never wrote its child's pid file, so the kill cannot be checked")
+        pid = int(pid_file.read_text())
+        deadline = time.monotonic() + 5
+        while _pid_alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert not _pid_alive(pid), "the child the test started outlived the timeout"
+    finally:
+        if pid and _pid_alive(pid):
+            if sys.platform == "win32":
+                subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+            else:
+                os.kill(pid, 9)
+
+
+@needs_git
+def test_the_total_budget_cuts_runs_short_and_fails_closed(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    slow = "import time\nfrom toy.mod import add\n\n\ndef test_slow():\n    time.sleep(60)\n"
+    base = _pr(repo, {"src/toy/mod.py": FIXED, "tests/test_a_slow.py": slow, "tests/test_b_slow.py": slow})
+    # Measured locally: 5.2 s (the 4 s budget plus git and pytest start-up). Without the budget the call takes about
+    # 120 s (two 60 s timeouts), so 45 s leaves room for slow Windows CI and still proves the budget cut.
+    monkeypatch.setattr(rtc, "TOTAL_BUDGET_S", 4)
+    monkeypatch.setattr(rtc, "TIMEOUT_S", 60)
+    started = time.monotonic()
+    assert _run(repo, base) == 1
+    assert time.monotonic() - started < 45
+    err = capsys.readouterr().err
+    assert "the check's 4-second budget ran out before it could show a changed test fails without the fix" in err
+    lines = err.splitlines()
+    assert [line for line in lines if "cut short" in line and line.endswith("tests/test_a_slow.py")]
+    assert [line for line in lines if "not run" in line and line.endswith("tests/test_b_slow.py")]
+    assert err.count("tests/test_a_slow.py") == 1 and err.count("tests/test_b_slow.py") == 1
+    assert "red on base" not in err
+    assert "timed out on base" not in err
+    assert _worktrees(repo) == 1
+
+
+@needs_git
+def test_an_interrupt_while_waiting_kills_the_process_group(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    base = _pr(repo, {"src/toy/mod.py": FIXED, "tests/test_add.py": TEST_ADD})
+    killed: list[Any] = []
+    real_kill_tree = rtc._kill_tree
+
+    class InterruptedPopen(subprocess.Popen[str]):
+        def communicate(self, *args: Any, **kwargs: Any) -> Any:
+            if list(self.args)[:3] == [sys.executable, "-m", "pytest"]:
+                raise KeyboardInterrupt
+            return super().communicate(*args, **kwargs)
+
+    def record_kill(proc: Any) -> None:
+        killed.append(proc)
+        real_kill_tree(proc)
+
+    monkeypatch.setattr(subprocess, "Popen", InterruptedPopen)
+    monkeypatch.setattr(rtc, "_kill_tree", record_kill)
+    with pytest.raises(KeyboardInterrupt):
+        _run(repo, base)
+    assert len(killed) == 1 and isinstance(killed[0], InterruptedPopen)
+    assert killed[0].poll() is not None
+    assert _worktrees(repo) == 1
+
+
+@needs_git
+def test_a_head_run_the_budget_cut_fails_with_the_budget_headline(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {
+        "src/toy/mod.py": BUGGY + "\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": "from toy.mod import mul\n\n\ndef test_mul():\n    assert mul(2, 3) == 6\n",
+    })
+    # The module cannot import on base only if the PR adds what it imports; here it runs fine on base, so force the path:
+    monkeypatch.setattr(rtc, "classify", lambda code, output, counts: "importonly")
+    monkeypatch.setattr(rtc, "run_on_head", lambda repo, head, modules, warnings, budget: {m: rtc.Run(None, "", None, None, "cut") for m in modules})
+    assert _run(repo, base) == 1
+    err = capsys.readouterr().err
+    assert "budget ran out before it could show a changed test fails without the fix" in err
+    assert "the check's time budget ran out while it ran on the PR's code" in err
+    assert _worktrees(repo) == 1

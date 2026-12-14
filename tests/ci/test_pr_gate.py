@@ -2317,6 +2317,11 @@ def test_pending_outside_the_who_did_what_line_is_not_flagged() -> None:
         "- Who did what: Review: running",
         "> **Who did what:** Review: TBD",
         "1. Who\u00a0did\u00a0what: Verify: in-progress",
+        "Who did what: Plan: Opus · Review: _pending_",
+        "Who did what: Plan: Opus · Review: __TBD__",
+        "Who did what: Plan: Opus · Verify: _in progress_",
+        "Who did what: Plan: Opus · Verify: work_in_progress",
+        "Who did what: Plan: Opus · Review: *running*",
     ],
 )
 def test_placeholder_words_are_flagged_on_a_who_did_what_line(line: str) -> None:
@@ -2335,6 +2340,7 @@ def test_placeholder_words_are_flagged_on_a_who_did_what_line(line: str) -> None
         "Who did what: Plan: Opus · Verify: in progressive mode",
         "Who did what: Plan: Opus · Verify: PASS",
         "Who did what: in\nprogress",
+        "Who did what: Plan: Opus · Review: pending1",
     ],
 )
 def test_whole_words_only_and_other_lines_are_not_flagged(line: str) -> None:

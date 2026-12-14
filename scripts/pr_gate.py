@@ -865,9 +865,12 @@ _WHO_DID_WHAT_RE = re.compile(
     r"who[^\S\r\n]+did[^\S\r\n]+what",
     re.IGNORECASE,
 )
-# Whole words only ("rerunning" and "TBDs" are not flagged). Between "in" and "progress": any non-newline space
-# (a non-breaking space too), a hyphen or an underscore.
-_PENDING_RE = re.compile(r"\b(?:pending|running|tbd)\b|\bin(?:[^\S\r\n]|[-_])+progress\b", re.IGNORECASE)
+# Whole words only ("rerunning", "TBDs" and "pending1" are not flagged), but an underscore counts as a word edge
+# (`_pending_`, `work_in_progress`). Between "in" and "progress": any non-newline space (a non-breaking space
+# too), a hyphen or an underscore.
+_PENDING_RE = re.compile(
+    r"(?<![^\W_])(?:pending|running|tbd|in(?:[^\S\r\n]|[-_])+progress)(?![^\W_])", re.IGNORECASE
+)
 
 
 def has_pending_step(body: str | None) -> bool:
@@ -876,8 +879,9 @@ def has_pending_step(body: str | None) -> bool:
     Only a line that starts with "who did what" (after spaces, a list marker, quote marks, heading marks and
     emphasis) counts; any non-newline space, a non-breaking one too, counts as a space there. A whole word
     "pending", "running" or "TBD", or "in progress" (spaces, hyphens or underscores between), anywhere on it is
-    flagged, even inside an HTML comment or a code span (fail closed). "Pending" on any other line (Operon has a
-    PENDING verification state) is not flagged.
+    flagged, even inside an HTML comment or a code span (fail closed). Underscores count as word edges, so
+    Markdown emphasis does not hide a word. "Pending" on any other line (Operon has a PENDING verification
+    state) is not flagged.
     """
     if not isinstance(body, str):
         return False

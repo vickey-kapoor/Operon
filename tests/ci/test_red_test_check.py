@@ -769,23 +769,31 @@ def test_report_without_junit_file_is_as_before(repo: Path, monkeypatch: pytest.
     assert "(tail):" in err
 
 
+def _is_our_interpreter(name: str) -> bool:
+    """The child runs sys.executable, so its process name is that file's name (Linux keeps 15 characters of it);
+    a name starting with python also counts."""
+    own = Path(sys.executable).name.lower()
+    name = name.lower()
+    return name.startswith("python") or name == own or (len(name) == 15 and own.startswith(name))
+
+
 def _pid_alive(pid: int) -> bool:
-    """True while pid is a live python process. On Windows and Linux a reused pid of another program is not ours and a
-    zombie is gone; elsewhere only whether the pid exists is checked."""
+    """True while pid is a live process of our interpreter. On Windows and Linux a reused pid of another program is
+    not ours and a zombie is gone; elsewhere a pid that is gone or owned by another user is not ours."""
     if sys.platform == "win32":
         out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, text=True).stdout
-        return any(len(row) > 1 and row[1] == str(pid) and row[0].lower().startswith("python") for row in csv.reader(out.splitlines()))
+        return any(len(row) > 1 and row[1] == str(pid) and _is_our_interpreter(row[0]) for row in csv.reader(out.splitlines()))
     stat = Path(f"/proc/{pid}/stat")
     if stat.exists():
         try:
             text = stat.read_text()
             name, rest = text[text.index("(") + 1 : text.rindex(")")], text[text.rindex(")") + 1 :]
-            return rest.split()[0] != "Z" and name.lower().startswith("python")
+            return rest.split()[0] != "Z" and _is_our_interpreter(name)
         except (OSError, ValueError, IndexError):
             return False
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         return False
     return True
 

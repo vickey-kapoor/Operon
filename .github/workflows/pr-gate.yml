@@ -95,7 +95,7 @@ jobs:
           }
           gh_retry gh label create low-risk --repo "$REPO" --color 0E8A16 --description "Auto-merge candidate (KAN-216)" --force
           gh_retry gh label create risky --repo "$REPO" --color D93F0B --description "Codex plus operon-verifier app checks; Vickey merges needs-vickey" --force
-          gh_retry gh label create needs-vickey --repo "$REPO" --color B60205 --description "Paid-run workflows, merge check, cost files, workflow secrets, cloud infra: Vickey merges (KAN-227)" --force
+          gh_retry gh label create needs-vickey --repo "$REPO" --color B60205 --description "Workflows, merge check, cost files, .claude config, cloud infra: Vickey merges (KAN-227)" --force
           gh_retry gh api --paginate "repos/$REPO/pulls/$PR/files" | jq -s 'add // []' > "$RUNNER_TEMP/files.json"
           # The base script may predate --repo/--ref (it then cannot read agent files, which only matters after merge).
           extra=()

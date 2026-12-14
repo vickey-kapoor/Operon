@@ -2300,6 +2300,63 @@ def test_pending_outside_the_who_did_what_line_is_not_flagged() -> None:
     assert not gate.has_pending_step(5)  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Who did what: Plan: Opus · Review: Fable 5.2 (running)",
+        "Who did what: Plan: Opus · Review: Fable 5.2 (Running)",
+        "Who did what: Plan: Opus · Review: TBD",
+        "Who did what: Plan: Opus · Review: tbd",
+        "Who did what: Plan: Opus · Verify: in-progress",
+        "Who did what: Plan: Opus · Verify: in_progress",
+        "Who did what: Plan: Opus · Verify: in\u00a0progress",
+        "Who did what: Plan: Opus · Verify: in \u2003 progress",
+        "Who\u00a0did what: Review: pending",
+        "Who did\u00a0what: Review: pending",
+        "\u00a0Who did what: Review: pending",
+        "- Who did what: Review: running",
+        "> **Who did what:** Review: TBD",
+        "1. Who\u00a0did\u00a0what: Verify: in-progress",
+    ],
+)
+def test_placeholder_words_are_flagged_on_a_who_did_what_line(line: str) -> None:
+    assert gate.has_pending_step(f"{_RC}\n{line}\n")
+    assert _ready(pr=_pr(body=f"{_RC}\n{line}\n")) == (False, [gate.PENDING_STEP_REASON])
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Pending verification state is kept",
+        "The run is running elsewhere, TBD later",
+        "Who did what: Plan: Opus · Review: rerunning is fine",
+        "Who did what: Plan: Opus · Review: TBDs are not the word",
+        "Who did what: Plan: Opus · Review: progressive",
+        "Who did what: Plan: Opus · Verify: in progressive mode",
+        "Who did what: Plan: Opus · Verify: PASS",
+        "Who did what: in\nprogress",
+    ],
+)
+def test_whole_words_only_and_other_lines_are_not_flagged(line: str) -> None:
+    """Whole words only: "rerunning", "TBDs" and "progressive" are fine; a line break is not a space."""
+    assert not gate.has_pending_step(f"{_RC}\n{line}\n")
+
+
+def test_pending_reason_names_every_placeholder_word() -> None:
+    for word in ("pending", "in progress", "running", "TBD"):
+        assert word in gate.PENDING_STEP_REASON
+
+
+def test_a_needs_vickey_pr_also_shows_a_pending_who_did_what_line() -> None:
+    waits = "needs Vickey's merge: touches paid-run, merge-check or infrastructure files"
+    pending = _pr(body=f"{_RC}\n{_WDW_389}", labels=[{"name": "needs-vickey"}])
+    assert _ready(pr=pending, risk="needs-vickey") == (False, [waits, gate.PENDING_STEP_REASON])
+    clean = _pr(body=f"{_RC}\nWho did what: Plan: Opus · Review: Fable 5.2 (PASS)\n", labels=[{"name": "needs-vickey"}])
+    assert _ready(pr=clean, risk="needs-vickey") == (False, [waits])
+    tbd = _pr(body="Who did what: Review: TBD", labels=[{"name": "needs-vickey"}])
+    assert _ready(pr=tbd, risk="needs-vickey") == (False, [waits, gate.PENDING_STEP_REASON])
+
+
 def test_missing_real_check_and_pending_give_both_reasons_and_not_ready(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     pr = _pr(body=_WDW_389)
     ok, why = _ready(pr=pr)

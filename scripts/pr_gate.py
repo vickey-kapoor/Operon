@@ -12,8 +12,8 @@ Stdlib only. Fail closed: anything unknown, missing or odd means "risky" / "not 
 beats low-risk; agent and skill files are read with ``--repo`` and ``--ref``, else they need
 Vickey); ``merge-ready`` prints ``ready``, ``not-ready`` or ``no-real-check`` (the only thing
 missing is the "Real check:" line, KAN-298; a stale or unreadable proof, a "Who did what" line
-that still says pending or in progress, or a branch that conflicts with main or is behind main
-is ``not-ready``).
+that still says pending, in progress, running or TBD, or a branch that conflicts with main or is
+behind main is ``not-ready``).
 ``fetch-proof`` reads the workflow run or job behind that line. ``paused`` prints ``paused`` or
 ``running`` (KAN-229). The reasons go to stderr and, when set, to ``$GITHUB_STEP_SUMMARY``.
 A clean Codex review and its Real check carry to a later head when every later first-parent commit
@@ -857,22 +857,27 @@ def has_real_check(body: str | None) -> bool:
     return real_check_rest(body) is not None
 
 
-PENDING_STEP_REASON = "the 'Who did what' line in the PR description still says pending or in progress"
+PENDING_STEP_REASON = "the 'Who did what' line in the PR description still says pending, in progress, running or TBD"
 
 # After spaces, an optional list marker, quote marks, heading marks and emphasis: the words "who did what".
 _WHO_DID_WHAT_RE = re.compile(
-    r"^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]*)?(?:>[ \t]*)*(?:\#{1,6}[ \t]*)?[*_]*who[ \t]+did[ \t]+what",
+    r"^[^\S\r\n]*(?:(?:[-*+]|\d{1,9}[.)])[^\S\r\n]*)?(?:>[^\S\r\n]*)*(?:\#{1,6}[^\S\r\n]*)?[*_]*"
+    r"who[^\S\r\n]+did[^\S\r\n]+what",
     re.IGNORECASE,
 )
-_PENDING_RE = re.compile(r"\bpending\b|\bin[ \t]+progress\b", re.IGNORECASE)
+# Whole words only ("rerunning" and "TBDs" are not flagged). Between "in" and "progress": any non-newline space
+# (a non-breaking space too), a hyphen or an underscore.
+_PENDING_RE = re.compile(r"\b(?:pending|running|tbd)\b|\bin(?:[^\S\r\n]|[-_])+progress\b", re.IGNORECASE)
 
 
 def has_pending_step(body: str | None) -> bool:
-    """Whether a "Who did what" line in a PR description still says "pending" or "in progress" (KAN-300).
+    """Whether a "Who did what" line still says "pending", "in progress", "running" or "TBD" (KAN-300, KAN-309).
 
     Only a line that starts with "who did what" (after spaces, a list marker, quote marks, heading marks and
-    emphasis) counts; the whole word "pending" or the words "in progress" anywhere on it is flagged, even inside an HTML comment or a code span
-    (fail closed). "Pending" on any other line (Operon has a PENDING verification state) is not flagged.
+    emphasis) counts; any non-newline space, a non-breaking one too, counts as a space there. A whole word
+    "pending", "running" or "TBD", or "in progress" (spaces, hyphens or underscores between), anywhere on it is
+    flagged, even inside an HTML comment or a code span (fail closed). "Pending" on any other line (Operon has a
+    PENDING verification state) is not flagged.
     """
     if not isinstance(body, str):
         return False
@@ -2329,16 +2334,17 @@ def merge_ready(
     The Real check of that commit then counts for this head. The note is appended to ``notes``, not to the
     blocking reasons. With no ``carry`` evidence, a review of another commit is still not ready.
     A clean trusted backup review of this head stands in for Codex when Codex has not completed a review of this
-    head. It never overrides a completed Codex review of this head. needs-vickey still returns earlier.
+    head. It never overrides a completed Codex review of this head. needs-vickey still returns before the other
+    checks, but it carries ``PENDING_STEP_REASON`` after its own reason when the line is pending (KAN-309).
     needs-vickey PRs are never merged here. The story-thread verifier and Fable are still the review before
     Vickey decides those; the auto-merge gate trusts the app check runs above, not a comment. Every PR also needs a
     "Real check:" line with a link in its description (``has_real_check``, KAN-298); when it is the only reason, the
     CLI prints ``no-real-check``. The link is then checked against ``proof`` (``proof_problems``): it must be a
     successful workflow run or job of this head, or a comment that embeds one. A commit URL, a run of another commit,
     a failed job (including inside a cancelled run) or proof that was not read is ``not-ready``. A "Who did what" line
-    that still says pending or in progress (``has_pending_step``, KAN-300) is refused even when a later comment says
-    PASS. ``mergeable_state`` ``dirty`` refuses too; ``behind`` is not ready; a state that is missing or
-    ``unknown`` fails closed.
+    that still says pending, in progress, running or TBD (``has_pending_step``, KAN-300) is refused even when a
+    later comment says PASS. ``mergeable_state`` ``dirty`` refuses too; ``behind`` is not ready; a state that is
+    missing or ``unknown`` fails closed.
 
     ``files`` are the PR's changed files. When they are given and none can change the Vercel dashboard
     (``touches_dashboard``), the Vercel commit status is left out (KAN-320): Vercel builds every push, and on its free
@@ -2352,7 +2358,10 @@ def merge_ready(
         return False, ["PR is from a fork"]
     labels = {(x.get("name") if isinstance(x, dict) else x) for x in pr.get("labels") or []}
     if PAID in labels or LEGACY_PAID in labels or risk == PAID:
-        return False, ["needs Vickey's merge: touches paid-run, merge-check or infrastructure files"]
+        waits = ["needs Vickey's merge: touches paid-run, merge-check or infrastructure files"]
+        if has_pending_step(pr.get("body")):
+            waits.append(PENDING_STEP_REASON)
+        return False, waits
     state = _find_codex_state(comments)
     carried = _carried_from(state, head, carry)
     if not has_real_check(pr.get("body")):

@@ -1,0 +1,115 @@
+# Replay OSWorld tasks on a free desktop (KAN-249, epic KAN-245): the $0 probe.
+# Question: does OSWorld's docker desktop boot on a free GitHub runner (ubuntu-latest, 4 cores, 16 GB, KVM through a udev rule)?
+# The probe boots it once, polls the screenshot endpoint and uploads osworld-free-probe.json. No secrets, no model call,
+# no `environment:`, so it never waits for Vickey's Approve. The replay loop and the nightly schedule come in later packages.
+name: Replay OSWorld tasks on a free desktop
+
+on:
+  workflow_dispatch:
+    inputs:
+      probe_only:
+        description: "Only boot the desktop and report (the replay loop does not exist yet)"
+        type: boolean
+        default: true
+  pull_request:
+    paths:
+      - '.github/workflows/osworld-free.yml'
+      - 'evals/osworld_free.py'
+
+permissions: {}
+
+concurrency:
+  group: osworld-free-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    name: Probe whether OSWorld boots here
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      # The OSWorld commit scripts/osworld-vm/setup.sh would clone today (it pins none, it takes the default branch).
+      # Pinned here so the probe is repeatable; bump it on purpose.
+      OSWORLD_COMMIT: 824274da89357f35f0be3d2dcb5c1f568c0ebf80
+      OSWORLD_REPO: ${{ github.workspace }}/../OSWorld
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Enable KVM for every user
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Report the machine
+        run: |
+          nproc
+          free -g
+          df -h
+          ls -l /dev/kvm || true
+          if command -v kvm-ok >/dev/null; then kvm-ok || true; fi
+          python3 - <<'PY'
+          import os, sys
+          try:
+              os.close(os.open("/dev/kvm", os.O_RDWR))
+          except OSError as exc:
+              print(f"::error::/dev/kvm does not open read-write: {exc}")
+              sys.exit(1)
+          print("/dev/kvm opens read-write")
+          PY
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h
+
+      - name: Clone OSWorld at the pinned commit
+        run: |
+          start=$(date +%s)
+          git init -q "$OSWORLD_REPO"
+          git -C "$OSWORLD_REPO" fetch -q --depth 1 https://github.com/xlang-ai/OSWorld "$OSWORLD_COMMIT"
+          git -C "$OSWORLD_REPO" checkout -q FETCH_HEAD
+          echo "OSWorld commit: $(git -C "$OSWORLD_REPO" rev-parse HEAD)"
+          echo "step seconds: $(( $(date +%s) - start ))"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      - name: Install what OSWorld's docker provider needs (Python 3.11, CPU-only torch)
+        run: |
+          start=$(date +%s)
+          uv venv --python 3.11 "$RUNNER_TEMP/osw-venv"
+          # Requirements first, from the CPU-only index so torch does not pull CUDA wheels (several GB).
+          uv pip install --python "$RUNNER_TEMP/osw-venv/bin/python" \
+            --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match \
+            -r "$OSWORLD_REPO/requirements.txt"
+          echo "step seconds: $(( $(date +%s) - start ))"
+          df -h /
+
+      - name: Boot the OSWorld docker desktop (the probe)
+        env:
+          PROBE_OUT: ${{ runner.temp }}/osworld-free-probe.json
+        run: |
+          start=$(date +%s)
+          PYTHONPATH="$PWD" "$RUNNER_TEMP/osw-venv/bin/python" -m evals.osworld_free --probe --out "$PROBE_OUT"
+          echo "step seconds: $(( $(date +%s) - start ))"
+
+      - name: Upload the probe result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: osworld-free-probe
+          path: ${{ runner.temp }}/osworld-free-probe.json
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Remove the desktop containers
+        if: always()
+        run: |
+          docker ps -aq --filter ancestor=happysixd/osworld-docker | xargs -r docker rm -f
+          docker ps -a

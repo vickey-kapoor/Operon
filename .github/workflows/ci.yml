@@ -353,6 +353,61 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  live-server:
+    # KAN-286: the API tests that need only a local server ($0: no model call, no browser, no screen).
+    # CI starts the API itself on 127.0.0.1:8080 with a fake key, then runs the live_server tests in
+    # tests/integration/test_e2e_quick_tasks.py and test_bug_fixes_verification.py. test_live_execution.py
+    # (real model key, real Windows desktop) is left out and stays a hand-run suite.
+    name: Live server tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      UV_PYTHON: "3.14"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv (packages cached between runs, keyed on uv.lock)
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev
+
+      - name: Start the API in the background and wait until it answers
+        env:
+          GEMINI_API_KEY: fake-test-key
+          OPERON_TEST_SAFE_MODE: "true"
+          OPERON_ALLOW_UNAUTHENTICATED: "true"
+          # The CORS tests send these two origins.
+          CORS_ORIGINS: http://localhost:3000,http://example.com
+        run: |
+          nohup uv run python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080 > "$RUNNER_TEMP/api.log" 2>&1 &
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8080/health > /dev/null 2>&1; then
+              echo "API is up"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "API did not start within 60 s"
+          cat "$RUNNER_TEMP/api.log"
+          exit 1
+
+      - name: Run the live-server tests against it
+        env:
+          GEMINI_API_KEY: fake-test-key
+          OPERON_RUN_LIVE_SERVER_TESTS: "true"
+        run: uv run pytest tests/integration/test_e2e_quick_tasks.py tests/integration/test_bug_fixes_verification.py -m live_server -o addopts="" -v --tb=short
+
+      - name: Show the API log on failure
+        if: failure()
+        run: cat "$RUNNER_TEMP/api.log"
+
   evals:
     # The scripted eval scenarios through the real loop, offline. `python -m evals` exits 1
     # on a false success, a crash, or a miss that is not a labelled known issue (today one:
@@ -399,7 +454,7 @@ jobs:
     # - No run reports for a head after a [skip ci] push, a newest run cancelled by hand, or a failed "Start
     #   tests on main" job; the nightly or the story pickup's main check (which starts a fresh run) covers it.
     name: Nightly report
-    needs: [test, test-windows, desktop, lint, terraform, workflow-lint, typecheck, browser-e2e, evals]
+    needs: [test, test-windows, desktop, lint, terraform, workflow-lint, typecheck, browser-e2e, live-server, evals]
     if: >-
       !cancelled() && github.ref == 'refs/heads/main'
       && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push')

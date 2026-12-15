@@ -95,13 +95,14 @@ gitleaks git --no-banner --redact .      # git mode is the authoritative check (
 ```
 
 `addopts` in `pyproject.toml` auto-deselects the `live_server`, `desktop_container`,
-`windows_sandbox` and `browser_e2e` tests (run those with `-o addopts=""` as above), including the ~350
-`live_server` tests. **Do not run them unless explicitly asked** — they need a
-uvicorn instance on `localhost:8080` and, in some cases, a headed Windows session
-that will drive the real mouse and keyboard:
+`windows_sandbox` and `browser_e2e` tests (run those with `-o addopts=""` as above). The `live_server` tests in
+`tests/integration/test_e2e_quick_tasks.py` and `test_bug_fixes_verification.py` need only a local API and no model
+call: CI's "Live server tests" job starts the API itself and runs them (KAN-286). `test_live_execution.py` is the only
+other `live_server` suite: it needs a real model key and a real Windows desktop, so **do not run it unless explicitly
+asked**; it will drive the real mouse and keyboard:
 
 ```powershell
-$env:OPERON_RUN_LIVE_SERVER_TESTS = "true"; .venv\Scripts\python -m pytest tests -m live_server
+$env:OPERON_RUN_LIVE_SERVER_TESTS = "true"; .venv\Scripts\python -m pytest tests/integration/test_live_execution.py -m live_server -o addopts=""
 ```
 
 ## Architecture

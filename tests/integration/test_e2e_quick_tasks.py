@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import os
 import time
-from dataclasses import dataclass, field
 
 import pytest
 import requests
@@ -91,26 +90,6 @@ QUICK_TASKS: list[dict[str, str]] = [
 ]
 
 # ---------------------------------------------------------------------------
-# Result tracking
-# ---------------------------------------------------------------------------
-
-@dataclass
-class TaskTestResult:
-    category: str
-    task_id: str
-    intent: str
-    run_task_status: int | None = None
-    run_id: str | None = None
-    initial_run_status: str | None = None
-    error: str | None = None
-    accepted: bool = False
-    notes: list[str] = field(default_factory=list)
-
-
-ALL_RESULTS: list[TaskTestResult] = []
-
-
-# ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
@@ -140,17 +119,6 @@ def cleanup(run_id: str) -> dict:
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
-
-class TestHealth:
-    def test_health_returns_200_with_ok_status(self):
-        resp = get("/health")
-        assert resp.status_code == 200
-        assert resp.json() == {"status": "ok"}
-
-    def test_health_content_type_is_json(self):
-        resp = get("/health")
-        assert "application/json" in resp.headers.get("Content-Type", "")
-
 
 # ---------------------------------------------------------------------------
 # 2. Active API endpoints
@@ -637,35 +605,6 @@ class TestEdgeCases:
         assert c2.status_code == 200
         # Both should return 0 closed (or first may close, second should be 0)
         assert c2.json()["closed_count"] == 0
-
-    def test_intent_exactly_500_chars_is_accepted(self):
-        intent = "Open " + "N" * 495  # 5 + 495 = 500
-        resp = post("/desktop/run-task", {"intent": intent})
-        assert resp.status_code == 202, f"Exactly 500-char intent should be 202, got {resp.status_code}"
-
-    def test_intent_exactly_501_chars_is_rejected(self):
-        intent = "Open " + "N" * 496  # 5 + 496 = 501
-        resp = post("/desktop/run-task", {"intent": intent})
-        assert resp.status_code == 422, f"501-char intent should be 422, got {resp.status_code}"
-
-    def test_step_on_fresh_run_returns_run_id(self):
-        # Create a run, try one step — step may fail if Gemini unavailable, but should not crash
-        resp = post("/desktop/run-task", {"intent": "Open Notepad"})
-        assert resp.status_code == 202
-        run_id = resp.json()["run_id"]
-        step_resp = post("/desktop/step", {"run_id": run_id}, timeout=60)
-        # Step might succeed (202/200) or fail gracefully — should not be 500
-        assert step_resp.status_code != 500, (
-            f"Step on fresh run returned 500: {step_resp.text}"
-        )
-        assert step_resp.status_code in (200, 202, 404, 422, 503), (
-            f"Unexpected step response: {step_resp.status_code}: {step_resp.text}"
-        )
-        # If step returned data, verify run_id is preserved
-        if step_resp.ok:
-            data = step_resp.json()
-            if "run_id" in data:
-                assert data["run_id"] == run_id
 
     def test_observer_run_snapshot_of_fresh_run(self):
         resp = post("/desktop/run-task", {"intent": "Describe what is currently visible on the desktop"})

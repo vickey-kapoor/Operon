@@ -259,6 +259,7 @@ REQUIRED_CHECKS: tuple[str, ...] = (
     "Type check",
     "Browser end to end (Chromium)",
     "Desktop (Linux container)",
+    "Live server tests",  # KAN-286: the API tests that need only a local server
     "Tests fail without the fix",
     "Terraform (infra/gcp)",
     "Workflow lint",  # KAN-319: actionlint and the WORKFLOWS_FREE drift tests

@@ -55,6 +55,7 @@ integrates. It does not write the code itself, except under the light pipeline b
 ## 5. Real $0 check (main session)
 - Run the change for real at $0: a real end-to-end test run, a dry run on GitHub, or a replay of real data. Never a paid run, never a real model key.
 - Put a "Real check:" line in the PR body with the run or log link and what it showed. Tests and reviews alone do not count.
+- Every claim in the PR body (Proof, Real check, results) names its source (link, command output, `file:line`, test run) or says "not checked" (KAN-334).
 - The gate refuses to merge without that line and leaves a note (KAN-298). It requires the operon-verifier app's "Operon verifier" check run on the head, and "Operon top review" when the PR is risky. A comment does not count (docs/verifier-app.md).
 
 ## 6. Verify (needs-vickey only)

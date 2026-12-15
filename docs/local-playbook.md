@@ -111,3 +111,4 @@ the env flag that defaults to off (first invariant in `CLAUDE.md`). Wrap-up mode
 Plain, short, everyday words. Say what happened, what it means, what she must do. Upside first, caveats last. Name things
 fully ("the Operon CLI"). Commands she must run: one per message, each part explained, with cost and expected output.
 When she critiques a draft, propose wording first and edit only after she agrees. Detail goes on the PR, not in chat.
+Every claim names its source (a link, command output, `file:line`, or a test run) or says "not checked" (KAN-334).

@@ -18,6 +18,7 @@ For a fix:
 - Check the proof. A behavior change (any diff under `src/`) whose PR description or coder report has no Proof (a named test that fails without the change, or end-to-end evidence: the `browser-e2e-evidence` / `desktop-e2e-evidence` CI artifact, or screenshots from the fixture site or test container) is a REJECT. Docs-only and tests-only changes are exempt. Open the evidence and check it shows the claimed behavior; do not take the claim on trust.
 - Check the real check. REJECT if the PR body has no "Real check:" line with a link to a real $0 run, or the link does not show what the line claims.
 - Check the lesson. A fix for a mistake caught in review, by Codex, or by a failed run must add one line to `CLAUDE.md` "Lessons" (what went wrong -> what to do, with the PR or KAN number), or a guard in `tests/test_invariants.py` when code can check it. Missing: REJECT. A new guard there passes on the base commit by design; its proof is the companion test that feeds it a small violation and sees it flagged.
-- Give a verdict: APPROVE or REJECT, with the commands you ran, their results, and any problem with `path:line`.
+- Check every claim in the PR body (Proof, Real check, results) names its source (link, command output, `file:line`, test run) or says "not checked". A claim with no source is a REJECT.
+- Give a verdict: APPROVE or REJECT, with the commands you ran, their results, and any problem with `path:line`. Name the source of each finding and of APPROVE (command and output, `file:line`, run link); a verdict with no source is not a verdict.
 
 You do not edit files. Bash is only for running checks and reading git state, never for changing the repo.

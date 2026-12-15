@@ -7,7 +7,7 @@ changes, change this file in the same PR. Open items and current state live in J
 for commands, architecture, invariants, the dev workflow and the full "Merging" rule; this file adds what lives
 outside the code.
 
-Last updated: 2026-12-12. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
+Last updated: 2026-12-15. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
 project id and similar names are already public in the repo). Keys live in GitHub secrets (the model keys and the
 runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 
@@ -149,6 +149,8 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 - Plain and short, everyday words: what happened, what it means, what she must do. Explain a problem first as a simple
   story. Name things fully ("the Operon CLI", not a bare command). Optimistic: upside first, caveats brief and last.
   Facts stay honest. Short, high-level replies; detail goes on the PR. Same in PRs, Jira and Confluence.
+- Source or say so (KAN-334): every claim to her (chat, PR body, Jira comment, review verdict) names its source (a link,
+  command output, a file path with line, or a test run) or says "not checked". No source, no claim.
 - Visuals are a published web page, not an image; update the same link when the flow changes.
 - Commands for her to run: one per message, one at a time, waiting for the result; each broken down part by part
   (flags, what it changes, whether it costs money, expected output); destructive steps after the step that could fail.

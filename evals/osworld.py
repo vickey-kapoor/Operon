@@ -371,7 +371,7 @@ def operon_model_id(python: str, env: dict[str, str] | None = None,
     code = "from operon.core.settings import get_settings; print(get_settings().desktop_model)"
     try:
         done = run([python, "-c", code], env=env, capture_output=True, text=True, timeout=30, check=False)
-    except Exception:  # noqa: BLE001 - any failure means unknown
+    except (OSError, ValueError, subprocess.SubprocessError):  # no interpreter, a bad argument, or a timeout
         return None
     if done.returncode != 0:
         return None

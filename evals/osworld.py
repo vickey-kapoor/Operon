@@ -326,13 +326,16 @@ def save_task_videos(results: list[dict[str, Any]], out: Path, python: str,
 
 def save_recordings(results: list[dict[str, Any]], out: Path, python: str,
                     run: Callable[..., subprocess.CompletedProcess] = subprocess.run, *,
-                    git_sha: str | None = None) -> int:
+                    git_sha: str | None = None, done_check: bool = False) -> int:
     """One replayable recording per finished task (KAN-249): ``<out>/recordings/osw_<id prefix>.json``.
 
     Made by ``python -m evals.replay record`` under ``python`` (the Operon venv, so this venv never imports Operon),
     then given an ``osworld`` block (domain, id, score, passed, git sha) that ``evals.osworld_free`` reads to replay
     the task on a free desktop. Never raises; a run that cannot be recorded (a hybrid run, a full-harness run) is
-    logged and skipped."""
+    logged and skipped. A done-check run is skipped whole: the recording holds only the computer-use answers, so
+    its replay would call the real done checker (KAN-249)."""
+    if done_check:
+        return 0
     runs_root = out / "osworld-runs"
     repo_root = Path(__file__).resolve().parent.parent
     made = 0
@@ -568,7 +571,7 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
         if args.videos:
             save_task_videos(results, out, args.operon_python)
         if not args.model and not hybrid:  # Gemini runs only for now (KAN-249)
-            save_recordings(results, out, args.operon_python, git_sha=git_sha)
+            save_recordings(results, out, args.operon_python, git_sha=git_sha, done_check=done_check)
         close = getattr(env, "close", None)
         if close:
             close()

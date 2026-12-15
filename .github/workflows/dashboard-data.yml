@@ -38,7 +38,6 @@ on:
 permissions:
   contents: read
   actions: read
-  pull-requests: write  # the /bench results comment, only the "import" job uses it # zizmor: ignore[excessive-permissions]
 
 concurrency:
   # A pull request's CI run must not cancel a benchmark import that is waiting, so CI runs get their own groups.
@@ -55,6 +54,10 @@ jobs:
     # saves its report after every task (marked incomplete until the run finishes).
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read        # the checkout
+      actions: read         # gh run download
+      pull-requests: write  # the /bench results comment; only this job has it, the free-score job holds DATABASE_URL without it
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}

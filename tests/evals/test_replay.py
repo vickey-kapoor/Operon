@@ -799,3 +799,32 @@ def test_play_exits_2_for_a_recording_it_cannot_read(tmp_path, capsys):
     path.write_text(json.dumps({"format": 9}), encoding="utf-8")
     assert rp.main(["play", str(path), "--osworld-url", "http://x", "--json"]) == 2
     assert json.loads(capsys.readouterr().out)["ok"] is False
+
+
+def test_record_refuses_a_run_with_the_done_check_on(tmp_path):
+    real_run(tmp_path)
+    run_dir = _edit_settings(tmp_path, OPERON_DONE_CHECK=True)
+    with pytest.raises(rp.RecordingError, match="OPERON_DONE_CHECK"):
+        rp.record_run(run_dir, task="t", mode="desktop")
+    run_dir = _edit_settings(tmp_path, OPERON_DONE_CHECK=False, OPERON_PLANNER=True)
+    with pytest.raises(rp.RecordingError, match="OPERON_PLANNER"):
+        rp.record_run(run_dir, task="t", mode="desktop")
+
+
+@pytest.mark.parametrize("name", ["OPERON_DONE_CHECK", "OPERON_PLANNER"])
+def test_replay_refuses_a_recording_that_would_make_a_paid_call_before_any_client_is_built(
+        tmp_path, monkeypatch, name):
+    from operon.clients.gemini import GeminiHttpClient
+
+    recording = json.loads(json.dumps(real_run(tmp_path)))
+    built: list[bool] = []
+
+    def boom(self, *a, **k):
+        built.append(True)
+        raise AssertionError("a real Gemini client was built")
+
+    monkeypatch.setattr(GeminiHttpClient, "__init__", boom)
+    recording["settings"][name] = "on"
+    with pytest.raises(rp.RecordingError, match=name):
+        asyncio.run(rp.replay(recording))
+    assert built == []

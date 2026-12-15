@@ -35,7 +35,7 @@ jobs:
     if: github.event_name != 'schedule' || vars.OPERON_OSWORLD_FREE_REPLAY == 'on'
     runs-on: ubuntu-latest
     # Fixed cap: about 30 minutes of setup + the replay's 135-minute budget (it stops starting tasks then) + one worst-case task
-    # (66 minutes: two attempts of reset 300 s, boot wait 150 s, replay 1500 s, settle 20 s) = 231, under 240.
+    # (68 minutes: two attempts of reset 300 s, boot wait 150 s, replay 1500 s, settle 20 s, evaluator 60 s) = 233, under 240.
     timeout-minutes: 240
     permissions:
       contents: read

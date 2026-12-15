@@ -47,12 +47,14 @@ RECORDINGS_DIR = Path(__file__).with_name("recordings")
 PLAY_TIMEOUT_S = 1500.0
 # The longest one task can take once started (replay_all runs a task twice when its score differs): per attempt a
 # desktop reset and boot (allowance), the boot wait (wait_for_desktop's 150 s), the replay (PLAY_TIMEOUT_S), the settle
-# and OSWorld's evaluator (allowance). Worst case 2 x (300 + 150 + 1500 + 20) = 3,940 s, about 66 minutes. The
+# and OSWorld's evaluator (allowance). Worst case 2 x (300 + 150 + 1500 + 20 + 60) = 4,060 s, about 68 minutes. The
 # workflow's --budget-minutes plus this plus the setup steps (about 30 minutes) must fit its timeout-minutes
-# (135 + 66 + 30 = 231 of 240); tests/evals/test_osworld_free.py checks the numbers against the workflow.
+# (135 + 68 + 30 = 233 of 240); tests/evals/test_osworld_free.py checks the numbers against the workflow.
 RESET_ALLOWANCE_S = 300.0
 BOOT_WAIT_S = 150.0
-WORST_CASE_TASK_S = 2 * (RESET_ALLOWANCE_S + BOOT_WAIT_S + PLAY_TIMEOUT_S + EVALUATE_SETTLE_S)
+EVALUATE_ALLOWANCE_S = 60.0
+WORST_CASE_TASK_S = 2 * (RESET_ALLOWANCE_S + BOOT_WAIT_S + PLAY_TIMEOUT_S + EVALUATE_SETTLE_S
+                      + EVALUATE_ALLOWANCE_S)
 SETUP_MINUTES = 30
 
 

@@ -465,6 +465,18 @@ def test_save_recordings_calls_the_operon_python_and_writes_the_metadata(tmp_pat
                                 "git_sha": "a" * 40}
 
 
+def test_save_recordings_skips_a_done_check_run(tmp_path: Path) -> None:
+    (tmp_path / "osworld-runs" / "r1").mkdir(parents=True)
+    calls: list[list[str]] = []
+
+    def run(cmd, **kw):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout='{"task": "osw_abcd1234"}', stderr="")
+
+    assert osworld.save_recordings([_result("r1")], tmp_path, "py", run=run, done_check=True) == 0
+    assert calls == [] and not (tmp_path / "recordings").exists()
+
+
 def test_save_recordings_survives_a_failed_record(tmp_path: Path, capsys) -> None:
     for name in ("r1", "r2"):
         (tmp_path / "osworld-runs" / name).mkdir(parents=True)

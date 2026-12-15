@@ -93,6 +93,26 @@ class RecordingError(ValueError):
     """The run folder cannot be turned into a recording that replays."""
 
 
+# Settings that make the loop call a model outside the backend's own turn (the planner at the start,
+# the done checker at each done). A recording holds only the backend's answers, so a replay with one on
+# would build a real Gemini client and make paid calls (Codex on #498). Found by grepping ``GeminiHttpClient``
+# in ``src/operon/agent/loop.py``; the other HTTP calls in the loop (hitl webhook, http_get) are not model calls.
+_UNRECORDED_MODEL_CALLS = {
+    "OPERON_DONE_CHECK": "the done check",
+    "OPERON_PLANNER": "the planner",
+}
+_ON = frozenset({"1", "true", "on", "yes"})
+
+
+def require_no_unrecorded_model_calls(settings: dict) -> None:
+    """Refuse settings that turn on a model call the recording does not capture (raises :class:`RecordingError`)."""
+    for name, what in _UNRECORDED_MODEL_CALLS.items():
+        if str(settings.get(name) or "").strip().lower() in _ON:
+            raise RecordingError(
+                f"{name} is on: {what} makes a model call that a recording does not capture, so a replay "
+                "would make a real (paid) call. Record and replay runs with it off.")
+
+
 # The recording modes; a hybrid run used the desktop loop (KAN-178).
 MODES = ("browser", "desktop", "hybrid")
 
@@ -279,6 +299,7 @@ def record_run(run_dir: Path, *, task: str, mode: str, intent: str | None = None
     run_dir = Path(run_dir)
     run_mode = loop_mode(mode)
     settings = _read_json(run_dir / "settings.json") if (run_dir / "settings.json").is_file() else {}
+    require_no_unrecorded_model_calls(recordable_settings(settings))
     fmt = answer_format(settings)
     profile_name = model_profile_name(settings)
     # New runs record the profile they resolved to; older ones only the raw env, where an
@@ -990,6 +1011,7 @@ async def replay(recording: dict, *, executor: Any = None, compare_outcomes: boo
         raise RecordingError(f"unknown recording format {recording.get('format')!r}")
     loop_mode(recording["mode"])
     settings = recording.get("settings") or {}
+    require_no_unrecorded_model_calls(settings)
     fmt = recording.get("answer_format") or answer_format(settings)
     if fmt not in ANSWER_FORMATS:
         raise RecordingError(f"unknown answer format {fmt!r}")

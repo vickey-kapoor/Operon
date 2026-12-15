@@ -376,7 +376,9 @@ def compare(last: dict | None, tonight: dict | None, merges: list[int] | None = 
         if before is not None and after is not None and abs(_pct(before, after)) > SIZE_THRESHOLD:
             changes.append(_change(key, label, round(before, 1), round(after, 1), higher_is_better=False, unit=unit))
 
-    before, after = _mean([a for a, _ in both_s], "seconds_per_step"), _mean([b for _, b in both_s], "seconds_per_step")
+    # step-weighted, like build(): a scenario with many steps counts for more than one with a single step
+    before = _weighted([a for a, _ in both_s], "seconds_per_step", "steps")
+    after = _weighted([b for _, b in both_s], "seconds_per_step", "steps")
     if before and after is not None and abs(_pct(before, after)) > TIME_THRESHOLD:
         word = "up" if after > before else "down"
         notes.append(f"time per step {word} from {before:.3f} s to {after:.3f} s (never sets the verdict)")

@@ -3249,7 +3249,7 @@ _FREE_WORKFLOW_PERMISSIONS: dict[str, object] = {
     ".github/workflows/ci.yml": {"contents": "read"},
     ".github/workflows/security.yml": {"contents": "read"},
     ".github/workflows/red-test.yml": {"contents": "read"},
-    ".github/workflows/dashboard-data.yml": {"contents": "read", "actions": "read", "pull-requests": "write"},
+    ".github/workflows/dashboard-data.yml": {"contents": "read", "actions": "read"},
 }
 _FREE_WORKFLOW_TRIGGERS = {
     ".github/workflows/ci.yml": {"push", "pull_request", "schedule", "workflow_dispatch"},
@@ -3424,7 +3424,7 @@ def test_no_required_job_has_a_path_filter_or_skipping_condition() -> None:
 _FREE_WORKFLOW_WRITES = {
     ".github/workflows/ci.yml": {("nightly-report", "issues")},  # the nightly failure issue
     ".github/workflows/security.yml": {("codeql", "security-events")},  # CodeQL results
-    ".github/workflows/dashboard-data.yml": {("<workflow>", "pull-requests")},  # the /bench results comment
+    ".github/workflows/dashboard-data.yml": {("import", "pull-requests")},  # the /bench results comment, on the import job only (KAN-245)
 }
 
 

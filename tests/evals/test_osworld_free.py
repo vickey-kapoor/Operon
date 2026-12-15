@@ -295,7 +295,7 @@ def test_the_budget_leaves_room_for_one_worst_case_task() -> None:
     budget = int(re.search(r"--budget-minutes (\d+)", text).group(1))
     timeout = int(re.search(r"timeout-minutes: (\d+)", text).group(1))
     worst_minutes = osworld_free.WORST_CASE_TASK_S / 60
-    assert osworld_free.WORST_CASE_TASK_S == 2 * (300 + 150 + osworld_free.PLAY_TIMEOUT_S + 20)
+    assert osworld_free.WORST_CASE_TASK_S == 2 * (300 + 150 + osworld_free.PLAY_TIMEOUT_S + 20 + 60)
     assert osworld_free.SETUP_MINUTES + budget + worst_minutes <= timeout
 
 

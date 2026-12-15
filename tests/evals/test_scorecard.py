@@ -207,3 +207,11 @@ def test_compare_size_averages_are_weighted_by_model_calls() -> None:
     change = next(c for c in result["changes"] if c["metric"] == "prompt_chars_per_call")
     assert change["direction"] == "worse"
     assert (change["before"], change["after"]) == (1980.2, 4960.4)
+
+
+def test_compare_time_per_step_is_weighted_by_steps() -> None:
+    """KAN-247 (verifier): 100 steps 0.1 -> 0.5 s and 1 step 10 -> 0.01 s is slower overall, not faster."""
+    last = _night([_row("a", steps=100, sps=0.1), _row("b", steps=1, sps=10.0)], [])
+    tonight = _night([_row("a", steps=100, sps=0.5), _row("b", steps=1, sps=0.01)], [])
+    result = sc.compare(last, tonight)
+    assert "time per step up from 0.198 s to 0.495 s" in result["line"]

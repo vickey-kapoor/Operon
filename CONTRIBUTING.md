@@ -25,8 +25,9 @@ that's a bug in the setup instructions — please report it.
   If you genuinely can't test it offline, mark it `@pytest.mark.live_server` and
   say so in the PR — but that code path won't be covered by CI, so keep it thin.
 
-CI runs the offline suite on Python 3.14 with a coverage report, plus ruff and mypy. It does not run the
-`live_server` suite. The Security workflow (secret, dependency, code and workflow scans) also runs on every PR; see [Automated checks](SECURITY.md#automated-checks).
+CI runs the offline suite on Python 3.14 with a coverage report, plus ruff and mypy. Two `live_server` files
+(`tests/integration/test_e2e_quick_tasks.py`, `test_bug_fixes_verification.py`) run in the "Live server tests" job, which starts the API
+itself; the rest of that marker (`test_live_execution.py`, which needs a real key and desktop) is hand-run only. The Security workflow (secret, dependency, code and workflow scans) also runs on every PR; see [Automated checks](SECURITY.md#automated-checks).
 
 ## Reporting bugs
 

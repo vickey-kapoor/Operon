@@ -3,7 +3,6 @@
     operon run "task"               run a task here, in this process, and print a report
     operon run --request "task"     send the task to a running API and follow it
     operon serve                    start the API
-    operon cloud ...                Operon's own computer on an Azure Linux VM (see operon.cloud)
 
 Both ``run`` forms use the same front-door service as the API's /app/api routes
 (``operon.api.frontdoor``), so permission modes, approvals, takeover and the report
@@ -566,13 +565,12 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--allow-remote", action="store_true", help="allow a non-loopback --host; this exposes the API beyond this machine")
     serve.set_defaults(func=_serve)
 
-    from operon import cloud, keys_command, secrets_command
+    from operon import keys_command, secrets_command
     from operon.environments import cli as environments_cli
     from operon.environments import guest
 
     secrets_command.add_parser(sub)
     keys_command.add_parser(sub)
-    cloud.add_parser(sub)
     environments_cli.add_parser(sub)
     guest.add_parser(sub)
     return parser

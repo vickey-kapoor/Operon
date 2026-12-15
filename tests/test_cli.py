@@ -48,6 +48,12 @@ def test_parser_rejects_an_unknown_mode() -> None:
         cli.build_parser().parse_args(["run", "x", "--mode", "yolo"])
 
 
+def test_parser_has_no_cloud_subcommand() -> None:
+    # KAN-278: the Azure Linux VM it drove was deleted, so `operon cloud` is gone.
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["cloud", "open"])
+
+
 async def test_local_run_asks_approves_and_reports(monkeypatch, tmp_path) -> None:
     loop, executor = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
     _use(monkeypatch, loop)

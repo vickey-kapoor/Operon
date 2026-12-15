@@ -10,7 +10,7 @@ class LiveDesktopProvider(EnvironmentProvider):
     """Drives the real screen, mouse and keyboard of this machine.
 
     Nothing to start or stop. ``OPERON_DESKTOP_PLATFORM`` still picks Windows (the
-    default) or an X11 Linux desktop such as the Azure Linux computer (KAN-108).
+    default) or an X11 Linux desktop such as the one in the Linux container.
     """
 
     name = "live"

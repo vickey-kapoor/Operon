@@ -255,7 +255,7 @@ def get_desktop_agent_loop() -> AgentLoop:
             environment=UnifiedEnvironment.DESKTOP,
             **_loop_layers(services=services),
         )
-        # The API streams the desktop when its executor can (the Linux cloud computer).
+        # The API streams the desktop when its executor can (the Linux desktop executor).
         _ws_stream.set_desktop_executor(executor)
     return runtime.desktop_loop
 

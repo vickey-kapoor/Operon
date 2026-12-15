@@ -56,6 +56,9 @@ $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m pytest tests/desk
 # Needs Windows Sandbox turned on; deselected by default. On an 8 GB PC run it alone (no other heavy
 # processes) with $env:OPERON_SANDBOX_MEMORY_MB = "2048", or the sandbox closes before its guest starts.
 $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m pytest tests/desktop_e2e_windows -m windows_sandbox -o addopts=""
+# Free Windows runner e2e (KAN-285): the same real loop on the real desktop of the machine it runs on, scripted model ($0).
+# Needs a real interactive Windows desktop (GitHub's windows-latest has one); runs in CI job "Desktop (Windows runner)"; deselected by default.
+$env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m pytest tests/desktop_e2e_windows_runner -m windows_runner -o addopts=""
 # Free browser end-to-end: real loop + real NativeBrowserExecutor on headless Chromium against a local
 # fixture site, scripted model ($0, ~3 min). Needs Playwright's Chromium; deselected by default.
 $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m pytest tests/browser_e2e -m browser_e2e -o addopts=""
@@ -95,9 +98,9 @@ gitleaks git --no-banner --redact .      # git mode is the authoritative check (
 ```
 
 `addopts` in `pyproject.toml` auto-deselects the `live_server`, `desktop_container`,
-`windows_sandbox` and `browser_e2e` tests (run those with `-o addopts=""` as above). The `live_server` tests in
+`windows_sandbox`, `windows_runner` and `browser_e2e` tests (run those with `-o addopts=""` as above). The `live_server` tests in
 `tests/integration/test_e2e_quick_tasks.py` and `test_bug_fixes_verification.py` need only a local API and no model
-call: CI's "Live server tests" job starts the API itself and runs them (KAN-286). `test_live_execution.py` is the only
+call: CI's "Live server tests" job starts the API itself and runs them (KAN-286; it sets `OPERON_E2E_REQUIRE_SERVER=true`, so a missing API fails instead of skipping). `test_live_execution.py` is the only
 other `live_server` suite: it needs a real model key and a real Windows desktop, so **do not run it unless explicitly
 asked**; it will drive the real mouse and keyboard:
 

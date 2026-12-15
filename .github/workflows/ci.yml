@@ -444,6 +444,8 @@ jobs:
         env:
           GEMINI_API_KEY: fake-test-key
           OPERON_RUN_LIVE_SERVER_TESTS: "true"
+          # No API up is a failure here, never a skip that leaves the job green with nothing run.
+          OPERON_E2E_REQUIRE_SERVER: "true"
         run: uv run pytest tests/integration/test_e2e_quick_tasks.py tests/integration/test_bug_fixes_verification.py -m live_server -o addopts="" -v --tb=short
 
       - name: Show the API log on failure

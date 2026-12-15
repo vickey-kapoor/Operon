@@ -96,6 +96,9 @@ def test_a_typed_command_writes_the_file(desktop, tmp_path):
     assert clicks, "the run log has no click step"
     assert all(c["success"] for c in clicks), [c["detail"] for c in clicks]
     assert not any("visual servo" in c["detail"].lower() for c in clicks)
+    # The servo really sampled the target: a run that never measured the spot has no variance.
+    variances = [s["visual_variance"] for s in steps if s["executed_action"]["action"]["action_type"] == "click"]
+    assert variances and all(isinstance(v, (int, float)) and v > 0 for v in variances), variances
     assert target.exists(), "the typed command did not run in the console the agent opened"
     assert target.read_text(encoding="utf-8", errors="replace").strip() == "hello from the scripted model"
 
@@ -106,3 +109,11 @@ def test_an_app_that_is_not_in_the_catalog_never_starts(desktop, tmp_path):
     script = [call("launch_app", app=f'cmd /c echo x > "{evil}"'), call("wait_5_seconds")]
     asyncio.run(run_script(desktop, tmp_path, "Open an app", script))
     assert not evil.exists()
+    launches = [
+        json.loads(line)["executed_action"]
+        for log in (tmp_path / "runs").glob("*/run.jsonl")
+        for line in log.read_text(encoding="utf-8").splitlines()
+        if line.strip() and json.loads(line)["executed_action"]["action"]["action_type"] == "launch_app"
+    ]
+    assert launches, "the run log has no launch step"
+    assert not any(x["success"] for x in launches), "the refused launch was logged as a success"

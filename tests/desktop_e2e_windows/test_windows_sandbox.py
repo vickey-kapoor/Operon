@@ -17,6 +17,7 @@ serves every test in the module (Windows allows only one at a time).
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -212,3 +213,11 @@ def test_an_app_that_is_not_in_the_catalog_never_starts(sandbox, tmp_path):
     script = [call("launch_app", app=f'cmd /c echo x > "{evil}"'), call("wait_5_seconds")]
     asyncio.run(run_script(sandbox, tmp_path, "Open an app", script))
     assert not evil.exists()
+    launches = [
+        json.loads(line)["executed_action"]
+        for log in (tmp_path / "runs").glob("*/run.jsonl")
+        for line in log.read_text(encoding="utf-8").splitlines()
+        if line.strip() and json.loads(line)["executed_action"]["action"]["action_type"] == "launch_app"
+    ]
+    assert launches, "the run log has no launch step"
+    assert not any(x["success"] for x in launches), "the refused launch was logged as a success"

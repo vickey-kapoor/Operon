@@ -87,8 +87,9 @@ markers = [
     "linux_only: needs Linux; skipped elsewhere by tests/conftest.py",
     "live_server: requires a running uvicorn server at localhost:8080 (opt-in via OPERON_RUN_LIVE_SERVER_TESTS=true)",
 ]
-# CI runs only fast/safe tests by default. Use `pytest -m live_server` to opt into
-# the server-required suites (or set OPERON_RUN_LIVE_SERVER_TESTS=true).
+# The default run skips the server and desktop suites. CI's "Live server tests" job runs the two API-only
+# live_server files with `-m live_server -o addopts=""` and OPERON_RUN_LIVE_SERVER_TESTS=true; the rest of
+# live_server (test_live_execution.py) is hand-run.
 addopts = "-m 'not live_server and not desktop_container and not windows_sandbox and not windows_runner and not browser_e2e'"
 filterwarnings = [
     # starlette 1.2.x emits this purely on importing TestClient. We can't act on

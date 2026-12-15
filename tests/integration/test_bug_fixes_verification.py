@@ -15,6 +15,7 @@ import pytest
 import requests
 
 from operon.api.auth import client_api_key
+from tests.integration.server_check import ensure_server
 
 BASE_URL = "http://127.0.0.1:8080"
 SESSION = requests.Session()
@@ -75,12 +76,7 @@ def require_server(request: pytest.FixtureRequest):
             "Live-server tests are disabled by default. Use --live or "
             "OPERON_RUN_LIVE_SERVER_TESTS=true to enable them."
         )
-    try:
-        resp = get("/health")
-    except requests.RequestException as exc:
-        pytest.skip(f"Live server not reachable at {BASE_URL}: {exc}")
-    if resp.status_code != 200:
-        pytest.skip(f"Live server not reachable at {BASE_URL}: status={resp.status_code}")
+    resp = ensure_server(BASE_URL, lambda: get("/health"))
     assert resp.json().get("status") == "ok"
 
 

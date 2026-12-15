@@ -46,6 +46,14 @@ def load_subset(path: Path = SUBSET_FILE) -> list[dict[str, str]]:
     return json.loads(path.read_text(encoding="utf-8"))["tasks"]
 
 
+def gemini_model_id() -> str:
+    """The Gemini model a run without ``--model`` uses: the desktop model setting the ``operon run``
+    child process reads from the same environment (KAN-306). Imported late, so the file stays light."""
+    from operon.core.settings import get_settings
+
+    return get_settings().desktop_model
+
+
 def parse_run_id(output: str) -> str | None:
     match = RUN_ID_RE.search(output)
     return match.group(1) if match else None
@@ -450,7 +458,7 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
     def save(complete: bool = False) -> dict[str, Any]:
         report = {"benchmark": "osworld-verified-subset", "harness": "thin", "auto_confirm": True,
                   "started_at": started_at,
-                  "model": args.model, "done_check": done_check, "hybrid": hybrid,
+                  "model": args.model, "model_id": args.model or gemini_model_id(), "done_check": done_check, "hybrid": hybrid,
                   "label": f"{MODEL_LABELS.get(args.model, 'Gemini')} · OSWorld" + (" · hybrid" if hybrid else "")
                   + (" · done check" if done_check else ""),
                   "summary": summarize(results), "results": results,

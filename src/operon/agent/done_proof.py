@@ -205,8 +205,10 @@ _PROOF_INSTRUCTION = (
     '"opened the page (step 2); typed the name (step 4); saved the file (step 6)". '
     "Cite only steps that worked, and say plainly about any part you could not do."
 )
-_NUMBERING_OWN = " Steps are numbered from 1: count each turn you take, in order."
-_NUMBERING_COUNTER = " The step number of a turn is the step_count shown on that turn plus 1."
+# Every backend counts its own turns: a Gemini prompt shows step_count only on some turns (the tool-response
+# turns do not re-send it, Codex on #496), so a number derived from it could point at the wrong step. Each
+# note also lists the steps that can be cited, so a miscount corrects itself.
+_NUMBERING = " Steps are numbered from 1: count each turn you take, in order."
 # A step list: "step 3", "steps 2, 4 and 6", "steps 9-11". Two rules keep prose out of it (KAN-332):
 # - Commas: after the plural "steps" a comma always separates ("steps 101,102,103", "steps 5,100"). After
 #   the singular "step" a strict thousands number is one number ("step 1,000" is 1000, never 1 and 0).
@@ -228,15 +230,14 @@ _MAX_RANGE = 50
 _MAX_DIGITS = 6
 
 
-def proof_instruction(*, shows_step_count: bool = False) -> str:
+def proof_instruction() -> str:
     """The extra line for the model's instructions: empty (nothing changes) unless ``OPERON_DONE_PROOF`` is on.
 
-    ``shows_step_count``: the prompt shows the model a ``step_count`` (the Gemini backends), which is
-    one less than the step's number in the log on the turn the model acts.
+    The same text for every backend: the model counts its own turns from 1 (see ``_NUMBERING``).
     """
     if not get_settings().done_proof:
         return ""
-    return "\n\n" + _PROOF_INSTRUCTION + (_NUMBERING_COUNTER if shows_step_count else _NUMBERING_OWN)
+    return "\n\n" + _PROOF_INSTRUCTION + _NUMBERING
 
 
 def cited_steps(message: str) -> list[int]:

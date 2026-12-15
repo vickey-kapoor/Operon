@@ -110,7 +110,25 @@ def test_instruction_is_empty_when_the_flag_is_off(monkeypatch) -> None:
     monkeypatch.setenv("OPERON_DONE_PROOF", "on")
     assert "step number" in proof_instruction()
     assert "step_count" not in proof_instruction()
-    assert "step_count shown on that turn plus 1" in proof_instruction(shows_step_count=True)
+
+
+def test_every_backend_is_told_to_count_its_own_turns(monkeypatch) -> None:
+    """Codex on #496: Gemini's tool-response turns do not re-send step_count, so no backend derives the step
+    number from it; all count their own turns from 1."""
+    monkeypatch.setenv("OPERON_DONE_PROOF", "on")
+    text = proof_instruction()
+    assert "count each turn you take" in text
+    assert "step_count" not in text
+    prompt_path = Path(operon.__file__).parent / "prompts" / "browser_computer_use_prompt.txt"
+    backend = BrowserComputerUseBackend.__new__(BrowserComputerUseBackend)
+    backend._prompt_template = prompt_path.read_text(encoding="utf-8")
+    backend._skill_text = ""
+    state = SimpleNamespace(
+        intent="Submit the form", current_subgoal=None, step_count=3, observation_history=[], retry_counts={}
+    )
+    rendered = backend._render_prompt(state, None)
+    assert "count each turn you take" in rendered
+    assert "step_count shown" not in rendered and "plus 1" not in rendered
 
 
 @pytest.mark.parametrize("flag,expected", [("off", False), ("on", True)])

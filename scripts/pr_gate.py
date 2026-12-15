@@ -884,6 +884,7 @@ _PENDING_RE = re.compile(
 )
 # A line with nothing but markup after "who did what" heads a section: its stages are on the following lines.
 _SECTION_REST_RE = re.compile(r"[^\W_]")
+_HTML_TAG_RE = re.compile(r"<[^<>\r\n]*>")  # a closing </b> after the label is markup, not content
 _HEADING_RE = re.compile(r"^[^\S\r\n]*(?:>[^\S\r\n]*)*#")
 
 
@@ -915,7 +916,7 @@ def has_pending_step(body: str | None) -> bool:
             continue
         if _PENDING_RE.search(line):
             return True
-        if _SECTION_REST_RE.search(line[found.end():]):
+        if _SECTION_REST_RE.search(_HTML_TAG_RE.sub("", line[found.end():])):
             continue
         started = False
         for following in lines[i + 1:]:

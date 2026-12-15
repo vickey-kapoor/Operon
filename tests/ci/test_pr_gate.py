@@ -2354,6 +2354,8 @@ def test_whole_words_only_and_other_lines_are_not_flagged(line: str) -> None:
         "## Who did what\n- Plan: Opus\n- Review: Fable 5.2 (pending)",
         "## Who did what\n\n- Plan: Opus\n- Review: running",
         "**Who did what:**\n1. Plan: Opus\n2. Verify: TBD",
+        "## <b>Who did what</b>\n- Review: pending",
+        "<strong>Who did what</strong>\n\n- Verify: running",
         "> - Who did what: Review: pending",
         "- > Who did what: Review: pending",
         "`Who did what`: Review: TBD",

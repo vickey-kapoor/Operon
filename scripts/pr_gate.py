@@ -12,8 +12,8 @@ Stdlib only. Fail closed: anything unknown, missing or odd means "risky" / "not 
 beats low-risk; agent and skill files are read with ``--repo`` and ``--ref``, else they need
 Vickey); ``merge-ready`` prints ``ready``, ``not-ready`` or ``no-real-check`` (the only thing
 missing is the "Real check:" line, KAN-298; a stale or unreadable proof, a "Who did what" line
-that still says pending, in progress, running, TBD or another placeholder, or a branch that conflicts with main or is
-behind main is ``not-ready``).
+that still says a placeholder (such as pending, running or TBD), or a branch that conflicts with main or
+is behind main is ``not-ready``).
 ``fetch-proof`` reads the workflow run or job behind that line. ``paused`` prints ``paused`` or
 ``running`` (KAN-229). The reasons go to stderr and, when set, to ``$GITHUB_STEP_SUMMARY``.
 A clean Codex review and its Real check carry to a later head when every later first-parent commit
@@ -858,8 +858,8 @@ def has_real_check(body: str | None) -> bool:
 
 
 PENDING_STEP_REASON = (
-    "the 'Who did what' line in the PR description still says pending, in progress, running, TBD"
-    " or another placeholder"
+    "the 'Who did what' line in the PR description still says a placeholder (pending, in progress, running,"
+    " TBD, WIP, queued, or as a whole status todo, waiting, not started, not yet, not run, not done, ? or ...)"
 )
 
 # After any leading Markdown or HTML markup (spaces, list markers, quote marks, heading marks, emphasis,
@@ -872,20 +872,23 @@ _WHO_DID_WHAT_RE = re.compile(
 # (`_pending_`, `work_in_progress`). Between two words: any non-newline space (a non-breaking space too), a
 # hyphen or an underscore.
 _SEP = r"(?:[^\S\r\n]|[-_])+"
-# Spaces, emphasis, backticks and HTML tags around a whole status: "**Review:** running", "Review: <b>running</b>".
+# Spaces, emphasis, backticks and HTML tags around a whole status: "**Review:** todo", "Review: <b>waiting</b>".
 _MARKUP = r"(?:[^\S\r\n]|[*_`~]|<[^<>\r\n]*>)*"
 _PENDING_RE = re.compile(
-    rf"(?<![^\W_])(?:pending|tbd|todo|wip|queued|in{_SEP}progress|not{_SEP}(?:started|yet|run|done))(?![^\W_])"
-    # "running", "waiting", "?" and "..." only as a stage's whole status: after a colon or an opening bracket (or
-    # at the line start), before a closing bracket, a separator or the line end. "tests running green" and
-    # "re-running not needed" are results, not placeholders.
-    rf"|(?:^|[(\[:]){_MARKUP}(?:running|waiting|\?+|\.\.\.|\u2026){_MARKUP}(?=$|[)\],;|\u00b7])",
+    # Anywhere on the line, as a whole word: "Review: Fable 5.2 (still running)" and "running now" are flagged, and
+    # so is "tests running green" (write the result without the word).
+    rf"(?<![^\W_])(?:pending|running|tbd|wip|queued|in{_SEP}progress)(?![^\W_])"
+    # Only as a stage's whole status: after a colon or an opening bracket (or at the line start), before a closing
+    # bracket, a separator, a full stop, an exclamation mark or the line end. "Fable: not run (risky PR)" and
+    # "fixed the todo list" are results, not placeholders.
+    rf"|(?:^|[(\[:]){_MARKUP}(?:todo|waiting|not{_SEP}(?:started|yet|run|done)|\?+|\.\.\.|…){_MARKUP}"
+    r"(?=$|[)\],;|·.!])",
     re.IGNORECASE,
 )
-# A line with nothing but markup after "who did what" heads a section: its stages are on the following lines.
-_SECTION_REST_RE = re.compile(r"[^\W_]")
 _HTML_TAG_RE = re.compile(r"<[^<>\r\n]*>")  # a closing </b> after the label is markup, not content
-_HEADING_RE = re.compile(r"^[^\S\r\n]*(?:>[^\S\r\n]*)*#")
+_LETTER_RE = re.compile(r"[^\W_]")
+# A Markdown heading (after spaces and quote marks): its level is the number of # marks.
+_HEADING_RE = re.compile(r"^[^\S\r\n]*(?:>[^\S\r\n]*)*(#{1,6})(?![^\W_])")
 
 
 def _visible(line: str) -> str:
@@ -893,42 +896,59 @@ def _visible(line: str) -> str:
     return "".join(c for c in line if unicodedata.category(c) != "Cf")
 
 
+def _section_lines(lines: list[str], i: int) -> list[str]:
+    """The lines a "who did what" label on line ``i`` heads, or none when the label line holds the stages itself.
+
+    A heading label ("## Who did what (stages)") heads every following line up to the next heading of the same
+    or a higher level; blank lines and sub-headings stay inside. Any other label line with nothing after the
+    label but markup ("**Who did what:**") heads the lines from the first non-blank one up to the next blank line
+    or heading. A label line with words after the label holds the stages itself.
+    """
+    heading = _HEADING_RE.match(lines[i])
+    if heading:
+        level = len(heading.group(1))
+        out: list[str] = []
+        for following in lines[i + 1:]:
+            sub = _HEADING_RE.match(following)
+            if sub and len(sub.group(1)) <= level:
+                break
+            out.append(following)
+        return out
+    found = _WHO_DID_WHAT_RE.match(lines[i])
+    if found is None or _LETTER_RE.search(_HTML_TAG_RE.sub("", lines[i][found.end():])):
+        return []
+    out = []
+    for following in lines[i + 1:]:
+        if not following.strip():
+            if out:
+                break
+            continue  # blank lines between the label and its first stage
+        if _HEADING_RE.match(following):
+            break
+        out.append(following)
+    return out
+
+
 def has_pending_step(body: str | None) -> bool:
     """Whether a "Who did what" line still says a placeholder such as "pending" or "TBD" (KAN-300, KAN-309).
 
-    Only a line that starts with "who did what" (after any leading Markdown or HTML markup) counts; any
-    non-newline space, a non-breaking one too, counts as a space there, and format characters such as a
-    zero-width space are dropped first. A whole word "pending", "TBD", "todo", "WIP" or "queued", or "in
-    progress", "not started", "not yet", "not run" or "not done" (spaces, hyphens or underscores between),
-    anywhere on it is flagged, even inside an HTML comment or a code span (fail closed). "running", "waiting",
-    "?" and "..." are flagged only as a stage's whole status, such as "(running)" or "Review: waiting".
-    Underscores count as word edges, so Markdown emphasis does not hide a word. When the line has nothing after
-    "who did what" but markup (a heading such as "## Who did what"), the following lines, from the first
-    non-blank one up to the next blank line or heading, are checked too. "Pending" on any other line (Operon has a PENDING verification state) is
-    not flagged.
+    Only a line that starts with "who did what" (after any leading Markdown or HTML markup) counts, plus the
+    section it heads (``_section_lines``). Any non-newline space, a non-breaking one too, counts as a space, and
+    format characters such as a zero-width space are dropped first. A whole word "pending", "running", "TBD",
+    "WIP" or "queued", or "in progress" (spaces, hyphens or underscores between), anywhere on such a line is
+    flagged, even inside an HTML comment or a code span (fail closed). "todo", "waiting", "not started", "not
+    yet", "not run", "not done", "?" and "..." are flagged only as a stage's whole status, such as "(waiting)"
+    or "Review: not run.". Underscores count as word edges, so Markdown emphasis does not hide a word.
+    "Pending" on any other line (Operon has a PENDING verification state) is not flagged.
     """
     if not isinstance(body, str):
         return False
     lines = [_visible(raw) for raw in _LINE_BREAK_RE.split(body)]
     for i, line in enumerate(lines):
-        found = _WHO_DID_WHAT_RE.match(line)
-        if not found:
+        if not _WHO_DID_WHAT_RE.match(line):
             continue
-        if _PENDING_RE.search(line):
+        if any(_PENDING_RE.search(x) for x in [line, *_section_lines(lines, i)]):
             return True
-        if _SECTION_REST_RE.search(_HTML_TAG_RE.sub("", line[found.end():])):
-            continue
-        started = False
-        for following in lines[i + 1:]:
-            if not following.strip():
-                if started:
-                    break
-                continue  # blank lines between the heading and its first stage
-            if _HEADING_RE.match(following):
-                break
-            started = True
-            if _PENDING_RE.search(following):
-                return True
     return False
 
 

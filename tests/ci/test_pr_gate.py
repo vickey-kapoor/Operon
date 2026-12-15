@@ -2379,6 +2379,26 @@ def test_whole_words_only_and_other_lines_are_not_flagged(line: str) -> None:
         "Who did what: Review: <b>running</b>",
         "Who did what: Plan: Opus \u00b7 **Review:** _waiting_ \u00b7 Code: Sonnet",
         "Who did what: Review: `?`",
+        # Fable on 9a23f23: "running" anywhere, as on main.
+        "Who did what: Review: running (Fable 5.2)",
+        "Who did what: Review: running.",
+        "Who did what: Review: Fable 5.2 running",
+        "Who did what: Review: Fable 5.2 - running",
+        "Who did what: Review: Fable 5.2 (still running)",
+        "Who did what: Review: running / Verify: PASS",
+        "Who did what: Review \u2014 running",
+        "Who did what: Review: running!",
+        'Who did what: Review: "running"',
+        "Who did what: Verify: Opus (PASS; tests running green)",
+        # Whole-status words before a full stop or an exclamation mark.
+        "Who did what: Review: waiting.",
+        "Who did what: Review: not run.",
+        "Who did what: Review: todo!",
+        # A heading with words after the label, a loose list and a sub-heading stay in the section.
+        "## Who did what (stages)\n- Review: pending",
+        "## Who did what\n- Plan: Opus\n\n- Review: pending",
+        "## Who did what\nPlan: Opus\n### Review\npending",
+        "## Who did what\n- Review: PASS\n\nReview: pending",
     ],
 )
 def test_kan_309_review_more_forms_and_placeholders_are_flagged(body: str) -> None:
@@ -2389,11 +2409,15 @@ def test_kan_309_review_more_forms_and_placeholders_are_flagged(body: str) -> No
 @pytest.mark.parametrize(
     "body",
     [
-        "Who did what: Verify: Opus (PASS; ruff, mypy and tests running green)",
-        "Who did what: Code: Sonnet x1 (re-running not needed)",
         "Who did what: Review: Fable 5.2 (PASS, was waiting on CI)",
-        "## Who did what\n- Review: PASS\n\nReview: pending",
+        "Who did what: Fable: not run (risky PR, not needs-vickey)",
+        "Who did what: Scan: not run (light pipeline) \u00b7 Code: Opus",
+        "Who did what: Code: Sonnet x1 (not done by Codex)",
+        "Who did what: Code: Sonnet (fixed the todo list bug)",
+        "Who did what: Code: Opus (repo rules not yet updated)",
+        "**Who did what:**\n- Review: PASS\n\nReview: pending",
         "## Who did what\n- Review: PASS\n## Notes\n- pending",
+        "### Who did what\n- Review: PASS\n## Notes\n- pending",
         "Who did what: Plan: Opus · Review: Fable 5.2 (PASS)\n- Review: pending",
     ],
 )
@@ -2404,7 +2428,8 @@ def test_kan_309_review_results_and_text_outside_the_section_are_not_flagged(bod
 
 
 def test_pending_reason_names_every_placeholder_word() -> None:
-    for word in ("pending", "in progress", "running", "TBD"):
+    for word in ("pending", "in progress", "running", "TBD", "WIP", "queued", "todo", "waiting", "not started",
+                 "not yet", "not run", "not done", "?", "..."):
         assert word in gate.PENDING_STEP_REASON
 
 

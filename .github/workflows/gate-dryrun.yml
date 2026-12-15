@@ -138,7 +138,7 @@ jobs:
           # A refusal by the branch rule never creates a review. Any review of dryrun-main-only (a Reject too) means the
           # job waited for a person, so the branch rule is missing.
           reviewed="$(jq -r '[.[] | select([.environments[]?.name] | index("dryrun-main-only"))] | length' <<<"$approvals")"
-          [ "$reviewed" = "0" ] || fail "dryrun-main-only was reviewed ($reviewed entries): the branch rule is missing, a refusal asks nobody. Fix the environment and re-run."
+          [ "$reviewed" = "0" ] || fail "dryrun-main-only was reviewed ($reviewed entries): the branch rule is missing, a refusal asks nobody. Fix the environment and start a new run by hand: a re-run keeps this run's approvals history, including the Reject."
           # An Approve really happened for the environment the jobs waited on.
           who="$(jq -r --arg e "$APPROVAL_ENV" '.[] | select(.state == "approved") | select([.environments[]?.name] | index($e)) | "\(.user.login) (\(.state))"' <<<"$approvals")"
           if [ -z "$who" ]; then

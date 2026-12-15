@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -63,6 +64,7 @@ def test_main_passes_the_model_and_records_it(tmp_path, monkeypatch) -> None:
     assert seen["env"]["OPERON_MODEL_PROFILE"] == "claude-sonnet-5-5"
     report = json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
     assert report["model"] == "claude-sonnet-5-5" and report["label"] == "Claude Sonnet 5.5 · OSWorld"
+    assert report["model_id"] is None  # KAN-306: the profile is already in "model"; the Operon interpreter is not asked
     # KAN-287: the dashboard keys the run on this stamp (live_bench format).
     assert re.fullmatch(r"\d{8}T\d{6}Z", report["started_at"])
     assert (report["tasks_planned"], report["complete"], report["budget_stop"]) == (1, True, None)
@@ -181,6 +183,9 @@ def _hybrid_main(tmp_path, monkeypatch, argv, *, import_ok=True, import_raises=F
         class Done:
             returncode, stdout, stderr = 0, "", ""
 
+        if cmd[1:2] == ["-c"] and "get_settings" in cmd[2]:
+            Done.stdout = "gemini-x\n"  # the model id question (KAN-306), not the guard
+            return Done()
         if cmd[1:2] == ["-c"]:
             seen["guard"].append(cmd)
             if import_raises:
@@ -320,3 +325,115 @@ def test_a_crash_in_the_task_loop_leaves_the_report_incomplete(tmp_path, monkeyp
         osworld.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "out")], env_factory=lambda repo: FakeEnv())
     report = json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
     assert report["complete"] is False and report["tasks_planned"] == 2 and report["suite_size"] == 2
+
+
+class _FakeEnv:
+    vm_ip, server_port = "1.2.3.4", 5000
+
+    def reset(self, task_config): ...
+
+    def evaluate(self):
+        return 1.0
+
+
+class _Done:
+    def __init__(self, returncode=0, stdout=""):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, ""
+
+
+def _drive(tmp_path, monkeypatch, run):
+    task = {"domain": "chrome", "id": "abcd1234", "instruction": "x"}
+    monkeypatch.setattr(osworld, "checkout_commit", lambda: "f" * 40)
+    monkeypatch.setattr(osworld, "load_subset", lambda *a: [task])
+    monkeypatch.setattr(osworld, "task_config", lambda repo, t: {})
+    monkeypatch.setattr(osworld, "wait_for_desktop", lambda url: True)
+    monkeypatch.setattr(osworld.time, "sleep", lambda s: None)
+    code = osworld.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "out"),
+                         "--operon-python", "operon-py"], env_factory=lambda repo: _FakeEnv(), run=run)
+    assert code == 0
+    return json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
+
+
+def test_main_without_a_model_asks_the_operon_interpreter_for_the_model_id(tmp_path, monkeypatch) -> None:
+    """KAN-306: the report names the model and the commit it ran, for the dashboard to read."""
+    asked = []
+
+    def run(cmd, env=None, **kw):
+        if "-c" in cmd:
+            asked.append((cmd[0], env["OPERON_DESKTOP_BACKEND"], kw.get("timeout")))
+            return _Done(stdout="gemini-test-model\n")
+        return _Done()
+
+    report = _drive(tmp_path, monkeypatch, run)
+    assert report["model_id"] == "gemini-test-model"
+    assert report["git_sha"] == "f" * 40
+    assert asked == [("operon-py", "computer_use", 30)]
+
+
+@pytest.mark.parametrize("failure", ["exit", "oserror", "timeout"])
+def test_a_failed_model_id_question_still_writes_the_report(tmp_path, monkeypatch, failure) -> None:
+    def run(cmd, env=None, **kw):
+        if "-c" in cmd:
+            if failure == "oserror":
+                raise OSError("no such python")
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(cmd, 30)
+            return _Done(returncode=1, stdout="")
+        return _Done()
+
+    report = _drive(tmp_path, monkeypatch, run)
+    assert report["model_id"] is None and report["complete"] is True
+
+
+def test_an_unreadable_model_id_prints_one_warning(tmp_path, monkeypatch, capsys) -> None:
+    def run(cmd, env=None, **kw):
+        return _Done(returncode=1) if "-c" in cmd else _Done()
+
+    _drive(tmp_path, monkeypatch, run)
+    out = capsys.readouterr().out
+    assert out.count("::warning::Could not read the OSWorld model id") == 1
+
+
+def test_a_readable_model_id_prints_no_warning(tmp_path, monkeypatch, capsys) -> None:
+    _drive(tmp_path, monkeypatch, lambda cmd, env=None, **kw: _Done(stdout="m\n") if "-c" in cmd else _Done())
+    assert "::warning::" not in capsys.readouterr().out
+
+
+def test_the_model_id_question_loads_the_env_files_before_the_settings() -> None:
+    """KAN-306 (review): the child of ``operon run`` loads .env and the user key file, so the question must too,
+    and it must not touch the OS credential store."""
+    seen: list[str] = []
+
+    def run(cmd, **kw):
+        seen.append(cmd[2])
+        return _Done(stdout="m\n")
+
+    osworld.operon_model_id("py", {}, run)
+    code = seen[0]
+    assert "load_dotenv(" in code and "load_user_env()" in code
+    assert code.index("load_user_env()") < code.index("get_settings()")
+    assert "load_stored_keys" not in code
+
+
+def test_main_never_imports_operon_settings_in_its_own_process(tmp_path, monkeypatch) -> None:
+    """KAN-306 (Codex on #497): OSWorld's Python has no Operon, so main must not import it."""
+    monkeypatch.setitem(sys.modules, "operon.core.settings", None)  # an import now raises ImportError
+
+    def run(cmd, env=None, **kw):
+        return _Done(stdout="gemini-test-model\n") if "-c" in cmd else _Done()
+
+    report = _drive(tmp_path, monkeypatch, run)
+    assert report["model_id"] == "gemini-test-model"
+
+
+def test_operon_model_id_runs_the_given_python_once(tmp_path, monkeypatch) -> None:
+    calls = []
+    assert osworld.operon_model_id("py", {}, lambda cmd, **kw: calls.append(cmd) or _Done(stdout="m\n")) == "m"
+    assert len(calls) == 1 and calls[0][0] == "py"
+
+
+def test_checkout_commit_is_none_when_git_fails() -> None:
+    def boom(*a, **k):
+        raise OSError("no git")
+
+    assert osworld.checkout_commit(boom) is None

@@ -363,6 +363,41 @@ HYBRID_FILE_ROOTS = ("/home", "/tmp", "~")
 HYBRID_MODULES = ("operon.environments.osworld_tools", "operon.environments.osworld_structure")
 
 
+def operon_model_id(python: str, env: dict[str, str] | None = None,
+                    run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> str | None:
+    """The Gemini model a run without ``--model`` uses (KAN-306): the desktop model setting, asked of the Operon
+    interpreter with the environment of an ``operon run``. This process (OSWorld's own Python) has no Operon, so
+    it never imports it. None when the answer cannot be had; it never raises."""
+    # Load the env files an ``operon run`` child loads, before the settings are read (a .env here, then the
+    # per-user key file). Not ``operon.cli._load_env``: it also reads the OS credential store, which can prompt or
+    # hang, and the model id is never kept there.
+    code = (
+        "from dotenv import find_dotenv, load_dotenv; "
+        "from operon.core.paths import load_user_env; "
+        "load_dotenv(find_dotenv(usecwd=True), override=False); load_user_env(); "
+        "from operon.core.settings import get_settings; print(get_settings().desktop_model)"
+    )
+    try:
+        done = run([python, "-c", code], env=env, capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, ValueError, subprocess.SubprocessError):  # no interpreter, a bad argument, or a timeout
+        return None
+    if done.returncode != 0:
+        return None
+    lines = (done.stdout or "").strip().splitlines()
+    return lines[-1].strip() or None if lines else None
+
+
+def checkout_commit(run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> str | None:
+    """The commit of the code this run checked out (KAN-306), or None when git cannot say."""
+    try:
+        out = run(["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parent.parent, capture_output=True,
+                  text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    sha = (out.stdout or "").strip()
+    return sha if out.returncode == 0 and re.fullmatch(r"[0-9a-f]{40,64}", sha) else None
+
+
 def hybrid_tools_ready(python: str, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> bool:
     """True when Operon's Python has the OSWorld tool runner (KAN-273). Without it, Operon's environment check
     refuses ``OPERON_TOOLS=all`` for osworld, so every task would fail; checking first stops before any task VM
@@ -436,6 +471,14 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
         parser.error("--hybrid on needs the OSWorld tool runner from KAN-273 (operon.environments.osworld_tools "
                      "and osworld_structure); without it every task would fail Operon's environment check, so "
                      "this stops before any task VM boots. Nothing ran.")
+    # KAN-306: asked once, before any task, of the Operon interpreter (this process may have no Operon).
+    # With --model the profile is already in "model" and the dashboard ignores model_id then, so it is not asked.
+    model_id = None if args.model else operon_model_id(
+        args.operon_python, operon_env("http://127.0.0.1", None, args.model, done_check, hybrid), run)
+    if model_id is None and not args.model:
+        print("::warning::Could not read the OSWorld model id from the Operon interpreter; "
+              "the dashboard will show the default model.")
+    git_sha = checkout_commit()
     env = env_factory(repo)
     results: list[dict[str, Any]] = []
     spent = 0.0
@@ -449,8 +492,8 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
 
     def save(complete: bool = False) -> dict[str, Any]:
         report = {"benchmark": "osworld-verified-subset", "harness": "thin", "auto_confirm": True,
-                  "started_at": started_at,
-                  "model": args.model, "done_check": done_check, "hybrid": hybrid,
+                  "started_at": started_at, "git_sha": git_sha,
+                  "model": args.model, "model_id": model_id, "done_check": done_check, "hybrid": hybrid,
                   "label": f"{MODEL_LABELS.get(args.model, 'Gemini')} · OSWorld" + (" · hybrid" if hybrid else "")
                   + (" · done check" if done_check else ""),
                   "summary": summarize(results), "results": results,

@@ -33,7 +33,7 @@ on:
     workflows: ["Check code (tests, lint, types)", "Security", "Red test"]
     types: [completed]
   issue_comment: # zizmor: ignore[dangerous-triggers]
-    types: [created]
+    types: [created, edited]
   schedule:
     - cron: "*/30 * * * *" # sweep, now a backup for the event starts above (KAN-283): merge (or note) PRs that became ready
     - cron: "17 6 * * *" # once a day: report what the gate did

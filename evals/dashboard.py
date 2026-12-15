@@ -215,7 +215,14 @@ def grounding_as_run(report: dict) -> dict:
     }
 
 
+# For reports from before evals/osworld.py wrote ``model_id`` (KAN-306), and for a run that could not record its
+# model (the Operon interpreter could not be asked): the model such a run used.
 OSWORLD_DEFAULT_MODEL = "gemini-3.5-flash"
+
+
+class UnusableReport(ValueError):
+    """A report the import cannot place (an OSWorld report with no start time). Only this is skipped
+    with a warning; any other error in a report fails the import, as it did before KAN-287 (KAN-306)."""
 
 
 def osworld_outcome(result: dict) -> str:
@@ -235,7 +242,7 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
     A run of fewer than the full subset's tasks is flagged, so it never replaces the full run."""
     started_at = report.get("started_at") or (f"{stamp}Z" if stamp and not stamp.endswith("Z") else stamp)
     if not started_at or not re.fullmatch(r"\d{8}T\d{6}Z", started_at):
-        raise ValueError("an OSWorld report needs a started_at, or a file name like osworld-<YYYYmmddTHHMMSS>.json")
+        raise UnusableReport("an OSWorld report needs a started_at, or a file name like osworld-<YYYYmmddTHHMMSS>.json")
     s = report["summary"]
     results = []
     for result in report["results"]:
@@ -255,7 +262,7 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
     profile = report.get("model") or None
     config = {
         "backend": "computer_use",
-        "model": profile or OSWORLD_DEFAULT_MODEL,
+        "model": profile or report.get("model_id") or OSWORLD_DEFAULT_MODEL,
         # A done-check or hybrid (KAN-276) run is its own cell: it must not be compared with, or replace, a plain thin run.
         "harness_profile": (report.get("harness") or "thin") + ("-hybrid" if report.get("hybrid") else "")
         + ("-donecheck" if report.get("done_check") else ""),
@@ -270,7 +277,7 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
     # prepare() turns budget_stop and complete=False into their own flags and Slack alerts.
     return {"suite": "osworld", "mode": "osworld", "started_at": started_at, "judge_model": None,
-            "config": config, "summary": summary, "results": results,
+            "config": config, "summary": summary, "results": results, "git_sha": report.get("git_sha"),
             **{k: report[k] for k in ("budget_stop", "complete", "tasks_planned") if k in report}}
 
 
@@ -304,6 +311,10 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
     for field, value in overrides.items():
         if value is not None:
             config[field] = value
+    if report["mode"] == "osworld":
+        # The import's commit is the ref the workflow was started from, which is not always the code that ran
+        # (osworld-bench.yml checks out the default branch). Record the commit the run itself reported, or none (KAN-306).
+        config["git_sha"] = report.get("git_sha")
     config.setdefault("harness_profile", "full")
     season = report.get("season")
     if season:
@@ -683,7 +694,7 @@ def import_reports(
                 data.setdefault("partial", True)  # reports from before live_bench recorded it
             try:
                 report = prepare(data, overrides, path.stem.removeprefix("osworld-"))
-            except ValueError as exc:  # an OSWorld report with no usable start time: skip it, like any other bad file
+            except UnusableReport as exc:  # an OSWorld report with no usable start time: skip it (any other error fails the import)
                 print(f"::warning::Skipping {path.name}: {exc}", file=sys.stderr)
                 continue
             screens = path.with_suffix("")

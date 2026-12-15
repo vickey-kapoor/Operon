@@ -1,6 +1,6 @@
 # Recorded runs (KAN-167, KAN-178)
 
-Each `*.json` here is one thin-harness Gemini computer-use run: the model's answers and
+Each `*.json` here is one thin-harness computer-use run: the model's answers and
 the actions Operon ran. `tests/evals/test_replay.py` replays every one through the real
 loop on each PR, for free (no model is called), and fails if the code now does something
 different with the same answers or leaves a recorded answer unused
@@ -23,8 +23,27 @@ There are two kinds:
 
 Modes: `browser`, `desktop` and `hybrid`. A hybrid run (a desktop app and a browser on one
 machine) ran through the desktop loop, so it replays through the desktop path and keeps
-its `hybrid` label. Claude and GPT runs (`OPERON_*_BACKEND=model`) are refused when
-recorded and when replayed: their answers are not saved per turn in Gemini's shape.
+its `hybrid` label.
+
+Format 2 (KAN-250, KAN-251) adds three fields; format 1 files still load and replay as Gemini:
+
+- `answer_format`: the shape of the saved answers, `gemini`, `claude`, `openai_responses` or
+  `openai_chat`, and `model_profile`, the registry profile (`models.yaml`) of a Claude or GPT run.
+  Those runs (`OPERON_*_BACKEND=model`) replay through the real backend with a replay client of
+  the same shape: no key and no model is touched. A profile that is not in `models.yaml` cannot replay.
+- `model_view`: what the model is given: the screen size and the size sent, the prompt template file
+  and its hash, and the tool names and their hash. A replay compares it with today's and prints plain
+  `NOTE` lines (the model would now see a different prompt or tool list). These are information, not
+  failures: only a paid run can judge whether they matter. A recording without one says "not recorded".
+  `python -m evals.replay stamp [paths]` adds today's view to recordings that lack one and marks them
+  `"source": "stamped"` (the committed `dyn_*` files are stamped; their real runs predate the field).
+- A replay says how far it matches: `matches up to step N of M`, or `matches all M steps`.
+
+On a real desktop (KAN-249), `python -m evals.replay play REC --osworld-url URL --json` runs the
+recorded answers against a live OSWorld machine with real waits. A step matches only when the action
+and its success both match the recording. It prints
+`{"ok", "matched_steps", "total_steps", "message", "status", "model_view_changes"}` and exits 0 when every
+step matched, 1 when not, 2 when the recording or desktop cannot be used.
 
 Current recordings: `dyn_save_theme` (13 steps), `dyn_waitlist` (8) and `dyn_search_open` (5),
 from the Browser Thin dynamic suite (KAN-114) in nightly run 43714855920 on 2026-11-15;

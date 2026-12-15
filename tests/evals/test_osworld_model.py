@@ -323,32 +323,77 @@ def test_a_crash_in_the_task_loop_leaves_the_report_incomplete(tmp_path, monkeyp
     assert report["complete"] is False and report["tasks_planned"] == 2 and report["suite_size"] == 2
 
 
-def test_main_without_a_model_records_the_gemini_id_and_the_commit(tmp_path, monkeypatch) -> None:
-    """KAN-306: the report names the model and the commit it ran, for the dashboard to read."""
-    class FakeEnv:
-        vm_ip, server_port = "1.2.3.4", 5000
+class _FakeEnv:
+    vm_ip, server_port = "1.2.3.4", 5000
 
-        def reset(self, task_config): ...
+    def reset(self, task_config): ...
 
-        def evaluate(self):
-            return 1.0
+    def evaluate(self):
+        return 1.0
 
-    class Done:
-        returncode, stdout, stderr = 0, "", ""
 
+class _Done:
+    def __init__(self, returncode=0, stdout=""):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, ""
+
+
+def _drive(tmp_path, monkeypatch, run):
     task = {"domain": "chrome", "id": "abcd1234", "instruction": "x"}
-    monkeypatch.setenv("OPERON_DESKTOP_MODEL", "gemini-test-model")
     monkeypatch.setattr(osworld, "checkout_commit", lambda: "f" * 40)
     monkeypatch.setattr(osworld, "load_subset", lambda *a: [task])
     monkeypatch.setattr(osworld, "task_config", lambda repo, t: {})
     monkeypatch.setattr(osworld, "wait_for_desktop", lambda url: True)
     monkeypatch.setattr(osworld.time, "sleep", lambda s: None)
-    code = osworld.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "out")],
-                        env_factory=lambda repo: FakeEnv(), run=lambda cmd, env, **kw: Done())
+    code = osworld.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "out"),
+                         "--operon-python", "operon-py"], env_factory=lambda repo: _FakeEnv(), run=run)
     assert code == 0
-    report = json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
+    return json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
+
+
+def test_main_without_a_model_asks_the_operon_interpreter_for_the_model_id(tmp_path, monkeypatch) -> None:
+    """KAN-306: the report names the model and the commit it ran, for the dashboard to read."""
+    asked = []
+
+    def run(cmd, env=None, **kw):
+        if "-c" in cmd:
+            asked.append((cmd[0], env["OPERON_DESKTOP_BACKEND"], kw.get("timeout")))
+            return _Done(stdout="gemini-test-model\n")
+        return _Done()
+
+    report = _drive(tmp_path, monkeypatch, run)
     assert report["model_id"] == "gemini-test-model"
     assert report["git_sha"] == "f" * 40
+    assert asked == [("operon-py", "computer_use", 30)]
+
+
+@pytest.mark.parametrize("failure", ["exit", "oserror"])
+def test_a_failed_model_id_question_still_writes_the_report(tmp_path, monkeypatch, failure) -> None:
+    def run(cmd, env=None, **kw):
+        if "-c" in cmd:
+            if failure == "oserror":
+                raise OSError("no such python")
+            return _Done(returncode=1, stdout="")
+        return _Done()
+
+    report = _drive(tmp_path, monkeypatch, run)
+    assert report["model_id"] is None and report["complete"] is True
+
+
+def test_main_never_imports_operon_settings_in_its_own_process(tmp_path, monkeypatch) -> None:
+    """KAN-306 (Codex on #497): OSWorld's Python has no Operon, so main must not import it."""
+    monkeypatch.setitem(sys.modules, "operon.core.settings", None)  # an import now raises ImportError
+
+    def run(cmd, env=None, **kw):
+        return _Done(stdout="gemini-test-model\n") if "-c" in cmd else _Done()
+
+    report = _drive(tmp_path, monkeypatch, run)
+    assert report["model_id"] == "gemini-test-model"
+
+
+def test_operon_model_id_runs_the_given_python_once(tmp_path, monkeypatch) -> None:
+    calls = []
+    assert osworld.operon_model_id("py", {}, lambda cmd, **kw: calls.append(cmd) or _Done(stdout="m\n")) == "m"
+    assert len(calls) == 1 and calls[0][0] == "py"
 
 
 def test_checkout_commit_is_none_when_git_fails() -> None:
@@ -356,10 +401,3 @@ def test_checkout_commit_is_none_when_git_fails() -> None:
         raise OSError("no git")
 
     assert osworld.checkout_commit(boom) is None
-
-
-def test_a_gemini_report_records_the_model_id_the_run_used(tmp_path, monkeypatch) -> None:
-    """KAN-306: the dashboard reads the model from the report, not from its own copy of the default."""
-    monkeypatch.setenv("OPERON_DESKTOP_MODEL", "gemini-test-model")
-
-    assert osworld.gemini_model_id() == "gemini-test-model"

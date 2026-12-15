@@ -46,14 +46,6 @@ def load_subset(path: Path = SUBSET_FILE) -> list[dict[str, str]]:
     return json.loads(path.read_text(encoding="utf-8"))["tasks"]
 
 
-def gemini_model_id() -> str:
-    """The Gemini model a run without ``--model`` uses: the desktop model setting the ``operon run``
-    child process reads from the same environment (KAN-306). Imported late, so the file stays light."""
-    from operon.core.settings import get_settings
-
-    return get_settings().desktop_model
-
-
 def parse_run_id(output: str) -> str | None:
     match = RUN_ID_RE.search(output)
     return match.group(1) if match else None
@@ -371,6 +363,22 @@ HYBRID_FILE_ROOTS = ("/home", "/tmp", "~")
 HYBRID_MODULES = ("operon.environments.osworld_tools", "operon.environments.osworld_structure")
 
 
+def operon_model_id(python: str, env: dict[str, str] | None = None,
+                    run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> str | None:
+    """The Gemini model a run without ``--model`` uses (KAN-306): the desktop model setting, asked of the Operon
+    interpreter with the environment of an ``operon run``. This process (OSWorld's own Python) has no Operon, so
+    it never imports it. None when the answer cannot be had; it never raises."""
+    code = "from operon.core.settings import get_settings; print(get_settings().desktop_model)"
+    try:
+        done = run([python, "-c", code], env=env, capture_output=True, text=True, timeout=30, check=False)
+    except Exception:  # noqa: BLE001 - any failure means unknown
+        return None
+    if done.returncode != 0:
+        return None
+    lines = (done.stdout or "").strip().splitlines()
+    return lines[-1].strip() or None if lines else None
+
+
 def checkout_commit(run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> str | None:
     """The commit of the code this run checked out (KAN-306), or None when git cannot say."""
     try:
@@ -455,6 +463,10 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
         parser.error("--hybrid on needs the OSWorld tool runner from KAN-273 (operon.environments.osworld_tools "
                      "and osworld_structure); without it every task would fail Operon's environment check, so "
                      "this stops before any task VM boots. Nothing ran.")
+    # KAN-306: asked once, before any task, of the Operon interpreter (this process may have no Operon).
+    model_id = args.model or operon_model_id(
+        args.operon_python, operon_env("http://127.0.0.1", None, args.model, done_check, hybrid), run)
+    git_sha = checkout_commit()
     env = env_factory(repo)
     results: list[dict[str, Any]] = []
     spent = 0.0
@@ -468,8 +480,8 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
 
     def save(complete: bool = False) -> dict[str, Any]:
         report = {"benchmark": "osworld-verified-subset", "harness": "thin", "auto_confirm": True,
-                  "started_at": started_at, "git_sha": checkout_commit(),
-                  "model": args.model, "model_id": args.model or gemini_model_id(), "done_check": done_check, "hybrid": hybrid,
+                  "started_at": started_at, "git_sha": git_sha,
+                  "model": args.model, "model_id": model_id, "done_check": done_check, "hybrid": hybrid,
                   "label": f"{MODEL_LABELS.get(args.model, 'Gemini')} · OSWorld" + (" · hybrid" if hybrid else "")
                   + (" · done check" if done_check else ""),
                   "summary": summarize(results), "results": results,

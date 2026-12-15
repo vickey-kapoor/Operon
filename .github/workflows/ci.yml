@@ -479,7 +479,17 @@ jobs:
       - name: Run the scripted evals
         env:
           GEMINI_API_KEY: fake-test-key
-        run: uv run python -m evals
+        # KAN-246: also replays the committed recordings and writes the free scorecard the nightly report compares.
+        run: uv run python -m evals --scorecard "$RUNNER_TEMP/free-scorecard.json"
+
+      - name: Upload the free scorecard
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: free-scorecard
+          path: ${{ runner.temp }}/free-scorecard.json
+          if-no-files-found: ignore
+          retention-days: 30
 
   nightly-report:
     # KAN-228: opens (or comments on) one issue when a job failed on main, closes it when all pass.
@@ -510,6 +520,7 @@ jobs:
     permissions:
       contents: read
       issues: write
+      actions: read  # KAN-247: download the scorecards of this run and the last scheduled one
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
@@ -554,3 +565,76 @@ jobs:
               gh issue close "$n" --repo "$REPO" --comment "$(cat comment.md)"
             done
           fi
+
+      # KAN-247: the nightly "better or worse" line. Schedule only, and no step here can fail the report.
+      - name: Free score, check out the comparison script
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Free score, get tonight's and the last scorecard and the merges between
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          d="$RUNNER_TEMP/free"
+          mkdir -p "$d/tonight" "$d/last"
+          gh run download "$RUN_ID" --repo "$REPO" --name free-scorecard --dir "$d/tonight" || echo "No scorecard tonight."
+          : > "$d/merges.txt"
+          # The newest earlier scheduled run on main that kept a scorecard (a run that failed keeps one too).
+          gh run list --repo "$REPO" --workflow ci.yml --branch main --event schedule --status completed --limit 10 --json databaseId,headSha \
+            | jq -r --arg id "$RUN_ID" '.[] | select((.databaseId | tostring) != $id) | "\(.databaseId) \(.headSha)"' > "$d/earlier.txt" || true
+          while read -r prev_id prev_sha; do
+            if gh run download "$prev_id" --repo "$REPO" --name free-scorecard --dir "$d/last"; then
+              if printf '%s' "$prev_sha" | grep -Eq '^[0-9a-f]{40}$'; then
+                gh api "repos/$REPO/compare/$prev_sha...$RUN_SHA" --jq '.commits[].commit.message | split("\n")[0]' | grep -E '\(#[0-9]+\)' | head -n 30 > "$d/merges.txt" || true
+              fi
+              break
+            fi
+          done < "$d/earlier.txt"
+
+      - name: Free score, compare and write the run summary
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          EVALS_RESULT: ${{ needs.evals.result }}
+        run: |
+          set -uo pipefail
+          d="$RUNNER_TEMP/free"
+          if [ "$EVALS_RESULT" = success ]; then reason="the scorecard was not found"; else reason="Scripted evals failed"; fi
+          python3 -m evals.scorecard compare --tonight "$d/tonight/free-scorecard.json" --last "$d/last/free-scorecard.json" \
+            --merges "$d/merges.txt" --out "$d/free-score.json" --reason "$reason" > "$d/line.txt"
+          cat "$d/line.txt"
+          cat "$d/line.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Free score, keep the verdict
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: free-score
+          path: ${{ runner.temp }}/free/free-score.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Free score, comment the line when it is not the same
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/free"
+          verdict=$(jq -r .verdict "$d/free-score.json")
+          case "$verdict" in better|worse|mixed) ;; *) echo "Verdict $verdict: no comment."; exit 0 ;; esac
+          gh label create free-score --repo "$REPO" --color 0E8A16 --description "The nightly free score line (KAN-247)" --force
+          number=$(gh issue list --repo "$REPO" --label free-score --state open --limit 1 --json number --jq '.[0].number // empty')
+          if [ -z "$number" ]; then
+            printf 'One comment a night when the free score (scripted scenarios and replays, free) got better, worse or mixed.\n' > "$d/issue.md"
+            url=$(gh issue create --repo "$REPO" --title "Nightly free score" --label free-score --body-file "$d/issue.md")
+            number="${url##*/}"
+          fi
+          { cat "$d/line.txt"; printf '\n\nRun: %s\n' "$RUN_URL"; } > "$d/comment.md"
+          gh issue comment "$number" --repo "$REPO" --body-file "$d/comment.md"

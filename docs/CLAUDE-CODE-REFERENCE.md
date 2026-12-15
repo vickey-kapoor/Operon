@@ -29,8 +29,8 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   asking her to merge. No follow-up stories for them. Reply on each finding: fixed and how, or not fixed and why.
 - Codex reviews every PR: at most 3 rounds, then ask Vickey. Codex's clean review of the head is the independent review for a low-risk or risky PR (Vickey, 2026-12-08). Fable reviews only needs-vickey PRs (Vickey, 2026-12-06), and so does a verifier of any model. Fable is
   the top model available (today Fable 5.2), in a fresh session that is not the coordinator and did not write or verify the change,
-  once, at the end, on the final commit, with its `operon-top-review` comment, before she is asked to merge. That comment is for her decision on a needs-vickey PR; the auto-merge gate does not read it. A plain risky PR merges on Codex and the operon-verifier app's check runs (Operon verifier, and Operon top review when the PR is risky). If fixing its notes needs a new commit, re-run the verifier and Codex and
-  do one more review on the new head; if problems remain, ask Vickey instead of starting another round (she wants no
+  once, at the end, on the final commit, with its `operon-top-review` comment, before she is asked to merge. That comment is for her decision on a needs-vickey PR; the auto-merge gate does not read it. A plain risky PR merges on Codex and the operon-verifier app's check runs (Operon verifier, and Operon top review when the PR is risky).
+  If fixing its notes needs a new commit, re-run the verifier and Codex and do one more review on the new head; if problems remain, ask Vickey instead of starting another round (she wants no
   open notes before she reviews, so she decides then). The Codex review after a Fable fix commit does not count toward
   the 3.
 - When main is broken, fix the real cause in a normal PR, never by skipping, disabling, ignoring or weakening a test
@@ -51,7 +51,8 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   approval is never given by chat (a "merge" or a paid-run OK is a different thing and is given in chat). Claude never
   types "Approved" for her. Story discussion goes in Jira comments. A `tech-debt` or `spec-approved` label counts as her approval (Vickey, 2026-12-12, so local Claude stops asking
   per story); the label is added only under the rules in `tech-debt.md`. A PR that touches a needs-vickey file still waits for her "merge".
-- A `needs-vickey` PR merges only on her word "merge" for that PR. Never enable GitHub's own auto-merge (off
+- A `needs-vickey` PR merges only on her word "merge" for that PR. Before an agent merges one by hand it must
+  post a one-line comment on the PR quoting Vickey's "merge" (where and when she said it) (KAN-336). Never enable GitHub's own auto-merge (off
   repo-wide).
 - "pause" stops all auto-work (an open `auto-work-paused` issue stops every merge); "resume" restarts it.
 - Never close or resolve a thread without her OK, and confirm nothing was skipped.
@@ -65,7 +66,8 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   the fix grows past about two files, needs a gated file or needs a model call. Once Codex is clean on the head,
   she stops the PR by closing it or writing "pause". The pickup re-checks every rule above before starting one and
   removes the label if any fails. If the PR comes out anything but `low-risk`, hold it (the gate never merges a
-  draft): Codex reviews as usual. Fable reviews only needs-vickey PRs (Vickey, 2026-12-06); post that marker when she writes "merge" for that PR.
+  draft): Codex reviews as usual. Fable reviews only needs-vickey PRs (Vickey, 2026-12-06); post that marker when she
+  writes "merge" for that PR.
 
 ### Merging and PRs
 - Every PR can merge itself, but no paid run without her explicit OK (2026-11-26). Full rule: "Merging" in

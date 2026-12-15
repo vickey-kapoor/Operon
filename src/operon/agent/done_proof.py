@@ -1,7 +1,8 @@
-"""Free check of a saved run's "done": admitted gaps and actions the log does not show (KAN-331).
+"""Free check of a "done": admitted gaps, actions the log does not show (KAN-331) and cited steps (KAN-333).
 
-No model call. Story 2 (KAN-332) can call :func:`check_done` from the loop later, behind a
-setting that starts off. This module only reads run folders.
+No model call. The command line reads saved run folders. With ``OPERON_DONE_PROOF`` on, the loop
+(``AgentLoop._check_done_proof``, KAN-332) calls :func:`check_proof` on the live run's log, and the
+model is asked (:func:`proof_instruction`, KAN-333) to name the step that shows each part of the task.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from operon.core.key_names import chord_names
+from operon.core.settings import get_settings
 
 # Same literal as ``GAVE_UP_PREFIX`` in the model adapter. A gave-up stop is not a done.
 GAVE_UP_PREFIX = "Model gave up: "
@@ -151,7 +153,7 @@ class LoggedAction:
 
 @dataclass(frozen=True)
 class DoneFinding:
-    kind: Literal["admitted_gap", "unlogged_action"]
+    kind: Literal["admitted_gap", "unlogged_action", "no_step_cited", "step_not_in_run", "step_failed"]
     detail: str
 
 
@@ -189,9 +191,96 @@ def unproven_note(findings: Sequence[DoneFinding]) -> str:
         f"admitted a gap ({finding.detail})"
         if finding.kind == "admitted_gap"
         else f"claimed an action the log does not show ({finding.detail})"
+        if finding.kind == "unlogged_action"
+        else finding.detail
         for finding in findings
     ]
     return "Unproven done: " + "; ".join(parts)
+
+
+# KAN-333: with OPERON_DONE_PROOF on, the model is asked to say which step shows each part.
+_PROOF_INSTRUCTION = (
+    "When you finish, list each part of the task with the step number that shows it, for example "
+    '"opened the page (step 2); typed the name (step 4); saved the file (step 6)". Steps are numbered '
+    "from 1, one per turn you have taken. Cite only steps that worked, and say plainly about any part you could not do."
+)
+_STEP_NUMBERS = re.compile(
+    r"\bsteps?\s*#?\s*(\d+(?:\s*(?:,|&|\band\b|-|\u2013|\bto\b)\s*#?\d+)*)", re.IGNORECASE
+)
+_RANGE = re.compile(r"\s*(?:-|\u2013|\bto\b)\s*", re.IGNORECASE)
+_MAX_RANGE = 50
+
+
+def proof_instruction() -> str:
+    """The extra line for the model's instructions: empty (nothing changes) unless ``OPERON_DONE_PROOF`` is on."""
+    return "\n\n" + _PROOF_INSTRUCTION if get_settings().done_proof else ""
+
+
+def cited_steps(message: str) -> list[int]:
+    """Step numbers named in a done message ("step 3", "steps 2, 4 and 6", "steps 2-4"), in order, no repeats."""
+    found: list[int] = []
+    for match in _STEP_NUMBERS.finditer(message):
+        for item in re.split(r"\s*(?:,|&|\band\b)\s*", match.group(1), flags=re.IGNORECASE):
+            ends = [int(n) for n in re.findall(r"\d+", item)]
+            if len(ends) == 2 and _RANGE.search(item) and 0 <= ends[1] - ends[0] <= _MAX_RANGE:
+                ends = list(range(ends[0], ends[1] + 1))
+            for number in ends:
+                if number not in found:
+                    found.append(number)
+    return found
+
+
+def check_steps(message: str, steps: dict[int, bool], current_step: int) -> tuple[DoneFinding, ...]:
+    """Each cited step must be an earlier step of this run that succeeded; at least one must be cited.
+
+    ``steps`` maps a logged step number to whether its action succeeded. The done's own step
+    (``current_step``) is not evidence of anything.
+    """
+    cited = cited_steps(message)
+    if not cited:
+        return (
+            DoneFinding(
+                "no_step_cited",
+                "the done message does not say which step shows each part of the task; list each part with its step number",
+            ),
+        )
+    findings: list[DoneFinding] = []
+    for number in cited:
+        if number >= current_step or number not in steps:
+            findings.append(DoneFinding("step_not_in_run", f"step {number} is not an earlier step of this run"))
+        elif not steps[number]:
+            findings.append(DoneFinding("step_failed", f"step {number} did not succeed, so it does not show anything"))
+    return tuple(findings)
+
+
+def check_proof(message: str, actions: Sequence[LoggedAction], steps: dict[int, bool], current_step: int) -> tuple[DoneFinding, ...]:
+    """:func:`check_done` plus :func:`check_steps`; empty when the done is proven."""
+    return (*check_done(message, actions), *check_steps(message, steps, current_step))
+
+
+def read_log(run_log: Path) -> tuple[list[LoggedAction], dict[int, bool]]:
+    """The actions a live run's ``run.jsonl`` shows so far, and each logged step's success. Empty when no file yet."""
+    actions: list[LoggedAction] = []
+    steps: dict[int, bool] = {}
+    try:
+        text = Path(run_log).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return actions, steps
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, dict) or row.get("record_type") == "run_end":
+            continue
+        actions.extend(_actions_in_row(row))
+        index = row.get("step_index")
+        executed = row.get("executed_action")
+        if isinstance(index, int) and isinstance(executed, dict):
+            steps[index] = executed.get("success") is True
+    return actions, steps
 
 
 def read_run(run_dir: Path) -> DoneProof | None:

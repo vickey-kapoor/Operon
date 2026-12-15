@@ -26,6 +26,8 @@ from operon.agent.done_check import (
     check_done,
     rejection_note,
 )
+from operon.agent.done_proof import check_proof, unproven_note
+from operon.agent.done_proof import read_log as read_run_log
 from operon.agent.efficiency import run_efficiency
 from operon.agent.failure_cause import (
     append_run_end,
@@ -126,6 +128,9 @@ from operon.store.background_writer import bg_writer
 from operon.store.memory import MemoryStore
 from operon.store.run_logger import append_step_log, append_step_log_critical
 from operon.store.run_store import RunStore
+
+# KAN-332: unproven dones sent back as a note per run (OPERON_DONE_PROOF); the next one stands.
+MAX_DONE_PROOF_NOTES = 2
 
 logger = logging.getLogger(__name__)
 
@@ -1533,6 +1538,7 @@ class AgentLoop:
         self._note_cancelled_dialog(ctx)
         self._pass_on_change_note(ctx)
         await self._verify_attempt(ctx)
+        self._check_done_proof(ctx)
         await self._check_done_claim(ctx)
         self._check_expected_change(ctx)
 
@@ -1773,6 +1779,66 @@ class AgentLoop:
     def _backend_reports_expected_change(self) -> bool:
         """Whether the backend's own answer carries expected_change (set by a backend that reports it)."""
         return getattr(self.perception_service, "reports_expected_change", False) is True
+
+    def _check_done_proof(self, ctx: StepContext) -> None:
+        """A free check of the model's "done" against the run log (OPERON_DONE_PROOF, KAN-332, KAN-333).
+
+        An unproven done (it admits a gap, claims an action the log does not show, or cites no
+        step or a step that is missing or failed) is not the end: the finding is a note for the
+        next step and the run goes on. The model's action is never replaced. At most
+        ``MAX_DONE_PROOF_NOTES`` notes per run; the next unproven done stands. A "give up" and a
+        done on the last allowed step are left alone. Saved as ``done_proof.json``.
+        """
+        if not get_settings().done_proof:
+            return
+        try:
+            verification = ctx.verification
+            if (
+                ctx.decision.action.action_type is not ActionType.STOP
+                or verification.status is not VerificationStatus.SUCCESS
+                or not verification.stop_condition_met
+                or verification.stop_reason is not StopReason.TASK_COMPLETED
+            ):
+                return
+            counts = ctx.state.done_checks
+            if counts.get("proof_notes", 0) >= MAX_DONE_PROOF_NOTES or ctx.step_index >= ctx.state.max_steps:
+                return
+            closing = ctx.decision.rationale or ""
+            text = ctx.decision.action.text
+            if text and text not in closing:
+                closing = f"{closing} {text}".strip()
+            actions, steps = read_run_log(Path(self._run_log_path(ctx.run_id)))
+            findings = check_proof(closing, actions, steps, ctx.step_index)
+            note = unproven_note(findings)
+            if findings:
+                counts["proof_notes"] = counts.get("proof_notes", 0) + 1
+                ctx.verification = VerificationResult(
+                    status=VerificationStatus.UNCERTAIN,
+                    expected_outcome_met=False,
+                    stop_condition_met=False,
+                    reason=f"Model said done; the free proof check says: {note}",
+                )
+                add_hints = getattr(self.perception_service, "add_advisory_hints", None)
+                if callable(add_hints):
+                    add_hints([note], source="done_proof", run_id=ctx.run_id)
+            step_dir = Path(self._artifacts.before_path(ctx.run_id, ctx.step_index)).resolve().parent
+            step_dir.mkdir(parents=True, exist_ok=True)
+            (step_dir / "done_proof.json").write_text(
+                json.dumps(
+                    {
+                        "step_index": ctx.step_index,
+                        "proven": not findings,
+                        "note_number": counts.get("proof_notes", 0) if findings else None,
+                        "findings": [{"kind": f.kind, "detail": f.detail} for f in findings],
+                        "note": note or None,
+                        "closing_message": closing,
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+        except Exception as exc:  # noqa: BLE001 - a free advisory check must never fail a step
+            self._recovered(ctx.run_id, "done_proof", exc)
 
     async def _check_done_claim(self, ctx: StepContext) -> None:
         """One independent check of the model's "done" (OPERON_DONE_CHECK, KAN-208).

@@ -392,6 +392,43 @@ def _sent_size(fmt: str, profile_name: str | None, width: int, height: int) -> l
     return [width, height]
 
 
+def _backend_tools(fmt: str, profile_name: str | None, environment: str) -> list[dict] | None:
+    """The tool list the backend for ``fmt`` really sends, built with no model call and no key
+    (KAN-245): Gemini's function declarations are not what a Claude or GPT run was offered.
+    None when this backend's list cannot be built offline ("not recorded", never "changed")."""
+    try:
+        if fmt == "claude":
+            from operon.clients.anthropic_computer_use import (
+                COMPUTER_TOOLSET,
+                COMPUTER_TOOLSET_WITH_ZOOM,
+                NAVIGATE_TOOL,
+                launch_app_tool,
+                zoom_enabled,
+            )
+
+            custom = launch_app_tool() if environment == "desktop" else NAVIGATE_TOOL
+            return [COMPUTER_TOOLSET_WITH_ZOOM if zoom_enabled() else COMPUTER_TOOLSET, custom]
+        if fmt == "openai_responses":
+            from operon.agent.backends.model_adapter.openai_native import _custom_tools
+
+            return [{"type": "computer"}, *_custom_tools(environment)]
+        if fmt == "openai_chat" and profile_name:
+            from types import SimpleNamespace
+
+            from operon.agent.backends.model_adapter.formats import get_format
+
+            ctx = SimpleNamespace(environment=environment)  # a format's tools() reads only the environment
+            tools = get_format(_profile(profile_name).parser).tools(ctx)  # type: ignore[arg-type]
+            return list(tools or [])
+    except Exception:  # noqa: BLE001 - a list that cannot be built offline is "not recorded"
+        return None
+    return None
+
+
+def _tool_name(tool: dict) -> str:
+    return str(tool.get("name") or (tool.get("function") or {}).get("name") or tool.get("type"))
+
+
 def model_view(mode: str, settings: dict, screen: Any) -> dict:
     """What the model is given, in a form that is cheap to compare (KAN-250): the screen size and the
     size sent, the prompt template file (hashed as a file, not as the rendered text) and the tool
@@ -405,17 +442,21 @@ def model_view(mode: str, settings: dict, screen: Any) -> dict:
     prompt = _prompt_file(fmt, environment)
     # Line endings are not content: a Windows checkout reads the same prompt.
     prompt_bytes = prompt.read_bytes().replace(b"\r\n", b"\n")
-    declarations = function_declarations(enabled_tools())
-    if environment == "desktop":
-        declarations = [launch_app_function(), *declarations]
+    if fmt == "gemini":
+        declarations: list[dict] | None = function_declarations(enabled_tools())
+        if environment == "desktop":
+            declarations = [launch_app_function(), *(declarations or [])]
+    else:
+        declarations = _backend_tools(fmt, model_profile_name(settings), environment)
+    tools = None if declarations is None else {
+        "names": [_tool_name(d) for d in declarations],
+        "sha256": _sha(json.dumps(declarations, sort_keys=True, default=str).encode("utf-8")),
+    }
     return {
         "screen": [int(width), int(height)],
         "sent": _sent_size(fmt, model_profile_name(settings), int(width), int(height)),
         "prompt": {"file": prompt.name, "sha256": _sha(prompt_bytes)},
-        "tools": {
-            "names": [str(d.get("name")) for d in declarations],
-            "sha256": _sha(json.dumps(declarations, sort_keys=True, default=str).encode("utf-8")),
-        },
+        "tools": tools,
         "computed_at": _git_sha(),
     }
 
@@ -436,9 +477,10 @@ def model_view_changes(old: dict | None, new: dict) -> list[str] | None:
                    f"{new['prompt']['file']}); {judge}")
     elif old_prompt.get("sha256") != new["prompt"]["sha256"]:
         out.append(f"the model would now see a different prompt ({new['prompt']['file']} changed); {judge}")
-    old_tools = old.get("tools") or {}
-    if old_tools.get("sha256") != new["tools"]["sha256"]:
-        was, now = old_tools.get("names") or [], new["tools"]["names"]
+    old_tools, new_tools = old.get("tools") or {}, new.get("tools")
+    # null means "not recorded" (the backend's list cannot be built offline), never "changed"
+    if new_tools is not None and ("tools" not in old or old["tools"] is not None) and old_tools.get("sha256") != new_tools["sha256"]:
+        was, now = old_tools.get("names") or [], new_tools["names"]
         added, removed = [n for n in now if n not in was], [n for n in was if n not in now]
         detail = "; ".join(x for x in (f"added {', '.join(added)}" if added else "",
                                        f"removed {', '.join(removed)}" if removed else "") if x)

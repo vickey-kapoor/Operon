@@ -173,3 +173,59 @@ def test_a_format_1_recording_still_replays_as_gemini():
     for key in ("answer_format", "model_profile", "model_view"):
         recording.pop(key)
     assert asyncio.run(rp.replay(recording)).ok
+
+
+def test_the_tool_fingerprint_is_the_list_each_backend_sends(tmp_path):
+    """KAN-245: not Gemini's function declarations for a Claude or GPT recording."""
+    names = {fmt: real_run(tmp_path / fmt, fmt)["model_view"]["tools"]["names"] for fmt in CASES}
+    assert names["openai_responses"] == ["computer", "launch_app"]
+    assert names["claude"] == ["computer_toolset_20260801", "launch_app"]
+    assert "click" in names["openai_chat"] and "launch_app" not in names["claude"][:1]
+
+
+def test_a_change_to_the_tool_list_a_backend_sends_shows_up(tmp_path, monkeypatch):
+    from operon.agent.backends.model_adapter import openai_native
+    from operon.agent.backends.model_adapter.formats import neutral_tools as nt
+    from operon.clients import anthropic_computer_use as acu
+
+    recordings = {fmt: real_run(tmp_path / fmt, fmt) for fmt in CASES}
+    extra = {"type": "function", "name": "extra_tool", "description": "x", "parameters": {"type": "object"}}
+    original_custom, original_neutral, original_launch = openai_native._custom_tools, nt.neutral_tools, acu.launch_app_tool
+    patches = {
+        "openai_responses": lambda: monkeypatch.setattr(openai_native, "_custom_tools", lambda e: [*original_custom(e), extra]),
+        "openai_chat": lambda: monkeypatch.setattr(nt, "neutral_tools", lambda e: [*original_neutral(e), extra]),
+        "claude": lambda: monkeypatch.setattr(acu, "launch_app_tool", lambda *a, **k: {**original_launch(*a, **k), "description": "new"}),
+    }
+    for fmt, patch in patches.items():
+        assert asyncio.run(rp.replay(json.loads(json.dumps(recordings[fmt])))).model_view_changes == []
+        patch()
+        changes = asyncio.run(rp.replay(json.loads(json.dumps(recordings[fmt])))).model_view_changes
+        assert changes and "different tools" in changes[0], fmt
+        monkeypatch.undo()
+
+
+@pytest.mark.parametrize("fmt", ["openai_responses", "openai_chat", "claude"])
+def test_a_gemini_only_tool_change_does_not_show_for_a_model_recording(tmp_path, monkeypatch, fmt):
+    import operon.agent.tools as tools
+
+    recording = real_run(tmp_path, fmt)
+    original = tools.function_declarations
+    monkeypatch.setattr(tools, "function_declarations", lambda enabled: [*original(enabled), {"name": "gemini_only"}])
+    assert asyncio.run(rp.replay(recording)).model_view_changes == []
+
+
+def test_a_tool_list_that_cannot_be_built_is_not_recorded_and_never_a_change(tmp_path, monkeypatch):
+    recording = real_run(tmp_path / "a", "openai_responses")
+    from operon.agent.backends.model_adapter import openai_native
+
+    def boom(environment):
+        raise RuntimeError("no offline list")
+
+    monkeypatch.setattr(openai_native, "_custom_tools", boom)
+    assert rp._backend_tools("openai_responses", "openai-computer-use", "desktop") is None
+    fresh = rp.model_view("desktop", {**SETTINGS, "OPERON_MODEL_PROFILE": "openai-computer-use"}, [1280, 800])
+    assert fresh["tools"] is None
+    assert rp.model_view_changes(recording["model_view"], fresh) == []
+    recording["model_view"]["tools"] = None  # an old null against a real list is not a change either
+    monkeypatch.undo()
+    assert asyncio.run(rp.replay(recording)).model_view_changes == []

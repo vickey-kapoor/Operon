@@ -370,7 +370,9 @@ def compare(last: dict | None, tonight: dict | None, merges: list[int] | None = 
         ("image_bytes_per_call", "image size per call", "image_bytes_per_call", " bytes"),
     ):
         sized = [(a, b) for a, b in both_s if a["model_calls"] and b["model_calls"]]
-        before, after = _mean([a for a, _ in sized], field), _mean([b for _, b in sized], field)
+        # call-weighted, like build(): a scenario with many calls counts for more than one with a single call
+        before = _weighted([a for a, _ in sized], field, "model_calls")
+        after = _weighted([b for _, b in sized], field, "model_calls")
         if before is not None and after is not None and abs(_pct(before, after)) > SIZE_THRESHOLD:
             changes.append(_change(key, label, round(before, 1), round(after, 1), higher_is_better=False, unit=unit))
 

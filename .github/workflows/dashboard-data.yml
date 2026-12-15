@@ -163,6 +163,9 @@ jobs:
     if: github.event_name == 'workflow_run' && github.event.workflow_run.name == 'Check code (tests, lint, types)' && github.event.workflow_run.event == 'schedule' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read  # the checkout
+      actions: read   # gh run download
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
     steps:

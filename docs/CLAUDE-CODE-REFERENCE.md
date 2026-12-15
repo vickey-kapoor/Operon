@@ -23,6 +23,7 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   changes still go through a docs-only PR.
 - Every code change follows the pipeline skill (`.claude/skills/pipeline/SKILL.md`): Claude plans, Haiku scans, Sonnet
   codes (Vickey, 2026-12-08; Codex is the reviewer, not the coder). Codex is the independent review for a low-risk or risky PR. A needs-vickey PR also gets a verifier of any model, and Fable. Never open a PR with failing tests.
+- A story that fixes a failure found in a paid run adds a free check that fails without the fix (a scripted scenario in `evals/scenarios.py`, or for an executor fix the failing task's `evals/recordings/osw_*.json` with `expected_score`), named on the PR's "Free guard:" line (KAN-252).
 - **Reviews are not verification**: every PR needs a real $0 end-to-end check with a run link before Vickey is asked
   to merge.
 - **Fix every review note** (Codex, verifier, Fable), optional and cosmetic ones too, and get a clean re-review before

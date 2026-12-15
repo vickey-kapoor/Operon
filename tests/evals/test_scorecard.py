@@ -197,3 +197,13 @@ def test_the_module_is_standard_library_only_and_never_loads_the_harness() -> No
             "bad = [m for m in sys.modules if m in ('operon', 'evals.harness', 'PIL') or m.startswith('operon.')]; "
             "sys.exit(1 if bad else 0)")
     assert subprocess.run([sys.executable, "-c", code], cwd=ROOT, timeout=120).returncode == 0
+
+
+def test_compare_size_averages_are_weighted_by_model_calls() -> None:
+    """KAN-245 (Codex): 100 calls at 1,000 -> 5,000 chars and 1 call at 100,000 -> 1,000 chars is worse, not better."""
+    last = _night([_row("a", calls=100, prompt=1000.0), _row("b", calls=1, prompt=100000.0)], [])
+    tonight = _night([_row("a", calls=100, prompt=5000.0), _row("b", calls=1, prompt=1000.0)], [])
+    result = sc.compare(last, tonight)
+    change = next(c for c in result["changes"] if c["metric"] == "prompt_chars_per_call")
+    assert change["direction"] == "worse"
+    assert (change["before"], change["after"]) == (1980.2, 4960.4)

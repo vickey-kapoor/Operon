@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import warnings
 from pathlib import Path
 
 import pytest
@@ -167,6 +168,9 @@ def test_saved_recordings_replay_the_same(path, no_model_calls):
     result = asyncio.run(rp.replay(recording))
     assert result.ok, result.message
     assert result.turns_used == result.turns_recorded == len(recording["turns"])
+    if result.model_view_changes:  # KAN-250: a note for the PR author, never a failure
+        warnings.warn(f"{path.stem}: " + "; ".join(result.model_view_changes) + " (run `python -m evals.replay stamp` "
+                      "after a paid run has judged the change)", stacklevel=1)
 
 
 def test_desktop_and_hybrid_recordings_are_committed():

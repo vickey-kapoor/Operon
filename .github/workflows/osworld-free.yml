@@ -24,8 +24,9 @@ on:
 permissions: {}
 
 concurrency:
-  group: osworld-free-${{ github.ref }}
-  cancel-in-progress: true
+  # The event is in the group, so a manual probe on main never cancels a running nightly replay.
+  group: osworld-free-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   probe:
@@ -33,7 +34,8 @@ jobs:
     # Off by default: the nightly run needs the repo variable OPERON_OSWORLD_FREE_REPLAY set to "on".
     if: github.event_name != 'schedule' || vars.OPERON_OSWORLD_FREE_REPLAY == 'on'
     runs-on: ubuntu-latest
-    # Fixed cap: 30 + 12 x 17 tasks = 234, rounded to 240 (the replay itself stops starting tasks after 200 minutes).
+    # Fixed cap: about 30 minutes of setup + the replay's 135-minute budget (it stops starting tasks then) + one worst-case task
+    # (66 minutes: two attempts of reset 300 s, boot wait 150 s, replay 1500 s, settle 20 s) = 231, under 240.
     timeout-minutes: 240
     permissions:
       contents: read
@@ -136,7 +138,7 @@ jobs:
           cd "$RUNNER_TEMP"   # OSWorld's download helper puts the image in ./docker_vm_data
           PYTHONPATH="$GITHUB_WORKSPACE" "$RUNNER_TEMP/osw-venv/bin/python" -m evals.osworld_free \
             --osworld-repo "$OSWORLD_REPO" --operon-python "$RUNNER_TEMP/operon-venv/bin/python" \
-            --budget-minutes 200 --out "$REPORT_OUT"
+            --budget-minutes 135 --out "$REPORT_OUT"
           echo "step seconds: $(( $(date +%s) - start ))"
 
       - name: Boot the OSWorld docker desktop (the probe)

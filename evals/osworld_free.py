@@ -1,9 +1,9 @@
 """Replay OSWorld tasks on a free GitHub runner (KAN-249, epic KAN-245): the $0 probe.
 
 This module runs in OSWorld's own Python (``osw-venv``), so it imports only the standard library and
-``evals.osworld`` helpers, and it never imports ``operon``. Only ``--probe`` exists so far: boot OSWorld's docker
-desktop, wait until the screenshot endpoint serves a drawn desktop, print how long that took, whether ``/dev/kvm`` is
-usable and how much disk is left, and write ``osworld-free-probe.json``. Without ``--probe`` it replays every
+``evals.osworld`` helpers, and it never imports ``operon``. With ``--probe`` it boots OSWorld's docker
+desktop, waits until the screenshot endpoint serves a drawn desktop, prints how long that took, whether ``/dev/kvm`` is
+usable and how much disk is left, and writes ``osworld-free-probe.json``. Without ``--probe`` it replays every
 ``evals/recordings/osw_*.json`` (made from paid OSWorld runs by ``evals.osworld.save_recordings``) on a fresh desktop
 per task, scores the end state with OSWorld's own evaluator and writes ``osworld-free-<stamp>.json`` (KAN-249).
 
@@ -45,8 +45,15 @@ Run = Callable[..., subprocess.CompletedProcess]
 Fetch = Callable[[str], tuple[int, int]]
 RECORDINGS_DIR = Path(__file__).with_name("recordings")
 PLAY_TIMEOUT_S = 1500.0
-# 30 minutes of setup plus this many per task: the workflow's job timeout, capped at the 6 h hosted-runner limit.
-MINUTES_SETUP, MINUTES_PER_TASK, MINUTES_CAP = 30, 12, 330
+# The longest one task can take once started (replay_all runs a task twice when its score differs): per attempt a
+# desktop reset and boot (allowance), the boot wait (wait_for_desktop's 150 s), the replay (PLAY_TIMEOUT_S), the settle
+# and OSWorld's evaluator (allowance). Worst case 2 x (300 + 150 + 1500 + 20) = 3,940 s, about 66 minutes. The
+# workflow's --budget-minutes plus this plus the setup steps (about 30 minutes) must fit its timeout-minutes
+# (135 + 66 + 30 = 231 of 240); tests/evals/test_osworld_free.py checks the numbers against the workflow.
+RESET_ALLOWANCE_S = 300.0
+BOOT_WAIT_S = 150.0
+WORST_CASE_TASK_S = 2 * (RESET_ALLOWANCE_S + BOOT_WAIT_S + PLAY_TIMEOUT_S + EVALUATE_SETTLE_S)
+SETUP_MINUTES = 30
 
 
 def kvm_access() -> dict[str, Any]:
@@ -178,7 +185,7 @@ def probe(
     return result
 
 
-def verdict(recorded: float, score: float, ok: bool) -> str:
+def verdict(recorded: float, score: float, ok: bool) -> str:  # recorded: expected_score when the recording has one
     """better or worse when the score moved; with the recorded score, same when every step matched and
     diverged when a step did not match (the actions drifted but the end state scored as before)."""
     if score > recorded:
@@ -207,14 +214,18 @@ def play(recording: Path, url: str, python: str, run: Run) -> dict[str, Any]:
 def replay_task(env: Any, recording: Path, python: str, *, run: Run, settle_s: float, repo: Path,
                 wait: Callable[..., bool] = wait_for_desktop, clock: Callable[[], float] = time.monotonic,
                 sleep: Callable[[float], None] = time.sleep) -> dict[str, Any]:
-    """One attempt: fresh desktop, replay, settle, OSWorld's evaluator. Never raises."""
-    data = json.loads(recording.read_text(encoding="utf-8"))
-    meta = data.get("osworld") or {}
-    recorded = float(meta.get("score") or 0.0)
-    row: dict[str, Any] = {"task": recording.stem, "recorded_score": recorded, "score": 0.0, "matched_steps": 0,
+    """One attempt: fresh desktop, replay, settle, OSWorld's evaluator. Never raises, even for an unreadable
+    recording. The baseline is ``expected_score`` (KAN-252, in the recording or its ``osworld`` block) when
+    there is one, else the score the paid run earned."""
+    row: dict[str, Any] = {"task": recording.stem, "recorded_score": 0.0, "score": 0.0, "matched_steps": 0,
                            "total_steps": 0, "model_view_changes": None, "verdict": "diverged", "seconds": 0}
     started = clock()
     try:
+        data = json.loads(recording.read_text(encoding="utf-8"))
+        meta = data.get("osworld") or {}
+        expected = meta.get("expected_score", data.get("expected_score"))
+        recorded = float((expected if expected is not None else meta.get("score")) or 0.0)
+        row["recorded_score"] = recorded
         env.reset(task_config=task_config(repo, {"domain": meta["domain"], "id": meta["id"]}))
         url = f"http://{env.vm_ip}:{env.server_port}"
         wait(url)
@@ -228,6 +239,15 @@ def replay_task(env: Any, recording: Path, python: str, *, run: Run, settle_s: f
         row["error"] = f"{type(exc).__name__}: {exc}"[:300]
     row["seconds"] = round(clock() - started)
     return row
+
+
+def _write(report: dict[str, Any], out: Path) -> None:
+    counts: dict[str, int] = {}
+    for row in report["rows"]:
+        counts[row["verdict"]] = counts.get(row["verdict"], 0) + 1
+    report["summary"] = counts
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
 def replay_all(repo: Path, out: Path, python: str, *, recordings: Path = RECORDINGS_DIR,
@@ -262,18 +282,14 @@ def replay_all(repo: Path, out: Path, python: str, *, recordings: Path = RECORDI
                     again["first_score"] = row["score"]
                     row = again
                 report["rows"].append(row)
+                _write(report, out)  # a job timeout later keeps every finished row
                 print(f"{row['verdict']:<8} {row['task']} score {row['score']} (recorded {row['recorded_score']}) "
                       f"steps {row['matched_steps']}/{row['total_steps']} {row['seconds']}s", flush=True)
         finally:
             close = getattr(env, "close", None)
             if close:
                 close()
-    counts: dict[str, int] = {}
-    for row in report["rows"]:
-        counts[row["verdict"]] = counts.get(row["verdict"], 0) + 1
-    report["summary"] = counts
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    _write(report, out)
     return report
 
 

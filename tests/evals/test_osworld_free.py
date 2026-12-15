@@ -237,3 +237,77 @@ def test_the_time_budget_stops_before_the_next_task(tmp_path: Path, monkeypatch)
     _recording(tmp_path / "rec", "osw_bbbbbbbb", 1.0)
     report = _replay(tmp_path, _Env(1.0, 1.0), _play_run(_play_ok(), _play_ok()), budget_s=12.0)
     assert len(report["rows"]) == 1 and report["budget_stop"]["tasks_run"] == 1
+
+
+def _expected_recording(folder: Path, name: str, score: float, expected) -> Path:
+    path = _recording(folder, name, score)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["expected_score"] = expected
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+def test_expected_score_is_the_baseline_not_the_paid_run_score(tmp_path: Path, monkeypatch) -> None:
+    """KAN-245/KAN-252: a recording of a failed paid run (0.0) kept with expected_score 1.0."""
+    monkeypatch.setattr(osworld_free, "task_config", lambda repo, task: {})
+    _expected_recording(tmp_path / "rec", "osw_abcd1234", 0.0, 1.0)
+    (same,) = _replay(tmp_path, _Env(1.0), _play_run(_play_ok()))["rows"]
+    assert same["verdict"] == "same" and same["recorded_score"] == 1.0 and same["attempts"] == 1
+    (worse,) = _replay(tmp_path, _Env(0.0, 0.0), _play_run(_play_ok(1, False), _play_ok(1, False)))["rows"]
+    assert worse["verdict"] == "worse" and worse["recorded_score"] == 1.0 and worse["attempts"] == 2
+
+
+def test_an_unreadable_recording_is_an_error_row_not_an_abort(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(osworld_free, "task_config", lambda repo, task: {})
+    (tmp_path / "rec").mkdir()
+    (tmp_path / "rec" / "osw_aaaaaaaa.json").write_text("{not json", encoding="utf-8")
+    _recording(tmp_path / "rec", "osw_bbbbbbbb", 1.0)
+    report = _replay(tmp_path, _Env(1.0), _play_run(_play_ok()))
+    bad, good = report["rows"]
+    assert "error" in bad and bad["verdict"] == "diverged" and good["verdict"] == "same"
+    (tmp_path / "rec" / "osw_aaaaaaaa.json").write_text('{"osworld": {"score": "x"}}', encoding="utf-8")
+    assert "error" in _replay(tmp_path, _Env(1.0), _play_run(_play_ok()))["rows"][0]
+
+
+def test_the_report_is_written_after_each_task(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(osworld_free, "task_config", lambda repo, task: {})
+    _recording(tmp_path / "rec", "osw_aaaaaaaa", 1.0)
+    _recording(tmp_path / "rec", "osw_bbbbbbbb", 1.0)
+    out = tmp_path / "out" / "r.json"
+    seen: list[int] = []
+    replies = iter([_play_ok(), _play_ok()])
+
+    def run(args, **kw):
+        seen.append(len(json.loads(out.read_text(encoding="utf-8"))["rows"]) if out.exists() else -1)
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(next(replies)) + "\n", stderr="")
+
+    _replay(tmp_path, _Env(1.0, 1.0), run)
+    assert seen == [-1, 1]  # the second task started with the first task's row already on disk
+
+
+WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "osworld-free.yml"
+
+
+def test_the_budget_leaves_room_for_one_worst_case_task() -> None:
+    import re
+
+    text = WORKFLOW.read_text(encoding="utf-8")
+    budget = int(re.search(r"--budget-minutes (\d+)", text).group(1))
+    timeout = int(re.search(r"timeout-minutes: (\d+)", text).group(1))
+    worst_minutes = osworld_free.WORST_CASE_TASK_S / 60
+    assert osworld_free.WORST_CASE_TASK_S == 2 * (300 + 150 + osworld_free.PLAY_TIMEOUT_S + 20)
+    assert osworld_free.SETUP_MINUTES + budget + worst_minutes <= timeout
+
+
+def test_the_probe_loads_the_nat_modules_before_it_boots_the_desktop() -> None:
+    """KAN-245 (drift check for the CLAUDE.md NAT lesson): ip_tables and iptable_nat first, then the probe step."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    load, boot = text.index("sudo modprobe ip_tables"), text.index("--probe")
+    assert load < text.index("sudo modprobe iptable_nat") < boot
+    assert text.index("name: Load the NAT modules") < boot
+
+
+def test_a_manual_probe_does_not_cancel_a_nightly_replay() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "group: osworld-free-${{ github.event_name }}-${{ github.ref }}" in text
+    assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in text

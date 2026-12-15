@@ -182,6 +182,9 @@ def _hybrid_main(tmp_path, monkeypatch, argv, *, import_ok=True, import_raises=F
         class Done:
             returncode, stdout, stderr = 0, "", ""
 
+        if cmd[1:2] == ["-c"] and "get_settings" in cmd[2]:
+            Done.stdout = "gemini-x\n"  # the model id question (KAN-306), not the guard
+            return Done()
         if cmd[1:2] == ["-c"]:
             seen["guard"].append(cmd)
             if import_raises:

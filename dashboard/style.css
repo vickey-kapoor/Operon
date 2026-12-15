@@ -490,3 +490,7 @@ td.not-run code { font-style: normal; }
 .lb-flips h3 { font-size: 14px; margin: 0 0 4px; }
 .lb-flips .flips { margin-top: 8px; }
 .lb-flips ul { margin: 4px 0 0 18px; padding: 0; font-size: 13px; }
+
+/* Free score tab: a merged-PR marker on a line chart. */
+.marker line { stroke: var(--text-muted); stroke-width: 1; stroke-dasharray: 3 3; }
+.marker path { fill: var(--text-muted); }

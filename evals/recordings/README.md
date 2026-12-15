@@ -48,3 +48,5 @@ step matched, 1 when not, 2 when the recording or desktop cannot be used.
 Current recordings: `dyn_save_theme` (13 steps), `dyn_waitlist` (8) and `dyn_search_open` (5),
 from the Browser Thin dynamic suite (KAN-114) in nightly run 43714855920 on 2026-11-15;
 `scripted_desktop_notepad` (4, desktop) and `scripted_hybrid_site_to_file` (8, hybrid).
+
+`expected_score` (KAN-252, optional, in an `osw_*.json` recording): the OSWorld score the task earned when the failure was fixed. The nightly real-desktop replay compares its own score with it, so a task kept for an executor fix is tracked.

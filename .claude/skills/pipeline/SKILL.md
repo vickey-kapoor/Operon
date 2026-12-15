@@ -27,6 +27,7 @@ integrates. It does not write the code itself, except under the light pipeline b
 ## 1. Plan (main session, Opus)
 - Read the story and the code it touches. Write a short step-by-step plan: what to change, where, and the exact
   search patterns the scanners should use.
+- If the story fixes a failure found in a paid run, plan its free check too. A story that fixes a failure found in a paid run adds a free check: a scripted scenario in `evals/scenarios.py` that fails without the fix (the default; required when the fix changes what the model sees or how the loop acts), or, for an executor fix, keeps the failing task's recording `evals/recordings/osw_*.json` with `expected_score` so the nightly real-desktop replay tracks it. The PR body names it on a "Free guard:" line (KAN-252).
 - Post the plan in the thread and carry on. Stop for Vickey only where "Merging" in `CLAUDE.md` says she decides (paid
   runs, `needs-vickey` merges: every workflow and action file, except an edit to the four non-paid workflows (ci.yml,
   security.yml, red-test.yml, dashboard-data.yml), which is risky; paid-run and merge-check changes, the Terraform in
@@ -50,7 +51,8 @@ integrates. It does not write the code itself, except under the light pipeline b
 - Merge the coders' commits onto the story branch. Run lint, type check and the tests (commands in `CLAUDE.md`) on the
   combined result. The main session does not fix code itself: it sends any breakage back to a coder. It may only
   resolve merge conflicts. Under the light pipeline there is no coder, so the main session fixes it itself. Never open a
-  PR with failing tests.
+  PR with failing tests. For a story that fixes a failure found in a paid run, check the PR body has its "Free guard:" line and that the named
+  scenario fails without the fix (or that the kept `osw_*` recording has `expected_score`); see the rule in step 1.
 
 ## 5. Real $0 check (main session)
 - Run the change for real at $0: a real end-to-end test run, a dry run on GitHub, or a replay of real data. Never a paid run, never a real model key.

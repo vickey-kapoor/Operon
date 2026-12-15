@@ -1,46 +1,6 @@
 {
   "results": [
     {
-      "code": "215         try:\n216             with urllib.request.urlopen(url, timeout=5) as response:  # noqa: S310 - fixed localhost URL\n217                 if response.status < 500:\n",
-      "col_offset": 17,
-      "end_col_offset": 55,
-      "filename": "src/operon/cloud.py",
-      "issue_confidence": "HIGH",
-      "issue_cwe": {
-        "id": 22,
-        "link": "https://cwe.mitre.org/data/definitions/22.html"
-      },
-      "issue_severity": "MEDIUM",
-      "issue_text": "Audit url open for permitted schemes. Allowing use of file:/ or custom schemes is often unexpected.",
-      "line_number": 216,
-      "line_range": [
-        216
-      ],
-      "more_info": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_calls.html#b310-urllib-urlopen",
-      "test_id": "B310",
-      "test_name": "blacklist"
-    },
-    {
-      "code": "280 def _my_ip() -> str:\n281     with urllib.request.urlopen(\"https://api.ipify.org\", timeout=10) as response:  # noqa: S310 - fixed URL\n282         return response.read().decode().strip()\n",
-      "col_offset": 9,
-      "end_col_offset": 68,
-      "filename": "src/operon/cloud.py",
-      "issue_confidence": "HIGH",
-      "issue_cwe": {
-        "id": 22,
-        "link": "https://cwe.mitre.org/data/definitions/22.html"
-      },
-      "issue_severity": "MEDIUM",
-      "issue_text": "Audit url open for permitted schemes. Allowing use of file:/ or custom schemes is often unexpected.",
-      "line_number": 281,
-      "line_range": [
-        281
-      ],
-      "more_info": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_calls.html#b310-urllib-urlopen",
-      "test_id": "B310",
-      "test_name": "blacklist"
-    },
-    {
       "code": "245     parser = sub.add_parser(\"guest\", help=\"(inside a run environment) serve this desktop to the host\")\n246     parser.add_argument(\"--host\", default=\"0.0.0.0\", help=\"address to listen on (default all)\")\n247     parser.add_argument(\"--port\", type=int, default=DEFAULT_GUEST_PORT)\n",
       "col_offset": 42,
       "end_col_offset": 51,

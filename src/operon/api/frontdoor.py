@@ -247,8 +247,8 @@ async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
         "run_id": record.run_id,
         "intent": record.intent,
         "environment": environment,
-        # A desktop the API streams and drives during a takeover (the Linux cloud
-        # computer); a local Windows desktop shows step screenshots instead.
+        # A desktop the API streams and drives during a takeover (the Linux desktop
+        # executor); a local Windows desktop shows step screenshots instead.
         "live_view": environment == "browser" or hasattr(getattr(loop, "executor", None), "live_frame_png"),
         "status": record.status.value,
         "outcome": outcome_label(record),

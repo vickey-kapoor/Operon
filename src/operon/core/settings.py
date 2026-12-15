@@ -41,17 +41,8 @@ _TRUE = {"1", "true", "yes", "on"}
 
 # Variables some module still reads itself, and why (the contract test allows these).
 DIRECT_READS: dict[str, str] = {
-    # The Azure helper reads the key itself to hand it to the VM.
-    "GEMINI_API_KEY": "operon cloud (src/operon/cloud.py)",
     # The Windows Sandbox guest runs inside the sandbox, as its own process.
     "OPERON_GUEST_TOKEN": "sandbox guest (src/operon/environments/guest.py)",
-    # The Azure helper is a developer tool with injectable settings of its own.
-    "OPERON_CLOUD_RESOURCE_GROUP": "operon cloud (src/operon/cloud.py)",
-    "OPERON_CLOUD_VM": "operon cloud (src/operon/cloud.py)",
-    "OPERON_CLOUD_LOCATION": "operon cloud (src/operon/cloud.py)",
-    "OPERON_CLOUD_SIZE": "operon cloud (src/operon/cloud.py)",
-    "OPERON_CLOUD_ADMIN": "operon cloud (src/operon/cloud.py)",
-    "OPERON_CLOUD_LOCAL_PORT": "operon cloud (src/operon/cloud.py)",
 }
 
 # Values never written to a run's settings.json or a log.

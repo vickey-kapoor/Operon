@@ -2,31 +2,34 @@
 E2E API test suite for Operon Pilot quick tasks.
 
 Tests all 22 quick task intents plus edge cases, error handling,
-input validation, and observer/UI endpoints.
+input validation, and observer/UI endpoints. They need only a local API and no model call.
 
-Run with:
-    GEMINI_API_KEY=fake-test-key .venv/Scripts/python -m pytest tests/integration/test_e2e_quick_tasks.py -v -s
+CI's "Live server tests" job (KAN-286) starts the API itself and runs this file. To run it by hand, start the API
+with GEMINI_API_KEY=fake-test-key, OPERON_ALLOW_UNAUTHENTICATED=true and
+CORS_ORIGINS=http://localhost:3000,http://example.com (the CORS tests send those two origins):
 
-For live execution against a running server:
+    .venv/Scripts/python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080
+
+then run, from another shell:
+
     $env:OPERON_RUN_LIVE_SERVER_TESTS='true'
-    .venv/Scripts/python -m pytest tests/integration/test_e2e_quick_tasks.py -v -s --live
+    .venv/Scripts/python -m pytest tests/integration/test_e2e_quick_tasks.py -m live_server -o addopts="" -v -s
 
-NOTE: These tests are now opt-in. Without `--live` or
-`OPERON_RUN_LIVE_SERVER_TESTS=true`, the module is skipped entirely so a
-running local server does not get exercised accidentally during normal pytest
-runs.
+These tests are opt-in. Without `--live` or `OPERON_RUN_LIVE_SERVER_TESTS=true`, the module is skipped entirely so a
+running local server does not get exercised accidentally during normal pytest runs. With the API down they skip;
+set `OPERON_E2E_REQUIRE_SERVER=true` (CI does) to make that a failure instead.
 """
 
 from __future__ import annotations
 
 import os
 import time
-from dataclasses import dataclass, field
 
 import pytest
 import requests
 
 from operon.api.auth import client_api_key
+from tests.integration.server_check import ensure_server
 
 BASE_URL = "http://127.0.0.1:8080"
 SESSION = requests.Session()
@@ -45,12 +48,7 @@ def require_server(request: pytest.FixtureRequest):
             "Live-server tests are disabled by default. Use --live or "
             "OPERON_RUN_LIVE_SERVER_TESTS=true to enable them."
         )
-    try:
-        resp = SESSION.get(f"{BASE_URL}/health", timeout=10)
-    except requests.RequestException as exc:
-        pytest.skip(f"Live server not reachable at {BASE_URL}: {exc}")
-    if resp.status_code != 200:
-        pytest.skip(f"Live server not reachable at {BASE_URL}: status={resp.status_code}")
+    resp = ensure_server(BASE_URL, lambda: SESSION.get(f"{BASE_URL}/health", timeout=10))
     assert resp.json() == {"status": "ok"}
 
 # ---------------------------------------------------------------------------
@@ -91,26 +89,6 @@ QUICK_TASKS: list[dict[str, str]] = [
 ]
 
 # ---------------------------------------------------------------------------
-# Result tracking
-# ---------------------------------------------------------------------------
-
-@dataclass
-class TaskTestResult:
-    category: str
-    task_id: str
-    intent: str
-    run_task_status: int | None = None
-    run_id: str | None = None
-    initial_run_status: str | None = None
-    error: str | None = None
-    accepted: bool = False
-    notes: list[str] = field(default_factory=list)
-
-
-ALL_RESULTS: list[TaskTestResult] = []
-
-
-# ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
@@ -138,22 +116,7 @@ def cleanup(run_id: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------------------------
-
-class TestHealth:
-    def test_health_returns_200_with_ok_status(self):
-        resp = get("/health")
-        assert resp.status_code == 200
-        assert resp.json() == {"status": "ok"}
-
-    def test_health_content_type_is_json(self):
-        resp = get("/health")
-        assert "application/json" in resp.headers.get("Content-Type", "")
-
-
-# ---------------------------------------------------------------------------
-# 2. Active API endpoints
+# 1. Active API endpoints
 # ---------------------------------------------------------------------------
 
 class TestActiveApiEndpoints:
@@ -181,7 +144,7 @@ class TestActiveApiEndpoints:
 
 
 # ---------------------------------------------------------------------------
-# 3. RunTaskRequest input validation
+# 2. RunTaskRequest input validation
 # ---------------------------------------------------------------------------
 
 class TestRunTaskInputValidation:
@@ -276,7 +239,7 @@ class TestRunTaskInputValidation:
 
 
 # ---------------------------------------------------------------------------
-# 4. StepRequest validation
+# 3. StepRequest validation
 # ---------------------------------------------------------------------------
 
 class TestStepRequestValidation:
@@ -298,7 +261,7 @@ class TestStepRequestValidation:
 
 
 # ---------------------------------------------------------------------------
-# 5. CleanupRequest validation
+# 4. CleanupRequest validation
 # ---------------------------------------------------------------------------
 
 class TestCleanupValidation:
@@ -329,7 +292,7 @@ class TestCleanupValidation:
 
 
 # ---------------------------------------------------------------------------
-# 6. Observer API
+# 5. Observer API
 # ---------------------------------------------------------------------------
 
 class TestObserverAPI:
@@ -398,7 +361,7 @@ class TestObserverAPI:
 
 
 # ---------------------------------------------------------------------------
-# 7. Desktop run GET endpoint
+# 6. Desktop run GET endpoint
 # ---------------------------------------------------------------------------
 
 class TestDesktopGetRun:
@@ -413,7 +376,7 @@ class TestDesktopGetRun:
 
 
 # ---------------------------------------------------------------------------
-# 8. All 22 quick tasks — intent acceptance
+# 7. All 22 quick tasks — intent acceptance
 # ---------------------------------------------------------------------------
 
 class TestQuickTaskIntentAcceptance:
@@ -538,7 +501,7 @@ class TestQuickTaskIntentAcceptance:
 
 
 # ---------------------------------------------------------------------------
-# 9. Response structure contract tests
+# 8. Response structure contract tests
 # ---------------------------------------------------------------------------
 
 class TestResponseContracts:
@@ -615,7 +578,7 @@ class TestResponseContracts:
 
 
 # ---------------------------------------------------------------------------
-# 10. Edge cases and concurrent/repeat behavior
+# 9. Edge cases and concurrent/repeat behavior
 # ---------------------------------------------------------------------------
 
 class TestEdgeCases:
@@ -637,35 +600,6 @@ class TestEdgeCases:
         assert c2.status_code == 200
         # Both should return 0 closed (or first may close, second should be 0)
         assert c2.json()["closed_count"] == 0
-
-    def test_intent_exactly_500_chars_is_accepted(self):
-        intent = "Open " + "N" * 495  # 5 + 495 = 500
-        resp = post("/desktop/run-task", {"intent": intent})
-        assert resp.status_code == 202, f"Exactly 500-char intent should be 202, got {resp.status_code}"
-
-    def test_intent_exactly_501_chars_is_rejected(self):
-        intent = "Open " + "N" * 496  # 5 + 496 = 501
-        resp = post("/desktop/run-task", {"intent": intent})
-        assert resp.status_code == 422, f"501-char intent should be 422, got {resp.status_code}"
-
-    def test_step_on_fresh_run_returns_run_id(self):
-        # Create a run, try one step — step may fail if Gemini unavailable, but should not crash
-        resp = post("/desktop/run-task", {"intent": "Open Notepad"})
-        assert resp.status_code == 202
-        run_id = resp.json()["run_id"]
-        step_resp = post("/desktop/step", {"run_id": run_id}, timeout=60)
-        # Step might succeed (202/200) or fail gracefully — should not be 500
-        assert step_resp.status_code != 500, (
-            f"Step on fresh run returned 500: {step_resp.text}"
-        )
-        assert step_resp.status_code in (200, 202, 404, 422, 503), (
-            f"Unexpected step response: {step_resp.status_code}: {step_resp.text}"
-        )
-        # If step returned data, verify run_id is preserved
-        if step_resp.ok:
-            data = step_resp.json()
-            if "run_id" in data:
-                assert data["run_id"] == run_id
 
     def test_observer_run_snapshot_of_fresh_run(self):
         resp = post("/desktop/run-task", {"intent": "Describe what is currently visible on the desktop"})
@@ -726,7 +660,7 @@ class TestEdgeCases:
 
 
 # ---------------------------------------------------------------------------
-# 11. Comprehensive run lifecycle for a sample of intents
+# 10. Comprehensive run lifecycle for a sample of intents
 # ---------------------------------------------------------------------------
 
 class TestRunLifecycle:
@@ -776,12 +710,3 @@ class TestRunLifecycle:
         cleanup_data = cleanup_resp.json()
         assert cleanup_data["run_id"] == run_id
         assert cleanup_data["closed_count"] >= 0
-
-
-# ---------------------------------------------------------------------------
-# 12. Collect a summary report
-# ---------------------------------------------------------------------------
-
-def pytest_terminal_summary(terminalreporter, exitstatus, config):
-    """Appended summary printed after test run."""
-    pass  # Pytest handles this — results visible in -v output

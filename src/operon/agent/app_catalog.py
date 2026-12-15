@@ -51,7 +51,7 @@ APP_LAUNCH_TARGETS: dict[str, str] = {
 }
 
 
-# Linux desktop (KAN-108: the Azure Linux VM, an XFCE session on Debian). Same
+# Linux desktop (an XFCE session on Debian, as in the Linux container). Same
 # spoken aliases where the Linux machine has a matching app; Office and the
 # Windows-only shells have none, so they are left out (and the model is never
 # offered them). Each value is a fixed argv string, split on spaces, never a shell line.

@@ -104,7 +104,6 @@ RISKY_PATTERNS: tuple[str, ...] = (
     "src/operon/browser/manager.py",
     "src/operon/clients/**",
     "src/operon/cli.py",
-    "src/operon/cloud.py",
 )
 
 # Outside src/ the rule is the other way round (fail closed): a path is low-risk only when it is one of
@@ -259,6 +258,8 @@ REQUIRED_CHECKS: tuple[str, ...] = (
     "Type check",
     "Browser end to end (Chromium)",
     "Desktop (Linux container)",
+    "Desktop (Windows runner)",  # KAN-285
+    "Live server tests",  # KAN-286: the API tests that need only a local server
     "Tests fail without the fix",
     "Terraform (infra/gcp)",
     "Workflow lint",  # KAN-319: actionlint and the WORKFLOWS_FREE drift tests

@@ -1686,7 +1686,6 @@ def test_safety_gate_modules_are_listed_explicitly() -> None:
         "src/operon/api/dependencies.py",
         "src/operon/store/checkpoints.py",
         "src/operon/cli.py",
-        "src/operon/cloud.py",
         "src/operon/clients/gemini.py",
         "src/operon/browser/manager.py",
     ):

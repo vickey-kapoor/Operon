@@ -45,7 +45,7 @@ def set_executor(executor: Any) -> None:
 
 def set_desktop_executor(executor: Any) -> None:
     """The desktop loop's executor. Only one with a ``live_frame_png`` hook (the Linux
-    cloud computer, KAN-108) streams; a Windows desktop shows step screenshots instead."""
+    desktop executor) streams; a Windows desktop shows step screenshots instead."""
     _stream().desktop_executor = executor
 
 

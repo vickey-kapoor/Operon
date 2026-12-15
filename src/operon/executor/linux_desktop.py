@@ -1,4 +1,4 @@
-"""Linux desktop executor (KAN-108): the cloud computer on an Azure Linux VM.
+"""Linux desktop executor: an X11 desktop, as in the Linux container.
 
 Same pyautogui/mss executor as Windows (both work on an X11 display); this
 subclass replaces only what is Windows-specific:

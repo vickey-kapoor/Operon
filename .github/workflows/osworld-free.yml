@@ -48,6 +48,15 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      # The desktop container forwards the guest's ports with iptables NAT. GitHub's runner does not load
+      # those modules, so the container falls back to usermode networking and the screenshot port is never
+      # reachable (run 49655959398: "The 'ip_tables' kernel module is not loaded").
+      - name: Load the NAT modules the desktop container needs
+        run: |
+          sudo modprobe ip_tables
+          sudo modprobe iptable_nat
+          lsmod | grep -E '^(ip_tables|iptable_nat)' || { echo "::error::NAT modules did not load"; exit 1; }
+
       - name: Report the machine
         run: |
           nproc

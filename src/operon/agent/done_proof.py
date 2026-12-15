@@ -1,7 +1,8 @@
-"""Free check of a saved run's "done": admitted gaps and actions the log does not show (KAN-331).
+"""Free check of a "done": admitted gaps, actions the log does not show (KAN-331) and cited steps (KAN-333).
 
-No model call. Story 2 (KAN-332) can call :func:`check_done` from the loop later, behind a
-setting that starts off. This module only reads run folders.
+No model call. The command line reads saved run folders. With ``OPERON_DONE_PROOF`` on, the loop
+(``AgentLoop._check_done_proof``, KAN-332) calls :func:`check_proof` on the live run's log, and the
+model is asked (:func:`proof_instruction`, KAN-333) to name the step that shows each part of the task.
 """
 
 from __future__ import annotations
@@ -15,7 +16,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from operon.agent.structure import READ_CONTROLS
 from operon.core.key_names import chord_names
+from operon.core.settings import get_settings
 
 # Same literal as ``GAVE_UP_PREFIX`` in the model adapter. A gave-up stop is not a done.
 GAVE_UP_PREFIX = "Model gave up: "
@@ -151,7 +154,7 @@ class LoggedAction:
 
 @dataclass(frozen=True)
 class DoneFinding:
-    kind: Literal["admitted_gap", "unlogged_action"]
+    kind: Literal["admitted_gap", "unlogged_action", "no_step_cited", "step_not_in_run", "step_failed"]
     detail: str
 
 
@@ -189,9 +192,275 @@ def unproven_note(findings: Sequence[DoneFinding]) -> str:
         f"admitted a gap ({finding.detail})"
         if finding.kind == "admitted_gap"
         else f"claimed an action the log does not show ({finding.detail})"
+        if finding.kind == "unlogged_action"
+        else finding.detail
         for finding in findings
     ]
     return "Unproven done: " + "; ".join(parts)
+
+
+# KAN-333: with OPERON_DONE_PROOF on, the model is asked to say which step shows each part.
+_PROOF_INSTRUCTION = (
+    "When you finish, list each part of the task with the step number that shows it, for example "
+    '"opened the page (step 2); typed the name (step 4); saved the file (step 6)". '
+    "Cite only steps that worked, and say plainly about any part you could not do."
+)
+# Every backend counts its own turns: a Gemini prompt shows step_count only on some turns (the tool-response
+# turns do not re-send it, Codex on #496), so a number derived from it could point at the wrong step. Each
+# note also lists the steps that can be cited, so a miscount corrects itself.
+_NUMBERING = " Steps are numbered from 1: count each turn you take, in order."
+# A step list: "step 3", "steps 2, 4 and 6", "steps 9-11". Two rules keep prose out of it (KAN-332):
+# - Commas: after the plural "steps" a comma always separates ("steps 101,102,103", "steps 5,100"). After
+#   the singular "step" a strict thousands number is one number ("step 1,000" is 1000, never 1 and 0).
+# - Words: a later number joins the list (by ",", "&", "and", "-", "to", "through") only when it is not
+#   followed by a noun-like word, so "In step 3, 5 files were saved" is [3] and "step 2 and 3 buttons" is [2].
+#   A short list of verbs and joiners may follow ("steps 4 and 5 worked").
+_AFTER_OK = (
+    r"and|or|steps?|to|through|worked|succeeded|passed|ran|show|shows|showed|confirm|confirms|confirmed|"
+    r"were|was|are|is|did|done|completed|complete|finished"
+)
+_JOIN = r"(?:,|&|\band\b|-|\u2013|\bto\b|\bthrough\b)"
+_LATER = rf"\s*{_JOIN}\s*#?\d+(?!\d)(?!\s*(?!(?:{_AFTER_OK})\b)[A-Za-z])"
+_STEP_NUMBERS = re.compile(
+    rf"\b(?P<kw>steps?)\s*:?\s*#?\s*(?P<first>\d+(?:,\d{{3}}(?!\d))*)(?P<rest>(?:{_LATER})*)",
+    re.IGNORECASE,
+)
+_LIST_ITEM = re.compile(r"(\d+)|(-|\u2013|\bto\b|\bthrough\b)", re.IGNORECASE)
+_MAX_RANGE = 50
+_MAX_DIGITS = 6
+
+
+def proof_instruction() -> str:
+    """The extra line for the model's instructions: empty (nothing changes) unless ``OPERON_DONE_PROOF`` is on.
+
+    The same text for every backend: the model counts its own turns from 1 (see ``_NUMBERING``).
+    """
+    if not get_settings().done_proof:
+        return ""
+    return "\n\n" + _PROOF_INSTRUCTION + _NUMBERING
+
+
+def cited_steps(message: str) -> list[int]:
+    """Step numbers named in a done message ("step 3", "steps 2, 4 and 6", "steps 2-4", "steps 1 through 3").
+
+    In order, no repeats. Step 0 is never a step, a number over six digits is ignored (never raises),
+    "step 1,000" is one number but "steps 101,102,103" is a list, and a range written backwards ("4-2") is read forwards. A range longer than
+    50 steps keeps only its two ends, so one phrase cannot vouch for a long run of steps.
+    """
+    found: list[int] = []
+
+    def add(number: int) -> None:
+        if number > 0 and number not in found:
+            found.append(number)
+
+    for match in _STEP_NUMBERS.finditer(message):
+        pending: int | None = None  # a number not yet added: a range word may follow it
+        joined = False
+        first = match.group("first")
+        if match.group("kw").lower() == "steps" or not re.fullmatch(r"\d{1,3}(?:,\d{3})+", first):
+            first = first.replace(",", " , ")  # a comma list: each group is a step
+        else:
+            first = first.replace(",", "")  # "step 1,000" is one number
+        for token in _LIST_ITEM.finditer(first + match.group("rest")):
+            if token.group(2):
+                joined = pending is not None
+                continue
+            digits = token.group(1)
+            number = int(digits) if len(digits) <= _MAX_DIGITS else None
+            if joined and pending is not None and number is not None:
+                low, high = sorted((pending, number))
+                if high - low <= _MAX_RANGE:
+                    for between in range(low, high + 1):
+                        add(between)
+                else:
+                    add(pending)
+                    add(number)
+                pending = None
+            else:
+                if pending is not None:
+                    add(pending)
+                pending = number
+            joined = False
+        if pending is not None:
+            add(pending)
+    return found
+
+
+def steps_hint(steps: dict[int, bool], current_step: int) -> str:
+    """Names this done's step number and the steps that can be cited, so a miscount can be put right."""
+    good = sorted(number for number, ok in steps.items() if ok and number < current_step)
+    listed = ", ".join(str(n) for n in good) if good else "none yet"
+    return f"This done is step {current_step}. Steps that worked and can be cited: {listed}."
+
+
+def check_steps(message: str, steps: dict[int, bool], current_step: int) -> tuple[DoneFinding, ...]:
+    """Each cited step must be an earlier step of this run that succeeded; at least one must be cited.
+
+    ``steps`` maps a logged step number to whether it can be cited (it ran, succeeded and showed
+    something: see :func:`read_rows`). The done's own step
+    (``current_step``) is not evidence of anything.
+    """
+    cited = cited_steps(message)
+    if not cited:
+        return (
+            DoneFinding(
+                "no_step_cited",
+                "the done message does not say which step shows each part of the task; list each part with its step number",
+            ),
+        )
+    findings: list[DoneFinding] = []
+    for number in cited:
+        if number >= current_step or number not in steps:
+            findings.append(DoneFinding("step_not_in_run", f"step {number} is not an earlier step of this run"))
+        elif not steps[number]:
+            findings.append(DoneFinding("step_failed", f"step {number} did not succeed, so it does not show anything"))
+    return tuple(findings)
+
+
+def check_proof(message: str, actions: Sequence[LoggedAction], steps: dict[int, bool], current_step: int) -> tuple[DoneFinding, ...]:
+    """:func:`check_done` plus :func:`check_steps`; empty when the done is proven."""
+    return (*check_done(message, actions), *check_steps(message, steps, current_step))
+
+
+# Steps that only look or wait. A read of a file or a page (read_file, http_get) stays citable:
+# a read can prove a check was made. ``read_controls`` is listed separately below.
+_SHOWS_NOTHING = frozenset({"stop", "wait", "wait_for_user", "hover", "screenshot_region"})
+
+
+def _held_for_user(executed: dict[str, Any]) -> bool:
+    """The hand-over row ("Paused for user: ..."): the held action did not run, so it is no proof."""
+    detail = executed.get("detail")
+    return isinstance(detail, str) and detail.startswith("Paused for user:")
+
+
+def _leaf_shows(action: Any) -> bool:
+    """Whether one action (a batch: any child) can be proof. Nested batches count in full."""
+    if not isinstance(action, dict):
+        return False
+    action_type = action.get("action_type")
+    if action_type == "batch":
+        children = action.get("actions")
+        return isinstance(children, list) and any(_leaf_shows(child) for child in children)
+    if action_type in _SHOWS_NOTHING:
+        return False
+    return not (action_type == "tool" and action.get("tool") == READ_CONTROLS)
+
+
+def _level_shows(batch: Any, indexes: list[int], *, stopped: bool) -> bool:
+    """Whether the children of a nested batch that ran include one that can be proof.
+
+    ``indexes`` are the ``inner batch stopped/failed at N`` marks, inside out (the last one indexes
+    this batch). A stop keeps the child it names; a failure drops it, except for its deeper marks.
+    """
+    children = batch.get("actions") if isinstance(batch, dict) else None
+    if not isinstance(children, list):
+        return False
+    if not indexes or isinstance(indexes[-1], bool) or indexes[-1] < 0:
+        return any(_leaf_shows(child) for child in children)
+    index = indexes[-1]
+    deeper = indexes[:-1]
+    for position, child in enumerate(children[: index + 1]):
+        if position < index:
+            if _leaf_shows(child):
+                return True
+        elif isinstance(child, dict) and child.get("action_type") == "batch" and deeper:
+            if _level_shows(child, deeper, stopped=stopped):
+                return True
+        elif stopped and _leaf_shows(child):
+            return True
+    return False
+
+
+def _batch_shows(executed: dict[str, Any], action: dict[str, Any]) -> bool:
+    """A batch can be proof only if a child that actually ran can be (not only waits and looks)."""
+    children = _ran_children(executed, action) or []
+    stopping = _indexed_child(executed, action)
+    nested_stop = isinstance(stopping, dict) and stopping.get("action_type") == "batch"
+    # A nested batch the outer one stopped on is judged below, by how far it got.
+    if any(_leaf_shows(child) for child in children if not (nested_stop and child is stopping)):
+        return True
+    if isinstance(stopping, dict) and stopping.get("action_type") == "batch":
+        detail = executed.get("detail")
+        if executed.get("success") is True:
+            return _level_shows(stopping, _stop_indexes(detail), stopped=True)
+        marks = _fail_indexes(detail)
+        return bool(marks) and _level_shows(stopping, marks, stopped=False)
+    return False
+
+
+def _shows_something(row: dict[str, Any]) -> bool:
+    """False for a step that cannot be proof even though its row says the action succeeded.
+
+    A stop (a done the check or the model check sent back, or a give-up), a wait or hand-over, a
+    look (hover, screenshot_region), a read-only structure call (``read_controls``), a fresh-look
+    skip, a batch none of whose children that ran can be proof, and any step whose verification
+    was not a success (a done the independent check rejected) show nothing.
+    """
+    verification = row.get("verification_result")
+    if isinstance(verification, dict) and verification.get("status") != "success":
+        return False
+    executed = row.get("executed_action")
+    if not isinstance(executed, dict) or executed.get("failure_category") == "stale_target_before_action":
+        return False
+    action = executed.get("action")
+    if not isinstance(action, dict) or _stop_outcome(row)[0] or _held_for_user(executed):
+        return False
+    if action.get("action_type") == "batch":
+        return _batch_shows(executed, action)
+    return _leaf_shows(action)
+
+
+def read_rows(rows: Sequence[Any]) -> tuple[list[LoggedAction], dict[int, bool]]:
+    """The actions the step rows show, and which steps may be cited as proof (they ran and succeeded).
+
+    A step that shows nothing never counts as proof, though its row may say success: see
+    :func:`_shows_something` (a stop, a wait, a read-only structure call, a fresh-look skip, a step whose
+    verification was not a success).
+    """
+    actions: list[LoggedAction] = []
+    steps: dict[int, bool] = {}
+    for row in rows:
+        if not isinstance(row, dict) or row.get("record_type") == "run_end":
+            continue
+        actions.extend(_actions_in_row(row))
+        index = row.get("step_index")
+        executed = row.get("executed_action")
+        if isinstance(index, int) and isinstance(executed, dict):
+            steps[index] = executed.get("success") is True and _shows_something(row)
+    return actions, steps
+
+
+def load_rows(run_log: Path) -> list[Any]:
+    """The rows of a ``run.jsonl`` file. Empty when no file yet; a bad line is skipped."""
+    try:
+        text = Path(run_log).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    rows: list[Any] = []
+    for line in text.splitlines():
+        try:
+            rows.append(json.loads(line)) if line.strip() else None
+        except json.JSONDecodeError:
+            continue
+    return rows
+
+
+def merge_rows(memory: Sequence[Any], persisted: Sequence[Any]) -> list[Any]:
+    """Rows of a run from memory plus the file, one per step index, oldest step first.
+
+    A resumed run's memory holds only the steps after the restart; the file holds all. For a step
+    in both, the in-memory row wins (the file's writer may lag).
+    """
+    by_index: dict[int, Any] = {}
+    for row in (*persisted, *memory):
+        if isinstance(row, dict) and isinstance(row.get("step_index"), int) and row.get("record_type") != "run_end":
+            by_index[row["step_index"]] = row
+    return [by_index[index] for index in sorted(by_index)]
+
+
+def read_log(run_log: Path) -> tuple[list[LoggedAction], dict[int, bool]]:
+    """:func:`read_rows` over a ``run.jsonl`` file. Empty when no file yet."""
+    return read_rows(load_rows(run_log))
 
 
 def read_run(run_dir: Path) -> DoneProof | None:
@@ -1171,7 +1440,7 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
     if not isinstance(executed, dict):
         return
     # A fresh look can skip a whole batch before any child runs, with no failed index.
-    if executed.get("failure_category") == "stale_target_before_action":
+    if executed.get("failure_category") == "stale_target_before_action" or _held_for_user(executed):
         return
     action = executed.get("action")
     outputs = executed.get("tool_outputs")

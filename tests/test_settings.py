@@ -202,6 +202,7 @@ _EXPERIMENTAL_OFF = [
     ("click_text", False),
     ("expect_check", False),
     ("done_check", False),
+    ("done_proof", False),
     ("model_profile", ""),
     ("parallel_runs", 1),
 ]

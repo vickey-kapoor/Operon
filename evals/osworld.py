@@ -211,7 +211,7 @@ def run_failure(run_id: str | None, runs_root: str | Path | None = None) -> tupl
 
 
 def run_done_checks(run_id: str | None, runs_root: str | Path | None = None) -> dict[str, int]:
-    """``done_checks`` saved in the run's state.json (KAN-208): checked, accepted, rejected, error. Import-free."""
+    """``done_checks`` saved in the run's state.json (KAN-208): checked, accepted, rejected, error (and proof_notes with OPERON_DONE_PROOF). Import-free."""
     if not run_id or runs_root is None:
         return {}
     try:

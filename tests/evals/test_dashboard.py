@@ -735,5 +735,8 @@ def test_the_trend_tooltip_hides_a_missing_steps_count() -> None:
         'console.log(JSON.stringify([trendDetail({summary:{success:1,tasks:3}}),'
         'trendDetail({summary:{success:1,tasks:3,mean_steps:4.5}})]));'
     )
-    out = subprocess.run([node, "-e", script], capture_output=True, text=True, encoding="utf-8", check=True, timeout=30).stdout
+    # No timeout, like the other app.js tests (tests/evals/test_dashboard_month_spend.py): this is often the first Node
+    # start on a Windows runner, which once took over 30 s (CI run 49600003108). UTF-8 because Windows decodes as cp1252.
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, encoding="utf-8", check=True,
+                         stdin=subprocess.DEVNULL).stdout
     assert json.loads(out) == ["1/3", "1/3 · 4.5 steps"]

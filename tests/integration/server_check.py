@@ -16,7 +16,8 @@ def ensure_server(base_url: str, fetch: Callable[[], requests.Response]) -> requ
 
     CI's "Live server tests" job sets the switch, so a job that started no API cannot go green by skipping.
     """
-    unavailable = pytest.fail if os.environ.get(REQUIRE_SERVER_ENV) else pytest.skip
+    required = os.environ.get(REQUIRE_SERVER_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+    unavailable = pytest.fail if required else pytest.skip
     try:
         resp = fetch()
     except requests.RequestException as exc:

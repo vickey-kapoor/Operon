@@ -8,7 +8,7 @@ CI's "Live server tests" job (KAN-286) starts the API itself and runs this file.
 with GEMINI_API_KEY=fake-test-key, OPERON_ALLOW_UNAUTHENTICATED=true and
 CORS_ORIGINS=http://localhost:3000,http://example.com (the CORS tests send those two origins):
 
-    python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080
+    .venv/Scripts/python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080
 
 then run, from another shell:
 
@@ -710,12 +710,3 @@ class TestRunLifecycle:
         cleanup_data = cleanup_resp.json()
         assert cleanup_data["run_id"] == run_id
         assert cleanup_data["closed_count"] >= 0
-
-
-# ---------------------------------------------------------------------------
-# 11. Collect a summary report
-# ---------------------------------------------------------------------------
-
-def pytest_terminal_summary(terminalreporter, exitstatus, config):
-    """Appended summary printed after test run."""
-    pass  # Pytest handles this — results visible in -v output

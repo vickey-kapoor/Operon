@@ -37,7 +37,7 @@ The live desktop and hybrid benchmarks send `"clear_desktop": true`. A request w
 
 | Name | Status | What it is |
 |---|---|---|
-| `live` | built | This machine's own screen, mouse and keyboard (today's behavior and the default). `OPERON_DESKTOP_PLATFORM=linux` still switches it to an X11 Linux desktop such as the Azure Linux computer. |
+| `live` | built | This machine's own screen, mouse and keyboard (today's behavior and the default). `OPERON_DESKTOP_PLATFORM=linux` still switches it to an X11 Linux desktop, as in the Linux container. |
 | `windows-sandbox` | built, being tried on a real PC | A clean, throwaway Windows on a Windows 10/11 Pro PC, wiped on close (below) |
 | `linux-container` | built, being tried on a real PC | A Linux (XFCE) desktop in a Docker container on this machine (below) |
 | `osworld` | built (KAN-169) | An OSWorld task VM reached at `OPERON_OSWORLD_URL`; used by `python -m evals.osworld` and the "Run OSWorld test tasks (own VM)" workflow, see `docs/osworld-runner.md` (25 fixed OSWorld-Verified tasks, scored by OSWorld). Vision-only: screenshots in, pyautogui input out |

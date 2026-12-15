@@ -30,6 +30,13 @@ def test_a_down_server_skips_without_the_switch(dead_url, monkeypatch):
         ensure_server(dead_url, lambda: requests.get(f"{dead_url}/health", timeout=2))
 
 
+@pytest.mark.parametrize("value", ["false", "0", "off", ""])
+def test_a_false_switch_still_skips(dead_url, monkeypatch, value):
+    monkeypatch.setenv(REQUIRE_SERVER_ENV, value)
+    with pytest.raises(pytest.skip.Exception):
+        ensure_server(dead_url, lambda: requests.get(f"{dead_url}/health", timeout=2))
+
+
 def test_a_bad_status_fails_when_the_switch_is_set(monkeypatch):
     monkeypatch.setenv(REQUIRE_SERVER_ENV, "true")
     bad = requests.Response()

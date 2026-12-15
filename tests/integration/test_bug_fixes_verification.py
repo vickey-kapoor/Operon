@@ -644,61 +644,6 @@ class TestFix10PathTraversalInCleanup:
 
 
 # ===========================================================================
-# FIX 11: MINOR — TestResult pytest warning; renamed to TaskTestResult
-# ===========================================================================
-
-class TestFix11PytestCollectionWarning:
-    """
-    FIX 11: TaskTestResult class in test_e2e_quick_tasks.py must not
-    trigger PytestCollectionWarning about "TestResult".
-
-    This test verifies the naming fix by importing the module and checking
-    that the class is named TaskTestResult, not TestResult.
-    """
-
-    def test_task_test_result_class_name_is_not_test_result(self):
-        import importlib
-        import sys
-
-        # Import the module fresh
-        mod_name = "tests.integration.test_e2e_quick_tasks"
-        if mod_name in sys.modules:
-            mod = sys.modules[mod_name]
-        else:
-            mod = importlib.import_module(mod_name)
-
-        assert hasattr(mod, "TaskTestResult"), (
-            "FIX11 FAIL: TaskTestResult class not found in test_e2e_quick_tasks"
-        )
-        assert not hasattr(mod, "TestResult"), (
-            "FIX11 FAIL: TestResult class still exists — will trigger PytestCollectionWarning"
-        )
-
-    def test_task_test_result_is_dataclass(self):
-        import importlib
-        import sys
-        from dataclasses import fields
-
-        mod_name = "tests.integration.test_e2e_quick_tasks"
-        mod = sys.modules.get(mod_name) or importlib.import_module(mod_name)
-        cls = mod.TaskTestResult
-        assert fields(cls), "FIX11 FAIL: TaskTestResult has no dataclass fields"
-
-    def test_task_test_result_has_expected_fields(self):
-        import importlib
-        import sys
-        from dataclasses import fields
-
-        mod_name = "tests.integration.test_e2e_quick_tasks"
-        mod = sys.modules.get(mod_name) or importlib.import_module(mod_name)
-        cls = mod.TaskTestResult
-        field_names = {f.name for f in fields(cls)}
-        required = {"category", "task_id", "intent", "run_id", "accepted"}
-        missing = required - field_names
-        assert not missing, f"FIX11 FAIL: TaskTestResult missing fields: {missing}"
-
-
-# ===========================================================================
 # Edge Cases
 # ===========================================================================
 

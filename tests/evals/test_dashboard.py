@@ -704,13 +704,20 @@ def test_an_osworld_report_records_its_model_id_and_an_old_one_keeps_the_default
     assert claude["config"]["model"] == "claude-sonnet-5-5"
 
 
-def test_an_osworld_run_records_no_commit_even_when_the_import_is_given_one() -> None:
-    """OSWorld always runs main: a hand-started run from another branch must not record that branch's commit."""
-    report = {**_osworld_report(), "config": {"git_sha": "branchsha"}}
-    run, _ = to_rows(prepare(report, {"git_sha": "abc123"}))
+def test_an_osworld_run_records_the_commit_its_report_names() -> None:
+    """KAN-306: the commit the run checked out wins over the one the import was given."""
+    run, _ = to_rows(prepare({**_osworld_report(), "git_sha": "abc"}, {"git_sha": "branchsha"}))
+    assert run["git_sha"] == "abc"
+
+
+def test_an_osworld_report_with_no_commit_records_none() -> None:
+    run, _ = to_rows(prepare(_osworld_report(), {"git_sha": "branchsha"}))
     assert run["git_sha"] is None
+
+
+def test_other_kinds_of_run_keep_the_import_commit() -> None:
     other, _ = to_rows(prepare(_report(backend="computer_use"), {"git_sha": "abc123"}))
-    assert other["git_sha"] == "abc123"  # other kinds of run keep theirs
+    assert other["git_sha"] == "abc123"
 
 
 def test_the_trend_tooltip_hides_a_missing_steps_count() -> None:

@@ -276,7 +276,7 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
     # prepare() turns budget_stop and complete=False into their own flags and Slack alerts.
     return {"suite": "osworld", "mode": "osworld", "started_at": started_at, "judge_model": None,
-            "config": config, "summary": summary, "results": results,
+            "config": config, "summary": summary, "results": results, "git_sha": report.get("git_sha"),
             **{k: report[k] for k in ("budget_stop", "complete", "tasks_planned") if k in report}}
 
 
@@ -311,9 +311,9 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
         if value is not None:
             config[field] = value
     if report["mode"] == "osworld":
-        # OSWorld always runs main (osworld-bench.yml), but a run started by hand from another branch
-        # reports that branch's commit: record none rather than a commit that was not measured (KAN-306).
-        config.pop("git_sha", None)
+        # The import's commit is the ref the workflow was started from, which is not always the code that ran
+        # (osworld-bench.yml checks out the default branch). Record the commit the run itself reported, or none (KAN-306).
+        config["git_sha"] = report.get("git_sha")
     config.setdefault("harness_profile", "full")
     season = report.get("season")
     if season:

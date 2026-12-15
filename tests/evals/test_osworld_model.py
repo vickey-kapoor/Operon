@@ -323,6 +323,41 @@ def test_a_crash_in_the_task_loop_leaves_the_report_incomplete(tmp_path, monkeyp
     assert report["complete"] is False and report["tasks_planned"] == 2 and report["suite_size"] == 2
 
 
+def test_main_without_a_model_records_the_gemini_id_and_the_commit(tmp_path, monkeypatch) -> None:
+    """KAN-306: the report names the model and the commit it ran, for the dashboard to read."""
+    class FakeEnv:
+        vm_ip, server_port = "1.2.3.4", 5000
+
+        def reset(self, task_config): ...
+
+        def evaluate(self):
+            return 1.0
+
+    class Done:
+        returncode, stdout, stderr = 0, "", ""
+
+    task = {"domain": "chrome", "id": "abcd1234", "instruction": "x"}
+    monkeypatch.setenv("OPERON_DESKTOP_MODEL", "gemini-test-model")
+    monkeypatch.setattr(osworld, "checkout_commit", lambda: "f" * 40)
+    monkeypatch.setattr(osworld, "load_subset", lambda *a: [task])
+    monkeypatch.setattr(osworld, "task_config", lambda repo, t: {})
+    monkeypatch.setattr(osworld, "wait_for_desktop", lambda url: True)
+    monkeypatch.setattr(osworld.time, "sleep", lambda s: None)
+    code = osworld.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "out")],
+                        env_factory=lambda repo: FakeEnv(), run=lambda cmd, env, **kw: Done())
+    assert code == 0
+    report = json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
+    assert report["model_id"] == "gemini-test-model"
+    assert report["git_sha"] == "f" * 40
+
+
+def test_checkout_commit_is_none_when_git_fails() -> None:
+    def boom(*a, **k):
+        raise OSError("no git")
+
+    assert osworld.checkout_commit(boom) is None
+
+
 def test_a_gemini_report_records_the_model_id_the_run_used(tmp_path, monkeypatch) -> None:
     """KAN-306: the dashboard reads the model from the report, not from its own copy of the default."""
     monkeypatch.setenv("OPERON_DESKTOP_MODEL", "gemini-test-model")

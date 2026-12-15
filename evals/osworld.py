@@ -371,6 +371,17 @@ HYBRID_FILE_ROOTS = ("/home", "/tmp", "~")
 HYBRID_MODULES = ("operon.environments.osworld_tools", "operon.environments.osworld_structure")
 
 
+def checkout_commit(run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> str | None:
+    """The commit of the code this run checked out (KAN-306), or None when git cannot say."""
+    try:
+        out = run(["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parent.parent, capture_output=True,
+                  text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    sha = (out.stdout or "").strip()
+    return sha if out.returncode == 0 and re.fullmatch(r"[0-9a-f]{40,64}", sha) else None
+
+
 def hybrid_tools_ready(python: str, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> bool:
     """True when Operon's Python has the OSWorld tool runner (KAN-273). Without it, Operon's environment check
     refuses ``OPERON_TOOLS=all`` for osworld, so every task would fail; checking first stops before any task VM
@@ -457,7 +468,7 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
 
     def save(complete: bool = False) -> dict[str, Any]:
         report = {"benchmark": "osworld-verified-subset", "harness": "thin", "auto_confirm": True,
-                  "started_at": started_at,
+                  "started_at": started_at, "git_sha": checkout_commit(),
                   "model": args.model, "model_id": args.model or gemini_model_id(), "done_check": done_check, "hybrid": hybrid,
                   "label": f"{MODEL_LABELS.get(args.model, 'Gemini')} · OSWorld" + (" · hybrid" if hybrid else "")
                   + (" · done check" if done_check else ""),

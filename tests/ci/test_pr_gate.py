@@ -2399,6 +2399,9 @@ def test_whole_words_only_and_other_lines_are_not_flagged(line: str) -> None:
         "## Who did what\n- Plan: Opus\n\n- Review: pending",
         "## Who did what\nPlan: Opus\n### Review\npending",
         "## Who did what\n- Review: PASS\n\nReview: pending",
+        # A Markdown hard line break (two trailing spaces or a backslash) continues the label line.
+        "Who did what: Plan: Opus  \nReview: pending",
+        "Who did what: Plan: Opus\\\nReview: running",
     ],
 )
 def test_kan_309_review_more_forms_and_placeholders_are_flagged(body: str) -> None:
@@ -2425,6 +2428,18 @@ def test_kan_309_review_results_and_text_outside_the_section_are_not_flagged(bod
     """A word in a result ("tests running green") is not a placeholder; a section ends at a blank line or heading,
     and an inline line does not pull in the lines after it."""
     assert not gate.has_pending_step(f"{_RC}\n{body}\n")
+
+
+def test_kan_309_review_a_body_of_repeated_labels_is_checked_in_linear_time() -> None:
+    """The verifier on #494: every bare label started a scan to the end of the body (15 s on a 65 KB body)."""
+    import time
+
+    body = "Who did what:\n" * 4681 + "- Review: PASS\n"  # about 65 KB, GitHub's body limit
+    start = time.perf_counter()
+    assert not gate.has_pending_step(body)
+    assert gate.has_pending_step(body + "Who did what:\n- Review: pending\n")
+    # Measured 0.09 s here; the quadratic scan took 15 s. A 2 s bound leaves a wide margin on a slow runner.
+    assert time.perf_counter() - start < 2.0
 
 
 def test_pending_reason_names_every_placeholder_word() -> None:

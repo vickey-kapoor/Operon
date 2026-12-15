@@ -887,6 +887,7 @@ _PENDING_RE = re.compile(
 )
 _HTML_TAG_RE = re.compile(r"<[^<>\r\n]*>")  # a closing </b> after the label is markup, not content
 _LETTER_RE = re.compile(r"[^\W_]")
+_HARD_BREAK_RE = re.compile(r"(?:[ \t]{2,}|\\)$")  # Markdown: two trailing spaces or a backslash end a line
 # A Markdown heading (after spaces and quote marks): its level is the number of # marks.
 _HEADING_RE = re.compile(r"^[^\S\r\n]*(?:>[^\S\r\n]*)*(#{1,6})(?![^\W_])")
 
@@ -902,7 +903,9 @@ def _section_lines(lines: list[str], i: int) -> list[str]:
     A heading label ("## Who did what (stages)") heads every following line up to the next heading of the same
     or a higher level; blank lines and sub-headings stay inside. Any other label line with nothing after the
     label but markup ("**Who did what:**") heads the lines from the first non-blank one up to the next blank line
-    or heading. A label line with words after the label holds the stages itself.
+    or heading. A label line with words after the label holds the stages itself, plus the lines it runs on to
+    with a Markdown hard line break. Every section also ends at the next "who did what" line, which is checked
+    on its own, so each line is scanned once and a long body stays linear.
     """
     heading = _HEADING_RE.match(lines[i])
     if heading:
@@ -910,15 +913,28 @@ def _section_lines(lines: list[str], i: int) -> list[str]:
         out: list[str] = []
         for following in lines[i + 1:]:
             sub = _HEADING_RE.match(following)
-            if sub and len(sub.group(1)) <= level:
+            if (sub and len(sub.group(1)) <= level) or _WHO_DID_WHAT_RE.match(following):
                 break
             out.append(following)
         return out
     found = _WHO_DID_WHAT_RE.match(lines[i])
-    if found is None or _LETTER_RE.search(_HTML_TAG_RE.sub("", lines[i][found.end():])):
+    if found is None:
         return []
+    if _LETTER_RE.search(_HTML_TAG_RE.sub("", lines[i][found.end():])):
+        # The stages are on the label line, and on the lines it continues with a Markdown hard line break (two
+        # trailing spaces or a backslash).
+        out = []
+        prev = lines[i]
+        for following in lines[i + 1:]:
+            if not _HARD_BREAK_RE.search(prev) or _WHO_DID_WHAT_RE.match(following):
+                break
+            out.append(following)
+            prev = following
+        return out
     out = []
     for following in lines[i + 1:]:
+        if _WHO_DID_WHAT_RE.match(following):
+            break  # the next label is checked on its own; stopping here keeps the scan linear
         if not following.strip():
             if out:
                 break

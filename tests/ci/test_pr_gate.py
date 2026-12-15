@@ -2399,6 +2399,9 @@ def test_whole_words_only_and_other_lines_are_not_flagged(line: str) -> None:
         "## Who did what\n- Plan: Opus\n\n- Review: pending",
         "## Who did what\nPlan: Opus\n### Review\npending",
         "## Who did what\n- Review: PASS\n\nReview: pending",
+        # Codex on e9a74f1: a whole status in a table cell.
+        "## Who did what\n| Stage | Result |\n|---|---|\n| Review | waiting |",
+        "## Who did what\n| Fable | not run |",
         # A Markdown hard line break (two trailing spaces or a backslash) continues the label line.
         "Who did what: Plan: Opus  \nReview: pending",
         "Who did what: Plan: Opus\\\nReview: running",

@@ -878,10 +878,10 @@ _PENDING_RE = re.compile(
     # Anywhere on the line, as a whole word: "Review: Fable 5.2 (still running)" and "running now" are flagged, and
     # so is "tests running green" (write the result without the word).
     rf"(?<![^\W_])(?:pending|running|tbd|wip|queued|in{_SEP}progress)(?![^\W_])"
-    # Only as a stage's whole status: after a colon or an opening bracket (or at the line start), before a closing
-    # bracket, a separator, a full stop, an exclamation mark or the line end. "Fable: not run (risky PR)" and
-    # "fixed the todo list" are results, not placeholders.
-    rf"|(?:^|[(\[:]){_MARKUP}(?:todo|waiting|not{_SEP}(?:started|yet|run|done)|\?+|\.\.\.|…){_MARKUP}"
+    # Only as a stage's whole status: after a colon, an opening bracket or a table bar (or at the line start),
+    # before a closing bracket, a separator, a full stop, an exclamation mark or the line end. "Fable: not run
+    # (risky PR)" and "fixed the todo list" are results, not placeholders.
+    rf"|(?:^|[(\[:|]){_MARKUP}(?:todo|waiting|not{_SEP}(?:started|yet|run|done)|\?+|\.\.\.|…){_MARKUP}"
     r"(?=$|[)\],;|·.!])",
     re.IGNORECASE,
 )

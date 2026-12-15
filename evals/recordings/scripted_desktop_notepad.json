@@ -1,5 +1,7 @@
 {
-  "format": 1,
+  "format": 2,
+  "answer_format": "gemini",
+  "model_profile": null,
   "task": "scripted_desktop_notepad",
   "mode": "desktop",
   "intent": "Open Notepad, type 'hello from Operon' and save the file with Ctrl+S",
@@ -30,14 +32,18 @@
     "OPERON_DESKTOP_MODEL": "gemini-3.5-flash",
     "OPERON_DESKTOP_PLATFORM": "windows",
     "OPERON_DESKTOP_THINKING": "low",
+    "OPERON_DONE_CHECK": "false",
+    "OPERON_DONE_CHECK_MODEL": "gemini-3.5-flash",
+    "OPERON_DONE_PROOF": "false",
     "OPERON_DPI_AWARE": "false",
     "OPERON_EXPECT_CHECK": "false",
     "OPERON_FOCUS_GUARD": "false",
+    "OPERON_FRESH_LOOK": "false",
     "OPERON_GEMINI_SAFETY": "default",
     "OPERON_KEYRING": "auto",
     "OPERON_MODEL_PROFILE": "",
     "OPERON_MODEL_REGISTRY": "",
-    "OPERON_OSWORLD_POST_ACTION_WAIT_S": "0.0",
+    "OPERON_OSWORLD_POST_ACTION_WAIT_S": "2.0",
     "OPERON_PARALLEL_RUNS": "1",
     "OPERON_PERMISSION_MODE": "",
     "OPERON_PLANNER": "false",
@@ -47,6 +53,7 @@
     "OPERON_SECRETS": "false",
     "OPERON_SETTLE_DETECT": "false",
     "OPERON_SETTLE_MAX_S": "3.0",
+    "OPERON_STRUCTURE": "false",
     "OPERON_TASK_NOTE": "false",
     "OPERON_TASK_NOTE_MAX_ITEMS": "8",
     "OPERON_TRUST_ALLOW_DOMAINS": "",
@@ -274,5 +281,30 @@
       ]
     }
   ],
+  "model_view": {
+    "screen": [
+      1280,
+      800
+    ],
+    "sent": [
+      1280,
+      800
+    ],
+    "prompt": {
+      "file": "desktop_computer_use_prompt.txt",
+      "sha256": "c66412e47aba3a8be3f856dd1f1e8ae79a0c977ac1fbcbd09d8e1998b7f174f3"
+    },
+    "tools": {
+      "names": [
+        "launch_app",
+        "read_file",
+        "list_dir",
+        "write_file",
+        "http_get"
+      ],
+      "sha256": "794fa6ab03750dc0c0eba6b3802f7d250140c84352faefa1a925dfbab4833ef8"
+    },
+    "computed_at": null
+  },
   "source": "scripted"
 }

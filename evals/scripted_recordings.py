@@ -95,6 +95,8 @@ def build(name: str, root: Path) -> dict:
     recording = record_run(run.run_dir, task=name, mode=script.mode, outcome="success")
     recording["source"] = "scripted"
     recording["host"] = dict(HOST)
+    # The commit is not part of a script's recording, or --check would differ after every commit.
+    recording["model_view"]["computed_at"] = None
     return recording
 
 

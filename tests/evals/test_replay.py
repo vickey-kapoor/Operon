@@ -206,39 +206,41 @@ def test_an_unknown_mode_is_refused(tmp_path):
         asyncio.run(rp.replay({**recording, "mode": "mobile"}))
 
 
-def test_a_claude_or_gpt_run_is_refused_at_record_time(tmp_path):
+def test_a_model_run_with_an_unknown_profile_is_refused_at_record_time(tmp_path):
+    """Claude and GPT runs record now (KAN-251); one whose profile is not in models.yaml cannot replay."""
     real_run(tmp_path)
-    run_dir = _edit_settings(tmp_path, OPERON_DESKTOP_BACKEND="model", OPERON_MODEL_PROFILE="claude-sonnet-5-5")
-    with pytest.raises(rp.RecordingError, match="only Gemini.*claude-sonnet-5-5"):
+    run_dir = _edit_settings(tmp_path, OPERON_DESKTOP_BACKEND="model", OPERON_MODEL_PROFILE="no-such-model")
+    with pytest.raises(rp.RecordingError, match="no-such-model"):
         rp.record_run(run_dir, task="t", mode="desktop")
-    with pytest.raises(rp.RecordingError, match="only Gemini"):
+    with pytest.raises(rp.RecordingError, match="no-such-model"):
         rp.record_run(run_dir, task="t", mode="hybrid")
 
 
-def test_a_claude_run_is_refused_under_the_other_mode_key(tmp_path):
-    """A desktop Claude run recorded by hand with --mode browser must not slip through."""
-    real_run(tmp_path)
-    run_dir = _edit_settings(tmp_path, OPERON_BROWSER_BACKEND="computer_use", OPERON_DESKTOP_BACKEND="model",
-                             OPERON_MODEL_PROFILE="claude-sonnet-5-5")
-    with pytest.raises(rp.RecordingError, match="OPERON_DESKTOP_BACKEND=model.*claude-sonnet-5-5"):
-        rp.record_run(run_dir, task="t", mode="browser")
-    recording = rp.record_run(_edit_settings(tmp_path, OPERON_DESKTOP_BACKEND="computer_use"), task="t", mode="desktop")
-    recording["settings"] = {**recording["settings"], "OPERON_BROWSER_BACKEND": "model"}
-    with pytest.raises(rp.RecordingError, match="OPERON_BROWSER_BACKEND=model"):
-        asyncio.run(rp.replay(recording))
+def test_either_backend_key_set_to_model_picks_the_model_answer_format():
+    """A desktop Claude run recorded with --mode browser must not be read as Gemini answers."""
+    for key in ("OPERON_BROWSER_BACKEND", "OPERON_DESKTOP_BACKEND"):
+        assert rp.answer_format({key: "model", "OPERON_MODEL_PROFILE": "claude-sonnet-5-5"}) == "claude"
+    assert rp.answer_format({"OPERON_DESKTOP_BACKEND": "model", "OPERON_MODEL_PROFILE": "openai-computer-use"}) == "openai_responses"
+    assert rp.answer_format({"OPERON_DESKTOP_BACKEND": "model", "OPERON_MODEL_PROFILE": "qwen3-vl-32b"}) == "openai_chat"
+    assert rp.answer_format({"OPERON_DESKTOP_BACKEND": "computer_use"}) == "gemini"
+    with pytest.raises(rp.RecordingError, match="OPERON_MODEL_PROFILE"):
+        rp.answer_format({"OPERON_BROWSER_BACKEND": "model"})
 
 
-def test_a_claude_or_gpt_run_is_refused_at_replay_time(tmp_path, monkeypatch):
+def test_a_model_recording_without_an_answer_format_replays_by_its_settings(tmp_path, monkeypatch):
     recording = real_run(tmp_path)
     recording["settings"] = {**recording["settings"], "OPERON_DESKTOP_BACKEND": "model",
                              "OPERON_MODEL_PROFILE": "openai-computer-use"}
+    seen = {}
 
-    async def never(*_args, **_kwargs):
-        raise AssertionError("a Claude/GPT recording must not reach the loop")
+    async def fake(*_args, **kwargs):
+        seen.update(fmt=kwargs["fmt"], profile=kwargs["profile"])
+        raise rp.RecordingError("stop here")
 
-    monkeypatch.setattr(rp, "run_turns", never)
-    with pytest.raises(rp.RecordingError, match="only Gemini.*openai-computer-use"):
-        asyncio.run(rp.replay(recording))
+    monkeypatch.setattr(rp, "run_turns", fake)
+    with pytest.raises(rp.RecordingError, match="stop here"):
+        asyncio.run(rp.replay({k: v for k, v in recording.items() if k != "answer_format"}))
+    assert seen == {"fmt": "openai_responses", "profile": "openai-computer-use"}
 
 
 def test_check_reports_a_refused_recording(tmp_path, capsys):
@@ -588,3 +590,208 @@ def test_a_held_key_that_is_not_a_modifier_is_kept_as_written():
     click = {"action_type": "click", "x": 1, "y": 2}
     assert rp.compact_action({**click, "modifiers": ["X"]})["modifiers"] == ["x"]
     assert rp.compact_action({**click, "modifiers": ["x"]}) != rp.compact_action(click)
+
+
+# ── KAN-250: how far a replay matches, and what the model sees ──────────────
+
+
+def test_a_match_says_how_many_steps_it_matches(tmp_path):
+    result = asyncio.run(rp.replay(real_run(tmp_path)))
+    assert (result.matched_steps, result.total_steps) == (4, 4)
+    assert result.message.endswith("matches all 4 steps")
+
+
+def test_an_early_change_matches_up_to_the_step_before(tmp_path):
+    recording = real_run(tmp_path)
+    recording["steps"][0]["action"]["text"] = "word"
+    result = asyncio.run(rp.replay(recording))
+    assert (result.matched_steps, result.total_steps) == (0, 4)
+    assert "matches up to step 0 of 4" in result.message
+
+
+def test_a_late_change_matches_up_to_the_step_before(tmp_path):
+    recording = real_run(tmp_path)
+    recording["steps"][2]["action"]["key"] = "ctrl+p"
+    result = asyncio.run(rp.replay(recording))
+    assert (result.matched_steps, result.total_steps) == (2, 4)
+    assert "matches up to step 2 of 4" in result.message
+
+
+def test_a_run_that_ends_early_matches_the_steps_it_ran(tmp_path):
+    recording = real_run(tmp_path)
+    result = asyncio.run(rp.replay({**recording, "steps": recording["steps"][:2]}))
+    assert not result.ok and (result.matched_steps, result.total_steps) == (2, 2)
+    longer = {**recording, "steps": [*recording["steps"], {"step": 5, "action": {"action_type": "wait"}}]}
+    result = asyncio.run(rp.replay(longer))
+    assert not result.ok and (result.matched_steps, result.total_steps) == (4, 5)
+
+
+def test_a_recording_stores_its_model_view(tmp_path):
+    view = real_run(tmp_path)["model_view"]
+    assert view["screen"] == [1280, 800] and view["sent"] == [1280, 800]
+    assert view["prompt"]["file"] == "desktop_computer_use_prompt.txt" and len(view["prompt"]["sha256"]) == 64
+    assert view["tools"]["names"][0] == "launch_app"
+    assert set(view) == {"screen", "sent", "prompt", "tools", "computed_at"}
+
+
+def test_an_unchanged_model_view_says_nothing(tmp_path):
+    result = asyncio.run(rp.replay(real_run(tmp_path)))
+    assert result.model_view_changes == []
+
+
+def test_a_recording_without_a_model_view_says_not_recorded(tmp_path):
+    recording = real_run(tmp_path)
+    del recording["model_view"]
+    result = asyncio.run(rp.replay(recording))
+    assert result.ok and result.model_view_changes is None
+
+
+def test_a_changed_prompt_or_tool_list_is_a_note_not_a_failure(tmp_path):
+    recording = real_run(tmp_path)
+    recording["model_view"]["prompt"]["sha256"] = "0" * 64
+    recording["model_view"]["tools"]["names"] = ["launch_app", "gone_tool"]
+    recording["model_view"]["tools"]["sha256"] = "1" * 64
+    recording["model_view"]["sent"] = [640, 400]
+    result = asyncio.run(rp.replay(recording))
+    assert result.ok  # information, never a failure
+    text = " | ".join(result.model_view_changes or [])
+    assert "different prompt (desktop_computer_use_prompt.txt changed)" in text
+    assert "removed gone_tool" in text and "only a paid run can judge this" in text
+    assert "screen at 1280x800 instead of 640x400" in text
+
+
+def test_check_prints_a_note_line_for_a_changed_model_view(tmp_path, capsys):
+    recording = real_run(tmp_path / "loop")
+    recording["model_view"]["prompt"]["sha256"] = "0" * 64
+    path = tmp_path / "rec.json"
+    path.write_text(json.dumps(recording), encoding="utf-8")
+    assert rp.main(["check", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert "ok    " in out and "NOTE  notepad-hello: the model would now see a different prompt" in out
+
+
+def test_stamp_fills_a_missing_model_view_once(tmp_path, capsys):
+    recording = real_run(tmp_path / "loop")
+    del recording["model_view"]
+    path = tmp_path / "rec.json"
+    path.write_text(json.dumps(recording), encoding="utf-8")
+    assert rp.main(["stamp", str(path)]) == 0
+    stamped = json.loads(path.read_text(encoding="utf-8"))
+    assert stamped["source"] == "stamped" and stamped["model_view"]["sent"] == [1280, 800]
+    assert "stamped rec.json" in capsys.readouterr().out
+    before = path.read_text(encoding="utf-8")
+    assert rp.main(["stamp", str(path)]) == 0
+    assert path.read_text(encoding="utf-8") == before and "already stamped" in capsys.readouterr().out
+
+
+def test_stamp_keeps_a_scripted_source(tmp_path):
+    recording = real_run(tmp_path)
+    del recording["model_view"]
+    recording["source"] = "scripted"
+    assert rp.stamp_recording(recording) and recording["source"] == "scripted"
+
+
+def test_every_committed_recording_has_a_model_view():
+    for path in rp.recording_paths():
+        assert json.loads(path.read_text(encoding="utf-8")).get("model_view"), path.name
+
+
+# ── KAN-249: replay on a real executor ──────────────────────────────────────
+
+
+class _RealScreen(rp.ReplayExecutor):
+    """A stand-in for a real desktop: the same blank screen, but failing the step numbers it is given."""
+
+    def __init__(self, tmp_path, fail_at=()):
+        super().__init__(1280, 800, tmp_path, None, None)
+        self.fail_at, self.ran = set(fail_at), 0
+
+    async def execute(self, action):
+        from operon.models.execution import ExecutedAction
+
+        self.ran += 1
+        self.actions.append(action)
+        ok = self.ran not in self.fail_at
+        return ExecutedAction(action=action, success=ok, detail="done" if ok else "no such window",
+                              artifact_path=self._frame())
+
+
+def test_a_real_executor_replay_matches_when_the_actions_succeed(tmp_path):
+    recording = real_run(tmp_path / "loop")
+    screen = _RealScreen(tmp_path / "frames")
+    (tmp_path / "frames").mkdir()
+    result = asyncio.run(rp.replay(recording, executor=screen, compare_outcomes=True))
+    assert result.ok, result.message
+    assert screen.ran == 4  # launch, type, hotkey and the stop
+
+
+def test_a_step_that_fails_on_a_real_screen_does_not_match(tmp_path):
+    recording = real_run(tmp_path / "loop")
+    (tmp_path / "frames").mkdir()
+    screen = _RealScreen(tmp_path / "frames", fail_at=(2,))
+    result = asyncio.run(rp.replay(recording, executor=screen, compare_outcomes=True))
+    assert not result.ok
+    assert "step 2" in result.message and "succeeded in the real run but failed now" in result.message
+    assert result.matched_steps == 1
+    # Without compare_outcomes only the actions are compared.
+    (tmp_path / "frames2").mkdir()
+    assert asyncio.run(rp.replay(recording, executor=_RealScreen(tmp_path / "frames2", fail_at=(2,)))).matched_steps >= 1
+
+
+def test_a_real_executor_keeps_real_time(tmp_path):
+    import asyncio as aio
+
+    original = aio.sleep
+    with rp.loop_environment({}, real_time=True):
+        assert aio.sleep is original
+    with rp.loop_environment({}):
+        assert aio.sleep is not original
+
+
+def test_play_prints_the_json_the_nightly_replay_reads(tmp_path, monkeypatch, capsys):
+    recording = real_run(tmp_path / "loop")
+    path = tmp_path / "rec.json"
+    path.write_text(json.dumps(recording), encoding="utf-8")
+    (tmp_path / "frames").mkdir()
+    built = {}
+
+    class FakeProvider:
+        def __init__(self, *, url):
+            built["url"] = url
+
+        def build_executor(self):
+            return _RealScreen(tmp_path / "frames")
+
+    monkeypatch.setattr("operon.environments.osworld.OSWorldProvider", FakeProvider)
+    assert rp.main(["play", str(path), "--osworld-url", "http://127.0.0.1:5000", "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert built["url"] == "http://127.0.0.1:5000"
+    assert set(out) == {"ok", "matched_steps", "total_steps", "message", "status", "model_view_changes"}
+    assert out["ok"] is True and (out["matched_steps"], out["total_steps"]) == (4, 4)
+    assert out["model_view_changes"] == []
+
+
+def test_play_exits_1_with_the_matched_steps_when_a_step_fails(tmp_path, monkeypatch, capsys):
+    recording = real_run(tmp_path / "loop")
+    path = tmp_path / "rec.json"
+    path.write_text(json.dumps(recording), encoding="utf-8")
+    (tmp_path / "frames").mkdir()
+
+    class FakeProvider:
+        def __init__(self, *, url):
+            pass
+
+        def build_executor(self):
+            return _RealScreen(tmp_path / "frames", fail_at=(3,))
+
+    monkeypatch.setattr("operon.environments.osworld.OSWorldProvider", FakeProvider)
+    assert rp.main(["play", str(path), "--osworld-url", "http://x", "--json"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is False and out["matched_steps"] == 2 and out["total_steps"] == 4
+
+
+def test_play_exits_2_for_a_recording_it_cannot_read(tmp_path, capsys):
+    path = tmp_path / "bad.json"
+    path.write_text(json.dumps({"format": 9}), encoding="utf-8")
+    assert rp.main(["play", str(path), "--osworld-url", "http://x", "--json"]) == 2
+    assert json.loads(capsys.readouterr().out)["ok"] is False

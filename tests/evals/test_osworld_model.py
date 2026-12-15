@@ -437,3 +437,58 @@ def test_checkout_commit_is_none_when_git_fails() -> None:
         raise OSError("no git")
 
     assert osworld.checkout_commit(boom) is None
+
+
+# --- save_recordings (KAN-249) -------------------------------------------------------------------------------
+
+
+def _result(run_id: str | None, task_id: str = "abcd1234-ffff") -> dict:
+    return {"domain": "chrome", "id": task_id, "score": 1.0, "passed": True, "run_id": run_id}
+
+
+def test_save_recordings_calls_the_operon_python_and_writes_the_metadata(tmp_path: Path) -> None:
+    (tmp_path / "osworld-runs" / "r1").mkdir(parents=True)
+    calls: list[list[str]] = []
+
+    def run(cmd, **kw):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout='{"task": "osw_abcd1234", "steps": []}', stderr="")
+
+    made = osworld.save_recordings([_result("r1"), _result(None, "nope0000")], tmp_path, "/operon/python", run=run,
+                                   git_sha="a" * 40)
+    assert made == 1 and len(calls) == 1
+    assert calls[0][:4] == ["/operon/python", "-m", "evals.replay", "record"]
+    assert calls[0][calls[0].index("--task") + 1] == "osw_abcd1234" and calls[0][calls[0].index("--mode") + 1] == "desktop"
+    saved = json.loads((tmp_path / "recordings" / "osw_abcd1234.json").read_text(encoding="utf-8"))
+    assert saved["task"] == "osw_abcd1234"
+    assert saved["osworld"] == {"domain": "chrome", "id": "abcd1234-ffff", "score": 1.0, "passed": True,
+                                "git_sha": "a" * 40}
+
+
+def test_save_recordings_survives_a_failed_record(tmp_path: Path, capsys) -> None:
+    for name in ("r1", "r2"):
+        (tmp_path / "osworld-runs" / name).mkdir(parents=True)
+    replies = iter([subprocess.CompletedProcess([], 1, stdout="", stderr="cannot record: full harness"),
+                    subprocess.CompletedProcess([], 0, stdout='{"task": "osw_two00000"}', stderr="")])
+
+    def run(cmd, **kw):
+        return next(replies)
+
+    made = osworld.save_recordings([_result("r1", "one00000-x"), _result("r2", "two00000-x")], tmp_path, "py", run=run)
+    assert made == 1
+    assert not (tmp_path / "recordings" / "osw_one00000.json").exists()
+    assert (tmp_path / "recordings" / "osw_two00000.json").is_file()
+    assert "no recording for one00000" in capsys.readouterr().out
+
+
+def test_save_recordings_never_raises_on_bad_output_or_a_hung_record(tmp_path: Path) -> None:
+    (tmp_path / "osworld-runs" / "r1").mkdir(parents=True)
+
+    def garbage(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 0, stdout="not json", stderr="")
+
+    def hang(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, 300)
+
+    assert osworld.save_recordings([_result("r1")], tmp_path, "py", run=garbage) == 0
+    assert osworld.save_recordings([_result("r1")], tmp_path, "py", run=hang) == 0

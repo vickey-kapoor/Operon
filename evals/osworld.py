@@ -324,6 +324,41 @@ def save_task_videos(results: list[dict[str, Any]], out: Path, python: str,
     return made
 
 
+def save_recordings(results: list[dict[str, Any]], out: Path, python: str,
+                    run: Callable[..., subprocess.CompletedProcess] = subprocess.run, *,
+                    git_sha: str | None = None) -> int:
+    """One replayable recording per finished task (KAN-249): ``<out>/recordings/osw_<id prefix>.json``.
+
+    Made by ``python -m evals.replay record`` under ``python`` (the Operon venv, so this venv never imports Operon),
+    then given an ``osworld`` block (domain, id, score, passed, git sha) that ``evals.osworld_free`` reads to replay
+    the task on a free desktop. Never raises; a run that cannot be recorded (a hybrid run, a full-harness run) is
+    logged and skipped."""
+    runs_root = out / "osworld-runs"
+    repo_root = Path(__file__).resolve().parent.parent
+    made = 0
+    for r in results:
+        short = str(r.get("id", ""))[:8]
+        try:
+            run_dir = runs_root / str(r.get("run_id") or "")
+            if not r.get("run_id") or not run_dir.is_dir():
+                continue
+            cmd = [python, "-m", "evals.replay", "record", str(run_dir.resolve()), "--task", f"osw_{short}",
+                   "--mode", "desktop"]
+            done = run(cmd, cwd=str(repo_root), capture_output=True, text=True, timeout=300)
+            if done.returncode != 0:
+                raise RuntimeError((done.stderr or done.stdout or "").strip()[-200:] or f"exit {done.returncode}")
+            recording = json.loads(done.stdout)
+            recording["osworld"] = {"domain": r.get("domain"), "id": r.get("id"), "score": r.get("score"),
+                                    "passed": bool(r.get("passed")), "git_sha": git_sha}
+            (out / "recordings").mkdir(parents=True, exist_ok=True)
+            (out / "recordings" / f"osw_{short}.json").write_text(json.dumps(recording, indent=2) + "\n",
+                                                                   encoding="utf-8")
+            made += 1
+        except Exception as exc:  # noqa: BLE001 - a recording is a bonus; the report stands
+            print(f"::warning::no recording for {short}: {str(exc)[:200]}", flush=True)
+    return made
+
+
 def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
     n = len(results)
     passed = sum(1 for r in results if r["passed"])
@@ -532,6 +567,8 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
         save(complete=finished)
         if args.videos:
             save_task_videos(results, out, args.operon_python)
+        if not args.model and not hybrid:  # Gemini runs only for now (KAN-249)
+            save_recordings(results, out, args.operon_python, git_sha=git_sha)
         close = getattr(env, "close", None)
         if close:
             close()

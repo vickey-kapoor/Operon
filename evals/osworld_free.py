@@ -3,7 +3,9 @@
 This module runs in OSWorld's own Python (``osw-venv``), so it imports only the standard library and
 ``evals.osworld`` helpers, and it never imports ``operon``. Only ``--probe`` exists so far: boot OSWorld's docker
 desktop, wait until the screenshot endpoint serves a drawn desktop, print how long that took, whether ``/dev/kvm`` is
-usable and how much disk is left, and write ``osworld-free-probe.json``. A later package adds the replay loop.
+usable and how much disk is left, and write ``osworld-free-probe.json``. Without ``--probe`` it replays every
+``evals/recordings/osw_*.json`` (made from paid OSWorld runs by ``evals.osworld.save_recordings``) on a fresh desktop
+per task, scores the end state with OSWorld's own evaluator and writes ``osworld-free-<stamp>.json`` (KAN-249).
 
 The first run (KAN-249) died inside OSWorld's own 300 s wait and its provider then removed the container, so no log was
 left. The probe now makes sure the image exists with OSWorld's own download helper, starts the container itself with the
@@ -26,6 +28,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from evals.osworld import EVALUATE_SETTLE_S, make_env, task_config, wait_for_desktop
+
 PROBE_FILE = "osworld-free-probe.json"
 MIN_SCREENSHOT_BYTES = 200_000
 CONTAINER = "osworld-free-probe"
@@ -39,6 +43,10 @@ CONTAINER_PORTS = (8006, 5000, 9222, 8080)
 
 Run = Callable[..., subprocess.CompletedProcess]
 Fetch = Callable[[str], tuple[int, int]]
+RECORDINGS_DIR = Path(__file__).with_name("recordings")
+PLAY_TIMEOUT_S = 1500.0
+# 30 minutes of setup plus this many per task: the workflow's job timeout, capped at the 6 h hosted-runner limit.
+MINUTES_SETUP, MINUTES_PER_TASK, MINUTES_CAP = 30, 12, 330
 
 
 def kvm_access() -> dict[str, Any]:
@@ -170,19 +178,124 @@ def probe(
     return result
 
 
-def main(argv: list[str] | None = None, *, probe_fn: Callable[..., dict[str, Any]] = probe) -> int:
+def verdict(recorded: float, score: float, ok: bool) -> str:
+    """better or worse when the score moved; with the recorded score, same when every step matched and
+    diverged when a step did not match (the actions drifted but the end state scored as before)."""
+    if score > recorded:
+        return "better"
+    if score < recorded:
+        return "worse"
+    return "same" if ok else "diverged"
+
+
+def play(recording: Path, url: str, python: str, run: Run) -> dict[str, Any]:
+    """Run ``evals.replay play`` under the Operon interpreter; never raises, returns its JSON (or a stub)."""
+    stub: dict[str, Any] = {"ok": False, "matched_steps": 0, "total_steps": 0, "message": "", "status": "",
+                            "model_view_changes": None}
+    try:
+        done = run([python, "-m", "evals.replay", "play", str(recording), "--osworld-url", url, "--json"],
+                   cwd=str(Path(__file__).resolve().parent.parent), capture_output=True, text=True,
+                   timeout=PLAY_TIMEOUT_S, check=False)
+        lines = [ln for ln in (done.stdout or "").splitlines() if ln.startswith("{")]
+        if not lines:
+            return {**stub, "message": f"replay gave no result (exit {done.returncode}): {_text(done)[-200:]}"}
+        return {**stub, **json.loads(lines[-1])}
+    except Exception as exc:  # noqa: BLE001 - a hung or broken replay is that task's row, not the run's end
+        return {**stub, "message": f"replay failed: {type(exc).__name__}: {exc}"[:300]}
+
+
+def replay_task(env: Any, recording: Path, python: str, *, run: Run, settle_s: float, repo: Path,
+                wait: Callable[..., bool] = wait_for_desktop, clock: Callable[[], float] = time.monotonic,
+                sleep: Callable[[float], None] = time.sleep) -> dict[str, Any]:
+    """One attempt: fresh desktop, replay, settle, OSWorld's evaluator. Never raises."""
+    data = json.loads(recording.read_text(encoding="utf-8"))
+    meta = data.get("osworld") or {}
+    recorded = float(meta.get("score") or 0.0)
+    row: dict[str, Any] = {"task": recording.stem, "recorded_score": recorded, "score": 0.0, "matched_steps": 0,
+                           "total_steps": 0, "model_view_changes": None, "verdict": "diverged", "seconds": 0}
+    started = clock()
+    try:
+        env.reset(task_config=task_config(repo, {"domain": meta["domain"], "id": meta["id"]}))
+        url = f"http://{env.vm_ip}:{env.server_port}"
+        wait(url)
+        result = play(recording, url, python, run)
+        sleep(settle_s)  # let the apps flush their state to disk before the checker reads it
+        row["score"] = float(env.evaluate())
+        row.update(matched_steps=result.get("matched_steps", 0), total_steps=result.get("total_steps", 0),
+                   model_view_changes=result.get("model_view_changes"), message=result.get("message", ""))
+        row["verdict"] = verdict(recorded, row["score"], bool(result.get("ok")))
+    except Exception as exc:  # noqa: BLE001 - one task must not stop the others
+        row["error"] = f"{type(exc).__name__}: {exc}"[:300]
+    row["seconds"] = round(clock() - started)
+    return row
+
+
+def replay_all(repo: Path, out: Path, python: str, *, recordings: Path = RECORDINGS_DIR,
+               env_factory: Callable[[Path], Any] = make_env, run: Run = subprocess.run,
+               settle_s: float = EVALUATE_SETTLE_S, wait: Callable[..., bool] = wait_for_desktop,
+               clock: Callable[[], float] = time.monotonic,
+               sleep: Callable[[float], None] = time.sleep, budget_s: float = 0.0) -> dict[str, Any]:
+    """Replay every recording; a row whose score differs from the recording is run once more (the second row
+    is the one kept, with ``attempts`` 2). Always writes ``out``."""
+    paths = sorted(recordings.glob("osw_*.json"))
+    report: dict[str, Any] = {"benchmark": "osworld-free-replay", "created_at": time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()),
+                              "tasks": len(paths), "rows": []}
+    if not paths:
+        report["note"] = "no OSWorld recordings yet"
+        print(report["note"])
+    else:
+        env = env_factory(repo)
+        try:
+            began = clock()
+            for path in paths:
+                if budget_s and clock() - began >= budget_s:
+                    report["budget_stop"] = {"budget_s": budget_s, "tasks_run": len(report["rows"])}
+                    print(f"time budget of {budget_s:.0f} s used; stopping before {path.stem}")
+                    break
+                row = replay_task(env, path, python, run=run, settle_s=settle_s, repo=repo, wait=wait,
+                                  clock=clock, sleep=sleep)
+                row["attempts"] = 1
+                if row["score"] != row["recorded_score"] or "error" in row:
+                    again = replay_task(env, path, python, run=run, settle_s=settle_s, repo=repo, wait=wait,
+                                        clock=clock, sleep=sleep)
+                    again["attempts"] = 2
+                    again["first_score"] = row["score"]
+                    row = again
+                report["rows"].append(row)
+                print(f"{row['verdict']:<8} {row['task']} score {row['score']} (recorded {row['recorded_score']}) "
+                      f"steps {row['matched_steps']}/{row['total_steps']} {row['seconds']}s", flush=True)
+        finally:
+            close = getattr(env, "close", None)
+            if close:
+                close()
+    counts: dict[str, int] = {}
+    for row in report["rows"]:
+        counts[row["verdict"]] = counts.get(row["verdict"], 0) + 1
+    report["summary"] = counts
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return report
+
+
+def main(argv: list[str] | None = None, *, probe_fn: Callable[..., dict[str, Any]] = probe,
+         replay_fn: Callable[..., dict[str, Any]] = replay_all) -> int:
     parser = argparse.ArgumentParser(prog="evals.osworld_free", description=__doc__.split("\n")[0])
     parser.add_argument("--probe", action="store_true", help="boot the desktop, report, and exit")
     parser.add_argument("--osworld-repo", default=os.environ.get("OSWORLD_REPO", ""), help="path to an OSWorld checkout")
     parser.add_argument("--boot-timeout", type=float, default=1200.0, help="seconds to wait for a drawn desktop")
-    parser.add_argument("--out", default=PROBE_FILE, help="where the probe JSON goes")
+    parser.add_argument("--out", default="", help="where the JSON goes (default: the probe file, or osworld-free-<stamp>.json)")
+    parser.add_argument("--budget-minutes", type=float, default=0.0, help="stop starting tasks after this long (0 = no limit)")
+    parser.add_argument("--operon-python", default=sys.executable, help="Python that has Operon installed (replay mode)")
     args = parser.parse_args(argv)
-    if not args.probe:
-        print("only --probe exists so far", file=sys.stderr)
-        return 2
     if not args.osworld_repo or not Path(args.osworld_repo).is_dir():
         print("--osworld-repo (or OSWORLD_REPO) must name an OSWorld checkout", file=sys.stderr)
         return 2
+    if not args.probe:
+        target = Path(args.out or f"osworld-free-{time.strftime('%Y%m%dT%H%M%S')}.json")
+        report = replay_fn(Path(args.osworld_repo), target, args.operon_python, budget_s=args.budget_minutes * 60)
+        print(json.dumps(report["summary"]))
+        return 0
+    args.out = args.out or PROBE_FILE
     result = probe_fn(Path(args.osworld_repo), Path(args.out), boot_timeout_s=args.boot_timeout)
     print(json.dumps(result, indent=2))
     if not result.get("ok"):

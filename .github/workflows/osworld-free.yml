@@ -1,17 +1,21 @@
-# Replay OSWorld tasks on a free desktop (KAN-249, epic KAN-245): the $0 probe.
+# Replay OSWorld tasks on a free desktop (KAN-249, epic KAN-245).
 # Question: does OSWorld's docker desktop boot on a free GitHub runner (ubuntu-latest, 4 cores, 16 GB, KVM through a udev rule)?
 # The probe starts the container itself (docker CLI), polls the screenshot endpoint for up to 20 minutes and uploads
-# osworld-free-probe.json with the boot timings, plus the container's full log. No secrets, no model call,
-# no `environment:`, so it never waits for Vickey's Approve. The replay loop and the nightly schedule come in later packages.
+# osworld-free-probe.json with the boot timings, plus the container's full log. A pull request and a manual run with
+# probe_only on do only that. The nightly schedule (when the repo variable OPERON_OSWORLD_FREE_REPLAY is "on") and a
+# manual run with probe_only off replay every evals/recordings/osw_*.json on a fresh desktop and upload
+# osworld-free-report. No secrets, no model call, no `environment:`, so it never waits for Vickey's Approve.
 name: Replay OSWorld tasks on a free desktop
 
 on:
   workflow_dispatch:
     inputs:
       probe_only:
-        description: "Only boot the desktop and report (the replay loop does not exist yet)"
+        description: "Only boot the desktop and report (off = replay the recordings)"
         type: boolean
         default: true
+  schedule:
+    - cron: '41 3 * * *'
   pull_request:
     paths:
       - '.github/workflows/osworld-free.yml'
@@ -25,9 +29,12 @@ concurrency:
 
 jobs:
   probe:
-    name: Probe whether OSWorld boots here
+    name: Probe whether OSWorld boots here, and replay recordings
+    # Off by default: the nightly run needs the repo variable OPERON_OSWORLD_FREE_REPLAY set to "on".
+    if: github.event_name != 'schedule' || vars.OPERON_OSWORLD_FREE_REPLAY == 'on'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Fixed cap: 30 + 12 x 17 tasks = 234, rounded to 240 (the replay itself stops starting tasks after 200 minutes).
+    timeout-minutes: 240
     permissions:
       contents: read
     env:
@@ -37,10 +44,22 @@ jobs:
       OSWORLD_REPO: ${{ github.workspace }}/../OSWorld
       PYTHONUNBUFFERED: "1"
       CONTAINER_NAME: osworld-free-probe
+      EVENT_NAME: ${{ github.event_name }}
+      PROBE_ONLY: ${{ inputs.probe_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Decide probe or replay
+        id: mode
+        run: |
+          # A pull request and a manual probe_only run only probe. The schedule and probe_only=false replay.
+          if [ "$EVENT_NAME" = "schedule" ] || { [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$PROBE_ONLY" != "true" ]; }; then
+            echo "replay=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "replay=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Enable KVM for every user
         run: |
@@ -102,7 +121,26 @@ jobs:
           echo "step seconds: $(( $(date +%s) - start ))"
           df -h /
 
+      - name: Install Operon (the replay runs its actions through it)
+        if: steps.mode.outputs.replay == 'true'
+        run: |
+          uv venv --python 3.14 "$RUNNER_TEMP/operon-venv"
+          uv pip install --python "$RUNNER_TEMP/operon-venv/bin/python" -e "$GITHUB_WORKSPACE"
+
+      - name: Replay the recordings on fresh desktops
+        if: steps.mode.outputs.replay == 'true'
+        env:
+          REPORT_OUT: ${{ runner.temp }}/osworld-free-report.json
+        run: |
+          start=$(date +%s)
+          cd "$RUNNER_TEMP"   # OSWorld's download helper puts the image in ./docker_vm_data
+          PYTHONPATH="$GITHUB_WORKSPACE" "$RUNNER_TEMP/osw-venv/bin/python" -m evals.osworld_free \
+            --osworld-repo "$OSWORLD_REPO" --operon-python "$RUNNER_TEMP/operon-venv/bin/python" \
+            --budget-minutes 200 --out "$REPORT_OUT"
+          echo "step seconds: $(( $(date +%s) - start ))"
+
       - name: Boot the OSWorld docker desktop (the probe)
+        if: steps.mode.outputs.replay != 'true'
         env:
           PROBE_OUT: ${{ runner.temp }}/osworld-free-probe.json
         run: |
@@ -130,8 +168,19 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      - name: Upload the replay report
+        if: always() && steps.mode.outputs.replay == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: osworld-free-report
+          path: ${{ runner.temp }}/osworld-free-report.json
+          if-no-files-found: warn
+          retention-days: 30
+
       - name: Remove the desktop containers
         if: always()
         run: |
           docker rm -f -v "$CONTAINER_NAME" || true
+          # OSWorld's own provider names its containers itself; remove any that are left.
+          docker ps -aq | xargs -r docker rm -f -v || true
           docker ps -a

@@ -297,6 +297,7 @@ jobs:
             .var/bench/osworld-runs/
             !.var/bench/videos/**
             .var/bench/osworld-logs/
+            .var/bench/recordings/
           if-no-files-found: ignore
           retention-days: 14
       - name: Upload the run videos

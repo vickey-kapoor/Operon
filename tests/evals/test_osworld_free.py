@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from evals import osworld_free
 
 
@@ -112,3 +114,126 @@ def test_module_never_imports_operon() -> None:
             'print(any(m == "operon" or m.startswith("operon.") for m in sys.modules))')
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert done.stdout.strip() == "False"
+
+
+# --- replay mode (KAN-249) ---------------------------------------------------------------------------------
+
+
+class _Env:
+    """A fake OSWorld env: each evaluate() answers the next score."""
+
+    vm_ip, server_port = "10.0.0.2", 5000
+
+    def __init__(self, *scores: float) -> None:
+        self.scores = list(scores)
+        self.resets: list[dict] = []
+        self.closed = False
+
+    def reset(self, task_config) -> None:
+        self.resets.append(task_config)
+
+    def evaluate(self) -> float:
+        return self.scores.pop(0)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _recording(folder: Path, name: str, score: float) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{name}.json"
+    path.write_text(json.dumps({"osworld": {"domain": "chrome", "id": "abcd1234-0000", "score": score}}),
+                    encoding="utf-8")
+    return path
+
+
+def _play_run(*replies: dict):
+    calls: list[list[str]] = []
+    it = iter(replies)
+
+    def run(args, **kw):
+        calls.append(list(args))
+        return subprocess.CompletedProcess(args, 0, stdout="noise\n" + json.dumps(next(it)) + "\n", stderr="")
+
+    run.calls = calls  # type: ignore[attr-defined]
+    return run
+
+
+def _play_ok(matched: int = 3, ok: bool = True) -> dict:
+    return {"ok": ok, "matched_steps": matched, "total_steps": 3, "message": "m", "status": "s",
+            "model_view_changes": ["prompt"]}
+
+
+def _replay(tmp_path: Path, env: _Env, run, **kw):
+    return osworld_free.replay_all(tmp_path, tmp_path / "out" / "r.json", "/venv/python", recordings=tmp_path / "rec",
+                                   env_factory=lambda repo: env, run=run, settle_s=0.0, wait=lambda url: True,
+                                   clock=_clock(), sleep=lambda s: None, **kw)
+
+
+def test_verdicts() -> None:
+    assert osworld_free.verdict(1.0, 1.0, True) == "same"
+    assert osworld_free.verdict(0.0, 1.0, True) == "better"
+    assert osworld_free.verdict(1.0, 0.0, False) == "worse"
+    assert osworld_free.verdict(1.0, 1.0, False) == "diverged"
+
+
+def test_a_matching_replay_is_same_and_is_pointed_at_the_desktop(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(osworld_free, "task_config", lambda repo, task: {"id": task["id"]})
+    _recording(tmp_path / "rec", "osw_abcd1234", 1.0)
+    env, run = _Env(1.0), _play_run(_play_ok())
+    report = _replay(tmp_path, env, run)
+    (row,) = report["rows"]
+    assert row["verdict"] == "same" and row["score"] == 1.0 and row["matched_steps"] == 3
+    assert row["model_view_changes"] == ["prompt"] and row["attempts"] == 1 and row["task"] == "osw_abcd1234"
+    cmd = run.calls[0]
+    assert cmd[:4] == ["/venv/python", "-m", "evals.replay", "play"] and "http://10.0.0.2:5000" in cmd
+    assert env.resets == [{"id": "abcd1234-0000"}] and env.closed
+    assert json.loads((tmp_path / "out" / "r.json").read_text(encoding="utf-8"))["summary"] == {"same": 1}
+
+
+def test_a_score_mismatch_reruns_once_and_keeps_the_second_attempt(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(osworld_free, "task_config", lambda repo, task: {})
+    _recording(tmp_path / "rec", "osw_abcd1234", 1.0)
+    env, run = _Env(0.0, 0.0, 1.0), _play_run(_play_ok(1, False), _play_ok(1, False), _play_ok())
+    report = _replay(tmp_path, env, run)
+    (row,) = report["rows"]
+    assert len(run.calls) == 2 and len(env.resets) == 2  # one rerun, never more
+    assert row["verdict"] == "worse" and row["attempts"] == 2 and row["first_score"] == 0.0
+    assert env.scores == [1.0]  # the third score was never asked for
+
+
+def test_a_better_score_is_reported_after_its_one_rerun(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(osworld_free, "task_config", lambda repo, task: {})
+    _recording(tmp_path / "rec", "osw_abcd1234", 0.0)
+    report = _replay(tmp_path, _Env(1.0, 1.0), _play_run(_play_ok(), _play_ok()))
+    assert report["rows"][0]["verdict"] == "better" and report["rows"][0]["attempts"] == 2
+
+
+def test_a_broken_replay_is_a_row_not_a_crash(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(osworld_free, "task_config", lambda repo, task: {})
+    _recording(tmp_path / "rec", "osw_abcd1234", 1.0)
+
+    def run(args, **kw):
+        raise subprocess.TimeoutExpired(args, 1)
+
+    report = _replay(tmp_path, _Env(1.0, 1.0), run)
+    assert report["rows"][0]["verdict"] == "diverged" and "replay failed" in report["rows"][0]["message"]
+
+
+def test_no_recordings_writes_a_report_and_exits_zero(tmp_path: Path, capsys) -> None:
+    out = tmp_path / "r.json"
+    code = osworld_free.main(["--osworld-repo", str(tmp_path), "--out", str(out)],
+                             replay_fn=lambda repo, target, python, **kw: osworld_free.replay_all(
+                                 repo, target, python, recordings=tmp_path / "none",
+                                 env_factory=lambda r: pytest.fail("no desktop should boot")))
+    saved = json.loads(out.read_text(encoding="utf-8"))
+    assert code == 0 and saved["note"] == "no OSWorld recordings yet" and saved["rows"] == []
+    assert "no OSWorld recordings yet" in capsys.readouterr().out
+
+
+def test_the_time_budget_stops_before_the_next_task(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(osworld_free, "task_config", lambda repo, task: {})
+    _recording(tmp_path / "rec", "osw_aaaaaaaa", 1.0)
+    _recording(tmp_path / "rec", "osw_bbbbbbbb", 1.0)
+    report = _replay(tmp_path, _Env(1.0, 1.0), _play_run(_play_ok(), _play_ok()), budget_s=12.0)
+    assert len(report["rows"]) == 1 and report["budget_stop"]["tasks_run"] == 1

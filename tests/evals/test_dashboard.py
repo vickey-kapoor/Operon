@@ -728,5 +728,5 @@ def test_the_trend_tooltip_hides_a_missing_steps_count() -> None:
         'console.log(JSON.stringify([trendDetail({summary:{success:1,tasks:3}}),'
         'trendDetail({summary:{success:1,tasks:3,mean_steps:4.5}})]));'
     )
-    out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True, timeout=30).stdout
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, encoding="utf-8", check=True, timeout=30).stdout
     assert json.loads(out) == ["1/3", "1/3 · 4.5 steps"]

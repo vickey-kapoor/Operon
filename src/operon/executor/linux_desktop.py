@@ -1,4 +1,4 @@
-"""Linux desktop executor: an X11 desktop in the Linux container or the OSWorld VM.
+"""Linux desktop executor: an X11 desktop, as in the Linux container.
 
 Same pyautogui/mss executor as Windows (both work on an X11 display); this
 subclass replaces only what is Windows-specific:

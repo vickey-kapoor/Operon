@@ -14,7 +14,8 @@ from tests.e2e_artifacts import ENV_VAR, save_run_artifacts
 def desktop():
     """The runner's own interactive desktop, driven through the live provider."""
     # In CI a missing desktop is a failure, never a quiet skip.
-    unavailable = pytest.fail if os.environ.get("OPERON_E2E_REQUIRE_DESKTOP") else pytest.skip
+    required = os.environ.get("OPERON_E2E_REQUIRE_DESKTOP", "").strip().lower() in {"1", "true", "yes", "on"}
+    unavailable = pytest.fail if required else pytest.skip
     if sys.platform != "win32":
         pytest.skip("the Windows runner tests drive a real Windows desktop")
     from operon.environments import get_provider

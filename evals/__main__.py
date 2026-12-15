@@ -102,10 +102,10 @@ def main(argv: list[str]) -> int:
     # KAN-158: a bug at one of the loop's recovery sites crashes the scenario instead
     # of passing as a recovery.
     os.environ.setdefault("OPERON_STRICT_ERRORS", "true")
-    logging.disable(logging.WARNING)
     if "--scorecard" in argv and argv.index("--scorecard") + 1 >= len(argv):
         print("--scorecard needs a file path", file=sys.stderr)
         return 2
+    logging.disable(logging.WARNING)
     results = asyncio.run(_run_all())
     if "--scorecard" in argv:
         write_scorecard(results, argv[argv.index("--scorecard") + 1])

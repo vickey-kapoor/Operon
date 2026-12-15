@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from types import SimpleNamespace
 
 from evals.__main__ import exit_code
@@ -37,11 +38,16 @@ def test_crash_fails() -> None:
 def test_scorecard_flag_writes_the_free_scorecard_and_keeps_the_exit_code(tmp_path, monkeypatch) -> None:
     """KAN-246: ``--scorecard PATH`` writes the file from the real scenarios and replays; the exit code is unchanged."""
     import json
+    import logging
 
     from evals import scorecard
     from evals.__main__ import main
 
     monkeypatch.setenv("GITHUB_RUN_ID", "42")
+    # main() sets these process-wide for a command-line run; keep them out of later tests.
+    for name in ("GEMINI_API_KEY", "OPERON_STRICT_ERRORS"):
+        monkeypatch.setenv(name, os.environ.get(name, "")) if name in os.environ else monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(logging.root.manager, "disable", logging.root.manager.disable)
     path = tmp_path / "free-scorecard.json"
     assert main(["--scorecard", str(path)]) == 0
     card = scorecard.load(path)

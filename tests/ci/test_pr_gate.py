@@ -2348,6 +2348,55 @@ def test_whole_words_only_and_other_lines_are_not_flagged(line: str) -> None:
     assert not gate.has_pending_step(f"{_RC}\n{line}\n")
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "## Who did what\n- Plan: Opus\n- Review: Fable 5.2 (pending)",
+        "## Who did what\n\n- Plan: Opus\n- Review: running",
+        "**Who did what:**\n1. Plan: Opus\n2. Verify: TBD",
+        "> - Who did what: Review: pending",
+        "- > Who did what: Review: pending",
+        "`Who did what`: Review: TBD",
+        "| Who did what | pending |",
+        "<b>Who did what</b>: Review: running",
+        "<strong>Who did what:</strong> Review: in progress",
+        "Who did what: Review: Fable 5.2 (queued)",
+        "Who did what: Review: (waiting)",
+        "Who did what: Review: waiting",
+        "Who did what: Review: (not started)",
+        "Who did what: Review: not-yet",
+        "Who did what: Review: todo",
+        "Who did what: Review: WIP",
+        "Who did what: Review: (?)",
+        "Who did what: Review: (...)",
+        "Who did what: Review: (\u2026)",
+        "Who did what: Review: pend\u200bing",
+        "Who did what: Review: T\u200dBD",
+        "Who\u200b did what: Review: pending",
+    ],
+)
+def test_kan_309_review_more_forms_and_placeholders_are_flagged(body: str) -> None:
+    assert gate.has_pending_step(f"{_RC}\n{body}\n")
+    assert _ready(pr=_pr(body=f"{_RC}\n{body}\n")) == (False, [gate.PENDING_STEP_REASON])
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Who did what: Verify: Opus (PASS; ruff, mypy and tests running green)",
+        "Who did what: Code: Sonnet x1 (re-running not needed)",
+        "Who did what: Review: Fable 5.2 (PASS, was waiting on CI)",
+        "## Who did what\n- Review: PASS\n\nReview: pending",
+        "## Who did what\n- Review: PASS\n## Notes\n- pending",
+        "Who did what: Plan: Opus · Review: Fable 5.2 (PASS)\n- Review: pending",
+    ],
+)
+def test_kan_309_review_results_and_text_outside_the_section_are_not_flagged(body: str) -> None:
+    """A word in a result ("tests running green") is not a placeholder; a section ends at a blank line or heading,
+    and an inline line does not pull in the lines after it."""
+    assert not gate.has_pending_step(f"{_RC}\n{body}\n")
+
+
 def test_pending_reason_names_every_placeholder_word() -> None:
     for word in ("pending", "in progress", "running", "TBD"):
         assert word in gate.PENDING_STEP_REASON

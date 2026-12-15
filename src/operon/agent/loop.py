@@ -26,8 +26,9 @@ from operon.agent.done_check import (
     check_done,
     rejection_note,
 )
-from operon.agent.done_proof import check_proof, unproven_note
+from operon.agent.done_proof import check_proof, steps_hint, unproven_note
 from operon.agent.done_proof import read_log as read_run_log
+from operon.agent.done_proof import read_rows as read_run_rows
 from operon.agent.efficiency import run_efficiency
 from operon.agent.failure_cause import (
     append_run_end,
@@ -453,6 +454,8 @@ class AgentLoop:
         self._dialog_approved: dict[str, tuple[str, str]] = {}
         # The action a fresh-look skip kept a dialog approval for (KAN-266): only that action may use it.
         self._dialog_skipped_fp: dict[str, str] = {}
+        # OPERON_DONE_PROOF: each finished step's log row, kept for the check (KAN-332).
+        self._proof_rows: dict[str, list[dict[str, Any]]] = {}
         # Peeks that timed out and may still finish: held so they are not collected early.
         # Per loop on purpose, not per run: one screen, so a stuck grab makes every run on this
         # loop skip its look (fails open, counted on the run that noticed) instead of piling up.
@@ -1538,7 +1541,7 @@ class AgentLoop:
         self._note_cancelled_dialog(ctx)
         self._pass_on_change_note(ctx)
         await self._verify_attempt(ctx)
-        self._check_done_proof(ctx)
+        await self._check_done_proof(ctx)
         await self._check_done_claim(ctx)
         self._check_expected_change(ctx)
 
@@ -1780,14 +1783,14 @@ class AgentLoop:
         """Whether the backend's own answer carries expected_change (set by a backend that reports it)."""
         return getattr(self.perception_service, "reports_expected_change", False) is True
 
-    def _check_done_proof(self, ctx: StepContext) -> None:
+    async def _check_done_proof(self, ctx: StepContext) -> None:
         """A free check of the model's "done" against the run log (OPERON_DONE_PROOF, KAN-332, KAN-333).
 
         An unproven done (it admits a gap, claims an action the log does not show, or cites no
         step or a step that is missing or failed) is not the end: the finding is a note for the
         next step and the run goes on. The model's action is never replaced. At most
         ``MAX_DONE_PROOF_NOTES`` notes per run; the next unproven done stands. A "give up" and a
-        done on the last allowed step are left alone. Saved as ``done_proof.json``.
+        done on the last allowed step are not sent back (the check still runs and records that the done stands). Saved as ``done_proof.json``.
         """
         if not get_settings().done_proof:
             return
@@ -1801,16 +1804,24 @@ class AgentLoop:
             ):
                 return
             counts = ctx.state.done_checks
-            if counts.get("proof_notes", 0) >= MAX_DONE_PROOF_NOTES or ctx.step_index >= ctx.state.max_steps:
-                return
+            # Past the cap, or on the last allowed step, the done stands: the check still runs and is recorded.
+            can_reject = counts.get("proof_notes", 0) < MAX_DONE_PROOF_NOTES and ctx.step_index < ctx.state.max_steps
             closing = ctx.decision.rationale or ""
             text = ctx.decision.action.text
             if text and text not in closing:
                 closing = f"{closing} {text}".strip()
-            actions, steps = read_run_log(Path(self._run_log_path(ctx.run_id)))
+            # From memory, not run.jsonl: the log is written by a background queue that may lag a step.
+            rows = self._proof_rows.get(ctx.run_id)
+            if rows is None:  # a resumed run: its earlier steps are only in the file
+                await bg_writer.flush()
+                actions, steps = await asyncio.to_thread(read_run_log, Path(self._run_log_path(ctx.run_id)))
+            else:
+                actions, steps = read_run_rows(rows)
             findings = check_proof(closing, actions, steps, ctx.step_index)
             note = unproven_note(findings)
-            if findings:
+            if note:
+                note = f"{note}. {steps_hint(steps, ctx.step_index)}"
+            if findings and can_reject:
                 counts["proof_notes"] = counts.get("proof_notes", 0) + 1
                 ctx.verification = VerificationResult(
                     status=VerificationStatus.UNCERTAIN,
@@ -1828,9 +1839,11 @@ class AgentLoop:
                     {
                         "step_index": ctx.step_index,
                         "proven": not findings,
-                        "note_number": counts.get("proof_notes", 0) if findings else None,
+                        "note_number": counts.get("proof_notes", 0) if findings and can_reject else None,
+                        # An unproven done past the cap (or on the last step) ends the run as before.
+                        "stands": bool(findings) and not can_reject,
                         "findings": [{"kind": f.kind, "detail": f.detail} for f in findings],
-                        "note": note or None,
+                        "note": note if findings and can_reject else None,
                         "closing_message": closing,
                     },
                     indent=2,
@@ -2260,6 +2273,8 @@ class AgentLoop:
             **ctx.timing_fields(),
         )
         append_step_log(self._run_log_path(ctx.run_id), step_log)
+        if get_settings().done_proof:
+            self._proof_rows.setdefault(ctx.run_id, []).append(step_log.model_dump(mode="json"))
 
         if self.memory_store is not None:
             self.memory_store.record_step(
@@ -3315,6 +3330,7 @@ class AgentLoop:
         self._trust_approved.pop(run_id, None)
         self._structure_controls_judged.pop(run_id, None)
         self._pause_requests.discard(run_id)
+        self._proof_rows.pop(run_id, None)
         self._created_runs.discard(run_id)
         self._pending_restored.discard(run_id)
         from operon.core.runtime import current_runtime

@@ -681,7 +681,7 @@ class BrowserComputerUseBackend(AgentBackend):
             previous_summary=state.observation_history[-1].summary if state.observation_history else "none",
             retry_counts=json.dumps(state.retry_counts, sort_keys=True),
             advisory_hints=hint_block,
-        ) + self._skill_text + proof_instruction()
+        ) + self._skill_text + proof_instruction(shows_step_count=True)
 
     @staticmethod
     def _subgoal_for_calls(function_calls: list[dict]) -> str:

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 import evals.harness as harness
+import operon
 from evals.harness import Element, Scenario, Screen, cu_call, cu_text, run_scenario
 from operon.agent.backends.browser_computer_use import BrowserComputerUseBackend
 from operon.agent.done_proof import (
@@ -18,6 +19,7 @@ from operon.agent.done_proof import (
     cited_steps,
     proof_instruction,
     read_log,
+    read_rows,
     unproven_note,
 )
 from operon.core.settings import get_settings
@@ -73,6 +75,10 @@ def _proof_files(tmp_path: Path) -> list[dict]:
 def test_cited_steps_reads_lists_and_ranges() -> None:
     assert cited_steps("opened (step 2); typed (steps 4, 5 and 7); saved (steps 9-11)") == [2, 4, 5, 7, 9, 10, 11]
     assert cited_steps("I did it, no numbers") == []
+    assert cited_steps("opened (steps 1 through 3); saved (steps 5 to 6)") == [1, 2, 3, 5, 6]
+    assert cited_steps("Steps: 1, 2") == [1, 2]
+    assert cited_steps("step 0 and step 2") == [2]
+    assert cited_steps("Step 2 of 5 in the wizard") == [2]
 
 
 def test_check_steps_wants_an_earlier_successful_step() -> None:
@@ -103,12 +109,14 @@ def test_instruction_is_empty_when_the_flag_is_off(monkeypatch) -> None:
     assert proof_instruction() == ""
     monkeypatch.setenv("OPERON_DONE_PROOF", "on")
     assert "step number" in proof_instruction()
+    assert "step_count" not in proof_instruction()
+    assert "step_count shown on that turn plus 1" in proof_instruction(shows_step_count=True)
 
 
 @pytest.mark.parametrize("flag,expected", [("off", False), ("on", True)])
 def test_the_gemini_prompt_asks_for_proof_only_when_on(monkeypatch, tmp_path: Path, flag: str, expected: bool) -> None:
     monkeypatch.setenv("OPERON_DONE_PROOF", flag)
-    prompt_path = Path("src/operon/prompts/browser_computer_use_prompt.txt")
+    prompt_path = Path(operon.__file__).parent / "prompts" / "browser_computer_use_prompt.txt"
     backend = BrowserComputerUseBackend.__new__(BrowserComputerUseBackend)
     backend._prompt_template = prompt_path.read_text(encoding="utf-8")
     backend._skill_text = ""
@@ -152,7 +160,9 @@ def test_at_most_two_notes_then_the_run_ends(monkeypatch, tmp_path: Path) -> Non
     assert (result.status, result.steps) == ("succeeded", 4)
     assert len([h for h in hints if h[1] == "done_proof"]) == 2
     assert state["done_checks"] == {"proof_notes": 2}
-    assert len(_proof_files(tmp_path)) == 2
+    first, second, third = _proof_files(tmp_path)
+    assert (first["stands"], second["stands"], third["stands"]) == (False, False, True)
+    assert third["proven"] is False and third["note"] is None and third["note_number"] is None
 
 
 def test_a_proven_done_with_cited_steps_ends_normally(monkeypatch, tmp_path: Path) -> None:
@@ -167,3 +177,118 @@ def test_a_cited_step_that_does_not_exist_is_sent_back(monkeypatch, tmp_path: Pa
     result, _, hints = _run(monkeypatch, tmp_path, _scenario(["I clicked Submit (step 7). Done.", CITED]))
     assert result.steps == 3
     assert any("step 7 is not an earlier step" in h for h, source in hints if source == "done_proof")
+
+
+def test_a_run_log_the_writer_has_not_flushed_does_not_hide_a_cited_step(monkeypatch, tmp_path: Path) -> None:
+    # The background writer may lag: here it never writes at all, so only memory holds the steps.
+    import operon.agent.loop as loop_module
+
+    monkeypatch.setattr(loop_module, "append_step_log", lambda path, entry: None)
+    result, _, hints = _run(monkeypatch, tmp_path, _scenario([CITED]))
+    assert (result.status, result.steps) == ("succeeded", 2)
+    assert not [h for h, source in hints if source == "done_proof"]
+
+
+def test_an_earlier_rejected_done_is_not_proof_for_the_next_one(monkeypatch, tmp_path: Path) -> None:
+    # Step 2 is a done the check sent back; its row says success, but it did nothing.
+    result, state, hints = _run(monkeypatch, tmp_path, _scenario([UNCITED, "The task is complete (step 2).", CITED]))
+    notes = [h for h, source in hints if source == "done_proof"]
+    assert len(notes) == 2 and "step 2 did not succeed" in notes[1]
+    assert (result.status, result.steps) == ("succeeded", 4)
+    assert state["done_checks"] == {"proof_notes": 2}
+
+
+def test_the_note_names_this_step_and_the_steps_that_can_be_cited(monkeypatch, tmp_path: Path) -> None:
+    _, _, hints = _run(monkeypatch, tmp_path, _scenario([UNCITED, CITED]))
+    (note,) = [h for h, source in hints if source == "done_proof"]
+    assert "This done is step 2. Steps that worked and can be cited: 1." in note
+
+
+def test_the_step_that_was_step_count_plus_one_on_the_acting_turn_is_accepted(monkeypatch, tmp_path: Path) -> None:
+    counts: list[int] = []
+    original = BrowserComputerUseBackend._render_prompt
+
+    def spy(self, state, hints=None):
+        counts.append(state.step_count)
+        return original(self, state, hints)
+
+    monkeypatch.setattr(BrowserComputerUseBackend, "_render_prompt", spy)
+    # The click is taken on the turn that shows step_count 0, so the model cites step 0 + 1.
+    result, _, hints = _run(monkeypatch, tmp_path, _scenario(["I clicked Submit (step 1). Done."]))
+    assert counts[:2] == [0, 1]
+    assert (result.status, result.steps) == ("succeeded", 2)
+    assert not [h for h, source in hints if source == "done_proof"]
+
+
+class _Checker:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def generate_perception(self, prompt: str, screenshot_path: str) -> str:
+        self.calls += 1
+        return json.dumps({"done": True, "reason": "ok"})
+
+    def latest_usage(self):
+        return None
+
+
+def test_a_done_the_proof_check_sent_back_is_not_given_to_the_model_check(monkeypatch, tmp_path: Path) -> None:
+    checker = _Checker()
+    original = harness._build_loop
+
+    def build(scn, world, root):
+        loop, executor, client = original(scn, world, root)
+        loop.done_check_client = checker
+        return loop, executor, client
+
+    monkeypatch.setattr(harness, "_build_loop", build)
+    scenario = _scenario([UNCITED, CITED])
+    scenario.env["OPERON_DONE_CHECK"] = "on"
+    result, state, _ = _run(monkeypatch, tmp_path, scenario)
+    assert (result.status, result.steps) == ("succeeded", 3)
+    # Only the proven done (step 3) reached the model check.
+    assert checker.calls == 1
+    assert state["done_checks"] == {"proof_notes": 1, "checked": 1, "accepted": 1}
+
+
+def _row(index: int, action: dict, *, success: bool = True, status: str = "success", **executed) -> dict:
+    return {
+        "step_index": index,
+        "policy_decision": {"action": action, "rationale": ""},
+        "executed_action": {"action": action, "success": success, "detail": "ok", **executed},
+        "verification_result": {"status": status},
+    }
+
+
+def test_steps_that_show_nothing_are_not_proof() -> None:
+    click = {"action_type": "click"}
+    rows = [
+        _row(1, click),
+        _row(2, {"action_type": "stop", "text": "done"}),
+        _row(3, click, status="uncertain"),  # e.g. a done the independent check rejected, or a failed action
+        _row(4, {"action_type": "wait"}),
+        _row(5, {"action_type": "wait_for_user"}),
+        _row(6, {"action_type": "tool", "tool": "read_controls"}),
+        _row(7, click, failure_category="stale_target_before_action"),
+        _row(8, {"action_type": "tool", "tool": "act_on_controls"}),
+        _row(9, click, success=False),
+    ]
+    _, steps = read_rows(rows)
+    assert steps == {1: True, 2: False, 3: False, 4: False, 5: False, 6: False, 7: False, 8: True, 9: False}
+
+
+def test_cited_steps_never_raises_and_reads_odd_numbers() -> None:
+    assert cited_steps("step " + "9" * 5000) == []
+    assert cited_steps("step 1,000 rows were checked") == [1000]
+    assert cited_steps("steps 4-2") == [2, 3, 4]
+    assert cited_steps("steps 1-500") == [1, 500]
+    assert cited_steps("steps 1, 2") == [1, 2]
+
+
+def test_a_done_on_the_last_allowed_step_stands_and_is_recorded(monkeypatch, tmp_path: Path) -> None:
+    result, state, hints = _run(monkeypatch, tmp_path, _scenario([UNCITED], max_steps=2))
+    assert (result.status, result.steps) == ("succeeded", 2)
+    assert not [h for h, source in hints if source == "done_proof"]
+    assert state["done_checks"] == {}
+    (saved,) = _proof_files(tmp_path)
+    assert saved["proven"] is False and saved["stands"] is True and saved["note"] is None

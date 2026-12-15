@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from operon.agent.structure import READ_CONTROLS
 from operon.core.key_names import chord_names
 from operon.core.settings import get_settings
 
@@ -201,39 +202,85 @@ def unproven_note(findings: Sequence[DoneFinding]) -> str:
 # KAN-333: with OPERON_DONE_PROOF on, the model is asked to say which step shows each part.
 _PROOF_INSTRUCTION = (
     "When you finish, list each part of the task with the step number that shows it, for example "
-    '"opened the page (step 2); typed the name (step 4); saved the file (step 6)". Steps are numbered '
-    "from 1, one per turn you have taken. Cite only steps that worked, and say plainly about any part you could not do."
+    '"opened the page (step 2); typed the name (step 4); saved the file (step 6)". '
+    "Cite only steps that worked, and say plainly about any part you could not do."
 )
+_NUMBERING_OWN = " Steps are numbered from 1: count each turn you take, in order."
+_NUMBERING_COUNTER = " The step number of a turn is the step_count shown on that turn plus 1."
+_NUM = r"\d+(?:,\d{3}(?!\d))*"  # "1,000" is one number, not 1 and 0
 _STEP_NUMBERS = re.compile(
-    r"\bsteps?\s*#?\s*(\d+(?:\s*(?:,|&|\band\b|-|\u2013|\bto\b)\s*#?\d+)*)", re.IGNORECASE
+    rf"\bsteps?\s*:?\s*#?\s*({_NUM}(?:\s*(?:,|&|\band\b|-|\u2013|\bto\b|\bthrough\b)\s*#?{_NUM})*)",
+    re.IGNORECASE,
 )
-_RANGE = re.compile(r"\s*(?:-|\u2013|\bto\b)\s*", re.IGNORECASE)
+_LIST_ITEM = re.compile(rf"({_NUM})|(-|\u2013|\bto\b|\bthrough\b)", re.IGNORECASE)
 _MAX_RANGE = 50
+_MAX_DIGITS = 6
 
 
-def proof_instruction() -> str:
-    """The extra line for the model's instructions: empty (nothing changes) unless ``OPERON_DONE_PROOF`` is on."""
-    return "\n\n" + _PROOF_INSTRUCTION if get_settings().done_proof else ""
+def proof_instruction(*, shows_step_count: bool = False) -> str:
+    """The extra line for the model's instructions: empty (nothing changes) unless ``OPERON_DONE_PROOF`` is on.
+
+    ``shows_step_count``: the prompt shows the model a ``step_count`` (the Gemini backends), which is
+    one less than the step's number in the log on the turn the model acts.
+    """
+    if not get_settings().done_proof:
+        return ""
+    return "\n\n" + _PROOF_INSTRUCTION + (_NUMBERING_COUNTER if shows_step_count else _NUMBERING_OWN)
 
 
 def cited_steps(message: str) -> list[int]:
-    """Step numbers named in a done message ("step 3", "steps 2, 4 and 6", "steps 2-4"), in order, no repeats."""
+    """Step numbers named in a done message ("step 3", "steps 2, 4 and 6", "steps 2-4", "steps 1 through 3").
+
+    In order, no repeats. Step 0 is never a step, a number over six digits is ignored (never raises),
+    "1,000" is one number, and a range written backwards ("4-2") is read forwards. A range longer than
+    50 steps keeps only its two ends, so one phrase cannot vouch for a long run of steps.
+    """
     found: list[int] = []
+
+    def add(number: int) -> None:
+        if number > 0 and number not in found:
+            found.append(number)
+
     for match in _STEP_NUMBERS.finditer(message):
-        for item in re.split(r"\s*(?:,|&|\band\b)\s*", match.group(1), flags=re.IGNORECASE):
-            ends = [int(n) for n in re.findall(r"\d+", item)]
-            if len(ends) == 2 and _RANGE.search(item) and 0 <= ends[1] - ends[0] <= _MAX_RANGE:
-                ends = list(range(ends[0], ends[1] + 1))
-            for number in ends:
-                if number not in found:
-                    found.append(number)
+        pending: int | None = None  # a number not yet added: a range word may follow it
+        joined = False
+        for token in _LIST_ITEM.finditer(match.group(1)):
+            if token.group(2):
+                joined = pending is not None
+                continue
+            digits = token.group(1).replace(",", "")
+            number = int(digits) if len(digits) <= _MAX_DIGITS else None
+            if joined and pending is not None and number is not None:
+                low, high = sorted((pending, number))
+                if high - low <= _MAX_RANGE:
+                    for between in range(low, high + 1):
+                        add(between)
+                else:
+                    add(pending)
+                    add(number)
+                pending = None
+            else:
+                if pending is not None:
+                    add(pending)
+                pending = number
+            joined = False
+        if pending is not None:
+            add(pending)
     return found
+
+
+def steps_hint(steps: dict[int, bool], current_step: int) -> str:
+    """Names this done's step number and the steps that can be cited, so a miscount can be put right."""
+    good = sorted(number for number, ok in steps.items() if ok and number < current_step)
+    listed = ", ".join(str(n) for n in good) if good else "none yet"
+    return f"This done is step {current_step}. Steps that worked and can be cited: {listed}."
 
 
 def check_steps(message: str, steps: dict[int, bool], current_step: int) -> tuple[DoneFinding, ...]:
     """Each cited step must be an earlier step of this run that succeeded; at least one must be cited.
 
-    ``steps`` maps a logged step number to whether its action succeeded. The done's own step
+    ``steps`` maps a logged step number to whether it can be cited (it ran, succeeded and showed
+    something: see :func:`read_rows`). The done's own step
     (``current_step``) is not evidence of anything.
     """
     cited = cited_steps(message)
@@ -258,29 +305,64 @@ def check_proof(message: str, actions: Sequence[LoggedAction], steps: dict[int, 
     return (*check_done(message, actions), *check_steps(message, steps, current_step))
 
 
-def read_log(run_log: Path) -> tuple[list[LoggedAction], dict[int, bool]]:
-    """The actions a live run's ``run.jsonl`` shows so far, and each logged step's success. Empty when no file yet."""
+_SHOWS_NOTHING = frozenset({"stop", "wait", "wait_for_user"})
+
+
+def _shows_something(row: dict[str, Any]) -> bool:
+    """False for a step that cannot be proof even though its row says the action succeeded.
+
+    A stop (a done the check or the model check sent back, or a give-up), a wait or hand-over, a
+    read-only structure call (``read_controls``), a fresh-look skip, and any step whose verification
+    was not a success (a done the independent check rejected) show nothing.
+    """
+    verification = row.get("verification_result")
+    if isinstance(verification, dict) and verification.get("status") != "success":
+        return False
+    executed = row.get("executed_action")
+    if not isinstance(executed, dict) or executed.get("failure_category") == "stale_target_before_action":
+        return False
+    action = executed.get("action")
+    if not isinstance(action, dict) or _stop_outcome(row)[0]:
+        return False
+    action_type = action.get("action_type")
+    if action_type in _SHOWS_NOTHING:
+        return False
+    return not (action_type == "tool" and action.get("tool") == READ_CONTROLS)
+
+
+def read_rows(rows: Sequence[Any]) -> tuple[list[LoggedAction], dict[int, bool]]:
+    """The actions the step rows show, and which steps may be cited as proof (they ran and succeeded).
+
+    A step that shows nothing never counts as proof, though its row may say success: see
+    :func:`_shows_something` (a stop, a wait, a read-only structure call, a fresh-look skip, a step whose
+    verification was not a success).
+    """
     actions: list[LoggedAction] = []
     steps: dict[int, bool] = {}
-    try:
-        text = Path(run_log).read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return actions, steps
-    for line in text.splitlines():
-        if not line.strip():
-            continue
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            continue
+    for row in rows:
         if not isinstance(row, dict) or row.get("record_type") == "run_end":
             continue
         actions.extend(_actions_in_row(row))
         index = row.get("step_index")
         executed = row.get("executed_action")
         if isinstance(index, int) and isinstance(executed, dict):
-            steps[index] = executed.get("success") is True
+            steps[index] = executed.get("success") is True and _shows_something(row)
     return actions, steps
+
+
+def read_log(run_log: Path) -> tuple[list[LoggedAction], dict[int, bool]]:
+    """:func:`read_rows` over a ``run.jsonl`` file. Empty when no file yet."""
+    try:
+        text = Path(run_log).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return [], {}
+    rows: list[Any] = []
+    for line in text.splitlines():
+        try:
+            rows.append(json.loads(line)) if line.strip() else None
+        except json.JSONDecodeError:
+            continue
+    return read_rows(rows)
 
 
 def read_run(run_dir: Path) -> DoneProof | None:

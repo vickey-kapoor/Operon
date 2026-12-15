@@ -17,7 +17,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 VAR = "OPERON_E2E_ARTIFACTS_DIR"
-E2E_JOBS = ["desktop", "browser-e2e"]
+E2E_JOBS = ["desktop", "desktop-windows", "browser-e2e"]
 
 _spec = importlib.util.spec_from_file_location("pr_gate_template_under_test", ROOT / "scripts" / "pr_gate.py")
 assert _spec and _spec.loader

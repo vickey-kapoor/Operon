@@ -192,6 +192,48 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  desktop-windows:
+    # KAN-285: the real loop types on the real interactive desktop of GitHub's free Windows runner,
+    # with a scripted model instead of Gemini, so it costs nothing. Graded from the machine's own
+    # state (a file the typed command wrote); tests/desktop_e2e_windows_runner. Every run uploads
+    # its evidence (screenshots, run.jsonl, state.json) as the desktop-windows-e2e-evidence artifact.
+    name: Desktop (Windows runner)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      UV_PYTHON: "3.14"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv (packages cached between runs, keyed on uv.lock)
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev
+
+      - name: Run the Windows desktop tests
+        env:
+          GEMINI_API_KEY: fake-test-key
+          OPERON_TEST_SAFE_MODE: "true"
+          OPERON_E2E_REQUIRE_DESKTOP: "true"
+          OPERON_E2E_ARTIFACTS_DIR: ${{ runner.temp }}/e2e-artifacts
+        run: uv run pytest tests/desktop_e2e_windows_runner -m windows_runner -o addopts="" -v --tb=short
+
+      - name: Upload the run evidence (screenshots, run.jsonl, state.json)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: desktop-windows-e2e-evidence
+          path: ${{ runner.temp }}/e2e-artifacts/
+          if-no-files-found: warn
+          retention-days: 7
+
   lint:
     name: Lint
     runs-on: ubuntu-latest
@@ -399,7 +441,7 @@ jobs:
     # - No run reports for a head after a [skip ci] push, a newest run cancelled by hand, or a failed "Start
     #   tests on main" job; the nightly or the story pickup's main check (which starts a fresh run) covers it.
     name: Nightly report
-    needs: [test, test-windows, desktop, lint, terraform, workflow-lint, typecheck, browser-e2e, evals]
+    needs: [test, test-windows, desktop, desktop-windows, lint, terraform, workflow-lint, typecheck, browser-e2e, evals]
     if: >-
       !cancelled() && github.ref == 'refs/heads/main'
       && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push')

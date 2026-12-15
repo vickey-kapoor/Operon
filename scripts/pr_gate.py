@@ -259,6 +259,7 @@ REQUIRED_CHECKS: tuple[str, ...] = (
     "Type check",
     "Browser end to end (Chromium)",
     "Desktop (Linux container)",
+    "Desktop (Windows runner)",  # KAN-285
     "Tests fail without the fix",
     "Terraform (infra/gcp)",
     "Workflow lint",  # KAN-319: actionlint and the WORKFLOWS_FREE drift tests

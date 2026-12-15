@@ -872,12 +872,14 @@ _WHO_DID_WHAT_RE = re.compile(
 # (`_pending_`, `work_in_progress`). Between two words: any non-newline space (a non-breaking space too), a
 # hyphen or an underscore.
 _SEP = r"(?:[^\S\r\n]|[-_])+"
+# Spaces, emphasis, backticks and HTML tags around a whole status: "**Review:** running", "Review: <b>running</b>".
+_MARKUP = r"(?:[^\S\r\n]|[*_`~]|<[^<>\r\n]*>)*"
 _PENDING_RE = re.compile(
     rf"(?<![^\W_])(?:pending|tbd|todo|wip|queued|in{_SEP}progress|not{_SEP}(?:started|yet|run|done))(?![^\W_])"
     # "running", "waiting", "?" and "..." only as a stage's whole status: after a colon or an opening bracket (or
     # at the line start), before a closing bracket, a separator or the line end. "tests running green" and
     # "re-running not needed" are results, not placeholders.
-    rf"|(?:^|[(\[:])[^\S\r\n]*[*_`~]*(?:running|waiting|\?+|\.\.\.|\u2026)[*_`~]*[^\S\r\n]*(?=$|[)\],;|\u00b7])",
+    rf"|(?:^|[(\[:]){_MARKUP}(?:running|waiting|\?+|\.\.\.|\u2026){_MARKUP}(?=$|[)\],;|\u00b7])",
     re.IGNORECASE,
 )
 # A line with nothing but markup after "who did what" heads a section: its stages are on the following lines.

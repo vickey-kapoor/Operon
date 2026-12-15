@@ -2373,6 +2373,10 @@ def test_whole_words_only_and_other_lines_are_not_flagged(line: str) -> None:
         "Who did what: Review: pend\u200bing",
         "Who did what: Review: T\u200dBD",
         "Who\u200b did what: Review: pending",
+        "Who did what: **Review:** running",
+        "Who did what: Review: <b>running</b>",
+        "Who did what: Plan: Opus \u00b7 **Review:** _waiting_ \u00b7 Code: Sonnet",
+        "Who did what: Review: `?`",
     ],
 )
 def test_kan_309_review_more_forms_and_placeholders_are_flagged(body: str) -> None:

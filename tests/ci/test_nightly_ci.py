@@ -72,7 +72,8 @@ def test_reports_run_one_at_a_time_so_two_cannot_open_two_issues() -> None:
 
 
 def test_report_job_only_writes_issues() -> None:
-    assert REPORT["permissions"] == {"contents": "read", "issues": "write"}
+    # actions: read is for downloading the scorecards (KAN-247); still no write but issues.
+    assert REPORT["permissions"] == {"contents": "read", "issues": "write", "actions": "read"}
     assert CI["permissions"] == {"contents": "read"}
     assert all("permissions" not in j for n, j in JOBS.items() if n != "nightly-report")
 
@@ -163,7 +164,8 @@ def _run_report(tmp_path: Path, results: str, main_sha: str, open_issues: str = 
         "EVENT": "workflow_dispatch",
         "RUN_SHA": "abc123",
     }
-    script = "\n".join(s.get("run", "") for s in REPORT["steps"])
+    # Only the failure-issue step: the free score steps (KAN-247) run on a schedule only and have their own tests.
+    script = "\n".join(s.get("run", "") for s in REPORT["steps"] if "if" not in s)
     subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, check=True, timeout=30)
     return log.read_text(encoding="utf-8").splitlines()
 
@@ -217,3 +219,73 @@ def test_an_unknown_result_counts_as_failed(tmp_path: Path) -> None:
 def test_failure_and_cancelled_still_count_as_failed(tmp_path: Path, bad: str) -> None:
     calls = _run_report(tmp_path, f"success {bad} skipped", main_sha="abc123")
     assert sum(c.startswith("issue create") for c in calls) == 1
+
+
+# ---------- KAN-246 / KAN-247: the nightly free score ----------
+
+FREE_STEPS = [s for s in REPORT["steps"] if "if" in s]
+
+
+def test_free_score_steps_run_on_a_schedule_only_and_never_fail_the_report() -> None:
+    assert len(FREE_STEPS) == 5 and len(FREE_STEPS) == len(REPORT["steps"]) - 1
+    for step in FREE_STEPS:
+        assert step["if"] == "github.event_name == 'schedule'", step["name"]
+        assert step["continue-on-error"] is True, step["name"]
+    assert "if" not in REPORT["steps"][0]  # the failure issue step still runs on every report
+
+
+def test_free_score_checkout_keeps_no_credentials_and_actions_are_pinned() -> None:
+    checkout = next(s for s in FREE_STEPS if "checkout" in s.get("uses", ""))
+    assert checkout["with"]["persist-credentials"] is False
+    for job in JOBS.values():
+        for step in job["steps"]:
+            if "uses" in step:
+                assert re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", step["uses"]), step["uses"]
+
+
+def test_free_score_scripts_pass_values_through_env_and_read_no_secret() -> None:
+    for step in FREE_STEPS:
+        assert "${{" not in step.get("run", ""), step["name"]
+    assert "environment:" not in TEXT
+
+
+def test_the_scorecard_comes_from_the_scripted_evals_job_and_is_kept_30_days() -> None:
+    steps = JOBS["evals"]["steps"]
+    run = next(s["run"] for s in steps if "python -m evals" in s.get("run", ""))
+    assert '--scorecard "$RUNNER_TEMP/free-scorecard.json"' in run
+    upload = next(s for s in steps if s.get("with", {}).get("name") == "free-scorecard")
+    assert upload["if"] == "always()" and upload["with"]["retention-days"] == 30
+    assert "continue-on-error" not in upload and not any("continue-on-error" in s for s in steps)
+
+
+def test_the_line_goes_to_the_summary_and_only_a_change_is_commented_on_the_free_score_issue() -> None:
+    run = "\n".join(s.get("run", "") for s in FREE_STEPS)
+    assert "$GITHUB_STEP_SUMMARY" in run and "evals.scorecard compare" in run
+    assert "better|worse|mixed" in run  # same, no baseline and not measured post nothing
+    assert '--title "Nightly free score" --label free-score' in run and "gh issue comment" in run
+    label = re.search(r'gh label create free-score .*--description "([^"]*)"', run)
+    assert label and len(label.group(1)) <= 100  # GitHub's limit
+    names = {s.get("with", {}).get("name") for s in FREE_STEPS if "with" in s}
+    assert "free-score" in names
+
+
+@needs_bash
+def test_the_free_score_comment_step_posts_only_for_a_change(tmp_path: Path) -> None:
+    step = next(s for s in FREE_STEPS if "gh issue comment" in s.get("run", ""))
+    for verdict, posts in (("worse", True), ("better", True), ("mixed", True), ("same", False), ("no_baseline", False), ("not_measured", False)):
+        work = tmp_path / verdict
+        (work / "bin").mkdir(parents=True)
+        gh = work / "bin" / "gh"
+        gh.write_text(STUB_GH + 'case "$1 $2" in "issue create") echo https://github.com/o/r/issues/9 ;; esac\n', encoding="utf-8")
+        gh.chmod(0o755)
+        (work / "free").mkdir()
+        (work / "free" / "free-score.json").write_text(f'{{"verdict": "{verdict}"}}', encoding="utf-8")
+        (work / "free" / "line.txt").write_text("Free score: x\n", encoding="utf-8")
+        log = work / "gh.log"
+        log.write_text("", encoding="utf-8")
+        env = {**os.environ, "PATH": f"{work / 'bin'}{os.pathsep}{os.environ['PATH']}", "STUB_LOG": str(log), "STUB_OPEN": "",
+               "STUB_MAIN_SHA": "", "REPO": "o/r", "RUN_URL": "https://example.invalid/run/1", "RUNNER_TEMP": str(work)}
+        subprocess.run(["bash", "-c", step["run"]], cwd=work, env=env, check=True, timeout=30)
+        calls = log.read_text(encoding="utf-8").splitlines()
+        assert any(c.startswith("issue comment 9") for c in calls) is posts, (verdict, calls)
+        assert any(c.startswith("issue create") for c in calls) is posts, (verdict, calls)

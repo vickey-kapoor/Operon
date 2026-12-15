@@ -49,6 +49,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
+from evals import scorecard as free_scorecard
 from evals.leaderboard.changes import (
     cell_name,
     change_markdown,
@@ -730,6 +731,95 @@ def import_reports(
     return keys
 
 
+# ---------- the nightly free score (KAN-248) ----------
+
+FREE_SCORES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS free_scores (
+    run_id      bigint PRIMARY KEY,
+    git_sha     text NOT NULL,
+    run_url     text,
+    event       text,
+    created_at  timestamptz NOT NULL,
+    verdict     text,
+    line        text,
+    merges      jsonb NOT NULL DEFAULT '[]',
+    scorecard   jsonb NOT NULL,
+    imported_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS free_scores_created_at ON free_scores (created_at);
+-- The dashboard's read-only role needs SELECT on every new table; grant it here, but only where the role exists.
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'dashboard_ro') THEN
+    GRANT SELECT ON free_scores TO dashboard_ro;
+  END IF;
+END $$;
+"""
+
+
+def find_scorecards(paths: list[Path]) -> list[Path]:
+    """Every ``free-scorecard.json`` under ``paths`` (files or folders) that is a valid scorecard, oldest name first."""
+    found: list[Path] = []
+    for path in paths:
+        candidates = [path] if path.is_file() else sorted(path.rglob("free-scorecard*.json"))
+        for candidate in candidates:
+            try:
+                free_scorecard.load(candidate)
+            except free_scorecard.ScorecardError as exc:
+                print(f"::warning::Skipping {candidate.name}: {exc}", file=sys.stderr)
+                continue
+            found.append(candidate)
+    return found
+
+
+def write_scorecard(conn, card: dict, compare: dict | None = None, run_url: str | None = None) -> int:
+    """Insert or replace one night's scorecard (and its better-or-worse verdict); returns its run id.
+
+    ``card`` must pass :func:`evals.scorecard.load`'s checks and carry a run id."""
+    free_scorecard.validate(card)
+    if card["run_id"] is None:
+        raise free_scorecard.ScorecardError("scorecard: a scorecard saved to the dashboard needs a run_id")
+    compare = compare or {}
+    row = {
+        "run_id": card["run_id"], "git_sha": card["git_sha"], "run_url": run_url or card["run_url"],
+        "event": card["event"], "created_at": card["created_at"], "verdict": compare.get("verdict"),
+        "line": compare.get("line"), "merges": json.dumps(compare.get("merges") or []), "scorecard": json.dumps(card),
+    }
+    columns = list(row)
+    updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in columns if c != "run_id")
+    with conn.transaction():
+        conn.execute(
+            f"INSERT INTO free_scores ({', '.join(columns)}, imported_at) "
+            f"VALUES ({', '.join('%(' + c + ')s' + ('::jsonb' if c in ('merges', 'scorecard') else '') for c in columns)}, now()) "
+            f"ON CONFLICT (run_id) DO UPDATE SET {updates}, imported_at = now()",
+            row,
+        )
+    return card["run_id"]
+
+
+def import_scorecards(paths: list[Path], conn, run_url: str | None = None) -> list[int]:
+    """Write each scorecard found under ``paths`` to the database, with the ``free-score.json`` beside it."""
+    conn.execute(FREE_SCORES_SCHEMA)
+    conn.commit()
+    ids = []
+    for path in find_scorecards(paths):
+        card = free_scorecard.load(path)
+        verdict_file = path.with_name("free-score.json")
+        compare = None
+        if verdict_file.is_file():
+            try:
+                loaded = json.loads(verdict_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                loaded = None
+            if isinstance(loaded, dict) and loaded.get("schema") == free_scorecard.VERDICT_SCHEMA:
+                verdict, line = loaded.get("verdict"), loaded.get("line")
+                merges = [n for n in (loaded.get("merges") or []) if isinstance(n, int) and not isinstance(n, bool)]
+                if isinstance(verdict, str) and verdict in free_scorecard.VERDICTS and isinstance(line, str):
+                    compare = {"verdict": verdict, "line": line[:500], "merges": merges[:100]}
+        ids.append(write_scorecard(conn, card, compare, run_url))
+    conn.commit()
+    return ids
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -747,6 +837,10 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--alert", action="store_true", help="post critical problems (cost-cap stops) to Slack ($SLACK_WEBHOOK_URL)")
     add.add_argument("--alerts-file", type=Path, help="append each alert sent to Slack to this file")
     add.add_argument("--comment-file", type=Path, help="write the results table for a /bench PR comment (Markdown) here")
+    free = commands.add_parser("import-scorecard", help="write the nightly free scorecard to the dashboard database (KAN-248)")
+    free.add_argument("paths", nargs="+", type=Path, help="free-scorecard.json files or folders holding them (and free-score.json)")
+    free.add_argument("--database-url", default=os.getenv("DATABASE_URL"), help="Postgres URL (default: $DATABASE_URL)")
+    free.add_argument("--run-url", help="the workflow run's URL")
     return parser
 
 
@@ -755,6 +849,15 @@ def main(argv: list[str]) -> int:
     if not args.database_url:
         print("Set DATABASE_URL (or pass --database-url) to the dashboard's Postgres database.", file=sys.stderr)
         return 2
+    if args.command == "import-scorecard":
+        with connect(args.database_url) as conn:
+            ids = import_scorecards(args.paths, conn, args.run_url or None)
+        for run_id in ids:
+            print(f"imported free score of run {run_id}")
+        if not ids:
+            print("No free scorecard found.", file=sys.stderr)
+            return 1
+        return 0
     overrides = {
         "backend": args.backend,
         "harness_profile": args.harness,

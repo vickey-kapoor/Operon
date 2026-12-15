@@ -740,3 +740,108 @@ def test_the_trend_tooltip_hides_a_missing_steps_count() -> None:
     out = subprocess.run([node, "-e", script], capture_output=True, text=True, encoding="utf-8", check=True,
                          stdin=subprocess.DEVNULL).stdout
     assert json.loads(out) == ["1/3", "1/3 · 4.5 steps"]
+
+
+# ---------- the nightly free score (KAN-248) ----------
+
+
+def _card(run_id: int = 123, **over) -> dict:
+    from evals import scorecard
+
+    rows = [{"name": "a", "outcome": "success", "ok": True, "steps": 2, "wasted_steps": 0, "model_calls": 2,
+             "seconds_per_step": 0.01, "prompt_chars_per_call": 100.0, "image_bytes_per_call": 50.0}]
+    replays = [{"task": "r", "ok": True, "matched_steps": 3, "total_steps": 3, "model_view": "same"}]
+    card = scorecard.build(rows, replays, {"git_sha": "abc", "run_id": run_id, "run_url": "https://x/runs/1",
+                                           "event": "schedule", "created_at": "2026-12-15T02:30:00Z"})
+    card.update(over)
+    return card
+
+
+class _FakeConn:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, object]] = []
+
+    def execute(self, sql, params=None):
+        self.calls.append((sql, params))
+
+    def commit(self) -> None:
+        pass
+
+    def transaction(self):
+        import contextlib
+
+        return contextlib.nullcontext()
+
+
+def _write_night(folder: Path, card: dict, verdict: dict | None = None) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "free-scorecard.json").write_text(json.dumps(card), encoding="utf-8")
+    if verdict:
+        (folder / "free-score.json").write_text(json.dumps(verdict), encoding="utf-8")
+
+
+def test_free_score_import_writes_the_card_the_line_and_the_merges(tmp_path) -> None:
+    from evals.dashboard import import_scorecards
+
+    verdict = {"schema": "operon-free-score", "verdict": "worse", "line": "Free score: worse, x since PR 380", "merges": [380]}
+    _write_night(tmp_path / "run", _card(), verdict)
+    conn = _FakeConn()
+    assert import_scorecards([tmp_path], conn, "https://github.example/run/1") == [123]
+    sql, row = conn.calls[-1]
+    assert "INSERT INTO free_scores" in sql and "ON CONFLICT (run_id) DO UPDATE" in sql
+    assert row["verdict"] == "worse" and json.loads(row["merges"]) == [380]  # type: ignore[index]
+    assert row["run_url"] == "https://github.example/run/1" and json.loads(row["scorecard"])["scenarios"]["total"] == 1  # type: ignore[index]
+
+
+def test_free_score_import_without_a_verdict_file_still_saves_the_card(tmp_path) -> None:
+    from evals.dashboard import import_scorecards
+
+    _write_night(tmp_path, _card())
+    conn = _FakeConn()
+    assert import_scorecards([tmp_path], conn) == [123]
+    assert conn.calls[-1][1]["verdict"] is None  # type: ignore[index]
+
+
+def test_a_bad_scorecard_is_refused_and_not_written(tmp_path, capsys) -> None:
+    from evals.dashboard import find_scorecards, import_scorecards, write_scorecard
+    from evals.scorecard import ScorecardError
+
+    _write_night(tmp_path, _card(scenarios={"total": "many"}))
+    conn = _FakeConn()
+    assert find_scorecards([tmp_path]) == []
+    assert import_scorecards([tmp_path], conn) == []
+    assert not any("INSERT" in sql for sql, _ in conn.calls)
+    assert "Skipping" in capsys.readouterr().err
+    with pytest.raises(ScorecardError):
+        write_scorecard(conn, _card(run_id=None))  # type: ignore[arg-type]
+
+
+def test_the_free_scores_table_grants_select_only_when_the_role_exists() -> None:
+    from evals.dashboard import FREE_SCORES_SCHEMA
+
+    assert "CREATE TABLE IF NOT EXISTS free_scores" in FREE_SCORES_SCHEMA
+    guard = FREE_SCORES_SCHEMA.index("IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'dashboard_ro')")
+    grant = FREE_SCORES_SCHEMA.index("GRANT SELECT ON free_scores TO dashboard_ro")
+    assert FREE_SCORES_SCHEMA.index("DO $$") < guard < grant < FREE_SCORES_SCHEMA.index("END IF")
+
+
+def test_import_scorecard_needs_a_database_url(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    assert main(["import-scorecard", str(tmp_path)]) == 2
+    assert "DATABASE_URL" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(not os.getenv("OPERON_TEST_DATABASE_URL"), reason="no test database")
+def test_free_score_reimport_replaces_the_row_and_the_grant_block_runs_without_the_role(tmp_path) -> None:
+    import psycopg
+
+    from evals.dashboard import import_scorecards
+
+    _write_night(tmp_path, _card(), {"schema": "operon-free-score", "verdict": "better", "line": "one", "merges": []})
+    with psycopg.connect(os.environ["OPERON_TEST_DATABASE_URL"]) as conn:
+        conn.execute("DROP TABLE IF EXISTS free_scores")
+        import_scorecards([tmp_path], conn)
+        _write_night(tmp_path, _card(), {"schema": "operon-free-score", "verdict": "worse", "line": "two", "merges": [5]})
+        import_scorecards([tmp_path], conn)  # the DO block runs again with or without dashboard_ro
+        rows = conn.execute("SELECT verdict, line, merges FROM free_scores WHERE run_id = 123").fetchall()
+    assert rows == [("worse", "two", [5])]

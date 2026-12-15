@@ -44,6 +44,7 @@ const state = {
   multiModel: new Set(),
   reports: {},
   tasks: null,
+  free: null,
   judge: null,
   budget: null,
   trendMetric: "pass",
@@ -307,6 +308,17 @@ function lineChart(host, legendHost, series, opts) {
     axis.append(t);
   });
   root.append(axis);
+  // Optional vertical markers (the free score's merged PRs), each with its own tooltip text.
+  for (const mk of opts.markers || []) {
+    if (mk.x < x0 || mk.x > x1) continue;
+    const g = svg("g", { class: "marker" });
+    g.append(svg("line", { x1: sx(mk.x), x2: sx(mk.x), y1: m.t, y2: height - m.b }));
+    const title = svg("title", {});
+    title.textContent = mk.label;
+    g.append(title);
+    g.append(svg("path", { d: `M${sx(mk.x) - 4},${m.t} L${sx(mk.x) + 4},${m.t} L${sx(mk.x)},${m.t + 7}Z` }));
+    root.append(g);
+  }
 
   for (const s of series) {
     if (s.points.length > 1) {
@@ -1877,6 +1889,79 @@ function renderLeaderboard() {
   renderLeaderboardScatter(data);
 }
 
+// ---------- free score tab (KAN-248) ----------
+// One row per night from /api/freescore (oldest first). Each chart is one number from the scorecard.
+
+const FREE_METRICS = [
+  { id: "passed", title: "Scenarios passed", pick: (c) => c.scenarios && c.scenarios.passed, fmt: (v) => String(Math.round(v)) },
+  { id: "false_success", title: "False successes", pick: (c) => c.scenarios && c.scenarios.false_success, fmt: (v) => String(Math.round(v)) },
+  { id: "steps", title: "Steps", pick: (c) => c.scenarios && c.scenarios.steps, fmt: (v) => String(Math.round(v)) },
+  { id: "wasted_steps", title: "Wasted steps", pick: (c) => c.scenarios && c.scenarios.wasted_steps, fmt: (v) => String(Math.round(v)) },
+  { id: "seconds_per_step", title: "Time per step", pick: (c) => c.scenarios && c.scenarios.seconds_per_step, fmt: (v) => `${v.toFixed(2)} s` },
+  { id: "prompt_chars", title: "Prompt characters per call", pick: (c) => c.scenarios && c.scenarios.prompt_chars_per_call, fmt: (v) => String(Math.round(v)) },
+  { id: "image_kb", title: "Image KB per call", pick: (c) => c.scenarios && c.scenarios.image_bytes_per_call / 1024, fmt: (v) => v.toFixed(1) },
+  { id: "replays_same", title: "Replays matching", pick: (c) => c.replays && c.replays.total ? c.replays.same / c.replays.total : null, fmt: (v) => fmtPct(v), yMax: 1 },
+];
+
+// The points of one metric: [{ x: ms, y: number, run: row }], skipping nights where the number is missing.
+function freeScoreSeries(rows, metric) {
+  const spec = FREE_METRICS.find((m) => m.id === metric);
+  if (!spec) return [];
+  const points = [];
+  for (const row of rows || []) {
+    const x = Date.parse(row.created_at);
+    let y = null;
+    try { y = spec.pick(row.scorecard || {}); } catch { y = null; }
+    if (Number.isFinite(x) && typeof y === "number" && Number.isFinite(y)) points.push({ x, y, run: row });
+  }
+  return points.sort((a, b) => a.x - b.x);
+}
+
+// PR numbers of a merges entry: a number, a "#12" string, or an object with number / pr.
+function mergePrs(merges) {
+  const out = [];
+  for (const m of Array.isArray(merges) ? merges : []) {
+    const v = m && typeof m === "object" ? (m.number ?? m.pr) : m;
+    const n = parseInt(String(v).replace(/^#/, ""), 10);
+    if (Number.isFinite(n)) out.push(n);
+  }
+  return out;
+}
+
+// One marker per night that had merges since the night before, placed between the two nights.
+function mergeMarkers(rows) {
+  const stamped = (rows || []).map((r) => ({ r, x: Date.parse(r.created_at) })).filter((p) => Number.isFinite(p.x)).sort((a, b) => a.x - b.x);
+  const markers = [];
+  stamped.forEach((p, i) => {
+    const prs = mergePrs(p.r.merges);
+    if (!prs.length) return;
+    markers.push({ x: i ? (stamped[i - 1].x + p.x) / 2 : p.x, prs, label: `Merged: ${prs.map((n) => `#${n}`).join(", ")}` });
+  });
+  return markers;
+}
+
+function renderFree() {
+  const rows = state.free || [];
+  document.getElementById("free-empty").hidden = rows.length > 0;
+  document.getElementById("free-body").hidden = rows.length === 0;
+  if (!rows.length) return;
+  const last = rows[rows.length - 1];
+  document.getElementById("free-headline").textContent = last.line || `Free score: ${last.verdict || "no verdict"}`;
+  document.getElementById("free-sub").textContent =
+    `${rows.length} night${rows.length === 1 ? "" : "s"}, latest ${timeFmt.format(new Date(last.created_at))}` + (last.verdict ? ` · ${last.verdict}` : "");
+  const markers = mergeMarkers(rows);
+  const host = document.getElementById("free-charts");
+  host.replaceChildren();
+  FREE_METRICS.forEach((spec, i) => {
+    const chart = el("div", { class: "chart" });
+    host.append(el("div", { class: "card" }, el("div", { class: "card-head" }, el("div", {}, el("h2", {}, spec.title))), chart));
+    const points = freeScoreSeries(rows, spec.id);
+    lineChart(chart, el("div"), points.length ? [{ label: spec.title, color: `var(--series-${(i % 5) + 1})`, points }] : [],
+      { yMax: spec.yMax, fmt: (v) => spec.fmt(v), title: spec.title, markers,
+        detail: (r) => [r.git_sha ? r.git_sha.slice(0, 7) : "", r.verdict || "", mergePrs(r.merges).map((n) => `#${n}`).join(" ")].filter(Boolean).join(" · ") || "night" });
+  });
+}
+
 function render() {
   for (const [id, value] of [["f-mode", state.mode], ["f-suite", state.suite]]) {
     for (const b of document.getElementById(id).querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.v === value));
@@ -1886,9 +1971,12 @@ function render() {
   document.getElementById("tab-evals").hidden = state.tab !== "evals";
   document.getElementById("tab-cost").hidden = state.tab !== "cost";
   document.getElementById("tab-leaderboard").hidden = state.tab !== "leaderboard";
+  document.getElementById("tab-free").hidden = state.tab !== "free";
   document.getElementById("filterbar").hidden = state.tab !== "evals";
   if (state.tab === "leaderboard") {
     renderLeaderboard();
+  } else if (state.tab === "free") {
+    renderFree();
   } else if (state.tab === "evals") {
     const runs = filteredRuns();
     renderBrief(runs);
@@ -1997,6 +2085,7 @@ async function main() {
   // Task results and judge checks feed extra cards; the page renders without them.
   const extras = Promise.all([
     getJson("api/tasks").then((d) => { state.tasks = d.tasks || []; }).catch(() => { state.tasks = []; state.tasksFailed = true; }),
+    getJson("api/freescore").then((d) => { state.free = d.rows || []; }).catch(() => { state.free = []; }),
     getJson("api/judge").then((d) => { state.judge = d.checks || []; }).catch(() => { state.judge = []; }),
   ]);
   try {

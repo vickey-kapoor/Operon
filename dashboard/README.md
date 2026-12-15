@@ -30,6 +30,7 @@ importer; KAN-60, docs/evaluation.md).
 - `api/report.js` (`GET /api/report?key=<run key>`): one run with its per-task results.
 - `api/tasks.js` (`GET /api/tasks`): every task result of every run, slimmed for the history and cost cards.
 - `api/judge.js` (`GET /api/judge`): judge checks saved by `python -m evals.judge_check run labels.jsonl --save`, with what their judge calls cost.
+- `api/freescore.js` (`GET /api/freescore`): the nightly free score (table `free_scores`, KAN-248), one row per night with its verdict line, merged PRs and the scenario and replay numbers; an empty list before the table exists. The Free score tab draws one small chart per number, with a marker between nights that merged PRs.
 - `api/blob.js` (`GET /api/blob?url=<blob url>`): one screenshot or trace from the private Blob store.
 - `server/db.js`: the Postgres pool the routes share, from `DASHBOARD_DATABASE_URL` (read-only role), else `DATABASE_URL`.
 - `scripts/blob-upload.mjs`: uploads screenshots and traces to Vercel Blob for the importer.
@@ -62,6 +63,8 @@ GRANT SELECT ON bench_runs, bench_task_results TO dashboard_ro;
 -- After the first `judge_check run --save` creates it:
 GRANT SELECT ON judge_checks TO dashboard_ro;
 ```
+
+The `free_scores` table (KAN-248) needs no step here: the importer grants `SELECT` on it to `dashboard_ro` itself when it makes the table, and skips the grant when the role does not exist. Until the table exists the Free score tab shows an empty state.
 
 Then add a Vercel environment variable `DASHBOARD_DATABASE_URL` with that role's
 connection string and redeploy. The API reads it before `DATABASE_URL`, which the

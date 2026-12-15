@@ -26,6 +26,7 @@
       <button role="tab" aria-selected="true" data-tab="evals">Evals</button>
       <button role="tab" aria-selected="false" data-tab="cost">Cost</button>
       <button role="tab" aria-selected="false" data-tab="leaderboard">Leaderboard</button>
+      <button role="tab" aria-selected="false" data-tab="free">Free score</button>
     </nav>
     <div class="appbar-end">
       <button class="icon-btn" id="theme" type="button" aria-label="Theme: auto" title="Theme: auto"></button>
@@ -195,6 +196,23 @@
           <div class="card-head"><div><h2>Cost against success</h2><p class="sub">Each configuration over its latest runs: cost per task (agent model calls, log scale) against pass rate. Up and left is better.</p></div><div class="legend" id="lg-lb-scatter"></div></div>
           <div class="chart" id="ch-lb-scatter"></div>
         </div>
+      </div>
+    </section>
+
+    <section id="tab-free" hidden>
+      <div id="free-empty" class="card empty-state" hidden>
+        <div class="empty-icon" aria-hidden="true">0</div>
+        <h2>No free scores yet</h2>
+        <p class="note">The nightly free score (scripted scenarios and replays, no model calls) appears here once the first night has been imported.</p>
+      </div>
+      <div id="free-body">
+        <div class="card hero">
+          <div class="eyebrow">Free score</div>
+          <h1 class="headline" id="free-headline"></h1>
+          <p class="sub" id="free-sub"></p>
+        </div>
+        <div class="charts two" id="free-charts"></div>
+        <p class="note">Triangles mark nights with merged pull requests; hover one or a point for the PR numbers.</p>
       </div>
     </section>
   </main>

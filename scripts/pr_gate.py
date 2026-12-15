@@ -859,7 +859,7 @@ def has_real_check(body: str | None) -> bool:
 
 PENDING_STEP_REASON = (
     "the 'Who did what' line in the PR description still says a placeholder (pending, in progress, running,"
-    " TBD, WIP, queued, or as a whole status todo, waiting, not started, not yet, not run, not done, ? or ...)"
+    " TBD, WIP, queued, or as a whole status todo, waiting, not started, not yet, ? or ...)"
 )
 
 # After any leading Markdown or HTML markup (spaces, list markers, quote marks, heading marks, emphasis,
@@ -879,17 +879,22 @@ _PENDING_RE = re.compile(
     # so is "tests running green" (write the result without the word).
     rf"(?<![^\W_])(?:pending|running|tbd|wip|queued|in{_SEP}progress)(?![^\W_])"
     # Only as a stage's whole status: after a colon, an opening bracket or a table bar (or at the line start),
-    # before a closing bracket, a separator, a full stop, an exclamation mark or the line end. "Fable: not run
-    # (risky PR)" and "fixed the todo list" are results, not placeholders.
-    rf"|(?:^|[(\[:|]){_MARKUP}(?:todo|waiting|not{_SEP}(?:started|yet|run|done)|\?+|\.\.\.|…){_MARKUP}"
+    # before a closing bracket, a separator, a full stop, an exclamation mark or the line end. "Fable: not run"
+    # and "fixed the todo list" are results, not placeholders.
+    rf"|(?:^|[(\[:|]){_MARKUP}(?:todo|waiting|not{_SEP}(?:started|yet)|\?+|\.\.\.|…){_MARKUP}"
     r"(?=$|[)\],;|·.!])",
     re.IGNORECASE,
 )
 _HTML_TAG_RE = re.compile(r"<[^<>\r\n]*>")  # a closing </b> after the label is markup, not content
 _LETTER_RE = re.compile(r"[^\W_]")
-_HARD_BREAK_RE = re.compile(r"(?:[ \t]{2,}|\\)$")  # Markdown: two trailing spaces or a backslash end a line
 # A Markdown heading (after spaces and quote marks): its level is the number of # marks.
 _HEADING_RE = re.compile(r"^[^\S\r\n]*(?:>[^\S\r\n]*)*(#{1,6})(?![^\W_])")
+
+
+def _ends_with_hard_break(line: str) -> bool:
+    """Markdown: two trailing spaces or a backslash end a line. Checked from the end, not with a regex, so a long run
+    of spaces in the middle of a line costs one pass (Codex on 3662eea: a regex search took 24 s on 64 KB)."""
+    return line.endswith("\\") or len(line) - len(line.rstrip(" \t")) >= 2
 
 
 def _visible(line: str) -> str:
@@ -904,8 +909,11 @@ def _section_lines(lines: list[str], i: int) -> list[str]:
     or a higher level; blank lines and sub-headings stay inside. Any other label line with nothing after the
     label but markup ("**Who did what:**") heads the lines from the first non-blank one up to the next blank line
     or heading. A label line with words after the label holds the stages itself, plus the lines it runs on to
-    with a Markdown hard line break. Every section also ends at the next "who did what" line, which is checked
-    on its own, so each line is scanned once and a long body stays linear.
+    with a Markdown hard line break. A section that is not under a heading also ends at the next "who did what"
+    line, which is checked on its own; a heading section runs on past it (only to the next heading of its level,
+    so at most six nested heading scans). Each line is scanned a bounded number of times, so a long body stays
+    linear. Under a bare label a loose list is cut at its first blank line; put the stages under a heading
+    instead.
     """
     heading = _HEADING_RE.match(lines[i])
     if heading:
@@ -913,7 +921,7 @@ def _section_lines(lines: list[str], i: int) -> list[str]:
         out: list[str] = []
         for following in lines[i + 1:]:
             sub = _HEADING_RE.match(following)
-            if (sub and len(sub.group(1)) <= level) or _WHO_DID_WHAT_RE.match(following):
+            if sub and len(sub.group(1)) <= level:
                 break
             out.append(following)
         return out
@@ -926,7 +934,7 @@ def _section_lines(lines: list[str], i: int) -> list[str]:
         out = []
         prev = lines[i]
         for following in lines[i + 1:]:
-            if not _HARD_BREAK_RE.search(prev) or _WHO_DID_WHAT_RE.match(following):
+            if not _ends_with_hard_break(prev) or _WHO_DID_WHAT_RE.match(following):
                 break
             out.append(following)
             prev = following
@@ -953,8 +961,8 @@ def has_pending_step(body: str | None) -> bool:
     format characters such as a zero-width space are dropped first. A whole word "pending", "running", "TBD",
     "WIP" or "queued", or "in progress" (spaces, hyphens or underscores between), anywhere on such a line is
     flagged, even inside an HTML comment or a code span (fail closed). "todo", "waiting", "not started", "not
-    yet", "not run", "not done", "?" and "..." are flagged only as a stage's whole status, such as "(waiting)"
-    or "Review: not run.". Underscores count as word edges, so Markdown emphasis does not hide a word.
+    yet", "?" and "..." are flagged only as a stage's whole status, such as "(waiting)" or "Review: not
+    started.". "Fable: not run" is a result, not a placeholder. Underscores count as word edges, so Markdown emphasis does not hide a word.
     "Pending" on any other line (Operon has a PENDING verification state) is not flagged.
     """
     if not isinstance(body, str):

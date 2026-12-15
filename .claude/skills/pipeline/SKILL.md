@@ -79,4 +79,4 @@ integrates. It does not write the code itself, except under the light pipeline b
 - If a stage was handed to a different model, name it and say why.
 - Update the line in the PR body each time a stage passes, and, for a needs-vickey PR, before posting the verifier note and the top-review marker.
 - Write the result (for example "Review: Fable 5.2 (PASS on <short sha>)"), never a placeholder such as "pending" or "in progress".
-- The PR gate refuses a "Who did what" line or section that still holds a placeholder: "pending", "in progress", "running", "TBD", "WIP" or "queued" anywhere, and "todo", "waiting", "not run" and the like as a whole status (KAN-300, KAN-309; the list is `PENDING_STEP_REASON` in `scripts/pr_gate.py`).
+- The PR gate refuses a "Who did what" line or section that still holds a placeholder: "pending", "in progress", "running", "TBD", "WIP" or "queued" anywhere, and "todo", "waiting", "not started" and the like as a whole status (KAN-300, KAN-309; the list is `PENDING_STEP_REASON` in `scripts/pr_gate.py`).

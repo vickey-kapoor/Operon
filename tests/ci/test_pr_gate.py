@@ -2392,7 +2392,9 @@ def test_whole_words_only_and_other_lines_are_not_flagged(line: str) -> None:
         "Who did what: Verify: Opus (PASS; tests running green)",
         # Whole-status words before a full stop or an exclamation mark.
         "Who did what: Review: waiting.",
-        "Who did what: Review: not run.",
+        "Who did what: Review: not started.",
+        # The second Fable review on 3662eea: a nested label does not cut a heading section short.
+        "## Who did what\nWho did what: Plan: Opus\n\n- Review: pending\n## Next",
         "Who did what: Review: todo!",
         # A heading with words after the label, a loose list and a sub-heading stay in the section.
         "## Who did what (stages)\n- Review: pending",
@@ -2401,7 +2403,7 @@ def test_whole_words_only_and_other_lines_are_not_flagged(line: str) -> None:
         "## Who did what\n- Review: PASS\n\nReview: pending",
         # Codex on e9a74f1: a whole status in a table cell.
         "## Who did what\n| Stage | Result |\n|---|---|\n| Review | waiting |",
-        "## Who did what\n| Fable | not run |",
+        "## Who did what\n| Fable | not started |",
         # A Markdown hard line break (two trailing spaces or a backslash) continues the label line.
         "Who did what: Plan: Opus  \nReview: pending",
         "Who did what: Plan: Opus\\\nReview: running",
@@ -2418,6 +2420,9 @@ def test_kan_309_review_more_forms_and_placeholders_are_flagged(body: str) -> No
         "Who did what: Review: Fable 5.2 (PASS, was waiting on CI)",
         "Who did what: Fable: not run (risky PR, not needs-vickey)",
         "Who did what: Scan: not run (light pipeline) \u00b7 Code: Opus",
+        "Who did what: Plan: Opus \u00b7 Fable: not run",
+        "Who did what: Plan: Opus \u00b7 Fable: not run \u00b7 Codex: clean",
+        "## Who did what\n| Fable | not run |",
         "Who did what: Code: Sonnet x1 (not done by Codex)",
         "Who did what: Code: Sonnet (fixed the todo list bug)",
         "Who did what: Code: Opus (repo rules not yet updated)",
@@ -2428,8 +2433,8 @@ def test_kan_309_review_more_forms_and_placeholders_are_flagged(body: str) -> No
     ],
 )
 def test_kan_309_review_results_and_text_outside_the_section_are_not_flagged(body: str) -> None:
-    """A word in a result ("tests running green") is not a placeholder; a section ends at a blank line or heading,
-    and an inline line does not pull in the lines after it."""
+    """A word in a result ("was waiting on CI", "Fable: not run") is not a placeholder; a section ends at a blank line
+    or heading, and an inline line does not pull in the lines after it."""
     assert not gate.has_pending_step(f"{_RC}\n{body}\n")
 
 
@@ -2443,11 +2448,17 @@ def test_kan_309_review_a_body_of_repeated_labels_is_checked_in_linear_time() ->
     assert gate.has_pending_step(body + "Who did what:\n- Review: pending\n")
     # Measured 0.09 s here; the quadratic scan took 15 s. A 2 s bound leaves a wide margin on a slow runner.
     assert time.perf_counter() - start < 2.0
+    # Codex on 3662eea: a long run of spaces inside a label line made the hard-break regex quadratic (24 s).
+    spaced = "Who did what: Code: Opus" + " " * 64000 + "PASS\nReview: PASS"
+    start = time.perf_counter()
+    assert not gate.has_pending_step(spaced)
+    assert gate.has_pending_step("Who did what: Code: Opus" + " " * 64000 + "\nReview: pending")
+    assert time.perf_counter() - start < 2.0
 
 
 def test_pending_reason_names_every_placeholder_word() -> None:
     for word in ("pending", "in progress", "running", "TBD", "WIP", "queued", "todo", "waiting", "not started",
-                 "not yet", "not run", "not done", "?", "..."):
+                 "not yet", "?", "..."):
         assert word in gate.PENDING_STEP_REASON
 
 

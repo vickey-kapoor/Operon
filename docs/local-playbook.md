@@ -44,10 +44,11 @@ every session. It adds what used to live only in the cloud project's memory and 
 5. **Open the PR as a draft**, then mark it ready once tests and checks pass (the gate skips drafts and Codex reviews
    only a ready PR). Fill `.github/pull_request_template.md`. The "Real check:" line goes at the top level, before
    any code block, and links a run of the head commit. Add a "Who did what" line (for example
-   `Who did what: Plan: Claude (Opus) · Scan: Haiku x2 · Code: Sonnet x1`), with results and never a placeholder such as "pending",
-   "in progress", "running", "TBD", "WIP" or "queued" (the gate also refuses "todo", "waiting", "not run" and the
-   like as a whole status, and "running" anywhere on the line, even in "tests running green"). Keep it current after every stage. Commit subjects: `Fix:`, `Feat:`, `Docs:`,
-   `CI:`, `Chore:`, `Refactor:`, `Test:`, one line, with the Jira key when there is one.
+   `Who did what: Plan: Claude (Opus) · Scan: Haiku x2 · Code: Sonnet x1`), with results and never a placeholder
+   such as "pending", "in progress", "running", "TBD", "WIP" or "queued" (the gate also refuses "todo", "waiting",
+   "not started" and the like as a whole status, and "running" anywhere on the line, even in "tests running
+   green"). Keep it current after every stage. Commit subjects: `Fix:`, `Feat:`, `Docs:`, `CI:`, `Chore:`,
+   `Refactor:`, `Test:`, one line, with the Jira key when there is one.
 6. **Codex.** `codex-review-trigger.yml` asks for a review when the PR is ready. Request another with a comment
    `@codex review` after each new head. Reply on every finding (fixed and how, or not fixed and why), optional and
    cosmetic ones too. At most 3 rounds, then ask Vickey. The Codex review after a Fable fix commit does not count.

@@ -15,6 +15,9 @@ runner's screen is smaller than the 1280x720 baseline.
 from __future__ import annotations
 
 import asyncio
+import ctypes
+import json
+from ctypes import wintypes
 from pathlib import Path
 
 import pytest
@@ -23,6 +26,27 @@ from operon.models.common import RunStatus
 from tests.desktop_e2e_windows.test_windows_sandbox import call, run_script, say
 
 pytestmark = pytest.mark.windows_runner
+
+
+def click_into_front_window() -> dict:
+    """A ``click_at`` turn aimed at the first text line of the window in front, worked out when served.
+
+    The scripted model is fixed ahead of time, but where the console opens is not, so this reads the
+    foreground window's rectangle from Windows and converts the point to Gemini's 0-999 grid
+    (the inverse of the loop's scaling over the primary screen). The point sits on the console's
+    banner text, so the visual servo (which stays on) sees content there.
+    """
+    user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+    rect = wintypes.RECT()
+    assert user32.GetWindowRect(user32.GetForegroundWindow(), ctypes.byref(rect)), "no foreground window"
+    width, height = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+    px = min(max(rect.left + 90, 0), width - 1)
+    py = min(max(rect.top + 70, 0), height - 1)  # title bar, then the first line of text
+    return call(
+        "click_at",
+        x=round(px / (width - 1) * 999),
+        y=round(py / (height - 1) * 999),
+    )
 
 
 def test_the_runner_desktop_is_really_captured(desktop):
@@ -41,7 +65,7 @@ def test_the_runner_desktop_is_really_captured(desktop):
 
 
 def test_a_typed_command_writes_the_file(desktop, tmp_path):
-    """launch_app and typing on a real desktop: the console the agent opens must write the file.
+    """launch_app, a click and typing on a real desktop: the console the agent opens must write the file.
 
     The console is used as in the Windows Sandbox test: ``cmd`` is on every Windows image, takes the
     keyboard focus when it opens and runs what is typed, so the file proves launch, focus and typing.
@@ -51,6 +75,7 @@ def test_a_typed_command_writes_the_file(desktop, tmp_path):
     script = [
         call("launch_app", app="cmd"),
         call("wait_5_seconds"),
+        click_into_front_window,
         call("type", text=f'echo hello from the scripted model> "{target}"', press_enter=True),
         call("wait_5_seconds"),
         say("The task is complete."),
@@ -60,6 +85,17 @@ def test_a_typed_command_writes_the_file(desktop, tmp_path):
     )
     assert status is RunStatus.SUCCEEDED
     assert client.turns == len(script)
+    # The click ran through the real executor and its visual servo: the log says it succeeded.
+    steps = [
+        json.loads(line)
+        for log in (tmp_path / "runs").glob("*/run.jsonl")
+        for line in log.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    clicks = [s["executed_action"] for s in steps if s["executed_action"]["action"]["action_type"] == "click"]
+    assert clicks, "the run log has no click step"
+    assert all(c["success"] for c in clicks), [c["detail"] for c in clicks]
+    assert not any("visual servo" in c["detail"].lower() for c in clicks)
     assert target.exists(), "the typed command did not run in the console the agent opened"
     assert target.read_text(encoding="utf-8", errors="replace").strip() == "hello from the scripted model"
 

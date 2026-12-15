@@ -68,6 +68,9 @@ class ScriptedClient:
     async def generate_turn(self, *, contents: list[dict]) -> dict:
         self.turns += 1
         reply = self._script.pop(0) if self._script else say("The task is complete.")
+        if callable(reply):
+            # KAN-285: a reply worked out when its turn is served (e.g. from where a window really is).
+            reply = reply()
         return self._payload(reply)
 
     async def run_step(self, *, prompt: str, screenshot_path: str) -> dict:

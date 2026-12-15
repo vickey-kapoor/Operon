@@ -487,7 +487,7 @@ jobs:
     # KAN-283) and a push to main too, so a red main is seen right after the merge.
     # - !cancelled() is true unless the whole run was cancelled (GitHub docs: "Returns true if the workflow was
     #   cancelled"), so a run cancelled by a newer one reports nothing, while a job ended by its own timeout
-    #   has a result other than success and counts as failed.
+    #   has the result failure or cancelled and counts as failed. A skipped job is not a failure (KAN-310).
     # - Only a run on main's current head reports, so a late run on an older commit cannot open or close the
     #   issue for a newer one; every move of main starts a newer run that reports instead.
     # - One report at a time per commit, so two runs on one head cannot both find no issue and open two. A
@@ -531,7 +531,8 @@ jobs:
           existing=$(printf '%s\n' "$open_issues" | head -n 1)
           failed=no
           for r in $RESULTS; do
-            [ "$r" = success ] || failed=yes
+            # Only failure and cancelled are failures; a skipped job (a path filter, an unmet if) is not (KAN-310).
+            case "$r" in failure|cancelled) failed=yes ;; *) ;; esac
           done
           printf 'Run: %s\nStarted by: %s\nCommit: %s\n' "$RUN_URL" "$EVENT" "$RUN_SHA" > body.md
           if [ "$failed" = yes ]; then

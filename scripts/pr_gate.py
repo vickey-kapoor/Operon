@@ -2492,7 +2492,11 @@ def merge_ready(
     for name in REQUIRED_CHECKS:
         run = by_name.get(name)
         if run is None:
-            why.append(f"required check missing: {name}")
+            # No check run of that name from GitHub Actions on the head: the workflow never started or was skipped
+            # before it made a job (KAN-322). Still not ready, but the note says why.
+            why.append(f"blocked by a required check that never ran on the head: {name}")
+        elif run.get("status") == "completed" and run.get("conclusion") == "startup_failure":
+            why.append(f"blocked by a required check that failed to start (startup_failure): {name}")
         elif run.get("status") == "completed" and run.get("conclusion") != "success":
             why.append(f"required check not successful: {name}")
 

@@ -508,9 +508,13 @@ def test_skipped_and_neutral_checks_count_as_good() -> None:
         ({"checks": GOOD_CHECKS + [{"name": "X", "status": "in_progress", "conclusion": None}]}, "still running"),
         ({"checks": GOOD_CHECKS + [{"name": "X", "status": "completed", "conclusion": "failure"}]}, "failure"),
         ({"checks": []}, "no check runs"),
-        ({"checks": GOOD_CHECKS[1:]}, "required check missing: Test (Python 3.14)"),
+        ({"checks": GOOD_CHECKS[1:]}, "blocked by a required check that never ran on the head: Test (Python 3.14)"),
         ({"checks": [{**GOOD_CHECKS[0], "conclusion": "skipped"}, *GOOD_CHECKS[1:]]}, "required check not successful"),
         ({"checks": [{**GOOD_CHECKS[0], "conclusion": "failure"}, *GOOD_CHECKS[1:]]}, "required check not successful"),
+        (
+            {"checks": [{**GOOD_CHECKS[0], "conclusion": "startup_failure"}, *GOOD_CHECKS[1:]]},
+            "blocked by a required check that failed to start (startup_failure): Test (Python 3.14)",
+        ),
         ({"status": {"state": "pending", "statuses": [{"state": "pending"}]}}, "combined status"),
         ({"status": {"state": "failure", "statuses": [{"state": "failure"}]}}, "combined status"),
         ({"status": None}, "combined status not read"),
@@ -518,8 +522,8 @@ def test_skipped_and_neutral_checks_count_as_good() -> None:
         ({"pr": _pr(labels=[{"name": "risky"}])}, "does not match the label"),
         ({"pr": _pr(labels=[{"name": "low-risk"}, {"name": "risky"}])}, "labelled"),
         ({"risk": "risky"}, "fresh classification"),
-        ({"checks": [{**GOOD_CHECKS[0], "app": {"slug": "evil"}}, *GOOD_CHECKS[1:]]}, "required check missing"),
-        ({"checks": [{**GOOD_CHECKS[0], "app": None}, *GOOD_CHECKS[1:]]}, "required check missing"),
+        ({"checks": [{**GOOD_CHECKS[0], "app": {"slug": "evil"}}, *GOOD_CHECKS[1:]]}, "blocked by a required check that never ran on the head"),
+        ({"checks": [{**GOOD_CHECKS[0], "app": None}, *GOOD_CHECKS[1:]]}, "blocked by a required check that never ran on the head"),
         ({"pr": _pr(base={"ref": "dev", "repo": {"full_name": "o/r"}})}, "does not target main"),
     ],
 )
@@ -1866,7 +1870,7 @@ def test_sweep_starts_from_events_and_keeps_the_timers() -> None:
     names = ["Check code (tests, lint, types)", "Security", "Red test"]
     assert on["workflow_run"]["workflows"] == names
     assert on["workflow_run"]["types"] == ["completed"]
-    assert on["issue_comment"]["types"] == ["created"]
+    assert on["issue_comment"]["types"] == ["created", "edited"]
     assert [x["cron"] for x in on["schedule"]] == ["*/30 * * * *", "17 6 * * *"]
     assert "workflow_dispatch" in on and "pull_request" in on
     files = ["ci.yml", "security.yml", "red-test.yml"]

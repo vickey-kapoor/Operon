@@ -530,9 +530,15 @@ jobs:
           open_issues=$(gh issue list --repo "$REPO" --label nightly-failure --state open --limit 100 --json number --jq '.[].number')
           existing=$(printf '%s\n' "$open_issues" | head -n 1)
           failed=no
+          all_success=yes
           for r in $RESULTS; do
-            # Only failure and cancelled are failures; a skipped job (a path filter, an unmet if) is not (KAN-310).
-            case "$r" in failure|cancelled) failed=yes ;; *) ;; esac
+            # Anything but success or skipped is a failure, so an unknown value fails closed. A skipped job
+            # (a path filter, an unmet if) is not a failure (KAN-310), but it is not a pass either: it never closes the issue.
+            case "$r" in
+              success) ;;
+              skipped) all_success=no ;;
+              *) failed=yes; all_success=no ;;
+            esac
           done
           printf 'Run: %s\nStarted by: %s\nCommit: %s\n' "$RUN_URL" "$EVENT" "$RUN_SHA" > body.md
           if [ "$failed" = yes ]; then
@@ -542,7 +548,7 @@ jobs:
             else
               gh issue create --repo "$REPO" --title "Tests failed on main" --label nightly-failure --body-file body.md
             fi
-          else
+          elif [ "$all_success" = yes ]; then
             printf 'The tests on main passed again.\n\n' | cat - body.md > comment.md
             for n in $open_issues; do
               gh issue close "$n" --repo "$REPO" --comment "$(cat comment.md)"

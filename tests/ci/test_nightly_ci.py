@@ -197,7 +197,19 @@ def test_a_skipped_job_is_not_a_failure(tmp_path: Path) -> None:
     """KAN-310: a skipped job (an unmet if) must not open a false "Tests failed on main" issue."""
     calls = _run_report(tmp_path, "success skipped success", main_sha="abc123", open_issues="7\n")
     assert not any(c.startswith(("issue create", "issue comment")) for c in calls), calls
-    assert any(c.startswith("issue close 7") for c in calls)
+
+
+@needs_bash
+def test_a_skipped_job_alone_never_closes_the_issue(tmp_path: Path) -> None:
+    """A skipped job is not a failure (KAN-310) but not a pass either: the open issue stays."""
+    calls = _run_report(tmp_path, "success skipped", main_sha="abc123", open_issues="7\n")
+    assert not any(c.startswith(("issue create", "issue comment", "issue close")) for c in calls), calls
+
+
+@needs_bash
+def test_an_unknown_result_counts_as_failed(tmp_path: Path) -> None:
+    calls = _run_report(tmp_path, "success surprise", main_sha="abc123")
+    assert sum(c.startswith("issue create") for c in calls) == 1
 
 
 @needs_bash

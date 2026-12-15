@@ -472,9 +472,10 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
                      "and osworld_structure); without it every task would fail Operon's environment check, so "
                      "this stops before any task VM boots. Nothing ran.")
     # KAN-306: asked once, before any task, of the Operon interpreter (this process may have no Operon).
-    model_id = args.model or operon_model_id(
+    # With --model the profile is already in "model" and the dashboard ignores model_id then, so it is not asked.
+    model_id = None if args.model else operon_model_id(
         args.operon_python, operon_env("http://127.0.0.1", None, args.model, done_check, hybrid), run)
-    if model_id is None:
+    if model_id is None and not args.model:
         print("::warning::Could not read the OSWorld model id from the Operon interpreter; "
               "the dashboard will show the default model.")
     git_sha = checkout_commit()

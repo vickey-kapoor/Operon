@@ -128,10 +128,10 @@ def _event(name: str, **kw: Any) -> dict[str, Any]:
     return ctx
 
 
-def _comment(body: str, assoc: str = "OWNER", login: str = "someone", pr: bool = True, action: str = "created") -> dict:
+def _comment(body: str, assoc: str = "OWNER", login: str = "someone", pr: bool = True) -> dict:
     return _event(
         "issue_comment",
-        action=action,
+        action="created",
         issue={"pull_request": {"url": "x"} if pr else None},
         comment={"body": body, "author_association": assoc, "user": {"login": login}},
     )

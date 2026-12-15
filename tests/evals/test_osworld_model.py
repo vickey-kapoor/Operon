@@ -64,7 +64,7 @@ def test_main_passes_the_model_and_records_it(tmp_path, monkeypatch) -> None:
     assert seen["env"]["OPERON_MODEL_PROFILE"] == "claude-sonnet-5-5"
     report = json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
     assert report["model"] == "claude-sonnet-5-5" and report["label"] == "Claude Sonnet 5.5 · OSWorld"
-    assert report["model_id"] == "claude-sonnet-5-5"  # KAN-306
+    assert report["model_id"] is None  # KAN-306: the profile is already in "model"; the Operon interpreter is not asked
     # KAN-287: the dashboard keys the run on this stamp (live_bench format).
     assert re.fullmatch(r"\d{8}T\d{6}Z", report["started_at"])
     assert (report["tasks_planned"], report["complete"], report["budget_stop"]) == (1, True, None)

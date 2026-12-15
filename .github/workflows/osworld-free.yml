@@ -1,6 +1,7 @@
 # Replay OSWorld tasks on a free desktop (KAN-249, epic KAN-245): the $0 probe.
 # Question: does OSWorld's docker desktop boot on a free GitHub runner (ubuntu-latest, 4 cores, 16 GB, KVM through a udev rule)?
-# The probe boots it once, polls the screenshot endpoint and uploads osworld-free-probe.json. No secrets, no model call,
+# The probe starts the container itself (docker CLI), polls the screenshot endpoint for up to 20 minutes and uploads
+# osworld-free-probe.json with the boot timings, plus the container's full log. No secrets, no model call,
 # no `environment:`, so it never waits for Vickey's Approve. The replay loop and the nightly schedule come in later packages.
 name: Replay OSWorld tasks on a free desktop
 
@@ -26,7 +27,7 @@ jobs:
   probe:
     name: Probe whether OSWorld boots here
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: read
     env:
@@ -35,6 +36,7 @@ jobs:
       OSWORLD_COMMIT: 824274da89357f35f0be3d2dcb5c1f568c0ebf80
       OSWORLD_REPO: ${{ github.workspace }}/../OSWorld
       PYTHONUNBUFFERED: "1"
+      CONTAINER_NAME: osworld-free-probe
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -96,20 +98,31 @@ jobs:
           PROBE_OUT: ${{ runner.temp }}/osworld-free-probe.json
         run: |
           start=$(date +%s)
-          PYTHONPATH="$PWD" "$RUNNER_TEMP/osw-venv/bin/python" -m evals.osworld_free --probe --out "$PROBE_OUT"
+          cd "$RUNNER_TEMP"   # OSWorld's download helper puts the image in ./docker_vm_data
+          PYTHONPATH="$GITHUB_WORKSPACE" "$RUNNER_TEMP/osw-venv/bin/python" -m evals.osworld_free --probe \
+            --osworld-repo "$OSWORLD_REPO" --boot-timeout 1200 --out "$PROBE_OUT"
           echo "step seconds: $(( $(date +%s) - start ))"
+
+      - name: Keep the desktop container's log
+        if: always()
+        run: |
+          docker logs "$CONTAINER_NAME" > "$RUNNER_TEMP/osworld-free-container.log" 2>&1 || echo "no container log"
+          docker ps -a
 
       - name: Upload the probe result
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: osworld-free-probe
-          path: ${{ runner.temp }}/osworld-free-probe.json
+          path: |
+            ${{ runner.temp }}/osworld-free-probe.json
+            ${{ runner.temp }}/osworld-free-probe-docker-tail.log
+            ${{ runner.temp }}/osworld-free-container.log
           if-no-files-found: warn
           retention-days: 14
 
       - name: Remove the desktop containers
         if: always()
         run: |
-          docker ps -aq --filter ancestor=happysixd/osworld-docker | xargs -r docker rm -f
+          docker rm -f -v "$CONTAINER_NAME" || true
           docker ps -a

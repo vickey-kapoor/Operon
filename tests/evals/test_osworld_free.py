@@ -10,55 +10,95 @@ from pathlib import Path
 from evals import osworld_free
 
 
-class _Env:
-    closed = False
-
-    def close(self) -> None:
-        self.closed = True
-
-
 def _clock():
-    ticks = iter(range(0, 1000, 5))
+    ticks = iter(range(0, 100000, 5))
     return lambda: float(next(ticks))
 
 
-def test_probe_with_fakes_writes_the_json(tmp_path: Path) -> None:
-    env = _Env()
-    out = tmp_path / "probe.json"
+class _Docker:
+    """Records every docker call; `docker logs` answers with canned text."""
+
+    def __init__(self, run_code: int = 0) -> None:
+        self.calls: list[list[str]] = []
+        self.run_code = run_code
+
+    def __call__(self, args, **kw):
+        self.calls.append(list(args))
+        verb = args[1]
+        code = self.run_code if verb == "run" else 0
+        text = {"logs": "qemu: booting\n", "stats": "{\"CPU\":\"380%\"}"}.get(verb, "")
+        return subprocess.CompletedProcess(args, code, stdout=text, stderr="")
+
+
+def _answers(*replies):
+    it = iter(replies)
+    return lambda url: next(it, replies[-1])
+
+
+def _probe(tmp_path: Path, fetch, docker=None, **kw):
+    docker = docker or _Docker()
     result = osworld_free.probe(
-        tmp_path, out,
-        boot=lambda repo: (env, "http://x:1"),
-        wait=lambda url, **kw: True,
-        kvm=lambda: {"exists": True, "read_write": True},
-        disk=lambda: 42.0,
-        clock=_clock(),
-    )
-    saved = json.loads(out.read_text(encoding="utf-8"))
+        tmp_path, tmp_path / "probe.json", ensure_image=lambda repo: "/vm/Ubuntu.qcow2", run=docker, fetch=fetch,
+        kvm=lambda: {"exists": True, "read_write": True}, disk=lambda: 42.0, load=lambda: "1.00 0.50 0.20 1/100 9",
+        clock=_clock(), sleep=lambda s: None, **kw)
+    return result, docker
+
+
+def test_boot_times_are_recorded_and_the_container_is_left_for_the_workflow(tmp_path: Path) -> None:
+    result, docker = _probe(tmp_path, _answers((0, 0), (200, 9_000), (200, 9_000), (200, 450_000)))
+    saved = json.loads((tmp_path / "probe.json").read_text(encoding="utf-8"))
     assert saved == result
-    assert saved["ok"] is True and saved["desktop_ready"] is True
-    assert saved["boot_seconds"] == 5.0 and saved["desktop_seconds"] == 10.0
-    assert saved["kvm"]["read_write"] is True and saved["disk_free_gb_after"] == 42.0
-    assert env.closed
+    assert result["ok"] is True and result["desktop_ready"] is True
+    assert result["first_response_seconds"] == 10.0 and result["desktop_seconds"] == 20.0
+    assert result["kvm"]["read_write"] is True and result["loadavg"].startswith("1.00")
+    assert not any(c[1] in ("logs", "rm") for c in docker.calls)
+    run_call = next(c for c in docker.calls if c[1] == "run")
+    assert run_call[-1] == "happysixd/osworld-docker" and "osworld-free-probe" in run_call
+    assert "/vm/Ubuntu.qcow2:/System.qcow2:ro" in run_call and "5000:5000" in run_call
+    assert "DISK_SIZE=32G" in run_call and "RAM_SIZE=4G" in run_call and "CPU_CORES=4" in run_call
+    assert "NET_ADMIN" in run_call
 
 
-def test_a_desktop_that_never_draws_is_not_ok(tmp_path: Path) -> None:
-    result = osworld_free.probe(tmp_path, tmp_path / "p.json", boot=lambda r: (_Env(), "u"),
-                                wait=lambda url, **kw: False, kvm=lambda: {}, disk=lambda: 1.0, clock=_clock())
-    assert result["ok"] is False and "screenshot" in result["error"]
+def test_a_timeout_writes_the_logs_samples_and_exits_non_zero(tmp_path: Path, capsys) -> None:
+    docker = _Docker()
 
-
-def test_a_failing_boot_reports_a_clear_error_and_exits_non_zero(tmp_path: Path, capsys) -> None:
-    def boom(repo: Path):
-        raise RuntimeError("no /dev/kvm")
-
-    def fake_probe(repo: Path, out: Path):
-        return osworld_free.probe(repo, out, boot=boom, kvm=lambda: {}, disk=lambda: 1.0, clock=_clock())
+    def fake_probe(repo: Path, out: Path, boot_timeout_s: float):
+        return osworld_free.probe(repo, out, ensure_image=lambda r: "/vm/x.qcow2", run=docker,
+                                  fetch=lambda url: (0, 0), kvm=lambda: {}, disk=lambda: 1.0, load=lambda: "0 0 0",
+                                  clock=_clock(), sleep=lambda s: None, boot_timeout_s=boot_timeout_s)
 
     out = tmp_path / "probe.json"
-    code = osworld_free.main(["--probe", "--osworld-repo", str(tmp_path), "--out", str(out)], probe_fn=fake_probe)
+    code = osworld_free.main(["--probe", "--osworld-repo", str(tmp_path), "--boot-timeout", "200", "--out", str(out)],
+                             probe_fn=fake_probe)
     assert code == 1
-    assert "boot failed: RuntimeError: no /dev/kvm" in capsys.readouterr().err
-    assert json.loads(out.read_text(encoding="utf-8"))["ok"] is False
+    saved = json.loads(out.read_text(encoding="utf-8"))
+    assert saved["ok"] is False and "within 200 s" in saved["error"]
+    assert saved["boot_timeout_s"] == 200.0
+    assert saved["docker_logs_tail"] == "qemu: booting"
+    assert (tmp_path / "probe-docker-tail.log").read_text(encoding="utf-8").strip() == "qemu: booting"
+    assert len(saved["samples"]) >= 2 and "380%" in saved["samples"][0]["docker_stats"]
+    assert ["docker", "logs", "--tail", "200", "osworld-free-probe"] in docker.calls
+    assert "probe failed" in capsys.readouterr().err
+
+
+def test_a_small_screenshot_is_not_a_drawn_desktop_but_its_time_is_kept(tmp_path: Path) -> None:
+    result, _ = _probe(tmp_path, lambda url: (200, 9_000), boot_timeout_s=30.0)
+    assert result["ok"] is False and result["first_response_seconds"] == 5.0 and result["desktop_seconds"] is None
+
+
+def test_a_failing_docker_run_reports_a_clear_error(tmp_path: Path) -> None:
+    result, _ = _probe(tmp_path, lambda url: (200, 999_999), docker=_Docker(run_code=125))
+    assert result["ok"] is False and "docker run failed (125)" in result["error"]
+
+
+def test_a_failing_image_download_reports_a_clear_error(tmp_path: Path) -> None:
+    def boom(repo: Path) -> str:
+        raise RuntimeError("disk full")
+
+    result = osworld_free.probe(tmp_path, tmp_path / "p.json", ensure_image=boom, run=_Docker(),
+                                fetch=lambda u: (0, 0), kvm=lambda: {}, disk=lambda: 1.0, load=lambda: "",
+                                clock=_clock(), sleep=lambda s: None)
+    assert result["ok"] is False and "boot failed: RuntimeError: disk full" in result["error"]
 
 
 def test_main_needs_probe_and_a_checkout(tmp_path: Path) -> None:

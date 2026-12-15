@@ -26,8 +26,8 @@ from operon.agent.done_check import (
     check_done,
     rejection_note,
 )
-from operon.agent.done_proof import check_proof, steps_hint, unproven_note
-from operon.agent.done_proof import read_log as read_run_log
+from operon.agent.done_proof import check_proof, merge_rows, steps_hint, unproven_note
+from operon.agent.done_proof import load_rows as load_run_rows
 from operon.agent.done_proof import read_rows as read_run_rows
 from operon.agent.efficiency import run_efficiency
 from operon.agent.failure_cause import (
@@ -1811,12 +1811,14 @@ class AgentLoop:
             if text and text not in closing:
                 closing = f"{closing} {text}".strip()
             # From memory, not run.jsonl: the log is written by a background queue that may lag a step.
-            rows = self._proof_rows.get(ctx.run_id)
-            if rows is None:  # a resumed run: its earlier steps are only in the file
+            rows = self._proof_rows.get(ctx.run_id, [])
+            held = {row.get("step_index") for row in rows}
+            if any(number not in held for number in range(1, ctx.step_index)):
+                # A resumed run: memory holds only the steps since the restart; the earlier ones are in the file.
                 await bg_writer.flush()
-                actions, steps = await asyncio.to_thread(read_run_log, Path(self._run_log_path(ctx.run_id)))
-            else:
-                actions, steps = read_run_rows(rows)
+                persisted = await asyncio.to_thread(load_run_rows, Path(self._run_log_path(ctx.run_id)))
+                rows = merge_rows(rows, persisted)
+            actions, steps = read_run_rows(rows)
             findings = check_proof(closing, actions, steps, ctx.step_index)
             note = unproven_note(findings)
             if note:
@@ -2973,27 +2975,28 @@ class AgentLoop:
             # held action itself did not run, so it is not counted as pixels.
             handover = {OTHER: 1} if decision.action.action_type is ActionType.WAIT_FOR_USER else {}
             add_counts(state.action_channels, handover)
-            append_step_log(
-                self._run_log_path(record.run_id),
-                StepLog(
-                    run_id=record.run_id,
-                    step_id=f"step_{step_index}",
-                    step_index=step_index,
-                    before_artifact_path=before_artifact_path,
-                    # Nothing ran before the pause, so no after screenshot was taken.
-                    after_artifact_path=None,
-                    perception_debug=perception_debug,
-                    policy_debug=policy_debug,
-                    perception=perception,
-                    policy_decision=decision,
-                    executed_action=executed_action,
-                    verification_result=verification,
-                    recovery_decision=recovery,
-                    decision_source=self._decision_source(decision, policy_debug, perception_debug),
-                    action_channels=handover,
-                    **(step_ctx.timing_fields() if step_ctx is not None else {}),
-                ),
+            handover_log = StepLog(
+                run_id=record.run_id,
+                step_id=f"step_{step_index}",
+                step_index=step_index,
+                before_artifact_path=before_artifact_path,
+                # Nothing ran before the pause, so no after screenshot was taken.
+                after_artifact_path=None,
+                perception_debug=perception_debug,
+                policy_debug=policy_debug,
+                perception=perception,
+                policy_decision=decision,
+                executed_action=executed_action,
+                verification_result=verification,
+                recovery_decision=recovery,
+                decision_source=self._decision_source(decision, policy_debug, perception_debug),
+                action_channels=handover,
+                **(step_ctx.timing_fields() if step_ctx is not None else {}),
             )
+            append_step_log(self._run_log_path(record.run_id), handover_log)
+            if get_settings().done_proof:
+                # In memory as in the file; a hand-over is a stop-like row, so citing it reads "did not succeed".
+                self._proof_rows.setdefault(record.run_id, []).append(handover_log.model_dump(mode="json"))
         state.stop_reason = StopReason.WAITING_FOR_USER
         state.step_count = step_index
         await self.run_store.save_state(state)

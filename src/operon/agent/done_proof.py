@@ -207,12 +207,23 @@ _PROOF_INSTRUCTION = (
 )
 _NUMBERING_OWN = " Steps are numbered from 1: count each turn you take, in order."
 _NUMBERING_COUNTER = " The step number of a turn is the step_count shown on that turn plus 1."
-_NUM = r"\d+(?:,\d{3}(?!\d))*"  # "1,000" is one number, not 1 and 0
+# A step list: "step 3", "steps 2, 4 and 6", "steps 9-11". Two rules keep prose out of it (KAN-332):
+# - Commas: after the plural "steps" a comma always separates ("steps 101,102,103", "steps 5,100"). After
+#   the singular "step" a strict thousands number is one number ("step 1,000" is 1000, never 1 and 0).
+# - Words: a later number joins the list (by ",", "&", "and", "-", "to", "through") only when it is not
+#   followed by a noun-like word, so "In step 3, 5 files were saved" is [3] and "step 2 and 3 buttons" is [2].
+#   A short list of verbs and joiners may follow ("steps 4 and 5 worked").
+_AFTER_OK = (
+    r"and|or|steps?|to|through|worked|succeeded|passed|ran|show|shows|showed|confirm|confirms|confirmed|"
+    r"were|was|are|is|did|done|completed|complete|finished"
+)
+_JOIN = r"(?:,|&|\band\b|-|\u2013|\bto\b|\bthrough\b)"
+_LATER = rf"\s*{_JOIN}\s*#?\d+(?!\d)(?!\s*(?!(?:{_AFTER_OK})\b)[A-Za-z])"
 _STEP_NUMBERS = re.compile(
-    rf"\bsteps?\s*:?\s*#?\s*({_NUM}(?:\s*(?:,|&|\band\b|-|\u2013|\bto\b|\bthrough\b)\s*#?{_NUM})*)",
+    rf"\b(?P<kw>steps?)\s*:?\s*#?\s*(?P<first>\d+(?:,\d{{3}}(?!\d))*)(?P<rest>(?:{_LATER})*)",
     re.IGNORECASE,
 )
-_LIST_ITEM = re.compile(rf"({_NUM})|(-|\u2013|\bto\b|\bthrough\b)", re.IGNORECASE)
+_LIST_ITEM = re.compile(r"(\d+)|(-|\u2013|\bto\b|\bthrough\b)", re.IGNORECASE)
 _MAX_RANGE = 50
 _MAX_DIGITS = 6
 
@@ -232,7 +243,7 @@ def cited_steps(message: str) -> list[int]:
     """Step numbers named in a done message ("step 3", "steps 2, 4 and 6", "steps 2-4", "steps 1 through 3").
 
     In order, no repeats. Step 0 is never a step, a number over six digits is ignored (never raises),
-    "1,000" is one number, and a range written backwards ("4-2") is read forwards. A range longer than
+    "step 1,000" is one number but "steps 101,102,103" is a list, and a range written backwards ("4-2") is read forwards. A range longer than
     50 steps keeps only its two ends, so one phrase cannot vouch for a long run of steps.
     """
     found: list[int] = []
@@ -244,11 +255,16 @@ def cited_steps(message: str) -> list[int]:
     for match in _STEP_NUMBERS.finditer(message):
         pending: int | None = None  # a number not yet added: a range word may follow it
         joined = False
-        for token in _LIST_ITEM.finditer(match.group(1)):
+        first = match.group("first")
+        if match.group("kw").lower() == "steps" or not re.fullmatch(r"\d{1,3}(?:,\d{3})+", first):
+            first = first.replace(",", " , ")  # a comma list: each group is a step
+        else:
+            first = first.replace(",", "")  # "step 1,000" is one number
+        for token in _LIST_ITEM.finditer(first + match.group("rest")):
             if token.group(2):
                 joined = pending is not None
                 continue
-            digits = token.group(1).replace(",", "")
+            digits = token.group(1)
             number = int(digits) if len(digits) <= _MAX_DIGITS else None
             if joined and pending is not None and number is not None:
                 low, high = sorted((pending, number))
@@ -305,14 +321,78 @@ def check_proof(message: str, actions: Sequence[LoggedAction], steps: dict[int, 
     return (*check_done(message, actions), *check_steps(message, steps, current_step))
 
 
-_SHOWS_NOTHING = frozenset({"stop", "wait", "wait_for_user"})
+# Steps that only look or wait. A read of a file or a page (read_file, http_get) stays citable:
+# a read can prove a check was made. ``read_controls`` is listed separately below.
+_SHOWS_NOTHING = frozenset({"stop", "wait", "wait_for_user", "hover", "screenshot_region"})
+
+
+def _held_for_user(executed: dict[str, Any]) -> bool:
+    """The hand-over row ("Paused for user: ..."): the held action did not run, so it is no proof."""
+    detail = executed.get("detail")
+    return isinstance(detail, str) and detail.startswith("Paused for user:")
+
+
+def _leaf_shows(action: Any) -> bool:
+    """Whether one action (a batch: any child) can be proof. Nested batches count in full."""
+    if not isinstance(action, dict):
+        return False
+    action_type = action.get("action_type")
+    if action_type == "batch":
+        children = action.get("actions")
+        return isinstance(children, list) and any(_leaf_shows(child) for child in children)
+    if action_type in _SHOWS_NOTHING:
+        return False
+    return not (action_type == "tool" and action.get("tool") == READ_CONTROLS)
+
+
+def _level_shows(batch: Any, indexes: list[int], *, stopped: bool) -> bool:
+    """Whether the children of a nested batch that ran include one that can be proof.
+
+    ``indexes`` are the ``inner batch stopped/failed at N`` marks, inside out (the last one indexes
+    this batch). A stop keeps the child it names; a failure drops it, except for its deeper marks.
+    """
+    children = batch.get("actions") if isinstance(batch, dict) else None
+    if not isinstance(children, list):
+        return False
+    if not indexes or isinstance(indexes[-1], bool) or indexes[-1] < 0:
+        return any(_leaf_shows(child) for child in children)
+    index = indexes[-1]
+    deeper = indexes[:-1]
+    for position, child in enumerate(children[: index + 1]):
+        if position < index:
+            if _leaf_shows(child):
+                return True
+        elif isinstance(child, dict) and child.get("action_type") == "batch" and deeper:
+            if _level_shows(child, deeper, stopped=stopped):
+                return True
+        elif stopped and _leaf_shows(child):
+            return True
+    return False
+
+
+def _batch_shows(executed: dict[str, Any], action: dict[str, Any]) -> bool:
+    """A batch can be proof only if a child that actually ran can be (not only waits and looks)."""
+    children = _ran_children(executed, action) or []
+    stopping = _indexed_child(executed, action)
+    nested_stop = isinstance(stopping, dict) and stopping.get("action_type") == "batch"
+    # A nested batch the outer one stopped on is judged below, by how far it got.
+    if any(_leaf_shows(child) for child in children if not (nested_stop and child is stopping)):
+        return True
+    if isinstance(stopping, dict) and stopping.get("action_type") == "batch":
+        detail = executed.get("detail")
+        if executed.get("success") is True:
+            return _level_shows(stopping, _stop_indexes(detail), stopped=True)
+        marks = _fail_indexes(detail)
+        return bool(marks) and _level_shows(stopping, marks, stopped=False)
+    return False
 
 
 def _shows_something(row: dict[str, Any]) -> bool:
     """False for a step that cannot be proof even though its row says the action succeeded.
 
     A stop (a done the check or the model check sent back, or a give-up), a wait or hand-over, a
-    read-only structure call (``read_controls``), a fresh-look skip, and any step whose verification
+    look (hover, screenshot_region), a read-only structure call (``read_controls``), a fresh-look
+    skip, a batch none of whose children that ran can be proof, and any step whose verification
     was not a success (a done the independent check rejected) show nothing.
     """
     verification = row.get("verification_result")
@@ -322,12 +402,11 @@ def _shows_something(row: dict[str, Any]) -> bool:
     if not isinstance(executed, dict) or executed.get("failure_category") == "stale_target_before_action":
         return False
     action = executed.get("action")
-    if not isinstance(action, dict) or _stop_outcome(row)[0]:
+    if not isinstance(action, dict) or _stop_outcome(row)[0] or _held_for_user(executed):
         return False
-    action_type = action.get("action_type")
-    if action_type in _SHOWS_NOTHING:
-        return False
-    return not (action_type == "tool" and action.get("tool") == READ_CONTROLS)
+    if action.get("action_type") == "batch":
+        return _batch_shows(executed, action)
+    return _leaf_shows(action)
 
 
 def read_rows(rows: Sequence[Any]) -> tuple[list[LoggedAction], dict[int, bool]]:
@@ -350,19 +429,37 @@ def read_rows(rows: Sequence[Any]) -> tuple[list[LoggedAction], dict[int, bool]]
     return actions, steps
 
 
-def read_log(run_log: Path) -> tuple[list[LoggedAction], dict[int, bool]]:
-    """:func:`read_rows` over a ``run.jsonl`` file. Empty when no file yet."""
+def load_rows(run_log: Path) -> list[Any]:
+    """The rows of a ``run.jsonl`` file. Empty when no file yet; a bad line is skipped."""
     try:
         text = Path(run_log).read_text(encoding="utf-8")
     except FileNotFoundError:
-        return [], {}
+        return []
     rows: list[Any] = []
     for line in text.splitlines():
         try:
             rows.append(json.loads(line)) if line.strip() else None
         except json.JSONDecodeError:
             continue
-    return read_rows(rows)
+    return rows
+
+
+def merge_rows(memory: Sequence[Any], persisted: Sequence[Any]) -> list[Any]:
+    """Rows of a run from memory plus the file, one per step index, oldest step first.
+
+    A resumed run's memory holds only the steps after the restart; the file holds all. For a step
+    in both, the in-memory row wins (the file's writer may lag).
+    """
+    by_index: dict[int, Any] = {}
+    for row in (*persisted, *memory):
+        if isinstance(row, dict) and isinstance(row.get("step_index"), int) and row.get("record_type") != "run_end":
+            by_index[row["step_index"]] = row
+    return [by_index[index] for index in sorted(by_index)]
+
+
+def read_log(run_log: Path) -> tuple[list[LoggedAction], dict[int, bool]]:
+    """:func:`read_rows` over a ``run.jsonl`` file. Empty when no file yet."""
+    return read_rows(load_rows(run_log))
 
 
 def read_run(run_dir: Path) -> DoneProof | None:
@@ -1342,7 +1439,7 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
     if not isinstance(executed, dict):
         return
     # A fresh look can skip a whole batch before any child runs, with no failed index.
-    if executed.get("failure_category") == "stale_target_before_action":
+    if executed.get("failure_category") == "stale_target_before_action" or _held_for_user(executed):
         return
     action = executed.get("action")
     outputs = executed.get("tool_outputs")

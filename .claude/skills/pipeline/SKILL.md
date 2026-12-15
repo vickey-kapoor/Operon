@@ -66,7 +66,7 @@ integrates. It does not write the code itself, except under the light pipeline b
 - Codex review: at most 3 rounds. If problems remain after round 3, ask Vickey. The Codex review after a Fable
   fix commit (below) does not count toward the 3.
 - Fable reviews only needs-vickey PRs (Vickey, 2026-12-06), with the verifier above. A plain risky PR merges on Codex plus the app's check runs. A needs-vickey PR
-  still waits for Vickey's own merge; before an agent merges one by hand it must post a one-line comment on the PR quoting Vickey's "merge" (where and when she said it) (KAN-336).
+  still waits for Vickey's own merge; before an agent merges one by hand it must post a one-line comment on the PR quoting Vickey's "merge" for that PR (its number, where and when she said it) (KAN-336).
 - Run Fable once, at the end, on the final commit (after Codex and the verifier), not after every fix. Fix every note
   it makes, optional ones too. If that needs a new commit, run the verifier, one more Codex review (comment `@codex review`; the PR gate needs a Codex review on the head
   commit) and one more Fable pass on the new head. That is the only extra round: if the second Fable pass or that Codex

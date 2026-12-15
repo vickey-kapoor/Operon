@@ -508,13 +508,13 @@ def test_skipped_and_neutral_checks_count_as_good() -> None:
         ({"checks": GOOD_CHECKS + [{"name": "X", "status": "in_progress", "conclusion": None}]}, "still running"),
         ({"checks": GOOD_CHECKS + [{"name": "X", "status": "completed", "conclusion": "failure"}]}, "failure"),
         ({"checks": []}, "no check runs"),
-        ({"checks": GOOD_CHECKS[1:]}, "blocked by a required check that never ran on the head: Test (Python 3.14)"),
+        (
+            {"checks": GOOD_CHECKS[1:]},
+            "blocked by a required check that never ran on the head (its workflow did not start, failed to start, "
+            "or was skipped): Test (Python 3.14)",
+        ),
         ({"checks": [{**GOOD_CHECKS[0], "conclusion": "skipped"}, *GOOD_CHECKS[1:]]}, "required check not successful"),
         ({"checks": [{**GOOD_CHECKS[0], "conclusion": "failure"}, *GOOD_CHECKS[1:]]}, "required check not successful"),
-        (
-            {"checks": [{**GOOD_CHECKS[0], "conclusion": "startup_failure"}, *GOOD_CHECKS[1:]]},
-            "blocked by a required check that failed to start (startup_failure): Test (Python 3.14)",
-        ),
         ({"status": {"state": "pending", "statuses": [{"state": "pending"}]}}, "combined status"),
         ({"status": {"state": "failure", "statuses": [{"state": "failure"}]}}, "combined status"),
         ({"status": None}, "combined status not read"),

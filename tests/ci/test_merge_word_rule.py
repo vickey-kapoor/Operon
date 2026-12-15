@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-RULE = 'post a one-line comment on the PR quoting Vickey\'s "merge" (where and when she said it)'
+RULE = 'post a one-line comment on the PR quoting Vickey\'s "merge" for that PR (its number, where and when she said it)'
 FILES = (
     "CLAUDE.md",
     "docs/CLAUDE-CODE-REFERENCE.md",

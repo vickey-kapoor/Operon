@@ -152,22 +152,22 @@ def test_the_evaluator_models_the_operators_it_is_used_for() -> None:
 
 
 @pytest.mark.parametrize("marker", ["operon-verifier: PASS", "operon-top-review: PASS", "Real check: https://x"])
-@pytest.mark.parametrize("action", ["created", "edited"])
-def test_a_trusted_marker_comment_starts_the_sweep_when_new_or_edited(marker: str, action: str) -> None:
+def test_a_trusted_marker_comment_starts_the_sweep(marker: str) -> None:
+    # The `if:` never reads `github.event.action`; that an edited comment starts the sweep is covered by
+    # `test_the_edited_trigger_is_declared`.
     for assoc in ("OWNER", "MEMBER", "COLLABORATOR"):
-        assert _starts(_comment(f"text {marker}", assoc=assoc, action=action))
+        assert _starts(_comment(f"text {marker}", assoc=assoc))
 
 
-@pytest.mark.parametrize("action", ["created", "edited"])
-def test_an_untrusted_or_unrelated_comment_never_starts_the_sweep(action: str) -> None:
+def test_an_untrusted_or_unrelated_comment_never_starts_the_sweep() -> None:
     for assoc in ("NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "MANNEQUIN"):
-        assert not _starts(_comment("operon-verifier: PASS Real check:", assoc=assoc, action=action))
-    assert not _starts(_comment("looks good to me", action=action))
-    assert not _starts(_comment("Real check: x", pr=False, action=action))  # a plain issue, not a PR
+        assert not _starts(_comment("operon-verifier: PASS Real check:", assoc=assoc))
+    assert not _starts(_comment("looks good to me"))
+    assert not _starts(_comment("Real check: x", pr=False))  # a plain issue, not a PR
     # The bot arm is the Codex login only, and only with the receipt marker.
     assert not _starts(_comment("Real check: x", assoc="NONE", login=CODEX))
     assert not _starts(_comment("codex-review-receipt:v1", assoc="NONE", login="someone-else"))
-    assert _starts(_comment("codex-review-receipt:v1", assoc="NONE", login=CODEX, action=action))
+    assert _starts(_comment("codex-review-receipt:v1", assoc="NONE", login=CODEX))
 
 
 def test_comment_events_off_main_never_start_the_sweep() -> None:

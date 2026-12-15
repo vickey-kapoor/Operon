@@ -36,7 +36,7 @@ def _run(expression: str):
     script += "\nconst state = { budget: null };\n"
     script += "const e = (at, agent, judge = 0, gpu = 0, run = {}) => ({ at: new Date(at), agent, judge, gpu, run });\n"
     script += f"process.stdout.write(JSON.stringify({expression}));"
-    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
     return json.loads(done.stdout)
 
 
@@ -88,7 +88,7 @@ def test_picking_osworld_shows_the_osworld_suite_and_leaving_it_resets() -> None
       pickFilter("browser", "full", "f-suite", "osworld"),
       pickFilter("osworld", "osworld", "f-suite", "smoke"),
     ]));"""
-    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
     assert json.loads(done.stdout) == [
         {"mode": "osworld", "suite": "osworld"}, {"mode": "desktop", "suite": "full"},
         {"mode": "osworld", "suite": "osworld"}, {"mode": "browser", "suite": "smoke"},
@@ -102,6 +102,6 @@ def test_an_osworld_leaderboard_row_is_not_called_judged_by_operons_check() -> N
     script += """
     const row = (mode, ownDone = false) => ({ ownDone, bySuite: new Map([["s", { mode }]]) });
     process.stdout.write(JSON.stringify([checkNote(row("osworld")), checkNote(row("browser")), checkNote(row("browser", true))]));"""
-    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
     osworld, browser, own = json.loads(done.stdout)
     assert osworld == "Scored by OSWorld's own checker" and browser.startswith("Judged by Operon") and own is None

@@ -604,11 +604,17 @@ def _directory_glob_matches(pattern: str, path: str) -> bool:
     return re.fullmatch(regex, path) is not None
 
 
-def _covers_local_actions(entry: dict) -> bool:
-    """Whether a directory of this entry matches a local action's folder (``/.github/actions/<name>``), exactly
+def _covers_local_actions(entry: dict, name: str) -> bool:
+    """Whether a directory of this entry matches the local action's folder ``/.github/actions/<name>``, exactly
     or by glob; a look-alike such as ``/.github/actions-other`` does not count."""
     dirs = [entry.get("directory")] + list(entry.get("directories") or [])
-    return any(isinstance(d, str) and _directory_glob_matches(d, "/.github/actions/some-action") for d in dirs)
+    return any(isinstance(d, str) and _directory_glob_matches(d, f"/.github/actions/{name}") for d in dirs)
+
+
+def _local_action_names() -> tuple[str, ...]:
+    """The real folder names under ``.github/actions/`` (none today)."""
+    root = REPO / ".github" / "actions"
+    return tuple(sorted(p.name for p in root.iterdir() if p.is_dir())) if root.is_dir() else ()
 
 
 def _ignore_splits_codeql(entry: dict) -> bool:
@@ -624,7 +630,7 @@ def _ignore_splits_codeql(entry: dict) -> bool:
     return False
 
 
-def _dependabot_problems(config: dict, has_local_actions: bool = False) -> list[str]:
+def _dependabot_problems(config: dict, local_actions: tuple[str, ...] = ()) -> list[str]:
     entries = [u for u in config.get("updates") or [] if u.get("package-ecosystem") == "github-actions"]
     if not entries:
         return ["dependabot.yml has no github-actions entry"]
@@ -644,8 +650,11 @@ def _dependabot_problems(config: dict, has_local_actions: bool = False) -> list[
         for e in entries
         if _ignore_splits_codeql(e)
     ]
-    if has_local_actions and not any(_covers_local_actions(e) for e in entries):
-        problems.append("no github-actions entry covers .github/actions (add it to `directories`)")
+    problems += [
+        f"no github-actions entry covers .github/actions/{name} (add it to `directories`)"
+        for name in local_actions
+        if not any(_covers_local_actions(e, name) for e in entries)
+    ]
     return problems
 
 
@@ -653,7 +662,7 @@ def test_dependabot_groups_every_action_bump_into_one_pr() -> None:
     import yaml
 
     config = yaml.safe_load((REPO / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
-    problems = _dependabot_problems(config, has_local_actions=(REPO / ".github" / "actions").is_dir())
+    problems = _dependabot_problems(config, local_actions=_local_action_names())
     assert not problems, "; ".join(problems) + " (so CodeQL's init and analyze bumps land together)"
 
 
@@ -675,18 +684,24 @@ def test_dependabot_guard_detects_violations() -> None:
     )
     assert len(_dependabot_problems(narrowed)) == 2
     assert _dependabot_problems({"updates": []}) == ["dependabot.yml has no github-actions entry"]
-    assert len(_dependabot_problems(entry({"patterns": ["*"]}, sec), has_local_actions=True)) == 1
+    assert len(_dependabot_problems(entry({"patterns": ["*"]}, sec), local_actions=('some-action',))) == 1
     covered = entry({"patterns": ["*"]}, sec, directories=["/", "/.github/actions/*"])
-    assert _dependabot_problems(covered, has_local_actions=True) == []
+    assert _dependabot_problems(covered, local_actions=('some-action',)) == []
     for good in ("/.github/**", "/.github/actions/*", "/.github/actions/**", "/.github/actions/some-action/"):
         ok = entry({"patterns": ["*"]}, sec, directories=["/", good])
-        assert _dependabot_problems(ok, has_local_actions=True) == [], good
+        assert _dependabot_problems(ok, local_actions=('some-action',)) == [], good
     for bad in ("/.github/actions-other", "/.github/actions-other/*", "/.github/workflows", "/.github"):
         no = entry({"patterns": ["*"]}, sec, directories=["/", bad])
-        assert len(_dependabot_problems(no, has_local_actions=True)) == 1, bad
+        assert len(_dependabot_problems(no, local_actions=('some-action',))) == 1, bad
+    # real folder names: an entry that covers one folder exactly leaves the other uncovered
+    two = entry({"patterns": ["*"]}, sec, directories=["/", "/.github/actions/some-action"])
+    assert _dependabot_problems(two, local_actions=("some-action", "other-action")) == [
+        "no github-actions entry covers .github/actions/other-action (add it to `directories`)"
+    ]
+    assert _dependabot_problems(two, local_actions=()) == []
     # `directory` and `directories` together are refused by Dependabot itself, so the guard refuses them too
     both = entry({"patterns": ["*"]}, sec, directory="/", directories=["/", "/.github/actions/*"])
-    assert len(_dependabot_problems(both, has_local_actions=True)) == 1
+    assert len(_dependabot_problems(both, local_actions=('some-action',))) == 1
     # an ignore entry that skips only one CodeQL step could split init and analyze again
     for name in ("github/codeql-action/init", "github/codeql-action/analyze", "github/codeql-action/init*"):
         ignored = entry({"patterns": ["*"]}, sec, ignore=[{"dependency-name": name}])

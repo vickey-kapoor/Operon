@@ -215,7 +215,8 @@ def grounding_as_run(report: dict) -> dict:
     }
 
 
-# Only for reports from before evals/osworld.py wrote ``model_id`` (KAN-306): the model they used.
+# For reports from before evals/osworld.py wrote ``model_id`` (KAN-306), and for a run that could not record its
+# model (the Operon interpreter could not be asked): the model such a run used.
 OSWORLD_DEFAULT_MODEL = "gemini-3.5-flash"
 
 

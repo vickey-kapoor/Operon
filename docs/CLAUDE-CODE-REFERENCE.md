@@ -52,7 +52,7 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   types "Approved" for her. Story discussion goes in Jira comments. A `tech-debt` or `spec-approved` label counts as her approval (Vickey, 2026-12-12, so local Claude stops asking
   per story); the label is added only under the rules in `tech-debt.md`. A PR that touches a needs-vickey file still waits for her "merge".
 - A `needs-vickey` PR merges only on her word "merge" for that PR. Before an agent merges one by hand it must
-  post a one-line comment on the PR quoting Vickey's "merge" (where and when she said it) (KAN-336). Never enable GitHub's own auto-merge (off
+  post a one-line comment on the PR quoting Vickey's "merge" for that PR (its number, where and when she said it) (KAN-336). That is the one way an agent may merge a `needs-vickey` PR by hand: every other condition in `CLAUDE.md` "Merging" still holds. Never enable GitHub's own auto-merge (off
   repo-wide).
 - "pause" stops all auto-work (an open `auto-work-paused` issue stops every merge); "resume" restarts it.
 - Never close or resolve a thread without her OK, and confirm nothing was skipped.

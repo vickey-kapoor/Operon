@@ -29,7 +29,7 @@ def _run(expression: str):
         "const gemini = (h) => ({ backend: 'computer_use', harness_profile: h });\n"
     )
     script += f"process.stdout.write(JSON.stringify({expression}));"
-    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
     return json.loads(done.stdout)
 
 

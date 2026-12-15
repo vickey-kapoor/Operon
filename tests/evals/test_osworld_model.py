@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -369,17 +370,49 @@ def test_main_without_a_model_asks_the_operon_interpreter_for_the_model_id(tmp_p
     assert asked == [("operon-py", "computer_use", 30)]
 
 
-@pytest.mark.parametrize("failure", ["exit", "oserror"])
+@pytest.mark.parametrize("failure", ["exit", "oserror", "timeout"])
 def test_a_failed_model_id_question_still_writes_the_report(tmp_path, monkeypatch, failure) -> None:
     def run(cmd, env=None, **kw):
         if "-c" in cmd:
             if failure == "oserror":
                 raise OSError("no such python")
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(cmd, 30)
             return _Done(returncode=1, stdout="")
         return _Done()
 
     report = _drive(tmp_path, monkeypatch, run)
     assert report["model_id"] is None and report["complete"] is True
+
+
+def test_an_unreadable_model_id_prints_one_warning(tmp_path, monkeypatch, capsys) -> None:
+    def run(cmd, env=None, **kw):
+        return _Done(returncode=1) if "-c" in cmd else _Done()
+
+    _drive(tmp_path, monkeypatch, run)
+    out = capsys.readouterr().out
+    assert out.count("::warning::Could not read the OSWorld model id") == 1
+
+
+def test_a_readable_model_id_prints_no_warning(tmp_path, monkeypatch, capsys) -> None:
+    _drive(tmp_path, monkeypatch, lambda cmd, env=None, **kw: _Done(stdout="m\n") if "-c" in cmd else _Done())
+    assert "::warning::" not in capsys.readouterr().out
+
+
+def test_the_model_id_question_loads_the_env_files_before_the_settings() -> None:
+    """KAN-306 (review): the child of ``operon run`` loads .env and the user key file, so the question must too,
+    and it must not touch the OS credential store."""
+    seen: list[str] = []
+
+    def run(cmd, **kw):
+        seen.append(cmd[2])
+        return _Done(stdout="m\n")
+
+    osworld.operon_model_id("py", {}, run)
+    code = seen[0]
+    assert "load_dotenv(" in code and "load_user_env()" in code
+    assert code.index("load_user_env()") < code.index("get_settings()")
+    assert "load_stored_keys" not in code
 
 
 def test_main_never_imports_operon_settings_in_its_own_process(tmp_path, monkeypatch) -> None:

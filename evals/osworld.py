@@ -368,7 +368,15 @@ def operon_model_id(python: str, env: dict[str, str] | None = None,
     """The Gemini model a run without ``--model`` uses (KAN-306): the desktop model setting, asked of the Operon
     interpreter with the environment of an ``operon run``. This process (OSWorld's own Python) has no Operon, so
     it never imports it. None when the answer cannot be had; it never raises."""
-    code = "from operon.core.settings import get_settings; print(get_settings().desktop_model)"
+    # Load the env files an ``operon run`` child loads, before the settings are read (a .env here, then the
+    # per-user key file). Not ``operon.cli._load_env``: it also reads the OS credential store, which can prompt or
+    # hang, and the model id is never kept there.
+    code = (
+        "from dotenv import find_dotenv, load_dotenv; "
+        "from operon.core.paths import load_user_env; "
+        "load_dotenv(find_dotenv(usecwd=True), override=False); load_user_env(); "
+        "from operon.core.settings import get_settings; print(get_settings().desktop_model)"
+    )
     try:
         done = run([python, "-c", code], env=env, capture_output=True, text=True, timeout=30, check=False)
     except (OSError, ValueError, subprocess.SubprocessError):  # no interpreter, a bad argument, or a timeout
@@ -466,6 +474,9 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
     # KAN-306: asked once, before any task, of the Operon interpreter (this process may have no Operon).
     model_id = args.model or operon_model_id(
         args.operon_python, operon_env("http://127.0.0.1", None, args.model, done_check, hybrid), run)
+    if model_id is None:
+        print("::warning::Could not read the OSWorld model id from the Operon interpreter; "
+              "the dashboard will show the default model.")
     git_sha = checkout_commit()
     env = env_factory(repo)
     results: list[dict[str, Any]] = []

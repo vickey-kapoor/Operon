@@ -63,6 +63,7 @@ def test_main_passes_the_model_and_records_it(tmp_path, monkeypatch) -> None:
     assert seen["env"]["OPERON_MODEL_PROFILE"] == "claude-sonnet-5-5"
     report = json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
     assert report["model"] == "claude-sonnet-5-5" and report["label"] == "Claude Sonnet 5.5 · OSWorld"
+    assert report["model_id"] == "claude-sonnet-5-5"  # KAN-306
     # KAN-287: the dashboard keys the run on this stamp (live_bench format).
     assert re.fullmatch(r"\d{8}T\d{6}Z", report["started_at"])
     assert (report["tasks_planned"], report["complete"], report["budget_stop"]) == (1, True, None)
@@ -320,3 +321,10 @@ def test_a_crash_in_the_task_loop_leaves_the_report_incomplete(tmp_path, monkeyp
         osworld.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "out")], env_factory=lambda repo: FakeEnv())
     report = json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
     assert report["complete"] is False and report["tasks_planned"] == 2 and report["suite_size"] == 2
+
+
+def test_a_gemini_report_records_the_model_id_the_run_used(tmp_path, monkeypatch) -> None:
+    """KAN-306: the dashboard reads the model from the report, not from its own copy of the default."""
+    monkeypatch.setenv("OPERON_DESKTOP_MODEL", "gemini-test-model")
+
+    assert osworld.gemini_model_id() == "gemini-test-model"

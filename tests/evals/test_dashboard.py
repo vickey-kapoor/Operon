@@ -11,6 +11,7 @@ import pytest
 
 from evals.dashboard import (
     BLOB_SCRIPT,
+    UnusableReport,
     add_change,
     attach_traces,
     check_alerts,
@@ -197,7 +198,7 @@ def test_osworld_report_without_started_at_uses_the_file_name_stamp_and_a_stable
     again, _ = to_rows(prepare(_osworld_report(started_at=None), {}, "20261129T101500"))
     with_stamp, _ = to_rows(prepare(_osworld_report(), {}))
     assert first["key"] == again["key"] == with_stamp["key"] == "osworld-osworld-computer_use-thin-20261129T101500Z"
-    with pytest.raises(ValueError):
+    with pytest.raises(UnusableReport):
         prepare(old, {})
 
 
@@ -662,3 +663,70 @@ def test_an_osworld_report_with_no_start_time_is_skipped_with_a_warning(tmp_path
 
     assert import_reports([tmp_path], Conn(), {}) == []
     assert "Skipping report.json" in capsys.readouterr().err
+
+
+class _NoConn:
+    """A connection the import never reaches: the error happens in prepare()."""
+
+    def execute(self, *a, **k):
+        return self
+
+    def commit(self) -> None: ...
+
+    def rollback(self) -> None: ...
+
+
+def test_import_skips_an_osworld_report_with_no_start_time_but_fails_on_any_other_error(tmp_path, monkeypatch, capsys) -> None:
+    """KAN-306: only the dedicated unusable-report error is skipped; any other ValueError still fails the import."""
+    import evals.dashboard as dashboard
+
+    no_start = tmp_path / "osworld-garbage.json"  # no started_at, and a file name stamp that is not a time
+    no_start.write_text(json.dumps(_osworld_report(started_at=None)))
+    monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
+    assert import_reports([no_start], _NoConn(), {}) == []
+    assert "Skipping osworld-garbage.json" in capsys.readouterr().err
+
+    other = tmp_path / "bench-full.json"
+    other.write_text(json.dumps(_report()))
+
+    def broken(report, overrides, stamp=None):
+        raise ValueError("some other broken report")
+
+    monkeypatch.setattr(dashboard, "prepare", broken)
+    with pytest.raises(ValueError, match="some other broken report"):
+        import_reports([other], _NoConn(), {})
+
+
+def test_an_osworld_report_records_its_model_id_and_an_old_one_keeps_the_default() -> None:
+    assert prepare({**_osworld_report(), "model_id": "gemini-9-test"}, {})["config"]["model"] == "gemini-9-test"
+    assert prepare(_osworld_report(), {})["config"]["model"] == "gemini-3.5-flash"  # a report from before model_id
+    claude = prepare({**_osworld_report(), "model": "claude-sonnet-5-5", "model_id": "ignored"}, {})
+    assert claude["config"]["model"] == "claude-sonnet-5-5"
+
+
+def test_an_osworld_run_records_no_commit_even_when_the_import_is_given_one() -> None:
+    """OSWorld always runs main: a hand-started run from another branch must not record that branch's commit."""
+    report = {**_osworld_report(), "config": {"git_sha": "branchsha"}}
+    run, _ = to_rows(prepare(report, {"git_sha": "abc123"}))
+    assert run["git_sha"] is None
+    other, _ = to_rows(prepare(_report(backend="computer_use"), {"git_sha": "abc123"}))
+    assert other["git_sha"] == "abc123"  # other kinds of run keep theirs
+
+
+def test_the_trend_tooltip_hides_a_missing_steps_count() -> None:
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("no node")
+    source = (Path(__file__).resolve().parents[2] / "dashboard" / "app.js").read_text(encoding="utf-8")
+    start = source.index("function trendDetail(")
+    fn = source[start:source.index("\n}\n", start) + 3]
+    script = fn + (
+        'console.log(JSON.stringify([trendDetail({summary:{success:1,tasks:3}}),'
+        'trendDetail({summary:{success:1,tasks:3,mean_steps:4.5}})]));'
+    )
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True, timeout=30).stdout
+    assert json.loads(out) == ["1/3", "1/3 · 4.5 steps"]

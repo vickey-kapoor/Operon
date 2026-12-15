@@ -697,12 +697,18 @@ const TREND_METRICS = {
   cost: { get: (r) => (hasCost(r) && r.summary.tasks ? listedSpend(r) / r.summary.tasks : null), opts: { fmt: (v, axis) => (axis ? fmtUsdAxis(v) : fmtUsd(v)) }, sub: "Agent, judge and GPU spend per task of every run. Lower is better." },
 };
 
+// A run with no step count (OSWorld) shows no steps part, not "undefined steps" (KAN-306).
+function trendDetail(r) {
+  const steps = r.summary.mean_steps;
+  return `${r.summary.success}/${r.summary.tasks}${steps == null ? "" : ` · ${steps} steps`}`;
+}
+
 function renderCharts(runs) {
   const m = TREND_METRICS[state.trendMetric] || TREND_METRICS.pass;
   for (const b of document.getElementById("trend-metric").querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.v === state.trendMetric));
   document.getElementById("trend-sub").textContent = `${m.sub} Hover a point for the run.`;
   lineChart(document.getElementById("ch-trend"), document.getElementById("lg-trend"), seriesFor(runs, m.get),
-    { ...m.opts, detail: (r) => `${r.summary.success}/${r.summary.tasks} · ${r.summary.mean_steps} steps`, title: "Trend by run" });
+    { ...m.opts, detail: trendDetail, title: "Trend by run" });
 }
 
 // Each run's outcome mix as a share of its tasks, so suites of any size compare.

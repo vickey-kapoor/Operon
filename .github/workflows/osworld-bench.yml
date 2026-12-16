@@ -34,13 +34,13 @@ on:
         description: "Run only the task whose id starts with this (optional, overrides limit)"
         default: ""
       max_cost_usd:
-        description: "Stop starting tasks once this much is spent (full 25 on the default tier: about $3-6, use 8; top tiers cost about 2-5x more per token, estimated from prices not measured: scale the cap)"
+        description: "Stop starting tasks once this much is spent (full 25 on the default tier: about $3-6, use 8; top tiers cost about 2 to 5 times the per-token price, estimated from prices not measured: scale the cap)"
         default: "2"
       max_steps:
         description: "Step cap per task"
         default: "50"
       model:
-        description: "Model besides Gemini (empty = Gemini). Spends that provider's credits: needs Vickey's cost OK (about $3-6 per 25 tasks on the default tier; claude-fable-5-2 and gpt-6.3-astra about 4.4-5.3x more per token, estimated from prices not measured)"
+        description: "Model besides Gemini (empty = Gemini). Spends that provider's credits: needs Vickey's cost OK (about $3-6 per 25 tasks on the default tier; claude-fable-5-2 and gpt-6.3-astra cost about 4.4 to 5.3 times the per-token price, estimated from prices not measured)"
         type: choice
         default: ""
         options: ["", claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra]

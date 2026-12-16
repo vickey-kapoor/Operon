@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
-import pytest
+import re
+from pathlib import Path
 
+import pytest
+import yaml
+
+from evals.osworld import GEMINI_MODELS
 from operon.models.usage import estimate_usage_cost
 
 
@@ -41,3 +46,19 @@ def test_kan_361_newest_models_are_priced() -> None:
     assert flash[2] == pytest.approx(0.75 + 3.75)  # intro price, through 2026-12-31
     carbon = estimate_usage_cost(provider="gemini", model="gemini-4-carbon", input_tokens=1_000_000, output_tokens=1_000_000)
     assert carbon[2] == pytest.approx(4 + 20)
+
+
+def test_every_gemini_model_the_osworld_runner_or_workflow_accepts_is_priced() -> None:
+    """KAN-361: an allowed Gemini model with no price would report $0 and never trip the cost cap."""
+    workflow = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "osworld-bench.yml"
+    text = workflow.read_text(encoding="utf-8")
+    options = yaml.safe_load(text)[True]["workflow_dispatch"]["inputs"]["gemini_model"]["options"]
+    case_lists = re.findall(r'case "\$OSWORLD_GEMINI_MODEL" in \(([^)]*)\)', text)
+    assert case_lists, "the start-vm and bench allow-lists were not found"
+    accepted = set(GEMINI_MODELS) | set(options)
+    for allowed in case_lists:
+        accepted |= {m.strip() for m in allowed.split("|") if m.strip() not in ("", '""')}
+    assert {"gemini-3.5-flash", "gemini-3.8-flash", "gemini-4-carbon"} <= accepted
+    for model in sorted(accepted):
+        cost = estimate_usage_cost(provider="gemini", model=model, input_tokens=1, output_tokens=1)[2]
+        assert cost is not None, f"{model} is accepted by the OSWorld runner but has no price in _GEMINI_PRICES"

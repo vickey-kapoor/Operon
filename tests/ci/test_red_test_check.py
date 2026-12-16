@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 import yaml
@@ -894,3 +894,31 @@ def test_a_head_run_the_budget_cut_fails_with_the_budget_headline(repo: Path, mo
     assert "budget ran out before it could show a changed test fails without the fix" in err
     assert "the check's time budget ran out while it ran on the PR's code" in err
     assert _worktrees(repo) == 1
+
+
+def test_out_of_time_is_the_budget_states_only() -> None:
+    """KAN-350: one property answers "did the budget end this run", instead of repeating the state strings."""
+    states = {"done": False, "timeout": False, "cut": True, "skipped": True}
+    assert set(states) == set(get_args(rtc.RunState))
+    for state, expected in states.items():
+        assert rtc.Run(None, "", None, None, state).out_of_time is expected
+
+
+@needs_git
+@pytest.mark.parametrize("kind", rtc.KINDS)
+def test_every_kind_is_handled_by_the_report(repo: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    """KAN-350: a verdict kind the report has no branch for would raise; every Kind value reaches an exit code."""
+    assert set(rtc.KINDS) == set(get_args(rtc.Kind))
+    base = _pr(repo, {"src/toy/mod.py": FIXED, "tests/test_add.py": TEST_ADD})
+    monkeypatch.setattr(rtc, "classify", lambda code, output, counts: kind)
+    monkeypatch.setattr(rtc, "run_on_head", lambda repo, head, modules, warnings, budget: {m: rtc.Run(0, "", (1, 0), None, "done") for m in modules})
+    assert _run(repo, base) in (0, 1)
+
+
+@needs_git
+def test_a_red_hang_is_named_from_its_state_not_from_a_missing_exit_code(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {"src/toy/mod.py": FIXED, "tests/test_add.py": TEST_ADD})
+    hang = rtc.Run(None, "", None, None, "timeout")
+    monkeypatch.setattr(rtc, "run_on_base", lambda repo, base, head, tests, modules, warnings, budget: [(m, hang) for m in modules])
+    assert _run(repo, base) == 0
+    assert "tests/test_add.py (timed out on base (counted as red))" in capsys.readouterr().err

@@ -143,6 +143,7 @@ Without the secret, no alerts are sent.
 cd dashboard
 npm install
 DATABASE_URL=postgres://... npm run dev   # page and API on http://localhost:3000
+npm test                                  # API route tests against a fake database, no network (KAN-261)
 ```
 
 ## Deploy on Vercel

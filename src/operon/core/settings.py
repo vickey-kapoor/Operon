@@ -47,7 +47,8 @@ DIRECT_READS: dict[str, str] = {
 
 # Values never written to a run's settings.json or a log.
 SECRET_VARIABLES = frozenset(
-    {"API_KEYS", "GEMINI_API_KEY", "GOOGLE_API_KEY", "HITL_WEBHOOK_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENWEIGHT_API_KEY"}
+    {"API_KEYS", "GEMINI_API_KEY", "GOOGLE_API_KEY", "HITL_WEBHOOK_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENWEIGHT_API_KEY",
+     "W365_GRAPH_TOKEN", "W365_GUEST_TOKEN"}
 )
 
 
@@ -180,6 +181,14 @@ class Settings(BaseModel):
     container_image: str = _env_field("OPERON_CONTAINER_IMAGE", "")
     container_start_timeout: int = _env_field("OPERON_CONTAINER_START_TIMEOUT", 120)
     container_ca_bundle: str = _env_field("OPERON_CONTAINER_CA_BUNDLE", "")
+    # Windows 365 Cloud PC (KAN-80, experimental). The two tokens come from the credential store
+    # (`operon keys set W365_GRAPH_TOKEN`), like the model keys.
+    w365_graph_token: str | None = _env_field("W365_GRAPH_TOKEN")
+    w365_guest_token: str | None = _env_field("W365_GUEST_TOKEN")
+    w365_cloud_pc_id: str = _env_field("OPERON_W365_CLOUD_PC_ID", "")
+    w365_guest_url: str = _env_field("OPERON_W365_GUEST_URL", "")
+    w365_power: bool = _env_field("OPERON_W365_POWER", False)
+    w365_start_timeout: int = _env_field("OPERON_W365_START_TIMEOUT", 300)
     # "" : no OSWorld VM (KAN-169). Otherwise its server URL, e.g. http://127.0.0.1:5000.
     osworld_url: str = _env_field("OPERON_OSWORLD_URL", "")
     # Seconds the OSWorld executor waits after each input action or app launch, before the next screenshot
@@ -447,6 +456,12 @@ class _Parser:
             container_image=self.text("OPERON_CONTAINER_IMAGE").strip(),
             container_start_timeout=sandbox_int("OPERON_CONTAINER_START_TIMEOUT", 120),
             container_ca_bundle=self.text("OPERON_CONTAINER_CA_BUNDLE").strip(),
+            w365_graph_token=self.stripped("W365_GRAPH_TOKEN") or None,
+            w365_guest_token=self.stripped("W365_GUEST_TOKEN") or None,
+            w365_cloud_pc_id=self.text("OPERON_W365_CLOUD_PC_ID").strip(),
+            w365_guest_url=self.text("OPERON_W365_GUEST_URL").strip(),
+            w365_power=self.flag("OPERON_W365_POWER"),
+            w365_start_timeout=sandbox_int("OPERON_W365_START_TIMEOUT", 300),
             osworld_url=self.text("OPERON_OSWORLD_URL").strip(),
             osworld_post_action_wait_s=min(
                 10.0, max(0.0, self.number("OPERON_OSWORLD_POST_ACTION_WAIT_S", "2", float, fatal=False))),

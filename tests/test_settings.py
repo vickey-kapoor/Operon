@@ -215,6 +215,7 @@ _PLAIN_SWITCHES_OFF = [
     "test_safe_mode",
     "strict_errors",
     "trace",
+    "w365_power",
 ]
 # Graduated: on by default on purpose. (`tools` is unset by default and resolves to on.)
 _GRADUATED_ON = [("trust_gate", True), ("zoom", "dense")]
@@ -231,7 +232,8 @@ _PLAIN_CONFIG = {
     "permission_mode", "keyring",
     "allowed_file_roots", "zoom_min_side", "zoom_factor", "environment", "desktop_platform",
     "sandbox_memory_mb", "sandbox_start_timeout", "container_image", "container_start_timeout",
-    "container_ca_bundle", "osworld_url", "osworld_post_action_wait_s", "browser_width", "browser_height",
+    "container_ca_bundle", "w365_graph_token", "w365_guest_token", "w365_cloud_pc_id", "w365_guest_url",
+    "w365_start_timeout", "osworld_url", "osworld_post_action_wait_s", "browser_width", "browser_height",
 }
 
 

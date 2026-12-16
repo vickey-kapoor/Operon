@@ -63,8 +63,8 @@ def list_environments(args=None) -> int:
         check = provider.check()
         mark = "*" if name == current else " "
         status = "ready" if check.ok else "not ready: " + " ".join(check.problems)
-        print(f"{mark} {name:<10} {status}")
-        print(f"  {'':<10} {provider.summary}")
+        print(f"{mark} {name:<16} {status}")
+        print(f"  {'':<16} {'(experimental) ' if provider.experimental else ''}{provider.summary}")
     if current not in provider_names():
         print(f"OPERON_ENVIRONMENT={current!r} is not a known environment.")
         return 1

@@ -20,8 +20,8 @@ from typing import Any
 import gate_common
 
 BACKUP_AFTER_S = 3600
-MARKER = "operon-backup-review:v1"
-_BACKUP_BOT = "github-actions[bot]"
+MARKER = gate_common.BACKUP_MARKER
+_BACKUP_BOT = gate_common.BACKUP_BOT
 _REPO_RE = re.compile(r"[\w.-]+/[\w.-]+")
 _SHA_RE = re.compile(r"[0-9a-fA-F]{40}")
 _BASE_REF_RE = re.compile(r"[A-Za-z0-9._/-]+")
@@ -82,17 +82,13 @@ def _verdict_artifact_present(listed: object) -> bool:
 
 def _backup_run_ids(comments: list[Any], head: str) -> list[int]:
     """Run ids named by backup markers for ``head``, in comment order."""
-    head_l = head.lower()
-    if not head_l:
+    if not head:
         return []
     found: list[int] = []
     for comment in comments:
-        if not isinstance(comment, dict) or gate_common.login(comment) != _BACKUP_BOT:
-            continue
-        for obj in gate_common.markers(comment.get("body"), MARKER):
-            sha = obj.get("commit_sha")
+        for obj in gate_common.comment_markers(comment, MARKER, _BACKUP_BOT):
             run_id = gate_common.positive_id(obj.get("run_id"))
-            if isinstance(sha, str) and sha.lower() == head_l and run_id is not None and run_id not in found:
+            if gate_common.sha_is(obj.get("commit_sha"), head) and run_id is not None and run_id not in found:
                 found.append(run_id)
     return found
 
@@ -105,14 +101,10 @@ def _backup_posted_for(comments: list[Any], head: str, runs: dict[int, dict[str,
     """
     if not runs:
         return False
-    head_l = head.lower()
     for comment in comments:
-        if not isinstance(comment, dict) or gate_common.login(comment) != _BACKUP_BOT:
-            continue
-        for obj in gate_common.markers(comment.get("body"), MARKER):
-            sha = obj.get("commit_sha")
+        for obj in gate_common.comment_markers(comment, MARKER, _BACKUP_BOT):
             # A review of the diff against another branch does not cover a pull request retargeted at main.
-            if obj.get("base") != "main" or not isinstance(sha, str) or sha.lower() != head_l:
+            if obj.get("base") != "main" or not gate_common.sha_is(obj.get("commit_sha"), head):
                 continue
             run_id = gate_common.positive_id(obj.get("run_id"))
             run = runs.get(run_id) if run_id is not None else None
@@ -188,7 +180,7 @@ def comment_body(sha: str, findings: list[str], run_id: int, pr: int | None = No
         "has_unresolved_findings": bool(findings),
         "run_id": run_id,
     }
-    if type(pr) is int and pr > 0:
+    if gate_common.positive_id(pr) is not None:
         payload["pr"] = pr
     if base == "main":
         payload["base"] = base
@@ -379,7 +371,7 @@ def _collect(repo: str, now: datetime) -> tuple[list[dict[str, Any]], list[int]]
                 continue
             fresh = gate_common.gh_json(["pr", "view", number, "--repo", repo, "--json", "headRefOid"])
             fresh_sha = _sha40(fresh.get("headRefOid")) if isinstance(fresh, dict) else None
-            if fresh_sha is None or fresh_sha.lower() != sha.lower():
+            if fresh_sha is None or not gate_common.sha_is(fresh_sha, sha):
                 continue
             findings = review_diff(diff)
             verdicts.append(

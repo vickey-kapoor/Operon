@@ -293,9 +293,9 @@ VERIFIER_CHECK = "Operon verifier"
 TOP_REVIEW_CHECK = "Operon top review"
 CODEX_BOT = gate_common.CODEX_BOT
 # KAN-337: a free backup review posted by the backup-review workflow on main.
-BACKUP_BOT = "github-actions[bot]"
+BACKUP_BOT = gate_common.BACKUP_BOT
 BACKUP_WORKFLOW = ".github/workflows/backup-review.yml"
-BACKUP_MARKER = "operon-backup-review:v1"
+BACKUP_MARKER = gate_common.BACKUP_MARKER
 BACKUP_EVENTS = frozenset({"workflow_run", "schedule", "workflow_dispatch"})
 BACKUP_BRANCH = "main"
 # The sweep greps this exact prefix out of the merge-ready report. Keep the trailing space.
@@ -375,14 +375,16 @@ def _low_risk_kind(path: str) -> bool:
     return False
 
 
+def _rule_matches(pattern: str, path: str) -> bool:
+    """``pattern`` matches ``path``. A listed ``x.py`` also matches a package ``x/`` that would shadow it (KAN-230)."""
+    if _matches(pattern, path):
+        return True
+    return pattern.endswith(".py") and "*" not in pattern and _matches(pattern[:-3] + "/**", path)
+
+
 def _src_denied(path: str) -> bool:
     """On the src/ denylist. A denylisted ``x.py`` also denies a package ``x/`` that would shadow it."""
-    for pattern in RISKY_PATTERNS:
-        if _matches(pattern, path):
-            return True
-        if pattern.endswith(".py") and "*" not in pattern and _matches(pattern[:-3] + "/**", path):
-            return True
-    return False
+    return any(_rule_matches(pattern, path) for pattern in RISKY_PATTERNS)
 
 
 def is_risky_path(path: str, status: str = "modified") -> bool:
@@ -606,11 +608,8 @@ def _paid_rule(path: str) -> ClassRule | str | None:
     for rule in CLASS_RULES:
         if rule.kind != "paid":
             continue
-        pattern = rule.pattern
-        if _matches(pattern, path):
-            return rule
         # KAN-230: a package named like a listed module (run_usage/ next to run_usage.py) would shadow it.
-        if pattern.endswith(".py") and "*" not in pattern and _matches(pattern[:-3] + "/**", path):
+        if _rule_matches(rule.pattern, path):
             return rule
     return None
 
@@ -1042,13 +1041,15 @@ def _same_repo(owner: str, repo: str, full: str) -> bool:
     return f"{owner}/{repo}".casefold() == full.casefold() and bool(full)
 
 
+def _proof_id(value: object) -> str:
+    """An id in the proof's own form: the positive-int string ``fetch_proof`` stored (``_id_str`` of the API's int)."""
+    return value if isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*", value) else ""
+
+
 def _id_str(value: object) -> str:
-    """A GitHub id as digits. Bool is an int in Python and is never an id."""
-    if type(value) is int:
-        return str(value)
-    if isinstance(value, str) and value.isdigit():
-        return value
-    return ""
+    """A GitHub id as digits: a positive int only, never a bool or a digit string (ids parsed from a URL stay strings)."""
+    number = gate_common.positive_id(value)
+    return str(number) if number is not None else ""
 
 
 def _sha_ok(sha: object, head: str, also: str | None) -> bool:
@@ -1109,7 +1110,7 @@ def _judge_job(
     """
     direct = linked.get(job_id) if isinstance(linked, dict) and isinstance(linked.get(job_id), dict) else None
     if direct is not None:
-        got = _id_str(direct.get("run_id"))
+        got = _proof_id(direct.get("run_id"))
         if got and got != run_id:
             return [f"real check job {job_id} belongs to run {got}, not {run_id}"], False
         job: dict[str, Any] | None = direct
@@ -1169,7 +1170,7 @@ def _judge_run(
         jsha = job.get("head_sha")
         # A run of another commit has that same sha on every job. Say it once, on the run.
         if isinstance(jsha, str) and jsha and not _sha_ok(jsha, head, also_sha):
-            if not (run_sha_wrong and jsha.lower() == sha.lower()):
+            if not (run_sha_wrong and gate_common.sha_is(jsha, str(sha))):
                 reasons.append(f"real check run {run_id} job {jid} is for {jsha}, not the head")
         conclusion = job.get("conclusion")
         if failed is None and isinstance(conclusion, str) and conclusion in _FAILED_JOBS:
@@ -1995,7 +1996,7 @@ def _api_first_parents(
         files = data.get("files")
         if files is not None and not isinstance(files, list):
             return None
-        shown = head if sha.lower() == head.lower() else sha
+        shown = head if gate_common.sha_is(sha, head) else sha
         chain.append((shown, parent_shas, files))
         sha = parent_shas[0]
     chain.reverse()
@@ -2128,7 +2129,7 @@ def _judge_backup_marker(
     if (
         not isinstance(sha, str)
         or re.fullmatch(r"[0-9a-fA-F]{40}", sha) is None
-        or sha.lower() != head.lower()
+        or not gate_common.sha_is(sha, head)
     ):
         return None, "backup review is for another commit"
     if marker.get("status") != "completed":
@@ -2159,7 +2160,7 @@ def _judge_backup_marker(
             if not isinstance(item, dict):
                 continue
             item_sha = item.get("commit_sha")
-            if not isinstance(item_sha, str) or item_sha.lower() != head.lower():
+            if not gate_common.sha_is(item_sha, head):
                 continue
             if pr_number is not None and not _same_pr(item.get("pr"), pr_number):
                 continue
@@ -2346,8 +2347,7 @@ def _review_check_problems(checks: list[dict[str, Any]], head: str, name: str) -
         if c.get("name") == name
         and (c.get("app") or {}).get("slug") == VERIFIER_APP_SLUG
         and _is_verifier_app_id((c.get("app") or {}).get("id"))
-        and isinstance(c.get("head_sha"), str)
-        and c["head_sha"].lower() == head.lower()
+        and gate_common.sha_is(c.get("head_sha"), head)
     ]
     if not mine:
         return [f"no {name!r} check run from the {VERIFIER_APP_SLUG} app on the head commit"]
@@ -2492,7 +2492,7 @@ def merge_ready(
                     why.append(f"commit status {s.get('context')!r} is {s.get('state')!r}")
 
     number = pr.get("number")
-    pr_number = number if type(number) is int and number > 0 else None
+    pr_number = gate_common.positive_id(number)
     verdict, backup_problem = backup_verdict(comments, head, backup_runs, pr_number)
     # A later summary for an older commit must not hide a completed review of this head.
     head_state = _find_codex_state_for_head(comments, head)

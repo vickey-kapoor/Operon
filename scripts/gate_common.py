@@ -21,6 +21,8 @@ from typing import Any
 
 CODEX_BOT = "chatgpt-codex-connector[bot]"
 CODEX_MARKER = "codex-review-state"
+BACKUP_BOT = "github-actions[bot]"
+BACKUP_MARKER = "operon-backup-review:v1"
 GH_TIMEOUT_S = 60
 
 

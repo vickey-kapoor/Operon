@@ -5043,3 +5043,11 @@ def test_carry_holds_for_the_same_added_and_removed_lines(reviewed: str, head: s
 def test_carry_fails_when_the_prs_own_change_is_different(reviewed: str, head: str) -> None:
     ok, why, notes = _carry_decision(reviewed, head)
     assert not ok and any("another commit" in w for w in why) and notes == [], (why, notes)
+
+
+def test_id_str_takes_only_a_positive_int() -> None:
+    """KAN-345: a digit string, 0, a negative and a bool are not ids (ids parsed from a URL stay strings)."""
+    gate = load_script("pr_gate")
+    assert gate._id_str(12) == "12"
+    for bad in ("12", "", 0, -3, True, None, 1.0):
+        assert gate._id_str(bad) == "", bad

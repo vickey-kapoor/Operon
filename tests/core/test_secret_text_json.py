@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from operon.core.secret_text import clean_json_text, clean_jsonl_text
 
 PIN = "1234"
@@ -246,5 +248,47 @@ def test_the_text_rules_use_the_same_header_set() -> None:
     from operon.core.secret_text import SENSITIVE_HEADERS, clean_text
 
     for name in SENSITIVE_HEADERS:
-        assert "v4lue99" not in clean_text(f"{name.title()}: v4lue99", []), name
+        value = "sid=v4lue99" if "cookie" in name else "v4lue99"  # a cookie is name=value pairs
+        assert "v4lue99" not in clean_text(f"{name.title()}: {value}", []), name
     assert clean_text("cookie_count: 3 keyboard: us", []) == "cookie_count: 3 keyboard: us"
+
+
+# Measured before the fix on a 200 KB text: "a." 68 s, "a-" 69 s, "eyJ-" 52 s, "eyJ." 35 s, "a1+.-" 27 s (_USERINFO and the
+# JWT shape rescanned to the end from every start). After: about 0.02 s each. The bound leaves a wide margin for CI.
+@pytest.mark.parametrize("unit", ["a.", "a-", "eyJ-", "eyJ.", "a1+.-", "ab://", "cookie: a=b; ", "cookie: a=b=c=", "?key=?", "AKIA", "sk-", "Authorization: "])
+def test_secret_shapes_run_in_linear_time(unit: str) -> None:
+    import time
+
+    from operon.core.secret_text import clean_text
+
+    text = unit * (200_000 // len(unit))
+    start = time.perf_counter()
+    clean_text(text, [])
+    assert time.perf_counter() - start < 1.0
+
+
+def test_cookie_rule_masks_pairs_not_prose() -> None:
+    from operon.core.secret_text import clean_text
+
+    prose = "The cookie: banner covers the page, click Accept"
+    assert clean_text(prose, []) == prose
+    out = clean_text("Cookie: sessionid=abc123; theme=dark\nnext line", [])
+    assert "abc123" not in out and "dark" not in out and "next line" in out
+
+
+def test_query_rule_does_not_eat_a_following_question_mark_or_semicolon() -> None:
+    from operon.core.secret_text import clean_text
+
+    out = clean_text("https://a.example/p?token=abc123?next=1;x=2", [])
+    assert "abc123" not in out and "?next=1;x=2" in out
+
+
+def test_base64_is_skipped_for_a_short_value_and_html_entities_are_masked(tmp_path, monkeypatch) -> None:
+    import base64
+
+    from operon.core.secret_text import clean_text
+
+    short = _vault_needles(tmp_path, monkeypatch, "ab12")
+    assert base64.b64encode(b"ab12").decode() not in short
+    long = _vault_needles(tmp_path, monkeypatch, "p@ss!word")
+    assert "word" not in clean_text("p&#x40;ss!word and p&#64;ss&#33;word and p&#X40;ss!word", long)

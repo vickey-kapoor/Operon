@@ -33,17 +33,24 @@ def _header_rule(names: Iterable[str], value: str) -> re.Pattern[str]:
 
 # An Authorization-style value may start with a scheme word; a cookie runs to the end of its line.
 _AUTH_HEADER = _header_rule(SENSITIVE_HEADERS - _COOKIE_NAMES, r"""(?:(?:bearer|basic|token)\s+)?[^\s"',;\\]+""")
-_COOKIE_HEADER = _header_rule(_COOKIE_NAMES, r"""[^\r\n"'\\]+""")
+# Only `name=value` pairs joined by `;` (no whitespace inside a pair), so prose after "cookie:" is left alone. Every pair
+# is split at a `;` and a `=`, which neither the name nor the value holds, so the match is deterministic (linear).
+_COOKIE_PAIR = r"""[^=;\s"'\\]+=[^;\s"'\\]*"""
+_COOKIE_HEADER = _header_rule(_COOKIE_NAMES, _COOKIE_PAIR + r"(?:;[ \t]*" + _COOKIE_PAIR + r")*;?")
 _QUERY_SECRET = re.compile(
-    r"""(?i)([?&;](?:key|api_key|apikey|token|access_token|password|pwd)=)[^&\s"'#\\]+"""
+    r"""(?i)([?&;](?:key|api_key|apikey|token|access_token|password|pwd)=)[^&\s"'#\\?;]+"""
 )
 _BEARER = re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}")
-_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@\"'\\]+:[^/\s@\"'\\]*@")
+# Every regex below starts with a lookbehind that stops a match from restarting inside a run of its own characters, so
+# a crafted long text cannot make the scan quadratic (verifier on #507).
+_USERINFO = re.compile(r"(?i)(?<![a-z0-9+.-])\b([a-z][a-z0-9+.-]*://)[^/\s:@\"'\\]+:[^/\s@\"'\\]*@")
 _KEY_SHAPES = re.compile(
     r"(?<![A-Za-z0-9])(?:AIza[0-9A-Za-z_-]{35}|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}"
     r"|github_pat_[A-Za-z0-9_]{30,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}(?![A-Za-z0-9])"
-    r"|eyJ[\w-]+\.[\w-]+\.[\w-]+)"
+    r")"
 )
+# A JWT may not start inside a run of its own characters, or "eyJ-eyJ-..." would rescan to the end from every "eyJ".
+_JWT = re.compile(r"(?<![A-Za-z0-9_-])eyJ[\w-]+\.[\w-]+\.[\w-]+")
 
 
 def encoded_pattern(value: str) -> re.Pattern[str]:
@@ -55,7 +62,7 @@ def encoded_pattern(value: str) -> re.Pattern[str]:
     parts: list[str] = []
     for char in value:
         percent = "".join(f"%{byte:02x}" for byte in char.encode("utf-8"))
-        alternatives = [re.escape(char), f"(?i:{percent})"]
+        alternatives = [re.escape(char), f"(?i:{percent})", f"(?i:&#x0*{ord(char):x};)", f"&#0*{ord(char)};"]
         if char == " ":
             alternatives.append(r"\+")
         parts.append("(?:" + "|".join(alternatives) + ")")
@@ -93,7 +100,8 @@ def secret_needles(stored: list[str] | None = None) -> Needles:
     patterns: dict[str, re.Pattern[str]] = {}
     for value in [*(vault.stored_secret_values() if stored is None else stored), *_env_secret_values()]:
         raw = value.encode("utf-8")
-        b64 = (base64.b64encode(raw).decode(), base64.urlsafe_b64encode(raw).decode())
+        # base64 of a very short value would mask ordinary text by chance
+        b64 = (base64.b64encode(raw).decode(), base64.urlsafe_b64encode(raw).decode()) if len(value) >= 6 else ()
         forms = (
             value,
             json.dumps(value)[1:-1],
@@ -126,6 +134,7 @@ def clean_text(text: str, needles: Iterable[str]) -> str:
     text = _QUERY_SECRET.sub(lambda m: m.group(1) + vault.REDACTED, text)
     text = _BEARER.sub(lambda m: m.group(1) + vault.REDACTED, text)
     text = _USERINFO.sub(lambda m: m.group(1) + vault.REDACTED + "@", text)
+    text = _JWT.sub(vault.REDACTED, text)
     return _KEY_SHAPES.sub(vault.REDACTED, text)
 
 

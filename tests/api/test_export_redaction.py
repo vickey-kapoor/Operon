@@ -236,3 +236,16 @@ def test_only_exactly_step_n_after_png_is_a_proven_after_screen(run: Path) -> No
 def test_the_manifest_note_says_the_after_screen_of_the_next_step_is_kept(run: Path) -> None:
     manifest = json.loads(_zip(TestClient(app).get(f"/observer/api/export/{RUN_ID}").content).read("export_manifest.json"))
     assert "after-screen of the step following a secret step is kept" in manifest["note"]
+
+
+def test_one_export_reads_the_vault_once(run: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+    real = vault.stored_secret_values
+
+    def counting():
+        calls.append(1)
+        return real()
+
+    monkeypatch.setattr(vault, "stored_secret_values", counting)
+    TestClient(app).get(f"/observer/api/export/{RUN_ID}")
+    assert len(calls) == 1

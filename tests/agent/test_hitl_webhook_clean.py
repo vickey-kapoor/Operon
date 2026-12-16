@@ -91,3 +91,20 @@ async def test_a_secret_across_the_log_cut_off_leaves_no_fragment(secrets, caplo
     with patch("operon.agent.hitl.httpx.AsyncClient", return_value=client), caplog.at_level(logging.WARNING):
         await post_hitl_webhook(run_id="r", intent="i", page_hint="p", message="m", url=None)
     assert "hunter2" not in caplog.text and VAULT_VALUE[:12] not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_vault_and_the_cleaning_run_off_the_event_loop(secrets, monkeypatch) -> None:
+    import asyncio
+
+    names: list[str] = []
+    real = asyncio.to_thread
+
+    async def recording(func, *args, **kwargs):
+        names.append(getattr(func, "__name__", ""))
+        return await real(func, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", recording)
+    with patch("operon.agent.hitl.httpx.AsyncClient", return_value=_client({}, ok=False)):
+        await post_hitl_webhook(run_id="r", intent="i", page_hint="p", message="m", url=None)
+    assert "secret_needles" in names and "build_payload" in names and "clean_text" in names

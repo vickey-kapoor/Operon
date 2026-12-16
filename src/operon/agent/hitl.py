@@ -192,14 +192,17 @@ async def post_hitl_webhook(
     def clean(text: str | None) -> str | None:
         return None if text is None else clean_text(text, needles)
 
-    payload = {
-        "event": "hitl_triggered",
-        "run_id": run_id,
-        "intent": clean(intent),
-        "page_hint": clean(page_hint),
-        "message": clean(message),
-        "url": clean(url),
-    }
+    def build_payload() -> dict[str, str | None]:
+        return {
+            "event": "hitl_triggered",
+            "run_id": run_id,
+            "intent": clean(intent),
+            "page_hint": clean(page_hint),
+            "message": clean(message),
+            "url": clean(url),
+        }
+
+    payload = await asyncio.to_thread(build_payload)  # cleaning can take a while on a long text, so not on the loop
     # The webhook URL is itself a secret (it often carries a token): log only its host.
     target = site_of(webhook_url) or "the webhook"
     try:
@@ -212,9 +215,8 @@ async def post_hitl_webhook(
         if resp.is_success:
             logger.info("HITL webhook delivered to %s (status %s)", target, resp.status_code)
         else:
-            logger.warning(
-                "HITL webhook returned %s from %s: %s",
-                resp.status_code, target, clean_text(resp.text, needles)[:200],  # clean first, then cut
-            )
+            # bound the text first (a hostile server can send megabytes), clean it, then cut: clean before the short cut
+            cleaned = await asyncio.to_thread(clean_text, resp.text[:4096], needles)
+            logger.warning("HITL webhook returned %s from %s: %s", resp.status_code, target, cleaned[:200])
     except Exception as exc:
-        logger.warning("HITL webhook POST failed: %s", clean_text(str(exc), needles))
+        logger.warning("HITL webhook POST failed: %s", await asyncio.to_thread(clean_text, str(exc)[:4096], needles))

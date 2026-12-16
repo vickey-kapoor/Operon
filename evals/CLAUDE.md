@@ -2,15 +2,15 @@
 
 Benchmarks cost real credits: run only when asked. Paid runs are public benchmarks only (KAN-184): **OSWorld**
 (`evals/osworld.py`, workflow `osworld-bench.yml`) and **ScreenSpot grounding** (`evals/grounding.py`, `grounding.yml`),
-both on Gemini (gemini-3.5-flash); OSWorld can also run Claude Sonnet 5.5 and GPT computer use (`--model`). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. The free
+both on Gemini (gemini-3.5-flash); OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), and Gemini 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. The free
 checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are unchanged.
 
 ```
 # Name runs by cell when asking Vickey: "Gemini · OSWorld · 25 tasks · once, about $X" or "Gemini · Grounding · zoom · about $X".
 # Stops once a run has spent its cost cap ($MAX_RUN_COST_USD / --max-cost-usd; 0 = no cap). The cap is checked between
-# tasks, so a run can overshoot it by one task's spend (Claude/GPT: about $0.12-0.24 a task; use cap=6 for 25 tasks).
+# tasks, so a run can overshoot it by one task's spend (Claude/GPT: about $0.12-0.24 a task; use cap=6 for 25 tasks on the default tier). The top tiers (claude-fable-5-2 and gpt-6.3-astra, $8/$40 per million in/out) cost about 4.4x to 5.3x gemini-3.5-flash ($1.50/$9) per token, claude-opus-5-5 and gemini-4-carbon ($4/$20) about 2.2x to 2.7x: set the cap from the price (estimated from per-token prices in `src/operon/models/usage.py` and `models.yaml`, not measured).
 # OSWorld-Verified subset (25 fixed tasks, scored by OSWorld; needs the Linux VM, docs/osworld-runner.md):
-.venv\Scripts\python -m evals.osworld [--limit 5] [--only <task id prefix>] [--max-cost-usd 3] [--model claude-sonnet-5-5|openai-computer-use] [--list]
+.venv\Scripts\python -m evals.osworld [--limit 5] [--only <task id prefix>] [--max-cost-usd 3] [--model claude-sonnet-5-5|claude-opus-5-5|claude-fable-5-2|openai-computer-use|gpt-6.2-sol|gpt-6.3-astra | --gemini-model gemini-3.5-flash|gemini-3.8-flash|gemini-4-carbon] [--list]
 # A task that errors is recorded (status/stop_reason/error per result) and the run goes on; --job-minutes prints the CI job timeout for the chosen tasks (30 + 35 min a task).
 # --done-check on (default off; batch word `donecheck`) sets OPERON_DONE_CHECK (KAN-208): one independent check of the model's done; each task result carries done_checks (checked/accepted/rejected/error, plus proof_notes when OPERON_DONE_PROOF is on).
 # --hybrid on (default off; batch word `hybrid`, workflow input hybrid) sets OPERON_TOOLS=all and OPERON_STRUCTURE=on (KAN-276): screen structure, file and shell tools on the task VM, http_get from the runner, file paths allowed under /home, /tmp and ~ (the file guard would otherwise stop the task). Gemini only for now (refused with --model/model=). Needs KAN-273 merged; without it every task would fail Operon's environment check, so the run stops before any task VM boots. Off sets both to off.
@@ -61,7 +61,7 @@ checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are 
 #   /bench batch  (then one cell per line): the day's approved queue in one run, caps summed up front
 #     (KAN-105, benchmark.yml, evals/bench_batch.py). Cells:
 #       grounding [zoom|zoom=always] [per_set=<1..500>] [pr=<n>|ref=<ref>] [cap=<USD>]
-#       osworld [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=claude-sonnet-5-5|openai-computer-use] [donecheck] [hybrid] [cap=<USD>]   (default branch, own VM; no pr=/ref=)
+#       osworld [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<profile above>|gemini-3.8-flash|gemini-4-carbon] [donecheck] [hybrid] [cap=<USD>]   (default branch, own VM; no pr=/ref=)
 #   Own-suite words (browser, desktop, hybrid, core, smoke, ...) are refused, with a KAN-184 message (hybrid on an osworld line is its switch, KAN-276). model= is for osworld cells only.
 #   OSWorld by hand: Actions > Run OSWorld test tasks (own VM) > Run workflow (osworld-bench.yml).
 # Record and replay (KAN-167, evals/replay.py): --keep-screens also writes <report>/recordings/<task>.json for each

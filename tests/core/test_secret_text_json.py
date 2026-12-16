@@ -253,18 +253,40 @@ def test_the_text_rules_use_the_same_header_set() -> None:
     assert clean_text("cookie_count: 3 keyboard: us", []) == "cookie_count: 3 keyboard: us"
 
 
-# Measured before the fix on a 200 KB text: "a." 68 s, "a-" 69 s, "eyJ-" 52 s, "eyJ." 35 s, "a1+.-" 27 s (_USERINFO and the
-# JWT shape rescanned to the end from every start). After: about 0.02 s each. The bound leaves a wide margin for CI.
-@pytest.mark.parametrize("unit", ["a.", "a-", "eyJ-", "eyJ.", "a1+.-", "ab://", "cookie: a=b; ", "cookie: a=b=c=", "?key=?", "AKIA", "sk-", "Authorization: "])
+# Measured on a 200 KB text. Before the first fix: "a." 68 s, "a-" 69 s, "eyJ-" 52 s, "eyJ." 35 s, "a1+.-" 27 s; before the
+# second: "eyJé" 13 s, "eyJ٣" 21 s, "cookie:" 11 s, "set-cookie:" 13 s. After: about 0.02 s each. A crafted text must not
+# make the test hang, so each runs in a child process with a hard timeout (a regex holds the GIL, a thread cannot time out).
+_SHAPE_UNITS = [
+    "a.", "a-", "eyJ-", "eyJ.", "a1+.-", "ab://", "cookie: a=b; ", "cookie: a=b=c=", "?key=?", "AKIA", "sk-",
+    "Authorization: ", "cookie:", "set-cookie:", "eyJé", "eyJ٣", "Basic ", "Bearer ", "x-api-key:", "Cookie: ",
+]
+_SHAPE_UNITS += ["é" + unit for unit in list(_SHAPE_UNITS)]  # a non-ASCII prefix of every unit
+
+
+@pytest.mark.parametrize("unit", _SHAPE_UNITS)
 def test_secret_shapes_run_in_linear_time(unit: str) -> None:
+    import os
+    import subprocess
+    import sys
     import time
 
-    from operon.core.secret_text import clean_text
-
-    text = unit * (200_000 // len(unit))
-    start = time.perf_counter()
-    clean_text(text, [])
-    assert time.perf_counter() - start < 1.0
+    code = (
+        "import sys, time\n"
+        "from operon.core.secret_text import clean_text\n"
+        "unit = sys.argv[1]\n"
+        "text = unit * (200_000 // len(unit))\n"
+        "start = time.perf_counter()\n"
+        "clean_text(text, [])\n"
+        "print(time.perf_counter() - start)\n"
+    )
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    started = time.monotonic()
+    try:
+        done = subprocess.run([sys.executable, "-c", code, unit], capture_output=True, text=True, timeout=30, env=env, encoding="utf-8")
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"cleaning 200 KB of {unit!r} took over 30 s")
+    assert done.returncode == 0, done.stderr
+    assert float(done.stdout.strip()) < 1.0, f"{unit!r}: {done.stdout.strip()} s (started {started})"
 
 
 def test_cookie_rule_masks_pairs_not_prose() -> None:
@@ -292,3 +314,30 @@ def test_base64_is_skipped_for_a_short_value_and_html_entities_are_masked(tmp_pa
     assert base64.b64encode(b"ab12").decode() not in short
     long = _vault_needles(tmp_path, monkeypatch, "p@ss!word")
     assert "word" not in clean_text("p&#x40;ss!word and p&#64;ss&#33;word and p&#X40;ss!word", long)
+
+
+def test_a_bare_cookie_line_is_masked_but_prose_is_not() -> None:
+    from operon.core.secret_text import clean_text
+
+    assert "abc123token" not in clean_text("GET /\nCookie: abc123token\nHost: x", [])
+    assert "abc123token" not in clean_text("Set-Cookie: abc123token", [])
+    prose = "The cookie: banner covers the page"
+    assert clean_text(prose, []) == prose
+
+
+def test_header_pairs_stored_as_data_are_masked() -> None:
+    har = {"headers": [{"name": "Authorization", "value": "Basic xyz-secret"}, {"name": "Accept", "value": "text/html"}]}
+    out = json.loads(clean_json_text(json.dumps(har), []))
+    assert out["headers"][0]["value"] == "[secret]" and out["headers"][0]["name"] == "Authorization"
+    assert out["headers"][1] == {"name": "Accept", "value": "text/html"}
+    pairs = json.loads(clean_json_text(json.dumps({"h": [["cookie", "sid=zzz"], ["Accept", "x"]]}), []))
+    assert pairs["h"] == [["cookie", "[secret]"], ["Accept", "x"]]
+
+
+def test_basic_credentials_are_masked_but_the_word_basic_is_not() -> None:
+    from operon.core.secret_text import clean_text
+
+    token = "dXNlcjpwYXNz" + "d29yZA=="
+    assert token not in clean_text(f"sent Basic {token} to the server", [])
+    for prose in ("a basic settings page", "Basic Settings are shown", "basic overview of everything"):
+        assert clean_text(prose, []) == prose

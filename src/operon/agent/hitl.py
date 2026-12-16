@@ -219,4 +219,5 @@ async def post_hitl_webhook(
             cleaned = await asyncio.to_thread(clean_text, resp.text[:4096], needles)
             logger.warning("HITL webhook returned %s from %s: %s", resp.status_code, target, cleaned[:200])
     except Exception as exc:
-        logger.warning("HITL webhook POST failed: %s", await asyncio.to_thread(clean_text, str(exc)[:4096], needles))
+        failure = await asyncio.to_thread(clean_text, str(exc)[:4096], needles)  # bound, clean, then cut short
+        logger.warning("HITL webhook POST failed: %s", failure[:200])

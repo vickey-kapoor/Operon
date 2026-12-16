@@ -28,29 +28,39 @@ _COOKIE_NAMES = frozenset({"cookie", "set-cookie"})
 
 def _header_rule(names: Iterable[str], value: str) -> re.Pattern[str]:
     alternation = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
-    return re.compile(r"""(?i)(?<![A-Za-z0-9])((?:""" + alternation + r""")\\?["']?\s*[:=]\s*\\?["']?)""" + value)
+    return re.compile(
+        r"""(?i)(?<![A-Za-z0-9])((?:""" + alternation + r""")\\?["']?\s*[:=]\s*\\?["']?)""" + value, re.ASCII
+    )
 
 
 # An Authorization-style value may start with a scheme word; a cookie runs to the end of its line.
 _AUTH_HEADER = _header_rule(SENSITIVE_HEADERS - _COOKIE_NAMES, r"""(?:(?:bearer|basic|token)\s+)?[^\s"',;\\]+""")
-# Only `name=value` pairs joined by `;` (no whitespace inside a pair), so prose after "cookie:" is left alone. Every pair
-# is split at a `;` and a `=`, which neither the name nor the value holds, so the match is deterministic (linear).
-_COOKIE_PAIR = r"""[^=;\s"'\\]+=[^;\s"'\\]*"""
+# Every pattern here is ASCII (`re.ASCII`), so `\w`, `\s`, `\b` and ignore-case never match a non-ASCII character that a
+# lookbehind (which names ASCII classes) does not exclude: a lookbehind must exclude every character its body can match,
+# or a crafted text such as "eyJé" * 50000 rescans to the end from every start (verifier on #507).
+# Only `name=value` pairs joined by `;` (no whitespace inside a pair), so prose after "cookie:" is left alone. A cookie
+# name is an RFC token (no `:`, `=`, `;` or space) and a value holds no `;`, so each pair splits in one way (linear).
+_COOKIE_PAIR = r"""[A-Za-z0-9!#$%&*+.^_`|~-]+=[^;\s"'\\]*"""
 _COOKIE_HEADER = _header_rule(_COOKIE_NAMES, _COOKIE_PAIR + r"(?:;[ \t]*" + _COOKIE_PAIR + r")*;?")
+# A bare token after a `Cookie:` header at the start of a line (no `name=`): the rest of that line.
+_COOKIE_LINE = re.compile(r"(?im)^([ \t]*(?:set-)?cookie[ \t]*:[ \t]*)[^\r\n]+", re.ASCII)
 _QUERY_SECRET = re.compile(
-    r"""(?i)([?&;](?:key|api_key|apikey|token|access_token|password|pwd)=)[^&\s"'#\\?;]+"""
+    r"""(?i)([?&;](?:key|api_key|apikey|token|access_token|password|pwd)=)[^&\s"'#\\?;]+""", re.ASCII
 )
-_BEARER = re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}")
+_BEARER = re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}", re.ASCII)
+# Basic credentials are base64 ("dXNlcjpwYXNz"): needs a digit, `+`, `/` or a lower-then-upper pair, so "basic settings" stays.
+_BASIC = re.compile(r"(?i:\b(basic\s+))(?=[A-Za-z0-9+/]*(?:[0-9+/]|[a-z][A-Z]))[A-Za-z0-9+/]{8,}={0,2}", re.ASCII)
 # Every regex below starts with a lookbehind that stops a match from restarting inside a run of its own characters, so
 # a crafted long text cannot make the scan quadratic (verifier on #507).
-_USERINFO = re.compile(r"(?i)(?<![a-z0-9+.-])\b([a-z][a-z0-9+.-]*://)[^/\s:@\"'\\]+:[^/\s@\"'\\]*@")
+_USERINFO = re.compile(r"(?i)(?<![a-z0-9+.-])\b([a-z][a-z0-9+.-]*://)[^/\s:@\"'\\]+:[^/\s@\"'\\]*@", re.ASCII)
 _KEY_SHAPES = re.compile(
     r"(?<![A-Za-z0-9])(?:AIza[0-9A-Za-z_-]{35}|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}"
     r"|github_pat_[A-Za-z0-9_]{30,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}(?![A-Za-z0-9])"
-    r")"
+    r")",
+    re.ASCII,
 )
 # A JWT may not start inside a run of its own characters, or "eyJ-eyJ-..." would rescan to the end from every "eyJ".
-_JWT = re.compile(r"(?<![A-Za-z0-9_-])eyJ[\w-]+\.[\w-]+\.[\w-]+")
+_JWT = re.compile(r"(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+", re.ASCII)
 
 
 def encoded_pattern(value: str) -> re.Pattern[str]:
@@ -131,13 +141,13 @@ def clean_text(text: str, needles: Iterable[str]) -> str:
         text = pattern.sub(vault.REDACTED, text)
     text = _AUTH_HEADER.sub(lambda m: m.group(1) + vault.REDACTED, text)
     text = _COOKIE_HEADER.sub(lambda m: m.group(1) + vault.REDACTED, text)
+    text = _COOKIE_LINE.sub(lambda m: m.group(1) + vault.REDACTED, text)
     text = _QUERY_SECRET.sub(lambda m: m.group(1) + vault.REDACTED, text)
     text = _BEARER.sub(lambda m: m.group(1) + vault.REDACTED, text)
+    text = _BASIC.sub(lambda m: m.group(1) + vault.REDACTED, text)
     text = _USERINFO.sub(lambda m: m.group(1) + vault.REDACTED + "@", text)
     text = _JWT.sub(vault.REDACTED, text)
     return _KEY_SHAPES.sub(vault.REDACTED, text)
-
-
 
 
 def _numeric_needles(wanted: set[str]) -> set[float]:
@@ -169,12 +179,19 @@ def _clean_json_value(value: object, needles: list[str], wanted: set[str], numbe
         same = str(value) in wanted or json.dumps(value) in wanted or (value == value and float(value) in numbers)
         return vault.REDACTED if same else value
     if isinstance(value, list):
+        if len(value) == 2 and isinstance(value[0], str) and value[0].strip().lower() in SENSITIVE_HEADERS:
+            # a header stored as a [name, value] pair
+            return [clean_text(value[0], needles), vault.REDACTED if value[1] is not None and not isinstance(value[1], bool) else value[1]]
         return [_clean_json_value(item, needles, wanted, numbers) for item in value]
     if isinstance(value, dict):
         out: dict[str, object] = {}
+        name = value.get("name")
+        # a header stored HAR-style as {"name": ..., "value": ...}
+        har = isinstance(name, str) and name.strip().lower() in SENSITIVE_HEADERS and "value" in value
         for key, item in value.items():
             clean_key = clean_text(key, needles)
-            if key.strip().lower() in SENSITIVE_HEADERS and item is not None and not isinstance(item, bool):
+            sensitive = key.strip().lower() in SENSITIVE_HEADERS or (har and key == "value")
+            if sensitive and item is not None and not isinstance(item, bool):
                 out[clean_key] = vault.REDACTED
             else:
                 out[clean_key] = _clean_json_value(item, needles, wanted, numbers)

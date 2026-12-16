@@ -1129,8 +1129,9 @@ class AgentLoop:
         """Whether a desktop run starts by hiding every open window (KAN-205).
 
         The request's ``clear_desktop`` decides when it is set. Otherwise only a benchmark run
-        (``benchmark`` set) or a run on a throwaway machine (any environment provider but
-        ``live``: a sandbox, a container, a VM) hides them. A task on your own PC leaves your
+        (``benchmark`` set) or a run on a throwaway machine (an environment provider with
+        ``throwaway`` set: a sandbox, a container, a benchmark VM; not ``live``, and not a lasting
+        machine such as an Azure VM or a Cloud PC) hides them. A task on your own PC leaves your
         windows where they are."""
         if request.clear_desktop is not None:
             return request.clear_desktop
@@ -1138,8 +1139,13 @@ class AgentLoop:
             return True
         from operon.core.runtime import current_runtime
 
-        provider = getattr(current_runtime().desktop_provider, "name", None) or get_settings().environment
-        return provider != "live"
+        built = current_runtime().desktop_provider
+        throwaway = getattr(built, "throwaway", None)
+        if isinstance(throwaway, bool):
+            return throwaway
+        from operon.environments.registry import is_throwaway
+
+        return is_throwaway(getattr(built, "name", None) or get_settings().environment)
 
     def check_resume_environment(self, record) -> None:
         """Fail before anything is changed when the run's original provider is not this one.

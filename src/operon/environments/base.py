@@ -33,6 +33,18 @@ class EnvironmentProvider(ABC):
     #: machine reached through the guest agent: then Operon's tools (files, web) must
     #: run inside it too, never on the host (``guest_tools_setting``).
     runs_on_host: bool = True
+    #: True for a machine made for the run and wiped after (sandbox, container, benchmark VM):
+    #: a run there hides open windows first, since there is nothing of yours to keep. False for
+    #: the live desktop and for a lasting machine such as a cloud VM or Cloud PC.
+    throwaway: bool = False
+
+    @property
+    def billed(self) -> bool:
+        """True when ``start()`` starts a machine that bills while it runs (a cloud VM). Such a
+        provider is never started at API boot (only on the first desktop run) and ``operon envs
+        --try`` asks first. A subclass sets ``billed = True``, or overrides this when it depends
+        on a setting."""
+        return False
 
     @abstractmethod
     def platform(self) -> str:

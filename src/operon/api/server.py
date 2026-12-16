@@ -64,7 +64,7 @@ async def _lifespan(app: FastAPI):
     # off the event loop, so the first desktop task doesn't wait for it.
     from operon.environments import DEFAULT_ENVIRONMENT, environment_name
 
-    if environment_name() != DEFAULT_ENVIRONMENT:
+    if environment_name() != DEFAULT_ENVIRONMENT and _starts_at_boot():
         from operon.api.runtime.loops import desktop_provider
 
         try:
@@ -84,6 +84,22 @@ async def _lifespan(app: FastAPI):
     from operon.api.runtime.loops import close_built_runtime
 
     await close_built_runtime()
+
+
+def _starts_at_boot() -> bool:
+    """Whether the run environment is started at API boot. A billed one (an Azure VM, a powered
+    Cloud PC) is not: it starts on the first desktop run (``desktop_provider()`` starts it then),
+    so a server that only serves browser tasks never bills for a machine."""
+    from operon.environments import environment_name, get_provider
+
+    try:
+        billed = get_provider().billed
+    except Exception:  # noqa: BLE001 - an unknown name is reported by the start below, as before
+        return True
+    if billed:
+        logger.info("environment %r is billed: it starts on the first desktop run, not at boot", environment_name())
+        return False
+    return True
 
 
 def create_app() -> FastAPI:

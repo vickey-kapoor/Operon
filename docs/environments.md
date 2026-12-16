@@ -20,7 +20,7 @@ Code: `src/operon/environments/` (`base.py` is the interface, `registry.py` the 
 | `OPERON_ENVIRONMENT=<name>` in `.env` | Every desktop run on this API uses it |
 | `operon run --desktop --env <name> "task"` | One local run uses it (not with `--request`: the API you send to uses its own setting) |
 | `operon envs` | Lists every environment, whether it is ready here, and which one is selected |
-| `operon envs --try <name>` | Free smoke test: starts it, takes one screenshot through it (saved under `.var/env-try/`), closes it. No model calls |
+| `operon envs --try <name>` | Smoke test: starts it, takes one screenshot through it (saved under `.var/env-try/`), closes it. No model calls. Free for a sandbox or container. A billed environment (`azure-vm`, and `windows365` with `OPERON_W365_POWER=true`) starts a machine that costs money: it prints the cost and refuses unless you add `--yes` |
 
 An unknown name is refused at startup, and a provider whose `check()` fails stops the
 desktop loop from being built, with the missing pieces in the error.
@@ -29,8 +29,9 @@ desktop loop from being built, with the missing pieces in the error.
 
 A desktop run on your own PC (`live`) leaves your open windows alone. A run hides every window
 first (Win+D on Windows, ctrl+alt+d on the Linux desktop) only when it runs on a throwaway machine
-(any environment but `live`), or when its request sets a `benchmark` name or `"clear_desktop": true`.
-The live desktop and hybrid benchmarks send `"clear_desktop": true`. A request with
+(a provider with `throwaway = True`: `windows-sandbox`, `linux-container`, `dockur-windows`, `osworld`), or when its request sets a `benchmark` name or `"clear_desktop": true`.
+`azure-vm` and `windows365` are lasting machines, not throwaway ones, so like `live` they leave the windows
+alone unless the request asks. The live desktop and hybrid benchmarks send `"clear_desktop": true`. A request with
 `"clear_desktop": false` never hides them.
 
 ## Environments
@@ -43,8 +44,6 @@ The live desktop and hybrid benchmarks send `"clear_desktop": true`. A request w
 | `osworld` | built (KAN-169) | An OSWorld task VM reached at `OPERON_OSWORLD_URL`; used by `python -m evals.osworld` and the "Run OSWorld test tasks (own VM)" workflow, see `docs/osworld-runner.md` (25 fixed OSWorld-Verified tasks, scored by OSWorld). Vision-only: screenshots in, pyautogui input out |
 | `dockur-windows` | built (KAN-80 part 1), not yet tried on a real KVM host | Windows inside Docker on a Linux host with KVM (below) |
 | `azure-vm` | built (KAN-80), not tried on a real VM | An existing Windows VM in Azure, started on demand and deallocated after. **Starting it starts a billed VM** (below) |
-| Azure VM | planned | The Azure VMs Operon already uses (the Desktop bench runner) |
-| dockur/windows | planned | Windows inside Docker on a Linux host with KVM |
 | `windows365` | built, EXPERIMENTAL (KAN-80 part 3) | A Windows 365 Cloud PC, reached through a loopback forward to its guest agent (below). Microsoft's agent-oriented Cloud PC APIs are in preview, so the Graph calls are unverified |
 
 They are built one at a time, each tested before the next starts.
@@ -84,6 +83,9 @@ Setup:
    and `operon keys set W365_GUEST_TOKEN` (the guest token from step 1). Both are masked in `settings.json` and never logged.
 3. Set `OPERON_ENVIRONMENT=windows365`, `OPERON_W365_CLOUD_PC_ID`, `OPERON_W365_GUEST_URL`. Check with `operon envs`,
    then `operon envs --try windows365` (one screenshot, no model call).
+
+With `OPERON_W365_POWER=true` Operon powers the Cloud PC on, which can bill: the API then starts it on the first desktop run, not at
+boot, and `operon envs --try windows365` needs `--yes`. With power off it never starts or stops anything billed.
 
 `start()` reads the Cloud PC from Graph (proves the id and the token), powers it on only when `OPERON_W365_POWER=true`,
 then waits at most `OPERON_W365_START_TIMEOUT` seconds (default 300) for the guest's `/health`. `stop()` powers it off
@@ -203,6 +205,15 @@ keeps billing). A failed start deallocates too. If the deallocate fails, `stop()
 the VM may still be billing and gives the exact `az vm deallocate` command; do not ignore it. Disk and IP
 cost a few dollars a month even when deallocated. `operon envs` and `check()` never start anything.
 
+A VM that was **already running** when Operon starts is left running: Operon deallocates only a VM it started itself (it reads the
+power state first), so your own RDP session or the bench runner is not cut off. If the power state cannot be read, Operon
+assumes it started the VM and deallocates it. The API does not start this provider at boot (`operon serve`): it starts on the
+first desktop run, and `operon envs --try azure-vm` needs `--yes`.
+
+As a backstop in case `stop()` never runs (a killed process, a lost PC), set `az vm auto-shutdown` on the VM (see
+`docs/azure-desktop-runner.md`), for example `az vm auto-shutdown -g <group> -n <vm> --time 0200`: a forgotten VM then stops billing
+by itself at that hour.
+
 Needs the Azure CLI (`az login` done) and an OpenSSH client on this PC. Settings (see `docs/configuration.md`):
 `OPERON_AZURE_VM_NAME`, `OPERON_AZURE_RESOURCE_GROUP`, `OPERON_AZURE_SSH_USER`, `OPERON_AZURE_SSH_KNOWN_HOSTS`
 (required), `OPERON_AZURE_SSH_KEY` (optional), ports and timeouts. No setting holds a secret.
@@ -242,6 +253,11 @@ tool setting to the guest instead, and the guest runs the tools inside the machi
 file a task writes lands in the sandbox or container, never on the host. A batch of actions
 is split on the host, so a stop or a trust-gate block between two actions still holds.
 
+`azure-vm` and `windows365` are guest machines too, but the host does not pass `OPERON_TOOLS` to them: the
+guest there is started by the VM's `OperonGuest` scheduled task (`azure-vm`) or by you on the Cloud PC
+(`windows365`), so set `OPERON_TOOLS` (and `OPERON_DPI_AWARE`) in that task's or that shell's own environment. The tools run only inside
+the guest, never on the host, and only if the guest's own environment turns them on; keep it the same as the host's setting.
+
 For `osworld` the host wraps the executor itself, with a runner (`environments/osworld_tools.py`) that
 runs `read_file`, `list_dir`, `write_file` and `run_shell` on the VM through its `/execute` endpoint
 (a shell command is capped at 60 s there); `http_get` is fetched from the host with the same address guard.
@@ -256,7 +272,10 @@ VM (`environments/osworld_structure.py`, see `docs/structure-tools.md`), even wh
 
 ## Writing a provider
 
-Subclass `EnvironmentProvider`, set `name` and `summary` (and `runs_on_host = False` for a machine reached through the guest agent), implement `platform()`
+Subclass `EnvironmentProvider`, set `name` and `summary` (and `runs_on_host = False` for a machine reached through the guest agent;
+`experimental = True` for a provider on a preview or unverified service, which `operon envs` says; `billed = True`, or a `billed` property
+when a setting decides, for a machine that bills while it runs: it is then not started at API boot but on the first desktop run, and
+`operon envs --try` needs `--yes`; `throwaway = True` for a machine made for the run and wiped after, so a run there hides open windows), implement `platform()`
 (`windows` or `linux`) and `build_executor()`, and override `check()`, `start()` and
 `stop()` when the machine needs them (`start` and `stop` must be safe to call twice).
 Register it in `registry._PROVIDERS` with a factory that imports lazily, so an unused

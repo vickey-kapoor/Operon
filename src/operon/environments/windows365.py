@@ -117,6 +117,11 @@ class Windows365Provider(EnvironmentProvider):
     experimental = True
     runs_on_host = False
 
+    @property
+    def billed(self) -> bool:
+        """Billed only when Operon powers the Cloud PC on itself (``OPERON_W365_POWER``)."""
+        return bool(self._settings.w365_power)
+
     def __init__(
         self,
         *,
@@ -177,12 +182,14 @@ class Windows365Provider(EnvironmentProvider):
 
             wait = self._wait or wait_for_guest
             wait(s.w365_guest_url, s.w365_guest_token or "", timeout_s=self.start_timeout_s)
-        except Exception as exc:
+        except BaseException as exc:  # includes cancel and Ctrl+C: never leave a powered-on Cloud PC
             try:
                 self.stop()
             except Exception:  # noqa: BLE001 - the start failure is the error to show; stop() already warned
                 pass
-            raise RuntimeError(f"windows365: {exc}") from exc
+            if isinstance(exc, Exception):
+                raise RuntimeError(f"windows365: {exc}") from exc
+            raise
         logger.info("windows365: guest ready at %s", s.w365_guest_url)
 
     def build_executor(self):

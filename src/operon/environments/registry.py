@@ -74,6 +74,15 @@ def environment_name() -> str:
     return get_settings().environment
 
 
+def is_throwaway(name: str) -> bool:
+    """Whether the environment called ``name`` is a throwaway machine (``EnvironmentProvider.throwaway``).
+    A name that cannot be built here falls back to "anything but live", the rule before the attribute."""
+    try:
+        return bool(get_provider(name).throwaway)
+    except Exception:  # noqa: BLE001 - an unknown or unbuildable name keeps the old rule
+        return name.strip().lower() != DEFAULT_ENVIRONMENT
+
+
 def get_provider(name: str | None = None) -> EnvironmentProvider:
     """The provider called ``name`` (default: ``OPERON_ENVIRONMENT``)."""
     key = (name or environment_name()).strip().lower()

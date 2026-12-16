@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import logging
+import sys
 from typing import Any
 
 from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
@@ -57,7 +58,13 @@ async def close_built_runtime() -> None:
         try:
             await asyncio.to_thread(provider.stop)
         except Exception as exc:  # noqa: BLE001 - shutdown cleanup must not raise
-            logger.warning("environment %r stop skipped: %s", provider.name, exc)
+            if getattr(provider, "billed", False):
+                # The machine may still be billing: say so loudly, on stderr too.
+                message = f"environment {provider.name!r} could NOT be stopped and may still be billing: {exc}"
+                logger.error(message)
+                print(message, file=sys.stderr, flush=True)
+            else:
+                logger.warning("environment %r stop skipped: %s", provider.name, exc)
 
 
 def desktop_provider() -> EnvironmentProvider:

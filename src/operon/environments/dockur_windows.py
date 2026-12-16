@@ -53,6 +53,7 @@ class DockurWindowsProvider(EnvironmentProvider):
     name = "dockur-windows"
     summary = "Windows in a local Docker container (dockur/windows); needs a Linux host with KVM."
     runs_on_host = False
+    throwaway = True
 
     def __init__(self, *, runner: Runner | None = None, root: Path | None = None,
                  work_dir: Path | None = None, kvm_path: str = KVM_DEVICE) -> None:
@@ -152,6 +153,10 @@ class DockurWindowsProvider(EnvironmentProvider):
         if path.exists():
             existing = path.read_text(encoding="utf-8").strip()
             if existing:
+                try:
+                    os.chmod(path, 0o600)  # a file left readable by others is tightened (no-op on Windows)
+                except OSError:
+                    logger.warning("dockur-windows: could not restrict %s to its owner", path, exc_info=True)
                 return existing
         token = new_token()
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

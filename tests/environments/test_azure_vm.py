@@ -46,7 +46,11 @@ class FakeProc:
 class Fake:
     """Answers `az ...` and `ssh ...` argv lists and records every call."""
 
-    def __init__(self, *, power=("VM starting", "VM running"), ip=IP, deallocate_rc=0, start_rc=0, ssh_rc=0):
+    def __init__(self, *, power=("VM starting", "VM running"), ip=IP, deallocate_rc=0, start_rc=0, ssh_rc=0,
+                 initial_state="VM deallocated"):
+        # The power state read before `az vm start` (not recorded in calls: see state_reads).
+        self.initial_state = initial_state
+        self.state_reads: list[dict] = []
         self.calls: list[list[str]] = []
         self.kwargs: list[dict] = []
         self.power = list(power)
@@ -58,6 +62,9 @@ class Fake:
         self.guest_error: BaseException | None = None
 
     def __call__(self, argv, **kwargs):
+        if argv[0] == "az" and argv[1:3] == ["vm", "show"] and "powerState" in argv:
+            self.state_reads.append(kwargs)
+            return _done(0, self.initial_state + "\n")
         self.calls.append(list(argv))
         self.kwargs.append(kwargs)
         if argv[0] == "az":
@@ -109,7 +116,7 @@ def cfg(tmp_path, monkeypatch):
 def make(fake, **kw):
     return AzureVmProvider(
         runner=fake, popen=fake.popen, wait_guest=fake.wait_guest, sleep=fake.sleeps.append,
-        which=lambda name: f"/usr/bin/{name}", port_picker=lambda: 49321, **kw,
+        which=lambda name: name, port_picker=lambda: 49321, **kw,
     )
 
 
@@ -466,3 +473,85 @@ def test_start_refuses_without_configuration_and_never_calls_az(monkeypatch):
 
 def test_free_local_port_is_a_loopback_port():
     assert 0 < av.free_local_port() < 65536
+
+
+# ── KAN-80 follow-up: only deallocate what Operon started; az.cmd; stderr ─────
+
+def test_a_vm_that_was_already_running_is_left_running(cfg, caplog):
+    fake = Fake(initial_state="VM running", power=("VM running",))
+    provider = make(fake)
+    with caplog.at_level("INFO"):
+        provider.start()
+        provider.stop()
+    assert "vm start" not in " ".join(fake.verbs()) and "az vm deallocate" not in fake.verbs()
+    assert len(fake.state_reads) == 1
+    assert any("already running" in r.getMessage() for r in caplog.records)
+
+
+def test_a_vm_that_was_stopped_is_started_and_deallocated(cfg):
+    fake = Fake(initial_state="VM deallocated")
+    provider = make(fake)
+    provider.start()
+    provider.stop()
+    assert "az vm start" in fake.verbs() and "az vm deallocate" in fake.verbs()
+
+
+def test_an_unreadable_power_state_is_treated_as_not_running(cfg):
+    class Unreadable(Fake):
+        def __call__(self, argv, **kwargs):
+            if argv[0] == "az" and "powerState" in argv:
+                return _done(1, "", "boom")
+            return super().__call__(argv, **kwargs)
+
+    fake = Unreadable()
+    provider = make(fake)
+    provider.start()
+    provider.stop()
+    assert "az vm start" in fake.verbs() and "az vm deallocate" in fake.verbs()
+
+
+def test_a_failed_start_on_an_already_running_vm_does_not_deallocate_it(cfg):
+    fake = Fake(initial_state="VM running", power=("VM running",), ssh_rc=1)
+    with pytest.raises(AzureVmError, match="could not start the guest"):
+        make(fake).start()
+    assert "az vm deallocate" not in fake.verbs()
+
+
+def test_az_and_ssh_run_by_the_path_which_returns(cfg):
+    """On Windows az is az.cmd; CreateProcess adds only .exe, so the full path must be run."""
+    paths = {"az": r"C:\Program Files\Azure CLI\wbin\az.cmd", "ssh": r"C:\Windows\System32\OpenSSH\ssh.exe"}
+
+    class PathFake(Fake):
+        def __call__(self, argv, **kwargs):
+            base = {v: k for k, v in paths.items()}[argv[0]]
+            return super().__call__([base, *argv[1:]], **kwargs)
+
+        def popen(self, argv, **kwargs):
+            self.popen_argv0 = argv[0]
+            return super().popen([ "ssh", *argv[1:]], **kwargs)
+
+    fake = PathFake()
+    provider = AzureVmProvider(
+        runner=fake, popen=fake.popen, wait_guest=fake.wait_guest, sleep=fake.sleeps.append,
+        which=lambda name: paths.get(name), port_picker=lambda: 49321,
+    )
+    assert provider.check().ok
+    provider.start()
+    provider.stop()
+    assert fake.popen_argv0 == paths["ssh"]
+    assert provider.tunnel_argv(IP, 1)[0] == paths["ssh"]
+
+
+def test_a_bare_name_is_used_when_which_finds_nothing(cfg):
+    provider = AzureVmProvider(runner=Fake(), which=lambda name: None)
+    assert provider.tunnel_argv(IP, 1)[0] == "ssh"
+
+
+def test_a_failed_deallocate_reaches_stderr_and_the_error_log(cfg, capsys, caplog):
+    fake = Fake(deallocate_rc=1)
+    provider = make(fake)
+    provider.start()
+    with caplog.at_level("ERROR"), pytest.raises(AzureVmError):
+        provider.stop()
+    assert "DEALLOCATE FAILED" in capsys.readouterr().err
+    assert any(r.levelname == "ERROR" and "DEALLOCATE FAILED" in r.getMessage() for r in caplog.records)

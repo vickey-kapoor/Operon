@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
-import sys
 
 import pytest
 
@@ -189,7 +189,8 @@ def test_start_stages_the_oem_folder_and_a_stable_token(monkeypatch, tmp_path, r
     assert "--port 8765" in bat and "localport=8765" in bat and "pip install" in bat
     token_file = tmp_path / "work" / "storage" / dw.TOKEN_FILE
     assert token_file.read_text() == p._token
-    if sys.platform != "win32":
+    # os.name, not sys.platform: the autouse fixture above patches sys.platform to "linux" on every host.
+    if os.name != "nt":
         assert token_file.stat().st_mode & 0o077 == 0
     first = p._token
     p.stop()

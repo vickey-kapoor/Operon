@@ -35,6 +35,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -85,6 +86,7 @@ class AzureVmProvider(EnvironmentProvider):
         "(starting it starts a billed VM)."
     )
     runs_on_host = False
+    billed = True  # start() starts a billed VM
 
     def __init__(
         self,
@@ -129,8 +131,18 @@ class AzureVmProvider(EnvironmentProvider):
             env=launch_env(), input=input_text,
         )
 
+    def _exe(self, name: str) -> str:
+        """The program's full path as ``which`` finds it. On Windows ``az`` is ``az.cmd`` and
+        CreateProcess adds only ``.exe``, so a bare ``az`` fails without a shell."""
+        return self._which(name) or name
+
     def _az(self, *args: str, timeout: float = _AZ_TIMEOUT_S):
-        return self._exec(["az", *args], timeout=timeout)
+        return self._exec([self._exe("az"), *args], timeout=timeout)
+
+    def _power_state(self) -> str:
+        """The VM's power state as Azure reports it ("" when it cannot be read)."""
+        show = self._az("vm", "show", "-d", *self._vm_args(), "--query", "powerState", "--output", "tsv")
+        return (show.stdout or "").strip() if show.returncode == 0 else ""
 
     def _vm_args(self) -> list[str]:
         return ["-g", self.group, "-n", self.vm]
@@ -219,7 +231,7 @@ class AzureVmProvider(EnvironmentProvider):
     def _start_guest(self, ip: str) -> None:
         assert self._token is not None
         result = self._exec(
-            ["ssh", *self._ssh_options(), f"{self.user}@{ip}", REMOTE_START_COMMAND],
+            [self._exe("ssh"), *self._ssh_options(), f"{self.user}@{ip}", REMOTE_START_COMMAND],
             timeout=_SSH_TIMEOUT_S, input_text=self._token,
         )
         if result.returncode != 0:
@@ -229,7 +241,7 @@ class AzureVmProvider(EnvironmentProvider):
 
     def tunnel_argv(self, ip: str, local_port: int) -> list[str]:
         return [
-            "ssh", *self._ssh_options(),
+            self._exe("ssh"), *self._ssh_options(),
             "-o", "ExitOnForwardFailure=yes",
             "-N", "-L", f"127.0.0.1:{local_port}:127.0.0.1:{self.guest_port}",
             f"{self.user}@{ip}",
@@ -269,13 +281,19 @@ class AzureVmProvider(EnvironmentProvider):
             raise AzureVmError("azure-vm: " + " ".join(problems))
         self._token = new_token()
         try:
-            logger.info("azure-vm: starting %s in %s (billed until deallocated)", self.vm, self.group)
-            self._billing = True  # set before the call: a half-finished start still bills
-            started = self._az("vm", "start", *self._vm_args(), "--no-wait")
-            if started.returncode != 0:
-                raise AzureVmError(
-                    f"azure-vm: az vm start failed (exit {started.returncode}): {(started.stderr or '').strip()[-400:]}"
-                )
+            if self._power_state() == "VM running":
+                # Someone else's session (or a bench runner) may be using it: leave it as found.
+                logger.info("azure-vm: %s was already running; Operon will not deallocate it", self.vm)
+                self._billing = False
+            else:
+                logger.info("azure-vm: starting %s in %s (billed until deallocated)", self.vm, self.group)
+                self._billing = True  # set before the call: a half-finished start still bills
+                started = self._az("vm", "start", *self._vm_args(), "--no-wait")
+                if started.returncode != 0:
+                    raise AzureVmError(
+                        f"azure-vm: az vm start failed (exit {started.returncode}): "
+                        f"{(started.stderr or '').strip()[-400:]}"
+                    )
             ip = self._wait_running()
             self._start_guest(ip)
             endpoint = self._open_tunnel(ip)
@@ -315,8 +333,16 @@ class AzureVmProvider(EnvironmentProvider):
         except (OSError, subprocess.TimeoutExpired):
             logger.warning("azure-vm: could not close the ssh tunnel cleanly", exc_info=True)
 
+    @staticmethod
+    def _deallocate_failed(message: str) -> AzureVmError:
+        """Log the failure at error level and print it to stderr: it is about money, so it must
+        reach the person even when nothing reads the log."""
+        logger.error(message)
+        print(message, file=sys.stderr, flush=True)
+        return AzureVmError(message)
+
     def stop(self) -> None:
-        """Close the tunnel, then deallocate. Safe to call twice; raises when the deallocate fails."""
+        """Close the tunnel, then deallocate (only a VM Operon started itself). Safe to call twice; raises when the deallocate fails."""
         self._endpoint = None
         self._close_tunnel()
         if not self._billing:
@@ -324,12 +350,12 @@ class AzureVmProvider(EnvironmentProvider):
         try:
             result = self._az("vm", "deallocate", *self._vm_args(), timeout=_DEALLOCATE_TIMEOUT_S)
         except (OSError, subprocess.TimeoutExpired) as exc:
-            raise AzureVmError(
+            raise self._deallocate_failed(
                 f"azure-vm: DEALLOCATE FAILED for {self.vm} ({exc}); the VM may still be billing. "
                 f"Run: az vm deallocate -g {self.group} -n {self.vm}"
             ) from exc
         if result.returncode != 0:
-            raise AzureVmError(
+            raise self._deallocate_failed(
                 f"azure-vm: DEALLOCATE FAILED for {self.vm} (exit {result.returncode}); the VM may still be "
                 f"billing. Run: az vm deallocate -g {self.group} -n {self.vm}. {(result.stderr or '').strip()[-300:]}"
             )

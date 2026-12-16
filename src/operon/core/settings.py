@@ -502,7 +502,7 @@ class _Parser:
             w365_cloud_pc_id=self.text("OPERON_W365_CLOUD_PC_ID").strip(),
             w365_guest_url=self.text("OPERON_W365_GUEST_URL").strip(),
             w365_power=self.flag("OPERON_W365_POWER"),
-            w365_start_timeout=sandbox_int("OPERON_W365_START_TIMEOUT", 300),
+            w365_start_timeout=min(3600, max(5, sandbox_int("OPERON_W365_START_TIMEOUT", 300))),
             osworld_url=self.text("OPERON_OSWORLD_URL").strip(),
             osworld_post_action_wait_s=min(
                 10.0, max(0.0, self.number("OPERON_OSWORLD_POST_ACTION_WAIT_S", "2", float, fatal=False))),

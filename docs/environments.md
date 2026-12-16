@@ -42,7 +42,7 @@ The live desktop and hybrid benchmarks send `"clear_desktop": true`. A request w
 | `linux-container` | built, being tried on a real PC | A Linux (XFCE) desktop in a Docker container on this machine (below) |
 | `osworld` | built (KAN-169) | An OSWorld task VM reached at `OPERON_OSWORLD_URL`; used by `python -m evals.osworld` and the "Run OSWorld test tasks (own VM)" workflow, see `docs/osworld-runner.md` (25 fixed OSWorld-Verified tasks, scored by OSWorld). Vision-only: screenshots in, pyautogui input out |
 | Azure VM | planned | The Azure VMs Operon already uses (the Desktop bench runner) |
-| dockur/windows | planned | Windows inside Docker on a Linux host with KVM |
+| `dockur-windows` | built (KAN-80 part 1), not yet tried on a real KVM host | Windows inside Docker on a Linux host with KVM (below) |
 | Windows 365 for Agents | planned | Microsoft's Cloud PCs for agents |
 
 They are built one at a time, each tested before the next starts.
@@ -126,10 +126,39 @@ Settings: `OPERON_CONTAINER_IMAGE` (use a prebuilt image), `OPERON_CONTAINER_STA
 (120 seconds), `OPERON_CONTAINER_CA_BUNDLE` (a CA bundle for pip during the build, behind a
 TLS-inspecting proxy).
 
+## Windows in a container (`dockur-windows`)
+
+Needs a Linux host with `/dev/kvm` and Docker. `operon envs` shows `dockur-windows  ready` once
+KVM, Docker, the pinned image and a source checkout are all present; `check()` changes nothing.
+By default Operon never downloads the image: run `docker pull dockurr/windows:5.14` (or the tag in
+`OPERON_DOCKUR_IMAGE`) yourself, or set `OPERON_DOCKUR_PULL=on`.
+
+How it starts (assumptions, not yet run against a real KVM host: verify them against the README of
+the image tag you pin): `start()` runs one `docker run` with `--device /dev/kvm`, `/dev/net/tun`,
+`NET_ADMIN`, dockur's `VERSION`, `RAM_SIZE`, `CPU_CORES` and `DISK_SIZE` variables, the Windows disk
+folder at `/storage` and an OEM folder at `/oem`. dockur copies `/oem` to `C:\OEM` and runs its
+`install.bat` once, after it installs Windows; ours downloads Python from `OPERON_DOCKUR_PYTHON_URL`,
+runs `pip install` on the copy of this checkout's `src` and `pyproject.toml` that sits in the OEM
+folder, opens the guest port in the Windows firewall, and registers a logon task that runs
+`operon guest`. dockur's NAT forwards the published port to the Windows VM. The guest port is
+published on `127.0.0.1` only, so the host reaches it at a loopback address (secrets may be sent to
+it) and no other machine can.
+
+The first start installs Windows and takes a long time (`OPERON_DOCKUR_BOOT_TIMEOUT`, 1800 seconds by
+default); later starts boot the saved disk. Because the install hook runs once per disk, the guest
+token is created with the disk and kept in the storage folder (owner-only), never on a command line or in the
+container's environment, and the `OPERON_TOOLS` setting is baked in at install time (delete the storage
+folder to reinstall). The Gemini key, `.env` and `~/.operon` never go in. `stop()` removes the container
+and keeps the disk. The `docker` client runs with the restricted `launch_env()` environment, so a
+`DOCKER_HOST` or proxy variable is not passed on.
+
+Settings: `OPERON_DOCKUR_IMAGE`, `_PULL`, `_PORT`, `_RAM`, `_CPUS`, `_DISK`, `_VERSION`, `_STORAGE`,
+`_PYTHON_URL`, `_BOOT_TIMEOUT` (see [configuration.md](configuration.md)).
+
 ## Tools inside a guest machine
 
-The model's tools (`OPERON_TOOLS`: files, web) run where the desktop is. For `windows-sandbox`
-and `linux-container`, the host does not wrap the executor with its own tools. It passes its
+The model's tools (`OPERON_TOOLS`: files, web) run where the desktop is. For `windows-sandbox`,
+`linux-container` and `dockur-windows`, the host does not wrap the executor with its own tools. It passes its
 tool setting to the guest instead, and the guest runs the tools inside the machine, so a
 file a task writes lands in the sandbox or container, never on the host. A batch of actions
 is split on the host, so a stop or a trust-gate block between two actions still holds.

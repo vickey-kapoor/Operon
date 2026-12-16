@@ -180,6 +180,17 @@ class Settings(BaseModel):
     container_image: str = _env_field("OPERON_CONTAINER_IMAGE", "")
     container_start_timeout: int = _env_field("OPERON_CONTAINER_START_TIMEOUT", 120)
     container_ca_bundle: str = _env_field("OPERON_CONTAINER_CA_BUNDLE", "")
+    # dockur-windows (KAN-80): Windows in a local container (dockur/windows, needs KVM).
+    dockur_image: str = _env_field("OPERON_DOCKUR_IMAGE", "dockurr/windows:5.14")
+    dockur_pull: bool = _env_field("OPERON_DOCKUR_PULL", False)
+    dockur_port: int = _env_field("OPERON_DOCKUR_PORT", 0)
+    dockur_ram: str = _env_field("OPERON_DOCKUR_RAM", "4G")
+    dockur_cpus: int = _env_field("OPERON_DOCKUR_CPUS", 2)
+    dockur_disk: str = _env_field("OPERON_DOCKUR_DISK", "64G")
+    dockur_version: str = _env_field("OPERON_DOCKUR_VERSION", "11")
+    dockur_storage: str = _env_field("OPERON_DOCKUR_STORAGE", "")
+    dockur_python_url: str = _env_field("OPERON_DOCKUR_PYTHON_URL", "https://www.python.org/ftp/python/3.14.0/python-3.14.0-amd64.exe")
+    dockur_boot_timeout: int = _env_field("OPERON_DOCKUR_BOOT_TIMEOUT", 1800)
     # "" : no OSWorld VM (KAN-169). Otherwise its server URL, e.g. http://127.0.0.1:5000.
     osworld_url: str = _env_field("OPERON_OSWORLD_URL", "")
     # Seconds the OSWorld executor waits after each input action or app launch, before the next screenshot
@@ -447,6 +458,17 @@ class _Parser:
             container_image=self.text("OPERON_CONTAINER_IMAGE").strip(),
             container_start_timeout=sandbox_int("OPERON_CONTAINER_START_TIMEOUT", 120),
             container_ca_bundle=self.text("OPERON_CONTAINER_CA_BUNDLE").strip(),
+            dockur_image=self.stripped("OPERON_DOCKUR_IMAGE", "dockurr/windows:5.14"),
+            dockur_pull=self.flag("OPERON_DOCKUR_PULL", "off"),
+            dockur_port=min(65535, max(0, sandbox_int("OPERON_DOCKUR_PORT", 0))),
+            dockur_ram=self.stripped("OPERON_DOCKUR_RAM", "4G"),
+            dockur_cpus=max(1, sandbox_int("OPERON_DOCKUR_CPUS", 2)),
+            dockur_disk=self.stripped("OPERON_DOCKUR_DISK", "64G"),
+            dockur_version=self.stripped("OPERON_DOCKUR_VERSION", "11"),
+            dockur_storage=self.text("OPERON_DOCKUR_STORAGE").strip(),
+            dockur_python_url=self.stripped(
+                "OPERON_DOCKUR_PYTHON_URL", "https://www.python.org/ftp/python/3.14.0/python-3.14.0-amd64.exe"),
+            dockur_boot_timeout=max(30, sandbox_int("OPERON_DOCKUR_BOOT_TIMEOUT", 1800)),
             osworld_url=self.text("OPERON_OSWORLD_URL").strip(),
             osworld_post_action_wait_s=min(
                 10.0, max(0.0, self.number("OPERON_OSWORLD_POST_ACTION_WAIT_S", "2", float, fatal=False))),

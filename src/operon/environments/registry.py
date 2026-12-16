@@ -28,6 +28,12 @@ def _linux_container() -> EnvironmentProvider:
     return LinuxContainerProvider()
 
 
+def _dockur_windows() -> EnvironmentProvider:
+    from operon.environments.dockur_windows import DockurWindowsProvider
+
+    return DockurWindowsProvider()
+
+
 def _osworld() -> EnvironmentProvider:
     from operon.environments.osworld import OSWorldProvider
 
@@ -40,6 +46,7 @@ _PROVIDERS: dict[str, Callable[[], EnvironmentProvider]] = {
     "live": _live,
     "windows-sandbox": _windows_sandbox,
     "linux-container": _linux_container,
+    "dockur-windows": _dockur_windows,
     "osworld": _osworld,
 }
 

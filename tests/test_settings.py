@@ -209,6 +209,7 @@ _EXPERIMENTAL_OFF = [
 # Boolean switches that are off by default but not experimental features.
 _PLAIN_SWITCHES_OFF = [
     "auto_confirm",
+    "dockur_pull",
     "use_vertex",
     "allow_unauthenticated",
     "browser_headless",
@@ -231,7 +232,8 @@ _PLAIN_CONFIG = {
     "permission_mode", "keyring",
     "allowed_file_roots", "zoom_min_side", "zoom_factor", "environment", "desktop_platform",
     "sandbox_memory_mb", "sandbox_start_timeout", "container_image", "container_start_timeout",
-    "container_ca_bundle", "osworld_url", "osworld_post_action_wait_s", "browser_width", "browser_height",
+    "container_ca_bundle", "dockur_image", "dockur_port", "dockur_ram", "dockur_cpus",
+    "dockur_disk", "dockur_version", "dockur_storage", "dockur_python_url", "dockur_boot_timeout", "osworld_url", "osworld_post_action_wait_s", "browser_width", "browser_height",
 }
 
 

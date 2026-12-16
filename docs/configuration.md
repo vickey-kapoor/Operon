@@ -22,8 +22,9 @@ settings it started with in `settings.json` in its run folder, with keys shown o
 ### Other models, side by side with Gemini (KAN-168)
 
 Off by default. `OPERON_BROWSER_BACKEND=model` (or `OPERON_DESKTOP_BACKEND=model`) runs the
-profile named by `OPERON_MODEL_PROFILE`, a key of `src/operon/agent/backends/model_adapter/models.yaml`: `claude-sonnet-5-5`
-(needs `ANTHROPIC_API_KEY`) or `openai-computer-use` (needs `OPENAI_API_KEY`); an `openai_compat` profile reads `OPENWEIGHT_BASE_URL` and `OPENWEIGHT_API_KEY` (the key is masked in `settings.json`). A model run is
+profile named by `OPERON_MODEL_PROFILE`, a key of `src/operon/agent/backends/model_adapter/models.yaml`: `claude-sonnet-5-5`,
+`claude-opus-5-5` or `claude-fable-5-2` (need `ANTHROPIC_API_KEY`), or `openai-computer-use` (gpt-6.1-sol, kept so old reports keep their meaning),
+`gpt-6.2-sol` or `gpt-6.3-astra` (need `OPENAI_API_KEY`). OSWorld paid runs also take `gemini_model` (`gemini-3.5-flash` default, `gemini-3.8-flash`, `gemini-4-carbon`; sets `OPERON_DESKTOP_MODEL`, only when no profile is chosen); an `openai_compat` profile reads `OPENWEIGHT_BASE_URL` and `OPENWEIGHT_API_KEY` (the key is masked in `settings.json`). A model run is
 always thin and the model's own "done" ends it, the same as Gemini's thin runs, so scores compare.
 Batch cells no longer take `model=<profile>` (paid runs are OSWorld and grounding only, KAN-184); the workflows give a
 cell only its own provider's key. Startup refuses a missing key or profile.

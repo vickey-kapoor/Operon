@@ -35,7 +35,23 @@ SUBSET_FILE = Path(__file__).with_name("osworld_subset.json")
 EVALUATE_SETTLE_S = 20.0
 # The registry profiles (KAN-168, models.yaml) an OSWorld run may use besides Gemini, with the names runs
 # carry in chat. The one allow-list: bench_batch.py reads it from here. This file imports no Operon code.
-MODEL_LABELS = {"claude-sonnet-5-5": "Claude Sonnet 5.5", "openai-computer-use": "GPT computer use"}
+MODEL_LABELS = {
+    "claude-sonnet-5-5": "Claude Sonnet 5.5",
+    "claude-opus-5-5": "Claude Opus 5.5",
+    "claude-fable-5-2": "Claude Fable 5.2",
+    "openai-computer-use": "GPT computer use",  # gpt-6.1-sol, kept so old cells keep their meaning
+    "gpt-6.2-sol": "GPT-6.2 Sol",
+    "gpt-6.3-astra": "GPT-6.3 Astra",
+}
+# The Gemini models a run without --model may use (KAN-361), set through OPERON_DESKTOP_MODEL. Default first.
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash"
+GEMINI_MODELS = {
+    "gemini-3.5-flash": "Gemini 3.5 Flash",
+    "gemini-3.8-flash": "Gemini 3.8 Flash",
+    "gemini-4-carbon": "Gemini 4 Carbon",
+}
+# A non-default Gemini model names the run; the default stays plain "Gemini" like earlier reports.
+GEMINI_LABELS = {k: v for k, v in GEMINI_MODELS.items() if k != DEFAULT_GEMINI_MODEL}
 RUN_ID_RE = re.compile(r"Run ([0-9a-f]{8}-[0-9a-f-]{27}|[0-9a-f]{8,}) started")
 
 
@@ -62,14 +78,17 @@ def operon_command(instruction: str, max_steps: int, python: str | None = None) 
 
 
 def operon_env(server_url: str, runs_root: str | None = None, model: str = "", done_check: bool = False,
-               hybrid: bool = False) -> dict[str, str]:
+               hybrid: bool = False, gemini_model: str = "") -> dict[str, str]:
     """The environment of one ``operon run``. ``model`` (a registry profile; empty is Gemini) selects the
     model backend (KAN-168) for the desktop; a Gemini run forces computer_use and an empty profile.
-    ``hybrid`` turns on the structure tools and the file and shell tools (KAN-276)."""
+    ``hybrid`` turns on the structure tools and the file and shell tools (KAN-276). ``gemini_model`` (KAN-361)
+    sets the Gemini model of a run without ``model``; empty sets nothing."""
     env = {**os.environ, **({"OPERON_RUNS_ROOT": runs_root} if runs_root else {}), "OPERON_ENVIRONMENT": "osworld", "OPERON_OSWORLD_URL": server_url,
            "OPERON_AUTO_CONFIRM": "on",
            "PYTHONUNBUFFERED": "1", "OPERON_DESKTOP_PLATFORM": "linux"}
     # Always set both, so a run never inherits the runner's backend settings.
+    if gemini_model:
+        env["OPERON_DESKTOP_MODEL"] = gemini_model
     env["OPERON_DESKTOP_BACKEND"] = "model" if model else "computer_use"
     env["OPERON_MODEL_PROFILE"] = model
     # KAN-208: set either way, so a run never inherits the runner's own setting of the done check.
@@ -470,6 +489,8 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
                         help="Python that has Operon installed (3.14); default: this one")
     parser.add_argument("--model", default="", help="registry model profile (" + ", ".join(MODEL_LABELS)
                         + "); empty = Gemini. Spends that provider's credits: needs Vickey's OK")
+    parser.add_argument("--gemini-model", default="", help="Gemini model for a run without --model ("
+                        + ", ".join(GEMINI_MODELS) + "); empty = Operon's default")
     parser.add_argument("--done-check", choices=("on", "off"), default="off",
                         help="OPERON_DONE_CHECK: one independent check of the model's done (KAN-208)")
     parser.add_argument("--hybrid", choices=("on", "off"), default="off",
@@ -496,6 +517,11 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
         return 0
     if args.model and args.model not in MODEL_LABELS:
         parser.error(f"--model must be one of: {', '.join(MODEL_LABELS)} (or empty for Gemini)")
+    if args.gemini_model and args.gemini_model not in GEMINI_MODELS:
+        parser.error(f"--gemini-model must be one of: {', '.join(GEMINI_MODELS)}. Nothing ran.")
+    if args.gemini_model and args.model:
+        # The model adapter never reads the Gemini model setting, so it would be a label with no effect.
+        parser.error(f"--gemini-model is for Gemini runs; --model {args.model} does not read it. Drop one. Nothing ran.")
     hybrid = args.hybrid == "on"
     if hybrid and args.model:
         # The model adapter (KAN-168) sends no tool or structure declarations, so hybrid would run vision-only.
@@ -512,7 +538,7 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
     # KAN-306: asked once, before any task, of the Operon interpreter (this process may have no Operon).
     # With --model the profile is already in "model" and the dashboard ignores model_id then, so it is not asked.
     model_id = None if args.model else operon_model_id(
-        args.operon_python, operon_env("http://127.0.0.1", None, args.model, done_check, hybrid), run)
+        args.operon_python, operon_env("http://127.0.0.1", None, args.model, done_check, hybrid, args.gemini_model), run)
     if model_id is None and not args.model:
         print("::warning::Could not read the OSWorld model id from the Operon interpreter; "
               "the dashboard will show the default model.")
@@ -532,7 +558,7 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
         report = {"benchmark": "osworld-verified-subset", "harness": "thin", "auto_confirm": True,
                   "started_at": started_at, "git_sha": git_sha,
                   "model": args.model, "model_id": model_id, "done_check": done_check, "hybrid": hybrid,
-                  "label": f"{MODEL_LABELS.get(args.model, 'Gemini')} · OSWorld" + (" · hybrid" if hybrid else "")
+                  "label": f"{MODEL_LABELS.get(args.model) or GEMINI_LABELS.get(args.gemini_model, 'Gemini')} · OSWorld" + (" · hybrid" if hybrid else "")
                   + (" · done check" if done_check else ""),
                   "summary": summarize(results), "results": results,
                   # KAN-287: the dashboard flags a run that did not finish its planned tasks (live_bench's fields).

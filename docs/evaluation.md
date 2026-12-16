@@ -13,7 +13,7 @@ Triage of every miss is in [reports/season-1-grid.md](reports/season-1-grid.md).
 | Gemini 3.5 Flash | 10/10 | 10/10 | 9/10 | 10/10 | 9/10 | 7/10 |
 
 Gemini is the default model. Claude Sonnet 5.5 and GPT run on the same cells next to it (queue a
-cell with `model=claude-sonnet-5-5` or `model=openai-computer-use`, KAN-168), thin with their own
+cell with `model=claude-sonnet-5-5` or `model=openai-computer-use`, KAN-168; newer ones: `claude-opus-5-5`, `claude-fable-5-2`, `gpt-6.2-sol`, `gpt-6.3-astra`; other Gemini models: `model=gemini-3.8-flash`, `model=gemini-4-carbon`, KAN-361), thin with their own
 done; the dashboard shows them as their own rows. Earlier runs of other models stay in the
 dashboard's database and in [reports/](reports/).
 
@@ -189,7 +189,7 @@ osworld only=2c1ebcd7 cap=1
 
 `grounding` cells take `zoom|zoom=always`, `per_set=<1..500>` (default 100), `pr=<n>` (that PR's head, forks refused) or
 `ref=<branch|tag|commit>` (default: the default branch). `osworld` cells take `limit=<0..25>` (0 or none: all 25), `only=<task id prefix>`
-(overrides limit) and `steps=<1..200>` (default 50), plus `model=claude-sonnet-5-5` or `model=openai-computer-use` (Claude or GPT through the model adapter, KAN-168; default Gemini; grounding cells refuse `model=`). Other-model runs need Vickey's cost OK first (about $3-6 per 25-task pass per model). OSWorld runs the default branch on its own VM, so `pr=` and `ref=` are refused.
+(overrides limit) and `steps=<1..200>` (default 50), plus `model=` one of `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`, `openai-computer-use`, `gpt-6.2-sol`, `gpt-6.3-astra` (Claude or GPT through the model adapter, KAN-168) or a Gemini model `gemini-3.5-flash` (the default), `gemini-3.8-flash`, `gemini-4-carbon` (KAN-361; `hybrid` stays allowed with a Gemini model); grounding cells refuse `model=`. Newest tiers cost more per token (`claude-fable-5-2` and `gpt-6.3-astra` $8/$40 per million in/out, prices checked 2026-12-16): raise `cap=`. Other-model runs need Vickey's cost OK first (about $3-6 per 25-task pass per model). OSWorld runs the default branch on its own VM, so `pr=` and `ref=` are refused.
 Both take `cap=<USD>` (the whole cell's cost cap, default $3). A line for an own suite is refused. The batch is refused before anything starts when
 its caps add up to more than `max_total_usd` (default $10), so the most it can spend is known up
 front. Grounding cells run side by side on hosted runners; OSWorld cells run one after another on the OSWorld VM

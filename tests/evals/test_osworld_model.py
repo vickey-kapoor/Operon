@@ -22,7 +22,8 @@ def test_a_gemini_run_does_not_inherit_the_runners_backend(monkeypatch) -> None:
     assert env["OPERON_ENVIRONMENT"] == "osworld" and env["OPERON_DESKTOP_PLATFORM"] == "linux"
 
 
-@pytest.mark.parametrize("profile", ["claude-sonnet-5-5", "openai-computer-use"])
+@pytest.mark.parametrize("profile", ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "openai-computer-use", "gpt-6.2-sol",
+                                     "gpt-6.3-astra"])
 def test_a_model_run_selects_the_model_backend(profile) -> None:
     env = osworld.operon_env("http://vm:5000", "/runs", profile)
     assert env["OPERON_DESKTOP_BACKEND"] == "model" and env["OPERON_MODEL_PROFILE"] == profile
@@ -73,7 +74,7 @@ def test_main_passes_the_model_and_records_it(tmp_path, monkeypatch) -> None:
 
 def test_main_refuses_an_unknown_model(tmp_path, capsys) -> None:
     with pytest.raises(SystemExit):
-        osworld.main(["--osworld-repo", str(tmp_path), "--model", "claude-opus-5-5"], env_factory=lambda r: None)
+        osworld.main(["--osworld-repo", str(tmp_path), "--model", "claude-haiku-5-5"], env_factory=lambda r: None)
     assert "--model must be one of" in capsys.readouterr().err
 
 
@@ -504,3 +505,54 @@ def test_save_recordings_never_raises_on_bad_output_or_a_hung_record(tmp_path: P
 
     assert osworld.save_recordings([_result("r1")], tmp_path, "py", run=garbage) == 0
     assert osworld.save_recordings([_result("r1")], tmp_path, "py", run=hang) == 0
+
+
+# --- KAN-361: the newest model of each provider -------------------------------------------------
+
+
+def test_every_model_label_is_a_registry_profile_and_the_new_ones_are_listed() -> None:
+    from operon.agent.backends.model_adapter.registry import load_registry
+
+    assert set(osworld.MODEL_LABELS) <= set(load_registry())
+    assert {"claude-opus-5-5", "claude-fable-5-2", "gpt-6.2-sol", "gpt-6.3-astra"} <= set(osworld.MODEL_LABELS)
+    assert osworld.MODEL_LABELS["openai-computer-use"] == "GPT computer use"  # the old cell keeps its name
+    assert set(osworld.GEMINI_MODELS) == {"gemini-3.5-flash", "gemini-3.8-flash", "gemini-4-carbon"}
+
+
+def test_gemini_model_sets_the_desktop_model_and_nothing_else_does(monkeypatch) -> None:
+    monkeypatch.setenv("OPERON_DESKTOP_MODEL", "runner-own-model")
+    assert osworld.operon_env("http://vm:5000", "/runs", gemini_model="gemini-3.8-flash")["OPERON_DESKTOP_MODEL"] == "gemini-3.8-flash"
+    assert osworld.operon_env("http://vm:5000", "/runs")["OPERON_DESKTOP_MODEL"] == "runner-own-model"  # sets nothing
+
+
+def test_main_passes_the_gemini_model_asks_for_its_id_and_labels_the_report(tmp_path, monkeypatch) -> None:
+    asked = []
+
+    def fake_run(cmd, env=None, **kw):
+        if "-c" in cmd:
+            asked.append(env["OPERON_DESKTOP_MODEL"])
+            return _Done(stdout=env["OPERON_DESKTOP_MODEL"] + "\n")
+        return _Done()
+
+    task = {"domain": "chrome", "id": "abcd1234", "instruction": "x"}
+    monkeypatch.setattr(osworld, "checkout_commit", lambda: "f" * 40)
+    monkeypatch.setattr(osworld, "load_subset", lambda *a: [task])
+    monkeypatch.setattr(osworld, "task_config", lambda repo, t: {})
+    monkeypatch.setattr(osworld, "wait_for_desktop", lambda url: True)
+    monkeypatch.setattr(osworld.time, "sleep", lambda s: None)
+    code = osworld.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "out"), "--operon-python", "operon-py",
+                         "--gemini-model", "gemini-3.8-flash"], env_factory=lambda repo: _FakeEnv(), run=fake_run)
+    assert code == 0 and asked == ["gemini-3.8-flash"]
+    report = json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
+    assert report["model_id"] == "gemini-3.8-flash" and report["label"] == "Gemini 3.8 Flash · OSWorld"
+
+
+@pytest.mark.parametrize(("argv", "message"), [
+    (["--gemini-model", "gemini-9"], "--gemini-model must be one of"),
+    (["--gemini-model", "gemini-3.8-flash", "--model", "claude-sonnet-5-5"], "--gemini-model is for Gemini runs"),
+])
+def test_main_refuses_a_wrong_gemini_model_before_anything_runs(tmp_path, capsys, argv, message) -> None:
+    with pytest.raises(SystemExit):
+        osworld.main(["--osworld-repo", str(tmp_path), *argv], env_factory=lambda r: pytest.fail("a VM was started"))
+    err = capsys.readouterr().err
+    assert message in err and "Nothing ran." in err

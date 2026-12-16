@@ -30,3 +30,14 @@ def test_an_unknown_model_has_no_estimate() -> None:
     assert estimate_usage_cost(provider="gemini", model="gemini-x", input_tokens=1, output_tokens=1) == (None, None, None)
     # Usage files from older runs of other providers stay readable but are not priced.
     assert estimate_usage_cost(provider="anthropic", model="gemini-3.5-flash", input_tokens=1, output_tokens=1) == (None, None, None)
+
+
+def test_kan_361_newest_models_are_priced() -> None:
+    # Anthropic: $8 in, $40 out, $0.20 cache read, 5-minute cache write at 1.25x input (checked 2026-12-16).
+    fable = estimate_usage_cost(provider="anthropic", model="claude-fable-5-2", input_tokens=1_000_000,
+                                output_tokens=1_000_000, cache_read_input_tokens=1_000_000, cache_creation_input_tokens=1_000_000)
+    assert fable[2] == pytest.approx(8 + 40 + 0.20 + 8 * 1.25)
+    flash = estimate_usage_cost(provider="gemini", model="gemini-3.8-flash", input_tokens=1_000_000, output_tokens=1_000_000)
+    assert flash[2] == pytest.approx(0.75 + 3.75)  # intro price, through 2026-12-31
+    carbon = estimate_usage_cost(provider="gemini", model="gemini-4-carbon", input_tokens=1_000_000, output_tokens=1_000_000)
+    assert carbon[2] == pytest.approx(4 + 20)

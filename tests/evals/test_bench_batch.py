@@ -171,8 +171,8 @@ def test_matrices_split_grounding_from_osworld_and_give_unique_artifact_names() 
         {"label": "Gemini · Grounding · zoom always · 20 per set · abc", "ref": "abc", "zoom": "always", "per_set": "20", "cap": "3", "suffix": "-cell2"}
     ]
     assert out["osworld"]["include"] == [
-        {"label": "Gemini · OSWorld · task 3e5a · 30 steps", "limit": "5", "only": "3e5a", "steps": "30", "model": "", "done_check": "off", "hybrid": "off", "cap": "1.5", "suffix": "-cell1"},
-        {"label": "Gemini · OSWorld · 25 tasks", "limit": "25", "only": "", "steps": "50", "model": "", "done_check": "off", "hybrid": "off", "cap": "3", "suffix": "-cell3"},
+        {"label": "Gemini · OSWorld · task 3e5a · 30 steps", "limit": "5", "only": "3e5a", "steps": "30", "model": "", "gemini_model": "", "done_check": "off", "hybrid": "off", "cap": "1.5", "suffix": "-cell1"},
+        {"label": "Gemini · OSWorld · 25 tasks", "limit": "25", "only": "", "steps": "50", "model": "", "gemini_model": "", "done_check": "off", "hybrid": "off", "cap": "3", "suffix": "-cell3"},
     ]
     only_osworld = matrices(parse_batch("osworld"))
     assert only_osworld["has_grounding"] is False and only_osworld["grounding"] == {"include": []}
@@ -216,10 +216,10 @@ def test_the_batch_workflow_passes_every_cell_field_to_the_called_workflows() ->
         assert jobs[job]["with"]["artifact_suffix"] == "${{ matrix.suffix }}"
         assert inputs["artifact_suffix"]["default"] == ""
     # Every matrix field the workflow reads is one the parser writes.
-    fields = {"grounding": ("label", "ref", "zoom", "per_set", "cap", "suffix"), "osworld": ("label", "limit", "only", "steps", "model", "done_check", "hybrid", "cap", "suffix")}
+    fields = {"grounding": ("label", "ref", "zoom", "per_set", "cap", "suffix"), "osworld": ("label", "limit", "only", "steps", "model", "gemini_model", "done_check", "hybrid", "cap", "suffix")}
     for job, kind in (("batch-grounding", "grounding"), ("batch-osworld", "osworld")):
         text = json.dumps(jobs[job])
-        for used in {part.split("}}")[0].strip() for part in text.split("matrix.")[1:]}:
+        for used in {part.split("}}")[0].split("||")[0].strip() for part in text.split("matrix.")[1:]}:  # a `|| default` is allowed
             assert used in fields[kind], f"{job} reads matrix.{used}"
         assert set(matrices(parse_batch(kind))[kind]["include"][0]) == set(fields[kind])
     # The dashboard import listens for the Benchmark workflow (manual and /bench runs) by its name.
@@ -272,7 +272,7 @@ def test_run_videos_are_kept_for_batch_osworld_cells_only() -> None:
 def test_the_osworld_workflow_can_be_called_and_keeps_its_vm_lock() -> None:
     wf = _workflow("osworld-bench.yml")
     assert set(wf[True]) == {"workflow_dispatch", "workflow_call"}
-    assert set(wf[True]["workflow_call"]["inputs"]) == {"limit", "only", "max_cost_usd", "max_steps", "model", "done_check", "hybrid", "artifact_suffix", "publish_videos", "dry_run"}
+    assert set(wf[True]["workflow_call"]["inputs"]) == {"limit", "only", "max_cost_usd", "max_steps", "model", "gemini_model", "done_check", "hybrid", "artifact_suffix", "publish_videos", "dry_run"}
     assert wf["concurrency"]["group"] == "gcp-osworld-vm"
 
 
@@ -326,7 +326,7 @@ def test_an_osworld_cell_takes_a_model_profile() -> None:
 
 def test_model_cells_refuse_other_profiles_and_grounding() -> None:
     with pytest.raises(BatchError, match="model= must be one of"):
-        parse_line("osworld model=claude-opus-5-5", 1)
+        parse_line("osworld model=claude-haiku-5-5", 1)
     with pytest.raises(BatchError, match="model= must be one of"):
         parse_line("osworld model=", 1)
     with pytest.raises(BatchError, match="grounding calls Gemini's API directly"):
@@ -346,7 +346,8 @@ def test_the_model_is_part_of_a_cells_identity_and_the_matrix() -> None:
 def test_osworld_bench_workflow_takes_a_model_and_gates_the_keys() -> None:
     wf = _workflow("osworld-bench.yml")
     dispatch = wf[True]["workflow_dispatch"]["inputs"]["model"]
-    assert dispatch["type"] == "choice" and dispatch["options"] == ["", "claude-sonnet-5-5", "openai-computer-use"]
+    assert dispatch["type"] == "choice" and dispatch["options"] == [
+        "", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "openai-computer-use", "gpt-6.2-sol", "gpt-6.3-astra"]
     assert wf[True]["workflow_call"]["inputs"]["model"] == {"type": "string", "default": ""}
     assert set(wf[True]["workflow_call"]["secrets"]) == {
         "GEMINI_API_KEY",
@@ -357,12 +358,21 @@ def test_osworld_bench_workflow_takes_a_model_and_gates_the_keys() -> None:
     bench = wf["jobs"]["bench"]
     env = bench["env"]
     assert env["ANTHROPIC_API_KEY"] == "${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}"
-    assert env["OPENAI_API_KEY"] == "${{ startsWith(inputs.model, 'openai') && secrets.OPENAI_API_KEY || '' }}"
+    # KAN-361: the new OpenAI profiles start with gpt-, and still get the key; no other model does.
+    assert env["OPENAI_API_KEY"] == "${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}"
     steps = {s.get("name"): s.get("run", "") for s in bench["steps"]}
     assert 'args+=(--model "$MODEL")' in steps["Run the tasks"]
-    assert "claude-sonnet-5-5 | openai-computer-use" in steps["Check the inputs"]
+    assert "claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra" in steps["Check the inputs"]
+    assert env["GEMINI_MODEL"] == "${{ inputs.gemini_model }}"
+    assert 'args+=(--gemini-model "$GEMINI_MODEL")' in steps["Run the tasks"] and '-z "$MODEL"' in steps["Run the tasks"]
+    gem = wf[True]["workflow_dispatch"]["inputs"]["gemini_model"]
+    assert gem["type"] == "choice" and gem["default"] == "gemini-3.5-flash"
+    assert gem["options"] == ["gemini-3.5-flash", "gemini-3.8-flash", "gemini-4-carbon"]
+    assert wf[True]["workflow_call"]["inputs"]["gemini_model"] == {"type": "string", "default": "gemini-3.5-flash"}
     jobs = _workflow("benchmark.yml")["jobs"]
     assert jobs["batch-osworld"]["with"]["model"] == "${{ matrix.model }}"
+    # An empty matrix value must not override the called workflow's default.
+    assert jobs["batch-osworld"]["with"]["gemini_model"] == "${{ matrix.gemini_model || 'gemini-3.5-flash' }}"
     assert set(jobs["batch-osworld"]["secrets"]) == {
         "GEMINI_API_KEY",
         "ANTHROPIC_API_KEY",
@@ -514,3 +524,67 @@ def test_the_osworld_workflow_takes_and_checks_the_hybrid_input() -> None:
     assert "HYBRID: ${{ inputs.hybrid }}" in text and '--hybrid "$HYBRID"' in text
     assert 'case "$HYBRID" in (on | off)' in text
     assert _workflow("benchmark.yml")["jobs"]["batch-osworld"]["with"]["hybrid"] == "${{ matrix.hybrid }}"
+
+
+# --- KAN-361: the newest model of each provider ---------------------------------------------------
+
+
+@pytest.mark.parametrize("model", ["claude-opus-5-5", "claude-fable-5-2", "gpt-6.2-sol", "gpt-6.3-astra"])
+def test_an_osworld_cell_takes_every_registry_profile(model) -> None:
+    cell = parse_line(f"osworld model={model} limit=5", 1)
+    assert cell.model == model and cell.gemini_model == "" and cell.label.endswith("· OSWorld · 5 tasks")
+
+
+def test_a_gemini_model_goes_in_its_own_field_and_label() -> None:
+    cell = parse_line("osworld model=gemini-3.8-flash limit=5", 1)
+    assert (cell.model, cell.gemini_model, cell.label) == ("", "gemini-3.8-flash", "Gemini 3.8 Flash · OSWorld · 5 tasks")
+    assert parse_line("osworld model=gemini-4-carbon", 1).label == "Gemini 4 Carbon · OSWorld · 25 tasks"
+    default = parse_line("osworld model=gemini-3.5-flash", 1)
+    assert default.gemini_model == "" and default.label == "Gemini · OSWorld · 25 tasks"
+    with pytest.raises(BatchError, match="twice"):
+        parse_batch("osworld model=gemini-3.5-flash\nosworld", 0)
+    with pytest.raises(BatchError, match="model= must be one of"):
+        parse_line("osworld model=gemini-9", 1)
+
+
+def test_the_matrix_carries_the_gemini_model_and_hybrid_is_allowed_with_it() -> None:
+    cells = parse_batch("osworld limit=5\nosworld limit=5 model=gemini-3.8-flash\nosworld limit=5 model=gemini-4-carbon hybrid", 0)
+    include = matrices(cells)["osworld"]["include"]
+    assert [c["gemini_model"] for c in include] == ["", "gemini-3.8-flash", "gemini-4-carbon"]
+    assert [c["model"] for c in include] == ["", "", ""] and include[2]["hybrid"] == "on"
+    with pytest.raises(BatchError, match="Gemini only"):
+        parse_line("osworld model=gpt-6.3-astra hybrid", 1)
+
+
+@pytest.mark.parametrize(("model", "gemini_model", "ok"), [
+    ("", "", True), ("", "gemini-3.5-flash", True), ("", "gemini-3.8-flash", True), ("", "gemini-4-carbon", True),
+    ("claude-fable-5-2", "gemini-3.5-flash", True), ("gpt-6.3-astra", "", True), ("gpt-6.2-sol", "gemini-3.5-flash", True),
+    ("claude-sonnet-5-5", "gemini-3.8-flash", False), ("gpt-6.2-sol", "gemini-4-carbon", False),
+    ("", "gemini-9", False), ("gpt-9", "", False),
+])
+def test_the_osworld_workflow_checks_the_model_and_the_gemini_model(model, gemini_model, ok) -> None:
+    done = _check_the_inputs(MODEL=model, GEMINI_MODEL=gemini_model)
+    assert (done.returncode == 0) is ok, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize(("model", "gemini_model", "ok"), [
+    ("", "gemini-3.8-flash", True), ("gpt-6.3-astra", "gemini-3.5-flash", True), ("claude-opus-5-5", "gemini-4-carbon", False),
+])
+def test_a_gemini_model_with_a_registry_model_is_refused_before_the_vm_starts(model, gemini_model, ok) -> None:
+    done = _start_vm_step("Check the keys (and the runner token outside a dry run)", MODEL=model, GEMINI_MODEL=gemini_model,
+                          ANTHROPIC_API_KEY="k", OPENAI_API_KEY="k")
+    assert (done.returncode == 0) is ok, done.stdout + done.stderr
+    if not ok:
+        assert "gemini_model is for Gemini runs" in done.stdout
+
+
+@pytest.mark.parametrize("model", ["gpt-6.2-sol", "gpt-6.3-astra", "openai-computer-use"])
+def test_an_openai_profile_needs_the_openai_key_before_the_vm_starts(model) -> None:
+    done = _start_vm_step("Check the keys (and the runner token outside a dry run)", MODEL=model)
+    assert done.returncode != 0 and "OPENAI_API_KEY" in done.stdout
+    assert _start_vm_step("Check the keys (and the runner token outside a dry run)", MODEL=model, OPENAI_API_KEY="k").returncode == 0
+
+
+def test_the_bench_workflow_passes_the_gemini_model_to_the_osworld_workflow() -> None:
+    assert _workflow("benchmark.yml")["jobs"]["batch-osworld"]["with"]["gemini_model"] == (
+        "${{ matrix.gemini_model || 'gemini-3.5-flash' }}")

@@ -331,3 +331,83 @@ async def test_desktop_cleanup_with_nothing_started_never_starts_the_provider(mo
     _use(monkeypatch, provider)
     result = await routes.desktop_cleanup(CleanupRequest(run_id="run-1"))
     assert result.closed_count == 0 and provider.calls == []
+
+
+# ── Codex on #508, round 4 ──────────────────────────────────────
+
+
+async def test_a_stop_after_a_restart_loads_the_saved_run_into_the_driving_loops_own_store(
+    monkeypatch, saved_desktop_run, tmp_path
+):
+    """The loop built after a restart has its own, empty store: set_status needs the run loaded first."""
+    from unittest.mock import AsyncMock
+
+    from operon.models.common import StopRunRequest
+
+    run_id, creator = saved_desktop_run
+    await creator.set_status(run_id, RunStatus.RUNNING)
+    provider = BilledProvider()
+    _use(monkeypatch, provider)
+    fresh = FileBackedRunStore(tmp_path / "runs", environment="desktop")  # not the store that created it
+    assert not fresh.holds_run(run_id)
+    cleaned = AsyncMock()
+    loop = SimpleNamespace(run_store=fresh, _cleanup_completed_run=cleaned, executor=None)
+    monkeypatch.setattr(routes, "get_desktop_agent_loop", lambda: loop)
+    monkeypatch.setattr(loops, "get_desktop_agent_loop", lambda: loop)
+    monkeypatch.setattr(frontdoor._tasks, "cancel_auto_run", AsyncMock())
+    monkeypatch.setattr(frontdoor._tasks, "cleanup_cancelled_run", AsyncMock())
+
+    assert (await routes.desktop_stop_run(StopRunRequest(run_id=run_id))).status is RunStatus.CANCELLED
+    saved = await FileBackedRunStore(tmp_path / "runs", environment="desktop").get_run(run_id)
+    assert saved is not None and saved.status is RunStatus.CANCELLED
+    cleaned.assert_awaited_once_with(run_id)
+
+    # and the same through the front door, with another fresh driving store
+    second = FileBackedRunStore(tmp_path / "runs", environment="desktop")
+    await creator.set_status(run_id, RunStatus.RUNNING)  # (the creator's cached copy is already cancelled: no-op)
+    other = FileBackedRunStore(tmp_path / "runs2", environment="desktop")
+    rec = other.create_run("again")
+    await other.set_status(rec.run_id, RunStatus.RUNNING)
+    driving = FileBackedRunStore(tmp_path / "runs2", environment="desktop")
+    monkeypatch.setattr(loops, "FileBackedRunStore", lambda environment=None: FileBackedRunStore(
+        tmp_path / "runs2", environment=environment))
+    monkeypatch.setattr(frontdoor, "stored_environment", lambda r: "desktop")
+    loop2 = SimpleNamespace(run_store=driving, executor=None)
+    monkeypatch.setattr(loops, "get_desktop_agent_loop", lambda: loop2)
+    assert not driving.holds_run(rec.run_id) and second is not None
+    assert (await frontdoor.stop(rec.run_id))["status"] == "cancelled"
+    assert (await FileBackedRunStore(tmp_path / "runs2", environment="desktop").get_run(rec.run_id)).status is (
+        RunStatus.CANCELLED)
+
+
+async def test_stepping_an_unknown_desktop_run_is_a_404_that_never_starts_the_provider(
+    monkeypatch, saved_desktop_run
+):
+    from fastapi import HTTPException
+
+    from operon.models.common import StepRequest
+
+    provider = BilledProvider()
+    _use(monkeypatch, provider)
+    with pytest.raises(HTTPException) as caught:
+        await routes.desktop_step_run(StepRequest(run_id="nope"))
+    assert caught.value.status_code == 404 and provider.calls == []
+
+
+@pytest.mark.parametrize("call", [
+    lambda: frontdoor.approve("nope"),
+    lambda: frontdoor.decline("nope"),
+    lambda: frontdoor.pause("nope"),
+    lambda: frontdoor.take_over("nope"),
+    lambda: frontdoor.hand_back("nope"),
+    lambda: frontdoor.user_input("nope", {}),
+    lambda: frontdoor.stop("nope"),
+    lambda: frontdoor.resume_interrupted("nope"),
+])
+async def test_no_front_door_control_starts_the_provider_for_an_unknown_run(monkeypatch, saved_desktop_run, call):
+    provider = BilledProvider()
+    _use(monkeypatch, provider)
+    monkeypatch.setattr(frontdoor, "get_settings", lambda: SimpleNamespace(checkpoints=True))
+    with pytest.raises(FrontDoorError):
+        await call()
+    assert provider.calls == []

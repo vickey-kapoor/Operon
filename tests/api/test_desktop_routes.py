@@ -61,7 +61,7 @@ def test_desktop_step(client: TestClient) -> None:
     """POST /desktop/step should advance a desktop run."""
     mock_response = _mock_run_response(RunStatus.RUNNING)
 
-    with patch("operon.api.routes.desktop.get_desktop_agent_loop") as mock_loop:
+    with _saved_waiting(RunStatus.RUNNING), patch("operon.api.routes.desktop.get_desktop_agent_loop") as mock_loop:
         mock_loop.return_value.step_run = AsyncMock(return_value=mock_response)
         resp = client.post(
             "/desktop/step",
@@ -108,6 +108,7 @@ async def test_a_crashing_desktop_step_marks_the_run_failed_and_saves_why(client
 
     with (
         patch("operon.api.routes.desktop.get_desktop_agent_loop", return_value=loop),
+        patch("operon.api.runtime.loops.desktop_read_view", return_value=SimpleNamespace(run_store=store)),
         patch("operon.api.runtime.events.publish_run_completed"),
     ):
         resp = client.post("/desktop/step", json={"run_id": record.run_id})
@@ -143,6 +144,7 @@ async def test_a_desktop_step_crashing_on_a_validation_error_marks_the_run_faile
 
     with (
         patch("operon.api.routes.desktop.get_desktop_agent_loop", return_value=loop),
+        patch("operon.api.runtime.loops.desktop_read_view", return_value=SimpleNamespace(run_store=store)),
         patch("operon.api.runtime.events.publish_run_completed"),
     ):
         resp = client.post("/desktop/step", json={"run_id": record.run_id})
@@ -160,7 +162,9 @@ def test_a_crashing_desktop_step_that_cannot_be_marked_failed_is_500(client: Tes
     store = FileBackedRunStore(tmp_path, environment="desktop")
     loop = _crashing_desktop_loop(store, RuntimeError("model exploded"))
 
-    with patch("operon.api.routes.desktop.get_desktop_agent_loop", return_value=loop):
+    with _saved_waiting(RunStatus.RUNNING, "test-run-1"), patch(
+        "operon.api.routes.desktop.get_desktop_agent_loop", return_value=loop
+    ):
         resp = client.post("/desktop/step", json={"run_id": "test-run-1"})
 
     assert resp.status_code == 500
@@ -195,11 +199,11 @@ def test_desktop_get_run_not_found(client: TestClient) -> None:
     assert resp.status_code == 404
 
 
-def _saved_waiting():
-    """A desktop run saved as waiting for the person: the route reads it before it starts the machine."""
+def _saved_waiting(status: RunStatus = RunStatus.WAITING_FOR_USER, run_id: str = "run-1"):
+    """A desktop run saved on disk: the route reads it before it starts the machine."""
     from operon.models.state import AgentState
 
-    waiting = AgentState(run_id="run-1", intent="x", status=RunStatus.WAITING_FOR_USER)
+    waiting = AgentState(run_id=run_id, intent="x", status=status)
     view = SimpleNamespace(run_store=SimpleNamespace(get_run=AsyncMock(return_value=waiting)))
     return patch("operon.api.runtime.loops.desktop_read_view", return_value=view)
 

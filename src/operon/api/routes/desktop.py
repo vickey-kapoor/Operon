@@ -63,7 +63,9 @@ async def desktop_step_run(request: StepRequest) -> RunResponse:
     """Advance an existing desktop run by one step."""
     validate_run_id(request.run_id)
     saved = await _saved_run(request.run_id)
-    if saved is not None and saved.status in _TERMINAL:
+    if saved is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+    if saved.status in _TERMINAL:
         return _response_of(saved)  # nothing to step: do not start a machine for it
     await _loops.ensure_desktop_provider()
     loop = get_desktop_agent_loop()
@@ -116,6 +118,10 @@ async def desktop_stop_run(request: StopRunRequest) -> RunResponse:
         # Only a live run needs the machine (to close what it opened); a finished one never starts it.
         await _loops.ensure_desktop_provider()
         loop = get_desktop_agent_loop()
+        # After a restart the loop's own store is empty: load the saved run into it before any status update.
+        driving = await loop.run_store.get_run(request.run_id)
+        if driving is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
         run = await loop.run_store.set_status(request.run_id, RunStatus.CANCELLED)
         try:
             await loop._cleanup_completed_run(request.run_id)

@@ -56,6 +56,7 @@ async def test_a_step_route_crash_marks_the_run_failed_and_saves_why(route: APIR
     module = inspect.getmodule(route.endpoint)
     getters = [n for n in ("get_agent_loop", "get_desktop_agent_loop") if hasattr(module, n)]
     patches = [patch.object(module, n, return_value=loop) for n in getters]
+    patches.append(patch("operon.api.runtime.loops.desktop_read_view", return_value=loop))  # the saved run
     with (
         patch("operon.api.runtime.events.publish_run_completed"),
         patch("operon.api.runtime.loops.release_parallel_run", new=AsyncMock()),

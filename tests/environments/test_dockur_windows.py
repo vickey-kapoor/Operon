@@ -253,7 +253,7 @@ def test_boot_timeout_cleans_up_and_shows_the_log(monkeypatch, tmp_path, repo, k
     with pytest.raises(RuntimeError, match=r"(?s)did not start.*booting windows"):
         p.start()
     assert seen["timeout_s"] == 45  # the wait is bounded by the setting
-    assert docker.verbs()[-1] == "rm" and docker.calls[-1][:2] == ["rm", "-f"]
+    assert docker.verbs()[-2:] == ["stop", "rm"]
     assert p.container is None and p._endpoint is None
 
 
@@ -312,7 +312,7 @@ def test_stop_removes_the_container_and_is_idempotent(monkeypatch, tmp_path, rep
     p.stop()
     p.stop()
     assert docker.verbs().count("rm") == 1
-    assert ["rm", "-f", name] in docker.calls and p.container is None
+    assert docker.calls[-2:] == [["stop", "-t", "120", name], ["rm", name]] and p.container is None
 
 
 def test_stop_survives_a_docker_that_times_out(monkeypatch, tmp_path, repo, kvm):
@@ -325,4 +325,42 @@ def test_stop_survives_a_docker_that_times_out(monkeypatch, tmp_path, repo, kvm)
 
     p._run = boom
     p.stop()  # logs a warning, does not raise
+    assert p.container is None
+
+
+def test_stop_is_graceful_and_waits_as_long_as_the_run_flag(monkeypatch, tmp_path, repo, kvm):
+    _healthy(monkeypatch)
+    docker = FakeDocker()
+    p = make(tmp_path, repo, kvm, docker)
+    p.start()
+    name = p.container
+    assert docker.calls[next(i for i, c in enumerate(docker.calls) if c[0] == "run")].count("--stop-timeout") == 1
+    p.stop()
+    stop = docker.verbs().index("stop")
+    assert docker.calls[stop] == ["stop", "-t", "120", name]
+    assert docker.kwargs[stop]["timeout"] > 120  # a little above docker's own wait
+    assert docker.verbs()[stop + 1] == "rm" and ["rm", "-f", name] not in docker.calls
+    assert docker.envs[stop] is not None  # launch_env
+
+
+@pytest.mark.parametrize("how", ["rc", "timeout"])
+def test_a_failed_or_timed_out_graceful_stop_falls_back_to_a_forced_remove(monkeypatch, tmp_path, repo, kvm, how):
+    _healthy(monkeypatch)
+    docker = FakeDocker()
+    p = make(tmp_path, repo, kvm, docker)
+    p.start()
+    name = p.container
+    real = docker.__call__
+
+    def flaky(argv, **kwargs):
+        if argv[1] == "stop":
+            docker.calls.append(argv[1:])
+            if how == "timeout":
+                raise subprocess.TimeoutExpired(argv, 150)
+            return _done(1, "", "boom")
+        return real(argv, **kwargs)
+
+    p._run = flaky
+    p.stop()
+    assert docker.calls[-2:] == [["stop", "-t", "120", name], ["rm", "-f", name]]
     assert p.container is None

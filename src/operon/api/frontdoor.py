@@ -85,6 +85,8 @@ def _loop_of(run_id: str):
 
 
 async def _require_run(run_id: str):
+    if _loops.loop_for_run(run_id) is None and _environment_of(run_id) == "desktop":
+        await _loops.ensure_desktop_provider()  # a billed machine starts off the event loop
     loop = _loop_of(run_id)
     record = await loop.run_store.get_run(run_id)
     if record is None:
@@ -112,6 +114,8 @@ async def start_task(task: FrontDoorTask, *, auto_run: bool = True, live_view: b
         except _loops.RunSlotsFull as exc:
             raise FrontDoorError(str(exc), 429) from exc
     else:
+        if task.environment == "desktop":
+            await _loops.ensure_desktop_provider()  # a billed machine starts off the event loop
         loop = _loop_for_environment(task.environment)
         response = await loop.start_run(request)
     close_apps = getattr(loop.executor, "close_apps_when_done", None)

@@ -55,6 +55,9 @@ GUEST_TOKEN_PATH = r"C:\operon-guest\token.txt"
 REMOTE_START_COMMAND = (
     'powershell -NoProfile -NonInteractive -Command "'
     "[Console]::In.ReadToEnd().Trim() | Set-Content -NoNewline -Path " + GUEST_TOKEN_PATH + "; "
+    # The guest reads its token only at startup, and Task Scheduler does not start a second instance of a
+    # running task: end any running guest first, so a VM that was already up picks up the new token.
+    "schtasks /end /tn " + GUEST_TASK + "; "
     "schtasks /run /tn " + GUEST_TASK + '"'
 )
 
@@ -70,6 +73,12 @@ Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 
 class AzureVmError(RuntimeError):
     """The Azure VM could not be started, reached or released."""
+
+
+def ssh_option_path(path: str) -> str:
+    """A file path as an ssh ``-o`` value. OpenSSH splits the value on whitespace, so a path such as
+    ``C:\\Users\\First Last\\kh`` is wrapped in double quotes, with a backslash or a double quote escaped."""
+    return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def free_local_port() -> int:
@@ -151,7 +160,7 @@ class AzureVmProvider(EnvironmentProvider):
         options = [
             "-o", "BatchMode=yes",
             "-o", "StrictHostKeyChecking=yes",
-            "-o", f"UserKnownHostsFile={self.known_hosts}",
+            "-o", f"UserKnownHostsFile={ssh_option_path(self.known_hosts)}",
             "-o", f"HostKeyAlias={self.vm}",
             "-o", "ConnectTimeout=15",
             "-o", "ServerAliveInterval=15",

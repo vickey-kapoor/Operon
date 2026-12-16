@@ -16,6 +16,7 @@ from operon.api.dependencies import (
     step_or_fail,
     validate_run_id,
 )
+from operon.api.runtime import loops as _loops
 from operon.models.common import (
     CleanupRequest,
     CleanupResponse,
@@ -35,6 +36,7 @@ router = APIRouter()
 async def desktop_run_task(request: RunTaskRequest) -> RunResponse:
     """Create a new desktop automation run."""
     try:
+        await _loops.ensure_desktop_provider()
         return await get_desktop_agent_loop().start_run(request)
     except StartUrlBlockedError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -44,6 +46,7 @@ async def desktop_run_task(request: RunTaskRequest) -> RunResponse:
 async def desktop_step_run(request: StepRequest) -> RunResponse:
     """Advance an existing desktop run by one step."""
     validate_run_id(request.run_id)
+    await _loops.ensure_desktop_provider()
     loop = get_desktop_agent_loop()
     return await step_or_fail(loop, request.run_id, lambda: loop.step_run(request), route="desktop")
 
@@ -53,6 +56,7 @@ async def desktop_resume_run(request: ResumeRequest) -> RunResponse:
     """Resume a desktop run paused for user input."""
     validate_run_id(request.run_id)
     try:
+        await _loops.ensure_desktop_provider()
         return await get_desktop_agent_loop().resume_run(request.run_id)
     except TakeoverActiveError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
@@ -66,6 +70,7 @@ async def desktop_resume_interrupted(run_id: str) -> RunResponse:
     validate_run_id(run_id)
     require_checkpoints()
     try:
+        await _loops.ensure_desktop_provider()
         return await resume_interrupted_and_schedule(get_desktop_agent_loop(), run_id)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -75,6 +80,7 @@ async def desktop_resume_interrupted(run_id: str) -> RunResponse:
 async def desktop_stop_run(request: StopRunRequest) -> RunResponse:
     """Cancel an active desktop run. Safe to call on already-terminal runs."""
     validate_run_id(request.run_id)
+    await _loops.ensure_desktop_provider()
     loop = get_desktop_agent_loop()
     run = await loop.run_store.get_run(request.run_id)
     if run is None:
@@ -105,6 +111,7 @@ async def desktop_stop_run_by_id(run_id: str) -> dict:
 async def desktop_cleanup(request: CleanupRequest) -> CleanupResponse:
     """Close applications launched during a desktop run."""
     validate_run_id(request.run_id)
+    await _loops.ensure_desktop_provider()
     loop = get_desktop_agent_loop()
     executor = loop.executor
     if not hasattr(executor, "cleanup_run"):
@@ -119,6 +126,7 @@ async def desktop_cleanup(request: CleanupRequest) -> CleanupResponse:
 async def desktop_get_run(run_id: str) -> RunResponse:
     """Return current state for a desktop run."""
     validate_run_id(run_id)
+    await _loops.ensure_desktop_provider()
     run_store = get_desktop_agent_loop().run_store
     run = await run_store.get_run(run_id)
     if run is None:

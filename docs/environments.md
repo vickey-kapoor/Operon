@@ -225,7 +225,13 @@ listens on the VM's own loopback only, and Operon talks to `http://127.0.0.1:<lo
 network in plain HTTP and a typed secret (loopback rule in `core/vault.py`) is allowed to go to it without loosening
 that rule. Host keys are always checked (`StrictHostKeyChecking=yes`, your known_hosts file, entry named after the VM).
 Every process is started with an argument list (no shell) and the scrubbed `launch_env()`: that drops `SSH_AUTH_SOCK`, so
-ssh uses key files (`OPERON_AZURE_SSH_KEY` or your default keys), not an agent.
+ssh uses key files (`OPERON_AZURE_SSH_KEY` or your default keys), not an agent. The known_hosts path is passed in
+double quotes (OpenSSH splits an `-o` value on spaces), so a Windows profile name with a space works.
+
+Every start gives the guest a new token, and the guest reads its token only when it starts. So the ssh command ends
+the `OperonGuest` task (`schtasks /end`, harmless when it is not running) before it runs it again. Without that, a VM
+that was already running would keep its old guest, which Task Scheduler does not start twice, and Operon's new token
+would be refused. A VM Operon did not start is still left running when the run ends; only its guest restarts.
 
 Why ssh to start the guest and not `az vm run-command invoke`: run-command takes the script as an argument (the token
 would be in this PC's process list and in the script Azure stores on the VM and the output it keeps) and runs outside

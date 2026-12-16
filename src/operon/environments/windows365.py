@@ -173,11 +173,13 @@ class Windows365Provider(EnvironmentProvider):
         s = self._settings
         graph = self._graph_client()
         graph.get(s.w365_cloud_pc_id)  # proves the id and the token before anything is powered
-        if s.w365_power:
-            graph.power_on(s.w365_cloud_pc_id)
-            self._powered_on = True
+        # Set before anything can power the machine: a power-on that reaches Graph but then times
+        # out or is interrupted still bills, so stop() must try a power-off.
         self._started = True
+        self._powered_on = bool(s.w365_power)
         try:
+            if s.w365_power:
+                graph.power_on(s.w365_cloud_pc_id)
             from operon.environments.remote import wait_for_guest
 
             wait = self._wait or wait_for_guest

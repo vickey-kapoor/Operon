@@ -6,6 +6,7 @@ import asyncio
 import importlib
 import logging
 import sys
+import threading
 from typing import Any
 
 from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
@@ -67,19 +68,44 @@ async def close_built_runtime() -> None:
                 logger.warning("environment %r stop skipped: %s", provider.name, exc)
 
 
+_PROVIDER_START_LOCK = threading.Lock()
+
+
 def desktop_provider() -> EnvironmentProvider:
-    """The desktop run environment (``OPERON_ENVIRONMENT``), built and started once."""
+    """The desktop run environment (``OPERON_ENVIRONMENT``), built and started once.
+
+    Blocking (subprocesses, HTTP, polling sleeps): async callers use ``ensure_desktop_provider()``.
+    The lock makes two threads start the provider once."""
     runtime = current_runtime()
     if runtime.desktop_provider is None:
-        provider = get_provider()
-        check = provider.check()
-        if not check.ok:
-            raise RuntimeError(
-                f"Environment {provider.name!r} cannot run here: " + " ".join(check.problems)
-            )
-        provider.start()
-        runtime.desktop_provider = provider
+        with _PROVIDER_START_LOCK:
+            if runtime.desktop_provider is None:
+                provider = get_provider()
+                check = provider.check()
+                if not check.ok:
+                    raise RuntimeError(
+                        f"Environment {provider.name!r} cannot run here: " + " ".join(check.problems)
+                    )
+                provider.start()
+                runtime.desktop_provider = provider
     return runtime.desktop_provider
+
+
+async def ensure_desktop_provider() -> None:
+    """Start the desktop environment off the event loop (KAN-80, KAN-192).
+
+    A billed provider (an Azure VM, a powered Cloud PC) starts on the first desktop request, and its
+    ``check()``/``start()`` can block for minutes. Run in a worker thread, shielded: a cancelled request
+    must not abandon the thread mid-start, so the start finishes (or cleans up after itself) on its own.
+    The live desktop (the default) starts inline as before, so this is a no-op there."""
+    from operon.environments import DEFAULT_ENVIRONMENT, environment_name
+
+    runtime = current_runtime()
+    if runtime.desktop_provider is not None or runtime.desktop_loop is not None:
+        return
+    if environment_name() == DEFAULT_ENVIRONMENT:
+        return
+    await asyncio.shield(asyncio.to_thread(desktop_provider))
 
 
 def _build_browser_executor():

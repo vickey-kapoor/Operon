@@ -252,3 +252,50 @@ def test_registered_and_listed_as_experimental(env, capsys):
 def test_other_providers_are_not_marked_experimental():
     assert not get_provider("linux-container").experimental
     assert w365.GRAPH_BASE_URL.startswith("https://graph.microsoft.com/")
+
+
+class _Boom(FakeGraph):
+    """Power-on reaches Graph, then the call dies the way ``raises`` says."""
+
+    def __init__(self, raises):
+        super().__init__(status=202)
+        self.raises = raises
+
+    def __call__(self, request):
+        if request.url.path.endswith("powerOn"):
+            self.requests.append(request)
+            raise self.raises
+        return super().__call__(request)
+
+
+@pytest.mark.parametrize("raises", [httpx.ReadTimeout("timed out"), KeyboardInterrupt()])
+def test_a_power_on_that_dies_still_tries_power_off(env, capsys, raises):
+    fake = _Boom(raises)
+    p = provider(env, fake, power=True)
+    with pytest.raises((RuntimeError, KeyboardInterrupt)):
+        p.start()
+    assert [r.url.path.rsplit("/", 1)[-1] for r in fake.requests] == [PC, "powerOn", "powerOff"]
+    p.stop()  # already attempted: no second power-off
+    assert [r.url.path.rsplit("/", 1)[-1] for r in fake.requests].count("powerOff") == 1
+
+
+def test_a_failed_power_off_after_a_dead_power_on_warns_about_billing(env, capsys):
+    fake = _Boom(httpx.ReadTimeout("timed out"))
+    fake.off_status = 500
+    p = provider(env, fake, power=True)
+    with pytest.raises(RuntimeError):
+        p.start()
+    assert "may still be running and billing" in capsys.readouterr().err
+
+
+def test_a_later_stop_after_a_failed_start_tries_power_off(env):
+    fake = _Boom(KeyboardInterrupt())
+    p = provider(env, fake, power=True)
+    # the in-start cleanup itself is cut short, so only a later stop() can power off
+    real_stop, calls = p.stop, []
+    env.setattr(p, "stop", lambda: calls.append("in-start"))
+    with pytest.raises(KeyboardInterrupt):
+        p.start()
+    assert calls == ["in-start"] and not fake.requests[-1].url.path.endswith("powerOff")
+    real_stop()
+    assert fake.requests[-1].url.path.endswith("powerOff")

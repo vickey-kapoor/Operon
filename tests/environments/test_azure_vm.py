@@ -180,7 +180,7 @@ def test_start_runs_exact_commands_in_order(cfg):
     provider.start()
     known = str(cfg)
     ssh_opts = [
-        "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={known}",
+        "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", f'UserKnownHostsFile="{known}"',
         "-o", "HostKeyAlias=operon-desktop", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15",
     ]
     assert fake.calls[0] == ["az", "vm", "start", "-g", "operon-bench", "-n", "operon-desktop", "--no-wait"]
@@ -555,3 +555,27 @@ def test_a_failed_deallocate_reaches_stderr_and_the_error_log(cfg, capsys, caplo
         provider.stop()
     assert "DEALLOCATE FAILED" in capsys.readouterr().err
     assert any(r.levelname == "ERROR" and "DEALLOCATE FAILED" in r.getMessage() for r in caplog.records)
+
+
+def test_known_hosts_path_with_a_space_is_quoted_for_ssh():
+    assert av.ssh_option_path("C:\\Users\\First Last\\kh") == '"C:\\\\Users\\\\First Last\\\\kh"'
+    assert av.ssh_option_path('a "b"') == '"a \\"b\\""'
+
+
+def test_ssh_options_quote_a_known_hosts_path_with_a_space(cfg, tmp_path, monkeypatch):
+    spaced = tmp_path / "First Last" / "known_hosts"
+    spaced.parent.mkdir()
+    spaced.write_text("operon-desktop ssh-ed25519 AAAA\n")
+    monkeypatch.setenv("OPERON_AZURE_SSH_KNOWN_HOSTS", str(spaced))
+    options = make(Fake())._ssh_options()
+    value = options[options.index(next(o for o in options if o.startswith("UserKnownHostsFile=")))]
+    assert value == "UserKnownHostsFile=" + av.ssh_option_path(str(spaced))
+    assert value.startswith('UserKnownHostsFile="') and value.endswith('"')
+
+
+def test_the_guest_task_is_ended_before_it_is_run_so_a_new_token_is_read():
+    command = av.REMOTE_START_COMMAND
+    assert "schtasks /end /tn OperonGuest" in command
+    assert command.index("schtasks /end") < command.index("schtasks /run")
+    assert command.index("Set-Content") < command.index("schtasks /end")  # token written, then restart
+    assert "$" not in command

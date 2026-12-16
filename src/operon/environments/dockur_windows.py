@@ -42,6 +42,9 @@ from operon.environments.guest import DEFAULT_GUEST_PORT, new_token
 
 logger = logging.getLogger(__name__)
 
+#: Seconds docker waits for Windows to shut down before it kills the container.
+STOP_TIMEOUT_S = 120
+
 KVM_DEVICE = "/dev/kvm"
 TOKEN_FILE = "operon-guest.token"
 _GUEST_DIR = r"C:\operon-guest"
@@ -190,7 +193,7 @@ class DockurWindowsProvider(EnvironmentProvider):
             "--device", self.kvm_path,
             "--device", "/dev/net/tun",
             "--cap-add", "NET_ADMIN",
-            "--stop-timeout", "120",
+            "--stop-timeout", str(STOP_TIMEOUT_S),
             "-p", publish,
             "-e", f"VERSION={self.version}",
             "-e", f"RAM_SIZE={self.ram}",
@@ -262,7 +265,15 @@ class DockurWindowsProvider(EnvironmentProvider):
         if self.container is None:
             return
         name, self.container, self._endpoint = self.container, None, None
+        # A graceful stop first: this provider keeps its Windows disk between starts, and `rm -f` is a
+        # SIGKILL that can lose buffered writes. Force-remove only when the graceful stop fails.
+        graceful = False
         try:
-            self._docker(["rm", "-f", name], timeout=180)
+            stopped = self._docker(["stop", "-t", str(STOP_TIMEOUT_S), name], timeout=STOP_TIMEOUT_S + 30)
+            graceful = stopped.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            logger.warning("dockur-windows: graceful stop of %s failed; forcing removal", name, exc_info=True)
+        try:
+            self._docker(["rm", name] if graceful else ["rm", "-f", name], timeout=180)
         except (OSError, subprocess.TimeoutExpired):
             logger.warning("dockur-windows: could not remove %s", name, exc_info=True)

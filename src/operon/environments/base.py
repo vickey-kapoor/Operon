@@ -27,6 +27,8 @@ class EnvironmentProvider(ABC):
     name: str = ""
     #: One plain sentence for listings (``operon envs``).
     summary: str = ""
+    #: True for a provider built on a preview or unverified service; ``operon envs`` says so.
+    experimental: bool = False
     #: True when the executor acts on the machine Operon itself runs on. False for a
     #: machine reached through the guest agent: then Operon's tools (files, web) must
     #: run inside it too, never on the host (``guest_tools_setting``).

@@ -43,7 +43,9 @@ The live desktop and hybrid benchmarks send `"clear_desktop": true`. A request w
 | `osworld` | built (KAN-169) | An OSWorld task VM reached at `OPERON_OSWORLD_URL`; used by `python -m evals.osworld` and the "Run OSWorld test tasks (own VM)" workflow, see `docs/osworld-runner.md` (25 fixed OSWorld-Verified tasks, scored by OSWorld). Vision-only: screenshots in, pyautogui input out |
 | `dockur-windows` | built (KAN-80 part 1), not yet tried on a real KVM host | Windows inside Docker on a Linux host with KVM (below) |
 | `azure-vm` | built (KAN-80), not tried on a real VM | An existing Windows VM in Azure, started on demand and deallocated after. **Starting it starts a billed VM** (below) |
-| Windows 365 for Agents | planned | Microsoft's Cloud PCs for agents |
+| Azure VM | planned | The Azure VMs Operon already uses (the Desktop bench runner) |
+| dockur/windows | planned | Windows inside Docker on a Linux host with KVM |
+| `windows365` | built, EXPERIMENTAL (KAN-80 part 3) | A Windows 365 Cloud PC, reached through a loopback forward to its guest agent (below). Microsoft's agent-oriented Cloud PC APIs are in preview, so the Graph calls are unverified |
 
 They are built one at a time, each tested before the next starts.
 
@@ -62,6 +64,45 @@ host: API, loop, Gemini calls, run files          machine: operon guest (token-g
 The Gemini key, the model calls and the run artifacts stay on the host; screenshots and
 traces travel back as bytes and are written under the host's artifact folder. The guest
 holds only a one-time token. The live view and takeover go through the guest too, and so does the extra screenshot of the fresh look (`OPERON_FRESH_LOOK`); OSWorld takes it from the VM.
+
+## Windows 365 Cloud PC (`windows365`, experimental)
+
+`operon envs` lists it as experimental. Nothing here has run against a real tenant.
+
+A Cloud PC has no inbound port, and Operon never opens the guest agent on a public address (a secret typed
+into the machine is only ever sent to loopback; that rule is not loosened). So **you** bring the guest to this
+machine's loopback, for example an outbound `ssh -R` from the Cloud PC to a host you control and an `ssh -L` from
+this machine to that host. Operon does not start or manage the tunnel. It only accepts
+`OPERON_W365_GUEST_URL=http://127.0.0.1:<port>` (also `localhost` or `[::1]`, with a port, nothing else) and fails
+closed on anything else, in `operon envs` and at start.
+
+Setup:
+
+1. On the Cloud PC run `operon guest` with a token you chose (`OPERON_GUEST_TOKEN`), and set up the tunnel.
+2. Store both tokens in the OS credential store, never in a plain setting or a file:
+   `operon keys set W365_GRAPH_TOKEN` (a Microsoft Graph token that may read, and with `OPERON_W365_POWER`, power the Cloud PC)
+   and `operon keys set W365_GUEST_TOKEN` (the guest token from step 1). Both are masked in `settings.json` and never logged.
+3. Set `OPERON_ENVIRONMENT=windows365`, `OPERON_W365_CLOUD_PC_ID`, `OPERON_W365_GUEST_URL`. Check with `operon envs`,
+   then `operon envs --try windows365` (one screenshot, no model call).
+
+`start()` reads the Cloud PC from Graph (proves the id and the token), powers it on only when `OPERON_W365_POWER=true`,
+then waits at most `OPERON_W365_START_TIMEOUT` seconds (default 300) for the guest's `/health`. `stop()` powers it off
+only if Operon powered it on, once; a failed power-off is printed and logged loudly (the PC may keep billing) and raised.
+Graph calls use httpx with `trust_env=False`, no redirects, 20 s timeouts, and the token only in the `Authorization` header.
+
+What was NOT verified, and must be checked before a real run:
+
+- The Graph paths are assumed: `GET /beta/deviceManagement/virtualEndpoint/cloudPCs/{id}`, and
+  `POST .../{id}/powerOn` and `.../{id}/powerOff`. The first is a documented Cloud PC read; `powerOn` and `powerOff`
+  are believed to exist only for some Cloud PC types (frontline or shared) in the beta endpoint. If your Cloud PC
+  does not support them, leave `OPERON_W365_POWER=false` and power it yourself. They live as constants in
+  `src/operon/environments/windows365.py`.
+- Which Graph permission or token type the calls need, and how long such a token lives (a short-lived token needs
+  re-storing with `operon keys set`; there is no refresh).
+- That the guest agent runs on a Cloud PC's session desktop (it needs a logged-in interactive session), and how a
+  Cloud PC's lock screen or idle disconnect affects screenshots.
+- Microsoft's agent-oriented Windows 365 APIs (preview) may replace this transport; the provider only needs
+  `GraphCloudPc` swapped.
 
 ## Windows Sandbox (`windows-sandbox`)
 

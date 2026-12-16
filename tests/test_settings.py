@@ -216,6 +216,7 @@ _PLAIN_SWITCHES_OFF = [
     "test_safe_mode",
     "strict_errors",
     "trace",
+    "w365_power",
 ]
 # Graduated: on by default on purpose. (`tools` is unset by default and resolves to on.)
 _GRADUATED_ON = [("trust_gate", True), ("zoom", "dense")]
@@ -237,6 +238,8 @@ _PLAIN_CONFIG = {
     "container_ca_bundle", "osworld_url", "osworld_post_action_wait_s", "browser_width", "browser_height",
     "azure_vm_name", "azure_resource_group", "azure_ssh_user", "azure_ssh_known_hosts", "azure_ssh_key",
     "azure_guest_port", "azure_local_port", "azure_start_timeout", "azure_guest_timeout",
+    "container_ca_bundle", "w365_graph_token", "w365_guest_token", "w365_cloud_pc_id", "w365_guest_url",
+    "w365_start_timeout", "osworld_url", "osworld_post_action_wait_s", "browser_width", "browser_height",
 }
 
 

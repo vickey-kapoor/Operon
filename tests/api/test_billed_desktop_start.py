@@ -228,7 +228,7 @@ async def test_stopping_an_unknown_desktop_run_never_starts_the_provider(monkeyp
     assert provider.calls == []
 
 
-async def test_stopping_a_running_desktop_run_still_starts_the_provider_and_cancels_it(monkeypatch, saved_desktop_run):
+async def test_stopping_a_running_desktop_run_of_this_process_cancels_it_and_closes_its_apps(monkeypatch, saved_desktop_run):
     from unittest.mock import AsyncMock
 
     from operon.models.common import StopRunRequest
@@ -237,6 +237,7 @@ async def test_stopping_a_running_desktop_run_still_starts_the_provider_and_canc
     await store.set_status(run_id, RunStatus.RUNNING)
     provider = BilledProvider()
     _use(monkeypatch, provider)
+    await loops.ensure_desktop_provider()  # this process started the machine for an earlier request
     cleaned = AsyncMock()
     loop = SimpleNamespace(run_store=store, _cleanup_completed_run=cleaned, executor=None)
     monkeypatch.setattr(routes, "get_desktop_agent_loop", lambda: loop)
@@ -348,6 +349,7 @@ async def test_a_stop_after_a_restart_loads_the_saved_run_into_the_driving_loops
     await creator.set_status(run_id, RunStatus.RUNNING)
     provider = BilledProvider()
     _use(monkeypatch, provider)
+    await loops.ensure_desktop_provider()  # the machine was started in this process: the driving loop path
     fresh = FileBackedRunStore(tmp_path / "runs", environment="desktop")  # not the store that created it
     assert not fresh.holds_run(run_id)
     cleaned = AsyncMock()
@@ -585,3 +587,77 @@ async def test_a_request_after_shutdown_began_is_refused_without_building_a_prov
     await loops.close_built_runtime()
     with pytest.raises(RuntimeError, match="shutting down"):
         await loops.ensure_desktop_provider()
+
+
+# ── controls decide from the saved run first (verifier on #508) ──
+
+
+@pytest.mark.parametrize(("call", "status", "takeover"), [
+    (lambda r: frontdoor.approve(r), RunStatus.RUNNING, False),
+    (lambda r: frontdoor.decline(r), RunStatus.RUNNING, False),
+    (lambda r: frontdoor.approve(r), RunStatus.WAITING_FOR_USER, True),  # the person holds it: hand back instead
+    (lambda r: frontdoor.pause(r), RunStatus.WAITING_FOR_USER, False),
+    (lambda r: frontdoor.hand_back(r), RunStatus.RUNNING, False),
+    (lambda r: frontdoor.user_input(r, {}), RunStatus.RUNNING, False),
+])
+async def test_a_control_the_saved_state_refuses_never_starts_the_provider(
+    monkeypatch, saved_desktop_run, call, status, takeover
+):
+    run_id, store = saved_desktop_run
+    record = await store.get_run(run_id)
+    record.status, record.in_takeover = status, takeover
+    await store.save_state(record)
+    provider = BilledProvider()
+    _use(monkeypatch, provider)
+    with pytest.raises(FrontDoorError):
+        await call(run_id)
+    assert provider.calls == []
+
+
+async def test_approve_of_a_paused_run_still_starts_the_provider(monkeypatch, saved_desktop_run):
+    run_id, store = saved_desktop_run
+    record = await store.get_run(run_id)
+    record.status = RunStatus.WAITING_FOR_USER
+    await store.save_state(record)
+    provider = BilledProvider()
+    _use(monkeypatch, provider)
+    seen = []
+
+    async def resume(loop, rec, *, approve):
+        seen.append(approve)
+
+    monkeypatch.setattr(frontdoor, "_resume", resume)
+    monkeypatch.setattr(loops, "get_desktop_agent_loop", lambda: SimpleNamespace(run_store=store, executor=None))
+    monkeypatch.setattr(frontdoor._ws_stream, "publish_event", lambda e: None)
+    await frontdoor.approve(run_id)
+    assert seen == [True] and provider.calls == ["check", "start"]
+
+
+# ── stopping a run an earlier process left behind needs no machine ──
+
+
+async def test_stopping_a_paused_run_after_a_restart_works_from_the_saved_state(monkeypatch, saved_desktop_run):
+    from operon.models.common import StopRunRequest
+    from operon.models.state import PendingApproval
+
+    run_id, store = saved_desktop_run
+    record = await store.get_run(run_id)
+    record.status = RunStatus.WAITING_FOR_USER
+    record.hitl_message = "Approve the purchase?"
+    record.pending_approval = PendingApproval(fingerprint="f", gate="trust", reason="Buying")
+    await store.save_state(record)
+    provider = BilledProvider()
+    _use(monkeypatch, provider)
+    monkeypatch.setattr(frontdoor._ws_stream, "publish_event", lambda e: None)
+
+    assert (await routes.desktop_stop_run(StopRunRequest(run_id=run_id))).status is RunStatus.CANCELLED
+    saved = await loops.desktop_read_view().run_store.get_run(run_id)
+    assert saved.status is RunStatus.CANCELLED and saved.hitl_message is None
+    assert saved.pending_approval is None or saved.pending_approval.gate is None
+    assert provider.calls == []
+
+    # the front door does the same for another left-behind run
+    other = store.create_run("again")
+    await store.set_status(other.run_id, RunStatus.RUNNING)
+    assert (await frontdoor.stop(other.run_id))["status"] == "cancelled"
+    assert provider.calls == []

@@ -221,6 +221,29 @@ class _StoredDesktopRuns:
         return (pending.verdict or None) if pending is not None and pending.gate == "trust" else None
 
 
+def nothing_started_here() -> bool:
+    """True when a non-live environment was never started in this process (no loop, no provider):
+    no run of this process launched anything, so a run saved by an earlier process owns nothing here."""
+    from operon.environments import DEFAULT_ENVIRONMENT, environment_name
+
+    runtime = current_runtime()
+    return (
+        runtime.desktop_loop is None
+        and runtime.desktop_provider is None
+        and environment_name() != DEFAULT_ENVIRONMENT
+    )
+
+
+async def stop_saved_run(run_store: Any, record: Any) -> Any:
+    """Stop a run from its saved state alone, without starting the machine: drop the question it
+    was asking and mark it cancelled. For a run an earlier process left behind, when nothing was
+    started in this one, so there is nothing to close."""
+    record.cancel_ask()
+    record.in_takeover = False
+    await run_store.save_state(record)
+    return await run_store.set_status(record.run_id, RunStatus.CANCELLED)
+
+
 def desktop_read_view():
     """The built desktop loop if there is one, else a read-only view of the saved runs. Never starts anything."""
     loop = current_runtime().desktop_loop

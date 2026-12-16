@@ -525,16 +525,20 @@ async def _start_timeout_seen(monkeypatch, **env) -> float:
     return seen["read"]
 
 
-async def test_the_remote_start_request_waits_for_a_billed_environments_start_budget(monkeypatch) -> None:
-    """The server boots a billed machine inside the start request: the client must outwait it."""
+async def test_the_remote_start_request_outwaits_the_longest_provider_start_whatever_the_clients_environment(
+    monkeypatch,
+) -> None:
+    """The server boots a billed machine inside the start request, and the client cannot know which
+    environment the server runs: the wait covers the longest budget, not this machine's OPERON_ENVIRONMENT."""
     monkeypatch.delenv("OPERON_ENVIRONMENT", raising=False)
-    assert await _start_timeout_seen(monkeypatch) == 30.0
-    azure = await _start_timeout_seen(
-        monkeypatch, OPERON_ENVIRONMENT="azure-vm", OPERON_AZURE_START_TIMEOUT="600", OPERON_AZURE_GUEST_TIMEOUT="180"
+    live = await _start_timeout_seen(monkeypatch, OPERON_DOCKUR_BOOT_TIMEOUT="1800")
+    assert live == 30.0 + 1800 + cli.START_MARGIN_S
+    other = await _start_timeout_seen(monkeypatch, OPERON_ENVIRONMENT="azure-vm", OPERON_DOCKUR_BOOT_TIMEOUT="1800")
+    assert other == live  # the client's own environment changes nothing
+    long_azure = await _start_timeout_seen(
+        monkeypatch, OPERON_AZURE_START_TIMEOUT="3000", OPERON_AZURE_GUEST_TIMEOUT="600"
     )
-    assert azure == 30.0 + 600 + 180 + cli.START_MARGIN_S
-    w365 = await _start_timeout_seen(monkeypatch, OPERON_ENVIRONMENT="windows365", OPERON_W365_START_TIMEOUT="300")
-    assert w365 == 30.0 + 300 + cli.START_MARGIN_S
+    assert long_azure == 30.0 + 3600 + cli.START_MARGIN_S
 
 
 async def test_other_remote_calls_keep_the_short_timeout(monkeypatch) -> None:

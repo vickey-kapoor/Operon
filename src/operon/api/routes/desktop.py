@@ -114,7 +114,10 @@ async def desktop_stop_run(request: StopRunRequest) -> RunResponse:
     run = await _saved_run(request.run_id)
     if run is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
-    if run.status not in _TERMINAL:
+    if run.status not in _TERMINAL and _loops.nothing_started_here():
+        # A run an earlier process left behind: nothing here launched anything, so cancel it from its saved state.
+        run = await _loops.stop_saved_run(_loops.desktop_read_view().run_store, run)
+    elif run.status not in _TERMINAL:
         # Only a live run needs the machine (to close what it opened); a finished one never starts it.
         await _loops.ensure_desktop_provider()
         loop = get_desktop_agent_loop()

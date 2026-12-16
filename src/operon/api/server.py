@@ -9,6 +9,7 @@ from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from operon.core.paths import browser_artifacts_dir, runs_dir
+from operon.core.runtime import current_runtime
 from operon.core.settings import check_startup_settings, get_settings
 
 logger = logging.getLogger(__name__)

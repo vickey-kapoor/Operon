@@ -85,7 +85,9 @@ Setup:
    then `operon envs --try windows365` (one screenshot, no model call).
 
 With `OPERON_W365_POWER=true` Operon powers the Cloud PC on, which can bill: the API then starts it on the first desktop run, not at
-boot, and `operon envs --try windows365` needs `--yes`. With power off it never starts or stops anything billed.
+boot, and `operon envs --try windows365` needs `--yes`. With power off it never starts or stops anything billed. A Cloud PC that Graph
+already reports as running is left on at stop (Operon powers off only what it powered on). Under `operon serve` a powered Cloud PC stays on
+until the API shuts down; there is no idle stop.
 
 `start()` reads the Cloud PC from Graph (proves the id and the token), powers it on only when `OPERON_W365_POWER=true`,
 then waits at most `OPERON_W365_START_TIMEOUT` seconds (default 300) for the guest's `/health`. `stop()` powers it off
@@ -209,6 +211,15 @@ A VM that was **already running** when Operon starts is left running: Operon dea
 power state first), so your own RDP session or the bench runner is not cut off. If the power state cannot be read, Operon
 assumes it started the VM and deallocates it. The API does not start this provider at boot (`operon serve`): it starts on the
 first desktop run, and `operon envs --try azure-vm` needs `--yes`.
+
+A VM in a **transitional state** (`VM starting`, `VM stopping`, `VM deallocating`) is not Operon's to take over: start refuses with a
+message and touches nothing, so it never deallocates a machine another session is bringing up or down. Try again once it is running or
+deallocated. After a **crash** of Operon itself, the VM it started is still running, so the next start sees it as already running and
+adopts it as somebody else's: it is not deallocated by Operon. Only the `az vm auto-shutdown` backstop below stops it then.
+
+**A billed machine stays on until the API shuts down.** Under `operon serve` the VM (or powered Cloud PC) starts on the first desktop run
+and Operon stops it only when the API shuts down cleanly. There is no idle stop: a server left running keeps the machine, and its bill,
+running. Stop the API when you are done.
 
 As a backstop in case `stop()` never runs (a killed process, a lost PC), set `az vm auto-shutdown` on the VM (see
 `docs/azure-desktop-runner.md`), for example `az vm auto-shutdown -g <group> -n <vm> --time 0200`: a forgotten VM then stops billing

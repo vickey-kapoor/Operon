@@ -84,6 +84,16 @@ def _loop_of(run_id: str):
     return own if own is not None else _loop_for_environment(_environment_of(run_id))
 
 
+def _waits_for_the_person(record) -> bool:
+    """approve and decline need the machine only for a paused run the agent (not the person) holds."""
+    return record.status is RunStatus.WAITING_FOR_USER and not getattr(record, "in_takeover", False)
+
+
+def _under_the_persons_control(record) -> bool:
+    """hand_back and user_input need the machine only while the person has taken over a live run."""
+    return record.status not in TERMINAL and bool(getattr(record, "in_takeover", False))
+
+
 async def _require_run(run_id: str, *, drive: bool = True, drive_if=None):
     """The run's loop and record. A desktop run is read from its saved files first; the (possibly
     billed) machine starts only when the run needs it: ``drive`` is False for a read (status, report), and
@@ -302,7 +312,7 @@ async def _resume(loop, record, *, approve: bool) -> None:
 async def approve(run_id: str) -> dict[str, Any]:
     """Approve what the run paused on (a gate's action, or 'continue' after the model
     asked for help) and keep it going."""
-    loop, record = await _require_run(run_id)
+    loop, record = await _require_run(run_id, drive_if=_waits_for_the_person)
     if record.status is not RunStatus.WAITING_FOR_USER:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to approve")
     if getattr(record, "in_takeover", False):
@@ -348,7 +358,7 @@ def interrupted_runs() -> list[dict[str, Any]]:
 
 async def decline(run_id: str, hint: str | None = None) -> dict[str, Any]:
     """Refuse the paused action; the model gets the person's correction instead."""
-    loop, record = await _require_run(run_id)
+    loop, record = await _require_run(run_id, drive_if=_waits_for_the_person)
     if record.status is not RunStatus.WAITING_FOR_USER:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to decline")
     if getattr(record, "in_takeover", False):
@@ -365,7 +375,8 @@ async def decline(run_id: str, hint: str | None = None) -> dict[str, Any]:
 
 async def pause(run_id: str) -> dict[str, Any]:
     """Pause the run between steps; ``approve`` (Continue) picks it up again."""
-    loop, record = await _require_run(run_id)
+    loop, record = await _require_run(
+        run_id, drive_if=lambda r: r.status in {RunStatus.PENDING, RunStatus.RUNNING})
     if record.status not in {RunStatus.PENDING, RunStatus.RUNNING}:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to pause")
     record = await loop.pause_run(run_id)
@@ -388,7 +399,7 @@ async def take_over(run_id: str) -> dict[str, Any]:
 
 
 async def hand_back(run_id: str, note: str | None = None) -> dict[str, Any]:
-    loop, record = await _require_run(run_id)
+    loop, record = await _require_run(run_id, drive_if=_under_the_persons_control)
     if record.status in TERMINAL or not getattr(record, "in_takeover", False):
         raise FrontDoorError("Run is not under your control")
     _check_environment(loop, record)  # before the hint and in_takeover change
@@ -402,8 +413,12 @@ async def hand_back(run_id: str, note: str | None = None) -> dict[str, Any]:
 
 
 async def stop(run_id: str) -> dict[str, Any]:
-    loop, record = await _require_run(run_id)
-    if record.status not in TERMINAL:
+    loop, record = await _require_run(run_id, drive_if=lambda r: not _loops.nothing_started_here())
+    if record.status not in TERMINAL and isinstance(loop, _loops._StoredDesktopRuns):
+        # Left behind by an earlier process and nothing started here: stop it from the saved run alone.
+        await _loops.stop_saved_run(loop.run_store, record)
+        _ws_stream.publish_event({"type": "run_completed", "run_id": run_id, "status": "cancelled"})
+    elif record.status not in TERMINAL:
         await loop.run_store.set_status(run_id, RunStatus.CANCELLED)
         await _tasks.cancel_auto_run(run_id)
         await _tasks.cleanup_cancelled_run(loop, run_id)
@@ -413,7 +428,7 @@ async def stop(run_id: str) -> dict[str, Any]:
 
 async def user_input(run_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     """The person's own click or keys during a takeover, sent through the API."""
-    loop, record = await _require_run(run_id)
+    loop, record = await _require_run(run_id, drive_if=_under_the_persons_control)
     if record.status in TERMINAL or not getattr(record, "in_takeover", False):
         raise FrontDoorError("Take over first: the agent is in control")
     send = getattr(loop.executor, "user_input", None)

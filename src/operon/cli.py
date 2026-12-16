@@ -100,21 +100,21 @@ START_MARGIN_S = 60.0
 
 
 def start_request_timeout_s() -> float:
-    """How long the start request may take: 30 s, plus the configured start budget of the run
-    environment (``OPERON_ENVIRONMENT``) when it boots a machine. Only the longest wait the server
-    can spend in ``provider.start()`` is added, with a margin."""
+    """How long the remote start request may take. The server may boot a billed machine inside it, and
+    the client cannot know which environment the SERVER runs, so the wait covers the longest start budget
+    of any provider (plus a margin) instead of reading this machine's ``OPERON_ENVIRONMENT``.
+    A browser start answers at once, so the long limit costs it nothing."""
     from operon.core.settings import get_settings
-    from operon.environments import environment_name
 
     s = get_settings()
-    budget = {
-        "azure-vm": s.azure_start_timeout + s.azure_guest_timeout,
-        "windows365": s.w365_start_timeout,
-        "dockur-windows": s.dockur_boot_timeout,
-        "windows-sandbox": s.sandbox_start_timeout,
-        "linux-container": s.container_start_timeout,
-    }.get(environment_name(), 0)
-    return DEFAULT_REQUEST_TIMEOUT_S + (budget + START_MARGIN_S if budget else 0)
+    longest = max(
+        s.azure_start_timeout + s.azure_guest_timeout,
+        s.w365_start_timeout,
+        s.dockur_boot_timeout,
+        s.sandbox_start_timeout,
+        s.container_start_timeout,
+    )
+    return DEFAULT_REQUEST_TIMEOUT_S + longest + START_MARGIN_S
 
 
 class RemoteClient:

@@ -175,13 +175,19 @@ class Windows365Provider(EnvironmentProvider):
             raise RuntimeError("windows365: " + " ".join(problems))
         s = self._settings
         graph = self._graph_client()
-        graph.get(s.w365_cloud_pc_id)  # proves the id and the token before anything is powered
+        info = graph.get(s.w365_cloud_pc_id)  # proves the id and the token before anything is powered
+        # A Cloud PC somebody else already has on is theirs: leave it on at stop (azure-vm's rule).
+        # The preview API's power field is unverified, so only a clear "running" counts.
+        reported = str(info.get("powerState") or info.get("power_state") or "").strip().lower()
+        already_on = reported in {"running", "poweredon", "on"}
+        if s.w365_power and already_on:
+            logger.info("windows365: Cloud PC %s was already on; Operon will not power it off", s.w365_cloud_pc_id)
         # Set before anything can power the machine: a power-on that reaches Graph but then times
         # out or is interrupted still bills, so stop() must try a power-off.
         self._started = True
-        self._powered_on = bool(s.w365_power)
+        self._powered_on = bool(s.w365_power) and not already_on
         try:
-            if s.w365_power:
+            if self._powered_on:
                 graph.power_on(s.w365_cloud_pc_id)
             from operon.environments.remote import wait_for_guest
 

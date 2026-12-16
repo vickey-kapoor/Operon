@@ -347,3 +347,27 @@ def test_a_start_after_a_failed_cleanup_retries_the_power_off_first(env):
     with pytest.raises(RuntimeError, match="could NOT power off"):
         p.start()
     assert _power_offs(fake) == 2
+
+
+class _AlreadyOn(FakeGraph):
+    def __call__(self, request):
+        if request.method == "GET":
+            self.requests.append(request)
+            return httpx.Response(200, json={"id": PC, "status": "provisioned", "powerState": "running"})
+        return super().__call__(request)
+
+
+def test_a_cloud_pc_that_was_already_on_is_not_powered_on_or_off(env):
+    fake = _AlreadyOn(status=202)
+    p = provider(env, fake, power=True)
+    p.start()
+    p.stop()
+    assert [r.method for r in fake.requests] == ["GET"]  # no powerOn, no powerOff
+
+
+def test_a_cloud_pc_reported_off_is_still_powered_on_and_off(env):
+    fake = FakeGraph(status=202)
+    p = provider(env, fake, power=True)
+    p.start()
+    p.stop()
+    assert [r.url.path.rsplit("/", 1)[-1] for r in fake.requests][-2:] == ["powerOn", "powerOff"]

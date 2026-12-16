@@ -585,3 +585,21 @@ def test_a_windows_backslash_path_is_escaped_in_the_ssh_option():
     option = "UserKnownHostsFile=" + av.ssh_option_path("C:\\a b\\known_hosts")
     assert option == 'UserKnownHostsFile="C:\\\\a b\\\\known_hosts"'
     assert option == r'UserKnownHostsFile="C:\\a b\\known_hosts"'
+
+
+@pytest.mark.parametrize("state", ["VM starting", "VM stopping", "VM deallocating"])
+def test_a_vm_in_a_transitional_state_is_never_taken_over_or_deallocated(cfg, state):
+    fake = Fake(initial_state=state)
+    provider = make(fake)
+    with pytest.raises(AzureVmError, match="transitional state"):
+        provider.start()
+    assert fake.verbs() == []  # no az vm start, no deallocate: not Operon's machine
+    provider.stop()
+    assert fake.verbs() == []
+
+
+@pytest.mark.parametrize("state", ["VM stopped", "VM deallocated"])
+def test_a_stopped_vm_is_started_by_operon(cfg, state):
+    fake = Fake(initial_state=state)
+    make(fake).start()
+    assert fake.verbs()[0] == "az vm start"

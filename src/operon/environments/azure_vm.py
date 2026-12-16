@@ -61,6 +61,9 @@ REMOTE_START_COMMAND = (
     "schtasks /run /tn " + GUEST_TASK + '"'
 )
 
+#: Power states from which Operon starts the VM itself ("" is a state that could not be read).
+_START_STATES = frozenset({"VM deallocated", "VM stopped", ""})
+
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,89}$")
 _USER_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$")
 _AZ_TIMEOUT_S = 60.0
@@ -290,7 +293,15 @@ class AzureVmProvider(EnvironmentProvider):
             raise AzureVmError("azure-vm: " + " ".join(problems))
         self._token = new_token()
         try:
-            if self._power_state() == "VM running":
+            state = self._power_state()
+            if state not in _START_STATES and state != "VM running":
+                # VM starting, stopping or deallocating: another session's change is in flight. Taking it
+                # over would make Operon deallocate a machine it did not start, so do not touch it.
+                raise AzureVmError(
+                    f"azure-vm: {self.vm} is in a transitional state ({state!r}), so it is not Operon's to start "
+                    "or deallocate. Wait until it is running or deallocated, then try again."
+                )
+            if state == "VM running":
                 # Someone else's session (or a bench runner) may be using it: leave it as found.
                 logger.info("azure-vm: %s was already running; Operon will not deallocate it", self.vm)
                 self._billing = False

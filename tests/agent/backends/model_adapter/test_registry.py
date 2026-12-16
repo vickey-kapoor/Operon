@@ -76,3 +76,24 @@ def test_gemini_native_adapter_is_rejected_at_validation() -> None:
 
     with pytest.raises(ValueError, match="gemini_native is not available"):
         ModelProfile(name="g", adapter="gemini_native", model="gemini-x")
+
+
+def test_kan_361_newest_models_are_profiles() -> None:
+    profiles = load_registry()
+    assert (profiles["claude-fable-5-2"].adapter, profiles["claude-fable-5-2"].model) == ("claude_native", "claude-fable-5-2")
+    for name in ("gpt-6.2-sol", "gpt-6.3-astra"):
+        assert (profiles[name].adapter, profiles[name].model) == ("openai_native", name)
+        assert profiles[name].image == profiles["openai-computer-use"].image
+    # The old profile keeps its model so old reports and cells keep their meaning.
+    assert profiles["openai-computer-use"].model == "gpt-6.1-sol"
+    assert profiles["gpt-6.3-astra"].pricing.output_per_mtok == 40.0
+
+
+def test_every_closed_model_profile_is_priced_and_claude_models_are_in_the_cost_cap_table() -> None:
+    from operon.models.usage import _ANTHROPIC_PRICES
+
+    for name, profile in load_registry().items():
+        if profile.adapter in ("claude_native", "openai_native"):
+            assert profile.pricing.input_per_mtok and profile.pricing.output_per_mtok, name
+        if profile.adapter == "claude_native":
+            assert profile.model in _ANTHROPIC_PRICES, f"{name}: the run cost cap would count {profile.model} as $0"

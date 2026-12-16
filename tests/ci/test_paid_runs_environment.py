@@ -211,7 +211,9 @@ def test_start_vm_checks_the_model_keys_before_anything_that_costs_money() -> No
     assert "exit 1" in step["run"] and '-z "$GEMINI_API_KEY"' in step["run"]
     # The provider's key is checked too, with the same gating as the bench job, so no other key reaches the step.
     assert step["env"]["ANTHROPIC_API_KEY"] == "${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}"
-    assert step["env"]["OPENAI_API_KEY"] == "${{ startsWith(inputs.model, 'openai') && secrets.OPENAI_API_KEY || '' }}"
+    assert step["env"]["OPENAI_API_KEY"] == (
+        "${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}"
+    )
     assert '-z "$ANTHROPIC_API_KEY"' in step["run"] and '-z "$OPENAI_API_KEY"' in step["run"]
     auth = next(i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("google-github-actions/auth@"))
     start = next(i for i, s in enumerate(steps) if s.get("name") == "Start the VM")

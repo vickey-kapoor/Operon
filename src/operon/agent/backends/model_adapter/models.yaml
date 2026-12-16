@@ -33,6 +33,14 @@ claude-sonnet-5-5:
   effort: low
   pricing: {input_per_mtok: 2.0, output_per_mtok: 10.0}
 
+# Anthropic's newest model (KAN-361). Pricing from Anthropic's pricing page, checked 2026-12-16
+# ($8 in, $40 out); the cost cap reads the same prices from src/operon/models/usage.py.
+claude-fable-5-2:
+  adapter: claude_native
+  model: claude-fable-5-2
+  effort: low
+  pricing: {input_per_mtok: 8.0, output_per_mtok: 40.0}
+
 claude-haiku-5-5:
   adapter: claude_native
   model: claude-haiku-5-5
@@ -82,3 +90,24 @@ openai-computer-use:
   model: gpt-6.1-sol
   image: {resize: long_edge, max_long_edge: 1280, format: png}
   pricing: {input_per_mtok: 2.0, cached_input_per_mtok: 0.10, output_per_mtok: 10.0}
+
+# KAN-361: OpenAI's newer computer-use models. `openai-computer-use` above stays on gpt-6.1-sol on purpose, so old
+# reports and cells keep their meaning; pick a newer one by its own profile name. Both support the computer_use tool
+# in the Responses API (OpenAI's model pages, checked 2026-12-16). The computer-use guide's {"type": "computer"}
+# examples now use gpt-6.2-sol. OpenAI has no price table in usage.py: the cost cap reads these pricing lines.
+gpt-6.2-sol:
+  adapter: openai_native
+  model: gpt-6.2-sol
+  image: {resize: long_edge, max_long_edge: 1280, format: png}
+  pricing: {input_per_mtok: 2.0, cached_input_per_mtok: 0.10, output_per_mtok: 10.0}
+
+# Standard tier, checked 2026-12-16. A request over 272K input tokens costs more than this (long-context rate), which
+# this flat price does not count; whether a computer-use run stays below that is not checked (the recordings under
+# evals/recordings hold no input token counts). OpenAI bills cache writes at 1.25x input (gpt-6.3-astra $10, gpt-6.2-sol
+# $2.50 per million, per OpenAI's model pages) and the cost cap counts that input at the plain rate, so it can
+# under-count by up to 25% of cache-written input.
+gpt-6.3-astra:
+  adapter: openai_native
+  model: gpt-6.3-astra
+  image: {resize: long_edge, max_long_edge: 1280, format: png}
+  pricing: {input_per_mtok: 8.0, cached_input_per_mtok: 0.40, output_per_mtok: 40.0}

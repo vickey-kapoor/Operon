@@ -16,7 +16,10 @@
 # The model keys GEMINI_API_KEY, ANTHROPIC_API_KEY and OPENAI_API_KEY are secrets of the `paid-runs` environment (KAN-282):
 # start-vm and bench each wait for Vickey's Approve, so a run needs two Approve clicks. After the first click the VM is up
 # and bills (about $0.20 an hour) until the second: press it right away, or Reject to stop the VM.
-# Cost: Gemini about $0.12 a task (the last full 25-task run was $3.11); Claude or GPT about $0.12-0.24 a task.
+# Cost: Gemini 3.5 Flash about $0.12 a task (the last full 25-task run was $3.11); Claude or GPT about $0.12-0.24 a task,
+# more for the newest tiers (claude-fable-5-2 $8/$40 and gpt-6.3-astra $8/$40 per million tokens in/out, about 4x the
+# older ones; prices checked 2026-12-16). `gemini_model` picks another Gemini (per million tokens in/out):
+# 3.5 Flash $1.50/$9, 3.8 Flash $0.75/$3.75 until 2026-12-31 (intro price) then $1.50/$7.50, 4 Carbon $4/$20.
 # The VM (n2-standard-4 and its address) is about $0.20 an hour while a run is going; its 150 GB disk about $15 a month.
 # The cap is checked between tasks, so a run can overshoot by one task.
 name: Run OSWorld test tasks (own VM)
@@ -31,16 +34,21 @@ on:
         description: "Run only the task whose id starts with this (optional, overrides limit)"
         default: ""
       max_cost_usd:
-        description: "Stop starting tasks once this much is spent (full 25: about $3-6, use 8)"
+        description: "Stop starting tasks once this much is spent (full 25 on the default tier: about $3-6, use 8; top tiers cost about 2 to 5 times the per-token price, estimated from prices not measured: scale the cap)"
         default: "2"
       max_steps:
         description: "Step cap per task"
         default: "50"
       model:
-        description: "Model besides Gemini (empty = Gemini). Spends that provider's credits: needs Vickey's cost OK (about $3-6 per 25 tasks)"
+        description: "Model besides Gemini (empty = Gemini). Spends that provider's credits: needs Vickey's cost OK (about $3-6 per 25 tasks on the default tier; claude-fable-5-2 and gpt-6.3-astra cost about 4.4 to 5.3 times the per-token price, estimated from prices not measured)"
         type: choice
         default: ""
-        options: ["", claude-sonnet-5-5, openai-computer-use]
+        options: ["", claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra]
+      gemini_model:
+        description: "Gemini model, used only when model is empty. Per million tokens in/out: 3.5 Flash $1.50/$9; 3.8 Flash $0.75/$3.75 until 2026-12-31, then $1.50/$7.50; 4 Carbon $4/$20. Needs Vickey's cost OK"
+        type: choice
+        default: gemini-3.5-flash
+        options: [gemini-3.5-flash, gemini-3.8-flash, gemini-4-carbon]
       done_check:
         description: "OPERON_DONE_CHECK (KAN-208): one independent check of the model's done; adds a small Gemini call per done"
         type: choice
@@ -65,6 +73,8 @@ on:
       max_steps: {type: string, default: "50"}
       # A registry model profile (KAN-168) instead of Gemini; empty = Gemini.
       model: {type: string, default: ""}
+      # A Gemini model (KAN-361), only when model is empty; the default is Operon's own.
+      gemini_model: {type: string, default: "gemini-3.5-flash"}
       # OPERON_DONE_CHECK (KAN-208): "on" or "off".
       done_check: {type: string, default: "off"}
       # Hybrid (KAN-276): "on" or "off". "on" needs the OSWorld tool runner from KAN-273.
@@ -127,19 +137,24 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
-          OPENAI_API_KEY: ${{ startsWith(inputs.model, 'openai') && secrets.OPENAI_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
           MODEL: ${{ inputs.model }}
+          OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
         run: |
           missing=""
           if [ -z "$GEMINI_API_KEY" ]; then missing="GEMINI_API_KEY"; fi
           case "$MODEL" in
             claude*) if [ -z "$ANTHROPIC_API_KEY" ]; then missing="$missing ANTHROPIC_API_KEY"; fi;;
-            openai*) if [ -z "$OPENAI_API_KEY" ]; then missing="$missing OPENAI_API_KEY"; fi;;
+            openai*|gpt-*) if [ -z "$OPENAI_API_KEY" ]; then missing="$missing OPENAI_API_KEY"; fi;;
           esac
           # A dry run starts no runner, and gate-dryrun.yml does not pass the token, so only a real run needs it.
           if [ "$DRY_RUN" != "true" ] && [ "$RUNNER_ADMIN_TOKEN_SET" != "true" ]; then missing="$missing RUNNER_ADMIN_TOKEN"; fi
           # KAN-276: refused here too, so a wrong pair never starts the VM (the bench job checks it again).
           if [ "$HYBRID" = on ] && [ -n "$MODEL" ]; then echo "::error::hybrid is Gemini only for now (KAN-276): leave model empty or hybrid off"; exit 1; fi
+          # KAN-361: an unknown Gemini model is refused here, before the VM starts (the bench job checks it again).
+          case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.5-flash | gemini-3.8-flash | gemini-4-carbon) ;; (*) echo "::error::gemini_model must be gemini-3.5-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
+          # KAN-361: a Gemini model next to a registry model would be read by nothing; refused before the VM starts.
+          if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
           if [ -n "$missing" ]; then
             echo "::error::Missing from the paid-runs environment: ${missing# }."; exit 1
           fi
@@ -239,11 +254,12 @@ jobs:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       # A registry model (KAN-168) acts through the model backend, always thin with its own done.
       MODEL: ${{ inputs.model }}
+      OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
       DONE_CHECK: ${{ inputs.done_check }}
       HYBRID: ${{ inputs.hybrid }}
       # Another provider's key reaches a run only when that run uses that provider's model.
       ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
-      OPENAI_API_KEY: ${{ startsWith(inputs.model, 'openai') && secrets.OPENAI_API_KEY || '' }}
+      OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
       OPERON_TEST_SAFE_MODE: "false"
       LIMIT: ${{ inputs.limit }}
       ONLY: ${{ inputs.only }}
@@ -263,7 +279,9 @@ jobs:
           case "$DONE_CHECK" in (on | off) ;; (*) echo "::error::done_check must be on or off"; exit 1;; esac
           case "$HYBRID" in (on | off) ;; (*) echo "::error::hybrid must be on or off"; exit 1;; esac
           if [ "$HYBRID" = on ] && [ -n "$MODEL" ]; then echo "::error::hybrid is Gemini only for now (KAN-276): leave model empty or hybrid off"; exit 1; fi
-          case "$MODEL" in ("" | claude-sonnet-5-5 | openai-computer-use) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5 or openai-computer-use"; exit 1;; esac
+          case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra"; exit 1;; esac
+          case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.5-flash | gemini-3.8-flash | gemini-4-carbon) ;; (*) echo "::error::gemini_model must be gemini-3.5-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
+          if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
       - name: Set up the VM (idempotent)
         run: scripts/osworld-vm/setup.sh "$GITHUB_WORKSPACE"
       - name: Run the tasks
@@ -272,6 +290,7 @@ jobs:
           args=(--osworld-repo "$HOME/OSWorld" --max-cost-usd "$MAX_COST" --max-steps "$MAX_STEPS"
                 --operon-python "$HOME/operon-venv/bin/python" --out "$PWD/.var/bench")
           if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
+          if [ -n "$OSWORLD_GEMINI_MODEL" ] && [ -z "$MODEL" ]; then args+=(--gemini-model "$OSWORLD_GEMINI_MODEL"); fi
           args+=(--done-check "$DONE_CHECK")
           args+=(--hybrid "$HYBRID")
           if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); elif [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi

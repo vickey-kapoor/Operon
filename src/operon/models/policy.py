@@ -381,11 +381,23 @@ class AgentAction(StrictModel):
         return self
 
 
+# Saved runs written before KAN-359 hold this phrase as a step's rationale when Gemini wrote no
+# summary. It is not the model's words: readers of saved rationales show "" instead.
+_LEGACY_STAND_IN_RATIONALES = frozenset({"Computer Use step evaluated."})
+
+
+def said_rationale(rationale: str | None) -> str:
+    """A saved rationale as the model's own words: "" for a stand-in an old run stored."""
+    text = rationale or ""
+    return "" if text.strip() in _LEGACY_STAND_IN_RATIONALES else text
+
+
 class PolicyDecision(StrictModel):
     """The next action decision chosen from current perception plus agent state."""
 
     action: AgentAction
-    rationale: str = Field(min_length=1)
+    # "" when the model wrote no reason: never a stand-in phrase as its words.
+    rationale: str
     confidence: float = Field(ge=0.0, le=1.0)
     active_subgoal: str = Field(min_length=1)
     # What visual change the planner expects after this action executes.

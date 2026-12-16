@@ -889,3 +889,11 @@ def test_observer_run_summary_has_action_channels(monkeypatch) -> None:
     run = list_runs()[0]
     assert run["action_channels"] == {"pixels": 2, "structure": 1}
     assert run["structure_problems"] == {"refused": 1}
+
+
+def test_saved_stand_in_rationale_is_not_shown_as_the_models_words() -> None:
+    from operon.models.policy import said_rationale
+
+    assert said_rationale("Computer Use step evaluated.") == ""
+    assert said_rationale(None) == ""
+    assert said_rationale("Click the link.") == "Click the link."

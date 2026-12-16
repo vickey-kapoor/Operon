@@ -200,7 +200,7 @@ async def test_browser_computer_use_retries_weak_wait_response_once() -> None:
             if self.calls == 1:
                 return {
                     "perception": {
-                        "summary": "Computer Use step evaluated.",
+                        "summary": "",
                         "page_hint": "unknown",
                         "visible_elements": [],
                         "confidence": 0.5,

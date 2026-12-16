@@ -64,7 +64,7 @@
   "turns": [
     {
       "perception": {
-        "summary": "Computer Use step evaluated. Tool call: click.",
+        "summary": "Tool call: click.",
         "page_hint": "unknown",
         "visible_elements": [],
         "confidence": 0.5
@@ -89,7 +89,7 @@
           "id": "call_13398161393366341299"
         }
       ],
-      "rationale": "Computer Use step evaluated.",
+      "rationale": "",
       "confidence": 0.7,
       "active_subgoal": "click",
       "model_content": {
@@ -121,7 +121,7 @@
     },
     {
       "perception": {
-        "summary": "Computer Use step evaluated. Tool call: type.",
+        "summary": "Tool call: type.",
         "page_hint": "unknown",
         "visible_elements": [],
         "confidence": 0.5
@@ -146,7 +146,7 @@
           "id": "call_1091228575026922184"
         }
       ],
-      "rationale": "Computer Use step evaluated.",
+      "rationale": "",
       "confidence": 0.7,
       "active_subgoal": "type",
       "model_content": {
@@ -178,7 +178,7 @@
     },
     {
       "perception": {
-        "summary": "Computer Use step evaluated. Tool call: wait.",
+        "summary": "Tool call: wait.",
         "page_hint": "unknown",
         "visible_elements": [],
         "confidence": 0.5
@@ -201,7 +201,7 @@
           "id": "call_10001599262608727935"
         }
       ],
-      "rationale": "Computer Use step evaluated.",
+      "rationale": "",
       "confidence": 0.7,
       "active_subgoal": "wait",
       "model_content": {
@@ -232,7 +232,7 @@
     },
     {
       "perception": {
-        "summary": "Computer Use step evaluated. Tool call: click.",
+        "summary": "Tool call: click.",
         "page_hint": "unknown",
         "visible_elements": [],
         "confidence": 0.5
@@ -257,7 +257,7 @@
           "id": "call_7644367732162393385"
         }
       ],
-      "rationale": "Computer Use step evaluated.",
+      "rationale": "",
       "confidence": 0.7,
       "active_subgoal": "click",
       "model_content": {

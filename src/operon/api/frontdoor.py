@@ -32,6 +32,7 @@ from operon.models.common import (
     StrictModel,
 )
 from operon.models.logs import StepLog
+from operon.models.policy import said_rationale
 from operon.store.background_writer import bg_writer
 from operon.store.replay import load_run_replay
 from operon.store.run_store import stored_environment
@@ -199,7 +200,7 @@ def _steps(loop, run_id: str) -> list[dict[str, Any]]:
             "detail": entry.executed_action.detail,
             "verification": entry.verification_result.status.value,
             "checked_by": _checked_by(entry.verification_result),
-            "why": entry.policy_decision.rationale,
+            "why": said_rationale(entry.policy_decision.rationale),
             # The full typed text: a STOP carries the task's answer here.
             "text": entry.executed_action.action.text,
             "screenshot": _screenshot(entry),

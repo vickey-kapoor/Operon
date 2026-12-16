@@ -7,6 +7,7 @@ import logging
 import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -251,3 +252,62 @@ def test_console_tag_leaves_existing_root_handlers_alone() -> None:
     assert before, "pytest's log capture should have installed a root handler"
     run_logging.ensure_console_tag()
     assert root.handlers == before
+
+
+def _trace_line(capsys, scope_id: str | None, message: str, *, ascii_only: bool = False) -> str:
+    handler = run_logging._TraceConsoleHandler()
+    if ascii_only:
+        message += " →"
+    record = logging.getLogger("operon.trace").makeRecord("operon.trace", logging.INFO, __file__, 1, message, (), None)
+    run_logging.ensure_installed()
+    if scope_id is None:
+        record = logging.getLogger("operon.trace").makeRecord("operon.trace", logging.INFO, __file__, 1, message, (), None)
+        handler.emit(record)
+    else:
+        with run_logging.run_log_scope(scope_id):
+            record = logging.getLogger("operon.trace").makeRecord("operon.trace", logging.INFO, __file__, 1, message, (), None)
+            handler.emit(record)
+    return capsys.readouterr().out
+
+
+def test_a_trace_line_inside_a_run_scope_carries_the_tag(capsys) -> None:
+    assert "[run=abcdef12] hello" in _trace_line(capsys, "abcdef123456", "hello")
+
+
+def test_a_trace_line_outside_a_run_scope_has_no_brackets(capsys) -> None:
+    assert _trace_line(capsys, None, "hello") == "\033[36mhello\033[0m\n"
+
+
+def test_the_ascii_fallback_trace_line_carries_the_tag(capsys, monkeypatch) -> None:
+    import builtins
+
+    real_print = builtins.print
+
+    def narrow(text, *args, **kwargs):
+        text.encode("ascii")  # a narrow console raises UnicodeEncodeError on the arrow
+        real_print(text, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "print", narrow)
+    out = _trace_line(capsys, "abcdef123456", "go", ascii_only=True)
+    assert "[run=abcdef12] go ?" in out and "\033" not in out
+
+
+@pytest.mark.parametrize("run_id", ["../x", "/abs", "a/b", "a\\b", "..", "C:x", "", ".", "x\x00y"])
+def test_a_run_dir_only_takes_a_plain_run_id(tmp_path: Path, run_id: str) -> None:
+    root = tmp_path / "runs"
+    root.mkdir()
+    (tmp_path / "x").mkdir()  # a real folder outside the root that "../x" would reach
+    (root / "a").mkdir()
+
+    assert run_logging.run_dir_in(root, run_id) is None
+    with run_logging.run_scope_for_store(SimpleNamespace(root_dir=root), run_id):
+        logging.getLogger("operon.test_path").warning("must not land outside")
+
+    assert not (tmp_path / "x" / run_logging.LOG_FILE_NAME).exists()
+    assert not (root / "a" / run_logging.LOG_FILE_NAME).exists()
+
+
+def test_a_plain_run_id_still_finds_its_folder(tmp_path: Path) -> None:
+    (tmp_path / "run-1_a").mkdir()
+    assert run_logging.run_dir_in(tmp_path, "run-1_a") == (tmp_path / "run-1_a").resolve()
+    assert run_logging.run_dir_in(tmp_path, "missing") is None

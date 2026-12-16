@@ -8,11 +8,13 @@ from pathlib import Path
 from evals import harness
 from evals.harness import run_scenario
 from operon.core import run_logging, vault
-from tests.secrets.test_leak import SECRET, _scenario, _TypingExecutor
+from tests.secrets.test_leak import _scenario, _TypingExecutor
+
+TYPED_VALUE = "-".join(["alpha", "bravo", "charlie"])  # the stored value the run types; it must stay out of operon.log
 
 
 async def test_the_value_never_reaches_operon_log(vault_dir, tmp_path, monkeypatch) -> None:
-    vault.set_secret("pw", SECRET)
+    vault.set_secret("pw", TYPED_VALUE)
     monkeypatch.setenv("OPERON_TRACE", "1")
     monkeypatch.setattr(harness, "FakeExecutor", _TypingExecutor)
     logging.getLogger("operon").setLevel(logging.DEBUG)
@@ -25,21 +27,21 @@ async def test_the_value_never_reaches_operon_log(vault_dir, tmp_path, monkeypat
     assert logs, "the run wrote no operon.log"
     text = "\n".join(p.read_text(encoding="utf-8") for p in logs)
     assert "[TRACE]" in text and "{{secret:pw}}" in text  # the placeholder is what was logged
-    assert SECRET not in text
+    assert TYPED_VALUE not in text
 
 
 async def test_a_value_a_log_call_carries_is_masked_in_the_file(vault_dir, tmp_path, monkeypatch) -> None:
-    vault.set_secret("pw", SECRET)
+    vault.set_secret("pw", TYPED_VALUE)
     monkeypatch.setenv("OPERON_SECRETS", "on")
     run_dir = tmp_path / "r1"
     run_dir.mkdir()
     logging.getLogger("operon").setLevel(logging.INFO)
 
     with run_logging.run_log_scope("r1-run", run_dir):
-        logging.getLogger("operon.test").warning("typed %s into the field", SECRET)
+        logging.getLogger("operon.test").warning("typed %s into the field", TYPED_VALUE)
 
     text = (run_dir / run_logging.LOG_FILE_NAME).read_text(encoding="utf-8")
-    assert "typed " in text and SECRET not in text
+    assert "typed " in text and TYPED_VALUE not in text
 
 
 async def test_an_unreadable_vault_withholds_the_line(tmp_path: Path, monkeypatch) -> None:

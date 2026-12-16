@@ -113,7 +113,7 @@ test("a database error is a 500 with a plain message and no detail", async () =>
     };
     const { status, body } = await call("runs");
     assert.equal(status, 500);
-    assert.equal(body.error, "Could not read the benchmark database");
+    assert.deepEqual(body, { error: "Could not read the benchmark database" });
   } finally {
     console.error = log;
   }
@@ -133,7 +133,11 @@ test("no route sends anything but a SELECT", async () => {
   for (const [route, url] of [["runs"], ["tasks"], ["judge"], ["freescore"], ["report", "/api/report?key=k"]]) {
     await call(route, url);
   }
-  for (const c of calls) assert.match(c.sql.trimStart(), /^SELECT\b/i, c.sql);
+  for (const c of calls) {
+    assert.match(c.sql.trimStart(), /^SELECT\b/i, c.sql);
+    assert.ok(!WRITE.test(c.sql), `a write keyword in: ${c.sql}`);
+    assert.ok(!c.sql.includes(";"), `a second statement in: ${c.sql}`);
+  }
 });
 
 // Drops real comments only: a "//" that starts a line or follows whitespace, and block comments. A "//" inside
@@ -141,11 +145,14 @@ test("no route sends anything but a SELECT", async () => {
 function withoutComments(text) {
   return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[\s;{}()])\/\/.*$/gm, "$1");
 }
-const WRITE = /\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE)\s/i;
+const WRITE = /\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|GRANT|REVOKE|MERGE|COPY|CALL)\s/i;
 
 test("the write-statement check sees lowercase writes and writes after a URL, not commented ones", () => {
   assert.ok(WRITE.test(withoutComments("const q = `insert into runs values (1)`;")));
   assert.ok(WRITE.test(withoutComments('const u = "http://x"; const q = "DELETE FROM runs";')));
+  for (const w of ["grant select on runs to x", "revoke all on runs from x", "merge into runs using t", "copy runs to stdout", "call do_it()"]) {
+    assert.ok(WRITE.test(withoutComments(w)), w);
+  }
   assert.ok(!WRITE.test(withoutComments("// DELETE FROM runs\nconst a = 1; // drop table x")));
   assert.ok(!WRITE.test(withoutComments("/* update runs set a = 1 */ const a = 1;")));
 });
@@ -153,7 +160,6 @@ test("the write-statement check sees lowercase writes and writes after a URL, no
 test("no route builds its own connection or runs a write statement", () => {
   for (const file of readdirSync(API_DIR).filter((f) => f.endsWith(".js"))) {
     const text = readFileSync(join(API_DIR, file), "utf8");
-    if (file === "blob.js") continue; // Vercel Blob upload tokens, no database
     assert.ok(!/from\s+["']pg["']|new\s+pg\.|new\s+Pool|neon\(/.test(text), `${file} opens its own connection`);
     assert.ok(!WRITE.test(withoutComments(text)), `${file} has a write statement`);
     assert.ok(/server\/db\.js/.test(text), `${file} does not use server/db.js`);

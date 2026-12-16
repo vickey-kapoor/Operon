@@ -94,6 +94,7 @@ uv export --locked --all-extras --no-hashes --no-emit-project -o $env:TEMP\requi
 uvx pip-audit==2.10.1 -r $env:TEMP\requirements.txt --no-deps --disable-pip
 uvx --python 3.14 bandit==1.9.4 -r src -ll -q -b .bandit-baseline.json -f txt   # baseline compare needs Linux/WSL (forward-slash paths)
 npm audit --prefix dashboard --package-lock-only --audit-level=high
+npm test --prefix dashboard   # KAN-261: dashboard API route tests (node:test, fake database); after `npm ci --ignore-scripts --prefix dashboard`
 gitleaks git --no-banner --redact .      # git mode is the authoritative check (what CI runs); `gitleaks dir` skips allowlisted paths whole and scans .claude/worktrees and __pycache__ copies, so don't rely on it
 ```
 

@@ -84,9 +84,18 @@ def _loop_of(run_id: str):
     return own if own is not None else _loop_for_environment(_environment_of(run_id))
 
 
-async def _require_run(run_id: str):
+async def _require_run(run_id: str, *, drive: bool = True):
+    """The run's loop and record. ``drive`` is False for a read (status, report): a desktop run is then
+    read from its saved files and the (possibly billed) machine is never started for it."""
     if _loops.loop_for_run(run_id) is None and _environment_of(run_id) == "desktop":
-        await _loops.ensure_desktop_provider()  # a billed machine starts off the event loop
+        if drive:
+            await _loops.ensure_desktop_provider()  # a billed machine starts off the event loop
+        else:
+            loop = _loops.desktop_read_view()
+            record = await loop.run_store.get_run(run_id)
+            if record is None:
+                raise FrontDoorError("Run not found", 404)
+            return loop, record
     loop = _loop_of(run_id)
     record = await loop.run_store.get_run(run_id)
     if record is None:
@@ -244,7 +253,7 @@ def _mark_finished(run_id: str) -> float:
 
 
 async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
-    loop, record = await _require_run(run_id)
+    loop, record = await _require_run(run_id, drive=False)
     steps = _steps(loop, run_id)
     if record.status in TERMINAL:
         _mark_finished(run_id)
@@ -553,10 +562,10 @@ async def settle_run(run_id: str, *, timeout_s: float | None = None) -> bool:
 
 async def build_report(run_id: str) -> dict[str, Any]:
     """A short result report: outcome, what it did, what the person approved or did."""
-    loop, record = await _require_run(run_id)
+    loop, record = await _require_run(run_id, drive=False)
     if record.status in TERMINAL:
         await settle_run(run_id)
-        loop, record = await _require_run(run_id)
+        loop, record = await _require_run(run_id, drive=False)
     steps = _steps(loop, run_id)
     status = record.status
     stop_reason = record.stop_reason.value if record.stop_reason is not None else None

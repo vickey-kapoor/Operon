@@ -99,6 +99,10 @@ class OperonRuntime:
     run_slots: asyncio.Semaphore | None = None
     # The desktop run environment (KAN-80), started once.
     desktop_provider: Any = None
+    # The provider whose start() is running (set before it begins, kept if it fails) and the task
+    # running that start in a worker thread, so a shutdown can wait for it and then stop it.
+    desktop_starting: Any = None
+    desktop_start_task: Any = None
     # The connected CDP browser manager the browser executor attaches to.
     active_browser_manager: Any = None
     control: ControlSettings = field(default_factory=ControlSettings)

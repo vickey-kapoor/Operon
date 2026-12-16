@@ -126,8 +126,8 @@ async def desktop_cleanup(request: CleanupRequest) -> CleanupResponse:
 async def desktop_get_run(run_id: str) -> RunResponse:
     """Return current state for a desktop run."""
     validate_run_id(run_id)
-    await _loops.ensure_desktop_provider()
-    run_store = get_desktop_agent_loop().run_store
+    # Read-only: a saved run is read from disk, never by starting the (possibly billed) machine.
+    run_store = _loops.desktop_read_view().run_store
     run = await run_store.get_run(run_id)
     if run is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")

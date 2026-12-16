@@ -54,7 +54,9 @@ async def close_built_runtime() -> None:
             await aclose()
         except Exception as exc:  # noqa: BLE001 - shutdown cleanup must not raise
             logger.warning("executor shutdown cleanup skipped: %s", exc)
-    provider = current_runtime().desktop_provider
+    runtime = current_runtime()
+    start_timed_out = await _wait_for_pending_start(runtime)
+    provider = runtime.desktop_provider or runtime.desktop_starting
     if provider is not None:
         try:
             await asyncio.to_thread(provider.stop)
@@ -66,6 +68,40 @@ async def close_built_runtime() -> None:
                 print(message, file=sys.stderr, flush=True)
             else:
                 logger.warning("environment %r stop skipped: %s", provider.name, exc)
+        else:
+            runtime.desktop_starting = None
+            if start_timed_out and getattr(provider, "billed", False):
+                _warn_start_still_running(provider)
+
+
+#: How long shutdown waits for a desktop start that is still running before it stops the machine anyway.
+START_WAIT_AT_SHUTDOWN_S = 180.0
+
+
+def _warn_start_still_running(provider: Any) -> None:
+    message = (
+        f"environment {provider.name!r} was still starting at shutdown; Operon asked it to stop, but the start "
+        "may finish afterwards and the machine may still be billing. Check it and stop it by hand "
+        "(see docs/environments.md for the command)."
+    )
+    logger.error(message)
+    print(message, file=sys.stderr, flush=True)
+
+
+async def _wait_for_pending_start(runtime: Any) -> bool:
+    """Wait (bounded) for a desktop start still running in its worker thread. True if it did not
+    finish in time. A thread cannot be cancelled, so the wait never cancels it."""
+    task = runtime.desktop_start_task
+    if task is None or task.done():
+        if task is not None and not task.cancelled():
+            task.exception()  # a failed start is stopped below; mark its error as seen
+        return False
+    done, _ = await asyncio.wait({task}, timeout=START_WAIT_AT_SHUTDOWN_S)
+    if not done:
+        return True
+    if not task.cancelled():
+        task.exception()
+    return False
 
 
 _PROVIDER_START_LOCK = threading.Lock()
@@ -86,6 +122,7 @@ def desktop_provider() -> EnvironmentProvider:
                     raise RuntimeError(
                         f"Environment {provider.name!r} cannot run here: " + " ".join(check.problems)
                     )
+                runtime.desktop_starting = provider  # before start(): a shutdown mid-start can still stop it
                 provider.start()
                 runtime.desktop_provider = provider
     return runtime.desktop_provider
@@ -105,7 +142,27 @@ async def ensure_desktop_provider() -> None:
         return
     if environment_name() == DEFAULT_ENVIRONMENT:
         return
-    await asyncio.shield(asyncio.to_thread(desktop_provider))
+    task = runtime.desktop_start_task
+    if task is None or task.done():
+        # Kept on the runtime so shutdown can wait for it; a failed one is replaced by the next request.
+        task = runtime.desktop_start_task = asyncio.ensure_future(asyncio.to_thread(desktop_provider))
+    await asyncio.shield(task)
+
+
+class _StoredDesktopRuns:
+    """What a read of a saved desktop run needs (its run store, no executor), without building the
+    desktop loop or starting the environment."""
+
+    executor = None
+
+    def __init__(self) -> None:
+        self.run_store = FileBackedRunStore(environment="desktop")
+
+
+def desktop_read_view():
+    """The built desktop loop if there is one, else a read-only view of the saved runs. Never starts anything."""
+    loop = current_runtime().desktop_loop
+    return loop if loop is not None else _StoredDesktopRuns()
 
 
 def _build_browser_executor():

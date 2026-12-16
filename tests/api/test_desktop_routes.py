@@ -177,7 +177,7 @@ def test_desktop_get_run(client: TestClient) -> None:
         status=RunStatus.RUNNING,
     )
 
-    with patch("operon.api.routes.desktop.get_desktop_agent_loop") as mock_loop:
+    with patch("operon.api.runtime.loops.desktop_read_view") as mock_loop:
         mock_loop.return_value.run_store.get_run = AsyncMock(return_value=mock_state)
         resp = client.get("/desktop/run/test-run-1")
 
@@ -188,7 +188,7 @@ def test_desktop_get_run(client: TestClient) -> None:
 
 def test_desktop_get_run_not_found(client: TestClient) -> None:
     """GET /desktop/run/{id} with unknown id should return 404."""
-    with patch("operon.api.routes.desktop.get_desktop_agent_loop") as mock_loop:
+    with patch("operon.api.runtime.loops.desktop_read_view") as mock_loop:
         mock_loop.return_value.run_store.get_run = AsyncMock(return_value=None)
         resp = client.get("/desktop/run/nonexistent")
 

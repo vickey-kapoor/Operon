@@ -61,7 +61,7 @@ async def test_status_marks_a_streamable_desktop_as_live(monkeypatch) -> None:
         permission_mode=None, in_takeover=False,
     )
 
-    async def require(run_id):
+    async def require(run_id, **_):
         return SimpleNamespace(executor=_Desktop()), record
 
     monkeypatch.setattr(frontdoor, "_require_run", require)
@@ -70,7 +70,7 @@ async def test_status_marks_a_streamable_desktop_as_live(monkeypatch) -> None:
     monkeypatch.setattr(frontdoor, "_environment_of", lambda run_id: "desktop")
     assert (await frontdoor.run_status("desk-1"))["live_view"] is True
 
-    async def require_windows(run_id):
+    async def require_windows(run_id, **_):
         return SimpleNamespace(executor=object()), record
 
     monkeypatch.setattr(frontdoor, "_require_run", require_windows)

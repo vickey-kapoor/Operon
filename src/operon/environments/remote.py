@@ -39,6 +39,18 @@ class GuestUnavailableError(EnvironmentUnavailableError):
     """The guest agent did not answer."""
 
 
+def _raise_for_guest_status(response: httpx.Response, base_url: str, path: str) -> None:
+    """``raise_for_status`` with a guest server error (5xx) as GuestUnavailableError (KAN-369), so a
+    run it ends is labelled environment_error, not api_error. A 4xx (a refused or bad request, such
+    as the 400 ``user_input`` turns into a ValueError) stays an httpx.HTTPStatusError."""
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code >= 500:
+            raise GuestUnavailableError(f"guest agent at {base_url} failed on {path}: {exc}") from exc
+        raise
+
+
 class RemoteDesktopExecutor:
     """Drives a desktop through its guest agent at ``base_url``."""
 
@@ -88,7 +100,7 @@ class RemoteDesktopExecutor:
             response = await self._http().post(path, json=payload or {})
         except httpx.HTTPError as exc:
             raise GuestUnavailableError(f"guest agent at {self.base_url} did not answer {path}: {exc}") from exc
-        response.raise_for_status()
+        _raise_for_guest_status(response, self.base_url, path)
         return response
 
     async def _call(self, method: str, **kwargs: Any) -> Any:

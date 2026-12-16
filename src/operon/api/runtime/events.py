@@ -177,7 +177,8 @@ async def publish_step_outcome(loop: AgentLoop, response: RunResponse) -> None:
 async def mark_run_failed(loop: AgentLoop, run_id: str, error: BaseException | None = None) -> RunResponse | None:
     """Mark a run FAILED after an unhandled step error; None if it is already terminal or gone.
 
-    KAN-175: records the cause (``api_error`` for a model API error, else ``run_crashed``),
+    KAN-175: records the cause (``api_error`` for a model API error, ``environment_error`` when the environment's own server failed,
+    ``model_blocked`` for a provider block, else ``run_crashed``),
     the error text, and a ``run_end`` row in run.jsonl.
     """
     try:

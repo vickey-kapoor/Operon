@@ -417,3 +417,57 @@ def test_peek_timeout_raises_guest_unavailable(tmp_path):
     remote = RemoteDesktopExecutor("http://guest", TOKEN, artifact_dir=tmp_path, transport=httpx.MockTransport(handler))
     with pytest.raises(GuestUnavailableError):
         asyncio.run(remote.peek_frame())
+
+
+def _server_error_remote(tmp_path):
+    transport = httpx.MockTransport(lambda request: httpx.Response(500, text="boom"))
+    return RemoteDesktopExecutor("http://guest", TOKEN, artifact_dir=tmp_path, transport=transport)
+
+
+def test_a_guest_500_on_capture_is_an_environment_error(tmp_path):
+    from operon.agent.failure_cause import cause_of_error
+    from operon.environments.base import EnvironmentUnavailableError
+    from operon.models.common import RunFailureCause
+
+    with pytest.raises(EnvironmentUnavailableError) as info:
+        asyncio.run(_server_error_remote(tmp_path).capture())
+    assert isinstance(info.value.__cause__, httpx.HTTPStatusError)
+    assert cause_of_error(info.value) is RunFailureCause.ENVIRONMENT_ERROR
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda r: r.session_reset(),
+        lambda r: r.context_reset(),
+        lambda r: r.reset_desktop(),
+        lambda r: r.aclose_run("run-1"),
+    ],
+)
+def test_a_guest_500_on_a_reset_or_close_call_is_an_environment_error(tmp_path, call):
+    from operon.agent.failure_cause import cause_of_error
+    from operon.models.common import RunFailureCause
+
+    with pytest.raises(GuestUnavailableError) as info:
+        asyncio.run(call(_server_error_remote(tmp_path)))
+    assert cause_of_error(info.value) is RunFailureCause.ENVIRONMENT_ERROR
+
+
+def test_a_guest_500_on_execute_is_still_a_failed_action(tmp_path):
+    result = asyncio.run(_server_error_remote(tmp_path).execute(AgentAction(action_type=ActionType.WAIT, wait_ms=100)))
+    assert not result.success
+    assert result.failure_category is FailureCategory.EXECUTION_ERROR
+    assert "unreachable" in result.detail
+
+
+def test_a_guest_500_on_the_live_frame_is_none(tmp_path):
+    remote = _server_error_remote(tmp_path)
+    remote._current_run_id = "run-1"
+    assert asyncio.run(remote.live_frame_png("run-1")) is None
+
+
+def test_a_guest_4xx_stays_an_http_status_error(tmp_path):
+    transport = httpx.MockTransport(lambda request: httpx.Response(403))
+    remote = RemoteDesktopExecutor("http://guest", TOKEN, artifact_dir=tmp_path, transport=transport)
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(remote.capture())

@@ -20,6 +20,8 @@ from pydantic import Field
 from operon.agent import control as run_control
 from operon.agent.policy.trust_gate import resolve_permission_mode
 from operon.api import ws_stream as _ws_stream
+from operon.api.legacy_rationale import legacy_rationales as _legacy_rationales
+from operon.api.legacy_rationale import shown_rationale
 from operon.api.runtime import loops as _loops
 from operon.api.runtime import tasks as _tasks
 from operon.core.runtime import current_runtime
@@ -168,6 +170,7 @@ def _checked_by(result) -> str:
 
 
 def _steps(loop, run_id: str) -> list[dict[str, Any]]:
+    placeholders = _legacy_rationales()
     try:
         entries = load_run_replay(run_id, root_dir=loop.run_store.root_dir)
     except (FileNotFoundError, OSError):
@@ -199,7 +202,7 @@ def _steps(loop, run_id: str) -> list[dict[str, Any]]:
             "detail": entry.executed_action.detail,
             "verification": entry.verification_result.status.value,
             "checked_by": _checked_by(entry.verification_result),
-            "why": entry.policy_decision.rationale,
+            "why": shown_rationale(entry.policy_decision.rationale, placeholders),
             # The full typed text: a STOP carries the task's answer here.
             "text": entry.executed_action.action.text,
             "screenshot": _screenshot(entry),
@@ -488,39 +491,21 @@ def recent_runs(limit: int = 20) -> list[dict[str, Any]]:
     return runs
 
 
-def _model_names() -> frozenset[str]:
-    """Model profile names. A model adapter stores its profile name as a step's rationale
-    when the model wrote no reason (a GPT step often has none), so that name is not the
-    model's own words (KAN-328)."""
-    try:
-        from operon.agent.backends.model_adapter.registry import load_registry
-
-        return frozenset(load_registry())
-    except Exception:  # noqa: BLE001 - an unreadable model list must not break the report
-        logger.debug("model registry unreadable for the last word", exc_info=True)
-        return frozenset()
-
-
 def _final_message(steps: list[dict[str, Any]], record) -> str | None:
-    """The model's own last word: its STOP text or rationale, else the last pause reason.
-
-    A rationale that is only a model's name is not something the model said: skip it
-    and use the model's last real words, else the pause reason, else nothing."""
-    names = _model_names()
-
-    def said(why: str | None) -> str | None:
-        return why if why and why not in names else None
-
+    """The model's own last word: its STOP text or rationale, else the last pause reason."""
     for step in reversed(steps):
         if step["action_type"] == "stop":
             # The answer of an information task is the STOP text, not the rationale.
-            return step.get("text") or said(step["why"]) or step["detail"]
+            return step.get("text") or step["why"] or step["detail"]
     pause = getattr(record, "pause_reason", None) or record.hitl_message
     if steps:
         last = steps[-1]
-        if last["why"] and last["why"] in names:
-            return next((said(s["why"]) for s in reversed(steps) if said(s["why"])), None) or pause
-        return last["why"] or last["detail"]
+        if last["why"]:
+            return last["why"]
+        # The last step had no reason (KAN-346): use the model's most recent real words,
+        # else the pause reason, else what the last step did.
+        earlier = next((s["why"] for s in reversed(steps) if s["why"]), None)
+        return earlier or pause or last["detail"]
     return pause
 
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from operon.agent.structure.registry import backend_of
@@ -29,7 +31,9 @@ async def backend():
         try:
             browser = await pw.chromium.launch()
         except Exception as exc:  # noqa: BLE001
-            pytest.skip(f"Chromium unavailable: {exc}")
+            # CI's Chromium job sets this, so a missing browser there fails instead of hiding these tests.
+            unavailable = pytest.fail if os.environ.get("OPERON_E2E_REQUIRE_BROWSER") else pytest.skip
+            unavailable(f"Chromium unavailable: {exc}")
         page = await browser.new_page()
         await page.set_content(HTML)
 
@@ -236,3 +240,28 @@ async def test_an_input_button_value_is_not_hidden_by_a_label(backend):
     )
     names = [c.name for c in (await backend.read()).controls]
     assert names == ["Manage profile - Delete account", "Notes"]
+
+
+SHADOW_HTML = """<!doctype html><title>Shadow</title><body>
+<script>
+window.log = [];
+for (const [id, top] of [['free', 10], ['covered', 120]]) {
+  const host = document.createElement('div');
+  host.style.cssText = 'position:absolute;left:10px;top:' + top + 'px';
+  document.body.appendChild(host);
+  const root = host.attachShadow({mode: 'open'});
+  root.innerHTML = '<button style="width:80px;height:30px">Shadow ' + id + '</button>';
+  root.firstChild.onclick = () => log.push(id);
+}
+</script>
+<div style="position:fixed;left:0;top:110px;width:300px;height:60px;background:#ccc"></div>
+</body>"""
+
+
+async def test_a_shadow_root_button_is_listed_and_clickable_unless_an_overlay_covers_it(backend):
+    # KAN-342: the covered check must see through a shadow host, not drop every shadow control.
+    await backend.page.set_content(SHADOW_HTML)
+    snap = await backend.read()
+    assert [c.name for c in snap.controls] == ["Shadow free"]
+    assert (await backend.act(snap.controls[0], "click", None)).ok
+    assert await backend.page.evaluate("window.log") == ["free"]

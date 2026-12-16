@@ -104,15 +104,17 @@ def test_created_and_trust_flags_live_on_the_run_context() -> None:
     assert context.trust_approved is False
 
 
-def test_stream_tokens_and_the_api_key_cache_live_on_the_runtime() -> None:
+def test_stream_tokens_and_the_api_key_cache_live_on_the_runtime(monkeypatch, tmp_path: Path) -> None:
     from operon.api import auth, stream_tokens
     from operon.core.runtime import current_runtime
+
+    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path))  # never read or create the real .var/api-key
 
     stream_tokens.revoke_all()
     token = stream_tokens.mint("view", now=1_000.0)
     assert token.token in current_runtime().stream_tokens
     stream_tokens.revoke_all()
-    assert auth._local_keys is current_runtime().local_api_keys
+    assert auth.local_api_key() in current_runtime().local_api_keys.values()
 
 
 def test_the_thin_harness_has_no_unused_backend_constants() -> None:

@@ -336,7 +336,7 @@ class OpenAIComputerUseBackend(AgentBackend):
                         reason = "; ".join(str(c.get("message") or c.get("code") or "safety check") for c in checks)
                         decision = build_policy_decision({
                             "action": {"action_type": "wait_for_user", "text": f"OpenAI safety check: {reason}"[:500]},
-                            "rationale": text or "The model asked for confirmation.",
+                            "rationale": text or "",
                             "confidence": 0.5,
                             "active_subgoal": "confirm a sensitive action",
                         })
@@ -346,7 +346,7 @@ class OpenAIComputerUseBackend(AgentBackend):
             if decision is None and actions:
                 decision = build_policy_decision({
                     "action": to_payload(actions, mapper),
-                    "rationale": text or self.profile.name,
+                    "rationale": text,
                     "confidence": 0.7,
                     "active_subgoal": "; ".join(f"{a.name} {a.args}{holding_phrase(list(a.held))}" for a in actions)[:500],
                 })
@@ -363,11 +363,11 @@ class OpenAIComputerUseBackend(AgentBackend):
             })
         if decision is None:
             if _has_acted(state):
-                decision = _stop(text or "Task complete.", None)
+                decision = _stop(text or "", None)
             else:
                 payload: dict[str, Any] = {
                     "action": {"action_type": "wait", "wait_ms": 1000},
-                    "rationale": text or "No action proposed.",
+                    "rationale": text or "",
                     "confidence": 0.4,
                     "active_subgoal": "start the task",
                 }

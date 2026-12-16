@@ -40,9 +40,9 @@ def test_generated_key_survives_restart(default_auth: Path) -> None:
     first = local_api_key()
     assert api_key_file() == default_auth
     # a fresh process reads the same file instead of generating a new key
-    from operon.api import auth
+    from operon.core.runtime import current_runtime
 
-    auth._local_keys.clear()
+    current_runtime().local_api_keys.clear()
     assert local_api_key() == first
 
 

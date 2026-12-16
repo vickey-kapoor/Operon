@@ -15,6 +15,7 @@ One cell per line (or separated by ``;``), plus where to run it and its cost cap
     osworld limit=5
     osworld only=3e5a cap=1
     osworld model=claude-sonnet-5-5 limit=25
+    osworld model=gemini-3.8-flash limit=5
 
 ``grounding`` words: ``zoom|zoom=dense|zoom=always`` (KAN-82: OPERON_ZOOM), ``per_set=<1..500>``
 (samples per set, default 100), ``pr=<number>`` (that PR's head) or ``ref=<branch, tag or commit>``
@@ -22,8 +23,10 @@ One cell per line (or separated by ``;``), plus where to run it and its cost cap
 
 ``osworld`` words: ``limit=<0..25>`` (the first N tasks; 0 or leaving it out runs all 25),
 ``only=<task id prefix>`` (one task; overrides limit), ``steps=<1..200>`` (per task, default 50),
-``model=<profile>`` (``claude-sonnet-5-5`` or ``openai-computer-use`` through the model adapter, KAN-168;
-default Gemini), ``donecheck`` (KAN-208: OPERON_DONE_CHECK on, one independent check of the model's done;
+``model=<name>`` (a registry profile through the model adapter, KAN-168: ``claude-sonnet-5-5``,
+``claude-opus-5-5``, ``claude-fable-5-2``, ``openai-computer-use`` (gpt-6.1-sol), ``gpt-6.2-sol`` or
+``gpt-6.3-astra``; or a Gemini model, KAN-361: ``gemini-3.5-flash`` (the default), ``gemini-3.8-flash`` or
+``gemini-4-carbon``; no ``model=`` is Gemini's default), ``donecheck`` (KAN-208: OPERON_DONE_CHECK on, one independent check of the model's done;
 default off), ``hybrid`` (KAN-276: screen structure, file and shell tools on the task VM, http_get from the runner;
 default off, Gemini only for now, needs KAN-273), ``cap=<USD>`` (default 3). OSWorld runs the default branch on its own VM, so ``pr=`` and ``ref=`` are refused.
 
@@ -50,6 +53,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from evals.osworld import (
+    DEFAULT_GEMINI_MODEL,
+    GEMINI_MODELS,  # the Gemini allow-list (KAN-361)
     MODEL_LABELS,  # the one allow-list of OSWorld models; the module imports no Operon code
 )
 
@@ -91,6 +96,7 @@ class Cell:
     only: str = ""  # osworld only: a task id prefix, overrides limit
     steps: int = DEFAULT_STEPS  # osworld only
     model: str = ""  # osworld only: a registry profile; empty is Gemini
+    gemini_model: str = ""  # osworld only: a non-default Gemini model (KAN-361); empty is Operon's default
     done_check: bool = False  # osworld only: OPERON_DONE_CHECK (KAN-208)
     hybrid: bool = False  # osworld only: structure plus file and shell tools (KAN-276)
     pr: str = ""
@@ -101,7 +107,8 @@ class Cell:
     def label(self) -> str:
         """The cell's name the way runs are named in chat: "Gemini · OSWorld · 25 tasks"."""
         if self.kind == "osworld":
-            label = f"{MODEL_LABELS.get(self.model, 'Gemini')} · OSWorld · " + (f"task {self.only}" if self.only else f"{self.limit} tasks")
+            name = MODEL_LABELS.get(self.model) or (GEMINI_MODELS[self.gemini_model] if self.gemini_model else "Gemini")
+            label = f"{name} · OSWorld · " + (f"task {self.only}" if self.only else f"{self.limit} tasks")
             if self.steps != DEFAULT_STEPS:
                 label += f" · {self.steps} steps"
             if self.hybrid:
@@ -149,15 +156,22 @@ def parse_line(line: str, number: int) -> Cell | None:
     if len(kinds) > 1:
         raise BatchError(f"{where}: name one kind (osworld or grounding).")
     cell = Cell(kind=kinds[0])
+    if sum(1 for w in words if w.startswith("model=")) > 1:
+        raise BatchError(f"{where}: give one model= per line (a second one would set both a registry model and a Gemini model).")
     for word in words:
         if word in KINDS:
             continue
         if word.startswith("model="):
             if cell.kind != "osworld":
                 raise BatchError(f"{where}: model= is for osworld cells; grounding calls Gemini's API directly.")
-            cell.model = word.removeprefix("model=")
-            if cell.model not in MODEL_LABELS:
-                raise BatchError(f"{where}: model= must be one of {', '.join(MODEL_LABELS)}.")
+            name = word.removeprefix("model=")
+            if name in GEMINI_MODELS:
+                # The default model is the same as no model=, so the two cells are the same cell.
+                cell.gemini_model = "" if name == DEFAULT_GEMINI_MODEL else name
+            elif name in MODEL_LABELS:
+                cell.model = name
+            else:
+                raise BatchError(f"{where}: model= must be one of {', '.join([*MODEL_LABELS, *GEMINI_MODELS])}.")
             continue
         if word == "donecheck":
             if cell.kind != "osworld":
@@ -219,7 +233,7 @@ def parse_batch(text: str, max_total_usd: float = DEFAULT_MAX_TOTAL_USD) -> list
     seen: set[tuple] = set()
     for cell in cells:
         # only= overrides limit, so limit is not part of the cell's identity then.
-        key = (cell.kind, cell.zoom, cell.per_set, cell.limit if not cell.only else 0, cell.only, cell.steps, cell.model, cell.done_check, cell.hybrid, cell.pr, cell.ref)
+        key = (cell.kind, cell.zoom, cell.per_set, cell.limit if not cell.only else 0, cell.only, cell.steps, cell.model, cell.gemini_model, cell.done_check, cell.hybrid, cell.pr, cell.ref)
         if key in seen:
             raise BatchError(f"{cell.label} is in the batch twice.")
         seen.add(key)
@@ -272,7 +286,7 @@ def matrices(cells: list[Cell]) -> dict:
             )
         else:
             osworld.append(
-                {"label": cell.label, "limit": str(cell.limit), "only": cell.only, "steps": str(cell.steps), "model": cell.model, "done_check": "on" if cell.done_check else "off", "hybrid": "on" if cell.hybrid else "off", "cap": cap, "suffix": suffix}
+                {"label": cell.label, "limit": str(cell.limit), "only": cell.only, "steps": str(cell.steps), "model": cell.model, "gemini_model": cell.gemini_model, "done_check": "on" if cell.done_check else "off", "hybrid": "on" if cell.hybrid else "off", "cap": cap, "suffix": suffix}
             )
     return {
         "grounding": {"include": grounding},

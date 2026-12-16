@@ -95,6 +95,28 @@ async def settle_subprocess_pipes(delay_s: float = 0.25) -> None:
         await asyncio.sleep(delay_s)
 
 
+DEFAULT_REQUEST_TIMEOUT_S = 30.0
+START_MARGIN_S = 60.0
+
+
+def start_request_timeout_s() -> float:
+    """How long the start request may take: 30 s, plus the configured start budget of the run
+    environment (``OPERON_ENVIRONMENT``) when it boots a machine. Only the longest wait the server
+    can spend in ``provider.start()`` is added, with a margin."""
+    from operon.core.settings import get_settings
+    from operon.environments import environment_name
+
+    s = get_settings()
+    budget = {
+        "azure-vm": s.azure_start_timeout + s.azure_guest_timeout,
+        "windows365": s.w365_start_timeout,
+        "dockur-windows": s.dockur_boot_timeout,
+        "windows-sandbox": s.sandbox_start_timeout,
+        "linux-container": s.container_start_timeout,
+    }.get(environment_name(), 0)
+    return DEFAULT_REQUEST_TIMEOUT_S + (budget + START_MARGIN_S if budget else 0)
+
+
 class RemoteClient:
     """Sends the task to a running Operon API (``--request``)."""
 
@@ -105,8 +127,13 @@ class RemoteClient:
         self.base_url = base_url.rstrip("/")
         self._http = httpx.AsyncClient(base_url=self.base_url, headers=headers, timeout=30.0, transport=transport)
 
-    async def _call(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
-        response = await self._http.request(method, path, json=body)
+    async def _call(
+        self, method: str, path: str, body: dict[str, Any] | None = None, *, timeout: float | None = None
+    ) -> dict[str, Any]:
+        if timeout is None:
+            response = await self._http.request(method, path, json=body)
+        else:
+            response = await self._http.request(method, path, json=body, timeout=timeout)
         if response.status_code >= 400:
             try:
                 detail = response.json().get("detail")
@@ -116,7 +143,9 @@ class RemoteClient:
         return response.json()
 
     async def start(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return await self._call("POST", "/app/api/runs", payload)
+        # A billed desktop environment boots inside this request (the server starts it on the first
+        # desktop run), so the wait follows that environment's start budget, not the 30 s of a normal call.
+        return await self._call("POST", "/app/api/runs", payload, timeout=start_request_timeout_s())
 
     async def status(self, run_id: str) -> dict[str, Any]:
         return await self._call("GET", f"/app/api/runs/{run_id}")

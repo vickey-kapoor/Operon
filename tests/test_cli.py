@@ -507,3 +507,46 @@ async def test_auto_confirm_never_answers_a_page_dialog_pause(monkeypatch) -> No
     client = _DialogClient()
     await cli.drive(client, {"intent": "x"}, ask=lambda _: "n", out=lambda _: None, interactive=False, poll_s=0.01)
     assert client.approved == 0
+
+
+async def _start_timeout_seen(monkeypatch, **env) -> float:
+    import httpx
+
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(request.extensions["timeout"])
+        return httpx.Response(202, json={"run_id": "r1"})
+
+    client = cli.RemoteClient("http://127.0.0.1:8080", None, transport=httpx.MockTransport(handler))
+    await client.start({"intent": "x"})
+    return seen["read"]
+
+
+async def test_the_remote_start_request_waits_for_a_billed_environments_start_budget(monkeypatch) -> None:
+    """The server boots a billed machine inside the start request: the client must outwait it."""
+    monkeypatch.delenv("OPERON_ENVIRONMENT", raising=False)
+    assert await _start_timeout_seen(monkeypatch) == 30.0
+    azure = await _start_timeout_seen(
+        monkeypatch, OPERON_ENVIRONMENT="azure-vm", OPERON_AZURE_START_TIMEOUT="600", OPERON_AZURE_GUEST_TIMEOUT="180"
+    )
+    assert azure == 30.0 + 600 + 180 + cli.START_MARGIN_S
+    w365 = await _start_timeout_seen(monkeypatch, OPERON_ENVIRONMENT="windows365", OPERON_W365_START_TIMEOUT="300")
+    assert w365 == 30.0 + 300 + cli.START_MARGIN_S
+
+
+async def test_other_remote_calls_keep_the_short_timeout(monkeypatch) -> None:
+    import httpx
+
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "azure-vm")
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(request.extensions["timeout"])
+        return httpx.Response(200, json={"status": "running"})
+
+    client = cli.RemoteClient("http://127.0.0.1:8080", None, transport=httpx.MockTransport(handler))
+    await client.status("r1")
+    assert seen["read"] == 30.0

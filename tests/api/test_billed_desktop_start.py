@@ -411,3 +411,70 @@ async def test_no_front_door_control_starts_the_provider_for_an_unknown_run(monk
     with pytest.raises(FrontDoorError):
         await call()
     assert provider.calls == []
+
+
+# ── a provider that may still bill is never dropped (Codex round 5) ──
+
+
+def _azure_env(monkeypatch, tmp_path) -> None:
+    known = tmp_path / "known_hosts"
+    known.write_text("operon-desktop ssh-ed25519 AAAA\n")
+    for name, value in {
+        "OPERON_ENVIRONMENT": "azure-vm",
+        "OPERON_AZURE_VM_NAME": "operon-desktop",
+        "OPERON_AZURE_RESOURCE_GROUP": "operon-bench",
+        "OPERON_AZURE_SSH_USER": "operon",
+        "OPERON_AZURE_SSH_KNOWN_HOSTS": str(known),
+        "OPERON_AZURE_LOCAL_PORT": "0",
+    }.items():
+        monkeypatch.setenv(name, value)
+
+
+def _azure(fake):
+    from operon.environments.azure_vm import AzureVmProvider
+
+    return AzureVmProvider(
+        runner=fake, popen=fake.popen, wait_guest=fake.wait_guest, sleep=fake.sleeps.append,
+        which=lambda name: name, port_picker=lambda: 49321,
+    )
+
+
+async def test_a_failed_start_with_a_failed_cleanup_is_never_replaced_while_it_may_bill(
+    monkeypatch, tmp_path, capsys
+):
+    from tests.environments.test_azure_vm import Fake
+
+    _azure_env(monkeypatch, tmp_path)
+    first = Fake(ssh_rc=1, deallocate_rc=1)  # guest init fails, then the deallocate is denied
+    second = Fake(initial_state="VM running")  # a replacement would see the VM up and never deallocate it
+    built = []
+
+    def get_provider():
+        built.append(1)
+        return _azure(first if len(built) == 1 else second)
+
+    monkeypatch.setattr(loops, "get_provider", get_provider)
+    with pytest.raises(Exception, match="DEALLOCATE FAILED"):
+        await loops.ensure_desktop_provider()
+
+    def deallocs(fake):
+        return [c for c in fake.calls if c[1:3] == ["vm", "deallocate"]]
+
+    assert len(deallocs(first)) == 1
+
+    # The next request: the old one is retried, fails again, and nothing replaces it.
+    with pytest.raises(RuntimeError, match="may still be billing"):
+        await loops.ensure_desktop_provider()
+    assert len(built) == 1 and len(deallocs(first)) == 2 and second.calls == []
+    assert "could NOT be stopped" in capsys.readouterr().err
+
+    # Shutdown tries once more and, still failing, says so loudly.
+    await loops.close_built_runtime()
+    assert len(deallocs(first)) == 3
+    assert "may still be billing" in capsys.readouterr().err
+
+    # Once the deallocate works, the next request stops the old VM and only then builds a new provider.
+    first.deallocate_rc = 0
+    await loops.ensure_desktop_provider()
+    assert len(deallocs(first)) == 4 and len(built) == 2
+    assert current_runtime().desktop_starting is not None  # the new provider is the one now tracked

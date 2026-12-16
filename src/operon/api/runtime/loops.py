@@ -117,6 +117,7 @@ def desktop_provider() -> EnvironmentProvider:
     if runtime.desktop_provider is None:
         with _PROVIDER_START_LOCK:
             if runtime.desktop_provider is None:
+                _stop_failed_start(runtime)
                 provider = get_provider()
                 check = provider.check()
                 if not check.ok:
@@ -127,6 +128,28 @@ def desktop_provider() -> EnvironmentProvider:
                 provider.start()
                 runtime.desktop_provider = provider
     return runtime.desktop_provider
+
+
+def _stop_failed_start(runtime: Any) -> None:
+    """Before a replacement is built, stop the provider whose start failed (it may still be billing).
+
+    Never drop it: a replacement can see the machine already running and so skip the stop that the
+    first one still owes. If the stop fails again the new start is refused, loudly, and the provider
+    stays on the runtime so shutdown tries once more."""
+    old = runtime.desktop_starting
+    if old is None:
+        return
+    try:
+        old.stop()
+    except Exception as exc:
+        message = (
+            f"environment {old.name!r} failed to start and could NOT be stopped, so it may still be billing: "
+            f"{exc}. Not starting another one until it is stopped; stop it by hand or retry."
+        )
+        logger.error(message)
+        print(message, file=sys.stderr, flush=True)
+        raise RuntimeError(message) from exc
+    runtime.desktop_starting = None
 
 
 async def ensure_desktop_provider() -> None:

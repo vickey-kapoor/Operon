@@ -14,7 +14,12 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from operon.core import vault
-from operon.core.secret_text import clean_text, secret_needles
+from operon.core.secret_text import (
+    clean_json_text,
+    clean_jsonl_text,
+    clean_text,
+    secret_needles,
+)
 
 MANIFEST_NAME = "export_manifest.json"
 
@@ -44,19 +49,24 @@ def secret_step_indexes(run_dir: Path) -> set[int]:
 
 
 def screenshot_is_secret(step_index: int, is_before: bool, secret_steps: set[int]) -> bool:
-    """True when a screenshot of ``step_index`` may show a typed secret: any shot of a secret
-    step, and the before shot of the step right after it (the screen the typing left behind)."""
+    """True when an image of ``step_index`` may show a typed secret: any image of a secret step,
+    and, in the step right after it, any image not proven to be an after-screen (the screen the
+    typing left behind). ``is_before`` means "not an after-screen": ``before.png`` and every
+    derivative of it, such as ``zoom_crop.png``, so a new derivative fails closed."""
     return step_index in secret_steps or (is_before and step_index - 1 in secret_steps)
 
 
 def _step_of(relative: Path) -> tuple[int, bool] | None:
-    """(step index, is the before screenshot) for a file directly inside ``step_N``."""
+    """(step index, is it NOT a proven after-screen) for a file directly inside ``step_N``.
+
+    Only ``after.png`` is proven to be taken after the step's action. ``before.png`` and anything
+    cut from it (``zoom_crop.png``) show the previous step's screen."""
     if len(relative.parts) < 2:
         return None
     match = _STEP_DIR.fullmatch(relative.parts[0])
     if match is None:
         return None
-    return int(match.group(1)), relative.stem == "before"
+    return int(match.group(1)), relative.stem != "after"
 
 
 def clean_entries(run_dir: Path, entries: list[tuple[str, Path, Path | None]]) -> tuple[list[tuple[str, bytes]], list[dict[str, str]]]:
@@ -80,7 +90,13 @@ def clean_entries(run_dir: Path, entries: list[tuple[str, Path, Path | None]]) -
         except UnicodeDecodeError:
             text = None
         if text is not None and suffix not in _IMAGE_SUFFIXES:
-            kept.append((arcname, clean_text(text, needles).encode("utf-8")))
+            if suffix == ".json":
+                cleaned = clean_json_text(text, needles)
+            elif suffix == ".jsonl":
+                cleaned = clean_jsonl_text(text, needles)
+            else:
+                cleaned = clean_text(text, needles)
+            kept.append((arcname, cleaned.encode("utf-8")))
         elif suffix in _IMAGE_SUFFIXES:
             hit = step is not None and screenshot_is_secret(step[0], step[1], secret_steps)
             if hit:

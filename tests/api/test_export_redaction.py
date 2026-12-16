@@ -118,3 +118,31 @@ def test_export_with_no_vault_still_cleans_patterns(run: Path, tmp_path: Path, m
     archive = _zip(TestClient(app).get(f"/observer/api/export/{RUN_ID}").content)
     data = archive.read(f"runs/{RUN_ID}/run.log")
     assert BEARER.encode() not in data and USERINFO_PASSWORD.encode() not in data
+
+
+def test_zoom_crop_follows_before_png_and_is_kept_otherwise(run: Path) -> None:
+    run_dir = run
+    for step in (1, 2, 3):
+        (run_dir / f"step_{step}" / "zoom_crop.png").write_bytes(b"png-crop")
+    names = _zip(TestClient(app).get(f"/observer/api/export/{RUN_ID}").content).namelist()
+    assert f"runs/{RUN_ID}/step_1/zoom_crop.png" in names  # the step before the secret one
+    assert f"runs/{RUN_ID}/step_2/zoom_crop.png" not in names  # the secret step itself
+    assert f"runs/{RUN_ID}/step_3/zoom_crop.png" not in names  # the step after it: a crop of the before shot
+    assert f"runs/{RUN_ID}/step_3/after.png" in names
+
+
+def test_an_unknown_image_after_a_secret_step_is_dropped(run: Path) -> None:
+    (run / "step_3" / "annotated.png").write_bytes(b"png-other")
+    (run / "step_1" / "annotated.png").write_bytes(b"png-other")
+    names = _zip(TestClient(app).get(f"/observer/api/export/{RUN_ID}").content).namelist()
+    assert f"runs/{RUN_ID}/step_3/annotated.png" not in names
+    assert f"runs/{RUN_ID}/step_1/annotated.png" in names
+
+
+def test_json_files_stay_valid_after_a_numeric_secret_is_masked(run: Path) -> None:
+    vault.set_secret("pin", "4242")
+    (run / "step_1" / "numbers.json").write_text(json.dumps({"x": 4242, "t": "pin 4242"}), encoding="utf-8")
+    archive = _zip(TestClient(app).get(f"/observer/api/export/{RUN_ID}").content)
+    assert json.loads(archive.read(f"runs/{RUN_ID}/step_1/numbers.json")) == {"x": "[secret]", "t": "pin [secret]"}
+    for line in archive.read(f"runs/{RUN_ID}/run.jsonl").decode().splitlines():
+        json.loads(line)

@@ -53,3 +53,68 @@ def clean_text(text: str, needles: Iterable[str]) -> str:
     text = _BEARER.sub(lambda m: m.group(1) + vault.REDACTED, text)
     text = _USERINFO.sub(lambda m: m.group(1) + vault.REDACTED + "@", text)
     return _KEY_SHAPES.sub(vault.REDACTED, text)
+
+
+_AUTH_KEY = re.compile(r"(?i)^authorization$")
+
+
+def _clean_json_value(value: object, needles: list[str], wanted: set[str]) -> object:
+    """Walk parsed JSON and mask text inside string values and keys only.
+
+    A number that equals a secret becomes the string ``[secret]`` (the type changes, the JSON
+    stays valid and the value is hidden). The value of an ``authorization`` key is masked whole.
+    """
+    if isinstance(value, str):
+        return clean_text(value, needles)
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, (int, float)):
+        return vault.REDACTED if str(value) in wanted or json.dumps(value) in wanted else value
+    if isinstance(value, list):
+        return [_clean_json_value(item, needles, wanted) for item in value]
+    if isinstance(value, dict):
+        out: dict[str, object] = {}
+        for key, item in value.items():
+            clean_key = clean_text(key, needles)
+            if _AUTH_KEY.match(key) and isinstance(item, (str, int, float)) and not isinstance(item, bool):
+                out[clean_key] = vault.REDACTED
+            else:
+                out[clean_key] = _clean_json_value(item, needles, wanted)
+        return out
+    return value
+
+
+def _clean_json_document(text: str, needles: list[str], indent: int | None) -> str | None:
+    """The cleaned, re-serialized document, or None when ``text`` is not one JSON document."""
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return None
+    wanted = {n for n in needles if n}
+    return json.dumps(_clean_json_value(parsed, needles, wanted), indent=indent)
+
+
+def clean_json_text(text: str, needles: Iterable[str]) -> str:
+    """Clean one JSON document knowing its serialization (KAN-103).
+
+    Masking happens after parsing, so a numeric secret never breaks the document and a secret with
+    quotes, backslashes or non-ASCII characters is found whatever way it was escaped. A text that
+    does not parse gets the plain-text redaction.
+    """
+    needle_list = list(needles)
+    indent = 2 if "\n" in text.strip() else None
+    cleaned = _clean_json_document(text, needle_list, indent)
+    return clean_text(text, needle_list) if cleaned is None else cleaned
+
+
+def clean_jsonl_text(text: str, needles: Iterable[str]) -> str:
+    """Clean a JSON Lines text one line at a time; a line that does not parse gets the plain-text redaction."""
+    needle_list = list(needles)
+    lines: list[str] = []
+    for line in text.split("\n"):
+        if not line.strip():
+            lines.append(line)
+            continue
+        cleaned = _clean_json_document(line, needle_list, None)
+        lines.append(clean_text(line, needle_list) if cleaned is None else cleaned)
+    return "\n".join(lines)

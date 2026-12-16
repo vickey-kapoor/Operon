@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -65,7 +66,7 @@ async def test_webhook_url_is_never_logged(secrets, caplog, ok) -> None:
     with patch("operon.agent.hitl.httpx.AsyncClient", return_value=_client({}, ok)):
         await post_hitl_webhook(run_id="r", intent="i", page_hint="p", message="m", url=None)
     assert "webhooktokenvalue" not in caplog.text
-    assert "hooks.example.com" in caplog.text
+    assert re.search(r"(?<![\w.-])hooks\.example\.com(?![\w.-])", caplog.text)
 
 
 @pytest.mark.asyncio

@@ -2169,3 +2169,89 @@ def test_ascii_secret_with_less_than_uses_xtest_and_masks_failed_reply(tmp_path,
     assert ("map", 8, (0x3C, 0x3C)) in fake.calls
     assert ("xtest", 3, 8) in fake.calls
     assert fake.calls[-1] == ("map", 8, (0, 0))
+
+
+# --- KAN-370: the step's screenshot is tried again on a 5xx or a dropped connection ----------------------------
+
+
+def _flaky_screenshot(tmp_path, answers, monkeypatch):
+    """An executor whose /screenshot gives each answer in turn: an int is that status, an exception class is raised,
+    "ok" is a PNG. Pauses are recorded instead of slept; the timeout each request got is recorded too."""
+    import operon.environments.osworld as osworld_module
+
+    calls, pauses = [], []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/screenshot"
+        calls.append(request.extensions.get("timeout"))
+        answer = answers[min(len(calls) - 1, len(answers) - 1)]
+        if answer == "ok":
+            return httpx.Response(200, content=_png())
+        if isinstance(answer, int):
+            return httpx.Response(answer)
+        raise answer("simulated", request=request)
+
+    async def fake_sleep(seconds):
+        pauses.append(seconds)
+
+    monkeypatch.setattr(osworld_module.asyncio, "sleep", fake_sleep)
+    return _executor(handler, tmp_path), calls, pauses
+
+
+def test_a_500_screenshot_is_tried_again_and_the_step_goes_on(tmp_path, monkeypatch):
+    """Dec 15 run, vs_code 9439a27b: one 500 from /screenshot ended the task. Now the next try is used."""
+    executor, calls, pauses = _flaky_screenshot(tmp_path, [500, "ok"], monkeypatch)
+    frame = asyncio.run(executor.capture())
+    assert (frame.width, frame.height) == (400, 300) and len(calls) == 2 and pauses == [1.0]
+    assert executor._seen_png is not None  # the retried screenshot is the one the model decides on
+
+
+def test_a_dropped_connection_is_tried_again(tmp_path, monkeypatch):
+    executor, calls, pauses = _flaky_screenshot(tmp_path, [httpx.ConnectError, httpx.RemoteProtocolError, "ok"], monkeypatch)
+    asyncio.run(executor.capture())
+    assert len(calls) == 3 and pauses == [1.0, 2.0]
+
+
+def test_a_screenshot_that_keeps_failing_still_ends_the_step_after_three_tries(tmp_path, monkeypatch):
+    executor, calls, pauses = _flaky_screenshot(tmp_path, [503], monkeypatch)
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(executor.capture())
+    assert len(calls) == 3 and pauses == [1.0, 2.0]
+
+
+@pytest.mark.parametrize("answer", [404, httpx.ReadTimeout])
+def test_a_4xx_or_a_timeout_is_not_tried_again(tmp_path, monkeypatch, answer):
+    """A 4xx is a real refusal; a timeout already waited the client's full limit."""
+    executor, calls, pauses = _flaky_screenshot(tmp_path, [answer, "ok"], monkeypatch)
+    with pytest.raises((httpx.HTTPStatusError, httpx.ReadTimeout)):
+        asyncio.run(executor.capture())
+    assert len(calls) == 1 and pauses == []
+
+
+def test_each_retry_is_bounded_by_the_time_left(tmp_path, monkeypatch):
+    """The first try keeps the client's limit; a retry gets at most what is left of the budget, never 120 s."""
+    import operon.environments.osworld as osworld_module
+
+    executor, calls, _ = _flaky_screenshot(tmp_path, [500, "ok"], monkeypatch)
+    asyncio.run(executor.capture())
+    assert calls[0]["read"] == 120.0
+    assert calls[1]["read"] <= osworld_module._CAPTURE_RETRY_BUDGET_S - osworld_module._CAPTURE_BACKOFF_S[0]
+
+
+def test_no_retry_once_the_budget_is_spent(tmp_path, monkeypatch):
+    """A retry that would not fit in the time left (pause plus at least a second for the request) is not made."""
+    import operon.environments.osworld as osworld_module
+
+    monkeypatch.setattr(osworld_module, "_CAPTURE_RETRY_BUDGET_S", 1.5)  # 1 s pause leaves under a second
+    executor, calls, pauses = _flaky_screenshot(tmp_path, [500, "ok"], monkeypatch)
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(executor.capture())
+    assert len(calls) == 1 and pauses == []
+
+
+def test_the_fresh_look_peek_is_not_retried(tmp_path, monkeypatch):
+    """The peek keeps its own short bound (KAN-266): it is not wrapped in the step screenshot's retries."""
+    executor, calls, pauses = _flaky_screenshot(tmp_path, [500, "ok"], monkeypatch)
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(executor.peek_frame())
+    assert len(calls) == 1 and pauses == []

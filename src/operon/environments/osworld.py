@@ -75,6 +75,13 @@ _AFTER_SHOT_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
 _LAUNCH_WAIT_S = 10.0
 _LAUNCH_POLL_S = 0.5
 _LAUNCH_BEFORE_S = 5.0  # the grab before a launch gets at most this long; none means no wait
+# KAN-370: one 500 from the VM's screenshot server ended a whole task (Dec 15 run, vs_code 9439a27b). A step's
+# screenshot has no side effects, so a 5xx or a dropped connection is tried again: at most this many tries, these
+# pauses between them, and every retry (pause and request) inside this budget. A timeout is not retried: it already
+# waited the client's full limit.
+_CAPTURE_ATTEMPTS = 3
+_CAPTURE_BACKOFF_S = (1.0, 2.0)
+_CAPTURE_RETRY_BUDGET_S = 30.0
 _SERVO_RADIUS = 50
 _SERVO_THRESHOLD = 20.0  # DesktopExecutor._SERVO_THRESHOLD_DEFAULT: the uncalibrated visual-servo variance gate
 # A blank square counts as the same blank when no colour channel's mean moved more than this (0-255).
@@ -451,9 +458,31 @@ class OSWorldExecutor:
         return reply
 
     async def capture(self) -> CaptureFrame:
-        frame, png = await self._grab()
+        frame, png = await self._grab_with_retry()
         self._seen_png = png  # the step's screenshot, the one the model decides on
         return frame
+
+    async def _grab_with_retry(self) -> tuple[CaptureFrame, bytes]:
+        """The step's screenshot, tried again on a 5xx or a dropped connection (KAN-370). Only GET /screenshot
+        is retried: it changes nothing on the VM, while a retried click or type could run twice. The first try
+        keeps the client's limit, as before; each retry and its pause fit in the time left of the budget."""
+        deadline = time.monotonic() + _CAPTURE_RETRY_BUDGET_S
+        timeout: Any = httpx.USE_CLIENT_DEFAULT
+        for attempt in range(_CAPTURE_ATTEMPTS):
+            try:
+                return await self._grab(timeout=timeout)
+            except (httpx.HTTPStatusError, httpx.TransportError) as exc:
+                if attempt == _CAPTURE_ATTEMPTS - 1 or not _retryable_grab_error(exc):
+                    raise
+                pause = _CAPTURE_BACKOFF_S[min(attempt, len(_CAPTURE_BACKOFF_S) - 1)]
+                left = deadline - time.monotonic() - pause
+                if left < 1.0:
+                    raise
+                logger.warning("OSWorld screenshot failed (%s); trying again in %.0f s (try %d of %d)",
+                               _grab_error_text(exc), pause, attempt + 2, _CAPTURE_ATTEMPTS)
+                await asyncio.sleep(pause)
+                timeout = httpx.Timeout(left, connect=min(10.0, left))
+        raise AssertionError("unreachable: the last try returns or raises")
 
     async def peek_frame(self) -> CaptureFrame | None:
         """The fresh look's extra screenshot (KAN-267): one GET /screenshot, which OSWorld
@@ -743,6 +772,20 @@ class OSWorldExecutor:
         if self._client is not None:
             await self._client.aclose()
             self._client = None
+
+
+def _retryable_grab_error(exc: Exception) -> bool:
+    """A screenshot error worth one more try (KAN-370): a 5xx from the VM's server, or a connection that failed
+    or dropped. A 4xx is a real refusal, and a timeout already waited the full limit, so neither is retried."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code >= 500
+    return isinstance(exc, httpx.TransportError) and not isinstance(exc, httpx.TimeoutException)
+
+
+def _grab_error_text(exc: Exception) -> str:
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTP {exc.response.status_code}"
+    return type(exc).__name__
 
 
 def _typed_phrase(typed: int, total: int, secret: bool = False) -> str:

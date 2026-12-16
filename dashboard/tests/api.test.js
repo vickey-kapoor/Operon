@@ -2,12 +2,12 @@
 // so nothing ever connects. Run with `npm test` (node:test, no extra dependency).
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 
-const API_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "api");
+const API_DIR = fileURLToPath(new URL("../api/", import.meta.url));
 const READ_ONLY_URL = "postgres://dashboard_ro:pw@example.invalid/db";
 const OWNER_URL = "postgres://owner:pw@example.invalid/db";
 

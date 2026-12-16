@@ -466,8 +466,39 @@ def test_a_guest_500_on_the_live_frame_is_none(tmp_path):
     assert asyncio.run(remote.live_frame_png("run-1")) is None
 
 
-def test_a_guest_4xx_stays_an_http_status_error(tmp_path):
-    transport = httpx.MockTransport(lambda request: httpx.Response(403))
+def _status_remote(tmp_path, status):
+    transport = httpx.MockTransport(lambda request: httpx.Response(status))
+    return RemoteDesktopExecutor("http://guest", TOKEN, artifact_dir=tmp_path, transport=transport)
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_guest_401_or_403_on_capture_is_an_environment_error(tmp_path, status):
+    from operon.agent.failure_cause import cause_of_error
+    from operon.models.common import RunFailureCause
+
+    with pytest.raises(GuestUnavailableError) as info:
+        asyncio.run(_status_remote(tmp_path, status).capture())
+    assert isinstance(info.value.__cause__, httpx.HTTPStatusError)
+    assert cause_of_error(info.value) is RunFailureCause.ENVIRONMENT_ERROR
+
+
+@pytest.mark.parametrize(
+    "call",
+    [lambda r: r.session_reset(), lambda r: r.context_reset(), lambda r: r.reset_desktop(), lambda r: r.aclose_run("run-1")],
+)
+def test_a_guest_401_on_a_reset_or_close_call_is_an_environment_error(tmp_path, call):
+    with pytest.raises(GuestUnavailableError):
+        asyncio.run(call(_status_remote(tmp_path, 401)))
+
+
+def test_a_guest_400_on_user_input_is_still_a_value_error(tmp_path):
+    transport = httpx.MockTransport(lambda request: httpx.Response(400, json={"detail": "bad"}))
     remote = RemoteDesktopExecutor("http://guest", TOKEN, artifact_dir=tmp_path, transport=transport)
-    with pytest.raises(httpx.HTTPStatusError):
-        asyncio.run(remote.capture())
+    with pytest.raises(ValueError, match="bad"):
+        asyncio.run(remote.user_input("run-1", input_type="click"))
+
+
+def test_a_guest_4xx_on_execute_is_a_failed_action_not_an_environment_error(tmp_path):
+    result = asyncio.run(_status_remote(tmp_path, 403).execute(AgentAction(action_type=ActionType.WAIT, wait_ms=100)))
+    assert not result.success
+    assert result.failure_category is FailureCategory.EXECUTION_ERROR

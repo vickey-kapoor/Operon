@@ -39,14 +39,18 @@ class GuestUnavailableError(EnvironmentUnavailableError):
     """The guest agent did not answer."""
 
 
-def _raise_for_guest_status(response: httpx.Response, base_url: str, path: str) -> None:
-    """``raise_for_status`` with a guest server error (5xx) as GuestUnavailableError (KAN-369), so a
-    run it ends is labelled environment_error, not api_error. A 4xx (a refused or bad request, such
-    as the 400 ``user_input`` turns into a ValueError) stays an httpx.HTTPStatusError."""
+def _raise_for_guest_status(response: httpx.Response, base_url: str, path: str, *, action_path: bool = False) -> None:
+    """``raise_for_status`` with a guest's own failure as GuestUnavailableError (KAN-369), so a run
+    it ends is labelled environment_error, not api_error. Off the execute path (capture, reset,
+    close, live frame, user input) every status but 400 is the guest's: a 5xx, or a 401/403 from a
+    wrong or expired token. 400 stays an httpx.HTTPStatusError (``user_input`` turns it into a
+    ValueError). On the execute path (``action_path``, which carries the model's action) a 4xx can be
+    the action's own fault, so only a 5xx is wrapped."""
     try:
         response.raise_for_status()
     except httpx.HTTPStatusError as exc:
-        if exc.response.status_code >= 500:
+        code = exc.response.status_code
+        if code >= 500 or (not action_path and code != 400):
             raise GuestUnavailableError(f"guest agent at {base_url} failed on {path}: {exc}") from exc
         raise
 
@@ -100,7 +104,7 @@ class RemoteDesktopExecutor:
             response = await self._http().post(path, json=payload or {})
         except httpx.HTTPError as exc:
             raise GuestUnavailableError(f"guest agent at {self.base_url} did not answer {path}: {exc}") from exc
-        _raise_for_guest_status(response, self.base_url, path)
+        _raise_for_guest_status(response, self.base_url, path, action_path=path == "/execute")
         return response
 
     async def _call(self, method: str, **kwargs: Any) -> Any:

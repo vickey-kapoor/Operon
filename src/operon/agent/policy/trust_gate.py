@@ -61,7 +61,13 @@ from dataclasses import dataclass
 from enum import Enum
 
 from operon.core.settings import get_settings
-from operon.core.urls import canonical_site, parse_web_url, site_of, unicode_site
+from operon.core.urls import (
+    canonical_site,
+    parse_web_url,
+    site_matches,
+    site_of,
+    unicode_site,
+)
 from operon.core.vault import action_uses_secret
 
 
@@ -112,7 +118,7 @@ _SHARED_SUFFIXES = frozenset({
 
 def _is_shared_suffix(name: str) -> bool:
     """True for a listed shared suffix or anything shorter (``amazonaws.com`` of ``s3.amazonaws.com``)."""
-    return any(name == entry or entry.endswith("." + name) for entry in _SHARED_SUFFIXES)
+    return any(site_matches(entry, name) for entry in _SHARED_SUFFIXES)
 
 
 def _mentioned(needle: str, text: str) -> bool:
@@ -144,10 +150,10 @@ def host_is_on_task(host: str, intent: str, current_url: str | None = None, allo
         return False
     for domain in allow_domains:
         allowed = canonical_site(domain)
-        if allowed is not None and (host == allowed or host.endswith("." + allowed)):
+        if allowed is not None and site_matches(host, allowed):
             return True
     lowered = intent.lower()
-    page = (site_of(current_url) or "") if current_url else ""
+    page = site_of(current_url) or ""
     try:
         ipaddress.ip_address(host)
     except ValueError:
@@ -163,9 +169,9 @@ def host_is_on_task(host: str, intent: str, current_url: str | None = None, allo
         return False
     if host == page:
         return True
-    if host.endswith("." + page):
+    if site_matches(host, page):
         return not _is_shared_suffix(page)
-    if page.endswith("." + host):
+    if site_matches(page, host):
         return "." in host and not _is_shared_suffix(host)
     return False
 
@@ -300,7 +306,7 @@ class TrustGate:
             return "(unparseable url)"
         for entry in self.allow_domains:
             domain = canonical_site(entry)
-            if domain is not None and (host == domain or host.endswith("." + domain)):
+            if domain is not None and site_matches(host, domain):
                 return None
         return host
 
@@ -375,7 +381,7 @@ class TrustGate:
         if get_settings().secrets and action_uses_secret(action) and not self._page_allows_secrets(current_url):
             # KAN-103: typing a stored secret always needs a person, in every permission mode,
             # unless the page is on a domain the operator put on OPERON_TRUST_ALLOW_DOMAINS.
-            host = site_of(current_url) if current_url else None
+            host = site_of(current_url)
             reason = "typing a secret needs approval" + (f" (page: {host})" if host else "")
             return TrustResult(TrustVerdict.CONFIRM, reason, "secret", "account", always=True)
         for keyword in self.confirm:
@@ -390,7 +396,7 @@ class TrustGate:
             # it (``auto`` mode skips this, deny rules above still block).
             return TrustResult(TrustVerdict.CONFIRM, "shell commands need approval", "run_shell")
         if is_tool and intent is not None and getattr(action, "tool", None) == "http_get":
-            host = site_of(str(getattr(action, "url", None) or "")) or ""
+            host = site_of(getattr(action, "url", None)) or ""
             if not host_is_on_task(host, intent, current_url, self.allow_domains):
                 return TrustResult(TrustVerdict.CONFIRM, "http_get to a host the task does not name", host or "(unparseable url)")
         if not names_no_target(action):

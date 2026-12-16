@@ -8,6 +8,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from operon.api import stream_tokens
 from operon.api.server import app
+from operon.core.runtime import current_runtime
 
 
 @pytest.fixture(autouse=True)
@@ -55,7 +56,7 @@ def test_ttl_has_a_one_day_ceiling_and_a_default(monkeypatch: pytest.MonkeyPatch
 def test_the_table_does_not_grow_without_bound() -> None:
     for _ in range(stream_tokens._MAX_TOKENS + 50):
         stream_tokens.mint("view")
-    assert len(stream_tokens._tokens) <= stream_tokens._MAX_TOKENS + 1
+    assert len(current_runtime().stream_tokens) <= stream_tokens._MAX_TOKENS + 1
 
 
 def test_a_full_table_drops_the_oldest_tokens_and_keeps_the_newest() -> None:
@@ -102,7 +103,7 @@ def test_stream_token_route_refuses_an_unknown_scope(monkeypatch: pytest.MonkeyP
     response = TestClient(app).post("/app/api/stream-token", json={"scope": "admin"}, headers={"X-API-Key": "s3cret"})
 
     assert response.status_code == 422
-    assert stream_tokens._tokens == {}
+    assert current_runtime().stream_tokens == {}
 
 
 def test_a_token_opens_the_stream_without_the_api_key(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -22,7 +22,6 @@ import logging
 import os
 import secrets
 from pathlib import Path
-from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import Header, HTTPException, Request, WebSocket, status
@@ -58,7 +57,7 @@ def _read_key_file(path: Path) -> str | None:
     return key or None
 
 
-def _key_cache() -> dict[Any, str]:
+def _key_cache() -> dict[Path, str]:
     """Generated keys by file path, on the runtime so a reset drops them (KAN-194).
 
     A request never re-reads the file, and a key file deleted while the server runs
@@ -67,13 +66,6 @@ def _key_cache() -> dict[Any, str]:
     from operon.core.runtime import current_runtime
 
     return current_runtime().local_api_keys
-
-
-def __getattr__(name: str) -> dict[Any, str]:
-    # Tests and older callers still say ``auth._local_keys``.
-    if name == "_local_keys":
-        return _key_cache()
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def local_api_key() -> str:

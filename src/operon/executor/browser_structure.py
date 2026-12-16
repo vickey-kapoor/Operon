@@ -69,7 +69,26 @@ _ENUMERATE_JS = """
     const cs = getComputedStyle(el);
     if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return false;
     const r = el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0;
+    if (!(r.width > 0 && r.height > 0)) return false;
+    // Covered (KAN-342): another element sits over the control's centre, so a click would land on that.
+    // Off screen is not covered (it scrolls into view), and a label that stands for the control counts as it.
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    if (cx < 0 || cy < 0 || cx >= innerWidth || cy >= innerHeight) return true;
+    // Find the topmost element in the composed tree: document.elementFromPoint stops at a shadow host.
+    let hit = document.elementFromPoint(cx, cy);
+    while (hit && hit.shadowRoot) {
+      const inner = hit.shadowRoot.elementFromPoint(cx, cy);
+      if (!inner || inner === hit) break;
+      hit = inner;
+    }
+    if (!hit) return true;
+    const within = (inner, outer) => {  // outer is inner or one of its composed ancestors
+      for (let n = inner; n; n = n.parentNode || n.host) if (n === outer) return true;
+      return false;
+    };
+    if (within(hit, el) || within(el, hit)) return true;
+    const label = hit.closest ? hit.closest('label') : null;
+    return !!(label && label.control === el);
   };
   const nameOf = (el) => {
     const tag0 = el.tagName.toLowerCase();
@@ -177,6 +196,8 @@ _OPTION_INDEX_JS = (
 
 class BrowserStructureBackend:
     """Reads and acts on the current page's controls for ``NativeBrowserExecutor``."""
+
+    last_artifact_path: str | None = None  # this backend takes no screenshot of its own
 
     def __init__(self, executor: NativeBrowserExecutor) -> None:
         self._executor = executor

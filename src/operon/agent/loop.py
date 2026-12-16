@@ -365,14 +365,6 @@ class _TrustApproved:
 class AgentLoop:
     """Coordinates the MVP control loop and terminal benchmark boundaries."""
 
-    # Loop-progress thresholds: kept here as compatibility aliases for any
-    # external readers; ProgressTracker is the source of truth.
-    MAX_REPEAT_SAME_ACTION_WITHOUT_PROGRESS = ProgressTracker.MAX_REPEAT_SAME_ACTION_WITHOUT_PROGRESS
-    MAX_REPEAT_SAME_TARGET_WITHOUT_PROGRESS = ProgressTracker.MAX_REPEAT_SAME_TARGET_WITHOUT_PROGRESS
-    MAX_NO_PROGRESS_STEPS = ProgressTracker.MAX_NO_PROGRESS_STEPS
-    MAX_REPEAT_SAME_FAILURE = ProgressTracker.MAX_REPEAT_SAME_FAILURE
-    RECENT_WINDOW_SIZE = 6  # used only by tests; ProgressTracker has its own constant
-
     SUCCESS_STOP_REASONS = {
         StopReason.STOP_BEFORE_SEND,
         StopReason.FORM_SUBMITTED_SUCCESS,
@@ -2481,7 +2473,7 @@ class AgentLoop:
         result = self._trust_gate.evaluate(leaf, current_url=current_url)
         if not (result.verdict is TrustVerdict.CONFIRM and result.always):
             return False
-        host = site_of(current_url) if current_url else None
+        host = site_of(current_url)
         return host != self._secret_site_approved.get(run_id)
 
     def _secret_site_suffix(
@@ -2494,7 +2486,7 @@ class AgentLoop:
         executor re-checks it right before typing. Desktop: unchanged."""
         if not action_uses_secret(leaf) or not hasattr(self.executor, "current_url_for_run"):
             return ""
-        host = site_of(current_url) if current_url else None
+        host = site_of(current_url)
         text = f" on {host}" if host else " on an unknown site"
         leaves = _leaf_actions(whole) if whole is not None else [leaf]
         if leaves and leaves[0] is not leaf:
@@ -2603,7 +2595,7 @@ class AgentLoop:
                 )
                 if action_uses_secret(action):
                     # What the person approves: the secret may only be typed on this host.
-                    self._secret_site_approved[run_id] = site_of(current_url) if current_url else None
+                    self._secret_site_approved[run_id] = site_of(current_url)
                 if trust.verdict is TrustVerdict.DENY:
                     secret_leaf = next((item for item in leaves if action_uses_secret(item)), None)
                     secret_note = (
@@ -2642,7 +2634,7 @@ class AgentLoop:
             # waited): ask again, naming the site it is on now (KAN-103).
             self._approved_gate_actions.pop(run_id, None)
             self._trust_approved[run_id] = False
-            self._secret_site_approved[run_id] = site_of(current_url) if current_url else None
+            self._secret_site_approved[run_id] = site_of(current_url)
             self._pending_gate_approvals[run_id] = (fingerprint, "trust", "account", TrustVerdict.CONFIRM.value)
             return (
                 f"Account: approve {_describe_for_approval(leaves[0])}"
@@ -2880,7 +2872,7 @@ class AgentLoop:
                 # A secret goes only to the site the person approved (KAN-103); an earlier
                 # step of the batch may have moved the page. The step then fails before
                 # anything is typed and the secret type is gated again on its own.
-                host = site_of(current_url) if current_url else None
+                host = site_of(current_url)
                 if (
                     result.verdict is TrustVerdict.CONFIRM
                     and result.always

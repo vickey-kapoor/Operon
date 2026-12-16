@@ -891,14 +891,6 @@ def test_observer_run_summary_has_action_channels(monkeypatch) -> None:
     assert run["structure_problems"] == {"refused": 1}
 
 
-def test_saved_stand_in_rationale_is_not_shown_as_the_models_words() -> None:
-    from operon.models.policy import said_rationale
-
-    assert said_rationale("Computer Use step evaluated.") == ""
-    assert said_rationale(None) == ""
-    assert said_rationale("Click the link.") == "Click the link."
-
-
 def test_saved_stand_in_summary_loses_its_leading_sentence() -> None:
     from operon.models.policy import said_summary
 
@@ -906,3 +898,52 @@ def test_saved_stand_in_summary_loses_its_leading_sentence() -> None:
     assert said_summary("Computer Use step evaluated.") == ""
     assert said_summary(None) == ""
     assert said_summary("Login page. Tool call: x.") == "Login page. Tool call: x."
+
+
+def test_observer_hides_a_stand_in_rationale_an_old_run_saved(monkeypatch) -> None:
+    """KAN-346: an old run saved "computer_use" (a model profile name) as the rationale when the model
+    gave none; the observer shows no words for it, like the front door's steps, and keeps real ones."""
+    from operon.api.legacy_rationale import shown_rationale
+
+    assert shown_rationale("computer_use") == ""
+    assert shown_rationale("Task complete.") == ""
+    assert shown_rationale("Computer Use step evaluated.") == ""
+    assert shown_rationale("Submit form.") == "Submit form."
+    assert shown_rationale("") == ""
+
+    root_dir = _local_test_dir("test-observer-stand-in") / "runs"
+    run_id = "run-stand-in"
+    step_dir = root_dir / run_id / "step_1"
+    step_dir.mkdir(parents=True, exist_ok=True)
+    state = AgentState(run_id=run_id, intent="x", status=RunStatus.RUNNING, step_count=1)
+    _write_state(root_dir / run_id, state)
+    entry = StepLog(
+        run_id=run_id,
+        step_id="step_1",
+        step_index=1,
+        before_artifact_path=str(step_dir / "before.png"),
+        after_artifact_path=str(step_dir / "after.png"),
+        perception_debug=_debug("perception", step_dir),
+        policy_debug=_debug("policy", step_dir),
+        perception=ScreenPerception(summary="s", page_hint="p", capture_artifact_path=str(step_dir / "before.png")),
+        policy_decision=PolicyDecision(
+            action=AgentAction(action_type=ActionType.WAIT, wait_ms=10),
+            rationale="computer_use",
+            confidence=0.5,
+            active_subgoal="wait",
+        ),
+        executed_action=ExecutedAction(
+            action=AgentAction(action_type=ActionType.WAIT, wait_ms=10), success=True, detail="waited"
+        ),
+        verification_result=VerificationResult(
+            status=VerificationStatus.SUCCESS, expected_outcome_met=True, stop_condition_met=False, reason="ok"
+        ),
+        recovery_decision=RecoveryDecision(strategy=RecoveryStrategy.ADVANCE, message="continue"),
+        progress_state=state.progress_state,
+    )
+    append_step_log(root_dir / run_id / "run.jsonl", entry)
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(root_dir))
+
+    body = TestClient(app).get(f"/observer/api/run/{run_id}").json()
+
+    assert body["current_step"]["plan"]["rationale"] == ""

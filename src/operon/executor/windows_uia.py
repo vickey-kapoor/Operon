@@ -45,6 +45,9 @@ ROLE_BY_CONTROL_TYPE: dict[str, str] = {
     "Text": "text",
 }
 
+# Control types that take typed text (the roles the read lists as ``textbox``).
+TEXT_CONTROL_TYPES = frozenset(t for t, role in ROLE_BY_CONTROL_TYPE.items() if role == "textbox")
+
 
 class UiaUnavailable(RuntimeError):
     """The UI Automation driver cannot run here (not Windows, or ``uiautomation`` missing)."""
@@ -108,6 +111,8 @@ def _states(node: UiaNode) -> tuple[str, ...]:
 
 
 class WindowsUiaBackend:
+    last_artifact_path: str | None = None  # this backend takes no screenshot of its own
+
     def __init__(self, driver: UiaDriver | None = None) -> None:
         self._driver: UiaDriver = driver if driver is not None else UiaPywinDriver()
         self._nodes: dict[str, UiaNode] = {}
@@ -187,6 +192,10 @@ class WindowsUiaBackend:
             if value is None:
                 return ActResult(False, f"{op} needs a value")
             if op == "type":
+                # Only an editable text control takes text: a ComboBox or a Slider also has a value
+                # pattern, and setting it would change the control in a way the model never named.
+                if node.control_type not in TEXT_CONTROL_TYPES:
+                    return ActResult(False, "type works only on a text field; use click or select")
                 self._driver.set_value(node, value)
                 return ActResult(True, f"set {node.name or node.control_type}")
             self._driver.select(node, value)

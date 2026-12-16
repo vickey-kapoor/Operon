@@ -32,6 +32,7 @@ from operon.agent.perception.settle import (
     settle_after_action,
 )
 from operon.agent.structure import structure_enabled
+from operon.agent.structure.backend import StructureBackend
 from operon.agent.tools import enabled_tools
 from operon.core.held_keys import (
     held_key_pyautogui,
@@ -59,6 +60,7 @@ from operon.core.vault import (
     secret_endpoint_ok,
 )
 from operon.environments.base import EnvironmentProvider, ProviderCheck
+from operon.executor.batch_detail import batch_blocked_fields, batch_failure_fields
 from operon.executor.scroll_units import wheel_clicks
 from operon.models.capture import CaptureFrame
 from operon.models.common import FailureCategory
@@ -398,8 +400,8 @@ class _StoppedBeforeLaunch(Exception):
 
 def _batch_stopped(batch: AgentAction, child: AgentAction, index: int, reason: str) -> ExecutedAction:
     return ExecutedAction(
-        action=batch, success=False, detail=f"Batch stopped before {child.action_type.value}: {reason}",
-        failure_category=FailureCategory.EXECUTION_ERROR, batch_failed_index=index)
+        action=batch, success=False, failure_category=FailureCategory.EXECUTION_ERROR,
+        **batch_blocked_fields(child, reason, index))
 
 
 class OSWorldExecutor:
@@ -417,7 +419,7 @@ class OSWorldExecutor:
         self.batch_child_check = None
         # The screenshot the model last saw (KAN-293): the servo compares the target square with it.
         self._seen_png: bytes | None = None
-        self._structure_backend: Any = None
+        self._structure_backend: StructureBackend | None = None
         self._post_action_wait_s = (get_settings().osworld_post_action_wait_s
                                     if post_action_wait_s is None else max(0.0, post_action_wait_s))
 
@@ -428,7 +430,7 @@ class OSWorldExecutor:
         return self._client
 
     @property
-    def structure_backend(self) -> Any:
+    def structure_backend(self) -> StructureBackend | None:
         """The control reader/actor for read_controls / act_on_controls (KAN-273), or None when
         ``OPERON_STRUCTURE`` is off. Made on first use."""
         if not structure_enabled():
@@ -552,17 +554,9 @@ class OSWorldExecutor:
                     # KAN-291: batch_failed_index lets the adapter answer the calls before this one as "OK".
                     return ExecutedAction(
                         action=action, success=False,
-                        detail=(
-                            f"Batch failed on {child.action_type.value}: {result.detail}"
-                            + (
-                                f"; inner batch failed at {result.batch_failed_index}"
-                                if child.action_type.value == "batch" and result.batch_failed_index is not None
-                                else ""
-                            )
-                        ),
+                        **batch_failure_fields(child, result, index),
                         artifact_path=result.artifact_path, execution_trace=result.execution_trace,
-                        failure_category=result.failure_category, failure_stage=result.failure_stage,
-                        batch_failed_index=index), any_input
+                        failure_category=result.failure_category, failure_stage=result.failure_stage), any_input
             return ExecutedAction(action=action, success=True, detail=f"Executed batch: {', '.join(detail)}"), any_input
         t = action.action_type
         masks = _mask_forms(())  # replaced once the text is resolved, so every error below is masked
@@ -660,8 +654,8 @@ class OSWorldExecutor:
                     # `action`, not `to_type`: the check never sees a secret's value.
                     reason = await check(action)
                     if reason is not None:
-                        return _failed(action, redact(f"Stopped {_typed_phrase(typed, total, bool(secret_values))}: {reason}",
-                                                      masks)), True
+                        return _typed_failed(action, redact(f"Stopped {_typed_phrase(typed, total, bool(secret_values))}: {reason}",
+                                                            masks), typed, bool(secret_values)), True
                 script = "import pyautogui; pyautogui.FAILSAFE = False\n" + snippet
                 try:
                     reply = await self._shell(["python3", "-c", script])
@@ -675,14 +669,15 @@ class OSWorldExecutor:
                             return _failed(action, redact(f"OSWorld VM gave no good answer, the {t.value} may "
                                                           f"have partly run: {exc}", masks)), True
                         raise
-                    return _failed(action, redact(f"OSWorld VM unreachable {_typed_phrase(typed, total, bool(secret_values))}: {exc}",
-                                                  masks)), True
+                    return _typed_failed(action, redact(f"OSWorld VM unreachable {_typed_phrase(typed, total, bool(secret_values))}: {exc}",
+                                                        masks), typed, bool(secret_values)), True
                 if reply.get("status") == "error" or reply.get("returncode", 0) not in (0, None):
                     so_far = f" {_typed_phrase(typed, total, bool(secret_values))}" if index else ""
                     shown = json.dumps(redact(reply, masks))[:300]
                     # A refused TYPE may have clicked and selected the field before the typer raised: count it as input.
-                    return _failed(action, redact(f"VM refused {t.value}{so_far}: {shown}",
-                                                  masks)), index > 0 or t is ActionType.TYPE
+                    refused = redact(f"VM refused {t.value}{so_far}: {shown}", masks)
+                    return (_typed_failed(action, refused, typed, bool(secret_values)) if index
+                            else _failed(action, refused)), index > 0 or t is ActionType.TYPE
                 if pieces is not None:
                     typed += len(pieces[index])
             return ExecutedAction(action=action, success=True, detail=f"Executed {t.value}{holding_phrase(action.modifiers)} on the OSWorld VM"), True
@@ -756,6 +751,13 @@ def _typed_phrase(typed: int, total: int, secret: bool = False) -> str:
     if secret:
         return "after typing part of the text"
     return f"after typing at least {typed} of {total} characters"
+
+
+def _typed_failed(action: AgentAction, detail: str, typed: int, secret: bool) -> ExecutedAction:
+    """A failed type that stopped between chunks: the confirmed prefix is data, not only text (KAN-344).
+    A secret keeps none, so no count is given (it would show the secret's length)."""
+    return ExecutedAction(action=action, success=False, detail=detail, failure_category=FailureCategory.EXECUTION_ERROR,
+                          typed_prefix_chars=0 if secret else typed)
 
 
 def _failed(action: AgentAction, detail: str,

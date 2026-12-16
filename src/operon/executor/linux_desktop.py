@@ -26,6 +26,7 @@ from typing import Any
 
 from operon.agent.app_catalog import LINUX_APP_LAUNCH_TARGETS
 from operon.agent.structure import structure_enabled
+from operon.agent.structure.backend import StructureBackend
 from operon.executor import desktop as _desktop
 from operon.executor.live_view import LiveViewMixin
 from operon.models.common import FailureCategory
@@ -92,10 +93,10 @@ class LinuxDesktopExecutor(LiveViewMixin, _desktop.DesktopExecutor):
     """Desktop executor for an X11 Linux desktop (XFCE on the Azure VM)."""
 
     _focus_guard_platform = False
-    _structure_backend: Any = None
+    _structure_backend: StructureBackend | None = None
 
     @property
-    def structure_backend(self) -> Any:
+    def structure_backend(self) -> StructureBackend | None:
         """The Linux accessibility-tree backend (KAN-272), only when OPERON_STRUCTURE is on."""
         if not structure_enabled():
             return None

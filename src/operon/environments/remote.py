@@ -22,6 +22,7 @@ from operon.agent.perception.fresh_look import PEEK_REQUEST_TIMEOUT_S
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.vault import SecretError, redact, resolve_text, secret_endpoint_ok
 from operon.environments.guest import FILE_FIELDS
+from operon.executor.batch_detail import batch_blocked_fields, batch_failure_fields
 from operon.models.capture import CaptureFrame
 from operon.models.common import FailureCategory, LoopStage
 from operon.models.execution import ExecutedAction, ToolOutput
@@ -147,7 +148,9 @@ class RemoteDesktopExecutor:
                 blocked = await check(child)
                 if blocked is not None:
                     return _batch_failed(
-                        action, index, f"Batch stopped before {child.action_type.value}: {blocked}", outputs, artifact_path
+                        action, index,
+                        batch_blocked_fields(child, blocked, index),
+                        outputs, artifact_path,
                     )
             result = await self._execute_one(child)
             outputs.extend(result.tool_outputs or [])
@@ -155,14 +158,7 @@ class RemoteDesktopExecutor:
             done.append(f"{child.action_type.value}:{'ok' if result.success else 'failed'}")
             if not result.success:
                 return _batch_failed(
-                    action, index, (
-                        f"Batch failed on {child.action_type.value}: {result.detail}"
-                        + (
-                            f"; inner batch failed at {result.batch_failed_index}"
-                            if child.action_type.value == "batch" and result.batch_failed_index is not None
-                            else ""
-                        )
-                    ), outputs,
+                    action, index, batch_failure_fields(child, result, index), outputs,
                     artifact_path, result,
                 )
         return ExecutedAction(
@@ -287,7 +283,7 @@ class RemoteDesktopExecutor:
 def _batch_failed(
     action: AgentAction,
     index: int,
-    detail: str,
+    fields: dict[str, Any],
     outputs: list[ToolOutput],
     artifact_path: str | None,
     result: ExecutedAction | None = None,
@@ -295,12 +291,11 @@ def _batch_failed(
     return ExecutedAction(
         action=action,
         success=False,
-        detail=detail,
+        **fields,
         artifact_path=artifact_path,
         execution_trace=result.execution_trace if result else None,
         failure_category=(result.failure_category if result else None) or FailureCategory.EXECUTION_ERROR,
         failure_stage=(result.failure_stage if result else None) or LoopStage.EXECUTE,
-        batch_failed_index=index,
         tool_outputs=outputs or None,
     )
 

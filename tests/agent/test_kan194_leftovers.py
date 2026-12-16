@@ -112,7 +112,7 @@ def test_stream_tokens_and_the_api_key_cache_live_on_the_runtime() -> None:
     token = stream_tokens.mint("view", now=1_000.0)
     assert token.token in current_runtime().stream_tokens
     stream_tokens.revoke_all()
-    assert auth._local_keys is current_runtime().local_api_keys
+    assert auth.local_api_key() in current_runtime().local_api_keys.values()
 
 
 def test_the_thin_harness_has_no_unused_backend_constants() -> None:

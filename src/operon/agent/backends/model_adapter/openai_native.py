@@ -346,7 +346,7 @@ class OpenAIComputerUseBackend(AgentBackend):
             if decision is None and actions:
                 decision = build_policy_decision({
                     "action": to_payload(actions, mapper),
-                    "rationale": text or self.profile.name,
+                    "rationale": text,
                     "confidence": 0.7,
                     "active_subgoal": "; ".join(f"{a.name} {a.args}{holding_phrase(list(a.held))}" for a in actions)[:500],
                 })
@@ -363,7 +363,7 @@ class OpenAIComputerUseBackend(AgentBackend):
             })
         if decision is None:
             if _has_acted(state):
-                decision = _stop(text or "Task complete.", None)
+                decision = _stop(text or "", None)
             else:
                 payload: dict[str, Any] = {
                     "action": {"action_type": "wait", "wait_ms": 1000},

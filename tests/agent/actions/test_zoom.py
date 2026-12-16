@@ -332,3 +332,11 @@ def test_backend_keeps_the_turn_usage_when_the_zoom_request_never_answered(monke
     backend = _backend(client, monkeypatch, "dense")
     _decide(backend, frame)
     assert backend.latest_debug_artifacts().usage.estimated_cost_usd == pytest.approx(0.01)
+
+
+def test_a_payload_with_no_rationale_has_an_empty_one_never_computer_use() -> None:
+    # KAN-346: the default is not words the model said.
+    from operon.agent.actions.translation import build_policy_decision
+
+    decision = build_policy_decision({"action": {"action_type": "wait", "wait_ms": 10}})
+    assert decision.rationale == ""

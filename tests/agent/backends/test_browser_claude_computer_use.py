@@ -1119,3 +1119,22 @@ async def test_pointer_rollback_on_failed_turn(tmp_path: Path, failure: str) -> 
 def test_alt_left_with_a_literal_plus_is_not_history_navigation() -> None:
     assert _claude_key("alt+Left")["key"] == "alt+left"
     assert _claude_key("alt+Left++")["key"] != "alt+left"
+
+
+async def test_a_call_with_no_text_has_an_empty_rationale_never_computer_use(tmp_path: Path) -> None:
+    # KAN-346: a stand-in word is not the model's own reason.
+    client = ScriptedClient([_reply(_call("left_click", "t1", coordinate=[10, 10]))])
+    backend = _backend(client)
+    state = _state()
+    decision = await backend.choose_action(state, await backend.perceive(_frame(tmp_path), state))
+    assert decision.action.action_type is ActionType.CLICK
+    assert decision.rationale == ""
+
+
+async def test_a_silent_finish_has_an_empty_rationale_never_task_complete(tmp_path: Path) -> None:
+    client = ScriptedClient([_reply(stop_reason="end_turn")])
+    backend = _backend(client)
+    state = _state((ActionType.CLICK, True))
+    decision = await backend.choose_action(state, await backend.perceive(_frame(tmp_path), state))
+    assert decision.action.action_type is ActionType.STOP
+    assert decision.rationale == ""

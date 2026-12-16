@@ -270,18 +270,15 @@ def _record(pause_reason: str | None = None) -> SimpleNamespace:
     return SimpleNamespace(pause_reason=pause_reason, hitl_message=None)
 
 
-def test_a_failed_gpt_run_never_gives_the_model_name_as_its_last_word() -> None:
-    # KAN-328: GPT steps carry no written reason, so the adapter stores the profile name.
-    steps = [_row("openai-computer-use"), _row("openai-computer-use")]
-
-    assert frontdoor._final_message(steps, _record()) is None
-    assert frontdoor._final_message(steps, _record("Step limit reached.")) == "Step limit reached."
-
-
-def test_a_failed_gpt_run_gives_the_models_last_real_words() -> None:
-    steps = [_row("I'll open the Format menu."), _row("openai-computer-use"), _row("openai-computer-use")]
-
+def test_a_failed_gpt_run_gives_the_models_last_real_words_or_the_pause_reason() -> None:
+    # KAN-328 / KAN-346: GPT steps carry no written reason (an empty rationale).
+    steps = [_row("I'll open the Format menu."), _row(""), _row("")]
     assert frontdoor._final_message(steps, _record()) == "I'll open the Format menu."
+
+    silent = [_row(""), _row("")]
+    assert frontdoor._final_message(silent, _record("Step limit reached.")) == "Step limit reached."
+    assert frontdoor._final_message(silent, _record()) == "Clicked at (10, 20)"
+    assert frontdoor._final_message([], _record("Step limit reached.")) == "Step limit reached."
 
 
 def test_a_real_last_reason_is_still_the_last_word() -> None:
@@ -449,3 +446,46 @@ async def test_only_the_last_verdict_decides_the_label(monkeypatch, tmp_path, sc
 
     assert report["status"] == "succeeded" and report["steps"] == 2
     assert report["outcome"] == "Done" and report["done_checked"] is True
+
+
+def _saved_step(index: int, rationale: str) -> SimpleNamespace:
+    action = SimpleNamespace(action_type=SimpleNamespace(value="click"), text=None)
+    return SimpleNamespace(
+        step_index=index,
+        earlier_attempts=[],
+        executed_action=SimpleNamespace(action=action, success=True, detail="Clicked at (10, 20)"),
+        verification_result=SimpleNamespace(status=SimpleNamespace(value="success")),
+        policy_decision=SimpleNamespace(rationale=rationale),
+        before_artifact_path=None,
+    )
+
+
+@pytest.mark.parametrize("stand_in", ["openai-computer-use", "computer_use", "Task complete."])
+def test_a_run_saved_before_kan_346_reports_the_real_words_not_the_stand_in(monkeypatch, stand_in) -> None:
+    saved = [_saved_step(1, "I'll open the Format menu."), _saved_step(2, stand_in)]
+
+    class FakeStepLog(SimpleNamespace):
+        pass
+
+    entries = [FakeStepLog(**vars(item)) for item in saved]
+    monkeypatch.setattr(frontdoor, "StepLog", FakeStepLog)
+    monkeypatch.setattr(frontdoor, "load_run_replay", lambda run_id, root_dir=None: entries)
+    monkeypatch.setattr(frontdoor, "_action_summary", lambda action: "click")
+    monkeypatch.setattr(frontdoor, "_checked_by", lambda result: "none")
+    monkeypatch.setattr(frontdoor, "_screenshot", lambda entry: None)
+    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir="."))
+
+    steps = frontdoor._steps(loop, "run-1")
+
+    assert [s["why"] for s in steps] == ["I'll open the Format menu.", ""]
+    assert frontdoor._final_message(steps, _record()) == "I'll open the Format menu."
+
+
+def test_an_unreadable_model_registry_still_gives_a_report(monkeypatch) -> None:
+    from operon.agent.backends.model_adapter import registry
+
+    def broken(*args, **kwargs):
+        raise registry.ModelRegistryError("cannot read model registry")
+
+    monkeypatch.setattr(registry, "load_registry", broken)
+    assert frontdoor._legacy_rationales() == frozenset({"computer_use", "Task complete."})

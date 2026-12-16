@@ -15,6 +15,7 @@ from operon.agent.structure.registry import backend_of
 from operon.agent.structure.runner import ControlRef, StructureRunner, control_action
 from operon.agent.tools import summary
 from operon.agent.tools.runner import ToolRunner
+from operon.executor.batch_detail import batch_blocked_fields, batch_failure_fields
 from operon.models.common import FailureCategory, LoopStage
 from operon.models.execution import ExecutedAction, ToolOutput
 from operon.models.policy import ActionType, AgentAction
@@ -106,13 +107,13 @@ class ToolExecutor:
         runner = self.__dict__["structure_runner"]
         if runner is not None and action.tool in structure.STRUCTURE_TOOL_NAMES:
             backend = backend_of(self.inner)
-            if hasattr(backend, "last_artifact_path"):
-                backend.last_artifact_path = None  # type: ignore[union-attr]
+            if backend is not None:
+                backend.last_artifact_path = None
             result = await runner.run(
                 action.tool or "", action.tool_args, run_id=self.__dict__["_run_id"], gate=self._control_gate
             )
             name = structure.summary(action.tool or "tool", action.tool_args or {})
-            shot = getattr(backend, "last_artifact_path", None)
+            shot = backend.last_artifact_path if backend is not None else None
             artifact_path = shot if shot and Path(shot).is_file() else None
         else:
             result = await self.runner.run(action.tool or "", action.tool_args, run_id=self.__dict__["_run_id"])
@@ -145,7 +146,9 @@ class ToolExecutor:
                 blocked = await check(child)
                 if blocked is not None:
                     return self._batch_failed(
-                        action, index, f"Batch stopped before {child.action_type.value}: {blocked}", outputs, artifact_path
+                        action, index,
+                        batch_blocked_fields(child, blocked, index),
+                        outputs, artifact_path,
                     )
             result = await self.execute(child)
             outputs.extend(result.tool_outputs or [])
@@ -153,14 +156,7 @@ class ToolExecutor:
             done.append(f"{child.action_type.value}:{'ok' if result.success else 'failed'}")
             if not result.success:
                 return self._batch_failed(
-                    action, index, (
-                        f"Batch failed on {child.action_type.value}: {result.detail}"
-                        + (
-                            f"; inner batch failed at {result.batch_failed_index}"
-                            if child.action_type.value == "batch" and result.batch_failed_index is not None
-                            else ""
-                        )
-                    ), outputs, artifact_path,
+                    action, index, batch_failure_fields(child, result, index), outputs, artifact_path,
                     result,
                 )
         return ExecutedAction(
@@ -175,7 +171,7 @@ class ToolExecutor:
     def _batch_failed(
         action: AgentAction,
         index: int,
-        detail: str,
+        fields: dict[str, Any],
         outputs: list[ToolOutput],
         artifact_path: str | None,
         result: ExecutedAction | None = None,
@@ -183,10 +179,9 @@ class ToolExecutor:
         return ExecutedAction(
             action=action,
             success=False,
-            detail=detail,
+            **fields,
             artifact_path=artifact_path,
             failure_category=(result.failure_category if result else None) or FailureCategory.EXECUTION_ERROR,
             failure_stage=(result.failure_stage if result else None) or LoopStage.EXECUTE,
-            batch_failed_index=index,
             tool_outputs=outputs or None,
         )

@@ -1,5 +1,14 @@
 """FastAPI-facing runtime dependencies."""
 
+from __future__ import annotations
+
+import logging
+from collections.abc import Awaitable, Callable
+
+from fastapi import HTTPException, status
+from pydantic import ValidationError
+
+from operon.agent.loop import AgentLoop
 from operon.api.runtime.cdp import ensure_cdp_ready
 from operon.api.runtime.common import (
     require_checkpoints,
@@ -19,6 +28,42 @@ from operon.api.runtime.tasks import (
     resume_interrupted_and_schedule,
     schedule_auto_run,
 )
+from operon.models.common import RunResponse
+
+logger = logging.getLogger(__name__)
+
+
+async def step_or_fail(
+    loop: AgentLoop,
+    run_id: str,
+    call: Callable[[], Awaitable[RunResponse]],
+    *,
+    route: str,
+    on_fail: Callable[[], Awaitable[None]] | None = None,
+) -> RunResponse:
+    """Run one step route's call; a crash mid-step fails the run and saves why (KAN-189, KAN-340).
+
+    A ValueError is a missing run (404) unless it is a pydantic ValidationError, which is a
+    crash like any other. ``on_fail`` runs after the run is marked failed (the browser route
+    releases its parallel-run slot there). ``route`` names the surface ("browser", "desktop") in the log
+    line. Every step route goes through this helper.
+    """
+    try:
+        return await call()
+    except ValueError as exc:
+        if not isinstance(exc, ValidationError):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        crash: Exception = exc
+    except Exception as exc:
+        crash = exc
+    logger.error("unhandled exception in %s step_run for %s: %s", route, run_id, crash, exc_info=crash)
+    failed = await mark_run_failed(loop, run_id, crash)
+    if on_fail is not None:
+        await on_fail()
+    if failed is not None:
+        return failed
+    raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(crash)) from crash
+
 
 __all__ = [
     "cancel_auto_run",
@@ -33,6 +78,7 @@ __all__ = [
     "resume_and_schedule",
     "resume_interrupted_and_schedule",
     "schedule_auto_run",
+    "step_or_fail",
     "test_safe_mode_enabled",
     "validate_run_id",
 ]

@@ -266,7 +266,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             conversation.call_spans = {call["id"]: span for call, span in zip(runnable, spans, strict=True)}
             decision_payload = {
                 "action": action,
-                "rationale": text or "computer_use",
+                "rationale": text or "",
                 "confidence": 0.7,
                 "active_subgoal": self._describe(calls),
             }
@@ -275,7 +275,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             # done. Surface it as STOP so the verifier judges the claim.
             decision_payload = {
                 "action": {"action_type": ActionType.STOP.value},
-                "rationale": text or "Task complete.",
+                "rationale": text or "",
                 "confidence": 0.7,
                 "active_subgoal": "complete task",
             }

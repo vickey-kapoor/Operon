@@ -135,3 +135,18 @@ def test_raw_chord_guard_detects_the_old_alt_f4_check() -> None:
 def test_a_literal_plus_is_a_key_of_its_own_in_a_chord() -> None:
     assert chord_names("alt+left++") == {"alt", "left", "+"}
     assert chord_names("alt+left++") != {"alt", "left"}
+
+
+def test_every_held_modifier_spelling_is_the_same_key_in_the_shared_key_table() -> None:
+    # KAN-339: the held-key tables are a deliberate narrow allowlist and stay apart from KEYS,
+    # but a spelling they accept must mean the same modifier in KEYS, so the two cannot drift.
+    from operon.core.held_keys import _HELD_CANONICAL, _HELD_PYAUTOGUI
+    from operon.core.key_names import KEYS
+
+    owner = {name.lower(): key.canonical for key in KEYS for name in (key.canonical, *key.aliases, *key.also)}
+    wrong = {
+        spelling: (owner.get(spelling), _HELD_PYAUTOGUI[canonical])
+        for spelling, canonical in _HELD_CANONICAL.items()
+        if owner.get(spelling) != _HELD_PYAUTOGUI[canonical]
+    }
+    assert not wrong, wrong

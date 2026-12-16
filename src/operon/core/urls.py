@@ -16,6 +16,7 @@ import unicodedata
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
+import httpx
 import idna
 
 WEB_SCHEMES = frozenset({"http", "https"})
@@ -65,9 +66,46 @@ def parse_web_url(url: str) -> WebURL:
     return _Parser(cleaned, scheme, start).parse()
 
 
-def site_of(url: str) -> str | None:
-    """The clear site name of ``url``, or None."""
-    return parse_web_url(url).host
+def site_of(url: str | None) -> str | None:
+    """The clear site name of ``url``, or None (also for None and for an empty url)."""
+    return parse_web_url(url).host if url else None
+
+
+def transport_host(url: str | None) -> str | None:
+    """The host of ``url`` only when the WHATWG parse and the HTTPX parse agree on it.
+
+    HTTPX is what Operon's own clients connect with. A URL such as ``http://localhost\\@evil.example/``
+    reads as ``localhost`` here and connects to ``evil.example`` there, so a caller that decides
+    where something sensitive may go uses this and gets None for any URL the two read differently
+    (scheme, host or port; a default port counts as the scheme's own)."""
+    if not url:
+        return None
+    web = parse_web_url(url)
+    if web.host is None:
+        return None
+    try:
+        parsed = httpx.URL(url)
+    except (httpx.InvalidURL, ValueError):
+        return None
+    if parsed.scheme != web.scheme:
+        return None
+    host = parsed.host.strip("[]").lower()
+    if host != web.host.lower():
+        return None
+    try:
+        web_port = urlparse(web.href or "").port
+    except ValueError:
+        return None
+    if (web_port or _DEFAULT_PORT[web.scheme]) != (parsed.port or _DEFAULT_PORT[parsed.scheme]):
+        return None
+    return web.host
+
+
+def site_matches(host: str, domain: str) -> bool:
+    """True when ``host`` is ``domain`` or a subdomain of it (``a.example.com`` of ``example.com``).
+
+    Both are clear site names (``site_of`` / ``canonical_site``), so no case or dot folding here."""
+    return host == domain or host.endswith("." + domain)
 
 
 def unicode_site(name: str) -> str | None:

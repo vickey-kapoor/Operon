@@ -34,6 +34,7 @@ from operon.agent.perception.screen_diff import (
     reset_click_candidates,
 )
 from operon.agent.perception.settle import signature_from_rgb
+from operon.agent.structure.backend import StructureBackend
 from operon.core.held_keys import (
     held_key_pyautogui,
     held_key_refusal,
@@ -54,6 +55,7 @@ from operon.core.paths import desktop_artifacts_dir
 from operon.core.settings import get_settings
 from operon.core.vault import SecretError, redact, resolve_for_type
 from operon.executor import dpi, sendinput
+from operon.executor.batch_detail import batch_blocked_fields, batch_failure_fields
 from operon.executor.scroll_units import WIN_WHEEL_DELTA, wheel_clicks
 
 # OPERON_DPI_AWARE: pyautogui calls SetProcessDPIAware() when imported, which locks the process
@@ -491,36 +493,15 @@ def _bring_to_front(hwnd: int) -> bool:
         return False
 
 
-# PyAutoGUI expects lowercase key names. Normalise common variants the LLM may emit.
-_PYAUTOGUI_KEY_MAP: dict[str, str] = {
-    "escape": "escape",
-    "esc": "escape",
-    "enter": "enter",
-    "return": "enter",
-    "backspace": "backspace",
-    "delete": "delete",
-    "del": "delete",
-    "tab": "tab",
-    "space": "space",
-    "arrowup": "up",
-    "arrowdown": "down",
-    "arrowleft": "left",
-    "arrowright": "right",
-    "pageup": "pageup",
-    "pagedown": "pagedown",
-    "home": "home",
-    "end": "end",
-    "insert": "insert",
-    # Modifiers as Claude computer use names them (via Playwright-style names).
-    "control": "ctrl",
-    "meta": "win",
-    "super": "win",
-    "cmd": "win",
-}
+# PyAutoGUI expects lowercase key names; ``normalize_key`` folds every spelling in the shared key table
+# (``KEYS`` in core/key_names.py, KAN-339) to them. The one difference from OSWorld is deliberate: the
+# table's canonical name for Escape is "esc" (what the VM's keyboard knows), but pyautogui's own name,
+# and what this executor has always pressed, is "escape" (KAN-324).
+_PYAUTOGUI_KEY_OVERRIDES: dict[str, str] = {"escape": "escape", "esc": "escape"}
 
 
 def _normalize_key_pyautogui(key: str) -> str:
-    return _PYAUTOGUI_KEY_MAP.get(key.strip().lower(), normalize_key(key))
+    return _PYAUTOGUI_KEY_OVERRIDES.get(key.strip().lower(), normalize_key(key))
 
 
 def _unknown_keys(keys: list[str]) -> list[str]:
@@ -757,17 +738,18 @@ class DesktopExecutor(Executor):
         pyautogui.FAILSAFE = True
         pyautogui.PAUSE = 0
 
+    _structure_backend: StructureBackend | None = None
+
     @property
-    def structure_backend(self) -> Any:
+    def structure_backend(self) -> StructureBackend | None:
         """The Windows UI Automation backend (KAN-275), only when OPERON_STRUCTURE is on and on Windows."""
         if not get_settings().structure or sys.platform != "win32":
             return None
-        backend = getattr(self, "_structure_backend", None)
-        if backend is None:
+        if self._structure_backend is None:
             from operon.executor.windows_uia import WindowsUiaBackend
 
-            backend = self._structure_backend = WindowsUiaBackend()
-        return backend
+            self._structure_backend = WindowsUiaBackend()
+        return self._structure_backend
 
     def set_current_run_id(self, run_id: str) -> None:
         """Set the active run ID so launched processes are tracked per run."""
@@ -1807,10 +1789,9 @@ class DesktopExecutor(Executor):
                 return ExecutedAction(
                     action=action,
                     success=False,
-                    detail=f"Batch stopped before {child_action.action_type.value}: {blocked}",
                     artifact_path=last_artifact_path,
                     failure_category=FailureCategory.EXECUTION_ERROR,
-                    batch_failed_index=index,
+                    **batch_blocked_fields(child_action, blocked, index),
                 )
             result = await self.execute(child_action)
             completed.append(f"{child_action.action_type.value}:{'ok' if result.success else 'failed'}")
@@ -1818,19 +1799,11 @@ class DesktopExecutor(Executor):
                 return ExecutedAction(
                     action=action,
                     success=False,
-                    detail=(
-                        f"Batch failed on {child_action.action_type.value}: {result.detail}"
-                        + (
-                            f"; inner batch failed at {result.batch_failed_index}"
-                            if child_action.action_type.value == "batch" and result.batch_failed_index is not None
-                            else ""
-                        )
-                    ),
+                    **batch_failure_fields(child_action, result, index),
                     artifact_path=result.artifact_path,
                     execution_trace=result.execution_trace,
                     failure_category=result.failure_category,
                     failure_stage=result.failure_stage,
-                    batch_failed_index=index,
                 )
             last_artifact_path = result.artifact_path or last_artifact_path
         return self._ok(action, f"Executed batch: {', '.join(completed)}", last_artifact_path)

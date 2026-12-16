@@ -385,7 +385,11 @@ class PolicyDecision(StrictModel):
     """The next action decision chosen from current perception plus agent state."""
 
     action: AgentAction
-    rationale: str = Field(min_length=1)
+    # Empty when the model gave no reason (KAN-346). The model-adapter backend leaves it empty, but these
+    # still fill it with a stand-in text until KAN-359: the Gemini client ("Computer Use step evaluated."),
+    # OpenAI native ("The model asked for confirmation.", "No action proposed.") and the Claude browser
+    # backend ("No action proposed.").
+    rationale: str = ""
     confidence: float = Field(ge=0.0, le=1.0)
     active_subgoal: str = Field(min_length=1)
     # What visual change the planner expects after this action executes.

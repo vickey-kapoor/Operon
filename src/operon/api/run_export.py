@@ -64,7 +64,9 @@ def effective_secret_steps(run_dir: Path, folders: set[int] | None = None) -> se
         return secret
     if folders is None:
         folders = {int(m.group(1)) for p in run_dir.iterdir() if p.is_dir() and (m := _STEP_DIR.fullmatch(p.name))}
-    logged = {row["step_index"] for row in _log_rows(run_dir)}
+    # Only a step log row (one that carries the executed action) logs a step. A ``run_end`` row written after a
+    # crash has the step count too, but says nothing about what that step did.
+    logged = {row["step_index"] for row in _log_rows(run_dir) if isinstance(row.get("executed_action"), dict)}
     return secret | (folders - logged)
 
 

@@ -184,3 +184,17 @@ def test_the_bundle_does_not_follow_symlinks(run: Path, tmp_path: Path) -> None:
     for url in (f"/observer/api/export/{RUN_ID}", f"/observer/api/export/{RUN_ID}?raw=true"):
         names = _zip(TestClient(app).get(url).content).namelist()
         assert not any(n.endswith("link.txt") for n in names)
+
+
+def test_a_run_end_row_does_not_save_a_crashed_step_from_the_zip(run: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (run / "step_4").mkdir()
+    (run / "step_4" / "after.png").write_bytes(b"png-after")
+    with (run / "run.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"run_id": RUN_ID, "step_index": 4, "status": "failed", "message": "crash"}) + "\n")
+    names = _zip(TestClient(app).get(f"/observer/api/export/{RUN_ID}").content).namelist()
+    assert f"runs/{RUN_ID}/step_4/after.png" not in names
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "empty-config"))  # no vault
+    rows = [r for r in (json.loads(x) for x in (run / "run.jsonl").read_text().splitlines()) if r["step_index"] != 2]
+    (run / "run.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    names = _zip(TestClient(app).get(f"/observer/api/export/{RUN_ID}").content).namelist()
+    assert f"runs/{RUN_ID}/step_4/after.png" in names

@@ -174,3 +174,41 @@ def test_trace_files_leave_out_an_unlogged_step_and_the_final_screen_after_a_sec
     final, steps, _ = trace_files(screens, "task_a")
     assert [n for n, _ in steps] == [1, 4]
     assert final is None  # the last step has no row, so it may hold the typed secret
+
+
+def _crash_row(run, step_index):
+    """What mark_run_failed() leaves: a run_end row carrying the step count, and no step row."""
+    with (run / "run.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write("\n" + json.dumps({"run_id": "r1", "step_index": step_index, "status": "failed", "message": "crash"}) + "\n")
+
+
+def test_a_run_end_row_does_not_make_a_crashed_step_count_as_logged(tmp_path, monkeypatch) -> None:
+    from operon.api.run_export import effective_secret_steps
+
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    run = _fake_run(tmp_path)
+    _add_unlogged_step(run)
+    _crash_row(run, 5)
+    assert 5 in effective_secret_steps(run)
+    assert not any(p.parent.name == "step_5" for p in demo_gif.frames_of(run))
+    screens = tmp_path / "screens"
+    run2 = _fake_run(screens, "task_a")
+    _add_unlogged_step(run2)
+    _crash_row(run2, 5)
+    (screens / "task_a.png").write_bytes(b"final")
+    final, steps, _ = trace_files(screens, "task_a")
+    assert [n for n, _ in steps] == [1, 4] and final is None
+
+
+def test_a_run_end_row_with_no_secret_in_the_run_keeps_the_step(tmp_path, monkeypatch) -> None:
+    from operon.api.run_export import effective_secret_steps
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "empty-config"))
+    run = _fake_run(tmp_path)
+    rows = [json.loads(x) for x in (run / "run.jsonl").read_text().splitlines()]
+    rows[1]["executed_action"]["action"] = {"action_type": "wait"}
+    (run / "run.jsonl").write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+    _add_unlogged_step(run)
+    _crash_row(run, 5)
+    assert effective_secret_steps(run) == set()
+    assert ("step_5", "after.png") in [(p.parent.name, p.name) for p in demo_gif.frames_of(run)]

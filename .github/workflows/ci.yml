@@ -482,8 +482,13 @@ jobs:
         # KAN-246: also replays the committed recordings and writes the free scorecard the nightly report compares.
         run: uv run python -m evals --scorecard "$RUNNER_TEMP/free-scorecard.json"
 
+      - name: Set up Node for the dashboard tests (KAN-261)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
       - name: Test the dashboard API routes against a fake database (KAN-261)
-        # node:test, no network: pg's query is replaced, so nothing connects. Runs on the runner's own Node. Lifecycle
+        # node:test, no network: pg's query is replaced, so nothing connects. Runs on Node 22 (pinned above). Lifecycle
         # scripts stay off for the install. This step lives in an existing job, so no new required check name is added.
         working-directory: dashboard
         run: |

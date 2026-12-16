@@ -180,6 +180,16 @@ class Settings(BaseModel):
     container_image: str = _env_field("OPERON_CONTAINER_IMAGE", "")
     container_start_timeout: int = _env_field("OPERON_CONTAINER_START_TIMEOUT", 120)
     container_ca_bundle: str = _env_field("OPERON_CONTAINER_CA_BUNDLE", "")
+    # Azure VM environment (KAN-80). No secrets: az uses its own login, ssh the user's key file.
+    azure_vm_name: str = _env_field("OPERON_AZURE_VM_NAME", "")
+    azure_resource_group: str = _env_field("OPERON_AZURE_RESOURCE_GROUP", "")
+    azure_ssh_user: str = _env_field("OPERON_AZURE_SSH_USER", "")
+    azure_ssh_known_hosts: str = _env_field("OPERON_AZURE_SSH_KNOWN_HOSTS", "")
+    azure_ssh_key: str = _env_field("OPERON_AZURE_SSH_KEY", "")
+    azure_guest_port: int = _env_field("OPERON_AZURE_GUEST_PORT", 8765)
+    azure_local_port: int = _env_field("OPERON_AZURE_LOCAL_PORT", 0)
+    azure_start_timeout: int = _env_field("OPERON_AZURE_START_TIMEOUT", 600)
+    azure_guest_timeout: int = _env_field("OPERON_AZURE_GUEST_TIMEOUT", 180)
     # "" : no OSWorld VM (KAN-169). Otherwise its server URL, e.g. http://127.0.0.1:5000.
     osworld_url: str = _env_field("OPERON_OSWORLD_URL", "")
     # Seconds the OSWorld executor waits after each input action or app launch, before the next screenshot
@@ -447,6 +457,15 @@ class _Parser:
             container_image=self.text("OPERON_CONTAINER_IMAGE").strip(),
             container_start_timeout=sandbox_int("OPERON_CONTAINER_START_TIMEOUT", 120),
             container_ca_bundle=self.text("OPERON_CONTAINER_CA_BUNDLE").strip(),
+            azure_vm_name=self.text("OPERON_AZURE_VM_NAME").strip(),
+            azure_resource_group=self.text("OPERON_AZURE_RESOURCE_GROUP").strip(),
+            azure_ssh_user=self.text("OPERON_AZURE_SSH_USER").strip(),
+            azure_ssh_known_hosts=self.text("OPERON_AZURE_SSH_KNOWN_HOSTS").strip(),
+            azure_ssh_key=self.text("OPERON_AZURE_SSH_KEY").strip(),
+            azure_guest_port=min(65535, max(1, sandbox_int("OPERON_AZURE_GUEST_PORT", 8765))),
+            azure_local_port=min(65535, max(0, sandbox_int("OPERON_AZURE_LOCAL_PORT", 0))),
+            azure_start_timeout=min(3600, max(30, sandbox_int("OPERON_AZURE_START_TIMEOUT", 600))),
+            azure_guest_timeout=min(1800, max(10, sandbox_int("OPERON_AZURE_GUEST_TIMEOUT", 180))),
             osworld_url=self.text("OPERON_OSWORLD_URL").strip(),
             osworld_post_action_wait_s=min(
                 10.0, max(0.0, self.number("OPERON_OSWORLD_POST_ACTION_WAIT_S", "2", float, fatal=False))),

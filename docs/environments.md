@@ -41,7 +41,7 @@ The live desktop and hybrid benchmarks send `"clear_desktop": true`. A request w
 | `windows-sandbox` | built, being tried on a real PC | A clean, throwaway Windows on a Windows 10/11 Pro PC, wiped on close (below) |
 | `linux-container` | built, being tried on a real PC | A Linux (XFCE) desktop in a Docker container on this machine (below) |
 | `osworld` | built (KAN-169) | An OSWorld task VM reached at `OPERON_OSWORLD_URL`; used by `python -m evals.osworld` and the "Run OSWorld test tasks (own VM)" workflow, see `docs/osworld-runner.md` (25 fixed OSWorld-Verified tasks, scored by OSWorld). Vision-only: screenshots in, pyautogui input out |
-| Azure VM | planned | The Azure VMs Operon already uses (the Desktop bench runner) |
+| `azure-vm` | built (KAN-80), not tried on a real VM | An existing Windows VM in Azure, started on demand and deallocated after. **Starting it starts a billed VM** (below) |
 | dockur/windows | planned | Windows inside Docker on a Linux host with KVM |
 | Windows 365 for Agents | planned | Microsoft's Cloud PCs for agents |
 
@@ -125,6 +125,45 @@ and `document` apps cannot be launched there.
 Settings: `OPERON_CONTAINER_IMAGE` (use a prebuilt image), `OPERON_CONTAINER_START_TIMEOUT`
 (120 seconds), `OPERON_CONTAINER_CA_BUNDLE` (a CA bundle for pip during the build, behind a
 TLS-inspecting proxy).
+
+## Azure VM (`azure-vm`)
+
+**Cost warning: starting this provider starts a billed VM.** `start()` runs `az vm start`; the VM bills
+(compute) until `stop()` runs `az vm deallocate` (deallocate, not just a shutdown inside Windows, which
+keeps billing). A failed start deallocates too. If the deallocate fails, `stop()` raises an error that says
+the VM may still be billing and gives the exact `az vm deallocate` command; do not ignore it. Disk and IP
+cost a few dollars a month even when deallocated. `operon envs` and `check()` never start anything.
+
+Needs the Azure CLI (`az login` done) and an OpenSSH client on this PC. Settings (see `docs/configuration.md`):
+`OPERON_AZURE_VM_NAME`, `OPERON_AZURE_RESOURCE_GROUP`, `OPERON_AZURE_SSH_USER`, `OPERON_AZURE_SSH_KNOWN_HOSTS`
+(required), `OPERON_AZURE_SSH_KEY` (optional), ports and timeouts. No setting holds a secret.
+
+How it runs: `az vm start --no-wait`, then poll `az vm show -d` until the VM is running with a public IP
+(`OPERON_AZURE_START_TIMEOUT`). Then ssh writes the one-time guest token on the VM and runs its
+`OperonGuest` scheduled task, and `ssh -N -L 127.0.0.1:<local>:127.0.0.1:<guest port>` opens a tunnel. The guest
+listens on the VM's own loopback only, and Operon talks to `http://127.0.0.1:<local>`, so nothing crosses the
+network in plain HTTP and a typed secret (loopback rule in `core/vault.py`) is allowed to go to it without loosening
+that rule. Host keys are always checked (`StrictHostKeyChecking=yes`, your known_hosts file, entry named after the VM).
+Every process is started with an argument list (no shell) and the scrubbed `launch_env()`: that drops `SSH_AUTH_SOCK`, so
+ssh uses key files (`OPERON_AZURE_SSH_KEY` or your default keys), not an agent.
+
+Why ssh to start the guest and not `az vm run-command invoke`: run-command takes the script as an argument (the token
+would be in this PC's process list and in the script Azure stores on the VM and the output it keeps) and runs outside
+the signed-in desktop session, where there is no screen to capture. ssh carries the token on stdin only.
+
+One-time VM setup (on the VM, as an admin; the existing `operon-desktop` VM in `docs/azure-desktop-runner.md` is a base):
+
+1. Install the OpenSSH Server feature and put your public key in `administrators_authorized_keys` (or the user's
+   `authorized_keys`); allow port 22 from your IP only in the network security group.
+2. Install Operon on the VM and set the desktop user to sign in automatically (the guest needs a signed-in desktop).
+3. Create a scheduled task named `OperonGuest`, run as that signed-in user, "run only when user is logged on",
+   not started automatically, with the action `python -m operon.cli guest --host 127.0.0.1 --port 8765 --token-file C:\operon-guest\token.txt --log-file C:\operon-guest\guest.log`
+   (set `OPERON_TOOLS` and `OPERON_DPI_AWARE` in the task's environment if you want them: the host does not pass them on this provider).
+4. On this PC, put the VM's host key in a known_hosts file under the VM's name, for example the line `operon-desktop ssh-ed25519 AAAA...`,
+   and check its fingerprint against the one the VM shows (`ssh-keygen -lf` on the VM's host key file) before you trust it.
+
+Limits: one run at a time (one tunnel, one VM); if the ssh tunnel dies mid-run the run's next call fails and the
+run ends (the run's shutdown still deallocates). Tested offline only (fake `az` and `ssh`); no real VM has been started.
 
 ## Tools inside a guest machine
 

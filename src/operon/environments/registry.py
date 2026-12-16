@@ -28,6 +28,12 @@ def _linux_container() -> EnvironmentProvider:
     return LinuxContainerProvider()
 
 
+def _azure_vm() -> EnvironmentProvider:
+    from operon.environments.azure_vm import AzureVmProvider
+
+    return AzureVmProvider()
+
+
 def _osworld() -> EnvironmentProvider:
     from operon.environments.osworld import OSWorldProvider
 
@@ -41,6 +47,7 @@ _PROVIDERS: dict[str, Callable[[], EnvironmentProvider]] = {
     "windows-sandbox": _windows_sandbox,
     "linux-container": _linux_container,
     "osworld": _osworld,
+    "azure-vm": _azure_vm,
 }
 
 

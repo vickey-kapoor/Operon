@@ -2509,8 +2509,41 @@ def test_the_docs_that_list_the_placeholders_name_every_word() -> None:
                 assert f'"{word.lower()}"' in text, f"{name} does not list the placeholder word {word!r}"
 
 
+def test_needs_vickey_label_description_equals_the_gates_summary() -> None:
+    """KAN-354: pr-gate.yml's label text and the gate's reason are one sentence; edit both together."""
+    text = (ROOT / ".github" / "workflows" / "pr-gate.yml").read_text(encoding="utf-8").replace("\\\n", " ")
+    calls = [c for c in re.findall(r"gh label (?:create|edit)[^\n]*", text) if "needs-vickey" in c.split("--")[0]]
+    assert len(calls) == 1
+    m = re.search(r'--description "([^"]*)"', calls[0])
+    assert m, calls[0]
+    assert m.group(1) == gate.NEEDS_VICKEY_SUMMARY, "label description must equal pr_gate.NEEDS_VICKEY_SUMMARY"
+    assert len(gate.NEEDS_VICKEY_SUMMARY) <= 100
+
+
+def test_classify_names_the_kind_of_each_needs_vickey_file() -> None:
+    cases = {
+        ".github/workflows/benchmark.yml": "workflow or action file",
+        ".github/actions/x/action.yml": "workflow or action file",
+        "scripts/pr_gate.py": "merge check",
+        "tests/ci/test_pr_gate.py": "merge check",
+        "docs/verifier-app.md": "merge check",
+        "src/operon/models/usage.py": "cost or model file",
+        "src/operon/clients/gemini.py": "cost or model file",
+        "src/operon/api/run_usage/x.py": "cost or model file",
+        "evals/live_bench.py": "eval or script file",
+        "scripts/other.py": "eval or script file",
+        "infra/gcp/main.tf": "cloud infrastructure",
+        ".claude/settings.json": ".claude config",
+        ".mcp.json": ".claude config",
+    }
+    for name, kind in cases.items():
+        risk, why = gate.classify([CF(name, "modified")], False)
+        assert risk == "needs-vickey", name
+        assert why == [f"needs Vickey's merge ({kind}): {name}"], name
+
+
 def test_a_needs_vickey_pr_also_shows_a_pending_who_did_what_line() -> None:
-    waits = "needs Vickey's merge: touches paid-run, merge-check or infrastructure files"
+    waits = f"needs Vickey's merge: {gate.NEEDS_VICKEY_SUMMARY}"
     pending = _pr(body=f"{_RC}\n{_WDW_389}", labels=[{"name": "needs-vickey"}])
     assert _ready(pr=pending, risk="needs-vickey") == (False, [waits, gate.PENDING_STEP_REASON])
     clean = _pr(body=f"{_RC}\nWho did what: Plan: Opus · Review: Fable 5.2 (PASS)\n", labels=[{"name": "needs-vickey"}])

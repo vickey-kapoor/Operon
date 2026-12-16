@@ -45,6 +45,9 @@ from typing import Any
 LOW = "low-risk"
 RISKY = "risky"
 PAID = "needs-vickey"  # the label for PRs that wait for Vickey's own "merge"
+# What needs-vickey covers, in one line. It is the label description in .github/workflows/pr-gate.yml (a test keeps the
+# two equal; edit the workflow only with Vickey) and the reason a needs-vickey PR waits (KAN-354).
+NEEDS_VICKEY_SUMMARY = "Workflows, merge check, cost files, .claude config, cloud infra: Vickey merges (KAN-227)"
 LEGACY_PAID = "paid-run"  # the old name of that label: still refused, so a stale label cannot be merged
 
 # The files API stops at 3000 entries, so the list may be cut short: a PR that big is classified needs-vickey (fail closed).
@@ -141,26 +144,27 @@ class ClassRule:
     ticket: str
     pattern: str
     kind: str
+    category: str = ""  # for kind "paid": what the file is, named in the reason it waits for Vickey (KAN-354)
 
 
 CLASS_RULES: tuple[ClassRule, ...] = (
-    ClassRule("KAN-227", ".github/workflows/**", "paid"),
-    ClassRule("KAN-227", ".github/actions/**", "paid"),
-    ClassRule("KAN-227", "scripts/pr_gate.py", "paid"),
-    ClassRule("KAN-227", "tests/ci/test_pr_gate.py", "paid"),
-    ClassRule("KAN-227", "evals/**", "paid"),
-    ClassRule("KAN-227", "scripts/**", "paid"),
-    ClassRule("KAN-227", "src/operon/models/usage.py", "paid"),
-    ClassRule("KAN-227", "src/operon/core/settings.py", "paid"),
-    ClassRule("KAN-227", "src/operon/agent/backends/model_adapter/registry.py", "paid"),
-    ClassRule("KAN-227", "src/operon/agent/backends/model_adapter/models.yaml", "paid"),
-    ClassRule("KAN-227", "src/operon/api/runtime_config.py", "paid"),
-    ClassRule("KAN-227", "src/operon/api/runtime/services.py", "paid"),
-    ClassRule("KAN-227", "src/operon/clients/**", "paid"),
-    ClassRule("KAN-230", "src/operon/agent/backends/model_adapter/transports/**", "paid"),
-    ClassRule("KAN-319", "src/operon/api/run_usage.py", "paid"),
-    ClassRule("KAN-279", "infra/**", "paid"),
-    ClassRule("KAN-260", "docs/verifier-app.md", "paid"),
+    ClassRule("KAN-227", ".github/workflows/**", "paid", "workflow or action file"),
+    ClassRule("KAN-227", ".github/actions/**", "paid", "workflow or action file"),
+    ClassRule("KAN-227", "scripts/pr_gate.py", "paid", "merge check"),
+    ClassRule("KAN-227", "tests/ci/test_pr_gate.py", "paid", "merge check"),
+    ClassRule("KAN-227", "evals/**", "paid", "eval or script file"),
+    ClassRule("KAN-227", "scripts/**", "paid", "eval or script file"),
+    ClassRule("KAN-227", "src/operon/models/usage.py", "paid", "cost or model file"),
+    ClassRule("KAN-227", "src/operon/core/settings.py", "paid", "cost or model file"),
+    ClassRule("KAN-227", "src/operon/agent/backends/model_adapter/registry.py", "paid", "cost or model file"),
+    ClassRule("KAN-227", "src/operon/agent/backends/model_adapter/models.yaml", "paid", "cost or model file"),
+    ClassRule("KAN-227", "src/operon/api/runtime_config.py", "paid", "cost or model file"),
+    ClassRule("KAN-227", "src/operon/api/runtime/services.py", "paid", "cost or model file"),
+    ClassRule("KAN-227", "src/operon/clients/**", "paid", "cost or model file"),
+    ClassRule("KAN-230", "src/operon/agent/backends/model_adapter/transports/**", "paid", "cost or model file"),
+    ClassRule("KAN-319", "src/operon/api/run_usage.py", "paid", "cost or model file"),
+    ClassRule("KAN-279", "infra/**", "paid", "cloud infrastructure"),
+    ClassRule("KAN-260", "docs/verifier-app.md", "paid", "merge check"),
     ClassRule("KAN-319", "evals/__main__.py", "evals-free"),
     ClassRule("KAN-319", "evals/harness.py", "evals-free"),
     ClassRule("KAN-319", "evals/scenarios.py", "evals-free"),
@@ -598,6 +602,26 @@ def head_file_reader(
     return read
 
 
+PAID_FALLBACK_CATEGORY = "paid-run, merge-check or infrastructure file"
+
+
+def paid_category(path: str) -> str:
+    """What kind of needs-vickey file ``path`` is, from the first ``ClassRule`` row that matches it (KAN-354)."""
+    raw = path.replace("\\", "/").casefold()
+    path = posixpath.normpath(raw).casefold()
+    if is_claude_gated(raw, path):
+        return ".claude config"
+    for rule in CLASS_RULES:
+        if rule.kind != "paid":
+            continue
+        # KAN-230: a package named like a listed module (run_usage/ next to run_usage.py) would shadow it.
+        if _matches(rule.pattern, path) or (
+            rule.pattern.endswith(".py") and "*" not in rule.pattern and _matches(rule.pattern[:-3] + "/**", path)
+        ):
+            return rule.category or PAID_FALLBACK_CATEGORY
+    return PAID_FALLBACK_CATEGORY
+
+
 def is_paid_run_path(path: str) -> bool:
     """Whether ``path`` is under a needs-vickey pattern, before the free exceptions in ``_free_exception``.
 
@@ -673,7 +697,7 @@ def classify(
             if is_paid_run_path(name):
                 why = _free_exception(name, status, bool(f.previous_filename), read_file)
                 if why is None:
-                    paid.append(f"needs Vickey's merge (paid-run, merge-check or infrastructure file): {name}")
+                    paid.append(f"needs Vickey's merge ({paid_category(name)}): {name}")
                 elif why == "docs only":
                     reasons.append(f"risky path (docs under evals/, infra/ or scripts/): {name}")
             if is_risky_path(name, status):
@@ -2479,7 +2503,7 @@ def merge_ready(
         return False, ["PR is from a fork"]
     labels = {(x.get("name") if isinstance(x, dict) else x) for x in pr.get("labels") or []}
     if PAID in labels or LEGACY_PAID in labels or risk == PAID:
-        waits = ["needs Vickey's merge: touches paid-run, merge-check or infrastructure files"]
+        waits = [f"needs Vickey's merge: {NEEDS_VICKEY_SUMMARY}"]
         if has_pending_step(pr.get("body")):
             waits.append(PENDING_STEP_REASON)
         return False, waits

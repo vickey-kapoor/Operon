@@ -89,6 +89,7 @@ async def test_a_step_budget_end_keeps_one_row_with_the_outcome(monkeypatch: pyt
 
     (end,) = _kinds(tmp_path, state.run_id, "run_end")
     assert end["outcome"] == "failed" and end["stop_reason"] == "max_step_limit_reached"
+    assert not end.get("in_step")  # ended outside a step
 
 
 async def test_a_crashed_step_keeps_one_row(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -101,6 +102,7 @@ async def test_a_crashed_step_keeps_one_row(monkeypatch: pytest.MonkeyPatch, tmp
 
     (end,) = _kinds(tmp_path, state.run_id, "run_end")
     assert end["outcome"] == "failed" and "boom" in end["message"]
+    assert not end.get("in_step")
 
 
 async def test_a_finished_run_writes_start_steps_then_end(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -114,6 +116,7 @@ async def test_a_finished_run_writes_start_steps_then_end(monkeypatch: pytest.Mo
     assert kinds[0] == "run_start" and kinds[-1] == "run_end" and kinds.count("run_end") == 1
     end = _kinds(tmp_path, state.run_id, "run_end")[0]
     assert end["outcome"] == "finished" and end["step_index"] == 1
+    assert end["in_step"] is True  # a step's own ending: an earlier done in it must stand
 
 
 async def test_a_restart_writes_an_interrupted_end_and_a_resume_no_second_start(
@@ -192,3 +195,18 @@ def test_an_old_state_and_end_row_without_the_new_fields_still_load() -> None:
     assert RunEndLog.model_validate(row).outcome is None
 
 
+
+
+async def test_a_steps_own_ending_marks_its_end_row_and_other_endings_do_not(tmp_path: Path) -> None:
+    from operon.store.run_lifecycle import ending_in_step
+
+    store = FileBackedRunStore(tmp_path)
+    inside = store.create_run("task")
+    with ending_in_step():
+        await store.set_status(inside.run_id, RunStatus.FAILED)
+    outside = store.create_run("task")
+    await store.set_status(outside.run_id, RunStatus.CANCELLED)
+    await bg_writer.flush()
+
+    assert _kinds(tmp_path, inside.run_id, "run_end")[0]["in_step"] is True
+    assert _kinds(tmp_path, outside.run_id, "run_end")[0]["in_step"] is False

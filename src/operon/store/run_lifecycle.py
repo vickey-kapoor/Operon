@@ -10,6 +10,9 @@ interrupted run clears ``ended_at`` so its next ending writes its own.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -28,6 +31,19 @@ _OUTCOME_BY_STATUS: dict[RunStatus, Outcome] = {
     RunStatus.FAILED: "failed",
     RunStatus.CANCELLED: "cancelled",
 }
+
+
+_ending_in_step: ContextVar[bool] = ContextVar("operon_run_end_in_step", default=False)
+
+
+@contextmanager
+def ending_in_step() -> Iterator[None]:
+    """Mark the run_end row written inside this block as a step's own ending (``in_step``)."""
+    token = _ending_in_step.set(True)
+    try:
+        yield
+    finally:
+        _ending_in_step.reset(token)
 
 
 def outcome_of(status: RunStatus) -> Outcome | None:
@@ -82,6 +98,7 @@ def record_run_end(
             reason=reason,
             duration_s=duration_since_start(state, ended),
             ended_at=ended,
+            in_step=_ending_in_step.get(),
         )
         (append_step_log_critical if critical else append_step_log)(log_path, entry)
     except Exception as exc:  # noqa: BLE001 - see the docstring

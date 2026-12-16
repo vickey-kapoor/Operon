@@ -7,6 +7,7 @@ import logging
 
 from operon.agent.loop import AgentLoop
 from operon.api.runtime.events import (
+    fail_saved_run,
     mark_run_failed,
     publish_run_completed,
     publish_step_outcome,
@@ -76,6 +77,19 @@ def schedule_auto_run(loop: AgentLoop, run_id: str, max_steps: int) -> asyncio.T
     return task
 
 
+async def _schedule_or_fail(loop: AgentLoop, run_id: str) -> None:
+    """Schedule a resumed run; if that fails, fail the run with its cause and free what it opened.
+
+    The resume already flipped the run to RUNNING, so a crash here would leave it RUNNING with
+    nothing stepping it (the shape KAN-358 fixed for a start). The error is raised again."""
+    try:
+        state = await loop.run_store.get_run(run_id)
+        schedule_auto_run(loop, run_id, state.max_steps if state is not None else 200)
+    except Exception as exc:
+        await fail_saved_run(loop, run_id, exc)
+        raise
+
+
 async def resume_and_schedule(loop: AgentLoop, run_id: str, *, approve_gated_action: bool = True) -> RunResponse:
     """Resume a HITL-paused run and restart its auto-run task.
 
@@ -86,9 +100,7 @@ async def resume_and_schedule(loop: AgentLoop, run_id: str, *, approve_gated_act
     Raises ValueError when the run is missing or not waiting for the user.
     """
     response = await loop.resume_run(run_id, approve_gated_action=approve_gated_action)
-    state = await loop.run_store.get_run(run_id)
-    max_steps = state.max_steps if state is not None else 200
-    schedule_auto_run(loop, run_id, max_steps)
+    await _schedule_or_fail(loop, run_id)
     return response
 
 
@@ -100,8 +112,7 @@ async def resume_interrupted_and_schedule(loop: AgentLoop, run_id: str) -> RunRe
     Raises ValueError when the run is missing or not interrupted."""
     response = await loop.resume_interrupted(run_id)
     if response.status is RunStatus.RUNNING:
-        state = await loop.run_store.get_run(run_id)
-        schedule_auto_run(loop, run_id, state.max_steps if state is not None else 200)
+        await _schedule_or_fail(loop, run_id)
     return response
 
 

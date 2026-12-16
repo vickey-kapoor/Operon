@@ -129,6 +129,7 @@ from operon.models.verification import (
 from operon.store.approval_audit import append_event, request_event
 from operon.store.background_writer import bg_writer
 from operon.store.memory import MemoryStore
+from operon.store.run_lifecycle import ending_in_step
 from operon.store.run_logger import append_step_log, append_step_log_critical
 from operon.store.run_store import RunStore
 
@@ -2424,7 +2425,8 @@ class AgentLoop:
         ctx.final_status = final_status
 
         _trace("  8 LOG", f"StepLog -> run.jsonl  final_status={final_status.value!r}")
-        updated = await self.run_store.set_status(run_id, final_status)
+        with ending_in_step():  # the step row is written; this ending must not clear its done
+            updated = await self.run_store.set_status(run_id, final_status)
         if final_status in {RunStatus.SUCCEEDED, RunStatus.FAILED}:
             try:
                 await self._cleanup_completed_run(run_id)

@@ -147,6 +147,26 @@ def trace_logger() -> logging.Logger:
     return logging.getLogger(TRACE_LOGGER_NAME)
 
 
+CONSOLE_FORMAT = "%(levelname)s:%(name)s:%(run_tag)s%(message)s"
+
+
+def ensure_console_tag() -> None:
+    """Make console lines carry the run tag however the app was started.
+
+    ``operon serve`` sets the tagged format itself. Under plain ``uvicorn operon.api.server:app``
+    the root logger has no handler, so operon lines went to Python's untagged last-resort
+    printer: give the root one tagged handler then. A root that already has handlers (serve,
+    uvicorn's own) is left alone. Safe to call again: it adds one handler."""
+    ensure_installed()
+    root = logging.getLogger()
+    if root.handlers:
+        return
+    handler = logging.StreamHandler()
+    handler.setLevel(logging.WARNING)  # what the last-resort printer showed; ``operon serve`` sets its own level
+    handler.setFormatter(logging.Formatter(CONSOLE_FORMAT))
+    root.addHandler(handler)
+
+
 def ensure_installed() -> None:
     """Install the record factory and the run file handler once per process."""
     _install_record_factory()
@@ -163,8 +183,10 @@ def ensure_installed() -> None:
 
 __all__ = [
     "LOG_FILE_NAME",
+    "CONSOLE_FORMAT",
     "RunLogFileHandler",
     "current_run_id",
+    "ensure_console_tag",
     "ensure_installed",
     "run_dir_in",
     "run_log_scope",

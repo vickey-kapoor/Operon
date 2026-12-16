@@ -216,3 +216,38 @@ async def test_the_lines_that_explain_a_crash_land_in_the_runs_operon_log(tmp_pa
     tasks._auto_run_done_callback(crashed.run_id, loop)(task)
     assert f"[run={crashed.run_id}" in _text(tmp_path / crashed.run_id)
     assert "run %s crashed" % crashed.run_id in _text(tmp_path / crashed.run_id)
+
+
+def test_console_tag_is_installed_once_when_the_root_has_no_handler(capsys) -> None:
+    """Plain ``python -m uvicorn operon.api.server:app`` leaves the root logger bare (KAN-257)."""
+    import logging
+
+    from operon.core import run_logging
+
+    root = logging.getLogger()
+    saved, root.handlers = root.handlers, []
+    try:
+        run_logging.ensure_console_tag()
+        run_logging.ensure_console_tag()
+        from operon.api.server import create_app
+
+        create_app()
+        create_app()
+        assert len(root.handlers) == 1
+        with run_logging.run_log_scope("abcdef123456"):
+            logging.getLogger("operon.test_console_tag").warning("tagged line")
+        assert "[run=abcdef12] tagged line" in capsys.readouterr().err
+    finally:
+        root.handlers = saved
+
+
+def test_console_tag_leaves_existing_root_handlers_alone() -> None:
+    import logging
+
+    from operon.core import run_logging
+
+    root = logging.getLogger()
+    before = list(root.handlers)
+    assert before, "pytest's log capture should have installed a root handler"
+    run_logging.ensure_console_tag()
+    assert root.handlers == before

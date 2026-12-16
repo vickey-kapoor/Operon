@@ -781,7 +781,9 @@ def _terminal_failure(row: dict[str, Any]) -> bool:
     kind = row.get("record_type")
     if kind == "pre_step_failure":
         return True
-    return kind == "run_end" and row.get("status") in {"failed", "cancelled"}
+    # A run_end a step wrote as its own ending (``in_step``) follows that step's row, and the done in
+    # it stands. Rows without the field are older files: they keep the old meaning (ended outside a step).
+    return kind == "run_end" and row.get("in_step") is not True and row.get("status") in {"failed", "cancelled"}
 
 
 def _affirms_not_only(clause: str, verb_start: int) -> bool:

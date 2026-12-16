@@ -123,6 +123,10 @@ class RunEndLog(StrictModel):
     # rows written before KAN-257.
     outcome: Literal["finished", "failed", "cancelled", "interrupted"] | None = None
     reason: str | None = None
+    # True when a step's own ending wrote this row (its step row came first), so an earlier
+    # "done" in that step still stands. None (rows from before this field) and False mean the
+    # run ended outside a step: a cancel between steps, a crash, a restart.
+    in_step: bool | None = None
     duration_s: float | None = Field(default=None, ge=0)
     ended_at: datetime | None = None
 

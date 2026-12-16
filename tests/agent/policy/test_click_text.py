@@ -225,29 +225,6 @@ def test_loop_takes_the_monitor_origin_off_before_cropping(tmp_path: Path) -> No
     assert seen == [(2 * CROP_HALF_WIDTH, 2 * CROP_HALF_HEIGHT)]
 
 
-def test_liveness_retry_reports_the_frame_it_perceived(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-
-    from operon.agent import loop as loop_mod
-
-    first = CaptureFrame(artifact_path=_screen(tmp_path / "a.png"), width=1280, height=720)
-    second = CaptureFrame(artifact_path=_screen(tmp_path / "b.png"), width=1280, height=720)
-    loop = _loop_with(None)
-    blank = SimpleNamespace(is_empty_frame=True)
-    good = Mock(is_empty_frame=False)
-    good.model_copy.return_value = good
-    loop.perception_service = SimpleNamespace(perceive=AsyncMock(side_effect=[blank, good]))
-    loop.capture_service = SimpleNamespace(capture=AsyncMock(return_value=second))
-    loop.executor = SimpleNamespace()  # no current_url_for_run
-    loop._maybe_reuse_prior_perception = lambda state, frame: None
-    seen: list[CaptureFrame] = []
-    monkeypatch.setattr(loop_mod, "_LIVENESS_RETRY_FIRST_SLEEP_S", 0.0)
-    result = asyncio.run(loop._perceive_with_liveness_retry(SimpleNamespace(run_id="r"), first, on_recapture=seen.append))
-    assert result is good
-    assert seen == [second]
-
-
 def test_gate_stage_rechecks_a_stop_that_came_in_during_ocr(tmp_path: Path) -> None:
     from types import SimpleNamespace
     from unittest.mock import AsyncMock

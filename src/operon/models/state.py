@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from pydantic import Field
@@ -109,5 +110,10 @@ class AgentState(StrictModel):
     # pending or waiting_for_user), kept while stop_reason is "interrupted". A run that
     # was waiting for the person re-pauses on resume instead of continuing.
     interrupted_from: RunStatus | None = None
+    # KAN-257: when the run was created, and when its end row was written to run.jsonl
+    # (cleared when a restart-interrupted run is resumed, so its next ending writes its own).
+    # None on runs saved before the fields existed.
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
     # KAN-85: the step-efficiency score (agent/efficiency.py), saved when the run ends.
     efficiency: dict[str, Any] | None = None

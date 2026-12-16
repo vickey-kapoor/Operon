@@ -117,6 +117,28 @@ class RunEndLog(StrictModel):
     failure_cause: RunFailureCause | None = None
     failure: FailureRecord | None = None
     message: str = Field(min_length=1)
+    # KAN-257: every ending writes exactly one of these. ``outcome`` says how the run ended
+    # (finished, failed, cancelled or interrupted), ``duration_s`` is the time since the
+    # run's start row, and ``reason`` is the stop reason or the failure text. All absent in
+    # rows written before KAN-257.
+    outcome: Literal["finished", "failed", "cancelled", "interrupted"] | None = None
+    reason: str | None = None
+    duration_s: float | None = Field(default=None, ge=0)
+    ended_at: datetime | None = None
 
 
-RunLogEntry = StepLog | PreStepFailureLog | RunEndLog
+class RunStartLog(StrictModel):
+    """KAN-257: the first run.jsonl row of a run, written once when the run is created.
+
+    A run resumed after a restart does not write another. It is not a step: readers that
+    want steps skip it by ``record_type``."""
+
+    record_type: Literal["run_start"] = "run_start"
+    run_id: str = Field(min_length=1)
+    started_at: datetime
+    environment: str | None = None
+    mode: str | None = None
+    max_steps: int | None = Field(default=None, ge=1)
+
+
+RunLogEntry = StepLog | PreStepFailureLog | RunEndLog | RunStartLog

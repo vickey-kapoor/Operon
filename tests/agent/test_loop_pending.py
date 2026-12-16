@@ -34,7 +34,6 @@ def _pending_loop(tmp_path: Path, statuses, *, perceive=None):
         summary="loaded", page_hint="unknown", capture_artifact_path=str(fresh), visible_elements=[]
     )
     loop._perceive_with_liveness_retry = perceive or AsyncMock(return_value=loaded)
-    loop._infer_focused_element = lambda _record, perception: perception
     loop._sync_progress_state_with_perception = Mock()
     loop.verifier_service = SimpleNamespace(
         verify=AsyncMock(side_effect=[_result(s) for s in statuses])

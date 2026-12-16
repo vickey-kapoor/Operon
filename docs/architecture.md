@@ -63,8 +63,8 @@ methods over a `StepContext` (`agent/step_context.py`, KAN-155). Fields a stage 
 | 1b | `_consume_force_fresh_perception` | When the run record has `force_fresh_perception` set, waits for the UI to settle (1.0 s in a browser, 0.5 s on the desktop; `OPERON_SETTLE_DETECT` swaps the fixed sleep for settle detection), then clears the flag |
 | 2 | `_capture_stage` | `ScreenCaptureService.capture` (`agent/perception/capture.py`) asks the executor for a frame and moves it to `step_N/before.png` |
 | 3 | `_consume_override_hint`, `_add_task_note`, `_add_secrets_hint` | Queue advisory text hints for the model: a user correction, `OPERON_TASK_NOTE`, secret names |
-| 4 | `_perceive_stage` | Memory hints, then `perception_service.perceive` (with a liveness retry); stamps the monitor origin; saves the observation |
-| 5 | `_decide_stage` | `policy_service.choose_action`; `_attach_target_context` (monitor origin) |
+| 4 | `_perceive_stage` | Memory hints, then `perception_service.perceive` (or reuses the last perception when the screen is unchanged after a wait); stamps the monitor origin; saves the observation |
+| 5 | `_decide_stage` | `policy_service.choose_action`; `_apply_monitor_origin` (monitor origin) |
 | 6 | `_gate_stage` | Cancel check, then `_gate_pause_decision`: the model asked for a human, coordinate thrash (3 failures at one point), confidence threshold, trust gate, file guard. A blocked action becomes WAIT_FOR_USER and the run pauses. With `OPERON_FRESH_LOOK` on, a pointer action that passes then gets a fresh look at its target spot (changed: the action is not run, KAN-207) |
 | 7 | `_execute_and_verify_stage` | `_execute_action` once (no retry), then `verifier_service.verify` and the change note |
 | 8 | `_recover_stage` | `recovery_manager.recover`, then `validate_benchmark_integrity`; progress tracking and `progress_trace.json` |
@@ -93,7 +93,7 @@ A Gemini computer-use click in batch browser mode:
    `BATCH`; a `click_at` followed by an untargeted `type` is merged into one atomic TYPE at the
    click point. A `require_confirmation` safety decision holds all calls and pauses first.
 4. **Policy.** `ThinPolicy.choose_action` (`agent/policy/thin.py`) returns the backend's
-   decision unchanged; the loop's `_attach_target_context` adds the monitor origin (0,0 for a
+   decision unchanged; the loop's `_apply_monitor_origin` adds the monitor origin (0,0 for a
    browser).
 5. **Gate.** `_pre_execution_gate_text` evaluates each leaf of a batch with
    `TrustGate.evaluate` (`agent/policy/trust_gate.py`), passing the current URL and the model's

@@ -12,6 +12,7 @@ from operon.api.runtime.events import (
     publish_step_outcome,
 )
 from operon.api.runtime.loops import release_parallel_run
+from operon.core.run_logging import run_log_scope, run_scope_for_store
 from operon.core.runtime import current_runtime
 from operon.models.common import RunResponse, RunStatus, StepRequest
 
@@ -44,7 +45,7 @@ async def cleanup_cancelled_run(loop: AgentLoop, run_id: str) -> None:
         logger.warning("cleanup after cancellation failed for %s: %s", run_id, exc)
 
 
-def _auto_run_done_callback(run_id: str):
+def _auto_run_done_callback(run_id: str, loop: AgentLoop | None = None):
     def _callback(task: asyncio.Task) -> None:
         _clear_auto_run_task(run_id, task)
         if task.cancelled():
@@ -52,7 +53,9 @@ def _auto_run_done_callback(run_id: str):
             return
         exc = task.exception()
         if exc is not None:
-            logger.error("[loop] run %s crashed", run_id, exc_info=(type(exc), exc, exc.__traceback__))
+            # KAN-257: the task's scope has ended; log the crash in the run's own scope.
+            with run_scope_for_store(getattr(loop, "run_store", None), run_id):
+                logger.error("[loop] run %s crashed", run_id, exc_info=(type(exc), exc, exc.__traceback__))
 
     return _callback
 
@@ -68,7 +71,7 @@ def schedule_auto_run(loop: AgentLoop, run_id: str, max_steps: int) -> asyncio.T
 
     task = asyncio.create_task(auto_run_loop(loop, run_id, max_steps))
     context.auto_run_task = task
-    task.add_done_callback(_auto_run_done_callback(run_id))
+    task.add_done_callback(_auto_run_done_callback(run_id, loop))
     logger.info("[loop] run %s auto-run scheduled (max_steps=%d)", run_id, max_steps)
     return task
 
@@ -117,6 +120,12 @@ async def cancel_auto_run(run_id: str) -> None:
 
 async def auto_run_loop(loop: AgentLoop, run_id: str, max_steps: int) -> None:
     """Fire-and-forget step loop: runs until terminal state or max_steps."""
+    # KAN-257: this task's log lines (and the ones it makes below it) carry the run id.
+    with run_log_scope(run_id, getattr(loop, "_run_dir", lambda _id: None)(run_id)):
+        await _auto_run_steps(loop, run_id, max_steps)
+
+
+async def _auto_run_steps(loop: AgentLoop, run_id: str, max_steps: int) -> None:
     logger.info("[loop] starting run %s", run_id)
     while True:
         state = await loop.run_store.get_run(run_id)

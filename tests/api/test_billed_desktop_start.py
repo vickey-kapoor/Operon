@@ -473,6 +473,7 @@ async def test_a_failed_start_with_a_failed_cleanup_is_never_replaced_while_it_m
     assert len(deallocs(first)) == 3
     assert "may still be billing" in capsys.readouterr().err
 
+    current_runtime().shutting_down = False  # the test models a later start of the same process
     # Once the deallocate works, the next request stops the old VM and only then builds a new provider.
     first.deallocate_rc = 0
     await loops.ensure_desktop_provider()
@@ -541,3 +542,46 @@ async def test_shutdown_retries_the_failed_power_off(monkeypatch):
     fake.off_status = None
     await loops.close_built_runtime()
     assert _off_count(fake) == 2 and not first._started and not first._powered_on
+
+
+# ── nothing starts a billed machine once shutdown began (verifier on #508) ──
+
+
+class _SlowStopProvider(BilledProvider):
+    """A failed start whose cleanup is retried and takes a while (a slow deallocate)."""
+
+    def __init__(self, tag: str, *, slow_stop: float = 0.0, events=None) -> None:
+        super().__init__()
+        self.tag, self.slow_stop, self.events = tag, slow_stop, events
+
+    def start(self) -> None:
+        self.events.append((self.tag, "start"))
+
+    def stop(self) -> None:
+        import time
+
+        self.events.append((self.tag, "stop-begin"))
+        time.sleep(self.slow_stop)
+        self.events.append((self.tag, "stop-end"))
+
+
+async def test_a_retry_in_flight_at_shutdown_never_starts_a_new_machine_afterwards(monkeypatch):
+    events: list = []
+    runtime = current_runtime()
+    runtime.desktop_starting = _SlowStopProvider("old", slow_stop=0.5, events=events)
+    replacement = _SlowStopProvider("new", events=events)
+    monkeypatch.setattr(loops, "get_provider", lambda: replacement)
+    monkeypatch.setattr(loops, "START_WAIT_AT_SHUTDOWN_S", 0.1)
+    request = asyncio.ensure_future(loops.ensure_desktop_provider())
+    await asyncio.sleep(0.05)  # the retry's stop of the old provider is now running in its thread
+    await loops.close_built_runtime()
+    with pytest.raises(RuntimeError, match="shutting down"):
+        await request
+    assert ("new", "start") not in events and runtime.desktop_provider is None
+
+
+async def test_a_request_after_shutdown_began_is_refused_without_building_a_provider(monkeypatch):
+    monkeypatch.setattr(loops, "get_provider", lambda: pytest.fail("no provider may be built"))
+    await loops.close_built_runtime()
+    with pytest.raises(RuntimeError, match="shutting down"):
+        await loops.ensure_desktop_provider()

@@ -21,6 +21,7 @@ async def _lifespan(app: FastAPI):
     # OPERON_BROWSER_BACKEND=conputer_use or BROWSER_WIDTH=wide; settings that fall
     # back to their default are logged as warnings.
     settings = check_startup_settings()
+    current_runtime().shutting_down = False  # a new start in a process that already shut one down
 
     # 2. Retention sweep — runs/ would otherwise grow forever.
     # Disable with OPERON_RUNS_RETAIN_DAYS=-1; default 14 days.

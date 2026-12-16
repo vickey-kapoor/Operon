@@ -103,6 +103,8 @@ class OperonRuntime:
     # running that start in a worker thread, so a shutdown can wait for it and then stop it.
     desktop_starting: Any = None
     desktop_start_task: Any = None
+    # Set first at shutdown: from then on nothing may build or start a (billed) desktop provider.
+    shutting_down: bool = False
     # The connected CDP browser manager the browser executor attaches to.
     active_browser_manager: Any = None
     control: ControlSettings = field(default_factory=ControlSettings)

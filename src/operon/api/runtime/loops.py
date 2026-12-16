@@ -56,6 +56,7 @@ async def close_built_runtime() -> None:
         except Exception as exc:  # noqa: BLE001 - shutdown cleanup must not raise
             logger.warning("executor shutdown cleanup skipped: %s", exc)
     runtime = current_runtime()
+    runtime.shutting_down = True  # first: a retry still running in a worker thread must not start a machine now
     start_timed_out = await _wait_for_pending_start(runtime)
     provider = runtime.desktop_provider or runtime.desktop_starting
     if provider is not None:
@@ -117,7 +118,9 @@ def desktop_provider() -> EnvironmentProvider:
     if runtime.desktop_provider is None:
         with _PROVIDER_START_LOCK:
             if runtime.desktop_provider is None:
-                _stop_failed_start(runtime)
+                _refuse_when_shutting_down(runtime)
+                _stop_failed_start(runtime)  # can take minutes: shutdown may have begun meanwhile
+                _refuse_when_shutting_down(runtime)
                 provider = get_provider()
                 check = provider.check()
                 if not check.ok:
@@ -125,9 +128,16 @@ def desktop_provider() -> EnvironmentProvider:
                         f"Environment {provider.name!r} cannot run here: " + " ".join(check.problems)
                     )
                 runtime.desktop_starting = provider  # before start(): a shutdown mid-start can still stop it
+                _refuse_when_shutting_down(runtime)  # shutdown looks at desktop_starting only after this line
                 provider.start()
                 runtime.desktop_provider = provider
     return runtime.desktop_provider
+
+
+def _refuse_when_shutting_down(runtime: Any) -> None:
+    """Nothing builds or starts a (billed) provider once shutdown began: nothing would be left to stop it."""
+    if runtime.shutting_down:
+        raise RuntimeError("The API is shutting down: not starting a desktop environment.")
 
 
 def _stop_failed_start(runtime: Any) -> None:

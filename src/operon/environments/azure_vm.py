@@ -302,7 +302,7 @@ class AzureVmProvider(EnvironmentProvider):
         except BaseException as exc:  # includes cancel and Ctrl+C: never leave the VM running
             try:
                 self.stop()
-            except Exception as stop_exc:  # noqa: BLE001 - keep the original error, add the money warning
+            except (AzureVmError, OSError, subprocess.SubprocessError) as stop_exc:  # keep the original error, add the money warning
                 logger.error("azure-vm: stop after a failed start also failed: %s", stop_exc)
                 if isinstance(exc, Exception):
                     raise AzureVmError(f"{exc} | {stop_exc}") from exc

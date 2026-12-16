@@ -79,7 +79,7 @@ def is_throwaway(name: str) -> bool:
     A name that cannot be built here falls back to "anything but live", the rule before the attribute."""
     try:
         return bool(get_provider(name).throwaway)
-    except Exception:  # noqa: BLE001 - an unknown or unbuildable name keeps the old rule
+    except ValueError:  # an unknown name keeps the old rule
         return name.strip().lower() != DEFAULT_ENVIRONMENT
 
 

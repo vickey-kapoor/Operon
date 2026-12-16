@@ -103,7 +103,7 @@ def _graph_error_text(response: httpx.Response, token: str) -> str:
     try:
         err = response.json().get("error") or {}
         text = f"{err.get('code', '')}: {err.get('message', '')}".strip(": ")
-    except Exception:  # noqa: BLE001 - a non-JSON error body is simply not shown
+    except (ValueError, AttributeError):  # a non-JSON or non-object error body is simply not shown
         return ""
     return f" ({redact(text, [token])[:200]})" if text else ""
 
@@ -185,7 +185,7 @@ class Windows365Provider(EnvironmentProvider):
         except BaseException as exc:  # includes cancel and Ctrl+C: never leave a powered-on Cloud PC
             try:
                 self.stop()
-            except Exception:  # noqa: BLE001 - the start failure is the error to show; stop() already warned
+            except RuntimeError:  # the start failure is the error to show; stop() already warned
                 pass
             if isinstance(exc, Exception):
                 raise RuntimeError(f"windows365: {exc}") from exc

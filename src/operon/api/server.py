@@ -94,7 +94,7 @@ def _starts_at_boot() -> bool:
 
     try:
         billed = get_provider().billed
-    except Exception:  # noqa: BLE001 - an unknown name is reported by the start below, as before
+    except ValueError:  # an unknown name is reported by the start below, as before
         return True
     if billed:
         logger.info("environment %r is billed: it starts on the first desktop run, not at boot", environment_name())

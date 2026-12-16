@@ -392,6 +392,19 @@ def said_rationale(rationale: str | None) -> str:
     return "" if text.strip() in _LEGACY_STAND_IN_RATIONALES else text
 
 
+_LEGACY_STAND_IN_SUMMARY = "Computer Use step evaluated."
+
+
+def said_summary(summary: str | None) -> str:
+    """A saved perception summary as the model's own words: an old run's leading stand-in
+    sentence ("Computer Use step evaluated. Tool call: x.") is dropped."""
+    text = summary or ""
+    stripped = text.strip()
+    if stripped.startswith(_LEGACY_STAND_IN_SUMMARY):
+        return stripped[len(_LEGACY_STAND_IN_SUMMARY):].strip()
+    return text
+
+
 class PolicyDecision(StrictModel):
     """The next action decision chosen from current perception plus agent state."""
 

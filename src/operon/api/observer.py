@@ -18,7 +18,7 @@ from operon.api.run_usage import (
 from operon.core.paths import browser_artifacts_dir, desktop_artifacts_dir, runs_dir
 from operon.models.common import RunFailureCause, RunStatus, StopReason
 from operon.models.logs import ModelDebugArtifacts, PreStepFailureLog, StepLog
-from operon.models.policy import said_rationale
+from operon.models.policy import said_rationale, said_summary
 from operon.models.state import AgentState
 from operon.store.approval_audit import read_events
 from operon.store.replay import load_run_replay
@@ -215,7 +215,7 @@ def _step_payload(entry: StepLog) -> dict[str, Any]:
         "before_dimensions": before_dimensions,
         "page_hint": entry.perception.page_hint.value,
         "perception": {
-            "summary": entry.perception.summary,
+            "summary": said_summary(entry.perception.summary),
             "focused_element_id": entry.perception.focused_element_id,
             "confidence": entry.perception.confidence,
             "usage": _perception_debug(entry).usage.model_dump(mode="json") if _perception_debug(entry).usage is not None else None,
@@ -641,7 +641,7 @@ def _partial_step_events(step: dict[str, Any]) -> list[dict[str, Any]]:
         events.append({"step_index": step_index, "event": "screenshot_captured", "detail": step["before_artifact_path"]})
     perception = step.get("perception") or {}
     if perception:
-        events.append({"step_index": step_index, "event": "perception_requested", "detail": perception.get("summary") or "perception available"})
+        events.append({"step_index": step_index, "event": "perception_requested", "detail": said_summary(perception.get("summary")) or "perception available"})
         retry_log = perception.get("retry_log") or ""
         for line in retry_log.splitlines():
             if line.strip():

@@ -897,3 +897,12 @@ def test_saved_stand_in_rationale_is_not_shown_as_the_models_words() -> None:
     assert said_rationale("Computer Use step evaluated.") == ""
     assert said_rationale(None) == ""
     assert said_rationale("Click the link.") == "Click the link."
+
+
+def test_saved_stand_in_summary_loses_its_leading_sentence() -> None:
+    from operon.models.policy import said_summary
+
+    assert said_summary("Computer Use step evaluated. Tool call: click_at.") == "Tool call: click_at."
+    assert said_summary("Computer Use step evaluated.") == ""
+    assert said_summary(None) == ""
+    assert said_summary("Login page. Tool call: x.") == "Login page. Tool call: x."

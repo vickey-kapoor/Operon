@@ -739,8 +739,10 @@ class BrowserComputerUseBackend(AgentBackend):
         if action.get("action_type") != "wait":
             return False
         confidence = float(response_payload.get("confidence", 0.0))
-        summary = str(response_payload.get("perception", {}).get("summary", "")).lower()
-        return confidence <= 0.4 or "computer use step evaluated" in summary
+        # The client leaves the summary empty when the model wrote no text (KAN-359); it used
+        # to write a stand-in sentence, which this check matched.
+        summary = str(response_payload.get("perception", {}).get("summary", "")).strip()
+        return confidence <= 0.4 or not summary
 
     @staticmethod
     def _build_perception(*, payload: dict, screenshot_path: str) -> ScreenPerception:

@@ -180,7 +180,7 @@ def test_start_runs_exact_commands_in_order(cfg):
     provider.start()
     known = str(cfg)
     ssh_opts = [
-        "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", f'UserKnownHostsFile="{known}"',
+        "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + av.ssh_option_path(known),
         "-o", "HostKeyAlias=operon-desktop", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15",
     ]
     assert fake.calls[0] == ["az", "vm", "start", "-g", "operon-bench", "-n", "operon-desktop", "--no-wait"]
@@ -579,3 +579,9 @@ def test_the_guest_task_is_ended_before_it_is_run_so_a_new_token_is_read():
     assert command.index("schtasks /end") < command.index("schtasks /run")
     assert command.index("Set-Content") < command.index("schtasks /end")  # token written, then restart
     assert "$" not in command
+
+
+def test_a_windows_backslash_path_is_escaped_in_the_ssh_option():
+    option = "UserKnownHostsFile=" + av.ssh_option_path("C:\\a b\\known_hosts")
+    assert option == 'UserKnownHostsFile="C:\\\\a b\\\\known_hosts"'
+    assert option == r'UserKnownHostsFile="C:\\a b\\known_hosts"'

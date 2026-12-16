@@ -136,12 +136,26 @@ test("no route sends anything but a SELECT", async () => {
   for (const c of calls) assert.match(c.sql.trimStart(), /^SELECT\b/i, c.sql);
 });
 
+// Drops real comments only: a "//" that starts a line or follows whitespace, and block comments. A "//" inside
+// "http://..." (after a colon) is code, so a write statement after a URL on the same line is still seen.
+function withoutComments(text) {
+  return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[\s;{}()])\/\/.*$/gm, "$1");
+}
+const WRITE = /\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE)\s/i;
+
+test("the write-statement check sees lowercase writes and writes after a URL, not commented ones", () => {
+  assert.ok(WRITE.test(withoutComments("const q = `insert into runs values (1)`;")));
+  assert.ok(WRITE.test(withoutComments('const u = "http://x"; const q = "DELETE FROM runs";')));
+  assert.ok(!WRITE.test(withoutComments("// DELETE FROM runs\nconst a = 1; // drop table x")));
+  assert.ok(!WRITE.test(withoutComments("/* update runs set a = 1 */ const a = 1;")));
+});
+
 test("no route builds its own connection or runs a write statement", () => {
   for (const file of readdirSync(API_DIR).filter((f) => f.endsWith(".js"))) {
     const text = readFileSync(join(API_DIR, file), "utf8");
     if (file === "blob.js") continue; // Vercel Blob upload tokens, no database
     assert.ok(!/from\s+["']pg["']|new\s+pg\.|new\s+Pool|neon\(/.test(text), `${file} opens its own connection`);
-    assert.ok(!/\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE)\s/.test(text.replace(/\/\/.*$/gm, "")), `${file} has a write statement`);
+    assert.ok(!WRITE.test(withoutComments(text)), `${file} has a write statement`);
     assert.ok(/server\/db\.js/.test(text), `${file} does not use server/db.js`);
   }
 });

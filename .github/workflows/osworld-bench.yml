@@ -18,8 +18,8 @@
 # and bills (about $0.20 an hour) until the second: press it right away, or Reject to stop the VM.
 # Cost: Gemini 3.5 Flash about $0.12 a task (the last full 25-task run was $3.11); Claude or GPT about $0.12-0.24 a task,
 # more for the newest tiers (claude-fable-5-2 $8/$40 and gpt-6.3-astra $8/$40 per million tokens in/out, about 4x the
-# older ones; prices checked 2026-12-16). `gemini_model` picks another Gemini: 3.8 Flash is half of 3.5 Flash per token
-# at its intro price (ends 2026-12-31), 4 Carbon is about 2-3x 3.5 Flash.
+# older ones; prices checked 2026-12-16). `gemini_model` picks another Gemini (per million tokens in/out):
+# 3.5 Flash $1.50/$9, 3.8 Flash $0.75/$3.75 until 2026-12-31 (intro price) then $1.50/$7.50, 4 Carbon $4/$20.
 # The VM (n2-standard-4 and its address) is about $0.20 an hour while a run is going; its 150 GB disk about $15 a month.
 # The cap is checked between tasks, so a run can overshoot by one task.
 name: Run OSWorld test tasks (own VM)
@@ -45,7 +45,7 @@ on:
         default: ""
         options: ["", claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra]
       gemini_model:
-        description: "Gemini model, used only when model is empty. 3.8 Flash costs about half of 3.5 Flash per token (intro price, ends 2026-12-31, then equal); 4 Carbon about 2-3x 3.5 Flash. Needs Vickey's cost OK"
+        description: "Gemini model, used only when model is empty. Per million tokens in/out: 3.5 Flash $1.50/$9; 3.8 Flash $0.75/$3.75 until 2026-12-31, then $1.50/$7.50; 4 Carbon $4/$20. Needs Vickey's cost OK"
         type: choice
         default: gemini-3.5-flash
         options: [gemini-3.5-flash, gemini-3.8-flash, gemini-4-carbon]

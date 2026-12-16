@@ -27,6 +27,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+import gate_common
+
 API = "https://api.github.com"
 VERIFIER_CHECK = "Operon verifier"  # must match scripts/pr_gate.py (a test checks)
 TOP_REVIEW_CHECK = "Operon top review"
@@ -146,8 +148,8 @@ def post_check(repo: str, sha: str, kind: str, conclusion: str, summary: str, ap
     run_body = check_run_body(kind, sha, conclusion, summary)  # validates before any network call
     jwt = build_jwt(app_id, pem)
     inst = _send(build_request("GET", f"/repos/{repo}/installation", jwt))
-    inst_id = inst.get("id")
-    if not isinstance(inst_id, int):
+    inst_id = gate_common.positive_id(inst.get("id"))
+    if inst_id is None:
         raise RuntimeError("the app is not installed on this repository")
     tok = _send(build_request("POST", f"/app/installations/{inst_id}/access_tokens", jwt, token_request_body(repo)))
     token = tok.get("token")

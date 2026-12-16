@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ast
 import base64
-import importlib.util
 import json
 import re
 import subprocess
@@ -15,12 +14,10 @@ from typing import Any
 import pytest
 import yaml
 
+from tests.ci.conftest import load_script
+
 ROOT = Path(__file__).resolve().parents[2]
-_spec = importlib.util.spec_from_file_location("pr_gate", ROOT / "scripts" / "pr_gate.py")
-assert _spec and _spec.loader
-gate = importlib.util.module_from_spec(_spec)
-sys.modules["pr_gate"] = gate
-_spec.loader.exec_module(gate)
+gate = load_script("pr_gate")
 
 CF = gate.ChangedFile
 HEAD = "a" * 40

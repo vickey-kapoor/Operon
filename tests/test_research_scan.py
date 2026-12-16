@@ -1,11 +1,10 @@
-import importlib.util
 from datetime import UTC, datetime
 from pathlib import Path
 
+from tests.ci.conftest import load_script
+
 ROOT = Path(__file__).resolve().parents[1]
-_spec = importlib.util.spec_from_file_location("research_scan", ROOT / "scripts" / "research_scan.py")
-scan = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(scan)
+scan = load_script("research_scan")
 
 FEED = """<?xml version="1.0"?>
 <feed xmlns="http://www.w3.org/2005/Atom">

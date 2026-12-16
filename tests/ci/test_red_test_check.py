@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import importlib.util
 import os
 import shutil
 import subprocess
@@ -15,12 +14,10 @@ from typing import Any, get_args
 import pytest
 import yaml
 
+from tests.ci.conftest import load_script
+
 ROOT = Path(__file__).resolve().parents[2]
-_spec = importlib.util.spec_from_file_location("red_test_check", ROOT / "scripts" / "red_test_check.py")
-assert _spec and _spec.loader
-rtc = importlib.util.module_from_spec(_spec)
-sys.modules["red_test_check"] = rtc
-_spec.loader.exec_module(rtc)
+rtc = load_script("red_test_check")
 
 needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
 

@@ -7,19 +7,15 @@
 from __future__ import annotations
 
 import ast
-import importlib.util
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
+from tests.ci.conftest import load_script
+
 _REPO = Path(__file__).resolve().parents[2]
-_spec = importlib.util.spec_from_file_location("pr_gate_rules_under_test", _REPO / "scripts" / "pr_gate.py")
-assert _spec and _spec.loader
-gate = importlib.util.module_from_spec(_spec)
-sys.modules["pr_gate_rules_under_test"] = gate
-_spec.loader.exec_module(gate)
+gate = load_script("pr_gate")
 
 _LISTS = (
     "PAID_RUN_PATTERNS",

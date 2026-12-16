@@ -27,7 +27,6 @@ from __future__ import annotations
 import argparse
 import base64
 import fnmatch
-import html
 import io
 import json
 import os
@@ -41,6 +40,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+import gate_common
 
 LOW = "low-risk"
 RISKY = "risky"
@@ -290,7 +291,7 @@ VERIFIER_APP_SLUG = "operon-verifier"
 VERIFIER_APP_ID = 5966259
 VERIFIER_CHECK = "Operon verifier"
 TOP_REVIEW_CHECK = "Operon top review"
-CODEX_BOT = "chatgpt-codex-connector[bot]"
+CODEX_BOT = gate_common.CODEX_BOT
 # KAN-337: a free backup review posted by the backup-review workflow on main.
 BACKUP_BOT = "github-actions[bot]"
 BACKUP_WORKFLOW = ".github/workflows/backup-review.yml"
@@ -502,30 +503,13 @@ def skill_file_is_safe(text: str, path: str) -> bool:
 
 def _gh_json(endpoint: str) -> dict[str, Any] | None:
     """``gh api`` JSON object for ``endpoint`` (needs GH_TOKEN), or None on any failure."""
-    try:
-        out = subprocess.run(["gh", "api", endpoint], capture_output=True, timeout=60, check=False)  # noqa: S603, S607
-        if out.returncode != 0:
-            return None
-        data = json.loads(out.stdout.decode("utf-8"))
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return None
+    data = gate_common.gh_json(["api", endpoint])
     return data if isinstance(data, dict) else None
 
 
 def _gh_text(endpoint: str, accept: str) -> str | None:
     """``gh api`` response body for ``endpoint``, or None on any failure. Nothing is logged."""
-    try:
-        out = subprocess.run(
-            ["gh", "api", "-H", f"Accept: {accept}", endpoint],  # noqa: S603, S607
-            capture_output=True,
-            timeout=60,
-            check=False,
-        )
-        if out.returncode != 0:
-            return None
-        return out.stdout.decode("utf-8")
-    except (OSError, subprocess.SubprocessError, UnicodeError):
-        return None
+    return gate_common.gh_text(["api", "-H", f"Accept: {accept}", endpoint])
 
 
 def agent_name_matches(text: str, path: str) -> bool:
@@ -722,30 +706,10 @@ def classify(
     return (RISKY if reasons else LOW), reasons or ["only docs, tests and non-gate source changed"]
 
 
-def _iter_codex_reviews(comments: Iterable[dict[str, Any]]) -> Iterable[dict[str, Any]]:
-    """Every ``code_review`` object in a Codex-bot comment, in comment order."""
-    for c in comments:
-        if not isinstance(c, dict) or (c.get("user") or {}).get("login") != CODEX_BOT:
-            continue
-        # The summary hides its state in an HTML comment whose braces are entities (&#123; ... &#125;).
-        body = html.unescape(c.get("body") or "")
-        idx = body.find("codex-review-state")
-        brace = body.find("{", idx) if idx >= 0 else -1
-        if brace < 0:
-            continue
-        try:
-            obj, _ = json.JSONDecoder().raw_decode(body[brace:])
-        except ValueError:
-            continue
-        review = obj.get("code_review") if isinstance(obj, dict) else None
-        if isinstance(review, dict):
-            yield review
-
-
 def _find_codex_state(comments: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
     """The newest ``codex-review-state`` JSON object in a Codex-bot comment, or None."""
     found: dict[str, Any] | None = None
-    for review in _iter_codex_reviews(comments):
+    for review in gate_common.iter_codex_reviews(comments):
         found = review
     return found
 
@@ -756,20 +720,8 @@ def _find_codex_state_for_head(comments: Iterable[dict[str, Any]], head: str) ->
     A later summary for an older commit must not hide a completed review of the current head.
     """
     found: dict[str, Any] | None = None
-    for review in _iter_codex_reviews(comments):
-        if _sha_is(review.get("commit_sha"), head):
-            found = review
-    return found
-
-
-def _latest_completed_codex_for_head(comments: Iterable[dict[str, Any]], head: str) -> dict[str, Any] | None:
-    """The newest completed Codex review of this head, or None.
-
-    A later in-progress summary of the same head must not erase completed findings.
-    """
-    found: dict[str, Any] | None = None
-    for review in _iter_codex_reviews(comments):
-        if _sha_is(review.get("commit_sha"), head) and review.get("status") == "completed":
+    for review in gate_common.iter_codex_reviews(comments):
+        if gate_common.sha_is(review.get("commit_sha"), head):
             found = review
     return found
 
@@ -1099,13 +1051,9 @@ def _id_str(value: object) -> str:
     return ""
 
 
-def _sha_is(sha: object, head: str) -> bool:
-    return isinstance(sha, str) and bool(head) and sha.lower() == head.lower()
-
-
 def _sha_ok(sha: object, head: str, also: str | None) -> bool:
     """True when ``sha`` is this head, or the reviewed sha a carried Codex review names."""
-    return _sha_is(sha, head) or (also is not None and _sha_is(sha, also))
+    return gate_common.sha_is(sha, head) or (also is not None and gate_common.sha_is(sha, also))
 
 
 def _is_sha40(value: object) -> bool:
@@ -2159,40 +2107,11 @@ def _load_carry(pr: dict[str, Any], comments: list[Any]) -> CarrySteps | None:
     return api_carry_steps(_pr_repo(pr), reviewed, head)
 
 
-def _positive_int(value: object) -> int | None:
-    """A positive int. ``bool`` is an ``int`` in Python and is never an id."""
-    if type(value) is int and value > 0:
-        return value
-    return None
-
-
 def _backup_markers(comments: Iterable[Any]) -> list[dict[str, Any]]:
     """Every decoded backup-review marker from ``BACKUP_BOT``, in order."""
     found: list[dict[str, Any]] = []
     for comment in comments:
-        if not isinstance(comment, dict):
-            continue
-        user = comment.get("user")
-        if not isinstance(user, dict) or user.get("login") != BACKUP_BOT:
-            continue
-        raw_body = comment.get("body")
-        body = html.unescape(raw_body if isinstance(raw_body, str) else "")
-        search = 0
-        while True:
-            idx = body.find(BACKUP_MARKER, search)
-            if idx < 0:
-                break
-            brace = body.find("{", idx + len(BACKUP_MARKER))
-            if brace < 0:
-                break
-            try:
-                obj, end = json.JSONDecoder().raw_decode(body[brace:])
-            except ValueError:
-                search = idx + len(BACKUP_MARKER)
-                continue
-            if isinstance(obj, dict):
-                found.append(obj)
-            search = brace + max(end, 1)
+        found.extend(gate_common.comment_markers(comment, BACKUP_MARKER, BACKUP_BOT))
     return found
 
 
@@ -2214,7 +2133,7 @@ def _judge_backup_marker(
         return None, "backup review is for another commit"
     if marker.get("status") != "completed":
         return None, f"backup review status is {marker.get('status')!r}"
-    run_id = _positive_int(marker.get("run_id"))
+    run_id = gate_common.positive_id(marker.get("run_id"))
     if run_id is None:
         return None, "backup review workflow run was not read"
     runs = backup_runs if isinstance(backup_runs, list) else []
@@ -2296,23 +2215,15 @@ def _backup_marker_present(comments: object) -> bool:
     for comment in comments:
         if not isinstance(comment, dict):
             continue
-        user = comment.get("user")
-        login = user.get("login") if isinstance(user, dict) else None
         body = comment.get("body")
-        if login == BACKUP_BOT and isinstance(body, str) and BACKUP_MARKER in body:
+        if gate_common.login(comment) == BACKUP_BOT and isinstance(body, str) and BACKUP_MARKER in body:
             return True
     return False
 
 
 def _gh_zip(endpoint: str) -> bytes | None:
     """``gh api`` response bytes for ``endpoint``, or None on any failure. Nothing is logged."""
-    try:
-        out = subprocess.run(["gh", "api", endpoint], capture_output=True, timeout=60, check=False)  # noqa: S603, S607
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if out.returncode != 0:
-        return None
-    return out.stdout
+    return gate_common.gh_bytes(["api", endpoint])
 
 
 def _verdicts_name(name: str) -> bool:
@@ -2363,7 +2274,7 @@ def _one_backup_run(
     for artifact in listed["artifacts"]:
         if not isinstance(artifact, dict) or artifact.get("name") != "backup-review":
             continue
-        aid = _positive_int(artifact.get("id"))
+        aid = gate_common.positive_id(artifact.get("id"))
         if aid is not None:
             artifact_id = aid
             break
@@ -2404,7 +2315,7 @@ def fetch_backup_runs(
     seen: set[int] = set()
     run_ids: list[int] = []
     for marker in _backup_markers(comments):
-        run_id = _positive_int(marker.get("run_id"))
+        run_id = gate_common.positive_id(marker.get("run_id"))
         if run_id is None or run_id in seen:
             continue
         seen.add(run_id)
@@ -2586,7 +2497,7 @@ def merge_ready(
     # A later summary for an older commit must not hide a completed review of this head.
     head_state = _find_codex_state_for_head(comments, head)
     # A later in-progress summary of this head must not erase a completed review of it.
-    completed = _latest_completed_codex_for_head(comments, head)
+    completed = gate_common.completed_codex_review(comments, head)
     # An in-progress Codex review has not finished. Only a completed review of this head
     # holds the gate, so a clean backup can stand in when Codex never completes (KAN-337).
     codex_completed = isinstance(completed, dict)
@@ -2607,7 +2518,7 @@ def merge_ready(
         if reason_state is None:
             why.append("no Codex review summary")
         elif carried is None or head_state is not None:
-            if not _sha_is(reason_state.get("commit_sha"), head):
+            if not gate_common.sha_is(reason_state.get("commit_sha"), head):
                 why.append("Codex review is for another commit")
             if reason_state.get("status") != "completed":
                 why.append(f"Codex review status is {reason_state.get('status')!r}")

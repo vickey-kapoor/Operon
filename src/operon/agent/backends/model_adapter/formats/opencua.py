@@ -44,7 +44,7 @@ Allowed code: pyautogui.click, doubleClick, tripleClick, rightClick, moveTo, dra
 Coordinates: {coords}. When the task is done, call computer.terminate(status='success')."""
 
 _EXTRA = {
-    "browser": "computer.navigate(url='...') to open a URL; ",
+    "browser": "computer.navigate(url='...') to open an http or https URL; ",
     "desktop": "computer.launch_app(app='...') to open an application; ",
 }
 

@@ -23,6 +23,7 @@ from urllib.parse import quote, urlparse
 import httpx
 
 from operon.core.settings import get_settings
+from operon.core.urls import transport_host
 from operon.core.vault import redact, secret_endpoint_ok
 from operon.environments.base import EnvironmentProvider, ProviderCheck
 
@@ -52,7 +53,7 @@ def loopback_guest_url_problem(url: str) -> str | None:
         port = parts.port
     except ValueError:
         return f"OPERON_W365_GUEST_URL={url!r} is not a valid URL."
-    if parts.scheme != "http" or (parts.hostname or "") not in _LOOPBACK_HOSTS or not secret_endpoint_ok(url):
+    if parts.scheme != "http" or (transport_host(url) or "") not in _LOOPBACK_HOSTS or not secret_endpoint_ok(url):
         return (
             "OPERON_W365_GUEST_URL must be http://127.0.0.1:<port> (a forward on this machine); "
             "the guest is never reached on a public address."

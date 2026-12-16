@@ -84,6 +84,22 @@ async def test_hints_render_as_plain_lines(frame) -> None:
     assert "('" not in text
 
 
+async def test_a_call_with_no_text_has_an_empty_rationale_never_the_profile_name(frame) -> None:
+    # KAN-346: a GPT step carries no written reason; the profile name is not one.
+    client = ScriptedResponses([sample("openai_computer_call")])
+    decision = await _step(_backend(client), frame, state(), "s1")
+
+    assert decision.rationale == ""
+
+
+async def test_a_silent_finish_has_an_empty_rationale_never_task_complete(frame) -> None:
+    # KAN-346: "Task complete." is not something the model said.
+    client = ScriptedResponses([_response("r1")])
+    decision = await _step(_backend(client), frame, state((ActionType.CLICK, True)), "s1")
+    assert decision.action.action_type is ActionType.STOP
+    assert decision.rationale == ""
+
+
 async def test_first_turn_sends_task_screenshot_and_tools(frame) -> None:
     client = ScriptedResponses([sample("openai_computer_call")])
     decision = await _step(_backend(client), frame, state(), "s1")
@@ -573,3 +589,19 @@ async def test_a_dialog_stopped_batch_is_reported_as_partly_executed_through_the
     note = client.requests[1]["input_items"][-1]["content"][0]["text"]
     assert note.startswith("Partly executed: the first 2 action(s) of your reply DID run")
     assert "do not repeat" in note
+
+
+async def test_no_action_before_acting_has_an_empty_rationale_never_a_stand_in(frame) -> None:
+    # KAN-359: "No action proposed." is not something the model said.
+    client = ScriptedResponses([_response("r1")])
+    decision = await _step(_backend(client), frame, state(), "s1")
+    assert decision.action.action_type is ActionType.WAIT
+    assert decision.rationale == ""
+
+
+async def test_a_safety_check_pause_with_no_text_has_an_empty_rationale(frame) -> None:
+    checks = [{"id": "sc1", "code": "malicious_instructions", "message": "Check this."}]
+    client = ScriptedResponses([_response("r1", _computer("c1", {"type": "click", "x": 10, "y": 10}, checks=checks))])
+    decision = await _step(_backend(client), frame, state(), "s1")
+    assert decision.action.action_type is ActionType.WAIT_FOR_USER
+    assert decision.rationale == ""

@@ -9,6 +9,7 @@ from typing import Any
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from operon.agent.failure_cause import note_failure
+from operon.api.legacy_rationale import shown_rationale
 from operon.api.run_outcome import done_fields
 from operon.api.run_usage import (
     latest_step_dir,
@@ -249,7 +250,7 @@ def _step_payload(entry: StepLog) -> dict[str, Any]:
         },
         "recovery": entry.recovery_decision.model_dump(mode="json"),
         "plan": {
-            "rationale": entry.policy_decision.rationale,
+            "rationale": shown_rationale(entry.policy_decision.rationale),
             "confidence": entry.policy_decision.confidence,
             "active_subgoal": entry.policy_decision.active_subgoal,
             "rule_name": entry.policy_decision.rule_name,

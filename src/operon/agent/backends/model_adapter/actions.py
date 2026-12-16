@@ -15,6 +15,7 @@ from operon.agent.actions.translation import key_action
 from operon.agent.backends.base import BackendCompatibilityError
 from operon.agent.backends.model_adapter.registry import CoordSpace
 from operon.core.held_keys import held_key_duplicate
+from operon.core.key_names import KEYS
 
 # Every neutral action name. ``done`` and ``fail`` end the run.
 NEUTRAL_ACTIONS = frozenset({
@@ -27,15 +28,20 @@ TERMINAL_ACTIONS = frozenset({"done", "fail"})
 SCROLL_STEP_PX = 100
 
 
-# Key names other models use (pyautogui, UI-TARS, browsers) that the executor's
-# xdotool-style names spell differently.
-_KEY_ALIASES = {
-    "arrowup": "up", "arrowdown": "down", "arrowleft": "left", "arrowright": "right",
-    "pageup": "page_up", "pagedown": "page_down", "pgup": "page_up", "pgdn": "page_down",
-    "win": "super", "windows": "super", "command": "cmd", "option": "alt", "del": "delete",
+# Key names other models use (pyautogui, UI-TARS, browsers), folded to the table's canonical name
+# before Claude's key translation (KAN-339). A name the translation leaves as written (``claude_skip``:
+# ``win``, ``option``) goes to its Playwright spelling instead. The left and right modifier names
+# pyautogui has are not in the table.
+_SIDED_MODIFIERS = {
     "ctrlleft": "ctrl", "ctrlright": "ctrl", "shiftleft": "shift", "shiftright": "shift",
     "altleft": "alt", "altright": "alt",
 }
+_KEY_ALIASES = {
+    name: (key.playwright if name in key.claude_skip or key.canonical in key.claude_skip else key.canonical)
+    for key in KEYS
+    if key.playwright and len(key.canonical) > 1
+    for name in (*key.aliases, *key.also, *key.claude_skip)
+} | _SIDED_MODIFIERS
 
 
 class InvalidAction(ValueError):

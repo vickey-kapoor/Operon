@@ -52,3 +52,20 @@ def test_refusal_names_the_scheme_but_not_the_url() -> None:
     assert "secret" not in message
     assert "no scheme" in web_url_refusal("example.com")
     assert web_url_refusal("file:///x", "start_url").startswith("start_url blocked")
+
+
+def test_site_of_takes_none_and_empty() -> None:
+    from operon.core.urls import site_of
+
+    assert site_of(None) is None
+    assert site_of("") is None
+    assert site_of("https://Example.com/x") == "example.com"
+
+
+def test_site_matches_is_the_domain_or_a_subdomain() -> None:
+    from operon.core.urls import site_matches
+
+    assert site_matches("example.com", "example.com")
+    assert site_matches("a.b.example.com", "example.com")
+    assert not site_matches("notexample.com", "example.com")
+    assert not site_matches("example.com", "a.example.com")

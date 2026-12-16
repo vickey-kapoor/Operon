@@ -140,6 +140,15 @@ async def test_unusable_tool_calls_become_a_recorded_wait(frame, calls, reason) 
     assert decision.rationale.startswith(INVALID_PREFIX) and reason in decision.rationale
 
 
+async def test_a_reply_with_no_reason_has_an_empty_rationale_never_the_profile_name(frame) -> None:
+    # KAN-346: the profile name is the model's identity, not a reason it gave.
+    client = ScriptedChat([chat_reply(content=None, tool_calls=[tool_call("click", x=500, y=100)])])
+    decision = await _step(_backend(client), frame, state(), "s1")
+
+    assert decision.action.action_type is ActionType.CLICK
+    assert decision.rationale == ""
+
+
 async def test_done_is_a_stop_carrying_the_answer(frame) -> None:
     decision = await _step(_backend(ScriptedChat([sample("qwen3_vl_done")])), frame, state((ActionType.CLICK, True)), "s1")
     assert decision.action.action_type is ActionType.STOP
@@ -272,3 +281,11 @@ async def test_a_dialog_stopped_batch_says_how_many_actions_ran_through_the_poli
     await _step(backend, frame, state(), "s2")
 
     assert client.requests[1]["messages"][4]["content"].startswith("Partly executed: the first 2 action(s)")
+
+
+async def test_done_with_no_words_has_an_empty_rationale_never_task_complete(frame) -> None:
+    # KAN-346: "Task complete." is not something the model said.
+    reply = chat_reply(tool_calls=[tool_call("done")])
+    decision = await _step(_backend(ScriptedChat([reply])), frame, state((ActionType.CLICK, True)), "s1")
+    assert decision.action.action_type is ActionType.STOP
+    assert decision.rationale == ""

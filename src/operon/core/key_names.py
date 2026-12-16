@@ -3,39 +3,123 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Collection
+from typing import NamedTuple
 
 from operon.core.held_keys import held_keys_label
 
-_KEY_ALIASES = {
-    "control": "ctrl", "return": "enter", "escape": "esc", "page_down": "pagedown",
-    "page_up": "pageup", "pgdn": "pagedown", "pgup": "pageup", "del": "delete", "super": "win",
-    "cmd": "win", "meta": "win", "arrowup": "up", "arrowdown": "down", "arrowleft": "left",
-    "arrowright": "right", "spacebar": "space",
-    "minus": "-", "plus": "+", "equal": "=", "equals": "=",
-    "period": ".", "comma": ",", "slash": "/", "semicolon": ";", "apostrophe": "'",
-    "bracketleft": "[", "bracketright": "]", "backslash": "\\", "grave": "`",
-    "asterisk": "*", "underscore": "_", "colon": ":", "quotedbl": '"',
-    "exclam": "!", "at": "@", "numbersign": "#", "dollar": "$", "percent": "%",
-    "asciicircum": "^", "ampersand": "&", "parenleft": "(", "parenright": ")",
-    "braceleft": "{", "braceright": "}", "bar": "|", "less": "<", "greater": ">",
-    "question": "?", "asciitilde": "~",
-    "iso_left_tab": "tab",  # Shift is supplied separately.
-    "kp_equal": "=", "kp_separator": "separator", "kp_delete": "delete",
-    "kp_home": "home", "kp_end": "end", "kp_up": "up", "kp_down": "down",
-    "kp_left": "left", "kp_right": "right", "kp_page_up": "pageup", "kp_page_down": "pagedown",
-    "kp_prior": "pageup", "kp_next": "pagedown", "kp_insert": "insert",
-    "kp_tab": "tab", "kp_space": "space",
-    "caps_lock": "capslock", "num_lock": "numlock", "scroll_lock": "scrolllock",
-    "super_l": "win", "super_r": "win", "win_l": "win", "win_r": "win",
-    "control_l": "ctrl", "control_r": "ctrl", "ctrl_l": "ctrl", "ctrl_r": "ctrl",
-    "alt_l": "alt", "alt_r": "alt", "shift_l": "shift", "shift_r": "shift",
-    "menu": "apps", "contextmenu": "apps", "prior": "pageup", "next": "pagedown",
-    "back_space": "backspace",
-    **{f"{prefix}{i}": f"num{i}" for prefix in ("kp_", "numpad", "numpad_") for i in range(10)},
-    **{f"{prefix}{name}": target
-       for prefix in ("kp_", "numpad", "numpad_")
-       for name, target in {"add": "add", "subtract": "subtract", "multiply": "multiply",
-                            "divide": "divide", "decimal": "decimal", "enter": "enter"}.items()},
+
+class Key(NamedTuple):
+    """One key, every spelling in one place (KAN-339).
+
+    ``canonical``  the name desktop and OSWorld use after ``normalize_key``.
+    ``playwright`` Playwright's spelling, or None when the key has none (numpad keys).
+    ``aliases``    other spellings every surface folds to ``canonical``.
+    ``also``       extra names the browser and Claude's translation accept for ``playwright`` that
+                   desktop must keep as written (``print`` and ``command`` are pyautogui keys).
+    ``claude_skip`` names Claude's translation leaves as written although the browser maps them.
+    """
+
+    canonical: str
+    playwright: str | None = None
+    aliases: tuple[str, ...] = ()
+    also: tuple[str, ...] = ()
+    claude_skip: tuple[str, ...] = ()
+
+
+def _numpad(canonical: str, *names: str) -> Key:
+    return Key(canonical, None, tuple(f"{p}{n}" for p in ("kp_", "numpad", "numpad_") for n in names))
+
+
+# Add a spelling here, once. The shared alias table, Playwright's names and Claude's names below
+# are views of this table. A canonical name of one character (punctuation) is not a name the browser
+# or Claude maps: only its word aliases ("plus", "minus") are, and Claude leaves those as
+# written because a chord such as "ctrl+plus" is split on its "+".
+KEYS: tuple[Key, ...] = (
+    Key("ctrl", "Control", ("control", "control_l", "control_r", "ctrl_l", "ctrl_r")),
+    Key("enter", "Enter", ("return", "kp_enter", "numpadenter", "numpad_enter")),
+    Key("esc", "Escape", ("escape",)),
+    Key("pagedown", "PageDown", ("page_down", "pgdn", "kp_page_down", "kp_next", "next"),
+        claude_skip=("pgdn",)),
+    Key("pageup", "PageUp", ("page_up", "pgup", "kp_page_up", "kp_prior", "prior"),
+        claude_skip=("pgup",)),
+    Key("delete", "Delete", ("del", "kp_delete"), claude_skip=("del",)),
+    Key("win", "Meta", ("super", "cmd", "meta", "super_l", "super_r", "win_l", "win_r", "windows"),
+        also=("command",), claude_skip=("win", "command", "windows")),
+    Key("up", "ArrowUp", ("arrowup", "kp_up")),
+    Key("down", "ArrowDown", ("arrowdown", "kp_down")),
+    Key("left", "ArrowLeft", ("arrowleft", "kp_left")),
+    Key("right", "ArrowRight", ("arrowright", "kp_right")),
+    Key("space", "Space", ("spacebar", "kp_space")),
+    Key("tab", "Tab", ("iso_left_tab", "kp_tab")),  # Shift is supplied separately.
+    Key("home", "Home", ("kp_home",)),
+    Key("end", "End", ("kp_end",)),
+    Key("insert", "Insert", ("kp_insert",)),
+    Key("backspace", "Backspace", ("back_space",)),
+    Key("capslock", "CapsLock", ("caps_lock",)),
+    Key("numlock", "NumLock", ("num_lock",)),
+    Key("scrolllock", "ScrollLock", ("scroll_lock",)),
+    Key("alt", "Alt", ("alt_l", "alt_r"), also=("option",), claude_skip=("option",)),
+    Key("shift", "Shift", ("shift_l", "shift_r")),
+    Key("apps", "ContextMenu", ("menu", "contextmenu")),
+    Key("print", "PrintScreen", also=("printscreen", "prtsc", "prtscr", "prntscrn")),
+    Key("separator", None, ("kp_separator",)),
+    Key("-", "Minus", ("minus",)),
+    Key("+", "+", ("plus",)),
+    Key("=", "Equal", ("equal", "equals", "kp_equal")),
+    Key(".", "Period", ("period",)),
+    Key(",", "Comma", ("comma",)),
+    Key("/", "Slash", ("slash",)),
+    Key(";", "Semicolon", ("semicolon",)),
+    Key("'", "Quote", ("apostrophe",)),
+    Key("[", "BracketLeft", ("bracketleft",)),
+    Key("]", "BracketRight", ("bracketright",)),
+    Key("\\", "Backslash", ("backslash",)),
+    Key("`", "Backquote", ("grave",)),
+    Key("*", "*", ("asterisk",)),
+    Key("_", "_", ("underscore",)),
+    Key(":", ":", ("colon",)),
+    Key('"', '"', ("quotedbl",)),
+    Key("!", "!", ("exclam",)),
+    Key("@", "@", ("at",)),
+    Key("#", "#", ("numbersign",)),
+    Key("$", "$", ("dollar",)),
+    Key("%", "%", ("percent",)),
+    Key("^", "^", ("asciicircum",)),
+    Key("&", "&", ("ampersand",)),
+    Key("(", "(", ("parenleft",)),
+    Key(")", ")", ("parenright",)),
+    Key("{", "{", ("braceleft",)),
+    Key("}", "}", ("braceright",)),
+    Key("|", "|", ("bar",)),
+    Key("<", "<", ("less",)),
+    Key(">", ">", ("greater",)),
+    Key("?", "?", ("question",)),
+    Key("~", "~", ("asciitilde",)),
+    *(_numpad(f"num{i}", str(i)) for i in range(10)),
+    *(_numpad(name, name) for name in ("add", "subtract", "multiply", "divide", "decimal")),
+)
+
+_KEY_ALIASES = {alias: key.canonical for key in KEYS for alias in key.aliases}
+
+
+def _browser_names(key: Key) -> tuple[str, ...]:
+    own = (key.canonical,) if len(key.canonical) > 1 else ()
+    return own + key.aliases + key.also
+
+
+# Lower-case name -> Playwright's spelling ("escape" -> "Escape"): what the browser accepts.
+PLAYWRIGHT_KEY_NAMES: dict[str, str] = {
+    name: key.playwright for key in KEYS if key.playwright for name in _browser_names(key)
+}
+
+# Claude's xdotool-style names ("Return", "Page_Down") in Playwright's spelling: the browser's
+# names without the punctuation words and the few names it leaves as written.
+CLAUDE_KEY_NAMES: dict[str, str] = {
+    name: key.playwright
+    for key in KEYS
+    if key.playwright and len(key.canonical) > 1
+    for name in _browser_names(key)
+    if name not in key.claude_skip
 }
 
 

@@ -52,7 +52,7 @@ finished(content='xxx') # Use escape characters \\\\', \\\\", and \\\\n in conte
 {instruction}"""
 
 _EXTRA = {
-    "browser": "navigate(url='') #Open a URL in the current tab.\n",
+    "browser": "navigate(url='') #Open an http or https URL in the current tab.\n",
     "desktop": "open_app(app_name='') #Open a desktop application by name.\n",
 }
 

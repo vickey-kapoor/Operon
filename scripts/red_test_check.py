@@ -75,7 +75,10 @@ def _markdown_item(reason: str) -> str:
     return f"- {head}\n\n  {fence}\n{body}\n  {fence}"
 
 
-def _report(verdict: str, reasons: list[str], title: str = "Red test", *, cleanup_warnings: list[str] | None = None) -> None:
+ReportVerdict = Literal["FAIL", "pass", "skipped"]
+
+
+def _report(verdict: ReportVerdict, reasons: list[str], title: str = "Red test", *, cleanup_warnings: list[str] | None = None) -> None:
     if cleanup_warnings is not None:
         reasons = [*reasons, *cleanup_warnings]
     text = "\n".join(f"- {r}" for r in reasons)
@@ -126,7 +129,13 @@ def _outcomes(xml_path: Path) -> tuple[int, int] | None:
     return passed, failed
 
 
-Case = tuple[str, str, str]  # (test name, failed|error|passed|skipped, one-line reason)
+CaseStatus = Literal["failed", "error", "passed", "skipped"]
+
+
+class Case(NamedTuple):
+    name: str
+    status: CaseStatus
+    reason: str  # one line
 REASON_CHARS = 200
 NAME_CHARS = 300  # a long parametrised test id is trimmed too
 
@@ -140,15 +149,17 @@ def _cases(xml_path: Path) -> list[Case] | None:
     cases: list[Case] = []
     for tc in root.iter("testcase"):
         name = "::".join(p for p in (tc.get("classname", ""), tc.get("name", "")) if p)
-        status, reason = "passed", ""
-        for tag, label in (("failure", "failed"), ("error", "error"), ("skipped", "skipped")):
+        status: CaseStatus = "passed"
+        reason = ""
+        labels: tuple[tuple[str, CaseStatus], ...] = (("failure", "failed"), ("error", "error"), ("skipped", "skipped"))
+        for tag, label in labels:
             el = tc.find(tag)
             if el is not None:
                 status = label
                 lines = (el.get("message") or "").strip().splitlines()
                 reason = lines[0].strip()[:REASON_CHARS] if lines else ""
                 break
-        cases.append((name, status, reason))
+        cases.append(Case(name, status, reason))
     return cases
 
 
@@ -158,9 +169,9 @@ def _format_cases(module: str, cases: list[Case] | None) -> str | None:
         return None
     # Failures and errors first: they are what proves the fix; skipped next; passing tests last.
     # Passing tests prove nothing alone, so a few are named and the rest counted; failed ones are capped too.
-    order = {"failed": 0, "error": 0, "skipped": 1}
-    other = sorted((case for case in cases if case[1] != "passed"), key=lambda case: order.get(case[1], 1))
-    passed = [case for case in cases if case[1] == "passed"]
+    order: dict[CaseStatus, int] = {"failed": 0, "error": 0, "skipped": 1}
+    other = sorted((case for case in cases if case.status != "passed"), key=lambda case: order.get(case.status, 1))
+    passed = [case for case in cases if case.status == "passed"]
 
     def row(case: Case) -> str:
         name, status, reason = case

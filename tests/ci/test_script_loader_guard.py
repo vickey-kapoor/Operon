@@ -18,16 +18,38 @@ def _trees() -> list[tuple[Path, ast.AST]]:
     ]
 
 
+# Every way a test could load a script file by path instead of through the shared loader.
+LOADER_NAMES = frozenset({"spec_from_file_location", "run_path", "SourceFileLoader", "SourcelessFileLoader", "ExtensionFileLoader"})
+
+
 def _loader_calls(tree: ast.AST) -> list[int]:
-    return [
-        node.lineno
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and (
-            (isinstance(node.func, ast.Attribute) and node.func.attr == "spec_from_file_location")
-            or (isinstance(node.func, ast.Name) and node.func.id == "spec_from_file_location")
-        )
+    """Lines that call or build a by-path loader: ``spec_from_file_location``, ``runpy.run_path`` and the file loaders
+    (``SourceFileLoader`` ... also reached as ``importlib.machinery.X``)."""
+    found: list[int] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else None
+            if name in LOADER_NAMES:
+                found.append(node.lineno)
+        elif isinstance(node, ast.ImportFrom) and any(alias.name in LOADER_NAMES for alias in node.names):
+            found.append(node.lineno)  # `from runpy import run_path` then an aliased call is still caught here
+    return found
+
+
+def test_every_by_path_loader_is_caught() -> None:
+    sources = [
+        "import importlib.util\nimportlib.util.spec_from_file_location('m', 'p')",
+        "from importlib.util import spec_from_file_location\nspec_from_file_location('m', 'p')",
+        "import runpy\nrunpy.run_path('p')",
+        "from runpy import run_path\nrun_path('p')",
+        "from importlib.machinery import SourceFileLoader\nSourceFileLoader('m', 'p').load_module()",
+        "import importlib.machinery\nimportlib.machinery.SourceFileLoader('m', 'p')",
+        "import importlib.machinery as im\nim.SourcelessFileLoader('m', 'p')",
     ]
+    for source in sources:
+        assert _loader_calls(ast.parse(source)), source
+    assert not _loader_calls(ast.parse("import importlib\nimportlib.import_module('x')"))
 
 
 def test_scripts_are_loaded_only_through_the_shared_loader() -> None:

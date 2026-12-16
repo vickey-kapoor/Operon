@@ -683,20 +683,20 @@ def test_case_reason_is_trimmed(tmp_path: Path) -> None:
 
 
 def test_case_list_puts_failures_first() -> None:
-    cases = [("t::ok", "passed", ""), ("t::later", "skipped", ""), ("t::bad", "failed", "boom"), ("t::err", "error", "oops")]
+    cases = [rtc.Case("t::ok", "passed", ""), rtc.Case("t::later", "skipped", ""), rtc.Case("t::bad", "failed", "boom"), rtc.Case("t::err", "error", "oops")]
     rows = (rtc._format_cases("t.py", cases) or "").splitlines()[1:]
     assert [row.split(":", 1)[0].strip() for row in rows] == ["failed", "error", "skipped", "passed"]
 
 
 def test_case_list_counts_passed_tests_past_the_limit() -> None:
-    cases = [(f"t::ok{i}", "passed", "") for i in range(rtc.PASSED_ROWS + 5)] + [("t::bad", "failed", "boom")]
+    cases = [rtc.Case(f"t::ok{i}", "passed", "") for i in range(rtc.PASSED_ROWS + 5)] + [rtc.Case("t::bad", "failed", "boom")]
     rows = (rtc._format_cases("t.py", cases) or "").splitlines()[1:]
     assert rows[0] == "  failed: t::bad - boom"
     assert len(rows) == 1 + rtc.PASSED_ROWS + 1 and rows[-1] == "  ... and 5 more passed"
 
 
 def test_case_list_counts_failed_tests_past_the_limit() -> None:
-    cases = [(f"t::bad{i}", "failed", "boom") for i in range(rtc.FAILED_ROWS + 7)] + [("t::ok", "passed", "")]
+    cases = [rtc.Case(f"t::bad{i}", "failed", "boom") for i in range(rtc.FAILED_ROWS + 7)] + [rtc.Case("t::ok", "passed", "")]
     rows = (rtc._format_cases("t.py", cases) or "").splitlines()[1:]
     assert len(rows) == rtc.FAILED_ROWS + 2
     assert rows[-2] == "  ... and 7 more failed, error or skipped" and rows[-1] == "  passed: t::ok"
@@ -724,7 +724,7 @@ def test_job_summary_fence_outlasts_tildes_in_the_output() -> None:
 
 
 def test_case_list_trims_a_long_test_name() -> None:
-    rows = (rtc._format_cases("t.py", [("t::" + "x" * 1000, "failed", "boom")]) or "").splitlines()[1:]
+    rows = (rtc._format_cases("t.py", [rtc.Case("t::" + "x" * 1000, "failed", "boom")]) or "").splitlines()[1:]
     assert rows == ["  failed: " + ("t::" + "x" * 1000)[: rtc.NAME_CHARS] + " - boom"]
 
 

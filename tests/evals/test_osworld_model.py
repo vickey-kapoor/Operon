@@ -522,7 +522,9 @@ def test_every_model_label_is_a_registry_profile_and_the_new_ones_are_listed() -
 def test_gemini_model_sets_the_desktop_model_and_nothing_else_does(monkeypatch) -> None:
     monkeypatch.setenv("OPERON_DESKTOP_MODEL", "runner-own-model")
     assert osworld.operon_env("http://vm:5000", "/runs", gemini_model="gemini-3.8-flash")["OPERON_DESKTOP_MODEL"] == "gemini-3.8-flash"
-    assert osworld.operon_env("http://vm:5000", "/runs")["OPERON_DESKTOP_MODEL"] == "runner-own-model"  # sets nothing
+    # An empty model is the default Gemini, never the runner's own setting (KAN-361, Fable review on #504).
+    assert osworld.operon_env("http://vm:5000", "/runs")["OPERON_DESKTOP_MODEL"] == osworld.DEFAULT_GEMINI_MODEL
+    assert osworld.operon_env("http://vm:5000", "/runs", gemini_model="")["OPERON_DESKTOP_MODEL"] != "runner-own-model"
 
 
 def test_main_passes_the_gemini_model_asks_for_its_id_and_labels_the_report(tmp_path, monkeypatch) -> None:

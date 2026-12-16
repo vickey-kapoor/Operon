@@ -82,13 +82,12 @@ def operon_env(server_url: str, runs_root: str | None = None, model: str = "", d
     """The environment of one ``operon run``. ``model`` (a registry profile; empty is Gemini) selects the
     model backend (KAN-168) for the desktop; a Gemini run forces computer_use and an empty profile.
     ``hybrid`` turns on the structure tools and the file and shell tools (KAN-276). ``gemini_model`` (KAN-361)
-    sets the Gemini model of a run without ``model``; empty sets nothing."""
+    sets the Gemini model of a run without ``model``; empty is the default model, never an inherited one."""
     env = {**os.environ, **({"OPERON_RUNS_ROOT": runs_root} if runs_root else {}), "OPERON_ENVIRONMENT": "osworld", "OPERON_OSWORLD_URL": server_url,
            "OPERON_AUTO_CONFIRM": "on",
            "PYTHONUNBUFFERED": "1", "OPERON_DESKTOP_PLATFORM": "linux"}
-    # Always set both, so a run never inherits the runner's backend settings.
-    if gemini_model:
-        env["OPERON_DESKTOP_MODEL"] = gemini_model
+    # Always set all three, so a run never inherits the runner's backend or model settings (KAN-361).
+    env["OPERON_DESKTOP_MODEL"] = gemini_model or DEFAULT_GEMINI_MODEL
     env["OPERON_DESKTOP_BACKEND"] = "model" if model else "computer_use"
     env["OPERON_MODEL_PROFILE"] = model
     # KAN-208: set either way, so a run never inherits the runner's own setting of the done check.

@@ -156,6 +156,8 @@ def parse_line(line: str, number: int) -> Cell | None:
     if len(kinds) > 1:
         raise BatchError(f"{where}: name one kind (osworld or grounding).")
     cell = Cell(kind=kinds[0])
+    if sum(1 for w in words if w.startswith("model=")) > 1:
+        raise BatchError(f"{where}: give one model= per line (a second one would set both a registry model and a Gemini model).")
     for word in words:
         if word in KINDS:
             continue

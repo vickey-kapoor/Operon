@@ -34,13 +34,13 @@ on:
         description: "Run only the task whose id starts with this (optional, overrides limit)"
         default: ""
       max_cost_usd:
-        description: "Stop starting tasks once this much is spent (full 25: about $3-6, use 8)"
+        description: "Stop starting tasks once this much is spent (full 25 on the default tier: about $3-6, use 8; top tiers cost about 2-5x more per token, estimated from prices not measured: scale the cap)"
         default: "2"
       max_steps:
         description: "Step cap per task"
         default: "50"
       model:
-        description: "Model besides Gemini (empty = Gemini). Spends that provider's credits: needs Vickey's cost OK (about $3-6 per 25 tasks)"
+        description: "Model besides Gemini (empty = Gemini). Spends that provider's credits: needs Vickey's cost OK (about $3-6 per 25 tasks on the default tier; claude-fable-5-2 and gpt-6.3-astra about 4.4-5.3x more per token, estimated from prices not measured)"
         type: choice
         default: ""
         options: ["", claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra]
@@ -151,6 +151,8 @@ jobs:
           if [ "$DRY_RUN" != "true" ] && [ "$RUNNER_ADMIN_TOKEN_SET" != "true" ]; then missing="$missing RUNNER_ADMIN_TOKEN"; fi
           # KAN-276: refused here too, so a wrong pair never starts the VM (the bench job checks it again).
           if [ "$HYBRID" = on ] && [ -n "$MODEL" ]; then echo "::error::hybrid is Gemini only for now (KAN-276): leave model empty or hybrid off"; exit 1; fi
+          # KAN-361: an unknown Gemini model is refused here, before the VM starts (the bench job checks it again).
+          case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.5-flash | gemini-3.8-flash | gemini-4-carbon) ;; (*) echo "::error::gemini_model must be gemini-3.5-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
           # KAN-361: a Gemini model next to a registry model would be read by nothing; refused before the VM starts.
           if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
           if [ -n "$missing" ]; then

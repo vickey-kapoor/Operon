@@ -553,6 +553,22 @@ def test_a_gemini_model_goes_in_its_own_field_and_label() -> None:
         parse_line("osworld model=gemini-9", 1)
 
 
+def test_a_line_with_two_model_words_is_refused() -> None:
+    with pytest.raises(BatchError, match="one model="):
+        parse_line("osworld model=gemini-3.8-flash model=claude-sonnet-5-5", 1)
+    with pytest.raises(BatchError, match="one model="):
+        parse_line("osworld model=claude-sonnet-5-5 model=claude-opus-5-5", 1)
+
+
+@pytest.mark.parametrize(("value", "ok"), [("", True), ("gemini-3.5-flash", True), ("gemini-3.8-flash", True),
+                                           ("gemini-4-carbon", True), ("gemini-9", False), ("gemini-3.8-flash ", False)])
+def test_start_vm_refuses_an_unknown_gemini_model_before_the_vm_starts(value, ok) -> None:
+    done = _start_vm_step("Check the keys (and the runner token outside a dry run)", OSWORLD_GEMINI_MODEL=value)
+    assert (done.returncode == 0) is ok, done.stdout + done.stderr
+    if not ok:
+        assert "::error::gemini_model must be gemini-3.5-flash" in done.stdout
+
+
 def test_the_matrix_carries_the_gemini_model_and_hybrid_is_allowed_with_it() -> None:
     cells = parse_batch("osworld limit=5\nosworld limit=5 model=gemini-3.8-flash\nosworld limit=5 model=gemini-4-carbon hybrid", 0)
     include = matrices(cells)["osworld"]["include"]

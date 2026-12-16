@@ -11,6 +11,8 @@ run-name: Save run results to dashboard (${{ github.event.workflow_run.name || '
 # Each run's summary gets its score with a 95% range and the change against the
 # previous run of the same grid cell (KAN-60); for a /bench run the same table is
 # posted as a comment on the pull request.
+# The nightly free score (KAN-248): when the nightly "Check code (tests, lint, types)" run on main finishes,
+# the "free-score" job saves its scorecard and better-or-worse line to the free_scores table.
 # Both secrets are optional: without them the results are imported on their own.
 #
 # Run it by hand to import an older workflow run (run_ids, while its artifacts
@@ -20,7 +22,7 @@ run-name: Save run results to dashboard (${{ github.event.workflow_run.name || '
 on:
   # guarded: the import job skips runs from forks (head repository check) and skipped runs
   workflow_run: # zizmor: ignore[dangerous-triggers]
-    workflows: ["Run Operon on test tasks (paid)", "Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)"]
+    workflows: ["Run Operon on test tasks (paid)", "Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Check code (tests, lint, types)"]
     types: [completed]
   workflow_dispatch:
     inputs:
@@ -36,10 +38,10 @@ on:
 permissions:
   contents: read
   actions: read
-  pull-requests: write  # the /bench results comment
 
 concurrency:
-  group: dashboard-data
+  # A pull request's CI run must not cancel a benchmark import that is waiting, so CI runs get their own groups.
+  group: ${{ github.event.workflow_run.name == 'Check code (tests, lint, types)' && format('dashboard-free-{0}', github.event.workflow_run.id) || 'dashboard-data' }}
   cancel-in-progress: false
 
 jobs:
@@ -47,11 +49,15 @@ jobs:
     name: Import the reports and post the results
     # A /bench check on an ordinary PR comment ends as "skipped": nothing ran, so nothing to import.
     # Runs from fork PRs are not imported: they could feed forged reports into the database and Blob.
-    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.head_repository.full_name == github.repository)
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.name != 'Check code (tests, lint, types)' && github.event.workflow_run.head_repository.full_name == github.repository)
     # Cancelled runs are imported too: the tasks they ran still cost money, and live_bench
     # saves its report after every task (marked incomplete until the run finishes).
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read        # the checkout
+      actions: read         # gh run download
+      pull-requests: write  # the /bench results comment; only this job has it, the free-score job holds DATABASE_URL without it
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
@@ -153,3 +159,39 @@ jobs:
         run: |
           text=$(printf ':rotating_light: *Operon dashboard import failed*: results may be missing from the dashboard.\n<%s|Workflow run>' "$RUN_URL")
           jq -n --arg text "$text" '{text: $text}' | curl -sSf -X POST -H 'Content-Type: application/json' --data @- "$SLACK_WEBHOOK_URL"
+
+  free-score:
+    name: Save the nightly free score
+    # Only the scheduled run on main of this repository: a pull request's CI run has no nightly scorecard to keep.
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.name == 'Check code (tests, lint, types)' && github.event.workflow_run.event == 'schedule' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read  # the checkout
+      actions: read   # gh run download
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Install the Postgres driver
+        run: python3 -m pip install --quiet "psycopg[binary]==3.2.9"
+
+      - name: Save the scorecard and the line
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::error::Add the dashboard database's connection string as the DATABASE_URL repository secret."
+            exit 1
+          fi
+          # Outside the workspace, so nothing in the artifacts can shadow the checked-out code.
+          dir="$RUNNER_TEMP/free-score/$RUN_ID"
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name free-scorecard --dir "$dir" || { echo "No scorecard in this run."; exit 0; }
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name free-score --dir "$dir" || echo "No better-or-worse line in this run."
+          python3 -m evals.dashboard import-scorecard "$dir" --run-url "$RUN_URL"

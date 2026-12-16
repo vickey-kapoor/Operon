@@ -17,6 +17,7 @@ rather than against what the run claims, so false successes are measurable.
 
 from __future__ import annotations
 
+import base64
 import os
 import tempfile
 from collections import Counter
@@ -317,11 +318,17 @@ class FakeComputerUseClient:
         response = {"url": current_url} if current_url else {}
         if error:
             response["error"] = error
+        # The real screenshot, base64 as GeminiComputerUseHttpClient sends it, so the nightly scorecard
+        # (KAN-246) measures a real image size. An unreadable file sends an empty image, as before.
+        try:
+            data = base64.b64encode(Path(screenshot_path).read_bytes()).decode("utf-8")
+        except OSError:
+            data = ""
         return {
             "role": "user",
             "parts": [
                 {"function_response": {"name": function_name, "response": response}},
-                {"inline_data": {"mime_type": "image/png", "data": ""}},
+                {"inline_data": {"mime_type": "image/png", "data": data}},
             ],
         }
 

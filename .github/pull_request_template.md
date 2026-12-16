@@ -10,6 +10,8 @@ Real check: <!-- Required for every PR the gate merges (KAN-298). A link to a su
 
 <!-- Required for a behavior change (anything under src/). One or more of: tests that fail without this change (`path::test_name`); CI evidence: link to the run's browser-e2e-evidence / desktop-e2e-evidence artifact; screenshots from the test fixture site or test container only, never a real desktop. Docs-only or tests-only: write "n/a (docs/tests only)". Every claim names its source (the commit and the command output behind it) or says "not checked". -->
 
+Free guard: <!-- KAN-252. For a PR that fixes a failure found in a paid run: the scripted scenario in evals/scenarios.py that fails without the fix, or the osw_*.json recording kept with expected_score. Not needed for a PR that fixes no paid-run failure; "n/a" is also fine. -->
+
 ## Risk?
 
 <!-- What could break, and how to undo it. "Low" is a fine answer. -->

@@ -22,23 +22,34 @@ kept: a recording holds only the model's text and actions.
     python -m evals.replay record .var/runs/<run_id> --task NAME --mode desktop > rec.json
     python -m evals.replay check evals/recordings/*.json
 
-Only thin-harness Gemini computer-use runs replay (the full harness also asked a
-Gemini critic, which is not recorded). A Claude or GPT run (``OPERON_*_BACKEND=model``,
-KAN-168) is refused when recorded and when replayed: its answers are not saved per turn
-in Gemini's shape, so the Gemini backend would replay nonsense. A ``hybrid`` run (a
-desktop app and a browser on one machine) ran through the desktop loop, so it replays
+Only thin-harness runs replay (the full harness also asked a Gemini critic, which is not
+recorded). A Claude or GPT run (``OPERON_*_BACKEND=model``, KAN-168) replays too (KAN-251,
+recording format 2): its per-turn answers are read from the files its backend saves
+(``computer_use_turns.json``, ``model_raw.json``) and handed back through a replay client of
+the same shape (``answer_format``: gemini, claude, openai_responses, openai_chat). A ``hybrid``
+run (a desktop app and a browser on one machine) ran through the desktop loop, so it replays
 through the desktop path; the recording keeps the ``hybrid`` label (KAN-178).
 A replay patches settle detection's sleep and clock with a fake clock, so any settle
-wait during a replay takes no real time.
+wait during a replay takes no real time (not on a real executor, KAN-249).
+
+A replay says how far the run still matches (``matched_steps`` of ``total_steps``, KAN-250) and,
+for a recording that stored its ``model_view`` (the screen size sent, the prompt file and the tool
+list), what the model would now see differently. That is information, not a failure: only a paid
+run can judge it.
+
+    python -m evals.replay stamp [paths]     # add model_view to recordings that lack one
+    python -m evals.replay play REC --osworld-url URL --json   # replay on a real OSWorld desktop
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import ntpath
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from contextlib import ExitStack, contextmanager
@@ -50,7 +61,10 @@ from unittest.mock import patch
 from PIL import Image
 
 RECORDINGS_DIR = Path(__file__).resolve().parent / "recordings"
-FORMAT = 1
+FORMAT = 2
+FORMATS = (1, 2)  # format 1 (before KAN-251) is Gemini only and has no model_view
+ANSWER_FORMATS = ("gemini", "claude", "openai_responses", "openai_chat")
+_ADAPTER_FORMATS = {"claude_native": "claude", "openai_native": "openai_responses", "openai_compat": "openai_chat"}
 # Settings a recording does not carry: secrets, storage paths, hosts and URLs of the
 # machine that ran it, and test-only switches (OPERON_ALLOWED_FILE_ROOTS is kept: it
 # decides which file actions need approval). Every other setting the run had (trust gate,
@@ -79,6 +93,26 @@ class RecordingError(ValueError):
     """The run folder cannot be turned into a recording that replays."""
 
 
+# Settings that make the loop call a model outside the backend's own turn (the planner at the start,
+# the done checker at each done). A recording holds only the backend's answers, so a replay with one on
+# would build a real Gemini client and make paid calls (Codex on #498). Found by grepping ``GeminiHttpClient``
+# in ``src/operon/agent/loop.py``; the other HTTP calls in the loop (hitl webhook, http_get) are not model calls.
+_UNRECORDED_MODEL_CALLS = {
+    "OPERON_DONE_CHECK": "the done check",
+    "OPERON_PLANNER": "the planner",
+}
+_ON = frozenset({"1", "true", "on", "yes"})
+
+
+def require_no_unrecorded_model_calls(settings: dict) -> None:
+    """Refuse settings that turn on a model call the recording does not capture (raises :class:`RecordingError`)."""
+    for name, what in _UNRECORDED_MODEL_CALLS.items():
+        if str(settings.get(name) or "").strip().lower() in _ON:
+            raise RecordingError(
+                f"{name} is on: {what} makes a model call that a recording does not capture, so a replay "
+                "would make a real (paid) call. Record and replay runs with it off.")
+
+
 # The recording modes; a hybrid run used the desktop loop (KAN-178).
 MODES = ("browser", "desktop", "hybrid")
 
@@ -92,17 +126,48 @@ def loop_mode(mode: str) -> str:
     raise RecordingError(f"unknown recording mode {mode!r}; use browser, desktop or hybrid")
 
 
-def _require_gemini(settings: dict, mode: str) -> None:
-    """Refuse a Claude or GPT run (KAN-168 model adapter): only Gemini answers replay.
-    Either backend key counts, so a run recorded under the other mode is refused too."""
-    loop_mode(mode)
-    for key in ("OPERON_BROWSER_BACKEND", "OPERON_DESKTOP_BACKEND"):
-        if str(settings.get(key) or "").strip().lower() != "model":
-            continue
-        profile = str(settings.get("OPERON_MODEL_PROFILE") or "").strip() or "?"
-        raise RecordingError(
-            f"only Gemini computer-use runs replay: this run used {key}=model with model profile "
-            f"{profile} (Claude and GPT answers are not recorded per turn)")
+def _profile(name: str):
+    """The registry profile ``name`` (a profile missing from models.yaml cannot replay)."""
+    from operon.agent.backends.model_adapter.registry import (
+        ModelRegistryError,
+        resolve_profile,
+    )
+
+    try:
+        return resolve_profile(name)
+    except ModelRegistryError as exc:
+        raise RecordingError(f"model profile {name!r} cannot be used to replay: {exc}") from exc
+
+
+def backend_key_for(mode: str) -> str:
+    """The setting that picks the backend of the loop a ``mode`` run goes through."""
+    return "OPERON_BROWSER_BACKEND" if loop_mode(mode) == "browser" else "OPERON_DESKTOP_BACKEND"
+
+
+def model_profile_name(settings: dict, mode: str) -> str | None:
+    """The model profile the run used, when the backend of its own loop was ``model``; None for
+    Gemini. Only that loop's key counts: a browser backend set to ``model`` does not make a desktop
+    run a model run."""
+    key = backend_key_for(mode)
+    if str(settings.get(key) or "").strip().lower() == "model":
+        name = str(settings.get("OPERON_MODEL_PROFILE") or "").strip()
+        if not name:
+            raise RecordingError(f"{key}=model but the run has no OPERON_MODEL_PROFILE to replay with")
+        return name
+    return None
+
+
+def answer_format(settings: dict, mode: str) -> str:
+    """The shape of the model's saved answers: ``gemini`` (the default), ``claude``,
+    ``openai_responses`` or ``openai_chat``, read from the backend key of the loop ``mode`` runs
+    through (a hybrid run uses the desktop loop)."""
+    name = model_profile_name(settings, mode)
+    if name is None:
+        return "gemini"
+    adapter = _profile(name).adapter
+    if adapter not in _ADAPTER_FORMATS:
+        raise RecordingError(f"model profile {name} uses adapter {adapter}, which has no replay client")
+    return _ADAPTER_FORMATS[adapter]
 
 
 # ── record ──────────────────────────────────────────────────────────────────
@@ -214,6 +279,18 @@ def _run_host(run_dir: Path, steps: list[dict]) -> dict:
     return {"os": system, "home": str(Path.home()) if system == os.name else None}
 
 
+def _step_answers(fmt: str, step_dir: Path) -> list[dict]:
+    """The model answers one step's folder holds for a Claude or GPT run, in order. A step
+    with no answer file made no model call (a held GPT action run after approval)."""
+    if fmt == "claude":
+        turns, raw = step_dir / "computer_use_turns.json", step_dir / "computer_use_raw.json"
+        if turns.is_file():  # every turn of the step, zoom turns included
+            return list(_read_json(turns))
+        return [_read_json(raw)] if raw.is_file() else []
+    raw = step_dir / "model_raw.json"
+    return [_read_json(raw)] if raw.is_file() else []
+
+
 def _gate_urls(run_dir: Path) -> list[str | None]:
     """The page URLs the trust gate judged before each action (logged only when it has
     a domain allowlist), in order."""
@@ -229,18 +306,20 @@ def record_run(run_dir: Path, *, task: str, mode: str, intent: str | None = None
     run_dir = Path(run_dir)
     run_mode = loop_mode(mode)
     settings = _read_json(run_dir / "settings.json") if (run_dir / "settings.json").is_file() else {}
-    _require_gemini(settings, mode)
+    require_no_unrecorded_model_calls(recordable_settings(settings))
+    fmt = answer_format(settings, run_mode)
+    profile_name = model_profile_name(settings, run_mode)
     # New runs record the profile they resolved to; older ones only the raw env, where an
     # unset value meant the full harness for Gemini computer use (the json backend and any
     # other value never replay either).
-    backend_key = "OPERON_BROWSER_BACKEND" if run_mode == "browser" else "OPERON_DESKTOP_BACKEND"
+    backend_key = backend_key_for(run_mode)
     backend = (settings.get(backend_key) or "computer_use").lower()
     resolved = (settings.get("harness_profile_resolved") or "").lower()
     requested = (settings.get("OPERON_HARNESS_PROFILE") or "").lower()
     if resolved:
         thin = resolved == "thin" and backend != "json"
     else:
-        thin = backend == "computer_use" and requested == "thin"
+        thin = backend in ("computer_use", "model") and requested == "thin"
     if not thin:
         raise RecordingError(
             "only thin-harness runs replay (the full harness's critic is not recorded); runs saved "
@@ -252,25 +331,31 @@ def record_run(run_dir: Path, *, task: str, mode: str, intent: str | None = None
     turns: list[dict] = []
     size: tuple[int, int] | None = None
     for step in steps:
-        debug = step.get("perception_debug") or {}
-        raw = _local(debug.get("raw_response_artifact_path"), run_dir)
-        prompt = _local(debug.get("prompt_artifact_path"), run_dir)
-        if raw is None or prompt is None:
-            raise RecordingError(f"step {step['step_index']}: the model answer was not saved")
-        if not prompt.read_text(encoding="utf-8").startswith(_NO_MODEL_CALL):
-            # Every answer of the step (retries and zoom included) when the client
-            # listed them; otherwise the step's one answer.
-            answers = raw.parent / "computer_use_answers.json"
-            turns.extend(_read_json(answers) if answers.is_file() else [_read_json(raw)])
-        if size is None:
-            frame = _local(step.get("before_artifact_path"), run_dir)
-            if frame is not None:
-                with Image.open(frame) as image:
-                    size = image.size
+        frame = _local(step.get("before_artifact_path"), run_dir)
+        if fmt == "gemini":
+            debug = step.get("perception_debug") or {}
+            raw = _local(debug.get("raw_response_artifact_path"), run_dir)
+            prompt = _local(debug.get("prompt_artifact_path"), run_dir)
+            if raw is None or prompt is None:
+                raise RecordingError(f"step {step['step_index']}: the model answer was not saved")
+            if not prompt.read_text(encoding="utf-8").startswith(_NO_MODEL_CALL):
+                # Every answer of the step (retries and zoom included) when the client
+                # listed them; otherwise the step's one answer.
+                answers = raw.parent / "computer_use_answers.json"
+                turns.extend(_read_json(answers) if answers.is_file() else [_read_json(raw)])
+        elif frame is None:
+            raise RecordingError(f"step {step['step_index']}: no screenshot to find the step's folder from")
+        else:
+            turns.extend(_step_answers(fmt, frame.parent))
+        if size is None and frame is not None:
+            with Image.open(frame) as image:
+                size = image.size
     if size is None:
         raise RecordingError(f"{run_dir}: no screenshot to take the screen size from")
-    return {
+    recording = {
         "format": FORMAT,
+        "answer_format": fmt,
+        "model_profile": profile_name,
         "task": task,
         "mode": mode,
         "intent": intent or state.get("intent") or "",
@@ -286,6 +371,188 @@ def record_run(run_dir: Path, *, task: str, mode: str, intent: str | None = None
         "turns": turns,
         "steps": logged_steps(run_dir),
     }
+    kept = recordable_settings(settings)
+    with loop_environment(kept):
+        recording["model_view"] = model_view(mode, kept, size)
+    return recording
+
+
+# ── what the model sees (KAN-250) ───────────────────────────────────────────
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _git_sha() -> str | None:
+    try:
+        out = subprocess.run(  # noqa: S603 - a fixed command, no shell
+            ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parent, capture_output=True,
+            text=True, timeout=10, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() or None if out.returncode == 0 else None
+
+
+def _prompt_file(fmt: str, environment: str) -> Path:
+    from operon.api.runtime.services import _claude_prompt_name, desktop_prompt_name
+    from operon.core.paths import prompts_dir
+
+    if fmt == "gemini":
+        return prompts_dir() / ("browser_computer_use_prompt.txt" if environment == "browser" else desktop_prompt_name())
+    if fmt == "claude":
+        return prompts_dir() / _claude_prompt_name(environment)
+    return prompts_dir() / "model_adapter_task_prompt.txt"
+
+
+def _sent_size(fmt: str, profile_name: str | None, width: int, height: int) -> list[int]:
+    """The screenshot size the backend sends for a ``width`` x ``height`` screen."""
+    if fmt == "claude":
+        from operon.agent.backends.browser_claude_computer_use import _MAX_LONG_EDGE
+
+        ratio = min(1.0, _MAX_LONG_EDGE / max(width, height))
+        return [width, height] if ratio >= 1.0 else [max(1, round(width * ratio)), max(1, round(height * ratio))]
+    if fmt in ("openai_responses", "openai_chat") and profile_name:
+        from operon.agent.backends.model_adapter.images import target_size
+
+        return list(target_size(width, height, _profile(profile_name).image))
+    return [width, height]
+
+
+def _gemini_declarations(environment: str) -> list[dict]:
+    """The function declarations the Gemini backend really sends, built with no client and no key:
+    the services' own list (the desktop launcher, the enabled tools, the structure tools when
+    ``OPERON_STRUCTURE`` is on) plus the ``give_up`` function the backend appends."""
+    from operon.agent import structure
+    from operon.agent.backends.browser_computer_use import GIVE_UP_FUNCTION
+    from operon.agent.backends.desktop_computer_use import launch_app_function
+    from operon.agent.tools import enabled_tools, function_declarations
+
+    out: list[dict] = [launch_app_function()] if environment == "desktop" else []
+    out += function_declarations(enabled_tools())
+    if structure.structure_enabled():
+        out += structure.function_declarations()
+    return [*out, GIVE_UP_FUNCTION]
+
+
+def _gemini_skill_text() -> str:
+    """The extra prompt text the Gemini backend adds: the enabled tools' notes and, with
+    ``OPERON_STRUCTURE`` on, the structure tools' note."""
+    from operon.agent import structure
+    from operon.agent.tools import enabled_tools, skill_text
+
+    return skill_text(enabled_tools()) + (structure.structure_skill_text() if structure.structure_enabled() else "")
+
+
+def _backend_tools(fmt: str, profile_name: str | None, environment: str) -> list[dict] | None:
+    """The tool list the backend for ``fmt`` really sends, built with no model call and no key
+    (KAN-245): Gemini's function declarations are not what a Claude or GPT run was offered.
+    None when this backend's list cannot be built offline ("not recorded", never "changed")."""
+    try:
+        if fmt == "claude":
+            from operon.clients.anthropic_computer_use import (
+                COMPUTER_TOOLSET,
+                COMPUTER_TOOLSET_WITH_ZOOM,
+                NAVIGATE_TOOL,
+                launch_app_tool,
+                zoom_enabled,
+            )
+
+            custom = launch_app_tool() if environment == "desktop" else NAVIGATE_TOOL
+            return [COMPUTER_TOOLSET_WITH_ZOOM if zoom_enabled() else COMPUTER_TOOLSET, custom]
+        if fmt == "openai_responses":
+            from operon.agent.backends.model_adapter.openai_native import _custom_tools
+
+            return [{"type": "computer"}, *_custom_tools(environment)]
+        if fmt == "openai_chat" and profile_name:
+            from operon.agent.backends.model_adapter.actions import CoordinateMapper
+            from operon.agent.backends.model_adapter.formats import get_format
+            from operon.agent.backends.model_adapter.formats.base import PromptContext
+
+            # A format's tools() reads only the environment; the rest is a blank stand-in.
+            ctx = PromptContext(
+                intent="", environment="desktop" if environment == "desktop" else "browser",
+                mapper=CoordinateMapper("pixels", 1, 1, 1, 1), task_prompt="")
+            tools = get_format(_profile(profile_name).parser).tools(ctx)
+            return list(tools or [])
+    except Exception:  # noqa: BLE001 - a list that cannot be built offline is "not recorded"
+        return None
+    return None
+
+
+def _tool_name(tool: dict) -> str:
+    return str(tool.get("name") or (tool.get("function") or {}).get("name") or tool.get("type"))
+
+
+def model_view(mode: str, settings: dict, screen: Any) -> dict:
+    """What the model is given, in a form that is cheap to compare (KAN-250): the screen size and the
+    size sent, the prompt template file (hashed as a file, not as the rendered text) and the tool
+    list. Call it inside :func:`loop_environment` so the recorded settings (platform, tools) apply."""
+    from operon.agent.done_proof import proof_instruction
+
+    environment = loop_mode(mode)
+    fmt = answer_format(settings, environment)
+    profile_name = model_profile_name(settings, environment)
+    width, height = (screen if isinstance(screen, (tuple, list)) else (screen["width"], screen["height"]))
+    prompt = _prompt_file(fmt, environment)
+    # Line endings are not content: a Windows checkout reads the same prompt.
+    prompt_bytes = prompt.read_bytes().replace(b"\r\n", b"\n")
+    if fmt == "gemini":
+        declarations: list[dict] | None = _gemini_declarations(environment)
+    else:
+        declarations = _backend_tools(fmt, profile_name, environment)
+    tools = None if declarations is None else {
+        "names": [_tool_name(d) for d in declarations],
+        "sha256": _sha(json.dumps(declarations, sort_keys=True, default=str).encode("utf-8")),
+    }
+    prompt_record = {"file": prompt.name, "sha256": _sha(prompt_bytes)}
+    if fmt == "gemini":
+        prompt_record["extra_sha256"] = _sha(_gemini_skill_text().replace("\r\n", "\n").encode("utf-8"))
+    # Every backend appends this line to its instructions; it is empty unless OPERON_DONE_PROOF is on,
+    # so a recording made with it off keeps the same fingerprint.
+    proof = proof_instruction()
+    if proof:
+        prompt_record["proof_sha256"] = _sha(proof.replace("\r\n", "\n").encode("utf-8"))
+    return {
+        "screen": [int(width), int(height)],
+        "sent": _sent_size(fmt, profile_name, int(width), int(height)),
+        "prompt": prompt_record,
+        "tools": tools,
+        "computed_at": _git_sha(),
+    }
+
+
+def model_view_changes(old: dict | None, new: dict) -> list[str] | None:
+    """Plain sentences for what the model would now see differently; None when ``old`` was not recorded."""
+    if not isinstance(old, dict):
+        return None
+    out: list[str] = []
+    judge = "only a paid run can judge this"
+    if old.get("sent") != new["sent"] or old.get("screen") != new["screen"]:
+        was, now = old.get("sent"), new["sent"]
+        out.append(f"the model would now see the screen at {now[0]}x{now[1]} instead of "
+                   f"{'x'.join(map(str, was)) if was else '?'}; {judge}")
+    old_prompt = old.get("prompt") or {}
+    if old_prompt.get("file") != new["prompt"]["file"]:
+        out.append(f"the model would now see a different prompt file ({old_prompt.get('file')} -> "
+                   f"{new['prompt']['file']}); {judge}")
+    elif old_prompt.get("sha256") != new["prompt"]["sha256"]:
+        out.append(f"the model would now see a different prompt ({new['prompt']['file']} changed); {judge}")
+    elif "extra_sha256" in old_prompt and "extra_sha256" in new["prompt"] \
+            and old_prompt["extra_sha256"] != new["prompt"]["extra_sha256"]:
+        out.append(f"the model would now see different tool notes added to the prompt; {judge}")
+    elif old_prompt.get("proof_sha256") != new["prompt"].get("proof_sha256"):
+        out.append(f"the model would now see a different done-proof instruction; {judge}")
+    old_tools, new_tools = old.get("tools") or {}, new.get("tools")
+    # null means "not recorded" (the backend's list cannot be built offline), never "changed"
+    if new_tools is not None and ("tools" not in old or old["tools"] is not None) and old_tools.get("sha256") != new_tools["sha256"]:
+        was, now = old_tools.get("names") or [], new_tools["names"]
+        added, removed = [n for n in now if n not in was], [n for n in was if n not in now]
+        detail = "; ".join(x for x in (f"added {', '.join(added)}" if added else "",
+                                       f"removed {', '.join(removed)}" if removed else "") if x)
+        out.append(f"the model would now be offered different tools ({detail or 'a description changed'}); {judge}")
+    return out
 
 
 # ── replay ──────────────────────────────────────────────────────────────────
@@ -333,6 +600,65 @@ class ReplayClient:
                 {"inline_data": {"mime_type": "image/png", "data": ""}},
             ],
         }
+
+    def latest_usage(self):
+        return None
+
+
+_ENDED = "The replay has no more recorded answers."
+
+
+class _AnswerQueue:
+    """The recorded answers of one run, in order; asking for more is counted, not served."""
+
+    def __init__(self, turns: list[dict]) -> None:
+        self._turns = list(turns)
+        self.used = 0
+        self.extra_turns = 0
+
+    def next(self) -> dict | None:
+        if self.used < len(self._turns):
+            self.used += 1
+            return self._turns[self.used - 1]
+        self.extra_turns += 1  # the loop asked for more answers than the real run did: stop it
+        return None
+
+
+class ClaudeReplayClient(_AnswerQueue):
+    """Stands in for ``AnthropicComputerUseHttpClient``: each turn is the next recorded response."""
+
+    def __init__(self, turns: list[dict], *, model: str = "replay") -> None:
+        super().__init__(turns)
+        from operon.clients.anthropic_computer_use import zoom_enabled
+
+        self.model = model
+        self.zoom = zoom_enabled()  # the recorded OPERON_CLAUDE_ZOOM, as the real client reads it
+
+    async def generate_turn(self, *, system: str, messages: list[dict]) -> dict:
+        return self.next() or {"content": [{"type": "text", "text": _ENDED}], "stop_reason": "end_turn"}
+
+    def latest_usage(self):
+        return None
+
+
+class ResponsesReplayClient(_AnswerQueue):
+    """Stands in for ``OpenAIResponsesClient``; ``previous_response_id`` is ignored."""
+
+    async def create(self, *, input_items, tools, previous_response_id=None, instructions=None) -> dict:
+        return self.next() or {
+            "id": "replay-ended", "status": "completed",
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": _ENDED}]}],
+        }
+
+    def latest_usage(self):
+        return None
+
+
+class ChatReplayClient(_AnswerQueue):
+    """Stands in for ``OpenAICompatClient``."""
+
+    async def chat(self, messages, *, tools) -> dict:
+        return self.next() or {"choices": [{"message": {"role": "assistant", "content": _ENDED}, "finish_reason": "stop"}]}
 
     def latest_usage(self):
         return None
@@ -403,6 +729,9 @@ class ReplayResult:
     replayed: list[dict | None] = field(default_factory=list)
     turns_used: int = 0  # recorded model answers the replay asked for
     turns_recorded: int = 0
+    matched_steps: int = 0  # leading steps that did what the real run did (KAN-250)
+    total_steps: int = 0  # steps of the real run
+    model_view_changes: list[str] | None = None  # None: the recording did not store its model view
 
 
 def _describe(action: dict | None) -> str:
@@ -445,32 +774,50 @@ def _differing_fields(want: dict | None, got: dict | None) -> str:
     return f" (differs in {', '.join(names)})" if names else ""
 
 
+def _ending(matched: int, total: int) -> str:
+    return f" It matches up to step {matched} of {total}."
+
+
 def compare(task: str, recorded: list[dict | None], replayed: list[dict | None], *, extra_turns: int = 0,
-            status: str = "") -> ReplayResult:
-    for index, (want, got) in enumerate(zip(recorded, replayed), 1):
+            status: str = "", recorded_ok: list[bool] | None = None,
+            replayed_ok: list[bool] | None = None) -> ReplayResult:
+    """Compare the real run's actions with the replay's. With ``recorded_ok`` and ``replayed_ok`` (a
+    real desktop, KAN-249) a step also has to end the way it did (succeed or fail)."""
+    total = len(recorded)
+
+    def result(ok: bool, message: str, matched: int) -> ReplayResult:
+        return ReplayResult(task, ok, message, status, recorded, replayed, matched_steps=matched, total_steps=total)
+
+    for index, (want, got) in enumerate(zip(recorded, replayed, strict=False), 1):
         if want != got:
-            return ReplayResult(
-                task, False,
+            return result(
+                False,
                 f"{task}: step {index}: the real run did {_describe(want)}, but this code now does "
-                f"{_describe(got)} with the same Gemini answer{_differing_fields(want, got)}.",
-                status, recorded, replayed,
-            )
-    if len(replayed) < len(recorded):
-        return ReplayResult(
-            task, False,
+                f"{_describe(got)} with the same model answer{_differing_fields(want, got)}."
+                + _ending(index - 1, total), index - 1)
+        if recorded_ok is not None and replayed_ok is not None and index <= len(replayed_ok) \
+                and recorded_ok[index - 1] != replayed_ok[index - 1]:
+            def did(ok: bool) -> str:
+                return "succeeded" if ok else "failed"
+
+            return result(
+                False,
+                f"{task}: step {index}: {_describe(want)} {did(recorded_ok[index - 1])} in the real run but "
+                f"{did(replayed_ok[index - 1])} now." + _ending(index - 1, total), index - 1)
+    if len(replayed) < total:
+        return result(
+            False,
             f"{task}: the run now ends after {len(replayed)} step(s) (status {status or '?'}); the real run "
-            f"took {len(recorded)}, next {_describe(recorded[len(replayed)])}.",
-            status, recorded, replayed,
-        )
-    if len(replayed) > len(recorded) or extra_turns:
-        more = replayed[len(recorded)] if len(replayed) > len(recorded) else None
-        return ReplayResult(
-            task, False,
-            f"{task}: the run no longer ends where the real run did after {len(recorded)} step(s); "
-            f"it asked the model for more" + (f" and did {_describe(more)}." if more else "."),
-            status, recorded, replayed,
-        )
-    return ReplayResult(task, True, f"{task}: {len(recorded)} step(s) replayed the same", status, recorded, replayed)
+            f"took {total}, next {_describe(recorded[len(replayed)])}." + _ending(len(replayed), total),
+            len(replayed))
+    if len(replayed) > total or extra_turns:
+        more = replayed[total] if len(replayed) > total else None
+        return result(
+            False,
+            f"{task}: the run no longer ends where the real run did after {total} step(s); "
+            f"it asked the model for more" + (f" and did {_describe(more)}." if more else ".") + _ending(total, total),
+            total)
+    return result(True, f"{task}: matches all {total} steps", total)
 
 
 async def _no_sleep(*_args: Any, **_kwargs: Any) -> None:
@@ -511,14 +858,18 @@ class LoopRun:
     actions: list[dict | None]
     extra_turns: int
     turns_used: int = 0
+    steps: list[dict] = field(default_factory=list)  # logged steps, with each one's success
 
 
 async def run_turns(turns: list[dict], *, mode: str, intent: str, width: int, height: int, root: Path,
                     max_steps: int, outcomes: list[dict] | None = None, permission_mode: str | None = None,
-                    resumes_allowed: int = 10, gate_urls: list[str | None] | None = None) -> LoopRun:
+                    resumes_allowed: int = 10, gate_urls: list[str | None] | None = None,
+                    fmt: str = "gemini", profile: str | None = None, executor: Any = None) -> LoopRun:
     """Drive the real thin-harness loop with ``turns`` as the model's answers on a blank
     screen, in run folders under ``root`` (the caller sets the environment). A ``hybrid``
-    ``mode`` runs through the desktop loop."""
+    ``mode`` runs through the desktop loop. ``fmt`` is the shape of the answers (``answer_format``);
+    ``profile`` the model profile of a Claude or GPT run. A given ``executor`` (a real desktop, KAN-249)
+    replaces the blank screen."""
     from operon.agent.backends.browser_computer_use import BrowserComputerUseBackend
     from operon.agent.backends.desktop_computer_use import (
         DESKTOP_ENVIRONMENT,
@@ -540,11 +891,30 @@ async def run_turns(turns: list[dict], *, mode: str, intent: str, width: int, he
     mode = loop_mode(mode)
     (root / "frames").mkdir(parents=True, exist_ok=True)
     # The replay client and executor stand in for the real ones by shape, not by type.
-    executor: Any = ReplayExecutor(width, height, root / "frames", outcomes, gate_urls)
+    if executor is None:
+        executor = ReplayExecutor(width, height, root / "frames", outcomes, gate_urls)
     tools = enabled_tools()
     backend: Any
     client: Any
-    if mode == "browser":
+    if fmt != "gemini":
+        from operon.agent.backends.model_adapter.registry import ModelRegistryError
+        from operon.api.runtime.services import build_model_backend
+
+        if fmt not in ANSWER_FORMATS or not profile:
+            raise RecordingError(f"cannot replay answer format {fmt!r} (profile {profile!r})")
+        resolved = _profile(profile)
+        if fmt == "claude":
+            client = ClaudeReplayClient(turns, model=resolved.model)
+        elif fmt == "openai_responses":
+            client = ResponsesReplayClient(turns)
+        else:
+            client = ChatReplayClient(turns)
+        try:  # the clients are given, so no constructor reads a key
+            backend = build_model_backend(mode, executor=executor, profile=resolved, client=client)
+        except ModelRegistryError as exc:
+            raise RecordingError(f"model profile {profile!r} cannot replay in {mode}: {exc}") from exc
+        environment = Environment.BROWSER if mode == "browser" else Environment.DESKTOP
+    elif mode == "browser":
         client = ReplayClient(turns, environment="ENVIRONMENT_BROWSER", function_declarations=function_declarations(tools))
         backend = BrowserComputerUseBackend(
             client=client, prompt_path=prompts_dir() / "browser_computer_use_prompt.txt",
@@ -586,20 +956,23 @@ async def run_turns(turns: list[dict], *, mode: str, intent: str, width: int, he
         if client.extra_turns:
             break
     await bg_writer.flush()
+    logged = logged_steps(Path(run_store.root_dir) / run.run_id)
     return LoopRun(
         run_dir=Path(run_store.root_dir) / run.run_id,
         status=status.value,
         # The logged steps, as a recording reads them (a pause is a step too).
-        actions=[s["action"] for s in logged_steps(Path(run_store.root_dir) / run.run_id)],
+        actions=[s["action"] for s in logged],
         extra_turns=client.extra_turns,
         turns_used=client.used,
+        steps=logged,
     )
 
 
 @contextmanager
-def loop_environment(settings: dict | None = None):
+def loop_environment(settings: dict | None = None, *, real_time: bool = False):
     """The environment a replay runs in: the recorded run's settings (trust gate,
-    permission mode, tools, zoom, ...) and no real waits or alerts."""
+    permission mode, tools, zoom, ...) and no real waits or alerts. On a real desktop
+    (``real_time``) sleeps and the settle clock stay real, since the screen needs the time."""
     from operon.core.settings import _REMOVED_FULL_HARNESS_VARS, get_settings
 
     # Recordings made before the Full harness was removed (KAN-183) still carry its variables.
@@ -616,12 +989,13 @@ def loop_environment(settings: dict | None = None):
         stack.enter_context(patch.dict(os.environ, env))
         # This patches the asyncio module's sleep (loop.asyncio is that module), so every
         # asyncio.sleep in the process is a no-op while the replay runs.
-        stack.enter_context(patch("operon.agent.loop.asyncio.sleep", _no_sleep))
-        # Settle detection (KAN-110) waits and times on its own hooks: a fake clock, so
-        # its max_s timeout passes at once instead of in real seconds (KAN-178).
-        clock = _ReplayClock()
-        stack.enter_context(patch("operon.agent.perception.settle._sleep", clock.sleep))
-        stack.enter_context(patch("operon.agent.perception.settle._clock", clock.time))
+        if not real_time:
+            stack.enter_context(patch("operon.agent.loop.asyncio.sleep", _no_sleep))
+            # Settle detection (KAN-110) waits and times on its own hooks: a fake clock, so
+            # its max_s timeout passes at once instead of in real seconds (KAN-178).
+            clock = _ReplayClock()
+            stack.enter_context(patch("operon.agent.perception.settle._sleep", clock.sleep))
+            stack.enter_context(patch("operon.agent.perception.settle._clock", clock.time))
         stack.enter_context(patch("operon.agent.hitl.notify_desktop", lambda **_: None))
         stack.enter_context(patch("operon.agent.hitl.post_hitl_webhook", _no_sleep))
         stack.enter_context(patch("operon.agent.hitl.start_escalation_timer", _no_sleep))
@@ -675,12 +1049,21 @@ def recorded_path_rules(host: dict | None):
         yield
 
 
-async def replay(recording: dict) -> ReplayResult:
-    """Run ``recording`` through the real loop with its recorded answers and compare."""
-    if recording.get("format") != FORMAT:
+async def replay(recording: dict, *, executor: Any = None, compare_outcomes: bool = False) -> ReplayResult:
+    """Run ``recording`` through the real loop with its recorded answers and compare.
+
+    With ``executor`` (a real desktop such as the OSWorld one, KAN-249) the actions run for real, with
+    real waits, and with ``compare_outcomes`` a step matches only when it also succeeds or fails as it
+    did in the real run."""
+    if recording.get("format") not in FORMATS:
         raise RecordingError(f"unknown recording format {recording.get('format')!r}")
     loop_mode(recording["mode"])
-    _require_gemini(recording.get("settings") or {}, recording["mode"])
+    settings = recording.get("settings") or {}
+    require_no_unrecorded_model_calls(settings)
+    fmt = recording.get("answer_format") or answer_format(settings, recording["mode"])
+    if fmt not in ANSWER_FORMATS:
+        raise RecordingError(f"unknown answer format {fmt!r}")
+    profile = recording.get("model_profile") or model_profile_name(settings, recording["mode"])
     task = recording["task"]
     # Compacted again, so a hand-edited recording ("Shift" for "shift") compares like a recorded one.
     recorded = [compact_action(s["action"]) for s in recording["steps"]]
@@ -689,7 +1072,7 @@ async def replay(recording: dict) -> ReplayResult:
     max_steps = int(recording.get("max_steps") or len(recorded) + 3)
     with (
         tempfile.TemporaryDirectory(prefix="operon-replay-") as tmp,
-        loop_environment(recording.get("settings")),
+        loop_environment(settings, real_time=executor is not None),
         recorded_path_rules(recording.get("host")),
     ):
         run = await run_turns(
@@ -699,10 +1082,35 @@ async def replay(recording: dict) -> ReplayResult:
             permission_mode=recording.get("permission_mode"),
             resumes_allowed=resumes_in(recording),
             gate_urls=recording.get("gate_urls"),
+            fmt=fmt, profile=profile, executor=executor,
         )
-    result = compare(task, recorded, run.actions, extra_turns=run.extra_turns, status=run.status)
+        changes = None
+        if recording.get("model_view") is not None:
+            changes = model_view_changes(recording["model_view"], model_view(recording["mode"], settings, screen))
+    result = compare(
+        task, recorded, run.actions, extra_turns=run.extra_turns, status=run.status,
+        recorded_ok=[bool(s.get("success", True)) for s in recording["steps"]] if compare_outcomes else None,
+        replayed_ok=[bool(s.get("success", True)) for s in run.steps] if compare_outcomes else None,
+    )
     result.turns_used, result.turns_recorded = run.turns_used, len(recording["turns"])
+    result.model_view_changes = changes
     return result
+
+
+# ── stamp (KAN-250) ─────────────────────────────────────────────────────────
+
+
+def stamp_recording(recording: dict) -> bool:
+    """Add the ``model_view`` the recording lacks, computed from its own settings and screen.
+    Returns whether it changed. A stamped view is today's, not the one the real run had, so the
+    recording says so (``"source": "stamped"``) unless it already has a source."""
+    if recording.get("model_view") is not None:
+        return False
+    settings = recording.get("settings") or {}
+    with loop_environment(settings):
+        recording["model_view"] = model_view(recording["mode"], settings, recording["screen"])
+    recording.setdefault("source", "stamped")
+    return True
 
 
 # ── command line ────────────────────────────────────────────────────────────
@@ -710,6 +1118,34 @@ async def replay(recording: dict) -> ReplayResult:
 
 def recording_paths(directory: Path = RECORDINGS_DIR) -> list[Path]:
     return sorted(directory.glob("*.json")) if directory.is_dir() else []
+
+
+def _play(path: Path, url: str, *, as_json: bool) -> int:
+    """Replay ``path`` on the OSWorld desktop at ``url`` (real actions, real waits). Prints the result;
+    exit 0 when every step matched, 1 when not, 2 when the recording or the desktop could not be used."""
+    import asyncio
+
+    out: dict[str, Any] = {"ok": False, "matched_steps": 0, "total_steps": 0, "message": "", "status": "",
+                           "model_view_changes": None}
+    try:
+        recording = _read_json(path)
+        with loop_environment(recording.get("settings"), real_time=True):
+            from operon.environments.osworld import OSWorldProvider
+
+            # Built under the recording's settings, so its tools are the ones the real run had.
+            executor = OSWorldProvider(url=url).build_executor()
+            result = asyncio.run(replay(recording, executor=executor, compare_outcomes=True))
+        out.update(ok=result.ok, matched_steps=result.matched_steps, total_steps=result.total_steps,
+                   message=result.message, status=result.status, model_view_changes=result.model_view_changes)
+        code = 0 if result.ok else 1
+    except (RecordingError, OSError, ValueError, KeyError) as exc:
+        out["message"] = f"cannot replay {path.name}: {exc}"
+        code = 2
+    if as_json:
+        print(json.dumps(out))
+    else:
+        print(("ok    " if out["ok"] else "FAIL  ") + out["message"])
+    return code
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -723,7 +1159,27 @@ def main(argv: list[str] | None = None) -> int:
     rec.add_argument("--mode", choices=MODES, default="desktop")
     chk = sub.add_parser("check", help="replay recordings; exit 1 if any no longer matches")
     chk.add_argument("paths", nargs="*", type=Path)
+    stp = sub.add_parser("stamp", help="add the model view to recordings that lack one")
+    stp.add_argument("paths", nargs="*", type=Path)
+    ply = sub.add_parser("play", help="replay one recording on a real OSWorld desktop (the actions run for real)")
+    ply.add_argument("recording", type=Path)
+    ply.add_argument("--osworld-url", required=True)
+    ply.add_argument("--json", action="store_true", help="print one JSON object instead of a line")
     args = parser.parse_args(argv)
+    if args.cmd == "stamp":
+        for path in args.paths or recording_paths():
+            data = _read_json(path)
+            try:
+                changed = stamp_recording(data)
+            except RecordingError as exc:
+                print(f"FAIL  {path}: {exc}")
+                return 1
+            if changed:
+                path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+            print(("stamped " if changed else "already stamped ") + path.name)
+        return 0
+    if args.cmd == "play":
+        return _play(args.recording, args.osworld_url, as_json=args.json)
     if args.cmd == "record":
         try:
             print(json.dumps(record_run(args.run_dir, task=args.task, mode=args.mode), indent=2))
@@ -740,6 +1196,8 @@ def main(argv: list[str] | None = None) -> int:
             failed += 1
             continue
         print(("ok    " if result.ok else "FAIL  ") + result.message)
+        for note in result.model_view_changes or []:
+            print(f"NOTE  {result.task}: {note}")
         failed += not result.ok
     return 1 if failed else 0
 

@@ -927,5 +927,28 @@
         0
       ]
     }
-  ]
+  ],
+  "model_view": {
+    "screen": [
+      1920,
+      1080
+    ],
+    "sent": [
+      1920,
+      1080
+    ],
+    "prompt": {
+      "file": "browser_computer_use_prompt.txt",
+      "sha256": "174ad6cf31bc1839aec668d209c4cb1ed0e08c774f9590acf1c8cbe4b3ea9cd0",
+      "extra_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "tools": {
+      "names": [
+        "give_up"
+      ],
+      "sha256": "d45f5218701391f05cba574583c741467daaa712eef91437034a527c9cb80e48"
+    },
+    "computed_at": "b036856821b71a1cffa7782d764ebb513f75f63b"
+  },
+  "source": "stamped"
 }

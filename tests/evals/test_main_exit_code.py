@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 from types import SimpleNamespace
+from unittest import mock
 
 from evals.__main__ import exit_code
 
@@ -32,3 +34,33 @@ def test_false_success_fails_even_if_labelled() -> None:
 
 def test_crash_fails() -> None:
     assert exit_code([_pair("crash", known_issue="RFC")]) == 1
+
+
+def test_scorecard_flag_writes_the_free_scorecard_and_keeps_the_exit_code(tmp_path, monkeypatch) -> None:
+    """KAN-246: ``--scorecard PATH`` writes the file from the real scenarios and replays; the exit code is unchanged."""
+    import json
+    import logging
+
+    from evals import scorecard
+    from evals.__main__ import main
+
+    monkeypatch.setenv("GITHUB_RUN_ID", "42")
+    monkeypatch.setattr(logging.root.manager, "disable", logging.root.manager.disable)
+    path = tmp_path / "free-scorecard.json"
+    before = {name: os.environ.get(name) for name in ("GEMINI_API_KEY", "OPERON_STRICT_ERRORS")}
+    # main() sets these process-wide for a command-line run: patch.dict puts the whole environment back
+    # (monkeypatch.delenv on an unset name registers no undo, so a value main() set would leak).
+    with mock.patch.dict(os.environ):
+        assert main(["--scorecard", str(path)]) == 0
+    assert {name: os.environ.get(name) for name in before} == before
+    card = scorecard.load(path)
+    assert card["scenarios"]["total"] >= 1 and card["replays"]["total"] >= 1 and card["run_id"] == 42
+    # The scripted client now sends the real screenshot, so the image size is measured.
+    assert card["scenarios"]["image_bytes_per_call"] > 1000 and card["scenarios"]["tools_chars"] > 0
+    assert json.loads(path.read_text(encoding="utf-8"))["schema"] == "operon-free-scorecard"
+
+
+def test_scorecard_flag_without_a_path_fails(capsys) -> None:
+    from evals.__main__ import main
+
+    assert main(["--scorecard"]) == 2

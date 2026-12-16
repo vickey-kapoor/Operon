@@ -18,6 +18,7 @@ from operon.api.run_usage import (
 from operon.core.paths import browser_artifacts_dir, desktop_artifacts_dir, runs_dir
 from operon.models.common import RunFailureCause, RunStatus, StopReason
 from operon.models.logs import ModelDebugArtifacts, PreStepFailureLog, StepLog
+from operon.models.policy import said_rationale
 from operon.models.state import AgentState
 from operon.store.approval_audit import read_events
 from operon.store.replay import load_run_replay
@@ -249,7 +250,7 @@ def _step_payload(entry: StepLog) -> dict[str, Any]:
         },
         "recovery": entry.recovery_decision.model_dump(mode="json"),
         "plan": {
-            "rationale": entry.policy_decision.rationale,
+            "rationale": said_rationale(entry.policy_decision.rationale),
             "confidence": entry.policy_decision.confidence,
             "active_subgoal": entry.policy_decision.active_subgoal,
             "rule_name": entry.policy_decision.rule_name,

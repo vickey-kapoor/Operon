@@ -110,10 +110,8 @@ GIVE_UP_FUNCTION: dict = {
         "required": ["reason"],
     },
 }
-# The summary the client writes for a reply with no text: not a reason.
 # Calls whose output comes back from the ToolExecutor: file tools and the structure tools (KAN-270).
 _ANSWERED_TOOLS = frozenset(_tools.TOOL_NAMES) | frozenset(STRUCTURE_TOOL_NAMES)
-_NO_TEXT_SUMMARY = "Computer Use step evaluated."
 
 
 def _give_up_call(function_calls: list[dict]) -> dict | None:
@@ -125,7 +123,7 @@ def _give_up_reason(call: dict, rationale: object) -> str:
     reason = str((call.get("args") or {}).get("reason") or "").strip()
     if not reason:
         text = str(rationale or "").strip()
-        reason = text if text and text != _NO_TEXT_SUMMARY else "no reason given"
+        reason = text or "no reason given"
     return reason
 
 
@@ -717,8 +715,6 @@ class BrowserComputerUseBackend(AgentBackend):
             words = " ".join(str(part) for part in parts if part).strip()
         else:
             words = str(response_payload.get("rationale") or "").strip()
-        if words == _NO_TEXT_SUMMARY:
-            return ""
         return words[:2000]
 
     @staticmethod

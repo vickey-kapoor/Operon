@@ -14,6 +14,7 @@ working on, and are reset when its scope ends.
 from __future__ import annotations
 
 import logging
+import os
 import re
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager
@@ -64,11 +65,16 @@ def run_dir_in(root: object, run_id: str) -> Path | None:
     from a URL, and a log line must never be appended outside the runs folder."""
     if not isinstance(root, (str, Path)) or not isinstance(run_id, str) or _PLAIN_RUN_ID.fullmatch(run_id) is None:
         return None
-    base = Path(root).resolve()
-    folder = (base / run_id).resolve()
-    if folder.parent != base:
+    base = os.path.realpath(root)
+    # Normalise the joined path and check it stays inside the root before anything touches the
+    # file system with it (the pattern CodeQL recognises as safe for a path built from a request).
+    candidate = os.path.normpath(os.path.join(base, run_id))
+    if os.path.dirname(candidate) != base or not candidate.startswith(base + os.sep):
         return None
-    return folder if folder.is_dir() else None
+    folder = Path(candidate)
+    if not folder.is_dir() or folder.resolve().parent != Path(base):
+        return None  # e.g. a symlinked run folder that points outside the root
+    return folder
 
 
 def run_scope_for_store(run_store: object, run_id: str) -> AbstractContextManager[None]:

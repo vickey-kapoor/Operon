@@ -858,9 +858,22 @@ def has_real_check(body: str | None) -> bool:
     return real_check_rest(body) is not None
 
 
+# The placeholder words of the "Who did what" check (KAN-353). This is the one list: the regex and the reason text
+# below are built from it, and a test checks that the docs which tell people the list (reviewer.md, SKILL.md,
+# local-playbook.md) name every word. Matched anywhere on the line, as whole words; a space inside a phrase
+# stands for any run of spaces, hyphens or underscores.
+PLACEHOLDER_WORDS = ("pending", "in progress", "running", "TBD", "WIP", "queued")
+# Matched only as a stage's whole status ("Review: waiting", "(not started)"), never inside a result.
+WHOLE_STATUS_PLACEHOLDERS = ("todo", "waiting", "not started", "not yet", "?", "...")
+
 PENDING_STEP_REASON = (
-    "the 'Who did what' line in the PR description still says a placeholder (pending, in progress, running,"
-    " TBD, WIP, queued, or as a whole status todo, waiting, not started, not yet, ? or ...)"
+    "the 'Who did what' line in the PR description still says a placeholder ("
+    + ", ".join(PLACEHOLDER_WORDS)
+    + ", or as a whole status "
+    + ", ".join(WHOLE_STATUS_PLACEHOLDERS[:-1])
+    + " or "
+    + WHOLE_STATUS_PLACEHOLDERS[-1]
+    + ")"
 )
 
 # After any leading Markdown or HTML markup (spaces, list markers, quote marks, heading marks, emphasis,
@@ -875,14 +888,26 @@ _WHO_DID_WHAT_RE = re.compile(
 _SEP = r"(?:[^\S\r\n]|[-_])+"
 # Spaces, emphasis, backticks and HTML tags around a whole status: "**Review:** todo", "Review: <b>waiting</b>".
 _MARKUP = r"(?:[^\S\r\n]|[*_`~]|<[^<>\r\n]*>)*"
+
+
+def _placeholder_pattern(word: str) -> str:
+    """The regex text for one placeholder word: a space between parts is ``_SEP``, "?" is a run of them and "..."
+    is three dots or the one ellipsis character."""
+    if word == "?":
+        return r"\?+"
+    if word == "...":
+        return r"\.\.\.|…"
+    return _SEP.join(re.escape(part) for part in word.split(" "))
+
+
 _PENDING_RE = re.compile(
     # Anywhere on the line, as a whole word: "Review: Fable 5.2 (still running)" and "running now" are flagged, and
     # so is "tests running green" (write the result without the word).
-    rf"(?<![^\W_])(?:pending|running|tbd|wip|queued|in{_SEP}progress)(?![^\W_])"
+    rf"(?<![^\W_])(?:{'|'.join(_placeholder_pattern(w) for w in PLACEHOLDER_WORDS)})(?![^\W_])"
     # Only as a stage's whole status: after a colon, an opening bracket or a table bar (or at the line start),
     # before a closing bracket, a separator, a full stop, an exclamation mark or the line end. "Fable: not run"
     # and "fixed the todo list" are results, not placeholders.
-    rf"|(?:^|[(\[:|]){_MARKUP}(?:todo|waiting|not{_SEP}(?:started|yet)|\?+|\.\.\.|…){_MARKUP}"
+    rf"|(?:^|[(\[:|]){_MARKUP}(?:{'|'.join(_placeholder_pattern(w) for w in WHOLE_STATUS_PLACEHOLDERS)}){_MARKUP}"
     r"(?=$|[)\],;|·.!])",
     re.IGNORECASE,
 )
@@ -956,6 +981,9 @@ def _section_lines(lines: list[str], i: int) -> list[str]:
 
 def has_pending_step(body: str | None) -> bool:
     """Whether a "Who did what" line still says a placeholder such as "pending" or "TBD" (KAN-300, KAN-309).
+
+    The words are ``PLACEHOLDER_WORDS`` (anywhere) and ``WHOLE_STATUS_PLACEHOLDERS`` (whole status only); the
+    paragraph below describes them for a reader and is kept in step by a test (KAN-353).
 
     Only a line that starts with "who did what" (after any leading Markdown or HTML markup) counts, plus the
     section it heads (``_section_lines``). Any non-newline space, a non-breaking one too, counts as a space, and

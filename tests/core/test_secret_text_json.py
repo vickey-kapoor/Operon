@@ -95,3 +95,25 @@ def test_key_shapes_match_only_at_a_token_start() -> None:
     assert clean_text(f"key={key}", []) == "key=[secret]"
     for text in (f"task-{tail}", f"/runs/ask-{tail}/step_1", f"mask-{tail}"):
         assert clean_text(text, []) == text
+
+
+def test_needles_cover_repr_and_numeric_html_apostrophe(tmp_path, monkeypatch) -> None:
+    import html
+
+    from operon.core import vault
+    from operon.core.secret_text import clean_text, secret_needles
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    value = "it's a \"mix\" w0rd"
+    vault.set_secret("odd", value)
+    needles = secret_needles()
+    assert repr(value)[1:-1] in needles
+    assert html.escape(value).replace("&#x27;", "&#39;") in needles
+    for form in (repr(value), html.escape(value).replace("&#x27;", "&#39;")):
+        assert "w0rd" not in clean_text(form, needles)
+
+
+def test_a_float_form_of_a_numeric_secret_is_masked_in_json() -> None:
+    text = json.dumps({"a": 4821.0, "b": 4821, "c": 4821.5, "d": [4821.0]})
+    out = json.loads(clean_json_text(text, _needles("4821")))
+    assert out == {"a": "[secret]", "b": "[secret]", "c": 4821.5, "d": ["[secret]"]}

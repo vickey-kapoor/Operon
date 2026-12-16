@@ -11,6 +11,8 @@ Both paths return an object with ``.rgb`` (RGB bytes, row-major, 3 bytes a pixel
 Grabs that use this (the hot path): the burst screenshot (``DesktopExecutor._capture_burst_sync``) and the
 settle signature (``_grab_signature_sync``). The visual servo, region grabs, click-text OCR, the foreground
 monitor lookup, the live view and the screen recorder stay on mss.
+
+Only DXGI device 0 (the first GPU) is walked. A monitor on another GPU matches no output, so it is grabbed with mss.
 """
 
 from __future__ import annotations
@@ -124,8 +126,8 @@ def _enumerate_outputs() -> list[tuple[Rect, Any]]:
     idx = 0
     while True:
         try:
-            camera = dxcam.create(output_idx=idx, output_color="RGB")
-        except IndexError:
+            camera = dxcam.create(output_idx=idx, output_color="RGB")  # device 0 only: see the module docstring
+        except (IndexError, ValueError):
             break  # past the last output
         coords = camera._output.desc.DesktopCoordinates  # the output's rect on the virtual desktop
         found.append(((int(coords.left), int(coords.top), int(coords.right), int(coords.bottom)), camera))

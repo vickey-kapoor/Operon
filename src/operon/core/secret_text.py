@@ -48,6 +48,8 @@ def secret_needles() -> list[str]:
             urllib.parse.quote(value, safe=""),
             urllib.parse.quote_plus(value),
             html.escape(value),
+            html.escape(value).replace("&#x27;", "&#39;"),  # the other common HTML form of an apostrophe
+            repr(value)[1:-1],  # a Python repr(); a value with both quote kinds escapes one of them
         )
         needles.update(form for form in forms if form)
     return sorted(needles, key=len, reverse=True)
@@ -65,7 +67,19 @@ def clean_text(text: str, needles: Iterable[str]) -> str:
 _AUTH_KEY = re.compile(r"(?i)^authorization$")
 
 
-def _clean_json_value(value: object, needles: list[str], wanted: set[str]) -> object:
+def _numeric_needles(wanted: set[str]) -> set[float]:
+    numbers: set[float] = set()
+    for item in wanted:
+        try:
+            number = float(item)
+        except ValueError:
+            continue
+        if number == number and number not in (float("inf"), float("-inf")):
+            numbers.add(number)
+    return numbers
+
+
+def _clean_json_value(value: object, needles: list[str], wanted: set[str], numbers: set[float] | None = None) -> object:
     """Walk parsed JSON and mask text inside string values and keys only.
 
     A number that equals a secret becomes the string ``[secret]`` (the type changes, the JSON
@@ -75,10 +89,14 @@ def _clean_json_value(value: object, needles: list[str], wanted: set[str]) -> ob
         return clean_text(value, needles)
     if isinstance(value, bool) or value is None:
         return value
+    if numbers is None:
+        numbers = _numeric_needles(wanted)
     if isinstance(value, (int, float)):
-        return vault.REDACTED if str(value) in wanted or json.dumps(value) in wanted else value
+        # 4821.0 is the secret 4821 too: compare as numbers as well as text
+        same = str(value) in wanted or json.dumps(value) in wanted or (value == value and float(value) in numbers)
+        return vault.REDACTED if same else value
     if isinstance(value, list):
-        return [_clean_json_value(item, needles, wanted) for item in value]
+        return [_clean_json_value(item, needles, wanted, numbers) for item in value]
     if isinstance(value, dict):
         out: dict[str, object] = {}
         for key, item in value.items():
@@ -86,7 +104,7 @@ def _clean_json_value(value: object, needles: list[str], wanted: set[str]) -> ob
             if _AUTH_KEY.match(key) and isinstance(item, (str, int, float)) and not isinstance(item, bool):
                 out[clean_key] = vault.REDACTED
             else:
-                out[clean_key] = _clean_json_value(item, needles, wanted)
+                out[clean_key] = _clean_json_value(item, needles, wanted, numbers)
         return out
     return value
 

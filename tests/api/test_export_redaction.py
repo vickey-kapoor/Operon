@@ -198,3 +198,26 @@ def test_a_run_end_row_does_not_save_a_crashed_step_from_the_zip(run: Path, tmp_
     (run / "run.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
     names = _zip(TestClient(app).get(f"/observer/api/export/{RUN_ID}").content).namelist()
     assert f"runs/{RUN_ID}/step_4/after.png" in names
+
+
+def test_an_image_outside_every_step_folder_is_dropped_when_the_run_holds_a_secret(run: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (run / "overview.png").write_bytes(b"png-overview")
+    names = _zip(TestClient(app).get(f"/observer/api/export/{RUN_ID}").content).namelist()
+    assert f"runs/{RUN_ID}/overview.png" not in names
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "empty-config"))  # no vault
+    rows = [r for r in (json.loads(x) for x in (run / "run.jsonl").read_text().splitlines()) if r["step_index"] != 2]
+    (run / "run.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    names = _zip(TestClient(app).get(f"/observer/api/export/{RUN_ID}").content).namelist()
+    assert f"runs/{RUN_ID}/overview.png" in names
+
+
+def test_a_crashed_secret_step_is_found_from_its_saved_policy_decision(run: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "empty-config"))  # the vault entry is gone
+    rows = [r for r in (json.loads(x) for x in (run / "run.jsonl").read_text().splitlines()) if r["step_index"] != 2]
+    (run / "run.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    (run / "step_4").mkdir()
+    (run / "step_4" / "after.png").write_bytes(b"png-after")
+    (run / "step_4" / "policy_decision.json").write_text(json.dumps({"action": _secret_action("{{secret:bank}}")}), encoding="utf-8")
+    names = _zip(TestClient(app).get(f"/observer/api/export/{RUN_ID}").content).namelist()
+    assert f"runs/{RUN_ID}/step_4/after.png" not in names
+    assert f"runs/{RUN_ID}/step_1/after.png" in names

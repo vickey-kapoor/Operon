@@ -60,10 +60,19 @@ def effective_secret_steps(run_dir: Path, folders: set[int] | None = None) -> se
     a live run), which cannot be shown to be secret-free. ``folders`` defaults to the ``step_N`` folders on disk.
     Every export path (zip, GIF, video, dashboard) uses this one rule."""
     secret = secret_step_indexes(run_dir)
-    if not (secret or vault.stored_secret_values()):
-        return secret
     if folders is None:
         folders = {int(m.group(1)) for p in run_dir.iterdir() if p.is_dir() and (m := _STEP_DIR.fullmatch(p.name))}
+    # A crashed step has no row, but its saved policy decision may still show the placeholder it typed (this holds
+    # even when the vault entry was deleted since).
+    for number in folders:
+        try:
+            saved = (run_dir / f"step_{number}" / "policy_decision.json").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if vault.has_placeholder(saved):
+            secret = secret | {number}
+    if not (secret or vault.stored_secret_values()):
+        return secret
     # Only a step log row (one that carries the executed action) logs a step. A ``run_end`` row written after a
     # crash has the step count too, but says nothing about what that step did.
     logged = {row["step_index"] for row in _log_rows(run_dir) if isinstance(row.get("executed_action"), dict)}
@@ -99,6 +108,7 @@ def clean_entries(run_dir: Path, entries: list[tuple[str, Path, Path | None]]) -
     needles = secret_needles()
     folders = {step[0] for _arc, _src, rel in entries if rel is not None and (step := _step_of(rel)) is not None}
     secret_steps = effective_secret_steps(run_dir, folders)
+    run_has_secret = bool(secret_steps) or bool(vault.stored_secret_values())
     kept: list[tuple[str, bytes]] = []
     dropped: list[dict[str, str]] = []
     for arcname, source, relative in entries:
@@ -121,7 +131,8 @@ def clean_entries(run_dir: Path, entries: list[tuple[str, Path, Path | None]]) -
                 cleaned = clean_text(text, needles)
             kept.append((arcname, cleaned.encode("utf-8")))
         elif suffix in _IMAGE_SUFFIXES:
-            hit = step is not None and screenshot_is_secret(step[0], step[1], secret_steps)
+            # an image outside every step folder cannot be checked: drop it when the run holds a secret
+            hit = (step is None and run_has_secret) or (step is not None and screenshot_is_secret(step[0], step[1], secret_steps))
             if hit:
                 dropped.append({"file": arcname, "reason": "screenshot of a step that typed a secret, or the one right after it"})
             else:

@@ -406,6 +406,8 @@ def _bring_our_window_forward() -> None:
     user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
     hwnd = user32.FindWindowW(None, WINDOW_TITLE)
     if hwnd:
+        # Only a hint: Windows may refuse to move the foreground, so the return value is not
+        # trusted; the caller checks the foreground title itself.
         user32.SetForegroundWindow(ctypes.c_void_p(hwnd))
 
 
@@ -421,7 +423,12 @@ def _put_our_window_back(app, executor) -> None:
         if _foreground_title() == WINDOW_TITLE:
             return True
         pyautogui.press("esc")
-        _click(executor, app["rows"], 0)
+        try:
+            _click(executor, app["rows"], 0)
+        except AssertionError:
+            # A click refused mid-cleanup (e.g. by the visual servo while the Start menu covers
+            # the row) is not a failure: keep going and retry within the same time limit.
+            pass
         _bring_our_window_forward()
         time.sleep(0.25)
         return _foreground_title() == WINDOW_TITLE

@@ -55,8 +55,8 @@ integrates. It does not write the code itself, except under the light pipeline b
   scenario fails without the fix (or that the kept `osw_*` recording has `expected_score`); see the rule in step 1.
 
 ## 4b. Look-alike check (every PR)
-- After integration and before marking the PR ready, run the `lookalike` agent (`.claude/agents/lookalike.md`, Opus, read-only) beside the verifier, on every PR, giving it the base and head. It finds other places in the repo that do the same kind of thing as the change (KAN-242).
-- The main session sends each "should be covered" hit back to a coder like a verifier finding, then runs the agent again on the new head. "Unsure" hits get a look from the main session; say in the PR what was decided.
+- After integration and before marking the PR ready, run the `lookalike` agent (`.claude/agents/lookalike.md`, Opus, read-only) on every PR, whatever its label (low-risk, risky or needs-vickey; a needs-vickey PR also gets the verifier in step 6), giving it the base and head. Under the light pipeline too: there the main session runs it and fixes the hits itself. It finds other places in the repo that do the same kind of thing as the change (KAN-242).
+- In the full pipeline the main session sends each "should be covered" hit back to a coder like a verifier finding, then runs the agent again on the new head. "Unsure" hits get a look from the main session; say in the PR what was decided.
 - Record the result in "Who did what", for example `Look-alike: 3 hits, 2 fixed`, or `Look-alike: none found`.
 
 ## 5. Real $0 check (main session)

@@ -1,6 +1,6 @@
 ---
 name: lookalike
-description: Read-only Opus look-alike reviewer. Use on every PR, beside the verifier, to find every other place in the repo that does the same kind of thing as the change and may need the same fix. Never edits.
+description: Read-only Opus look-alike reviewer. Use on every PR, whatever its label, to find every other place in the repo that does the same kind of thing as the change and may need the same fix. Never edits.
 model: opus
 tools: Read, Grep, Glob, Bash
 ---

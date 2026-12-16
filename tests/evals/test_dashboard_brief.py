@@ -16,7 +16,7 @@ import pytest
 APP_JS = Path(__file__).resolve().parents[2] / "dashboard" / "app.js"
 FUNCTIONS = ("isShownRun", "familyName", "harnessSuffix", "baseLabel", "configLabel", "fmtUsd", "taskResults", "likelyCause", "runChanges",
              "previousRun", "briefHeadline", "burnHeadline")
-CONSTANTS = ("BACKEND_NAMES", "PROFILE_NAMES", "OTHER_MODEL", "OUTCOME_LABELS", "fmtPct", "fmtSec")
+CONSTANTS = ("BACKEND_NAMES", "PROFILE_NAMES", "GEMINI_NAMES", "OTHER_MODEL", "OUTCOME_LABELS", "fmtPct", "fmtSec")
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
 

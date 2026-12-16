@@ -221,3 +221,18 @@ def test_a_crashed_secret_step_is_found_from_its_saved_policy_decision(run: Path
     names = _zip(TestClient(app).get(f"/observer/api/export/{RUN_ID}").content).namelist()
     assert f"runs/{RUN_ID}/step_4/after.png" not in names
     assert f"runs/{RUN_ID}/step_1/after.png" in names
+
+
+def test_only_exactly_step_n_after_png_is_a_proven_after_screen(run: Path) -> None:
+    (run / "step_3" / "after.jpg").write_bytes(b"jpg")
+    (run / "step_3" / "sub").mkdir()
+    (run / "step_3" / "sub" / "after.png").write_bytes(b"deep")
+    names = _zip(TestClient(app).get(f"/observer/api/export/{RUN_ID}").content).namelist()
+    assert f"runs/{RUN_ID}/step_3/after.png" in names
+    assert f"runs/{RUN_ID}/step_3/after.jpg" not in names
+    assert f"runs/{RUN_ID}/step_3/sub/after.png" not in names
+
+
+def test_the_manifest_note_says_the_after_screen_of_the_next_step_is_kept(run: Path) -> None:
+    manifest = json.loads(_zip(TestClient(app).get(f"/observer/api/export/{RUN_ID}").content).read("export_manifest.json"))
+    assert "after-screen of the step following a secret step is kept" in manifest["note"]

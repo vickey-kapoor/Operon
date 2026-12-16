@@ -6,6 +6,7 @@ the machine too. It lives in ``core`` because the agent package may not import t
 
 from __future__ import annotations
 
+import base64
 import html
 import json
 import re
@@ -15,14 +16,49 @@ from collections.abc import Iterable
 from operon.core import vault
 from operon.core.settings import SECRET_VARIABLES, get_settings
 
-# Shapes of secrets that are not stored anywhere Operon can look them up.
-_AUTH_HEADER = re.compile(r"""(?i)(authorization["']?\s*[:=]\s*["']?)(?:(?:bearer|basic|token)\s+)?[^\s"',;\\]+""")
+# Shapes of secrets that are not stored anywhere Operon can look them up. A backslash may come before a quote, for a
+# header written inside escaped JSON (`{\"Authorization\": \"Basic ...\"}`).
+_AUTH_HEADER = re.compile(
+    r"""(?i)(authorization\\?["']?\s*[:=]\s*\\?["']?)(?:(?:bearer|basic|token)\s+)?[^\s"',;\\]+"""
+)
+_API_KEY_HEADER = re.compile(r"""(?i)(?<![A-Za-z0-9])(x-api-key\\?["']?\s*[:=]\s*\\?["']?)[^\s"',;\\]+""")
+_COOKIE_HEADER = re.compile(r"""(?i)(?<![A-Za-z0-9])(cookie\\?["']?\s*[:=]\s*\\?["']?)[^\r\n"'\\]+""")
+_QUERY_SECRET = re.compile(
+    r"""(?i)([?&;](?:key|api_key|apikey|token|access_token|password|pwd)=)[^&\s"'#\\]+"""
+)
 _BEARER = re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}")
 _USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@\"'\\]+:[^/\s@\"'\\]*@")
 _KEY_SHAPES = re.compile(
     r"(?<![A-Za-z0-9])(?:AIza[0-9A-Za-z_-]{35}|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}"
-    r"|github_pat_[A-Za-z0-9_]{30,}|xox[abprs]-[A-Za-z0-9-]{10,})"
+    r"|github_pat_[A-Za-z0-9_]{30,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}(?![A-Za-z0-9])"
+    r"|eyJ[\w-]+\.[\w-]+\.[\w-]+)"
 )
+
+
+def encoded_pattern(value: str) -> re.Pattern[str]:
+    """One regex for ``value`` as a browser or library may have written it into a URL.
+
+    Each character matches itself or its ``%XX`` form (either hex case, from its UTF-8 bytes), and a space also
+    matches ``+``. Python's ``quote`` and a browser differ on ``! * ' ( )``, so a fixed list of forms is not enough.
+    Linear time: a plain concatenation of per-character alternations, no nested quantifiers."""
+    parts: list[str] = []
+    for char in value:
+        percent = "".join(f"%{byte:02x}" for byte in char.encode("utf-8"))
+        alternatives = [re.escape(char), f"(?i:{percent})"]
+        if char == " ":
+            alternatives.append(r"\+")
+        parts.append("(?:" + "|".join(alternatives) + ")")
+    return re.compile("".join(parts))
+
+
+class Needles(list[str]):
+    """The literal needles, plus a pattern per stored value for its encoded forms."""
+
+    patterns: list[re.Pattern[str]]
+
+    def __init__(self, items: Iterable[str] = (), patterns: Iterable[re.Pattern[str]] = ()) -> None:
+        super().__init__(items)
+        self.patterns = list(patterns)
 
 
 def _env_secret_values() -> list[str]:
@@ -38,10 +74,15 @@ def _env_secret_values() -> list[str]:
     return values
 
 
-def secret_needles() -> list[str]:
-    """Every literal value to mask, each also JSON-escaped, URL-encoded (percent and plus forms) and HTML-escaped."""
+def secret_needles(stored: list[str] | None = None) -> Needles:
+    """Every literal value to mask: each also JSON-escaped, URL-encoded, HTML-escaped, as a repr and in base64.
+
+    ``stored`` is the vault's values when the caller already read them (the vault is read from disk)."""
     needles: set[str] = set()
-    for value in [*vault.stored_secret_values(), *_env_secret_values()]:
+    patterns: dict[str, re.Pattern[str]] = {}
+    for value in [*(vault.stored_secret_values() if stored is None else stored), *_env_secret_values()]:
+        raw = value.encode("utf-8")
+        b64 = (base64.b64encode(raw).decode(), base64.urlsafe_b64encode(raw).decode())
         forms = (
             value,
             json.dumps(value)[1:-1],
@@ -50,15 +91,29 @@ def secret_needles() -> list[str]:
             html.escape(value),
             html.escape(value).replace("&#x27;", "&#39;"),  # the other common HTML form of an apostrophe
             repr(value)[1:-1],  # a Python repr(); a value with both quote kinds escapes one of them
+            *b64,
+            *(item.rstrip("=") for item in b64),
         )
         needles.update(form for form in forms if form)
-    return sorted(needles, key=len, reverse=True)
+        if value:
+            patterns[value] = encoded_pattern(value)
+    ordered = sorted(needles, key=len, reverse=True)
+    return Needles(ordered, sorted(patterns.values(), key=lambda p: len(p.pattern), reverse=True))
+
+
+def _as_needles(needles: Iterable[str]) -> Needles:
+    return needles if isinstance(needles, Needles) else Needles(needles)
 
 
 def clean_text(text: str, needles: Iterable[str]) -> str:
     """``text`` with known secret values and generic secret shapes replaced by ``[secret]``."""
     text = vault.redact(text, needles)
+    for pattern in getattr(needles, "patterns", ()):
+        text = pattern.sub(vault.REDACTED, text)
     text = _AUTH_HEADER.sub(lambda m: m.group(1) + vault.REDACTED, text)
+    text = _API_KEY_HEADER.sub(lambda m: m.group(1) + vault.REDACTED, text)
+    text = _COOKIE_HEADER.sub(lambda m: m.group(1) + vault.REDACTED, text)
+    text = _QUERY_SECRET.sub(lambda m: m.group(1) + vault.REDACTED, text)
     text = _BEARER.sub(lambda m: m.group(1) + vault.REDACTED, text)
     text = _USERINFO.sub(lambda m: m.group(1) + vault.REDACTED + "@", text)
     return _KEY_SHAPES.sub(vault.REDACTED, text)
@@ -126,7 +181,7 @@ def clean_json_text(text: str, needles: Iterable[str]) -> str:
     quotes, backslashes or non-ASCII characters is found whatever way it was escaped. A text that
     does not parse gets the plain-text redaction.
     """
-    needle_list = list(needles)
+    needle_list = _as_needles(needles)
     indent = 2 if "\n" in text.strip() else None
     cleaned = _clean_json_document(text, needle_list, indent)
     return clean_text(text, needle_list) if cleaned is None else cleaned
@@ -134,7 +189,7 @@ def clean_json_text(text: str, needles: Iterable[str]) -> str:
 
 def clean_jsonl_text(text: str, needles: Iterable[str]) -> str:
     """Clean a JSON Lines text one line at a time; a line that does not parse gets the plain-text redaction."""
-    needle_list = list(needles)
+    needle_list = _as_needles(needles)
     lines: list[str] = []
     for line in text.split("\n"):
         if not line.strip():

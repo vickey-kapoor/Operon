@@ -117,3 +117,110 @@ def test_a_float_form_of_a_numeric_secret_is_masked_in_json() -> None:
     text = json.dumps({"a": 4821.0, "b": 4821, "c": 4821.5, "d": [4821.0]})
     out = json.loads(clean_json_text(text, _needles("4821")))
     assert out == {"a": "[secret]", "b": "[secret]", "c": 4821.5, "d": ["[secret]"]}
+
+
+def _vault_needles(tmp_path, monkeypatch, value: str):
+    from operon.core import vault
+    from operon.core.secret_text import secret_needles
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    vault.set_secret("pw", value)
+    return secret_needles()
+
+
+def test_a_browser_encoded_value_is_masked(tmp_path, monkeypatch) -> None:
+    from operon.core.secret_text import clean_text
+
+    needles = _vault_needles(tmp_path, monkeypatch, "p@ss!word")
+    for text in (
+        "https://x.example/login?password=p%40ss!word",  # a browser leaves ! unescaped
+        "https://x.example/login?password=p%40ss%21word",  # mixed form
+        "https://x.example/login?password=p%40ss%21word".replace("%40", "%40").lower(),
+        "q=P%40SS!WORD".replace("P%40SS!WORD", "p%40ss!word"),
+    ):
+        out = clean_text(text, needles)
+        assert "word" not in out.split("=")[-1], out
+    assert "ss!word" not in clean_text("x=p%40ss!word", needles)
+    assert "%40" not in clean_text("x=p%40ss!word&y=1", needles)
+
+
+def test_lowercase_hex_default_safe_and_plus_forms_are_masked(tmp_path, monkeypatch) -> None:
+    import urllib.parse
+
+    from operon.core.secret_text import clean_text
+
+    needles = _vault_needles(tmp_path, monkeypatch, "a/b c*d")
+    forms = ("a%2fb%20c*d", "a%2Fb+c*d", urllib.parse.quote("a/b c*d"), "a/b+c%2ad")
+    for form in forms:
+        out = clean_text(f"u?v={form}&z=1", needles)
+        assert "c*d" not in out and "%20c" not in out and "+c" not in out, out
+    plus = _vault_needles(tmp_path, monkeypatch, "a b*c")
+    assert "b*c" not in clean_text("t=a+b*c", plus)
+
+
+def test_non_ascii_percent_forms_are_masked(tmp_path, monkeypatch) -> None:
+    from operon.core.secret_text import clean_text
+
+    needles = _vault_needles(tmp_path, monkeypatch, "pässw0rd")
+    assert "w0rd" not in clean_text("x=p%C3%A4ssw0rd", needles)
+    assert "w0rd" not in clean_text("x=p%c3%a4ssw0rd", needles)
+
+
+def test_unrelated_text_is_untouched_and_a_big_text_is_fast(tmp_path, monkeypatch) -> None:
+    import time
+
+    from operon.core.secret_text import clean_text
+
+    needles = _vault_needles(tmp_path, monkeypatch, "p@ss!word")
+    assert clean_text("https://x.example/a?b=c%40d&run=abc123", needles) == "https://x.example/a?b=c%40d&run=abc123"
+    big = ("p%40ss%21wor " * 600) + "tail p%40ss!word " + ("%40%40 ss! " * 600)
+    start = time.perf_counter()
+    out = clean_text(big, needles)
+    assert time.perf_counter() - start < 2.0
+    assert "p%40ss!word" not in out and len(big) > 10_000
+
+
+def test_escaped_json_authorization_basic_and_bearer_are_masked() -> None:
+    from operon.core.secret_text import clean_text
+
+    basic = "dXNl" + "cjpwYXNzd29yZA"
+    text = '{\\"Authorization\\": \\"Basic ' + basic + '\\"}'
+    assert basic not in clean_text(text, [])
+    plain = 'Authorization: Basic ' + basic
+    assert basic not in clean_text(plain, [])
+    bearer = "abcd" + "efgh12345678"
+    assert bearer not in clean_text('{\\"authorization\\": \\"Bearer ' + bearer + '\\"}', [])
+
+
+def test_more_secret_shapes_are_masked_and_ordinary_text_is_not() -> None:
+    from operon.core.secret_text import clean_text
+
+    jwt = "eyJhbGciOi" + "." + "eyJzdWIiOiIxIn0" + "." + "c2lnbmF0dXJl"
+    aws = "AKIA" + "ABCDEFGHIJKLMNOP"
+    cases = {
+        "Cookie: sessionid=abc123; theme=dark": "abc123",
+        "Set-Cookie: sid=zzz999; Path=/": "zzz999",
+        "X-Api-Key: k3y" + "value99": "value99",
+        '{"x-api-key": "k3y' + 'value99"}': "value99",
+        "https://a.example/p?api_key=q1w2e3r4&z=1": "q1w2e3r4",
+        "https://a.example/p?z=1&access_token=tok" + "en123": "token123",
+        "https://a.example/p?password=hunt" + "er2&z=1": "hunter2",
+        "https://a.example/p?pwd=s3" + "cr3t": "s3cr3t",
+        "id " + aws + " end": aws,
+        "jwt " + jwt: jwt,
+    }
+    for text, secret in cases.items():
+        assert secret not in clean_text(text, []), text
+    assert clean_text("https://a.example/p?z=1&page=2", []) == "https://a.example/p?z=1&page=2"
+    for plain in ("run-2026-12-01-abc123 step_4 AKIAXX", "key press keyboard monkey", "see eyJ only"):
+        assert clean_text(plain, []) == plain
+
+
+def test_base64_of_a_stored_value_is_masked(tmp_path, monkeypatch) -> None:
+    import base64
+
+    from operon.core.secret_text import clean_text
+
+    needles = _vault_needles(tmp_path, monkeypatch, "hunter2-vault")
+    encoded = base64.b64encode(b"hunter2-vault").decode()
+    assert encoded not in clean_text(f"Authorization-ish {encoded}", needles)

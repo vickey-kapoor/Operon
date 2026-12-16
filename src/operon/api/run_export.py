@@ -54,7 +54,7 @@ def secret_step_indexes(run_dir: Path) -> set[int]:
     return found
 
 
-def effective_secret_steps(run_dir: Path, folders: set[int] | None = None) -> set[int]:
+def effective_secret_steps(run_dir: Path, folders: set[int] | None = None, stored: list[str] | None = None) -> set[int]:
     """The steps whose images must not leave the machine: the logged secret steps, plus, when the run holds any
     secret (a secret step or a stored vault value), every step folder with no ``run.jsonl`` row (a crash mid-step,
     a live run), which cannot be shown to be secret-free. ``folders`` defaults to the ``step_N`` folders on disk.
@@ -71,7 +71,7 @@ def effective_secret_steps(run_dir: Path, folders: set[int] | None = None) -> se
             continue
         if vault.has_placeholder(saved):
             secret = secret | {number}
-    if not (secret or vault.stored_secret_values()):
+    if not (secret or (vault.stored_secret_values() if stored is None else stored)):
         return secret
     # Only a step log row (one that carries the executed action) logs a step. A ``run_end`` row written after a
     # crash has the step count too, but says nothing about what that step did.
@@ -97,7 +97,8 @@ def _step_of(relative: Path) -> tuple[int, bool] | None:
     match = _STEP_DIR.fullmatch(relative.parts[0])
     if match is None:
         return None
-    return int(match.group(1)), relative.stem != "after"
+    # exactly step_N/after.png is proven; an after.jpg, or an after.png in a subfolder, is not
+    return int(match.group(1)), not (len(relative.parts) == 2 and relative.name == "after.png")
 
 
 def clean_entries(run_dir: Path, entries: list[tuple[str, Path, Path | None]]) -> tuple[list[tuple[str, bytes]], list[dict[str, str]]]:
@@ -105,10 +106,11 @@ def clean_entries(run_dir: Path, entries: list[tuple[str, Path, Path | None]]) -
 
     Returns the files to write and the dropped files with the reason for each.
     """
-    needles = secret_needles()
+    stored = vault.stored_secret_values()  # read the vault once for this export
+    needles = secret_needles(stored)
     folders = {step[0] for _arc, _src, rel in entries if rel is not None and (step := _step_of(rel)) is not None}
-    secret_steps = effective_secret_steps(run_dir, folders)
-    run_has_secret = bool(secret_steps) or bool(vault.stored_secret_values())
+    secret_steps = effective_secret_steps(run_dir, folders, stored)
+    run_has_secret = bool(secret_steps) or bool(stored)
     kept: list[tuple[str, bytes]] = []
     dropped: list[dict[str, str]] = []
     for arcname, source, relative in entries:
@@ -148,7 +150,8 @@ def manifest_bytes(dropped: list[dict[str, str]]) -> bytes:
         "note": (
             "Saved secrets, API keys, Bearer and Authorization values and user:pass@host URLs are replaced by "
             f"{vault.REDACTED} in text files. Screenshots can still show what was on screen, such as a secret typed "
-            "into a plain text field or an app that echoes it; look before you share. Recordings are left out."
+            "into a plain text field or an app that echoes it; look before you share. The after-screen of the step "
+            "following a secret step is kept, so it can still show what the typing left behind. Recordings are left out."
         ),
         "dropped": dropped,
     }

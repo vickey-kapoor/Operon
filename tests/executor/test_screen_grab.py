@@ -257,3 +257,19 @@ def test_burst_capture_default_is_mss(monkeypatch: pytest.MonkeyPatch, tmp_path)
     monkeypatch.setattr("time.sleep", lambda _s: None)
     result, _ = _executor(tmp_path)._capture_burst_sync()
     assert len(sct.calls) == 3 and result.artifact_path.endswith(".png")
+
+
+def test_any_exception_from_the_camera_falls_back_to_mss_for_good(monkeypatch: pytest.MonkeyPatch) -> None:
+    class COMErrorLike(Exception):  # comtypes' COMError is not an OSError or RuntimeError
+        pass
+
+    cam = _fake_camera((0, 0, 4, 3), None)
+
+    def raising(new_frame_only=False):
+        raise COMErrorLike("device removed")
+
+    cam.grab = raising
+    _go_dxgi(monkeypatch, _fake_dxcam([cam]))
+    sct = FakeSct()
+    assert isinstance(screen_grab.grab_rgb(sct, MON), FakeShot)
+    assert not screen_grab.dxgi_active()

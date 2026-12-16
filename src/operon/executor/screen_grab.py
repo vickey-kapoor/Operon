@@ -161,8 +161,8 @@ def grab_rgb(sct: Any, monitor: dict) -> Any:
             return _grab_dxgi(monitor_rect(monitor))
         except _NoFrame as exc:
             logger.debug("dxgi grab skipped for this frame: %s", exc)
-        except (ImportError, OSError, RuntimeError, ValueError, AttributeError) as exc:
-            # the errors dxcam raises (missing package, lost device, no outputs, bad shape, a missing private field): mss from now on
+        except Exception as exc:
+            # any other DXGI error (a missing package, a lost device, comtypes' COMError, ...): mss from now on
             _disable(f"{type(exc).__name__}: {exc}")
     return sct.grab(monitor)
 

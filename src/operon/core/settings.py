@@ -123,7 +123,7 @@ class Settings(BaseModel):
     settle_max_s: float = _env_field("OPERON_SETTLE_MAX_S", 3.0)
     # One line of text about what flashed past while the screen settled (KAN-111).
     change_note: bool = _env_field("OPERON_CHANGE_NOTE", False)
-    # Record a loop the progress tracker finds on the run and tell the model once per flagged step (KAN-85).
+    # Record a loop the progress tracker finds on the run and tell the model once per loop episode (KAN-85).
     loop_flag: bool = _env_field("OPERON_LOOP_FLAG", False)
     # Windows desktop: do not act when another process took focus since the capture (KAN-92).
     focus_guard: bool = _env_field("OPERON_FOCUS_GUARD", False)

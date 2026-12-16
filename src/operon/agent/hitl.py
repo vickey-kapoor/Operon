@@ -187,7 +187,7 @@ async def post_hitl_webhook(
     # in every free-text field, as the cleaned run export does.
     from operon.core.secret_text import clean_text, secret_needles
 
-    needles = secret_needles()
+    needles = await asyncio.to_thread(secret_needles)  # reads the vault from disk
 
     def clean(text: str | None) -> str | None:
         return None if text is None else clean_text(text, needles)

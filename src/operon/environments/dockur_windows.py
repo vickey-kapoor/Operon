@@ -205,9 +205,13 @@ class DockurWindowsProvider(EnvironmentProvider):
         out = self._docker(["port", self.container or "", f"{DEFAULT_GUEST_PORT}/tcp"]).stdout or ""
         for line in out.splitlines():
             host, _, port = line.strip().rpartition(":")
-            if port.isdigit() and host in {"127.0.0.1", "0.0.0.0"}:
+            # Only a loopback publish counts: run_args binds 127.0.0.1, and a port docker reports
+            # on any other address would expose the guest agent beyond this machine.
+            if port.isdigit() and host == "127.0.0.1":
                 return f"http://127.0.0.1:{port}"
-        raise RuntimeError(f"dockur-windows: no published guest port ({out.strip() or 'docker port said nothing'})")
+        raise RuntimeError(
+            f"dockur-windows: no guest port published on 127.0.0.1 ({out.strip() or 'docker port said nothing'})"
+        )
 
     # ── lifecycle ────────────────────────────────────────────────
 

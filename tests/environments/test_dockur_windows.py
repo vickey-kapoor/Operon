@@ -260,9 +260,20 @@ def test_boot_timeout_cleans_up_and_shows_the_log(monkeypatch, tmp_path, repo, k
 def test_no_published_port_cleans_up(tmp_path, repo, kvm):
     docker = FakeDocker(port="")
     p = make(tmp_path, repo, kvm, docker)
-    with pytest.raises(RuntimeError, match="no published guest port"):
+    with pytest.raises(RuntimeError, match="no guest port published on 127.0.0.1"):
         p.start()
     assert "rm" in docker.verbs() and p.container is None
+
+
+def test_a_port_published_on_every_interface_is_refused(monkeypatch, tmp_path, repo, kvm):
+    """The guest agent must only be reachable from this machine: a port docker reports on
+    0.0.0.0 (or any address but loopback) is not used, and the container is removed."""
+    _healthy(monkeypatch)  # a guest that answers: only the address check may refuse
+    docker = FakeDocker(port="0.0.0.0:49153\n[::]:49153")
+    p = make(tmp_path, repo, kvm, docker)
+    with pytest.raises(RuntimeError, match="no guest port published on 127.0.0.1"):
+        p.start()
+    assert "rm" in docker.verbs() and p.container is None and p._endpoint is None
 
 
 def test_interrupt_during_wait_still_removes_the_container(monkeypatch, tmp_path, repo, kvm):

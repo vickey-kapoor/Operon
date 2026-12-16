@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -892,7 +893,7 @@ def test_observer_run_summary_has_action_channels(monkeypatch) -> None:
 
 
 def test_saved_stand_in_summary_loses_its_leading_sentence() -> None:
-    from operon.models.policy import said_summary
+    from operon.api.legacy_rationale import said_summary
 
     assert said_summary("Computer Use step evaluated. Tool call: click_at.") == "Tool call: click_at."
     assert said_summary("Computer Use step evaluated.") == ""
@@ -947,3 +948,48 @@ def test_observer_hides_a_stand_in_rationale_an_old_run_saved(monkeypatch) -> No
     body = TestClient(app).get(f"/observer/api/run/{run_id}").json()
 
     assert body["current_step"]["plan"]["rationale"] == ""
+
+
+def test_observer_events_and_views_never_show_the_stand_in_summary_of_an_old_run(monkeypatch) -> None:
+    """KAN-359: an old run saved "Computer Use step evaluated. Tool call: click." as the perception summary;
+    the events list and every other view show only the words after the stand-in sentence."""
+    root_dir = _local_test_dir("test-observer-stand-in-summary") / "runs"
+    run_id = "run-stand-in-summary"
+    step_dir = root_dir / run_id / "step_1"
+    step_dir.mkdir(parents=True, exist_ok=True)
+    state = AgentState(run_id=run_id, intent="x", status=RunStatus.RUNNING, step_count=1)
+    _write_state(root_dir / run_id, state)
+    entry = StepLog(
+        run_id=run_id,
+        step_id="step_1",
+        step_index=1,
+        before_artifact_path=str(step_dir / "before.png"),
+        after_artifact_path=str(step_dir / "after.png"),
+        perception_debug=_debug("perception", step_dir),
+        policy_debug=_debug("policy", step_dir),
+        perception=ScreenPerception(summary="Computer Use step evaluated. Tool call: click.", page_hint="p", capture_artifact_path=str(step_dir / "before.png")),
+        policy_decision=PolicyDecision(
+            action=AgentAction(action_type=ActionType.WAIT, wait_ms=10),
+            rationale="computer_use",
+            confidence=0.5,
+            active_subgoal="wait",
+        ),
+        executed_action=ExecutedAction(
+            action=AgentAction(action_type=ActionType.WAIT, wait_ms=10), success=True, detail="waited"
+        ),
+        verification_result=VerificationResult(
+            status=VerificationStatus.SUCCESS, expected_outcome_met=True, stop_condition_met=False, reason="ok"
+        ),
+        recovery_decision=RecoveryDecision(strategy=RecoveryStrategy.ADVANCE, message="continue"),
+        progress_state=state.progress_state,
+    )
+    append_step_log(root_dir / run_id / "run.jsonl", entry)
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(root_dir))
+
+    body = TestClient(app).get(f"/observer/api/run/{run_id}").json()
+
+    assert "Computer Use step evaluated" not in json.dumps(body)
+    assert any(
+        event["event"] == "perception_requested" and event["detail"] == "Tool call: click."
+        for event in body["event_log"]
+    )

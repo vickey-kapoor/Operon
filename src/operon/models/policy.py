@@ -381,27 +381,14 @@ class AgentAction(StrictModel):
         return self
 
 
-# Saved runs written before KAN-359 start a perception summary with this phrase when Gemini wrote
-# no summary. It is not the model's words, so `said_summary` drops it.
-_LEGACY_STAND_IN_SUMMARY = "Computer Use step evaluated."
-
-
-def said_summary(summary: str | None) -> str:
-    """A saved perception summary as the model's own words: an old run's leading stand-in
-    sentence ("Computer Use step evaluated. Tool call: x.") is dropped."""
-    text = summary or ""
-    stripped = text.strip()
-    if stripped.startswith(_LEGACY_STAND_IN_SUMMARY):
-        return stripped[len(_LEGACY_STAND_IN_SUMMARY):].strip()
-    return text
-
-
 class PolicyDecision(StrictModel):
     """The next action decision chosen from current perception plus agent state."""
 
     action: AgentAction
-    # Empty when the model gave no reason (KAN-346, KAN-359): no backend writes a stand-in phrase.
-    # Older runs saved stand-ins, which `LEGACY_RATIONALES` in `operon.api.legacy_rationale` hides.
+    # Empty when the model gave no reason (KAN-346, KAN-359): no backend invents a reason for it. A
+    # backend may still write a system label when it runs an action the person confirmed
+    # (openai_native: "Running the action the human confirmed."). Older runs saved stand-ins,
+    # which `LEGACY_RATIONALES` in `operon.api.legacy_rationale` hides.
     rationale: str = ""
     confidence: float = Field(ge=0.0, le=1.0)
     active_subgoal: str = Field(min_length=1)

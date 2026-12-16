@@ -9,7 +9,7 @@ from typing import Any
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from operon.agent.failure_cause import note_failure
-from operon.api.legacy_rationale import shown_rationale
+from operon.api.legacy_rationale import said_summary, shown_rationale
 from operon.api.run_outcome import done_fields
 from operon.api.run_usage import (
     latest_step_dir,
@@ -19,7 +19,6 @@ from operon.api.run_usage import (
 from operon.core.paths import browser_artifacts_dir, desktop_artifacts_dir, runs_dir
 from operon.models.common import RunFailureCause, RunStatus, StopReason
 from operon.models.logs import ModelDebugArtifacts, PreStepFailureLog, StepLog
-from operon.models.policy import said_summary
 from operon.models.state import AgentState
 from operon.store.approval_audit import read_events
 from operon.store.replay import load_run_replay
@@ -281,7 +280,7 @@ def _pre_step_payload(entry: PreStepFailureLog) -> dict[str, Any]:
         "failure": entry.failure.model_dump(mode="json"),
         "perception_retry_log": _read_text(_perception_debug(entry).retry_log_artifact_path),
         "perception": {
-            "summary": diagnostics.get("summary") or parsed_perception.get("summary"),
+            "summary": said_summary(diagnostics.get("summary") or parsed_perception.get("summary")),
             "focused_element_id": diagnostics.get("normalized_raw_perception_summary", {}).get("focused_element_id")
             if isinstance(diagnostics.get("normalized_raw_perception_summary"), dict)
             else parsed_perception.get("focused_element_id"),
@@ -361,13 +360,13 @@ def _partial_perception_payload(step_dir: Path, before_artifact_path: str) -> di
 
     if isinstance(parsed_perception, dict):
         elements = parsed_perception.get("visible_elements", [])
-        summary = parsed_perception.get("summary")
+        summary = said_summary(parsed_perception.get("summary"))
         focused_element_id = parsed_perception.get("focused_element_id")
         confidence = parsed_perception.get("confidence")
         metrics = _perception_metrics_from_elements(elements, parsed_perception.get("page_hint"), retry_log)
     else:
         elements = []
-        summary = diagnostics.get("summary") if isinstance(diagnostics, dict) else None
+        summary = said_summary(diagnostics.get("summary")) if isinstance(diagnostics, dict) else ""
         focused_element_id = None
         confidence = None
         metrics = _pre_step_perception_metrics(diagnostics or {})
@@ -504,7 +503,7 @@ def _build_event_log(
         events.extend(
             [
                 {"step_index": entry.step_index, "event": "screenshot_captured", "detail": entry.before_artifact_path},
-                {"step_index": entry.step_index, "event": "perception_requested", "detail": entry.perception.summary},
+                {"step_index": entry.step_index, "event": "perception_requested", "detail": said_summary(entry.perception.summary)},
                 {"step_index": entry.step_index, "event": entry.decision_source or "action_decided", "detail": _action_detail},
             ]
         )

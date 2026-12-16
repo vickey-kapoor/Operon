@@ -136,6 +136,8 @@ class Case(NamedTuple):
     name: str
     status: CaseStatus
     reason: str  # one line
+
+
 REASON_CHARS = 200
 NAME_CHARS = 300  # a long parametrised test id is trimmed too
 

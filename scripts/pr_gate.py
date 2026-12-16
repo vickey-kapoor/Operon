@@ -152,6 +152,8 @@ CLASS_RULES: tuple[ClassRule, ...] = (
     ClassRule("KAN-227", ".github/workflows/**", "paid", "workflow or action file"),
     ClassRule("KAN-227", ".github/actions/**", "paid", "workflow or action file"),
     ClassRule("KAN-227", "scripts/pr_gate.py", "paid", "merge check"),
+    ClassRule("KAN-227", "scripts/gate_common.py", "paid", "merge check"),
+    ClassRule("KAN-227", "scripts/post_review_check.py", "paid", "merge check"),
     ClassRule("KAN-227", "tests/ci/test_pr_gate.py", "paid", "merge check"),
     ClassRule("KAN-227", "evals/**", "paid", "eval or script file"),
     ClassRule("KAN-227", "scripts/**", "paid", "eval or script file"),

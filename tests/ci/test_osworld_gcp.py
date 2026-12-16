@@ -234,7 +234,8 @@ RESOURCES_NEEDING_NO_API: dict[str, str] = {}
 def _tf_resource_blocks(raw: str) -> dict[str, str]:
     """{"type.name": body} for each top-level resource block, with comments removed."""
     text = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
-    text = re.sub(r"^\s*(#|//).*$", "", text, flags=re.M)
+    # A quoted string is kept whole (it may hold "#"); a comment runs from "#" or "//" to the end of the line.
+    text = re.sub(r'"(?:\\.|[^"\\\n])*"|(?:#|//).*$', lambda m: m.group(0) if m.group(0).startswith('"') else "", text, flags=re.M)
     pattern = r'^resource\s+"(\w+)"\s+"([\w-]+)"\s+\{\r?\n(.*?)^\}'
     return {f"{m.group(1)}.{m.group(2)}": m.group(3) for m in re.finditer(pattern, text, re.M | re.S)}
 
@@ -273,6 +274,22 @@ def test_every_google_resource_waits_for_the_apis() -> None:
         for name in _resources_not_waiting_for_an_api(sources):
             pytest.fail(f"{name} has no depends_on = [google_project_service.apis] (or a reference to one, or to a resource that has)")
     assert seen >= 10, seen
+
+
+def test_a_trailing_comment_naming_the_api_is_not_a_wait() -> None:
+    raw = """
+resource "google_project_service" "apis" {
+  service = "compute.googleapis.com"
+}
+
+resource "google_compute_network" "bench" {
+  name = "a#b" # depends_on = [google_project_service.apis]
+  note = "x" // google_project_service.apis
+}
+"""
+    assert "google_project_service.apis" not in _tf_resource_blocks(raw)["google_compute_network.bench"]
+    assert 'name = "a#b"' in _tf_resource_blocks(raw)["google_compute_network.bench"]
+    assert _resources_not_waiting_for_an_api([raw]) == ["google_compute_network.bench"]
 
 
 def test_a_google_resource_with_no_api_wait_is_caught() -> None:

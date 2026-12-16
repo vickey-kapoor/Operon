@@ -467,10 +467,18 @@ class OSWorldExecutor:
         is retried: it changes nothing on the VM, while a retried click or type could run twice. The first try
         keeps the client's limit, as before; each retry and its pause fit in the time left of the budget."""
         deadline = time.monotonic() + _CAPTURE_RETRY_BUDGET_S
-        timeout: Any = httpx.USE_CLIENT_DEFAULT
         for attempt in range(_CAPTURE_ATTEMPTS):
             try:
-                return await self._grab(timeout=timeout)
+                if attempt == 0:
+                    return await self._grab()
+                # httpx limits each connect and each read, not the whole request, so a server that trickles
+                # its answer could outlast the budget: bound the whole retry by the time left (Codex on #505).
+                left = deadline - time.monotonic()
+                timeout = httpx.Timeout(left, connect=min(10.0, left))
+                try:
+                    return await asyncio.wait_for(self._grab(timeout=timeout), timeout=left)
+                except asyncio.TimeoutError as exc:
+                    raise httpx.ReadTimeout(f"OSWorld screenshot retry outlasted the {left:.1f} s left") from exc
             except (httpx.HTTPStatusError, httpx.TransportError) as exc:
                 if attempt == _CAPTURE_ATTEMPTS - 1 or not _retryable_grab_error(exc):
                     raise
@@ -481,7 +489,6 @@ class OSWorldExecutor:
                 logger.warning("OSWorld screenshot failed (%s); trying again in %.0f s (try %d of %d)",
                                _grab_error_text(exc), pause, attempt + 2, _CAPTURE_ATTEMPTS)
                 await asyncio.sleep(pause)
-                timeout = httpx.Timeout(left, connect=min(10.0, left))
         raise AssertionError("unreachable: the last try returns or raises")
 
     async def peek_frame(self) -> CaptureFrame | None:

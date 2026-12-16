@@ -2235,7 +2235,36 @@ def test_each_retry_is_bounded_by_the_time_left(tmp_path, monkeypatch):
     executor, calls, _ = _flaky_screenshot(tmp_path, [500, "ok"], monkeypatch)
     asyncio.run(executor.capture())
     assert calls[0]["read"] == 120.0
-    assert calls[1]["read"] <= osworld_module._CAPTURE_RETRY_BUDGET_S - osworld_module._CAPTURE_BACKOFF_S[0]
+    # The time left is measured after the pause (not slept here), so the retry gets at most the budget.
+    assert calls[1]["read"] <= osworld_module._CAPTURE_RETRY_BUDGET_S
+
+
+def test_a_retry_that_trickles_is_cut_at_the_budget_not_per_read(tmp_path, monkeypatch):
+    """httpx's timeout limits each read, so a server that keeps sending slow chunks could hold a retry past the
+    budget (Codex on #505). The whole retry is bounded by the time left, and ends as a timeout."""
+    import time as real_time
+
+    import operon.environments.osworld as osworld_module
+
+    monkeypatch.setattr(osworld_module, "_CAPTURE_RETRY_BUDGET_S", 2.5)  # a short budget, so the test is quick
+    executor, calls, pauses = _flaky_screenshot(tmp_path, [500], monkeypatch)
+    real_grab = executor._grab
+    hung = []
+
+    async def grab(timeout=httpx.USE_CLIENT_DEFAULT):
+        if not calls:
+            return await real_grab(timeout=timeout)
+        hung.append(timeout)
+        await asyncio.Event().wait()  # a request whose answer never finishes, whatever its per-read limit
+
+    monkeypatch.setattr(executor, "_grab", grab)
+    started = real_time.monotonic()
+    with pytest.raises(httpx.TimeoutException):
+        asyncio.run(executor.capture())
+    assert len(calls) == 1 and len(hung) == 1 and pauses == [1.0]
+    # Cut at the ~2.5 s left (the pause is not slept here); without the bound it would wait forever, so the
+    # limit has a wide margin for a slow CI machine.
+    assert real_time.monotonic() - started < 10.0
 
 
 def test_no_retry_once_the_budget_is_spent(tmp_path, monkeypatch):

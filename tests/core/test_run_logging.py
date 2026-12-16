@@ -251,3 +251,41 @@ def test_console_tag_leaves_existing_root_handlers_alone() -> None:
     assert before, "pytest's log capture should have installed a root handler"
     run_logging.ensure_console_tag()
     assert root.handlers == before
+
+
+def _trace_line(capsys, scope_id: str | None, message: str, *, ascii_only: bool = False) -> str:
+    handler = run_logging._TraceConsoleHandler()
+    if ascii_only:
+        message += " →"
+    record = logging.getLogger("operon.trace").makeRecord("operon.trace", logging.INFO, __file__, 1, message, (), None)
+    run_logging.ensure_installed()
+    if scope_id is None:
+        record = logging.getLogger("operon.trace").makeRecord("operon.trace", logging.INFO, __file__, 1, message, (), None)
+        handler.emit(record)
+    else:
+        with run_logging.run_log_scope(scope_id):
+            record = logging.getLogger("operon.trace").makeRecord("operon.trace", logging.INFO, __file__, 1, message, (), None)
+            handler.emit(record)
+    return capsys.readouterr().out
+
+
+def test_a_trace_line_inside_a_run_scope_carries_the_tag(capsys) -> None:
+    assert "[run=abcdef12] hello" in _trace_line(capsys, "abcdef123456", "hello")
+
+
+def test_a_trace_line_outside_a_run_scope_has_no_brackets(capsys) -> None:
+    assert _trace_line(capsys, None, "hello") == "\033[36mhello\033[0m\n"
+
+
+def test_the_ascii_fallback_trace_line_carries_the_tag(capsys, monkeypatch) -> None:
+    import builtins
+
+    real_print = builtins.print
+
+    def narrow(text, *args, **kwargs):
+        text.encode("ascii")  # a narrow console raises UnicodeEncodeError on the arrow
+        real_print(text, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "print", narrow)
+    out = _trace_line(capsys, "abcdef123456", "go", ascii_only=True)
+    assert "[run=abcdef12] go ?" in out and "\033" not in out

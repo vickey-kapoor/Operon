@@ -132,7 +132,8 @@ class _TraceConsoleHandler(logging.Handler):
     """Prints a trace line to stdout, as the loop's ``print`` did (cyan, ASCII on a narrow console)."""
 
     def emit(self, record: logging.LogRecord) -> None:
-        msg = record.getMessage()
+        # The record factory's tag ("[run=abcdef12 step=3] ", empty outside a run) leads the line.
+        msg = f"{getattr(record, 'run_tag', '')}{record.getMessage()}"
         try:
             print(f"\033[36m{msg}\033[0m", flush=True)
         except UnicodeEncodeError:

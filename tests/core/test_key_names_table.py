@@ -23,7 +23,7 @@ from operon.core.key_names import (
 from operon.executor.desktop import _normalize_key_pyautogui as desktop_key
 from tests.core.key_surfaces import snapshot
 
-GOLDEN = json.loads((Path(__file__).with_name("key_surfaces_golden.json")).read_text())
+GOLDEN = json.loads((Path(__file__).with_name("key_surfaces_golden.json")).read_text(encoding="utf-8"))
 
 # Names whose old answer was "left as written" (the browser then failed in Playwright with
 # "Unknown key", or desktop refused it) and that the merged table now maps. Anything else must match.

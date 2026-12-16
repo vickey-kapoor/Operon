@@ -46,7 +46,7 @@ every session. It adds what used to live only in the cloud project's memory and 
    any code block, and links a run of the head commit. Add a "Who did what" line (for example
    `Who did what: Plan: Claude (Opus) · Scan: Haiku x2 · Code: Sonnet x1`), with results and never a placeholder
    such as "pending", "in progress", "running", "TBD", "WIP" or "queued" (the gate also refuses "todo", "waiting",
-   "not started" and the like as a whole status, and "running" anywhere on the line, even in "tests running
+   "not started", "not yet" and the like as a whole status, and "running" anywhere on the line, even in "tests running
    green"). Keep it current after every stage. Commit subjects: `Fix:`, `Feat:`, `Docs:`, `CI:`, `Chore:`,
    `Refactor:`, `Test:`, one line, with the Jira key when there is one.
 6. **Codex.** `codex-review-trigger.yml` asks for a review when the PR is ready. Request another with a comment

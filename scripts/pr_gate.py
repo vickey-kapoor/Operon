@@ -45,6 +45,9 @@ from typing import Any
 LOW = "low-risk"
 RISKY = "risky"
 PAID = "needs-vickey"  # the label for PRs that wait for Vickey's own "merge"
+# What needs-vickey covers, in one line. It is the label description in .github/workflows/pr-gate.yml (a test keeps the
+# two equal; edit the workflow only with Vickey) and the reason a needs-vickey PR waits (KAN-354).
+NEEDS_VICKEY_SUMMARY = "Workflows, merge check, cost files, .claude config, cloud infra: Vickey merges (KAN-227)"
 LEGACY_PAID = "paid-run"  # the old name of that label: still refused, so a stale label cannot be merged
 
 # The files API stops at 3000 entries, so the list may be cut short: a PR that big is classified needs-vickey (fail closed).
@@ -141,26 +144,27 @@ class ClassRule:
     ticket: str
     pattern: str
     kind: str
+    category: str = ""  # for kind "paid": what the file is, named in the reason it waits for Vickey (KAN-354)
 
 
 CLASS_RULES: tuple[ClassRule, ...] = (
-    ClassRule("KAN-227", ".github/workflows/**", "paid"),
-    ClassRule("KAN-227", ".github/actions/**", "paid"),
-    ClassRule("KAN-227", "scripts/pr_gate.py", "paid"),
-    ClassRule("KAN-227", "tests/ci/test_pr_gate.py", "paid"),
-    ClassRule("KAN-227", "evals/**", "paid"),
-    ClassRule("KAN-227", "scripts/**", "paid"),
-    ClassRule("KAN-227", "src/operon/models/usage.py", "paid"),
-    ClassRule("KAN-227", "src/operon/core/settings.py", "paid"),
-    ClassRule("KAN-227", "src/operon/agent/backends/model_adapter/registry.py", "paid"),
-    ClassRule("KAN-227", "src/operon/agent/backends/model_adapter/models.yaml", "paid"),
-    ClassRule("KAN-227", "src/operon/api/runtime_config.py", "paid"),
-    ClassRule("KAN-227", "src/operon/api/runtime/services.py", "paid"),
-    ClassRule("KAN-227", "src/operon/clients/**", "paid"),
-    ClassRule("KAN-230", "src/operon/agent/backends/model_adapter/transports/**", "paid"),
-    ClassRule("KAN-319", "src/operon/api/run_usage.py", "paid"),
-    ClassRule("KAN-279", "infra/**", "paid"),
-    ClassRule("KAN-260", "docs/verifier-app.md", "paid"),
+    ClassRule("KAN-227", ".github/workflows/**", "paid", "workflow or action file"),
+    ClassRule("KAN-227", ".github/actions/**", "paid", "workflow or action file"),
+    ClassRule("KAN-227", "scripts/pr_gate.py", "paid", "merge check"),
+    ClassRule("KAN-227", "tests/ci/test_pr_gate.py", "paid", "merge check"),
+    ClassRule("KAN-227", "evals/**", "paid", "eval or script file"),
+    ClassRule("KAN-227", "scripts/**", "paid", "eval or script file"),
+    ClassRule("KAN-227", "src/operon/models/usage.py", "paid", "cost or model file"),
+    ClassRule("KAN-227", "src/operon/core/settings.py", "paid", "cost or model file"),
+    ClassRule("KAN-227", "src/operon/agent/backends/model_adapter/registry.py", "paid", "cost or model file"),
+    ClassRule("KAN-227", "src/operon/agent/backends/model_adapter/models.yaml", "paid", "cost or model file"),
+    ClassRule("KAN-227", "src/operon/api/runtime_config.py", "paid", "cost or model file"),
+    ClassRule("KAN-227", "src/operon/api/runtime/services.py", "paid", "cost or model file"),
+    ClassRule("KAN-227", "src/operon/clients/**", "paid", "cost or model file"),
+    ClassRule("KAN-230", "src/operon/agent/backends/model_adapter/transports/**", "paid", "cost or model file"),
+    ClassRule("KAN-319", "src/operon/api/run_usage.py", "paid", "cost or model file"),
+    ClassRule("KAN-279", "infra/**", "paid", "cloud infrastructure"),
+    ClassRule("KAN-260", "docs/verifier-app.md", "paid", "merge check"),
     ClassRule("KAN-319", "evals/__main__.py", "evals-free"),
     ClassRule("KAN-319", "evals/harness.py", "evals-free"),
     ClassRule("KAN-319", "evals/scenarios.py", "evals-free"),
@@ -598,25 +602,50 @@ def head_file_reader(
     return read
 
 
+PAID_FALLBACK_CATEGORY = "paid-run, merge-check or infrastructure file"  # only if a paid row has no category (a test forbids it)
+CLAUDE_CONFIG_CATEGORY = ".claude config"
+
+
+def _paid_rule(path: str) -> ClassRule | str | None:
+    """The needs-vickey rule ``path`` falls under, before the free exceptions in ``_free_exception``, or None.
+
+    One walk for the test and the reason (KAN-354): ``CLAUDE_CONFIG_CATEGORY`` for a ``.claude`` or ``.mcp.json``
+    path, else the first ``paid`` row of ``CLASS_RULES`` (that is ``PAID_RUN_PATTERNS``, in order) that matches, unless
+    a ``PAID_RUN_EXEMPT`` pattern matches first.
+    """
+    raw = path.replace("\\", "/").casefold()
+    path = posixpath.normpath(raw).casefold()
+    if is_claude_gated(raw, path):
+        return CLAUDE_CONFIG_CATEGORY
+    if any(_matches(p, path) for p in PAID_RUN_EXEMPT):
+        return None
+    for rule in CLASS_RULES:
+        if rule.kind != "paid":
+            continue
+        pattern = rule.pattern
+        if _matches(pattern, path):
+            return rule
+        # KAN-230: a package named like a listed module (run_usage/ next to run_usage.py) would shadow it.
+        if pattern.endswith(".py") and "*" not in pattern and _matches(pattern[:-3] + "/**", path):
+            return rule
+    return None
+
+
 def is_paid_run_path(path: str) -> bool:
     """Whether ``path`` is under a needs-vickey pattern, before the free exceptions in ``_free_exception``.
 
     Such a path could start a paid run, change how paid runs start or what they may spend, change the merge check or a
     Claude Code config file, or change the cloud infrastructure paid runs use (``infra/``).
     """
-    raw = path.replace("\\", "/").casefold()
-    path = posixpath.normpath(raw).casefold()
-    if is_claude_gated(raw, path):
-        return True
-    if any(_matches(p, path) for p in PAID_RUN_EXEMPT):
-        return False
-    for pattern in PAID_RUN_PATTERNS:
-        if _matches(pattern, path):
-            return True
-        # KAN-230: a package named like a listed module (run_usage/ next to run_usage.py) would shadow it.
-        if pattern.endswith(".py") and "*" not in pattern and _matches(pattern[:-3] + "/**", path):
-            return True
-    return False
+    return _paid_rule(path) is not None
+
+
+def paid_category(path: str) -> str:
+    """What kind of needs-vickey file ``path`` is, named in the reason it waits for Vickey (KAN-354)."""
+    rule = _paid_rule(path)
+    if isinstance(rule, str):
+        return rule
+    return (rule.category if rule else "") or PAID_FALLBACK_CATEGORY
 
 
 def _free_exception(name: str, status: str, renamed: bool, read_file: Callable[[str], str | None] | None) -> str | None:
@@ -673,7 +702,7 @@ def classify(
             if is_paid_run_path(name):
                 why = _free_exception(name, status, bool(f.previous_filename), read_file)
                 if why is None:
-                    paid.append(f"needs Vickey's merge (paid-run, merge-check or infrastructure file): {name}")
+                    paid.append(f"needs Vickey's merge ({paid_category(name)}): {name}")
                 elif why == "docs only":
                     reasons.append(f"risky path (docs under evals/, infra/ or scripts/): {name}")
             if is_risky_path(name, status):
@@ -858,9 +887,22 @@ def has_real_check(body: str | None) -> bool:
     return real_check_rest(body) is not None
 
 
+# The placeholder words of the "Who did what" check (KAN-353). This is the one list: the regex and the reason text
+# below are built from it, and a test checks that the docs which tell people the list (reviewer.md, SKILL.md,
+# local-playbook.md) name every word. Matched anywhere on the line, as whole words; a space inside a phrase
+# stands for any run of spaces, hyphens or underscores.
+PLACEHOLDER_WORDS = ("pending", "in progress", "running", "TBD", "WIP", "queued")
+# Matched only as a stage's whole status ("Review: waiting", "(not started)"), never inside a result.
+WHOLE_STATUS_PLACEHOLDERS = ("todo", "waiting", "not started", "not yet", "?", "...")
+
 PENDING_STEP_REASON = (
-    "the 'Who did what' line in the PR description still says a placeholder (pending, in progress, running,"
-    " TBD, WIP, queued, or as a whole status todo, waiting, not started, not yet, ? or ...)"
+    "the 'Who did what' line in the PR description still says a placeholder ("
+    + ", ".join(PLACEHOLDER_WORDS)
+    + ", or as a whole status "
+    + ", ".join(WHOLE_STATUS_PLACEHOLDERS[:-1])
+    + " or "
+    + WHOLE_STATUS_PLACEHOLDERS[-1]
+    + ")"
 )
 
 # After any leading Markdown or HTML markup (spaces, list markers, quote marks, heading marks, emphasis,
@@ -875,14 +917,26 @@ _WHO_DID_WHAT_RE = re.compile(
 _SEP = r"(?:[^\S\r\n]|[-_])+"
 # Spaces, emphasis, backticks and HTML tags around a whole status: "**Review:** todo", "Review: <b>waiting</b>".
 _MARKUP = r"(?:[^\S\r\n]|[*_`~]|<[^<>\r\n]*>)*"
+
+
+def _placeholder_pattern(word: str) -> str:
+    """The regex text for one placeholder word: a space between parts is ``_SEP``, "?" is a run of them and "..."
+    is three dots or the one ellipsis character."""
+    if word == "?":
+        return r"\?+"
+    if word == "...":
+        return r"\.\.\.|…"
+    return _SEP.join(re.escape(part) for part in word.split(" "))
+
+
 _PENDING_RE = re.compile(
     # Anywhere on the line, as a whole word: "Review: Fable 5.2 (still running)" and "running now" are flagged, and
     # so is "tests running green" (write the result without the word).
-    rf"(?<![^\W_])(?:pending|running|tbd|wip|queued|in{_SEP}progress)(?![^\W_])"
+    rf"(?<![^\W_])(?:{'|'.join(_placeholder_pattern(w) for w in PLACEHOLDER_WORDS)})(?![^\W_])"
     # Only as a stage's whole status: after a colon, an opening bracket or a table bar (or at the line start),
     # before a closing bracket, a separator, a full stop, an exclamation mark or the line end. "Fable: not run"
     # and "fixed the todo list" are results, not placeholders.
-    rf"|(?:^|[(\[:|]){_MARKUP}(?:todo|waiting|not{_SEP}(?:started|yet)|\?+|\.\.\.|…){_MARKUP}"
+    rf"|(?:^|[(\[:|]){_MARKUP}(?:{'|'.join(_placeholder_pattern(w) for w in WHOLE_STATUS_PLACEHOLDERS)}){_MARKUP}"
     r"(?=$|[)\],;|·.!])",
     re.IGNORECASE,
 )
@@ -956,6 +1010,9 @@ def _section_lines(lines: list[str], i: int) -> list[str]:
 
 def has_pending_step(body: str | None) -> bool:
     """Whether a "Who did what" line still says a placeholder such as "pending" or "TBD" (KAN-300, KAN-309).
+
+    The words are ``PLACEHOLDER_WORDS`` (anywhere) and ``WHOLE_STATUS_PLACEHOLDERS`` (whole status only); the
+    paragraph below describes them for a reader and is kept in step by a test (KAN-353).
 
     Only a line that starts with "who did what" (after any leading Markdown or HTML markup) counts, plus the
     section it heads (``_section_lines``). Any non-newline space, a non-breaking one too, counts as a space, and
@@ -2451,7 +2508,7 @@ def merge_ready(
         return False, ["PR is from a fork"]
     labels = {(x.get("name") if isinstance(x, dict) else x) for x in pr.get("labels") or []}
     if PAID in labels or LEGACY_PAID in labels or risk == PAID:
-        waits = ["needs Vickey's merge: touches paid-run, merge-check or infrastructure files"]
+        waits = [f"needs Vickey's merge: {NEEDS_VICKEY_SUMMARY}"]
         if has_pending_step(pr.get("body")):
             waits.append(PENDING_STEP_REASON)
         return False, waits

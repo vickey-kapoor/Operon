@@ -2460,13 +2460,102 @@ def test_kan_309_review_a_body_of_repeated_labels_is_checked_in_linear_time() ->
 
 
 def test_pending_reason_names_every_placeholder_word() -> None:
-    for word in ("pending", "in progress", "running", "TBD", "WIP", "queued", "todo", "waiting", "not started",
-                 "not yet", "?", "..."):
+    for word in (*gate.PLACEHOLDER_WORDS, *gate.WHOLE_STATUS_PLACEHOLDERS):
         assert word in gate.PENDING_STEP_REASON
 
 
+# A frozen copy of main's compiled placeholder pattern before KAN-353 built it from the word tuples.
+_FROZEN_SEP = r"(?:[^\S\r\n]|[-_])+"
+_FROZEN_MARKUP = r"(?:[^\S\r\n]|[*_`~]|<[^<>\r\n]*>)*"
+_FROZEN_PENDING_RE = re.compile(
+    rf"(?<![^\W_])(?:pending|running|tbd|wip|queued|in{_FROZEN_SEP}progress)(?![^\W_])"
+    rf"|(?:^|[(\[:|]){_FROZEN_MARKUP}(?:todo|waiting|not{_FROZEN_SEP}(?:started|yet)|\?+|\.\.\.|…){_FROZEN_MARKUP}"
+    r"(?=$|[)\],;|·.!])",
+    re.IGNORECASE,
+)
+
+
+def _placeholder_corpus() -> list[str]:
+    words = [*gate.PLACEHOLDER_WORDS, *gate.WHOLE_STATUS_PLACEHOLDERS, "not run", "rerunning", "TBDs", "pending1",
+             "_pending_", "work_in_progress", "spending", "notstarted", "not  yet", "not\u00a0yet", "in-progress",
+             "in\u00a0progress", "in_progress", "in  -progress", "inprogress", "…", "??", "..", "....", "done"]
+    wrappers = ["{}", "Review: {}", "Review: {}.", "(Review: {})", "- **Review:** {}", "| Review | {} |",
+                "Review: <b>{}</b>", "x {} y", "tests {} green", "Review: Fable 5.2 (still {})", "a;{};b",
+                "Review:\t{}!", "`{}`", "Review: {}\u00b7 next", "Review: {}, next", "Review:{}", "{}x", "x{}"]
+    out = [w.format(word) for word in words for w in wrappers]
+    out += [word.upper().join(("[", "]")) for word in words] + [word.title() for word in words]
+    out += ["", "Who did what: Plan: Opus <!-- pending --> `pending`", "fixed the todo list", "Fable: not run"]
+    return out
+
+
+def test_the_placeholder_pattern_matches_exactly_what_it_matched_before_it_was_built_from_the_words() -> None:
+    corpus = _placeholder_corpus()
+    assert len(corpus) > 400
+    for text in corpus:
+        assert bool(gate._PENDING_RE.search(text)) == bool(_FROZEN_PENDING_RE.search(text)), text
+    # The pattern still flags some and spares some, so the comparison above is not vacuous.
+    assert any(gate._PENDING_RE.search(t) for t in corpus)
+    assert not all(gate._PENDING_RE.search(t) for t in corpus)
+
+
+def test_the_docs_that_list_the_placeholders_name_every_word() -> None:
+    """KAN-353: reviewer.md, the pipeline skill and the local playbook tell people which words the gate refuses.
+    A word added to a tuple in pr_gate.py has to be added there too. Symbols ("?", "...") are not checked."""
+    docs = (".claude/agents/reviewer.md", ".claude/skills/pipeline/SKILL.md", "docs/local-playbook.md")
+    for name in docs:
+        text = (ROOT / name).read_text(encoding="utf-8").lower()
+        for word in (*gate.PLACEHOLDER_WORDS, *gate.WHOLE_STATUS_PLACEHOLDERS):
+            if word.replace(" ", "").isalpha():
+                assert f'"{word.lower()}"' in text, f"{name} does not list the placeholder word {word!r}"
+
+
+def test_needs_vickey_label_description_equals_the_gates_summary() -> None:
+    """KAN-354: pr-gate.yml's label text and the gate's reason are one sentence; edit both together."""
+    text = (ROOT / ".github" / "workflows" / "pr-gate.yml").read_text(encoding="utf-8").replace("\\\n", " ")
+    calls = [c for c in re.findall(r"gh label (?:create|edit)[^\n]*", text) if "needs-vickey" in c.split("--")[0]]
+    assert len(calls) == 1
+    m = re.search(r'--description "([^"]*)"', calls[0])
+    assert m, calls[0]
+    assert m.group(1) == gate.NEEDS_VICKEY_SUMMARY, "label description must equal pr_gate.NEEDS_VICKEY_SUMMARY"
+    assert len(gate.NEEDS_VICKEY_SUMMARY) <= 100
+
+
+def test_every_paid_row_names_its_category() -> None:
+    paid = [r for r in gate.CLASS_RULES if r.kind == "paid"]
+    assert tuple(r.pattern for r in paid) == gate.PAID_RUN_PATTERNS
+    for rule in paid:
+        assert rule.category, f"paid row {rule.pattern} has no category"
+
+
+def test_an_exempt_path_is_neither_paid_nor_named() -> None:
+    assert not gate.is_paid_run_path("evals/recordings/x.json")
+    assert gate.paid_category("evals/recordings/x.json") == gate.PAID_FALLBACK_CATEGORY
+
+
+def test_classify_names_the_kind_of_each_needs_vickey_file() -> None:
+    cases = {
+        ".github/workflows/benchmark.yml": "workflow or action file",
+        ".github/actions/x/action.yml": "workflow or action file",
+        "scripts/pr_gate.py": "merge check",
+        "tests/ci/test_pr_gate.py": "merge check",
+        "docs/verifier-app.md": "merge check",
+        "src/operon/models/usage.py": "cost or model file",
+        "src/operon/clients/gemini.py": "cost or model file",
+        "src/operon/api/run_usage/x.py": "cost or model file",
+        "evals/live_bench.py": "eval or script file",
+        "scripts/other.py": "eval or script file",
+        "infra/gcp/main.tf": "cloud infrastructure",
+        ".claude/settings.json": ".claude config",
+        ".mcp.json": ".claude config",
+    }
+    for name, kind in cases.items():
+        risk, why = gate.classify([CF(name, "modified")], False)
+        assert risk == "needs-vickey", name
+        assert why == [f"needs Vickey's merge ({kind}): {name}"], name
+
+
 def test_a_needs_vickey_pr_also_shows_a_pending_who_did_what_line() -> None:
-    waits = "needs Vickey's merge: touches paid-run, merge-check or infrastructure files"
+    waits = f"needs Vickey's merge: {gate.NEEDS_VICKEY_SUMMARY}"
     pending = _pr(body=f"{_RC}\n{_WDW_389}", labels=[{"name": "needs-vickey"}])
     assert _ready(pr=pending, risk="needs-vickey") == (False, [waits, gate.PENDING_STEP_REASON])
     clean = _pr(body=f"{_RC}\nWho did what: Plan: Opus · Review: Fable 5.2 (PASS)\n", labels=[{"name": "needs-vickey"}])

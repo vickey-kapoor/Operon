@@ -1,4 +1,8 @@
-"""Every model format says the navigate action takes an http or https URL (KAN-357)."""
+"""Every model-adapter format says the navigate action takes an http or https URL (KAN-357).
+
+The Claude navigate tool (src/operon/clients/anthropic_computer_use.py) is not covered here; its
+wording is KAN-359.
+"""
 
 from __future__ import annotations
 

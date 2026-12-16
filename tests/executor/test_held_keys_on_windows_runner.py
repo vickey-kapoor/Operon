@@ -420,14 +420,14 @@ def _put_our_window_back(app, executor) -> None:
     import pyautogui
 
     def in_front() -> bool:
-        if _foreground_title() == WINDOW_TITLE:
-            return True
+        # Always press Esc and click once, even when our title is already in front: the trace a
+        # control test looks for can be menu mode with our title still in front.
         pyautogui.press("esc")
         try:
             _click(executor, app["rows"], 0)
         except AssertionError:
-            # A click refused mid-cleanup (e.g. by the visual servo while the Start menu covers
-            # the row) is not a failure: keep going and retry within the same time limit.
+            # Precaution: a click could be refused mid-cleanup (e.g. by the visual servo while a
+            # menu covers the row). Keep going and retry within the same time limit.
             pass
         _bring_our_window_forward()
         time.sleep(0.25)

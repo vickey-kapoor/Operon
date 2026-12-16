@@ -727,3 +727,98 @@ def test_known_keys_match_installed_pyautogui() -> None:
                 if isinstance(target, ast.Name) and target.id in {"KEY_NAMES", "KEYBOARD_KEYS"}:
                     names[target.id] = names[node.value.id] if isinstance(node.value, ast.Name) else ast.literal_eval(node.value)
     assert KNOWN_KEYS == set(names["KEYBOARD_KEYS"])
+
+
+# KAN-341 (KAN-209): a site is read with operon.core.urls (the parser Chrome agrees with), never from
+# urllib's or httpx's own parse, which read `https://evil.com\@good.com/` as good.com.
+_URL_HOST_ATTRS = {"hostname", "netloc", "host"}
+_URL_HOST_MESSAGE = "use site_of() / parse_web_url() from operon.core.urls (KAN-209)"
+# Paths (under src/) that read a host from urllib on purpose, one reason each.
+_URL_HOST_ALLOWED = {
+    "operon/api/auth.py": "WebSocket Origin header: a loopback origin must match the Host header's host:port; not a page site",
+    "operon/core/logging_utils.py": "shortens a URL for a log line; no decision depends on it",
+}
+
+
+def _is_url_parse_call(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id in {"urlparse", "urlsplit"}
+    if isinstance(func, ast.Attribute):
+        owner = func.value.id if isinstance(func.value, ast.Name) else ""
+        return (func.attr in {"urlparse", "urlsplit"}) or (owner == "httpx" and func.attr == "URL")
+    return False
+
+
+def _url_host_reads(source: str) -> list[int]:
+    """Line numbers where a host is read from urlparse/urlsplit/httpx.URL, directly or through a name."""
+    tree = ast.parse(source)
+    parsed_names: set[str] = set()
+    for node in ast.walk(tree):
+        targets: list[ast.expr] = []
+        if isinstance(node, ast.Assign) and _is_url_parse_call(node.value):
+            targets = node.targets
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value and _is_url_parse_call(node.value):
+            targets = [node.target]
+        parsed_names |= {t.id for t in targets if isinstance(t, ast.Name)}
+    return [
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute)
+        and node.attr in _URL_HOST_ATTRS
+        and (_is_url_parse_call(node.value) or (isinstance(node.value, ast.Name) and node.value.id in parsed_names))
+    ]
+
+
+def test_no_site_is_read_from_urllib_or_httpx_outside_core_urls() -> None:
+    violations = []
+    for path in sorted((SRC / "operon").rglob("*.py")):
+        rel = path.relative_to(SRC).as_posix()
+        if rel == "operon/core/urls.py" or rel in _URL_HOST_ALLOWED:
+            continue
+        violations += [f"{rel}:{line}: {_URL_HOST_MESSAGE}" for line in _url_host_reads(_read(path))]
+    assert not violations, "\n".join(violations)
+
+
+def test_the_url_host_allowlist_names_files_that_still_need_it() -> None:
+    stale = [rel for rel in _URL_HOST_ALLOWED if not _url_host_reads(_read(SRC / rel))]
+    assert not stale, f"drop these from _URL_HOST_ALLOWED, they read no host any more: {stale}"
+
+
+def test_url_host_guard_detects_reads() -> None:
+    direct = "from urllib.parse import urlparse\nh = urlparse(u).hostname\n"
+    via_name = "import urllib.parse\np = urllib.parse.urlsplit(u)\nh = p.netloc\n"
+    httpx_host = "import httpx\nh = httpx.URL(u).host\n"
+    port_only = "import httpx\np = httpx.URL(u)\nn = p.port\n"
+    other_host = "def f(args):\n    return args.host\n"
+    assert _url_host_reads(direct) and _url_host_reads(via_name) and _url_host_reads(httpx_host)
+    assert not _url_host_reads(port_only) and not _url_host_reads(other_host)
+
+
+# Module-level ``__getattr__`` that is allowed, as {path under src/operon: reason}. Empty: the two
+# runtime-cache aliases (auth._local_keys, stream_tokens._tokens) were removed (KAN-347).
+MODULE_GETATTR_ALLOWED: dict[str, str] = {}
+
+
+def test_no_module_level_getattr_alias_shims() -> None:
+    """KAN-347: a module ``__getattr__`` returning old private names hides stale callers.
+
+    Migrate the callers to the runtime or a small public helper instead of adding an alias.
+    """
+    offenders = []
+    for path in sorted((SRC / "operon").rglob("*.py")):
+        rel = path.relative_to(SRC / "operon").as_posix()
+        if rel in MODULE_GETATTR_ALLOWED:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        offenders.extend(
+            f"{rel}:{node.lineno}"
+            for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "__getattr__"
+        )
+    assert not offenders, (
+        f"module-level __getattr__ in {offenders}: migrate callers instead of adding an alias "
+        "(or add the file to MODULE_GETATTR_ALLOWED with a reason if it is a real lazy import)"
+    )

@@ -327,6 +327,7 @@ async def test_a_dialog_three_batches_deep_keeps_every_stop_index(executor):
             success=True,
             detail="Batch stopped after click: the page asked a question; inner batch stopped at 0 (click:ok)",
             batch_failed_index=0,
+            inner_stopped_indexes=[0],  # what the shared helper records (KAN-344)
         )
 
     batch = AgentAction(action_type=ActionType.BATCH, actions=[inner])
@@ -335,6 +336,7 @@ async def test_a_dialog_three_batches_deep_keeps_every_stop_index(executor):
 
     assert result.success and result.batch_failed_index == 0
     assert result.detail.count("inner batch stopped at 0") == 2
+    assert result.inner_stopped_indexes == [0, 0]
 
 
 @pytest.mark.asyncio

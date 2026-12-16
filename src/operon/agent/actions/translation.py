@@ -12,7 +12,12 @@ from operon.core.held_keys import (
     held_keys_label,
     same_held_key,
 )
-from operon.core.key_names import KNOWN_KEYS, empty_key_message, hotkey_keys
+from operon.core.key_names import (
+    CLAUDE_KEY_NAMES,
+    KNOWN_KEYS,
+    empty_key_message,
+    hotkey_keys,
+)
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
 
 
@@ -302,68 +307,8 @@ def normalize_computer_use_actions(
 
 
 # Claude's key names follow xdotool ("Return", "ctrl+s", "Page_Down"); Playwright's differ.
-_CLAUDE_KEY_NAMES = {
-    "ctrl": "Control",
-    "control": "Control",
-    "alt": "Alt",
-    "shift": "Shift",
-    "super": "Meta",
-    "cmd": "Meta",
-    "meta": "Meta",
-    "return": "Enter",
-    "enter": "Enter",
-    "kp_enter": "Enter",
-    "escape": "Escape",
-    "esc": "Escape",
-    "backspace": "Backspace",
-    "delete": "Delete",
-    "tab": "Tab",
-    "space": "Space",
-    "up": "ArrowUp",
-    "arrowup": "ArrowUp",
-    "arrowdown": "ArrowDown",
-    "arrowleft": "ArrowLeft",
-    "arrowright": "ArrowRight",
-    "down": "ArrowDown",
-    "left": "ArrowLeft",
-    "right": "ArrowRight",
-    "page_up": "PageUp",
-    "pageup": "PageUp",
-    "prior": "PageUp",
-    "page_down": "PageDown",
-    "pagedown": "PageDown",
-    "next": "PageDown",
-    "home": "Home",
-    "end": "End",
-    "insert": "Insert",
-    "capslock": "CapsLock",
-    "caps_lock": "CapsLock",
-    "numlock": "NumLock",
-    "num_lock": "NumLock",
-    "scrolllock": "ScrollLock",
-    "scroll_lock": "ScrollLock",
-    "print": "PrintScreen",
-    "printscreen": "PrintScreen",
-    "prtsc": "PrintScreen",
-    "prtscr": "PrintScreen",
-    "prntscrn": "PrintScreen",
-    "menu": "ContextMenu",
-    "apps": "ContextMenu",
-    "numpadenter": "Enter",
-    "numpad_enter": "Enter",
-    "super_l": "Meta",
-    "super_r": "Meta",
-    "win_l": "Meta",
-    "win_r": "Meta",
-    "control_l": "Control",
-    "control_r": "Control",
-    "ctrl_l": "Control",
-    "ctrl_r": "Control",
-    "alt_l": "Alt",
-    "alt_r": "Alt",
-    "shift_l": "Shift",
-    "shift_r": "Shift",
-}
+# The table is core/key_names.py's KEYS (KAN-339): add a new spelling there.
+_CLAUDE_KEY_NAMES = CLAUDE_KEY_NAMES
 
 # Pixels per scroll-wheel notch, as Chromium scrolls for one. scroll_amount is pixels on every
 # environment; the desktop executor converts to wheel clicks.
@@ -723,7 +668,7 @@ def build_policy_decision(response_payload: dict[str, Any]) -> PolicyDecision:
         expected_change = ExpectedChange.NONE
     return PolicyDecision(
         action=action,
-        rationale=response_payload.get("rationale", "computer_use"),
+        rationale=response_payload.get("rationale", ""),
         confidence=float(response_payload.get("confidence", 0.7)),
         active_subgoal=response_payload.get("active_subgoal", "browser step"),
         expected_change=expected_change,

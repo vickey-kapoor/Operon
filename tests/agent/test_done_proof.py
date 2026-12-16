@@ -727,6 +727,25 @@ def test_a_type_stopped_between_chunks_keeps_only_the_sent_prefix(tmp_path: Path
     assert attempt is not None and attempt.findings == (DoneFinding("unlogged_action", 'claimed typed "unsent"'),)
 
 
+def test_typed_batch_fields_are_read_before_the_detail_text(tmp_path: Path) -> None:
+    """KAN-344: the typed fields decide; the detail text is only the fallback for old run files."""
+    text = "hello-unsent"
+    executed = {
+        "action": {"action_type": "type", "text": text},
+        "success": False,
+        "detail": "VM refused type: no count in this wording",
+        "failure_category": "execution_error",
+        "typed_prefix_chars": 5,
+    }
+    prefix = read_run(_write(tmp_path / "prefix", [_executed_row(1, executed), _done(2, 'I typed "hello".')]))
+    suffix = read_run(_write(tmp_path / "suffix", [_executed_row(1, executed), _done(2, 'I typed "unsent".')]))
+    assert prefix is not None and prefix.findings == ()
+    assert suffix is not None and suffix.findings == (DoneFinding("unlogged_action", 'claimed typed "unsent"'),)
+    secret = {**executed, "typed_prefix_chars": 0}
+    none_of_it = read_run(_write(tmp_path / "secret", [_executed_row(1, secret), _done(2, 'I typed "hello".')]))
+    assert none_of_it is not None and none_of_it.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+
+
 def test_an_osworld_prefix_counts_characters_after_crlf_is_folded(tmp_path: Path) -> None:
     from operon.environments.osworld import type_pieces
 
@@ -1820,3 +1839,50 @@ def test_a_blocked_navigate_or_launch_is_not_evidence(tmp_path: Path) -> None:
     }
     ran = read_run(_write(tmp_path / "ran", [_executed_row(1, after), _done(2, "I launched Notepad.")]))
     assert ran is not None and ran.findings == ()
+
+
+def test_a_focus_click_dialog_three_batches_deep_counts_neither_the_type_nor_the_later_save(tmp_path: Path) -> None:
+    from operon.executor import batch_detail
+    from operon.models.execution import ExecutedAction
+    from operon.models.policy import ActionType, AgentAction
+
+    def child(kind: str) -> AgentAction:
+        if kind == "batch":
+            return AgentAction(action_type=ActionType.BATCH, actions=[AgentAction(action_type=ActionType.CLICK, x=1, y=2)])
+        return AgentAction(action_type=ActionType.TYPE, text="hello")
+
+    # inner[type, ctrl+s]: the type's focus click opened a dialog before any text was sent.
+    stopped_type = ExecutedAction(
+        action=child("type"), success=True, detail="Stopped before typing: the page asked a question",
+        stopped_before_typing=True,
+    )
+    inner = ExecutedAction(
+        action=child("batch"), success=True, **batch_detail.batch_stop_fields(child("type"), stopped_type, 0, [])
+    )
+    middle = ExecutedAction(
+        action=child("batch"), success=True, **batch_detail.batch_stop_fields(child("batch"), inner, 0, [])
+    )
+    outer = batch_detail.batch_stop_fields(child("batch"), middle, 0, ["batch:ok"])
+    assert outer["inner_stopped_indexes"] == [0, 0]  # not collapsed to one index
+
+    executed = {
+        "action": {
+            "action_type": "batch",
+            "actions": [{
+                "action_type": "batch",
+                "actions": [{
+                    "action_type": "batch",
+                    "actions": [
+                        {"action_type": "type", "text": "hello"},
+                        {"action_type": "hotkey", "keys": "ctrl+s"},
+                    ],
+                }],
+            }],
+        },
+        "success": True,
+        **outer,
+    }
+    typed = read_run(_write(tmp_path / "typed", [_executed_row(1, executed), _done(2, 'I typed "hello".')]))
+    saved = read_run(_write(tmp_path / "saved", [_executed_row(1, executed), _done(2, "I saved the file.")]))
+    assert typed is not None and typed.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+    assert saved is not None and saved.findings == (DoneFinding("unlogged_action", "claimed saved"),)

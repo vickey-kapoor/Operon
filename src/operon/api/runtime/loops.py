@@ -22,6 +22,7 @@ from operon.core.contracts.perception import Environment as UnifiedEnvironment
 from operon.core.runtime import current_runtime
 from operon.core.settings import get_settings
 from operon.environments import EnvironmentProvider, get_provider
+from operon.models.common import RunStatus
 from operon.store.memory import FileBackedMemoryStore
 from operon.store.run_store import FileBackedRunStore
 
@@ -157,6 +158,34 @@ class _StoredDesktopRuns:
 
     def __init__(self) -> None:
         self.run_store = FileBackedRunStore(environment="desktop")
+        self._pending: dict[str, Any] = {}
+
+    # What a paused run waits on is saved with the run (``AgentState.pending_approval``, KAN-226), so a
+    # status read shows it from the file, the same way ``AgentLoop.restore_pending_approval`` and
+    # ``pending_gate*`` would after a restart. Nothing here approves or resumes anything.
+    def restore_pending_approval(self, record, *, force: bool = False) -> None:
+        pending = getattr(record, "pending_approval", None)
+        if pending is None or record.status is not RunStatus.WAITING_FOR_USER:
+            return
+        self._pending[record.run_id] = pending
+        if pending.reason:
+            record.pause_reason = pending.reason
+
+    def pending_gate(self, run_id: str) -> str | None:
+        pending = self._pending.get(run_id)
+        if pending is None:
+            return None
+        if pending.gate is not None and pending.fingerprint is not None:
+            return pending.gate
+        return "dialog" if pending.dialog_kind is not None else None
+
+    def pending_gate_category(self, run_id: str) -> str | None:
+        pending = self._pending.get(run_id)
+        return (pending.category or None) if pending is not None and pending.gate == "trust" else None
+
+    def pending_gate_verdict(self, run_id: str) -> str | None:
+        pending = self._pending.get(run_id)
+        return (pending.verdict or None) if pending is not None and pending.gate == "trust" else None
 
 
 def desktop_read_view():

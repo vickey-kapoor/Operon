@@ -154,3 +154,37 @@ async def test_a_desktop_run_start_still_starts_the_provider(monkeypatch):
     monkeypatch.setattr(routes, "get_desktop_agent_loop", lambda: _Loop())
     assert await routes.desktop_run_task(RunTaskRequest(intent="x")) == "started"
     assert provider.calls == ["check", "start"]
+
+
+@pytest.mark.parametrize("pending", [
+    {"fingerprint": "f1", "gate": "trust", "category": "purchase", "verdict": "confirm", "reason": "Buying something"},
+    {"fingerprint": "f2", "gate": "confidence", "reason": "Not sure about this click"},
+    {"dialog_kind": "confirm", "dialog_message": "Leave the page?", "reason": "A page asks a question"},
+    None,
+])
+async def test_a_paused_desktop_run_shows_its_saved_question_after_a_restart_without_starting_the_machine(
+    monkeypatch, saved_desktop_run, pending, tmp_path
+):
+    from operon.models.state import PendingApproval
+    from tests.fixtures.frontdoor import CLICK_SAVE, build_loop
+
+    run_id, store = saved_desktop_run
+    record = await store.get_run(run_id)
+    record.status = RunStatus.WAITING_FOR_USER
+    record.hitl_message = "Please look"
+    record.pending_approval = PendingApproval(**pending) if pending else None
+    await store.save_state(record)
+
+    # What a loop that was alive before the restart would say (it restores from the same file).
+    loop, _ = build_loop(monkeypatch, tmp_path / "other", [CLICK_SAVE])
+    before = frontdoor._waiting(loop, record.model_copy(deep=True))
+
+    # A restart: nothing is held in memory, no desktop loop is built, and the provider is billed.
+    monkeypatch.setattr(loops, "FileBackedRunStore", lambda environment=None: FileBackedRunStore(
+        tmp_path / "runs", environment=environment))
+    provider = BilledProvider()
+    _use(monkeypatch, provider)
+    status = await frontdoor.run_status(run_id)
+    assert status["waiting"] == before
+    assert status["waiting"] is not None and status["waiting"]["reason"]
+    assert provider.calls == []

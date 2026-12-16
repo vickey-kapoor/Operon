@@ -14,6 +14,7 @@ working on, and are reset when its scope ends.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
@@ -52,11 +53,21 @@ def run_log_scope(run_id: str, run_dir: str | Path | None = None) -> Iterator[No
         _run_id.reset(id_token)
 
 
+_PLAIN_RUN_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")  # the run ids operon makes; same rule as the API's check
+
+
 def run_dir_in(root: object, run_id: str) -> Path | None:
-    """``root/run_id`` when that folder exists, else None (never creates it)."""
-    if not isinstance(root, (str, Path)):
+    """``root/run_id`` when that folder exists, else None (never creates it).
+
+    A run id that is not one plain name (a separator, ``..``, an absolute path, a drive) gets
+    None, and so does a folder whose resolved parent is not the resolved root: the id can come
+    from a URL, and a log line must never be appended outside the runs folder."""
+    if not isinstance(root, (str, Path)) or not isinstance(run_id, str) or _PLAIN_RUN_ID.fullmatch(run_id) is None:
         return None
-    folder = Path(root) / run_id
+    base = Path(root).resolve()
+    folder = (base / run_id).resolve()
+    if folder.parent != base:
+        return None
     return folder if folder.is_dir() else None
 
 

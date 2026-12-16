@@ -7,6 +7,7 @@ import logging
 import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -289,3 +290,24 @@ def test_the_ascii_fallback_trace_line_carries_the_tag(capsys, monkeypatch) -> N
     monkeypatch.setattr(builtins, "print", narrow)
     out = _trace_line(capsys, "abcdef123456", "go", ascii_only=True)
     assert "[run=abcdef12] go ?" in out and "\033" not in out
+
+
+@pytest.mark.parametrize("run_id", ["../x", "/abs", "a/b", "a\\b", "..", "C:x", "", ".", "x\x00y"])
+def test_a_run_dir_only_takes_a_plain_run_id(tmp_path: Path, run_id: str) -> None:
+    root = tmp_path / "runs"
+    root.mkdir()
+    (tmp_path / "x").mkdir()  # a real folder outside the root that "../x" would reach
+    (root / "a").mkdir()
+
+    assert run_logging.run_dir_in(root, run_id) is None
+    with run_logging.run_scope_for_store(SimpleNamespace(root_dir=root), run_id):
+        logging.getLogger("operon.test_path").warning("must not land outside")
+
+    assert not (tmp_path / "x" / run_logging.LOG_FILE_NAME).exists()
+    assert not (root / "a" / run_logging.LOG_FILE_NAME).exists()
+
+
+def test_a_plain_run_id_still_finds_its_folder(tmp_path: Path) -> None:
+    (tmp_path / "run-1_a").mkdir()
+    assert run_logging.run_dir_in(tmp_path, "run-1_a") == (tmp_path / "run-1_a").resolve()
+    assert run_logging.run_dir_in(tmp_path, "missing") is None

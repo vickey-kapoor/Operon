@@ -205,6 +205,23 @@ def test_every_terraform_plan_file_the_readme_writes_is_git_ignored() -> None:
         assert result.returncode == 0, f"{path} is not git-ignored"
 
 
+def _strip_tf_comments(raw: str) -> str:
+    """``raw`` without Terraform comments. One pass: a quoted string is kept whole (it may hold "#" or "/*"); a "#"
+    or "//" line comment and a /* */ block comment are dropped."""
+    return re.sub(
+        r'"(?:\\.|[^"\\\n])*"|(?:#|//).*$|/\*[\s\S]*?\*/',
+        lambda m: m.group(0) if m.group(0).startswith('"') else "",
+        raw,
+        flags=re.M,
+    )
+
+
+def _custom_role_blocks(raw: str) -> dict[str, str]:
+    """{name: body} for each google_project_iam_custom_role block, with comments removed."""
+    pattern = r'^resource "google_project_iam_custom_role" "([\w-]+)" \{\r?\n(.*?)^\}'
+    return {m.group(1): m.group(2) for m in re.finditer(pattern, _strip_tf_comments(raw), re.M | re.S)}
+
+
 def test_every_custom_iam_role_waits_for_the_apis() -> None:
     """KAN-311: on a fresh project a custom role made before the IAM API is on fails the first apply."""
     blocks: list[tuple[str, str]] = []
@@ -213,11 +230,9 @@ def test_every_custom_iam_role_waits_for_the_apis() -> None:
         raw = tf.read_text(encoding="utf-8")
         # Counted before the strip, so a role the strip swallows makes the counts differ.
         declared += len(re.findall(r'^resource\s+"google_project_iam_custom_role"', raw, re.M))
-        # A depends_on inside a /* */ comment does not count.
-        text = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
-        pattern = r'^resource "google_project_iam_custom_role" "([\w-]+)" \{\r?\n(.*?)^\}'
-        for match in re.finditer(pattern, text, re.M | re.S):
-            blocks.append((f"{tf.name}: {match.group(1)}", match.group(2)))
+        # A depends_on inside a comment does not count.
+        for role, body in _custom_role_blocks(raw).items():
+            blocks.append((f"{tf.name}: {role}", body))
     assert len(blocks) >= 2, blocks
     assert len(blocks) == declared, f"read {len(blocks)} of {declared} custom role blocks"
     for name, body in blocks:
@@ -233,14 +248,7 @@ RESOURCES_NEEDING_NO_API: dict[str, str] = {}
 
 def _tf_resource_blocks(raw: str) -> dict[str, str]:
     """{"type.name": body} for each top-level resource block, with comments removed."""
-    # One pass: a quoted string is kept whole (it may hold "#" or "/*"); a "#" or "//" line comment and a /* */ block
-    # comment are dropped.
-    text = re.sub(
-        r'"(?:\\.|[^"\\\n])*"|(?:#|//).*$|/\*[\s\S]*?\*/',
-        lambda m: m.group(0) if m.group(0).startswith('"') else "",
-        raw,
-        flags=re.M,
-    )
+    text = _strip_tf_comments(raw)
     pattern = r'^resource\s+"(\w+)"\s+"([\w-]+)"\s+\{\r?\n(.*?)^\}'
     return {f"{m.group(1)}.{m.group(2)}": m.group(3) for m in re.finditer(pattern, text, re.M | re.S)}
 
@@ -315,6 +323,21 @@ resource "google_compute_network" "bench" {
     assert 'note = "after"' in body
     assert "google_project_service.apis" not in body
     assert _resources_not_waiting_for_an_api([raw]) == ["google_compute_network.bench"]
+
+
+def test_a_custom_role_check_keeps_text_after_a_quoted_slash_star() -> None:
+    raw = """
+resource "google_project_iam_custom_role" "r" {
+  title = "a/*b"
+  /* depends_on = [google_project_service.apis] */
+  # depends_on = [google_project_service.apis]
+  role_id = "after"
+}
+"""
+    body = _custom_role_blocks(raw)["r"]
+    assert 'title = "a/*b"' in body
+    assert 'role_id = "after"' in body
+    assert "google_project_service.apis" not in body
 
 
 def test_a_google_resource_with_no_api_wait_is_caught() -> None:

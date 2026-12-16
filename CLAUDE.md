@@ -398,6 +398,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 
 For any code change, small ones too, follow the `pipeline` skill (`.claude/skills/pipeline/SKILL.md`, `/pipeline <task>`):
 Claude (Opus) plans, Haiku scanners find, Sonnet `coder` subagents write the code (in isolated worktrees).
+The read-only `lookalike` agent runs on every PR and lists other places that do the same kind of thing as the change (KAN-242).
 Codex is the independent review for a low-risk or risky PR (Vickey, 2026-12-08). A needs-vickey PR also gets a verifier (any model) and a Fable review before Vickey's decision.
 A story that fixes a failure found in a paid run adds a free check that fails without the fix: a scripted scenario in `evals/scenarios.py`, or, for an executor fix, the failing task's recording `evals/recordings/osw_*.json` with `expected_score`; the PR body names it on a "Free guard:" line (KAN-252). A PR that fixes no paid-run failure needs no such line ("n/a" is also fine).
 (Codex coded from 2026-12-06 to 2026-12-08; Vickey, 2026-12-08: back to the Sonnet coder. Codex still reviews every PR.)

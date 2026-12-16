@@ -253,7 +253,7 @@ def error_result(task: dict[str, str], note: str, error: str, *, seconds: int = 
 def run_one(env: Any, task: dict[str, str], config: dict[str, Any], *, max_steps: int, timeout_s: float,
             python: str | None = None, runs_root: str | None = None, settle_s: float = EVALUATE_SETTLE_S,
             logs_dir: str | None = None, model: str = "", done_check: bool = False, hybrid: bool = False,
-            run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> dict[str, Any]:
+            gemini_model: str = "", run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> dict[str, Any]:
     """One task. An ``Exception`` in reset, Operon or evaluate is recorded as an error result (score 0, the
     cost and run id so far kept); ``BaseException`` (Ctrl+C) still propagates."""
     started = time.monotonic()
@@ -270,7 +270,7 @@ def run_one(env: Any, task: dict[str, str], config: dict[str, Any], *, max_steps
         phase = "operon"
         try:
             ran = True
-            done = run(operon_command(task["instruction"], max_steps, python), env=operon_env(url, runs_root, model, done_check, hybrid),
+            done = run(operon_command(task["instruction"], max_steps, python), env=operon_env(url, runs_root, model, done_check, hybrid, gemini_model),
                        capture_output=True, text=True, timeout=timeout_s, check=False)
             out_text, err_text = done.stdout or "", done.stderr or ""
             run_id = parse_run_id(out_text + err_text)
@@ -579,7 +579,8 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
                 result = run_one(env, task, task_config(repo, task), max_steps=args.max_steps,
                                  timeout_s=args.task_timeout, python=args.operon_python,
                                  runs_root=str(out / "osworld-runs"),
-                                 logs_dir=str(out / "osworld-logs"), model=args.model, done_check=done_check, hybrid=hybrid, run=run)
+                                 logs_dir=str(out / "osworld-logs"), model=args.model, done_check=done_check, hybrid=hybrid,
+                                 gemini_model=args.gemini_model, run=run)
             except Exception as exc:  # noqa: BLE001 - keep going with the next task
                 error = f"{type(exc).__name__}: {exc}"[:300]
                 result = error_result(task, f"setup error: {error}", error, seconds=round(time.monotonic() - started))

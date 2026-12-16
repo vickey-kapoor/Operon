@@ -526,12 +526,14 @@ def test_gemini_model_sets_the_desktop_model_and_nothing_else_does(monkeypatch) 
 
 
 def test_main_passes_the_gemini_model_asks_for_its_id_and_labels_the_report(tmp_path, monkeypatch) -> None:
-    asked = []
+    asked, tasks_ran_with = [], []
+    monkeypatch.setenv("OPERON_DESKTOP_MODEL", "runner-own-model")  # the runner's own setting must not leak in
 
     def fake_run(cmd, env=None, **kw):
         if "-c" in cmd:
             asked.append(env["OPERON_DESKTOP_MODEL"])
             return _Done(stdout=env["OPERON_DESKTOP_MODEL"] + "\n")
+        tasks_ran_with.append(env["OPERON_DESKTOP_MODEL"])  # the task's own `operon run` (Codex on #504)
         return _Done()
 
     task = {"domain": "chrome", "id": "abcd1234", "instruction": "x"}
@@ -543,6 +545,7 @@ def test_main_passes_the_gemini_model_asks_for_its_id_and_labels_the_report(tmp_
     code = osworld.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "out"), "--operon-python", "operon-py",
                          "--gemini-model", "gemini-3.8-flash"], env_factory=lambda repo: _FakeEnv(), run=fake_run)
     assert code == 0 and asked == ["gemini-3.8-flash"]
+    assert tasks_ran_with == ["gemini-3.8-flash"]
     report = json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
     assert report["model_id"] == "gemini-3.8-flash" and report["label"] == "Gemini 3.8 Flash · OSWorld"
 

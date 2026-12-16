@@ -6,15 +6,14 @@ import asyncio
 import logging
 
 from fastapi import APIRouter, HTTPException, status
-from pydantic import ValidationError
 
 from operon.agent.efficiency import efficiency_for_response
 from operon.agent.loop import StartUrlBlockedError, TakeoverActiveError
 from operon.api.dependencies import (
     get_desktop_agent_loop,
-    mark_run_failed,
     require_checkpoints,
     resume_interrupted_and_schedule,
+    step_or_fail,
     validate_run_id,
 )
 from operon.models.common import (
@@ -46,21 +45,7 @@ async def desktop_step_run(request: StepRequest) -> RunResponse:
     """Advance an existing desktop run by one step."""
     validate_run_id(request.run_id)
     loop = get_desktop_agent_loop()
-    try:
-        return await loop.step_run(request)
-    except ValueError as exc:
-        # A missing run is a ValueError; a pydantic ValidationError is one too, but
-        # that is a crash mid-step and must fail the run like any other.
-        if not isinstance(exc, ValidationError):
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-        crash: Exception = exc
-    except Exception as exc:
-        crash = exc
-    logger.error("unhandled exception in desktop step_run for %s: %s", request.run_id, crash, exc_info=crash)
-    failed = await mark_run_failed(loop, request.run_id, crash)
-    if failed is not None:
-        return failed
-    raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(crash)) from crash
+    return await step_or_fail(loop, request.run_id, lambda: loop.step_run(request), route="desktop")
 
 
 @router.post("/desktop/resume", response_model=RunResponse)

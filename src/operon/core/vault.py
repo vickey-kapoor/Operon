@@ -21,10 +21,10 @@ import sys
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 from operon.core.paths import user_config_dir
 from operon.core.settings import get_settings
+from operon.core.urls import transport_host
 
 NAME_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _PLACEHOLDER = re.compile(r"\{\{\s*secret:([^{}]*?)\s*\}\}")
@@ -258,7 +258,7 @@ def private_ip_literal(host: str) -> bool:
 def secret_endpoint_ok(url: str, trusted_host: str | None = None) -> bool:
     """May a secret be sent to ``url``? Only to loopback, or to exactly ``trusted_host``
     (the address a provider reported). Never to another address, private ranges included."""
-    host = urlparse(url).hostname or ""
+    host = transport_host(url) or ""
     if host == "localhost" or (trusted_host is not None and host == trusted_host):
         return True
     try:

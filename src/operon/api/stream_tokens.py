@@ -19,7 +19,6 @@ from __future__ import annotations
 import secrets
 import time
 from dataclasses import dataclass
-from typing import Any
 
 from operon.core.settings import get_settings
 
@@ -35,18 +34,11 @@ class StreamToken:
     expires_at: float
 
 
-def _token_store() -> dict[str, Any]:
+def _token_store() -> dict[str, StreamToken]:
     """The process's tokens, on the runtime so a reset drops them (KAN-194)."""
     from operon.core.runtime import current_runtime
 
     return current_runtime().stream_tokens
-
-
-def __getattr__(name: str) -> dict[str, Any]:
-    # Tests and older callers still say ``stream_tokens._tokens``.
-    if name == "_tokens":
-        return _token_store()
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def token_ttl_s() -> int:

@@ -175,6 +175,26 @@ def test_flag_off_never_calls_the_checker(monkeypatch, tmp_path: Path) -> None:
     assert "done_check" not in json.dumps(timing)
 
 
+def test_a_checked_done_is_labelled_done_and_an_unchecked_one_model_says_done(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """KAN-238: through the real loop, an accepted independent check gives the label "Done";
+    with the check off the same run says "Model says done"."""
+    from operon.api.frontdoor import done_checked, outcome_label
+    from operon.models.state import AgentState
+
+    def label(on: bool, checker: FakeChecker | None, sub: str) -> tuple[str, bool | None]:
+        root = tmp_path / sub
+        root.mkdir()
+        _run(monkeypatch, root, _scenario(done_check_on=on), checker)
+        state_file = next((root / "runs").glob("*/state.json"))
+        state = AgentState.model_validate_json(state_file.read_text(encoding="utf-8"))
+        return outcome_label(state), done_checked(state)
+
+    assert label(True, FakeChecker(ACCEPT, usage=_usage()), "on") == ("Done", True)
+    assert label(False, None, "off") == ("Model says done", False)
+
+
 def test_accepted_done_ends_the_run_as_checked(monkeypatch, tmp_path: Path) -> None:
     checker = FakeChecker(ACCEPT, usage=_usage())
     result, state, hints = _run(monkeypatch, tmp_path, _scenario(), checker)

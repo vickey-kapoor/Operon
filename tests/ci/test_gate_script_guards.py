@@ -75,3 +75,25 @@ def test_the_guard_sees_a_copied_helper() -> None:
     )
     assert _gh_calls(bad) == [2]
     assert _raw_decode_calls(bad) == [3]
+
+
+# Scripts that are copied out of main and run alone, with no other file of scripts/ beside them: the verifier session
+# copies post_review_check.py (docs/verifier-app.md) and red-test.yml copies red_test_check.py. Neither may import
+# gate_common or another script, or every post (or every red test) would crash before doing anything.
+RUN_ALONE = ("post_review_check.py", "red_test_check.py")
+
+
+def test_scripts_that_are_copied_alone_still_run_alone(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    for name in RUN_ALONE:
+        alone = tmp_path / name
+        alone.write_text((SCRIPTS / name).read_text(encoding="utf-8"), encoding="utf-8")
+        done = subprocess.run(
+            [sys.executable, "-I", str(alone), "--help"], capture_output=True, text=True, timeout=60, cwd=tmp_path
+        )
+        assert done.returncode == 0, (
+            f"scripts/{name} is copied out of main and run alone, so it must not import another script "
+            f"(gate_common included); it failed alone:\n{done.stderr[-2000:]}"
+        )

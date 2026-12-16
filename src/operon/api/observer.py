@@ -10,8 +10,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from operon.agent.failure_cause import note_failure
 from operon.agent.loop_flag import loop_flag_text
-from operon.api.run_export import MANIFEST_NAME, clean_entries, manifest_bytes
 from operon.api.legacy_rationale import shown_rationale
+from operon.api.run_export import MANIFEST_NAME, clean_entries, manifest_bytes
 from operon.api.run_outcome import done_fields
 from operon.api.run_usage import (
     latest_step_dir,

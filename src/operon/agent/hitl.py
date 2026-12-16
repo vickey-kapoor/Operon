@@ -9,11 +9,11 @@ import os
 import subprocess
 import sys
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
 
 import httpx
 
 from operon.core.settings import get_settings
+from operon.core.urls import site_of
 
 if TYPE_CHECKING:
     from operon.clients.gemini import GeminiClient
@@ -201,7 +201,7 @@ async def post_hitl_webhook(
         "url": clean(url),
     }
     # The webhook URL is itself a secret (it often carries a token): log only its host.
-    target = urlsplit(webhook_url).hostname or "the webhook"
+    target = site_of(webhook_url) or "the webhook"
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.post(

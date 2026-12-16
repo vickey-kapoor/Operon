@@ -2,7 +2,8 @@
 
 `Actions > Run OSWorld test tasks (own VM) > Run workflow` runs Operon on a fixed 25-task subset of
 OSWorld-Verified (`evals/osworld_subset.json`) and scores it with OSWorld's own checkers.
-It is manual only: it spends Gemini credits (about $0.12 a task; the last full 25-task run cost $3.11), so you
+It is manual only: it spends Gemini credits (about $0.12 a task; the last full 25-task run cost $3.11; the Claude Fable 5.2 and GPT-6.3 Astra tiers cost about 4x
+Claude Sonnet 5.5 per token, prices in `src/operon/models/usage.py` and `models.yaml`), so you
 pick how many tasks and the cost cap each time.
 
 It runs on the Google Cloud VM `operon-osworld` (KAN-224; project `propane-cubist-479515-c5`, zone
@@ -32,7 +33,9 @@ and `scripts/bench-runners/vm-linux.sh` (runs on the VM; it hands the config to 
 `ACTIONS_RUNNER_INPUT_JITCONFIG` variable, never on its command line).
 
 Inputs: `limit` (first N tasks; 5 = the pilot, 25 or 0 = all), `only` (one task id prefix),
-`max_cost_usd` (stop starting tasks past this; use 8 for all 25), `max_steps`. The report
+`max_cost_usd` (stop starting tasks past this; use 8 for all 25), `max_steps`, `model` (a model profile besides Gemini,
+see `docs/configuration.md`; empty = Gemini) and `gemini_model` (`gemini-3.5-flash` default, `gemini-3.8-flash` or
+`gemini-4-carbon`; only when `model` is empty). The report
 (`osworld-*.json`, per-task pass/fail, cost, seconds), the log and each task's Operon run folder
 (screenshots of the task VM, model I/O, traces) are uploaded as the `osworld-report` artifact, so a failed task can be diagnosed from it.
 Each task's Operon output (the exit code or a timeout note, then stdout and stderr) is saved in `osworld-logs/<task id>.log` and uploaded too, so a task that fails at startup still shows its error. The log's tail is on the run's summary page.

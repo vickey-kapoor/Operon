@@ -597,7 +597,9 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
         save(complete=finished)
         if args.videos:
             save_task_videos(results, out, args.operon_python)
-        if not args.model and not hybrid:  # Gemini runs only for now (KAN-249)
+        # Recordings feed the free replay, whose expected_score baseline is the default Gemini model (KAN-249, KAN-361):
+        # a model profile, a hybrid run or another Gemini model saves none.
+        if not args.model and not hybrid and args.gemini_model in ('', DEFAULT_GEMINI_MODEL):
             save_recordings(results, out, args.operon_python, git_sha=git_sha, done_check=done_check)
         close = getattr(env, "close", None)
         if close:

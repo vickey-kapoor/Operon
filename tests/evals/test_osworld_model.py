@@ -559,3 +559,25 @@ def test_main_refuses_a_wrong_gemini_model_before_anything_runs(tmp_path, capsys
         osworld.main(["--osworld-repo", str(tmp_path), *argv], env_factory=lambda r: pytest.fail("a VM was started"))
     err = capsys.readouterr().err
     assert message in err and "Nothing ran." in err
+
+
+@pytest.mark.parametrize(("extra", "saved"), [
+    ([], True),
+    (["--gemini-model", "gemini-3.5-flash"], True),
+    (["--gemini-model", "gemini-4-carbon"], False),
+    (["--gemini-model", "gemini-3.8-flash"], False),
+])
+def test_recordings_are_saved_only_for_the_default_gemini_model(tmp_path, monkeypatch, extra, saved) -> None:
+    # The free replay's expected_score baseline is the default Gemini model (KAN-361), so another model saves none.
+    calls = []
+    task = {"domain": "chrome", "id": "abcd1234", "instruction": "x"}
+    monkeypatch.setattr(osworld, "checkout_commit", lambda: "f" * 40)
+    monkeypatch.setattr(osworld, "load_subset", lambda *a: [task])
+    monkeypatch.setattr(osworld, "task_config", lambda repo, t: {})
+    monkeypatch.setattr(osworld, "wait_for_desktop", lambda url: True)
+    monkeypatch.setattr(osworld.time, "sleep", lambda s: None)
+    monkeypatch.setattr(osworld, "save_recordings", lambda *a, **kw: calls.append(kw) or 0)
+    monkeypatch.setenv("OPERON_DESKTOP_MODEL", "runner-own-model")
+    code = osworld.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "out"), "--operon-python", "operon-py", *extra],
+                        env_factory=lambda repo: _FakeEnv(), run=lambda cmd, env=None, **kw: _Done(stdout="m\n"))
+    assert code == 0 and bool(calls) is saved

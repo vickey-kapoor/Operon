@@ -18,7 +18,7 @@ a running total, spend per run, spend by model per day, cache hit rate, the most
 expensive tasks, wasted spend, spend by suite, and each run's spend by model and by
 task. Spend is the agent's model calls, the judge and a self-hosted model's GPU
 time; months are calendar months in UTC. The Evals tab and the
-Leaderboard show Gemini runs and runs of Claude Sonnet 5.5 and GPT (KAN-168), each as its own
+Leaderboard show Gemini runs, Gemini 3.8 Flash and Gemini 4 Carbon runs, and runs of every OSWorld model profile (Claude Sonnet 5.5, Opus 5.5 and Fable 5.2; GPT, GPT-6.2 Sol and GPT-6.3 Astra; KAN-168, KAN-361), each as its own
 configuration, side by side; earlier runs of any other model still in the
 database count only toward spend on the Cost tab. The Leaderboard's thin-against-full grid shows each cell's score with a 95% range and an Improved /
 Regressed / No clear change badge against the previous run of that cell; clicking a cell

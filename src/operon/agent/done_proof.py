@@ -1385,9 +1385,9 @@ def _collect_stopped_level(
 def _failure_of(detail: object, action_type: str) -> str | None:
     """The failing child's own detail inside ``Batch failed on {type}: ...``.
 
-    ``Batch stopped before`` has no such clause: that child never started. (A nested batch's
-    ``; inner batch failed at N`` suffix is read from the typed field; this is only called for
-    a child that is not a batch.)
+    ``Batch stopped before`` has no such clause: that child never started. (For a nested batch
+    leaf the body still ends with ``; inner batch failed at N``; that is harmless because the
+    readers of this text use ``startswith`` and ``in``.)
     """
     if not isinstance(detail, str):
         return None

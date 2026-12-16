@@ -148,7 +148,7 @@ class RemoteDesktopExecutor:
                 blocked = await check(child)
                 if blocked is not None:
                     return _batch_failed(
-                        action, index,
+                        action,
                         batch_blocked_fields(child, blocked, index),
                         outputs, artifact_path,
                     )
@@ -158,7 +158,7 @@ class RemoteDesktopExecutor:
             done.append(f"{child.action_type.value}:{'ok' if result.success else 'failed'}")
             if not result.success:
                 return _batch_failed(
-                    action, index, batch_failure_fields(child, result, index), outputs,
+                    action, batch_failure_fields(child, result, index), outputs,
                     artifact_path, result,
                 )
         return ExecutedAction(
@@ -282,7 +282,6 @@ class RemoteDesktopExecutor:
 
 def _batch_failed(
     action: AgentAction,
-    index: int,
     fields: dict[str, Any],
     outputs: list[ToolOutput],
     artifact_path: str | None,

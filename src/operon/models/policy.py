@@ -385,10 +385,10 @@ class PolicyDecision(StrictModel):
     """The next action decision chosen from current perception plus agent state."""
 
     action: AgentAction
-    # Empty when the model gave no reason (KAN-346). The model-adapter backend leaves it empty, but these
-    # still fill it with a stand-in text until KAN-359: the Gemini client ("Computer Use step evaluated."),
-    # OpenAI native ("The model asked for confirmation.", "No action proposed.") and the Claude browser
-    # backend ("No action proposed.").
+    # Empty when the model gave no reason (KAN-346). The model-adapter backends, OpenAI native and the Claude
+    # browser backend leave it empty; only the Gemini client still fills it with a stand-in text
+    # ("Computer Use step evaluated.") until KAN-359. Older runs saved the other stand-ins, which
+    # `LEGACY_RATIONALES` hides.
     rationale: str = ""
     confidence: float = Field(ge=0.0, le=1.0)
     active_subgoal: str = Field(min_length=1)

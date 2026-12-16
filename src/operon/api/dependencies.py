@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING
 
 from fastapi import HTTPException, status
 from pydantic import ValidationError
 
-from operon.agent.loop import AgentLoop
 from operon.api.runtime.cdp import ensure_cdp_ready
 from operon.api.runtime.common import (
     require_checkpoints,
@@ -29,6 +29,9 @@ from operon.api.runtime.tasks import (
     schedule_auto_run,
 )
 from operon.models.common import RunResponse
+
+if TYPE_CHECKING:
+    from operon.agent.loop import AgentLoop
 
 logger = logging.getLogger(__name__)
 

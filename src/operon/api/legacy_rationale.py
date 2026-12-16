@@ -9,12 +9,17 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-LEGACY_RATIONALES = frozenset({"computer_use", "Task complete."})
+LEGACY_RATIONALES = frozenset({
+    "computer_use",
+    "Task complete.",
+    "No action proposed.",
+    "The model asked for confirmation.",
+})
 
 
 def legacy_rationales() -> frozenset[str]:
     """Rationales that older runs saved when the model gave no reason: a model profile name
-    (what the adapters stored before KAN-346) and two stand-in texts. Not the model's words."""
+    (what the adapters stored before KAN-346) and the stand-in texts. Not the model's words."""
     try:
         from operon.agent.backends.model_adapter.registry import (
             ModelRegistryError,
@@ -22,7 +27,7 @@ def legacy_rationales() -> frozenset[str]:
         )
 
         return LEGACY_RATIONALES | frozenset(load_registry())
-    except (ModelRegistryError, OSError, ImportError):
+    except (ModelRegistryError, OSError, ImportError, TypeError, ValueError):
         logger.debug("model registry unreadable for old rationales", exc_info=True)
         return LEGACY_RATIONALES
 

@@ -488,4 +488,25 @@ def test_an_unreadable_model_registry_still_gives_a_report(monkeypatch) -> None:
         raise registry.ModelRegistryError("cannot read model registry")
 
     monkeypatch.setattr(registry, "load_registry", broken)
-    assert frontdoor._legacy_rationales() == frozenset({"computer_use", "Task complete."})
+    from operon.api.legacy_rationale import LEGACY_RATIONALES
+
+    assert frontdoor._legacy_rationales() == LEGACY_RATIONALES
+
+
+def test_a_malformed_model_registry_still_gives_a_report(monkeypatch) -> None:
+    from operon.agent.backends.model_adapter import registry
+    from operon.api.legacy_rationale import LEGACY_RATIONALES
+
+    def broken(*args, **kwargs):
+        raise TypeError("got multiple values for keyword argument 'name'")
+
+    monkeypatch.setattr(registry, "load_registry", broken)
+    assert frontdoor._legacy_rationales() == LEGACY_RATIONALES
+
+
+def test_the_stand_in_rationales_older_runs_saved_are_hidden() -> None:
+    from operon.api.legacy_rationale import shown_rationale
+
+    for text in ("No action proposed.", "The model asked for confirmation.", "Task complete."):
+        assert shown_rationale(text, frozenset()) == text  # only the stand-in set hides them
+        assert shown_rationale(text) == ""

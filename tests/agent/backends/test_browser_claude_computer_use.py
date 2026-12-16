@@ -1138,3 +1138,12 @@ async def test_a_silent_finish_has_an_empty_rationale_never_task_complete(tmp_pa
     decision = await backend.choose_action(state, await backend.perceive(_frame(tmp_path), state))
     assert decision.action.action_type is ActionType.STOP
     assert decision.rationale == ""
+
+
+async def test_no_action_before_acting_has_an_empty_rationale_never_a_stand_in(tmp_path: Path) -> None:
+    client = ScriptedClient([_reply(stop_reason="end_turn")])
+    backend = _backend(client)
+    state = _state()
+    decision = await backend.choose_action(state, await backend.perceive(_frame(tmp_path), state))
+    assert decision.action.action_type is ActionType.WAIT
+    assert decision.rationale == ""

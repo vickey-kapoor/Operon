@@ -282,7 +282,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         else:
             decision_payload = {
                 "action": {"action_type": "wait", "wait_ms": 1000},
-                "rationale": text or "No action proposed.",
+                "rationale": text or "",
                 "confidence": 0.4,
                 "active_subgoal": f"gather more {self.screen_name.lower()} context",
             }

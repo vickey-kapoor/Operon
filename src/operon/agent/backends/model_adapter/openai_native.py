@@ -336,7 +336,7 @@ class OpenAIComputerUseBackend(AgentBackend):
                         reason = "; ".join(str(c.get("message") or c.get("code") or "safety check") for c in checks)
                         decision = build_policy_decision({
                             "action": {"action_type": "wait_for_user", "text": f"OpenAI safety check: {reason}"[:500]},
-                            "rationale": text or "The model asked for confirmation.",
+                            "rationale": text or "",
                             "confidence": 0.5,
                             "active_subgoal": "confirm a sensitive action",
                         })
@@ -367,7 +367,7 @@ class OpenAIComputerUseBackend(AgentBackend):
             else:
                 payload: dict[str, Any] = {
                     "action": {"action_type": "wait", "wait_ms": 1000},
-                    "rationale": text or "No action proposed.",
+                    "rationale": text or "",
                     "confidence": 0.4,
                     "active_subgoal": "start the task",
                 }

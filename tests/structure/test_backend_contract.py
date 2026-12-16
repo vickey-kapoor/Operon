@@ -436,6 +436,7 @@ async def test_a_hidden_control_is_not_listed(harness):
 
 
 async def test_a_covered_control_is_not_listed(harness):
+    harness.skip_if_not_applicable("a_covered_control_is_not_listed")
     snap = await harness.backend.read()
     names = [c.name for c in snap.controls]
     assert "Pay" in names

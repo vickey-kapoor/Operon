@@ -18,11 +18,22 @@ from operon.core.settings import SECRET_VARIABLES, get_settings
 
 # Shapes of secrets that are not stored anywhere Operon can look them up. A backslash may come before a quote, for a
 # header written inside escaped JSON (`{\"Authorization\": \"Basic ...\"}`).
-_AUTH_HEADER = re.compile(
-    r"""(?i)(authorization\\?["']?\s*[:=]\s*\\?["']?)(?:(?:bearer|basic|token)\s+)?[^\s"',;\\]+"""
+# Header names whose whole value is a credential. One set feeds both the text rules and the JSON walk, so they cannot
+# drift apart (a parsed JSON file splits a name from its value, so only the walk can catch it there).
+SENSITIVE_HEADERS = frozenset(
+    {"authorization", "proxy-authorization", "x-api-key", "api-key", "x-auth-token", "cookie", "set-cookie"}
 )
-_API_KEY_HEADER = re.compile(r"""(?i)(?<![A-Za-z0-9])(x-api-key\\?["']?\s*[:=]\s*\\?["']?)[^\s"',;\\]+""")
-_COOKIE_HEADER = re.compile(r"""(?i)(?<![A-Za-z0-9])(cookie\\?["']?\s*[:=]\s*\\?["']?)[^\r\n"'\\]+""")
+_COOKIE_NAMES = frozenset({"cookie", "set-cookie"})
+
+
+def _header_rule(names: Iterable[str], value: str) -> re.Pattern[str]:
+    alternation = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+    return re.compile(r"""(?i)(?<![A-Za-z0-9])((?:""" + alternation + r""")\\?["']?\s*[:=]\s*\\?["']?)""" + value)
+
+
+# An Authorization-style value may start with a scheme word; a cookie runs to the end of its line.
+_AUTH_HEADER = _header_rule(SENSITIVE_HEADERS - _COOKIE_NAMES, r"""(?:(?:bearer|basic|token)\s+)?[^\s"',;\\]+""")
+_COOKIE_HEADER = _header_rule(_COOKIE_NAMES, r"""[^\r\n"'\\]+""")
 _QUERY_SECRET = re.compile(
     r"""(?i)([?&;](?:key|api_key|apikey|token|access_token|password|pwd)=)[^&\s"'#\\]+"""
 )
@@ -111,7 +122,6 @@ def clean_text(text: str, needles: Iterable[str]) -> str:
     for pattern in getattr(needles, "patterns", ()):
         text = pattern.sub(vault.REDACTED, text)
     text = _AUTH_HEADER.sub(lambda m: m.group(1) + vault.REDACTED, text)
-    text = _API_KEY_HEADER.sub(lambda m: m.group(1) + vault.REDACTED, text)
     text = _COOKIE_HEADER.sub(lambda m: m.group(1) + vault.REDACTED, text)
     text = _QUERY_SECRET.sub(lambda m: m.group(1) + vault.REDACTED, text)
     text = _BEARER.sub(lambda m: m.group(1) + vault.REDACTED, text)
@@ -119,7 +129,6 @@ def clean_text(text: str, needles: Iterable[str]) -> str:
     return _KEY_SHAPES.sub(vault.REDACTED, text)
 
 
-_AUTH_KEY = re.compile(r"(?i)^authorization$")
 
 
 def _numeric_needles(wanted: set[str]) -> set[float]:
@@ -138,7 +147,7 @@ def _clean_json_value(value: object, needles: list[str], wanted: set[str], numbe
     """Walk parsed JSON and mask text inside string values and keys only.
 
     A number that equals a secret becomes the string ``[secret]`` (the type changes, the JSON
-    stays valid and the value is hidden). The value of an ``authorization`` key is masked whole.
+    stays valid and the value is hidden). The whole value of a key named in ``SENSITIVE_HEADERS`` (any letter case) is masked.
     """
     if isinstance(value, str):
         return clean_text(value, needles)
@@ -156,7 +165,7 @@ def _clean_json_value(value: object, needles: list[str], wanted: set[str], numbe
         out: dict[str, object] = {}
         for key, item in value.items():
             clean_key = clean_text(key, needles)
-            if _AUTH_KEY.match(key) and isinstance(item, (str, int, float)) and not isinstance(item, bool):
+            if key.strip().lower() in SENSITIVE_HEADERS and item is not None and not isinstance(item, bool):
                 out[clean_key] = vault.REDACTED
             else:
                 out[clean_key] = _clean_json_value(item, needles, wanted, numbers)

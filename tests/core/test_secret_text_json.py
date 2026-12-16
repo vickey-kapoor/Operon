@@ -224,3 +224,27 @@ def test_base64_of_a_stored_value_is_masked(tmp_path, monkeypatch) -> None:
     needles = _vault_needles(tmp_path, monkeypatch, "hunter2-vault")
     encoded = base64.b64encode(b"hunter2-vault").decode()
     assert encoded not in clean_text(f"Authorization-ish {encoded}", needles)
+
+
+def test_sensitive_header_values_are_masked_inside_parsed_json() -> None:
+    from operon.core.secret_text import SENSITIVE_HEADERS
+
+    secret = "custom-key-" + "value-77"
+    for name in ("x-api-key", "X-Api-Key", "Cookie", "Set-Cookie", "api-key", "Proxy-Authorization", "x-auth-token", "Authorization"):
+        assert name.lower() in SENSITIVE_HEADERS
+        doc = {name: secret, "headers": {name: [secret], "other": "fine"}, "cookie_count": 3, "keyboard": "us"}
+        out = json.loads(clean_json_text(json.dumps(doc, indent=2), []))
+        assert secret not in json.dumps(out), name
+        assert out["cookie_count"] == 3 and out["keyboard"] == "us" and out["headers"]["other"] == "fine"
+        line_out = clean_jsonl_text(json.dumps(doc) + "\n" + json.dumps({"headers": {name: secret}}), [])
+        assert secret not in line_out
+        for line in line_out.splitlines():
+            json.loads(line)
+
+
+def test_the_text_rules_use_the_same_header_set() -> None:
+    from operon.core.secret_text import SENSITIVE_HEADERS, clean_text
+
+    for name in SENSITIVE_HEADERS:
+        assert "v4lue99" not in clean_text(f"{name.title()}: v4lue99", []), name
+    assert clean_text("cookie_count: 3 keyboard: us", []) == "cookie_count: 3 keyboard: us"

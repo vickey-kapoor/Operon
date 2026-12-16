@@ -42,10 +42,13 @@ def shown_rationale(rationale: str, placeholders: frozenset[str] | None = None) 
     return "" if rationale in stand_ins else rationale
 
 
-def said_summary(summary: str | None) -> str:
+def said_summary(summary: object) -> str:
     """A saved perception summary as the model's own words: an old run's leading stand-in
-    sentence ("Computer Use step evaluated. Tool call: x.") is dropped (KAN-359)."""
-    text = summary or ""
+    sentence ("Computer Use step evaluated. Tool call: x.") is dropped (KAN-359). Old run files hold raw JSON, so
+    anything that is not text (None, a number, a list, a dict) is not the model's words and gives ""."""
+    if not isinstance(summary, str):
+        return ""
+    text = summary
     stripped = text.strip()
     if stripped.startswith(STAND_IN_SENTENCE):
         return stripped[len(STAND_IN_SENTENCE):].strip()

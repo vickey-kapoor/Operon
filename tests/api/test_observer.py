@@ -898,6 +898,8 @@ def test_saved_stand_in_summary_loses_its_leading_sentence() -> None:
     assert said_summary("Computer Use step evaluated. Tool call: click_at.") == "Tool call: click_at."
     assert said_summary("Computer Use step evaluated.") == ""
     assert said_summary(None) == ""
+    for not_text in (7, 3.5, True, ["Tool call: x."], {"summary": "Tool call: x."}):
+        assert said_summary(not_text) == ""
     assert said_summary("Login page. Tool call: x.") == "Login page. Tool call: x."
 
 

@@ -233,9 +233,14 @@ RESOURCES_NEEDING_NO_API: dict[str, str] = {}
 
 def _tf_resource_blocks(raw: str) -> dict[str, str]:
     """{"type.name": body} for each top-level resource block, with comments removed."""
-    text = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
-    # A quoted string is kept whole (it may hold "#"); a comment runs from "#" or "//" to the end of the line.
-    text = re.sub(r'"(?:\\.|[^"\\\n])*"|(?:#|//).*$', lambda m: m.group(0) if m.group(0).startswith('"') else "", text, flags=re.M)
+    # One pass: a quoted string is kept whole (it may hold "#" or "/*"); a "#" or "//" line comment and a /* */ block
+    # comment are dropped.
+    text = re.sub(
+        r'"(?:\\.|[^"\\\n])*"|(?:#|//).*$|/\*[\s\S]*?\*/',
+        lambda m: m.group(0) if m.group(0).startswith('"') else "",
+        raw,
+        flags=re.M,
+    )
     pattern = r'^resource\s+"(\w+)"\s+"([\w-]+)"\s+\{\r?\n(.*?)^\}'
     return {f"{m.group(1)}.{m.group(2)}": m.group(3) for m in re.finditer(pattern, text, re.M | re.S)}
 
@@ -289,6 +294,26 @@ resource "google_compute_network" "bench" {
 """
     assert "google_project_service.apis" not in _tf_resource_blocks(raw)["google_compute_network.bench"]
     assert 'name = "a#b"' in _tf_resource_blocks(raw)["google_compute_network.bench"]
+    assert _resources_not_waiting_for_an_api([raw]) == ["google_compute_network.bench"]
+
+
+def test_a_quoted_slash_star_keeps_the_text_after_it_and_a_block_comment_is_not_a_wait() -> None:
+    raw = """
+resource "google_project_service" "apis" {
+  service = "compute.googleapis.com"
+}
+
+resource "google_compute_network" "bench" {
+  name = "a/*b"
+  /* depends_on = [google_project_service.apis]
+     still a comment */
+  note = "after"
+}
+"""
+    body = _tf_resource_blocks(raw)["google_compute_network.bench"]
+    assert 'name = "a/*b"' in body
+    assert 'note = "after"' in body
+    assert "google_project_service.apis" not in body
     assert _resources_not_waiting_for_an_api([raw]) == ["google_compute_network.bench"]
 
 

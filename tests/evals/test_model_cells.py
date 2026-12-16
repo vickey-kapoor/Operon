@@ -29,6 +29,8 @@ def test_model_flag_checks_the_profile_and_the_server_settings(monkeypatch) -> N
     assert live_bench.resolve_model_profile("claude-sonnet-5-5", "browser").name == "claude-sonnet-5-5"
     with pytest.raises(SystemExit, match="unknown model profile"):
         live_bench.resolve_model_profile("nope", "browser")
+    for name in ("claude-fable-5-2", "gpt-6.2-sol", "gpt-6.3-astra"):  # KAN-361
+        assert live_bench.resolve_model_profile(name, "browser").name == name
     monkeypatch.setenv("OPERON_BROWSER_BACKEND", "computer_use")
     with pytest.raises(SystemExit, match="backend=model"):
         live_bench.resolve_model_profile("claude-sonnet-5-5", "browser")

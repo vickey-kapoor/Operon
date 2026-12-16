@@ -188,3 +188,146 @@ async def test_a_paused_desktop_run_shows_its_saved_question_after_a_restart_wit
     assert status["waiting"] == before
     assert status["waiting"] is not None and status["waiting"]["reason"]
     assert provider.calls == []
+
+
+# ── a finished run never starts a billed machine (Codex round 3) ──
+
+
+TERMINAL_STATUSES = [RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED]
+
+
+@pytest.mark.parametrize("final", TERMINAL_STATUSES)
+async def test_stopping_a_finished_desktop_run_never_starts_the_provider(monkeypatch, saved_desktop_run, final):
+    from unittest.mock import AsyncMock
+
+    from operon.models.common import StopRunRequest
+
+    run_id, store = saved_desktop_run
+    await store.set_status(run_id, final)
+    provider = BilledProvider()
+    _use(monkeypatch, provider)
+    monkeypatch.setattr(frontdoor._tasks, "cancel_auto_run", AsyncMock())
+    monkeypatch.setattr(frontdoor._tasks, "cleanup_cancelled_run", AsyncMock())
+    assert (await routes.desktop_stop_run(StopRunRequest(run_id=run_id))).status is final
+    assert (await routes.desktop_stop_run_by_id(run_id))["status"] == final.value
+    assert (await frontdoor.stop(run_id))["status"] == final.value
+    assert provider.calls == [] and current_runtime().desktop_provider is None
+
+
+async def test_stopping_an_unknown_desktop_run_never_starts_the_provider(monkeypatch, saved_desktop_run):
+    from fastapi import HTTPException
+
+    from operon.models.common import StopRunRequest
+
+    provider = BilledProvider()
+    _use(monkeypatch, provider)
+    with pytest.raises(HTTPException):
+        await routes.desktop_stop_run(StopRunRequest(run_id="nope"))
+    with pytest.raises(FrontDoorError):
+        await frontdoor.stop("nope")
+    assert provider.calls == []
+
+
+async def test_stopping_a_running_desktop_run_still_starts_the_provider_and_cancels_it(monkeypatch, saved_desktop_run):
+    from unittest.mock import AsyncMock
+
+    from operon.models.common import StopRunRequest
+
+    run_id, store = saved_desktop_run
+    await store.set_status(run_id, RunStatus.RUNNING)
+    provider = BilledProvider()
+    _use(monkeypatch, provider)
+    cleaned = AsyncMock()
+    loop = SimpleNamespace(run_store=store, _cleanup_completed_run=cleaned, executor=None)
+    monkeypatch.setattr(routes, "get_desktop_agent_loop", lambda: loop)
+    assert (await routes.desktop_stop_run(StopRunRequest(run_id=run_id))).status is RunStatus.CANCELLED
+    assert provider.calls == ["check", "start"]
+    cleaned.assert_awaited_once_with(run_id)
+
+    # the front door does the same for a running run
+    await store.set_status(run_id, RunStatus.RUNNING)
+    monkeypatch.setattr(loops, "get_desktop_agent_loop", lambda: loop)
+    monkeypatch.setattr(frontdoor._tasks, "cancel_auto_run", AsyncMock())
+    monkeypatch.setattr(frontdoor._tasks, "cleanup_cancelled_run", AsyncMock())
+    assert (await frontdoor.stop(run_id))["status"] == "cancelled"
+    assert provider.calls == ["check", "start"]  # started once, already up
+
+
+@pytest.mark.parametrize("call", [
+    lambda run_id: frontdoor.approve(run_id),
+    lambda run_id: frontdoor.decline(run_id, "no"),
+    lambda run_id: frontdoor.pause(run_id),
+    lambda run_id: frontdoor.take_over(run_id),
+    lambda run_id: frontdoor.hand_back(run_id),
+    lambda run_id: frontdoor.user_input(run_id, {"input_type": "click"}),
+    lambda run_id: frontdoor.resume_interrupted(run_id),
+])
+async def test_front_door_controls_refuse_a_finished_run_without_starting_the_provider(
+    monkeypatch, saved_desktop_run, call
+):
+    run_id, store = saved_desktop_run
+    await store.set_status(run_id, RunStatus.FAILED)
+    record = await store.get_run(run_id)
+    record.in_takeover = True  # even a stale takeover flag on a finished run does not start a machine
+    record.stop_reason = None
+    await store.save_state(record)
+    monkeypatch.setattr(frontdoor, "get_settings", lambda: SimpleNamespace(checkpoints=True))
+    provider = BilledProvider()
+    _use(monkeypatch, provider)
+    with pytest.raises(FrontDoorError):
+        await call(run_id)
+    assert provider.calls == []
+
+
+async def test_resume_interrupted_of_an_interrupted_run_still_starts_the_provider(monkeypatch, saved_desktop_run):
+    from operon.models.common import StopReason
+
+    run_id, store = saved_desktop_run
+    await store.set_status(run_id, RunStatus.FAILED)
+    record = await store.get_run(run_id)
+    record.stop_reason = StopReason.INTERRUPTED
+    await store.save_state(record)
+    provider = BilledProvider()
+    _use(monkeypatch, provider)
+    monkeypatch.setattr(frontdoor, "get_settings", lambda: SimpleNamespace(checkpoints=True))
+    seen = []
+
+    async def resume(loop, rid):
+        seen.append(rid)
+
+    monkeypatch.setattr(frontdoor._tasks, "resume_interrupted_and_schedule", resume)
+    monkeypatch.setattr(loops, "get_desktop_agent_loop", lambda: SimpleNamespace(run_store=store, executor=None))
+    monkeypatch.setattr(frontdoor._ws_stream, "set_active_run", lambda *a, **k: None)
+    await frontdoor.resume_interrupted(run_id)
+    assert seen == [run_id] and provider.calls == ["check", "start"]
+
+
+async def test_desktop_routes_that_need_a_live_run_refuse_a_finished_one_without_starting(
+    monkeypatch, saved_desktop_run
+):
+    from fastapi import HTTPException
+
+    from operon.models.common import ResumeRequest, StepRequest
+
+    run_id, store = saved_desktop_run
+    await store.set_status(run_id, RunStatus.SUCCEEDED)
+    provider = BilledProvider()
+    _use(monkeypatch, provider)
+    monkeypatch.setattr(routes, "require_checkpoints", lambda: None)
+    assert (await routes.desktop_step_run(StepRequest(run_id=run_id))).status is RunStatus.SUCCEEDED
+    with pytest.raises(HTTPException) as resume:
+        await routes.desktop_resume_run(ResumeRequest(run_id=run_id))
+    assert resume.value.status_code == 404
+    with pytest.raises(HTTPException) as again:
+        await routes.desktop_resume_interrupted(run_id)
+    assert again.value.status_code == 404
+    assert provider.calls == []
+
+
+async def test_desktop_cleanup_with_nothing_started_never_starts_the_provider(monkeypatch):
+    from operon.models.common import CleanupRequest
+
+    provider = BilledProvider()
+    _use(monkeypatch, provider)
+    result = await routes.desktop_cleanup(CleanupRequest(run_id="run-1"))
+    assert result.closed_count == 0 and provider.calls == []

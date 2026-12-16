@@ -195,11 +195,20 @@ def test_desktop_get_run_not_found(client: TestClient) -> None:
     assert resp.status_code == 404
 
 
+def _saved_waiting():
+    """A desktop run saved as waiting for the person: the route reads it before it starts the machine."""
+    from operon.models.state import AgentState
+
+    waiting = AgentState(run_id="run-1", intent="x", status=RunStatus.WAITING_FOR_USER)
+    view = SimpleNamespace(run_store=SimpleNamespace(get_run=AsyncMock(return_value=waiting)))
+    return patch("operon.api.runtime.loops.desktop_read_view", return_value=view)
+
+
 def test_desktop_resume(client: TestClient) -> None:
     """POST /desktop/resume should resume a paused desktop run."""
     mock_response = _mock_run_response(RunStatus.RUNNING)
 
-    with patch("operon.api.routes.desktop.get_desktop_agent_loop") as mock_loop:
+    with _saved_waiting(), patch("operon.api.routes.desktop.get_desktop_agent_loop") as mock_loop:
         mock_loop.return_value.resume_run = AsyncMock(return_value=mock_response)
         resp = client.post(
             "/desktop/resume",
@@ -242,7 +251,10 @@ def test_desktop_stop_cancels_desktop_store_run(client: TestClient) -> None:
         _cleanup_completed_run=AsyncMock(),
     )
 
-    with patch("operon.api.routes.desktop.get_desktop_agent_loop", return_value=mock_loop):
+    with (
+        patch("operon.api.routes.desktop.get_desktop_agent_loop", return_value=mock_loop),
+        patch("operon.api.runtime.loops.desktop_read_view", return_value=mock_loop),
+    ):
         resp = client.post(
             "/desktop/stop",
             json={"run_id": "test-run-1"},
@@ -270,7 +282,10 @@ def test_desktop_stop_by_id(client: TestClient) -> None:
         _cleanup_completed_run=AsyncMock(),
     )
 
-    with patch("operon.api.routes.desktop.get_desktop_agent_loop", return_value=mock_loop):
+    with (
+        patch("operon.api.routes.desktop.get_desktop_agent_loop", return_value=mock_loop),
+        patch("operon.api.runtime.loops.desktop_read_view", return_value=mock_loop),
+    ):
         resp = client.post("/desktop/run/test-run-1/stop")
 
     assert resp.status_code == 200
@@ -627,7 +642,10 @@ def test_desktop_run_task_refuses_a_blocked_start_url(client: TestClient) -> Non
 def test_desktop_stop_unknown_run_is_404(client: TestClient) -> None:
     mock_loop = SimpleNamespace(run_store=SimpleNamespace(get_run=AsyncMock(return_value=None)))
 
-    with patch("operon.api.routes.desktop.get_desktop_agent_loop", return_value=mock_loop):
+    with (
+        patch("operon.api.routes.desktop.get_desktop_agent_loop", return_value=mock_loop),
+        patch("operon.api.runtime.loops.desktop_read_view", return_value=mock_loop),
+    ):
         resp = client.post("/desktop/stop", json={"run_id": "nope"})
 
     assert resp.status_code == 404
@@ -645,7 +663,10 @@ def test_desktop_stop_still_cancels_when_cleanup_fails(client: TestClient) -> No
         _cleanup_completed_run=AsyncMock(side_effect=RuntimeError("app would not close")),
     )
 
-    with patch("operon.api.routes.desktop.get_desktop_agent_loop", return_value=mock_loop):
+    with (
+        patch("operon.api.routes.desktop.get_desktop_agent_loop", return_value=mock_loop),
+        patch("operon.api.runtime.loops.desktop_read_view", return_value=mock_loop),
+    ):
         resp = client.post("/desktop/stop", json={"run_id": "test-run-1"})
 
     assert resp.status_code == 200
@@ -661,7 +682,10 @@ def test_desktop_stop_leaves_a_finished_run_alone(client: TestClient) -> None:
         _cleanup_completed_run=AsyncMock(),
     )
 
-    with patch("operon.api.routes.desktop.get_desktop_agent_loop", return_value=mock_loop):
+    with (
+        patch("operon.api.routes.desktop.get_desktop_agent_loop", return_value=mock_loop),
+        patch("operon.api.runtime.loops.desktop_read_view", return_value=mock_loop),
+    ):
         resp = client.post("/desktop/stop", json={"run_id": "test-run-1"})
 
     assert resp.json()["status"] == "succeeded"
@@ -672,7 +696,7 @@ def test_desktop_stop_leaves_a_finished_run_alone(client: TestClient) -> None:
 def test_desktop_resume_of_a_run_under_takeover_is_a_409(client: TestClient) -> None:
     from operon.agent.loop import TakeoverActiveError
 
-    with patch("operon.api.routes.desktop.get_desktop_agent_loop") as mock_loop:
+    with _saved_waiting(), patch("operon.api.routes.desktop.get_desktop_agent_loop") as mock_loop:
         mock_loop.return_value.resume_run = AsyncMock(side_effect=TakeoverActiveError("hand it back"))
         resp = client.post("/desktop/resume", json={"run_id": "run-1"})
 

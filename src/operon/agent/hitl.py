@@ -214,7 +214,7 @@ async def post_hitl_webhook(
         else:
             logger.warning(
                 "HITL webhook returned %s from %s: %s",
-                resp.status_code, target, clean_text(resp.text[:200], needles),
+                resp.status_code, target, clean_text(resp.text, needles)[:200],  # clean first, then cut
             )
     except Exception as exc:
         logger.warning("HITL webhook POST failed: %s", clean_text(str(exc), needles))

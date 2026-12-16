@@ -54,6 +54,20 @@ def secret_step_indexes(run_dir: Path) -> set[int]:
     return found
 
 
+def effective_secret_steps(run_dir: Path, folders: set[int] | None = None) -> set[int]:
+    """The steps whose images must not leave the machine: the logged secret steps, plus, when the run holds any
+    secret (a secret step or a stored vault value), every step folder with no ``run.jsonl`` row (a crash mid-step,
+    a live run), which cannot be shown to be secret-free. ``folders`` defaults to the ``step_N`` folders on disk.
+    Every export path (zip, GIF, video, dashboard) uses this one rule."""
+    secret = secret_step_indexes(run_dir)
+    if not (secret or vault.stored_secret_values()):
+        return secret
+    if folders is None:
+        folders = {int(m.group(1)) for p in run_dir.iterdir() if p.is_dir() and (m := _STEP_DIR.fullmatch(p.name))}
+    logged = {row["step_index"] for row in _log_rows(run_dir)}
+    return secret | (folders - logged)
+
+
 def screenshot_is_secret(step_index: int, is_before: bool, secret_steps: set[int]) -> bool:
     """True when an image of ``step_index`` may show a typed secret: any image of a secret step,
     and, in the step right after it, any image not proven to be an after-screen (the screen the
@@ -81,13 +95,8 @@ def clean_entries(run_dir: Path, entries: list[tuple[str, Path, Path | None]]) -
     Returns the files to write and the dropped files with the reason for each.
     """
     needles = secret_needles()
-    secret_steps = secret_step_indexes(run_dir)
-    if secret_steps or vault.stored_secret_values():
-        # Fail closed: a step folder with no run.jsonl row (a crash mid-step, a live run) cannot be shown to be
-        # secret-free, so it counts as a secret step. Only when the run could hold a secret at all.
-        logged = {row["step_index"] for row in _log_rows(run_dir)}
-        folders = {step[0] for _arc, _src, rel in entries if rel is not None and (step := _step_of(rel)) is not None}
-        secret_steps = secret_steps | (folders - logged)
+    folders = {step[0] for _arc, _src, rel in entries if rel is not None and (step := _step_of(rel)) is not None}
+    secret_steps = effective_secret_steps(run_dir, folders)
     kept: list[tuple[str, bytes]] = []
     dropped: list[dict[str, str]] = []
     for arcname, source, relative in entries:

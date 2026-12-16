@@ -130,3 +130,47 @@ def test_graded_final_screen_is_left_out_when_the_last_step_typed_a_secret(tmp_p
     rows[3]["executed_action"]["action"] = SECRET_ACTION
     (run / "run.jsonl").write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
     assert trace_files(screens, "task_a")[0] is None
+
+
+def _add_unlogged_step(run):
+    step = run / "step_5"  # a crash after typing, before the log row was written
+    step.mkdir()
+    Image.new("RGB", (64, 48), (9, 9, 9)).save(step / "before.png")
+    Image.new("RGB", (64, 48), (8, 8, 8)).save(step / "after.png")
+
+
+def test_gif_and_video_frames_leave_out_an_unlogged_step_in_a_run_with_a_secret(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    run = _fake_run(tmp_path)
+    _add_unlogged_step(run)
+    shots = [(p.parent.name, p.name) for p in demo_gif.frames_of(run)]
+    assert not any(name == "step_5" for name, _ in shots)
+    assert demo_gif.make_gif(run, tmp_path / "d.gif", width=64) == 2
+    assert run_video.make_video(run, tmp_path / "v.mp4", width=64, seconds_per_step=1, last_seconds=1) == 2 * 2
+
+
+def test_unlogged_step_is_kept_in_media_and_traces_when_the_run_holds_no_secret(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "empty-config"))
+    run = _fake_run(tmp_path)
+    rows = [json.loads(x) for x in (run / "run.jsonl").read_text().splitlines()]
+    rows[1]["executed_action"]["action"] = {"action_type": "wait"}
+    (run / "run.jsonl").write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+    _add_unlogged_step(run)
+    assert ("step_5", "after.png") in [(p.parent.name, p.name) for p in demo_gif.frames_of(run)]
+    screens = tmp_path / "screens"
+    run2 = _fake_run(screens, "task_a")
+    (run2 / "run.jsonl").write_text("\n".join(json.dumps({"step_index": i, "executed_action": {"action": {"action_type": "wait"}}}) for i in range(1, 5)), encoding="utf-8")
+    _add_unlogged_step(run2)
+    (screens / "task_a.png").write_bytes(b"final")
+    final, steps, _ = trace_files(screens, "task_a")
+    assert final is not None and [n for n, _ in steps] == [1, 2, 3, 4, 5]
+
+
+def test_trace_files_leave_out_an_unlogged_step_and_the_final_screen_after_a_secret(tmp_path) -> None:
+    screens = tmp_path / "screens"
+    run = _fake_run(screens, "task_a")
+    _add_unlogged_step(run)
+    (screens / "task_a.png").write_bytes(b"final")
+    final, steps, _ = trace_files(screens, "task_a")
+    assert [n for n, _ in steps] == [1, 4]
+    assert final is None  # the last step has no row, so it may hold the typed secret

@@ -498,7 +498,7 @@ def trace_files(screens: Path, task: str) -> tuple[Path | None, list[tuple[int, 
         run_dir_ok = False
     else:
         # KAN-103: these shots go to a public store, so leave out what a cleaned run export drops.
-        secret = export.secret_step_indexes(run_dir)
+        secret = export.effective_secret_steps(run_dir)
         steps = sorted(
             (
                 (_step_number(p), p)

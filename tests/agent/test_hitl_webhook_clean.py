@@ -76,3 +76,18 @@ async def test_failed_post_does_not_log_the_url(secrets, caplog) -> None:
     with patch("operon.agent.hitl.httpx.AsyncClient", return_value=client):
         await post_hitl_webhook(run_id="r", intent="i", page_hint="p", message="m", url=None)
     assert "webhooktokenvalue" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_secret_across_the_log_cut_off_leaves_no_fragment(secrets, caplog) -> None:
+    received: dict = {}
+    client = _client(received, ok=False)
+    response = MagicMock(is_success=False, status_code=500, text="x" * 190 + VAULT_VALUE + " tail")
+
+    async def post(url, *, content, headers):
+        return response
+
+    client.post = post
+    with patch("operon.agent.hitl.httpx.AsyncClient", return_value=client), caplog.at_level(logging.WARNING):
+        await post_hitl_webhook(run_id="r", intent="i", page_hint="p", message="m", url=None)
+    assert "hunter2" not in caplog.text and VAULT_VALUE[:12] not in caplog.text

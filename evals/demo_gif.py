@@ -22,7 +22,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from operon.api.run_export import screenshot_is_secret, secret_step_indexes
+from operon.api.run_export import effective_secret_steps, screenshot_is_secret
 from operon.core.secret_text import clean_text, secret_needles
 
 _STEP = re.compile(r"^step_(\d+)$")
@@ -36,7 +36,7 @@ def frames_of(run_dir: Path) -> list[Path]:
     )
     # KAN-103: a GIF or video is public, so leave out what a cleaned run export drops: the shots of a
     # step that typed a secret and the screen right after it.
-    secret = secret_step_indexes(run_dir)
+    secret = effective_secret_steps(run_dir)
     shots = [
         p / "before.png"
         for n, p in steps

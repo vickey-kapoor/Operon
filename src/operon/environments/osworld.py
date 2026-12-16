@@ -77,8 +77,10 @@ _LAUNCH_POLL_S = 0.5
 _LAUNCH_BEFORE_S = 5.0  # the grab before a launch gets at most this long; none means no wait
 # KAN-370: one 500 from the VM's screenshot server ended a whole task (Dec 15 run, vs_code 9439a27b). A step's
 # screenshot has no side effects, so a 5xx or a dropped connection is tried again: at most this many tries, these
-# pauses between them, and every retry (pause and request) inside this budget. A timeout is not retried: it already
-# waited the client's full limit.
+# pauses between them, and every retry (pause and request) inside this budget. The budget clock starts before the
+# first try, so it covers that try too: a 5xx that arrives after most of it gets no retry (the client's 120 s limit
+# stays the outer bound). A read timeout is not retried: it already waited the client's full read limit. A connect
+# timeout waited only 10 s, but it is not retried either (it is a timeout).
 _CAPTURE_ATTEMPTS = 3
 _CAPTURE_BACKOFF_S = (1.0, 2.0)
 _CAPTURE_RETRY_BUDGET_S = 30.0
@@ -465,7 +467,8 @@ class OSWorldExecutor:
     async def _grab_with_retry(self) -> tuple[CaptureFrame, bytes]:
         """The step's screenshot, tried again on a 5xx or a dropped connection (KAN-370). Only GET /screenshot
         is retried: it changes nothing on the VM, while a retried click or type could run twice. The first try
-        keeps the client's limit, as before; each retry and its pause fit in the time left of the budget."""
+        keeps the client's limit, as before; each retry and its pause fit in the time left of the budget. That
+        budget starts before the first try, so a 5xx that arrives late (after about 28 s) gets no retry."""
         deadline = time.monotonic() + _CAPTURE_RETRY_BUDGET_S
         for attempt in range(_CAPTURE_ATTEMPTS):
             try:
@@ -783,7 +786,8 @@ class OSWorldExecutor:
 
 def _retryable_grab_error(exc: Exception) -> bool:
     """A screenshot error worth one more try (KAN-370): a 5xx from the VM's server, or a connection that failed
-    or dropped. A 4xx is a real refusal, and a timeout already waited the full limit, so neither is retried."""
+    or dropped. A 4xx is a real refusal, and a timeout is not retried (a read timeout already waited the client's
+    read limit, a connect timeout 10 s), so neither is retried."""
     if isinstance(exc, httpx.HTTPStatusError):
         return exc.response.status_code >= 500
     return isinstance(exc, httpx.TransportError) and not isinstance(exc, httpx.TimeoutException)

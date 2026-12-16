@@ -2246,7 +2246,10 @@ def test_a_retry_that_trickles_is_cut_at_the_budget_not_per_read(tmp_path, monke
 
     import operon.environments.osworld as osworld_module
 
-    monkeypatch.setattr(osworld_module, "_CAPTURE_RETRY_BUDGET_S", 2.5)  # a short budget, so the test is quick
+    # A retry is made only if budget - elapsed - 1 s pause >= 1 s, so 5 s leaves 3 s of slack before the first
+    # request for a slow runner (KAN-211: margin several times the worst sample; 2.5 s left only 0.5 s). The
+    # hung retry then waits the ~4 s left, so the test takes about 4 s.
+    monkeypatch.setattr(osworld_module, "_CAPTURE_RETRY_BUDGET_S", 5.0)
     executor, calls, pauses = _flaky_screenshot(tmp_path, [500], monkeypatch)
     real_grab = executor._grab
     hung = []
@@ -2262,7 +2265,7 @@ def test_a_retry_that_trickles_is_cut_at_the_budget_not_per_read(tmp_path, monke
     with pytest.raises(httpx.TimeoutException):
         asyncio.run(executor.capture())
     assert len(calls) == 1 and len(hung) == 1 and pauses == [1.0]
-    # Cut at the ~2.5 s left (the pause is not slept here); without the bound it would wait forever, so the
+    # Cut at the ~4 s left (the pause is not slept here); without the bound it would wait forever, so the
     # limit has a wide margin for a slow CI machine.
     assert real_time.monotonic() - started < 10.0
 

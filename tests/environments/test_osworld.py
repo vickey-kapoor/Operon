@@ -191,6 +191,49 @@ def _executor(handler, tmp_path):
                            post_action_wait_s=0)
 
 
+def _tiny_png() -> bytes:
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), (1, 2, 3)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_a_500_from_the_vm_screenshot_is_an_environment_error(tmp_path):
+    """KAN-369: the VM's own server failing is EnvironmentUnavailableError, labelled environment_error."""
+    from operon.agent.failure_cause import cause_of_error
+    from operon.environments.base import EnvironmentUnavailableError
+    from operon.models.common import RunFailureCause
+
+    def handler(request):
+        return httpx.Response(500, text="boom")
+
+    executor = _executor(handler, tmp_path)
+    for call in (executor.capture, executor.peek_frame):
+        with pytest.raises(EnvironmentUnavailableError, match="OSWorld VM screenshot failed: HTTP 500") as info:
+            asyncio.run(call())
+        assert isinstance(info.value.__cause__, httpx.HTTPStatusError)
+        assert cause_of_error(info.value) is RunFailureCause.ENVIRONMENT_ERROR
+
+
+def test_a_connect_error_on_the_vm_screenshot_is_an_environment_error(tmp_path):
+    from operon.environments.base import EnvironmentUnavailableError
+
+    def handler(request):
+        raise httpx.ConnectError("refused", request=request)
+
+    with pytest.raises(EnvironmentUnavailableError, match="ConnectError"):
+        asyncio.run(_executor(handler, tmp_path).capture())
+
+
+def test_a_good_vm_screenshot_still_captures(tmp_path):
+    png = _tiny_png()
+    frame = asyncio.run(_executor(lambda request: httpx.Response(200, content=png), tmp_path).capture())
+    assert (frame.width, frame.height) == (8, 8)
+
+
 def test_execute_posts_python_to_vm(tmp_path):
     seen = {}
 

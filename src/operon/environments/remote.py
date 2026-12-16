@@ -21,6 +21,7 @@ import httpx
 from operon.agent.perception.fresh_look import PEEK_REQUEST_TIMEOUT_S
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.vault import SecretError, redact, resolve_text, secret_endpoint_ok
+from operon.environments.base import EnvironmentUnavailableError
 from operon.environments.guest import FILE_FIELDS
 from operon.executor.batch_detail import batch_blocked_fields, batch_failure_fields
 from operon.models.capture import CaptureFrame
@@ -34,7 +35,7 @@ logger = logging.getLogger(__name__)
 _TIMEOUT = httpx.Timeout(120.0, connect=10.0)
 
 
-class GuestUnavailableError(RuntimeError):
+class GuestUnavailableError(EnvironmentUnavailableError):
     """The guest agent did not answer."""
 
 

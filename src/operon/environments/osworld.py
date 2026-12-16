@@ -59,7 +59,11 @@ from operon.core.vault import (
     resolve_text_spans,
     secret_endpoint_ok,
 )
-from operon.environments.base import EnvironmentProvider, ProviderCheck
+from operon.environments.base import (
+    EnvironmentProvider,
+    EnvironmentUnavailableError,
+    ProviderCheck,
+)
 from operon.executor.batch_detail import batch_blocked_fields, batch_failure_fields
 from operon.executor.scroll_units import wheel_clicks
 from operon.models.capture import CaptureFrame
@@ -451,15 +455,26 @@ class OSWorldExecutor:
         return reply
 
     async def capture(self) -> CaptureFrame:
-        frame, png = await self._grab()
+        frame, png = await self._grab_or_unavailable()
         self._seen_png = png  # the step's screenshot, the one the model decides on
         return frame
 
     async def peek_frame(self) -> CaptureFrame | None:
         """The fresh look's extra screenshot (KAN-267): one GET /screenshot, which OSWorld
         answers with no side effects. It is not what the model saw, so the servo keeps the step's."""
-        frame, _ = await self._grab(timeout=PEEK_REQUEST_TIMEOUT_S)
+        frame, _ = await self._grab_or_unavailable(timeout=PEEK_REQUEST_TIMEOUT_S)
         return frame
+
+    async def _grab_or_unavailable(self, timeout: Any = httpx.USE_CLIENT_DEFAULT) -> tuple[CaptureFrame, bytes]:
+        """``_grab``, with the VM server's own failure raised as EnvironmentUnavailableError (KAN-369)."""
+        try:
+            return await self._grab(timeout=timeout)
+        except httpx.HTTPError as exc:
+            if isinstance(exc, httpx.HTTPStatusError):
+                why = f"HTTP {exc.response.status_code}"
+            else:
+                why = f"{type(exc).__name__}: {exc}".rstrip(": ")
+            raise EnvironmentUnavailableError(f"OSWorld VM screenshot failed: {why}") from exc
 
     async def _grab(self, timeout: Any = httpx.USE_CLIENT_DEFAULT) -> tuple[CaptureFrame, bytes]:
         response = await self._http().get("/screenshot", timeout=timeout)

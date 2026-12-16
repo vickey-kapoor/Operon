@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from types import SimpleNamespace
+from unittest import mock
 
 from evals.__main__ import exit_code
 
@@ -44,12 +45,14 @@ def test_scorecard_flag_writes_the_free_scorecard_and_keeps_the_exit_code(tmp_pa
     from evals.__main__ import main
 
     monkeypatch.setenv("GITHUB_RUN_ID", "42")
-    # main() sets these process-wide for a command-line run; keep them out of later tests.
-    for name in ("GEMINI_API_KEY", "OPERON_STRICT_ERRORS"):
-        monkeypatch.setenv(name, os.environ.get(name, "")) if name in os.environ else monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(logging.root.manager, "disable", logging.root.manager.disable)
     path = tmp_path / "free-scorecard.json"
-    assert main(["--scorecard", str(path)]) == 0
+    before = {name: os.environ.get(name) for name in ("GEMINI_API_KEY", "OPERON_STRICT_ERRORS")}
+    # main() sets these process-wide for a command-line run: patch.dict puts the whole environment back
+    # (monkeypatch.delenv on an unset name registers no undo, so a value main() set would leak).
+    with mock.patch.dict(os.environ):
+        assert main(["--scorecard", str(path)]) == 0
+    assert {name: os.environ.get(name) for name in before} == before
     card = scorecard.load(path)
     assert card["scenarios"]["total"] >= 1 and card["replays"]["total"] >= 1 and card["run_id"] == 42
     # The scripted client now sends the real screenshot, so the image size is measured.

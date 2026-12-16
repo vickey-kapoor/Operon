@@ -56,7 +56,7 @@ def test_boot_times_are_recorded_and_the_container_is_left_for_the_workflow(tmp_
     assert result["kvm"]["read_write"] is True and result["loadavg"].startswith("1.00")
     assert not any(c[1] in ("logs", "rm") for c in docker.calls)
     run_call = next(c for c in docker.calls if c[1] == "run")
-    assert run_call[-1] == "happysixd/osworld-docker" and "osworld-free-probe" in run_call
+    assert run_call[-1] == "happysixd/osworld-docker@" + osworld_free.IMAGE_DIGEST and "osworld-free-probe" in run_call
     assert f"{os.path.abspath('/vm/Ubuntu.qcow2')}:/System.qcow2:ro" in run_call and "5000:5000" in run_call
     assert "DISK_SIZE=32G" in run_call and "RAM_SIZE=4G" in run_call and "CPU_CORES=4" in run_call
     assert "NET_ADMIN" in run_call

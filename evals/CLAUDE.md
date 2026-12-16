@@ -5,7 +5,7 @@ Benchmarks cost real credits: run only when asked. Paid runs are public benchmar
 both on Gemini (gemini-3.5-flash); OSWorld can also run Claude Sonnet 5.5 and GPT computer use (`--model`). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. The free
 checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are unchanged.
 
-```powershell
+```
 # Name runs by cell when asking Vickey: "Gemini · OSWorld · 25 tasks · once, about $X" or "Gemini · Grounding · zoom · about $X".
 # Stops once a run has spent its cost cap ($MAX_RUN_COST_USD / --max-cost-usd; 0 = no cap). The cap is checked between
 # tasks, so a run can overshoot it by one task's spend (Claude/GPT: about $0.12-0.24 a task; use cap=6 for 25 tasks).
@@ -103,10 +103,16 @@ With `ffmpeg` on PATH the file is H.264 (plays in browsers, Windows, Loom); with
 
 Every non-passing live-bench and OSWorld result carries `failure_cause` (one of `RunFailureCause`: the loop causes plus bench-only `timeout`, `bench_error`, `wrong_result`) and `error` (the text behind it); summaries add `by_cause`, and the live-bench report prints `failures by cause`. Old reports lack these keys: read with `.get`. The grader screenshot is the highest `step_N` `after.png` (else `before.png`), never picked by mtime (`evals/failure_cause.py`).
 
-# Free evaluation (KAN-245, $0): the nightly free scorecard and better/worse line, replays, and OSWorld replays on a free desktop.
-#   python -m evals --scorecard free-scorecard.json          # scripted scenarios + replays -> scorecard (ci.yml Scripted evals uploads it)
-#   python -m evals.scorecard compare --tonight A --last B --merges M --out free-score.json   # prints the 'Free score: ...' line
-#   python -m evals.dashboard import-scorecard <dir>         # dashboard-data.yml saves it to free_scores (grant is automatic)
-#   python -m evals.replay check | stamp | play REC --osworld-url URL --json   # 'matches up to step N of M', model-view notes
-#   python -m evals.osworld_free --probe | --operon-python PY  # osworld-free.yml; nightly only with repo variable OPERON_OSWORLD_FREE_REPLAY=on
-# See docs/osworld-free.md. Recordings of OSWorld tasks come from paid Gemini OSWorld runs (save_recordings in evals/osworld.py).
+## Free evaluation (KAN-245, $0)
+
+The nightly free scorecard and better/worse line, replays, and OSWorld replays on a free desktop.
+
+```
+python -m evals --scorecard free-scorecard.json          # scripted scenarios + replays -> scorecard (ci.yml Scripted evals uploads it)
+python -m evals.scorecard compare --tonight A --last B --merges M --out free-score.json   # prints the 'Free score: ...' line
+python -m evals.dashboard import-scorecard <dir>         # dashboard-data.yml saves it to free_scores (grant is automatic)
+python -m evals.replay check | stamp | play REC --osworld-url URL --json   # 'matches up to step N of M', model-view notes
+python -m evals.osworld_free --probe | --operon-python PY  # osworld-free.yml; nightly only with repo variable OPERON_OSWORLD_FREE_REPLAY=on
+```
+
+See docs/osworld-free.md. Recordings of OSWorld tasks come from paid Gemini OSWorld runs (`save_recordings` in `evals/osworld.py`).

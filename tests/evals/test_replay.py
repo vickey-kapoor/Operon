@@ -220,15 +220,38 @@ def test_a_model_run_with_an_unknown_profile_is_refused_at_record_time(tmp_path)
         rp.record_run(run_dir, task="t", mode="hybrid")
 
 
-def test_either_backend_key_set_to_model_picks_the_model_answer_format():
-    """A desktop Claude run recorded with --mode browser must not be read as Gemini answers."""
-    for key in ("OPERON_BROWSER_BACKEND", "OPERON_DESKTOP_BACKEND"):
-        assert rp.answer_format({key: "model", "OPERON_MODEL_PROFILE": "claude-sonnet-5-5"}) == "claude"
-    assert rp.answer_format({"OPERON_DESKTOP_BACKEND": "model", "OPERON_MODEL_PROFILE": "openai-computer-use"}) == "openai_responses"
-    assert rp.answer_format({"OPERON_DESKTOP_BACKEND": "model", "OPERON_MODEL_PROFILE": "qwen3-vl-32b"}) == "openai_chat"
-    assert rp.answer_format({"OPERON_DESKTOP_BACKEND": "computer_use"}) == "gemini"
+def test_the_backend_key_of_the_runs_own_loop_picks_the_answer_format():
+    claude = {"OPERON_MODEL_PROFILE": "claude-sonnet-5-5"}
+    for mode, key in (("browser", "OPERON_BROWSER_BACKEND"), ("desktop", "OPERON_DESKTOP_BACKEND"),
+                      ("hybrid", "OPERON_DESKTOP_BACKEND")):
+        assert rp.answer_format({key: "model", **claude}, mode) == "claude"
+    desktop = {"OPERON_DESKTOP_BACKEND": "model"}
+    assert rp.answer_format({**desktop, "OPERON_MODEL_PROFILE": "openai-computer-use"}, "desktop") == "openai_responses"
+    assert rp.answer_format({**desktop, "OPERON_MODEL_PROFILE": "qwen3-vl-32b"}, "desktop") == "openai_chat"
+    assert rp.answer_format({"OPERON_DESKTOP_BACKEND": "computer_use"}, "desktop") == "gemini"
     with pytest.raises(rp.RecordingError, match="OPERON_MODEL_PROFILE"):
-        rp.answer_format({"OPERON_BROWSER_BACKEND": "model"})
+        rp.answer_format({"OPERON_BROWSER_BACKEND": "model"}, "browser")
+
+
+MIXED = {"OPERON_BROWSER_BACKEND": "model", "OPERON_DESKTOP_BACKEND": "computer_use",
+         "OPERON_MODEL_PROFILE": "claude-sonnet-5-5"}
+
+
+def test_a_desktop_gemini_run_is_not_a_model_run_when_only_the_browser_backend_is_model(tmp_path):
+    """Codex round 3: the browser backend set to model with a Claude profile must not make a
+    desktop Gemini run read as Claude, at record time or at replay time."""
+    assert rp.answer_format(MIXED, "desktop") == "gemini"
+    assert rp.answer_format(MIXED, "hybrid") == "gemini"
+    assert rp.model_profile_name(MIXED, "desktop") is None
+    assert rp.answer_format(MIXED, "browser") == "claude"
+    real_run(tmp_path)
+    run_dir = _edit_settings(tmp_path, **MIXED)
+    recording = rp.record_run(run_dir, task="t", mode="desktop")
+    assert recording["answer_format"] == "gemini"
+    assert recording.get("model_profile") in (None, "")
+    assert asyncio.run(rp.replay(json.loads(json.dumps(recording)))).ok
+    old = {k: v for k, v in recording.items() if k not in ("answer_format", "model_profile")}
+    assert asyncio.run(rp.replay(old)).ok  # replay reads the same key when the recording lacks the format
 
 
 def test_a_model_recording_without_an_answer_format_replays_by_its_settings(tmp_path, monkeypatch):
@@ -828,3 +851,45 @@ def test_replay_refuses_a_recording_that_would_make_a_paid_call_before_any_clien
     with pytest.raises(rp.RecordingError, match=name):
         asyncio.run(rp.replay(recording))
     assert built == []
+
+
+def _gemini_view_and_recording(tmp_path):
+    recording = real_run(tmp_path)
+    return recording, recording["model_view"]
+
+
+def test_the_gemini_tool_fingerprint_is_the_list_the_backend_sends(tmp_path):
+    """Codex round 3: give_up is appended by the backend, so a change to it must show up."""
+    from operon.agent.backends.browser_computer_use import GIVE_UP_FUNCTION
+
+    _recording, view = _gemini_view_and_recording(tmp_path)
+    assert view["tools"]["names"][0] == "launch_app"
+    assert view["tools"]["names"][-1] == "give_up"
+    assert "extra_sha256" in view["prompt"]
+    assert GIVE_UP_FUNCTION["name"] == "give_up"
+
+
+def test_a_change_to_the_give_up_schema_shows_up(tmp_path, monkeypatch):
+    from operon.agent.backends import browser_computer_use as bcu
+
+    recording, _view = _gemini_view_and_recording(tmp_path)
+    assert asyncio.run(rp.replay(json.loads(json.dumps(recording)))).model_view_changes == []
+    monkeypatch.setattr(bcu, "GIVE_UP_FUNCTION", {**bcu.GIVE_UP_FUNCTION, "description": "changed"})
+    changes = asyncio.run(rp.replay(json.loads(json.dumps(recording)))).model_view_changes
+    assert changes and "different tools" in changes[0]
+
+
+def test_turning_structure_on_shows_up(tmp_path, monkeypatch):
+    recording, _view = _gemini_view_and_recording(tmp_path)
+    recording["settings"] = {**recording["settings"], "OPERON_STRUCTURE": "on"}
+    result = asyncio.run(rp.replay(json.loads(json.dumps(recording))))
+    texts = " | ".join(result.model_view_changes)
+    assert "different tools" in texts and "added" in texts
+    assert "different tool notes" in texts  # the structure note joins the prompt too
+
+
+def test_a_change_to_the_extra_prompt_text_shows_up(tmp_path, monkeypatch):
+    recording, _view = _gemini_view_and_recording(tmp_path)
+    monkeypatch.setattr(rp, "_gemini_skill_text", lambda: "a new note")
+    changes = asyncio.run(rp.replay(json.loads(json.dumps(recording)))).model_view_changes
+    assert any("different tool notes" in c for c in changes)

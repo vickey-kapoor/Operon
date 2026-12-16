@@ -14,11 +14,11 @@ import os
 import sys
 from dataclasses import asdict
 
-from evals.harness import RunResult, run_scenario
+from evals.harness import RunResult, Scenario, run_scenario
 from evals.scenarios import SCENARIOS
 
 
-def scenario_row(scenario: object, result: RunResult) -> dict:
+def scenario_row(scenario: Scenario, result: RunResult) -> dict:
     """One scenario's line of the free scorecard (KAN-246)."""
     from evals.scorecard import request_sizes
 
@@ -26,8 +26,8 @@ def scenario_row(scenario: object, result: RunResult) -> dict:
     return {
         "name": result.scenario,
         "outcome": result.outcome,
-        "ok": scenario.accepts(result.outcome),  # type: ignore[attr-defined]
-        "known_issue": bool(scenario.known_issue),  # type: ignore[attr-defined]
+        "ok": scenario.accepts(result.outcome),
+        "known_issue": bool(scenario.known_issue),
         "steps": result.steps,
         "wasted_steps": eff.get("wasted_steps") or 0,
         "model_calls": result.model_calls,
@@ -55,7 +55,7 @@ def replay_rows() -> list[dict]:
     return rows
 
 
-def write_scorecard(results: list[tuple[object, RunResult]], path: str) -> None:
+def write_scorecard(results: list[tuple[Scenario, RunResult]], path: str) -> None:
     """Write ``free-scorecard.json`` (KAN-246): the scenarios above plus the replays, with the run's CI facts."""
     from evals import scorecard
     from evals.harness import SCREEN_SIZE
@@ -72,7 +72,7 @@ def write_scorecard(results: list[tuple[object, RunResult]], path: str) -> None:
         out.write("\n")
 
 
-async def _run_all() -> list[tuple[object, RunResult]]:
+async def _run_all() -> list[tuple[Scenario, RunResult]]:
     results = []
     for factory in SCENARIOS:
         scenario = factory()
@@ -87,12 +87,12 @@ def waste_cell(efficiency: dict | None) -> str:
     return f"{efficiency['wasted_steps']}/{efficiency['total_steps']}"
 
 
-def exit_code(results: list[tuple[object, RunResult]]) -> int:
+def exit_code(results: list[tuple[Scenario, RunResult]]) -> int:
     """1 on a false success, a crash, or a miss that is not a labelled known issue; else 0."""
     for scenario, result in results:
         if result.outcome in ("false_success", "crash"):
             return 1
-        if not scenario.accepts(result.outcome) and not scenario.known_issue:  # type: ignore[attr-defined]
+        if not scenario.accepts(result.outcome) and not scenario.known_issue:
             return 1
     return 0
 

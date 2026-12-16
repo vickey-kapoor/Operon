@@ -307,11 +307,6 @@ def _by_name(rows: list[dict], key: str) -> dict[str, dict]:
     return {str(r[key]): r for r in rows}
 
 
-def _mean(rows: list[dict], field: str) -> float | None:
-    values = [r[field] for r in rows if isinstance(r.get(field), (int, float)) and not isinstance(r.get(field), bool)]
-    return sum(values) / len(values) if values else None
-
-
 def prs_phrase(merges: list[int]) -> str:
     """``PR 380`` or ``PRs 380, 381`` (the first few, then how many more)."""
     shown = merges[:MAX_PRS_IN_LINE]

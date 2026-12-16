@@ -521,7 +521,8 @@
     ],
     "prompt": {
       "file": "desktop_computer_use_prompt.txt",
-      "sha256": "c66412e47aba3a8be3f856dd1f1e8ae79a0c977ac1fbcbd09d8e1998b7f174f3"
+      "sha256": "c66412e47aba3a8be3f856dd1f1e8ae79a0c977ac1fbcbd09d8e1998b7f174f3",
+      "extra_sha256": "750dd89d02c28027f9998d18b366668a24128427e1ec2a95986ce41b8271e641"
     },
     "tools": {
       "names": [
@@ -529,11 +530,12 @@
         "read_file",
         "list_dir",
         "write_file",
-        "http_get"
+        "http_get",
+        "give_up"
       ],
-      "sha256": "794fa6ab03750dc0c0eba6b3802f7d250140c84352faefa1a925dfbab4833ef8"
+      "sha256": "fa8572b7e24261d70c04e1f24dced808a8d8a5b6c1d8f0f398fdd7cb1d18c42d"
     },
-    "computed_at": null
+    "computed_at": "b036856821b71a1cffa7782d764ebb513f75f63b"
   },
   "source": "scripted"
 }

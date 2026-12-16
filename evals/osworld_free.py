@@ -33,7 +33,12 @@ from evals.osworld import EVALUATE_SETTLE_S, make_env, task_config, wait_for_des
 PROBE_FILE = "osworld-free-probe.json"
 MIN_SCREENSHOT_BYTES = 200_000
 CONTAINER = "osworld-free-probe"
-IMAGE = "happysixd/osworld-docker"
+IMAGE_NAME = "happysixd/osworld-docker"
+# The manifest digest of the image the probe booted (Docker Hub's `latest`, last pushed 2024-10-17), so a new push
+# to that tag cannot change what the nightly probe starts. OSWorld's own provider (the replay's make_env) still asks
+# for the unpinned name; see docs/osworld-free.md.
+IMAGE_DIGEST = "sha256:0e6497a9295647cf05bf2b2af522fdd79bdeba2737595259cab310a3bcf6baa9"
+IMAGE = f"{IMAGE_NAME}@{IMAGE_DIGEST}"
 SERVER_PORT = 5000
 STATS_EVERY_S = 60.0
 POLL_EVERY_S = 3.0

@@ -139,22 +139,29 @@ def _profile(name: str):
         raise RecordingError(f"model profile {name!r} cannot be used to replay: {exc}") from exc
 
 
-def model_profile_name(settings: dict) -> str | None:
-    """The model profile the run used, when either backend was ``model``; None for Gemini."""
-    for key in ("OPERON_BROWSER_BACKEND", "OPERON_DESKTOP_BACKEND"):
-        if str(settings.get(key) or "").strip().lower() == "model":
-            name = str(settings.get("OPERON_MODEL_PROFILE") or "").strip()
-            if not name:
-                raise RecordingError(f"{key}=model but the run has no OPERON_MODEL_PROFILE to replay with")
-            return name
+def backend_key_for(mode: str) -> str:
+    """The setting that picks the backend of the loop a ``mode`` run goes through."""
+    return "OPERON_BROWSER_BACKEND" if loop_mode(mode) == "browser" else "OPERON_DESKTOP_BACKEND"
+
+
+def model_profile_name(settings: dict, mode: str) -> str | None:
+    """The model profile the run used, when the backend of its own loop was ``model``; None for
+    Gemini. Only that loop's key counts: a browser backend set to ``model`` does not make a desktop
+    run a model run."""
+    key = backend_key_for(mode)
+    if str(settings.get(key) or "").strip().lower() == "model":
+        name = str(settings.get("OPERON_MODEL_PROFILE") or "").strip()
+        if not name:
+            raise RecordingError(f"{key}=model but the run has no OPERON_MODEL_PROFILE to replay with")
+        return name
     return None
 
 
-def answer_format(settings: dict) -> str:
+def answer_format(settings: dict, mode: str) -> str:
     """The shape of the model's saved answers: ``gemini`` (the default), ``claude``,
-    ``openai_responses`` or ``openai_chat``. Either backend key being ``model`` counts, so a run
-    recorded under the other mode is never read as Gemini."""
-    name = model_profile_name(settings)
+    ``openai_responses`` or ``openai_chat``, read from the backend key of the loop ``mode`` runs
+    through (a hybrid run uses the desktop loop)."""
+    name = model_profile_name(settings, mode)
     if name is None:
         return "gemini"
     adapter = _profile(name).adapter
@@ -300,12 +307,12 @@ def record_run(run_dir: Path, *, task: str, mode: str, intent: str | None = None
     run_mode = loop_mode(mode)
     settings = _read_json(run_dir / "settings.json") if (run_dir / "settings.json").is_file() else {}
     require_no_unrecorded_model_calls(recordable_settings(settings))
-    fmt = answer_format(settings)
-    profile_name = model_profile_name(settings)
+    fmt = answer_format(settings, run_mode)
+    profile_name = model_profile_name(settings, run_mode)
     # New runs record the profile they resolved to; older ones only the raw env, where an
     # unset value meant the full harness for Gemini computer use (the json backend and any
     # other value never replay either).
-    backend_key = "OPERON_BROWSER_BACKEND" if run_mode == "browser" else "OPERON_DESKTOP_BACKEND"
+    backend_key = backend_key_for(run_mode)
     backend = (settings.get(backend_key) or "computer_use").lower()
     resolved = (settings.get("harness_profile_resolved") or "").lower()
     requested = (settings.get("OPERON_HARNESS_PROFILE") or "").lower()
@@ -413,6 +420,31 @@ def _sent_size(fmt: str, profile_name: str | None, width: int, height: int) -> l
     return [width, height]
 
 
+def _gemini_declarations(environment: str) -> list[dict]:
+    """The function declarations the Gemini backend really sends, built with no client and no key:
+    the services' own list (the desktop launcher, the enabled tools, the structure tools when
+    ``OPERON_STRUCTURE`` is on) plus the ``give_up`` function the backend appends."""
+    from operon.agent import structure
+    from operon.agent.backends.browser_computer_use import GIVE_UP_FUNCTION
+    from operon.agent.backends.desktop_computer_use import launch_app_function
+    from operon.agent.tools import enabled_tools, function_declarations
+
+    out: list[dict] = [launch_app_function()] if environment == "desktop" else []
+    out += function_declarations(enabled_tools())
+    if structure.structure_enabled():
+        out += structure.function_declarations()
+    return [*out, GIVE_UP_FUNCTION]
+
+
+def _gemini_skill_text() -> str:
+    """The extra prompt text the Gemini backend adds: the enabled tools' notes and, with
+    ``OPERON_STRUCTURE`` on, the structure tools' note."""
+    from operon.agent import structure
+    from operon.agent.tools import enabled_tools, skill_text
+
+    return skill_text(enabled_tools()) + (structure.structure_skill_text() if structure.structure_enabled() else "")
+
+
 def _backend_tools(fmt: str, profile_name: str | None, environment: str) -> list[dict] | None:
     """The tool list the backend for ``fmt`` really sends, built with no model call and no key
     (KAN-245): Gemini's function declarations are not what a Claude or GPT run was offered.
@@ -434,12 +466,15 @@ def _backend_tools(fmt: str, profile_name: str | None, environment: str) -> list
 
             return [{"type": "computer"}, *_custom_tools(environment)]
         if fmt == "openai_chat" and profile_name:
-            from types import SimpleNamespace
-
+            from operon.agent.backends.model_adapter.actions import CoordinateMapper
             from operon.agent.backends.model_adapter.formats import get_format
+            from operon.agent.backends.model_adapter.formats.base import PromptContext
 
-            ctx = SimpleNamespace(environment=environment)  # a format's tools() reads only the environment
-            tools = get_format(_profile(profile_name).parser).tools(ctx)  # type: ignore[arg-type]
+            # A format's tools() reads only the environment; the rest is a blank stand-in.
+            ctx = PromptContext(
+                intent="", environment="desktop" if environment == "desktop" else "browser",
+                mapper=CoordinateMapper("pixels", 1, 1, 1, 1), task_prompt="")
+            tools = get_format(_profile(profile_name).parser).tools(ctx)
             return list(tools or [])
     except Exception:  # noqa: BLE001 - a list that cannot be built offline is "not recorded"
         return None
@@ -454,29 +489,28 @@ def model_view(mode: str, settings: dict, screen: Any) -> dict:
     """What the model is given, in a form that is cheap to compare (KAN-250): the screen size and the
     size sent, the prompt template file (hashed as a file, not as the rendered text) and the tool
     list. Call it inside :func:`loop_environment` so the recorded settings (platform, tools) apply."""
-    from operon.agent.backends.desktop_computer_use import launch_app_function
-    from operon.agent.tools import enabled_tools, function_declarations
-
     environment = loop_mode(mode)
-    fmt = answer_format(settings)
+    fmt = answer_format(settings, environment)
+    profile_name = model_profile_name(settings, environment)
     width, height = (screen if isinstance(screen, (tuple, list)) else (screen["width"], screen["height"]))
     prompt = _prompt_file(fmt, environment)
     # Line endings are not content: a Windows checkout reads the same prompt.
     prompt_bytes = prompt.read_bytes().replace(b"\r\n", b"\n")
     if fmt == "gemini":
-        declarations: list[dict] | None = function_declarations(enabled_tools())
-        if environment == "desktop":
-            declarations = [launch_app_function(), *(declarations or [])]
+        declarations: list[dict] | None = _gemini_declarations(environment)
     else:
-        declarations = _backend_tools(fmt, model_profile_name(settings), environment)
+        declarations = _backend_tools(fmt, profile_name, environment)
     tools = None if declarations is None else {
         "names": [_tool_name(d) for d in declarations],
         "sha256": _sha(json.dumps(declarations, sort_keys=True, default=str).encode("utf-8")),
     }
+    prompt_record = {"file": prompt.name, "sha256": _sha(prompt_bytes)}
+    if fmt == "gemini":
+        prompt_record["extra_sha256"] = _sha(_gemini_skill_text().replace("\r\n", "\n").encode("utf-8"))
     return {
         "screen": [int(width), int(height)],
-        "sent": _sent_size(fmt, model_profile_name(settings), int(width), int(height)),
-        "prompt": {"file": prompt.name, "sha256": _sha(prompt_bytes)},
+        "sent": _sent_size(fmt, profile_name, int(width), int(height)),
+        "prompt": prompt_record,
         "tools": tools,
         "computed_at": _git_sha(),
     }
@@ -498,6 +532,9 @@ def model_view_changes(old: dict | None, new: dict) -> list[str] | None:
                    f"{new['prompt']['file']}); {judge}")
     elif old_prompt.get("sha256") != new["prompt"]["sha256"]:
         out.append(f"the model would now see a different prompt ({new['prompt']['file']} changed); {judge}")
+    elif "extra_sha256" in old_prompt and "extra_sha256" in new["prompt"] \
+            and old_prompt["extra_sha256"] != new["prompt"]["extra_sha256"]:
+        out.append(f"the model would now see different tool notes added to the prompt; {judge}")
     old_tools, new_tools = old.get("tools") or {}, new.get("tools")
     # null means "not recorded" (the backend's list cannot be built offline), never "changed"
     if new_tools is not None and ("tools" not in old or old["tools"] is not None) and old_tools.get("sha256") != new_tools["sha256"]:
@@ -751,7 +788,9 @@ def compare(task: str, recorded: list[dict | None], replayed: list[dict | None],
                 + _ending(index - 1, total), index - 1)
         if recorded_ok is not None and replayed_ok is not None and index <= len(replayed_ok) \
                 and recorded_ok[index - 1] != replayed_ok[index - 1]:
-            did = lambda ok: "succeeded" if ok else "failed"  # noqa: E731
+            def did(ok: bool) -> str:
+                return "succeeded" if ok else "failed"
+
             return result(
                 False,
                 f"{task}: step {index}: {_describe(want)} {did(recorded_ok[index - 1])} in the real run but "
@@ -1012,10 +1051,10 @@ async def replay(recording: dict, *, executor: Any = None, compare_outcomes: boo
     loop_mode(recording["mode"])
     settings = recording.get("settings") or {}
     require_no_unrecorded_model_calls(settings)
-    fmt = recording.get("answer_format") or answer_format(settings)
+    fmt = recording.get("answer_format") or answer_format(settings, recording["mode"])
     if fmt not in ANSWER_FORMATS:
         raise RecordingError(f"unknown answer format {fmt!r}")
-    profile = recording.get("model_profile") or model_profile_name(settings)
+    profile = recording.get("model_profile") or model_profile_name(settings, recording["mode"])
     task = recording["task"]
     # Compacted again, so a hand-edited recording ("Shift" for "shift") compares like a recorded one.
     recorded = [compact_action(s["action"]) for s in recording["steps"]]

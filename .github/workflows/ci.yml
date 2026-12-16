@@ -513,7 +513,7 @@ jobs:
       !cancelled() && github.ref == 'refs/heads/main'
       && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push')
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20  # its own steps (5) plus the five free-score steps below (at most 13)
     concurrency:
       group: ci-nightly-report-${{ github.sha }}
       cancel-in-progress: false
@@ -570,6 +570,7 @@ jobs:
       - name: Free score, check out the comparison script
         if: github.event_name == 'schedule'
         continue-on-error: true
+        timeout-minutes: 2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -577,6 +578,7 @@ jobs:
       - name: Free score, get tonight's and the last scorecard and the merges between
         if: github.event_name == 'schedule'
         continue-on-error: true
+        timeout-minutes: 5
         env:
           RUN_ID: ${{ github.run_id }}
         run: |
@@ -600,6 +602,7 @@ jobs:
       - name: Free score, compare and write the run summary
         if: github.event_name == 'schedule'
         continue-on-error: true
+        timeout-minutes: 2
         env:
           EVALS_RESULT: ${{ needs.evals.result }}
         run: |
@@ -614,6 +617,7 @@ jobs:
       - name: Free score, keep the verdict
         if: github.event_name == 'schedule'
         continue-on-error: true
+        timeout-minutes: 2
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: free-score
@@ -624,6 +628,7 @@ jobs:
       - name: Free score, comment the line when it is not the same
         if: github.event_name == 'schedule'
         continue-on-error: true
+        timeout-minutes: 2
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/free"

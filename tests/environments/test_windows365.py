@@ -146,15 +146,23 @@ def test_stop_is_idempotent_and_safe_before_start(env):
     assert [r.url.path.rsplit("/", 1)[-1] for r in fake.requests].count("powerOff") == 1
 
 
-def test_a_failed_power_off_is_reported_loudly_once(env, capsys, caplog):
+def test_a_failed_power_off_is_reported_loudly_and_retried_by_the_next_stop(env, capsys, caplog):
     fake = FakeGraph(status=202, off_status=500)
     p = provider(env, fake, power=True)
     p.start()
     with caplog.at_level(logging.ERROR), pytest.raises(RuntimeError, match="could NOT power off"):
         p.stop()
     assert "may still be running" in capsys.readouterr().err
-    p.stop()  # already attempted: nothing more to do, no second error
     assert GRAPH_TOKEN not in caplog.text
+    assert p._started and p._powered_on  # still owed: the flags clear only once the power-off worked
+    with pytest.raises(RuntimeError, match="could NOT power off"):
+        p.stop()  # a real retry, not a silent no-op
+    fake.off_status = None
+    p.stop()
+    assert not p._started and not p._powered_on
+    assert [r.url.path.rsplit("/", 1)[-1] for r in fake.requests].count("powerOff") == 3
+    p.stop()  # now it is clean: nothing more is sent
+    assert [r.url.path.rsplit("/", 1)[-1] for r in fake.requests].count("powerOff") == 3
 
 
 def test_a_guest_that_never_answers_stops_the_machine_and_fails(env):
@@ -299,3 +307,43 @@ def test_a_later_stop_after_a_failed_start_tries_power_off(env):
     assert calls == ["in-start"] and not fake.requests[-1].url.path.endswith("powerOff")
     real_stop()
     assert fake.requests[-1].url.path.endswith("powerOff")
+
+
+def _failed_start_and_failed_power_off(env):
+    """Guest startup fails, then the cleanup power-off hits a transient Graph error."""
+    fake = FakeGraph(status=202, off_status=500)
+
+    def never(*args, **kwargs):
+        raise GuestUnavailableError("did not start")
+
+    configure(env, power=True)
+    graph = GraphCloudPc(GRAPH_TOKEN, transport=httpx.MockTransport(fake))
+    p = Windows365Provider(graph=graph, wait=never, start_timeout_s=1)
+    with pytest.raises(RuntimeError, match="did not start"):
+        p.start()
+    return p, fake
+
+
+def _power_offs(fake):
+    return [r.url.path.rsplit("/", 1)[-1] for r in fake.requests].count("powerOff")
+
+
+def test_a_failed_start_with_a_failed_power_off_keeps_the_machine_marked_powered(env):
+    p, fake = _failed_start_and_failed_power_off(env)
+    assert p._started and p._powered_on and _power_offs(fake) == 1
+    with pytest.raises(RuntimeError):
+        p.build_executor()  # a failed start never hands out an executor
+
+
+def test_a_later_stop_retries_the_power_off_and_clears_the_flags_once_it_works(env):
+    p, fake = _failed_start_and_failed_power_off(env)
+    fake.off_status = None
+    p.stop()
+    assert _power_offs(fake) == 2 and not p._started and not p._powered_on
+
+
+def test_a_start_after_a_failed_cleanup_retries_the_power_off_first(env):
+    p, fake = _failed_start_and_failed_power_off(env)
+    with pytest.raises(RuntimeError, match="could NOT power off"):
+        p.start()
+    assert _power_offs(fake) == 2

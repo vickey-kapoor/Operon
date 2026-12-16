@@ -478,3 +478,66 @@ async def test_a_failed_start_with_a_failed_cleanup_is_never_replaced_while_it_m
     await loops.ensure_desktop_provider()
     assert len(deallocs(first)) == 4 and len(built) == 2
     assert current_runtime().desktop_starting is not None  # the new provider is the one now tracked
+
+
+# ── a Cloud PC whose power-off failed stays owed (Codex round 6) ──
+
+
+def _w365_after_a_failed_start(monkeypatch):
+    import httpx
+
+    from operon.environments.windows365 import GraphCloudPc, Windows365Provider
+    from tests.environments.test_windows365 import (
+        GRAPH_TOKEN,
+        FakeGraph,
+        GuestUnavailableError,
+        configure,
+    )
+
+    fake = FakeGraph(status=202, off_status=500)
+
+    def never(*args, **kwargs):
+        raise GuestUnavailableError("did not start")
+
+    configure(monkeypatch, power=True)
+    graph = GraphCloudPc(GRAPH_TOKEN, transport=httpx.MockTransport(fake))
+    return Windows365Provider(graph=graph, wait=never, start_timeout_s=1), fake
+
+
+def _off_count(fake) -> int:
+    return [r.url.path.rsplit("/", 1)[-1] for r in fake.requests].count("powerOff")
+
+
+async def test_a_failed_power_off_keeps_the_provider_and_blocks_a_replacement(monkeypatch):
+    first, fake = _w365_after_a_failed_start(monkeypatch)
+    built = []
+
+    def get_provider():
+        built.append(1)
+        return first
+
+    monkeypatch.setattr(loops, "get_provider", get_provider)
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "windows365")
+    with pytest.raises(RuntimeError, match="did not start"):
+        await loops.ensure_desktop_provider()
+    assert _off_count(fake) == 1
+    with pytest.raises(RuntimeError, match="may still be billing"):
+        await loops.ensure_desktop_provider()
+    assert len(built) == 1 and _off_count(fake) == 2  # retried, kept, no replacement
+    assert current_runtime().desktop_starting is first
+
+    fake.off_status = None  # Graph recovers: the next request stops it for real, then builds a new one
+    with pytest.raises(RuntimeError, match="did not start"):
+        await loops.ensure_desktop_provider()
+    assert _off_count(fake) == 4 and len(built) == 2  # 3rd stopped the old one; 4th cleans the new failed start
+
+
+async def test_shutdown_retries_the_failed_power_off(monkeypatch):
+    first, fake = _w365_after_a_failed_start(monkeypatch)
+    monkeypatch.setattr(loops, "get_provider", lambda: first)
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "windows365")
+    with pytest.raises(RuntimeError):
+        await loops.ensure_desktop_provider()
+    fake.off_status = None
+    await loops.close_built_runtime()
+    assert _off_count(fake) == 2 and not first._started and not first._powered_on

@@ -135,6 +135,7 @@ class Windows365Provider(EnvironmentProvider):
         self._wait = wait
         self.start_timeout_s = float(settings.w365_start_timeout) if start_timeout_s is None else start_timeout_s
         self._started = False
+        self._ready = False  # start() finished: the guest answered
         self._powered_on = False
 
     def platform(self) -> str:
@@ -165,8 +166,10 @@ class Windows365Provider(EnvironmentProvider):
         return self._graph
 
     def start(self) -> None:
-        if self._started:
+        if self._ready:
             return
+        if self._started:
+            self.stop()  # an earlier start failed and its power-off did not go through: retry it first
         problems = self._problems()
         if problems:
             raise RuntimeError("windows365: " + " ".join(problems))
@@ -184,6 +187,7 @@ class Windows365Provider(EnvironmentProvider):
 
             wait = self._wait or wait_for_guest
             wait(s.w365_guest_url, s.w365_guest_token or "", timeout_s=self.start_timeout_s)
+            self._ready = True
         except BaseException as exc:  # includes cancel and Ctrl+C: never leave a powered-on Cloud PC
             try:
                 self.stop()
@@ -195,7 +199,7 @@ class Windows365Provider(EnvironmentProvider):
         logger.info("windows365: guest ready at %s", s.w365_guest_url)
 
     def build_executor(self):
-        if not self._started:
+        if not self._ready:
             raise RuntimeError("windows365: start() must finish before build_executor()")
         from operon.environments.remote import RemoteDesktopExecutor
 
@@ -205,15 +209,17 @@ class Windows365Provider(EnvironmentProvider):
     def stop(self) -> None:
         if not self._started:
             return
+        self._ready = False
+        if self._powered_on:
+            # The flags stay set until the power-off went through, so a failure here is retried by the
+            # next stop() (a later start, a shutdown) instead of looking like a clean stop.
+            try:
+                self._graph_client().power_off(self._settings.w365_cloud_pc_id)
+            except GraphError as exc:
+                message = (f"windows365: could NOT power off Cloud PC {self._settings.w365_cloud_pc_id}: {exc}. "
+                           "It may still be running and billing; power it off in the Windows 365 portal.")
+                logger.error(message)
+                print(message, file=sys.stderr, flush=True)
+                raise RuntimeError(message) from exc
+            self._powered_on = False
         self._started = False
-        if not self._powered_on:
-            return
-        self._powered_on = False
-        try:
-            self._graph_client().power_off(self._settings.w365_cloud_pc_id)
-        except GraphError as exc:
-            message = (f"windows365: could NOT power off Cloud PC {self._settings.w365_cloud_pc_id}: {exc}. "
-                       "It may still be running and billing; power it off in the Windows 365 portal.")
-            logger.error(message)
-            print(message, file=sys.stderr, flush=True)
-            raise RuntimeError(message) from exc

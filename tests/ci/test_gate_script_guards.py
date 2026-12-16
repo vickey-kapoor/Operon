@@ -2,6 +2,10 @@
 
 A static check over the source, so a copy-paste of the old gh wrapper or marker parser fails here with a message
 that names the one place to use instead.
+
+Drift check, not a security check: it catches an honest copy-paste, not a determined one. It reads a ``gh`` argv only
+when it is a literal (a list, a tuple or a string); a variable argv is not judged, because ``red_test_check.py``
+legitimately runs git and pytest that way.
 """
 
 from __future__ import annotations
@@ -33,15 +37,34 @@ def _starts_gh(node: ast.Call) -> bool:
     return False
 
 
+def _subprocess_names(tree: ast.AST) -> tuple[set[str], set[str]]:
+    """``(module aliases, call names)``: ``import subprocess as sp`` and ``from subprocess import run as r``."""
+    modules = {"subprocess"}
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules |= {a.asname or a.name for a in node.names if a.name == "subprocess"}
+        elif isinstance(node, ast.ImportFrom) and node.module == "subprocess":
+            names |= {a.asname or a.name for a in node.names if a.name in _SUBPROCESS_CALLS}
+    return modules, names
+
+
 def _gh_calls(tree: ast.AST) -> list[int]:
+    modules, names = _subprocess_names(tree)
     lines: list[int] = []
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+        if not isinstance(node, ast.Call):
             continue
-        owner = node.func.value
-        if isinstance(owner, ast.Name) and owner.id == "subprocess" and node.func.attr in _SUBPROCESS_CALLS:
-            if _starts_gh(node):
-                lines.append(node.lineno)
+        func = node.func
+        via_module = (
+            isinstance(func, ast.Attribute)
+            and isinstance(func.value, ast.Name)
+            and func.value.id in modules
+            and func.attr in _SUBPROCESS_CALLS
+        )
+        bare = isinstance(func, ast.Name) and func.id in names
+        if (via_module or bare) and _starts_gh(node):
+            lines.append(node.lineno)
     return lines
 
 
@@ -75,6 +98,19 @@ def test_the_guard_sees_a_copied_helper() -> None:
     )
     assert _gh_calls(bad) == [2]
     assert _raw_decode_calls(bad) == [3]
+
+
+def test_the_guard_sees_an_imported_or_aliased_subprocess_call() -> None:
+    bad = ast.parse(
+        "from subprocess import run, Popen as P\n"
+        "import subprocess as sp\n"
+        "run(['gh', 'api', 'x'])\n"
+        "P(('gh', 'pr'))\n"
+        "sp.check_output('gh api y')\n"
+        "run(['git', 'log'])\n"
+        "run(argv)\n"
+    )
+    assert _gh_calls(bad) == [3, 4, 5]
 
 
 # Scripts that are copied out of main and run alone, with no other file of scripts/ beside them: the verifier session

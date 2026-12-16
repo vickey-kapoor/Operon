@@ -1111,7 +1111,9 @@ def _judge_job(
     direct = linked.get(job_id) if isinstance(linked, dict) and isinstance(linked.get(job_id), dict) else None
     if direct is not None:
         got = _proof_id(direct.get("run_id"))
-        if got and got != run_id:
+        if not got:
+            return [f"real check job {job_id} has no readable run id"], False
+        if got != run_id:
             return [f"real check job {job_id} belongs to run {got}, not {run_id}"], False
         job: dict[str, Any] | None = direct
     elif isinstance(unread_jobs, dict) and job_id in unread_jobs:

@@ -3844,6 +3844,51 @@ def test_a_job_from_an_earlier_attempt_still_counts() -> None:
     assert not ok and any("belongs to run 2, not 1" in w for w in why), why
 
 
+@pytest.mark.parametrize("bad", [1, None, True, "", "0", "01", ["1"]])
+def test_a_linked_job_with_an_unreadable_run_id_does_not_count(bad: object) -> None:
+    """The run-id check fails closed: a stored run_id that is not a positive-int string is not proof (KAN-345)."""
+    proof = _proof_of({"1": _one_run(HEAD)})
+    proof["linked_jobs"] = {
+        "10": {"id": 10, "name": "Browser end to end (Chromium)", "conclusion": "success", "head_sha": HEAD, "status": "completed", "run_id": bad},
+    }
+    body = "Real check: https://github.com/o/r/actions/runs/1/job/10 passed"
+    ok, why = _ready(pr=_pr(body=body), proof=proof)
+    assert not ok and any("no readable run id" in w for w in why), why
+
+
+def _two_marker_comment(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
+    body = "".join(
+        "<!-- codex-review-state:v1 " + json.dumps({"code_review": {"commit_sha": HEAD, **state}}) + " -->\n"
+        for state in (first, second)
+    )
+    return {"user": {"login": gate.CODEX_BOT}, "author_association": "NONE", "body": body}
+
+
+_CLEAN = {"status": "completed", "has_unresolved_findings": False}
+_FINDINGS = {"status": "completed", "has_unresolved_findings": True}
+_RUNNING = {"status": "in_progress", "has_unresolved_findings": False}
+
+
+def test_two_codex_markers_in_one_comment_clean_then_findings_is_not_clean() -> None:
+    """Chosen: fail closed. Findings anywhere in one comment for the head hold the gate, whichever comes first."""
+    ok, why = _ready(comments=[_two_marker_comment(_CLEAN, _FINDINGS)])
+    assert not ok and any("unresolved" in w for w in why), why
+
+
+def test_two_codex_markers_in_one_comment_findings_then_clean_is_not_clean() -> None:
+    ok, why = _ready(comments=[_two_marker_comment(_FINDINGS, _CLEAN)])
+    assert not ok and any("unresolved" in w for w in why), why
+
+
+def test_two_codex_markers_in_one_comment_clean_then_in_progress_is_not_clean() -> None:
+    assert not _ready(comments=[_two_marker_comment(_CLEAN, _RUNNING)])[0]
+    assert not _ready(comments=[_two_marker_comment(_RUNNING, _CLEAN)])[0]
+
+
+def test_two_agreeing_codex_markers_in_one_comment_are_still_clean() -> None:
+    assert _ready(comments=[_two_marker_comment(_CLEAN, _CLEAN)]) == (True, ["all gates passed"])
+
+
 def test_fetch_proof_reads_the_linked_job_by_id() -> None:
     calls: list[str] = []
 

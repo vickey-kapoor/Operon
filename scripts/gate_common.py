@@ -102,13 +102,32 @@ def json_arrays(text: str) -> list[Any] | None:
     return items if found else None
 
 
+def _worst_review(group: list[dict[str, Any]]) -> dict[str, Any]:
+    """One review out of several markers of one commit in one comment, the one that stops a merge the most."""
+    for review in group:
+        if review.get("status") == "completed" and review.get("has_unresolved_findings") is not False:
+            return review
+    for review in group:
+        if review.get("status") != "completed":
+            return review
+    return group[0]
+
+
 def iter_codex_reviews(comments: Iterable[Any]) -> Iterator[dict[str, Any]]:
-    """Every ``code_review`` object in a Codex-bot comment, in comment order."""
+    """The ``code_review`` objects in Codex-bot comments, in comment order.
+
+    A comment that holds several markers for the same commit fails closed (KAN-345): a later clean marker must not
+    hide findings or an unfinished review before it, so only the worst of them is yielded for that commit.
+    """
     for comment in comments:
+        groups: dict[str, list[dict[str, Any]]] = {}
         for obj in comment_markers(comment, CODEX_MARKER, CODEX_BOT):
             review = obj.get("code_review")
             if isinstance(review, dict):
-                yield review
+                sha = review.get("commit_sha")
+                groups.setdefault(sha.lower() if isinstance(sha, str) else "", []).append(review)
+        for group in groups.values():
+            yield _worst_review(group)
 
 
 def sha_is(sha: object, head: str) -> bool:

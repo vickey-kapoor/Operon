@@ -82,6 +82,8 @@ $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m evals
 # Type check (KAN-159; CI "Type check" job). Baseline modules are listed in [tool.mypy] in
 # pyproject.toml: fix one, delete it from the list. Coverage: add --cov to the pytest command.
 .venv\Scripts\mypy
+# CI runs both platforms; bare mypy on Windows is win32, so also check Linux:
+.venv\Scripts\mypy --platform linux
 
 # Workflow lint (KAN-319; CI job "Workflow lint", a required check): actionlint over every workflow, then the
 # gate's workflow drift tests (the four non-paid workflows name no paid-run environment or model key; two kinds of known actionlint misreading, ignored per file in `.github/actionlint.yaml`)

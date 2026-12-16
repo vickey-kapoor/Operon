@@ -106,3 +106,27 @@ def test_without_operon_no_run_folder_is_uploaded(tmp_path, monkeypatch, capsys)
     _fake_run(screens, "task_a")
     final, steps, run_dir = trace_files(screens, "task_a")
     assert steps == [] and run_dir is None
+
+
+def test_captions_are_cleaned_like_the_export(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    vault.set_secret("bank", "hunter2-vault-value-XYZ")
+    run = _fake_run(tmp_path)
+    (run / "state.json").write_text(json.dumps({"intent": f"log in with hunter2-vault-value-XYZ and {KEY}"}), encoding="utf-8")
+    rows = [{"step_index": 1, "executed_action": {"action": {"action_type": "type", "text": f"hunter2-vault-value-XYZ {KEY}"}}}]
+    (run / "run.jsonl").write_text(json.dumps(rows[0]) + "\n", encoding="utf-8")
+    task = demo_gif.task_of(run)
+    action = run_video.actions_of(run)[1]
+    for text in (task, action):
+        assert "hunter2" not in text and KEY not in text and "[secret]" in text
+
+
+def test_graded_final_screen_is_left_out_when_the_last_step_typed_a_secret(tmp_path) -> None:
+    screens = tmp_path / "screens"
+    run = _fake_run(screens, "task_a")
+    (screens / "task_a.png").write_bytes(b"final")
+    assert trace_files(screens, "task_a")[0] is not None  # last step is not secret
+    rows = [json.loads(x) for x in (run / "run.jsonl").read_text().splitlines()]
+    rows[3]["executed_action"]["action"] = SECRET_ACTION
+    (run / "run.jsonl").write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+    assert trace_files(screens, "task_a")[0] is None

@@ -2402,14 +2402,11 @@ class AgentLoop:
         try:
             await bg_writer.flush()  # the run log and step timings are written in the background
             efficiency = await asyncio.to_thread(run_efficiency, Path(root) / state.run_id)
+            if getattr(state, "loop_flag", None):
+                efficiency["loop_flag"] = dict(state.loop_flag)
             (Path(root) / state.run_id / "efficiency.json").write_text(
                 json.dumps(efficiency, indent=2) + "\n", encoding="utf-8"
             )
-            if getattr(state, "loop_flag", None):
-                efficiency["loop_flag"] = dict(state.loop_flag)
-                (Path(root) / state.run_id / "efficiency.json").write_text(
-                    json.dumps(efficiency, indent=2) + "\n", encoding="utf-8"
-                )
             state.efficiency = efficiency
             await self.run_store.save_state(state)
         except Exception as exc:

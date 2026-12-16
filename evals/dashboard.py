@@ -507,6 +507,10 @@ def trace_files(screens: Path, task: str) -> tuple[Path | None, list[tuple[int, 
             ),
             key=lambda s: s[0],
         )
+        # The graded final screen is what the last step left: drop it when that step typed a secret.
+        numbers = [_step_number(p / "before.png") for p in run_dir.glob("step_*") if p.is_dir()]
+        if numbers and export.screenshot_is_secret(max(numbers), False, secret):
+            final_ok = False
     return (final if final_ok else None), steps[:MAX_STEP_SCREENS], (run_dir if run_dir_ok else None)
 
 

@@ -2,7 +2,7 @@
 
 ``mss`` is the default and the fallback. With ``OPERON_CAPTURE_BACKEND=dxgi`` on Windows and the optional
 ``fastcapture`` extra (``dxcam``, DXGI Desktop Duplication on the GPU) installed, the hot-path grabs go through
-DXGI instead. Any import error, non-Windows OS, unmatched monitor or runtime error falls back to mss: an
+DXGI instead. Any import error, non-Windows OS, a monitor no output matches exactly, or runtime error falls back to mss: an
 unusable backend is logged once at info and mss is used for the rest of the process.
 
 Both paths return an object with ``.rgb`` (RGB bytes, row-major, 3 bytes a pixel), ``.size`` (width, height),
@@ -96,10 +96,12 @@ def monitor_rect(monitor: dict) -> Rect:
 
 
 def find_output(outputs: list[tuple[Rect, Any]], rect: Rect) -> tuple[Rect, Any] | None:
-    """The DXGI output whose desktop rect contains ``rect`` (a monitor, or a region of one), else None."""
-    left, top, right, bottom = rect
+    """The DXGI output whose desktop rect equals ``rect`` exactly, else None.
+
+    Only an exact match is safe: a DPI-virtualized monitor has a smaller logical rect than its physical output, and
+    cropping the physical frame to it would return the wrong part of the screen. mss answers for those."""
     for out_rect, camera in outputs:
-        if out_rect[0] <= left and out_rect[1] <= top and right <= out_rect[2] and bottom <= out_rect[3]:
+        if out_rect == rect:
             return out_rect, camera
     return None
 
@@ -142,7 +144,7 @@ def _grab_dxgi(rect: Rect) -> RgbFrame:
             _outputs = outputs
     match = find_output(outputs, rect)
     if match is None:
-        raise _NoFrame("no DXGI output holds this monitor rect")
+        raise _NoFrame("no DXGI output has exactly this monitor rect")
     out_rect, camera = match
     frame = camera.grab(new_frame_only=False)  # an unchanged screen returns the last frame, not None
     if frame is None:
@@ -157,7 +159,8 @@ def grab_rgb(sct: Any, monitor: dict) -> Any:
             return _grab_dxgi(monitor_rect(monitor))
         except _NoFrame as exc:
             logger.debug("dxgi grab skipped for this frame: %s", exc)
-        except Exception as exc:  # noqa: BLE001 - any DXGI problem means mss for the rest of the process
+        except (ImportError, OSError, RuntimeError, ValueError, AttributeError) as exc:
+            # the errors dxcam raises (missing package, lost device, no outputs, bad shape, a missing private field): mss from now on
             _disable(f"{type(exc).__name__}: {exc}")
     return sct.grab(monitor)
 

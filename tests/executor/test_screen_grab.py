@@ -157,10 +157,28 @@ def test_region_crop_is_the_same_rect_and_pixel_order_as_mss() -> None:
     assert got.rgb == want.tobytes()
 
 
-def test_find_output_needs_the_whole_rect_inside() -> None:
+def test_find_output_needs_an_exact_rect() -> None:
     outs = [((0, 0, 10, 10), "a"), ((-10, 0, 0, 10), "b")]
     assert screen_grab.find_output(outs, (-10, 0, 0, 10))[1] == "b"
     assert screen_grab.find_output(outs, (-5, 0, 5, 10)) is None  # straddles two outputs
+    assert screen_grab.find_output(outs, (0, 0, 6, 6)) is None  # inside an output, not equal
+
+
+def test_dpi_virtualized_monitor_inside_a_bigger_output_goes_to_mss(monkeypatch: pytest.MonkeyPatch) -> None:
+    frame = np.full((6, 8, 3), 200, dtype=np.uint8)  # physical output 8 x 6, logical rect 4 x 3
+    _go_dxgi(monkeypatch, _fake_dxcam([_fake_camera((0, 0, 8, 6), frame)]))
+    sct = FakeSct()
+    shot = screen_grab.grab_rgb(sct, MON)
+    assert isinstance(shot, FakeShot) and sct.calls == [MON]
+    assert screen_grab.dxgi_active()  # a per-grab fallback, not a permanent one
+
+
+def test_exact_match_uses_dxgi(monkeypatch: pytest.MonkeyPatch) -> None:
+    frame = np.full((3, 4, 3), 9, dtype=np.uint8)
+    _go_dxgi(monkeypatch, _fake_dxcam([_fake_camera((0, 0, 4, 3), frame)]))
+    sct = FakeSct()
+    assert screen_grab.grab_rgb(sct, MON).rgb == frame.tobytes()
+    assert sct.calls == []
 
 
 def test_save_png_default_uses_the_mss_encoder(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:

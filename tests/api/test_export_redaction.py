@@ -146,3 +146,41 @@ def test_json_files_stay_valid_after_a_numeric_secret_is_masked(run: Path) -> No
     assert json.loads(archive.read(f"runs/{RUN_ID}/step_1/numbers.json")) == {"x": "[secret]", "t": "pin [secret]"}
     for line in archive.read(f"runs/{RUN_ID}/run.jsonl").decode().splitlines():
         json.loads(line)
+
+
+def test_a_step_folder_with_no_log_row_is_dropped_when_the_run_holds_a_secret(run: Path) -> None:
+    (run / "step_4").mkdir()  # a crash mid-step: files but no run.jsonl row
+    (run / "step_4" / "before.png").write_bytes(b"png-before")
+    (run / "step_4" / "after.png").write_bytes(b"png-after")
+    (run / "step_5").mkdir()
+    (run / "step_5" / "before.png").write_bytes(b"png-before")
+    (run / "step_5" / "after.png").write_bytes(b"png-after")
+    names = _zip(TestClient(app).get(f"/observer/api/export/{RUN_ID}").content).namelist()
+    assert f"runs/{RUN_ID}/step_4/after.png" not in names
+    assert f"runs/{RUN_ID}/step_4/before.png" not in names
+    assert f"runs/{RUN_ID}/step_5/before.png" not in names  # follows an unlogged step
+    assert f"runs/{RUN_ID}/step_5/after.png" not in names  # itself unlogged
+    assert f"runs/{RUN_ID}/step_3/after.png" in names
+
+
+def test_a_step_folder_with_no_log_row_is_kept_in_a_run_with_no_secret(run: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "empty-config"))  # no vault
+    rows = [r for r in (json.loads(x) for x in (run / "run.jsonl").read_text().splitlines()) if r["step_index"] != 2]
+    (run / "run.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")  # no secret step
+    (run / "step_4").mkdir()
+    (run / "step_4" / "after.png").write_bytes(b"png-after")
+    names = _zip(TestClient(app).get(f"/observer/api/export/{RUN_ID}").content).namelist()
+    assert f"runs/{RUN_ID}/step_4/after.png" in names
+    assert f"runs/{RUN_ID}/step_2/before.png" in names
+
+
+def test_the_bundle_does_not_follow_symlinks(run: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "outside.txt"
+    outside.write_text("private", encoding="utf-8")
+    try:
+        (run / "link.txt").symlink_to(outside)
+    except OSError:
+        pytest.skip("cannot create a symlink here")
+    for url in (f"/observer/api/export/{RUN_ID}", f"/observer/api/export/{RUN_ID}?raw=true"):
+        names = _zip(TestClient(app).get(url).content).namelist()
+        assert not any(n.endswith("link.txt") for n in names)

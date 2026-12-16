@@ -28,19 +28,25 @@ _MEDIA_SUFFIXES = frozenset({".webm", ".mp4", ".mkv", ".mov", ".avi", ".wav", ".
 _STEP_DIR = re.compile(r"step_(\d+)")
 
 
-def secret_step_indexes(run_dir: Path) -> set[int]:
-    """Indexes of steps whose action (or an earlier attempt of it) typed a secret placeholder."""
+def _log_rows(run_dir: Path) -> list[dict]:
     log = run_dir / "run.jsonl"
-    found: set[int] = set()
     if not log.is_file():
-        return found
+        return []
+    rows: list[dict] = []
     for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             row = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(row, dict) or not isinstance(row.get("step_index"), int):
-            continue
+        if isinstance(row, dict) and isinstance(row.get("step_index"), int):
+            rows.append(row)
+    return rows
+
+
+def secret_step_indexes(run_dir: Path) -> set[int]:
+    """Indexes of steps whose action (or an earlier attempt of it) typed a secret placeholder."""
+    found: set[int] = set()
+    for row in _log_rows(run_dir):
         actions = [(row.get("policy_decision") or {}).get("action"), (row.get("executed_action") or {}).get("action")]
         actions += [(attempt or {}).get("action") for attempt in row.get("earlier_attempts") or [] if isinstance(attempt, dict)]
         if any(vault.action_uses_secret(action) for action in actions):
@@ -76,6 +82,12 @@ def clean_entries(run_dir: Path, entries: list[tuple[str, Path, Path | None]]) -
     """
     needles = secret_needles()
     secret_steps = secret_step_indexes(run_dir)
+    if secret_steps or vault.stored_secret_values():
+        # Fail closed: a step folder with no run.jsonl row (a crash mid-step, a live run) cannot be shown to be
+        # secret-free, so it counts as a secret step. Only when the run could hold a secret at all.
+        logged = {row["step_index"] for row in _log_rows(run_dir)}
+        folders = {step[0] for _arc, _src, rel in entries if rel is not None and (step := _step_of(rel)) is not None}
+        secret_steps = secret_steps | (folders - logged)
     kept: list[tuple[str, bytes]] = []
     dropped: list[dict[str, str]] = []
     for arcname, source, relative in entries:

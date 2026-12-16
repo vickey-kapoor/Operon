@@ -161,7 +161,7 @@ def build_run_bundle(run_id: str, *, raw: bool = False) -> bytes:
     # OS, so the manifest lists the same names as the zip (KAN-103; Windows CI caught backslashes)
     entries: list[tuple[str, Path, Path | None]] = []
     for path in run_dir.rglob("*"):
-        if path.is_file():
+        if path.is_file() and not path.is_symlink():
             relative = path.relative_to(run_dir)
             entries.append(((Path("runs") / run_id / relative).as_posix(), path, relative))
 

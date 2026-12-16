@@ -23,6 +23,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 from operon.api.run_export import screenshot_is_secret, secret_step_indexes
+from operon.core.secret_text import clean_text, secret_needles
 
 _STEP = re.compile(r"^step_(\d+)$")
 _CAPTION_H = 44
@@ -50,10 +51,12 @@ def frames_of(run_dir: Path) -> list[Path]:
 
 
 def task_of(run_dir: Path) -> str:
+    """The run's task text with secret values and key shapes masked (KAN-103): a caption is public."""
     try:
-        return str(json.loads((run_dir / "state.json").read_text(encoding="utf-8")).get("intent") or "")
+        intent = str(json.loads((run_dir / "state.json").read_text(encoding="utf-8")).get("intent") or "")
     except (OSError, ValueError):
         return ""
+    return clean_text(intent, secret_needles())
 
 
 def latest_run(root: Path) -> Path:

@@ -64,3 +64,34 @@ def test_unparseable_json_is_still_masked() -> None:
 def test_an_authorization_value_is_masked_whatever_its_type() -> None:
     cleaned = clean_json_text(json.dumps({"headers": {"Authorization": "Bearer abcdefgh12345678", "n": 5}}), [])
     assert json.loads(cleaned) == {"headers": {"Authorization": "[secret]", "n": 5}}
+
+
+def test_needles_cover_url_and_html_forms(tmp_path, monkeypatch) -> None:
+    import urllib.parse
+
+    from operon.core import vault
+    from operon.core.secret_text import clean_text, secret_needles
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    value = 'p@ss w0rd!é"x'
+    vault.set_secret("odd", value)
+    needles = secret_needles()
+    assert len(needles) == len(set(needles)) and "" not in needles
+    for form in (value, json.dumps(value)[1:-1], urllib.parse.quote(value, safe=""), urllib.parse.quote_plus(value)):
+        assert form in needles
+    url = f"https://example.com/login?pw={urllib.parse.quote(value, safe='')}&alt={urllib.parse.quote_plus(value)}"
+    assert "w0rd" not in clean_text(url, needles) and "%C3%A9" not in clean_text(url, needles)
+    body = json.dumps({"q": value})
+    assert "w0rd" not in clean_text(body, needles)
+    assert "w0rd" not in clean_text(f"<p>{__import__('html').escape(value)}</p>", needles)
+
+
+def test_key_shapes_match_only_at_a_token_start() -> None:
+    from operon.core.secret_text import clean_text
+
+    tail = "3f2a9c8b7d6e5f4a3b2c1d0e9f8a7b6c"
+    key = "sk-" + tail
+    assert clean_text(f"key {key} end", []) == "key [secret] end"
+    assert clean_text(f"key={key}", []) == "key=[secret]"
+    for text in (f"task-{tail}", f"/runs/ask-{tail}/step_1", f"mask-{tail}"):
+        assert clean_text(text, []) == text

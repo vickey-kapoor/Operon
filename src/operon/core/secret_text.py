@@ -6,8 +6,10 @@ the machine too. It lives in ``core`` because the agent package may not import t
 
 from __future__ import annotations
 
+import html
 import json
 import re
+import urllib.parse
 from collections.abc import Iterable
 
 from operon.core import vault
@@ -18,7 +20,8 @@ _AUTH_HEADER = re.compile(r"""(?i)(authorization["']?\s*[:=]\s*["']?)(?:(?:beare
 _BEARER = re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}")
 _USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@\"'\\]+:[^/\s@\"'\\]*@")
 _KEY_SHAPES = re.compile(
-    r"AIza[0-9A-Za-z_-]{35}|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[abprs]-[A-Za-z0-9-]{10,}"
+    r"(?<![A-Za-z0-9])(?:AIza[0-9A-Za-z_-]{35}|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}"
+    r"|github_pat_[A-Za-z0-9_]{30,}|xox[abprs]-[A-Za-z0-9-]{10,})"
 )
 
 
@@ -36,13 +39,17 @@ def _env_secret_values() -> list[str]:
 
 
 def secret_needles() -> list[str]:
-    """Every literal value to mask, each also in its JSON-escaped form."""
+    """Every literal value to mask, each also JSON-escaped, URL-encoded (percent and plus forms) and HTML-escaped."""
     needles: set[str] = set()
     for value in [*vault.stored_secret_values(), *_env_secret_values()]:
-        needles.add(value)
-        escaped = json.dumps(value)[1:-1]
-        if escaped != value:
-            needles.add(escaped)
+        forms = (
+            value,
+            json.dumps(value)[1:-1],
+            urllib.parse.quote(value, safe=""),
+            urllib.parse.quote_plus(value),
+            html.escape(value),
+        )
+        needles.update(form for form in forms if form)
     return sorted(needles, key=len, reverse=True)
 
 

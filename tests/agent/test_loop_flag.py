@@ -142,3 +142,29 @@ def test_one_note_per_episode_but_every_flagged_step_is_counted(monkeypatch) -> 
         loop._flag_loop(SimpleNamespace(state=state, step_index=step, run_id="r1"), trace)
     assert hints.call_count == 2
     assert state.loop_flag["count"] == 5 and state.loop_flag["first_step"] == 4 and state.loop_flag["last_step"] == 12
+
+
+async def test_efficiency_json_is_written_once_when_a_loop_is_flagged(tmp_path, monkeypatch) -> None:
+    from pathlib import Path
+
+    monkeypatch.setenv("OPERON_LOOP_FLAG", "on")
+    state = _state()
+    record_loop_flag(state, 3, "same_action_repeated_without_progress")
+    (tmp_path / "r1").mkdir()
+    loop = _loop(Mock())
+
+    async def save_state(s):
+        return None
+
+    loop.run_store = SimpleNamespace(root_dir=str(tmp_path), save_state=save_state)
+    writes: list[str] = []
+    real = Path.write_text
+
+    def counting(self, *args, **kwargs):
+        if self.name == "efficiency.json":
+            writes.append(self.name)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", counting)
+    await loop._save_efficiency(state)
+    assert writes == ["efficiency.json"]

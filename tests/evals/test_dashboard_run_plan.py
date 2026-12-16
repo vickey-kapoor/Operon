@@ -14,7 +14,7 @@ import pytest
 from tests.evals.test_dashboard_brief import APP_JS, _constant_source, _function_source
 
 FUNCTIONS = ("isShownRun", "familyName", "suiteId", "hasCost", "listedSpend", "modelFamily", "harnessMode", "planCell", "harnessDelta", "planGrid")
-CONSTANTS = ("BACKEND_NAMES", "PROFILE_NAMES", "RUN_PLAN", "PLAN_SEASON", "PLAN_CATEGORIES")
+CONSTANTS = ("BACKEND_NAMES", "PROFILE_NAMES", "GEMINI_NAMES", "RUN_PLAN", "PLAN_SEASON", "PLAN_CATEGORIES")
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
 
@@ -137,3 +137,26 @@ def test_a_cell_carries_its_score_range_and_change_vs_the_previous_run() -> None
     assert full["change"]["label"] == "Regressed" and full["change"]["broke"] == ["a", "b", "c", "d"]
     # Runs imported before KAN-60 have neither until the next import fills them in.
     assert _rows(_both("gemini", "browser", (6, 10), (8, 10)))[("Gemini", "browser")]["thin"]["change"] is None
+
+
+def test_every_osworld_model_profile_is_a_shown_dashboard_profile() -> None:
+    """KAN-361: a profile the OSWorld runner can import must not be hidden by the dashboard's PROFILE_NAMES."""
+    from evals.osworld import MODEL_LABELS
+
+    names = _run("PROFILE_NAMES")
+    assert set(MODEL_LABELS) <= set(names)
+    assert names["claude-sonnet-5-5"] == "Claude Sonnet 5.5" and names["openai-computer-use"] == "GPT"
+    for profile in MODEL_LABELS:
+        assert _run(f"isShownRun({{ config: {{ model_profile: '{profile}' }} }})") is True
+    assert _run("isShownRun({ config: { model_profile: 'some-old-model' } })") is False
+    assert _run("familyName({ config: { model_profile: 'gpt-6.3-astra' } })") == "GPT-6.3 Astra"
+
+
+def test_a_non_default_gemini_model_is_its_own_family_and_the_default_is_unchanged() -> None:
+    from evals.osworld import GEMINI_LABELS
+
+    for model, label in GEMINI_LABELS.items():
+        assert _run(f"familyName({{ config: {{ backend: 'computer_use', model: '{model}' }} }})") == label
+    assert _run("familyName({ config: { backend: 'computer_use', model: 'gemini-3.5-flash' } })") == "Gemini"
+    assert _run("familyName({ config: { backend: 'computer_use' } })") == "Gemini"
+    assert _run("familyName({ config: {} })") == "Gemini"

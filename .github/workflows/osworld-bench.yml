@@ -139,7 +139,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
           OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
           MODEL: ${{ inputs.model }}
-          GEMINI_MODEL: ${{ inputs.gemini_model }}
+          OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
         run: |
           missing=""
           if [ -z "$GEMINI_API_KEY" ]; then missing="GEMINI_API_KEY"; fi
@@ -152,7 +152,7 @@ jobs:
           # KAN-276: refused here too, so a wrong pair never starts the VM (the bench job checks it again).
           if [ "$HYBRID" = on ] && [ -n "$MODEL" ]; then echo "::error::hybrid is Gemini only for now (KAN-276): leave model empty or hybrid off"; exit 1; fi
           # KAN-361: a Gemini model next to a registry model would be read by nothing; refused before the VM starts.
-          if [ -n "$MODEL" ] && [ -n "$GEMINI_MODEL" ] && [ "$GEMINI_MODEL" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
+          if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
           if [ -n "$missing" ]; then
             echo "::error::Missing from the paid-runs environment: ${missing# }."; exit 1
           fi
@@ -252,7 +252,7 @@ jobs:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       # A registry model (KAN-168) acts through the model backend, always thin with its own done.
       MODEL: ${{ inputs.model }}
-      GEMINI_MODEL: ${{ inputs.gemini_model }}
+      OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
       DONE_CHECK: ${{ inputs.done_check }}
       HYBRID: ${{ inputs.hybrid }}
       # Another provider's key reaches a run only when that run uses that provider's model.
@@ -278,8 +278,8 @@ jobs:
           case "$HYBRID" in (on | off) ;; (*) echo "::error::hybrid must be on or off"; exit 1;; esac
           if [ "$HYBRID" = on ] && [ -n "$MODEL" ]; then echo "::error::hybrid is Gemini only for now (KAN-276): leave model empty or hybrid off"; exit 1; fi
           case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra"; exit 1;; esac
-          case "$GEMINI_MODEL" in ("" | gemini-3.5-flash | gemini-3.8-flash | gemini-4-carbon) ;; (*) echo "::error::gemini_model must be gemini-3.5-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
-          if [ -n "$MODEL" ] && [ -n "$GEMINI_MODEL" ] && [ "$GEMINI_MODEL" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
+          case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.5-flash | gemini-3.8-flash | gemini-4-carbon) ;; (*) echo "::error::gemini_model must be gemini-3.5-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
+          if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
       - name: Set up the VM (idempotent)
         run: scripts/osworld-vm/setup.sh "$GITHUB_WORKSPACE"
       - name: Run the tasks
@@ -288,7 +288,7 @@ jobs:
           args=(--osworld-repo "$HOME/OSWorld" --max-cost-usd "$MAX_COST" --max-steps "$MAX_STEPS"
                 --operon-python "$HOME/operon-venv/bin/python" --out "$PWD/.var/bench")
           if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
-          if [ -n "$GEMINI_MODEL" ] && [ -z "$MODEL" ]; then args+=(--gemini-model "$GEMINI_MODEL"); fi
+          if [ -n "$OSWORLD_GEMINI_MODEL" ] && [ -z "$MODEL" ]; then args+=(--gemini-model "$OSWORLD_GEMINI_MODEL"); fi
           args+=(--done-check "$DONE_CHECK")
           args+=(--hybrid "$HYBRID")
           if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); elif [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi

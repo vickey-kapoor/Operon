@@ -363,8 +363,14 @@ def test_osworld_bench_workflow_takes_a_model_and_gates_the_keys() -> None:
     steps = {s.get("name"): s.get("run", "") for s in bench["steps"]}
     assert 'args+=(--model "$MODEL")' in steps["Run the tasks"]
     assert "claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra" in steps["Check the inputs"]
-    assert env["GEMINI_MODEL"] == "${{ inputs.gemini_model }}"
-    assert 'args+=(--gemini-model "$GEMINI_MODEL")' in steps["Run the tasks"] and '-z "$MODEL"' in steps["Run the tasks"]
+    assert env["OSWORLD_GEMINI_MODEL"] == "${{ inputs.gemini_model }}"
+    assert 'args+=(--gemini-model "$OSWORLD_GEMINI_MODEL")' in steps["Run the tasks"] and '-z "$MODEL"' in steps["Run the tasks"]
+    # The shell variable must not be named like Operon's own GEMINI_MODEL setting: it would leak into every `operon run`.
+    envs = [bench["env"], wf["jobs"]["start-vm"].get("env", {})]
+    for job in wf["jobs"].values():
+        envs.append(job.get("env", {}))
+        envs.extend(step.get("env", {}) for step in job["steps"])
+    assert all("GEMINI_MODEL" not in e for e in envs)
     gem = wf[True]["workflow_dispatch"]["inputs"]["gemini_model"]
     assert gem["type"] == "choice" and gem["default"] == "gemini-3.5-flash"
     assert gem["options"] == ["gemini-3.5-flash", "gemini-3.8-flash", "gemini-4-carbon"]
@@ -563,7 +569,7 @@ def test_the_matrix_carries_the_gemini_model_and_hybrid_is_allowed_with_it() -> 
     ("", "gemini-9", False), ("gpt-9", "", False),
 ])
 def test_the_osworld_workflow_checks_the_model_and_the_gemini_model(model, gemini_model, ok) -> None:
-    done = _check_the_inputs(MODEL=model, GEMINI_MODEL=gemini_model)
+    done = _check_the_inputs(MODEL=model, OSWORLD_GEMINI_MODEL=gemini_model)
     assert (done.returncode == 0) is ok, done.stdout + done.stderr
 
 
@@ -571,7 +577,7 @@ def test_the_osworld_workflow_checks_the_model_and_the_gemini_model(model, gemin
     ("", "gemini-3.8-flash", True), ("gpt-6.3-astra", "gemini-3.5-flash", True), ("claude-opus-5-5", "gemini-4-carbon", False),
 ])
 def test_a_gemini_model_with_a_registry_model_is_refused_before_the_vm_starts(model, gemini_model, ok) -> None:
-    done = _start_vm_step("Check the keys (and the runner token outside a dry run)", MODEL=model, GEMINI_MODEL=gemini_model,
+    done = _start_vm_step("Check the keys (and the runner token outside a dry run)", MODEL=model, OSWORLD_GEMINI_MODEL=gemini_model,
                           ANTHROPIC_API_KEY="k", OPENAI_API_KEY="k")
     assert (done.returncode == 0) is ok, done.stdout + done.stderr
     if not ok:

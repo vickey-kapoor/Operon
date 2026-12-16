@@ -232,6 +232,8 @@ _PLAIN_CONFIG = {
     "allowed_file_roots", "zoom_min_side", "zoom_factor", "environment", "desktop_platform",
     "sandbox_memory_mb", "sandbox_start_timeout", "container_image", "container_start_timeout",
     "container_ca_bundle", "osworld_url", "osworld_post_action_wait_s", "browser_width", "browser_height",
+    "azure_vm_name", "azure_resource_group", "azure_ssh_user", "azure_ssh_known_hosts", "azure_ssh_key",
+    "azure_guest_port", "azure_local_port", "azure_start_timeout", "azure_guest_timeout",
 }
 
 

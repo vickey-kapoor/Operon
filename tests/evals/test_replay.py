@@ -858,15 +858,34 @@ def _gemini_view_and_recording(tmp_path):
     return recording, recording["model_view"]
 
 
-def test_the_gemini_tool_fingerprint_is_the_list_the_backend_sends(tmp_path):
-    """Codex round 3: give_up is appended by the backend, so a change to it must show up."""
-    from operon.agent.backends.browser_computer_use import GIVE_UP_FUNCTION
+def test_the_gemini_tool_fingerprint_is_the_list_the_backend_sends():
+    """Codex round 3: give_up is appended by the backend, so a change to it must show up.
 
-    _recording, view = _gemini_view_and_recording(tmp_path)
-    assert view["tools"]["names"][0] == "launch_app"
-    assert view["tools"]["names"][-1] == "give_up"
-    assert "extra_sha256" in view["prompt"]
-    assert GIVE_UP_FUNCTION["name"] == "give_up"
+    The real desktop services are built offline (no key is read at construction) and the
+    fingerprint must equal the full list and the extra prompt text they hold."""
+    from operon.api.runtime import services
+
+    settings = {"OPERON_TOOLS": "all", "OPERON_DESKTOP_BACKEND": "computer_use", "OPERON_STRUCTURE": "on"}
+    with rp.loop_environment(settings):
+        view = rp.model_view("desktop", settings, (1280, 720))
+        backend = services.build_desktop_services().policy_delegate
+    sent = backend.client.function_declarations
+    assert view["tools"]["names"] == [d["name"] for d in sent]
+    assert view["tools"]["names"][0] == "launch_app" and view["tools"]["names"][-1] == "give_up"
+    assert view["tools"]["sha256"] == rp._sha(json.dumps(sent, sort_keys=True, default=str).encode("utf-8"))
+    assert view["prompt"]["extra_sha256"] == rp._sha(backend._skill_text.encode("utf-8"))
+
+
+def test_the_done_proof_line_is_part_of_the_prompt_fingerprint(tmp_path):
+    settings = {"OPERON_DESKTOP_BACKEND": "computer_use"}
+    with rp.loop_environment(settings):
+        off = rp.model_view("desktop", settings, (1280, 720))
+    with rp.loop_environment({**settings, "OPERON_DONE_PROOF": "on"}):
+        on = rp.model_view("desktop", {**settings, "OPERON_DONE_PROOF": "on"}, (1280, 720))
+    assert "proof_sha256" not in off["prompt"] and "proof_sha256" in on["prompt"]
+    changes = rp.model_view_changes(off, on)
+    assert changes and "done-proof" in changes[0]
+    assert rp.model_view_changes(on, on) == []
 
 
 def test_a_change_to_the_give_up_schema_shows_up(tmp_path, monkeypatch):
@@ -879,7 +898,7 @@ def test_a_change_to_the_give_up_schema_shows_up(tmp_path, monkeypatch):
     assert changes and "different tools" in changes[0]
 
 
-def test_turning_structure_on_shows_up(tmp_path, monkeypatch):
+def test_turning_structure_on_shows_up(tmp_path):
     recording, _view = _gemini_view_and_recording(tmp_path)
     recording["settings"] = {**recording["settings"], "OPERON_STRUCTURE": "on"}
     result = asyncio.run(rp.replay(json.loads(json.dumps(recording))))
@@ -888,8 +907,9 @@ def test_turning_structure_on_shows_up(tmp_path, monkeypatch):
     assert "different tool notes" in texts  # the structure note joins the prompt too
 
 
-def test_a_change_to_the_extra_prompt_text_shows_up(tmp_path, monkeypatch):
+def test_a_change_to_the_extra_prompt_text_shows_up(tmp_path):
+    """Turning on the file tools adds their notes to the real prompt text, so the replay must say so."""
     recording, _view = _gemini_view_and_recording(tmp_path)
-    monkeypatch.setattr(rp, "_gemini_skill_text", lambda: "a new note")
+    recording["settings"] = {**recording["settings"], "OPERON_TOOLS": "all"}
     changes = asyncio.run(rp.replay(json.loads(json.dumps(recording)))).model_view_changes
     assert any("different tool notes" in c for c in changes)

@@ -54,6 +54,11 @@ integrates. It does not write the code itself, except under the light pipeline b
   PR with failing tests. For a story that fixes a failure found in a paid run, check the PR body has its "Free guard:" line and that the named
   scenario fails without the fix (or that the kept `osw_*` recording has `expected_score`); see the rule in step 1.
 
+## 4b. Look-alike check (every PR)
+- After integration and before marking the PR ready, run the `lookalike` agent (`.claude/agents/lookalike.md`, Opus, read-only) on every PR, whatever its label (low-risk, risky or needs-vickey; a needs-vickey PR also gets the verifier in step 6), giving it the base and head. Under the light pipeline too: there the main session runs it and fixes a hit itself only while the PR stays one file plus its test; a hit that needs another file moves the work to the full pipeline (a coder fixes it), or becomes its own story if it is outside this change. It finds other places in the repo that do the same kind of thing as the change (KAN-242).
+- In the full pipeline the main session sends each "should be covered" hit back to a coder like a verifier finding, then runs the agent again on the new head. "Unsure" hits get a look from the main session; say in the PR what was decided.
+- Record the result in "Who did what", for example `Look-alike: 3 hits, 2 fixed`, or `Look-alike: none found`.
+
 ## 5. Real $0 check (main session)
 - Run the change for real at $0: a real end-to-end test run, a dry run on GitHub, or a replay of real data. Never a paid run, never a real model key.
 - Put a "Real check:" line in the PR body with the run or log link and what it showed. Tests and reviews alone do not count.
@@ -78,7 +83,7 @@ integrates. It does not write the code itself, except under the light pipeline b
 ## Record who did what
 - Show each stage on the progress checklist with the model that ran it.
 - Add one line to the PR body, for example:
-  `Who did what: Plan: Claude (Opus) · Scan: Haiku x2 · Code: Sonnet x1`. A needs-vickey PR adds `· Verify: any model · Review: Fable 5.2`.
+  `Who did what: Plan: Claude (Opus) · Scan: Haiku x2 · Code: Sonnet x1`. Add `· Look-alike: N hits, M fixed`. A needs-vickey PR adds `· Verify: any model · Review: Fable 5.2`.
 - If a stage was handed to a different model, name it and say why.
 - Update the line in the PR body each time a stage passes, and, for a needs-vickey PR, before posting the verifier note and the top-review marker.
 - Write the result (for example "Review: Fable 5.2 (PASS on <short sha>)"), never a placeholder such as "pending" or "in progress".

@@ -397,13 +397,43 @@ def test_releasing_a_layout_pair_does_not_switch_the_keyboard_layout(app, execut
     _assert_real_mask_was_tapped(caplog)
 
 
+def _bring_our_window_forward() -> None:
+    """Ask Windows to put our window in front, by its handle (found by title)."""
+    import ctypes
+
+    user32 = ctypes.windll.user32
+    user32.FindWindowW.restype = ctypes.c_void_p
+    user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+    hwnd = user32.FindWindowW(None, WINDOW_TITLE)
+    if hwnd:
+        # Only a hint: Windows may refuse to move the foreground, so the return value is not
+        # trusted; the caller checks the foreground title itself.
+        user32.SetForegroundWindow(ctypes.c_void_p(hwnd))
+
+
 def _put_our_window_back(app, executor) -> None:
-    """After a test that let a hotkey fire: close what it opened and click our window to the front."""
+    """After a test that let a hotkey fire: close what it opened and get our window to the front.
+
+    One Esc and one click were not always enough on the runner (KAN-349), so within the same 15 s
+    limit the cleanup repeats Esc, a click on our window and a SetForegroundWindow on its handle
+    until it is in front."""
     import pyautogui
 
-    pyautogui.press("esc")
-    _click(executor, app["rows"], 0)
-    _wait_for(lambda: _foreground_title() == WINDOW_TITLE, "our window to be in front again", timeout=15.0)
+    def in_front() -> bool:
+        # Always press Esc and click once, even when our title is already in front: the trace a
+        # control test looks for can be menu mode with our title still in front.
+        pyautogui.press("esc")
+        try:
+            _click(executor, app["rows"], 0)
+        except AssertionError:
+            # Precaution: a click could be refused mid-cleanup (e.g. by the visual servo while a
+            # menu covers the row). Keep going and retry within the same time limit.
+            pass
+        _bring_our_window_forward()
+        time.sleep(0.25)
+        return _foreground_title() == WINDOW_TITLE
+
+    _wait_for(in_front, "our window to be in front again", timeout=15.0)
 
 
 def _release_without_mask_leaves_a_trace(app, executor, monkeypatch, modifier: str) -> None:

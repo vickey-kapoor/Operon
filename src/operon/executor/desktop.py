@@ -53,7 +53,7 @@ from operon.core.launch_env import launch_env as _launch_env
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.settings import get_settings
 from operon.core.vault import SecretError, redact, resolve_for_type
-from operon.executor import dpi, sendinput
+from operon.executor import dpi, screen_grab, sendinput
 from operon.executor.scroll_units import WIN_WHEEL_DELTA, wheel_clicks
 
 # OPERON_DPI_AWARE: pyautogui calls SetProcessDPIAware() when imported, which locks the process
@@ -1077,7 +1077,7 @@ class DesktopExecutor(Executor):
         try:
             with _mss() as sct:
                 monitor = _foreground_monitor() or sct.monitors[1]
-                shot = sct.grab(monitor)
+                shot = screen_grab.grab_rgb(sct, monitor)
                 return signature_from_rgb(bytes(shot.rgb), shot.size)
         except Exception as exc:  # noqa: BLE001 - settle falls back to a plain sleep
             logger.debug("settle: screen grab failed: %s", exc)
@@ -1158,11 +1158,11 @@ class DesktopExecutor(Executor):
         import time as _time
         with _mss() as sct:
             monitor = _foreground_monitor() or sct.monitors[1]
-            sct.grab(monitor)  # t0 frame (discarded — used only to warm up the capture pipeline)
+            screen_grab.grab_rgb(sct, monitor)  # t0 frame (discarded — used only to warm up the capture pipeline)
             _time.sleep(0.1)
-            shot1 = sct.grab(monitor)
+            shot1 = screen_grab.grab_rgb(sct, monitor)
             _time.sleep(0.1)
-            shot2 = sct.grab(monitor)
+            shot2 = screen_grab.grab_rgb(sct, monitor)
 
             # Visual velocity: fraction of sampled pixels that changed between shot1→shot2
             px1 = bytes(shot1.rgb)
@@ -1175,7 +1175,7 @@ class DesktopExecutor(Executor):
 
             filename = f"desktop_{uuid4().hex[:8]}.png"
             filepath = self._artifact_dir / filename
-            mss.tools.to_png(shot2.rgb, shot2.size, output=str(filepath))
+            screen_grab.save_png(shot2, filepath)
             return CaptureFrame(
                 artifact_path=str(filepath),
                 width=shot2.width,

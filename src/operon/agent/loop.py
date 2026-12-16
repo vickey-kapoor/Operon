@@ -37,6 +37,7 @@ from operon.agent.failure_cause import (
     error_text,
     note_failure,
 )
+from operon.agent.loop_flag import loop_note, record_loop_flag
 from operon.agent.perception import PerceptionLowQualityError, PerceptionService
 from operon.agent.perception.capture import CaptureService
 from operon.agent.perception.expect_check import (
@@ -1765,6 +1766,19 @@ class AgentLoop:
         if callable(add_hints):
             add_hints([note], source="change_note", run_id=ctx.run_id)
 
+    def _flag_loop(self, ctx: StepContext, progress_trace: ProgressTrace) -> None:
+        """OPERON_LOOP_FLAG (KAN-85): record the tracker's loop on the run; tell the model once per episode.
+
+        Advisory only: nothing here changes, retries or blocks an action or stops the run."""
+        pattern = progress_trace.loop_pattern_detected
+        if not pattern or not get_settings().loop_flag:
+            return
+        if not record_loop_flag(ctx.state, ctx.step_index, pattern):
+            return  # the same episode: counted, but the model already has its note
+        add_hints = getattr(self.perception_service, "add_advisory_hints", None)
+        if callable(add_hints):
+            add_hints([loop_note(progress_trace.no_progress_streak, pattern)], source="loop_flag", run_id=ctx.run_id)
+
     def _send_expect_instruction(self, run_id: str, step_index: int = 0) -> None:
         """Ask the model to write an ``Expect:`` line before each action (OPERON_EXPECT_CHECK)."""
         if not get_settings().expect_check:
@@ -2230,6 +2244,7 @@ class AgentLoop:
                 "final_stop_reason": progress_trace.final_stop_reason or recovery.stop_reason,
             }
         )
+        self._flag_loop(ctx, progress_trace)
         ctx.recovery = recovery
         ctx.progress_trace_artifact_path = self._persist_progress_trace(ctx.run_id, ctx.step_index, progress_trace)
 
@@ -2398,6 +2413,11 @@ class AgentLoop:
             (Path(root) / state.run_id / "efficiency.json").write_text(
                 json.dumps(efficiency, indent=2) + "\n", encoding="utf-8"
             )
+            if getattr(state, "loop_flag", None):
+                efficiency["loop_flag"] = dict(state.loop_flag)
+                (Path(root) / state.run_id / "efficiency.json").write_text(
+                    json.dumps(efficiency, indent=2) + "\n", encoding="utf-8"
+                )
             state.efficiency = efficiency
             await self.run_store.save_state(state)
         except Exception as exc:

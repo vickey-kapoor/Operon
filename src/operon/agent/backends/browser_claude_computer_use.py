@@ -22,12 +22,15 @@ from operon.agent.backends.base import (
     restore_hints,
     snapshot_hints,
 )
+from operon.agent.batch_hint import batch_instruction
 from operon.agent.done_proof import proof_instruction
+from operon.agent.screenshot_trim import claude_messages_for_model
 from operon.clients.anthropic import AnthropicClientError
 from operon.clients.anthropic_computer_use import (
     TOOLSET_NAME,
     AnthropicComputerUseHttpClient,
 )
+from operon.core.settings import get_settings
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import PageHint, ScreenPerception
@@ -174,7 +177,10 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         zooms = 0
         while True:
             try:
-                response = await self.client.generate_turn(system=self.system_prompt, messages=conversation.messages)
+                response = await self.client.generate_turn(
+                    system=self.system_prompt + batch_instruction(),
+                    messages=claude_messages_for_model(conversation.messages, get_settings().keep_screenshots),
+                )
             except AnthropicClientError as exc:
                 # Leave the conversation as it was so a later turn can answer the same calls.
                 del conversation.messages[history_length:]

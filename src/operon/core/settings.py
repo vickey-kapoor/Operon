@@ -123,10 +123,14 @@ class Settings(BaseModel):
     settle_max_s: float = _env_field("OPERON_SETTLE_MAX_S", 3.0)
     # One line of text about what flashed past while the screen settled (KAN-111).
     change_note: bool = _env_field("OPERON_CHANGE_NOTE", False)
+    # Record a loop the progress tracker finds on the run and tell the model once per flagged step (KAN-85).
+    loop_flag: bool = _env_field("OPERON_LOOP_FLAG", False)
     # Windows desktop: do not act when another process took focus since the capture (KAN-92).
     focus_guard: bool = _env_field("OPERON_FOCUS_GUARD", False)
     # Windows desktop: make the process per-monitor-v2 DPI aware before pyautogui loads (KAN-90).
     dpi_aware: bool = _env_field("OPERON_DPI_AWARE", False)
+    # Windows screen capture backend: "mss" (default) or "dxgi" (GPU Desktop Duplication, KAN-91).
+    capture_backend: str = _env_field("OPERON_CAPTURE_BACKEND", "mss")
     # The model says what it expects after each action; a mismatch with the screen is a hint (KAN-116).
     expect_check: bool = _env_field("OPERON_EXPECT_CHECK", False)
     # A cheaper model writes a short plan once at task start (KAN-112).
@@ -145,6 +149,10 @@ class Settings(BaseModel):
     # Proof-backed done (KAN-332, KAN-333): the model names the step behind each part of its done, and a
     # free check against the run log sends an unproven done back as a note, at most twice per run.
     done_proof: bool = _env_field("OPERON_DONE_PROOF", False)
+    # One line in the model's instructions saying it may send several certain actions in one reply (KAN-85).
+    batch_hint: bool = _env_field("OPERON_BATCH_HINT", False)
+    # Send the model only its most recent screenshots (KAN-85); 0 keeps them all.
+    keep_screenshots: int = _env_field("OPERON_KEEP_SCREENSHOTS", 0)
     trust_gate: bool = _env_field("OPERON_TRUST_GATE", True)
     # The trust gate reads the text under a click from the screenshot (KAN-163; needs [ocr]).
     click_text: bool = _env_field("OPERON_CLICK_TEXT", False)
@@ -353,6 +361,10 @@ class _Parser:
             )
             gemini_safety = "default"
 
+        capture_backend = self.choice(
+            "OPERON_CAPTURE_BACKEND", self.stripped("OPERON_CAPTURE_BACKEND", "mss").lower(), {"mss", "dxgi"}, "mss"
+        )
+
         platform = (self.raw("OPERON_DESKTOP_PLATFORM") or "").strip().lower()
         platform = "linux" if platform == "linux" else "windows"
 
@@ -411,8 +423,10 @@ class _Parser:
             auto_confirm=self.flag("OPERON_AUTO_CONFIRM", "off"),
             settle_max_s=min(15.0, max(0.5, self.number("OPERON_SETTLE_MAX_S", "3.0", float, fatal=False))),
             change_note=self.flag("OPERON_CHANGE_NOTE", "off"),
+            loop_flag=self.flag("OPERON_LOOP_FLAG", "off"),
             focus_guard=self.flag("OPERON_FOCUS_GUARD", "off"),
             dpi_aware=self.flag("OPERON_DPI_AWARE", "off"),
+            capture_backend=capture_backend,
             expect_check=self.flag("OPERON_EXPECT_CHECK", "off"),
             planner=self.flag("OPERON_PLANNER", "off"),
             task_note=self.flag("OPERON_TASK_NOTE", "off"),
@@ -422,6 +436,8 @@ class _Parser:
             done_check=self.flag("OPERON_DONE_CHECK", "off"),
             done_check_model=self.or_default("OPERON_DONE_CHECK_MODEL", "gemini-3.5-flash"),
             done_proof=self.flag("OPERON_DONE_PROOF", "off"),
+            batch_hint=self.flag("OPERON_BATCH_HINT", "off"),
+            keep_screenshots=max(0, self.number("OPERON_KEEP_SCREENSHOTS", "0", int, fatal=False)),
             trust_gate=self.text("OPERON_TRUST_GATE", "on").strip().lower() not in {"off", "false", "0", "no"},
             click_text=self.flag("OPERON_CLICK_TEXT", "off"),
             trust_deny=_split(self.text("OPERON_TRUST_DENY"), lower=True),

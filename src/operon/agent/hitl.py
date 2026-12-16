@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -181,14 +182,25 @@ async def post_hitl_webhook(
     webhook_url = get_settings().hitl_webhook_url
     if not webhook_url:
         return
+    # KAN-103: the webhook leaves the machine, so mask stored secrets, env keys and key-shaped text
+    # in every free-text field, as the cleaned run export does.
+    from operon.core.secret_text import clean_text, secret_needles
+
+    needles = secret_needles()
+
+    def clean(text: str | None) -> str | None:
+        return None if text is None else clean_text(text, needles)
+
     payload = {
         "event": "hitl_triggered",
         "run_id": run_id,
-        "intent": intent,
-        "page_hint": page_hint,
-        "message": message,
-        "url": url,
+        "intent": clean(intent),
+        "page_hint": clean(page_hint),
+        "message": clean(message),
+        "url": clean(url),
     }
+    # The webhook URL is itself a secret (it often carries a token): log only its host.
+    target = urlsplit(webhook_url).hostname or "the webhook"
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.post(
@@ -197,11 +209,11 @@ async def post_hitl_webhook(
                 headers={"Content-Type": "application/json"},
             )
         if resp.is_success:
-            logger.info("HITL webhook delivered to %s (status %s)", webhook_url, resp.status_code)
+            logger.info("HITL webhook delivered to %s (status %s)", target, resp.status_code)
         else:
             logger.warning(
                 "HITL webhook returned %s from %s: %s",
-                resp.status_code, webhook_url, resp.text[:200],
+                resp.status_code, target, clean_text(resp.text[:200], needles),
             )
     except Exception as exc:
-        logger.warning("HITL webhook POST failed: %s", exc)
+        logger.warning("HITL webhook POST failed: %s", clean_text(str(exc), needles))

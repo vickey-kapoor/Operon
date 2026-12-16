@@ -40,7 +40,6 @@ import argparse
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -48,6 +47,7 @@ import urllib.request
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from evals import scorecard as free_scorecard
 from evals.leaderboard.changes import (
@@ -462,6 +462,21 @@ def _inside(path: Path, root: Path) -> bool:
     return resolved == base or base in resolved.parents
 
 
+def _run_export() -> Any:
+    """``operon.api.run_export`` (KAN-103), or None when Operon is not installed here.
+
+    The dashboard import job runs with only the database driver, so this module cannot import
+    Operon at load time. Without it a run folder is not uploaded at all: it could hold secrets
+    that only the cleaning can mask.
+    """
+    try:
+        from operon.api import run_export
+    except ImportError:
+        print("dashboard: Operon is not importable, so run folders are not uploaded (cannot clean them)", file=sys.stderr)
+        return None
+    return run_export
+
+
 def trace_files(screens: Path, task: str) -> tuple[Path | None, list[tuple[int, Path]], Path | None]:
     """A task's graded screen, its step screens (step number, file) and its run folder.
 
@@ -475,12 +490,23 @@ def trace_files(screens: Path, task: str) -> tuple[Path | None, list[tuple[int, 
     run_dir = screens / task
     if not (_inside(final, screens) and _inside(run_dir, screens)):
         return None, [], None
-    steps = sorted(
-        ((_step_number(p), p) for p in run_dir.glob("step_*/before.png") if _inside(p, run_dir)),
-        key=lambda s: s[0],
-    )
     final_ok = final.is_file() and not final.is_symlink()
     run_dir_ok = run_dir.is_dir() and not run_dir.is_symlink()
+    steps: list[tuple[int, Path]] = []
+    export = _run_export() if run_dir_ok else None
+    if export is None:
+        run_dir_ok = False
+    else:
+        # KAN-103: these shots go to a public store, so leave out what a cleaned run export drops.
+        secret = export.secret_step_indexes(run_dir)
+        steps = sorted(
+            (
+                (_step_number(p), p)
+                for p in run_dir.glob("step_*/before.png")
+                if _inside(p, run_dir) and not export.screenshot_is_secret(_step_number(p), True, secret)
+            ),
+            key=lambda s: s[0],
+        )
     return (final if final_ok else None), steps[:MAX_STEP_SCREENS], (run_dir if run_dir_ok else None)
 
 
@@ -502,8 +528,9 @@ def attach_traces(report: dict, screens: Path, uploader: Uploader, work_dir: Pat
             uploads.append((path, f"bench/{key}/{safe}/step_{number:03d}.png"))
             slots.append((result, "step_screenshots", number))
         if run_dir:
-            archive = shutil.make_archive(str(work_dir / f"{key}-{safe}"), "zip", run_dir)
-            uploads.append((Path(archive), f"bench/{key}/{safe}/trace.zip"))
+            archive = work_dir / f"{key}-{safe}.zip"
+            _run_export().write_clean_zip(run_dir, archive)  # KAN-103: masked text, no secret-step shots, no recordings
+            uploads.append((archive, f"bench/{key}/{safe}/trace.zip"))
             slots.append((result, "trace_url", None))
     if not uploads:
         return 0

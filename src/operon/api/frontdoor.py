@@ -18,6 +18,7 @@ from typing import Any
 from pydantic import Field
 
 from operon.agent import control as run_control
+from operon.agent.loop_flag import loop_flag_text
 from operon.agent.policy.trust_gate import resolve_permission_mode
 from operon.api import ws_stream as _ws_stream
 from operon.api.runtime import loops as _loops
@@ -613,9 +614,16 @@ async def build_report(run_id: str) -> dict[str, Any]:
         "max_steps": record.max_steps,
         "duration_s": duration,
         "cost_usd": _usage_cost(run_id),
+        **_loop_flag_field(record),
         "run_dir": str(Path(loop.run_store.root_dir) / run_id),
         "timeline": steps,
     }
+
+
+def _loop_flag_field(record) -> dict[str, Any]:
+    """``loop_flag`` (KAN-85, OPERON_LOOP_FLAG) in words, only for a run that has one."""
+    text = loop_flag_text(getattr(record, "loop_flag", None))
+    return {"loop_flag": text} if text else {}
 
 
 def format_report(report: dict[str, Any]) -> str:
@@ -643,5 +651,7 @@ def format_report(report: dict[str, Any]) -> str:
     lines.append(" · ".join(facts))
     if report.get("failure_detail"):
         lines.append(f"Why: {report['failure_detail']}")
+    if report.get("loop_flag"):
+        lines.append(str(report["loop_flag"]))
     lines.append(f"Artifacts: {report['run_dir']}")
     return "\n".join(lines)

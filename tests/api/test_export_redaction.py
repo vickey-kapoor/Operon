@@ -1,0 +1,120 @@
+"""KAN-103: the run download is cleaned by default and holds no saved secret."""
+
+from __future__ import annotations
+
+import io
+import json
+import zipfile
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from operon.api.server import app
+from operon.core import vault
+from operon.models.common import RunStatus
+from operon.models.state import AgentState
+
+RUN_ID = "run-clean"
+VAULT_VALUE = "hunter2-vault-value-XYZ"
+ENV_KEY = "env-model-key-1234567890"
+BEARER = "tok_live_abcdef1234567890"
+USERINFO_PASSWORD = "p4ssw0rdUserinfo"
+SHAPED_KEY = "sk-" + "a1b2c3d4e5f6g7h8i9j0k1l2"
+
+
+def _secret_action(text: str) -> dict:
+    return {"action_type": "type", "text": text}
+
+
+@pytest.fixture
+def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("OPERON_SECRETS", "off")  # stored values are masked even with the flag off
+    vault.set_secret("bank", VAULT_VALUE)
+    monkeypatch.setenv("GEMINI_API_KEY", ENV_KEY)
+    runs = tmp_path / "runs"
+    browser = tmp_path / "browser"
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(runs))
+    monkeypatch.setenv("OPERON_BROWSER_ARTIFACTS_ROOT", str(browser))
+
+    run_dir = runs / RUN_ID
+    leak = f"{VAULT_VALUE} {ENV_KEY} Authorization: Bearer {BEARER} https://bob:{USERINFO_PASSWORD}@example.com/x {SHAPED_KEY}"
+    for step in (1, 2, 3):
+        (run_dir / f"step_{step}").mkdir(parents=True)
+        (run_dir / f"step_{step}" / "before.png").write_bytes(b"png-before")
+        (run_dir / f"step_{step}" / "after.png").write_bytes(b"png-after")
+    rows = [
+        {"step_index": 1, "policy_decision": {"action": {"action_type": "click"}}, "executed_action": {"action": {"action_type": "click"}}, "note": leak},
+        {
+            "step_index": 2,
+            "policy_decision": {"action": _secret_action("{{secret:bank}}")},
+            "executed_action": {"action": _secret_action("{{secret:bank}}")},
+            "note": leak,
+        },
+        {"step_index": 3, "policy_decision": {"action": {"action_type": "wait"}}, "executed_action": {"action": {"action_type": "wait"}}},
+    ]
+    (run_dir / "run.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    (run_dir / "step_1" / "policy_model_io.json").write_text(json.dumps({"response": leak}), encoding="utf-8")
+    (run_dir / "run.log").write_text(f"saw {leak}\n", encoding="utf-8")
+    (run_dir / "settings.json").write_text(json.dumps({"GEMINI_API_KEY": ENV_KEY, "x": leak}), encoding="utf-8")
+    video = browser / RUN_ID / "session_video" / "session.webm"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(b"webm-bytes")
+    (run_dir / "state.json").write_text(
+        AgentState(run_id=RUN_ID, intent="x", status=RunStatus.SUCCEEDED, step_count=3, artifact_paths=[str(video)]).model_dump_json(),
+        encoding="utf-8",
+    )
+    return run_dir
+
+
+def _zip(content: bytes) -> zipfile.ZipFile:
+    return zipfile.ZipFile(io.BytesIO(content))
+
+
+def test_default_export_holds_no_secret(run: Path) -> None:
+    resp = TestClient(app).get(f"/observer/api/export/{RUN_ID}")
+    assert resp.status_code == 200
+    archive = _zip(resp.content)
+    names = archive.namelist()
+    assert any(n.endswith("run.jsonl") for n in names)
+    for name in names:
+        data = archive.read(name)
+        for raw in (VAULT_VALUE, ENV_KEY, BEARER, USERINFO_PASSWORD, SHAPED_KEY):
+            assert raw.encode() not in data, f"{raw} left in {name}"
+    assert b"[secret]" in archive.read(f"runs/{RUN_ID}/run.log")
+
+
+def test_secret_step_screenshots_and_videos_are_dropped_and_listed(run: Path) -> None:
+    archive = _zip(TestClient(app).get(f"/observer/api/export/{RUN_ID}").content)
+    names = archive.namelist()
+    assert f"runs/{RUN_ID}/step_2/after.png" not in names
+    assert f"runs/{RUN_ID}/step_2/before.png" not in names
+    assert f"runs/{RUN_ID}/step_3/before.png" not in names
+    assert f"runs/{RUN_ID}/step_1/after.png" in names
+    assert f"runs/{RUN_ID}/step_3/after.png" in names
+    assert not any(n.endswith(".webm") for n in names)
+    manifest = json.loads(archive.read("export_manifest.json"))
+    assert manifest["cleaned"] is True
+    assert "screenshots can still show" in manifest["note"].lower()
+    dropped = {d["file"]: d["reason"] for d in manifest["dropped"]}
+    assert f"runs/{RUN_ID}/step_2/after.png" in dropped
+    assert any(f.endswith("session.webm") for f in dropped)
+    assert all(reason for reason in dropped.values())
+
+
+def test_raw_export_needs_the_explicit_parameter(run: Path) -> None:
+    client = TestClient(app)
+    plain = _zip(client.get(f"/observer/api/export/{RUN_ID}").content)
+    assert "export_manifest.json" in plain.namelist()
+    raw = _zip(client.get(f"/observer/api/export/{RUN_ID}?raw=true").content)
+    assert "export_manifest.json" not in raw.namelist()
+    assert VAULT_VALUE.encode() in raw.read(f"runs/{RUN_ID}/run.log")
+    assert any(n.endswith(".webm") for n in raw.namelist())
+
+
+def test_export_with_no_vault_still_cleans_patterns(run: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "empty-config"))
+    archive = _zip(TestClient(app).get(f"/observer/api/export/{RUN_ID}").content)
+    data = archive.read(f"runs/{RUN_ID}/run.log")
+    assert BEARER.encode() not in data and USERINFO_PASSWORD.encode() not in data

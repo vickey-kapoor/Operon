@@ -1,0 +1,108 @@
+"""KAN-103: shots that leave the machine in a trace zip, GIF or video skip secret steps, like the run export."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import zipfile
+
+from PIL import Image
+
+from evals import demo_gif, run_video
+from evals.dashboard import attach_traces, prepare, trace_files
+from operon.api.run_export import MANIFEST_NAME
+from operon.core import vault
+
+SECRET_ACTION = {"action_type": "type", "text": "{{secret:bank}}"}
+KEY = "sk-" + "a1b2c3d4e5f6g7h8i9j0k1l2"
+
+
+def _fake_run(root, name="r1"):
+    """Four steps; step 2 types a secret, so its shots and step 3's before shot are secret."""
+    run = root / name
+    for i in range(1, 5):
+        step = run / f"step_{i}"
+        step.mkdir(parents=True)
+        Image.new("RGB", (64, 48), (i * 30, 40, 90)).save(step / "before.png")
+    Image.new("RGB", (64, 48), (0, 200, 0)).save(run / "step_4" / "after.png")
+    rows = [
+        {"step_index": i, "executed_action": {"action": SECRET_ACTION if i == 2 else {"action_type": "wait"}}, "note": f"key {KEY}"}
+        for i in range(1, 5)
+    ]
+    (run / "run.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    (run / "state.json").write_text(json.dumps({"intent": "x"}), encoding="utf-8")
+    (run / "session.webm").write_bytes(b"video")
+    return run
+
+
+def test_gif_frames_skip_secret_steps_and_the_step_after(tmp_path) -> None:
+    shots = demo_gif.frames_of(_fake_run(tmp_path))
+    assert [(p.parent.name, p.name) for p in shots] == [
+        ("step_1", "before.png"),
+        ("step_4", "before.png"),
+        ("step_4", "after.png"),
+    ]
+
+
+def test_final_after_of_a_secret_last_step_is_left_out(tmp_path) -> None:
+    run = _fake_run(tmp_path)
+    rows = [json.loads(x) for x in (run / "run.jsonl").read_text().splitlines()]
+    rows[3]["executed_action"]["action"] = SECRET_ACTION
+    (run / "run.jsonl").write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+    assert all(p.name != "after.png" for p in demo_gif.frames_of(run))
+
+
+def test_make_gif_and_video_use_only_the_kept_frames(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    run = _fake_run(tmp_path)
+    assert demo_gif.make_gif(run, tmp_path / "d.gif", width=64) == 3
+    assert run_video.make_video(run, tmp_path / "v.mp4", width=64, seconds_per_step=1, last_seconds=1) == 3 * 2
+
+
+def test_trace_steps_skip_secret_steps(tmp_path) -> None:
+    screens = tmp_path / "screens"
+    _fake_run(screens, "task_a")
+    (screens / "task_a.png").write_bytes(b"final")
+    _final, steps, _run = trace_files(screens, "task_a")
+    assert [n for n, _ in steps] == [1, 4]
+
+
+def test_trace_zip_is_the_cleaned_bundle(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    vault.set_secret("bank", "hunter2-vault-value-XYZ")
+    screens = tmp_path / "screens"
+    run = _fake_run(screens, "task_a")
+    (run / "run.log").write_text("saw hunter2-vault-value-XYZ", encoding="utf-8")
+    report = prepare(
+        {"suite": "full", "mode": "browser", "started_at": "20261024T012945Z", "summary": {"tasks": 1},
+         "results": [{"task": "task_a", "outcome": "success"}]},
+        {},
+    )
+    uploaded: list = []
+
+    def uploader(files):
+        uploaded.extend(files)
+        return [f"https://blob.example/{name}" for _, name in files]
+
+    work = tmp_path / "work"
+    work.mkdir()
+    attach_traces(report, screens, uploader, work)
+    archive = next(p for p, name in uploaded if name.endswith("trace.zip"))
+    with zipfile.ZipFile(archive) as z:
+        names = set(z.namelist())
+        blob = b"".join(z.read(n) for n in names if n.endswith((".jsonl", ".log")))
+        manifest = json.loads(z.read(MANIFEST_NAME))
+    assert KEY.encode() not in blob and b"hunter2" not in blob
+    assert "step_2/before.png" not in names and "step_3/before.png" not in names
+    assert "step_1/before.png" in names and "session.webm" not in names
+    assert {d["file"] for d in manifest["dropped"]} >= {"session.webm", "step_2/before.png"}
+
+
+def test_without_operon_no_run_folder_is_uploaded(tmp_path, monkeypatch, capsys) -> None:
+    from evals import dashboard
+
+    monkeypatch.setattr(dashboard, "_run_export", lambda: None)
+    screens = tmp_path / "screens"
+    _fake_run(screens, "task_a")
+    final, steps, run_dir = trace_files(screens, "task_a")
+    assert steps == [] and run_dir is None

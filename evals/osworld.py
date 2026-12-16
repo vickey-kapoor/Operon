@@ -216,6 +216,22 @@ def run_done_checks(run_id: str | None, runs_root: str | Path | None = None) -> 
     return {str(k): v for k, v in counts.items() if isinstance(v, int) and not isinstance(v, bool)}
 
 
+def run_loop_flag(run_id: str | None, runs_root: str | Path | None = None) -> dict[str, Any] | None:
+    """``loop_flag`` saved in the run's state.json (KAN-85, OPERON_LOOP_FLAG): {first_step, pattern, count}; None if the run has none. Import-free.
+
+    Kept in the result row's JSON only: the dashboard stores the row whole and has no column for it."""
+    if not run_id or runs_root is None:
+        return None
+    try:
+        data = json.loads((Path(runs_root) / run_id / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    flag = data.get("loop_flag") if isinstance(data, dict) else None
+    if not isinstance(flag, dict) or not isinstance(flag.get("first_step"), int):
+        return None
+    return flag
+
+
 def failure_cause(*, passed: bool, bench_error: bool, timed_out: bool, run_status: str | None,
                   stop_reason: str | None, state_cause: str | None) -> str | None:
     """The one cause for a non-passing task (evals.failure_cause.bench_cause, which needs no Operon install)."""
@@ -286,7 +302,8 @@ def run_one(env: Any, task: dict[str, str], config: dict[str, Any], *, max_steps
             "run_id": run_id, "cost_usd": round(run_cost(run_id, runs_root), 4), "seconds": round(time.monotonic() - started),
             "note": note, "log": log, "status": status, "stop_reason": stop_reason, "run_status": run_status,
             "error": error or (None if passed else state_detail), "failure_cause": cause,
-            **run_usage_gaps(run_id, runs_root), "done_checks": run_done_checks(run_id, runs_root)}
+            **run_usage_gaps(run_id, runs_root), "done_checks": run_done_checks(run_id, runs_root),
+            "loop_flag": run_loop_flag(run_id, runs_root)}
 
 
 def save_task_videos(results: list[dict[str, Any]], out: Path, python: str,

@@ -224,3 +224,92 @@ def test_every_custom_iam_role_waits_for_the_apis() -> None:
         assert re.search(r"^\s*depends_on\s*=\s*\[\s*google_project_service\.apis\s*\]", body, re.M), (
             f"custom role {name} has no depends_on = [google_project_service.apis]"
         )
+
+
+# KAN-351: google resources that need no API enabled first, each with its reason. Empty today: every google_*
+# resource in infra/gcp and infra/gcp/bootstrap uses an API that google_project_service turns on.
+RESOURCES_NEEDING_NO_API: dict[str, str] = {}
+
+
+def _tf_resource_blocks(raw: str) -> dict[str, str]:
+    """{"type.name": body} for each top-level resource block, with comments removed."""
+    text = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
+    text = re.sub(r"^\s*(#|//).*$", "", text, flags=re.M)
+    pattern = r'^resource\s+"(\w+)"\s+"([\w-]+)"\s+\{\r?\n(.*?)^\}'
+    return {f"{m.group(1)}.{m.group(2)}": m.group(3) for m in re.finditer(pattern, text, re.M | re.S)}
+
+
+def _resources_not_waiting_for_an_api(directory_sources: list[str], allow: dict[str, str] | None = None) -> list[str]:
+    """Names the google_* resources of one Terraform directory that neither reference a google_project_service
+    of that directory nor reference a resource that already does (transitively)."""
+    allow = RESOURCES_NEEDING_NO_API if allow is None else allow
+    blocks: dict[str, str] = {}
+    for raw in directory_sources:
+        blocks.update(_tf_resource_blocks(raw))
+    services = {name for name in blocks if name.startswith("google_project_service.")}
+    refs = {name: set(re.findall(r"\b(google_\w+\.[\w-]+)", body)) - {name} for name, body in blocks.items()}
+    ok = set(services) | set(allow)
+    changed = True
+    while changed:
+        changed = False
+        for name, found in refs.items():
+            if name not in ok and found & ok:
+                ok.add(name)
+                changed = True
+    return sorted(name for name in blocks if name.startswith("google_") and name not in ok)
+
+
+def test_every_google_resource_waits_for_the_apis() -> None:
+    """KAN-351: on a fresh project a resource made before its API is on fails the first apply. Each google_* resource
+    names a google_project_service of its directory (bootstrap enables its own), directly or through a resource that does."""
+    seen = 0
+    for directory in (INFRA, INFRA / "bootstrap"):
+        sources = [tf.read_text(encoding="utf-8") for tf in sorted(directory.glob("*.tf"))]
+        names = [name for raw in sources for name in _tf_resource_blocks(raw)]
+        declared = sum(len(re.findall(r'^resource\s+"google_', raw, re.M)) for raw in sources)
+        assert len([n for n in names if n.startswith("google_")]) == declared, f"read fewer google blocks than declared in {directory}"
+        seen += declared
+        assert any(n.startswith("google_project_service.") for n in names), f"{directory} enables no API"
+        for name in _resources_not_waiting_for_an_api(sources):
+            pytest.fail(f"{name} has no depends_on = [google_project_service.apis] (or a reference to one, or to a resource that has)")
+    assert seen >= 10, seen
+
+
+def test_a_google_resource_with_no_api_wait_is_caught() -> None:
+    snippet = """
+resource "google_project_service" "apis" {
+  service = "compute.googleapis.com"
+}
+
+resource "google_compute_network" "bench" {
+  name = "n"
+}
+
+resource "google_compute_subnetwork" "bench" {
+  network = google_compute_network.bench.id
+}
+
+# depends_on = [google_project_service.apis] in a comment does not count
+resource "google_service_account" "ci" {
+  account_id = "ci"
+}
+
+resource "google_compute_firewall" "ok" {
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_storage_bucket" "free" {
+  name = "b"
+}
+"""
+    assert _resources_not_waiting_for_an_api([snippet]) == [
+        "google_compute_network.bench",
+        "google_compute_subnetwork.bench",
+        "google_service_account.ci",
+        "google_storage_bucket.free",
+    ]
+    assert _resources_not_waiting_for_an_api([snippet], {"google_storage_bucket.free": "needs no API"}) == [
+        "google_compute_network.bench",
+        "google_compute_subnetwork.bench",
+        "google_service_account.ci",
+    ]

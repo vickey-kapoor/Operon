@@ -298,7 +298,7 @@ class ModelAdapterBackend(AgentBackend):
                 reason = str(args.get("reason") or thought or "no reason given")
                 return _stop(f"{GAVE_UP_PREFIX}{reason}", None)
             answer = str(args.get("answer") or "").strip() or None
-            return _stop(thought or answer or "Task complete.", answer)
+            return _stop(thought or answer or "", answer)
         if parsed.invalid is None:
             try:
                 payload = to_payload(parsed.actions, ctx.mapper)
@@ -308,7 +308,7 @@ class ModelAdapterBackend(AgentBackend):
                 return build_policy_decision(
                     {
                         "action": payload,
-                        "rationale": thought or self.profile.name,
+                        "rationale": thought,
                         "confidence": 0.7,
                         "active_subgoal": _describe(parsed),
                     }

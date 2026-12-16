@@ -6,6 +6,8 @@ from operon.agent.structure.backend import OPS, ActResult, RawControl, Structure
 
 
 class FakeStructureBackend:
+    last_artifact_path: str | None = None
+
     def __init__(
         self,
         controls: list[RawControl] | tuple[RawControl, ...] = (),

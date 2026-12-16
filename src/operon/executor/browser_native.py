@@ -9,7 +9,6 @@ import io
 import json
 import logging
 import os
-import re
 import subprocess
 import sys
 import time
@@ -37,6 +36,7 @@ from operon.agent.perception.screen_diff import (
     reset_click_candidates,
 )
 from operon.agent.perception.settle import frame_signature
+from operon.agent.structure.backend import StructureBackend
 from operon.browser.keys import normalize_key
 from operon.core.held_keys import (
     held_key_playwright,
@@ -50,6 +50,11 @@ from operon.core.paths import browser_artifacts_dir
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, web_url_refusal
 from operon.core.vault import SecretError, redact, resolve_text
+from operon.executor.batch_detail import (
+    batch_blocked_fields,
+    batch_failure_fields,
+    batch_stop_fields,
+)
 from operon.executor.browser import Executor
 from operon.executor.os_picker_macro import PickerOutcome, run_os_picker_macro
 from operon.models.capture import CaptureFrame
@@ -185,17 +190,6 @@ class _BrowserSession:
     late_watch: tuple[list[Any], str, float, Any] | None = None
     # The context's page event is wired to record when each new page arrived (for the late-page watch).
     arrivals_wired: bool = False
-
-
-def _dialog_stop_marks(detail: str, index: int, *, include_deeper: bool) -> str:
-    """Stop indexes from the inside out. The last one is this batch's own child."""
-    deeper = ""
-    if include_deeper:
-        deeper = "".join(
-            f"; inner batch stopped at {match.group(1)}"
-            for match in re.finditer(r"inner batch stopped at (\d+)", detail, re.IGNORECASE)
-        )
-    return f"{deeper}; inner batch stopped at {index}"
 
 
 class NativeBrowserExecutor(Executor):
@@ -604,7 +598,9 @@ class NativeBrowserExecutor(Executor):
                     if self._dialog_pending():
                         # The focus click raised a dialog that was cancelled: type nothing. The
                         # approved replay then focuses and types, once.
-                        return self._ok(action, "Stopped before typing: the page asked a question", None)
+                        return self._ok(action, "Stopped before typing: the page asked a question", None).model_copy(
+                            update={"stopped_before_typing": True}
+                        )
                 if action.clear_before_typing:
                     await page.keyboard.press("Control+A")
                     await page.keyboard.press("Backspace")
@@ -1063,10 +1059,9 @@ class NativeBrowserExecutor(Executor):
                 return ExecutedAction(
                     action=action,
                     success=False,
-                    detail=f"Batch stopped before {child_action.action_type.value}: {blocked}",
                     artifact_path=last_artifact_path,
                     failure_category=FailureCategory.EXECUTION_ERROR,
-                    batch_failed_index=index,
+                    **batch_blocked_fields(child_action, blocked, index),
                 )
             try:
                 result = await self.execute(child_action)
@@ -1078,47 +1073,21 @@ class NativeBrowserExecutor(Executor):
                 return ExecutedAction(
                     action=action,
                     success=False,
-                    detail=(
-                        f"Batch failed on {child_action.action_type.value}: {result.detail}"
-                        + (
-                            f"; inner batch failed at {result.batch_failed_index}"
-                            if child_action.action_type.value == "batch" and result.batch_failed_index is not None
-                            else ""
-                        )
-                    ),
+                    **batch_failure_fields(child_action, result, index),
                     artifact_path=result.artifact_path,
                     execution_trace=result.execution_trace,
                     failure_category=result.failure_category,
                     failure_stage=result.failure_stage,
-                    batch_failed_index=index,
                 )
             last_artifact_path = result.artifact_path
             if self._dialog_pending():
                 # A dialog was cancelled in this child: the later children must not run. The
                 # person's answer then replays from this index exactly, and "not executed"
                 # is true for the rest. (A second dialog cannot overwrite the first.)
-                # A focus click can raise the dialog before any text is sent. Keep that
-                # phrase: the same batch line is also used when Enter opens a dialog after typing.
-                child_detail = result.detail if isinstance(result.detail, str) else ""
-                before_typing = ""
-                if "stopped before typing" in child_detail.lower():
-                    before_typing = f"; {child_detail}"
-                # A nested batch stops at its own child. Keep every deeper index, then this one.
-                # The child detail is already in the line when it says the type never started.
-                nested_stop = ""
-                if child_action.action_type.value == "batch" and result.batch_failed_index is not None:
-                    nested_stop = _dialog_stop_marks(
-                        child_detail,
-                        result.batch_failed_index,
-                        include_deeper="stopped before typing" not in child_detail.lower(),
-                    )
-                stopped = self._ok(
-                    action,
-                    f"Batch stopped after {child_action.action_type.value}: the page asked a question"
-                    f"{before_typing}{nested_stop} ({', '.join(completed)})",
-                    last_artifact_path,
-                )
-                return stopped.model_copy(update={"batch_failed_index": index})
+                # The wording and the stop marks (a nested batch's, a type that never started) live in
+                # batch_detail.py, shared with every executor.
+                fields = batch_stop_fields(child_action, result, index, completed)
+                return self._ok(action, fields["detail"], last_artifact_path).model_copy(update=fields)
         return self._ok(action, f"Executed batch: {', '.join(completed)}", last_artifact_path)
 
     def _dialog_pending(self) -> bool:
@@ -1170,7 +1139,7 @@ class NativeBrowserExecutor(Executor):
         return session.page.url
 
     @property
-    def structure_backend(self) -> Any:
+    def structure_backend(self) -> StructureBackend | None:
         """The DOM-reading structure backend (KAN-271), only when ``OPERON_STRUCTURE`` is on."""
         from operon.agent.structure import structure_enabled
 

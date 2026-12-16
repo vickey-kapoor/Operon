@@ -29,6 +29,8 @@ def _empty() -> StructureSnapshot:
 
 
 class LinuxAtspiBackend:
+    last_artifact_path: str | None = None  # this backend takes no screenshot of its own
+
     def __init__(self, helper_cmd: list[str] | None = None) -> None:
         self._cmd = list(helper_cmd) if helper_cmd else [SYSTEM_PYTHON, str(HELPER_PATH)]
 

@@ -107,6 +107,17 @@ class ExecutedAction(StrictModel):
     # For a failed batch: the index of the action it stopped on. Every action before
     # it ran; none after it did.
     batch_failed_index: int | None = Field(default=None, ge=0)
+    # KAN-344: how far a nested batch or a type got, as data, so a reader (the done check) does not
+    # parse the detail text. All default to None so older run.jsonl rows still load; a reader falls
+    # back to the text when a field is None. Built only by executor/batch_detail.py.
+    # Inner batch failures, inside out: the nested batch's own failing index comes last.
+    inner_failed_indexes: list[int] | None = None
+    # Inner batch dialog stops, inside out, the same way.
+    inner_stopped_indexes: list[int] | None = None
+    # A type that stopped between chunks: how many characters were confirmed sent (0 for a secret).
+    typed_prefix_chars: int | None = Field(default=None, ge=0)
+    # A focus click raised a dialog, so the type returned success without sending text.
+    stopped_before_typing: bool | None = None
     # The tool calls this action ran, in order (a tool action, or a batch holding some).
     # The backend answers each of the model's tool calls with one of these.
     tool_outputs: list[ToolOutput] | None = None

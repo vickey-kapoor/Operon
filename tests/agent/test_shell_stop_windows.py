@@ -77,13 +77,17 @@ def _child_command(pid_file: Path) -> str:
 
 
 def _read_pid(path: Path) -> int | None:
-    """The integer in ``path``, or None while it is missing or incomplete.
+    """The integer in ``path``, or None while it is missing, incomplete or still locked by its writer.
 
     Windows PowerShell's Set-Content writes UTF-16 with a byte-order mark.
     """
     if not path.is_file():
         return None
-    data = path.read_bytes()
+    try:
+        data = path.read_bytes()
+    except PermissionError:
+        # Windows refuses the read while PowerShell still holds the file open for writing (CI run 49704387546).
+        return None
     if not data:
         return None
     encodings = ["utf-8-sig"]

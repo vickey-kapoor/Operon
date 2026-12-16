@@ -48,7 +48,25 @@ class ActResult:
 class StructureBackend(Protocol):
     """Each call is bounded by Operon (``READ_TIMEOUT_S`` and ``ACT_TIMEOUT_S`` in ``runner.py``)
     and cancelled when it runs out. A backend must not rely on that cancellation for cleanup:
-    the call may stop at any await, and an ``act`` that timed out may or may not have happened."""
+    the call may stop at any await, and an ``act`` that timed out may or may not have happened.
+
+    What every backend must do (KAN-342; ``tests/structure/test_backend_contract.py`` runs these rules
+    against each backend):
+
+    - ``type`` on a control that is not a text field sends nothing and fails (never click it first).
+    - A control hidden by the page or covered by the active window is not listed.
+    - A handle that no longer names the same control is refused by ``act``, or the snapshot's
+      ``window`` changes so that Operon refuses it.
+    - Text too long to type inside ``ACT_TIMEOUT_S`` is refused before anything is sent (a backend that
+      types by a slow remote command; one whose type is a single instant call is exempt).
+    - A page dialog raised by an action stops the sequence (``ActResult.ok`` False), where a backend
+      sees dialogs.
+
+    ``last_artifact_path`` is the newest after-screenshot of the current tool call, or ``None``. The
+    tool executor clears it before a call and reads it after. A backend that takes none leaves it ``None``.
+    """
+
+    last_artifact_path: str | None
 
     async def read(self) -> StructureSnapshot: ...
 

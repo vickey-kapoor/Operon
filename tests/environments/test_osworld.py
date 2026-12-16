@@ -663,6 +663,7 @@ def test_kan_301_a_later_piece_failing_says_how_much_was_typed(tmp_path):
     first = len(type_pieces(LONG_CHINESE)[0])
     assert not result.success and len(posts) == 2
     assert f"after typing at least {first} of {len(LONG_CHINESE)} characters" in result.detail
+    assert result.typed_prefix_chars == first  # KAN-344: the count is data too
 
 
 @pytest.mark.parametrize("bad", ["decoding", "not_json"])
@@ -807,6 +808,7 @@ def test_kan_301_with_a_secret_the_progress_phrase_has_no_counts(tmp_path, monke
         action_type=ActionType.TYPE, text="a" * (head + 100) + "{{secret:pw}}" + "b" * 3000)))
     assert not result.success and len(posts) == 2
     assert "after typing part of the text" in result.detail and "characters" not in result.detail
+    assert result.typed_prefix_chars == 0  # a secret confirms none of its text (KAN-344)
 
 
 def test_kan_301_type_has_no_single_script_snippet():

@@ -6,7 +6,6 @@ import inspect
 import logging
 
 from fastapi import APIRouter, HTTPException, status
-from pydantic import ValidationError
 
 from operon.agent.efficiency import efficiency_for_response
 from operon.agent.loop import StartUrlBlockedError, TakeoverActiveError
@@ -16,12 +15,12 @@ from operon.api.dependencies import (
     cleanup_cancelled_run,
     ensure_cdp_ready,
     get_agent_loop,
-    mark_run_failed,
     publish_step_outcome,
     require_checkpoints,
     resume_and_schedule,
     resume_interrupted_and_schedule,
     schedule_auto_run,
+    step_or_fail,
     test_safe_mode_enabled,
     validate_run_id,
 )
@@ -88,24 +87,18 @@ async def step_run(request: StepRequest) -> RunResponse:
     validate_run_id(request.run_id)
     try:
         loop = _loop_of_run(request.run_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    async def _step() -> RunResponse:
         response = await loop.step_run(request)
         await publish_step_outcome(loop, response)
         return response
-    except ValueError as exc:
-        # A missing run is a ValueError; a pydantic ValidationError is one too, but
-        # that is a crash mid-step and must fail the run like any other.
-        if not isinstance(exc, ValidationError):
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-        crash: Exception = exc
-    except Exception as exc:
-        crash = exc
-    logger.error("unhandled exception in step_run for %s: %s", request.run_id, crash, exc_info=crash)
-    crashed_loop = _loop_of_run(request.run_id)
-    failed = await mark_run_failed(crashed_loop, request.run_id, crash)
-    await _loops.release_parallel_run(crashed_loop, request.run_id)
-    if failed is not None:
-        return failed
-    raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(crash)) from crash
+
+    async def _release() -> None:
+        await _loops.release_parallel_run(loop, request.run_id)
+
+    return await step_or_fail(loop, request.run_id, _step, route="browser", on_fail=_release)
 
 
 @router.post("/resume", response_model=RunResponse)

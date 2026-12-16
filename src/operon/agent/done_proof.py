@@ -115,6 +115,9 @@ _CLICK_FAMILY = frozenset(
 )
 # A structure ``act_on_controls`` line for one control that did run (KAN-270).
 _STRUCTURE_OK = re.compile(r"(?m)^(\S+)\s+(click|type|select):\s+ok\b", re.IGNORECASE)
+# KAN-344: executors now record batch outcomes as typed fields on ExecutedAction (inner_failed_indexes,
+# inner_stopped_indexes, typed_prefix_chars, stopped_before_typing). The three patterns below only read
+# run files written before those fields existed; wording is built in executor/batch_detail.py.
 # OSWorld stops between type chunks: only the first N characters were sent.
 _TYPED_PREFIX = re.compile(r"after typing at least (\d+) of \d+ characters", re.IGNORECASE)
 # A dialog stopped a nested batch at this child. Later siblings in that batch did not run.
@@ -380,10 +383,9 @@ def _batch_shows(executed: dict[str, Any], action: dict[str, Any]) -> bool:
     if any(_leaf_shows(child) for child in children if not (nested_stop and child is stopping)):
         return True
     if isinstance(stopping, dict) and stopping.get("action_type") == "batch":
-        detail = executed.get("detail")
         if executed.get("success") is True:
-            return _level_shows(stopping, _stop_indexes(detail), stopped=True)
-        marks = _fail_indexes(detail)
+            return _level_shows(stopping, _stop_indexes(executed), stopped=True)
+        marks = _fail_indexes(executed)
         return bool(marks) and _level_shows(stopping, marks, stopped=False)
     return False
 
@@ -1193,20 +1195,38 @@ def _failed_tool_child(executed: dict[str, Any], action: dict[str, Any]) -> dict
 
 def _stopped_before_typing(executed: dict[str, Any]) -> bool:
     """A focus click raised a dialog, so the type returned success without sending text."""
+    # KAN-344: the typed field first. The text is the fallback for run files written before it existed.
+    if executed.get("stopped_before_typing") is True:
+        return True
     detail = executed.get("detail")
     return isinstance(detail, str) and "stopped before typing" in detail.lower()
 
 
-def _confirmed_type_text(action: dict[str, Any], detail: object) -> str | None:
+def _typed_prefix_count(executed: dict[str, Any]) -> int | None:
+    value = executed.get("typed_prefix_chars")
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
+def _confirmed_type_text(action: dict[str, Any], executed: dict[str, Any]) -> str | None:
     """The prefix OSWorld confirms it sent, when a type stopped between chunks.
 
     The count is of the text OSWorld types, which folds ``\\r\\n`` to ``\\n`` before it
     chunks. Slicing the original text stops short of what that count covers.
     """
-    if action.get("action_type") != "type" or not isinstance(detail, str):
+    if action.get("action_type") != "type":
         return None
     text = action.get("text")
     if not isinstance(text, str):
+        return None
+    count = _typed_prefix_count(executed)
+    if count is not None:
+        # A secret is recorded as 0: no part of that text is confirmed.
+        return text.replace("\r\n", "\n")[:count]
+    # Fallback for run files from before the typed field: read the count out of the text.
+    detail = executed.get("detail")
+    if not isinstance(detail, str):
         return None
     # A secret has no character count: the phrase says only that part was sent.
     # The requested text, including anything after the secret, is not confirmed.
@@ -1218,8 +1238,8 @@ def _confirmed_type_text(action: dict[str, Any], detail: object) -> str | None:
     return text.replace("\r\n", "\n")[: int(match.group(1))]
 
 
-def _keep_typed_prefix(action: dict[str, Any], detail: object, found: list[LoggedAction]) -> None:
-    prefix = _confirmed_type_text(action, detail)
+def _keep_typed_prefix(action: dict[str, Any], executed: dict[str, Any], found: list[LoggedAction]) -> None:
+    prefix = _confirmed_type_text(action, executed)
     if prefix is None:
         return
     full = action.get("text")
@@ -1279,27 +1299,33 @@ def _inner_batch_fail(executed: dict[str, Any], child: dict[str, Any]) -> int | 
     """Where a nested batch failed. That child did not finish."""
     if executed.get("success") is True or child.get("action_type") != "batch":
         return None
-    detail = executed.get("detail")
-    if not isinstance(detail, str):
-        return None
-    return _last_marked_index(_INNER_BATCH_FAIL, detail)
+    marks = _fail_indexes(executed)
+    return marks[-1] if marks else None
 
 
 def _inner_batch_stop(executed: dict[str, Any], child: dict[str, Any]) -> int | None:
     """Where a dialog stopped a nested batch, if this child is that batch."""
     if executed.get("success") is not True or child.get("action_type") != "batch":
         return None
+    marks = _stop_indexes(executed)
+    return marks[-1] if marks else None
+
+
+def _marked_indexes(executed: dict[str, Any], field: str, pattern: re.Pattern[str]) -> list[int]:
+    """Indexes from the inside out: the typed field when the row has it (KAN-344), else the marks
+    in the detail text, which is the fallback for run files written before the field existed."""
+    value = executed.get(field)
+    if isinstance(value, list):
+        return [mark for mark in value if isinstance(mark, int) and not isinstance(mark, bool)]
     detail = executed.get("detail")
     if not isinstance(detail, str):
-        return None
-    return _last_marked_index(_INNER_BATCH_STOP, detail)
-
-
-def _fail_indexes(detail: object) -> list[int]:
-    """Failure indexes from the inside out. The last one is the outer batch's child."""
-    if not isinstance(detail, str):
         return []
-    return [int(match.group(1)) for match in _INNER_BATCH_FAIL.finditer(detail)]
+    return [int(match.group(1)) for match in pattern.finditer(detail)]
+
+
+def _fail_indexes(executed: dict[str, Any]) -> list[int]:
+    """Failure indexes from the inside out. The last one is the outer batch's child."""
+    return _marked_indexes(executed, "inner_failed_indexes", _INNER_BATCH_FAIL)
 
 
 def _collect_failed_level(
@@ -1328,11 +1354,9 @@ def _collect_failed_level(
         _collect_stopping_input(failed, executed, found)
 
 
-def _stop_indexes(detail: object) -> list[int]:
+def _stop_indexes(executed: dict[str, Any]) -> list[int]:
     """Dialog-stop indexes from the inside out. The last one is the outer batch's child."""
-    if not isinstance(detail, str):
-        return []
-    return [int(match.group(1)) for match in _INNER_BATCH_STOP.finditer(detail)]
+    return _marked_indexes(executed, "inner_stopped_indexes", _INNER_BATCH_STOP)
 
 
 def _collect_stopped_level(
@@ -1358,19 +1382,12 @@ def _collect_stopped_level(
         _collect_ran_child(last, found)
 
 
-def _last_marked_index(pattern: re.Pattern[str], detail: str) -> int | None:
-    """The index this executor appended. A nested detail can carry an earlier one."""
-    found = list(pattern.finditer(detail))
-    if not found:
-        return None
-    return int(found[-1].group(1))
-
-
 def _failure_of(detail: object, action_type: str) -> str | None:
     """The failing child's own detail inside ``Batch failed on {type}: ...``.
 
-    ``Batch stopped before`` has no such clause: that child never started. A nested batch
-    appends ``; inner batch failed at N`` after the child's detail.
+    ``Batch stopped before`` has no such clause: that child never started. (For a nested batch
+    leaf the body still ends with ``; inner batch failed at N``; that is harmless because the
+    readers of this text use ``startswith`` and ``in``.)
     """
     if not isinstance(detail, str):
         return None
@@ -1378,8 +1395,7 @@ def _failure_of(detail: object, action_type: str) -> str | None:
     at = detail.lower().rfind(marker)
     if at < 0:
         return None
-    body = detail[at + len(marker) :].strip()
-    return re.sub(r";\s*inner batch failed at \d+\s*$", "", body, count=1, flags=re.IGNORECASE).strip()
+    return detail[at + len(marker) :].strip()
 
 
 def _collect_stopping_input(child: dict[str, Any], executed: dict[str, Any], found: list[LoggedAction]) -> None:
@@ -1394,7 +1410,7 @@ def _collect_stopping_input(child: dict[str, Any], executed: dict[str, Any], fou
         return
     detail = executed.get("detail")
     if action_type == "type":
-        prefix = _confirmed_type_text(child, detail)
+        prefix = _confirmed_type_text(child, executed)
         if prefix is not None:
             found.append(LoggedAction("type", text=prefix, replaces_clipboard=True))
             _focus_click(child, found)
@@ -1429,6 +1445,9 @@ def _batch_type_asked(executed: dict[str, Any]) -> bool:
     """
     if executed.get("success") is not True:
         return False
+    if executed.get("stopped_before_typing") is True:
+        return True
+    # Fallback for run files from before the typed field (KAN-344).
     detail = executed.get("detail")
     if not isinstance(detail, str):
         return False
@@ -1455,7 +1474,7 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
             # A failed copy did not put this text on the clipboard.
             if action.get("action_type") != "write_clipboard" or executed.get("success") is True:
                 _collect_action(action, found)
-            _keep_typed_prefix(action, executed.get("detail"), found)
+            _keep_typed_prefix(action, executed, found)
             if executed.get("success") is True:
                 _focus_click(action, found)
                 # Enter is the last step of a finished type. A between-chunk stop is not a success.
@@ -1475,7 +1494,7 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
             _focus_click(child, found)
             continue
         if isinstance(child, dict) and child is stopping and _inner_batch_stop(executed, child) is not None:
-            _collect_stopped_level(child, _stop_indexes(executed.get("detail")), executed, found)
+            _collect_stopped_level(child, _stop_indexes(executed), executed, found)
             continue
         _collect_ran_child(child, found)
     # A failed batch drops the stopping child. It may already have sent input; a stop before it
@@ -1497,7 +1516,7 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
     ):
         # The inner batch failed part way. Each deeper index names the child that did not finish.
         if _inner_batch_fail(executed, stopping) is not None:
-            _collect_failed_level(stopping, _fail_indexes(executed.get("detail")), executed, found)
+            _collect_failed_level(stopping, _fail_indexes(executed), executed, found)
         attach.append(stopping)
     _attach_structure(attach, output_list, found)
 

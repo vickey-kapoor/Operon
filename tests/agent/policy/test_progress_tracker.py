@@ -401,3 +401,19 @@ def test_no_progress_is_left_alone_unless_it_repeats_on_the_same_target(previous
         state.action_history.append(previous)
 
     assert pt.apply_no_progress_detection(state, current) is current
+
+
+def test_the_loop_keeps_no_copies_of_the_tracker_thresholds() -> None:
+    # KAN-347: ProgressTracker owns them; AgentLoop had "compatibility aliases" nothing read.
+    from operon.agent.loop import AgentLoop
+
+    for name in ("MAX_REPEAT_SAME_ACTION_WITHOUT_PROGRESS", "MAX_REPEAT_SAME_TARGET_WITHOUT_PROGRESS",
+                 "MAX_NO_PROGRESS_STEPS", "MAX_REPEAT_SAME_FAILURE", "RECENT_WINDOW_SIZE"):
+        assert not hasattr(AgentLoop, name), name
+
+
+def test_the_perception_package_re_exports_no_private_names() -> None:
+    import operon.agent.perception as perception
+
+    assert not [name for name in vars(perception) if name.startswith("_") and not name.startswith("__")
+                and name not in {"service"}]

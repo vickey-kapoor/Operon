@@ -26,7 +26,11 @@ import asyncio
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from operon.api.stream_tokens import StreamToken
 
 # How many finished runs keep their context (for the report's duration) before the
 # oldest is dropped. Runs that are still going are never dropped.
@@ -104,8 +108,8 @@ class OperonRuntime:
     warned_once: set[str] = field(default_factory=set)
     # Live-view stream tokens (``api/stream_tokens``) and the generated API key cache
     # (``api/auth``). They used to be module globals, so a reset left them behind (KAN-194).
-    stream_tokens: dict[str, Any] = field(default_factory=dict)
-    local_api_keys: dict[Any, str] = field(default_factory=dict)
+    stream_tokens: dict[str, StreamToken] = field(default_factory=dict)
+    local_api_keys: dict[Path, str] = field(default_factory=dict)
 
     def run(self, run_id: str) -> RunContext:
         """The context of ``run_id``, created on first use."""

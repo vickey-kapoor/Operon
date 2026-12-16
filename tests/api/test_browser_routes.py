@@ -94,7 +94,7 @@ def test_a_crashing_step_marks_the_run_failed(client: TestClient) -> None:
     failed = _response(RunStatus.FAILED)
     with (
         patch(f"{ROUTES}.get_agent_loop") as get_loop,
-        patch(f"{ROUTES}.mark_run_failed", new=AsyncMock(return_value=failed)) as mark_failed,
+        patch("operon.api.dependencies.mark_run_failed", new=AsyncMock(return_value=failed)) as mark_failed,
     ):
         get_loop.return_value.step_run = AsyncMock(side_effect=RuntimeError("model exploded"))
         resp = client.post("/step", json={"run_id": "run-1"})
@@ -107,7 +107,7 @@ def test_a_crashing_step_marks_the_run_failed(client: TestClient) -> None:
 def test_a_crashing_step_that_cannot_be_marked_failed_is_500(client: TestClient) -> None:
     with (
         patch(f"{ROUTES}.get_agent_loop") as get_loop,
-        patch(f"{ROUTES}.mark_run_failed", new=AsyncMock(return_value=None)),
+        patch("operon.api.dependencies.mark_run_failed", new=AsyncMock(return_value=None)),
     ):
         get_loop.return_value.step_run = AsyncMock(side_effect=RuntimeError("model exploded"))
         resp = client.post("/step", json={"run_id": "run-1"})
@@ -128,7 +128,7 @@ def test_a_step_crashing_on_a_validation_error_marks_the_run_failed(client: Test
     failed = _response(RunStatus.FAILED)
     with (
         patch(f"{ROUTES}.get_agent_loop") as get_loop,
-        patch(f"{ROUTES}.mark_run_failed", new=AsyncMock(return_value=failed)),
+        patch("operon.api.dependencies.mark_run_failed", new=AsyncMock(return_value=failed)),
     ):
         get_loop.return_value.step_run = AsyncMock(side_effect=crash)
         resp = client.post("/step", json={"run_id": "run-1"})

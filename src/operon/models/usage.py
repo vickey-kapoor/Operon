@@ -69,8 +69,10 @@ def step_missing_usage(step: Path) -> bool:
 
 # List prices in USD per million tokens: (input, output, cache read). Anthropic
 # cache writes (5-minute TTL) bill at 1.25x input; Gemini bills thinking tokens as
-# output. Checked 2026-10-24; update when providers change their prices.
+# output. Checked 2026-12-16; update when providers change their prices.
+# OpenAI has no table here: its cost comes from the pricing line of the profile in models.yaml.
 _ANTHROPIC_PRICES: dict[str, tuple[float, float, float]] = {
+    "claude-fable-5-2": (8.0, 40.0, 0.20),
     "claude-fable-5-1": (10.0, 50.0, 0.25),
     "claude-opus-5-5": (4.0, 20.0, 0.20),
     "claude-opus-5": (5.0, 25.0, 0.50),
@@ -80,6 +82,10 @@ _ANTHROPIC_PRICES: dict[str, tuple[float, float, float]] = {
 }
 _ANTHROPIC_CACHE_WRITE_MULTIPLIER = 1.25
 _GEMINI_PRICES: dict[str, tuple[float, float, float]] = {
+    "gemini-4-carbon": (4.00, 20.00, 0.20),
+    # Google's INTRO price, through 2026-12-31 (checked 2026-12-16). From 2027-01-01 it is 1.50 / 7.50 / 0.15:
+    # recheck before merge and after that date.
+    "gemini-3.8-flash": (0.75, 3.75, 0.075),
     "gemini-3.5-flash": (1.50, 9.00, 0.15),
     "gemini-3.5-flash-lite": (0.30, 2.50, 0.03),
     "gemini-3-flash-preview": (0.50, 3.00, 0.05),

@@ -602,24 +602,33 @@ def head_file_reader(
     return read
 
 
-PAID_FALLBACK_CATEGORY = "paid-run, merge-check or infrastructure file"
+PAID_FALLBACK_CATEGORY = "paid-run, merge-check or infrastructure file"  # only if a paid row has no category (a test forbids it)
+CLAUDE_CONFIG_CATEGORY = ".claude config"
 
 
-def paid_category(path: str) -> str:
-    """What kind of needs-vickey file ``path`` is, from the first ``ClassRule`` row that matches it (KAN-354)."""
+def _paid_rule(path: str) -> ClassRule | str | None:
+    """The needs-vickey rule ``path`` falls under, before the free exceptions in ``_free_exception``, or None.
+
+    One walk for the test and the reason (KAN-354): ``CLAUDE_CONFIG_CATEGORY`` for a ``.claude`` or ``.mcp.json``
+    path, else the first ``paid`` row of ``CLASS_RULES`` (that is ``PAID_RUN_PATTERNS``, in order) that matches, unless
+    a ``PAID_RUN_EXEMPT`` pattern matches first.
+    """
     raw = path.replace("\\", "/").casefold()
     path = posixpath.normpath(raw).casefold()
     if is_claude_gated(raw, path):
-        return ".claude config"
+        return CLAUDE_CONFIG_CATEGORY
+    if any(_matches(p, path) for p in PAID_RUN_EXEMPT):
+        return None
     for rule in CLASS_RULES:
         if rule.kind != "paid":
             continue
+        pattern = rule.pattern
+        if _matches(pattern, path):
+            return rule
         # KAN-230: a package named like a listed module (run_usage/ next to run_usage.py) would shadow it.
-        if _matches(rule.pattern, path) or (
-            rule.pattern.endswith(".py") and "*" not in rule.pattern and _matches(rule.pattern[:-3] + "/**", path)
-        ):
-            return rule.category or PAID_FALLBACK_CATEGORY
-    return PAID_FALLBACK_CATEGORY
+        if pattern.endswith(".py") and "*" not in pattern and _matches(pattern[:-3] + "/**", path):
+            return rule
+    return None
 
 
 def is_paid_run_path(path: str) -> bool:
@@ -628,19 +637,15 @@ def is_paid_run_path(path: str) -> bool:
     Such a path could start a paid run, change how paid runs start or what they may spend, change the merge check or a
     Claude Code config file, or change the cloud infrastructure paid runs use (``infra/``).
     """
-    raw = path.replace("\\", "/").casefold()
-    path = posixpath.normpath(raw).casefold()
-    if is_claude_gated(raw, path):
-        return True
-    if any(_matches(p, path) for p in PAID_RUN_EXEMPT):
-        return False
-    for pattern in PAID_RUN_PATTERNS:
-        if _matches(pattern, path):
-            return True
-        # KAN-230: a package named like a listed module (run_usage/ next to run_usage.py) would shadow it.
-        if pattern.endswith(".py") and "*" not in pattern and _matches(pattern[:-3] + "/**", path):
-            return True
-    return False
+    return _paid_rule(path) is not None
+
+
+def paid_category(path: str) -> str:
+    """What kind of needs-vickey file ``path`` is, named in the reason it waits for Vickey (KAN-354)."""
+    rule = _paid_rule(path)
+    if isinstance(rule, str):
+        return rule
+    return (rule.category if rule else "") or PAID_FALLBACK_CATEGORY
 
 
 def _free_exception(name: str, status: str, renamed: bool, read_file: Callable[[str], str | None] | None) -> str | None:

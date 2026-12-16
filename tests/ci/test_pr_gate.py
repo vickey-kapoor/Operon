@@ -2520,6 +2520,18 @@ def test_needs_vickey_label_description_equals_the_gates_summary() -> None:
     assert len(gate.NEEDS_VICKEY_SUMMARY) <= 100
 
 
+def test_every_paid_row_names_its_category() -> None:
+    paid = [r for r in gate.CLASS_RULES if r.kind == "paid"]
+    assert tuple(r.pattern for r in paid) == gate.PAID_RUN_PATTERNS
+    for rule in paid:
+        assert rule.category, f"paid row {rule.pattern} has no category"
+
+
+def test_an_exempt_path_is_neither_paid_nor_named() -> None:
+    assert not gate.is_paid_run_path("evals/recordings/x.json")
+    assert gate.paid_category("evals/recordings/x.json") == gate.PAID_FALLBACK_CATEGORY
+
+
 def test_classify_names_the_kind_of_each_needs_vickey_file() -> None:
     cases = {
         ".github/workflows/benchmark.yml": "workflow or action file",

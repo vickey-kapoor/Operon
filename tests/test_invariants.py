@@ -867,3 +867,18 @@ def test_no_code_starts_an_agent_run_around_the_front_door() -> None:
 
 def test_run_start_allowlist_has_no_stale_entries() -> None:
     assert set(RUN_START_ALLOWED) <= _run_start_calls()
+
+
+def test_no_module_is_excused_from_the_type_check() -> None:
+    """KAN-256 emptied mypy's ignore_errors baseline; every module stays checked."""
+    import tomllib
+
+    config = tomllib.loads((Path(__file__).resolve().parent.parent / "pyproject.toml").read_text(encoding="utf-8"))
+    mypy = config.get("tool", {}).get("mypy", {})
+    assert not mypy.get("ignore_errors"), "do not turn mypy off for the whole package"
+    excused = [
+        override.get("module")
+        for override in mypy.get("overrides", [])
+        if override.get("ignore_errors")
+    ]
+    assert excused == [], f"these modules are excused from the type check: {excused}"

@@ -4,8 +4,8 @@
     operon run --request "task"     send the task to a running API and follow it
     operon serve                    start the API
 
-Both ``run`` forms use the same front-door service as the API's /app/api routes
-(``operon.api.frontdoor``), so permission modes, approvals, takeover and the report
+Both ``run`` forms start the task through the front door (``operon.api.frontdoor.begin_run``,
+KAN-200), the same code as the API's /app/api routes, so permission modes, approvals, takeover and the report
 behave the same everywhere. While a run waits for you, the terminal asks:
 approve or decline a paused action, or hand back after a takeover. Press Ctrl+C
 once to take over (the run pauses: no screenshots, no model calls); press it again

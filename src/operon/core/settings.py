@@ -48,6 +48,12 @@ _TRUE = {"1", "true", "yes", "on"}
 # today), or they would start reading click labels and judging risk categories too.
 REAL_PC_CLICK_SAFETY_DEFAULT = False
 
+
+def benchmark_run(benchmark: bool, environment: str) -> bool:
+    """The one rule for a benchmark run (KAN-235): ``OPERON_BENCHMARK`` is on, or the environment is the OSWorld VM."""
+    return benchmark or environment == "osworld"
+
+
 # Variables some module still reads itself, and why (the contract test allows these).
 DIRECT_READS: dict[str, str] = {
     # The Windows Sandbox guest runs inside the sandbox, as its own process.
@@ -254,7 +260,7 @@ class Settings(BaseModel):
     @property
     def is_benchmark_run(self) -> bool:
         """A benchmark run: ``OPERON_BENCHMARK`` is on, or the environment is the OSWorld VM (KAN-235)."""
-        return self.benchmark or self.environment == "osworld"
+        return benchmark_run(self.benchmark, self.environment)
 
     @classmethod
     def env_names(cls) -> dict[str, str]:
@@ -434,7 +440,7 @@ class _Parser:
 
         environment = (self.raw("OPERON_ENVIRONMENT") or "").strip().lower() or "live"
         benchmark = self.flag("OPERON_BENCHMARK", "off")
-        click_safety_default = REAL_PC_CLICK_SAFETY_DEFAULT and not (benchmark or environment == "osworld")
+        click_safety_default = REAL_PC_CLICK_SAFETY_DEFAULT and not benchmark_run(benchmark, environment)
 
         values: dict[str, Any] = dict(
             benchmark=benchmark,

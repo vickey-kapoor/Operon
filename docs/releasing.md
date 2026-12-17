@@ -3,9 +3,10 @@
 Document control: created 2026-12-17 · approver: Vickey · status: draft for her merge · version 1 (KAN-259).
 
 The version is in one place: `version` in `pyproject.toml`. `operon --version`, `operon.__version__`, the API's
-`/docs` page, each run's `settings.json` (`operon_version`) and the `version` field in OSWorld and grounding
-reports all read it, from package metadata or from that file at the checked-out commit. Never type the number
-anywhere else.
+`/docs` page and each run's `settings.json` (`operon_version`) read the installed package metadata, which an
+editable install freezes at install time, so after a version bump reinstall (step 2) or they show the old number.
+The `version` field in OSWorld and grounding reports reads `pyproject.toml` at the checked-out commit, so it is
+always current. Never type the number anywhere else.
 
 ## Who cuts a release
 
@@ -18,7 +19,8 @@ version bump does not create either. Agents never create a tag or release on the
    or a changed default is `0.(N+1).0`.
 2. In one PR: set `version` in `pyproject.toml`, run `uv lock` (never edit `uv.lock` by hand), and in
    `CHANGELOG.md` move the "Unreleased" entries under a new `## [X.Y.Z] - date` heading and update the compare links
-   at the bottom.
+   at the bottom. Then reinstall so the package metadata matches: `uv sync --locked --extra dev` (or
+   `.venv\Scripts\python -m pip install -e ".[dev]"`).
 3. Merge the PR the normal way (checks, Codex, gate).
 4. On her OK, tag the merge commit and push the tag: `git tag -a vX.Y.Z <sha> -m "Operon X.Y.Z"` then
    `git push origin vX.Y.Z`.

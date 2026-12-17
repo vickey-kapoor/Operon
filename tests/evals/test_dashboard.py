@@ -968,3 +968,52 @@ def test_a_first_grounding_run_has_nothing_to_compare() -> None:
     add_change(_GroundingConn([]), report)
     assert report["summary"]["change"] == {"label": "First run", "previous": None}
     assert "drop" not in report["summary"]
+
+
+class _RecordingGroundingConn(_GroundingConn):
+    def __init__(self, rows):
+        super().__init__(rows)
+        self.queries: list[tuple[str, tuple]] = []
+
+    def execute(self, sql, params=None):
+        self.queries.append((sql, params))
+        return self
+
+
+def test_the_grounding_baseline_skips_a_run_that_itself_dropped() -> None:
+    good = _grounding(180)
+    dropped = _grounding(150)
+    dropped["summary"] = {**dropped["summary"], "drop": {"points": 15.0, "threshold": 5.0}}
+    started = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    rows = [("dropped", dropped["summary"], None, started, dropped["config"]),
+            ("good", good["summary"], None, started, good["config"])]
+    report = _grounding(160)
+    add_change(_GroundingConn(rows), report)
+    assert report["summary"]["change"]["previous"]["key"] == "good"
+    assert report["summary"]["drop"]["points"] == 10.0
+
+
+def test_the_baseline_queries_leave_out_dropped_runs_and_match_the_samples_in_sql() -> None:
+    conn = _RecordingGroundingConn([])
+    report = _grounding(160, per_set=100)
+    add_change(conn, report)
+    sql, params = conn.queries[0]
+    assert "NOT (summary ? 'drop')" in sql
+    # the sample count, zoom mode and sets are matched in SQL, so newer runs over other samples cannot fill the limit
+    assert "config->>'per_set'" in sql and "config->>'zoom_mode'" in sql and "jsonb_object_keys" in sql
+    assert "100" in params and ["v2-mobile", "v2-web"] in params
+    tasks = {f"t{i}": True for i in range(25)}
+    osworld_conn = _previous_osworld(tasks)
+    add_change(osworld_conn, _osworld_run(tasks))
+    assert any("NOT (summary ? 'drop')" in q for q, _ in osworld_conn.queries)
+
+
+def test_an_explicit_drop_threshold_flags_only_osworld_and_grounding_reports() -> None:
+    old = {f"t{i}": True for i in range(25)}
+    report = _osworld_run({**old, "t0": False, "t1": False})
+    report["mode"] = "desktop"
+    add_change(_previous_osworld(old), report, drop_threshold=1)
+    assert "drop" not in report["summary"]
+    osworld = _osworld_run({**old, "t0": False, "t1": False})
+    add_change(_previous_osworld(old), osworld, drop_threshold=1)
+    assert osworld["summary"]["drop"]["threshold"] == 1

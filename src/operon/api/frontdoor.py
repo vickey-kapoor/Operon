@@ -12,13 +12,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from pydantic import Field
 
 from operon.agent import control as run_control
-from operon.agent.loop import RunStartFailed
+from operon.agent.loop import AgentLoop, RunStartFailed
 from operon.agent.loop_flag import loop_flag_text
 from operon.agent.policy.trust_gate import resolve_permission_mode
 from operon.api import ws_stream as _ws_stream
@@ -32,6 +33,7 @@ from operon.core.runtime import current_runtime
 from operon.core.settings import get_settings
 from operon.models.common import (
     MAX_INTENT_CHARS,
+    RunResponse,
     RunStatus,
     RunTaskRequest,
     StopReason,
@@ -138,8 +140,13 @@ async def start_task(task: FrontDoorTask, *, auto_run: bool = True, live_view: b
 
 
 async def begin_run(
-    request: RunTaskRequest, environment: str, *, auto_run: bool = True, loop_factory=None, close_apps_when_done: bool = True
-):
+    request: RunTaskRequest,
+    environment: str,
+    *,
+    auto_run: bool = True,
+    loop_factory: Callable[[], AgentLoop] | None = None,
+    close_apps_when_done: bool = True,
+) -> RunResponse:
     """The one place a run is created and started (KAN-200). ``start_task`` (the front door's routes and
     ``operon run``) and the two older routes (``/run-task``, ``/desktop/run-task``) all come here, so they
     share the parallel-slot limit, the failed-start handling and the start announcements.

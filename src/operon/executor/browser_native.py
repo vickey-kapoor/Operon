@@ -1472,8 +1472,8 @@ class NativeBrowserExecutor(Executor):
             logger.info("Observable mode: persistent Chromium launched (port 9222, --headless=new)")
         else:
             # Set together with _obs_browser at launch, so neither is None here.
-            assert self._obs_playwright is not None
-            assert self._obs_browser is not None
+            if self._obs_playwright is None or self._obs_browser is None:
+                raise RuntimeError("observable browser is not running: its Playwright driver or browser is missing")
             obs_playwright = self._obs_playwright
             obs_browser = self._obs_browser
             logger.info("Observable mode: reusing persistent browser for run %s", run_id)

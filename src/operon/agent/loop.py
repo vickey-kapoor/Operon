@@ -139,9 +139,16 @@ MAX_DONE_PROOF_NOTES = 2
 
 logger = logging.getLogger(__name__)
 
-# The only actions whose click point is read with OCR for the trust gate (KAN-163, KAN-235).
+# The only actions whose pointer point is read with OCR for the trust gate (KAN-163, KAN-235):
+# the clicks, and a drag, whose start point (x, y) is what it presses.
 _CLICK_TEXT_ACTIONS = frozenset(
-    {ActionType.CLICK, ActionType.DOUBLE_CLICK, ActionType.TRIPLE_CLICK, ActionType.RIGHT_CLICK}
+    {
+        ActionType.CLICK,
+        ActionType.DOUBLE_CLICK,
+        ActionType.TRIPLE_CLICK,
+        ActionType.RIGHT_CLICK,
+        ActionType.DRAG,
+    }
 )
 
 
@@ -2504,7 +2511,7 @@ class AgentLoop:
     ) -> str | None:
         """The text the screenshot shows under a click (KAN-163), or None.
 
-        Only for a click-type action (KAN-235) at a point with no element name, with the gate on and
+        Only for a click-type action or a drag's start point (KAN-235) at a point with no element name, with the gate on and
         ``OPERON_CLICK_TEXT`` set: that is the case where the gate otherwise cannot tell
         what is pressed. Skipped when its answer can't matter: the action was already
         approved, or the run's ``auto`` mode skips confirmations. A click inside a batch

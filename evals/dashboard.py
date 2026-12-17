@@ -666,7 +666,7 @@ def post_slack(webhook_url: str, text: str) -> None:
 
 def check_alerts(conn, report: dict, notify: Callable[[str], None]) -> list[str]:
     """Notify Slack of a just-written report's critical problems: a cost-cap stop, or an OSWorld or
-    grounding run that fell beyond the drop threshold against its last good run (KAN-258, set in ``add_change``).
+    grounding run that fell beyond the drop threshold against the last good run (KAN-258, set in ``add_change``).
 
     Other score and cost changes are not critical, so they are not sent."""
     problems = []
@@ -690,12 +690,13 @@ def check_alerts(conn, report: dict, notify: Callable[[str], None]) -> list[str]
 # ---------- run-over-run changes (KAN-60) ----------
 
 # The cell a run belongs to: same mode, suite, backend, harness, model, registry profile and
-# season. Only unflagged runs count, so a run cut short at its cost cap is never a baseline.
+# season. Only unflagged runs count, so a run cut short at its cost cap is never a baseline, and a run that
+# itself dropped (``summary.drop``) is skipped, so the baseline is the last good run (KAN-258).
 _CELL_SQL = """SELECT key, summary, github_run_url, started_at FROM bench_runs
     WHERE mode = %s AND suite = %s AND backend IS NOT DISTINCT FROM %s
       AND harness_profile IS NOT DISTINCT FROM %s AND model IS NOT DISTINCT FROM %s
       AND model_profile IS NOT DISTINCT FROM %s AND (config->>'season') IS NOT DISTINCT FROM %s
-      AND flagged IS NULL AND started_at < %s AND key <> %s
+      AND flagged IS NULL AND NOT (summary ? 'drop') AND started_at < %s AND key <> %s
     ORDER BY started_at DESC LIMIT 1"""
 
 
@@ -722,23 +723,35 @@ def run_task_outcomes(conn, key: str) -> list[dict]:
 
 
 def previous_grounding_run(conn, run: dict, config: dict, summary: dict) -> dict | None:
-    """The latest unflagged grounding run before ``run`` with the same backend, model, sample count per set,
-    zoom mode and sets (a run over other samples is no baseline)."""
+    """The latest good grounding run before ``run`` with the same backend, model, sample count per set,
+    zoom mode and sets (a run over other samples is no baseline). Flagged runs and runs that themselves dropped
+    (``summary.drop``) are skipped, so this is the last good run (KAN-258). The match on samples is made in SQL,
+    so many newer runs over other samples cannot hide the baseline."""
+    sets = sorted(((summary.get("grounding") or {}).get("by_set") or {}))
+    per_set, zoom_mode = config.get("per_set"), config.get("zoom_mode")
     rows = conn.execute(
         """SELECT key, summary, github_run_url, started_at, config FROM bench_runs
             WHERE mode = 'grounding' AND backend IS NOT DISTINCT FROM %s AND model IS NOT DISTINCT FROM %s
-              AND model_profile IS NOT DISTINCT FROM %s AND flagged IS NULL AND started_at < %s AND key <> %s
+              AND model_profile IS NOT DISTINCT FROM %s AND flagged IS NULL AND NOT (summary ? 'drop')
+              AND (config->>'per_set') IS NOT DISTINCT FROM %s AND (config->>'zoom_mode') IS NOT DISTINCT FROM %s
+              AND COALESCE((SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(
+                    COALESCE(summary->'grounding'->'by_set', '{}'::jsonb)) AS k), '{}'::text[]) = %s::text[]
+              AND started_at < %s AND key <> %s
             ORDER BY started_at DESC LIMIT 20""",
-        (run["backend"], run["model"], run["model_profile"], run["started_at"], run["key"]),
+        (run["backend"], run["model"], run["model_profile"],
+         None if per_set is None else str(per_set), None if zoom_mode is None else str(zoom_mode),
+         sets, run["started_at"], run["key"]),
     ).fetchall()
-    sets = sorted(((summary.get("grounding") or {}).get("by_set") or {}))
     for key, old_summary, url, started, old_config in rows:
-        old_sets = sorted(((old_summary or {}).get("grounding") or {}).get("by_set") or {})
+        old_summary = old_summary or {}
+        old_sets = sorted((old_summary.get("grounding") or {}).get("by_set") or {})
         old_config = old_config or {}
-        if old_sets == sets and all(old_config.get(k) == config.get(k) for k in ("per_set", "zoom_mode")):
+        if "drop" in old_summary or old_sets != sets:
+            continue
+        if all(old_config.get(k) == config.get(k) for k in ("per_set", "zoom_mode")):
             stamp = started.strftime("%Y%m%dT%H%M%SZ") if hasattr(started, "strftime") else started
-            return {"key": key, "summary": old_summary or {}, "started_at": stamp, "github_run_url": url,
-                    "success": (old_summary or {}).get("success"), "tasks": (old_summary or {}).get("tasks")}
+            return {"key": key, "summary": old_summary, "started_at": stamp, "github_run_url": url,
+                    "success": old_summary.get("success"), "tasks": old_summary.get("tasks")}
     return None
 
 
@@ -776,7 +789,9 @@ def add_change(conn, report: dict, drop_threshold: float | None = None) -> None:
             report["results"], run_task_outcomes(conn, previous["key"]) if previous else None, previous
         )
     summary.pop("drop", None)
-    threshold = drop_threshold if drop_threshold is not None else DROP_POINTS.get(str(mode))
+    if str(mode) not in DROP_POINTS:  # only OSWorld and grounding reports are flagged, whatever --drop-points says
+        return
+    threshold = drop_threshold if drop_threshold is not None else DROP_POINTS[str(mode)]
     if threshold is not None and (points := drop_points(summary["change"], threshold)) is not None:
         summary["drop"] = {"points": points, "threshold": threshold}
 

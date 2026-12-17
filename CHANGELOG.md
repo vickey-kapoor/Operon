@@ -37,6 +37,16 @@ The first versioned entry. Version 0.1.0 never had a changelog, so this one cove
   line and failed starts fail the run (KAN-199, #509).
 - The Operon version is recorded in each run's `settings.json` and in OSWorld and grounding reports and their
   dashboard config, next to the commit (KAN-259).
+- `OPERON_BENCHMARK` setting: marks a run as a benchmark run, as the OSWorld VM already is, so the real-PC click
+  safety defaults stay off for benchmarks (KAN-235).
+- OCR click text: the words under a click (or a drag's start) with no element name are judged by the risk
+  categories as well as the deny and confirm phrases (KAN-235).
+- Drop flag: an OSWorld or grounding run that falls 8 (OSWorld) or 5 (grounding) points against the last good run
+  is flagged in its summary, in the Slack alert and in the `/bench` comment; `--drop-points` or
+  `OPERON_BENCH_DROP_POINTS` sets the threshold, 0 turns it off (KAN-258).
+- One front door for starting runs: `/run-task`, `/desktop/run-task`, `operon run` and the front door's routes all
+  start a run through one function (KAN-200).
+- Every module is type-checked: the mypy baseline list is empty (KAN-159, KAN-256).
 
 ### Changed
 - The thin harness is the only harness; the Full harness was removed (KAN-183, #338, #339).
@@ -70,3 +80,6 @@ The first versioned entry. Version 0.1.0 never had a changelog, so this one cove
 
 [Unreleased]: https://github.com/vickey-kapoor/Operon/compare/v0.2.0...HEAD
 [0.2.0]: https://github.com/vickey-kapoor/Operon/commits/main
+
+<!-- These compare links work once `v0.2.0` is tagged (docs/releasing.md); until then `[Unreleased]` points at a tag
+that does not exist yet. -->

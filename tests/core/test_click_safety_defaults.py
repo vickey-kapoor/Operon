@@ -131,16 +131,19 @@ def test_an_explicit_on_wins_on_a_benchmark_run_and_without_the_default(real_pc_
     assert bench.click_text
 
 
-def test_ocr_runs_only_for_click_type_actions(real_pc_default, tmp_path: Path) -> None:
+def test_ocr_runs_for_clicks_and_drag_starts_only(real_pc_default, tmp_path: Path) -> None:
     loop, reader = _loop(real_pc_default, tmp_path, ["Delete"])
     frame = _frame(tmp_path)
-    for action_type in (ActionType.TYPE, ActionType.PRESS_KEY, ActionType.SCROLL, ActionType.DRAG, ActionType.HOVER):
+    for action_type in (ActionType.TYPE, ActionType.PRESS_KEY, ActionType.SCROLL, ActionType.HOVER):
         action = AgentAction.model_construct(action_type=action_type, x=600, y=355)
         assert asyncio.run(loop._click_text_for_gate(action, frame)) is None
     assert reader.calls == 0
     click = AgentAction(action_type=ActionType.CLICK, x=600, y=355)
     assert asyncio.run(loop._click_text_for_gate(click, frame)) == "delete"
     assert reader.calls == 1
+    drag = AgentAction(action_type=ActionType.DRAG, x=600, y=355, x_end=700, y_end=400)
+    assert asyncio.run(loop._click_text_for_gate(drag, frame)) == "delete"
+    assert reader.calls == 2
 
 
 def test_startup_says_so_when_click_text_is_on_without_the_ocr_extra(real_pc_default) -> None:

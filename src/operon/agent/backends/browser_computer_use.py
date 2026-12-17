@@ -7,6 +7,7 @@ import logging
 import mimetypes
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from operon.agent import tools as _tools
 from operon.agent._agent_utils import collect_latest_usage
@@ -179,7 +180,7 @@ class BrowserComputerUseBackend(AgentBackend):
         # with no declarations list (a scripted test client) is left as it is.
         declared = getattr(client, "function_declarations", None)
         if isinstance(declared, list) and not any(d.get("name") == GIVE_UP for d in declared):
-            client.function_declarations = [*declared, GIVE_UP_FUNCTION]
+            setattr(client, "function_declarations", [*declared, GIVE_UP_FUNCTION])
         self.prompt_path = prompt_path
         self.browser_runtime = browser_runtime
         # The tools the client declares (RFC 0002); their skill notes join the prompt.
@@ -218,8 +219,11 @@ class BrowserComputerUseBackend(AgentBackend):
             answers.clear()
 
         conversation = self._conversations.get(state.run_id)
-        model_turn = not (conversation is not None and conversation.held_calls)
-        if not model_turn:
+        held_conversation = conversation if conversation is not None and conversation.held_calls else None
+        model_turn = held_conversation is None
+        response_payload: dict[str, Any]
+        if held_conversation is not None:
+            conversation = held_conversation
             # The run paused before these calls ran (the model's require_confirmation,
             # or an Operon gate) and the person approved: run them now, with no
             # model turn. Queued hints stay queued for the next turn.
@@ -498,7 +502,8 @@ class BrowserComputerUseBackend(AgentBackend):
         retry_prompt = prompt + self._retry_suffix
         first_usage = self.client.latest_usage() if hasattr(self.client, "latest_usage") else None
         try:
-            retry_payload = await self.client.run_step(
+            run_step = getattr(self.client, "run_step")  # on the HTTP client only; the base class has no such step
+            retry_payload = await run_step(
                 prompt=retry_prompt,
                 screenshot_path=screenshot.artifact_path,
             )

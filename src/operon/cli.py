@@ -454,6 +454,7 @@ async def _run(args: argparse.Namespace) -> int:
                   "OPERON_ENVIRONMENT.", file=sys.stderr)
             return 2
         os.environ["OPERON_ENVIRONMENT"] = args.env
+    client: LocalClient | RemoteClient
     if args.request:
         from operon.api.auth import client_api_key
 

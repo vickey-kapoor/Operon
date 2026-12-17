@@ -16,7 +16,7 @@ import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import mss
@@ -57,6 +57,9 @@ from operon.core.vault import SecretError, redact, resolve_for_type
 from operon.executor import dpi, screen_grab, sendinput
 from operon.executor.batch_detail import batch_blocked_fields, batch_failure_fields
 from operon.executor.scroll_units import WIN_WHEEL_DELTA, wheel_clicks
+
+if TYPE_CHECKING:
+    from operon.agent.artifacts.screen_recorder import ScreenRecorder
 
 # OPERON_DPI_AWARE: pyautogui calls SetProcessDPIAware() when imported, which locks the process
 # at system-aware for good. Per-monitor-v2 has to be set first, so this runs before that import.
@@ -104,8 +107,11 @@ logger = logging.getLogger(__name__)
 # allocate a conhost.exe console window — that flash steals focus from the
 # user's foreground app on every taskkill / app-launch invocation. 0 on
 # non-Windows is a no-op (creationflags is ignored outside win32).
-_NO_CONSOLE = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-_NEW_CONSOLE = subprocess.CREATE_NEW_CONSOLE if sys.platform == "win32" else 0
+_NO_CONSOLE = 0
+_NEW_CONSOLE = 0
+if sys.platform == "win32":
+    _NO_CONSOLE = subprocess.CREATE_NO_WINDOW
+    _NEW_CONSOLE = subprocess.CREATE_NEW_CONSOLE
 # Console apps launched with _NO_CONSOLE run with no window at all; they need a console of their own.
 _CONSOLE_APPS = frozenset({"cmd.exe", "powershell.exe"})
 _MOUSEEVENTF_HWHEEL = 0x01000
@@ -197,7 +203,7 @@ if not hasattr(os, "startfile"):
     def _missing_startfile(_path: str) -> None:
         raise NotImplementedError("os.startfile is only available on Windows")
 
-    os.startfile = _missing_startfile  # type: ignore[attr-defined]
+    setattr(os, "startfile", _missing_startfile)
 
 # Apps that must NEVER be terminated by cleanup or blocked by safety guards.
 _PROTECTED_PROCESSES: set[str] = {
@@ -237,7 +243,7 @@ def validate_display_baseline(*, require_min_resolution: tuple[int, int] = (1280
         return
 
     # --- DPI scaling ---
-    scale_pct = "?"
+    scale_pct: str | int = "?"
     try:
         system_dpi = dpi.get_system_dpi()
         scale_pct = round(system_dpi / 96 * 100)
@@ -709,7 +715,7 @@ class DesktopExecutor(Executor):
         # Set by the loop around a batch: checked before each later child, returns
         # why it must not run (e.g. the run was stopped), or None.
         self.batch_child_check: Callable[[AgentAction], Awaitable[str | None]] | None = None
-        self._run_recorders: dict[str, object] = {}   # run_id → ScreenRecorder
+        self._run_recorders: dict[str, ScreenRecorder] = {}   # run_id → ScreenRecorder
         self._run_video_paths: dict[str, Path] = {}   # run_id → final video path
         # Runs whose apps close as soon as the run ends (front-door runs ask for this).
         # Benchmarks leave it off: they grade the machine first, then call cleanup_run.
@@ -976,7 +982,9 @@ class DesktopExecutor(Executor):
             try:
                 if proc.poll() is not None:
                     continue  # already exited
-                exe_name = Path(proc.args if isinstance(proc.args, str) else proc.args[0]).name.lower()
+                args = proc.args
+                first_arg = args if isinstance(args, (str, bytes, os.PathLike)) else args[0]
+                exe_name = Path(os.fsdecode(first_arg)).name.lower()
                 if exe_name in _PROTECTED_PROCESSES:
                     logger.info("cleanup: skipping protected process %s (pid %d)", exe_name, proc.pid)
                     continue

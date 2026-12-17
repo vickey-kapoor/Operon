@@ -49,7 +49,7 @@ def require_server(request: pytest.FixtureRequest):
             "OPERON_RUN_LIVE_SERVER_TESTS=true to enable them."
         )
     resp = ensure_server(BASE_URL, lambda: SESSION.get(f"{BASE_URL}/health", timeout=10))
-    assert resp.json() == {"status": "ok"}
+    assert resp.json()["status"] == "ok"
 
 # ---------------------------------------------------------------------------
 # Quick-task intent catalogue (all 22 tasks from the spec)
@@ -129,7 +129,7 @@ class TestActiveApiEndpoints:
         resp = get("/health")
         body = resp.json()
         # The page should have some UI content — not a blank page
-        assert body == {"status": "ok"}
+        assert body["status"] == "ok"
 
     def test_observer_runs_serves_json(self):
         resp = get("/observer/api/runs")

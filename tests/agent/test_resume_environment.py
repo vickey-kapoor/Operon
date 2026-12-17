@@ -156,6 +156,7 @@ async def test_a_disk_loaded_sandbox_run_is_not_stepped_on_the_live_host(
     monkeypatch.setenv("OPERON_ENVIRONMENT", "live")
     loop, executor = build_loop(monkeypatch, tmp_path, [STOP])
     monkeypatch.setattr("operon.api.routes.desktop.get_desktop_agent_loop", lambda: loop)
+    monkeypatch.setattr("operon.api.runtime.loops.desktop_read_view", lambda: loop)  # reads the run from disk
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8080") as client:
         response = await client.post("/desktop/step", json={"run_id": run_id})

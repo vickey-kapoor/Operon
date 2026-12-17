@@ -180,7 +180,15 @@ async def test_the_desktop_route_answers_4xx_when_the_run_is_owned(monkeypatch: 
     async def refuse(loop, run_id):
         raise RunOwnedError(f"run {run_id} is already being resumed by pid 1")
 
+    from types import SimpleNamespace
+
+    from operon.models.common import StopReason
+
+    async def saved(run_id):
+        return SimpleNamespace(stop_reason=StopReason.INTERRUPTED)
+
     monkeypatch.setattr(desktop, "require_checkpoints", lambda: None)
+    monkeypatch.setattr(desktop, "_saved_run", saved)
     monkeypatch.setattr(desktop, "get_desktop_agent_loop", lambda: object())
     monkeypatch.setattr(desktop, "resume_interrupted_and_schedule", refuse)
     transport = httpx.ASGITransport(app=app)

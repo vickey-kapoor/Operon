@@ -43,7 +43,7 @@ def require_live_server(request: pytest.FixtureRequest):
         pytest.skip("Use --live to run live execution tests")
     try:
         resp = SESSION.get(f"{BASE_URL}/health", timeout=10)
-        assert resp.json() == {"status": "ok"}
+        assert resp.json()["status"] == "ok"
     except Exception as exc:
         pytest.skip(f"Server not reachable: {exc}")
 

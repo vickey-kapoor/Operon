@@ -16,8 +16,10 @@ from operon.agent.failure_cause import (
     error_text,
     note_failure,
 )
-from operon.agent.loop import AgentLoop
+from operon.agent.loop import AgentLoop, RunStartFailed
 from operon.api import ws_stream as _ws_stream
+from operon.core.run_logging import run_scope_for_store
+from operon.core.runtime import current_runtime
 from operon.models.common import (
     FailureCategory,
     RunFailureCause,
@@ -209,3 +211,26 @@ async def mark_run_failed(loop: AgentLoop, run_id: str, error: BaseException | N
         intent=updated.intent,
         step_count=updated.step_count,
     )
+
+
+async def fail_started_run(loop: AgentLoop, exc: RunStartFailed) -> str:
+    """Mark a run whose start crashed after its record was saved FAILED with its cause (KAN-358).
+
+    Returns the error text for the 500 answer."""
+    return await fail_saved_run(loop, exc.run_id, exc.__cause__ or exc)
+
+
+async def fail_saved_run(loop: AgentLoop, run_id: str, crash: BaseException) -> str:
+    """Fail a saved run whose start crashed, and close what the start opened (KAN-358).
+
+    The stop path cleans up (``_cleanup_completed_run``, ``finish_run``); so does this, or the
+    run's browser context or recording would stay open (KAN-193). Cleanup never raises."""
+    with run_scope_for_store(loop.run_store, run_id):  # KAN-257: the line explaining the failure lands in its operon.log
+        logger.error("unhandled exception starting run %s: %s", run_id, crash, exc_info=crash)
+    await mark_run_failed(loop, run_id, crash)
+    current_runtime().finish_run(run_id)
+    try:
+        await loop._cleanup_completed_run(run_id)
+    except Exception as cleanup_exc:
+        logger.warning("cleanup after a failed start of %s failed: %s", run_id, cleanup_exc)
+    return error_text(crash)

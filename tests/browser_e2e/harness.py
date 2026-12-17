@@ -203,9 +203,14 @@ class Result:
         reason = getattr(self.state, "stop_reason", None)
         return reason.value if reason is not None else None
 
-    def trace(self) -> list[dict]:
+    def rows(self) -> list[dict]:
+        """Every run.jsonl row, the run_start and run_end rows (KAN-257) included."""
         path = self.run_dir / "run.jsonl"
         return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def trace(self) -> list[dict]:
+        """The step rows only: the lifecycle rows are read with :meth:`rows`."""
+        return [row for row in self.rows() if row.get("record_type") not in ("run_start", "run_end")]
 
 
 async def run_script(

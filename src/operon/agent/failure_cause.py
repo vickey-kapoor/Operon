@@ -9,6 +9,7 @@ reports group the same way. Benchmarks import this module (it imports no loop co
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -22,6 +23,7 @@ from operon.models.common import (
 )
 from operon.models.logs import FailureRecord, RunEndLog
 from operon.models.state import AgentState
+from operon.store.run_lifecycle import duration_since_start
 from operon.store.run_logger import append_step_log_critical
 
 # Longest failure text kept in state.json (a provider error body can be long).
@@ -158,6 +160,7 @@ def append_run_end(
             reason=message,
             stop_reason=state.stop_reason,
         )
+    ended = datetime.now(UTC)
     append_step_log_critical(
         log_path,
         RunEndLog(
@@ -168,5 +171,10 @@ def append_run_end(
             failure_cause=state.failure_cause,
             failure=failure,
             message=message,
+            outcome="cancelled" if status is RunStatus.CANCELLED else "failed",
+            reason=message,
+            duration_s=duration_since_start(state, ended),
+            ended_at=ended,
         ),
     )
+    state.ended_at = ended  # the store's set_status then writes no second end row (KAN-257)

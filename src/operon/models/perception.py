@@ -5,7 +5,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, model_validator
 
 from operon.models.common import StrictModel
 
@@ -107,29 +107,6 @@ def _usable_for_targeting(payload: dict[str, Any], source: UIElementNameSource) 
     }
 
 
-class RawUIElement(StrictModel):
-    """Strict model-facing element schema with tolerant weak semantic fields."""
-
-    element_id: str = Field(min_length=1)
-    element_type: UIElementType
-    label: str | None = None
-    text: str | None = None
-    placeholder: str | None = None
-    name: str | None = None
-    role: str | None = None
-    x: int = Field(ge=0)
-    y: int = Field(ge=0)
-    width: int = Field(gt=0)
-    height: int = Field(gt=0)
-    is_interactable: bool
-    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
-
-    @field_validator("label", "text", "placeholder", "name", "role", mode="before")
-    @classmethod
-    def _normalize_weak_semantic_fields(cls, value: object) -> object:
-        return _normalize_optional_text(value)
-
-
 class UIElement(StrictModel):
     """Canonical internal element state used after perception normalization."""
 
@@ -169,22 +146,6 @@ class UIElement(StrictModel):
         return normalized
 
 
-class RawScreenPerception(StrictModel):
-    """Strict model-facing screen perception with tolerant weak semantic fields."""
-
-    summary: str = Field(default="", min_length=0)
-    page_hint: PageHint
-    visible_elements: list[RawUIElement] = Field(default_factory=list)
-    focused_element_id: str | None = Field(default=None, min_length=1)
-    capture_artifact_path: str = Field(min_length=1)
-    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
-    low_confidence_reason: str | None = None
-    # Virtual-desktop origin of the monitor this perception was captured from.
-    # Coords in visible_elements are monitor-local; add this offset to get
-    # virtual-desktop coords for pyautogui. Defaults to (0, 0) (primary display).
-    monitor_origin: tuple[int, int] = Field(default=(0, 0))
-
-
 class GhostElement(StrictModel):
     """A UI element present in the previous frame but absent in the current one.
 
@@ -212,11 +173,10 @@ class ScreenPerception(StrictModel):
     capture_artifact_path: str = Field(min_length=1)
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     monitor_origin: tuple[int, int] = Field(default=(0, 0))
-    # Set to True when Gemini returned zero elements (blank/loading frame).
-    # The loop uses this as the trigger for liveness retries rather than a hard failure.
+    # Kept so old saved perceptions load. Nothing sets it now: the loop no longer retries
+    # a frame with zero elements (the liveness retry was removed with the element list, KAN-296).
     is_empty_frame: bool = False
-    # Stamped with the number of zero-element liveness retries that occurred before
-    # a usable frame was captured. Appears in run.jsonl for observability.
+    # Kept so old saved perceptions load. Always 0 now: the liveness retry it counted was removed.
     liveness_retries: int = 0
     # Elements from T-1 absent in T-0 with low visual velocity — likely occluded.
     ghost_elements: list[GhostElement] = Field(default_factory=list)

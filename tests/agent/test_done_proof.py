@@ -699,6 +699,36 @@ def test_a_terminal_failure_drops_the_earlier_done(tmp_path: Path) -> None:
     assert read_run(_write(tmp_path / "budget", rows)) is None
 
 
+def _run_end(**fields) -> dict:
+    return {"record_type": "run_end", "run_id": "r", "step_index": 2, "status": "failed", "message": "ended", **fields}
+
+
+def test_a_steps_own_end_row_keeps_its_done(tmp_path: Path) -> None:
+    """KAN-257: every ending writes a run_end row, a step's own ending included."""
+    rows = [
+        _row(1, rationale="act", executed={"action_type": "click"}),
+        _done(2, "I clicked the button."),
+        _run_end(in_step=True),
+    ]
+    proof = read_run(_write(tmp_path / "step-end", rows))
+    assert proof is not None and proof.step_index == 2 and proof.proven is True
+
+
+def test_a_cancel_outside_any_step_still_clears_the_done(tmp_path: Path) -> None:
+    rows = [
+        _row(1, rationale="act", executed={"action_type": "click"}),
+        _done(2, "I clicked the button."),
+        _run_end(status="cancelled", in_step=False),
+    ]
+    assert read_run(_write(tmp_path / "cancelled", rows)) is None
+
+
+def test_an_old_run_end_without_the_field_keeps_the_old_meaning(tmp_path: Path) -> None:
+    rows = [_done(1, "I clicked."), _run_end(step_index=1)]
+    assert "in_step" not in rows[1]
+    assert read_run(_write(tmp_path / "old", rows)) is None
+
+
 def test_a_quoted_negation_does_not_cancel_the_next_claim() -> None:
     findings = check_done(
         'I typed "I did not check" and clicked the button.',

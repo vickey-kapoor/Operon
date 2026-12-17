@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from abc import ABC, abstractmethod
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Dict
 from uuid import uuid4
@@ -16,6 +17,7 @@ from operon.models.perception import ScreenPerception
 from operon.models.state import AgentState
 from operon.store import owner as run_owner
 from operon.store.background_writer import bg_writer
+from operon.store.run_lifecycle import outcome_of, record_run_end, write_run_start
 
 
 class RunStore(ABC):
@@ -85,6 +87,7 @@ class FileBackedRunStore(RunStore):
             max_steps=max_steps,
             status=RunStatus.PENDING,
             environment=self.environment,
+            started_at=datetime.now(UTC),
         )
         self._runs[run_id] = record
         self._ensure_run_dir(run_id)
@@ -94,6 +97,7 @@ class FileBackedRunStore(RunStore):
         self._write_state_sync(record)
         self._write_settings(run_id)
         self.claim_run(run_id)
+        write_run_start(self.run_log_path(run_id), record)  # KAN-257: once; a resume never comes here
         return record
 
     def holds_run(self, run_id: str) -> bool:
@@ -145,6 +149,14 @@ class FileBackedRunStore(RunStore):
             # reset, a perception failure) must not write RUNNING or FAILED over it.
             return record
         record.status = status
+        outcome = outcome_of(status)
+        if outcome is not None:
+            # KAN-257: a path that wrote its own end row first has set ended_at; else write one.
+            if record.interrupted_from is not None:
+                # The restart's "interrupted" row ended an earlier stretch; a stop of the still
+                # interrupted run is a new ending and writes its own row (a resume clears both).
+                record.ended_at = None
+            record_run_end(self.run_log_path(run_id), record, outcome)
         self._write_state(record)
         if get_settings().checkpoints and status in (RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED):
             run_owner.release(self._ensure_run_dir(run_id))

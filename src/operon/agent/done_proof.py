@@ -412,6 +412,10 @@ def _shows_something(row: dict[str, Any]) -> bool:
     return _leaf_shows(action)
 
 
+# KAN-257: rows of run.jsonl that are not steps (a start or an end row).
+_NON_STEP_ROWS = frozenset({"run_start", "run_end"})
+
+
 def read_rows(rows: Sequence[Any]) -> tuple[list[LoggedAction], dict[int, bool]]:
     """The actions the step rows show, and which steps may be cited as proof (they ran and succeeded).
 
@@ -422,7 +426,7 @@ def read_rows(rows: Sequence[Any]) -> tuple[list[LoggedAction], dict[int, bool]]
     actions: list[LoggedAction] = []
     steps: dict[int, bool] = {}
     for row in rows:
-        if not isinstance(row, dict) or row.get("record_type") == "run_end":
+        if not isinstance(row, dict) or row.get("record_type") in _NON_STEP_ROWS:
             continue
         actions.extend(_actions_in_row(row))
         index = row.get("step_index")
@@ -455,7 +459,7 @@ def merge_rows(memory: Sequence[Any], persisted: Sequence[Any]) -> list[Any]:
     """
     by_index: dict[int, Any] = {}
     for row in (*persisted, *memory):
-        if isinstance(row, dict) and isinstance(row.get("step_index"), int) and row.get("record_type") != "run_end":
+        if isinstance(row, dict) and isinstance(row.get("step_index"), int) and row.get("record_type") not in _NON_STEP_ROWS:
             by_index[row["step_index"]] = row
     return [by_index[index] for index in sorted(by_index)]
 
@@ -483,7 +487,7 @@ def read_run(run_dir: Path) -> DoneProof | None:
             done_message = None
             done_step = None
             continue
-        if row.get("record_type") == "run_end":
+        if row.get("record_type") in _NON_STEP_ROWS:
             continue
         actions.extend(_actions_in_row(row))
         kind, message = _stop_outcome(row)
@@ -777,7 +781,9 @@ def _terminal_failure(row: dict[str, Any]) -> bool:
     kind = row.get("record_type")
     if kind == "pre_step_failure":
         return True
-    return kind == "run_end" and row.get("status") in {"failed", "cancelled"}
+    # A run_end a step wrote as its own ending (``in_step``) follows that step's row, and the done in
+    # it stands. Rows without the field are older files: they keep the old meaning (ended outside a step).
+    return kind == "run_end" and row.get("in_step") is not True and row.get("status") in {"failed", "cancelled"}
 
 
 def _affirms_not_only(clause: str, verb_start: int) -> bool:

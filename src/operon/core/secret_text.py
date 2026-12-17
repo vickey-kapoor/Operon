@@ -68,12 +68,22 @@ def _header_rule(names: Iterable[str], value: str) -> re.Pattern[str]:
 # An Authorization header can hold any scheme (Negotiate, Digest, AWS4-HMAC-SHA256, NTLM, ApiKey, ...) with several
 # parts, so the whole value is masked: to the closing quote when the value starts with one, else to the end of the line.
 _AUTHZ_NAMES = frozenset({"authorization", "proxy-authorization"})
+# A quoted value runs to its closing quote, and may hold escaped quotes: `"Digest username=\\"bob\\", response=\\"x\\""`.
+# The opening quote may itself be escaped (a header inside a JSON string, any number of levels), so the closing quote is
+# the same backslashes plus quote that opened it, not preceded by another backslash. Each character is consumed once and
+# the pattern needs no closing quote, so there is no backtracking (linear).
+_QUOTED_HEADER_NAMES = "|".join(
+    re.escape(n) for n in sorted(SENSITIVE_HEADERS | _AUTHZ_NAMES, key=len, reverse=True)
+)
 _AUTHZ_QUOTED = re.compile(
-    _wide(r"""(?i)(?<![A-Za-z0-9])((?:authorization|proxy-authorization)\\?["']?\s*[:=]\s*\\?["'])[^"'\\\r\n]+"""),
+    _wide(
+        r"""(?i)(?<![A-Za-z0-9])((?:""" + _QUOTED_HEADER_NAMES + r""")\\*["']?\s*[:=]\s*(\\*)(["']))"""
+        r"""(?:(?!(?<!\\)\2\3)[^\r\n])+"""
+    ),
     re.ASCII,
 )
 _AUTHZ_LINE = re.compile(
-    _wide(r"""(?i)(?<![A-Za-z0-9])((?:authorization|proxy-authorization)\\?["']?\s*[:=][ \t\xa0]*)(?![ \t\xa0])(?!\\?["'])[^\r\n]+"""),
+    _wide(r"""(?i)(?<![A-Za-z0-9])((?:authorization|proxy-authorization)\\*["']?\s*[:=][ \t\xa0]*)(?![ \t\xa0])(?!\\*["'])[^\r\n]+"""),
     re.ASCII,
 )
 # The other credential headers hold one token; a scheme word may come first.

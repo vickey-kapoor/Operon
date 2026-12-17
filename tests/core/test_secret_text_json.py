@@ -490,3 +490,47 @@ def test_exact_secret_json_keys_are_masked_and_look_alikes_are_not() -> None:
         assert out[key] == "[secret]", key
     assert out["nested"] == {"token": "[secret]"}
     assert (out["token_count"], out["tokens"], out["secrets_found"], out["password_hint"]) == (5, 6, 0, "blue")
+
+
+def test_escaped_quotes_inside_a_quoted_authorization_value_do_not_end_it() -> None:
+    from operon.core.secret_text import clean_text
+
+    bs, q = chr(92), chr(34)
+    credential = "cred" + "ential"
+    plain = '{"Authorization": "Digest username=\\"bob\\", response=\\"' + credential + '\\""}'
+    assert credential not in clean_text(plain, [])
+    assert json.loads(clean_text(plain, []))["Authorization"] == "[secret]"  # still valid JSON
+    nested = json.dumps({"x": plain})  # a header inside a JSON string: one more level of escapes
+    assert credential not in clean_text(nested, [])
+    assert credential not in clean_text(json.dumps({"x": nested}), [])  # two levels
+    assert credential not in clean_json_text(plain, [])
+    assert credential not in clean_json_text(nested, [])
+    sq = "Authorization: 'Digest u=" + bs + "'b" + bs + "', r=" + bs + "'" + credential + bs + "''"
+    assert credential not in clean_text(sq, [])
+    single = '{"X-Api-Key": "abc' + bs + q + credential + '", "Cookie": "a=b' + bs + q + credential + '; t=1"}'
+    assert credential not in clean_text(single, [])
+
+
+@pytest.mark.parametrize("unit", ["BQ", "BB", "BBQ", "BBBQ", "aBQbBB"])
+def test_long_escape_runs_after_a_quoted_header_run_in_linear_time(unit: str) -> None:
+    import os
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, time\n"
+        "from operon.core.secret_text import clean_text\n"
+        "bs, q = chr(92), chr(34)\n"
+        "unit = sys.argv[1].replace('B', bs).replace('Q', q)\n"
+        "text = 'Authorization: ' + q + unit * (200_000 // len(unit))\n"
+        "text += chr(10) + (q + 'Authorization' + bs + q + ': ' + bs + q + unit) * 3000\n"
+        "start = time.perf_counter()\n"
+        "clean_text(text, [])\n"
+        "print(time.perf_counter() - start)\n"
+    )
+    try:
+        done = subprocess.run([sys.executable, "-c", code, unit], capture_output=True, text=True, timeout=30, env=dict(os.environ), encoding="utf-8")
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"cleaning a long run of {unit!r} took over 30 s")
+    assert done.returncode == 0, done.stderr
+    assert float(done.stdout.strip()) < 1.0, (unit, done.stdout)

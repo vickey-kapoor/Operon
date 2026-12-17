@@ -29,6 +29,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from evals.demo_gif import frames_of, task_of
+from operon.core.secret_text import clean_text, secret_needles
 
 FPS = 2
 _CAPTION_H = 72
@@ -68,6 +69,7 @@ def _describe(action: dict[str, Any]) -> str:
 def actions_of(run_dir: Path) -> dict[int, str]:
     """Step number to a short action summary, read from ``run.jsonl``. Empty if unreadable."""
     out: dict[int, str] = {}
+    needles = secret_needles()
     try:
         lines = (run_dir / "run.jsonl").read_text(encoding="utf-8").splitlines()
     except OSError:
@@ -80,7 +82,7 @@ def actions_of(run_dir: Path) -> dict[int, str]:
         except (ValueError, KeyError, TypeError):
             continue
         if summary:
-            out[index] = summary
+            out[index] = clean_text(summary, needles)  # KAN-103: a caption is public
     return out
 
 

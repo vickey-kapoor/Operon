@@ -115,7 +115,7 @@ async def test_zip_export_stays_off_the_event_loop(monkeypatch: pytest.MonkeyPat
     payload = b"PK\x03\x04"
     call, calls, entered, release = _blocking(payload)
     monkeypatch.setattr("operon.api.routes.observer.build_run_bundle", call)
-    result = await _off_the_loop(calls, entered, release, lambda: observer_export_run("run-1"))
+    result = await _off_the_loop(calls, entered, release, lambda: observer_export_run("run-1", raw=False))
     assert result.body == payload
     assert result.media_type == "application/zip"
 
@@ -145,10 +145,10 @@ async def test_missing_run_snapshot_is_http_404(monkeypatch: pytest.MonkeyPatch)
 
 
 async def test_missing_zip_export_is_http_404(monkeypatch: pytest.MonkeyPatch) -> None:
-    def missing(_run_id: str) -> bytes:
+    def missing(_run_id: str, *, raw: bool = False) -> bytes:
         raise FileNotFoundError("run-1")
 
     monkeypatch.setattr("operon.api.routes.observer.build_run_bundle", missing)
     with pytest.raises(HTTPException) as caught:
-        await observer_export_run("run-1")
+        await observer_export_run("run-1", raw=False)
     assert caught.value.status_code == 404

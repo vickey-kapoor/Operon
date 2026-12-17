@@ -109,7 +109,7 @@ GET  /observer/api/run/{run_id}
 GET  /observer/api/artifact
 GET  /observer/api/usage
 GET  /observer/api/settings          # {"trust_gate": "on"|"off"}, read by the benchmarks
-GET  /observer/api/export/{run_id}
+GET  /observer/api/export/{run_id}   # cleaned zip (KAN-103); ?raw=true for the unfiltered one
 GET  /observer/api/live-browser/{run_id}
 
 # Run API (KAN-89)

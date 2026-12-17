@@ -489,7 +489,9 @@ def model_view(mode: str, settings: dict, screen: Any) -> dict:
     """What the model is given, in a form that is cheap to compare (KAN-250): the screen size and the
     size sent, the prompt template file (hashed as a file, not as the rendered text) and the tool
     list. Call it inside :func:`loop_environment` so the recorded settings (platform, tools) apply."""
+    from operon.agent.batch_hint import batch_instruction
     from operon.agent.done_proof import proof_instruction
+    from operon.core.settings import get_settings
 
     environment = loop_mode(mode)
     fmt = answer_format(settings, environment)
@@ -514,11 +516,17 @@ def model_view(mode: str, settings: dict, screen: Any) -> dict:
     proof = proof_instruction()
     if proof:
         prompt_record["proof_sha256"] = _sha(proof.replace("\r\n", "\n").encode("utf-8"))
+    # Same for the batch hint (KAN-85, OPERON_BATCH_HINT): appended wherever the proof line is, empty when off.
+    batch = batch_instruction()
+    if batch:
+        prompt_record["batch_sha256"] = _sha(batch.replace("\r\n", "\n").encode("utf-8"))
     return {
         "screen": [int(width), int(height)],
         "sent": _sent_size(fmt, profile_name, int(width), int(height)),
         "prompt": prompt_record,
         "tools": tools,
+        # OPERON_KEEP_SCREENSHOTS (KAN-85) changes how many screenshots each request holds; 0 = all.
+        "keep_screenshots": get_settings().keep_screenshots,
         "computed_at": _git_sha(),
     }
 
@@ -544,6 +552,12 @@ def model_view_changes(old: dict | None, new: dict) -> list[str] | None:
         out.append(f"the model would now see different tool notes added to the prompt; {judge}")
     elif old_prompt.get("proof_sha256") != new["prompt"].get("proof_sha256"):
         out.append(f"the model would now see a different done-proof instruction; {judge}")
+    elif old_prompt.get("batch_sha256") != new["prompt"].get("batch_sha256"):
+        out.append(f"the model would now see a different batch hint; {judge}")
+    # A recording from before this field was kept every screenshot (0).
+    if old.get("keep_screenshots", 0) != new.get("keep_screenshots", 0):
+        out.append(f"the model would now be sent a different number of earlier screenshots "
+                   f"({old.get('keep_screenshots', 0)} -> {new.get('keep_screenshots', 0)}, 0 is all); {judge}")
     old_tools, new_tools = old.get("tools") or {}, new.get("tools")
     # null means "not recorded" (the backend's list cannot be built offline), never "changed"
     if new_tools is not None and ("tools" not in old or old["tools"] is not None) and old_tools.get("sha256") != new_tools["sha256"]:

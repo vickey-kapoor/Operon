@@ -277,6 +277,13 @@ def test_observer_export_run_bundle(monkeypatch) -> None:
     assert resp.headers["content-type"] == "application/zip"
     assert "attachment" in resp.headers["content-disposition"]
     assert resp.content.startswith(b"PK")
+    # KAN-103: the default download is the cleaned one.
+    from io import BytesIO
+    from zipfile import ZipFile
+
+    names = ZipFile(BytesIO(resp.content)).namelist()
+    assert "export_manifest.json" in names
+    assert not any(n.endswith(".webm") for n in names)
 
 
 def test_observer_live_browser_frame() -> None:

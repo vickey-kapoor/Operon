@@ -251,6 +251,36 @@ async def test_failed_retry_with_its_own_usage_step_usage_is_both_turns(tmp_path
     assert usage is not None and usage.input_tokens == 300
 
 
+@pytest.mark.parametrize("keep", ["1", "2", "3"])
+async def test_retry_never_sends_more_screenshots_than_the_blocked_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keep: str
+) -> None:
+    # KAN-85: with OPERON_KEEP_SCREENSHOTS at or under the retry count, the request already
+    # holds as few screenshots as a retry would: it is not sent again to be blocked again.
+    monkeypatch.setenv("OPERON_KEEP_SCREENSHOTS", keep)
+    client = BlockingClient([GeminiPromptBlockedError("b", block_reason="SAFETY"), _reply()])
+    backend = _backend(client)
+    _seed(backend, 6)
+
+    with pytest.raises(ModelBlockedError):
+        await _call(backend, tmp_path)
+
+    assert len(client.turns) == 1
+    assert _shots(client.turns[0]) == int(keep)
+
+
+async def test_retry_with_a_larger_keep_uses_the_retry_count(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPERON_KEEP_SCREENSHOTS", "5")
+    client = BlockingClient([GeminiPromptBlockedError("b", block_reason="SAFETY"), _reply()])
+    backend = _backend(client)
+    _seed(backend, 6)
+
+    await _call(backend, tmp_path)
+
+    assert _shots(client.turns[0]) == 5
+    assert _shots(client.turns[1]) == BLOCK_RETRY_KEEP_SCREENSHOTS
+
+
 def test_a_text_reply_with_no_model_words_needs_the_stronger_retry() -> None:
     """KAN-359: the client leaves the summary empty (it no longer writes a stand-in)."""
     wait = {"action_type": "wait"}

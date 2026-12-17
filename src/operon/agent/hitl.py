@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 import httpx
 
 from operon.core.settings import get_settings
+from operon.core.urls import site_of
 
 if TYPE_CHECKING:
     from operon.clients.gemini import GeminiClient
@@ -182,14 +183,28 @@ async def post_hitl_webhook(
     webhook_url = get_settings().hitl_webhook_url
     if not webhook_url:
         return
-    payload = {
-        "event": "hitl_triggered",
-        "run_id": run_id,
-        "intent": intent,
-        "page_hint": page_hint,
-        "message": message,
-        "url": url,
-    }
+    # KAN-103: the webhook leaves the machine, so mask stored secrets, env keys and key-shaped text
+    # in every free-text field, as the cleaned run export does.
+    from operon.core.secret_text import clean_text, secret_needles
+
+    needles = await asyncio.to_thread(secret_needles)  # reads the vault from disk
+
+    def clean(text: str | None) -> str | None:
+        return None if text is None else clean_text(text, needles)
+
+    def build_payload() -> dict[str, str | None]:
+        return {
+            "event": "hitl_triggered",
+            "run_id": run_id,
+            "intent": clean(intent),
+            "page_hint": clean(page_hint),
+            "message": clean(message),
+            "url": clean(url),
+        }
+
+    payload = await asyncio.to_thread(build_payload)  # cleaning can take a while on a long text, so not on the loop
+    # The webhook URL is itself a secret (it often carries a token): log only its host.
+    target = site_of(webhook_url) or "the webhook"
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.post(
@@ -198,11 +213,11 @@ async def post_hitl_webhook(
                 headers={"Content-Type": "application/json"},
             )
         if resp.is_success:
-            logger.info("HITL webhook delivered to %s (status %s)", webhook_url, resp.status_code)
+            logger.info("HITL webhook delivered to %s (status %s)", target, resp.status_code)
         else:
-            logger.warning(
-                "HITL webhook returned %s from %s: %s",
-                resp.status_code, webhook_url, resp.text[:200],
-            )
+            # bound the text first (a hostile server can send megabytes), clean it, then cut: clean before the short cut
+            cleaned = await asyncio.to_thread(clean_text, resp.text[:4096], needles)
+            logger.warning("HITL webhook returned %s from %s: %s", resp.status_code, target, cleaned[:200])
     except Exception as exc:
-        logger.warning("HITL webhook POST failed: %s", exc)
+        failure = await asyncio.to_thread(clean_text, str(exc)[:4096], needles)  # bound, clean, then cut short
+        logger.warning("HITL webhook POST failed: %s", failure[:200])

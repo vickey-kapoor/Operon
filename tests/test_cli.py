@@ -606,3 +606,45 @@ async def test_the_health_lookup_uses_a_short_timeout_so_a_hung_server_costs_fiv
     await client.start({"intent": "x"})
     assert seen["health"] == cli.HEALTH_TIMEOUT_S == 5.0
     assert seen["start"] == 30.0 + 1800 + cli.START_MARGIN_S  # a hung /health falls back to the client's budget
+
+
+async def _timeouts_by_path(monkeypatch, calls) -> dict[str, float]:
+    import httpx
+
+    seen: dict[str, float] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok", "start_budget_s": 900})
+        seen[request.url.path.rsplit("/", 1)[-1]] = request.extensions["timeout"]["read"]
+        return httpx.Response(200, json={"status": "running", "run_id": "r1"})
+
+    client = cli.RemoteClient("http://127.0.0.1:8080", None, transport=httpx.MockTransport(handler))
+    for call in calls:
+        await call(client)
+    return seen
+
+
+async def test_every_remote_call_that_can_boot_the_provider_waits_for_the_server_budget(monkeypatch) -> None:
+    """After an API restart these routes start the billed machine inside the request, so a 30 s limit
+    would report failure while the server goes on and resumes the run unattended."""
+    long = 30.0 + 900 + cli.START_MARGIN_S
+    seen = await _timeouts_by_path(monkeypatch, [
+        lambda c: c.resume_interrupted("r1"),
+        lambda c: c.approve("r1"),
+        lambda c: c.decline("r1", None),
+        lambda c: c.take_over("r1"),
+        lambda c: c.hand_back("r1", None),
+    ])
+    assert seen == {
+        "resume-interrupted": long, "approve": long, "decline": long, "takeover": long, "handback": long,
+    }
+
+
+async def test_status_stop_and_report_keep_the_short_timeout(monkeypatch) -> None:
+    seen = await _timeouts_by_path(monkeypatch, [
+        lambda c: c.status("r1"),
+        lambda c: c.stop("r1"),
+        lambda c: c.report("r1"),
+    ])
+    assert seen == {"r1": 30.0, "stop": 30.0, "report": 30.0}

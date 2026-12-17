@@ -147,7 +147,13 @@ class RemoteClient:
     async def start(self, payload: dict[str, Any]) -> dict[str, Any]:
         # A billed desktop environment boots inside this request (the server starts it on the first
         # desktop run), so the wait follows that environment's start budget, not the 30 s of a normal call.
-        return await self._call("POST", "/app/api/runs", payload, timeout=start_request_timeout_s(await self._server_budget()))
+        return await self._driving_call("POST", "/app/api/runs", payload)
+
+    async def _driving_call(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        """A call whose server route can boot the run environment (start, approve, decline, take over, hand back,
+        resume interrupted): it waits for the server's start budget instead of the 30 s of a plain call.
+        stop, status and report never start a machine and keep the short timeout."""
+        return await self._call(method, path, body, timeout=start_request_timeout_s(await self._server_budget()))
 
     async def _server_budget(self) -> float | None:
         """The server's start budget from its ``/health``; None when it does not say (an older server)."""
@@ -166,22 +172,22 @@ class RemoteClient:
         return await self._call("GET", f"/app/api/runs/{run_id}")
 
     async def resume_interrupted(self, run_id: str) -> dict[str, Any]:
-        return await self._call("POST", f"/app/api/runs/{run_id}/resume-interrupted")
+        return await self._driving_call("POST", f"/app/api/runs/{run_id}/resume-interrupted")
 
     async def interrupted(self) -> list[dict[str, Any]]:
         return (await self._call("GET", "/app/api/interrupted"))["runs"]
 
     async def approve(self, run_id: str) -> dict[str, Any]:
-        return await self._call("POST", f"/app/api/runs/{run_id}/approve")
+        return await self._driving_call("POST", f"/app/api/runs/{run_id}/approve")
 
     async def decline(self, run_id: str, note: str | None) -> dict[str, Any]:
-        return await self._call("POST", f"/app/api/runs/{run_id}/decline", {"note": note})
+        return await self._driving_call("POST", f"/app/api/runs/{run_id}/decline", {"note": note})
 
     async def take_over(self, run_id: str) -> dict[str, Any]:
-        return await self._call("POST", f"/app/api/runs/{run_id}/takeover")
+        return await self._driving_call("POST", f"/app/api/runs/{run_id}/takeover")
 
     async def hand_back(self, run_id: str, note: str | None) -> dict[str, Any]:
-        return await self._call("POST", f"/app/api/runs/{run_id}/handback", {"note": note})
+        return await self._driving_call("POST", f"/app/api/runs/{run_id}/handback", {"note": note})
 
     async def stop(self, run_id: str) -> dict[str, Any]:
         return await self._call("POST", f"/app/api/runs/{run_id}/stop")

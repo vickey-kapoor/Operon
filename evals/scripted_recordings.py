@@ -31,7 +31,7 @@ _PERCEPTION = {"summary": "screen", "page_hint": "unknown", "visible_elements": 
 def call(name: str, **args) -> dict:
     """One Gemini answer that calls ``name`` with ``args``."""
     fc = {"name": name, "args": args}
-    return {"perception": _PERCEPTION, "function_call": fc, "function_calls": [fc], "rationale": name,
+    return {"perception": _PERCEPTION, "function_call": fc, "function_calls": [fc], "rationale": "",
             "confidence": 0.7, "active_subgoal": name, "model_content": {"parts": [{"function_call": fc}]}}
 
 

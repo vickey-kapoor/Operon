@@ -289,3 +289,15 @@ def test_the_free_score_comment_step_posts_only_for_a_change(tmp_path: Path) -> 
         calls = log.read_text(encoding="utf-8").splitlines()
         assert any(c.startswith("issue comment 9") for c in calls) is posts, (verdict, calls)
         assert any(c.startswith("issue create") for c in calls) is posts, (verdict, calls)
+
+
+def test_the_type_check_job_also_checks_windows_code() -> None:
+    """KAN-281: mypy runs once per platform, so a Windows-only constant in a conditional cannot pass on Linux alone."""
+    runs = [
+        step.get("run", "")
+        for job in JOBS.values()
+        for step in job.get("steps", [])
+        if isinstance(step, dict) and "mypy" in str(step.get("run", ""))
+    ]
+    assert any(r.strip().endswith("mypy") for r in runs), runs
+    assert any(r.strip().endswith("mypy --platform win32") for r in runs), runs

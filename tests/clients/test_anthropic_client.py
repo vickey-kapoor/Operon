@@ -293,3 +293,9 @@ async def test_a_dropped_connection_is_retried(monkeypatch) -> None:
 
     assert len(calls) == 2
     assert sleeps == [0.5]
+
+
+def test_claude_navigate_tool_says_http_or_https_only() -> None:
+    from operon.clients.anthropic_computer_use import NAVIGATE_TOOL
+
+    assert "http or https" in NAVIGATE_TOOL["description"]

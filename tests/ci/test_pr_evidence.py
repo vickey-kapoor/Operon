@@ -5,25 +5,21 @@ Offline: only the workflow, template and agent files are parsed, and scripts/pr_
 
 from __future__ import annotations
 
-import importlib.util
 import re
-import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
+from tests.ci.conftest import load_script
+
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 VAR = "OPERON_E2E_ARTIFACTS_DIR"
 E2E_JOBS = ["desktop", "desktop-windows", "browser-e2e"]
 
-_spec = importlib.util.spec_from_file_location("pr_gate_template_under_test", ROOT / "scripts" / "pr_gate.py")
-assert _spec and _spec.loader
-gate = importlib.util.module_from_spec(_spec)
-sys.modules["pr_gate_template_under_test"] = gate
-_spec.loader.exec_module(gate)
+gate = load_script("pr_gate")
 
 
 def _ci_jobs() -> dict[str, Any]:

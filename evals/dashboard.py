@@ -734,8 +734,9 @@ def previous_grounding_run(conn, run: dict, config: dict, summary: dict) -> dict
             WHERE mode = 'grounding' AND backend IS NOT DISTINCT FROM %s AND model IS NOT DISTINCT FROM %s
               AND model_profile IS NOT DISTINCT FROM %s AND flagged IS NULL AND NOT (summary ? 'drop')
               AND (config->>'per_set') IS NOT DISTINCT FROM %s AND (config->>'zoom_mode') IS NOT DISTINCT FROM %s
-              AND COALESCE((SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(
-                    COALESCE(summary->'grounding'->'by_set', '{}'::jsonb)) AS k), '{}'::text[]) = %s::text[]
+              AND COALESCE((SELECT array_agg(k ORDER BY k COLLATE "C") FROM jsonb_object_keys(
+                    CASE WHEN jsonb_typeof(summary->'grounding'->'by_set') = 'object'
+                         THEN summary->'grounding'->'by_set' ELSE '{}'::jsonb END) AS k), '{}'::text[]) = %s::text[]
               AND started_at < %s AND key <> %s
             ORDER BY started_at DESC LIMIT 20""",
         (run["backend"], run["model"], run["model_profile"],

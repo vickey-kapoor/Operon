@@ -733,15 +733,15 @@ def previous_grounding_run(conn, run: dict, config: dict, summary: dict) -> dict
         """SELECT key, summary, github_run_url, started_at, config FROM bench_runs
             WHERE mode = 'grounding' AND backend IS NOT DISTINCT FROM %s AND model IS NOT DISTINCT FROM %s
               AND model_profile IS NOT DISTINCT FROM %s AND flagged IS NULL AND NOT (summary ? 'drop')
-              AND (config->>'per_set') IS NOT DISTINCT FROM %s AND (config->>'zoom_mode') IS NOT DISTINCT FROM %s
+              AND COALESCE(config->'per_set', 'null'::jsonb) = %s::jsonb
+              AND COALESCE(config->'zoom_mode', 'null'::jsonb) = %s::jsonb
               AND COALESCE((SELECT array_agg(k ORDER BY k COLLATE "C") FROM jsonb_object_keys(
                     CASE WHEN jsonb_typeof(summary->'grounding'->'by_set') = 'object'
                          THEN summary->'grounding'->'by_set' ELSE '{}'::jsonb END) AS k), '{}'::text[]) = %s::text[]
               AND started_at < %s AND key <> %s
             ORDER BY started_at DESC LIMIT 20""",
         (run["backend"], run["model"], run["model_profile"],
-         None if per_set is None else str(per_set), None if zoom_mode is None else str(zoom_mode),
-         sets, run["started_at"], run["key"]),
+         json.dumps(per_set), json.dumps(zoom_mode), sets, run["started_at"], run["key"]),
     ).fetchall()
     for key, old_summary, url, started, old_config in rows:
         old_summary = old_summary or {}

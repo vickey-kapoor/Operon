@@ -882,3 +882,14 @@ def test_no_module_is_excused_from_the_type_check() -> None:
         if override.get("ignore_errors")
     ]
     assert excused == [], f"these modules are excused from the type check: {excused}"
+
+
+def test_ocr_click_text_covers_every_pointer_action_the_trust_gate_judges() -> None:
+    """KAN-235: narrowing the OCR set silently dropped drag, press_key and hotkey from the unnamed-target check."""
+    from operon.agent.loop import _CLICK_TEXT_ACTIONS
+    from operon.agent.policy.trust_gate import _POINTER_ACTIONS
+    from operon.models.policy import ActionType
+
+    judged = {a for a in ActionType if a.value in _POINTER_ACTIONS}
+    assert len(judged) == len(_POINTER_ACTIONS), "a trust-gate pointer action is not an ActionType"
+    assert judged <= _CLICK_TEXT_ACTIONS, f"OCR click text misses {sorted(a.value for a in judged - _CLICK_TEXT_ACTIONS)}"

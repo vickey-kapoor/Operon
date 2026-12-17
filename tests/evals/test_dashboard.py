@@ -1000,8 +1000,15 @@ def test_the_baseline_queries_leave_out_dropped_runs_and_match_the_samples_in_sq
     sql, params = conn.queries[0]
     assert "NOT (summary ? 'drop')" in sql
     # the sample count, zoom mode and sets are matched in SQL, so newer runs over other samples cannot fill the limit
-    assert "config->>'per_set'" in sql and "config->>'zoom_mode'" in sql and "jsonb_object_keys" in sql and "jsonb_typeof" in sql
-    assert "100" in params and ["v2-mobile", "v2-web"] in params
+    flat = " ".join(sql.split())
+    assert "COALESCE(config->'per_set', 'null'::jsonb) = %s::jsonb" in flat
+    assert "COALESCE(config->'zoom_mode', 'null'::jsonb) = %s::jsonb" in flat
+    assert "jsonb_object_keys" in flat
+    assert "CASE WHEN jsonb_typeof(summary->'grounding'->'by_set') = 'object'" in flat
+    assert 'COLLATE "C"' in flat
+    # per_set and zoom_mode go in as JSON, so 10 and 10.0 match and a missing key equals null
+    assert params[3:5] == ("100", json.dumps(report["config"].get("zoom_mode")))
+    assert ["v2-mobile", "v2-web"] in params
     tasks = {f"t{i}": True for i in range(25)}
     osworld_conn = _previous_osworld(tasks)
     add_change(osworld_conn, _osworld_run(tasks))

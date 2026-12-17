@@ -117,3 +117,6 @@ class AgentState(StrictModel):
     ended_at: datetime | None = None
     # KAN-85: the step-efficiency score (agent/efficiency.py), saved when the run ends.
     efficiency: dict[str, Any] | None = None
+    # KAN-85 (OPERON_LOOP_FLAG): count, first_step, last_step and last pattern of the steps where the
+    # progress tracker reported a loop. None when the flag is off or no loop was seen.
+    loop_flag: dict[str, Any] | None = None

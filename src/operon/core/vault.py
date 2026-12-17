@@ -170,11 +170,28 @@ def has_placeholder(text: str | None) -> bool:
     return bool(text) and _PLACEHOLDER.search(text or "") is not None
 
 
+def _field(action: object, name: str) -> object:
+    """``name`` of an action object or of an action as saved in run.jsonl (a dict)."""
+    if isinstance(action, dict):
+        return action.get(name)
+    return getattr(action, name, None)
+
+
 def action_uses_secret(action: object) -> bool:
-    """True when ``action``, or any child of a batch, types a ``{{secret:NAME}}`` placeholder."""
-    if getattr(getattr(action, "action_type", None), "value", None) == "type" and has_placeholder(getattr(action, "text", None)):
+    """True when ``action``, or any child of a batch, types a ``{{secret:NAME}}`` placeholder.
+
+    ``action`` is an ``AgentAction`` or the same action as a dict from run.jsonl (the one
+    walk both the loop and the cleaned run export use, KAN-103).
+    """
+    kind = _field(action, "action_type")
+    kind = getattr(kind, "value", kind)
+    text = _field(action, "text")
+    if kind == "type" and isinstance(text, str) and has_placeholder(text):
         return True
-    return any(action_uses_secret(child) for child in (getattr(action, "actions", None) or ()))
+    children = _field(action, "actions")
+    if not isinstance(children, (list, tuple)):
+        return False
+    return any(action_uses_secret(child) for child in children)
 
 
 def resolve_text(text: str) -> tuple[str, tuple[str, ...]]:
@@ -280,3 +297,21 @@ def secrets_hint(names: list[str]) -> str:
         "{{secret:" + names[0] + "}}); it is filled in for you and you will never see the value. "
         "Never ask the user to reveal a secret."
     )
+
+
+def stored_secret_values() -> list[str]:
+    """Every stored secret value, for masking a file that leaves this PC (KAN-103).
+
+    Read whether or not ``OPERON_SECRETS`` is on, since values may have been stored earlier.
+    Empty when there is no vault. A value that cannot be read is skipped. Nothing is logged:
+    the values go to the caller only.
+    """
+    values: list[str] = []
+    for name in list_secrets():
+        try:
+            value = get_secret(name)
+        except (SecretError, UnicodeDecodeError, OSError):
+            continue
+        if value:
+            values.append(value)
+    return values

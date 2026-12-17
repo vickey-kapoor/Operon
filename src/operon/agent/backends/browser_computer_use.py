@@ -24,6 +24,7 @@ from operon.agent.backends.base import (
     snapshot_hints,
 )
 from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
+from operon.agent.batch_hint import batch_instruction
 from operon.agent.done_proof import proof_instruction
 from operon.agent.structure import STRUCTURE_TOOL_NAMES
 from operon.clients.gemini_computer_use import (
@@ -31,6 +32,7 @@ from operon.clients.gemini_computer_use import (
     GeminiComputerUseError,
     GeminiPromptBlockedError,
 )
+from operon.core.settings import get_settings
 from operon.models.capture import CaptureFrame
 from operon.models.execution import ToolOutput
 from operon.models.logs import ModelDebugArtifacts
@@ -46,8 +48,13 @@ logger = logging.getLogger(__name__)
 BLOCK_RETRY_KEEP_SCREENSHOTS = 3
 
 
-def _with_recent_screenshots_only(contents: list[dict], keep: int = BLOCK_RETRY_KEEP_SCREENSHOTS) -> list[dict]:
-    """Copy of contents with inline screenshots dropped from all but the last ``keep`` turns that have one."""
+def _with_recent_screenshots_only(
+    contents: list[dict], keep: int = BLOCK_RETRY_KEEP_SCREENSHOTS, *, mark: bool = False
+) -> list[dict]:
+    """Copy of contents with inline screenshots dropped from all but the last ``keep`` turns that have one.
+
+    ``mark`` leaves a short text placeholder where a screenshot was dropped (OPERON_KEEP_SCREENSHOTS).
+    """
     with_image = [
         i for i, c in enumerate(contents) if any("inline_data" in p for p in c.get("parts", []))
     ]
@@ -57,7 +64,10 @@ def _with_recent_screenshots_only(contents: list[dict], keep: int = BLOCK_RETRY_
         if i not in stale:
             pruned.append(content)
             continue
-        parts = [p for p in content["parts"] if "inline_data" not in p]
+        if mark:
+            parts = [{"text": "(earlier screenshot omitted)"} if "inline_data" in p else p for p in content["parts"]]
+        else:
+            parts = [p for p in content["parts"] if "inline_data" not in p]
         pruned.append({**content, "parts": parts or [{"text": "(earlier screenshot omitted)"}]})
     return pruned
 
@@ -619,18 +629,29 @@ class BrowserComputerUseBackend(AgentBackend):
 
         try:
             try:
-                response_payload = await self.client.generate_turn(contents=conversation.contents)
+                # OPERON_KEEP_SCREENSHOTS: the model is sent a copy with only the last N screenshots;
+                # the stored conversation stays complete. Off (0): the stored list itself, as before.
+                keep = get_settings().keep_screenshots
+                sent = (
+                    _with_recent_screenshots_only(conversation.contents, keep, mark=True)
+                    if keep > 0
+                    else conversation.contents
+                )
+                response_payload = await self.client.generate_turn(contents=sent)
             except GeminiPromptBlockedError as blocked:
                 # An API-call retry, not a change to any model action: same turn, older
                 # screenshots dropped. The stored history is only replaced if it succeeds.
+                # The retry never sends more screenshots than the blocked request did: with
+                # OPERON_KEEP_SCREENSHOTS below the retry count, it keeps that many.
+                retry_keep = min(keep, BLOCK_RETRY_KEEP_SCREENSHOTS) if keep > 0 else BLOCK_RETRY_KEEP_SCREENSHOTS
                 logger.warning(
                     "Gemini blocked the request (%s); retrying once with only the last %d screenshots",
                     blocked.block_reason,
-                    BLOCK_RETRY_KEEP_SCREENSHOTS,
+                    retry_keep,
                 )
-                pruned = _with_recent_screenshots_only(conversation.contents)
-                if pruned == conversation.contents:
-                    # Nothing to drop: an identical request would just be blocked again.
+                pruned = _with_recent_screenshots_only(conversation.contents, retry_keep, mark=keep > 0)
+                if pruned == sent:
+                    # Nothing to drop from what was actually sent: an identical request would just be blocked again.
                     raise ModelBlockedError(blocked.block_reason) from blocked
                 first_usage = self.client.latest_usage() if hasattr(self.client, "latest_usage") else None
                 try:
@@ -679,7 +700,7 @@ class BrowserComputerUseBackend(AgentBackend):
             previous_summary=state.observation_history[-1].summary if state.observation_history else "none",
             retry_counts=json.dumps(state.retry_counts, sort_keys=True),
             advisory_hints=hint_block,
-        ) + self._skill_text + proof_instruction()
+        ) + self._skill_text + proof_instruction() + batch_instruction()
 
     @staticmethod
     def _subgoal_for_calls(function_calls: list[dict]) -> str:

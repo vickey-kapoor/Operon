@@ -40,7 +40,6 @@ import argparse
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -48,6 +47,7 @@ import urllib.request
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from evals import scorecard as free_scorecard
 from evals.leaderboard.changes import (
@@ -60,6 +60,8 @@ from evals.osworld import load_subset
 
 # Per-task fields that only make sense on the machine that ran the benchmark.
 DROPPED_RESULT_FIELDS = ("final_screenshot",)
+# Free-text fields of a result that can echo what was on screen or typed; cleaned before they go to the database.
+FREE_TEXT_RESULT_FIELDS = ("log", "error", "note", "judge_reason")
 TASK_COLUMNS = (
     "task", "category", "outcome", "steps", "seconds", "cost_usd", "input_tokens",
     "output_tokens", "cache_read_tokens", "cache_write_tokens", "judge_cost_usd", "attempt",
@@ -375,6 +377,49 @@ def parse_started_at(stamp: str) -> datetime:
     return datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
 
 
+def _secret_text() -> Any:
+    """``operon.core.secret_text``, or None. The dashboard import job has no Operon install (only the database driver),
+    but that module imports only the standard library at load time, so it is loaded by file path when the package is
+    not importable."""
+    try:
+        from operon.core import secret_text
+    except ImportError:
+        import importlib.util
+
+        path = Path(__file__).resolve().parents[1] / "src" / "operon" / "core" / "secret_text.py"
+        spec = importlib.util.spec_from_file_location("_operon_secret_text", path)
+        if spec is None or spec.loader is None:
+            return None
+        try:
+            secret_text = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(secret_text)
+        except (OSError, ImportError, SyntaxError):
+            return None
+    return secret_text
+
+
+def clean_result_text(results: list[dict]) -> list[dict]:
+    """``results`` with the free-text fields (``FREE_TEXT_RESULT_FIELDS``) masked like a cleaned run export (KAN-103).
+
+    With Operon installed the stored vault values are masked too; without it (the import job) only the shape rules
+    apply, since there is no vault there. Only if the cleaner cannot be loaded at all are those fields left out."""
+    module = _secret_text()
+    if module is None:
+        print(
+            "dashboard: the secret cleaner cannot be loaded, so " + ", ".join(FREE_TEXT_RESULT_FIELDS) + " are left out of the results",
+            file=sys.stderr,
+        )
+        return [{k: v for k, v in r.items() if k not in FREE_TEXT_RESULT_FIELDS} for r in results]
+    try:
+        needles = module.secret_needles()
+    except ImportError:  # no Operon install, so no vault or settings: the shape rules alone
+        needles = []
+    return [
+        {k: module.clean_text(v, needles) if k in FREE_TEXT_RESULT_FIELDS and isinstance(v, str) else v for k, v in r.items()}
+        for r in results
+    ]
+
+
 def to_rows(report: dict) -> tuple[dict, list[dict]]:
     """A prepared report as one ``bench_runs`` row and its ``bench_task_results`` rows."""
     config = report["config"]
@@ -396,7 +441,7 @@ def to_rows(report: dict) -> tuple[dict, list[dict]]:
     }
     tasks = []
     seen = set()
-    for position, result in enumerate(report["results"]):
+    for position, result in enumerate(clean_result_text(report["results"])):
         attempt = result.get("attempt") or 1
         if (result["task"], attempt) in seen:  # a task listed twice in one attempt keeps its first result
             continue
@@ -462,6 +507,26 @@ def _inside(path: Path, root: Path) -> bool:
     return resolved == base or base in resolved.parents
 
 
+def _run_export() -> Any:
+    """``operon.api.run_export`` (KAN-103), or None when Operon is not installed here.
+
+    The dashboard import job runs with only the database driver, so this module cannot import
+    Operon at load time. ``run_export`` needs the vault and the settings (pydantic), so it cannot be loaded
+    standalone like ``secret_text``: without Operon a run folder is not uploaded at all (no trace zip, no step
+    screens): it could hold secrets that only the cleaning can mask.
+    """
+    try:
+        from operon.api import run_export
+    except ImportError:
+        print(
+            "dashboard: Operon is not importable, so run folders are not uploaded: no trace zip and no step screens "
+            "(the result text fields are still cleaned with the shape rules)",
+            file=sys.stderr,
+        )
+        return None
+    return run_export
+
+
 def trace_files(screens: Path, task: str) -> tuple[Path | None, list[tuple[int, Path]], Path | None]:
     """A task's graded screen, its step screens (step number, file) and its run folder.
 
@@ -475,12 +540,27 @@ def trace_files(screens: Path, task: str) -> tuple[Path | None, list[tuple[int, 
     run_dir = screens / task
     if not (_inside(final, screens) and _inside(run_dir, screens)):
         return None, [], None
-    steps = sorted(
-        ((_step_number(p), p) for p in run_dir.glob("step_*/before.png") if _inside(p, run_dir)),
-        key=lambda s: s[0],
-    )
     final_ok = final.is_file() and not final.is_symlink()
     run_dir_ok = run_dir.is_dir() and not run_dir.is_symlink()
+    steps: list[tuple[int, Path]] = []
+    export = _run_export() if run_dir_ok else None
+    if export is None:
+        run_dir_ok = False
+    else:
+        # KAN-103: these shots go to a public store, so leave out what a cleaned run export drops.
+        secret = export.effective_secret_steps(run_dir)
+        steps = sorted(
+            (
+                (_step_number(p), p)
+                for p in run_dir.glob("step_*/before.png")
+                if _inside(p, run_dir) and not export.screenshot_is_secret(_step_number(p), True, secret)
+            ),
+            key=lambda s: s[0],
+        )
+        # The graded final screen is what the last step left: drop it when that step typed a secret.
+        numbers = [_step_number(p / "before.png") for p in run_dir.glob("step_*") if p.is_dir()]
+        if numbers and export.screenshot_is_secret(max(numbers), False, secret):
+            final_ok = False
     return (final if final_ok else None), steps[:MAX_STEP_SCREENS], (run_dir if run_dir_ok else None)
 
 
@@ -502,8 +582,9 @@ def attach_traces(report: dict, screens: Path, uploader: Uploader, work_dir: Pat
             uploads.append((path, f"bench/{key}/{safe}/step_{number:03d}.png"))
             slots.append((result, "step_screenshots", number))
         if run_dir:
-            archive = shutil.make_archive(str(work_dir / f"{key}-{safe}"), "zip", run_dir)
-            uploads.append((Path(archive), f"bench/{key}/{safe}/trace.zip"))
+            archive = work_dir / f"{key}-{safe}.zip"
+            _run_export().write_clean_zip(run_dir, archive)  # KAN-103: masked text, no secret-step shots, no recordings
+            uploads.append((archive, f"bench/{key}/{safe}/trace.zip"))
             slots.append((result, "trace_url", None))
     if not uploads:
         return 0

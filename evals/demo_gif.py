@@ -22,6 +22,9 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+from operon.api.run_export import effective_secret_steps, screenshot_is_secret
+from operon.core.secret_text import clean_text, secret_needles
+
 _STEP = re.compile(r"^step_(\d+)$")
 _CAPTION_H = 44
 
@@ -31,19 +34,29 @@ def frames_of(run_dir: Path) -> list[Path]:
     steps = sorted(
         (int(m.group(1)), p) for p in run_dir.iterdir() if p.is_dir() and (m := _STEP.match(p.name))
     )
-    shots = [p / "before.png" for _, p in steps if (p / "before.png").is_file()]
-    for _, step in reversed(steps):
+    # KAN-103: a GIF or video is public, so leave out what a cleaned run export drops: the shots of a
+    # step that typed a secret and the screen right after it.
+    secret = effective_secret_steps(run_dir)
+    shots = [
+        p / "before.png"
+        for n, p in steps
+        if (p / "before.png").is_file() and not screenshot_is_secret(n, True, secret)
+    ]
+    for n, step in reversed(steps):
         if (step / "after.png").is_file():
-            shots.append(step / "after.png")
+            if not screenshot_is_secret(n, False, secret):
+                shots.append(step / "after.png")
             break
     return shots
 
 
 def task_of(run_dir: Path) -> str:
+    """The run's task text with secret values and key shapes masked (KAN-103): a caption is public."""
     try:
-        return str(json.loads((run_dir / "state.json").read_text(encoding="utf-8")).get("intent") or "")
+        intent = str(json.loads((run_dir / "state.json").read_text(encoding="utf-8")).get("intent") or "")
     except (OSError, ValueError):
         return ""
+    return clean_text(intent, secret_needles())
 
 
 def latest_run(root: Path) -> Path:

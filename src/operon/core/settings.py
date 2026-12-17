@@ -25,6 +25,7 @@ one of :data:`DIRECT_READS`), and ``tests/test_settings.py`` checks both ways.
 
 from __future__ import annotations
 
+import importlib.util
 import logging
 import os
 import threading
@@ -38,6 +39,12 @@ logger = logging.getLogger(__name__)
 
 _KEYRING_ALIASES = {"true": "on", "1": "on", "yes": "on", "false": "off", "0": "off", "no": "off"}
 _TRUE = {"1", "true", "yes", "on"}
+
+# KAN-235 (decision D7): the default of OPERON_CLICK_TEXT (click-label OCR) and OPERON_TRUST_CATEGORIES for a
+# real-PC run. False until the OCR time per click is measured on the Windows VM (KAN-235's timing step, needs
+# Vickey's OK for the VM); flipping both features on by default is this one line. A benchmark run (see
+# ``Settings.is_benchmark_run``) always resolves both to off, and an explicit on or off in the environment wins.
+REAL_PC_CLICK_SAFETY_DEFAULT = False
 
 # Variables some module still reads itself, and why (the contract test allows these).
 DIRECT_READS: dict[str, str] = {
@@ -156,12 +163,13 @@ class Settings(BaseModel):
     keep_screenshots: int = _env_field("OPERON_KEEP_SCREENSHOTS", 0)
     trust_gate: bool = _env_field("OPERON_TRUST_GATE", True)
     # The trust gate reads the text under a click from the screenshot (KAN-163; needs [ocr]).
+    # Unset: REAL_PC_CLICK_SAFETY_DEFAULT on a real-PC run, off on a benchmark run (KAN-235); an explicit value wins.
     click_text: bool = _env_field("OPERON_CLICK_TEXT", False)
     trust_deny: tuple[str, ...] = _env_field("OPERON_TRUST_DENY", ())
     # Empty: the gate's built-in confirm list.
     trust_confirm: tuple[str, ...] = _env_field("OPERON_TRUST_CONFIRM", ())
     trust_allow_domains: tuple[str, ...] = _env_field("OPERON_TRUST_ALLOW_DOMAINS", ())
-    # Named risk categories (KAN-103): experimental, off by default.
+    # Named risk categories (KAN-103). Unset: same default rule as click_text (KAN-235).
     trust_categories: bool = _env_field("OPERON_TRUST_CATEGORIES", False)
     # Secrets vault (KAN-103): experimental, off by default.
     secrets: bool = _env_field("OPERON_SECRETS", False)
@@ -182,6 +190,8 @@ class Settings(BaseModel):
 
     # --- Machines ------------------------------------------------------------------
     environment: str = _env_field("OPERON_ENVIRONMENT", "live")
+    # Marks a benchmark run (KAN-235): click_text and trust_categories default to off. The OSWorld environment counts too.
+    benchmark: bool = _env_field("OPERON_BENCHMARK", False)
     desktop_platform: str = _env_field("OPERON_DESKTOP_PLATFORM", "windows")
     sandbox_memory_mb: int = _env_field("OPERON_SANDBOX_MEMORY_MB", 4096)
     sandbox_start_timeout: int = _env_field("OPERON_SANDBOX_START_TIMEOUT", 240)
@@ -238,6 +248,11 @@ class Settings(BaseModel):
     # Problems found while parsing (not settings themselves).
     errors: tuple[str, ...] = Field(default=(), exclude=True)
     warnings: tuple[str, ...] = Field(default=(), exclude=True)
+
+    @property
+    def is_benchmark_run(self) -> bool:
+        """A benchmark run: ``OPERON_BENCHMARK`` is on, or the environment is the OSWorld VM (KAN-235)."""
+        return self.benchmark or self.environment == "osworld"
 
     @classmethod
     def env_names(cls) -> dict[str, str]:
@@ -339,6 +354,12 @@ class _Parser:
             )
         return tuple(origin for origin in origins if origin != "*")
 
+    def flag_or_default(self, name: str, default: bool) -> bool:
+        """An explicit (non-blank) value wins; otherwise ``default`` (KAN-235)."""
+        if (self.env.get(name) or "").strip():
+            return self.flag(name)
+        return default
+
     def flag(self, name: str, default: str = "", *, on: set[str] | None = None) -> bool:
         return self.env.get(name, default).strip().lower() in (on or _TRUE)
 
@@ -409,7 +430,12 @@ class _Parser:
                 self.warnings.append(f"{name}={raw!r} is not a number; using {default}")
                 return default
 
+        environment = (self.raw("OPERON_ENVIRONMENT") or "").strip().lower() or "live"
+        benchmark = self.flag("OPERON_BENCHMARK", "off")
+        click_safety_default = REAL_PC_CLICK_SAFETY_DEFAULT and not (benchmark or environment == "osworld")
+
         values: dict[str, Any] = dict(
+            benchmark=benchmark,
             api_keys=_split(self.text("API_KEYS")),
             allow_unauthenticated=self.flag("OPERON_ALLOW_UNAUTHENTICATED", "false"),
             cors_origins=self.cors_origins(),
@@ -469,11 +495,11 @@ class _Parser:
             batch_hint=self.flag("OPERON_BATCH_HINT", "off"),
             keep_screenshots=max(0, self.number("OPERON_KEEP_SCREENSHOTS", "0", int, fatal=False)),
             trust_gate=self.text("OPERON_TRUST_GATE", "on").strip().lower() not in {"off", "false", "0", "no"},
-            click_text=self.flag("OPERON_CLICK_TEXT", "off"),
+            click_text=self.flag_or_default("OPERON_CLICK_TEXT", click_safety_default),
             trust_deny=_split(self.text("OPERON_TRUST_DENY"), lower=True),
             trust_confirm=_split(self.text("OPERON_TRUST_CONFIRM"), lower=True),
             trust_allow_domains=_split(self.text("OPERON_TRUST_ALLOW_DOMAINS"), lower=True),
-            trust_categories=self.flag("OPERON_TRUST_CATEGORIES", "off"),
+            trust_categories=self.flag_or_default("OPERON_TRUST_CATEGORIES", click_safety_default),
             secrets=self.flag("OPERON_SECRETS", "off"),
             keyring=self.choice(
                 "OPERON_KEYRING", _KEYRING_ALIASES.get(keyring_raw, keyring_raw), {"auto", "on", "off"}, "auto"
@@ -486,7 +512,7 @@ class _Parser:
             zoom=zoom_mode,
             zoom_min_side=max(1, self.number("OPERON_ZOOM_MIN_SIDE", str(zoom_mod.DEFAULT_MIN_SIDE), int, fatal=False)),
             zoom_factor=min(6.0, max(1.5, self.number("OPERON_ZOOM_FACTOR", str(zoom_mod.DEFAULT_FACTOR), float, fatal=False))),
-            environment=(self.raw("OPERON_ENVIRONMENT") or "").strip().lower() or "live",
+            environment=environment,
             desktop_platform=platform,
             sandbox_memory_mb=sandbox_int("OPERON_SANDBOX_MEMORY_MB", 4096),
             sandbox_start_timeout=sandbox_int("OPERON_SANDBOX_START_TIMEOUT", 240),
@@ -559,7 +585,19 @@ def startup_problems(settings: Settings | None = None) -> tuple[list[str], list[
     from operon.api.runtime_config import validate_modes
 
     current = settings or get_settings()
-    return [*current.errors, *validate_modes(current)], list(current.warnings)
+    warnings = list(current.warnings)
+    if current.click_text and not ocr_available():
+        warnings.append(
+            "click text is on (OPERON_CLICK_TEXT, explicitly or by default) but the [ocr] extra is not installed, "
+            'so click labels are NOT being read and a coordinate click is not judged by its label; '
+            'install it with: pip install -e ".[ocr]"'
+        )
+    return [*current.errors, *validate_modes(current)], warnings
+
+
+def ocr_available() -> bool:
+    """Whether the optional [ocr] extra (RapidOCR) can be imported (KAN-235)."""
+    return importlib.util.find_spec("rapidocr") is not None
 
 
 def check_startup_settings(settings: Settings | None = None) -> Settings:

@@ -299,7 +299,7 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
                 or isinstance(part.get("functionCall"), dict)
             )
         ]
-        summary = " ".join(text for text in texts if text).strip() or "Computer Use step evaluated."
+        summary = " ".join(text for text in texts if text).strip()
         if not function_calls:
             return {
                 "perception": {
@@ -322,7 +322,7 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
         function_call = function_calls[0]
         return {
             "perception": {
-                "summary": f"{summary} Tool call: {function_call.get('name', 'unknown')}.",
+                "summary": f"{summary} Tool call: {function_call.get('name', 'unknown')}.".strip(),
                 "page_hint": "unknown",
                 "visible_elements": [],
                 "confidence": 0.5,

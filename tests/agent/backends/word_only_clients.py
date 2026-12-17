@@ -49,7 +49,7 @@ class ResponsesClient:
 
 
 def gemini_text_reply(*texts: str, finish: str | None = "STOP") -> dict[str, Any]:
-    summary = " ".join(texts).strip() or "Computer Use step evaluated."
+    summary = " ".join(texts).strip()
     raw_candidate: dict[str, Any] = {"text_parts": list(texts), "had_function_call": False}
     if finish is not None:
         raw_candidate["finish_reason"] = finish

@@ -147,7 +147,10 @@ def post_check(repo: str, sha: str, kind: str, conclusion: str, summary: str, ap
     jwt = build_jwt(app_id, pem)
     inst = _send(build_request("GET", f"/repos/{repo}/installation", jwt))
     inst_id = inst.get("id")
-    if not isinstance(inst_id, int):
+    # A positive int; bool is an int in Python and is never an id. Kept here, not imported from gate_common: the
+    # verifier session copies this one file out of main and runs it alone (docs/verifier-app.md), so it must not
+    # import another script (KAN-345).
+    if type(inst_id) is not int or inst_id <= 0:
         raise RuntimeError("the app is not installed on this repository")
     tok = _send(build_request("POST", f"/app/installations/{inst_id}/access_tokens", jwt, token_request_body(repo)))
     token = tok.get("token")

@@ -7,11 +7,9 @@ commands do not use the network.
 from __future__ import annotations
 
 import argparse
-import html
 import json
 import os
 import re
-import subprocess
 import sys
 import tempfile
 import time
@@ -19,11 +17,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import gate_common
+
 BACKUP_AFTER_S = 3600
-MARKER = "operon-backup-review:v1"
-_CODEX_BOT = "chatgpt-codex-connector[bot]"
-_BACKUP_BOT = "github-actions[bot]"
-_CODEX_MARKER = "codex-review-state"
+MARKER = gate_common.BACKUP_MARKER
+_BACKUP_BOT = gate_common.BACKUP_BOT
 _REPO_RE = re.compile(r"[\w.-]+/[\w.-]+")
 _SHA_RE = re.compile(r"[0-9a-fA-F]{40}")
 _BASE_REF_RE = re.compile(r"[A-Za-z0-9._/-]+")
@@ -37,7 +35,6 @@ _BIND_ALL = "0.0.0." + "0"
 _VERIFY_FALSE = "verify=" + "False"
 _BINARY_FILES = "Binary " + "files"
 _GIT_PATCH = "GIT binary " + "patch"
-_GH_TIMEOUT_S = 60
 _SLEEP_CAP_S = 4200
 
 
@@ -65,66 +62,6 @@ def wait_seconds(now: datetime | None, first_run_at: datetime | None, *, after_s
     return max(1, whole)
 
 
-def _marker_objects(body: str, marker: str) -> list[dict[str, Any]]:
-    found: list[dict[str, Any]] = []
-    search = 0
-    while True:
-        idx = body.find(marker, search)
-        if idx < 0:
-            break
-        brace = body.find("{", idx + len(marker))
-        if brace < 0:
-            break
-        try:
-            obj, end = json.JSONDecoder().raw_decode(body[brace:])
-        except ValueError:
-            search = idx + len(marker)
-            continue
-        if isinstance(obj, dict):
-            found.append(obj)
-        search = brace + max(end, 1)
-    return found
-
-
-def _comment_body(comment: dict[str, Any]) -> str:
-    raw = comment.get("body")
-    return html.unescape(raw if isinstance(raw, str) else "")
-
-
-def _login(comment: dict[str, Any]) -> str | None:
-    user = comment.get("user")
-    if not isinstance(user, dict):
-        return None
-    login = user.get("login")
-    return login if isinstance(login, str) else None
-
-
-def _codex_completed_for(comments: list[Any], head: str) -> bool:
-    head_l = head.lower()
-    if not head_l:
-        return False
-    for comment in comments:
-        if not isinstance(comment, dict) or _login(comment) != _CODEX_BOT:
-            continue
-        for obj in _marker_objects(_comment_body(comment), _CODEX_MARKER):
-            review = obj.get("code_review")
-            if not isinstance(review, dict) or review.get("status") != "completed":
-                continue
-            sha = review.get("commit_sha")
-            if isinstance(sha, str) and sha.lower() == head_l:
-                return True
-    return False
-
-
-def _run_id(value: object) -> int | None:
-    """A positive run id. ``bool`` is an ``int`` in Python and is never an id."""
-    if type(value) is int and value > 0:
-        return value
-    if isinstance(value, str) and value.isdigit() and int(value) > 0:
-        return int(value)
-    return None
-
-
 def _run_succeeded(run: object) -> bool:
     """Whether a workflow run finished successfully. A failure, or a missing run, did not."""
     return isinstance(run, dict) and run.get("status") == "completed" and run.get("conclusion") == "success"
@@ -145,17 +82,13 @@ def _verdict_artifact_present(listed: object) -> bool:
 
 def _backup_run_ids(comments: list[Any], head: str) -> list[int]:
     """Run ids named by backup markers for ``head``, in comment order."""
-    head_l = head.lower()
-    if not head_l:
+    if not head:
         return []
     found: list[int] = []
     for comment in comments:
-        if not isinstance(comment, dict) or _login(comment) != _BACKUP_BOT:
-            continue
-        for obj in _marker_objects(_comment_body(comment), MARKER):
-            sha = obj.get("commit_sha")
-            run_id = _run_id(obj.get("run_id"))
-            if isinstance(sha, str) and sha.lower() == head_l and run_id is not None and run_id not in found:
+        for obj in gate_common.comment_markers(comment, MARKER, _BACKUP_BOT):
+            run_id = gate_common.positive_id(obj.get("run_id"))
+            if gate_common.sha_is(obj.get("commit_sha"), head) and run_id is not None and run_id not in found:
                 found.append(run_id)
     return found
 
@@ -168,16 +101,12 @@ def _backup_posted_for(comments: list[Any], head: str, runs: dict[int, dict[str,
     """
     if not runs:
         return False
-    head_l = head.lower()
     for comment in comments:
-        if not isinstance(comment, dict) or _login(comment) != _BACKUP_BOT:
-            continue
-        for obj in _marker_objects(_comment_body(comment), MARKER):
-            sha = obj.get("commit_sha")
+        for obj in gate_common.comment_markers(comment, MARKER, _BACKUP_BOT):
             # A review of the diff against another branch does not cover a pull request retargeted at main.
-            if obj.get("base") != "main" or not isinstance(sha, str) or sha.lower() != head_l:
+            if obj.get("base") != "main" or not gate_common.sha_is(obj.get("commit_sha"), head):
                 continue
-            run_id = _run_id(obj.get("run_id"))
+            run_id = gate_common.positive_id(obj.get("run_id"))
             run = runs.get(run_id) if run_id is not None else None
             if _run_succeeded(run) and isinstance(run, dict) and run.get("verdict_artifact") is True:
                 return True
@@ -201,7 +130,7 @@ def should_review(
     if not review_due(now, first_run_at, after_s=after_s):
         return False
     posted = comments or []
-    if _codex_completed_for(posted, head) or _backup_posted_for(posted, head, backup_runs):
+    if gate_common.completed_codex_review(posted, head) is not None or _backup_posted_for(posted, head, backup_runs):
         return False
     return True
 
@@ -251,7 +180,7 @@ def comment_body(sha: str, findings: list[str], run_id: int, pr: int | None = No
         "has_unresolved_findings": bool(findings),
         "run_id": run_id,
     }
-    if type(pr) is int and pr > 0:
+    if gate_common.positive_id(pr) is not None:
         payload["pr"] = pr
     if base == "main":
         payload["base"] = base
@@ -318,61 +247,7 @@ def _sha40(value: object) -> str | None:
     return None
 
 
-def _digits(value: object) -> str | None:
-    if type(value) is int and value > 0:
-        return str(value)
-    if isinstance(value, str) and value.isdigit() and int(value) > 0:
-        return str(int(value))
-    return None
-
-
-def _run_gh(args: list[str]) -> subprocess.CompletedProcess[bytes] | None:
-    try:
-        return subprocess.run(args, capture_output=True, timeout=_GH_TIMEOUT_S, check=False)  # noqa: S603
-    except (OSError, subprocess.SubprocessError):
-        return None
-
-
-def _stdout_text(proc: subprocess.CompletedProcess[bytes] | None) -> str | None:
-    if proc is None or proc.returncode != 0:
-        return None
-    try:
-        return proc.stdout.decode("utf-8")
-    except UnicodeError:
-        return None
-
-
-def _stdout_json(proc: subprocess.CompletedProcess[bytes] | None) -> Any:
-    text = _stdout_text(proc)
-    if text is None or not text.strip():
-        return None
-    try:
-        return json.loads(text)
-    except ValueError:
-        return None
-
-
-def _json_arrays(text: str) -> list[Any] | None:
-    """One JSON array, or several concatenated arrays, as one list. None when the text is not arrays."""
-    decoder = json.JSONDecoder()
-    items: list[Any] = []
-    idx = 0
-    length = len(text)
-    found = False
-    while idx < length:
-        while idx < length and text[idx].isspace():
-            idx += 1
-        if idx >= length:
-            break
-        try:
-            obj, idx = decoder.raw_decode(text, idx)
-        except ValueError:
-            return None
-        if not isinstance(obj, list):
-            return None
-        items.extend(obj)
-        found = True
-    return items if found else None
+_json_arrays = gate_common.json_arrays  # kept under its old name: tests and callers import it
 
 
 def _base_ref(value: object) -> str | None:
@@ -457,11 +332,9 @@ def _runs_for(repo: str, comments: list[Any], sha: str) -> dict[int, dict[str, A
     """Workflow runs named by backup markers for ``sha``. A run that cannot be read is omitted."""
     found: dict[int, dict[str, Any]] = {}
     for run_id in _backup_run_ids(comments, sha):
-        data = _stdout_json(_run_gh(["gh", "api", f"repos/{repo}/actions/runs/{run_id}"]))
+        data = gate_common.gh_json(["api", f"repos/{repo}/actions/runs/{run_id}"])
         if isinstance(data, dict):
-            listed = _stdout_json(
-                _run_gh(["gh", "api", f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100"])
-            )
+            listed = gate_common.gh_json(["api", f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100"])
             data = dict(data)
             data["verdict_artifact"] = _verdict_artifact_present(listed)
             found[run_id] = data
@@ -470,9 +343,7 @@ def _runs_for(repo: str, comments: list[Any], sha: str) -> dict[int, dict[str, A
 
 def _collect(repo: str, now: datetime) -> tuple[list[dict[str, Any]], list[int]]:
     # Every page. `gh pr list --limit` stops at a maximum, so a 21st open pull request was never reviewed.
-    listed_text = _stdout_text(
-        _run_gh(["gh", "api", "--paginate", f"repos/{repo}/pulls?state=open&per_page=100"])
-    )
+    listed_text = gate_common.gh_text(["api", "--paginate", f"repos/{repo}/pulls?state=open&per_page=100"])
     listed = open_pulls(listed_text, repo) if listed_text is not None else None
     if listed is None:
         print("backup review: could not list open pull requests", file=sys.stderr)
@@ -483,32 +354,24 @@ def _collect(repo: str, now: datetime) -> tuple[list[dict[str, Any]], list[int]]
         number = str(item["number"])
         sha = item["sha"]
         base = item["base"]
-        comments_text = _stdout_text(_run_gh(["gh", "api", "--paginate", f"repos/{repo}/issues/{number}/comments"]))
+        comments_text = gate_common.gh_text(["api", "--paginate", f"repos/{repo}/issues/{number}/comments"])
         comments = _json_arrays(comments_text) if comments_text is not None else None
         if not isinstance(comments, list):
             continue
         backup_runs = _runs_for(repo, comments, sha)
-        runs_payload = _stdout_json(_run_gh(["gh", "api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100"]))
+        runs_payload = gate_common.gh_json(["api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100"])
         if not isinstance(runs_payload, dict):
             continue
         first = _earliest_created(runs_payload)
         if should_review(now, first, sha, comments, backup_runs=backup_runs):
-            diff = _stdout_text(
-                _run_gh(
-                    [
-                        "gh",
-                        "api",
-                        "-H",
-                        "Accept: application/vnd.github.diff",
-                        f"repos/{repo}/compare/{base}...{sha}",
-                    ]
-                )
+            diff = gate_common.gh_text(
+                ["api", "-H", "Accept: application/vnd.github.diff", f"repos/{repo}/compare/{base}...{sha}"]
             )
             if diff is None:
                 continue
-            fresh = _stdout_json(_run_gh(["gh", "pr", "view", number, "--repo", repo, "--json", "headRefOid"]))
+            fresh = gate_common.gh_json(["pr", "view", number, "--repo", repo, "--json", "headRefOid"])
             fresh_sha = _sha40(fresh.get("headRefOid")) if isinstance(fresh, dict) else None
-            if fresh_sha is None or fresh_sha.lower() != sha.lower():
+            if fresh_sha is None or not gate_common.sha_is(fresh_sha, sha):
                 continue
             findings = review_diff(diff)
             verdicts.append(
@@ -544,7 +407,7 @@ def _post(repo: str, item: dict[str, Any], run_id: int) -> bool:
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(body)
-        proc = _run_gh(["gh", "pr", "comment", str(item["number"]), "--repo", repo, "--body-file", name])
+        proc = gate_common.run_gh(["pr", "comment", str(item["number"]), "--repo", repo, "--body-file", name])
     finally:
         try:
             os.unlink(name)

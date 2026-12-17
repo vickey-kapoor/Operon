@@ -43,7 +43,7 @@ def zoom_enabled() -> bool:
 NAVIGATE_TOOL: dict[str, Any] = {
     "name": "navigate",
     "description": (
-        "Open a URL in the current browser tab. The screenshots show only the web page, "
+        "Open an http or https URL in the current browser tab. The screenshots show only the web page, "
         "with no address bar, so use this instead of typing into one."
     ),
     "input_schema": {

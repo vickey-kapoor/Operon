@@ -6,7 +6,6 @@ under bash against a fake curl. No network.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import shutil
@@ -18,12 +17,10 @@ from typing import Any
 import pytest
 import yaml
 
+from tests.ci.conftest import load_script
+
 ROOT = Path(__file__).resolve().parents[2]
-_spec = importlib.util.spec_from_file_location("pr_gate", ROOT / "scripts" / "pr_gate.py")
-assert _spec and _spec.loader
-gate = importlib.util.module_from_spec(_spec)
-sys.modules["pr_gate"] = gate
-_spec.loader.exec_module(gate)
+gate = load_script("pr_gate")
 
 WORKFLOW = ROOT / ".github" / "workflows" / "codex-review-trigger.yml"
 DOCS = ROOT / "docs" / "CLAUDE-CODE-REFERENCE.md"

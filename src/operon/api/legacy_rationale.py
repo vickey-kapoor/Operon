@@ -9,11 +9,15 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+# The sentence old runs saved when Gemini wrote no reason or summary (KAN-346, KAN-359).
+STAND_IN_SENTENCE = "Computer Use step evaluated."
+
 LEGACY_RATIONALES = frozenset({
     "computer_use",
     "Task complete.",
     "No action proposed.",
     "The model asked for confirmation.",
+    STAND_IN_SENTENCE,
 })
 
 
@@ -36,3 +40,16 @@ def shown_rationale(rationale: str, placeholders: frozenset[str] | None = None) 
     """The model's own words, or "" when ``rationale`` is a saved stand-in."""
     stand_ins = legacy_rationales() if placeholders is None else placeholders
     return "" if rationale in stand_ins else rationale
+
+
+def said_summary(summary: object) -> str:
+    """A saved perception summary as the model's own words: an old run's leading stand-in
+    sentence ("Computer Use step evaluated. Tool call: x.") is dropped (KAN-359). Old run files hold raw JSON, so
+    anything that is not text (None, a number, a list, a dict) is not the model's words and gives ""."""
+    if not isinstance(summary, str):
+        return ""
+    text = summary
+    stripped = text.strip()
+    if stripped.startswith(STAND_IN_SENTENCE):
+        return stripped[len(STAND_IN_SENTENCE):].strip()
+    return text

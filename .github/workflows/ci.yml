@@ -350,6 +350,9 @@ jobs:
       - name: Run mypy
         run: uv run mypy
 
+      - name: Run mypy for Windows (KAN-352)
+        run: uv run mypy --platform win32
+
   browser-e2e:
     # The real loop drives the real NativeBrowserExecutor on headless Chromium against a
     # local fixture site, with a scripted model instead of Gemini, so it costs nothing.

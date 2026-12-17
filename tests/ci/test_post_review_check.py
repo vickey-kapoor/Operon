@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import importlib.util
 import json
 import shutil
 import subprocess
@@ -13,20 +12,13 @@ from typing import Any
 
 import pytest
 
+from tests.ci.conftest import load_script
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def _load(name: str) -> Any:
-    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / f"{name}.py")
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-prc = _load("post_review_check")
-gate = _load("pr_gate")
+prc = load_script("post_review_check")
+gate = load_script("pr_gate")
 
 SHA = "a" * 40
 needs_openssl = pytest.mark.skipif(

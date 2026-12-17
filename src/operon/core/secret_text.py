@@ -166,9 +166,19 @@ class Needles(list[str]):
     """The literal needles, plus a pattern per stored value for its encoded forms."""
 
     patterns: list[re.Pattern[str]]
+    # Every literal and every encoded pattern of every stored value in ONE alternation, so a text is scanned once and
+    # the leftmost match wins. Replacing the short value "1234" first would break up the longer "PIN1234!?" before its
+    # own (encoded) match ran, leaving a fragment of it behind.
+    combined: re.Pattern[str] | None
 
-    def __init__(self, items: Iterable[str] = (), patterns: Iterable[re.Pattern[str]] = ()) -> None:
+    def __init__(
+        self,
+        items: Iterable[str] = (),
+        patterns: Iterable[re.Pattern[str]] = (),
+        combined: re.Pattern[str] | None = None,
+    ) -> None:
         super().__init__(items)
+        self.combined = combined
         self.patterns = list(patterns)
 
 
@@ -199,6 +209,7 @@ def secret_needles(stored: list[str] | None = None) -> Needles:
 
     needles: set[str] = set()
     patterns: dict[str, re.Pattern[str]] = {}
+    ranked: list[tuple[int, str]] = []  # (how long a match of it can be, regex source), for the one-pass alternation
     for value in [*(vault.stored_secret_values() if stored is None else stored), *_env_secret_values()]:
         raw = value.encode("utf-8")
         # base64 of a very short value would mask ordinary text by chance
@@ -220,7 +231,11 @@ def secret_needles(stored: list[str] | None = None) -> Needles:
         if value and len(value) <= _MAX_PATTERN_VALUE:  # a 20 KB value would cost text length times 20 KB per scan
             patterns[value] = encoded_pattern(value)
     ordered = sorted(needles, key=len, reverse=True)
-    return Needles(ordered, sorted(patterns.values(), key=lambda p: len(p.pattern), reverse=True))
+    ranked = [(len(n), re.escape(n)) for n in ordered]
+    ranked += [(len(value), pattern.pattern) for value, pattern in patterns.items()]
+    ranked.sort(key=lambda item: item[0], reverse=True)  # stable: at one start the longest value is tried first
+    combined = re.compile("|".join(source for _length, source in ranked)) if ranked else None
+    return Needles(ordered, sorted(patterns.values(), key=lambda p: len(p.pattern), reverse=True), combined)
 
 
 def _as_needles(needles: Iterable[str]) -> Needles:
@@ -229,9 +244,13 @@ def _as_needles(needles: Iterable[str]) -> Needles:
 
 def clean_text(text: str, needles: Iterable[str]) -> str:
     """``text`` with known secret values and generic secret shapes replaced by ``[secret]``."""
-    text = _redact(text, needles)
-    for pattern in getattr(needles, "patterns", ()):
-        text = pattern.sub(REDACTED, text)
+    combined = getattr(needles, "combined", None)
+    if combined is not None:
+        text = combined.sub(REDACTED, text)  # one pass over the original text: the leftmost, longest value wins
+    else:
+        text = _redact(text, needles)
+        for pattern in getattr(needles, "patterns", ()):
+            text = pattern.sub(REDACTED, text)
     text = _AUTHZ_QUOTED.sub(lambda m: m.group(1) + REDACTED, text)
     text = _AUTHZ_LINE.sub(lambda m: m.group(1) + REDACTED, text)
     text = _AUTH_HEADER.sub(lambda m: m.group(1) + REDACTED, text)

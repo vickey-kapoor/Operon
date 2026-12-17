@@ -552,3 +552,39 @@ def test_curl_user_masks_and_a_lone_flag_or_code_prose_stays() -> None:
     assert "9988" not in clean_text("https://x/cb?code=ab" + "9988&state=1", [])
     for prose in ("run with -u for unbuffered output", "the error code= missing"):
         assert clean_text(prose, []) == prose
+
+
+def _two_values(tmp_path, monkeypatch, first: str, second: str):
+    from operon.core import vault
+    from operon.core.secret_text import secret_needles
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    vault.set_secret("a", first)
+    vault.set_secret("b", second)
+    return secret_needles()
+
+
+@pytest.mark.parametrize("order", [("1234", "PIN1234!?"), ("PIN1234!?", "1234")])
+def test_a_short_value_inside_a_longer_one_cannot_break_its_encoded_match(tmp_path, monkeypatch, order) -> None:
+    from operon.core.secret_text import clean_text
+
+    needles = _two_values(tmp_path, monkeypatch, *order)
+    out = clean_text("https://example.test/?q=PIN1234!%3F&n=1234", needles)
+    assert out == "https://example.test/?q=[secret]&n=[secret]"
+    assert "PIN" not in clean_text("x PIN1234!? y", needles) and "%3F" not in out
+
+
+def test_a_short_value_inside_the_base64_and_html_forms_of_a_longer_one(tmp_path, monkeypatch) -> None:
+    import base64
+
+    from operon.core.secret_text import clean_text
+
+    long_value = "longer-sec" + "ret-value!"
+    encoded = base64.b64encode(long_value.encode()).decode()
+    short = encoded[4:8]
+    needles = _two_values(tmp_path, monkeypatch, short, long_value)
+    assert clean_text(f"v={encoded}", needles) == "v=[secret]"  # not "bG9u[secret]..." with the rest of the base64 left
+    html_long = "p@ss1234" + "word"
+    needles = _two_values(tmp_path, monkeypatch, "1234", html_long)
+    out = clean_text("a p&#x40;ss1234word b", needles)
+    assert out == "a [secret] b"

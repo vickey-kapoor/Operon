@@ -120,7 +120,7 @@ def _crashing_start_loop(store: FileBackedRunStore) -> SimpleNamespace:
 @pytest.mark.parametrize("route", _start_routes(), ids=lambda r: r.path)
 async def test_a_start_route_crash_after_the_save_fails_the_run(route: APIRoute, tmp_path) -> None:
     source = inspect.getsource(route.endpoint)
-    assert "start_or_fail(" in source or "frontdoor.start_task" in source
+    assert "_frontdoor.begin_run" in source or "frontdoor.start_task" in source
 
     store = FileBackedRunStore(tmp_path, environment="desktop")
     loop = _crashing_start_loop(store)

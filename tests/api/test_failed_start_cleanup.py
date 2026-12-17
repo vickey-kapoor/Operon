@@ -87,7 +87,7 @@ async def test_browser_route_crash_after_the_start_fails_the_run(tmp_path) -> No
     with (
         patch("operon.api.dependencies.get_agent_loop", return_value=loop),
         patch("operon.api.routes.browser.get_agent_loop", return_value=loop),
-        patch("operon.api.routes.browser._ws_stream.set_active_run", side_effect=RuntimeError("ws exploded")),
+        patch("operon.api.frontdoor._ws_stream.set_active_run", side_effect=RuntimeError("ws exploded")),
         patch("operon.api.runtime.events.publish_run_completed"),
     ):
         resp = TestClient(app).post("/run-task", json={"intent": "x"})

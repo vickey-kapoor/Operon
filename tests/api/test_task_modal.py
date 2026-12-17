@@ -41,7 +41,7 @@ def test_submit_browser_task_safe_mode_skips_cdp_and_background_loop(client: Tes
     with (
         patch("operon.api.routes.browser.get_agent_loop") as mock_loop,
         patch("operon.api.routes.browser.ensure_cdp_ready", new_callable=AsyncMock) as mock_cdp,
-        patch("operon.api.routes.browser.schedule_auto_run") as mock_schedule_auto_run,
+        patch("operon.api.frontdoor._tasks.schedule_auto_run") as mock_schedule_auto_run,
     ):
         mock_loop.return_value.start_run = AsyncMock(return_value=_run_response())
         resp = client.post("/run-task", json={"intent": "Navigate to example.com"})

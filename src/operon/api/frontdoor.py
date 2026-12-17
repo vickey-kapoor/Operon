@@ -133,20 +133,33 @@ async def start_task(task: FrontDoorTask, *, auto_run: bool = True, live_view: b
         permission_mode=task.permission_mode,
         mode="observable" if live_view and task.environment == "browser" else "batch",
     )
+    response = await begin_run(request, task.environment, auto_run=auto_run)
+    return await run_status(response.run_id)
+
+
+async def begin_run(request: RunTaskRequest, environment: str, *, auto_run: bool = True, loop_factory=None):
+    """The one place a run is created and started (KAN-200). ``start_task`` (the front door's routes and
+    ``operon run``) and the two older routes (``/run-task``, ``/desktop/run-task``) all come here, so they
+    share the parallel-slot limit, the failed-start handling and the start announcements.
+
+    ``loop_factory`` builds the shared loop to start on (called after a billed desktop is up); None picks the
+    environment's own. Returns the RunResponse.
+    A start URL the policy refuses raises ``StartUrlBlockedError`` (a ValueError) before any run exists."""
+    loop = None
     try:
-        if task.environment == "browser" and _loops.runs_in_parallel(request.mode):
+        if environment == "browser" and _loops.runs_in_parallel(request.mode):
             try:
                 loop, response = await _loops.start_parallel_browser_run(request)
             except _loops.RunSlotsFull as exc:
                 raise FrontDoorError(str(exc), 429) from exc
         else:
-            if task.environment == "desktop":
+            if environment == "desktop":
                 await _loops.ensure_desktop_provider()  # a billed machine starts off the event loop
-            loop = _loop_for_environment(task.environment)
+            loop = loop_factory() if loop_factory is not None else _loop_for_environment(environment)
             response = await loop.start_run(request)
     except RunStartFailed as exc:
         # KAN-358: the run was saved, so it fails with its cause instead of staying "running".
-        detail = await fail_started_run(_loop_for_environment(task.environment), exc)
+        detail = await fail_started_run(loop if loop is not None else _loop_for_environment(environment), exc)
         raise FrontDoorError(detail, 500) from exc
     try:
         close_apps = getattr(loop.executor, "close_apps_when_done", None)
@@ -158,17 +171,17 @@ async def start_task(task: FrontDoorTask, *, auto_run: bool = True, live_view: b
         _ws_stream.publish_event({
             "type": "run_started",
             "run_id": response.run_id,
-            "intent": task.intent,
+            "intent": request.intent,
             "status": response.status.value,
-            "environment": task.environment,
+            "environment": environment,
         })
         if auto_run:
-            _tasks.schedule_auto_run(loop, response.run_id, task.max_steps)
+            _tasks.schedule_auto_run(loop, response.run_id, request.max_steps)
     except Exception as exc:
         # KAN-358: a crash after the start saved the run fails it too, and closes what the start opened.
         detail = await fail_saved_run(loop, response.run_id, exc)
         raise FrontDoorError(detail, 500) from exc
-    return await run_status(response.run_id)
+    return response
 
 
 def _action_summary(action) -> str:

@@ -41,6 +41,7 @@ async def test_pause_message_pauses_the_active_run(monkeypatch: pytest.MonkeyPat
     loop = SimpleNamespace(pause_run=AsyncMock(return_value=SimpleNamespace(status=RunStatus.WAITING_FOR_USER)))
     monkeypatch.setattr(current_runtime(), "browser_loop", loop)
     monkeypatch.setattr(current_runtime().stream, "active_run_id", "run-1")
+    monkeypatch.setattr(current_runtime().stream, "active_loop", None)
     monkeypatch.setattr(ws_stream, "publish_event", events.append)
 
     await ws_stream._handle_control({"type": "pause"})

@@ -103,6 +103,13 @@ With `ffmpeg` on PATH the file is H.264 (plays in browsers, Windows, Loom); with
 
 Every non-passing live-bench and OSWorld result carries `failure_cause` (one of `RunFailureCause`: the loop causes plus bench-only `timeout`, `bench_error`, `wrong_result`) and `error` (the text behind it); summaries add `by_cause`, and the live-bench report prints `failures by cause`. Old reports lack these keys: read with `.get`. The grader screenshot is the highest `step_N` `after.png` (else `before.png`), never picked by mtime (`evals/failure_cause.py`).
 
+## Run against the last good run (KAN-258)
+
+The dashboard import stores each OSWorld and grounding run with its commit (`git_sha`), model and score in `bench_runs`, and
+`add_change` puts `summary.change` (OSWorld: paired change and the tasks that flipped; grounding: accuracy change vs the last
+unflagged run over the same samples) in it. A run that fell by the drop threshold (8 points OSWorld, 5 grounding; `--drop-points` or
+`OPERON_BENCH_DROP_POINTS`, 0 turns it off) gets `summary.drop`, a line in the /bench comment and a Slack alert through `--alert`.
+
 ## Free evaluation (KAN-245, $0)
 
 The nightly free scorecard and better/worse line, replays, and OSWorld replays on a free desktop.

@@ -211,6 +211,7 @@ def grounding_as_run(report: dict) -> dict:
         **({"zoom_mode": report["zoom"].get("mode")} if isinstance(report.get("zoom"), dict) else {}),
         # Older reports of other models: keep the profile so a reimport keeps the same run key.
         **({"model_profile": report["model_profile"]} if report.get("model_profile") else {}),
+        **({"version": report["version"]} if report.get("version") else {}),
         **(report.get("config") or {}),
     }
     return {
@@ -280,6 +281,8 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
         "hybrid": bool(report.get("hybrid")),
         "label": report.get("label"),
         **({"model_profile": profile} if profile else {}),
+        # KAN-259: the Operon version next to the commit; reports from before it have none.
+        **({"version": report["version"]} if report.get("version") else {}),
         **(report.get("config") or {}),
     }
     full = report.get("suite_size") or len(load_subset())  # what the run was scored against; else today's subset

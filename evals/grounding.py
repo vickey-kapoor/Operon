@@ -571,12 +571,15 @@ async def run(args: argparse.Namespace, make_backend=None, dataset: Dataset | No
         concurrency=args.concurrency, max_cost_usd=args.max_cost_usd, on_result=progress,
     )
     summary = summarize(results)
+    from evals.osworld import checkout_version
+
     # "samples", not "results": the dashboard importer takes any JSON with both
     # "summary" and "results" for a live benchmark report.
     report = {
         "kind": "grounding",
         "suite": "grounding",
         "started_at": started_at,
+        "version": checkout_version(),
         "backend": BACKEND,
         "model": model,
         "effort": effort,

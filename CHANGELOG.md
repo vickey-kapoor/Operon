@@ -1,0 +1,72 @@
+# Changelog
+
+All notable changes to Operon are written here, newest first. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the version follows
+[Semantic Versioning](https://semver.org/). The version lives in `pyproject.toml`; `operon --version` and
+`operon.__version__` read it from the installed package, so there is no second copy to keep in step.
+
+This file was seeded in KAN-259 from the merged pull requests in the git history (#292 onward). It groups them by
+theme and does not list every commit. How to cut a release is in [docs/releasing.md](docs/releasing.md).
+
+## [Unreleased]
+
+## [0.2.0] - 2026-12-17
+
+The first versioned entry. Version 0.1.0 never had a changelog, so this one covers everything merged so far.
+
+### Added
+- Hybrid agent (KAN-269, 270 to 275): the model can read the controls on screen and act on them by id, next to
+  pixels, behind `OPERON_TOOLS`. Backends for the browser, Linux accessibility tree, Windows UI Automation and the
+  OSWorld VM; per-step counts of which way the model acted (#463 to #469, #464, #466, #467, #465).
+- OSWorld: run environment, 25-task subset runner, Claude and GPT through the model adapter, a Google Cloud VM
+  built with Terraform, one-job runners, a hybrid switch, newest-model option, captioned MP4 run videos
+  (#304, #341, #344, #386, #471, #504).
+- Run environments for desktop runs: dockur-windows, Azure VM and Windows 365, with billed and throwaway
+  providers (KAN-80, #508).
+- Safer, cheaper runs (KAN-77 batch 1, #507): safe run downloads, fewer screenshots and calls, a stuck-loop flag,
+  faster Windows capture.
+- Honest claims (KAN-330, #496): a done is checked against the run log, behind `OPERON_DONE_PROOF` (off), and a
+  separate done check behind `OPERON_DONE_CHECK` (#363); unproven dones are reported in saved runs (#481).
+- Model and key handling: Windows Credential Manager for API keys (KAN-186), secrets vault, Gemini can give up
+  on a task, stop after replies of words only, fresh look before a click, settle detection
+  (#353, #375, #378, #380, #381).
+- Free evaluation phase (KAN-245, #498): scorecard, better or worse line, dashboard chart, OSWorld replays and
+  Claude and GPT replays; free end-to-end tests for past bug classes (#365).
+- Dashboard API route tests run in CI (KAN-261, #502); a look-alike reviewer agent (KAN-242, #499).
+- Failures: one failure cause per failed run, grouped in benchmark summaries (KAN-175, #357); run id in every log
+  line and failed starts fail the run (KAN-199, #509).
+- The Operon version is recorded in each run's `settings.json` and in OSWorld and grounding reports and their
+  dashboard config, next to the commit (KAN-259).
+
+### Changed
+- The thin harness is the only harness; the Full harness was removed (KAN-183, #338, #339).
+- Paid runs are limited to the OSWorld and grounding public benchmarks (KAN-184, #342).
+- The built-in browser, SDK, MCP server, YAML task files, task page UI and PyPI release workflow were removed to
+  focus on the test bench (#330 to #332).
+- Workflows trimmed and renamed in plain words; one benchmark entry point (#301, #303, #318, #401).
+- Pull requests are labelled `low-risk`, `risky` or `needs-vickey`, and the gate merges the first two itself once
+  checks, a real $0 check run, Codex and the operon-verifier app pass (KAN-216, 260, 298, 319, 337;
+  #369, #393, #429, #472, #489). Paid runs wait for Vickey's approval in the `paid-runs` environment (KAN-282, #391).
+- Code shared by seven copied patterns was merged into shared helpers (KAN-199, #501, #503).
+- Coding moved to Claude Code on the Windows PC; the local playbook and setup guide were added (#475, #483).
+
+### Fixed
+- Safety: `http_get` private-address block, clean environment for shells and launched apps, loopback-only serve,
+  keys never printed, no wildcard CORS, http and https only for NAVIGATE, alt+F4 blocked however it is spelled,
+  allowlist hosts read the way Chrome reads them (KAN-180, 181, 187, 191, 209, 315; #352, #356, #359, #419, #470, #474).
+- Input: scroll in wheel clicks, held shift and ctrl on Claude and GPT clicks, "<" on Linux, lock, print and
+  xdotool key names, OSWorld typing of dashes, accents, empty fields, long text and Calc clearing
+  (KAN-171, 292, 293, 301, 312, 323, 324, 326, 327; #346, #392, #405, #407, #425, #441, #443, #447, #453, #456).
+- Runs: rate limits and 5xx survive, a paused run keeps its question across a restart, browser close waits, a
+  crashed desktop step is marked failed, an event loop stays free for the dashboard
+  (KAN-173, 189, 192, 193, 226; #348, #376, #476, #478, #479).
+- The merge gate and red-test check: stale or unread proof refused, placeholder words in "Who did what", behind
+  branches updated, Codex reviews carried across a main merge, process groups killed on timeout
+  (KAN-281, 284, 309, 338; #433, #436, #460, #473, #492, #493, #494).
+
+### Security
+- A dependency and workflow security scan runs on every PR (KAN-34, #349); checkout tokens are not kept
+  (#351); the cloud VM's key file is root-only (#336).
+
+[Unreleased]: https://github.com/vickey-kapoor/Operon/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/vickey-kapoor/Operon/commits/main

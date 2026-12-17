@@ -222,7 +222,11 @@ class FileBackedRunStore(RunStore):
     def _write_settings(self, run_id: str) -> None:
         """Record the settings this run started with (KAN-157), secrets left out."""
         path = self._ensure_run_dir(run_id) / "settings.json"
-        path.write_text(json.dumps(get_settings().effective(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        # KAN-259: the Operon version, as the commit is recorded elsewhere; read from package metadata.
+        from operon import __version__
+
+        data = {**get_settings().effective(), "operon_version": __version__}
+        path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         # The machine's path rules, so a replay elsewhere judges file paths as this
         # run did (evals/replay.py, KAN-167).
         host = {"os": os.name, "home": str(Path.home()), "cwd": os.getcwd()}

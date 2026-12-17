@@ -99,22 +99,16 @@ DEFAULT_REQUEST_TIMEOUT_S = 30.0
 START_MARGIN_S = 60.0
 
 
-def start_request_timeout_s() -> float:
+def start_request_timeout_s(server_budget_s: float | None = None) -> float:
     """How long the remote start request may take. The server may boot a billed machine inside it, and
-    the client cannot know which environment the SERVER runs, so the wait covers the longest start budget
-    of any provider (plus a margin) instead of reading this machine's ``OPERON_ENVIRONMENT``.
-    A browser start answers at once, so the long limit costs it nothing."""
-    from operon.core.settings import get_settings
+    the client cannot know which environment or budgets the SERVER runs. So the wait follows the budget the
+    server reports on ``/health`` (``start_budget_s``); an older server reports none, and then the longest
+    budget in this machine's own settings stands in. A margin is added either way."""
+    if server_budget_s is None:
+        from operon.environments.registry import longest_start_budget_s
 
-    s = get_settings()
-    longest = max(
-        s.azure_start_timeout + s.azure_guest_timeout,
-        s.w365_start_timeout,
-        s.dockur_boot_timeout,
-        s.sandbox_start_timeout,
-        s.container_start_timeout,
-    )
-    return DEFAULT_REQUEST_TIMEOUT_S + longest + START_MARGIN_S
+        server_budget_s = longest_start_budget_s()
+    return DEFAULT_REQUEST_TIMEOUT_S + server_budget_s + START_MARGIN_S
 
 
 class RemoteClient:
@@ -124,6 +118,7 @@ class RemoteClient:
         import httpx
 
         headers = {"X-API-Key": api_key} if api_key else {}
+        self._http_error = httpx.HTTPError
         self.base_url = base_url.rstrip("/")
         self._http = httpx.AsyncClient(base_url=self.base_url, headers=headers, timeout=30.0, transport=transport)
 
@@ -145,7 +140,16 @@ class RemoteClient:
     async def start(self, payload: dict[str, Any]) -> dict[str, Any]:
         # A billed desktop environment boots inside this request (the server starts it on the first
         # desktop run), so the wait follows that environment's start budget, not the 30 s of a normal call.
-        return await self._call("POST", "/app/api/runs", payload, timeout=start_request_timeout_s())
+        return await self._call("POST", "/app/api/runs", payload, timeout=start_request_timeout_s(await self._server_budget()))
+
+    async def _server_budget(self) -> float | None:
+        """The server's start budget from its ``/health``; None when it does not say (an older server)."""
+        try:
+            response = await self._http.get("/health")
+            value = response.json().get("start_budget_s")
+        except (ValueError, AttributeError, OSError, self._http_error):
+            return None
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
     async def status(self, run_id: str) -> dict[str, Any]:
         return await self._call("GET", f"/app/api/runs/{run_id}")

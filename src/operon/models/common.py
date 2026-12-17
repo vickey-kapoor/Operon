@@ -226,3 +226,6 @@ class CleanupResponse(StrictModel):
 
 class HealthResponse(StrictModel):
     status: str = Field(min_length=1)
+    # How long this server may take to start its run environment (the longest provider start budget, in
+    # seconds): a remote client outwaits it on a start request. Absent on an older server.
+    start_budget_s: float | None = None

@@ -96,7 +96,7 @@ def test_health_stays_open_even_with_keys_configured(monkeypatch: pytest.MonkeyP
     monkeypatch.setenv("API_KEYS", "s3cret")
     resp = _client().get("/health")
     assert resp.status_code == 200
-    assert resp.json() == {"status": "ok"}
+    assert resp.json()["status"] == "ok" and resp.json()["start_budget_s"] > 0
 
 
 def test_rebound_host_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:

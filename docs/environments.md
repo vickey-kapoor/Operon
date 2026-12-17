@@ -209,7 +209,7 @@ cost a few dollars a month even when deallocated. `operon envs` and `check()` ne
 
 A VM that was **already running** when Operon starts is left running: Operon deallocates only a VM it started itself (it reads the
 power state first), so your own RDP session or the bench runner is not cut off. If the power state cannot be read, Operon
-assumes it started the VM and deallocates it. The API does not start this provider at boot (`operon serve`): it starts on the
+refuses to start and touches nothing (it cannot tell whether the VM is someone else's). The API does not start this provider at boot (`operon serve`): it starts on the
 first desktop run, and `operon envs --try azure-vm` needs `--yes`.
 
 A VM in a **transitional state** (`VM starting`, `VM stopping`, `VM deallocating`) is not Operon's to take over: start refuses with a

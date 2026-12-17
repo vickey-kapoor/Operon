@@ -164,7 +164,9 @@ async def get_run(run_id: str) -> RunResponse:
 @router.get("/health", response_model=HealthResponse)
 async def health() -> HealthResponse:
     """Return a minimal in-process health response."""
-    return HealthResponse(status="ok")
+    from operon.environments.registry import longest_start_budget_s
+
+    return HealthResponse(status="ok", start_budget_s=longest_start_budget_s())
 
 
 @router.post("/stop", response_model=RunResponse)

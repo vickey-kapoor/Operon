@@ -661,3 +661,23 @@ async def test_stopping_a_paused_run_after_a_restart_works_from_the_saved_state(
     await store.set_status(other.run_id, RunStatus.RUNNING)
     assert (await frontdoor.stop(other.run_id))["status"] == "cancelled"
     assert provider.calls == []
+
+
+async def test_the_front_door_stop_of_a_left_behind_run_reports_cancelled_with_the_async_writer(
+    monkeypatch, saved_desktop_run
+):
+    """The real background writer is asynchronous: the answer must not be read back before the write lands."""
+    from operon.store.background_writer import bg_writer
+
+    run_id, store = saved_desktop_run
+    await store.set_status(run_id, RunStatus.WAITING_FOR_USER)
+    await bg_writer.flush()
+    provider = BilledProvider()
+    _use(monkeypatch, provider)
+    monkeypatch.setattr(frontdoor._ws_stream, "publish_event", lambda e: None)
+    monkeypatch.setattr(bg_writer, "_sync", False)  # tests default to a synchronous writer
+    try:
+        answer = await frontdoor.stop(run_id)
+    finally:
+        await bg_writer.flush()
+    assert answer["status"] == "cancelled" and provider.calls == []

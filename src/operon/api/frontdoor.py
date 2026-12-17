@@ -417,6 +417,7 @@ async def stop(run_id: str) -> dict[str, Any]:
     if record.status not in TERMINAL and isinstance(loop, _loops._StoredDesktopRuns):
         # Left behind by an earlier process and nothing started here: stop it from the saved run alone.
         await _loops.stop_saved_run(loop.run_store, record)
+        await bg_writer.flush()  # run_status reads the saved file: let the write land first
         _ws_stream.publish_event({"type": "run_completed", "run_id": run_id, "status": "cancelled"})
     elif record.status not in TERMINAL:
         await loop.run_store.set_status(run_id, RunStatus.CANCELLED)

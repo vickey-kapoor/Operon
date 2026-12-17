@@ -92,3 +92,18 @@ def get_provider(name: str | None = None) -> EnvironmentProvider:
             f"OPERON_ENVIRONMENT={key!r} is not a known environment; use one of {provider_names()}"
         )
     return factory()
+
+
+def longest_start_budget_s() -> float:
+    """The longest time any provider may spend in ``start()``, from this process's settings (seconds).
+    The API reports it on ``/health`` so a remote client can outwait a billed machine's boot."""
+    s = get_settings()
+    return float(
+        max(
+            s.azure_start_timeout + s.azure_guest_timeout,
+            s.w365_start_timeout,
+            s.dockur_boot_timeout,
+            s.sandbox_start_timeout,
+            s.container_start_timeout,
+        )
+    )

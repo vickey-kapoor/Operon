@@ -496,7 +496,10 @@ def test_a_vm_that_was_stopped_is_started_and_deallocated(cfg):
     assert "az vm start" in fake.verbs() and "az vm deallocate" in fake.verbs()
 
 
-def test_an_unreadable_power_state_is_treated_as_not_running(cfg):
+def test_an_unreadable_power_state_fails_closed(cfg):
+    """Deliberate change (verifier on #508): an unreadable state used to mean "Operon started it" and so
+    a deallocate. It might be someone else's running VM, so now nothing is started or deallocated."""
+
     class Unreadable(Fake):
         def __call__(self, argv, **kwargs):
             if argv[0] == "az" and "powerState" in argv:
@@ -505,9 +508,10 @@ def test_an_unreadable_power_state_is_treated_as_not_running(cfg):
 
     fake = Unreadable()
     provider = make(fake)
-    provider.start()
+    with pytest.raises(AzureVmError, match="could not read the power state"):
+        provider.start()
     provider.stop()
-    assert "az vm start" in fake.verbs() and "az vm deallocate" in fake.verbs()
+    assert "az vm start" not in fake.verbs() and "az vm deallocate" not in fake.verbs()
 
 
 def test_a_failed_start_on_an_already_running_vm_does_not_deallocate_it(cfg):

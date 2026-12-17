@@ -509,7 +509,7 @@ async def test_auto_confirm_never_answers_a_page_dialog_pause(monkeypatch) -> No
     assert client.approved == 0
 
 
-async def _start_timeout_seen(monkeypatch, **env) -> float:
+async def _start_timeout_seen(monkeypatch, health: dict | None = None, **env) -> float:
     import httpx
 
     for name, value in env.items():
@@ -517,6 +517,8 @@ async def _start_timeout_seen(monkeypatch, **env) -> float:
     seen: dict = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json=health if health is not None else {"status": "ok"})
         seen.update(request.extensions["timeout"])
         return httpx.Response(202, json={"run_id": "r1"})
 
@@ -525,20 +527,33 @@ async def _start_timeout_seen(monkeypatch, **env) -> float:
     return seen["read"]
 
 
-async def test_the_remote_start_request_outwaits_the_longest_provider_start_whatever_the_clients_environment(
-    monkeypatch,
-) -> None:
-    """The server boots a billed machine inside the start request, and the client cannot know which
-    environment the server runs: the wait covers the longest budget, not this machine's OPERON_ENVIRONMENT."""
+async def test_the_remote_start_request_outwaits_the_start_budget_the_server_reports(monkeypatch) -> None:
+    """The server boots a billed machine inside the start request. Its own budget (on /health) decides,
+    not this machine's settings: a server with a longer budget than the client's defaults is outwaited."""
     monkeypatch.delenv("OPERON_ENVIRONMENT", raising=False)
-    live = await _start_timeout_seen(monkeypatch, OPERON_DOCKUR_BOOT_TIMEOUT="1800")
-    assert live == 30.0 + 1800 + cli.START_MARGIN_S
-    other = await _start_timeout_seen(monkeypatch, OPERON_ENVIRONMENT="azure-vm", OPERON_DOCKUR_BOOT_TIMEOUT="1800")
-    assert other == live  # the client's own environment changes nothing
-    long_azure = await _start_timeout_seen(
-        monkeypatch, OPERON_AZURE_START_TIMEOUT="3000", OPERON_AZURE_GUEST_TIMEOUT="600"
-    )
-    assert long_azure == 30.0 + 3600 + cli.START_MARGIN_S
+    reported = await _start_timeout_seen(monkeypatch, health={"status": "ok", "start_budget_s": 3600})
+    assert reported == 30.0 + 3600 + cli.START_MARGIN_S
+    # the client's own (default) settings would have said less
+    assert reported > await _start_timeout_seen(monkeypatch)
+
+
+async def test_an_older_server_without_a_budget_falls_back_to_this_machines_longest_budget(monkeypatch) -> None:
+    fallback = await _start_timeout_seen(monkeypatch, OPERON_DOCKUR_BOOT_TIMEOUT="1800")
+    assert fallback == 30.0 + 1800 + cli.START_MARGIN_S
+    odd = await _start_timeout_seen(monkeypatch, health={"status": "ok", "start_budget_s": "soon"})
+    assert odd == fallback  # a malformed value is ignored
+
+
+async def test_health_reports_the_longest_start_budget(monkeypatch) -> None:
+    import httpx
+
+    from operon.api.server import app
+
+    monkeypatch.setenv("OPERON_AZURE_START_TIMEOUT", "3000")
+    monkeypatch.setenv("OPERON_AZURE_GUEST_TIMEOUT", "600")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8080") as client:
+        body = (await client.get("/health")).json()
+    assert body["status"] == "ok" and body["start_budget_s"] == 3600.0
 
 
 async def test_other_remote_calls_keep_the_short_timeout(monkeypatch) -> None:

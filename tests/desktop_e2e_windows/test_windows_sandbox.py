@@ -217,7 +217,9 @@ def test_an_app_that_is_not_in_the_catalog_never_starts(sandbox, tmp_path):
         json.loads(line)["executed_action"]
         for log in (tmp_path / "runs").glob("*/run.jsonl")
         for line in log.read_text(encoding="utf-8").splitlines()
-        if line.strip() and json.loads(line)["executed_action"]["action"]["action_type"] == "launch_app"
+        if line.strip()
+        and json.loads(line).get("record_type") not in ("run_start", "run_end")
+        and json.loads(line)["executed_action"]["action"]["action_type"] == "launch_app"
     ]
     assert launches, "the run log has no launch step"
     assert not any(x["success"] for x in launches), "the refused launch was logged as a success"

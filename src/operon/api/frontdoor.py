@@ -18,12 +18,15 @@ from typing import Any
 from pydantic import Field
 
 from operon.agent import control as run_control
+from operon.agent.loop import RunStartFailed
 from operon.agent.policy.trust_gate import resolve_permission_mode
 from operon.api import ws_stream as _ws_stream
 from operon.api.legacy_rationale import legacy_rationales as _legacy_rationales
 from operon.api.legacy_rationale import shown_rationale
 from operon.api.runtime import loops as _loops
 from operon.api.runtime import tasks as _tasks
+from operon.api.runtime.events import fail_saved_run, fail_started_run
+from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
 from operon.core.settings import get_settings
 from operon.models.common import (
@@ -106,29 +109,39 @@ async def start_task(task: FrontDoorTask, *, auto_run: bool = True, live_view: b
         permission_mode=task.permission_mode,
         mode="observable" if live_view and task.environment == "browser" else "batch",
     )
-    if task.environment == "browser" and _loops.runs_in_parallel(request.mode):
-        try:
-            loop, response = await _loops.start_parallel_browser_run(request)
-        except _loops.RunSlotsFull as exc:
-            raise FrontDoorError(str(exc), 429) from exc
-    else:
-        loop = _loop_for_environment(task.environment)
-        response = await loop.start_run(request)
-    close_apps = getattr(loop.executor, "close_apps_when_done", None)
-    if close_apps is not None:
-        # A desktop task leaves the screen as it found it: the apps it opened close when it ends.
-        close_apps(response.run_id)
-    current_runtime().run(response.run_id).started_at = time.time()
-    _ws_stream.set_active_run(response.run_id, loop=loop)
-    _ws_stream.publish_event({
-        "type": "run_started",
-        "run_id": response.run_id,
-        "intent": task.intent,
-        "status": response.status.value,
-        "environment": task.environment,
-    })
-    if auto_run:
-        _tasks.schedule_auto_run(loop, response.run_id, task.max_steps)
+    try:
+        if task.environment == "browser" and _loops.runs_in_parallel(request.mode):
+            try:
+                loop, response = await _loops.start_parallel_browser_run(request)
+            except _loops.RunSlotsFull as exc:
+                raise FrontDoorError(str(exc), 429) from exc
+        else:
+            loop = _loop_for_environment(task.environment)
+            response = await loop.start_run(request)
+    except RunStartFailed as exc:
+        # KAN-358: the run was saved, so it fails with its cause instead of staying "running".
+        detail = await fail_started_run(_loop_for_environment(task.environment), exc)
+        raise FrontDoorError(detail, 500) from exc
+    try:
+        close_apps = getattr(loop.executor, "close_apps_when_done", None)
+        if close_apps is not None:
+            # A desktop task leaves the screen as it found it: the apps it opened close when it ends.
+            close_apps(response.run_id)
+        current_runtime().run(response.run_id).started_at = time.time()
+        _ws_stream.set_active_run(response.run_id, loop=loop)
+        _ws_stream.publish_event({
+            "type": "run_started",
+            "run_id": response.run_id,
+            "intent": task.intent,
+            "status": response.status.value,
+            "environment": task.environment,
+        })
+        if auto_run:
+            _tasks.schedule_auto_run(loop, response.run_id, task.max_steps)
+    except Exception as exc:
+        # KAN-358: a crash after the start saved the run fails it too, and closes what the start opened.
+        detail = await fail_saved_run(loop, response.run_id, exc)
+        raise FrontDoorError(detail, 500) from exc
     return await run_status(response.run_id)
 
 
@@ -389,9 +402,10 @@ async def hand_back(run_id: str, note: str | None = None) -> dict[str, Any]:
 async def stop(run_id: str) -> dict[str, Any]:
     loop, record = await _require_run(run_id)
     if record.status not in TERMINAL:
-        await loop.run_store.set_status(run_id, RunStatus.CANCELLED)
-        await _tasks.cancel_auto_run(run_id)
-        await _tasks.cleanup_cancelled_run(loop, run_id)
+        with run_scope_for_store(loop.run_store, run_id):  # KAN-257
+            await loop.run_store.set_status(run_id, RunStatus.CANCELLED)
+            await _tasks.cancel_auto_run(run_id)
+            await _tasks.cleanup_cancelled_run(loop, run_id)
         _ws_stream.publish_event({"type": "run_completed", "run_id": run_id, "status": "cancelled"})
     return await run_status(run_id)
 
@@ -563,6 +577,9 @@ async def build_report(run_id: str) -> dict[str, Any]:
     if started is not None and status in TERMINAL and finished is None:
         finished = _mark_finished(run_id)
     duration = round(finished - started, 1) if started is not None and finished is not None else None
+    if status in TERMINAL and record.started_at is not None and record.ended_at is not None:
+        # KAN-257: the saved timestamps outlive a restart; the in-memory context does not.
+        duration = round(max(0.0, (record.ended_at - record.started_at).total_seconds()), 1)
     # Rows for actions retried within a step are extras: a step counts once, by its final action.
     final_rows = [step for step in steps if step["checked_by"] != "retried"]
     retries = len(steps) - len(final_rows)

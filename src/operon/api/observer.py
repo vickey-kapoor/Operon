@@ -22,6 +22,7 @@ from operon.models.logs import ModelDebugArtifacts, PreStepFailureLog, StepLog
 from operon.models.state import AgentState
 from operon.store.approval_audit import read_events
 from operon.store.replay import load_run_replay
+from operon.store.run_lifecycle import record_run_end
 
 
 def runs_root() -> Path:
@@ -185,6 +186,7 @@ def reconcile_orphaned_browser_run(run_id: str, *, has_live_session: bool) -> Ag
     if state.stop_reason is None:
         state.stop_reason = StopReason.EXECUTION_NO_PROGRESS
     note_failure(state, cause=RunFailureCause.INTERRUPTED, detail="the run's browser session is gone (server restarted or browser closed)")
+    record_run_end(state_path.parent / "run.jsonl", state, "interrupted", status=RunStatus.FAILED, critical=True)  # KAN-257
     state_path.write_text(state.model_dump_json(indent=2), encoding="utf-8")
     return state
 

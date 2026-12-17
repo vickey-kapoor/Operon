@@ -13,9 +13,11 @@ from operon.api.dependencies import (
     get_desktop_agent_loop,
     require_checkpoints,
     resume_interrupted_and_schedule,
+    start_or_fail,
     step_or_fail,
     validate_run_id,
 )
+from operon.core.run_logging import run_scope_for_store
 from operon.models.common import (
     CleanupRequest,
     CleanupResponse,
@@ -35,7 +37,8 @@ router = APIRouter()
 async def desktop_run_task(request: RunTaskRequest) -> RunResponse:
     """Create a new desktop automation run."""
     try:
-        return await get_desktop_agent_loop().start_run(request)
+        loop = get_desktop_agent_loop()
+        return await start_or_fail(loop, lambda: loop.start_run(request))
     except StartUrlBlockedError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -81,11 +84,12 @@ async def desktop_stop_run(request: StopRunRequest) -> RunResponse:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
     terminal = {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}
     if run.status not in terminal:
-        run = await loop.run_store.set_status(request.run_id, RunStatus.CANCELLED)
-        try:
-            await loop._cleanup_completed_run(request.run_id)
-        except Exception as exc:
-            logger.warning("cleanup after desktop cancellation failed for %s: %s", request.run_id, exc)
+        with run_scope_for_store(loop.run_store, request.run_id):  # KAN-257
+            run = await loop.run_store.set_status(request.run_id, RunStatus.CANCELLED)
+            try:
+                await loop._cleanup_completed_run(request.run_id)
+            except Exception as exc:
+                logger.warning("cleanup after desktop cancellation failed for %s: %s", request.run_id, exc)
     return RunResponse(
         run_id=run.run_id,
         status=run.status,

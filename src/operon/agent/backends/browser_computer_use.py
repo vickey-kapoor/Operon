@@ -180,7 +180,7 @@ class BrowserComputerUseBackend(AgentBackend):
         # with no declarations list (a scripted test client) is left as it is.
         declared = getattr(client, "function_declarations", None)
         if isinstance(declared, list) and not any(d.get("name") == GIVE_UP for d in declared):
-            setattr(client, "function_declarations", [*declared, GIVE_UP_FUNCTION])
+            client.function_declarations = [*declared, GIVE_UP_FUNCTION]
         self.prompt_path = prompt_path
         self.browser_runtime = browser_runtime
         # The tools the client declares (RFC 0002); their skill notes join the prompt.
@@ -502,8 +502,7 @@ class BrowserComputerUseBackend(AgentBackend):
         retry_prompt = prompt + self._retry_suffix
         first_usage = self.client.latest_usage() if hasattr(self.client, "latest_usage") else None
         try:
-            run_step = getattr(self.client, "run_step")  # on the HTTP client only; the base class has no such step
-            retry_payload = await run_step(
+            retry_payload = await self.client.run_step(
                 prompt=retry_prompt,
                 screenshot_path=screenshot.artifact_path,
             )

@@ -138,7 +138,7 @@ _LATE_PAGE_WATCH_S = 5.0
 class _PendingTabs:
     """A held-key click whose new page is looked for after the settle wait (KAN-314)."""
 
-    clicked_page: Any
+    clicked_page: Page
     pages_before: list[Any]
     background: bool
     run_id: str | None
@@ -894,7 +894,7 @@ class NativeBrowserExecutor(Executor):
         ]
 
     async def _follow_click_tabs(
-        self, action: AgentAction, clicked_page: object, pages_before: list[Any], background: bool,
+        self, action: AgentAction, clicked_page: Page, pages_before: list[Page], background: bool,
         run_id: str | None = None, *, clicked_at: float | None = None,
     ) -> str | None:
         """Handle a page the click just opened, as a person's browser does (KAN-314), and return
@@ -1008,7 +1008,7 @@ class NativeBrowserExecutor(Executor):
         return note
 
     @staticmethod
-    async def _real_opener(session: _BrowserSession, opened: Any, clicked_page: Any) -> Any:
+    async def _real_opener(session: _BrowserSession, opened: Page, clicked_page: Page) -> Page:
         """The page that really opened ``opened`` when the browser knows it and it is still one of this
         run's pages; otherwise the clicked page (a link opened with noopener has no opener)."""
         try:

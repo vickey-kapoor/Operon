@@ -199,11 +199,13 @@ def _mss():
     factory = getattr(mss, "MSS", mss.mss)
     return factory()
 
-if not hasattr(os, "startfile"):
-    def _missing_startfile(_path: str) -> None:
-        raise NotImplementedError("os.startfile is only available on Windows")
 
-    setattr(os, "startfile", _missing_startfile)
+def _startfile(path: str) -> None:
+    """Open ``path`` with its Windows handler (``os.startfile``)."""
+    if sys.platform != "win32":
+        raise NotImplementedError("os.startfile is only available on Windows")
+    os.startfile(path)
+
 
 # Apps that must NEVER be terminated by cleanup or blocked by safety guards.
 _PROTECTED_PROCESSES: set[str] = {
@@ -1566,7 +1568,7 @@ class DesktopExecutor(Executor):
         run_command = _resolve_launch_command(command)
         try:
             if command.startswith("ms-"):
-                await asyncio.to_thread(os.startfile, command)  # type: ignore[attr-defined]
+                await asyncio.to_thread(_startfile, command)
             elif command in _CONSOLE_APPS:
                 # Its own console, and no redirected handles: an interactive shell
                 # handed the server's empty stdin reads EOF and closes at once.

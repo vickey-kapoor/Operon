@@ -153,7 +153,7 @@ async def test_give_up_ends_the_run_as_failed_with_the_reason(tmp_path, make) ->
     assert state is not None
     assert state.failure_cause is RunFailureCause.MODEL_GAVE_UP
     assert "login I do not have" in (state.failure_detail or "")
-    step = _rows(run_store, run_id)[-1]
+    step = [row for row in _rows(run_store, run_id) if "step_index" in row and "record_type" not in row][-1]
     assert step["failure"]["category"] == FailureCategory.MODEL_GAVE_UP.value
 
 

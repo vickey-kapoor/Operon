@@ -419,6 +419,7 @@ def test_run_output_keeps_library_warnings_out(monkeypatch) -> None:
     cli._console_logging("run")
     try:
         assert root.level == logging.ERROR and root.handlers
+        assert "%(run_tag)s" in root.handlers[0].formatter._fmt  # KAN-257: the run id shows, as in serve
     finally:
         for handler in list(root.handlers):
             root.removeHandler(handler)

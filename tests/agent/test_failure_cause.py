@@ -41,6 +41,7 @@ from operon.models.policy import AgentAction
 from operon.models.state import AgentState
 from operon.store.replay import load_run_replay, render_run_replay
 from operon.store.run_store import FileBackedRunStore
+from tests.fixtures.run_log import step_rows
 
 from .backends.model_adapter.conftest import ScriptedChat, chat_reply, tool_call
 
@@ -159,9 +160,13 @@ def _model_loop(tmp_path: Path, replies) -> tuple[AgentLoop, FileBackedRunStore]
     return loop, run_store
 
 
-def _rows(run_store: FileBackedRunStore, run_id: str) -> list[dict]:
+def _all_rows(run_store: FileBackedRunStore, run_id: str) -> list[dict]:
     text = (run_store.root_dir / run_id / "run.jsonl").read_text(encoding="utf-8")
     return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+
+def _rows(run_store: FileBackedRunStore, run_id: str) -> list[dict]:
+    return step_rows(run_store.root_dir / run_id / "run.jsonl")
 
 
 async def test_gave_up_records_the_models_reason(tmp_path) -> None:
@@ -279,14 +284,15 @@ async def test_max_steps_writes_a_run_end_row(tmp_path) -> None:
     assert state is not None
     assert state.stop_reason is StopReason.MAX_STEP_LIMIT_REACHED
     assert state.failure_cause is RunFailureCause.MAX_STEPS
-    last = _rows(run_store, run.run_id)[-1]
+    last = _all_rows(run_store, run.run_id)[-1]
     assert last["record_type"] == "run_end"
     assert last["failure_cause"] == "max_steps"
     assert last["failure"]["category"] == FailureCategory.MAX_STEP_LIMIT_REACHED.value
     assert last["step_index"] == 2
     # Readers: replay parses it, the efficiency score does not count it as a step.
     entries = load_run_replay(run.run_id, root_dir=run_store.root_dir)
-    assert len(entries) == 3
+    assert len(entries) == 4  # the start row, two steps, the one end row
+    assert sum(1 for row in _all_rows(run_store, run.run_id) if row.get('record_type') == 'run_end') == 1
     assert "Run ended: failed | cause=max_steps" in render_run_replay(run.run_id, root_dir=run_store.root_dir)
     assert run_efficiency(run_store.root_dir / run.run_id)["total_steps"] == 2
 
@@ -331,7 +337,7 @@ async def test_a_crashed_step_records_the_cause_and_a_run_end_row(tmp_path, monk
     assert state is not None
     assert state.failure_cause is RunFailureCause.RUN_CRASHED
     assert state.failure_detail == "RuntimeError: boom"
-    last = _rows(run_store, run.run_id)[-1]
+    last = _all_rows(run_store, run.run_id)[-1]
     assert last["record_type"] == "run_end" and last["failure"]["category"] == FailureCategory.EXECUTION_ERROR.value
 
 
@@ -364,7 +370,7 @@ async def test_the_auto_run_step_budget_records_max_steps(tmp_path, monkeypatch)
     state = await run_store.get_run(run.run_id)
     assert state is not None
     assert state.status is RunStatus.FAILED and state.failure_cause is RunFailureCause.MAX_STEPS
-    assert _rows(run_store, run.run_id)[-1]["record_type"] == "run_end"
+    assert _all_rows(run_store, run.run_id)[-1]["record_type"] == "run_end"
 
 
 def test_an_orphaned_browser_run_is_interrupted(tmp_path, monkeypatch) -> None:

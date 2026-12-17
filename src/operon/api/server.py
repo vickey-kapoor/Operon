@@ -89,7 +89,9 @@ async def _lifespan(app: FastAPI):
 def create_app() -> FastAPI:
     """Create and configure the FastAPI application."""
     from operon.core.paths import real_environment
+    from operon.core.run_logging import ensure_console_tag
 
+    ensure_console_tag()  # KAN-257: console lines carry the run tag under plain `python -m uvicorn` too
     real = real_environment()  # the first snapshot of this process when `operon serve` already loaded
     load_dotenv(find_dotenv(usecwd=True), override=True)
     from operon.core.paths import load_stored_keys, load_user_env

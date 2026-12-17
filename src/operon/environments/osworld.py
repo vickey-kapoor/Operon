@@ -365,6 +365,7 @@ class OSWorldProvider(EnvironmentProvider):
     # Not the host: the loop must not wrap this executor in the host ToolExecutor (host files and
     # shell). build_executor() wraps it itself, with a runner that acts on the VM (KAN-273).
     runs_on_host = False
+    throwaway = True
 
     def __init__(self, *, url: str | None = None) -> None:
         self.url = (url if url is not None else get_settings().osworld_url).strip().rstrip("/")

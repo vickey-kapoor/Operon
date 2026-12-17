@@ -1,7 +1,9 @@
 """``operon envs``: list the run environments and whether each can run here (KAN-80).
 
-``operon envs --try NAME`` is the free smoke test: start that environment, take one
-screenshot through its executor, close it. No model is called.
+``operon envs --try NAME`` is a smoke test: start that environment, take one screenshot
+through its executor, close it. No model is called. It is free for a local sandbox or
+container, but a billed provider (``provider.billed``: an Azure VM, or a Cloud PC Operon
+powers on) starts a machine that costs money, so it prints that and runs only with ``--yes``.
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ from pathlib import Path
 from operon.environments.registry import environment_name, get_provider, provider_names
 
 
-def try_environment(name: str, *, out_dir: Path | None = None) -> int:
+def try_environment(name: str, *, out_dir: Path | None = None, yes: bool = False) -> int:
     """Start ``name``, take one screenshot through it, stop it. Returns an exit code."""
     from operon.core.paths import runtime_dir
 
@@ -27,6 +29,12 @@ def try_environment(name: str, *, out_dir: Path | None = None) -> int:
     if not check.ok:
         print(f"{name}: not ready: " + " ".join(check.problems))
         return 1
+    if provider.billed:
+        print(f"{name}: COST: this starts a billed machine; it bills until it is stopped, and --try stops it "
+              "when it finishes (if the stop fails, the error says how to stop it by hand).", flush=True)
+        if not yes:
+            print(f"{name}: not started. Re-run with --yes to accept the cost: operon envs --try {name} --yes")
+            return 2
     print(f"{name}: starting (a sandbox or VM can take a minute or two)...", flush=True)
     began = time.monotonic()
     executor = None
@@ -56,6 +64,8 @@ def try_environment(name: str, *, out_dir: Path | None = None) -> int:
 
 def list_environments(args=None) -> int:
     if getattr(args, "try_name", None):
+        if getattr(args, "yes", False):
+            return try_environment(args.try_name, yes=True)
         return try_environment(args.try_name)
     current = environment_name()
     for name in provider_names():
@@ -63,8 +73,8 @@ def list_environments(args=None) -> int:
         check = provider.check()
         mark = "*" if name == current else " "
         status = "ready" if check.ok else "not ready: " + " ".join(check.problems)
-        print(f"{mark} {name:<10} {status}")
-        print(f"  {'':<10} {provider.summary}")
+        print(f"{mark} {name:<16} {status}")
+        print(f"  {'':<16} {'(experimental) ' if provider.experimental else ''}{provider.summary}")
     if current not in provider_names():
         print(f"OPERON_ENVIRONMENT={current!r} is not a known environment.")
         return 1
@@ -76,6 +86,11 @@ def add_parser(sub) -> None:
     parser = sub.add_parser("envs", help="list the places a desktop run can happen")
     parser.add_argument(
         "--try", dest="try_name", metavar="NAME", default=None,
-        help="free smoke test: start NAME, take one screenshot through it, close it (no model calls)",
+        help="smoke test: start NAME, take one screenshot through it, close it (no model calls). "
+        "Free for a sandbox or container; a billed environment (azure-vm, windows365 with OPERON_W365_POWER) needs --yes",
+    )
+    parser.add_argument(
+        "--yes", action="store_true",
+        help="with --try: accept the cost of starting a billed machine (azure-vm, windows365 with OPERON_W365_POWER)",
     )
     parser.set_defaults(func=list_environments)

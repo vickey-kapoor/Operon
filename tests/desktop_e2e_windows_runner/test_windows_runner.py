@@ -90,7 +90,7 @@ def test_a_typed_command_writes_the_file(desktop, tmp_path):
         json.loads(line)
         for log in (tmp_path / "runs").glob("*/run.jsonl")
         for line in log.read_text(encoding="utf-8").splitlines()
-        if line.strip()
+        if line.strip() and json.loads(line).get("record_type") not in ("run_start", "run_end")
     ]
     clicks = [s["executed_action"] for s in steps if s["executed_action"]["action"]["action_type"] == "click"]
     assert clicks, "the run log has no click step"
@@ -113,7 +113,9 @@ def test_an_app_that_is_not_in_the_catalog_never_starts(desktop, tmp_path):
         json.loads(line)["executed_action"]
         for log in (tmp_path / "runs").glob("*/run.jsonl")
         for line in log.read_text(encoding="utf-8").splitlines()
-        if line.strip() and json.loads(line)["executed_action"]["action"]["action_type"] == "launch_app"
+        if line.strip()
+        and json.loads(line).get("record_type") not in ("run_start", "run_end")
+        and json.loads(line)["executed_action"]["action"]["action_type"] == "launch_app"
     ]
     assert launches, "the run log has no launch step"
     assert not any(x["success"] for x in launches), "the refused launch was logged as a success"

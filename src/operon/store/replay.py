@@ -9,7 +9,13 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from operon.core.paths import runs_dir
-from operon.models.logs import PreStepFailureLog, RunEndLog, RunLogEntry, StepLog
+from operon.models.logs import (
+    PreStepFailureLog,
+    RunEndLog,
+    RunLogEntry,
+    RunStartLog,
+    StepLog,
+)
 
 
 def load_run_replay(run_id: str, root_dir: str | Path | None = None) -> list[RunLogEntry]:
@@ -94,7 +100,9 @@ def render_run_replay(run_id: str, root_dir: str | Path | None = None) -> str:
 
     for run_end in run_ends:
         cause = run_end.failure_cause.value if run_end.failure_cause is not None else "none"
-        lines.extend(["", f"Run ended: {run_end.status.value} | cause={cause} | {run_end.message}"])
+        how = f" | {run_end.outcome}" if run_end.outcome and run_end.outcome != run_end.status.value else ""
+        took = f" | {run_end.duration_s:.1f}s" if run_end.duration_s is not None else ""
+        lines.extend(["", f"Run ended: {run_end.status.value}{how} | cause={cause}{took} | {run_end.message}"])
 
     return "\n".join(lines)
 
@@ -103,6 +111,8 @@ def _parse_run_log_entry(payload: str) -> RunLogEntry:
     record_type = _record_type(payload)
     if record_type == "run_end":
         return RunEndLog.model_validate_json(payload)
+    if record_type == "run_start":
+        return RunStartLog.model_validate_json(payload)
     if record_type == "pre_step_failure":
         return PreStepFailureLog.model_validate_json(payload)
     try:

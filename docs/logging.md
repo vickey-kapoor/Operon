@@ -9,8 +9,9 @@ behavior and recommends additional events to capture.
 | Layer | What it records | Where it goes |
 |---|---|---|
 | Python application logs | Startup/configuration warnings, model retries, executor and cleanup errors, task lifecycle events | Standard output/error through the server's Uvicorn logging setup. `operon run` configures console logging at `ERROR` when no handler exists. |
-| Loop trace | Capture, perception, policy, gate, execution, verification, recovery, and finish stages | Console when `OPERON_TRACE=1`; trace output is printed directly rather than sent through Python logging. |
-| Structured run log | Step perception, chosen and executed actions, verification/recovery results, failure records, and timing | `runs/<run_id>/run.jsonl`; written asynchronously for normal steps and synchronously for critical pre-step failures. |
+| Per-run log file | Every Python log line made while a run is served (and the loop trace when on), with the run id and step number | `<run folder>/operon.log`, only that run's lines. It holds what the `operon` logger lets through: `operon serve` runs at `info` by default. Any stored secret value is masked before a line is written. |
+| Loop trace | Capture, perception, policy, gate, execution, verification, recovery, and finish stages | With `OPERON_TRACE=1`, through the `operon.trace` logger: the console as before, and the run's `operon.log`. |
+| Structured run log | A start row, step perception, chosen and executed actions, verification/recovery results, failure records, timing, and one end row | `runs/<run_id>/run.jsonl`; written asynchronously for normal steps and synchronously for critical pre-step failures. |
 | Run state and metrics | Current state, bounded recent history, status, recovered-error counts, and end-of-run efficiency | `state.json`, `efficiency.json`, and related files in the run folder. |
 | Debug artifacts | Model prompts, raw and parsed responses, usage, retries/diagnostics, execution and progress traces, screenshots, and optional task notes | Per-run `step_<n>/` folders. The exact model artifact names vary by backend. |
 | Screen recordings | Browser session videos; desktop full-run recordings | Browser recordings are under `.var/browser-artifacts/<run_id>/`; desktop recordings are stored in the run folder. |
@@ -20,6 +21,24 @@ The observer API can summarize usage and export a run bundle. See the
 [configuration reference](configuration.md) for the available interfaces and
 settings.
 
+## Run ids in log lines
+
+The loop sets the run id (and, inside a step, the step number) in context variables
+(`operon.core.run_logging`), so concurrent runs never mix. Each log record gets
+`run_id`, `step` and `run_tag` fields; the file format is
+`time level logger [run=<id> step=<n>] message`. A line made outside any run has no
+tag and is not written to a run file.
+
+## Run start and end rows
+
+`run.jsonl` starts with one `run_start` row (written when the run is created; a run
+resumed after a restart does not write another) and gets one `run_end` row each time
+the run ends: `outcome` is `finished`, `failed`, `cancelled` or `interrupted`, with
+`reason`, `duration_s` (since the start row) and `ended_at`. A restart-interrupted run
+writes `interrupted` when the startup scan flags it, and its later ending writes its own
+row. Both rows are not steps: readers that want steps skip them by `record_type`, and
+a file without them (older runs) loads as before.
+
 ## Retention and sensitive data
 
 In a source checkout, generated data defaults to `.var/`; installed runs use
@@ -28,7 +47,7 @@ desktop artifact root settings can change these locations. `.var/` and the
 legacy artifact directories are ignored by Git.
 
 The server's startup retention sweep defaults to 14 days and deletes old run
-directories containing `state.json`. `OPERON_RUNS_RETAIN_DAYS=-1` disables this
+directories containing `state.json`, `operon.log` included. `OPERON_RUNS_RETAIN_DAYS=-1` disables this
 sweep. The same setting covers expired browser videos in the separate browser
 artifact root. The video sweep keeps recordings with a recent run state or a
 live recorded owner. Run folders can contain screenshots, prompts, model replies,
@@ -52,11 +71,7 @@ task text, actions, and URLs. Review artifacts before exporting or sharing them.
    categories, and outcomes. Approval endpoints currently share the same path
    for interactive and automated callers, so the trail cannot identify the
    decision maker. A process crash can leave a request without an outcome.
-2. **A consistent run lifecycle record.** Record start and end events for every
-   run, including cancellation and interruption, with the outcome, duration,
-   and reason. Today terminal rows only cover selected paths. Start here if
-   the main need is reliable run counts and incident timelines.
-3. **A per-run artifact health summary.** Record how many writes failed and
+2. **A per-run artifact health summary.** Record how many writes failed and
    which artifact types were affected. This would let the observer distinguish
    missing evidence from artifacts that were never expected.
 

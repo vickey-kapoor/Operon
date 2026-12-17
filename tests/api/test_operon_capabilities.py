@@ -207,7 +207,7 @@ def test_health_endpoint_returns_ok() -> None:
     client = TestClient(app)
     resp = client.get("/health")
     assert resp.status_code == 200
-    assert resp.json()["status"] == "ok" and resp.json()["start_budget_s"] == 0.0
+    assert resp.json() == {"status": "ok", "start_budget_s": 0.0}
 
 
 def test_run_task_returns_pending_status() -> None:

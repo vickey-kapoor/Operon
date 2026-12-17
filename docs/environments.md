@@ -175,7 +175,11 @@ TLS-inspecting proxy).
 `windows-sandbox` also uses). If Docker is reached only through `DOCKER_HOST` (rootless Docker, colima, a remote engine), `operon envs`
 says "Docker is not running" although it is. Fix it without the variable: make that engine the Docker client's default with
 `docker context create <name> --docker host=<the DOCKER_HOST value>` then `docker context use <name>` (the context is stored in your
-Docker config, which Operon's `docker` calls still read through `HOME`), or expose the engine at the default socket.
+Docker config, which Operon's `docker` calls still read through `HOME`), or expose the engine at the default socket. Operon's docker
+calls also drop `DOCKER_CONFIG`, so a context stored outside the default config folder under `HOME` (or `USERPROFILE` on Windows) is not seen.
+
+`/health` (no key needed) now carries `start_budget_s`, a plain number of seconds (0 for the live desktop) that tells a remote
+client how long to wait for a start. The API binds to loopback, and the number only hints at which environment runs.
 
 ## Windows in a container (`dockur-windows`)
 

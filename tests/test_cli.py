@@ -587,3 +587,22 @@ async def test_a_budget_from_the_server_is_clamped_or_ignored(monkeypatch) -> No
     assert huge == 30.0 + cli.MAX_SERVER_BUDGET_S + cli.START_MARGIN_S  # clamped to two hours
     for bad in (-5, float("inf"), float("nan"), True, "9"):
         assert await _start_timeout_seen(monkeypatch, health={"status": "ok", "start_budget_s": bad}) == fallback, bad
+
+
+async def test_the_health_lookup_uses_a_short_timeout_so_a_hung_server_costs_five_seconds(monkeypatch) -> None:
+    import httpx
+
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            seen["health"] = request.extensions["timeout"]["read"]
+            raise httpx.ReadTimeout("hung", request=request)
+        seen["start"] = request.extensions["timeout"]["read"]
+        return httpx.Response(202, json={"run_id": "r1"})
+
+    monkeypatch.setenv("OPERON_DOCKUR_BOOT_TIMEOUT", "1800")
+    client = cli.RemoteClient("http://127.0.0.1:8080", None, transport=httpx.MockTransport(handler))
+    await client.start({"intent": "x"})
+    assert seen["health"] == cli.HEALTH_TIMEOUT_S == 5.0
+    assert seen["start"] == 30.0 + 1800 + cli.START_MARGIN_S  # a hung /health falls back to the client's budget

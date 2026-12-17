@@ -101,6 +101,7 @@ START_MARGIN_S = 60.0
 
 
 MAX_SERVER_BUDGET_S = 7200.0
+HEALTH_TIMEOUT_S = 5.0
 
 
 def start_request_timeout_s(server_budget_s: float | None = None) -> float:
@@ -151,7 +152,7 @@ class RemoteClient:
     async def _server_budget(self) -> float | None:
         """The server's start budget from its ``/health``; None when it does not say (an older server)."""
         try:
-            response = await self._http.get("/health")
+            response = await self._http.get("/health", timeout=HEALTH_TIMEOUT_S)  # a hung server costs 5 s, not 30
             value = response.json().get("start_budget_s")
         except (ValueError, AttributeError, OSError, self._http_error):
             return None

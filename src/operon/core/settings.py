@@ -44,6 +44,8 @@ _TRUE = {"1", "true", "yes", "on"}
 # real-PC run. False until the OCR time per click is measured on the Windows VM (KAN-235's timing step, needs
 # Vickey's OK for the VM); flipping both features on by default is this one line. A benchmark run (see
 # ``Settings.is_benchmark_run``) always resolves both to off, and an explicit on or off in the environment wins.
+# Before flipping this to True: set OPERON_BENCHMARK=on for evals/live_bench.py and the free e2e tests (nothing sets it
+# today), or they would start reading click labels and judging risk categories too.
 REAL_PC_CLICK_SAFETY_DEFAULT = False
 
 # Variables some module still reads itself, and why (the contract test allows these).
@@ -605,7 +607,7 @@ def check_startup_settings(settings: Settings | None = None) -> Settings:
     current = settings or get_settings()
     errors, warnings = startup_problems(current)
     for warning in warnings:
-        logger.warning("setting ignored: %s", warning)
+        logger.warning("setting warning: %s", warning)
     if errors:
         joined = "\n  - ".join(errors)
         raise SettingsError(f"Invalid Operon runtime configuration:\n  - {joined}")

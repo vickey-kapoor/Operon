@@ -157,3 +157,12 @@ def test_startup_says_so_when_click_text_is_on_without_the_ocr_extra(real_pc_def
 def test_startup_is_quiet_when_the_ocr_extra_is_installed(real_pc_default) -> None:
     real_pc_default.setattr(settings_mod, "ocr_available", lambda: True)
     assert not any("OPERON_CLICK_TEXT" in w for w in startup_problems()[1])
+
+
+def test_the_ocr_warning_is_logged_as_a_warning_not_as_an_ignored_setting(real_pc_default, caplog) -> None:
+    real_pc_default.setattr(settings_mod, "ocr_available", lambda: False)
+    with caplog.at_level("WARNING"):
+        settings_mod.check_startup_settings()
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert "setting warning:" in text and "NOT being read" in text
+    assert "setting ignored" not in text

@@ -469,7 +469,7 @@ async def _run(args: argparse.Namespace) -> int:
 
         errors, warnings = startup_problems()
         for warning in warnings:
-            print(f"operon run: setting ignored: {warning}", file=sys.stderr)
+            print(f"operon run: setting warning: {warning}", file=sys.stderr)
         if errors:
             print("Invalid Operon configuration:\n  - " + "\n  - ".join(errors), file=sys.stderr)
             return 1

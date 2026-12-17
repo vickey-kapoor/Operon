@@ -110,6 +110,8 @@ The dashboard import stores each OSWorld and grounding run with its commit (`git
 unflagged run over the same samples) in it. A run that fell by the drop threshold (8 points OSWorld, 5 grounding; `--drop-points` or
 `OPERON_BENCH_DROP_POINTS`, 0 turns it off) gets `summary.drop`, a line in the /bench comment and a Slack alert through `--alert`.
 
+Grounding runs imported before KAN-258 have no `per_set` or `zoom_mode` in their config, so they never match a later run's samples. The first grounding run after that change shows "First run" (no change line) until the old runs are re-imported.
+
 ## Free evaluation (KAN-245, $0)
 
 The nightly free scorecard and better/worse line, replays, and OSWorld replays on a free desktop.

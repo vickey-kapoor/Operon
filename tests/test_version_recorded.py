@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import tomllib
 from importlib.metadata import version as metadata_version
 from pathlib import Path
@@ -22,8 +23,9 @@ def _pyproject_version() -> str:
 
 def test_version_comes_from_package_metadata_not_a_second_copy() -> None:
     assert operon.__version__ == metadata_version("operon-agent")
-    source = (ROOT / "src" / "operon" / "__init__.py").read_text(encoding="utf-8")
-    assert _pyproject_version() not in source  # no hard-coded literal next to the metadata read
+    for rel in ("operon/__init__.py", "operon/api/server.py"):
+        source = (ROOT / "src" / rel).read_text(encoding="utf-8")
+        assert not re.search(r"""["']\d+\.\d+\.\d+["']""", source), f"{rel} holds a literal version string"
 
 
 def test_the_api_reports_the_package_version() -> None:

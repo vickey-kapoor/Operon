@@ -133,11 +133,11 @@ the cheap forms (raw, JSON, URL in both hex cases, HTML, base64), not the per-ch
 Masked by shape, for secrets Operon does not store: Authorization and Proxy-Authorization values of any scheme (the
 whole value), `X-Api-Key` and similar single-token headers, `Cookie` and `Set-Cookie` values, `user:pass@` URLs,
 `Bearer` and `Basic` tokens, URL query values (`key`, `token`, `access_token`, `refresh_token`, `id_token`,
-`client_secret`, `password`, `pwd`, `sig`), `curl -u user:pass`, `aws_secret_access_key`, PEM private key blocks,
+`client_secret`, `password`, `pwd`, `sig`, `code`), `curl -u user:pass`, `aws_secret_access_key`, PEM private key blocks,
 Google `ya29.` tokens, AWS access key ids, JWTs and common API key prefixes. In JSON, the value of a key named exactly
 `password`, `passwd`, `api_key`, `apikey`, `access_token`, `refresh_token`, `id_token`, `client_secret`, `secret` or
 `token` (any case) is masked whole, and so is a header stored as `{"name": ..., "value": ...}` or as a pair.
 
-Not covered: a value encoded twice (double URL encoding), a value whose letters changed case, a value split across
+Not covered: a plain `password: x` or `password=x` line in text (only JSON keys and URL queries are matched), a `Bearer` value under 8 characters, a value encoded twice (double URL encoding), a value whose letters changed case, a value split across
 lines or fields, a secret that only appears in a screenshot (see above), and any secret with no stored value and no
 known shape. The shape rules favour masking: they can hide a harmless word that looks like a header value.

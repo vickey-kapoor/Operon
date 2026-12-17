@@ -260,6 +260,7 @@ _SHAPE_UNITS = [
     "a.", "a-", "eyJ-", "eyJ.", "a1+.-", "ab://", "cookie: a=b; ", "cookie: a=b=c=", "?key=?", "AKIA", "sk-",
     "Authorization: ", "cookie:", "set-cookie:", "eyJé", "eyJ٣", "Basic ", "Bearer ", "x-api-key:", "Cookie: ",
     "Authorization: Negotiate ", '"Authorization": "x ', "aws_secret_access_key=", "-u a:", "-----BEGIN PRIVATE KEY-----", "ya29.",
+    "-u=", "--user=", "--user=a-u=", "?code=?", "Authorization: \"", "-u a:b ",
     "Authorization:\xa0", "x-api-key:\u2003", "Cookie:\xa0a=b; ", "\xa0\xa0", "Basic aaaaaaaaaaaa",
 ]
 _SHAPE_UNITS += ["é" + unit for unit in list(_SHAPE_UNITS)]  # a non-ASCII prefix of every unit
@@ -534,3 +535,20 @@ def test_long_escape_runs_after_a_quoted_header_run_in_linear_time(unit: str) ->
         pytest.fail(f"cleaning a long run of {unit!r} took over 30 s")
     assert done.returncode == 0, done.stderr
     assert float(done.stdout.strip()) < 1.0, (unit, done.stdout)
+
+
+def test_the_standalone_redaction_marker_matches_the_vaults() -> None:
+    from operon.core import secret_text, vault
+
+    assert secret_text.REDACTED == vault.REDACTED
+
+
+def test_curl_user_masks_and_a_lone_flag_or_code_prose_stays() -> None:
+    from operon.core.secret_text import clean_text
+
+    user = "bob:pw" + "9988"
+    assert "9988" not in clean_text(f"curl -u {user} https://x", [])
+    assert "9988" not in clean_text(f"curl --user={user} https://x", [])
+    assert "9988" not in clean_text("https://x/cb?code=ab" + "9988&state=1", [])
+    for prose in ("run with -u for unbuffered output", "the error code= missing"):
+        assert clean_text(prose, []) == prose

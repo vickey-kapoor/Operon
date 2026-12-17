@@ -13,8 +13,18 @@ import re
 import urllib.parse
 from collections.abc import Iterable
 
-from operon.core import vault
-from operon.core.settings import SECRET_VARIABLES, get_settings
+# This module imports only the standard library at load time, so the eval dashboard import (which has no Operon install
+# and no pydantic) can load it by file path and still apply the shape rules. The vault and the settings are imported
+# inside the two functions that need them. ``REDACTED`` must equal ``vault.REDACTED`` (a test checks it).
+REDACTED = "[secret]"
+
+
+def _redact(text: str, needles: Iterable[str]) -> str:
+    """``text`` with each literal needle replaced, longest first."""
+    for needle in sorted({n for n in needles if n}, key=len, reverse=True):
+        text = text.replace(needle, REDACTED)
+    return text
+
 
 # Shapes of secrets that are not stored anywhere Operon can look them up. A backslash may come before a quote, for a
 # header written inside escaped JSON (`{\"Authorization\": \"Basic ...\"}`).
@@ -99,7 +109,7 @@ _COOKIE_HEADER = _header_rule(_COOKIE_NAMES, _COOKIE_PAIR + r"(?:;[ \t]*" + _COO
 # on the line, so "cookie: consent banner dismissed" is prose and stays.
 _COOKIE_LINE = re.compile(_wide(r"(?im)^([ \t]*(?:set-)?cookie[ \t]*:[ \t]*)[^\s]+[ \t]*(?=\r?$)"), re.ASCII)
 _QUERY_SECRET = re.compile(
-    _wide(r"""(?i)([?&;](?:key|api_key|apikey|token|access_token|refresh_token|id_token|client_secret|password|pwd|sig)=)[^&\s"'#\\?;]+"""), re.ASCII
+    _wide(r"""(?i)([?&;](?:key|api_key|apikey|token|access_token|refresh_token|id_token|client_secret|password|pwd|sig|code)=)[^&\s"'#\\?;]+"""), re.ASCII
 )
 _BEARER = re.compile(_wide(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}"), re.ASCII)
 # A Basic value on its own (the header form is covered by the Authorization rule): base64 of at least 12 characters that
@@ -122,7 +132,9 @@ _AWS_SECRET = re.compile(
     _wide(r"""(?i)(?<![A-Za-z0-9])(aws_secret_access_key\\?["']?\s*[:=]\s*\\?["']?)[^\s"',;\\]+"""), re.ASCII
 )
 # `curl -u user:pass` and `--user user:pass`: only the user:pass form, so a lone `-u` flag in prose is left alone.
-_CURL_USER = re.compile(_wide(r"(?<![\w-])((?:-u|--user)(?:[ \t]+|=))[^\s:]+:[^\s]+"), re.ASCII)
+# The flag must start the text or follow whitespace: the body takes `=`, `-` and letters, so a wider guard lets "-u=-u=..."
+# restart at every `-u` (quadratic).
+_CURL_USER = re.compile(_wide(r"(?<![^\s])((?:-u|--user)(?:[ \t]+|=))[^\s:]+:[^\s]+"), re.ASCII)
 # A private key block. The body is base64 (no `-`), so a later BEGIN line cannot be rescanned from an earlier one.
 _PEM = re.compile(
     r"-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----[A-Za-z0-9+/=\s]*(?:-----END [A-Z ]{0,30}PRIVATE KEY-----)?", re.ASCII
@@ -162,6 +174,8 @@ class Needles(list[str]):
 
 def _env_secret_values() -> list[str]:
     """The values of the settings in ``SECRET_VARIABLES`` (read through the settings object)."""
+    from operon.core.settings import SECRET_VARIABLES, get_settings
+
     settings = get_settings()
     values: list[str] = []
     for field_name, env_name in type(settings).env_names().items():
@@ -181,6 +195,8 @@ def secret_needles(stored: list[str] | None = None) -> Needles:
     """Every literal value to mask: each also JSON-escaped, URL-encoded, HTML-escaped, as a repr and in base64.
 
     ``stored`` is the vault's values when the caller already read them (the vault is read from disk)."""
+    from operon.core import vault
+
     needles: set[str] = set()
     patterns: dict[str, re.Pattern[str]] = {}
     for value in [*(vault.stored_secret_values() if stored is None else stored), *_env_secret_values()]:
@@ -213,23 +229,23 @@ def _as_needles(needles: Iterable[str]) -> Needles:
 
 def clean_text(text: str, needles: Iterable[str]) -> str:
     """``text`` with known secret values and generic secret shapes replaced by ``[secret]``."""
-    text = vault.redact(text, needles)
+    text = _redact(text, needles)
     for pattern in getattr(needles, "patterns", ()):
-        text = pattern.sub(vault.REDACTED, text)
-    text = _AUTHZ_QUOTED.sub(lambda m: m.group(1) + vault.REDACTED, text)
-    text = _AUTHZ_LINE.sub(lambda m: m.group(1) + vault.REDACTED, text)
-    text = _AUTH_HEADER.sub(lambda m: m.group(1) + vault.REDACTED, text)
-    text = _AWS_SECRET.sub(lambda m: m.group(1) + vault.REDACTED, text)
-    text = _CURL_USER.sub(lambda m: m.group(1) + vault.REDACTED, text)
-    text = _PEM.sub(vault.REDACTED, text)
-    text = _COOKIE_HEADER.sub(lambda m: m.group(1) + vault.REDACTED, text)
-    text = _COOKIE_LINE.sub(lambda m: m.group(1) + vault.REDACTED, text)
-    text = _QUERY_SECRET.sub(lambda m: m.group(1) + vault.REDACTED, text)
-    text = _BEARER.sub(lambda m: m.group(1) + vault.REDACTED, text)
-    text = _BASIC.sub(lambda m: m.group(1) + vault.REDACTED, text)
-    text = _USERINFO.sub(lambda m: m.group(1) + vault.REDACTED + "@", text)
-    text = _JWT.sub(vault.REDACTED, text)
-    return _KEY_SHAPES.sub(vault.REDACTED, text)
+        text = pattern.sub(REDACTED, text)
+    text = _AUTHZ_QUOTED.sub(lambda m: m.group(1) + REDACTED, text)
+    text = _AUTHZ_LINE.sub(lambda m: m.group(1) + REDACTED, text)
+    text = _AUTH_HEADER.sub(lambda m: m.group(1) + REDACTED, text)
+    text = _AWS_SECRET.sub(lambda m: m.group(1) + REDACTED, text)
+    text = _CURL_USER.sub(lambda m: m.group(1) + REDACTED, text)
+    text = _PEM.sub(REDACTED, text)
+    text = _COOKIE_HEADER.sub(lambda m: m.group(1) + REDACTED, text)
+    text = _COOKIE_LINE.sub(lambda m: m.group(1) + REDACTED, text)
+    text = _QUERY_SECRET.sub(lambda m: m.group(1) + REDACTED, text)
+    text = _BEARER.sub(lambda m: m.group(1) + REDACTED, text)
+    text = _BASIC.sub(lambda m: m.group(1) + REDACTED, text)
+    text = _USERINFO.sub(lambda m: m.group(1) + REDACTED + "@", text)
+    text = _JWT.sub(REDACTED, text)
+    return _KEY_SHAPES.sub(REDACTED, text)
 
 
 def _numeric_needles(wanted: set[str]) -> set[float]:
@@ -266,11 +282,11 @@ def _clean_json_value(value: object, needles: list[str], wanted: set[str], numbe
     if isinstance(value, (int, float)):
         # 4821.0 is the secret 4821 too: compare as numbers as well as text
         same = str(value) in wanted or json.dumps(value) in wanted or _float_in(value, numbers)
-        return vault.REDACTED if same else value
+        return REDACTED if same else value
     if isinstance(value, list):
         if len(value) == 2 and isinstance(value[0], str) and value[0].strip().lower() in SENSITIVE_HEADERS:
             # a header stored as a [name, value] pair
-            return [clean_text(value[0], needles), vault.REDACTED if value[1] is not None and not isinstance(value[1], bool) else value[1]]
+            return [clean_text(value[0], needles), REDACTED if value[1] is not None and not isinstance(value[1], bool) else value[1]]
         return [_clean_json_value(item, needles, wanted, numbers) for item in value]
     if isinstance(value, dict):
         out: dict[str, object] = {}
@@ -282,7 +298,7 @@ def _clean_json_value(value: object, needles: list[str], wanted: set[str], numbe
             clean_key = clean_text(key, needles)
             sensitive = key.strip().lower() in SENSITIVE_HEADERS or key.strip().lower() in SENSITIVE_JSON_KEYS or (har and key.lower() == "value")
             if sensitive and item is not None and not isinstance(item, bool):
-                out[clean_key] = vault.REDACTED
+                out[clean_key] = REDACTED
             else:
                 out[clean_key] = _clean_json_value(item, needles, wanted, numbers)
         return out

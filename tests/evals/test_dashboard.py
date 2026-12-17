@@ -856,3 +856,18 @@ def test_result_free_text_is_cleaned_before_it_reaches_the_database(tmp_path, mo
     vault.set_secret("bank", secret)
     rows = clean_result_text([{"task": "t", "log": f"typed {secret}", "error": f"Authorization: Negotiate {secret}", "note": "fine", "steps": 3}])
     assert secret not in json.dumps(rows) and rows[0]["note"] == "fine" and rows[0]["steps"] == 3
+
+
+def test_result_text_is_cleaned_not_dropped_when_operon_is_not_importable(monkeypatch) -> None:
+    import sys
+
+    import operon.core
+    from evals.dashboard import clean_result_text
+
+    monkeypatch.delattr(operon.core, "secret_text", raising=False)
+    monkeypatch.setitem(sys.modules, "operon.core.secret_text", None)  # `from operon.core import secret_text` now fails
+    secret = "SSWS 00abcdef" + "ghijkl"
+    rows = clean_result_text([{"task": "t", "error": f"Authorization: {secret}", "judge_reason": "fine", "note": "n"}])
+    assert rows[0]["error"] == "Authorization: [secret]"
+    assert rows[0]["judge_reason"] == "fine" and rows[0]["note"] == "n"
+    assert "log" not in rows[0]

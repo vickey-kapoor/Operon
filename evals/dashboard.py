@@ -377,17 +377,45 @@ def parse_started_at(stamp: str) -> datetime:
     return datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
 
 
-def clean_result_text(results: list[dict]) -> list[dict]:
-    """``results`` with the free-text fields masked like a cleaned run export (KAN-103). Without Operon importable the
-    fields cannot be cleaned, so they are left out."""
+def _secret_text() -> Any:
+    """``operon.core.secret_text``, or None. The dashboard import job has no Operon install (only the database driver),
+    but that module imports only the standard library at load time, so it is loaded by file path when the package is
+    not importable."""
     try:
-        from operon.core.secret_text import clean_text, secret_needles
+        from operon.core import secret_text
     except ImportError:
-        print("dashboard: Operon is not importable, so result log, error and note text is left out (cannot clean it)", file=sys.stderr)
+        import importlib.util
+
+        path = Path(__file__).resolve().parents[1] / "src" / "operon" / "core" / "secret_text.py"
+        spec = importlib.util.spec_from_file_location("_operon_secret_text", path)
+        if spec is None or spec.loader is None:
+            return None
+        try:
+            secret_text = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(secret_text)
+        except (OSError, ImportError, SyntaxError):
+            return None
+    return secret_text
+
+
+def clean_result_text(results: list[dict]) -> list[dict]:
+    """``results`` with the free-text fields (``FREE_TEXT_RESULT_FIELDS``) masked like a cleaned run export (KAN-103).
+
+    With Operon installed the stored vault values are masked too; without it (the import job) only the shape rules
+    apply, since there is no vault there. Only if the cleaner cannot be loaded at all are those fields left out."""
+    module = _secret_text()
+    if module is None:
+        print(
+            "dashboard: the secret cleaner cannot be loaded, so " + ", ".join(FREE_TEXT_RESULT_FIELDS) + " are left out of the results",
+            file=sys.stderr,
+        )
         return [{k: v for k, v in r.items() if k not in FREE_TEXT_RESULT_FIELDS} for r in results]
-    needles = secret_needles()
+    try:
+        needles = module.secret_needles()
+    except ImportError:  # no Operon install, so no vault or settings: the shape rules alone
+        needles = []
     return [
-        {k: clean_text(v, needles) if k in FREE_TEXT_RESULT_FIELDS and isinstance(v, str) else v for k, v in r.items()}
+        {k: module.clean_text(v, needles) if k in FREE_TEXT_RESULT_FIELDS and isinstance(v, str) else v for k, v in r.items()}
         for r in results
     ]
 
@@ -483,13 +511,18 @@ def _run_export() -> Any:
     """``operon.api.run_export`` (KAN-103), or None when Operon is not installed here.
 
     The dashboard import job runs with only the database driver, so this module cannot import
-    Operon at load time. Without it a run folder is not uploaded at all: it could hold secrets
-    that only the cleaning can mask.
+    Operon at load time. ``run_export`` needs the vault and the settings (pydantic), so it cannot be loaded
+    standalone like ``secret_text``: without Operon a run folder is not uploaded at all (no trace zip, no step
+    screens): it could hold secrets that only the cleaning can mask.
     """
     try:
         from operon.api import run_export
     except ImportError:
-        print("dashboard: Operon is not importable, so run folders are not uploaded (cannot clean them)", file=sys.stderr)
+        print(
+            "dashboard: Operon is not importable, so run folders are not uploaded: no trace zip and no step screens "
+            "(the result text fields are still cleaned with the shape rules)",
+            file=sys.stderr,
+        )
         return None
     return run_export
 

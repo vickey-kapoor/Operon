@@ -139,6 +139,11 @@ MAX_DONE_PROOF_NOTES = 2
 
 logger = logging.getLogger(__name__)
 
+# The only actions whose click point is read with OCR for the trust gate (KAN-163, KAN-235).
+_CLICK_TEXT_ACTIONS = frozenset(
+    {ActionType.CLICK, ActionType.DOUBLE_CLICK, ActionType.TRIPLE_CLICK, ActionType.RIGHT_CLICK}
+)
+
 
 # First step: the fixed wait for the OS and browser window to finish drawing. With
 # OPERON_SETTLE_DETECT on, the wait ends once the screen is still, but lasts at least 1 s
@@ -2496,7 +2501,7 @@ class AgentLoop:
     ) -> str | None:
         """The text the screenshot shows under a click (KAN-163), or None.
 
-        Only for a pointer action at a point with no element name, with the gate on and
+        Only for a click-type action (KAN-235) at a point with no element name, with the gate on and
         ``OPERON_CLICK_TEXT`` set: that is the case where the gate otherwise cannot tell
         what is pressed. Skipped when its answer can't matter: the action was already
         approved, or the run's ``auto`` mode skips confirmations. A click inside a batch
@@ -2510,6 +2515,7 @@ class AgentLoop:
             or not self._trust_gate.enabled
             or action.x is None
             or action.y is None
+            or action.action_type not in _CLICK_TEXT_ACTIONS
             or not names_no_target(action)
             or "trust" in self._approved_gates(run_id, action)
             or resolve_permission_mode(permission_mode) is PermissionMode.AUTO

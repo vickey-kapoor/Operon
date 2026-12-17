@@ -374,3 +374,94 @@ def test_guest_tools_setting_follows_the_host(monkeypatch):
     monkeypatch.setattr("operon.api.runtime_config.desktop_mode_config", lambda: js)
     monkeypatch.setenv("OPERON_TOOLS", "on")
     assert base.guest_tools_setting() == "off"  # only computer use declares tools
+
+
+# ── KAN-80 codex: a billed start never blocks the event loop ──────
+
+
+class _SlowProvider(_FakeProvider):
+    """start() blocks its thread, the way az and ssh polling does."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        import threading
+
+        self.release = threading.Event()
+        self.entered = threading.Event()
+
+    def start(self) -> None:
+        self.calls.append("start")
+        self.entered.set()
+        assert self.release.wait(10)
+
+
+async def test_a_slow_billed_start_leaves_the_event_loop_responsive(monkeypatch):
+    fake = _SlowProvider()
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "fake")
+    monkeypatch.setattr(loops, "get_provider", lambda: fake)
+    starting = asyncio.ensure_future(loops.ensure_desktop_provider())
+    await asyncio.to_thread(fake.entered.wait, 5)
+    ticks = 0
+    for _ in range(5):  # a blocked loop could not run this
+        await asyncio.sleep(0.01)
+        ticks += 1
+    assert ticks == 5 and not starting.done()
+    fake.release.set()
+    await asyncio.wait_for(starting, 5)
+    assert current_runtime().desktop_provider is fake
+
+
+async def test_two_concurrent_first_requests_start_the_provider_once(monkeypatch):
+    fake = _SlowProvider()
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "fake")
+    monkeypatch.setattr(loops, "get_provider", lambda: fake)
+    first = asyncio.ensure_future(loops.ensure_desktop_provider())
+    second = asyncio.ensure_future(loops.ensure_desktop_provider())
+    await asyncio.to_thread(fake.entered.wait, 5)
+    await asyncio.sleep(0.05)
+    fake.release.set()
+    await asyncio.wait_for(asyncio.gather(first, second), 5)
+    assert fake.calls == ["check", "start"]
+
+
+async def test_a_cancelled_request_does_not_abandon_the_start(monkeypatch):
+    fake = _SlowProvider()
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "fake")
+    monkeypatch.setattr(loops, "get_provider", lambda: fake)
+    request = asyncio.ensure_future(loops.ensure_desktop_provider())
+    await asyncio.to_thread(fake.entered.wait, 5)
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+    fake.release.set()
+    for _ in range(100):
+        if current_runtime().desktop_provider is fake:
+            break
+        await asyncio.sleep(0.02)
+    assert current_runtime().desktop_provider is fake and fake.calls == ["check", "start"]
+
+
+async def test_the_live_desktop_is_not_started_by_the_async_helper(monkeypatch):
+    monkeypatch.delenv("OPERON_ENVIRONMENT", raising=False)
+    monkeypatch.setattr(loops, "get_provider", lambda: pytest.fail("the live desktop starts inline"))
+    await loops.ensure_desktop_provider()
+
+
+async def test_the_desktop_run_route_starts_the_provider_before_the_loop(monkeypatch):
+    from operon.api.routes import desktop as routes
+    from operon.models.common import RunTaskRequest
+
+    order: list[str] = []
+
+    async def ensure():
+        order.append("ensure")
+
+    class _Loop:
+        async def start_run(self, request):
+            order.append("start_run")
+            return "ok"
+
+    monkeypatch.setattr(routes._loops, "ensure_desktop_provider", ensure)
+    monkeypatch.setattr(routes, "get_desktop_agent_loop", lambda: (order.append("loop"), _Loop())[1])
+    assert await routes.desktop_run_task(RunTaskRequest(intent="x")) == "ok"
+    assert order == ["ensure", "loop", "start_run"]

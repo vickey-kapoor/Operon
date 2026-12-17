@@ -16,13 +16,13 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import os
 import shutil
 import subprocess
 import uuid
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from operon.core.launch_env import launch_env
 from operon.core.paths import source_checkout
 from operon.core.settings import get_settings
 from operon.environments.base import (
@@ -55,6 +55,7 @@ class LinuxContainerProvider(EnvironmentProvider):
     name = "linux-container"
     summary = "A Linux (XFCE) desktop in a Docker container on this machine; needs Docker Desktop."
     runs_on_host = False
+    throwaway = True
 
     def __init__(self, *, runner: Runner | None = None, root: Path | None = None) -> None:
         self._run = runner or subprocess.run
@@ -78,7 +79,7 @@ class LinuxContainerProvider(EnvironmentProvider):
             capture_output=capture,
             text=True,
             timeout=timeout,
-            env=env,
+            env=launch_env() if env is None else env,
             check=False,
         )
 
@@ -157,7 +158,7 @@ class LinuxContainerProvider(EnvironmentProvider):
             self.build_image()
         self._token = new_token()
         self.container = f"operon-desktop-{uuid.uuid4().hex[:8]}"
-        env = {**os.environ, "OPERON_GUEST_TOKEN": self._token}
+        env = {**launch_env(), "OPERON_GUEST_TOKEN": self._token}
         result = self._docker(self.run_args(), env=env, timeout=120)
         if result.returncode != 0:
             self.container = None
@@ -167,7 +168,10 @@ class LinuxContainerProvider(EnvironmentProvider):
             from operon.environments.remote import wait_for_guest
 
             wait_for_guest(self._endpoint, self._token, timeout_s=self.start_timeout_s)
-        except Exception as exc:
+        except BaseException as exc:  # includes cancel and Ctrl+C: never leave the container running
+            if not isinstance(exc, Exception):
+                self.stop()
+                raise
             logs = self._docker(["logs", "--tail", "30", self.container]).stdout or ""
             self.stop()
             raise RuntimeError(f"{exc}\nContainer log:\n{logs.strip()}") from exc

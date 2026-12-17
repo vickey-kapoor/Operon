@@ -87,7 +87,30 @@ def _loop_of(run_id: str):
     return own if own is not None else _loop_for_environment(_environment_of(run_id))
 
 
-async def _require_run(run_id: str):
+def _waits_for_the_person(record) -> bool:
+    """approve and decline need the machine only for a paused run the agent (not the person) holds."""
+    return record.status is RunStatus.WAITING_FOR_USER and not getattr(record, "in_takeover", False)
+
+
+def _under_the_persons_control(record) -> bool:
+    """hand_back and user_input need the machine only while the person has taken over a live run."""
+    return record.status not in TERMINAL and bool(getattr(record, "in_takeover", False))
+
+
+async def _require_run(run_id: str, *, drive: bool = True, drive_if=None):
+    """The run's loop and record. A desktop run is read from its saved files first; the (possibly
+    billed) machine starts only when the run needs it: ``drive`` is False for a read (status, report), and
+    for a driving call ``drive_if(record)`` decides (default: the run has not finished), so stopping or
+    refusing a finished run never starts a machine that nothing would then stop."""
+    if _loops.loop_for_run(run_id) is None and _environment_of(run_id) == "desktop":
+        view = _loops.desktop_read_view()
+        saved = await view.run_store.get_run(run_id)
+        if saved is None:
+            raise FrontDoorError("Run not found", 404)
+        needs_machine = drive_if(saved) if drive_if is not None else saved.status not in TERMINAL
+        if not (drive and needs_machine):
+            return view, saved
+        await _loops.ensure_desktop_provider()  # a billed machine starts off the event loop
     loop = _loop_of(run_id)
     record = await loop.run_store.get_run(run_id)
     if record is None:
@@ -116,6 +139,8 @@ async def start_task(task: FrontDoorTask, *, auto_run: bool = True, live_view: b
             except _loops.RunSlotsFull as exc:
                 raise FrontDoorError(str(exc), 429) from exc
         else:
+            if task.environment == "desktop":
+                await _loops.ensure_desktop_provider()  # a billed machine starts off the event loop
             loop = _loop_for_environment(task.environment)
             response = await loop.start_run(request)
     except RunStartFailed as exc:
@@ -253,7 +278,7 @@ def _mark_finished(run_id: str) -> float:
 
 
 async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
-    loop, record = await _require_run(run_id)
+    loop, record = await _require_run(run_id, drive=False)
     steps = _steps(loop, run_id)
     if record.status in TERMINAL:
         _mark_finished(run_id)
@@ -300,7 +325,7 @@ async def _resume(loop, record, *, approve: bool) -> None:
 async def approve(run_id: str) -> dict[str, Any]:
     """Approve what the run paused on (a gate's action, or 'continue' after the model
     asked for help) and keep it going."""
-    loop, record = await _require_run(run_id)
+    loop, record = await _require_run(run_id, drive_if=_waits_for_the_person)
     if record.status is not RunStatus.WAITING_FOR_USER:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to approve")
     if getattr(record, "in_takeover", False):
@@ -314,7 +339,7 @@ async def resume_interrupted(run_id: str) -> dict[str, Any]:
     """Continue a run a restart interrupted, from the current screen (OPERON_CHECKPOINTS)."""
     if not get_settings().checkpoints:
         raise FrontDoorError("Checkpoints are off (set OPERON_CHECKPOINTS=on)", 404)
-    loop, record = await _require_run(run_id)
+    loop, record = await _require_run(run_id, drive_if=lambda r: r.stop_reason is StopReason.INTERRUPTED)
     if record.stop_reason is not StopReason.INTERRUPTED:
         raise FrontDoorError(f"Run is {record.status.value}; it was not interrupted")
     try:
@@ -346,7 +371,7 @@ def interrupted_runs() -> list[dict[str, Any]]:
 
 async def decline(run_id: str, hint: str | None = None) -> dict[str, Any]:
     """Refuse the paused action; the model gets the person's correction instead."""
-    loop, record = await _require_run(run_id)
+    loop, record = await _require_run(run_id, drive_if=_waits_for_the_person)
     if record.status is not RunStatus.WAITING_FOR_USER:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to decline")
     if getattr(record, "in_takeover", False):
@@ -363,7 +388,8 @@ async def decline(run_id: str, hint: str | None = None) -> dict[str, Any]:
 
 async def pause(run_id: str) -> dict[str, Any]:
     """Pause the run between steps; ``approve`` (Continue) picks it up again."""
-    loop, record = await _require_run(run_id)
+    loop, record = await _require_run(
+        run_id, drive_if=lambda r: r.status in {RunStatus.PENDING, RunStatus.RUNNING})
     if record.status not in {RunStatus.PENDING, RunStatus.RUNNING}:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to pause")
     record = await loop.pause_run(run_id)
@@ -386,8 +412,8 @@ async def take_over(run_id: str) -> dict[str, Any]:
 
 
 async def hand_back(run_id: str, note: str | None = None) -> dict[str, Any]:
-    loop, record = await _require_run(run_id)
-    if not getattr(record, "in_takeover", False):
+    loop, record = await _require_run(run_id, drive_if=_under_the_persons_control)
+    if record.status in TERMINAL or not getattr(record, "in_takeover", False):
         raise FrontDoorError("Run is not under your control")
     _check_environment(loop, record)  # before the hint and in_takeover change
     try:
@@ -400,20 +426,27 @@ async def hand_back(run_id: str, note: str | None = None) -> dict[str, Any]:
 
 
 async def stop(run_id: str) -> dict[str, Any]:
-    loop, record = await _require_run(run_id)
-    if record.status not in TERMINAL:
+    loop, record = await _require_run(run_id, drive_if=lambda r: not _loops.nothing_started_here())
+    was_live = record.status not in TERMINAL
+    if was_live and isinstance(loop, _loops._StoredDesktopRuns):
+        # Left behind by an earlier process and nothing started here: stop it from the saved run alone.
+        with run_scope_for_store(loop.run_store, run_id):  # KAN-257
+            await _loops.stop_saved_run(loop.run_store, record)
+        await bg_writer.flush()  # run_status reads the saved file: let the write land first
+    elif was_live:
         with run_scope_for_store(loop.run_store, run_id):  # KAN-257
             await loop.run_store.set_status(run_id, RunStatus.CANCELLED)
             await _tasks.cancel_auto_run(run_id)
             await _tasks.cleanup_cancelled_run(loop, run_id)
+    if was_live:
         _ws_stream.publish_event({"type": "run_completed", "run_id": run_id, "status": "cancelled"})
     return await run_status(run_id)
 
 
 async def user_input(run_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     """The person's own click or keys during a takeover, sent through the API."""
-    loop, record = await _require_run(run_id)
-    if not getattr(record, "in_takeover", False):
+    loop, record = await _require_run(run_id, drive_if=_under_the_persons_control)
+    if record.status in TERMINAL or not getattr(record, "in_takeover", False):
         raise FrontDoorError("Take over first: the agent is in control")
     send = getattr(loop.executor, "user_input", None)
     if send is None:
@@ -563,10 +596,10 @@ async def settle_run(run_id: str, *, timeout_s: float | None = None) -> bool:
 
 async def build_report(run_id: str) -> dict[str, Any]:
     """A short result report: outcome, what it did, what the person approved or did."""
-    loop, record = await _require_run(run_id)
+    loop, record = await _require_run(run_id, drive=False)
     if record.status in TERMINAL:
         await settle_run(run_id)
-        loop, record = await _require_run(run_id)
+        loop, record = await _require_run(run_id, drive=False)
     steps = _steps(loop, run_id)
     status = record.status
     stop_reason = record.stop_reason.value if record.stop_reason is not None else None

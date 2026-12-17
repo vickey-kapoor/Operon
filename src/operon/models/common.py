@@ -230,3 +230,6 @@ class CleanupResponse(StrictModel):
 
 class HealthResponse(StrictModel):
     status: str = Field(min_length=1)
+    # How long this server's own run environment may take to start (seconds, 0 for the live desktop): a
+    # remote client outwaits it on a start request. Absent on an older server.
+    start_budget_s: float | None = None

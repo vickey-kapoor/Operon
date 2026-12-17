@@ -209,12 +209,14 @@ _EXPERIMENTAL_OFF = [
 # Boolean switches that are off by default but not experimental features.
 _PLAIN_SWITCHES_OFF = [
     "auto_confirm",
+    "dockur_pull",
     "use_vertex",
     "allow_unauthenticated",
     "browser_headless",
     "test_safe_mode",
     "strict_errors",
     "trace",
+    "w365_power",
 ]
 # Graduated: on by default on purpose. (`tools` is unset by default and resolves to on.)
 _GRADUATED_ON = [("trust_gate", True), ("zoom", "dense")]
@@ -231,7 +233,12 @@ _PLAIN_CONFIG = {
     "permission_mode", "keyring",
     "allowed_file_roots", "zoom_min_side", "zoom_factor", "environment", "desktop_platform",
     "sandbox_memory_mb", "sandbox_start_timeout", "container_image", "container_start_timeout",
-    "container_ca_bundle", "osworld_url", "osworld_post_action_wait_s", "browser_width", "browser_height",
+    "container_ca_bundle", "dockur_image", "dockur_port", "dockur_ram", "dockur_cpus",
+    "dockur_disk", "dockur_version", "dockur_storage", "dockur_python_url", "dockur_boot_timeout", "osworld_url", "osworld_post_action_wait_s", "browser_width", "browser_height",
+    "azure_vm_name", "azure_resource_group", "azure_ssh_user", "azure_ssh_known_hosts", "azure_ssh_key",
+    "azure_guest_port", "azure_local_port", "azure_start_timeout", "azure_guest_timeout",
+    "w365_graph_token", "w365_guest_token", "w365_cloud_pc_id", "w365_guest_url",
+    "w365_start_timeout",
 }
 
 

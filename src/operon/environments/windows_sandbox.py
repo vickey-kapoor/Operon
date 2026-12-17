@@ -26,6 +26,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 import operon
+from operon.core.launch_env import launch_env
 from operon.core.paths import user_config_dir
 from operon.core.settings import get_settings
 from operon.core.vault import private_ip_literal
@@ -43,6 +44,8 @@ ENABLE_COMMAND = "Enable-WindowsOptionalFeature -Online -FeatureName Containers-
 # Only the windows and clients: closing the session window lets Windows tear the VM down cleanly
 # (about 25 s). Killing WindowsSandboxServer.exe/vmwp.exe by hand orphans the VM, which then
 # cannot be killed without admin rights.
+#: Seconds taskkill may take before stop() moves on (it only ends the sandbox processes).
+_TASKKILL_TIMEOUT_S = 30.0
 _SANDBOX_PROCESSES = (
     "WindowsSandboxRemoteSession.exe",
     "WindowsSandboxClient.exe",
@@ -80,6 +83,7 @@ def sandbox_running() -> bool:
             errors="replace",  # localized tasklist output may not decode in the locale codec
             timeout=20,
             check=False,
+            env=launch_env(),
         ).stdout
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
@@ -126,6 +130,7 @@ class WindowsSandboxProvider(EnvironmentProvider):
     name = "windows-sandbox"
     summary = "A clean, throwaway Windows on this PC (Windows Sandbox), wiped when it closes."
     runs_on_host = False
+    throwaway = True
 
     def __init__(self, *, work_dir: Path | None = None) -> None:
         self.work_dir = work_dir or (user_config_dir() / "windows-sandbox")
@@ -242,7 +247,8 @@ class WindowsSandboxProvider(EnvironmentProvider):
         exe = sandbox_exe()
         if exe.exists():
             subprocess.Popen(
-                [str(exe), str(wsb)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                [str(exe), str(wsb)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                env=launch_env(),
             )
         else:
             os.startfile(str(wsb))  # type: ignore[attr-defined]
@@ -326,7 +332,7 @@ class WindowsSandboxProvider(EnvironmentProvider):
                 self.write_files()
                 self._open(wsb)
                 health = self.wait_until_ready()
-        except Exception:
+        except BaseException:  # includes cancel and Ctrl+C: never leave the sandbox open
             self.stop()
             raise
         logger.info("windows-sandbox: guest ready at %s (%s)", self._endpoint, health)
@@ -346,11 +352,16 @@ class WindowsSandboxProvider(EnvironmentProvider):
         self._guest_host = None
         if sys.platform == "win32" and shutil.which("taskkill"):
             for name in _SANDBOX_PROCESSES:
-                subprocess.run(
-                    ["taskkill", "/IM", name, "/F"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    check=False,
-                )
+                try:
+                    subprocess.run(
+                        ["taskkill", "/IM", name, "/F"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        check=False,
+                        env=launch_env(),
+                        timeout=_TASKKILL_TIMEOUT_S,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    logger.warning("windows-sandbox: taskkill %s did not finish", name, exc_info=True)
             wait_for_sandbox_gone(60)  # let the VM finish closing so the next start is not ignored
         (self.exchange / "token.txt").unlink(missing_ok=True)

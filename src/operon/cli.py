@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import ipaddress
+import math
 import os
 import signal
 import sys
@@ -95,6 +96,28 @@ async def settle_subprocess_pipes(delay_s: float = 0.25) -> None:
         await asyncio.sleep(delay_s)
 
 
+DEFAULT_REQUEST_TIMEOUT_S = 30.0
+START_MARGIN_S = 60.0
+
+
+MAX_SERVER_BUDGET_S = 7200.0
+HEALTH_TIMEOUT_S = 5.0
+
+
+def start_request_timeout_s(server_budget_s: float | None = None) -> float:
+    """How long the remote start request may take. The server may boot a billed machine inside it, and
+    the client cannot know which environment or budgets the SERVER runs. So the wait follows the budget the
+    server reports on ``/health`` (``start_budget_s``, 0 for a server that boots nothing, which keeps the
+    plain 30 s); an older server reports none, and then the longest budget in this machine's own settings
+    stands in. A budget is clamped to 2 hours. The margin is added only when there is a budget."""
+    if server_budget_s is None:
+        from operon.environments.registry import longest_start_budget_s
+
+        server_budget_s = longest_start_budget_s()
+    server_budget_s = min(server_budget_s, MAX_SERVER_BUDGET_S)
+    return DEFAULT_REQUEST_TIMEOUT_S + (server_budget_s + START_MARGIN_S if server_budget_s > 0 else 0.0)
+
+
 class RemoteClient:
     """Sends the task to a running Operon API (``--request``)."""
 
@@ -102,11 +125,17 @@ class RemoteClient:
         import httpx
 
         headers = {"X-API-Key": api_key} if api_key else {}
+        self._http_error = httpx.HTTPError
         self.base_url = base_url.rstrip("/")
         self._http = httpx.AsyncClient(base_url=self.base_url, headers=headers, timeout=30.0, transport=transport)
 
-    async def _call(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
-        response = await self._http.request(method, path, json=body)
+    async def _call(
+        self, method: str, path: str, body: dict[str, Any] | None = None, *, timeout: float | None = None
+    ) -> dict[str, Any]:
+        if timeout is None:
+            response = await self._http.request(method, path, json=body)
+        else:
+            response = await self._http.request(method, path, json=body, timeout=timeout)
         if response.status_code >= 400:
             try:
                 detail = response.json().get("detail")
@@ -116,28 +145,49 @@ class RemoteClient:
         return response.json()
 
     async def start(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return await self._call("POST", "/app/api/runs", payload)
+        # A billed desktop environment boots inside this request (the server starts it on the first
+        # desktop run), so the wait follows that environment's start budget, not the 30 s of a normal call.
+        return await self._driving_call("POST", "/app/api/runs", payload)
+
+    async def _driving_call(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        """A call whose server route can boot the run environment (start, approve, decline, take over, hand back,
+        resume interrupted): it waits for the server's start budget instead of the 30 s of a plain call.
+        stop, status and report never start a machine and keep the short timeout."""
+        return await self._call(method, path, body, timeout=start_request_timeout_s(await self._server_budget()))
+
+    async def _server_budget(self) -> float | None:
+        """The server's start budget from its ``/health``; None when it does not say (an older server)."""
+        try:
+            response = await self._http.get("/health", timeout=HEALTH_TIMEOUT_S)  # a hung server costs 5 s, not 30
+            value = response.json().get("start_budget_s")
+        except (ValueError, AttributeError, OSError, self._http_error):
+            return None
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return None
+        number = float(value)
+        # A server that sends nonsense (not finite, negative) is treated like one that sent nothing.
+        return min(number, MAX_SERVER_BUDGET_S) if math.isfinite(number) and number >= 0 else None
 
     async def status(self, run_id: str) -> dict[str, Any]:
         return await self._call("GET", f"/app/api/runs/{run_id}")
 
     async def resume_interrupted(self, run_id: str) -> dict[str, Any]:
-        return await self._call("POST", f"/app/api/runs/{run_id}/resume-interrupted")
+        return await self._driving_call("POST", f"/app/api/runs/{run_id}/resume-interrupted")
 
     async def interrupted(self) -> list[dict[str, Any]]:
         return (await self._call("GET", "/app/api/interrupted"))["runs"]
 
     async def approve(self, run_id: str) -> dict[str, Any]:
-        return await self._call("POST", f"/app/api/runs/{run_id}/approve")
+        return await self._driving_call("POST", f"/app/api/runs/{run_id}/approve")
 
     async def decline(self, run_id: str, note: str | None) -> dict[str, Any]:
-        return await self._call("POST", f"/app/api/runs/{run_id}/decline", {"note": note})
+        return await self._driving_call("POST", f"/app/api/runs/{run_id}/decline", {"note": note})
 
     async def take_over(self, run_id: str) -> dict[str, Any]:
-        return await self._call("POST", f"/app/api/runs/{run_id}/takeover")
+        return await self._driving_call("POST", f"/app/api/runs/{run_id}/takeover")
 
     async def hand_back(self, run_id: str, note: str | None) -> dict[str, Any]:
-        return await self._call("POST", f"/app/api/runs/{run_id}/handback", {"note": note})
+        return await self._driving_call("POST", f"/app/api/runs/{run_id}/handback", {"note": note})
 
     async def stop(self, run_id: str) -> dict[str, Any]:
         return await self._call("POST", f"/app/api/runs/{run_id}/stop")

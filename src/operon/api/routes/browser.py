@@ -174,8 +174,13 @@ async def get_run(run_id: str) -> RunResponse:
 
 @router.get("/health", response_model=HealthResponse)
 async def health() -> HealthResponse:
-    """Return a minimal in-process health response."""
-    return HealthResponse(status="ok")
+    """Return a minimal in-process health response.
+
+    ``start_budget_s`` is a plain number (seconds, 0 for the live desktop) on an unauthenticated route of a
+    loopback-bound server; it hints at the run environment but names nothing."""
+    from operon.environments.registry import start_budget_s
+
+    return HealthResponse(status="ok", start_budget_s=start_budget_s())
 
 
 @router.post("/stop", response_model=RunResponse)

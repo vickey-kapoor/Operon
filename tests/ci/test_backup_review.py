@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 import io
 import json
 import subprocess
@@ -15,22 +14,15 @@ from typing import Any
 import pytest
 import yaml
 
+from tests.ci.conftest import load_script
+
 ROOT = Path(__file__).resolve().parents[2]
 PY = sys.executable
 WF = ROOT / ".github" / "workflows" / "backup-review.yml"
 
 
-def _load(name: str, filename: str) -> Any:
-    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / filename)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-gate = _load("pr_gate", "pr_gate.py")
-br = _load("backup_review", "backup_review.py")
+gate = load_script("pr_gate")
+br = load_script("backup_review")
 
 HEAD = "a" * 40
 OTHER = "b" * 40

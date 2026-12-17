@@ -205,6 +205,23 @@ def test_every_terraform_plan_file_the_readme_writes_is_git_ignored() -> None:
         assert result.returncode == 0, f"{path} is not git-ignored"
 
 
+def _strip_tf_comments(raw: str) -> str:
+    """``raw`` without Terraform comments. One pass: a quoted string is kept whole (it may hold "#" or "/*"); a "#"
+    or "//" line comment and a /* */ block comment are dropped."""
+    return re.sub(
+        r'"(?:\\.|[^"\\\n])*"|(?:#|//).*$|/\*[\s\S]*?\*/',
+        lambda m: m.group(0) if m.group(0).startswith('"') else "",
+        raw,
+        flags=re.M,
+    )
+
+
+def _custom_role_blocks(raw: str) -> dict[str, str]:
+    """{name: body} for each google_project_iam_custom_role block, with comments removed."""
+    pattern = r'^resource "google_project_iam_custom_role" "([\w-]+)" \{\r?\n(.*?)^\}'
+    return {m.group(1): m.group(2) for m in re.finditer(pattern, _strip_tf_comments(raw), re.M | re.S)}
+
+
 def test_every_custom_iam_role_waits_for_the_apis() -> None:
     """KAN-311: on a fresh project a custom role made before the IAM API is on fails the first apply."""
     blocks: list[tuple[str, str]] = []
@@ -213,14 +230,151 @@ def test_every_custom_iam_role_waits_for_the_apis() -> None:
         raw = tf.read_text(encoding="utf-8")
         # Counted before the strip, so a role the strip swallows makes the counts differ.
         declared += len(re.findall(r'^resource\s+"google_project_iam_custom_role"', raw, re.M))
-        # A depends_on inside a /* */ comment does not count.
-        text = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
-        pattern = r'^resource "google_project_iam_custom_role" "([\w-]+)" \{\r?\n(.*?)^\}'
-        for match in re.finditer(pattern, text, re.M | re.S):
-            blocks.append((f"{tf.name}: {match.group(1)}", match.group(2)))
+        # A depends_on inside a comment does not count.
+        for role, body in _custom_role_blocks(raw).items():
+            blocks.append((f"{tf.name}: {role}", body))
     assert len(blocks) >= 2, blocks
     assert len(blocks) == declared, f"read {len(blocks)} of {declared} custom role blocks"
     for name, body in blocks:
         assert re.search(r"^\s*depends_on\s*=\s*\[\s*google_project_service\.apis\s*\]", body, re.M), (
             f"custom role {name} has no depends_on = [google_project_service.apis]"
         )
+
+
+# KAN-351: google resources that need no API enabled first, each with its reason. Empty today: every google_*
+# resource in infra/gcp and infra/gcp/bootstrap uses an API that google_project_service turns on.
+RESOURCES_NEEDING_NO_API: dict[str, str] = {}
+
+
+def _tf_resource_blocks(raw: str) -> dict[str, str]:
+    """{"type.name": body} for each top-level resource block, with comments removed."""
+    text = _strip_tf_comments(raw)
+    pattern = r'^resource\s+"(\w+)"\s+"([\w-]+)"\s+\{\r?\n(.*?)^\}'
+    return {f"{m.group(1)}.{m.group(2)}": m.group(3) for m in re.finditer(pattern, text, re.M | re.S)}
+
+
+def _resources_not_waiting_for_an_api(directory_sources: list[str], allow: dict[str, str] | None = None) -> list[str]:
+    """Names the google_* resources of one Terraform directory that neither reference a google_project_service
+    of that directory nor reference a resource that already does (transitively)."""
+    allow = RESOURCES_NEEDING_NO_API if allow is None else allow
+    blocks: dict[str, str] = {}
+    for raw in directory_sources:
+        blocks.update(_tf_resource_blocks(raw))
+    services = {name for name in blocks if name.startswith("google_project_service.")}
+    refs = {name: set(re.findall(r"\b(google_\w+\.[\w-]+)", body)) - {name} for name, body in blocks.items()}
+    ok = set(services) | set(allow)
+    changed = True
+    while changed:
+        changed = False
+        for name, found in refs.items():
+            if name not in ok and found & ok:
+                ok.add(name)
+                changed = True
+    return sorted(name for name in blocks if name.startswith("google_") and name not in ok)
+
+
+def test_every_google_resource_waits_for_the_apis() -> None:
+    """KAN-351: on a fresh project a resource made before its API is on fails the first apply. Each google_* resource
+    names a google_project_service of its directory (bootstrap enables its own), directly or through a resource that does."""
+    seen = 0
+    for directory in (INFRA, INFRA / "bootstrap"):
+        sources = [tf.read_text(encoding="utf-8") for tf in sorted(directory.glob("*.tf"))]
+        names = [name for raw in sources for name in _tf_resource_blocks(raw)]
+        declared = sum(len(re.findall(r'^resource\s+"google_', raw, re.M)) for raw in sources)
+        assert len([n for n in names if n.startswith("google_")]) == declared, f"read fewer google blocks than declared in {directory}"
+        seen += declared
+        assert any(n.startswith("google_project_service.") for n in names), f"{directory} enables no API"
+        for name in _resources_not_waiting_for_an_api(sources):
+            pytest.fail(f"{name} has no depends_on = [google_project_service.apis] (or a reference to one, or to a resource that has)")
+    assert seen >= 10, seen
+
+
+def test_a_trailing_comment_naming_the_api_is_not_a_wait() -> None:
+    raw = """
+resource "google_project_service" "apis" {
+  service = "compute.googleapis.com"
+}
+
+resource "google_compute_network" "bench" {
+  name = "a#b" # depends_on = [google_project_service.apis]
+  note = "x" // google_project_service.apis
+}
+"""
+    assert "google_project_service.apis" not in _tf_resource_blocks(raw)["google_compute_network.bench"]
+    assert 'name = "a#b"' in _tf_resource_blocks(raw)["google_compute_network.bench"]
+    assert _resources_not_waiting_for_an_api([raw]) == ["google_compute_network.bench"]
+
+
+def test_a_quoted_slash_star_keeps_the_text_after_it_and_a_block_comment_is_not_a_wait() -> None:
+    raw = """
+resource "google_project_service" "apis" {
+  service = "compute.googleapis.com"
+}
+
+resource "google_compute_network" "bench" {
+  name = "a/*b"
+  /* depends_on = [google_project_service.apis]
+     still a comment */
+  note = "after"
+}
+"""
+    body = _tf_resource_blocks(raw)["google_compute_network.bench"]
+    assert 'name = "a/*b"' in body
+    assert 'note = "after"' in body
+    assert "google_project_service.apis" not in body
+    assert _resources_not_waiting_for_an_api([raw]) == ["google_compute_network.bench"]
+
+
+def test_a_custom_role_check_keeps_text_after_a_quoted_slash_star() -> None:
+    raw = """
+resource "google_project_iam_custom_role" "r" {
+  title = "a/*b"
+  /* depends_on = [google_project_service.apis] */
+  # depends_on = [google_project_service.apis]
+  role_id = "after"
+}
+"""
+    body = _custom_role_blocks(raw)["r"]
+    assert 'title = "a/*b"' in body
+    assert 'role_id = "after"' in body
+    assert "google_project_service.apis" not in body
+
+
+def test_a_google_resource_with_no_api_wait_is_caught() -> None:
+    snippet = """
+resource "google_project_service" "apis" {
+  service = "compute.googleapis.com"
+}
+
+resource "google_compute_network" "bench" {
+  name = "n"
+}
+
+resource "google_compute_subnetwork" "bench" {
+  network = google_compute_network.bench.id
+}
+
+# depends_on = [google_project_service.apis] in a comment does not count
+resource "google_service_account" "ci" {
+  account_id = "ci"
+}
+
+resource "google_compute_firewall" "ok" {
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_storage_bucket" "free" {
+  name = "b"
+}
+"""
+    assert _resources_not_waiting_for_an_api([snippet]) == [
+        "google_compute_network.bench",
+        "google_compute_subnetwork.bench",
+        "google_service_account.ci",
+        "google_storage_bucket.free",
+    ]
+    assert _resources_not_waiting_for_an_api([snippet], {"google_storage_bucket.free": "needs no API"}) == [
+        "google_compute_network.bench",
+        "google_compute_subnetwork.bench",
+        "google_service_account.ci",
+    ]

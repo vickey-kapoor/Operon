@@ -27,7 +27,6 @@ from __future__ import annotations
 import argparse
 import base64
 import fnmatch
-import html
 import io
 import json
 import os
@@ -42,9 +41,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import gate_common
+
 LOW = "low-risk"
 RISKY = "risky"
 PAID = "needs-vickey"  # the label for PRs that wait for Vickey's own "merge"
+# What needs-vickey covers, in one line. It is the label description in .github/workflows/pr-gate.yml (a test keeps the
+# two equal; edit the workflow only with Vickey) and the reason a needs-vickey PR waits (KAN-354).
+NEEDS_VICKEY_SUMMARY = "Workflows, merge check, cost files, .claude config, cloud infra: Vickey merges (KAN-227)"
 LEGACY_PAID = "paid-run"  # the old name of that label: still refused, so a stale label cannot be merged
 
 # The files API stops at 3000 entries, so the list may be cut short: a PR that big is classified needs-vickey (fail closed).
@@ -141,26 +145,29 @@ class ClassRule:
     ticket: str
     pattern: str
     kind: str
+    category: str = ""  # for kind "paid": what the file is, named in the reason it waits for Vickey (KAN-354)
 
 
 CLASS_RULES: tuple[ClassRule, ...] = (
-    ClassRule("KAN-227", ".github/workflows/**", "paid"),
-    ClassRule("KAN-227", ".github/actions/**", "paid"),
-    ClassRule("KAN-227", "scripts/pr_gate.py", "paid"),
-    ClassRule("KAN-227", "tests/ci/test_pr_gate.py", "paid"),
-    ClassRule("KAN-227", "evals/**", "paid"),
-    ClassRule("KAN-227", "scripts/**", "paid"),
-    ClassRule("KAN-227", "src/operon/models/usage.py", "paid"),
-    ClassRule("KAN-227", "src/operon/core/settings.py", "paid"),
-    ClassRule("KAN-227", "src/operon/agent/backends/model_adapter/registry.py", "paid"),
-    ClassRule("KAN-227", "src/operon/agent/backends/model_adapter/models.yaml", "paid"),
-    ClassRule("KAN-227", "src/operon/api/runtime_config.py", "paid"),
-    ClassRule("KAN-227", "src/operon/api/runtime/services.py", "paid"),
-    ClassRule("KAN-227", "src/operon/clients/**", "paid"),
-    ClassRule("KAN-230", "src/operon/agent/backends/model_adapter/transports/**", "paid"),
-    ClassRule("KAN-319", "src/operon/api/run_usage.py", "paid"),
-    ClassRule("KAN-279", "infra/**", "paid"),
-    ClassRule("KAN-260", "docs/verifier-app.md", "paid"),
+    ClassRule("KAN-227", ".github/workflows/**", "paid", "workflow or action file"),
+    ClassRule("KAN-227", ".github/actions/**", "paid", "workflow or action file"),
+    ClassRule("KAN-227", "scripts/pr_gate.py", "paid", "merge check"),
+    ClassRule("KAN-227", "scripts/gate_common.py", "paid", "merge check"),
+    ClassRule("KAN-227", "scripts/post_review_check.py", "paid", "merge check"),
+    ClassRule("KAN-227", "tests/ci/test_pr_gate.py", "paid", "merge check"),
+    ClassRule("KAN-227", "evals/**", "paid", "eval or script file"),
+    ClassRule("KAN-227", "scripts/**", "paid", "eval or script file"),
+    ClassRule("KAN-227", "src/operon/models/usage.py", "paid", "cost or model file"),
+    ClassRule("KAN-227", "src/operon/core/settings.py", "paid", "cost or model file"),
+    ClassRule("KAN-227", "src/operon/agent/backends/model_adapter/registry.py", "paid", "cost or model file"),
+    ClassRule("KAN-227", "src/operon/agent/backends/model_adapter/models.yaml", "paid", "cost or model file"),
+    ClassRule("KAN-227", "src/operon/api/runtime_config.py", "paid", "cost or model file"),
+    ClassRule("KAN-227", "src/operon/api/runtime/services.py", "paid", "cost or model file"),
+    ClassRule("KAN-227", "src/operon/clients/**", "paid", "cost or model file"),
+    ClassRule("KAN-230", "src/operon/agent/backends/model_adapter/transports/**", "paid", "cost or model file"),
+    ClassRule("KAN-319", "src/operon/api/run_usage.py", "paid", "cost or model file"),
+    ClassRule("KAN-279", "infra/**", "paid", "cloud infrastructure"),
+    ClassRule("KAN-260", "docs/verifier-app.md", "paid", "merge check"),
     ClassRule("KAN-319", "evals/__main__.py", "evals-free"),
     ClassRule("KAN-319", "evals/harness.py", "evals-free"),
     ClassRule("KAN-319", "evals/scenarios.py", "evals-free"),
@@ -286,11 +293,11 @@ VERIFIER_APP_SLUG = "operon-verifier"
 VERIFIER_APP_ID = 5966259
 VERIFIER_CHECK = "Operon verifier"
 TOP_REVIEW_CHECK = "Operon top review"
-CODEX_BOT = "chatgpt-codex-connector[bot]"
+CODEX_BOT = gate_common.CODEX_BOT
 # KAN-337: a free backup review posted by the backup-review workflow on main.
-BACKUP_BOT = "github-actions[bot]"
+BACKUP_BOT = gate_common.BACKUP_BOT
 BACKUP_WORKFLOW = ".github/workflows/backup-review.yml"
-BACKUP_MARKER = "operon-backup-review:v1"
+BACKUP_MARKER = gate_common.BACKUP_MARKER
 BACKUP_EVENTS = frozenset({"workflow_run", "schedule", "workflow_dispatch"})
 BACKUP_BRANCH = "main"
 # The sweep greps this exact prefix out of the merge-ready report. Keep the trailing space.
@@ -370,14 +377,16 @@ def _low_risk_kind(path: str) -> bool:
     return False
 
 
+def _rule_matches(pattern: str, path: str) -> bool:
+    """``pattern`` matches ``path``. A listed ``x.py`` also matches a package ``x/`` that would shadow it (KAN-230)."""
+    if _matches(pattern, path):
+        return True
+    return pattern.endswith(".py") and "*" not in pattern and _matches(pattern[:-3] + "/**", path)
+
+
 def _src_denied(path: str) -> bool:
     """On the src/ denylist. A denylisted ``x.py`` also denies a package ``x/`` that would shadow it."""
-    for pattern in RISKY_PATTERNS:
-        if _matches(pattern, path):
-            return True
-        if pattern.endswith(".py") and "*" not in pattern and _matches(pattern[:-3] + "/**", path):
-            return True
-    return False
+    return any(_rule_matches(pattern, path) for pattern in RISKY_PATTERNS)
 
 
 def is_risky_path(path: str, status: str = "modified") -> bool:
@@ -498,30 +507,13 @@ def skill_file_is_safe(text: str, path: str) -> bool:
 
 def _gh_json(endpoint: str) -> dict[str, Any] | None:
     """``gh api`` JSON object for ``endpoint`` (needs GH_TOKEN), or None on any failure."""
-    try:
-        out = subprocess.run(["gh", "api", endpoint], capture_output=True, timeout=60, check=False)  # noqa: S603, S607
-        if out.returncode != 0:
-            return None
-        data = json.loads(out.stdout.decode("utf-8"))
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return None
+    data = gate_common.gh_json(["api", endpoint])
     return data if isinstance(data, dict) else None
 
 
 def _gh_text(endpoint: str, accept: str) -> str | None:
     """``gh api`` response body for ``endpoint``, or None on any failure. Nothing is logged."""
-    try:
-        out = subprocess.run(
-            ["gh", "api", "-H", f"Accept: {accept}", endpoint],  # noqa: S603, S607
-            capture_output=True,
-            timeout=60,
-            check=False,
-        )
-        if out.returncode != 0:
-            return None
-        return out.stdout.decode("utf-8")
-    except (OSError, subprocess.SubprocessError, UnicodeError):
-        return None
+    return gate_common.gh_text(["api", "-H", f"Accept: {accept}", endpoint])
 
 
 def agent_name_matches(text: str, path: str) -> bool:
@@ -598,25 +590,47 @@ def head_file_reader(
     return read
 
 
+PAID_FALLBACK_CATEGORY = "paid-run, merge-check or infrastructure file"  # only if a paid row has no category (a test forbids it)
+CLAUDE_CONFIG_CATEGORY = ".claude config"
+
+
+def _paid_rule(path: str) -> ClassRule | str | None:
+    """The needs-vickey rule ``path`` falls under, before the free exceptions in ``_free_exception``, or None.
+
+    One walk for the test and the reason (KAN-354): ``CLAUDE_CONFIG_CATEGORY`` for a ``.claude`` or ``.mcp.json``
+    path, else the first ``paid`` row of ``CLASS_RULES`` (that is ``PAID_RUN_PATTERNS``, in order) that matches, unless
+    a ``PAID_RUN_EXEMPT`` pattern matches first.
+    """
+    raw = path.replace("\\", "/").casefold()
+    path = posixpath.normpath(raw).casefold()
+    if is_claude_gated(raw, path):
+        return CLAUDE_CONFIG_CATEGORY
+    if any(_matches(p, path) for p in PAID_RUN_EXEMPT):
+        return None
+    for rule in CLASS_RULES:
+        if rule.kind != "paid":
+            continue
+        # KAN-230: a package named like a listed module (run_usage/ next to run_usage.py) would shadow it.
+        if _rule_matches(rule.pattern, path):
+            return rule
+    return None
+
+
 def is_paid_run_path(path: str) -> bool:
     """Whether ``path`` is under a needs-vickey pattern, before the free exceptions in ``_free_exception``.
 
     Such a path could start a paid run, change how paid runs start or what they may spend, change the merge check or a
     Claude Code config file, or change the cloud infrastructure paid runs use (``infra/``).
     """
-    raw = path.replace("\\", "/").casefold()
-    path = posixpath.normpath(raw).casefold()
-    if is_claude_gated(raw, path):
-        return True
-    if any(_matches(p, path) for p in PAID_RUN_EXEMPT):
-        return False
-    for pattern in PAID_RUN_PATTERNS:
-        if _matches(pattern, path):
-            return True
-        # KAN-230: a package named like a listed module (run_usage/ next to run_usage.py) would shadow it.
-        if pattern.endswith(".py") and "*" not in pattern and _matches(pattern[:-3] + "/**", path):
-            return True
-    return False
+    return _paid_rule(path) is not None
+
+
+def paid_category(path: str) -> str:
+    """What kind of needs-vickey file ``path`` is, named in the reason it waits for Vickey (KAN-354)."""
+    rule = _paid_rule(path)
+    if isinstance(rule, str):
+        return rule
+    return (rule.category if rule else "") or PAID_FALLBACK_CATEGORY
 
 
 def _free_exception(name: str, status: str, renamed: bool, read_file: Callable[[str], str | None] | None) -> str | None:
@@ -673,7 +687,7 @@ def classify(
             if is_paid_run_path(name):
                 why = _free_exception(name, status, bool(f.previous_filename), read_file)
                 if why is None:
-                    paid.append(f"needs Vickey's merge (paid-run, merge-check or infrastructure file): {name}")
+                    paid.append(f"needs Vickey's merge ({paid_category(name)}): {name}")
                 elif why == "docs only":
                     reasons.append(f"risky path (docs under evals/, infra/ or scripts/): {name}")
             if is_risky_path(name, status):
@@ -693,30 +707,10 @@ def classify(
     return (RISKY if reasons else LOW), reasons or ["only docs, tests and non-gate source changed"]
 
 
-def _iter_codex_reviews(comments: Iterable[dict[str, Any]]) -> Iterable[dict[str, Any]]:
-    """Every ``code_review`` object in a Codex-bot comment, in comment order."""
-    for c in comments:
-        if not isinstance(c, dict) or (c.get("user") or {}).get("login") != CODEX_BOT:
-            continue
-        # The summary hides its state in an HTML comment whose braces are entities (&#123; ... &#125;).
-        body = html.unescape(c.get("body") or "")
-        idx = body.find("codex-review-state")
-        brace = body.find("{", idx) if idx >= 0 else -1
-        if brace < 0:
-            continue
-        try:
-            obj, _ = json.JSONDecoder().raw_decode(body[brace:])
-        except ValueError:
-            continue
-        review = obj.get("code_review") if isinstance(obj, dict) else None
-        if isinstance(review, dict):
-            yield review
-
-
 def _find_codex_state(comments: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
     """The newest ``codex-review-state`` JSON object in a Codex-bot comment, or None."""
     found: dict[str, Any] | None = None
-    for review in _iter_codex_reviews(comments):
+    for review in gate_common.iter_codex_reviews(comments):
         found = review
     return found
 
@@ -727,20 +721,8 @@ def _find_codex_state_for_head(comments: Iterable[dict[str, Any]], head: str) ->
     A later summary for an older commit must not hide a completed review of the current head.
     """
     found: dict[str, Any] | None = None
-    for review in _iter_codex_reviews(comments):
-        if _sha_is(review.get("commit_sha"), head):
-            found = review
-    return found
-
-
-def _latest_completed_codex_for_head(comments: Iterable[dict[str, Any]], head: str) -> dict[str, Any] | None:
-    """The newest completed Codex review of this head, or None.
-
-    A later in-progress summary of the same head must not erase completed findings.
-    """
-    found: dict[str, Any] | None = None
-    for review in _iter_codex_reviews(comments):
-        if _sha_is(review.get("commit_sha"), head) and review.get("status") == "completed":
+    for review in gate_common.iter_codex_reviews(comments):
+        if gate_common.sha_is(review.get("commit_sha"), head):
             found = review
     return found
 
@@ -858,9 +840,22 @@ def has_real_check(body: str | None) -> bool:
     return real_check_rest(body) is not None
 
 
+# The placeholder words of the "Who did what" check (KAN-353). This is the one list: the regex and the reason text
+# below are built from it, and a test checks that the docs which tell people the list (reviewer.md, SKILL.md,
+# local-playbook.md) name every word. Matched anywhere on the line, as whole words; a space inside a phrase
+# stands for any run of spaces, hyphens or underscores.
+PLACEHOLDER_WORDS = ("pending", "in progress", "running", "TBD", "WIP", "queued")
+# Matched only as a stage's whole status ("Review: waiting", "(not started)"), never inside a result.
+WHOLE_STATUS_PLACEHOLDERS = ("todo", "waiting", "not started", "not yet", "?", "...")
+
 PENDING_STEP_REASON = (
-    "the 'Who did what' line in the PR description still says a placeholder (pending, in progress, running,"
-    " TBD, WIP, queued, or as a whole status todo, waiting, not started, not yet, ? or ...)"
+    "the 'Who did what' line in the PR description still says a placeholder ("
+    + ", ".join(PLACEHOLDER_WORDS)
+    + ", or as a whole status "
+    + ", ".join(WHOLE_STATUS_PLACEHOLDERS[:-1])
+    + " or "
+    + WHOLE_STATUS_PLACEHOLDERS[-1]
+    + ")"
 )
 
 # After any leading Markdown or HTML markup (spaces, list markers, quote marks, heading marks, emphasis,
@@ -875,14 +870,26 @@ _WHO_DID_WHAT_RE = re.compile(
 _SEP = r"(?:[^\S\r\n]|[-_])+"
 # Spaces, emphasis, backticks and HTML tags around a whole status: "**Review:** todo", "Review: <b>waiting</b>".
 _MARKUP = r"(?:[^\S\r\n]|[*_`~]|<[^<>\r\n]*>)*"
+
+
+def _placeholder_pattern(word: str) -> str:
+    """The regex text for one placeholder word: a space between parts is ``_SEP``, "?" is a run of them and "..."
+    is three dots or the one ellipsis character."""
+    if word == "?":
+        return r"\?+"
+    if word == "...":
+        return r"\.\.\.|…"
+    return _SEP.join(re.escape(part) for part in word.split(" "))
+
+
 _PENDING_RE = re.compile(
     # Anywhere on the line, as a whole word: "Review: Fable 5.2 (still running)" and "running now" are flagged, and
     # so is "tests running green" (write the result without the word).
-    rf"(?<![^\W_])(?:pending|running|tbd|wip|queued|in{_SEP}progress)(?![^\W_])"
+    rf"(?<![^\W_])(?:{'|'.join(_placeholder_pattern(w) for w in PLACEHOLDER_WORDS)})(?![^\W_])"
     # Only as a stage's whole status: after a colon, an opening bracket or a table bar (or at the line start),
     # before a closing bracket, a separator, a full stop, an exclamation mark or the line end. "Fable: not run"
     # and "fixed the todo list" are results, not placeholders.
-    rf"|(?:^|[(\[:|]){_MARKUP}(?:todo|waiting|not{_SEP}(?:started|yet)|\?+|\.\.\.|…){_MARKUP}"
+    rf"|(?:^|[(\[:|]){_MARKUP}(?:{'|'.join(_placeholder_pattern(w) for w in WHOLE_STATUS_PLACEHOLDERS)}){_MARKUP}"
     r"(?=$|[)\],;|·.!])",
     re.IGNORECASE,
 )
@@ -956,6 +963,9 @@ def _section_lines(lines: list[str], i: int) -> list[str]:
 
 def has_pending_step(body: str | None) -> bool:
     """Whether a "Who did what" line still says a placeholder such as "pending" or "TBD" (KAN-300, KAN-309).
+
+    The words are ``PLACEHOLDER_WORDS`` (anywhere) and ``WHOLE_STATUS_PLACEHOLDERS`` (whole status only); the
+    paragraph below describes them for a reader and is kept in step by a test (KAN-353).
 
     Only a line that starts with "who did what" (after any leading Markdown or HTML markup) counts, plus the
     section it heads (``_section_lines``). Any non-newline space, a non-breaking one too, counts as a space, and
@@ -1033,22 +1043,20 @@ def _same_repo(owner: str, repo: str, full: str) -> bool:
     return f"{owner}/{repo}".casefold() == full.casefold() and bool(full)
 
 
+def _proof_id(value: object) -> str:
+    """An id in the proof's own form: the positive-int string ``fetch_proof`` stored (``_id_str`` of the API's int)."""
+    return value if isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*", value) else ""
+
+
 def _id_str(value: object) -> str:
-    """A GitHub id as digits. Bool is an int in Python and is never an id."""
-    if type(value) is int:
-        return str(value)
-    if isinstance(value, str) and value.isdigit():
-        return value
-    return ""
-
-
-def _sha_is(sha: object, head: str) -> bool:
-    return isinstance(sha, str) and bool(head) and sha.lower() == head.lower()
+    """A GitHub id as digits: a positive int only, never a bool or a digit string (ids parsed from a URL stay strings)."""
+    number = gate_common.positive_id(value)
+    return str(number) if number is not None else ""
 
 
 def _sha_ok(sha: object, head: str, also: str | None) -> bool:
     """True when ``sha`` is this head, or the reviewed sha a carried Codex review names."""
-    return _sha_is(sha, head) or (also is not None and _sha_is(sha, also))
+    return gate_common.sha_is(sha, head) or (also is not None and gate_common.sha_is(sha, also))
 
 
 def _is_sha40(value: object) -> bool:
@@ -1104,8 +1112,10 @@ def _judge_job(
     """
     direct = linked.get(job_id) if isinstance(linked, dict) and isinstance(linked.get(job_id), dict) else None
     if direct is not None:
-        got = _id_str(direct.get("run_id"))
-        if got and got != run_id:
+        got = _proof_id(direct.get("run_id"))
+        if not got:
+            return [f"real check job {job_id} has no readable run id"], False
+        if got != run_id:
             return [f"real check job {job_id} belongs to run {got}, not {run_id}"], False
         job: dict[str, Any] | None = direct
     elif isinstance(unread_jobs, dict) and job_id in unread_jobs:
@@ -1164,7 +1174,7 @@ def _judge_run(
         jsha = job.get("head_sha")
         # A run of another commit has that same sha on every job. Say it once, on the run.
         if isinstance(jsha, str) and jsha and not _sha_ok(jsha, head, also_sha):
-            if not (run_sha_wrong and jsha.lower() == sha.lower()):
+            if not (run_sha_wrong and gate_common.sha_is(jsha, str(sha))):
                 reasons.append(f"real check run {run_id} job {jid} is for {jsha}, not the head")
         conclusion = job.get("conclusion")
         if failed is None and isinstance(conclusion, str) and conclusion in _FAILED_JOBS:
@@ -1990,7 +2000,7 @@ def _api_first_parents(
         files = data.get("files")
         if files is not None and not isinstance(files, list):
             return None
-        shown = head if sha.lower() == head.lower() else sha
+        shown = head if gate_common.sha_is(sha, head) else sha
         chain.append((shown, parent_shas, files))
         sha = parent_shas[0]
     chain.reverse()
@@ -2102,40 +2112,11 @@ def _load_carry(pr: dict[str, Any], comments: list[Any]) -> CarrySteps | None:
     return api_carry_steps(_pr_repo(pr), reviewed, head)
 
 
-def _positive_int(value: object) -> int | None:
-    """A positive int. ``bool`` is an ``int`` in Python and is never an id."""
-    if type(value) is int and value > 0:
-        return value
-    return None
-
-
 def _backup_markers(comments: Iterable[Any]) -> list[dict[str, Any]]:
     """Every decoded backup-review marker from ``BACKUP_BOT``, in order."""
     found: list[dict[str, Any]] = []
     for comment in comments:
-        if not isinstance(comment, dict):
-            continue
-        user = comment.get("user")
-        if not isinstance(user, dict) or user.get("login") != BACKUP_BOT:
-            continue
-        raw_body = comment.get("body")
-        body = html.unescape(raw_body if isinstance(raw_body, str) else "")
-        search = 0
-        while True:
-            idx = body.find(BACKUP_MARKER, search)
-            if idx < 0:
-                break
-            brace = body.find("{", idx + len(BACKUP_MARKER))
-            if brace < 0:
-                break
-            try:
-                obj, end = json.JSONDecoder().raw_decode(body[brace:])
-            except ValueError:
-                search = idx + len(BACKUP_MARKER)
-                continue
-            if isinstance(obj, dict):
-                found.append(obj)
-            search = brace + max(end, 1)
+        found.extend(gate_common.comment_markers(comment, BACKUP_MARKER, BACKUP_BOT))
     return found
 
 
@@ -2152,12 +2133,12 @@ def _judge_backup_marker(
     if (
         not isinstance(sha, str)
         or re.fullmatch(r"[0-9a-fA-F]{40}", sha) is None
-        or sha.lower() != head.lower()
+        or not gate_common.sha_is(sha, head)
     ):
         return None, "backup review is for another commit"
     if marker.get("status") != "completed":
         return None, f"backup review status is {marker.get('status')!r}"
-    run_id = _positive_int(marker.get("run_id"))
+    run_id = gate_common.positive_id(marker.get("run_id"))
     if run_id is None:
         return None, "backup review workflow run was not read"
     runs = backup_runs if isinstance(backup_runs, list) else []
@@ -2183,7 +2164,7 @@ def _judge_backup_marker(
             if not isinstance(item, dict):
                 continue
             item_sha = item.get("commit_sha")
-            if not isinstance(item_sha, str) or item_sha.lower() != head.lower():
+            if not gate_common.sha_is(item_sha, head):
                 continue
             if pr_number is not None and not _same_pr(item.get("pr"), pr_number):
                 continue
@@ -2239,23 +2220,15 @@ def _backup_marker_present(comments: object) -> bool:
     for comment in comments:
         if not isinstance(comment, dict):
             continue
-        user = comment.get("user")
-        login = user.get("login") if isinstance(user, dict) else None
         body = comment.get("body")
-        if login == BACKUP_BOT and isinstance(body, str) and BACKUP_MARKER in body:
+        if gate_common.login(comment) == BACKUP_BOT and isinstance(body, str) and BACKUP_MARKER in body:
             return True
     return False
 
 
 def _gh_zip(endpoint: str) -> bytes | None:
     """``gh api`` response bytes for ``endpoint``, or None on any failure. Nothing is logged."""
-    try:
-        out = subprocess.run(["gh", "api", endpoint], capture_output=True, timeout=60, check=False)  # noqa: S603, S607
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if out.returncode != 0:
-        return None
-    return out.stdout
+    return gate_common.gh_bytes(["api", endpoint])
 
 
 def _verdicts_name(name: str) -> bool:
@@ -2306,7 +2279,7 @@ def _one_backup_run(
     for artifact in listed["artifacts"]:
         if not isinstance(artifact, dict) or artifact.get("name") != "backup-review":
             continue
-        aid = _positive_int(artifact.get("id"))
+        aid = gate_common.positive_id(artifact.get("id"))
         if aid is not None:
             artifact_id = aid
             break
@@ -2347,7 +2320,7 @@ def fetch_backup_runs(
     seen: set[int] = set()
     run_ids: list[int] = []
     for marker in _backup_markers(comments):
-        run_id = _positive_int(marker.get("run_id"))
+        run_id = gate_common.positive_id(marker.get("run_id"))
         if run_id is None or run_id in seen:
             continue
         seen.add(run_id)
@@ -2378,8 +2351,7 @@ def _review_check_problems(checks: list[dict[str, Any]], head: str, name: str) -
         if c.get("name") == name
         and (c.get("app") or {}).get("slug") == VERIFIER_APP_SLUG
         and _is_verifier_app_id((c.get("app") or {}).get("id"))
-        and isinstance(c.get("head_sha"), str)
-        and c["head_sha"].lower() == head.lower()
+        and gate_common.sha_is(c.get("head_sha"), head)
     ]
     if not mine:
         return [f"no {name!r} check run from the {VERIFIER_APP_SLUG} app on the head commit"]
@@ -2451,7 +2423,7 @@ def merge_ready(
         return False, ["PR is from a fork"]
     labels = {(x.get("name") if isinstance(x, dict) else x) for x in pr.get("labels") or []}
     if PAID in labels or LEGACY_PAID in labels or risk == PAID:
-        waits = ["needs Vickey's merge: touches paid-run, merge-check or infrastructure files"]
+        waits = [f"needs Vickey's merge: {NEEDS_VICKEY_SUMMARY}"]
         if has_pending_step(pr.get("body")):
             waits.append(PENDING_STEP_REASON)
         return False, waits
@@ -2524,12 +2496,12 @@ def merge_ready(
                     why.append(f"commit status {s.get('context')!r} is {s.get('state')!r}")
 
     number = pr.get("number")
-    pr_number = number if type(number) is int and number > 0 else None
+    pr_number = gate_common.positive_id(number)
     verdict, backup_problem = backup_verdict(comments, head, backup_runs, pr_number)
     # A later summary for an older commit must not hide a completed review of this head.
     head_state = _find_codex_state_for_head(comments, head)
     # A later in-progress summary of this head must not erase a completed review of it.
-    completed = _latest_completed_codex_for_head(comments, head)
+    completed = gate_common.completed_codex_review(comments, head)
     # An in-progress Codex review has not finished. Only a completed review of this head
     # holds the gate, so a clean backup can stand in when Codex never completes (KAN-337).
     codex_completed = isinstance(completed, dict)
@@ -2550,7 +2522,7 @@ def merge_ready(
         if reason_state is None:
             why.append("no Codex review summary")
         elif carried is None or head_state is not None:
-            if not _sha_is(reason_state.get("commit_sha"), head):
+            if not gate_common.sha_is(reason_state.get("commit_sha"), head):
                 why.append("Codex review is for another commit")
             if reason_state.get("status") != "completed":
                 why.append(f"Codex review status is {reason_state.get('status')!r}")

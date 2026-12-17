@@ -3,24 +3,21 @@
 from __future__ import annotations
 
 import csv
-import importlib.util
 import os
 import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 import yaml
 
+from tests.ci.conftest import load_script
+
 ROOT = Path(__file__).resolve().parents[2]
-_spec = importlib.util.spec_from_file_location("red_test_check", ROOT / "scripts" / "red_test_check.py")
-assert _spec and _spec.loader
-rtc = importlib.util.module_from_spec(_spec)
-sys.modules["red_test_check"] = rtc
-_spec.loader.exec_module(rtc)
+rtc = load_script("red_test_check")
 
 needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
 
@@ -686,20 +683,20 @@ def test_case_reason_is_trimmed(tmp_path: Path) -> None:
 
 
 def test_case_list_puts_failures_first() -> None:
-    cases = [("t::ok", "passed", ""), ("t::later", "skipped", ""), ("t::bad", "failed", "boom"), ("t::err", "error", "oops")]
+    cases = [rtc.Case("t::ok", "passed", ""), rtc.Case("t::later", "skipped", ""), rtc.Case("t::bad", "failed", "boom"), rtc.Case("t::err", "error", "oops")]
     rows = (rtc._format_cases("t.py", cases) or "").splitlines()[1:]
     assert [row.split(":", 1)[0].strip() for row in rows] == ["failed", "error", "skipped", "passed"]
 
 
 def test_case_list_counts_passed_tests_past_the_limit() -> None:
-    cases = [(f"t::ok{i}", "passed", "") for i in range(rtc.PASSED_ROWS + 5)] + [("t::bad", "failed", "boom")]
+    cases = [rtc.Case(f"t::ok{i}", "passed", "") for i in range(rtc.PASSED_ROWS + 5)] + [rtc.Case("t::bad", "failed", "boom")]
     rows = (rtc._format_cases("t.py", cases) or "").splitlines()[1:]
     assert rows[0] == "  failed: t::bad - boom"
     assert len(rows) == 1 + rtc.PASSED_ROWS + 1 and rows[-1] == "  ... and 5 more passed"
 
 
 def test_case_list_counts_failed_tests_past_the_limit() -> None:
-    cases = [(f"t::bad{i}", "failed", "boom") for i in range(rtc.FAILED_ROWS + 7)] + [("t::ok", "passed", "")]
+    cases = [rtc.Case(f"t::bad{i}", "failed", "boom") for i in range(rtc.FAILED_ROWS + 7)] + [rtc.Case("t::ok", "passed", "")]
     rows = (rtc._format_cases("t.py", cases) or "").splitlines()[1:]
     assert len(rows) == rtc.FAILED_ROWS + 2
     assert rows[-2] == "  ... and 7 more failed, error or skipped" and rows[-1] == "  passed: t::ok"
@@ -727,7 +724,7 @@ def test_job_summary_fence_outlasts_tildes_in_the_output() -> None:
 
 
 def test_case_list_trims_a_long_test_name() -> None:
-    rows = (rtc._format_cases("t.py", [("t::" + "x" * 1000, "failed", "boom")]) or "").splitlines()[1:]
+    rows = (rtc._format_cases("t.py", [rtc.Case("t::" + "x" * 1000, "failed", "boom")]) or "").splitlines()[1:]
     assert rows == ["  failed: " + ("t::" + "x" * 1000)[: rtc.NAME_CHARS] + " - boom"]
 
 
@@ -894,3 +891,31 @@ def test_a_head_run_the_budget_cut_fails_with_the_budget_headline(repo: Path, mo
     assert "budget ran out before it could show a changed test fails without the fix" in err
     assert "the check's time budget ran out while it ran on the PR's code" in err
     assert _worktrees(repo) == 1
+
+
+def test_out_of_time_is_the_budget_states_only() -> None:
+    """KAN-350: one property answers "did the budget end this run", instead of repeating the state strings."""
+    states = {"done": False, "timeout": False, "cut": True, "skipped": True}
+    assert set(states) == set(get_args(rtc.RunState))
+    for state, expected in states.items():
+        assert rtc.Run(None, "", None, None, state).out_of_time is expected
+
+
+@needs_git
+@pytest.mark.parametrize("kind", rtc.KINDS)
+def test_every_kind_is_handled_by_the_report(repo: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    """KAN-350: a verdict kind the report has no branch for would raise; every Kind value reaches an exit code."""
+    assert set(rtc.KINDS) == set(get_args(rtc.Kind))
+    base = _pr(repo, {"src/toy/mod.py": FIXED, "tests/test_add.py": TEST_ADD})
+    monkeypatch.setattr(rtc, "classify", lambda code, output, counts: kind)
+    monkeypatch.setattr(rtc, "run_on_head", lambda repo, head, modules, warnings, budget: {m: rtc.Run(0, "", (1, 0), None, "done") for m in modules})
+    assert _run(repo, base) in (0, 1)
+
+
+@needs_git
+def test_a_red_hang_is_named_from_its_state_not_from_a_missing_exit_code(repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    base = _pr(repo, {"src/toy/mod.py": FIXED, "tests/test_add.py": TEST_ADD})
+    hang = rtc.Run(None, "", None, None, "timeout")
+    monkeypatch.setattr(rtc, "run_on_base", lambda repo, base, head, tests, modules, warnings, budget: [(m, hang) for m in modules])
+    assert _run(repo, base) == 0
+    assert "tests/test_add.py (timed out on base (counted as red))" in capsys.readouterr().err

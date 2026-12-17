@@ -347,3 +347,15 @@ async def test_400_is_not_retried(monkeypatch) -> None:
     with pytest.raises(GeminiComputerUseError, match="400"):
         await client._post_payload({"contents": []})
     assert len(requests) == 1 and sleeps == []
+
+
+def test_a_reply_with_no_text_has_an_empty_rationale_not_a_stand_in() -> None:
+    # KAN-359: no summary from Gemini means no rationale, never a made-up phrase.
+    call = {"function_call": {"name": "click_at", "args": {"x": 1, "y": 2}}}
+    only_call = {"candidates": [{"content": {"parts": [call]}}]}
+    only_empty_text = {"candidates": [{"content": {"parts": [{"text": ""}]}}]}
+
+    for payload in (only_call, only_empty_text):
+        normalized = GeminiComputerUseHttpClient._normalize_response(payload)
+        assert normalized["rationale"] == ""
+        assert "Computer Use step evaluated" not in str(normalized)

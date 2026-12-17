@@ -23,10 +23,7 @@ from operon.models.execution import (
 )
 from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import (
-    PageHint,
     ScreenPerception,
-    UIElement,
-    UIElementType,
 )
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.progress import ProgressState
@@ -35,6 +32,7 @@ from operon.models.state import AgentState
 from operon.models.verification import VerificationResult, VerificationStatus
 from operon.store.run_store import FileBackedRunStore
 from tests.fixtures.paths import unique_artifact_dir
+from tests.fixtures.run_log import only_step_row
 
 
 def _local_test_dir(name: str) -> Path:
@@ -672,7 +670,7 @@ async def test_agent_loop_logs_pre_step_perception_failure_for_observability() -
     assert state is not None
     assert state.status is RunStatus.FAILED
     assert state.step_count == 0
-    payload = json.loads((run_root / created.run_id / "run.jsonl").read_text(encoding="utf-8").strip())
+    payload = only_step_row(run_root / created.run_id / "run.jsonl")
     assert payload["record_type"] == "pre_step_failure"
     assert payload["run_id"] == created.run_id
     assert payload["step_id"] == "step_1"
@@ -731,7 +729,7 @@ async def test_agent_loop_logs_pre_step_low_quality_perception_failure() -> None
     state = await run_store.get_run(created.run_id)
     assert state is not None
     assert state.stop_reason is StopReason.PERCEPTION_LOW_QUALITY
-    payload = json.loads((run_root / created.run_id / "run.jsonl").read_text(encoding="utf-8").strip())
+    payload = only_step_row(run_root / created.run_id / "run.jsonl")
     assert payload["failure"]["category"] == FailureCategory.PERCEPTION_LOW_QUALITY.value
     assert payload["failure"]["stop_reason"] == StopReason.PERCEPTION_LOW_QUALITY.value
     assert payload["perception_debug"]["retry_log_artifact_path"].endswith("perception_retry_log.txt")
@@ -774,7 +772,7 @@ async def test_agent_loop_ends_the_run_as_model_blocked_when_the_backend_is_bloc
     assert state is not None
     assert state.stop_reason is StopReason.MODEL_BLOCKED
     assert state.failure_cause is RunFailureCause.MODEL_BLOCKED  # KAN-175
-    payload = json.loads((run_root / created.run_id / "run.jsonl").read_text(encoding="utf-8").strip())
+    payload = only_step_row(run_root / created.run_id / "run.jsonl")
     assert payload["failure"]["category"] == FailureCategory.MODEL_BLOCKED.value
     assert "Gemini blocked the request (SAFETY)" in payload["error_message"]
 
@@ -898,230 +896,6 @@ def test_type_with_enter_does_not_complete_subgoal_without_page_change() -> None
     assert "id:search-input" in state.progress_state.completed_targets
     assert state.progress_state.target_value_history["id:search-input"] == "Markov chain"
     assert "search_for_markov_chain" not in state.progress_state.completed_subgoals
-
-
-def test_infer_focused_element_from_direct_input_click() -> None:
-    loop = _loop()
-    state = AgentState(
-        run_id="run-focus-direct",
-        intent="Search site",
-        status=RunStatus.RUNNING,
-        observation_history=[
-            ScreenPerception(
-                summary="Search input visible.",
-                page_hint=PageHint.FORM_PAGE,
-                capture_artifact_path="runs/test/step_1/before.png",
-                visible_elements=[
-                    UIElement(
-                        element_id="search-input",
-                        element_type=UIElementType.INPUT,
-                        label="Search",
-                        x=100,
-                        y=50,
-                        width=200,
-                        height=30,
-                        is_interactable=True,
-                        confidence=0.9,
-                    )
-                ],
-                confidence=0.9,
-            )
-        ],
-        action_history=[
-            ExecutedAction(
-                action=AgentAction(action_type=ActionType.CLICK, target_element_id="search-input"),
-                success=True,
-                detail="clicked",
-            )
-        ],
-    )
-    perception = ScreenPerception(
-        summary="Search input still visible.",
-        page_hint=PageHint.FORM_PAGE,
-        capture_artifact_path="runs/test/step_2/before.png",
-        visible_elements=[
-            UIElement(
-                element_id="search-input",
-                element_type=UIElementType.INPUT,
-                label="Search",
-                x=100,
-                y=50,
-                width=200,
-                height=30,
-                is_interactable=True,
-                confidence=0.9,
-            )
-        ],
-        confidence=0.9,
-    )
-
-    inferred = loop._infer_focused_element(state, perception)
-
-    assert inferred.focused_element_id == "search-input"
-
-
-def test_infer_focused_element_from_matching_label_after_control_click() -> None:
-    loop = _loop()
-    state = AgentState(
-        run_id="run-focus-label",
-        intent="Search site",
-        status=RunStatus.RUNNING,
-        observation_history=[
-            ScreenPerception(
-                summary="Search control visible.",
-                page_hint=PageHint.UNKNOWN,
-                capture_artifact_path="runs/test/step_1/before.png",
-                visible_elements=[
-                    UIElement(
-                        element_id="search-button",
-                        element_type=UIElementType.BUTTON,
-                        label="Search or jump to...",
-                        x=100,
-                        y=50,
-                        width=200,
-                        height=30,
-                        is_interactable=True,
-                        confidence=0.9,
-                    )
-                ],
-                confidence=0.9,
-            )
-        ],
-        action_history=[
-            ExecutedAction(
-                action=AgentAction(action_type=ActionType.CLICK, target_element_id="search-button"),
-                success=True,
-                detail="clicked",
-            )
-        ],
-    )
-    perception = ScreenPerception(
-        summary="Search input visible.",
-        page_hint=PageHint.FORM_PAGE,
-        capture_artifact_path="runs/test/step_2/before.png",
-        visible_elements=[
-            UIElement(
-                element_id="search-input",
-                element_type=UIElementType.INPUT,
-                label="Search or jump to...",
-                x=100,
-                y=50,
-                width=200,
-                height=30,
-                is_interactable=True,
-                confidence=0.9,
-            )
-        ],
-        confidence=0.9,
-    )
-
-    inferred = loop._infer_focused_element(state, perception)
-
-    assert inferred.focused_element_id == "search-input"
-
-
-def test_attach_target_context_preserves_planner_supplied_click_coords() -> None:
-    """Planner-supplied coordinates must be respected; the loop should only fall
-    back to the target's bbox center when x/y are missing. Overwriting valid
-    coords forces every click to the geometric center and amplifies jitter."""
-    loop = _loop()
-    perception = ScreenPerception(
-        summary="GitHub homepage with search button",
-        page_hint=PageHint.FORM_PAGE,
-        capture_artifact_path="runs/test/step_1/before.png",
-        visible_elements=[
-            UIElement(
-                element_id="search_button",
-                element_type=UIElementType.BUTTON,
-                label="Search",
-                x=835,
-                y=44,
-                width=28,
-                height=28,
-                is_interactable=True,
-                confidence=0.9,
-            )
-        ],
-    )
-    action = AgentAction(
-        action_type=ActionType.CLICK,
-        target_element_id="search_button",
-        x=835,
-        y=44,
-    )
-
-    normalized = loop._attach_target_context(action, perception)
-
-    assert normalized.x == 835
-    assert normalized.y == 44
-    assert normalized.target_context is not None
-
-
-def test_attach_target_context_fills_missing_click_coordinates_from_target() -> None:
-    loop = _loop()
-    perception = ScreenPerception(
-        summary="GitHub homepage with search button",
-        page_hint=PageHint.FORM_PAGE,
-        capture_artifact_path="runs/test/step_1/before.png",
-        visible_elements=[
-            UIElement(
-                element_id="search_button",
-                element_type=UIElementType.BUTTON,
-                label="Search",
-                x=834,
-                y=44,
-                width=28,
-                height=28,
-                is_interactable=True,
-                confidence=1.0,
-            )
-        ],
-    )
-    action = AgentAction(
-        action_type=ActionType.CLICK,
-        target_element_id="search_button",
-    )
-
-    normalized = loop._attach_target_context(action, perception)
-
-    assert normalized.x == 848
-    assert normalized.y == 58
-    assert normalized.target_context is not None
-
-
-def test_attach_target_context_fills_upload_file_native_coordinates_from_target() -> None:
-    """Regression: upload_file_native must get x,y populated from the target
-    element, otherwise NativeBrowserExecutor falls through to a broken
-    [data-element-id='...'] locator and times out."""
-    loop = _loop()
-    perception = ScreenPerception(
-        summary="File uploader page with Add files button",
-        page_hint=PageHint.FORM_PAGE,
-        capture_artifact_path="runs/test/step_1/before.png",
-        visible_elements=[
-            UIElement(
-                element_id="add_files_btn",
-                element_type=UIElementType.BUTTON,
-                label="Add files",
-                x=660,
-                y=312,
-                width=130,
-                height=40,
-                is_interactable=True,
-                confidence=0.9,
-            )
-        ],
-    )
-    action = AgentAction(
-        action_type=ActionType.UPLOAD_FILE_NATIVE,
-        target_element_id="add_files_btn",
-        text=r"C:\tmp\test_upload.txt",
-    )
-
-    normalized = loop._attach_target_context(action, perception)
-
-    assert normalized.x == 725
-    assert normalized.y == 332
 
 
 def test_alternating_action_pattern_triggers_loop_detection() -> None:
@@ -1659,7 +1433,7 @@ def test_start_run_sends_expect_instruction_after_planning():
 
     from operon.agent.loop import AgentLoop
 
-    src = inspect.getsource(AgentLoop.start_run)
+    src = inspect.getsource(AgentLoop._start_saved_run_in_scope)
     assert src.index("_write_plan(record)") < src.index("_send_expect_instruction(record.run_id)")
 
 
@@ -1682,3 +1456,16 @@ def test_expect_instruction_errors_are_recovered_not_raised(monkeypatch, tmp_pat
     loop._recovered = MagicMock()
     loop._send_expect_instruction("r1")
     assert loop._recovered.call_args.args[:2] == ("r1", "expect_instruction")
+
+
+async def test_perceive_with_liveness_retry_is_one_perceive_call_when_nothing_can_be_reused() -> None:
+    """KAN-296: no zero-element retry loop; a frame is perceived once, whatever it holds."""
+    from unittest.mock import AsyncMock
+
+    loop = _loop()
+    frame = CaptureFrame(artifact_path="f.png", width=10, height=10)
+    perception = Mock()
+    loop.perception_service = Mock(perceive=AsyncMock(return_value=perception))
+    state = Mock(observation_history=[], action_history=[], verification_history=[])
+    assert await loop._perceive_with_liveness_retry(state, frame) is perception
+    loop.perception_service.perceive.assert_awaited_once_with(frame, state)

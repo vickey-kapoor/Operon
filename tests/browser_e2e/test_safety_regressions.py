@@ -73,6 +73,6 @@ def test_an_impossible_task_records_max_steps_and_a_run_end_row(tmp_path, site, 
     result = run(tmp_path, site, "Click the button labelled Z", script, max_steps=4)
     assert result.status is RunStatus.FAILED
     assert result.state.failure_cause.value == "max_steps"
-    last = result.trace()[-1]
+    last = result.rows()[-1]
     assert last["record_type"] == "run_end"
     assert last["failure_cause"] == "max_steps"

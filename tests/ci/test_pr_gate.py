@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ast
 import base64
-import importlib.util
 import json
 import re
 import subprocess
@@ -15,12 +14,10 @@ from typing import Any
 import pytest
 import yaml
 
+from tests.ci.conftest import load_script
+
 ROOT = Path(__file__).resolve().parents[2]
-_spec = importlib.util.spec_from_file_location("pr_gate", ROOT / "scripts" / "pr_gate.py")
-assert _spec and _spec.loader
-gate = importlib.util.module_from_spec(_spec)
-sys.modules["pr_gate"] = gate
-_spec.loader.exec_module(gate)
+gate = load_script("pr_gate")
 
 CF = gate.ChangedFile
 HEAD = "a" * 40
@@ -1327,6 +1324,8 @@ def test_evals_claude_md_is_risky_as_docs_and_a_rules_file() -> None:
         ".github/actions/foo/run.sh",
         ".github/Workflows/CI.YML",
         "scripts/pr_gate.py",
+        "scripts/gate_common.py",
+        "scripts/post_review_check.py",
         "tests/ci/test_pr_gate.py",
         "scripts/bench-runners/x.sh",
         "evals/x.py",
@@ -2460,13 +2459,104 @@ def test_kan_309_review_a_body_of_repeated_labels_is_checked_in_linear_time() ->
 
 
 def test_pending_reason_names_every_placeholder_word() -> None:
-    for word in ("pending", "in progress", "running", "TBD", "WIP", "queued", "todo", "waiting", "not started",
-                 "not yet", "?", "..."):
+    for word in (*gate.PLACEHOLDER_WORDS, *gate.WHOLE_STATUS_PLACEHOLDERS):
         assert word in gate.PENDING_STEP_REASON
 
 
+# A frozen copy of main's compiled placeholder pattern before KAN-353 built it from the word tuples.
+_FROZEN_SEP = r"(?:[^\S\r\n]|[-_])+"
+_FROZEN_MARKUP = r"(?:[^\S\r\n]|[*_`~]|<[^<>\r\n]*>)*"
+_FROZEN_PENDING_RE = re.compile(
+    rf"(?<![^\W_])(?:pending|running|tbd|wip|queued|in{_FROZEN_SEP}progress)(?![^\W_])"
+    rf"|(?:^|[(\[:|]){_FROZEN_MARKUP}(?:todo|waiting|not{_FROZEN_SEP}(?:started|yet)|\?+|\.\.\.|…){_FROZEN_MARKUP}"
+    r"(?=$|[)\],;|·.!])",
+    re.IGNORECASE,
+)
+
+
+def _placeholder_corpus() -> list[str]:
+    words = [*gate.PLACEHOLDER_WORDS, *gate.WHOLE_STATUS_PLACEHOLDERS, "not run", "rerunning", "TBDs", "pending1",
+             "_pending_", "work_in_progress", "spending", "notstarted", "not  yet", "not\u00a0yet", "in-progress",
+             "in\u00a0progress", "in_progress", "in  -progress", "inprogress", "…", "??", "..", "....", "done"]
+    wrappers = ["{}", "Review: {}", "Review: {}.", "(Review: {})", "- **Review:** {}", "| Review | {} |",
+                "Review: <b>{}</b>", "x {} y", "tests {} green", "Review: Fable 5.2 (still {})", "a;{};b",
+                "Review:\t{}!", "`{}`", "Review: {}\u00b7 next", "Review: {}, next", "Review:{}", "{}x", "x{}"]
+    out = [w.format(word) for word in words for w in wrappers]
+    out += [word.upper().join(("[", "]")) for word in words] + [word.title() for word in words]
+    out += ["", "Who did what: Plan: Opus <!-- pending --> `pending`", "fixed the todo list", "Fable: not run"]
+    return out
+
+
+def test_the_placeholder_pattern_matches_exactly_what_it_matched_before_it_was_built_from_the_words() -> None:
+    corpus = _placeholder_corpus()
+    assert len(corpus) > 400
+    for text in corpus:
+        assert bool(gate._PENDING_RE.search(text)) == bool(_FROZEN_PENDING_RE.search(text)), text
+    # The pattern still flags some and spares some, so the comparison above is not vacuous.
+    assert any(gate._PENDING_RE.search(t) for t in corpus)
+    assert not all(gate._PENDING_RE.search(t) for t in corpus)
+
+
+def test_the_docs_that_list_the_placeholders_name_every_word() -> None:
+    """KAN-353: reviewer.md, the pipeline skill and the local playbook tell people which words the gate refuses.
+    A word added to a tuple in pr_gate.py has to be added there too. Symbols ("?", "...") are not checked."""
+    docs = (".claude/agents/reviewer.md", ".claude/skills/pipeline/SKILL.md", "docs/local-playbook.md")
+    for name in docs:
+        text = (ROOT / name).read_text(encoding="utf-8").lower()
+        for word in (*gate.PLACEHOLDER_WORDS, *gate.WHOLE_STATUS_PLACEHOLDERS):
+            if word.replace(" ", "").isalpha():
+                assert f'"{word.lower()}"' in text, f"{name} does not list the placeholder word {word!r}"
+
+
+def test_needs_vickey_label_description_equals_the_gates_summary() -> None:
+    """KAN-354: pr-gate.yml's label text and the gate's reason are one sentence; edit both together."""
+    text = (ROOT / ".github" / "workflows" / "pr-gate.yml").read_text(encoding="utf-8").replace("\\\n", " ")
+    calls = [c for c in re.findall(r"gh label (?:create|edit)[^\n]*", text) if "needs-vickey" in c.split("--")[0]]
+    assert len(calls) == 1
+    m = re.search(r'--description "([^"]*)"', calls[0])
+    assert m, calls[0]
+    assert m.group(1) == gate.NEEDS_VICKEY_SUMMARY, "label description must equal pr_gate.NEEDS_VICKEY_SUMMARY"
+    assert len(gate.NEEDS_VICKEY_SUMMARY) <= 100
+
+
+def test_every_paid_row_names_its_category() -> None:
+    paid = [r for r in gate.CLASS_RULES if r.kind == "paid"]
+    assert tuple(r.pattern for r in paid) == gate.PAID_RUN_PATTERNS
+    for rule in paid:
+        assert rule.category, f"paid row {rule.pattern} has no category"
+
+
+def test_an_exempt_path_is_neither_paid_nor_named() -> None:
+    assert not gate.is_paid_run_path("evals/recordings/x.json")
+    assert gate.paid_category("evals/recordings/x.json") == gate.PAID_FALLBACK_CATEGORY
+
+
+def test_classify_names_the_kind_of_each_needs_vickey_file() -> None:
+    cases = {
+        ".github/workflows/benchmark.yml": "workflow or action file",
+        ".github/actions/x/action.yml": "workflow or action file",
+        "scripts/pr_gate.py": "merge check",
+        "scripts/gate_common.py": "merge check",
+        "scripts/post_review_check.py": "merge check",
+        "tests/ci/test_pr_gate.py": "merge check",
+        "docs/verifier-app.md": "merge check",
+        "src/operon/models/usage.py": "cost or model file",
+        "src/operon/clients/gemini.py": "cost or model file",
+        "src/operon/api/run_usage/x.py": "cost or model file",
+        "evals/live_bench.py": "eval or script file",
+        "scripts/other.py": "eval or script file",
+        "infra/gcp/main.tf": "cloud infrastructure",
+        ".claude/settings.json": ".claude config",
+        ".mcp.json": ".claude config",
+    }
+    for name, kind in cases.items():
+        risk, why = gate.classify([CF(name, "modified")], False)
+        assert risk == "needs-vickey", name
+        assert why == [f"needs Vickey's merge ({kind}): {name}"], name
+
+
 def test_a_needs_vickey_pr_also_shows_a_pending_who_did_what_line() -> None:
-    waits = "needs Vickey's merge: touches paid-run, merge-check or infrastructure files"
+    waits = f"needs Vickey's merge: {gate.NEEDS_VICKEY_SUMMARY}"
     pending = _pr(body=f"{_RC}\n{_WDW_389}", labels=[{"name": "needs-vickey"}])
     assert _ready(pr=pending, risk="needs-vickey") == (False, [waits, gate.PENDING_STEP_REASON])
     clean = _pr(body=f"{_RC}\nWho did what: Plan: Opus · Review: Fable 5.2 (PASS)\n", labels=[{"name": "needs-vickey"}])
@@ -3758,6 +3848,51 @@ def test_a_job_from_an_earlier_attempt_still_counts() -> None:
     assert not ok and any("belongs to run 2, not 1" in w for w in why), why
 
 
+@pytest.mark.parametrize("bad", [1, None, True, "", "0", "01", ["1"]])
+def test_a_linked_job_with_an_unreadable_run_id_does_not_count(bad: object) -> None:
+    """The run-id check fails closed: a stored run_id that is not a positive-int string is not proof (KAN-345)."""
+    proof = _proof_of({"1": _one_run(HEAD)})
+    proof["linked_jobs"] = {
+        "10": {"id": 10, "name": "Browser end to end (Chromium)", "conclusion": "success", "head_sha": HEAD, "status": "completed", "run_id": bad},
+    }
+    body = "Real check: https://github.com/o/r/actions/runs/1/job/10 passed"
+    ok, why = _ready(pr=_pr(body=body), proof=proof)
+    assert not ok and any("no readable run id" in w for w in why), why
+
+
+def _two_marker_comment(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
+    body = "".join(
+        "<!-- codex-review-state:v1 " + json.dumps({"code_review": {"commit_sha": HEAD, **state}}) + " -->\n"
+        for state in (first, second)
+    )
+    return {"user": {"login": gate.CODEX_BOT}, "author_association": "NONE", "body": body}
+
+
+_CLEAN = {"status": "completed", "has_unresolved_findings": False}
+_FINDINGS = {"status": "completed", "has_unresolved_findings": True}
+_RUNNING = {"status": "in_progress", "has_unresolved_findings": False}
+
+
+def test_two_codex_markers_in_one_comment_clean_then_findings_is_not_clean() -> None:
+    """Chosen: fail closed. Findings anywhere in one comment for the head hold the gate, whichever comes first."""
+    ok, why = _ready(comments=[_two_marker_comment(_CLEAN, _FINDINGS)])
+    assert not ok and any("unresolved" in w for w in why), why
+
+
+def test_two_codex_markers_in_one_comment_findings_then_clean_is_not_clean() -> None:
+    ok, why = _ready(comments=[_two_marker_comment(_FINDINGS, _CLEAN)])
+    assert not ok and any("unresolved" in w for w in why), why
+
+
+def test_two_codex_markers_in_one_comment_clean_then_in_progress_is_not_clean() -> None:
+    assert not _ready(comments=[_two_marker_comment(_CLEAN, _RUNNING)])[0]
+    assert not _ready(comments=[_two_marker_comment(_RUNNING, _CLEAN)])[0]
+
+
+def test_two_agreeing_codex_markers_in_one_comment_are_still_clean() -> None:
+    assert _ready(comments=[_two_marker_comment(_CLEAN, _CLEAN)]) == (True, ["all gates passed"])
+
+
 def test_fetch_proof_reads_the_linked_job_by_id() -> None:
     calls: list[str] = []
 
@@ -4957,3 +5092,11 @@ def test_carry_holds_for_the_same_added_and_removed_lines(reviewed: str, head: s
 def test_carry_fails_when_the_prs_own_change_is_different(reviewed: str, head: str) -> None:
     ok, why, notes = _carry_decision(reviewed, head)
     assert not ok and any("another commit" in w for w in why) and notes == [], (why, notes)
+
+
+def test_id_str_takes_only_a_positive_int() -> None:
+    """KAN-345: a digit string, 0, a negative and a bool are not ids (ids parsed from a URL stay strings)."""
+    gate = load_script("pr_gate")
+    assert gate._id_str(12) == "12"
+    for bad in ("12", "", 0, -3, True, None, 1.0):
+        assert gate._id_str(bad) == "", bad

@@ -9,6 +9,7 @@ from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from operon.core.paths import browser_artifacts_dir, runs_dir
+from operon.core.runtime import current_runtime
 from operon.core.settings import check_startup_settings, get_settings
 
 logger = logging.getLogger(__name__)
@@ -21,6 +22,7 @@ async def _lifespan(app: FastAPI):
     # OPERON_BROWSER_BACKEND=conputer_use or BROWSER_WIDTH=wide; settings that fall
     # back to their default are logged as warnings.
     settings = check_startup_settings()
+    current_runtime().shutting_down = False  # a new start in a process that already shut one down
 
     # 2. Retention sweep — runs/ would otherwise grow forever.
     # Disable with OPERON_RUNS_RETAIN_DAYS=-1; default 14 days.
@@ -64,7 +66,7 @@ async def _lifespan(app: FastAPI):
     # off the event loop, so the first desktop task doesn't wait for it.
     from operon.environments import DEFAULT_ENVIRONMENT, environment_name
 
-    if environment_name() != DEFAULT_ENVIRONMENT:
+    if environment_name() != DEFAULT_ENVIRONMENT and _starts_at_boot():
         from operon.api.runtime.loops import desktop_provider
 
         try:
@@ -86,10 +88,28 @@ async def _lifespan(app: FastAPI):
     await close_built_runtime()
 
 
+def _starts_at_boot() -> bool:
+    """Whether the run environment is started at API boot. A billed one (an Azure VM, a powered
+    Cloud PC) is not: it starts on the first desktop run (``desktop_provider()`` starts it then),
+    so a server that only serves browser tasks never bills for a machine."""
+    from operon.environments import environment_name, get_provider
+
+    try:
+        billed = get_provider().billed
+    except ValueError:  # an unknown name is reported by the start below, as before
+        return True
+    if billed:
+        logger.info("environment %r is billed: it starts on the first desktop run, not at boot", environment_name())
+        return False
+    return True
+
+
 def create_app() -> FastAPI:
     """Create and configure the FastAPI application."""
     from operon.core.paths import real_environment
+    from operon.core.run_logging import ensure_console_tag
 
+    ensure_console_tag()  # KAN-257: console lines carry the run tag under plain `python -m uvicorn` too
     real = real_environment()  # the first snapshot of this process when `operon serve` already loaded
     load_dotenv(find_dotenv(usecwd=True), override=True)
     from operon.core.paths import load_stored_keys, load_user_env

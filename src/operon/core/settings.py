@@ -47,7 +47,8 @@ DIRECT_READS: dict[str, str] = {
 
 # Values never written to a run's settings.json or a log.
 SECRET_VARIABLES = frozenset(
-    {"API_KEYS", "GEMINI_API_KEY", "GOOGLE_API_KEY", "HITL_WEBHOOK_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENWEIGHT_API_KEY"}
+    {"API_KEYS", "GEMINI_API_KEY", "GOOGLE_API_KEY", "HITL_WEBHOOK_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENWEIGHT_API_KEY",
+     "W365_GRAPH_TOKEN", "W365_GUEST_TOKEN"}
 )
 
 
@@ -188,6 +189,35 @@ class Settings(BaseModel):
     container_image: str = _env_field("OPERON_CONTAINER_IMAGE", "")
     container_start_timeout: int = _env_field("OPERON_CONTAINER_START_TIMEOUT", 120)
     container_ca_bundle: str = _env_field("OPERON_CONTAINER_CA_BUNDLE", "")
+    # dockur-windows (KAN-80): Windows in a local container (dockur/windows, needs KVM).
+    dockur_image: str = _env_field("OPERON_DOCKUR_IMAGE", "dockurr/windows:5.14")
+    dockur_pull: bool = _env_field("OPERON_DOCKUR_PULL", False)
+    dockur_port: int = _env_field("OPERON_DOCKUR_PORT", 0)
+    dockur_ram: str = _env_field("OPERON_DOCKUR_RAM", "4G")
+    dockur_cpus: int = _env_field("OPERON_DOCKUR_CPUS", 2)
+    dockur_disk: str = _env_field("OPERON_DOCKUR_DISK", "64G")
+    dockur_version: str = _env_field("OPERON_DOCKUR_VERSION", "11")
+    dockur_storage: str = _env_field("OPERON_DOCKUR_STORAGE", "")
+    dockur_python_url: str = _env_field("OPERON_DOCKUR_PYTHON_URL", "https://www.python.org/ftp/python/3.14.0/python-3.14.0-amd64.exe")
+    dockur_boot_timeout: int = _env_field("OPERON_DOCKUR_BOOT_TIMEOUT", 1800)
+    # Azure VM environment (KAN-80). No secrets: az uses its own login, ssh the user's key file.
+    azure_vm_name: str = _env_field("OPERON_AZURE_VM_NAME", "")
+    azure_resource_group: str = _env_field("OPERON_AZURE_RESOURCE_GROUP", "")
+    azure_ssh_user: str = _env_field("OPERON_AZURE_SSH_USER", "")
+    azure_ssh_known_hosts: str = _env_field("OPERON_AZURE_SSH_KNOWN_HOSTS", "")
+    azure_ssh_key: str = _env_field("OPERON_AZURE_SSH_KEY", "")
+    azure_guest_port: int = _env_field("OPERON_AZURE_GUEST_PORT", 8765)
+    azure_local_port: int = _env_field("OPERON_AZURE_LOCAL_PORT", 0)
+    azure_start_timeout: int = _env_field("OPERON_AZURE_START_TIMEOUT", 600)
+    azure_guest_timeout: int = _env_field("OPERON_AZURE_GUEST_TIMEOUT", 180)
+    # Windows 365 Cloud PC (KAN-80, experimental). The two tokens come from the credential store
+    # (`operon keys set W365_GRAPH_TOKEN`), like the model keys.
+    w365_graph_token: str | None = _env_field("W365_GRAPH_TOKEN")
+    w365_guest_token: str | None = _env_field("W365_GUEST_TOKEN")
+    w365_cloud_pc_id: str = _env_field("OPERON_W365_CLOUD_PC_ID", "")
+    w365_guest_url: str = _env_field("OPERON_W365_GUEST_URL", "")
+    w365_power: bool = _env_field("OPERON_W365_POWER", False)
+    w365_start_timeout: int = _env_field("OPERON_W365_START_TIMEOUT", 300)
     # "" : no OSWorld VM (KAN-169). Otherwise its server URL, e.g. http://127.0.0.1:5000.
     osworld_url: str = _env_field("OPERON_OSWORLD_URL", "")
     # Seconds the OSWorld executor waits after each input action or app launch, before the next screenshot
@@ -463,6 +493,32 @@ class _Parser:
             container_image=self.text("OPERON_CONTAINER_IMAGE").strip(),
             container_start_timeout=sandbox_int("OPERON_CONTAINER_START_TIMEOUT", 120),
             container_ca_bundle=self.text("OPERON_CONTAINER_CA_BUNDLE").strip(),
+            dockur_image=self.stripped("OPERON_DOCKUR_IMAGE", "dockurr/windows:5.14"),
+            dockur_pull=self.flag("OPERON_DOCKUR_PULL", "off"),
+            dockur_port=min(65535, max(0, sandbox_int("OPERON_DOCKUR_PORT", 0))),
+            dockur_ram=self.stripped("OPERON_DOCKUR_RAM", "4G"),
+            dockur_cpus=max(1, sandbox_int("OPERON_DOCKUR_CPUS", 2)),
+            dockur_disk=self.stripped("OPERON_DOCKUR_DISK", "64G"),
+            dockur_version=self.stripped("OPERON_DOCKUR_VERSION", "11"),
+            dockur_storage=self.text("OPERON_DOCKUR_STORAGE").strip(),
+            dockur_python_url=self.stripped(
+                "OPERON_DOCKUR_PYTHON_URL", "https://www.python.org/ftp/python/3.14.0/python-3.14.0-amd64.exe"),
+            dockur_boot_timeout=max(30, sandbox_int("OPERON_DOCKUR_BOOT_TIMEOUT", 1800)),
+            azure_vm_name=self.text("OPERON_AZURE_VM_NAME").strip(),
+            azure_resource_group=self.text("OPERON_AZURE_RESOURCE_GROUP").strip(),
+            azure_ssh_user=self.text("OPERON_AZURE_SSH_USER").strip(),
+            azure_ssh_known_hosts=self.text("OPERON_AZURE_SSH_KNOWN_HOSTS").strip(),
+            azure_ssh_key=self.text("OPERON_AZURE_SSH_KEY").strip(),
+            azure_guest_port=min(65535, max(1, sandbox_int("OPERON_AZURE_GUEST_PORT", 8765))),
+            azure_local_port=min(65535, max(0, sandbox_int("OPERON_AZURE_LOCAL_PORT", 0))),
+            azure_start_timeout=min(3600, max(30, sandbox_int("OPERON_AZURE_START_TIMEOUT", 600))),
+            azure_guest_timeout=min(1800, max(10, sandbox_int("OPERON_AZURE_GUEST_TIMEOUT", 180))),
+            w365_graph_token=self.stripped("W365_GRAPH_TOKEN") or None,
+            w365_guest_token=self.stripped("W365_GUEST_TOKEN") or None,
+            w365_cloud_pc_id=self.text("OPERON_W365_CLOUD_PC_ID").strip(),
+            w365_guest_url=self.text("OPERON_W365_GUEST_URL").strip(),
+            w365_power=self.flag("OPERON_W365_POWER"),
+            w365_start_timeout=min(3600, max(5, sandbox_int("OPERON_W365_START_TIMEOUT", 300))),
             osworld_url=self.text("OPERON_OSWORLD_URL").strip(),
             osworld_post_action_wait_s=min(
                 10.0, max(0.0, self.number("OPERON_OSWORLD_POST_ACTION_WAIT_S", "2", float, fatal=False))),

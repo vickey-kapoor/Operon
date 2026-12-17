@@ -279,3 +279,12 @@ async def test_retry_with_a_larger_keep_uses_the_retry_count(tmp_path: Path, mon
 
     assert _shots(client.turns[0]) == 5
     assert _shots(client.turns[1]) == BLOCK_RETRY_KEEP_SCREENSHOTS
+
+
+def test_a_text_reply_with_no_model_words_needs_the_stronger_retry() -> None:
+    """KAN-359: the client leaves the summary empty (it no longer writes a stand-in)."""
+    wait = {"action_type": "wait"}
+    empty = {"action": wait, "perception": {"summary": ""}, "confidence": 0.9}
+    spoke = {"action": wait, "perception": {"summary": "All done."}, "confidence": 0.9}
+    assert BrowserComputerUseBackend._needs_stronger_retry(empty) is True
+    assert BrowserComputerUseBackend._needs_stronger_retry(spoke) is False

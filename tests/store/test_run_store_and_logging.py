@@ -17,6 +17,7 @@ from operon.models.verification import VerificationResult, VerificationStatus
 from operon.store.run_logger import append_step_log
 from operon.store.run_store import FileBackedRunStore
 from tests.fixtures.paths import unique_artifact_dir
+from tests.fixtures.run_log import only_step_row
 
 
 def _local_test_dir(name: str) -> Path:
@@ -178,7 +179,7 @@ async def test_log_and_state_consistency_for_artifact_paths() -> None:
     assert persisted is not None
     assert persisted.artifact_paths[-1].endswith("policy_decision.json")
 
-    payload = json.loads(store.run_log_path(state.run_id).read_text(encoding="utf-8").strip())
+    payload = only_step_row(store.run_log_path(state.run_id))
     assert payload["before_artifact_path"] == before_path
     assert payload["after_artifact_path"] == after_path
     assert payload["perception_debug"]["prompt_artifact_path"].endswith("perception_prompt.txt")

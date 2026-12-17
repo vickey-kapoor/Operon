@@ -197,12 +197,13 @@ def test_get_run_endpoints_carry_efficiency(tmp_path) -> None:
     client = TestClient(app)
     for module, getter, url in (
         ("browser", "get_agent_loop", "/run/r1"),
-        ("desktop", "get_desktop_agent_loop", "/desktop/run/r1"),
+        ("desktop", "_loops.desktop_read_view", "/desktop/run/r1"),
     ):
         for status, expect in ((RunStatus.FAILED, True), (RunStatus.RUNNING, False)):
             state = AgentState(run_id="r1", intent="x", status=status)
             store = SimpleNamespace(get_run=AsyncMock(return_value=state), root_dir=tmp_path)
-            with patch(f"operon.api.routes.{module}.{getter}") as loop:
+            target = "operon.api.runtime.loops.desktop_read_view" if module == "desktop" else f"operon.api.routes.{module}.{getter}"
+            with patch(target) as loop:
                 loop.return_value.run_store = store
                 body = client.get(url).json()
             assert (body["efficiency"] is not None) is expect, (module, status)

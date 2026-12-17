@@ -7,11 +7,13 @@ import logging
 
 from operon.agent.loop import AgentLoop
 from operon.api.runtime.events import (
+    fail_saved_run,
     mark_run_failed,
     publish_run_completed,
     publish_step_outcome,
 )
 from operon.api.runtime.loops import release_parallel_run
+from operon.core.run_logging import run_log_scope, run_scope_for_store
 from operon.core.runtime import current_runtime
 from operon.models.common import RunResponse, RunStatus, StepRequest
 
@@ -44,7 +46,7 @@ async def cleanup_cancelled_run(loop: AgentLoop, run_id: str) -> None:
         logger.warning("cleanup after cancellation failed for %s: %s", run_id, exc)
 
 
-def _auto_run_done_callback(run_id: str):
+def _auto_run_done_callback(run_id: str, loop: AgentLoop | None = None):
     def _callback(task: asyncio.Task) -> None:
         _clear_auto_run_task(run_id, task)
         if task.cancelled():
@@ -52,7 +54,9 @@ def _auto_run_done_callback(run_id: str):
             return
         exc = task.exception()
         if exc is not None:
-            logger.error("[loop] run %s crashed", run_id, exc_info=(type(exc), exc, exc.__traceback__))
+            # KAN-257: the task's scope has ended; log the crash in the run's own scope.
+            with run_scope_for_store(getattr(loop, "run_store", None), run_id):
+                logger.error("[loop] run %s crashed", run_id, exc_info=(type(exc), exc, exc.__traceback__))
 
     return _callback
 
@@ -68,9 +72,22 @@ def schedule_auto_run(loop: AgentLoop, run_id: str, max_steps: int) -> asyncio.T
 
     task = asyncio.create_task(auto_run_loop(loop, run_id, max_steps))
     context.auto_run_task = task
-    task.add_done_callback(_auto_run_done_callback(run_id))
+    task.add_done_callback(_auto_run_done_callback(run_id, loop))
     logger.info("[loop] run %s auto-run scheduled (max_steps=%d)", run_id, max_steps)
     return task
+
+
+async def _schedule_or_fail(loop: AgentLoop, run_id: str) -> None:
+    """Schedule a resumed run; if that fails, fail the run with its cause and free what it opened.
+
+    The resume already flipped the run to RUNNING, so a crash here would leave it RUNNING with
+    nothing stepping it (the shape KAN-358 fixed for a start). The error is raised again."""
+    try:
+        state = await loop.run_store.get_run(run_id)
+        schedule_auto_run(loop, run_id, state.max_steps if state is not None else 200)
+    except Exception as exc:
+        await fail_saved_run(loop, run_id, exc)
+        raise
 
 
 async def resume_and_schedule(loop: AgentLoop, run_id: str, *, approve_gated_action: bool = True) -> RunResponse:
@@ -83,9 +100,7 @@ async def resume_and_schedule(loop: AgentLoop, run_id: str, *, approve_gated_act
     Raises ValueError when the run is missing or not waiting for the user.
     """
     response = await loop.resume_run(run_id, approve_gated_action=approve_gated_action)
-    state = await loop.run_store.get_run(run_id)
-    max_steps = state.max_steps if state is not None else 200
-    schedule_auto_run(loop, run_id, max_steps)
+    await _schedule_or_fail(loop, run_id)
     return response
 
 
@@ -97,8 +112,7 @@ async def resume_interrupted_and_schedule(loop: AgentLoop, run_id: str) -> RunRe
     Raises ValueError when the run is missing or not interrupted."""
     response = await loop.resume_interrupted(run_id)
     if response.status is RunStatus.RUNNING:
-        state = await loop.run_store.get_run(run_id)
-        schedule_auto_run(loop, run_id, state.max_steps if state is not None else 200)
+        await _schedule_or_fail(loop, run_id)
     return response
 
 
@@ -117,6 +131,12 @@ async def cancel_auto_run(run_id: str) -> None:
 
 async def auto_run_loop(loop: AgentLoop, run_id: str, max_steps: int) -> None:
     """Fire-and-forget step loop: runs until terminal state or max_steps."""
+    # KAN-257: this task's log lines (and the ones it makes below it) carry the run id.
+    with run_log_scope(run_id, getattr(loop, "_run_dir", lambda _id: None)(run_id)):
+        await _auto_run_steps(loop, run_id, max_steps)
+
+
+async def _auto_run_steps(loop: AgentLoop, run_id: str, max_steps: int) -> None:
     logger.info("[loop] starting run %s", run_id)
     while True:
         state = await loop.run_store.get_run(run_id)

@@ -13,9 +13,14 @@ from operon.api.dependencies import (
     get_desktop_agent_loop,
     require_checkpoints,
     resume_interrupted_and_schedule,
+    start_or_fail,
     step_or_fail,
     validate_run_id,
 )
+from operon.api.runtime import loops as _loops
+from operon.core.run_logging import run_scope_for_store
+from operon.core.runtime import current_runtime
+from operon.environments import DEFAULT_ENVIRONMENT, environment_name
 from operon.models.common import (
     CleanupRequest,
     CleanupResponse,
@@ -24,6 +29,7 @@ from operon.models.common import (
     RunStatus,
     RunTaskRequest,
     StepRequest,
+    StopReason,
     StopRunRequest,
 )
 
@@ -31,11 +37,26 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+_TERMINAL = {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}
+
+
+async def _saved_run(run_id: str):
+    """The run as saved on disk (or held by the built loop). Never starts the machine: a route reads
+    this first and starts the (possibly billed) environment only when the run really needs it."""
+    return await _loops.desktop_read_view().run_store.get_run(run_id)
+
+
+def _response_of(run) -> RunResponse:
+    return RunResponse(run_id=run.run_id, status=run.status, intent=run.intent, step_count=run.step_count)
+
+
 @router.post("/desktop/run-task", response_model=RunResponse, status_code=status.HTTP_202_ACCEPTED)
 async def desktop_run_task(request: RunTaskRequest) -> RunResponse:
     """Create a new desktop automation run."""
     try:
-        return await get_desktop_agent_loop().start_run(request)
+        await _loops.ensure_desktop_provider()
+        loop = get_desktop_agent_loop()
+        return await start_or_fail(loop, lambda: loop.start_run(request))
     except StartUrlBlockedError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -44,6 +65,12 @@ async def desktop_run_task(request: RunTaskRequest) -> RunResponse:
 async def desktop_step_run(request: StepRequest) -> RunResponse:
     """Advance an existing desktop run by one step."""
     validate_run_id(request.run_id)
+    saved = await _saved_run(request.run_id)
+    if saved is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+    if saved.status in _TERMINAL:
+        return _response_of(saved)  # nothing to step: do not start a machine for it
+    await _loops.ensure_desktop_provider()
     loop = get_desktop_agent_loop()
     return await step_or_fail(loop, request.run_id, lambda: loop.step_run(request), route="desktop")
 
@@ -53,6 +80,12 @@ async def desktop_resume_run(request: ResumeRequest) -> RunResponse:
     """Resume a desktop run paused for user input."""
     validate_run_id(request.run_id)
     try:
+        saved = await _saved_run(request.run_id)
+        if saved is None:
+            raise ValueError(f"Run {request.run_id!r} not found")
+        if saved.status is not RunStatus.WAITING_FOR_USER:  # the loop would refuse it: no machine needed
+            raise ValueError(f"Run {request.run_id!r} is {saved.status.value}, not waiting_for_user")
+        await _loops.ensure_desktop_provider()
         return await get_desktop_agent_loop().resume_run(request.run_id)
     except TakeoverActiveError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
@@ -66,6 +99,12 @@ async def desktop_resume_interrupted(run_id: str) -> RunResponse:
     validate_run_id(run_id)
     require_checkpoints()
     try:
+        saved = await _saved_run(run_id)
+        if saved is None:
+            raise ValueError(f"Run {run_id!r} not found")
+        if saved.stop_reason is not StopReason.INTERRUPTED:
+            raise ValueError(f"Run {run_id!r} was not interrupted")
+        await _loops.ensure_desktop_provider()
         return await resume_interrupted_and_schedule(get_desktop_agent_loop(), run_id)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -75,17 +114,28 @@ async def desktop_resume_interrupted(run_id: str) -> RunResponse:
 async def desktop_stop_run(request: StopRunRequest) -> RunResponse:
     """Cancel an active desktop run. Safe to call on already-terminal runs."""
     validate_run_id(request.run_id)
-    loop = get_desktop_agent_loop()
-    run = await loop.run_store.get_run(request.run_id)
+    run = await _saved_run(request.run_id)
     if run is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
-    terminal = {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}
-    if run.status not in terminal:
-        run = await loop.run_store.set_status(request.run_id, RunStatus.CANCELLED)
-        try:
-            await loop._cleanup_completed_run(request.run_id)
-        except Exception as exc:
-            logger.warning("cleanup after desktop cancellation failed for %s: %s", request.run_id, exc)
+    if run.status not in _TERMINAL and _loops.nothing_started_here():
+        # A run an earlier process left behind: nothing here launched anything, so cancel it from its saved state.
+        store = _loops.desktop_read_view().run_store
+        with run_scope_for_store(store, request.run_id):  # KAN-257
+            run = await _loops.stop_saved_run(store, run)
+    elif run.status not in _TERMINAL:
+        # Only a live run needs the machine (to close what it opened); a finished one never starts it.
+        await _loops.ensure_desktop_provider()
+        loop = get_desktop_agent_loop()
+        # After a restart the loop's own store is empty: load the saved run into it before any status update.
+        driving = await loop.run_store.get_run(request.run_id)
+        if driving is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+        with run_scope_for_store(loop.run_store, request.run_id):  # KAN-257
+            run = await loop.run_store.set_status(request.run_id, RunStatus.CANCELLED)
+            try:
+                await loop._cleanup_completed_run(request.run_id)
+            except Exception as exc:
+                logger.warning("cleanup after desktop cancellation failed for %s: %s", request.run_id, exc)
     return RunResponse(
         run_id=run.run_id,
         status=run.status,
@@ -105,6 +155,10 @@ async def desktop_stop_run_by_id(run_id: str) -> dict:
 async def desktop_cleanup(request: CleanupRequest) -> CleanupResponse:
     """Close applications launched during a desktop run."""
     validate_run_id(request.run_id)
+    runtime = current_runtime()
+    if runtime.desktop_loop is None and runtime.desktop_provider is None and environment_name() != DEFAULT_ENVIRONMENT:
+        # Nothing was started in this process, so it launched nothing: never start a machine to say so.
+        return CleanupResponse(run_id=request.run_id, closed_count=0, detail="No applications to close")
     loop = get_desktop_agent_loop()
     executor = loop.executor
     if not hasattr(executor, "cleanup_run"):
@@ -119,7 +173,8 @@ async def desktop_cleanup(request: CleanupRequest) -> CleanupResponse:
 async def desktop_get_run(run_id: str) -> RunResponse:
     """Return current state for a desktop run."""
     validate_run_id(run_id)
-    run_store = get_desktop_agent_loop().run_store
+    # Read-only: a saved run is read from disk, never by starting the (possibly billed) machine.
+    run_store = _loops.desktop_read_view().run_store
     run = await run_store.get_run(run_id)
     if run is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")

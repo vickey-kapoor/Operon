@@ -249,3 +249,18 @@ def test_one_export_reads_the_vault_once(run: Path, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(vault, "stored_secret_values", counting)
     TestClient(app).get(f"/observer/api/export/{RUN_ID}")
     assert len(calls) == 1
+
+
+def test_start_and_end_rows_of_the_real_shape_do_not_hide_or_log_a_step(run: Path) -> None:
+    """KAN-257 rows: a run_start has no step_index; a run_end has the step count and no executed action."""
+    rows = [json.loads(x) for x in (run / "run.jsonl").read_text().splitlines()]
+    start = {"record_type": "run_start", "run_id": RUN_ID, "started_at": "2026-12-18T00:00:00Z", "environment": "live"}
+    end = {"record_type": "run_end", "run_id": RUN_ID, "step_index": 4, "status": "failed", "message": "crash after typing"}
+    (run / "run.jsonl").write_text("\n".join(json.dumps(r) for r in [start, *rows, end]) + "\n", encoding="utf-8")
+    (run / "step_4").mkdir()
+    (run / "step_4" / "after.png").write_bytes(b"png-after")
+    archive = _zip(TestClient(app).get(f"/observer/api/export/{RUN_ID}").content)
+    assert f"runs/{RUN_ID}/step_4/after.png" not in archive.namelist()  # a run_end row does not log step 4
+    assert f"runs/{RUN_ID}/step_1/after.png" in archive.namelist()
+    for line in archive.read(f"runs/{RUN_ID}/run.jsonl").decode().splitlines():
+        json.loads(line)

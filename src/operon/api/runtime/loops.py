@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import importlib
 import logging
+import sys
+import threading
 from typing import Any
 
 from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
@@ -20,6 +22,7 @@ from operon.core.contracts.perception import Environment as UnifiedEnvironment
 from operon.core.runtime import current_runtime
 from operon.core.settings import get_settings
 from operon.environments import EnvironmentProvider, get_provider
+from operon.models.common import RunStatus
 from operon.store.memory import FileBackedMemoryStore
 from operon.store.run_store import FileBackedRunStore
 
@@ -52,27 +55,199 @@ async def close_built_runtime() -> None:
             await aclose()
         except Exception as exc:  # noqa: BLE001 - shutdown cleanup must not raise
             logger.warning("executor shutdown cleanup skipped: %s", exc)
-    provider = current_runtime().desktop_provider
+    runtime = current_runtime()
+    runtime.shutting_down = True  # first: a retry still running in a worker thread must not start a machine now
+    start_timed_out = await _wait_for_pending_start(runtime)
+    provider = runtime.desktop_provider or runtime.desktop_starting
     if provider is not None:
         try:
             await asyncio.to_thread(provider.stop)
         except Exception as exc:  # noqa: BLE001 - shutdown cleanup must not raise
-            logger.warning("environment %r stop skipped: %s", provider.name, exc)
+            if getattr(provider, "billed", False):
+                # The machine may still be billing: say so loudly, on stderr too.
+                message = f"environment {provider.name!r} could NOT be stopped and may still be billing: {exc}"
+                logger.error(message)
+                print(message, file=sys.stderr, flush=True)
+            else:
+                logger.warning("environment %r stop skipped: %s", provider.name, exc)
+        else:
+            runtime.desktop_starting = None
+            if start_timed_out and getattr(provider, "billed", False):
+                _warn_start_still_running(provider)
+
+
+#: How long shutdown waits for a desktop start that is still running before it stops the machine anyway.
+START_WAIT_AT_SHUTDOWN_S = 180.0
+
+
+def _warn_start_still_running(provider: Any) -> None:
+    message = (
+        f"environment {provider.name!r} was still starting at shutdown; Operon asked it to stop, but the start "
+        "may finish afterwards and the machine may still be billing. Check it and stop it by hand "
+        "(see docs/environments.md for the command)."
+    )
+    logger.error(message)
+    print(message, file=sys.stderr, flush=True)
+
+
+async def _wait_for_pending_start(runtime: Any) -> bool:
+    """Wait (bounded) for a desktop start still running in its worker thread. True if it did not
+    finish in time. A thread cannot be cancelled, so the wait never cancels it."""
+    task = runtime.desktop_start_task
+    if task is None or task.done():
+        if task is not None and not task.cancelled():
+            task.exception()  # a failed start is stopped below; mark its error as seen
+        return False
+    done, _ = await asyncio.wait({task}, timeout=START_WAIT_AT_SHUTDOWN_S)
+    if not done:
+        return True
+    if not task.cancelled():
+        task.exception()
+    return False
+
+
+_PROVIDER_START_LOCK = threading.Lock()
 
 
 def desktop_provider() -> EnvironmentProvider:
-    """The desktop run environment (``OPERON_ENVIRONMENT``), built and started once."""
+    """The desktop run environment (``OPERON_ENVIRONMENT``), built and started once.
+
+    Blocking (subprocesses, HTTP, polling sleeps): async callers use ``ensure_desktop_provider()``.
+    The lock makes two threads start the provider once."""
     runtime = current_runtime()
     if runtime.desktop_provider is None:
-        provider = get_provider()
-        check = provider.check()
-        if not check.ok:
-            raise RuntimeError(
-                f"Environment {provider.name!r} cannot run here: " + " ".join(check.problems)
-            )
-        provider.start()
-        runtime.desktop_provider = provider
+        with _PROVIDER_START_LOCK:
+            if runtime.desktop_provider is None:
+                _refuse_when_shutting_down(runtime)
+                _stop_failed_start(runtime)  # can take minutes: shutdown may have begun meanwhile
+                _refuse_when_shutting_down(runtime)
+                provider = get_provider()
+                check = provider.check()
+                if not check.ok:
+                    raise RuntimeError(
+                        f"Environment {provider.name!r} cannot run here: " + " ".join(check.problems)
+                    )
+                runtime.desktop_starting = provider  # before start(): a shutdown mid-start can still stop it
+                _refuse_when_shutting_down(runtime)  # shutdown looks at desktop_starting only after this line
+                provider.start()
+                runtime.desktop_provider = provider
     return runtime.desktop_provider
+
+
+def _refuse_when_shutting_down(runtime: Any) -> None:
+    """Nothing builds or starts a (billed) provider once shutdown began: nothing would be left to stop it."""
+    if runtime.shutting_down:
+        raise RuntimeError("The API is shutting down: not starting a desktop environment.")
+
+
+def _stop_failed_start(runtime: Any) -> None:
+    """Before a replacement is built, stop the provider whose start failed (it may still be billing).
+
+    Never drop it: a replacement can see the machine already running and so skip the stop that the
+    first one still owes. If the stop fails again the new start is refused, loudly, and the provider
+    stays on the runtime so shutdown tries once more."""
+    old = runtime.desktop_starting
+    if old is None:
+        return
+    try:
+        old.stop()
+    except Exception as exc:
+        message = (
+            f"environment {old.name!r} failed to start and could NOT be stopped, so it may still be billing: "
+            f"{exc}. Not starting another one until it is stopped; stop it by hand or retry."
+        )
+        logger.error(message)
+        print(message, file=sys.stderr, flush=True)
+        raise RuntimeError(message) from exc
+    runtime.desktop_starting = None
+
+
+async def ensure_desktop_provider() -> None:
+    """Start the desktop environment off the event loop (KAN-80, KAN-192).
+
+    A billed provider (an Azure VM, a powered Cloud PC) starts on the first desktop request, and its
+    ``check()``/``start()`` can block for minutes. Run in a worker thread, shielded: a cancelled request
+    must not abandon the thread mid-start, so the start finishes (or cleans up after itself) on its own.
+    The live desktop (the default) starts inline as before, so this is a no-op there."""
+    from operon.environments import DEFAULT_ENVIRONMENT, environment_name
+
+    runtime = current_runtime()
+    if runtime.desktop_provider is not None or runtime.desktop_loop is not None:
+        return
+    if environment_name() == DEFAULT_ENVIRONMENT:
+        return
+    task = runtime.desktop_start_task
+    if task is None or task.done():
+        # Kept on the runtime so shutdown can wait for it; a failed one is replaced by the next request.
+        task = runtime.desktop_start_task = asyncio.ensure_future(asyncio.to_thread(desktop_provider))
+    await asyncio.shield(task)
+
+
+class _StoredDesktopRuns:
+    """What a read of a saved desktop run needs (its run store, no executor), without building the
+    desktop loop or starting the environment."""
+
+    executor = None
+
+    def __init__(self) -> None:
+        self.run_store = FileBackedRunStore(environment="desktop")
+        self._pending: dict[str, Any] = {}
+
+    # What a paused run waits on is saved with the run (``AgentState.pending_approval``, KAN-226), so a
+    # status read shows it from the file, the same way ``AgentLoop.restore_pending_approval`` and
+    # ``pending_gate*`` would after a restart. Nothing here approves or resumes anything.
+    def restore_pending_approval(self, record, *, force: bool = False) -> None:
+        pending = getattr(record, "pending_approval", None)
+        if pending is None or record.status is not RunStatus.WAITING_FOR_USER:
+            return
+        self._pending[record.run_id] = pending
+        if pending.reason:
+            record.pause_reason = pending.reason
+
+    def pending_gate(self, run_id: str) -> str | None:
+        pending = self._pending.get(run_id)
+        if pending is None:
+            return None
+        if pending.gate is not None and pending.fingerprint is not None:
+            return pending.gate
+        return "dialog" if pending.dialog_kind is not None else None
+
+    def pending_gate_category(self, run_id: str) -> str | None:
+        pending = self._pending.get(run_id)
+        return (pending.category or None) if pending is not None and pending.gate == "trust" else None
+
+    def pending_gate_verdict(self, run_id: str) -> str | None:
+        pending = self._pending.get(run_id)
+        return (pending.verdict or None) if pending is not None and pending.gate == "trust" else None
+
+
+def nothing_started_here() -> bool:
+    """True when a non-live environment was never started in this process (no loop, no provider):
+    no run of this process launched anything, so a run saved by an earlier process owns nothing here."""
+    from operon.environments import DEFAULT_ENVIRONMENT, environment_name
+
+    runtime = current_runtime()
+    return (
+        runtime.desktop_loop is None
+        and runtime.desktop_provider is None
+        and environment_name() != DEFAULT_ENVIRONMENT
+    )
+
+
+async def stop_saved_run(run_store: Any, record: Any) -> Any:
+    """Stop a run from its saved state alone, without starting the machine: drop the question it
+    was asking and mark it cancelled. For a run an earlier process left behind, when nothing was
+    started in this one, so there is nothing to close."""
+    record.cancel_ask()
+    record.in_takeover = False
+    await run_store.save_state(record)
+    return await run_store.set_status(record.run_id, RunStatus.CANCELLED)
+
+
+def desktop_read_view():
+    """The built desktop loop if there is one, else a read-only view of the saved runs. Never starts anything."""
+    loop = current_runtime().desktop_loop
+    return loop if loop is not None else _StoredDesktopRuns()
 
 
 def _build_browser_executor():

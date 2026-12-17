@@ -46,6 +46,7 @@ from operon.models.recovery import RecoveryStrategy
 from operon.models.state import AgentState
 from operon.models.verification import VerificationResult, VerificationStatus
 from operon.store.run_store import FileBackedRunStore
+from tests.fixtures.run_log import step_rows
 
 from .backends.model_adapter.conftest import ScriptedChat, chat_reply, tool_call
 from .backends.word_only_clients import (
@@ -160,8 +161,7 @@ def _model_loop(tmp_path: Path, replies) -> tuple[AgentLoop, FileBackedRunStore]
 
 
 def _rows(run_store: FileBackedRunStore, run_id: str) -> list[dict]:
-    text = (run_store.root_dir / run_id / "run.jsonl").read_text(encoding="utf-8")
-    return [json.loads(line) for line in text.splitlines() if line.strip()]
+    return step_rows(run_store.root_dir / run_id / "run.jsonl")
 
 
 async def _start(loop: AgentLoop):

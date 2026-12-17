@@ -10,7 +10,7 @@ def test_imports_and_app_startup() -> None:
     client = TestClient(app)
     response = client.get("/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
+    assert response.json() == {"status": "ok", "start_budget_s": 0.0}
 
 
 def test_run_task_endpoint_creates_placeholder_run() -> None:

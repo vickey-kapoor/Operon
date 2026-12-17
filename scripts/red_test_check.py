@@ -49,8 +49,9 @@ import sys
 import tempfile
 import time
 import xml.etree.ElementTree as ET
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple, assert_never
 
 TIMEOUT_S = 5 * 60
 TOTAL_BUDGET_S = 15 * 60  # the CI job limit is 20 minutes and its setup takes a few, so every run shares 15
@@ -74,7 +75,10 @@ def _markdown_item(reason: str) -> str:
     return f"- {head}\n\n  {fence}\n{body}\n  {fence}"
 
 
-def _report(verdict: str, reasons: list[str], title: str = "Red test", *, cleanup_warnings: list[str] | None = None) -> None:
+ReportVerdict = Literal["FAIL", "pass", "skipped"]
+
+
+def _report(verdict: ReportVerdict, reasons: list[str], title: str = "Red test", *, cleanup_warnings: list[str] | None = None) -> None:
     if cleanup_warnings is not None:
         reasons = [*reasons, *cleanup_warnings]
     text = "\n".join(f"- {r}" for r in reasons)
@@ -125,7 +129,15 @@ def _outcomes(xml_path: Path) -> tuple[int, int] | None:
     return passed, failed
 
 
-Case = tuple[str, str, str]  # (test name, failed|error|passed|skipped, one-line reason)
+CaseStatus = Literal["failed", "error", "passed", "skipped"]
+
+
+class Case(NamedTuple):
+    name: str
+    status: CaseStatus
+    reason: str  # one line
+
+
 REASON_CHARS = 200
 NAME_CHARS = 300  # a long parametrised test id is trimmed too
 
@@ -139,15 +151,17 @@ def _cases(xml_path: Path) -> list[Case] | None:
     cases: list[Case] = []
     for tc in root.iter("testcase"):
         name = "::".join(p for p in (tc.get("classname", ""), tc.get("name", "")) if p)
-        status, reason = "passed", ""
-        for tag, label in (("failure", "failed"), ("error", "error"), ("skipped", "skipped")):
+        status: CaseStatus = "passed"
+        reason = ""
+        labels: tuple[tuple[str, CaseStatus], ...] = (("failure", "failed"), ("error", "error"), ("skipped", "skipped"))
+        for tag, label in labels:
             el = tc.find(tag)
             if el is not None:
                 status = label
                 lines = (el.get("message") or "").strip().splitlines()
                 reason = lines[0].strip()[:REASON_CHARS] if lines else ""
                 break
-        cases.append((name, status, reason))
+        cases.append(Case(name, status, reason))
     return cases
 
 
@@ -157,9 +171,9 @@ def _format_cases(module: str, cases: list[Case] | None) -> str | None:
         return None
     # Failures and errors first: they are what proves the fix; skipped next; passing tests last.
     # Passing tests prove nothing alone, so a few are named and the rest counted; failed ones are capped too.
-    order = {"failed": 0, "error": 0, "skipped": 1}
-    other = sorted((case for case in cases if case[1] != "passed"), key=lambda case: order.get(case[1], 1))
-    passed = [case for case in cases if case[1] == "passed"]
+    order: dict[CaseStatus, int] = {"failed": 0, "error": 0, "skipped": 1}
+    other = sorted((case for case in cases if case.status != "passed"), key=lambda case: order.get(case.status, 1))
+    passed = [case for case in cases if case.status == "passed"]
 
     def row(case: Case) -> str:
         name, status, reason = case
@@ -177,7 +191,12 @@ def _format_cases(module: str, cases: list[Case] | None) -> str | None:
 CONFTEST_IMPORT = re.compile(r"while loading conftest[\s\S]*?(ImportError|ModuleNotFoundError|AttributeError)")
 
 
-def classify(code: int | None, output: str, counts: tuple[int, int] | None) -> str:
+Kind = Literal["red", "importonly", "importfailed", "notrun", "passed", "other", "outoftime"]
+RunState = Literal["done", "timeout", "cut", "skipped"]
+KINDS: tuple[Kind, ...] = ("red", "importonly", "importfailed", "notrun", "passed", "other", "outoftime")
+
+
+def classify(code: int | None, output: str, counts: tuple[int, int] | None) -> Kind:
     """One of red, importonly, passed, notrun, other for a module's base run."""
     if code is None:
         return "red"  # timed out on base: a hang the fix removes is proof too
@@ -221,7 +240,21 @@ class Run(NamedTuple):
     output: str
     counts: tuple[int, int] | None
     cases: list[Case] | None
-    state: str
+    state: RunState
+
+    @property
+    def out_of_time(self) -> bool:
+        """The total budget ended this run early or left no time to start it."""
+        return self.state in ("cut", "skipped")
+
+
+@dataclass
+class Verdict:
+    """One changed test module's base run and what it counts as."""
+
+    module: str
+    run: Run
+    kind: Kind
 
 
 class Budget:
@@ -349,7 +382,7 @@ def _head_failure_reason(result: Run) -> str:
     return "on the PR's code it failed"
 
 
-def _resolve_kind(kind: str, head_result: Run) -> str:
+def _resolve_kind(kind: Kind, head_result: Run) -> Kind:
     if kind != "importonly":
         return kind
     if _head_passed(head_result):
@@ -406,26 +439,47 @@ def main(argv: list[str] | None = None) -> int:
         budget = Budget()
         try:
             results = run_on_base(repo, a.base, a.head, tests, test_modules, cleanup_warnings, budget)
-            kinds = [(m, r.code, r.output, "outoftime" if r.state in ("cut", "skipped") else classify(r.code, r.output, r.counts), r.state) for m, r in results]
-            import_only = [m for m, _, _, k, _ in kinds if k == "importonly"]
+            verdicts = [Verdict(m, r, "outoftime" if r.out_of_time else classify(r.code, r.output, r.counts)) for m, r in results]
+            import_only = [v.module for v in verdicts if v.kind == "importonly"]
             head_results = run_on_head(repo, a.head, import_only, cleanup_warnings, budget) if import_only else {}
         except subprocess.CalledProcessError as exc:
             return _report_git_failure(exc, cleanup_warnings)
         missing_head_result = Run(1, "missing head result", None, None, "done")
-        kinds = [(m, c, o, _resolve_kind(k, head_results.get(m, missing_head_result)), st) for m, c, o, k, st in kinds]
+        for v in verdicts:
+            v.kind = _resolve_kind(v.kind, head_results.get(v.module, missing_head_result))
         case_blocks = [b for m, r in results if (b := _format_cases(m, r.cases))]
-        red = [m for m, _, _, k, _ in kinds if k == "red"]
-        notrun = [m for m, _, _, k, _ in kinds if k == "notrun"]
-        importfailed = [(m, o) for m, _, o, k, _ in kinds if k == "importfailed"]
-        other = [(m, c, o) for m, c, o, k, _ in kinds if k in ("passed", "other") and c is not None]
-        passed = [m for m, _, _, k, _ in kinds if k == "passed"]
-        cut = [m for m, _, _, k, st in kinds if k == "outoftime" and st == "cut"]
-        unstarted = [m for m, _, _, k, st in kinds if k == "outoftime" and st == "skipped"]
+        red: list[Verdict] = []
+        passed: list[str] = []
+        notrun: list[str] = []
+        cut: list[str] = []
+        unstarted: list[str] = []
+        importfailed: list[tuple[str, str]] = []
+        other: list[tuple[str, int, str]] = []
+        for v in verdicts:
+            match v.kind:
+                case "red":
+                    red.append(v)
+                case "passed":
+                    passed.append(v.module)
+                    if v.run.code is not None:
+                        other.append((v.module, v.run.code, v.run.output))
+                case "other":
+                    if v.run.code is not None:
+                        other.append((v.module, v.run.code, v.run.output))
+                case "notrun":
+                    notrun.append(v.module)
+                case "importfailed":
+                    importfailed.append((v.module, v.run.output))
+                case "outoftime":
+                    (cut if v.run.state == "cut" else unstarted).append(v.module)
+                case "importonly":
+                    raise AssertionError("importonly is resolved to red or importfailed before the report")
+                case _:
+                    assert_never(v.kind)
         budget_text = f"{TOTAL_BUDGET_S // 60}-minute" if TOTAL_BUDGET_S % 60 == 0 else f"{TOTAL_BUDGET_S:g}-second"
         lines = []
         if red:
-            timed_out = {m for m, c, _, k, _ in kinds if k == "red" and c is None}
-            names = [f"{m} (timed out on base (counted as red))" if m in timed_out else m for m in red]
+            names = [f"{v.module} (timed out on base (counted as red))" if v.run.state == "timeout" else v.module for v in red]
             lines.append("red on base (fail without the fix): " + ", ".join(names))
         if passed:
             lines.append("passed on base (prove nothing alone): " + ", ".join(passed))
@@ -442,7 +496,7 @@ def main(argv: list[str] | None = None) -> int:
             lines.append("not run on base (nothing collected, or every test skipped): " + ", ".join(notrun))
         errors = [f"{m}: {_describe(c)}" for m, c, _ in other if c != 0]
         detail = [f"base pytest output of {m} (tail):\n{_tail(o)}" for m, _, o in other]
-        head_out_of_time = [m for m, _ in importfailed if head_results.get(m, missing_head_result).state in ("cut", "skipped")]
+        head_out_of_time = [m for m, _ in importfailed if head_results.get(m, missing_head_result).out_of_time]
         if not red and (cut or unstarted or head_out_of_time):
             _report(
                 "FAIL",
@@ -461,8 +515,7 @@ def main(argv: list[str] | None = None) -> int:
             _report("skipped", ["no changed test module ran on the base (nothing collected, or every test skipped)", *lines, *case_blocks], cleanup_warnings=cleanup_warnings)
             return 0
         if red:
-            first = next(o for m, _, o, k, _ in kinds if k == "red")
-            _report("pass", ["at least one changed test fails without the fix, good", *lines, *case_blocks, f"base pytest output of {red[0]} (tail):\n{_tail(first)}"], cleanup_warnings=cleanup_warnings)
+            _report("pass", ["at least one changed test fails without the fix, good", *lines, *case_blocks, f"base pytest output of {red[0].module} (tail):\n{_tail(red[0].run.output)}"], cleanup_warnings=cleanup_warnings)
             return 0
         _report(
             "FAIL",

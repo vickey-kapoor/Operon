@@ -16,7 +16,7 @@ Names are 1 to 64 letters, digits, `_` or `-`.
 
 ## Model API keys (KAN-186)
 
-Separate from the vault above: your model keys (`GEMINI_API_KEY`, `ANTHROPIC_API_KEY` and so on) can live
+Separate from the vault above: your model keys (`GEMINI_API_KEY`, `ANTHROPIC_API_KEY` and so on, and the experimental Windows 365 tokens `W365_GRAPH_TOKEN` and `W365_GUEST_TOKEN`) can live
 in the operating system's credential store instead of a plain-text `.env`. On Windows that is Credential
 Manager. macOS uses Keychain, and desktop Linux its own keystore when `OPERON_KEYRING=on` and the Python
 `keyring` package finds one; a headless Linux box has none and falls back to environment variables and `.env`.

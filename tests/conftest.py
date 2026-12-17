@@ -120,6 +120,9 @@ def _reset_runtime_loops():
     runtime.desktop_provider = None
     runtime.capture_disabled = False
     runtime.capture_outputs = None
+    runtime.desktop_starting = None
+    runtime.desktop_start_task = None
+    runtime.shutting_down = False  # a test that closed the runtime must not stop the next one's start
 
 
 @pytest.fixture(autouse=True)

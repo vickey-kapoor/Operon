@@ -12,7 +12,7 @@ from operon.agent.backends.model_adapter.images import SentImage
 
 _BROWSER_RULES = (
     "You are driving a web browser. Each screenshot shows only the current web page: there is no "
-    "address bar, tab strip or browser menu, so open a URL with the navigate action and go back with "
+    "address bar, tab strip or browser menu, so open an http or https URL with the navigate action and go back with "
     "the key alt+Left."
 )
 _DESKTOP_RULES = (

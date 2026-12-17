@@ -125,7 +125,6 @@ warn_unused_configs = true
 
 [[tool.mypy.overrides]]
 module = [
-    "operon.agent.actions.selector",
     "operon.agent.actions.translation",
     "operon.agent.artifacts.screen_recorder",
     "operon.agent.backends.browser_claude_computer_use",

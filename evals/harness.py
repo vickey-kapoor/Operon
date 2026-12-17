@@ -354,7 +354,7 @@ class FakeComputerUseClient:
             },
             "function_call": call,
             "function_calls": [call],
-            "rationale": reply.get("rationale", call["name"]),
+            "rationale": reply.get("rationale", ""),
             "confidence": 0.7,
             "active_subgoal": call["name"],
             "model_content": {"parts": [{"function_call": call}]},

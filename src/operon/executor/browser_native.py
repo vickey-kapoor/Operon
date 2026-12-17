@@ -1018,19 +1018,7 @@ class NativeBrowserExecutor(Executor):
     def _action_point(action: AgentAction) -> tuple[int, int] | None:
         if action.x is not None and action.y is not None:
             return action.x, action.y
-        target_context = action.target_context
-        if target_context is None:
-            return None
-        original_target = getattr(target_context, "original_target", None)
-        if original_target is None:
-            return None
-        x = getattr(original_target, "x", None)
-        y = getattr(original_target, "y", None)
-        width = getattr(original_target, "width", None)
-        height = getattr(original_target, "height", None)
-        if not all(isinstance(value, int) for value in (x, y, width, height)):
-            return None
-        return x + max(1, width // 2), y + max(1, height // 2)
+        return None
 
     async def _execute_batch(self, action: AgentAction) -> ExecutedAction:
         if not action.actions:

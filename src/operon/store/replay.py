@@ -74,12 +74,12 @@ def render_run_replay(run_id: str, root_dir: str | Path | None = None) -> str:
                 f"  failure: {entry.failure.category.value} | stop_reason={(entry.failure.stop_reason.value if entry.failure.stop_reason is not None else 'none')}"
             )
 
-    for entry in pre_step_failures:
+    for pre_failure in pre_step_failures:
         lines.extend(
             [
                 "",
-                f"Pre-step failure {entry.step_index}: {entry.step_id}",
-                f"  before: {entry.before_artifact_path}",
+                f"Pre-step failure {pre_failure.step_index}: {pre_failure.step_id}",
+                f"  before: {pre_failure.before_artifact_path}",
                 *(
                     [
                         f"  perception_prompt: {debug.prompt_artifact_path}",
@@ -88,13 +88,13 @@ def render_run_replay(run_id: str, root_dir: str | Path | None = None) -> str:
                         f"  perception_retry_log: {(debug.retry_log_artifact_path or 'none')}",
                         f"  perception_selector_trace: {(debug.selector_trace_artifact_path or 'none')}",
                     ]
-                    if (debug := entry.perception_debug) is not None
+                    if (debug := pre_failure.perception_debug) is not None
                     else ["  perception: none (the backend failed before it reported its files)"]
                 ),
-                f"  failure_stage: {entry.failure.stage.value}",
-                f"  failure_category: {entry.failure.category.value}",
-                f"  failure_stop_reason: {(entry.failure.stop_reason.value if entry.failure.stop_reason is not None else 'none')}",
-                f"  error: {entry.error_message}",
+                f"  failure_stage: {pre_failure.failure.stage.value}",
+                f"  failure_category: {pre_failure.failure.category.value}",
+                f"  failure_stop_reason: {(pre_failure.failure.stop_reason.value if pre_failure.failure.stop_reason is not None else 'none')}",
+                f"  error: {pre_failure.error_message}",
             ]
         )
 

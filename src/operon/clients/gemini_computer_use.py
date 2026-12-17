@@ -290,15 +290,13 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
             for part in parts
             if isinstance(part, dict) and isinstance(part.get("text"), str)
         ]
-        function_calls = [
-            part.get("function_call") or part.get("functionCall")
-            for part in parts
-            if isinstance(part, dict)
-            and (
-                isinstance(part.get("function_call"), dict)
-                or isinstance(part.get("functionCall"), dict)
-            )
-        ]
+        function_calls: list[dict[str, Any]] = []
+        for part in parts:
+            if not isinstance(part, dict):
+                continue
+            call = part.get("function_call") or part.get("functionCall")
+            if isinstance(call, dict):
+                function_calls.append(call)
         summary = " ".join(text for text in texts if text).strip()
         if not function_calls:
             return {

@@ -24,7 +24,10 @@ logger = logging.getLogger(__name__)
 # allocate a conhost.exe console window — that flash steals focus from the
 # user's foreground app on every notification. 0 on non-Windows is a no-op
 # (creationflags is ignored outside win32).
-_NO_CONSOLE = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+if sys.platform == "win32":
+    _NO_CONSOLE = subprocess.CREATE_NO_WINDOW
+else:
+    _NO_CONSOLE = 0
 
 _CONTEXT_PROMPT = """\
 You are an assistant explaining to a human why an automated agent needs their help.

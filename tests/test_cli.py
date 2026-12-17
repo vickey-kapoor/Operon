@@ -544,16 +544,21 @@ async def test_an_older_server_without_a_budget_falls_back_to_this_machines_long
     assert odd == fallback  # a malformed value is ignored
 
 
-async def test_health_reports_the_longest_start_budget(monkeypatch) -> None:
+async def test_health_reports_this_servers_own_start_budget(monkeypatch) -> None:
     import httpx
 
     from operon.api.server import app
 
     monkeypatch.setenv("OPERON_AZURE_START_TIMEOUT", "3000")
     monkeypatch.setenv("OPERON_AZURE_GUEST_TIMEOUT", "600")
+    monkeypatch.setenv("OPERON_DOCKUR_BOOT_TIMEOUT", "1800")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8080") as client:
-        body = (await client.get("/health")).json()
-    assert body["status"] == "ok" and body["start_budget_s"] == 3600.0
+        monkeypatch.delenv("OPERON_ENVIRONMENT", raising=False)
+        live = (await client.get("/health")).json()
+        monkeypatch.setenv("OPERON_ENVIRONMENT", "azure-vm")
+        azure = (await client.get("/health")).json()
+    assert live["start_budget_s"] == 0.0  # a live server boots nothing: its clients keep the plain 30 s
+    assert azure["status"] == "ok" and azure["start_budget_s"] == 3600.0  # its own provider, not the longest
 
 
 async def test_other_remote_calls_keep_the_short_timeout(monkeypatch) -> None:
@@ -569,3 +574,16 @@ async def test_other_remote_calls_keep_the_short_timeout(monkeypatch) -> None:
     client = cli.RemoteClient("http://127.0.0.1:8080", None, transport=httpx.MockTransport(handler))
     await client.status("r1")
     assert seen["read"] == 30.0
+
+
+async def test_a_live_server_keeps_the_plain_30_second_start_timeout(monkeypatch) -> None:
+    assert await _start_timeout_seen(monkeypatch, health={"status": "ok", "start_budget_s": 0}) == 30.0
+
+
+async def test_a_budget_from_the_server_is_clamped_or_ignored(monkeypatch) -> None:
+    monkeypatch.setenv("OPERON_DOCKUR_BOOT_TIMEOUT", "1800")
+    fallback = 30.0 + 1800 + cli.START_MARGIN_S
+    huge = await _start_timeout_seen(monkeypatch, health={"status": "ok", "start_budget_s": 10**9})
+    assert huge == 30.0 + cli.MAX_SERVER_BUDGET_S + cli.START_MARGIN_S  # clamped to two hours
+    for bad in (-5, float("inf"), float("nan"), True, "9"):
+        assert await _start_timeout_seen(monkeypatch, health={"status": "ok", "start_budget_s": bad}) == fallback, bad

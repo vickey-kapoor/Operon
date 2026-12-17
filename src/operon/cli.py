@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import ipaddress
+import math
 import os
 import signal
 import sys
@@ -99,16 +100,21 @@ DEFAULT_REQUEST_TIMEOUT_S = 30.0
 START_MARGIN_S = 60.0
 
 
+MAX_SERVER_BUDGET_S = 7200.0
+
+
 def start_request_timeout_s(server_budget_s: float | None = None) -> float:
     """How long the remote start request may take. The server may boot a billed machine inside it, and
     the client cannot know which environment or budgets the SERVER runs. So the wait follows the budget the
-    server reports on ``/health`` (``start_budget_s``); an older server reports none, and then the longest
-    budget in this machine's own settings stands in. A margin is added either way."""
+    server reports on ``/health`` (``start_budget_s``, 0 for a server that boots nothing, which keeps the
+    plain 30 s); an older server reports none, and then the longest budget in this machine's own settings
+    stands in. A budget is clamped to 2 hours. The margin is added only when there is a budget."""
     if server_budget_s is None:
         from operon.environments.registry import longest_start_budget_s
 
         server_budget_s = longest_start_budget_s()
-    return DEFAULT_REQUEST_TIMEOUT_S + server_budget_s + START_MARGIN_S
+    server_budget_s = min(server_budget_s, MAX_SERVER_BUDGET_S)
+    return DEFAULT_REQUEST_TIMEOUT_S + (server_budget_s + START_MARGIN_S if server_budget_s > 0 else 0.0)
 
 
 class RemoteClient:
@@ -149,7 +155,11 @@ class RemoteClient:
             value = response.json().get("start_budget_s")
         except (ValueError, AttributeError, OSError, self._http_error):
             return None
-        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return None
+        number = float(value)
+        # A server that sends nonsense (not finite, negative) is treated like one that sent nothing.
+        return min(number, MAX_SERVER_BUDGET_S) if math.isfinite(number) and number >= 0 else None
 
     async def status(self, run_id: str) -> dict[str, Any]:
         return await self._call("GET", f"/app/api/runs/{run_id}")

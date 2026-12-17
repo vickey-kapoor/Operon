@@ -364,3 +364,29 @@ def test_a_failed_or_timed_out_graceful_stop_falls_back_to_a_forced_remove(monke
     p.stop()
     assert docker.calls[-2:] == [["stop", "-t", "120", name], ["rm", "-f", name]]
     assert p.container is None
+
+
+@pytest.mark.parametrize("url", [
+    "http://www.python.org/ftp/python.exe",              # not https
+    "https://www.python.org/x.exe'; calc; '",            # a quote and a command
+    "https://www.python.org/a%20b.exe",                  # % expansion
+    "https://www.python.org/a b.exe",                    # whitespace
+    "https://www.python.org/a.exe?x=1&y=2",              # ? and &
+    "https://www.python.org/a.exe|more",                 # a pipe
+    "https://www.python.org/$(calc).exe",                # PowerShell expansion
+    'https://www.python.org/a".exe',
+])
+def test_a_python_url_that_is_not_plain_is_refused_before_it_reaches_install_bat(
+    monkeypatch, tmp_path, repo, kvm, url
+):
+    monkeypatch.setenv("OPERON_DOCKUR_PYTHON_URL", url)
+    p = make(tmp_path, repo, kvm)
+    with pytest.raises(RuntimeError, match="not a plain https URL"):
+        p.install_script()
+    assert any("not a plain https URL" in problem for problem in p.check().problems)
+
+
+def test_the_default_python_url_is_plain(monkeypatch, tmp_path, repo, kvm):
+    monkeypatch.delenv("OPERON_DOCKUR_PYTHON_URL", raising=False)
+    p = make(tmp_path, repo, kvm)
+    assert dw.python_url_problem(p.python_url) is None and p.python_url in p.install_script()

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -44,6 +45,21 @@ logger = logging.getLogger(__name__)
 
 #: Seconds docker waits for Windows to shut down before it kills the container.
 STOP_TIMEOUT_S = 120
+
+#: A plain https URL: letters, digits and . - _ ~ + / only (and a port). Nothing a batch file or PowerShell
+#: would read as quoting, expansion or a command separator.
+_PLAIN_HTTPS_URL = re.compile(r"^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~+/-]*)?$")
+
+
+def python_url_problem(url: str) -> str | None:
+    """Why ``url`` may not go into install.bat (None when it is fine)."""
+    if _PLAIN_HTTPS_URL.match(url or ""):
+        return None
+    return (
+        f"OPERON_DOCKUR_PYTHON_URL={url!r} is not a plain https URL: it is pasted into a Windows batch file, "
+        "so it may hold only letters, digits and . - _ ~ + / (and a port), with no quote, %, space, ? or & ."
+    )
+
 
 KVM_DEVICE = "/dev/kvm"
 TOKEN_FILE = "operon-guest.token"
@@ -107,6 +123,9 @@ class DockurWindowsProvider(EnvironmentProvider):
             problems.append("No image: set OPERON_DOCKUR_IMAGE to a pinned dockurr/windows tag.")
         if self.root is None:
             problems.append("The guest installs Operon from a source checkout, and this is not one.")
+        url_problem = python_url_problem(self.python_url)
+        if url_problem:
+            problems.append(url_problem)
         if shutil.which("docker") is None and self._run is subprocess.run:
             problems.append("Docker is not installed.")
             return ProviderCheck(False, tuple(problems))
@@ -128,6 +147,9 @@ class DockurWindowsProvider(EnvironmentProvider):
 
     def install_script(self) -> str:
         """``install.bat``: runs once inside Windows after dockur installs it."""
+        url_problem = python_url_problem(self.python_url)
+        if url_problem:
+            raise RuntimeError("dockur-windows: " + url_problem)
         tools = guest_tools_setting()
         port = DEFAULT_GUEST_PORT
         lines = [

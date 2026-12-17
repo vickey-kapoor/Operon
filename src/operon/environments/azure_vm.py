@@ -292,6 +292,10 @@ class AzureVmProvider(EnvironmentProvider):
         problems = self.config_problems()
         if problems:
             raise AzureVmError("azure-vm: " + " ".join(problems))
+        if self._billing:
+            # An earlier start failed and its deallocate did not go through: that is still owed. Retry it
+            # before reading the power state, which would now show our own running VM as someone else's.
+            self.stop()
         self._token = new_token()
         try:
             state = self._power_state()

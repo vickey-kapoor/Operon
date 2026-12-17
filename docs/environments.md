@@ -171,6 +171,12 @@ Settings: `OPERON_CONTAINER_IMAGE` (use a prebuilt image), `OPERON_CONTAINER_STA
 (120 seconds), `OPERON_CONTAINER_CA_BUNDLE` (a CA bundle for pip during the build, behind a
 TLS-inspecting proxy).
 
+**`DOCKER_HOST` is not passed on** (to `linux-container`, `dockur-windows`, or any process Operon starts through `launch_env()`, which
+`windows-sandbox` also uses). If Docker is reached only through `DOCKER_HOST` (rootless Docker, colima, a remote engine), `operon envs`
+says "Docker is not running" although it is. Fix it without the variable: make that engine the Docker client's default with
+`docker context create <name> --docker host=<the DOCKER_HOST value>` then `docker context use <name>` (the context is stored in your
+Docker config, which Operon's `docker` calls still read through `HOME`), or expose the engine at the default socket.
+
 ## Windows in a container (`dockur-windows`)
 
 Needs a Linux host with `/dev/kvm` and Docker. `operon envs` shows `dockur-windows  ready` once

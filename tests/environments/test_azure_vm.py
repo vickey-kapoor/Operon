@@ -607,3 +607,27 @@ def test_a_stopped_vm_is_started_by_operon(cfg, state):
     fake = Fake(initial_state=state)
     make(fake).start()
     assert fake.verbs()[0] == "az vm start"
+
+
+def test_a_second_start_after_a_failed_deallocate_retries_it_before_reading_the_power_state(cfg):
+    """A failed start whose cleanup deallocate was denied still owes that deallocate: the VM it started
+    now reads as running, and a second start() must not mistake it for someone else's."""
+    fake = Fake(ssh_rc=1, deallocate_rc=1)
+    provider = make(fake)
+    with pytest.raises(AzureVmError):
+        provider.start()
+    assert fake.verbs().count("az vm deallocate") == 1
+    fake.deallocate_rc, fake.ssh_rc = 0, 0
+    fake.initial_state = "VM running"  # what Azure now says about the VM Operon itself started
+    provider.start()
+    assert fake.verbs().count("az vm deallocate") == 2  # the owed deallocate ran first
+
+
+def test_a_second_start_that_cannot_retire_the_old_vm_refuses(cfg):
+    fake = Fake(ssh_rc=1, deallocate_rc=1)
+    provider = make(fake)
+    with pytest.raises(AzureVmError):
+        provider.start()
+    with pytest.raises(AzureVmError, match="DEALLOCATE FAILED"):
+        provider.start()
+    assert fake.verbs().count("az vm start") == 1  # no second boot on top of a VM that may still bill

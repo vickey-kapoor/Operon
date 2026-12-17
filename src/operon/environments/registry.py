@@ -107,3 +107,19 @@ def longest_start_budget_s() -> float:
             s.container_start_timeout,
         )
     )
+
+
+def start_budget_s() -> float:
+    """The longest this process's own run environment may spend in ``start()`` (seconds); 0 for the
+    live desktop and any environment that boots nothing. ``/health`` reports it so a remote client waits
+    only as long as this server's provider needs."""
+    s = get_settings()
+    return float(
+        {
+            "azure-vm": s.azure_start_timeout + s.azure_guest_timeout,
+            "windows365": s.w365_start_timeout,
+            "dockur-windows": s.dockur_boot_timeout,
+            "windows-sandbox": s.sandbox_start_timeout,
+            "linux-container": s.container_start_timeout,
+        }.get(environment_name(), 0)
+    )

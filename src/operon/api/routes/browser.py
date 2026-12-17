@@ -53,7 +53,11 @@ async def run_task(request: RunTaskRequest) -> RunResponse:
         await ensure_cdp_ready(mode=request.mode)
     try:
         return await _frontdoor.begin_run(
-            request, "browser", auto_run=not test_safe_mode_enabled(), loop_factory=get_agent_loop
+            request,
+            "browser",
+            auto_run=not test_safe_mode_enabled(),
+            loop_factory=get_agent_loop,
+            close_apps_when_done=False,
         )
     except StartUrlBlockedError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

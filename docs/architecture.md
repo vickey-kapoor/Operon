@@ -171,7 +171,7 @@ Dialogs the person raises while driving (takeover, or input sent through the liv
 Every task gets in through `operon.api.frontdoor.begin_run`: `POST /app/api/runs` and `operon run`
 (which calls `start_task` in this process, or the API with `--request`) go through it, and so do the two
 older routes `POST /run-task` and `POST /desktop/run-task`, which are thin wrappers kept because clients and
-the live benchmark call them. So the parallel-slot limit, failed-start handling and start announcements apply
+the live benchmark call them. The older routes keep their old run-end behaviour: apps a desktop run opened stay open until `/desktop/cleanup`. So the parallel-slot limit, failed-start handling and start announcements apply
 to all of them. `tests/test_invariants.py::test_no_code_starts_an_agent_run_around_the_front_door` fails when
 code outside a short allowlist (the front door, the loop builders, and the offline eval harness and replay)
 calls `start_run` or builds an `AgentLoop`. Dashboards only read results.

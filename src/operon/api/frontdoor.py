@@ -137,13 +137,17 @@ async def start_task(task: FrontDoorTask, *, auto_run: bool = True, live_view: b
     return await run_status(response.run_id)
 
 
-async def begin_run(request: RunTaskRequest, environment: str, *, auto_run: bool = True, loop_factory=None):
+async def begin_run(
+    request: RunTaskRequest, environment: str, *, auto_run: bool = True, loop_factory=None, close_apps_when_done: bool = True
+):
     """The one place a run is created and started (KAN-200). ``start_task`` (the front door's routes and
     ``operon run``) and the two older routes (``/run-task``, ``/desktop/run-task``) all come here, so they
     share the parallel-slot limit, the failed-start handling and the start announcements.
 
     ``loop_factory`` builds the shared loop to start on (called after a billed desktop is up); None picks the
-    environment's own. Returns the RunResponse.
+    environment's own. ``close_apps_when_done`` (default on) makes a desktop run close the apps it opened
+    when it ends; the older routes pass False because their caller grades the screen first and then calls
+    ``/desktop/cleanup``. Returns the RunResponse.
     A start URL the policy refuses raises ``StartUrlBlockedError`` (a ValueError) before any run exists."""
     loop = None
     try:
@@ -162,7 +166,7 @@ async def begin_run(request: RunTaskRequest, environment: str, *, auto_run: bool
         detail = await fail_started_run(loop if loop is not None else _loop_for_environment(environment), exc)
         raise FrontDoorError(detail, 500) from exc
     try:
-        close_apps = getattr(loop.executor, "close_apps_when_done", None)
+        close_apps = getattr(loop.executor, "close_apps_when_done", None) if close_apps_when_done else None
         if close_apps is not None:
             # A desktop task leaves the screen as it found it: the apps it opened close when it ends.
             close_apps(response.run_id)

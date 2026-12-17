@@ -54,8 +54,11 @@ def _response_of(run) -> RunResponse:
 async def desktop_run_task(request: RunTaskRequest) -> RunResponse:
     """Create a new desktop automation run."""
     try:
-        # The caller steps this run itself (/desktop/step), so nothing is auto-run here.
-        return await _frontdoor.begin_run(request, "desktop", auto_run=False, loop_factory=get_desktop_agent_loop)
+        # The caller steps this run itself (/desktop/step) and calls /desktop/cleanup after it has graded the
+        # screen, so nothing is auto-run and the apps stay open when the run ends.
+        return await _frontdoor.begin_run(
+            request, "desktop", auto_run=False, loop_factory=get_desktop_agent_loop, close_apps_when_done=False
+        )
     except StartUrlBlockedError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except _frontdoor.FrontDoorError as exc:

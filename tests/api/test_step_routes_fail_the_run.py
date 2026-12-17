@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from operon.agent.loop import RunStartFailed
 from operon.api.routes import router
 from operon.api.server import app
-from operon.models.common import RunFailureCause, RunStatus
+from operon.models.common import RunFailureCause, RunResponse, RunStatus
 from operon.store.run_store import FileBackedRunStore
 
 
@@ -197,3 +197,51 @@ async def test_a_parallel_start_crash_frees_the_slot_and_fails_the_run(tmp_path)
     ):
         await loops.start_parallel_browser_run(RunTaskRequest(intent="x"))
     assert released == [True]
+
+
+class _SpyExecutor:
+    def __init__(self) -> None:
+        self.closing: list[str] = []
+
+    def close_apps_when_done(self, run_id: str) -> None:
+        self.closing.append(run_id)
+
+
+async def _start_with_spy(path: str, tmp_path, monkeypatch) -> list[str]:
+    from fastapi.testclient import TestClient
+
+    from operon.api.runtime import loops
+    from operon.api.server import app
+
+    store = FileBackedRunStore(tmp_path, environment="desktop")
+    spy = _SpyExecutor()
+
+    async def start_run(request):
+        record = store.create_run(request.intent)
+        return RunResponse(run_id=record.run_id, status=RunStatus.PENDING, intent=request.intent, step_count=0)
+
+    loop = SimpleNamespace(run_store=store, start_run=start_run, executor=spy)
+
+    async def _ready() -> None:
+        return None
+
+    monkeypatch.setattr(loops, "ensure_desktop_provider", _ready)
+    monkeypatch.setattr(loops, "get_desktop_agent_loop", lambda: loop)
+    monkeypatch.setattr("operon.api.routes.desktop.get_desktop_agent_loop", lambda: loop)
+    if path == "front-door":
+        from operon.api import frontdoor
+        from operon.models.common import RunTaskRequest
+
+        await frontdoor.begin_run(RunTaskRequest(intent="x"), "desktop", auto_run=False)
+    else:
+        assert TestClient(app).post(path, json={"intent": "x"}).status_code == 202
+    return spy.closing
+
+
+async def test_the_old_desktop_start_route_keeps_apps_open_for_grading(tmp_path, monkeypatch) -> None:
+    """KAN-200 (Codex on #510): the benchmark probes the apps after the run ends and calls /desktop/cleanup."""
+    assert await _start_with_spy("/desktop/run-task", tmp_path, monkeypatch) == []
+
+
+async def test_the_front_door_still_closes_apps_when_a_desktop_run_ends(tmp_path, monkeypatch) -> None:
+    assert len(await _start_with_spy("front-door", tmp_path, monkeypatch)) == 1

@@ -658,7 +658,7 @@ def test_a_recording_stores_its_model_view(tmp_path):
     assert view["screen"] == [1280, 800] and view["sent"] == [1280, 800]
     assert view["prompt"]["file"] == "desktop_computer_use_prompt.txt" and len(view["prompt"]["sha256"]) == 64
     assert view["tools"]["names"][0] == "launch_app"
-    assert set(view) == {"screen", "sent", "prompt", "tools", "computed_at"}
+    assert set(view) == {"screen", "sent", "prompt", "tools", "keep_screenshots", "computed_at"}
 
 
 def test_an_unchanged_model_view_says_nothing(tmp_path):
@@ -886,6 +886,33 @@ def test_the_done_proof_line_is_part_of_the_prompt_fingerprint(tmp_path):
     changes = rp.model_view_changes(off, on)
     assert changes and "done-proof" in changes[0]
     assert rp.model_view_changes(on, on) == []
+
+
+def test_the_batch_hint_is_part_of_the_prompt_fingerprint():
+    settings = {"OPERON_DESKTOP_BACKEND": "computer_use"}
+    with rp.loop_environment(settings):
+        off = rp.model_view("desktop", settings, (1280, 720))
+    with rp.loop_environment({**settings, "OPERON_BATCH_HINT": "on"}):
+        on = rp.model_view("desktop", {**settings, "OPERON_BATCH_HINT": "on"}, (1280, 720))
+    assert "batch_sha256" not in off["prompt"] and "batch_sha256" in on["prompt"]
+    changes = rp.model_view_changes(off, on)
+    assert changes and "batch hint" in changes[0]
+    assert rp.model_view_changes(on, on) == []
+
+
+def test_keep_screenshots_is_recorded_and_a_change_is_a_note():
+    settings = {"OPERON_DESKTOP_BACKEND": "computer_use"}
+    with rp.loop_environment(settings):
+        off = rp.model_view("desktop", settings, (1280, 720))
+    with rp.loop_environment({**settings, "OPERON_KEEP_SCREENSHOTS": "3"}):
+        on = rp.model_view("desktop", {**settings, "OPERON_KEEP_SCREENSHOTS": "3"}, (1280, 720))
+    assert off["keep_screenshots"] == 0 and on["keep_screenshots"] == 3
+    changes = rp.model_view_changes(off, on)
+    assert changes and "earlier screenshots (0 -> 3" in changes[0]
+    # a recording from before the field existed meant "all screenshots", so it only notes a real change
+    old = {k: v for k, v in off.items() if k != "keep_screenshots"}
+    assert rp.model_view_changes(old, off) == []
+    assert rp.model_view_changes(old, on)
 
 
 def test_a_change_to_the_give_up_schema_shows_up(tmp_path, monkeypatch):

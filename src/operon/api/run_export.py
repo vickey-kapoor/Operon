@@ -1,0 +1,176 @@
+"""A run download that is safe to share (KAN-103).
+
+The raw run folder can hold secrets: a stored vault value shown on screen or echoed by an
+app, a model key in a log, a ``Bearer`` header, a ``user:pass@host`` URL. The cleaned bundle
+masks those in every text file, drops the screenshots a secret step could have put on screen
+and every recording, and lists each dropped file in ``export_manifest.json``.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+
+from operon.core import vault
+from operon.core.secret_text import (
+    clean_json_text,
+    clean_jsonl_text,
+    clean_text,
+    secret_needles,
+)
+
+MANIFEST_NAME = "export_manifest.json"
+
+_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
+_MEDIA_SUFFIXES = frozenset({".webm", ".mp4", ".mkv", ".mov", ".avi", ".wav", ".mp3", ".m4a"})
+_STEP_DIR = re.compile(r"step_(\d+)")
+
+
+def _log_rows(run_dir: Path) -> list[dict]:
+    log = run_dir / "run.jsonl"
+    if not log.is_file():
+        return []
+    rows: list[dict] = []
+    for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and isinstance(row.get("step_index"), int):
+            rows.append(row)
+    return rows
+
+
+def secret_step_indexes(run_dir: Path) -> set[int]:
+    """Indexes of steps whose action (or an earlier attempt of it) typed a secret placeholder."""
+    found: set[int] = set()
+    for row in _log_rows(run_dir):
+        actions = [(row.get("policy_decision") or {}).get("action"), (row.get("executed_action") or {}).get("action")]
+        actions += [(attempt or {}).get("action") for attempt in row.get("earlier_attempts") or [] if isinstance(attempt, dict)]
+        if any(vault.action_uses_secret(action) for action in actions):
+            found.add(row["step_index"])
+    return found
+
+
+def effective_secret_steps(run_dir: Path, folders: set[int] | None = None, stored: list[str] | None = None) -> set[int]:
+    """The steps whose images must not leave the machine: the logged secret steps, plus, when the run holds any
+    secret (a secret step or a stored vault value), every step folder with no ``run.jsonl`` row (a crash mid-step,
+    a live run), which cannot be shown to be secret-free. ``folders`` defaults to the ``step_N`` folders on disk.
+    Every export path (zip, GIF, video, dashboard) uses this one rule."""
+    secret = secret_step_indexes(run_dir)
+    if folders is None:
+        folders = {int(m.group(1)) for p in run_dir.iterdir() if p.is_dir() and (m := _STEP_DIR.fullmatch(p.name))}
+    # A crashed step has no row, but its saved policy decision may still show the placeholder it typed (this holds
+    # even when the vault entry was deleted since).
+    for number in folders:
+        try:
+            saved = (run_dir / f"step_{number}" / "policy_decision.json").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if vault.has_placeholder(saved):
+            secret = secret | {number}
+    if not (secret or (vault.stored_secret_values() if stored is None else stored)):
+        return secret
+    # Only a step log row (one that carries the executed action) logs a step. A ``run_end`` row written after a
+    # crash has the step count too, but says nothing about what that step did.
+    logged = {row["step_index"] for row in _log_rows(run_dir) if isinstance(row.get("executed_action"), dict)}
+    return secret | (folders - logged)
+
+
+def screenshot_is_secret(step_index: int, is_before: bool, secret_steps: set[int]) -> bool:
+    """True when an image of ``step_index`` may show a typed secret: any image of a secret step,
+    and, in the step right after it, any image not proven to be an after-screen (the screen the
+    typing left behind). ``is_before`` means "not an after-screen": ``before.png`` and every
+    derivative of it, such as ``zoom_crop.png``, so a new derivative fails closed."""
+    return step_index in secret_steps or (is_before and step_index - 1 in secret_steps)
+
+
+def _step_of(relative: Path) -> tuple[int, bool] | None:
+    """(step index, is it NOT a proven after-screen) for a file directly inside ``step_N``.
+
+    Only ``after.png`` is proven to be taken after the step's action. ``before.png`` and anything
+    cut from it (``zoom_crop.png``) show the previous step's screen."""
+    if len(relative.parts) < 2:
+        return None
+    match = _STEP_DIR.fullmatch(relative.parts[0])
+    if match is None:
+        return None
+    # exactly step_N/after.png is proven; an after.jpg, or an after.png in a subfolder, is not
+    return int(match.group(1)), not (len(relative.parts) == 2 and relative.name == "after.png")
+
+
+def clean_entries(run_dir: Path, entries: list[tuple[str, Path, Path | None]]) -> tuple[list[tuple[str, bytes]], list[dict[str, str]]]:
+    """Clean ``(arcname, source, path inside the run dir or None)`` entries.
+
+    Returns the files to write and the dropped files with the reason for each.
+    """
+    stored = vault.stored_secret_values()  # read the vault once for this export
+    needles = secret_needles(stored)
+    folders = {step[0] for _arc, _src, rel in entries if rel is not None and (step := _step_of(rel)) is not None}
+    secret_steps = effective_secret_steps(run_dir, folders, stored)
+    run_has_secret = bool(secret_steps) or bool(stored)
+    kept: list[tuple[str, bytes]] = []
+    dropped: list[dict[str, str]] = []
+    for arcname, source, relative in entries:
+        suffix = source.suffix.lower()
+        step = _step_of(relative) if relative is not None else None
+        if suffix in _MEDIA_SUFFIXES or relative is None:
+            dropped.append({"file": arcname, "reason": "recording: it may show typed secrets and cannot be checked"})
+            continue
+        data = source.read_bytes()
+        try:
+            text = data.decode("utf-8") if b"\0" not in data else None
+        except UnicodeDecodeError:
+            text = None
+        if text is not None and suffix not in _IMAGE_SUFFIXES:
+            if suffix == ".json":
+                cleaned = clean_json_text(text, needles)
+            elif suffix == ".jsonl":
+                cleaned = clean_jsonl_text(text, needles)
+            else:
+                cleaned = clean_text(text, needles)
+            kept.append((arcname, cleaned.encode("utf-8")))
+        elif suffix in _IMAGE_SUFFIXES:
+            # an image outside every step folder cannot be checked: drop it when the run holds a secret
+            hit = (step is None and run_has_secret) or (step is not None and screenshot_is_secret(step[0], step[1], secret_steps))
+            if hit:
+                dropped.append({"file": arcname, "reason": "screenshot of a step that typed a secret, or the one right after it"})
+            else:
+                kept.append((arcname, data))
+        else:
+            dropped.append({"file": arcname, "reason": "binary file that cannot be checked for secrets"})
+    return kept, dropped
+
+
+def manifest_bytes(dropped: list[dict[str, str]]) -> bytes:
+    manifest = {
+        "cleaned": True,
+        "note": (
+            "Saved secrets, API keys, Bearer and Authorization values and user:pass@host URLs are replaced by "
+            f"{vault.REDACTED} in text files. Screenshots can still show what was on screen, such as a secret typed "
+            "into a plain text field or an app that echoes it; look before you share. The after-screen of the step "
+            "following a secret step is kept, so it can still show what the typing left behind. Recordings are left out."
+        ),
+        "dropped": dropped,
+    }
+    return (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
+
+
+def write_clean_zip(run_dir: Path, out: Path) -> list[dict[str, str]]:
+    """Write ``run_dir`` as a cleaned zip at ``out`` (files at the zip root, plus the manifest).
+
+    The same cleaning as the run download; a symlink is not followed. Returns the dropped files.
+    """
+    entries: list[tuple[str, Path, Path | None]] = []
+    for path in sorted(run_dir.rglob("*")):
+        if path.is_file() and not path.is_symlink():
+            relative = path.relative_to(run_dir)
+            entries.append((relative.as_posix(), path, relative))
+    kept, dropped = clean_entries(run_dir, entries)
+    with ZipFile(out, "w", compression=ZIP_DEFLATED) as bundle:
+        for arcname, data in kept:
+            bundle.writestr(arcname, data)
+        bundle.writestr(MANIFEST_NAME, manifest_bytes(dropped))
+    return dropped

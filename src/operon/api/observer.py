@@ -9,7 +9,9 @@ from typing import Any
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from operon.agent.failure_cause import note_failure
+from operon.agent.loop_flag import loop_flag_text
 from operon.api.legacy_rationale import said_summary, shown_rationale
+from operon.api.run_export import MANIFEST_NAME, clean_entries, manifest_bytes
 from operon.api.run_outcome import done_fields
 from operon.api.run_usage import (
     latest_step_dir,
@@ -58,6 +60,7 @@ def list_runs(limit: int = 20) -> list[dict[str, Any]]:
                 **done_fields(state),
                 "action_channels": dict(state.action_channels),
                 "structure_problems": dict(state.structure_problems),
+                **({"loop_flag": text} if (text := loop_flag_text(state.loop_flag)) else {}),
                 "step_count": state.step_count,
                 "stop_reason": state.stop_reason.value if state.stop_reason is not None else None,
                 "failure_cause": state.failure_cause.value if state.failure_cause is not None else None,
@@ -110,6 +113,7 @@ def load_run_snapshot(run_id: str) -> dict[str, Any]:
             **done_fields(state),
             "action_channels": dict(state.action_channels),
             "structure_problems": dict(state.structure_problems),
+            **({"loop_flag": text} if (text := loop_flag_text(state.loop_flag)) else {}),
             "step_count": state.step_count,
             "headless": state.headless,
             "stop_reason": state.stop_reason.value if state.stop_reason is not None else None,
@@ -144,30 +148,44 @@ def artifact_path_for_request(path_value: str) -> Path:
     return resolved
 
 
-def build_run_bundle(run_id: str) -> bytes:
-    """Package a run's artifacts into an in-memory zip bundle."""
+def build_run_bundle(run_id: str, *, raw: bool = False) -> bytes:
+    """Package a run's artifacts into an in-memory zip bundle.
+
+    The default is cleaned (KAN-103): secrets are masked, risky screenshots and recordings are
+    dropped, and ``export_manifest.json`` lists what was dropped. ``raw=True`` zips everything.
+    """
     run_dir = runs_root() / run_id
     if not run_dir.exists():
         raise FileNotFoundError(f"Run not found: {run_id}")
 
+    # (name in the zip, file, path inside the run folder or None for a file from elsewhere). Names use "/" on every
+    # OS, so the manifest lists the same names as the zip (KAN-103; Windows CI caught backslashes)
+    entries: list[tuple[str, Path, Path | None]] = []
+    for path in run_dir.rglob("*"):
+        if path.is_file() and not path.is_symlink():
+            relative = path.relative_to(run_dir)
+            entries.append(((Path("runs") / run_id / relative).as_posix(), path, relative))
+
+    state = load_state_from_path(run_dir / "state.json")
+    session_video = _session_video_path(state)
+    if session_video:
+        try:
+            video_path = artifact_path_for_request(session_video)
+        except (FileNotFoundError, ValueError):
+            video_path = None
+        if video_path is not None:
+            entries.append(((Path("browser-artifacts") / run_id / video_path.parent.name / video_path.name).as_posix(), video_path, None))
+
     buffer = BytesIO()
     with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as bundle:
-        for path in run_dir.rglob("*"):
-            if path.is_file():
-                bundle.write(path, arcname=str(Path("runs") / run_id / path.relative_to(run_dir)))
-
-        state = load_state_from_path(run_dir / "state.json")
-        session_video = _session_video_path(state)
-        if session_video:
-            try:
-                video_path = artifact_path_for_request(session_video)
-            except (FileNotFoundError, ValueError):
-                video_path = None
-            if video_path is not None:
-                bundle.write(
-                    video_path,
-                    arcname=str(Path("browser-artifacts") / run_id / video_path.parent.name / video_path.name),
-                )
+        if raw:
+            for arcname, source, _relative in entries:
+                bundle.write(source, arcname=arcname)
+        else:
+            kept, dropped = clean_entries(run_dir, entries)
+            for arcname, data in kept:
+                bundle.writestr(arcname, data)
+            bundle.writestr(MANIFEST_NAME, manifest_bytes(dropped))
 
     return buffer.getvalue()
 

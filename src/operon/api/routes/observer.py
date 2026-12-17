@@ -100,12 +100,12 @@ async def observer_artifact(path: str = Query(..., min_length=1)) -> FileRespons
 
 
 @router.get("/observer/api/export/{run_id}")
-async def observer_export_run(run_id: str) -> Response:
-    """Download a zip bundle of run artifacts and related outputs."""
+async def observer_export_run(run_id: str, raw: bool = Query(default=False)) -> Response:
+    """Download a zip bundle of run artifacts. Cleaned by default (KAN-103); ``?raw=true`` skips cleaning."""
     validate_run_id(run_id)
     try:
         # KAN-192: zipping a run blocks the live view if it runs on the event loop.
-        bundle = await asyncio.to_thread(build_run_bundle, run_id)
+        bundle = await asyncio.to_thread(build_run_bundle, run_id, raw=raw is True)
     except FileNotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from None
     headers = {"Content-Disposition": f'attachment; filename="{run_id}.zip"'}

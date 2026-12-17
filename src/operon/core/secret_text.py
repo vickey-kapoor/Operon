@@ -1,0 +1,360 @@
+"""Mask secrets in text (KAN-103): stored vault values, secret settings and common key shapes.
+
+Shared by the cleaned run export (``operon.api.run_export``) and the HITL webhook, which leaves
+the machine too. It lives in ``core`` because the agent package may not import the API.
+"""
+
+from __future__ import annotations
+
+import base64
+import html
+import json
+import re
+import urllib.parse
+from collections.abc import Iterable
+
+# This module imports only the standard library at load time, so the eval dashboard import (which has no Operon install
+# and no pydantic) can load it by file path and still apply the shape rules. The vault and the settings are imported
+# inside the two functions that need them. ``REDACTED`` must equal ``vault.REDACTED`` (a test checks it).
+REDACTED = "[secret]"
+
+
+def _redact(text: str, needles: Iterable[str]) -> str:
+    """``text`` with each literal needle replaced, longest first."""
+    for needle in sorted({n for n in needles if n}, key=len, reverse=True):
+        text = text.replace(needle, REDACTED)
+    return text
+
+
+# Shapes of secrets that are not stored anywhere Operon can look them up. A backslash may come before a quote, for a
+# header written inside escaped JSON (`{\"Authorization\": \"Basic ...\"}`).
+# Header names whose whole value is a credential. One set feeds both the text rules and the JSON walk, so they cannot
+# drift apart (a parsed JSON file splits a name from its value, so only the walk can catch it there).
+SENSITIVE_HEADERS = frozenset(
+    {"authorization", "proxy-authorization", "x-api-key", "api-key", "x-auth-token", "cookie", "set-cookie"}
+)
+_COOKIE_NAMES = frozenset({"cookie", "set-cookie"})
+# JSON keys (exact names, any case) whose whole value is a credential. `token_count` and the like are not these.
+SENSITIVE_JSON_KEYS = frozenset(
+    {"password", "passwd", "api_key", "apikey", "access_token", "refresh_token", "id_token", "client_secret", "secret", "token"}
+)
+
+
+# `re.ASCII` keeps `\s` to ASCII, but a header value may be separated by a no-break or other Unicode space, which must
+# end a value and separate a name from it too (or "Authorization:\xa0Bearer tok" leaks the token).
+_SPACES = r"\s\xa0\u1680\u2000-\u200b\u202f\u205f\u3000"
+
+
+def _wide(pattern: str) -> str:
+    """``pattern`` with every ``\\s`` widened to the Unicode spaces above, inside a class or outside one."""
+    out: list[str] = []
+    in_class = False
+    i = 0
+    while i < len(pattern):
+        char = pattern[i]
+        if char == "\\" and i + 1 < len(pattern):
+            if pattern[i + 1] == "s":
+                out.append(_SPACES if in_class else "[" + _SPACES + "]")
+            else:
+                out.append(pattern[i : i + 2])
+            i += 2
+            continue
+        if char == "[" and not in_class:
+            in_class = True
+        elif char == "]" and in_class:
+            in_class = False
+        out.append(char)
+        i += 1
+    return "".join(out)
+
+
+def _header_rule(names: Iterable[str], value: str) -> re.Pattern[str]:
+    alternation = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+    return re.compile(
+        _wide(r"""(?i)(?<![A-Za-z0-9])((?:""" + alternation + r""")\\?["']?\s*[:=]\s*\\?["']?)""" + value), re.ASCII
+    )
+
+
+# An Authorization header can hold any scheme (Negotiate, Digest, AWS4-HMAC-SHA256, NTLM, ApiKey, ...) with several
+# parts, so the whole value is masked: to the closing quote when the value starts with one, else to the end of the line.
+_AUTHZ_NAMES = frozenset({"authorization", "proxy-authorization"})
+# A quoted value runs to its closing quote, and may hold escaped quotes: `"Digest username=\\"bob\\", response=\\"x\\""`.
+# The opening quote may itself be escaped (a header inside a JSON string, any number of levels), so the closing quote is
+# the same backslashes plus quote that opened it, not preceded by another backslash. Each character is consumed once and
+# the pattern needs no closing quote, so there is no backtracking (linear).
+_QUOTED_HEADER_NAMES = "|".join(
+    re.escape(n) for n in sorted(SENSITIVE_HEADERS | _AUTHZ_NAMES, key=len, reverse=True)
+)
+_AUTHZ_QUOTED = re.compile(
+    _wide(
+        r"""(?i)(?<![A-Za-z0-9])((?:""" + _QUOTED_HEADER_NAMES + r""")\\*["']?\s*[:=]\s*(\\*)(["']))"""
+        r"""(?:(?!(?<!\\)\2\3)[^\r\n])+"""
+    ),
+    re.ASCII,
+)
+_AUTHZ_LINE = re.compile(
+    _wide(r"""(?i)(?<![A-Za-z0-9])((?:authorization|proxy-authorization)\\*["']?\s*[:=][ \t\xa0]*)(?![ \t\xa0])(?!\\*["'])[^\r\n]+"""),
+    re.ASCII,
+)
+# The other credential headers hold one token; a scheme word may come first.
+_AUTH_HEADER = _header_rule(SENSITIVE_HEADERS - _COOKIE_NAMES, r"""(?:(?:bearer|basic|token)\s+)?[^\s"',;\\]+""")
+# Every pattern here is ASCII (`re.ASCII`), so `\w`, `\s`, `\b` and ignore-case never match a non-ASCII character that a
+# lookbehind (which names ASCII classes) does not exclude: a lookbehind must exclude every character its body can match,
+# or a crafted text such as "eyJé" * 50000 rescans to the end from every start (verifier on #507).
+# Only `name=value` pairs joined by `;` (no whitespace inside a pair), so prose after "cookie:" is left alone. A cookie
+# name is an RFC token (no `:`, `=`, `;` or space) and a value holds no `;`, so each pair splits in one way (linear).
+_COOKIE_PAIR = r"""[A-Za-z0-9!#$%&*+.^_`|~-]+=[^;\s"'\\]*"""
+_COOKIE_HEADER = _header_rule(_COOKIE_NAMES, _COOKIE_PAIR + r"(?:;[ \t]*" + _COOKIE_PAIR + r")*;?")
+# A bare cookie value after a `Cookie:` header at the start of a line (no `name=`): one token with no space in it, alone
+# on the line, so "cookie: consent banner dismissed" is prose and stays.
+_COOKIE_LINE = re.compile(_wide(r"(?im)^([ \t]*(?:set-)?cookie[ \t]*:[ \t]*)[^\s]+[ \t]*(?=\r?$)"), re.ASCII)
+_QUERY_SECRET = re.compile(
+    _wide(r"""(?i)([?&;](?:key|api_key|apikey|token|access_token|refresh_token|id_token|client_secret|password|pwd|sig|code)=)[^&\s"'#\\?;]+"""), re.ASCII
+)
+_BEARER = re.compile(_wide(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}"), re.ASCII)
+# A Basic value on its own (the header form is covered by the Authorization rule): base64 of at least 12 characters that
+# ends the token and is not plain lower-case prose, so "the basic toString method" and "basic iPhone12 mode" stay.
+_BASIC = re.compile(
+    _wide(r"(?i:\b(basic\s+))(?=[A-Za-z0-9+/]*(?:[0-9+/]|[a-z][A-Z]))[A-Za-z0-9+/]{12,}={0,2}(?![A-Za-z0-9+/=])"), re.ASCII
+)
+# Every regex below starts with a lookbehind that stops a match from restarting inside a run of its own characters, so
+# a crafted long text cannot make the scan quadratic (verifier on #507).
+_USERINFO = re.compile(
+    _wide(r"(?i)(?<![a-z0-9+.-])\b([a-z][a-z0-9+.-]*://)[^/\s:@\"'\\]+:[^/\s@\"'\\]*@"), re.ASCII
+)
+_KEY_SHAPES = re.compile(
+    r"(?<![A-Za-z0-9])(?:AIza[0-9A-Za-z_-]{35}|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}"
+    r"|github_pat_[A-Za-z0-9_]{30,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}(?![A-Za-z0-9])"
+    r"|ya29\.[A-Za-z0-9_-]{20,})",
+    re.ASCII,
+)
+_AWS_SECRET = re.compile(
+    _wide(r"""(?i)(?<![A-Za-z0-9])(aws_secret_access_key\\?["']?\s*[:=]\s*\\?["']?)[^\s"',;\\]+"""), re.ASCII
+)
+# `curl -u user:pass` and `--user user:pass`: only the user:pass form, so a lone `-u` flag in prose is left alone.
+# The flag must start the text or follow whitespace: the body takes `=`, `-` and letters, so a wider guard lets "-u=-u=..."
+# restart at every `-u` (quadratic).
+_CURL_USER = re.compile(_wide(r"(?<![^\s])((?:-u|--user)(?:[ \t]+|=))[^\s:]+:[^\s]+"), re.ASCII)
+# A private key block. The body is base64 (no `-`), so a later BEGIN line cannot be rescanned from an earlier one.
+_PEM = re.compile(
+    r"-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----[A-Za-z0-9+/=\s]*(?:-----END [A-Z ]{0,30}PRIVATE KEY-----)?", re.ASCII
+)
+# A JWT may not start inside a run of its own characters, or "eyJ-eyJ-..." would rescan to the end from every "eyJ".
+_JWT = re.compile(r"(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+", re.ASCII)
+
+
+_MAX_PATTERN_VALUE = 1024
+
+
+def encoded_pattern(value: str) -> re.Pattern[str]:
+    """One regex for ``value`` as a browser or library may have written it into a URL.
+
+    Each character matches itself or its ``%XX`` form (either hex case, from its UTF-8 bytes), and a space also
+    matches ``+``. Python's ``quote`` and a browser differ on ``! * ' ( )``, so a fixed list of forms is not enough.
+    Linear time: a plain concatenation of per-character alternations, no nested quantifiers."""
+    parts: list[str] = []
+    for char in value:
+        percent = "".join(f"%{byte:02x}" for byte in char.encode("utf-8"))
+        alternatives = [re.escape(char), f"(?i:{percent})", f"(?i:&#x0*{ord(char):x};)", f"&#0*{ord(char)};"]
+        if char == " ":
+            alternatives.append(r"\+")
+        parts.append("(?:" + "|".join(alternatives) + ")")
+    return re.compile("".join(parts))
+
+
+class Needles(list[str]):
+    """The literal needles, plus a pattern per stored value for its encoded forms."""
+
+    patterns: list[re.Pattern[str]]
+    # Every literal and every encoded pattern of every stored value in ONE alternation, so a text is scanned once and
+    # the leftmost match wins. Replacing the short value "1234" first would break up the longer "PIN1234!?" before its
+    # own (encoded) match ran, leaving a fragment of it behind.
+    combined: re.Pattern[str] | None
+
+    def __init__(
+        self,
+        items: Iterable[str] = (),
+        patterns: Iterable[re.Pattern[str]] = (),
+        combined: re.Pattern[str] | None = None,
+    ) -> None:
+        super().__init__(items)
+        self.combined = combined
+        self.patterns = list(patterns)
+
+
+def _env_secret_values() -> list[str]:
+    """The values of the settings in ``SECRET_VARIABLES`` (read through the settings object)."""
+    from operon.core.settings import SECRET_VARIABLES, get_settings
+
+    settings = get_settings()
+    values: list[str] = []
+    for field_name, env_name in type(settings).env_names().items():
+        if env_name not in SECRET_VARIABLES:
+            continue
+        value = getattr(settings, field_name)
+        items = value if isinstance(value, (tuple, list)) else (value,)
+        values.extend(str(item) for item in items if item)
+    return values
+
+
+def _lower_hex(text: str) -> str:
+    return re.sub(r"%[0-9A-F]{2}", lambda m: m.group().lower(), text)
+
+
+def secret_needles(stored: list[str] | None = None) -> Needles:
+    """Every literal value to mask: each also JSON-escaped, URL-encoded, HTML-escaped, as a repr and in base64.
+
+    ``stored`` is the vault's values when the caller already read them (the vault is read from disk)."""
+    from operon.core import vault
+
+    needles: set[str] = set()
+    patterns: dict[str, re.Pattern[str]] = {}
+    ranked: list[tuple[int, str]] = []  # (how long a match of it can be, regex source), for the one-pass alternation
+    for value in [*(vault.stored_secret_values() if stored is None else stored), *_env_secret_values()]:
+        raw = value.encode("utf-8")
+        # base64 of a very short value would mask ordinary text by chance
+        b64 = (base64.b64encode(raw).decode(), base64.urlsafe_b64encode(raw).decode()) if len(value) >= 6 else ()
+        forms = (
+            value,
+            json.dumps(value)[1:-1],
+            urllib.parse.quote(value, safe=""),
+            urllib.parse.quote_plus(value),
+            _lower_hex(urllib.parse.quote(value, safe="")),
+            _lower_hex(urllib.parse.quote_plus(value)),
+            html.escape(value),
+            html.escape(value).replace("&#x27;", "&#39;"),  # the other common HTML form of an apostrophe
+            repr(value)[1:-1],  # a Python repr(); a value with both quote kinds escapes one of them
+            *b64,
+            *(item.rstrip("=") for item in b64),
+        )
+        needles.update(form for form in forms if form)
+        if value and len(value) <= _MAX_PATTERN_VALUE:  # a 20 KB value would cost text length times 20 KB per scan
+            patterns[value] = encoded_pattern(value)
+    ordered = sorted(needles, key=len, reverse=True)
+    ranked = [(len(n), re.escape(n)) for n in ordered]
+    ranked += [(len(value), pattern.pattern) for value, pattern in patterns.items()]
+    ranked.sort(key=lambda item: item[0], reverse=True)  # stable: at one start the longest value is tried first
+    combined = re.compile("|".join(source for _length, source in ranked)) if ranked else None
+    return Needles(ordered, sorted(patterns.values(), key=lambda p: len(p.pattern), reverse=True), combined)
+
+
+def _as_needles(needles: Iterable[str]) -> Needles:
+    return needles if isinstance(needles, Needles) else Needles(needles)
+
+
+def clean_text(text: str, needles: Iterable[str]) -> str:
+    """``text`` with known secret values and generic secret shapes replaced by ``[secret]``."""
+    combined = getattr(needles, "combined", None)
+    if combined is not None:
+        text = combined.sub(REDACTED, text)  # one pass over the original text: the leftmost, longest value wins
+    else:
+        text = _redact(text, needles)
+        for pattern in getattr(needles, "patterns", ()):
+            text = pattern.sub(REDACTED, text)
+    text = _AUTHZ_QUOTED.sub(lambda m: m.group(1) + REDACTED, text)
+    text = _AUTHZ_LINE.sub(lambda m: m.group(1) + REDACTED, text)
+    text = _AUTH_HEADER.sub(lambda m: m.group(1) + REDACTED, text)
+    text = _AWS_SECRET.sub(lambda m: m.group(1) + REDACTED, text)
+    text = _CURL_USER.sub(lambda m: m.group(1) + REDACTED, text)
+    text = _PEM.sub(REDACTED, text)
+    text = _COOKIE_HEADER.sub(lambda m: m.group(1) + REDACTED, text)
+    text = _COOKIE_LINE.sub(lambda m: m.group(1) + REDACTED, text)
+    text = _QUERY_SECRET.sub(lambda m: m.group(1) + REDACTED, text)
+    text = _BEARER.sub(lambda m: m.group(1) + REDACTED, text)
+    text = _BASIC.sub(lambda m: m.group(1) + REDACTED, text)
+    text = _USERINFO.sub(lambda m: m.group(1) + REDACTED + "@", text)
+    text = _JWT.sub(REDACTED, text)
+    return _KEY_SHAPES.sub(REDACTED, text)
+
+
+def _numeric_needles(wanted: set[str]) -> set[float]:
+    numbers: set[float] = set()
+    for item in wanted:
+        try:
+            number = float(item)
+        except ValueError:
+            continue
+        if number == number and number not in (float("inf"), float("-inf")):
+            numbers.add(number)
+    return numbers
+
+
+def _float_in(value: float, numbers: set[float]) -> bool:
+    try:
+        return value == value and float(value) in numbers
+    except OverflowError:  # an integer with over 300 digits has no float form, so it equals no float needle
+        return False
+
+
+def _clean_json_value(value: object, needles: list[str], wanted: set[str], numbers: set[float] | None = None) -> object:
+    """Walk parsed JSON and mask text inside string values and keys only.
+
+    A number that equals a secret becomes the string ``[secret]`` (the type changes, the JSON
+    stays valid and the value is hidden). The whole value of a key named in ``SENSITIVE_HEADERS`` (any letter case) is masked.
+    """
+    if isinstance(value, str):
+        return clean_text(value, needles)
+    if isinstance(value, bool) or value is None:
+        return value
+    if numbers is None:
+        numbers = _numeric_needles(wanted)
+    if isinstance(value, (int, float)):
+        # 4821.0 is the secret 4821 too: compare as numbers as well as text
+        same = str(value) in wanted or json.dumps(value) in wanted or _float_in(value, numbers)
+        return REDACTED if same else value
+    if isinstance(value, list):
+        if len(value) == 2 and isinstance(value[0], str) and value[0].strip().lower() in SENSITIVE_HEADERS:
+            # a header stored as a [name, value] pair
+            return [clean_text(value[0], needles), REDACTED if value[1] is not None and not isinstance(value[1], bool) else value[1]]
+        return [_clean_json_value(item, needles, wanted, numbers) for item in value]
+    if isinstance(value, dict):
+        out: dict[str, object] = {}
+        lowered = {str(k).lower(): k for k in value}
+        name = value.get(lowered.get("name", "name"))
+        # a header stored HAR-style as {"name": ..., "value": ...}, in any letter case
+        har = isinstance(name, str) and name.strip().lower() in SENSITIVE_HEADERS and "value" in lowered
+        for key, item in value.items():
+            clean_key = clean_text(key, needles)
+            sensitive = key.strip().lower() in SENSITIVE_HEADERS or key.strip().lower() in SENSITIVE_JSON_KEYS or (har and key.lower() == "value")
+            if sensitive and item is not None and not isinstance(item, bool):
+                out[clean_key] = REDACTED
+            else:
+                out[clean_key] = _clean_json_value(item, needles, wanted, numbers)
+        return out
+    return value
+
+
+def _clean_json_document(text: str, needles: list[str], indent: int | None) -> str | None:
+    """The cleaned, re-serialized document, or None when ``text`` is not one JSON document."""
+    try:
+        parsed = json.loads(text)
+        wanted = {n for n in needles if n}
+        return json.dumps(_clean_json_value(parsed, needles, wanted), indent=indent)
+    except (ValueError, OverflowError, RecursionError):  # not JSON, or too deep or too big to walk: clean it as plain text
+        return None
+
+
+def clean_json_text(text: str, needles: Iterable[str]) -> str:
+    """Clean one JSON document knowing its serialization (KAN-103).
+
+    Masking happens after parsing, so a numeric secret never breaks the document and a secret with
+    quotes, backslashes or non-ASCII characters is found whatever way it was escaped. A text that
+    does not parse gets the plain-text redaction.
+    """
+    needle_list = _as_needles(needles)
+    indent = 2 if "\n" in text.strip() else None
+    cleaned = _clean_json_document(text, needle_list, indent)
+    return clean_text(text, needle_list) if cleaned is None else cleaned
+
+
+def clean_jsonl_text(text: str, needles: Iterable[str]) -> str:
+    """Clean a JSON Lines text one line at a time; a line that does not parse gets the plain-text redaction."""
+    needle_list = _as_needles(needles)
+    lines: list[str] = []
+    for line in text.split("\n"):
+        if not line.strip():
+            lines.append(line)
+            continue
+        cleaned = _clean_json_document(line, needle_list, None)
+        lines.append(clean_text(line, needle_list) if cleaned is None else cleaned)
+    return "\n".join(lines)

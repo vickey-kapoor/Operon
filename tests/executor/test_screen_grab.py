@@ -273,3 +273,18 @@ def test_any_exception_from_the_camera_falls_back_to_mss_for_good(monkeypatch: p
     sct = FakeSct()
     assert isinstance(screen_grab.grab_rgb(sct, MON), FakeShot)
     assert not screen_grab.dxgi_active()
+
+
+def test_dxgi_state_lives_on_the_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    from operon.core.runtime import current_runtime
+
+    def boom():
+        raise OSError("no dxcam")
+
+    monkeypatch.setenv("OPERON_CAPTURE_BACKEND", "dxgi")
+    monkeypatch.setattr(screen_grab, "_is_windows", lambda: True)
+    monkeypatch.setattr(screen_grab, "_import_dxcam", boom)
+    screen_grab.grab_rgb(FakeSct(), MON)
+    assert current_runtime().capture_disabled is True
+    screen_grab.reset()
+    assert current_runtime().capture_disabled is False and current_runtime().capture_outputs is None

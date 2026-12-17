@@ -123,3 +123,21 @@ Screenshots of a step that typed a `{{secret:NAME}}` placeholder, and the before
 are left out, and so is every recording. `export_manifest.json` at the zip root lists each dropped file with the
 reason. The `after` screenshot of the step right after a secret step is kept (only its before shot is dropped), so it can still show what the typing left on screen. The limit above still holds: other screenshots can show a value that an app displayed, so look before you
 share. `?raw=true` returns the unfiltered bundle for your own use.
+
+### What is and isn't covered
+
+Masked in text files, by stored value: the raw value and its JSON-escaped, URL-encoded (percent, plus, either hex case,
+any `%XX` written for a character), HTML (named and numeric), `repr()` and base64 forms. A value over 1 KB gets only
+the cheap forms (raw, JSON, URL in both hex cases, HTML, base64), not the per-character pattern.
+
+Masked by shape, for secrets Operon does not store: Authorization and Proxy-Authorization values of any scheme (the
+whole value), `X-Api-Key` and similar single-token headers, `Cookie` and `Set-Cookie` values, `user:pass@` URLs,
+`Bearer` and `Basic` tokens, URL query values (`key`, `token`, `access_token`, `refresh_token`, `id_token`,
+`client_secret`, `password`, `pwd`, `sig`), `curl -u user:pass`, `aws_secret_access_key`, PEM private key blocks,
+Google `ya29.` tokens, AWS access key ids, JWTs and common API key prefixes. In JSON, the value of a key named exactly
+`password`, `passwd`, `api_key`, `apikey`, `access_token`, `refresh_token`, `id_token`, `client_secret`, `secret` or
+`token` (any case) is masked whole, and so is a header stored as `{"name": ..., "value": ...}` or as a pair.
+
+Not covered: a value encoded twice (double URL encoding), a value whose letters changed case, a value split across
+lines or fields, a secret that only appears in a screenshot (see above), and any secret with no stored value and no
+known shape. The shape rules favour masking: they can hide a harmless word that looks like a header value.

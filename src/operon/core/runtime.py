@@ -106,6 +106,10 @@ class OperonRuntime:
     runs: OrderedDict[str, RunContext] = field(default_factory=OrderedDict)
     # Warnings logged once per process (DPI awareness, KAN-90), by key.
     warned_once: set[str] = field(default_factory=set)
+    # DXGI screen capture (KAN-91, ``executor/screen_grab``): set once DXGI proved unusable, and the cached cameras
+    # as (desktop rect, camera) per output.
+    capture_disabled: bool = False
+    capture_outputs: list[tuple[tuple[int, int, int, int], Any]] | None = None
     # Live-view stream tokens (``api/stream_tokens``) and the generated API key cache
     # (``api/auth``). They used to be module globals, so a reset left them behind (KAN-194).
     stream_tokens: dict[str, StreamToken] = field(default_factory=dict)

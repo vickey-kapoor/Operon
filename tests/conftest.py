@@ -118,6 +118,8 @@ def _reset_runtime_loops():
     runtime.browser_loop = None
     runtime.desktop_loop = None
     runtime.desktop_provider = None
+    runtime.capture_disabled = False
+    runtime.capture_outputs = None
 
 
 @pytest.fixture(autouse=True)

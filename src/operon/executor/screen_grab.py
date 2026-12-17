@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from operon.core.runtime import current_runtime
 from operon.core.settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -48,9 +49,7 @@ class _NoFrame(Exception):
     """DXGI had nothing for this one grab (no cached frame yet, or the shape did not match): use mss now."""
 
 
-_lock = threading.Lock()
-_disabled = False
-_outputs: list[tuple[Rect, Any]] | None = None  # (desktop rect, dxcam camera) per DXGI output
+_lock = threading.Lock()  # guards the DXGI state, which lives on the process runtime (KAN-156)
 
 
 def _is_windows() -> bool:
@@ -65,25 +64,25 @@ def _import_dxcam() -> Any:
 
 def reset() -> None:
     """Forget the fallback decision and the cached cameras (tests, and a settings change)."""
-    global _disabled, _outputs
+    runtime = current_runtime()
     with _lock:
-        _disabled = False
-        _outputs = None
+        runtime.capture_disabled = False
+        runtime.capture_outputs = None
 
 
 def _disable(reason: str) -> None:
-    global _disabled, _outputs
+    runtime = current_runtime()
     with _lock:
-        if _disabled:
+        if runtime.capture_disabled:
             return
-        _disabled = True
-        _outputs = None
+        runtime.capture_disabled = True
+        runtime.capture_outputs = None
     logger.info("OPERON_CAPTURE_BACKEND=dxgi unavailable (%s); using mss", reason)
 
 
 def dxgi_active() -> bool:
     """True when this process should try DXGI for the hot-path grabs."""
-    if get_settings().capture_backend != "dxgi" or _disabled:
+    if get_settings().capture_backend != "dxgi" or current_runtime().capture_disabled:
         return False
     if not _is_windows():
         _disable("not Windows")
@@ -138,12 +137,12 @@ def _enumerate_outputs() -> list[tuple[Rect, Any]]:
 
 
 def _grab_dxgi(rect: Rect) -> RgbFrame:
-    global _outputs
-    outputs = _outputs
+    runtime = current_runtime()
+    outputs = runtime.capture_outputs
     if outputs is None:
         outputs = _enumerate_outputs()
         with _lock:
-            _outputs = outputs
+            runtime.capture_outputs = outputs
     match = find_output(outputs, rect)
     if match is None:
         raise _NoFrame("no DXGI output has exactly this monitor rect")

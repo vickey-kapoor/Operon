@@ -845,3 +845,14 @@ def test_free_score_reimport_replaces_the_row_and_the_grant_block_runs_without_t
         import_scorecards([tmp_path], conn)  # the DO block runs again with or without dashboard_ro
         rows = conn.execute("SELECT verdict, line, merges FROM free_scores WHERE run_id = 123").fetchall()
     assert rows == [("worse", "two", [5])]
+
+
+def test_result_free_text_is_cleaned_before_it_reaches_the_database(tmp_path, monkeypatch) -> None:
+    from evals.dashboard import clean_result_text
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    secret = "hunter2-vault-" + "value"
+    vault.set_secret("bank", secret)
+    rows = clean_result_text([{"task": "t", "log": f"typed {secret}", "error": f"Authorization: Negotiate {secret}", "note": "fine", "steps": 3}])
+    assert secret not in json.dumps(rows) and rows[0]["note"] == "fine" and rows[0]["steps"] == 3

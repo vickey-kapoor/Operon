@@ -60,6 +60,8 @@ from evals.osworld import load_subset
 
 # Per-task fields that only make sense on the machine that ran the benchmark.
 DROPPED_RESULT_FIELDS = ("final_screenshot",)
+# Free-text fields of a result that can echo what was on screen or typed; cleaned before they go to the database.
+FREE_TEXT_RESULT_FIELDS = ("log", "error", "note", "judge_reason")
 TASK_COLUMNS = (
     "task", "category", "outcome", "steps", "seconds", "cost_usd", "input_tokens",
     "output_tokens", "cache_read_tokens", "cache_write_tokens", "judge_cost_usd", "attempt",
@@ -375,6 +377,21 @@ def parse_started_at(stamp: str) -> datetime:
     return datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
 
 
+def clean_result_text(results: list[dict]) -> list[dict]:
+    """``results`` with the free-text fields masked like a cleaned run export (KAN-103). Without Operon importable the
+    fields cannot be cleaned, so they are left out."""
+    try:
+        from operon.core.secret_text import clean_text, secret_needles
+    except ImportError:
+        print("dashboard: Operon is not importable, so result log, error and note text is left out (cannot clean it)", file=sys.stderr)
+        return [{k: v for k, v in r.items() if k not in FREE_TEXT_RESULT_FIELDS} for r in results]
+    needles = secret_needles()
+    return [
+        {k: clean_text(v, needles) if k in FREE_TEXT_RESULT_FIELDS and isinstance(v, str) else v for k, v in r.items()}
+        for r in results
+    ]
+
+
 def to_rows(report: dict) -> tuple[dict, list[dict]]:
     """A prepared report as one ``bench_runs`` row and its ``bench_task_results`` rows."""
     config = report["config"]
@@ -396,7 +413,7 @@ def to_rows(report: dict) -> tuple[dict, list[dict]]:
     }
     tasks = []
     seen = set()
-    for position, result in enumerate(report["results"]):
+    for position, result in enumerate(clean_result_text(report["results"])):
         attempt = result.get("attempt") or 1
         if (result["task"], attempt) in seen:  # a task listed twice in one attempt keeps its first result
             continue

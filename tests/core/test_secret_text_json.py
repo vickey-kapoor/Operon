@@ -259,6 +259,7 @@ def test_the_text_rules_use_the_same_header_set() -> None:
 _SHAPE_UNITS = [
     "a.", "a-", "eyJ-", "eyJ.", "a1+.-", "ab://", "cookie: a=b; ", "cookie: a=b=c=", "?key=?", "AKIA", "sk-",
     "Authorization: ", "cookie:", "set-cookie:", "eyJé", "eyJ٣", "Basic ", "Bearer ", "x-api-key:", "Cookie: ",
+    "Authorization: Negotiate ", '"Authorization": "x ', "aws_secret_access_key=", "-u a:", "-----BEGIN PRIVATE KEY-----", "ya29.",
     "Authorization:\xa0", "x-api-key:\u2003", "Cookie:\xa0a=b; ", "\xa0\xa0", "Basic aaaaaaaaaaaa",
 ]
 _SHAPE_UNITS += ["é" + unit for unit in list(_SHAPE_UNITS)]  # a non-ASCII prefix of every unit
@@ -394,3 +395,98 @@ def test_a_very_long_stored_value_skips_the_per_value_pattern(tmp_path, monkeypa
     start = time.perf_counter()
     out = clean_text(("zz" + value[:1500]) * 100 + value, needles)
     assert time.perf_counter() - start < 1.0 and value not in out
+
+
+_SCHEME_HEADERS = {
+    "Negotiate": "Authorization: Negotiate YIIabcdef12345",
+    "Digest": 'Authorization: Digest username="bob", realm="x", response="d41d8cd98f00b204e9800998ecf8427e"',
+    "AWS4": "Authorization: AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261217/us/s3/aws4_request, Signature=5d672d79c15b13162d9279b0855cfba6",
+    "NTLM": "Authorization: NTLM TlRMTVNTUAABAAAAB4IIAAAAAAAAAAAA",
+    "ApiKey": "Authorization: ApiKey k3yv4lue99887766",
+    "Key": "Proxy-Authorization: Key k3yv4lue99887766",
+    "SSWS": "Authorization: SSWS 00abcdefSECRETtoken123",
+}
+
+
+@pytest.mark.parametrize("name", list(_SCHEME_HEADERS))
+def test_any_authorization_scheme_is_masked_whole(name: str) -> None:
+    from operon.core.secret_text import clean_text
+
+    header = _SCHEME_HEADERS[name]
+    secret = header.split(" ", 2)[2] if header.startswith("Authorization") else header.split(" ", 2)[2]
+    assert clean_text(header, []) in ("Authorization: [secret]", "Proxy-Authorization: [secret]")
+    inside = json.dumps({"cmd": f"curl -v https://x.example/a {header}"})
+    cleaned = json.loads(clean_json_text(inside, []))["cmd"]
+    assert secret.split(",")[-1].strip() not in cleaned and "[secret]" in cleaned
+    quoted = json.loads(clean_json_text(json.dumps({"h": json.dumps({"Authorization": secret})}), []))["h"]
+    assert secret not in quoted
+
+
+def test_a_bare_cookie_line_with_crlf_is_masked() -> None:
+    from operon.core.secret_text import clean_text
+
+    assert clean_text("a\r\nCookie: abc123token\r\nb", []) == "a\r\nCookie: [secret]\r\nb"
+
+
+def test_a_huge_integer_and_deep_json_fall_back_to_plain_text(tmp_path, monkeypatch) -> None:
+    needles = _vault_needles(tmp_path, monkeypatch, "hunter2-deep")
+    huge = '{"n": ' + "9" * 400 + ', "t": "hunter2-deep"}'
+    out = clean_json_text(huge, needles)
+    assert "hunter2-deep" not in out
+    jsonl = clean_jsonl_text(huge + "\n" + '{"a": 1}', needles)
+    assert "hunter2-deep" not in jsonl and jsonl.endswith('{"a": 1}')
+    deep = "[" * 3000 + '"hunter2-deep"' + "]" * 3000
+    assert "hunter2-deep" not in clean_json_text(deep, needles)
+
+
+def test_long_stored_values_still_get_the_cheap_encoded_forms(tmp_path, monkeypatch) -> None:
+    import urllib.parse
+
+    from operon.core.secret_text import clean_text
+
+    value = "p@ss word!" * 150  # over 1 KB: no per-value pattern
+    needles = _vault_needles(tmp_path, monkeypatch, value)
+    for form in (
+        urllib.parse.quote(value, safe=""),
+        urllib.parse.quote_plus(value),
+        __import__("re").sub(r"%[0-9A-F]{2}", lambda m: m.group().lower(), urllib.parse.quote(value, safe="")),
+        json.dumps(value)[1:-1],
+    ):
+        out = clean_text("x=" + form + "&y=1", needles)
+        assert "p%40ss" not in out and "p@ss" not in out, form[:30]
+
+
+def test_more_unknown_secret_shapes_are_masked_and_prose_is_not() -> None:
+    from operon.core.secret_text import clean_text
+
+    # Test values are built from pieces so the repo secret scan does not read them as real keys.
+    dashes = "-" * 5
+    begin, end = dashes + "BEGIN RSA " + "PRIVATE KEY" + dashes, dashes + "END RSA " + "PRIVATE KEY" + dashes
+    pem = begin + "\nMIIEowIBAAKCAQEA1234abcd\n+/xyz==\n" + end
+    out = clean_text(f"key:\n{pem}\nafter", [])
+    assert "MIIEow" not in out and out.endswith("after")
+    assert "MIIEow" not in clean_text(dashes + "BEGIN " + "PRIVATE KEY" + dashes + "\nMIIEowIBAAKCAQEA1234abcd", [])  # no END line
+    assert "a0AfH6SMB" not in clean_text("tok ya29.a0AfH6SMBabcdefghijklmnopqr end", [])
+    aws_name = "aws_secret_" + "access_key"
+    assert "wJalr" not in clean_text(aws_name + " = " + "wJalrXUtn" + "FEMI/K7MDENG", [])
+    user_pass = "bob" + ":" + "pw123"
+    for flag in ("-u", "--user"):
+        assert "pw123" not in clean_text("curl " + flag + " " + user_pass + " https://x", [])
+    for name in ("client_secret", "id_token", "refresh_token", "access_token", "password", "sig"):
+        assert "abc999" not in clean_text(f"https://x/?z=1&{name}=abc999&q=2", [])
+    for prose in (
+        "use the -u flag for user mode", "the ya29 build number", "begin private key rotation", "aws secret access policy",
+        "https://x/?signature=1&token_count=3",
+    ):
+        assert clean_text(prose, []) == prose
+
+
+def test_exact_secret_json_keys_are_masked_and_look_alikes_are_not() -> None:
+    doc = {"Password": "p1", "passwd": "p2", "API_KEY": "k", "apikey": "k2", "access_token": "t", "refresh_token": "t",
+           "id_token": "t", "client_secret": "c", "secret": "s", "token": "tt", "nested": {"token": {"a": 1}},
+           "token_count": 5, "tokens": 6, "secrets_found": 0, "password_hint": "blue"}
+    out = json.loads(clean_json_text(json.dumps(doc), []))
+    for key in ("Password", "passwd", "API_KEY", "apikey", "access_token", "refresh_token", "id_token", "client_secret", "secret", "token"):
+        assert out[key] == "[secret]", key
+    assert out["nested"] == {"token": "[secret]"}
+    assert (out["token_count"], out["tokens"], out["secrets_found"], out["password_hint"]) == (5, 6, 0, "blue")

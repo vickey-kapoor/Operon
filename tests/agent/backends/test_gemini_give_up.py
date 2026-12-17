@@ -46,10 +46,10 @@ def _reply(*calls: dict, text: str = "") -> dict:
     """A normalized Gemini turn, as the HTTP client returns it."""
     parts = ([{"text": text}] if text else []) + [{"function_call": c} for c in calls]
     return {
-        "perception": {"summary": text or "Computer Use step evaluated.", "page_hint": "unknown", "visible_elements": [], "confidence": 0.5},
+        "perception": {"summary": text, "page_hint": "unknown", "visible_elements": [], "confidence": 0.5},
         "function_call": calls[0],
         "function_calls": list(calls),
-        "rationale": text or "Computer Use step evaluated.",
+        "rationale": text,
         "confidence": 0.7,
         "active_subgoal": calls[0]["name"],
         "model_content": {"role": "model", "parts": parts},
@@ -251,3 +251,10 @@ def test_give_up_is_declared_once_even_when_the_client_is_shared() -> None:
 )
 def test_every_gemini_prompt_tells_the_model_about_give_up(name) -> None:
     assert "give_up" in (prompts_dir() / name).read_text(encoding="utf-8")
+
+
+def test_a_policy_decision_may_have_an_empty_rationale() -> None:
+    from operon.models.policy import AgentAction, PolicyDecision
+
+    decision = PolicyDecision(action=AgentAction(action_type="wait", wait_ms=1000), rationale="", confidence=0.4, active_subgoal="x")
+    assert decision.rationale == ""

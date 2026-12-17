@@ -201,3 +201,9 @@ def test_opencua_point_as_one_tuple_is_accepted() -> None:
 def test_opencua_wrong_literal_types_are_invalid_not_crashes(code) -> None:
     reply = _parse("opencua", f"## Code\n```python\n{code}\n```")
     assert reply.invalid
+
+
+def test_browser_rules_say_navigate_takes_an_http_or_https_url() -> None:
+    from operon.agent.backends.model_adapter.formats.base import _BROWSER_RULES
+
+    assert "http or https URL with the navigate action" in _BROWSER_RULES

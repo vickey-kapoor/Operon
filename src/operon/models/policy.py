@@ -385,10 +385,10 @@ class PolicyDecision(StrictModel):
     """The next action decision chosen from current perception plus agent state."""
 
     action: AgentAction
-    # Empty when the model gave no reason (KAN-346). The model-adapter backends, OpenAI native and the Claude
-    # browser backend leave it empty; only the Gemini client still fills it with a stand-in text
-    # ("Computer Use step evaluated.") until KAN-359. Older runs saved the other stand-ins, which
-    # `LEGACY_RATIONALES` hides.
+    # Empty when the model gave no reason (KAN-346, KAN-359): no backend invents a reason for it. A
+    # backend may still write a system label when it runs an action the person confirmed
+    # (openai_native: "Running the action the human confirmed."). Older runs saved stand-ins,
+    # which `LEGACY_RATIONALES` in `operon.api.legacy_rationale` hides.
     rationale: str = ""
     confidence: float = Field(ge=0.0, le=1.0)
     active_subgoal: str = Field(min_length=1)

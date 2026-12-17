@@ -249,3 +249,12 @@ async def test_failed_retry_with_its_own_usage_step_usage_is_both_turns(tmp_path
     client = WeakFirstClient(GeminiPromptBlockedError("x", block_reason="SAFETY"))
     usage = await _perceive_first_turn(_backend(client), client, tmp_path)
     assert usage is not None and usage.input_tokens == 300
+
+
+def test_a_text_reply_with_no_model_words_needs_the_stronger_retry() -> None:
+    """KAN-359: the client leaves the summary empty (it no longer writes a stand-in)."""
+    wait = {"action_type": "wait"}
+    empty = {"action": wait, "perception": {"summary": ""}, "confidence": 0.9}
+    spoke = {"action": wait, "perception": {"summary": "All done."}, "confidence": 0.9}
+    assert BrowserComputerUseBackend._needs_stronger_retry(empty) is True
+    assert BrowserComputerUseBackend._needs_stronger_retry(spoke) is False

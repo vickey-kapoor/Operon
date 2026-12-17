@@ -114,28 +114,12 @@ ignore = ["E501"]
 known-first-party = ["operon", "evals", "tests"]
 
 [tool.mypy]
-# KAN-159: CI type check. Starts from a baseline: modules that had errors when the
-# check was added are listed below with ignore_errors, so CI is green and every
-# other module (and every new one) is checked. Tighten by fixing a module and
-# deleting it from the list.
+# KAN-159: CI type check. KAN-256 emptied the old ignore_errors baseline, so every
+# module is checked; do not add an ignore_errors override.
 python_version = "3.14"
 files = ["src/operon", "evals/replay.py", "scripts/red_test_check.py"]  # plus the two tools KAN-313 changed
 ignore_missing_imports = true
 warn_unused_configs = true
-
-[[tool.mypy.overrides]]
-module = [
-    "operon.agent.backends.browser_computer_use",
-    "operon.agent.loop",
-    "operon.api.frontdoor",
-    "operon.api.observer",
-    "operon.api.runtime.loops",
-    "operon.api.runtime.services",
-    "operon.cli",
-    "operon.executor.browser_native",
-    "operon.executor.desktop",
-]
-ignore_errors = true
 
 [tool.coverage.run]
 source = ["operon"]

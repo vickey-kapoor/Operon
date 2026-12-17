@@ -22,6 +22,7 @@ from operon.core.paths import browser_artifacts_dir, desktop_artifacts_dir, runs
 from operon.models.common import RunFailureCause, RunStatus, StopReason
 from operon.models.logs import ModelDebugArtifacts, PreStepFailureLog, StepLog
 from operon.models.state import AgentState
+from operon.models.usage import ModelUsage
 from operon.store.approval_audit import read_events
 from operon.store.replay import load_run_replay
 from operon.store.run_lifecycle import record_run_end
@@ -102,7 +103,7 @@ def load_run_snapshot(run_id: str) -> dict[str, Any]:
     phase = _current_phase(state, current_step, pre_step_failures[-1] if pre_step_failures else None)
     event_log = _build_event_log(state, completed_steps, pre_step_failures, partial_current_step)
     approval_audit = read_events(run_dir / "approval_audit.jsonl")
-    if partial_is_newer:
+    if partial_current_step is not None and partial_is_newer:
         steps.append(partial_current_step)
         steps.sort(key=lambda item: item["step_index"])
     return {
@@ -238,7 +239,7 @@ def _step_payload(entry: StepLog) -> dict[str, Any]:
             "summary": said_summary(entry.perception.summary),
             "focused_element_id": entry.perception.focused_element_id,
             "confidence": entry.perception.confidence,
-            "usage": _perception_debug(entry).usage.model_dump(mode="json") if _perception_debug(entry).usage is not None else None,
+            "usage": _usage_dump(_perception_debug(entry).usage),
             "metrics": _perception_metrics(entry),
             "elements": [element.model_dump(mode="json") for element in entry.perception.visible_elements],
             "retry_log": _read_text(_perception_debug(entry).retry_log_artifact_path),
@@ -264,7 +265,7 @@ def _step_payload(entry: StepLog) -> dict[str, Any]:
         },
         "verification": entry.verification_result.model_dump(mode="json"),
         "usage": {
-            "perception": _perception_debug(entry).usage.model_dump(mode="json") if _perception_debug(entry).usage is not None else None,
+            "perception": _usage_dump(_perception_debug(entry).usage),
             "policy": entry.policy_debug.usage.model_dump(mode="json") if entry.policy_debug.usage is not None else None,
             "verification": entry.verification_debug.usage.model_dump(mode="json") if entry.verification_debug is not None and entry.verification_debug.usage is not None else None,
         },
@@ -305,7 +306,7 @@ def _pre_step_payload(entry: PreStepFailureLog) -> dict[str, Any]:
             if isinstance(diagnostics.get("normalized_raw_perception_summary"), dict)
             else parsed_perception.get("focused_element_id"),
             "confidence": parsed_perception.get("confidence"),
-            "usage": _perception_debug(entry).usage.model_dump(mode="json") if _perception_debug(entry).usage is not None else None,
+            "usage": _usage_dump(_perception_debug(entry).usage),
             "metrics": _pre_step_perception_metrics(diagnostics),
             "elements": visible_elements,
             "retry_log": _read_text(_perception_debug(entry).retry_log_artifact_path),
@@ -560,16 +561,16 @@ def _build_event_log(
                     "detail": progress_trace.get("redundancy_reason"),
                 }
             )
-    for entry in pre_step_failures:
-        events.append({"step_index": entry.step_index, "event": "screenshot_captured", "detail": entry.before_artifact_path})
-        events.append({"step_index": entry.step_index, "event": "perception_requested", "detail": entry.error_message})
-        retry_log = _read_text(_perception_debug(entry).retry_log_artifact_path) or ""
+    for failure in pre_step_failures:
+        events.append({"step_index": failure.step_index, "event": "screenshot_captured", "detail": failure.before_artifact_path})
+        events.append({"step_index": failure.step_index, "event": "perception_requested", "detail": failure.error_message})
+        retry_log = _read_text(_perception_debug(failure).retry_log_artifact_path) or ""
         if retry_log:
             for line in retry_log.splitlines():
                 if line.strip():
-                    events.append({"step_index": entry.step_index, "event": "perception_retry", "detail": line})
+                    events.append({"step_index": failure.step_index, "event": "perception_retry", "detail": line})
         # A step that failed before it ran: a step event, not the run's end, so no run outcome here.
-        events.append({"step_index": entry.step_index, "event": "run_aborted", "detail": entry.error_message})
+        events.append({"step_index": failure.step_index, "event": "run_aborted", "detail": failure.error_message})
     if partial_current_step is not None:
         events.extend(_partial_step_events(partial_current_step))
     if state.status.value == "succeeded":
@@ -596,7 +597,7 @@ def _current_phase(state, current_step: dict[str, Any] | None, pre_step_failure:
                 return "recover"
         return "complete"
     if state.step_count == 0:
-        return current_step.get("phase") if current_step is not None else "capture"
+        return (current_step.get("phase") if current_step is not None else None) or "capture"
     if current_step and current_step.get("is_partial"):
         return current_step.get("phase") or "capture"
     return "recover" if current_step is not None else "capture"
@@ -617,6 +618,10 @@ def _read_text(path_value: str | None) -> str | None:
 _NO_PERCEPTION_DEBUG = ModelDebugArtifacts.model_construct(
     prompt_artifact_path=None, raw_response_artifact_path=None, parsed_artifact_path=None
 )
+
+
+def _usage_dump(usage: ModelUsage | None) -> dict[str, Any] | None:
+    return usage.model_dump(mode="json") if usage is not None else None
 
 
 def _perception_debug(entry: StepLog | PreStepFailureLog) -> ModelDebugArtifacts:

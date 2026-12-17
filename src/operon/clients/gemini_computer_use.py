@@ -31,6 +31,13 @@ class GeminiPromptBlockedError(GeminiComputerUseError):
 
 
 class GeminiComputerUseClient(ABC):
+    # Custom tools sent next to the computer_use tool (the backend adds give_up to it).
+    function_declarations: list[dict[str, Any]]
+
+    @abstractmethod
+    async def run_step(self, *, prompt: str, screenshot_path: str) -> dict[str, Any]:
+        """Run one turn from a prompt and a screenshot file."""
+
     @abstractmethod
     async def generate_turn(self, *, contents: list[dict[str, Any]]) -> dict[str, Any]:
         """Generate one Computer Use turn from fully formed content history."""

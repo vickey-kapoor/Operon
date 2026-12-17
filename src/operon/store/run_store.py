@@ -23,6 +23,8 @@ from operon.store.run_lifecycle import outcome_of, record_run_end, write_run_sta
 class RunStore(ABC):
     """Typed interface for local run state persistence."""
 
+    root_dir: Path
+
     @abstractmethod
     def create_run(
         self,

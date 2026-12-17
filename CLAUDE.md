@@ -82,8 +82,8 @@ npm ci --ignore-scripts --prefix dashboard; npm test --prefix dashboard
 # Red test (KAN-280; CI "Tests fail without the fix"): the PR's changed tests must fail on main's code
 .venv\Scripts\python scripts/red_test_check.py --base origin/main
 
-# Type check (KAN-159; CI "Type check" job). Baseline modules are listed in [tool.mypy] in
-# pyproject.toml: fix one, delete it from the list. Coverage: add --cov to the pytest command.
+# Type check (KAN-159; CI "Type check" job). Every module is checked (KAN-256 emptied the
+# ignore_errors baseline; don't add one back). Coverage: add --cov to the pytest command.
 .venv\Scripts\mypy
 # CI runs both platforms; bare mypy on Windows is win32, so also check Linux:
 .venv\Scripts\mypy --platform linux

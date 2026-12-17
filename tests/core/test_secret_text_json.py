@@ -259,6 +259,7 @@ def test_the_text_rules_use_the_same_header_set() -> None:
 _SHAPE_UNITS = [
     "a.", "a-", "eyJ-", "eyJ.", "a1+.-", "ab://", "cookie: a=b; ", "cookie: a=b=c=", "?key=?", "AKIA", "sk-",
     "Authorization: ", "cookie:", "set-cookie:", "eyJé", "eyJ٣", "Basic ", "Bearer ", "x-api-key:", "Cookie: ",
+    "Authorization:\xa0", "x-api-key:\u2003", "Cookie:\xa0a=b; ", "\xa0\xa0", "Basic aaaaaaaaaaaa",
 ]
 _SHAPE_UNITS += ["é" + unit for unit in list(_SHAPE_UNITS)]  # a non-ASCII prefix of every unit
 
@@ -341,3 +342,55 @@ def test_basic_credentials_are_masked_but_the_word_basic_is_not() -> None:
     assert token not in clean_text(f"sent Basic {token} to the server", [])
     for prose in ("a basic settings page", "Basic Settings are shown", "basic overview of everything"):
         assert clean_text(prose, []) == prose
+
+
+def test_unicode_spaces_after_a_header_name_do_not_leak_the_value() -> None:
+    from operon.core.secret_text import clean_text
+
+    token = "abcdefghij" + "k99"
+    for space in ("\xa0", "\u2003", "\u202f", "\u3000"):
+        for text in (
+            f"Authorization:{space}Bearer {token}",
+            f"Authorization:{space}Basic {token}",
+            f"X-Api-Key:{space}{token}",
+            f"Cookie:{space}sid={token}; t=1",
+            f"Authorization: Bearer{space}{token}",
+        ):
+            assert token not in clean_text(text, []), repr(text)
+    assert "next" in clean_text("X-Api-Key:\u2003abcdefgh\u2003next", [])  # a Unicode space still ends the value
+
+
+def test_basic_prose_is_not_masked() -> None:
+    from operon.core.secret_text import clean_text
+
+    for prose in ("the basic toString method", "Use basic iPhone12 mode", "a basic configuration page", "basic shortTok1"):
+        assert clean_text(prose, []) == prose
+    assert "dXNlcjpwYXNzd29yZA" not in clean_text("sent Basic dXNlcjpwYXNzd29yZA== now", [])
+
+
+def test_a_multi_word_cookie_line_is_prose_and_a_single_token_is_masked() -> None:
+    from operon.core.secret_text import clean_text
+
+    prose = "cookie: consent banner dismissed"
+    assert clean_text(prose, []) == prose
+    assert clean_text("Set-Cookie: abc123token", []) == "Set-Cookie: [secret]"
+    assert clean_text("a\nCookie: abc123token  \nb", []) == "a\nCookie: [secret]\nb"
+
+
+def test_har_pairs_are_matched_in_any_key_case() -> None:
+    out = json.loads(clean_json_text(json.dumps([{"Name": "Authorization", "Value": "tok-value"}, {"NAME": "cookie", "value": "sid=1"}]), []))
+    assert out[0]["Value"] == "[secret]" and out[0]["Name"] == "Authorization"
+    assert out[1]["value"] == "[secret]"
+
+
+def test_a_very_long_stored_value_skips_the_per_value_pattern(tmp_path, monkeypatch) -> None:
+    import time
+
+    from operon.core.secret_text import clean_text
+
+    value = "q7" * 10_000
+    needles = _vault_needles(tmp_path, monkeypatch, value)
+    assert all(len(p.pattern) < 5000 for p in needles.patterns)  # none for the 20 KB value
+    start = time.perf_counter()
+    out = clean_text(("zz" + value[:1500]) * 100 + value, needles)
+    assert time.perf_counter() - start < 1.0 and value not in out

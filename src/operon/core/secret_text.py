@@ -26,10 +26,38 @@ SENSITIVE_HEADERS = frozenset(
 _COOKIE_NAMES = frozenset({"cookie", "set-cookie"})
 
 
+# `re.ASCII` keeps `\s` to ASCII, but a header value may be separated by a no-break or other Unicode space, which must
+# end a value and separate a name from it too (or "Authorization:\xa0Bearer tok" leaks the token).
+_SPACES = r"\s\xa0\u1680\u2000-\u200b\u202f\u205f\u3000"
+
+
+def _wide(pattern: str) -> str:
+    """``pattern`` with every ``\\s`` widened to the Unicode spaces above, inside a class or outside one."""
+    out: list[str] = []
+    in_class = False
+    i = 0
+    while i < len(pattern):
+        char = pattern[i]
+        if char == "\\" and i + 1 < len(pattern):
+            if pattern[i + 1] == "s":
+                out.append(_SPACES if in_class else "[" + _SPACES + "]")
+            else:
+                out.append(pattern[i : i + 2])
+            i += 2
+            continue
+        if char == "[" and not in_class:
+            in_class = True
+        elif char == "]" and in_class:
+            in_class = False
+        out.append(char)
+        i += 1
+    return "".join(out)
+
+
 def _header_rule(names: Iterable[str], value: str) -> re.Pattern[str]:
     alternation = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
     return re.compile(
-        r"""(?i)(?<![A-Za-z0-9])((?:""" + alternation + r""")\\?["']?\s*[:=]\s*\\?["']?)""" + value, re.ASCII
+        _wide(r"""(?i)(?<![A-Za-z0-9])((?:""" + alternation + r""")\\?["']?\s*[:=]\s*\\?["']?)""" + value), re.ASCII
     )
 
 
@@ -42,17 +70,23 @@ _AUTH_HEADER = _header_rule(SENSITIVE_HEADERS - _COOKIE_NAMES, r"""(?:(?:bearer|
 # name is an RFC token (no `:`, `=`, `;` or space) and a value holds no `;`, so each pair splits in one way (linear).
 _COOKIE_PAIR = r"""[A-Za-z0-9!#$%&*+.^_`|~-]+=[^;\s"'\\]*"""
 _COOKIE_HEADER = _header_rule(_COOKIE_NAMES, _COOKIE_PAIR + r"(?:;[ \t]*" + _COOKIE_PAIR + r")*;?")
-# A bare token after a `Cookie:` header at the start of a line (no `name=`): the rest of that line.
-_COOKIE_LINE = re.compile(r"(?im)^([ \t]*(?:set-)?cookie[ \t]*:[ \t]*)[^\r\n]+", re.ASCII)
+# A bare cookie value after a `Cookie:` header at the start of a line (no `name=`): one token with no space in it, alone
+# on the line, so "cookie: consent banner dismissed" is prose and stays.
+_COOKIE_LINE = re.compile(_wide(r"(?im)^([ \t]*(?:set-)?cookie[ \t]*:[ \t]*)[^\s]+[ \t]*$"), re.ASCII)
 _QUERY_SECRET = re.compile(
-    r"""(?i)([?&;](?:key|api_key|apikey|token|access_token|password|pwd)=)[^&\s"'#\\?;]+""", re.ASCII
+    _wide(r"""(?i)([?&;](?:key|api_key|apikey|token|access_token|password|pwd)=)[^&\s"'#\\?;]+"""), re.ASCII
 )
-_BEARER = re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}", re.ASCII)
-# Basic credentials are base64 ("dXNlcjpwYXNz"): needs a digit, `+`, `/` or a lower-then-upper pair, so "basic settings" stays.
-_BASIC = re.compile(r"(?i:\b(basic\s+))(?=[A-Za-z0-9+/]*(?:[0-9+/]|[a-z][A-Z]))[A-Za-z0-9+/]{8,}={0,2}", re.ASCII)
+_BEARER = re.compile(_wide(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}"), re.ASCII)
+# A Basic value on its own (the header form is covered by the Authorization rule): base64 of at least 12 characters that
+# ends the token and is not plain lower-case prose, so "the basic toString method" and "basic iPhone12 mode" stay.
+_BASIC = re.compile(
+    _wide(r"(?i:\b(basic\s+))(?=[A-Za-z0-9+/]*(?:[0-9+/]|[a-z][A-Z]))[A-Za-z0-9+/]{12,}={0,2}(?![A-Za-z0-9+/=])"), re.ASCII
+)
 # Every regex below starts with a lookbehind that stops a match from restarting inside a run of its own characters, so
 # a crafted long text cannot make the scan quadratic (verifier on #507).
-_USERINFO = re.compile(r"(?i)(?<![a-z0-9+.-])\b([a-z][a-z0-9+.-]*://)[^/\s:@\"'\\]+:[^/\s@\"'\\]*@", re.ASCII)
+_USERINFO = re.compile(
+    _wide(r"(?i)(?<![a-z0-9+.-])\b([a-z][a-z0-9+.-]*://)[^/\s:@\"'\\]+:[^/\s@\"'\\]*@"), re.ASCII
+)
 _KEY_SHAPES = re.compile(
     r"(?<![A-Za-z0-9])(?:AIza[0-9A-Za-z_-]{35}|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}"
     r"|github_pat_[A-Za-z0-9_]{30,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}(?![A-Za-z0-9])"
@@ -61,6 +95,9 @@ _KEY_SHAPES = re.compile(
 )
 # A JWT may not start inside a run of its own characters, or "eyJ-eyJ-..." would rescan to the end from every "eyJ".
 _JWT = re.compile(r"(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+", re.ASCII)
+
+
+_MAX_PATTERN_VALUE = 1024
 
 
 def encoded_pattern(value: str) -> re.Pattern[str]:
@@ -124,7 +161,7 @@ def secret_needles(stored: list[str] | None = None) -> Needles:
             *(item.rstrip("=") for item in b64),
         )
         needles.update(form for form in forms if form)
-        if value:
+        if value and len(value) <= _MAX_PATTERN_VALUE:  # a 20 KB value would cost text length times 20 KB per scan
             patterns[value] = encoded_pattern(value)
     ordered = sorted(needles, key=len, reverse=True)
     return Needles(ordered, sorted(patterns.values(), key=lambda p: len(p.pattern), reverse=True))
@@ -185,12 +222,13 @@ def _clean_json_value(value: object, needles: list[str], wanted: set[str], numbe
         return [_clean_json_value(item, needles, wanted, numbers) for item in value]
     if isinstance(value, dict):
         out: dict[str, object] = {}
-        name = value.get("name")
-        # a header stored HAR-style as {"name": ..., "value": ...}
-        har = isinstance(name, str) and name.strip().lower() in SENSITIVE_HEADERS and "value" in value
+        lowered = {str(k).lower(): k for k in value}
+        name = value.get(lowered.get("name", "name"))
+        # a header stored HAR-style as {"name": ..., "value": ...}, in any letter case
+        har = isinstance(name, str) and name.strip().lower() in SENSITIVE_HEADERS and "value" in lowered
         for key, item in value.items():
             clean_key = clean_text(key, needles)
-            sensitive = key.strip().lower() in SENSITIVE_HEADERS or (har and key == "value")
+            sensitive = key.strip().lower() in SENSITIVE_HEADERS or (har and key.lower() == "value")
             if sensitive and item is not None and not isinstance(item, bool):
                 out[clean_key] = vault.REDACTED
             else:

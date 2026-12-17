@@ -108,3 +108,17 @@ async def test_the_vault_and_the_cleaning_run_off_the_event_loop(secrets, monkey
     with patch("operon.agent.hitl.httpx.AsyncClient", return_value=_client({}, ok=False)):
         await post_hitl_webhook(run_id="r", intent="i", page_hint="p", message="m", url=None)
     assert "secret_needles" in names and "build_payload" in names and "clean_text" in names
+
+
+@pytest.mark.asyncio
+async def test_a_failure_message_is_cleaned_and_then_cut_short(secrets, caplog) -> None:
+    client = _client({})
+
+    async def post(url, *, content, headers):
+        raise RuntimeError(f"{VAULT_VALUE} " + "x" * 1000)
+
+    client.post = post
+    with patch("operon.agent.hitl.httpx.AsyncClient", return_value=client), caplog.at_level(logging.WARNING):
+        await post_hitl_webhook(run_id="r", intent="i", page_hint="p", message="m", url=None)
+    line = next(r.getMessage() for r in caplog.records if "POST failed" in r.getMessage())
+    assert "hunter2" not in line and len(line) < 260

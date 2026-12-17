@@ -1,0 +1,214 @@
+"""Per-run log context and the per-run log file (KAN-257).
+
+Every log line made while a run is being served carries the run id and, inside a step,
+the step number. The run is named by context variables set around the run's work (a
+step, the auto-run loop), so two runs stepping at the same time never mix: each asyncio
+task has its own copy. A file handler on the ``operon`` loggers also appends each such
+line to ``<run folder>/operon.log``, so a run's log travels with its other files and is
+removed with them by the retention sweep.
+
+Nothing here is process state of a run: the variables hold only what the current task is
+working on, and are reset when its scope ends.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
+from contextvars import ContextVar
+from pathlib import Path
+from typing import Any
+
+LOG_FILE_NAME = "operon.log"
+TRACE_LOGGER_NAME = "operon.trace"
+
+_run_id: ContextVar[str | None] = ContextVar("operon_log_run_id", default=None)
+_run_dir: ContextVar[Path | None] = ContextVar("operon_log_run_dir", default=None)
+_step: ContextVar[int | None] = ContextVar("operon_log_step", default=None)
+
+_FILE_FORMAT = "%(asctime)s %(levelname)s %(name)s [run=%(run_id)s step=%(step)s] %(message)s"
+
+
+def current_run_id() -> str | None:
+    return _run_id.get()
+
+
+@contextmanager
+def run_log_scope(run_id: str, run_dir: str | Path | None = None) -> Iterator[None]:
+    """Tag every log line made inside this block (in this task) with ``run_id``.
+
+    ``run_dir`` is the run's folder, where ``operon.log`` is appended; None keeps the
+    console tag only. The step number starts empty: see :func:`set_log_step`."""
+    ensure_installed()
+    id_token = _run_id.set(run_id)
+    dir_token = _run_dir.set(Path(run_dir) if isinstance(run_dir, (str, Path)) else None)
+    step_token = _step.set(None)
+    try:
+        yield
+    finally:
+        _step.reset(step_token)
+        _run_dir.reset(dir_token)
+        _run_id.reset(id_token)
+
+
+_PLAIN_RUN_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")  # the run ids operon makes; same rule as the API's check
+
+
+def run_dir_in(root: object, run_id: str) -> Path | None:
+    """``root/run_id`` when that folder exists, else None (never creates it).
+
+    A run id that is not one plain name (a separator, ``..``, an absolute path, a drive) gets
+    None, and so does a folder whose resolved parent is not the resolved root: the id can come
+    from a URL, and a log line must never be appended outside the runs folder."""
+    if not isinstance(root, (str, Path)) or not isinstance(run_id, str) or _PLAIN_RUN_ID.fullmatch(run_id) is None:
+        return None
+    base = os.path.realpath(root)
+    # Normalise the joined path and check it stays inside the root before anything touches the
+    # file system with it (the pattern CodeQL recognises as safe for a path built from a request).
+    candidate = os.path.normpath(os.path.join(base, run_id))
+    if os.path.dirname(candidate) != base or not candidate.startswith(base + os.sep):
+        return None
+    folder = Path(candidate)
+    if not folder.is_dir() or folder.resolve().parent != Path(base):
+        return None  # e.g. a symlinked run folder that points outside the root
+    return folder
+
+
+def run_scope_for_store(run_store: object, run_id: str) -> AbstractContextManager[None]:
+    """:func:`run_log_scope` for code that holds a run store, not a loop (routes, callbacks).
+
+    Lets a line that explains a run (a crash, a stop) land in that run's ``operon.log``."""
+    return run_log_scope(run_id, run_dir_in(getattr(run_store, "root_dir", None), run_id))
+
+
+def set_log_step(step_index: int | None) -> None:
+    """Name the step being run; it lasts until the enclosing :func:`run_log_scope` ends."""
+    _step.set(step_index)
+
+
+def _tag(run_id: str | None, step: int | None) -> str:
+    if run_id is None:
+        return ""
+    return f"[run={run_id[:8]}" + (f" step={step}" if step is not None else "") + "] "
+
+
+def _install_record_factory() -> None:
+    previous = logging.getLogRecordFactory()
+    if getattr(previous, "_operon_run_context", False):
+        return
+
+    def factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
+        record = previous(*args, **kwargs)
+        run_id, step = _run_id.get(), _step.get()
+        record.run_id = run_id or "-"
+        record.step = step if step is not None else "-"
+        record.run_tag = _tag(run_id, step)
+        record.run_log_dir = _run_dir.get()
+        return record
+
+    factory.__dict__["_operon_run_context"] = True  # marks the wrapper so it is installed once
+    logging.setLogRecordFactory(factory)
+
+
+class RunLogFileHandler(logging.Handler):
+    """Appends a record to its run's ``operon.log``; records of no run are ignored."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFormatter(logging.Formatter(_FILE_FORMAT))
+
+    def emit(self, record: logging.LogRecord) -> None:
+        run_dir = getattr(record, "run_log_dir", None)
+        if run_dir is None or not Path(run_dir).is_dir():  # never re-create a removed run folder
+            return
+        try:
+            text = _redact_secrets(self.format(record))
+            with (Path(run_dir) / LOG_FILE_NAME).open("a", encoding="utf-8") as fh:
+                fh.write(text + "\n")
+        except Exception:  # noqa: BLE001 - a log line must never break the run
+            return
+
+
+def _redact_secrets(text: str) -> str:
+    """Mask any stored secret value (KAN-103) in a line, as a last line of defence."""
+    from operon.core import vault
+
+    if not vault.secrets_enabled():
+        return text
+    try:
+        values = [v for name in vault.list_secrets() if (v := vault.get_secret(name))]
+        return str(vault.redact(text, values))
+    except Exception:  # noqa: BLE001 - if the vault cannot be read, write nothing it could leak
+        return "[log line withheld: the secret vault could not be read]"
+
+
+class _TraceConsoleHandler(logging.Handler):
+    """Prints a trace line to stdout, as the loop's ``print`` did (cyan, ASCII on a narrow console)."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        # The record factory's tag ("[run=abcdef12 step=3] ", empty outside a run) leads the line.
+        msg = f"{getattr(record, 'run_tag', '')}{record.getMessage()}"
+        try:
+            print(f"\033[36m{msg}\033[0m", flush=True)
+        except UnicodeEncodeError:
+            print(msg.encode("ascii", "replace").decode("ascii"), flush=True)
+        except Exception:  # noqa: BLE001
+            return
+
+
+def trace_logger() -> logging.Logger:
+    """The loop's trace logger (OPERON_TRACE): console plus the run file, not the root handlers."""
+    ensure_installed()
+    return logging.getLogger(TRACE_LOGGER_NAME)
+
+
+CONSOLE_FORMAT = "%(levelname)s:%(name)s:%(run_tag)s%(message)s"
+
+
+def ensure_console_tag() -> None:
+    """Make console lines carry the run tag however the app was started.
+
+    ``operon serve`` sets the tagged format itself. Under plain ``uvicorn operon.api.server:app``
+    the root logger has no handler, so operon lines went to Python's untagged last-resort
+    printer: give the root one tagged handler then. A root that already has handlers (serve,
+    uvicorn's own) is left alone. Safe to call again: it adds one handler."""
+    ensure_installed()
+    root = logging.getLogger()
+    if root.handlers:
+        return
+    handler = logging.StreamHandler()
+    handler.setLevel(logging.WARNING)  # what the last-resort printer showed; ``operon serve`` sets its own level
+    handler.setFormatter(logging.Formatter(CONSOLE_FORMAT))
+    root.addHandler(handler)
+
+
+def ensure_installed() -> None:
+    """Install the record factory and the run file handler once per process."""
+    _install_record_factory()
+    trace = logging.getLogger(TRACE_LOGGER_NAME)
+    for name in ("operon", TRACE_LOGGER_NAME):
+        target = logging.getLogger(name)
+        if not any(isinstance(h, RunLogFileHandler) for h in target.handlers):
+            target.addHandler(RunLogFileHandler())
+    if not any(isinstance(h, _TraceConsoleHandler) for h in trace.handlers):
+        trace.addHandler(_TraceConsoleHandler())
+    trace.propagate = False  # its own console handler prints it; root handlers must not repeat it
+    trace.setLevel(logging.INFO)
+
+
+__all__ = [
+    "LOG_FILE_NAME",
+    "CONSOLE_FORMAT",
+    "RunLogFileHandler",
+    "current_run_id",
+    "ensure_console_tag",
+    "ensure_installed",
+    "run_dir_in",
+    "run_log_scope",
+    "run_scope_for_store",
+    "set_log_step",
+    "trace_logger",
+]

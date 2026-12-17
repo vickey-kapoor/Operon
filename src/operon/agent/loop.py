@@ -1,20 +1,19 @@
 """Agent loop orchestrator for the vision-driven automation workflow."""
 
 import asyncio
+import functools
 import hashlib
 import inspect
 import json
 import logging
 import time
 import weakref
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeVar, cast
 
 from operon.agent import control as run_control
-from operon.agent.actions.grounding import element_center
-from operon.agent.actions.selector import DeterministicTargetSelector
 from operon.agent.artifacts.step_artifacts import StepArtifactsManager
 from operon.agent.backends.base import ModelBlockedError
 from operon.agent.channels import OTHER, add_counts, count_channels, structure_problems
@@ -66,7 +65,6 @@ from operon.agent.policy.file_guard import FILE_PATH_ACTIONS, blocked_file_path
 from operon.agent.policy.progress_tracker import (
     ProgressTracker,
     apply_no_progress_detection,
-    page_signature,
 )
 from operon.agent.policy.recovery import RecoveryManager, validate_benchmark_integrity
 from operon.agent.policy.trust_gate import (
@@ -88,6 +86,12 @@ from operon.clients.gemini import GeminiClient
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
 from operon.core.held_keys import held_key_refusal, held_keys_label
 from operon.core.logging_utils import url_origin_for_log
+from operon.core.run_logging import (
+    run_dir_in,
+    run_log_scope,
+    set_log_step,
+    trace_logger,
+)
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, site_of, web_url_refusal
 from operon.core.vault import action_uses_secret, available_names, secrets_hint
@@ -114,11 +118,9 @@ from operon.models.logs import (
     PreStepFailureLog,
     StepLog,
 )
-from operon.models.perception import ScreenPerception, UIElement, UIElementType
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.progress import ProgressTrace
 from operon.models.recovery import RecoveryDecision, RecoveryStrategy
-from operon.models.selector import TargetIntent, TargetIntentAction
 from operon.models.state import AgentState, PendingApproval
 from operon.models.verification import (
     VerificationResult,
@@ -127,6 +129,7 @@ from operon.models.verification import (
 from operon.store.approval_audit import append_event, request_event
 from operon.store.background_writer import bg_writer
 from operon.store.memory import MemoryStore
+from operon.store.run_lifecycle import ending_in_step
 from operon.store.run_logger import append_step_log, append_step_log_critical
 from operon.store.run_store import RunStore
 
@@ -136,15 +139,12 @@ MAX_DONE_PROOF_NOTES = 2
 logger = logging.getLogger(__name__)
 
 
-_LIVENESS_RETRY_MAX = 3
 # First step: the fixed wait for the OS and browser window to finish drawing. With
 # OPERON_SETTLE_DETECT on, the wait ends once the screen is still, but lasts at least 1 s
 # (KAN-264: a new window may not have started drawing) and at most
 # max(OPERON_SETTLE_MAX_S, 2.5 s); if no frame can be grabbed it is this fixed wait (KAN-203).
 # OPERON_CHANGE_NOTE alone keeps the fixed wait.
 _WARMUP_DELAY_S = 2.5
-_LIVENESS_RETRY_FIRST_SLEEP_S = 0.5   # fast recovery for brief UI transitions (e.g. search overlay animating in)
-_LIVENESS_RETRY_SLEEP_S = 1.5         # subsequent retries give slower loads more time
 
 # KAN-158: exception types that mean a bug in Operon, not a flaky screen, model or
 # executor. With OPERON_STRICT_ERRORS on (the offline test suite turns it on), a
@@ -157,15 +157,28 @@ def _strict_errors() -> bool:
     return get_settings().strict_errors
 
 
+_MethodT = TypeVar("_MethodT", bound=Callable[..., Awaitable[Any]])
+
+
+def _in_run_log_scope(method: _MethodT) -> _MethodT:
+    """Run a loop method that takes a run id first inside that run's log scope (KAN-257), so
+    a resume, take-over or hand-back logs with the run tag and reaches its operon.log."""
+
+    @functools.wraps(method)
+    async def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        run_id = args[0] if args else kwargs["run_id"]
+        with run_log_scope(run_id, self._run_dir(run_id)):
+            return await method(self, *args, **kwargs)
+
+    return cast(_MethodT, wrapper)
+
+
 def _trace(stage: str, detail: str = "") -> None:
     if not get_settings().trace:
         return
     suffix = f"  {detail}" if detail else ""
-    msg = f"[TRACE] {stage}{suffix}"
-    try:
-        print(f"\033[36m{msg}\033[0m", flush=True)
-    except UnicodeEncodeError:
-        print(msg.encode("ascii", "replace").decode("ascii"), flush=True)
+    # KAN-257: through the trace logger (console, plus the run's operon.log), not print.
+    trace_logger().info("[TRACE] %s%s", stage, suffix)
 
 
 def _leaf_actions(action: AgentAction) -> list[AgentAction]:
@@ -293,6 +306,17 @@ class StartUrlBlockedError(ValueError):
     """``start_url`` is outside ``OPERON_TRUST_ALLOW_DOMAINS``; the run is not created."""
 
 
+class RunStartFailed(RuntimeError):
+    """Starting a run crashed after its record was saved (KAN-358).
+
+    ``run_id`` names the saved run and ``__cause__`` is the crash. The caller marks that run
+    failed with its cause and frees whatever the start held (a parallel slot)."""
+
+    def __init__(self, run_id: str) -> None:
+        super().__init__(f"starting run {run_id} crashed")
+        self.run_id = run_id
+
+
 class TakeoverActiveError(ValueError):
     """The run is under the person's control: only a hand-back resumes it (KAN-172)."""
 
@@ -397,7 +421,6 @@ class AgentLoop:
         self.gemini_client = gemini_client
         self.planner_client = planner_client
         self.done_check_client = done_check_client
-        self.target_selector = DeterministicTargetSelector()
         self.environment = environment
         self._artifacts = StepArtifactsManager(run_store)
         self._progress = ProgressTracker()
@@ -500,6 +523,41 @@ class AgentLoop:
             mode=request.mode,
             max_steps=request.max_steps,
         )
+        try:
+            return await self._start_saved_run(record, request, start_check)
+        except asyncio.CancelledError:
+            # KAN-358: a client that hangs up mid-start must not leave a PENDING run behind. Recorded
+            # like a stop (CANCELLED, then the stop path's cleanup), because nobody's code crashed.
+            await self._cancel_unfinished_start(record.run_id)
+            raise
+        except Exception as exc:
+            if _strict_errors() and isinstance(exc, _BUG_EXCEPTIONS):
+                raise  # KAN-158: a bug in Operon surfaces as itself in the test suite
+            raise RunStartFailed(record.run_id) from exc
+
+    async def _cancel_unfinished_start(self, run_id: str) -> None:
+        """Mark a run whose start was cancelled CANCELLED and close what the start opened (KAN-358)."""
+        try:
+            await self.run_store.set_status(run_id, RunStatus.CANCELLED)
+        except Exception as exc:
+            self._recovered(run_id, "cancel_unfinished_start", exc)
+        try:
+            await self._cleanup_completed_run(run_id)
+        except Exception as exc:
+            self._recovered(run_id, "cancel_unfinished_start_cleanup", exc)
+
+    async def _start_saved_run(
+        self, record, request: RunTaskRequest, start_check: TrustResult | None
+    ) -> RunResponse:
+        """The part of ``start_run`` after the record exists; a crash here fails the run (KAN-358).
+
+        Runs inside the run's log scope (KAN-257), so its log lines carry the run id."""
+        with run_log_scope(record.run_id, self._run_dir(record.run_id)):
+            return await self._start_saved_run_in_scope(record, request, start_check)
+
+    async def _start_saved_run_in_scope(
+        self, record, request: RunTaskRequest, start_check: TrustResult | None
+    ) -> RunResponse:
         self._created_runs.add(record.run_id)
         record_profile = getattr(self.run_store, "record_harness_profile", None)
         if record_profile is not None:
@@ -819,6 +877,7 @@ class AgentLoop:
             return None
         return pending[3] or None
 
+    @_in_run_log_scope
     async def take_over(self, run_id: str) -> AgentState:
         """Hand the screen to the person: pause the run and mark it under their control.
 
@@ -857,6 +916,7 @@ class AgentLoop:
         if callable(set_driving):
             set_driving(run_id, driving)
 
+    @_in_run_log_scope
     async def hand_back(self, run_id: str, note: str | None = None) -> RunResponse:
         """End a takeover and let the agent continue from the screen as the person left it.
 
@@ -888,6 +948,7 @@ class AgentLoop:
             self._set_person_driving(run_id, False)
             return await self.resume_run(run_id, approve_gated_action=False)
 
+    @_in_run_log_scope
     async def resume_run(self, run_id: str, *, approve_gated_action: bool = True) -> RunResponse:
         """Resume a run that was paused waiting for user input.
 
@@ -992,6 +1053,7 @@ class AgentLoop:
         self._pause_requests.discard(run_id)
         record.stop_reason = None
         record.words_only_streak = 0
+        record.ended_at = None  # KAN-257
         clear_failure(record)
         if hasattr(record, "pause_reason"):
             record.pause_reason = None
@@ -1180,6 +1242,7 @@ class AgentLoop:
         # instead of resetting the backend or adding a second hint.
         origin, record.interrupted_from = record.interrupted_from, None
         record.stop_reason = None
+        record.ended_at = None  # KAN-257: the interrupted ending is over; the next one writes its own row
         clear_failure(record)
         async with self._executor_lock:
             if hasattr(self.executor, "set_current_run_id"):
@@ -1196,6 +1259,7 @@ class AgentLoop:
             add_hints([build_resume_hint(record)], source=RESUME_HINT_SOURCE, run_id=run_id)
         return origin
 
+    @_in_run_log_scope
     async def resume_interrupted(self, run_id: str) -> RunResponse:
         """Continue a run a restart interrupted, from the current screen (KAN-80).
 
@@ -1224,6 +1288,10 @@ class AgentLoop:
         return await self.resume_run(run_id)
 
     async def step_run(self, request: StepRequest) -> RunResponse:
+        with run_log_scope(request.run_id, self._run_dir(request.run_id)):
+            return await self._step_run_serialised(request)
+
+    async def _step_run_serialised(self, request: StepRequest) -> RunResponse:
         lock = self._run_locks.get(request.run_id)
         if lock is None:
             lock = self._run_locks[request.run_id] = asyncio.Lock()
@@ -1339,6 +1407,7 @@ class AgentLoop:
             )
 
         step_index = record.step_count + 1
+        set_log_step(step_index)  # KAN-257: every log line of this step carries its number
         _trace("─" * 60)
         _trace("STEP", f"step={step_index}  run_id={record.run_id}")
 
@@ -1417,9 +1486,7 @@ class AgentLoop:
         _trace("  2 PERCEIVE", f"sending screenshot to Gemini  backend={type(self.perception_service).__name__}")
         _t0 = time.perf_counter()
         try:
-            perception = await self._perceive_with_liveness_retry(
-                record, ctx.frame, on_recapture=lambda fresh: setattr(ctx, "frame", fresh)
-            )
+            perception = await self._perceive_with_liveness_retry(record, ctx.frame)
         except Exception as exc:
             # The run fails with the error recorded (pre-step failure log); a bug
             # still re-raises in strict mode.
@@ -1433,7 +1500,6 @@ class AgentLoop:
                 error=exc,
             )
         _trace("  2 PERCEIVE OK", f"{ctx.record_stage('perceive', _t0):.2f}s  page_hint={perception.page_hint.value!r}  elements={len(perception.visible_elements)}")
-        perception = self._infer_focused_element(record, perception)
         ctx.perception = self._with_capture_origin(perception, ctx.frame)
         ctx.perception_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, "perception", self.perception_service)
         ctx.state = await self.run_store.update_state(ctx.run_id, ctx.perception)
@@ -1446,7 +1512,8 @@ class AgentLoop:
         _trace("  3 POLICY", "ThinPolicy -> the backend's decision, unchanged")
         _t0 = time.perf_counter()
         decision = await self.policy_service.choose_action(ctx.state, ctx.perception)
-        _enriched = self._attach_target_context(decision.action, ctx.perception, ctx.state.benchmark)
+        # The model's coordinates are monitor-local; the executor needs virtual-desktop ones.
+        _enriched = self._apply_monitor_origin(decision.action, ctx.perception)
         if _enriched is not decision.action:
             decision = decision.model_copy(update={"action": _enriched})
         ctx.decision = decision
@@ -2364,7 +2431,8 @@ class AgentLoop:
         ctx.final_status = final_status
 
         _trace("  8 LOG", f"StepLog -> run.jsonl  final_status={final_status.value!r}")
-        updated = await self.run_store.set_status(run_id, final_status)
+        with ending_in_step():  # the step row is written; this ending must not clear its done
+            updated = await self.run_store.set_status(run_id, final_status)
         if final_status in {RunStatus.SUCCEEDED, RunStatus.FAILED}:
             try:
                 await self._cleanup_completed_run(run_id)
@@ -3064,87 +3132,22 @@ class AgentLoop:
             if not t.cancelled() and t.exception() is not None else None
         )
 
-    async def _perceive_with_liveness_retry(
-        self,
-        state,
-        initial_frame: CaptureFrame,
-        *,
-        on_recapture: Callable[[CaptureFrame], None] | None = None,
-    ):
-        """Perceive with flag-based liveness retries for transient zero-element frames.
+    async def _perceive_with_liveness_retry(self, state, frame: CaptureFrame):
+        """Perceive the frame, or reuse the prior perception when the screen is provably unchanged.
 
-        When perception returns is_empty_frame=True (blank/loading screen), re-capture
-        and retry up to _LIVENESS_RETRY_MAX times before raising PerceptionLowQualityError.
-        Other quality failures (unlabeled elements, etc.) propagate immediately.
-        The liveness_retries count is stamped onto the returned ScreenPerception so it
-        appears in run.jsonl for observability. ``on_recapture`` gets each new frame,
-        so a caller can keep the screenshot the returned perception came from (the
-        trust gate reads the click text from it, KAN-163).
+        Stable-frame bypass: when the previous action was WAIT (idempotent), the screen
+        hasn't moved at all (visual_velocity exactly 0), and verification was UNCERTAIN
+        (not terminal), reuse the prior perception object with the current capture path.
+        (The name is historical: the zero-element liveness retry went with the element
+        list, KAN-296; no backend marks a frame empty.)
         """
-        # Stable-frame perception bypass: when the previous action was WAIT (idempotent),
-        # the screen hasn't moved at all (visual_velocity exactly 0), and verification
-        # was UNCERTAIN (not terminal), re-perceiving an unchanged frame returns the
-        # same answer modulo Gemini noise. Reuse the prior perception object with the
-        # current capture path.
-        cached = self._maybe_reuse_prior_perception(state, initial_frame)
+        cached = self._maybe_reuse_prior_perception(state, frame)
         if cached is not None:
             logger.info(
                 "perception_skip: reusing prior perception (last_action=WAIT, velocity=0.0, status=UNCERTAIN)",
             )
             return cached
-
-        frame = initial_frame
-        for attempt in range(1, _LIVENESS_RETRY_MAX + 1):
-            result = await self.perception_service.perceive(frame, state)
-            if not result.is_empty_frame:
-                liveness_retries = attempt - 1
-                if liveness_retries > 0:
-                    logger.info("liveness_retry: resolved after %d retries", liveness_retries)
-                    return result.model_copy(update={"liveness_retries": liveness_retries})
-                return result
-
-            # CDP/observable mode: a brand-new tab starts at about:blank with zero
-            # elements. Retrying is pointless — nothing navigates the page until the
-            # policy acts. Return a blank perception so the policy can issue NAVIGATE.
-            if attempt == 1 and hasattr(self.executor, "current_url_for_run"):
-                try:
-                    current_url = await self.executor.current_url_for_run(state.run_id)
-                    if current_url in ("about:blank", "chrome://newtab/", "", None):
-                        logger.info(
-                            "liveness_retry: page is %r — passing blank perception to policy for navigation",
-                            current_url,
-                        )
-                        return ScreenPerception(
-                            summary="",
-                            page_hint="unknown",
-                            visible_elements=[],
-                            capture_artifact_path=frame.artifact_path,
-                            confidence=0.0,
-                            is_empty_frame=False,
-                        )
-                except Exception as exc:
-                    self._recovered(state.run_id, "liveness_current_url", exc, level=logging.DEBUG)
-
-            if attempt == _LIVENESS_RETRY_MAX:
-                logger.error(
-                    "perception_low_quality: no visible elements after %d liveness retries — raising terminal signal",
-                    _LIVENESS_RETRY_MAX,
-                )
-                raise PerceptionLowQualityError(
-                    f"no visible elements after {_LIVENESS_RETRY_MAX} liveness retries"
-                )
-            _sleep_s = _LIVENESS_RETRY_FIRST_SLEEP_S if attempt == 1 else _LIVENESS_RETRY_SLEEP_S
-            logger.warning(
-                "liveness_retry=%d/%d: zero elements — waiting %.1fs before recapture",
-                attempt,
-                _LIVENESS_RETRY_MAX,
-                _sleep_s,
-            )
-            await asyncio.sleep(_sleep_s)
-            frame = await self.capture_service.capture(state)
-            if on_recapture is not None:
-                on_recapture(frame)
-        raise PerceptionLowQualityError("no visible elements after all liveness retries")  # pragma: no cover
+        return await self.perception_service.perceive(frame, state)
 
     async def fail_for_max_steps(self, record: AgentState) -> AgentState:
         """End a run whose step budget is used up: FAILED, cause ``max_steps``, a ``run_end`` row (KAN-175)."""
@@ -3257,6 +3260,11 @@ class AgentLoop:
 
     def _run_log_path(self, run_id: str) -> str:
         return self._artifacts.run_log_path(run_id)
+
+    def _run_dir(self, run_id: str) -> Path | None:
+        """The run's folder, where its operon.log goes (KAN-257); None when it has none yet.
+        Looked up without creating it, so stepping an unknown run still fails as before."""
+        return run_dir_in(getattr(self.run_store, "root_dir", None), run_id)
 
     def _relocate_after_artifact(self, executed_action, planned_path: str):
         return self._artifacts.relocate_after_artifact(executed_action, planned_path)
@@ -3472,26 +3480,6 @@ class AgentLoop:
         executed_action = self._apply_no_progress_detection(state, executed_action)
         return state, self._persist_execution_trace(record.run_id, step_index, executed_action)
 
-    def _attach_target_context(self, action: AgentAction, perception, benchmark: str | None = None) -> AgentAction:
-        target = self._resolve_action_target(action, perception)
-        normalized_action = self._normalize_action_target_coordinates(action, target)
-        # Apply monitor origin: perception coords are monitor-local; pyautogui needs
-        # virtual-desktop coords. This is the single transform point — perception
-        # and policy layers stay in monitor-local space throughout.
-        normalized_action = self._apply_monitor_origin(normalized_action, perception)
-        if normalized_action.target_context is not None:
-            return normalized_action
-        intent = self._infer_target_intent(action, target, perception, benchmark)
-        if target is None or intent is None:
-            return normalized_action
-        context = self.target_selector.build_selection_context(
-            perception,
-            intent,
-            target,
-            page_signature=self._page_signature(perception),
-        )
-        return normalized_action.model_copy(update={"target_context": context})
-
     @staticmethod
     def _with_capture_origin(perception, frame):
         """Stamp the captured monitor's virtual-desktop origin on the perception.
@@ -3532,65 +3520,6 @@ class AgentLoop:
             return action
         return action.model_copy(update=updates)
 
-    @staticmethod
-    def _normalize_action_target_coordinates(action: AgentAction, target: UIElement | None) -> AgentAction:
-        if target is None:
-            return action
-        # Respect planner-supplied coordinates: only fall back to the bbox center
-        # when x/y are missing. Overwriting valid coords forces every click to the
-        # geometric center and amplifies perception jitter.
-        if action.x is not None and action.y is not None:
-            return action
-        if action.action_type in {
-            ActionType.CLICK,
-            ActionType.HOVER,
-            ActionType.UPLOAD_FILE,
-            ActionType.UPLOAD_FILE_NATIVE,
-            ActionType.TYPE,
-        }:
-            center_x, center_y = element_center(target)
-            return action.model_copy(update={"x": center_x, "y": center_y})
-        return action
-
-    @staticmethod
-    def _resolve_action_target(action: AgentAction, perception) -> UIElement | None:
-        if action.target_element_id is not None:
-            target = next((element for element in perception.visible_elements if element.element_id == action.target_element_id), None)
-            if target is not None:
-                return target
-        if action.x is None or action.y is None:
-            return None
-        containing = [
-            element
-            for element in perception.visible_elements
-            if element.is_interactable
-            and element.x <= action.x <= element.x + element.width
-            and element.y <= action.y <= element.y + element.height
-        ]
-        if containing:
-            return sorted(containing, key=lambda element: (element.y, element.x, element.element_id))[0]
-        return None
-
-    def _infer_target_intent(self, action: AgentAction, target: UIElement | None, perception, benchmark: str | None = None) -> TargetIntent | None:
-        if target is None:
-            return None
-        if action.action_type is ActionType.CLICK:
-            intent_action = TargetIntentAction.CLICK
-        elif action.action_type is ActionType.TYPE:
-            intent_action = TargetIntentAction.TYPE
-        elif action.action_type is ActionType.SELECT:
-            intent_action = TargetIntentAction.SELECT
-        else:
-            return None
-        return TargetIntent(
-            action=intent_action,
-            target_text=target.primary_name if not target.is_unlabeled else None,
-            target_role=target.role,
-            expected_element_types=[target.element_type],
-            value_to_type=action.text if action.action_type in {ActionType.TYPE, ActionType.SELECT} else None,
-            expected_section=None,
-        )
-
     def _persist_execution_trace(self, run_id: str, step_index: int, executed_action):
         return self._artifacts.persist_execution_trace(run_id, step_index, executed_action)
 
@@ -3602,55 +3531,6 @@ class AgentLoop:
 
     def _sync_progress_state_with_perception(self, state, perception) -> None:
         self._progress.sync_with_perception(state, perception)
-
-    def _infer_focused_element(self, state, perception):
-        if perception.focused_element_id is not None:
-            return perception
-        if not state.action_history or not state.observation_history:
-            return perception
-
-        last_executed = state.action_history[-1]
-        if not last_executed.success:
-            return perception
-
-        action = last_executed.action
-        if action.action_type not in {ActionType.CLICK, ActionType.TYPE, ActionType.SELECT}:
-            return perception
-
-        current_inputs = [
-            element
-            for element in perception.visible_elements
-            if element.element_type is UIElementType.INPUT and element.usable_for_targeting
-        ]
-        if not current_inputs:
-            return perception
-
-        target_id = action.target_element_id
-        if target_id is not None:
-            direct_match = next((element for element in current_inputs if element.element_id == target_id), None)
-            if direct_match is not None:
-                return perception.model_copy(update={"focused_element_id": direct_match.element_id})
-
-        previous_perception = state.observation_history[-1]
-        previous_target = None
-        if target_id is not None:
-            previous_target = next(
-                (element for element in previous_perception.visible_elements if element.element_id == target_id),
-                None,
-            )
-
-        if previous_target is None:
-            return perception
-
-        matched_inputs = [
-            element
-            for element in current_inputs
-            if element.primary_name == previous_target.primary_name
-        ]
-        if len(matched_inputs) == 1:
-            return perception.model_copy(update={"focused_element_id": matched_inputs[0].element_id})
-
-        return perception
 
     # ------------------------------------------------------------------
     # Progress-tracking and signatures (delegated to operon.agent.policy.progress_tracker)
@@ -3678,10 +3558,6 @@ class AgentLoop:
             before_artifact_path=before_artifact_path,
             screen_change_ratio=screen_change_ratio,
         )
-
-    @classmethod
-    def _page_signature(cls, perception) -> str:
-        return page_signature(perception)
 
     @staticmethod
     def _apply_no_progress_detection(state, executed_action):

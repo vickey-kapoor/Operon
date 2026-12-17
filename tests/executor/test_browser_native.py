@@ -361,7 +361,7 @@ async def test_launch_app_reports_opened_browser_session_for_fresh_run(tmp_path:
 
 
 @pytest.mark.asyncio
-async def test_click_uses_target_context_center_when_coordinates_missing(tmp_path: Path) -> None:
+async def test_click_uses_its_coordinates(tmp_path: Path) -> None:
     mouse = SimpleNamespace(click=AsyncMock())
     page = SimpleNamespace(mouse=mouse, wait_for_load_state=AsyncMock())
     executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True)
@@ -372,32 +372,8 @@ async def test_click_uses_target_context_center_when_coordinates_missing(tmp_pat
         AgentAction(
             action_type=ActionType.CLICK,
             target_element_id="search_input",
-            target_context={
-                "intent": {"action": "click", "target_text": "Search", "expected_element_types": ["input"]},
-                "original_target": {
-                    "element_id": "search_input",
-                    "element_type": "input",
-                    "primary_name": "Search",
-                    "x": 100,
-                    "y": 200,
-                    "width": 80,
-                    "height": 20,
-                },
-                "selected_candidate_evidence": {
-                    "element_id": "search_input",
-                    "element_type": "input",
-                    "primary_name": "Search",
-                    "total_score": 1.0,
-                    "matched_signals": [],
-                    "rejected_by": [],
-                    "action_compatible": True,
-                    "exact_semantic_match": True,
-                    "uses_unlabeled_fallback": False,
-                    "nearest_matched_text_candidate_id": None,
-                    "spatial_grounding_contributed": False,
-                    "confidence_band": "high",
-                },
-            },
+            x=140,
+            y=210,
         )
     )
 
@@ -406,7 +382,7 @@ async def test_click_uses_target_context_center_when_coordinates_missing(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_press_key_focuses_target_context_before_keypress(tmp_path: Path) -> None:
+async def test_press_key_focuses_the_point_before_keypress(tmp_path: Path) -> None:
     mouse = SimpleNamespace(click=AsyncMock())
     keyboard = SimpleNamespace(press=AsyncMock())
     page = SimpleNamespace(mouse=mouse, keyboard=keyboard, wait_for_load_state=AsyncMock())
@@ -419,32 +395,8 @@ async def test_press_key_focuses_target_context_before_keypress(tmp_path: Path) 
             action_type=ActionType.PRESS_KEY,
             key="Enter",
             target_element_id="search_input",
-            target_context={
-                "intent": {"action": "click", "target_text": "Search", "expected_element_types": ["input"]},
-                "original_target": {
-                    "element_id": "search_input",
-                    "element_type": "input",
-                    "primary_name": "Search",
-                    "x": 50,
-                    "y": 60,
-                    "width": 100,
-                    "height": 40,
-                },
-                "selected_candidate_evidence": {
-                    "element_id": "search_input",
-                    "element_type": "input",
-                    "primary_name": "Search",
-                    "total_score": 1.0,
-                    "matched_signals": [],
-                    "rejected_by": [],
-                    "action_compatible": True,
-                    "exact_semantic_match": True,
-                    "uses_unlabeled_fallback": False,
-                    "nearest_matched_text_candidate_id": None,
-                    "spatial_grounding_contributed": False,
-                    "confidence_band": "high",
-                },
-            },
+            x=100,
+            y=80,
         )
     )
 
@@ -468,32 +420,8 @@ async def test_type_enters_text_without_clear_before_typing(tmp_path: Path) -> N
             target_element_id="search_input",
             text="MacBook under $2000",
             press_enter=True,
-            target_context={
-                "intent": {"action": "type", "target_text": "Search", "expected_element_types": ["input"]},
-                "original_target": {
-                    "element_id": "search_input",
-                    "element_type": "input",
-                    "primary_name": "Search",
-                    "x": 50,
-                    "y": 60,
-                    "width": 100,
-                    "height": 40,
-                },
-                "selected_candidate_evidence": {
-                    "element_id": "search_input",
-                    "element_type": "input",
-                    "primary_name": "Search",
-                    "total_score": 1.0,
-                    "matched_signals": [],
-                    "rejected_by": [],
-                    "action_compatible": True,
-                    "exact_semantic_match": True,
-                    "uses_unlabeled_fallback": False,
-                    "nearest_matched_text_candidate_id": None,
-                    "spatial_grounding_contributed": False,
-                    "confidence_band": "high",
-                },
-            },
+            x=100,
+            y=80,
         )
     )
 

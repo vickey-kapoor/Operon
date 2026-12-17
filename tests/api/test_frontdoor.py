@@ -214,6 +214,25 @@ async def test_stop_and_report(monkeypatch, tmp_path, scheduled) -> None:
     assert report["duration_s"] is not None
 
 
+async def test_report_duration_comes_from_the_saved_timestamps_after_a_restart(monkeypatch, tmp_path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
+    _use(monkeypatch, loop)
+    async with _client() as client:
+        run_id = (await _start(client))["run_id"]
+        await client.post(f"/app/api/runs/{run_id}/stop")
+        state = await loop.run_store.get_run(run_id)
+        state.started_at = datetime(2026, 1, 1, tzinfo=UTC)
+        state.ended_at = state.started_at + timedelta(seconds=42.5)
+        from operon.core.runtime import current_runtime
+
+        current_runtime().forget_run(run_id)  # a restart loses the in-memory start and finish times
+        report = (await client.get(f"/app/api/runs/{run_id}/report")).json()
+
+    assert report["duration_s"] == 42.5
+
+
 async def test_unknown_run_is_404(monkeypatch, tmp_path) -> None:
     loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
     _use(monkeypatch, loop)

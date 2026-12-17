@@ -555,7 +555,10 @@ def _serve(args: argparse.Namespace) -> int:
     else:
         print("Authentication is off")
     level = args.log_level.upper()
-    logging.basicConfig(level=level)
+    from operon.core.run_logging import ensure_installed
+
+    ensure_installed()  # KAN-257: every record gets run_tag, which the format below shows
+    logging.basicConfig(level=level, format="%(levelname)s:%(name)s:%(run_tag)s%(message)s")
     logging.getLogger("operon").setLevel(level)
     uvicorn.run("operon.api.server:app", host=args.host, port=args.port, log_level=args.log_level)
     return 0
@@ -650,7 +653,10 @@ def _console_logging(command: str) -> None:
     import logging
 
     if command != "serve" and not logging.getLogger().handlers:
-        logging.basicConfig(level=logging.ERROR, format="%(levelname)s %(name)s: %(message)s")
+        from operon.core.run_logging import ensure_installed
+
+        ensure_installed()  # KAN-257: every record gets run_tag, as for `operon serve`
+        logging.basicConfig(level=logging.ERROR, format="%(levelname)s %(name)s: %(run_tag)s%(message)s")
 
 
 def main(argv: list[str] | None = None) -> int:

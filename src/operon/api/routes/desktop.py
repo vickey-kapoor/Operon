@@ -13,10 +13,12 @@ from operon.api.dependencies import (
     get_desktop_agent_loop,
     require_checkpoints,
     resume_interrupted_and_schedule,
+    start_or_fail,
     step_or_fail,
     validate_run_id,
 )
 from operon.api.runtime import loops as _loops
+from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
 from operon.environments import DEFAULT_ENVIRONMENT, environment_name
 from operon.models.common import (
@@ -53,7 +55,8 @@ async def desktop_run_task(request: RunTaskRequest) -> RunResponse:
     """Create a new desktop automation run."""
     try:
         await _loops.ensure_desktop_provider()
-        return await get_desktop_agent_loop().start_run(request)
+        loop = get_desktop_agent_loop()
+        return await start_or_fail(loop, lambda: loop.start_run(request))
     except StartUrlBlockedError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -116,7 +119,9 @@ async def desktop_stop_run(request: StopRunRequest) -> RunResponse:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
     if run.status not in _TERMINAL and _loops.nothing_started_here():
         # A run an earlier process left behind: nothing here launched anything, so cancel it from its saved state.
-        run = await _loops.stop_saved_run(_loops.desktop_read_view().run_store, run)
+        store = _loops.desktop_read_view().run_store
+        with run_scope_for_store(store, request.run_id):  # KAN-257
+            run = await _loops.stop_saved_run(store, run)
     elif run.status not in _TERMINAL:
         # Only a live run needs the machine (to close what it opened); a finished one never starts it.
         await _loops.ensure_desktop_provider()
@@ -125,11 +130,12 @@ async def desktop_stop_run(request: StopRunRequest) -> RunResponse:
         driving = await loop.run_store.get_run(request.run_id)
         if driving is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
-        run = await loop.run_store.set_status(request.run_id, RunStatus.CANCELLED)
-        try:
-            await loop._cleanup_completed_run(request.run_id)
-        except Exception as exc:
-            logger.warning("cleanup after desktop cancellation failed for %s: %s", request.run_id, exc)
+        with run_scope_for_store(loop.run_store, request.run_id):  # KAN-257
+            run = await loop.run_store.set_status(request.run_id, RunStatus.CANCELLED)
+            try:
+                await loop._cleanup_completed_run(request.run_id)
+            except Exception as exc:
+                logger.warning("cleanup after desktop cancellation failed for %s: %s", request.run_id, exc)
     return RunResponse(
         run_id=run.run_id,
         status=run.status,

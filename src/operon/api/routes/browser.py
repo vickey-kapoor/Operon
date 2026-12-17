@@ -20,11 +20,14 @@ from operon.api.dependencies import (
     resume_and_schedule,
     resume_interrupted_and_schedule,
     schedule_auto_run,
+    start_or_fail,
     step_or_fail,
     test_safe_mode_enabled,
     validate_run_id,
 )
 from operon.api.runtime import loops as _loops
+from operon.api.runtime.events import fail_saved_run
+from operon.core.run_logging import run_scope_for_store
 from operon.models.common import (
     CleanupRequest,
     CleanupResponse,
@@ -54,30 +57,38 @@ async def run_task(request: RunTaskRequest) -> RunResponse:
     parallel = _loops.runs_in_parallel(request.mode)
     try:
         if parallel:
-            loop, response = await _loops.start_parallel_browser_run(request)
+            # The parallel loop frees its own slot on a crash; the run is failed on the shared loop's store.
+            loop, response = await start_or_fail(
+                get_agent_loop(), lambda: _loops.start_parallel_browser_run(request)
+            )
         else:
             loop = get_agent_loop()
-            response = await loop.start_run(request)
+            response = await start_or_fail(loop, lambda: loop.start_run(request))
     except StartUrlBlockedError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except _loops.RunSlotsFull as exc:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc), headers={"Retry-After": "5"}
         ) from exc
-    if parallel:
-        _ws_stream.set_active_run(response.run_id, loop=loop)
-    else:
-        _ws_stream.set_active_run(response.run_id)
-    _ws_stream.publish_event({
-        "type": "run_started",
-        "run_id": response.run_id,
-        "intent": request.intent,
-        "status": response.status.value,
-    })
-    if test_safe_mode_enabled():
-        logger.info("[run-task] test safe mode active; auto-run skipped for run %s", response.run_id)
-    else:
-        schedule_auto_run(loop, response.run_id, request.max_steps)
+    try:
+        if parallel:
+            _ws_stream.set_active_run(response.run_id, loop=loop)
+        else:
+            _ws_stream.set_active_run(response.run_id)
+        _ws_stream.publish_event({
+            "type": "run_started",
+            "run_id": response.run_id,
+            "intent": request.intent,
+            "status": response.status.value,
+        })
+        if test_safe_mode_enabled():
+            logger.info("[run-task] test safe mode active; auto-run skipped for run %s", response.run_id)
+        else:
+            schedule_auto_run(loop, response.run_id, request.max_steps)
+    except Exception as exc:
+        # KAN-358: a crash after the start saved the run fails it too, and closes what the start opened.
+        detail = await fail_saved_run(loop, response.run_id, exc)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=detail) from exc
     return response
 
 
@@ -186,8 +197,9 @@ async def stop_run(request: StopRunRequest) -> RunResponse:
         run = await loop.run_store.set_status(request.run_id, RunStatus.CANCELLED)
         cancelled_now = True
     if cancelled_now:
-        await cancel_auto_run(request.run_id)
-        await cleanup_cancelled_run(loop, request.run_id)
+        with run_scope_for_store(loop.run_store, request.run_id):  # KAN-257
+            await cancel_auto_run(request.run_id)
+            await cleanup_cancelled_run(loop, request.run_id)
     return RunResponse(
         run_id=run.run_id,
         status=run.status,

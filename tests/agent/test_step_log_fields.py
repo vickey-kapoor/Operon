@@ -15,6 +15,7 @@ from operon.agent.loop import AgentLoop
 from operon.models.logs import ModelDebugArtifacts, PreStepFailureLog, StepLog
 from operon.models.usage import ModelUsage
 from operon.store.background_writer import bg_writer
+from tests.fixtures.run_log import step_rows
 
 _NEW_FIELDS = {"started_at", "finished_at", "step_latency_ms", "model_latency_ms"}
 
@@ -23,7 +24,7 @@ def _run_log_lines(root: Path) -> list[dict]:
     asyncio.run(bg_writer.flush())
     logs = list((root / "runs").glob("*/run.jsonl"))
     assert len(logs) == 1
-    return [json.loads(line) for line in logs[0].read_text(encoding="utf-8").splitlines() if line.strip()]
+    return step_rows(logs[0])
 
 
 def _artifact_paths(entry: dict) -> list[str]:

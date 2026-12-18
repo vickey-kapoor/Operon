@@ -255,7 +255,7 @@ def test_ids_are_compared_in_lower_case(tmp_path: Path) -> None:
     entry = {"provider": "anthropic", "pricing": GEMINI["pricing"]}
     with pytest.raises(ModelRegistryError, match="priced twice"):
         load_registry(_write(tmp_path, {"p": profile, "catalog": {"claude-x": entry}}))
-    with pytest.raises(ModelRegistryError, match="differ only by case"):
+    with pytest.raises(ModelRegistryError, match=r"twice \(ids are compared as lower-case text\)"):
         load_registry(_write(tmp_path, {"catalog": {"claude-y": entry, "Claude-Y": entry}}))
 
 
@@ -380,3 +380,13 @@ def test_an_inline_merged_anchor_used_again_later_still_loads(tmp_path: Path) ->
     )
     profiles = load_registry(path)
     assert (profiles["child"].model, profiles["base"].model, profiles["root"].model) == ("z", "y", "x")
+
+
+def test_two_keys_that_name_the_same_profile_are_refused(tmp_path: Path) -> None:
+    """Fable on 06925dd: `1:` and `'1':` are two YAML keys, so the duplicate-key check let both through, and the
+    profile name (their text) silently kept the last."""
+    path = tmp_path / "same_name.yaml"
+    body = "{adapter: openai_native, model: m, pricing: {input_per_mtok: 1, output_per_mtok: 2}}"
+    path.write_text(f"1: {body}\n'1': {body}\n", encoding="utf-8")
+    with pytest.raises(ModelRegistryError, match="profile '1' is listed twice"):
+        load_registry(path)

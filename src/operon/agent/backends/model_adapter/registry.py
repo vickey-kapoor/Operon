@@ -240,9 +240,13 @@ def _read(path: str) -> dict[str, Any]:
 def _load(path: str) -> tuple[tuple[str, ModelProfile], ...]:
     raw = _read(path)
     profiles = []
+    names: set[str] = set()
     for name, body in raw.items():
         if str(name) == CATALOG_KEY:
             continue
+        if str(name) in names:  # `1:` and `'1':` are two YAML keys but one profile name
+            raise ModelRegistryError(f"profile {str(name)!r} is listed twice in {path}")
+        names.add(str(name))
         if not isinstance(body, dict):
             raise ModelRegistryError(f"profile {name!r} in {path} must be a mapping")
         try:
@@ -258,7 +262,7 @@ def _load(path: str) -> tuple[tuple[str, ModelProfile], ...]:
     for model_id, _ in entries:
         key = model_id.lower()
         if key in seen:
-            raise ModelRegistryError(f"catalog in {path} lists model {model_id!r} twice (ids differ only by case)")
+            raise ModelRegistryError(f"catalog in {path} lists model {model_id!r} twice (ids are compared as lower-case text)")
         seen.add(key)
         if key in priced:
             raise ModelRegistryError(

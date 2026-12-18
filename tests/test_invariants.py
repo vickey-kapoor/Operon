@@ -6,6 +6,7 @@ import ast
 import importlib.metadata
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -948,15 +949,17 @@ def test_the_masking_lint_fires_on_a_local_replace(tmp_path: Path, monkeypatch: 
 # KAN-377: models.yaml is the one catalog of model ids, prices and labels. A dict entry keyed by a catalog model
 # id in code is a second copy (PR #504 edited four of them) and must come from the catalog instead.
 def _tracked_files(root: Path, folders: tuple[str, ...]) -> list[Path] | None:
-    """The files git tracks under ``folders``, or None when ``root`` is not a git checkout or git is missing."""
+    """The files under ``folders`` that git tracks or would add (untracked but not ignored), or None when ``root`` is not
+    a git checkout or git is missing."""
     try:
-        done = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--", *folders], capture_output=True, check=False,
+        done = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *folders], capture_output=True, check=False,
                               stdin=subprocess.DEVNULL, timeout=60)
     except (OSError, subprocess.SubprocessError):
         return None
     if done.returncode != 0:
         return None
-    return [root / name for name in done.stdout.decode("utf-8").split("\0") if name]
+    names = [root / name for name in done.stdout.decode("utf-8").split("\0") if name]
+    return names or None  # an empty listing is not trusted: read the folders instead
 
 
 def _model_id_tables(root: Path) -> list[str]:
@@ -968,8 +971,9 @@ def _model_id_tables(root: Path) -> list[str]:
     # Not seen: YAML, shell and workflow files (osworld-bench.yml is checked by tests/evals/test_bench_batch.py), and a
     # list whose ids sit on different lines.
     skip = {"evals/osworld_models.json", "dashboard/models.js"}
-    # Suffixes scanned: .py, .json, .js, .mjs, .cjs, .ts, .html. Tracked files only (git ls-files), so a local build
-    # folder or a stray scratch file cannot fail or hide anything; without git, every file under the folders.
+    # Suffixes scanned: .py, .json, .js, .mjs, .cjs, .ts, .html. Files git tracks or would add (git ls-files; ignored
+    # files such as a local build folder are left out, a new file not yet added is still read); without git, or when
+    # git lists nothing, every file under the folders.
     suffixes = {".py", ".json", ".js", ".mjs", ".cjs", ".ts", ".html"}
     folders = ("src", "evals", "scripts", "dashboard")
     files = _tracked_files(root, folders)
@@ -1012,3 +1016,16 @@ def test_the_model_table_guard_fires_on_a_second_copy(tmp_path: Path) -> None:
     (tmp_path / "dashboard" / "node_modules" / "dep.js").write_text('const M = { "gpt-6.2-sol": 1 };\n')
     assert _model_id_tables(tmp_path) == [
         "dashboard/api/more.mjs:1", "dashboard/api/runs.js:1", "dashboard/app.js:1", "evals/list.py:1", "src/prices.py:2"]
+
+
+def test_the_catalog_guard_reads_a_new_file_not_yet_added_and_skips_ignored_ones(tmp_path: Path) -> None:
+    """Fable on 06925dd: the guard read only `git ls-files`, so a copy in a file not yet `git add`ed passed locally."""
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, stdin=subprocess.DEVNULL, timeout=60)
+    (tmp_path / "src").mkdir()
+    (tmp_path / ".gitignore").write_text("src/build/\n")
+    (tmp_path / "src" / "new.py").write_text('P = {"gemini-3.5-flash": 1}\n')
+    (tmp_path / "src" / "build").mkdir()
+    (tmp_path / "src" / "build" / "out.py").write_text('P = {"gemini-3.5-flash": 1}\n')
+    assert _model_id_tables(tmp_path) == ["src/new.py:1"]

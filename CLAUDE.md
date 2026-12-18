@@ -423,6 +423,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - Three masking rules existed and the per-run log used the weakest, only when secrets were on -> every place that hides a secret uses operon.core.secret_text (KAN-376) [guarded: `tests/test_invariants.py::test_secrets_are_masked_in_one_module`].
 - Refactoring the secret masker into one module dropped the run log's fail-closed read (an unreadable secret was logged in clear and the gap was cached) and let a shorter overlapping secret reveal most of a longer one (verifier on KAN-376) -> a masking change keeps the old guarantees: withhold on any unreadable secret, never cache a partial needle set, and mask the union of every match [guarded: `tests/core/test_secret_masker.py::test_an_unreadable_secret_withholds_the_log_line_and_the_gap_is_not_cached`, `::test_overlapping_secrets_never_reveal_more_than_a_longest_first_replace`].
 - The vault signature used st_ino and st_ctime_ns, which Windows reports as 0 and keeps across a replace, so a same-size replacement kept stale needles, and a read error during the signature fell open (verifier on KAN-376) -> identify secret files by a hash of their bytes, never by inode or ctime, and treat any read error as a change [guarded: `tests/core/test_secret_masker.py::test_a_same_size_replacement_in_one_mtime_tick_still_changes_the_signature`, `::test_a_read_error_during_the_signature_is_a_change_not_a_stale_hit`, `::test_a_persistently_unreadable_secret_file_withholds_every_line`].
+- PR #504 added three models by editing four copies of the model list (models.yaml, usage.py, evals/osworld.py, dashboard/app.js) plus the lists in .github/workflows/osworld-bench.yml and benchmark.yml, kept in step only by tests -> models.yaml is the one catalog of model ids, prices and labels; evals and the dashboard read files generated from it by `python -m operon.models.catalog --write` (KAN-377) [guarded: `tests/test_invariants.py::test_model_ids_live_only_in_the_catalog`; osworld-bench.yml's model lists and benchmark.yml's default are checked against the catalog by `tests/evals/test_bench_batch.py::test_osworld_bench_workflow_takes_a_model_and_gates_the_keys`, but the model list in a comment of benchmark.yml is read by no test].
 
 ## Dev workflow (Claude plans, Haiku scans, Sonnet codes)
 
@@ -492,7 +493,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
     eval file waits; `scripts/**` except an edit to `scripts/red_test_check.py` (`risky`); a Markdown file (`.md`) under
     `evals/`, `infra/` or `scripts/` is `risky` whatever the change (it cannot run; for a rename both names must be
     Markdown, and not in a dot folder such as a nested `.claude/`); cost caps, model prices, ids, defaults and settings
-    (`src/operon/models/usage.py`, `src/operon/core/settings.py`,
+    (`src/operon/models/usage.py`, `src/operon/models/catalog.py`, `src/operon/core/settings.py`,
     `src/operon/agent/backends/model_adapter/registry.py`, `src/operon/agent/backends/model_adapter/models.yaml`,
     `src/operon/api/runtime_config.py`, `src/operon/api/runtime/services.py`, `src/operon/clients/**`,
     `src/operon/agent/backends/model_adapter/transports/**`, `src/operon/api/run_usage.py`, the run cost totals; `observer.py` is `risky`, as it only shows the totals

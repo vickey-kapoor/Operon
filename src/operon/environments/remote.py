@@ -34,6 +34,22 @@ logger = logging.getLogger(__name__)
 # An action can include waits and app launches; screenshots are a few MB.
 _TIMEOUT = httpx.Timeout(120.0, connect=10.0)
 
+# KAN-371: one 500 or one dropped connection on a step's /capture ended the run. A capture changes nothing on the
+# screen (the guest only re-records its focus reference), so a 5xx or a failed connect is tried again: at most
+# this many tries, these pauses between them, every retry (pause and request) inside this budget, which starts
+# before the first try. Only a request that never reached the guest (ConnectError) or one the guest answered with
+# a 5xx is tried again: after a drop mid-request (RemoteProtocolError, ReadError) the first capture may still be
+# running and would record a newer focus reference than the frame the model sees. A timeout is not retried (it
+# already waited the client's limit), nor a 4xx, nor the fresh look's /peek, nor any /execute call (an input
+# could run twice).
+_CAPTURE_ATTEMPTS = 3
+_CAPTURE_BACKOFF_S = (1.0, 2.0)
+_CAPTURE_RETRY_BUDGET_S = 30.0
+
+
+def _capture_pause(attempt: int) -> float:
+    return _CAPTURE_BACKOFF_S[min(attempt, len(_CAPTURE_BACKOFF_S) - 1)]
+
 
 class GuestUnavailableError(EnvironmentUnavailableError):
     """The guest agent did not answer."""
@@ -123,8 +139,58 @@ class RemoteDesktopExecutor:
 
     # ── the executor surface the loop uses ───────────────────────
 
+    async def _capture_once(self, timeout: Any = httpx.USE_CLIENT_DEFAULT) -> httpx.Response:
+        response = await self._http().post("/capture", json={}, timeout=timeout)
+        response.raise_for_status()
+        return response
+
+    async def _capture_with_retry(self) -> httpx.Response:
+        """POST /capture, tried again on a 5xx or a failed connect (KAN-371)."""
+        deadline = time.monotonic() + _CAPTURE_RETRY_BUDGET_S
+        for attempt in range(_CAPTURE_ATTEMPTS):
+            try:
+                if attempt == 0:
+                    return await self._capture_once()
+                # httpx limits each read, not the whole request: bound the whole retry by the time left.
+                left = deadline - time.monotonic()
+                timeout = httpx.Timeout(left, connect=min(10.0, left))
+                try:
+                    return await asyncio.wait_for(self._capture_once(timeout), timeout=left)
+                except asyncio.TimeoutError as exc:
+                    raise httpx.ReadTimeout(f"capture retry outlasted the {left:.1f} s left") from exc
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code < 500 or not self._capture_retry_fits(attempt, deadline):
+                    raise
+                reason = f"HTTP {exc.response.status_code}"
+            except httpx.ConnectError as exc:
+                # Not a timeout (ConnectTimeout is not a ConnectError) and the request never reached the guest.
+                if not self._capture_retry_fits(attempt, deadline):
+                    raise
+                reason = type(exc).__name__
+            pause = _capture_pause(attempt)
+            logger.warning("guest capture failed (%s); trying again in %.0f s (try %d of %d)",
+                           reason, pause, attempt + 2, _CAPTURE_ATTEMPTS)
+            await asyncio.sleep(pause)
+        raise AssertionError("unreachable: the last try returns or raises")
+
+    @staticmethod
+    def _capture_retry_fits(attempt: int, deadline: float) -> bool:
+        """True when another try is left and its pause plus at least a second for the request fit the budget."""
+        if attempt == _CAPTURE_ATTEMPTS - 1:
+            return False
+        return deadline - time.monotonic() - _capture_pause(attempt) >= 1.0
+
     async def capture(self) -> CaptureFrame:
-        data = (await self._post("/capture")).json()
+        try:
+            # The retry reads the raw httpx error (KAN-371): only after it gives up is a guest status
+            # labelled GuestUnavailableError (KAN-369), so a 5xx is still retried first.
+            response = await self._capture_with_retry()
+        except httpx.HTTPStatusError as exc:
+            _raise_for_guest_status(exc.response, self.base_url, "/capture")
+            raise
+        except httpx.HTTPError as exc:
+            raise GuestUnavailableError(f"guest agent at {self.base_url} did not answer /capture: {exc}") from exc
+        data = response.json()
         frame = CaptureFrame.model_validate(data["frame"])
         local = self._save(data.get("png"), ".png")
         if local is None:

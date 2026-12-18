@@ -118,6 +118,9 @@ class ExecutedAction(StrictModel):
     typed_prefix_chars: int | None = Field(default=None, ge=0)
     # A focus click raised a dialog, so the type returned success without sending text.
     stopped_before_typing: bool | None = None
+    # KAN-365: the loop handed the run to a person; the held action did not run, so it is no proof.
+    # None on older run files, where the detail text "Paused for user:" says the same.
+    handed_over: bool | None = None
     # The tool calls this action ran, in order (a tool action, or a batch holding some).
     # The backend answers each of the model's tool calls with one of these.
     tool_outputs: list[ToolOutput] | None = None

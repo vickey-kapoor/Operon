@@ -147,7 +147,14 @@ def test_execute_reports_an_unreachable_guest_as_a_failed_action(tmp_path):
     assert "unreachable" in result.detail
 
 
-def test_capture_from_an_unreachable_guest_raises(tmp_path):
+def test_capture_from_an_unreachable_guest_raises(tmp_path, monkeypatch):
+    import operon.environments.remote as remote_module
+
+    async def no_sleep(seconds):
+        pass
+
+    monkeypatch.setattr(remote_module.asyncio, "sleep", no_sleep)
+
     def refuse(request):
         raise httpx.ConnectError("refused", request=request)
 
@@ -424,11 +431,16 @@ def _server_error_remote(tmp_path):
     return RemoteDesktopExecutor("http://guest", TOKEN, artifact_dir=tmp_path, transport=transport)
 
 
-def test_a_guest_500_on_capture_is_an_environment_error(tmp_path):
+def test_a_guest_500_on_capture_is_an_environment_error(tmp_path, monkeypatch):
+    import operon.environments.remote as remote_module
     from operon.agent.failure_cause import cause_of_error
     from operon.environments.base import EnvironmentUnavailableError
     from operon.models.common import RunFailureCause
 
+    async def no_pause(seconds):
+        return None
+
+    monkeypatch.setattr(remote_module.asyncio, "sleep", no_pause)  # a 5xx is retried first (KAN-371)
     with pytest.raises(EnvironmentUnavailableError) as info:
         asyncio.run(_server_error_remote(tmp_path).capture())
     assert isinstance(info.value.__cause__, httpx.HTTPStatusError)
@@ -502,3 +514,167 @@ def test_a_guest_4xx_on_execute_is_a_failed_action_not_an_environment_error(tmp_
     result = asyncio.run(_status_remote(tmp_path, 403).execute(AgentAction(action_type=ActionType.WAIT, wait_ms=100)))
     assert not result.success
     assert result.failure_category is FailureCategory.EXECUTION_ERROR
+
+
+# --- KAN-371: the step's /capture is tried again on a 5xx or a dropped connection ---------------------------------
+
+
+def _flaky_guest(tmp_path, answers, monkeypatch):
+    """A guest whose requests get each answer in turn: an int is that status, an exception class is raised, "ok" is a
+    frame. Pauses are recorded instead of slept; the timeout each request got is recorded too."""
+    import operon.environments.remote as remote_module
+
+    calls: list[tuple[str, dict]] = []
+    pauses: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.url.path, dict(request.extensions["timeout"])))
+        answer = answers[min(len(calls) - 1, len(answers) - 1)]
+        if answer == "ok":
+            frame = {"artifact_path": "x", "width": 4, "height": 3, "visual_velocity": 0.0}
+            return httpx.Response(200, json={"frame": frame, "png": base64.b64encode(PNG).decode()})
+        if isinstance(answer, int):
+            return httpx.Response(answer)
+        raise answer("simulated", request=request)
+
+    async def fake_sleep(seconds):
+        pauses.append(seconds)
+
+    monkeypatch.setattr(remote_module.asyncio, "sleep", fake_sleep)
+    remote = RemoteDesktopExecutor(
+        "http://guest", TOKEN, artifact_dir=tmp_path / "host", transport=httpx.MockTransport(handler)
+    )
+    return remote, calls, pauses
+
+
+def test_a_500_capture_is_tried_again_and_the_step_goes_on(tmp_path, monkeypatch):
+    remote, calls, pauses = _flaky_guest(tmp_path, [500, "ok"], monkeypatch)
+    frame = asyncio.run(remote.capture())
+    assert Path(frame.artifact_path).read_bytes() == PNG
+    assert len(calls) == 2 and pauses == [1.0]
+
+
+def test_a_dropped_connection_on_capture_is_tried_again(tmp_path, monkeypatch):
+    remote, calls, pauses = _flaky_guest(tmp_path, [httpx.ConnectError, httpx.ConnectError, "ok"], monkeypatch)
+    asyncio.run(remote.capture())
+    assert len(calls) == 3 and pauses == [1.0, 2.0]
+
+
+@pytest.mark.parametrize("error", [httpx.RemoteProtocolError, httpx.ReadError])
+def test_a_drop_after_the_request_was_sent_is_not_tried_again(tmp_path, monkeypatch, error):
+    """The first capture may still be running on the guest and would record a newer focus reference than the
+    frame the model sees, so only a request that never reached the guest is tried again."""
+    remote, calls, pauses = _flaky_guest(tmp_path, [error, "ok"], monkeypatch)
+    with pytest.raises(GuestUnavailableError):
+        asyncio.run(remote.capture())
+    assert len(calls) == 1 and pauses == []
+
+
+def test_the_retry_warning_says_what_failed(tmp_path, monkeypatch, caplog):
+    remote, calls, pauses = _flaky_guest(tmp_path, [503, httpx.ConnectError, "ok"], monkeypatch)
+    with caplog.at_level("WARNING", logger="operon.environments.remote"):
+        asyncio.run(remote.capture())
+    warnings = [r.getMessage() for r in caplog.records if "guest capture failed" in r.getMessage()]
+    assert len(warnings) == 2 and "HTTP 503" in warnings[0] and "ConnectError" in warnings[1]
+
+
+def test_a_capture_that_keeps_failing_ends_after_three_tries(tmp_path, monkeypatch):
+    remote, calls, pauses = _flaky_guest(tmp_path, [503], monkeypatch)
+    with pytest.raises(GuestUnavailableError) as info:  # labelled only after the retries (KAN-369)
+        asyncio.run(remote.capture())
+    assert isinstance(info.value.__cause__, httpx.HTTPStatusError)
+    assert info.value.__cause__.response.status_code == 503
+    assert len(calls) == 3 and pauses == [1.0, 2.0]
+
+
+def test_a_dropped_connection_that_never_returns_is_a_guest_unavailable_error(tmp_path, monkeypatch):
+    remote, calls, _ = _flaky_guest(tmp_path, [httpx.ConnectError], monkeypatch)
+    with pytest.raises(GuestUnavailableError):
+        asyncio.run(remote.capture())
+    assert len(calls) == 3
+
+
+def test_a_4xx_capture_is_not_tried_again(tmp_path, monkeypatch):
+    remote, calls, pauses = _flaky_guest(tmp_path, [401, "ok"], monkeypatch)
+    with pytest.raises(GuestUnavailableError) as info:  # a 401 is the guest's own (KAN-369)
+        asyncio.run(remote.capture())
+    assert isinstance(info.value.__cause__, httpx.HTTPStatusError)
+    assert len(calls) == 1 and pauses == []
+
+
+@pytest.mark.parametrize("timeout", [httpx.ReadTimeout, httpx.ConnectTimeout])
+def test_a_capture_timeout_is_not_tried_again(tmp_path, monkeypatch, timeout):
+    # ConnectTimeout is a timeout, not a ConnectError, so it is not retried either.
+    remote, calls, pauses = _flaky_guest(tmp_path, [timeout, "ok"], monkeypatch)
+    with pytest.raises(GuestUnavailableError):
+        asyncio.run(remote.capture())
+    assert len(calls) == 1 and pauses == []
+
+
+def test_each_capture_retry_is_bounded_by_the_time_left(tmp_path, monkeypatch):
+    import operon.environments.remote as remote_module
+
+    remote, calls, _ = _flaky_guest(tmp_path, [500, "ok"], monkeypatch)
+    asyncio.run(remote.capture())
+    assert calls[0][1]["read"] == 120.0  # the first try keeps the client's limit
+    assert calls[1][1]["read"] <= remote_module._CAPTURE_RETRY_BUDGET_S
+
+
+def test_no_capture_retry_once_the_budget_is_spent(tmp_path, monkeypatch):
+    import operon.environments.remote as remote_module
+
+    monkeypatch.setattr(remote_module, "_CAPTURE_RETRY_BUDGET_S", 1.5)  # a 1 s pause leaves under a second
+    remote, calls, pauses = _flaky_guest(tmp_path, [500, "ok"], monkeypatch)
+    with pytest.raises(GuestUnavailableError) as info:
+        asyncio.run(remote.capture())
+    assert isinstance(info.value.__cause__, httpx.HTTPStatusError)
+    assert len(calls) == 1 and pauses == []
+
+
+def test_a_retry_that_never_answers_is_cut_at_the_budget(tmp_path, monkeypatch):
+    """A retry that never answers is cut by the whole-retry bound (wait_for), not by httpx's per-read limit."""
+    import time as real_time
+
+    import operon.environments.remote as remote_module
+
+    # A retry needs budget - elapsed - 1 s pause >= 1 s; 5 s leaves 3 s of slack for a slow runner (KAN-211).
+    # Measured: the hung retry is cut after about 5 s (the pause is faked), so the 20 s limit below is 4x that.
+    monkeypatch.setattr(remote_module, "_CAPTURE_RETRY_BUDGET_S", 5.0)
+    remote, calls, pauses = _flaky_guest(tmp_path, [500], monkeypatch)
+    real_once = remote._capture_once
+    hung: list[object] = []
+
+    async def once(timeout=httpx.USE_CLIENT_DEFAULT):
+        if not calls:
+            return await real_once(timeout)
+        hung.append(timeout)
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(remote, "_capture_once", once)
+    started = real_time.monotonic()
+
+    async def bounded() -> None:
+        # An outer limit, so a retry left unbounded fails this test instead of hanging the run.
+        await asyncio.wait_for(remote.capture(), timeout=30)
+
+    with pytest.raises(GuestUnavailableError):
+        asyncio.run(bounded())
+    assert len(calls) == 1 and len(hung) == 1 and pauses == [1.0]
+    assert real_time.monotonic() - started < 20.0
+
+
+def test_the_peek_is_not_tried_again(tmp_path, monkeypatch):
+    remote, calls, pauses = _flaky_guest(tmp_path, [500, "ok"], monkeypatch)
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(remote.peek_frame())
+    assert [c[0] for c in calls] == ["/peek"] and pauses == []
+
+
+def test_execute_is_not_tried_again(tmp_path, monkeypatch):
+    remote, calls, pauses = _flaky_guest(tmp_path, [500], monkeypatch)
+    with pytest.raises(GuestUnavailableError):  # a 5xx on /execute is the guest's own (KAN-369)
+        asyncio.run(remote._post("/execute", {}))
+    assert len(calls) == 1 and pauses == []
+    result = asyncio.run(remote.execute(AgentAction(action_type=ActionType.WAIT, wait_ms=100)))
+    assert not result.success
+    assert [c[0] for c in calls] == ["/execute", "/execute"] and pauses == []

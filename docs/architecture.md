@@ -347,6 +347,9 @@ installed with pip (`OPERON_RUNTIME_ROOT`, `OPERON_RUNS_ROOT`):
     task_note.txt   (when that feature is on)
     done_check.json  (when OPERON_DONE_CHECK asked for an independent check of a done)
     done_proof.json  (when OPERON_DONE_PROOF checked a done against the run log)
+                     cited_by says where the cited steps came from: "field" (a typed proof_steps list on a model adapter
+                     done, read first) or "prose" (the parser of the closing message; Claude, Gemini and OpenAI native
+                     finish with text and have no done tool, so they always use it)
 ```
 
 Memory is stored under `memory/` when enabled by the store:
@@ -407,7 +410,7 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_FOCUS_GUARD` | off | Skip the first action after a capture if focus was stolen (Windows) |
 | `OPERON_DPI_AWARE` | off | Per-monitor-v2 DPI awareness before `pyautogui` loads (Windows) |
 | `OPERON_PLANNER` / `OPERON_PLANNER_MODEL` | off / `gemini-3.5-flash-lite` | One text-only plan at task start |
-| `OPERON_DONE_PROOF` | off | A free check of the model's done against the run log (claimed actions, cited steps): an unproven done is a note, at most 2 per run |
+| `OPERON_DONE_PROOF` | off | A free check of the model's done against the run log (claimed actions, cited steps): an unproven done is a note, at most 2 per run; cited steps are read from a typed `proof_steps` list when the done call has one (model adapter), else parsed from the text |
 | `OPERON_DONE_CHECK` / `OPERON_DONE_CHECK_MODEL` | off / `gemini-3.5-flash` | One independent check of the model's done: a rejection is a hint, at most 2 checks per run |
 | `OPERON_TASK_NOTE` / `OPERON_TASK_NOTE_MAX_ITEMS` | off / 8 | A running task-state note with each step, no model call |
 | `OPERON_CHECKPOINTS` | off | Mark interrupted runs at startup; resume on request |

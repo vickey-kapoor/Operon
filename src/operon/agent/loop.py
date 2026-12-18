@@ -25,7 +25,13 @@ from operon.agent.done_check import (
     check_done,
     rejection_note,
 )
-from operon.agent.done_proof import check_proof, merge_rows, steps_hint, unproven_note
+from operon.agent.done_proof import (
+    check_proof,
+    merge_rows,
+    steps_cited,
+    steps_hint,
+    unproven_note,
+)
 from operon.agent.done_proof import load_rows as load_run_rows
 from operon.agent.done_proof import read_rows as read_run_rows
 from operon.agent.efficiency import run_efficiency
@@ -1916,7 +1922,12 @@ class AgentLoop:
                 persisted = await asyncio.to_thread(load_run_rows, Path(self._run_log_path(ctx.run_id)))
                 rows = merge_rows(rows, persisted)
             actions, steps = read_run_rows(rows)
-            findings = check_proof(closing, actions, steps, ctx.step_index)
+            proof_steps = ctx.decision.action.proof_steps
+            findings = check_proof(closing, actions, steps, ctx.step_index, proof_steps)
+            # KAN-364: the typed field is the source; the prose parser is a fallback whose use is logged, to be measured.
+            cited_by = steps_cited(closing, proof_steps)[1]
+            if cited_by == "prose":
+                logger.info("done proof: run %s step %s cited its steps in prose (no proof_steps field)", ctx.run_id, ctx.step_index)
             note = unproven_note(findings)
             if note:
                 note = f"{note}. {steps_hint(steps, ctx.step_index)}"
@@ -1944,6 +1955,7 @@ class AgentLoop:
                         "findings": [{"kind": f.kind, "detail": f.detail} for f in findings],
                         "note": note if findings and can_reject else None,
                         "closing_message": closing,
+                        "cited_by": cited_by,
                     },
                     indent=2,
                 ),
@@ -3064,6 +3076,7 @@ class AgentLoop:
                 action=decision.action,
                 success=True,
                 detail=f"Paused for user: {decision.action.text}",
+                handed_over=True,
             )
             verification = await self.verifier_service.verify(state, decision, executed_action)
             recovery = RecoveryDecision(

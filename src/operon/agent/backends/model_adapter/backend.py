@@ -31,7 +31,9 @@ from operon.agent.backends.model_adapter.formats import (
 from operon.agent.backends.model_adapter.images import SentImage, prepare_image
 from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
-from operon.agent.done_proof import proof_instruction
+from operon.agent.done_proof import clean_proof_steps
+from operon.agent.task_suffix import task_suffix
+from operon.core.settings import get_settings
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import PageHint, ScreenPerception
@@ -224,7 +226,7 @@ class ModelAdapterBackend(AgentBackend):
         )
         task_prompt = self._task_template.format(
             intent=state.intent, environment_rules=PromptContext.environment_rules(self.environment)
-        ) + proof_instruction()
+        ) + task_suffix(get_settings(), proof_steps_field=self.format.done_has_proof_steps)
         return PromptContext(intent=state.intent, environment=self.environment, mapper=mapper, task_prompt=task_prompt)
 
     def _settle_last_turn(self, run: _Run, state: AgentState) -> None:
@@ -300,7 +302,7 @@ class ModelAdapterBackend(AgentBackend):
                 reason = str(args.get("reason") or thought or "no reason given")
                 return _stop(f"{GAVE_UP_PREFIX}{reason}", None)
             answer = str(args.get("answer") or "").strip() or None
-            return _stop(thought or answer or "", answer)
+            return _stop(thought or answer or "", answer, clean_proof_steps(args.get("proof_steps")))
         if parsed.invalid is None:
             try:
                 payload = to_payload(parsed.actions, ctx.mapper)
@@ -326,9 +328,9 @@ class ModelAdapterBackend(AgentBackend):
         )
 
 
-def _stop(rationale: str, answer: str | None) -> PolicyDecision:
+def _stop(rationale: str, answer: str | None, proof_steps: list[int] | None = None) -> PolicyDecision:
     return PolicyDecision(
-        action=AgentAction(action_type=ActionType.STOP, text=answer),
+        action=AgentAction(action_type=ActionType.STOP, text=answer, proof_steps=proof_steps or None),
         rationale=rationale[:2000],
         confidence=0.7,
         active_subgoal="complete task",

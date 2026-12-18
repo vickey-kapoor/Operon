@@ -45,6 +45,9 @@ MODEL_LABELS = {
 }
 # The Gemini models a run without --model may use (KAN-361), set through OPERON_DESKTOP_MODEL. Default first.
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash"
+# Operon's own defaults for the done check and the planner (KAN-373); tests/evals pins them to Settings.
+DONE_CHECK_MODEL = "gemini-3.5-flash"
+PLANNER_MODEL = "gemini-3.5-flash-lite"
 GEMINI_MODELS = {
     "gemini-3.5-flash": "Gemini 3.5 Flash",
     "gemini-3.8-flash": "Gemini 3.8 Flash",
@@ -88,6 +91,11 @@ def operon_env(server_url: str, runs_root: str | None = None, model: str = "", d
            "PYTHONUNBUFFERED": "1", "OPERON_DESKTOP_PLATFORM": "linux"}
     # Always set all three, so a run never inherits the runner's backend or model settings (KAN-361).
     env["OPERON_DESKTOP_MODEL"] = gemini_model or DEFAULT_GEMINI_MODEL
+    # KAN-373: the other three model settings too. GEMINI_MODEL follows the chosen Gemini model; the done check
+    # and the planner keep Operon's own defaults (a test pins these to the Settings defaults), never the runner's.
+    env["GEMINI_MODEL"] = gemini_model or DEFAULT_GEMINI_MODEL
+    env["OPERON_DONE_CHECK_MODEL"] = DONE_CHECK_MODEL
+    env["OPERON_PLANNER_MODEL"] = PLANNER_MODEL
     env["OPERON_DESKTOP_BACKEND"] = "model" if model else "computer_use"
     env["OPERON_MODEL_PROFILE"] = model
     # KAN-208: set either way, so a run never inherits the runner's own setting of the done check.

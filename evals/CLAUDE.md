@@ -112,6 +112,28 @@ unflagged run over the same samples) in it. A run that fell by the drop threshol
 
 Grounding runs imported before KAN-258 have no `per_set` or `zoom_mode` in their config, so they never match a later run's samples. The first grounding run after that change shows "First run" (no change line) until the old runs are re-imported.
 
+## Online-Mind2Web subset (KAN-263)
+
+`evals/mind2web.py`: Operon on 25 fixed live-web tasks of Online-Mind2Web (7 easy, 12 medium, 6 hard, `evals/mind2web_tasks.json`,
+made by `freeze` from the official dataset revision named in the file; CC-BY-4.0, attribution in the file), scored by the OFFICIAL
+WebJudge grader, not by Operon. The grader is not vendored: `--fetch` downloads it at one upstream commit and checks every file's sha256
+(a mismatch aborts before grading). It needs its own Python with `openai==1.68.2`, `backoff`, `Pillow` (`--grader-python`).
+Default grader model `gpt-6-luna` (`--grader-model`); it costs OpenAI credits, as does the agent model. Both are paid: only with Vickey's OK.
+
+```
+python -m evals.mind2web run [--limit N] [--only <task id prefix>] [--steps 30] [--model <profile>|--gemini-model <id>] [--max-cost-usd X] [--list]
+python -m evals.mind2web grade --report .var/bench/mind2web-<stamp>.json --trajectories .var/bench/trajectories --grader-dir G --grader-python PY --fetch
+python -m evals.mind2web check-grader --grader-dir G --grader-python PY --fetch   # one tiny trajectory, about $0.002: proves the grader model and key work first
+python -m evals.mind2web freeze --dataset Online_Mind2Web.json                    # free; only to remake the list
+```
+
+`run` starts a fresh headless Chromium per task (`operon run --url <site> --mode auto --headless`), sets every model setting explicitly
+(never inherited), stops between tasks once spent reaches the cap, and writes the official v2 trajectory (`result.json` plus one
+screenshot per step; actions only from what ran). `grade` needs `OPENAI_API_KEY` (passed to the grader by environment, never on its
+command line), marks a task with no screenshot or no label as failed, and rewrites the report with `graded: true`.
+Free tests: `tests/evals/test_mind2web.py`; end to end with the real grader and fakes for both models:
+`tests/browser_e2e/test_mind2web_e2e.py` (`-m browser_e2e`).
+
 ## Free evaluation (KAN-245, $0)
 
 The nightly free scorecard and better/worse line, replays, and OSWorld replays on a free desktop.

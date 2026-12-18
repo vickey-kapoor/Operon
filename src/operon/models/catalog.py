@@ -23,12 +23,6 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from operon.agent.backends.model_adapter.registry import (
-    ModelRegistryError,
-    load_catalog,
-    load_registry,
-)
-
 # (input, output, cache read) in USD per million tokens, as ``estimate_usage_cost`` reads them.
 Prices = tuple[float, float, float]
 
@@ -56,6 +50,13 @@ class Catalog:
 
 @lru_cache(maxsize=1)
 def catalog() -> Catalog:
+    # Imported here: the registry's package pulls in operon.models.usage, which imports this module.
+    from operon.agent.backends.model_adapter.registry import (
+        ModelRegistryError,
+        load_catalog,
+        load_registry,
+    )
+
     profiles = load_registry(PACKAGED_REGISTRY)
     entries = load_catalog(PACKAGED_REGISTRY)
     anthropic: dict[str, Prices] = {}

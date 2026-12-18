@@ -1120,7 +1120,8 @@ def test_every_risky_pattern_matches_something(pattern: str) -> None:
 
 
 # No composite action is committed yet; the folder still waits for Vickey (a new action file is needs-vickey).
-PAID_RUN_MAY_BE_EMPTY: tuple[str, ...] = (".github/actions/**",)
+# KAN-343: GitHub reads .github/CODEOWNERS first, so no CODEOWNERS or docs/CODEOWNERS is committed; adding one waits.
+PAID_RUN_MAY_BE_EMPTY: tuple[str, ...] = (".github/actions/**", "CODEOWNERS", "docs/CODEOWNERS")
 
 
 @pytest.mark.parametrize("pattern", gate.PAID_RUN_PATTERNS)
@@ -1281,7 +1282,7 @@ def test_claude_md_lists_every_paid_run_pattern() -> None:
     section = section[: section.index("\n- **")]
     named = {m.casefold() for m in re.findall(r"`([^`]+)`", section)}
     for pattern in gate.PAID_RUN_PATTERNS:
-        assert pattern in named, pattern
+        assert pattern.casefold() in named, pattern
     assert "evals/recordings/" in named and "JSON recordings under `evals/recordings/`" in section
     assert gate.PAID_RUN_EXEMPT == ("evals/recordings/*.json",)
     assert "Only a PR that could start or change a paid run, change the merge" in text
@@ -1355,7 +1356,6 @@ def test_a_ci_change_is_risky_whatever_its_text_and_a_paid_workflow_change_waits
     [
         ".github/dependabot.yml",
         ".github/pull_request_template.md",
-        ".github/CODEOWNERS",
         ".github/ISSUE_TEMPLATE/bug.md",
         ".github/ISSUE_TEMPLATE/config.yml",
         ".github/FUNDING.yml",
@@ -5100,3 +5100,163 @@ def test_id_str_takes_only_a_positive_int() -> None:
     assert gate._id_str(12) == "12"
     for bad in ("12", "", 0, -3, True, None, 1.0):
         assert gate._id_str(bad) == "", bad
+
+
+@pytest.mark.parametrize("path", [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS", ".github/codeowners"])
+def test_kan_343_the_code_owners_file_waits_for_vickey(path: str) -> None:
+    """The file that names who must approve a needs-vickey PR is itself a merge input (KAN-343)."""
+    assert gate.is_paid_run_path(path), path
+    for status in ("modified", "added", "removed"):
+        assert gate.classify([CF(path, status)], is_fork=False)[0] == "needs-vickey", (path, status)
+    assert gate.paid_category(path) == "code owners file"
+
+
+# KAN-343: a small CODEOWNERS reader that follows GitHub's documented gitignore-style rules, so the file can be checked
+# against the gate. Only the syntax the file is allowed to use is supported: anchored "/", "**", "*", "?", trailing "/".
+CODEOWNERS_FILE = ROOT / ".github" / "CODEOWNERS"
+CODEOWNER = "@vickey-kapoor"
+
+
+def _codeowners_regex(pattern: str) -> re.Pattern[str]:
+    anchored = pattern.startswith("/")
+    dir_only = pattern.endswith("/")
+    segments = pattern.strip("/").split("/")
+    out = ""
+    for i, seg in enumerate(segments):
+        last = i == len(segments) - 1
+        if seg == "**":
+            out += ".*" if last else "(?:[^/]+/)*"  # zero or more whole segments
+            continue
+        out += "".join("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in seg)
+        out += "" if last else "/"
+    head = "^" if anchored else "^(?:.*/)?"
+    tail = "/.*$" if dir_only else "(?:/.*)?$"  # a file, or anything under a directory of that name
+    return re.compile(head + out + tail)
+
+
+def _codeowners_rules(text: str | None = None) -> list[tuple[str, list[str], re.Pattern[str]]]:
+    if text is None:
+        text = CODEOWNERS_FILE.read_text(encoding="utf-8")
+    rules = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        pattern, *owners = line.split()
+        rules.append((pattern, owners, _codeowners_regex(pattern)))
+    return rules
+
+
+def _is_owned(path: str, rules: list[tuple[str, list[str], re.Pattern[str]]] | None = None) -> bool:
+    """The last matching line wins; a line with no owner makes the file ownerless."""
+    owned = False
+    for _pattern, owners, regex in rules if rules is not None else _codeowners_rules():
+        if regex.match(path):
+            owned = bool(owners)
+    return owned
+
+
+def test_the_codeowners_matcher_follows_githubs_rules() -> None:
+    rules = _codeowners_rules(
+        "/a/ @o\n/b/**/c.md @o\n/d/*.json @o\n/e/? @o\nf.txt @o\ng/ @o\n/h/**/.* @o\n/a/x.py\n"
+    )
+    owned = {
+        "a/y.py": True,  # under an anchored directory
+        "a/x.py": False,  # the last line, with no owner, wins
+        "q/a/y.py": False,  # anchored: not at another depth
+        "b/c.md": True,  # /**/ may be zero segments
+        "b/m/n/c.md": True,
+        "b/c.txt": False,
+        "d/x.json": True,
+        "d/m/x.json": False,  # * stays inside one segment
+        "d/.json": True,  # * matches a leading dot
+        "e/z": True,
+        "e/zz": False,
+        "f.txt": True,  # unanchored: any depth
+        "m/n/f.txt": True,
+        "f.txt/x": True,  # a file name also matches a directory of that name
+        "g/x": True,
+        "m/g/x": True,
+        "g": False,  # trailing slash: directory only
+        "h/.hidden/notes.md": True,
+        "h/m/.x": True,
+        "h/notes.md": False,
+    }
+    for path, expected in owned.items():
+        assert _is_owned(path, rules) is expected, path
+
+
+def test_the_codeowners_file_uses_only_the_syntax_the_matcher_reads() -> None:
+    rules = _codeowners_rules()
+    assert rules
+    for pattern, owners, _regex in rules:
+        assert not set(pattern) & set("![]\\"), pattern
+        assert pattern.startswith("/") or "/" not in pattern.rstrip("/"), pattern  # anchored, or any depth
+        assert all(owner == CODEOWNER for owner in owners), (pattern, owners)
+
+
+def test_codeowners_gives_the_gates_answer_for_the_edge_paths() -> None:
+    rules = _codeowners_rules()
+    assert _is_owned("scripts/.hidden/notes.md", rules)
+    assert not _is_owned("scripts/notes.md", rules)
+    assert not _is_owned("evals/recordings/osw_x.json", rules)
+    assert _is_owned("src/.claude/settings.json", rules)
+    assert not _is_owned("src/operon/agent/loop.py", rules)
+
+
+def _gate_holds(path: str, status: str = "modified") -> bool:
+    return gate.classify([CF(path, status)], is_fork=False)[0] == "needs-vickey"
+
+
+def test_codeowners_owns_exactly_the_tracked_files_the_gate_holds_for_vickey() -> None:
+    """KAN-343: no read_file, so a .claude agent or skill file counts as held (the file owns the whole folder)."""
+    rules = _codeowners_rules()
+    not_owned = []
+    owned_but_free = []
+    for path in sorted(_tracked_paths()):
+        owned, held = _is_owned(path, rules), _gate_holds(path)
+        if held and not owned:
+            not_owned.append(path)
+        if owned and not held:
+            owned_but_free.append(path)
+    print("needs-vickey in the gate but not owned:", not_owned)
+    print("owned but not needs-vickey in the gate:", owned_but_free)
+    assert not not_owned
+    assert not owned_but_free
+
+
+def _sample_new_paths() -> list[str]:
+    samples = []
+    for rule in gate.CLASS_RULES:
+        if rule.kind != "paid":
+            continue
+        sample = rule.pattern.replace("**", "new_dir/new_file.py").replace("*", "new")
+        samples.append(sample)
+        if rule.pattern.endswith(".py") and "*" not in rule.pattern:
+            samples.append(rule.pattern[:-3] + "/__init__.py")  # a package that shadows the module (KAN-230)
+    return samples
+
+
+CODEOWNERS_EXTRA_SAMPLES: tuple[str, ...] = (
+    ".github/actions/a/action.yml",
+    ".mcp.json",
+    "sub/.mcp.json",
+    ".claude/settings.json",
+    "src/.claude/settings.json",
+    "scripts/.claude/notes.md",
+    "scripts/.hidden/notes.md",
+    "evals/new_module.py",
+    ".claude/agents/new_agent.md",
+)
+
+
+def test_codeowners_owns_a_new_file_under_every_needs_vickey_rule() -> None:
+    """KAN-343: a future needs-vickey row is covered with no edit here; the owners file has to catch up or this fails."""
+    rules = _codeowners_rules()
+    samples = _sample_new_paths()
+    assert len(samples) >= len([r for r in gate.CLASS_RULES if r.kind == "paid"])
+    for path in samples:
+        assert _gate_holds(path, "added"), f"the sample {path} is not needs-vickey, so this test would pass for nothing"
+    for path in (*samples, *CODEOWNERS_EXTRA_SAMPLES):
+        if _gate_holds(path, "added"):
+            assert _is_owned(path, rules), f"{path} waits for Vickey in the gate but .github/CODEOWNERS does not own it"

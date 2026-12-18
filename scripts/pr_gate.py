@@ -168,6 +168,11 @@ CLASS_RULES: tuple[ClassRule, ...] = (
     ClassRule("KAN-319", "src/operon/api/run_usage.py", "paid", "cost or model file"),
     ClassRule("KAN-279", "infra/**", "paid", "cloud infrastructure"),
     ClassRule("KAN-260", "docs/verifier-app.md", "paid", "merge check"),
+    # KAN-343: GitHub reads the code owners file from these three places, in this order. It names who must approve a
+    # needs-vickey PR, so a change to it is a merge input.
+    ClassRule("KAN-343", ".github/CODEOWNERS", "paid", "code owners file"),
+    ClassRule("KAN-343", "CODEOWNERS", "paid", "code owners file"),
+    ClassRule("KAN-343", "docs/CODEOWNERS", "paid", "code owners file"),
     ClassRule("KAN-319", "evals/__main__.py", "evals-free"),
     ClassRule("KAN-319", "evals/harness.py", "evals-free"),
     ClassRule("KAN-319", "evals/scenarios.py", "evals-free"),
@@ -203,8 +208,8 @@ def _patterns(kind: str) -> tuple[str, ...]:
 # SCRIPTS_FREE, safe skill files) turn a modified file back into a plain risky one. Everything else, and every added,
 # removed or renamed file in these paths (except safe skill files), waits (fail closed). A rename counts under both
 # names. Same pattern syntax as RISKY_PATTERNS; every entry must match a real file (tests/ci/test_pr_gate.py). The
-# rules files (CLAUDE.md, AGENTS.md, ...) and other .github/ files (dependabot.yml, CODEOWNERS, templates) are risky,
-# not here. .claude/ and .mcp.json are not listed here: see is_claude_gated.
+# rules files (CLAUDE.md, AGENTS.md, ...) and other .github/ files (dependabot.yml, templates) are risky,
+# not here (the code owners file is listed here, KAN-343). .claude/ and .mcp.json are not listed here: see is_claude_gated.
 PAID_RUN_PATTERNS = _patterns("paid")
 # Agent definitions (.claude/agents/<name>.md) can only be a plain risky change while their frontmatter carries no
 # hooks, MCP servers or permission settings (those run commands in the next Claude Code session). Only these keys.

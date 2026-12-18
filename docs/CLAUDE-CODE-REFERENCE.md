@@ -7,7 +7,7 @@ changes, change this file in the same PR. Open items and current state live in J
 for commands, architecture, invariants, the dev workflow and the full "Merging" rule; this file adds what lives
 outside the code.
 
-Last updated: 2026-12-15. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
+Last updated: 2026-12-18. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
 project id and similar names are already public in the repo). Keys live in GitHub secrets (the model keys and the
 runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 
@@ -53,7 +53,7 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   types "Approved" for her. Story discussion goes in Jira comments. A `tech-debt` or `spec-approved` label counts as her approval (Vickey, 2026-12-12, so local Claude stops asking
   per story); the label is added only under the rules in `tech-debt.md`. A PR that touches a needs-vickey file still waits for her "merge".
 - A `needs-vickey` PR merges only on her word "merge" for that PR. Before an agent merges one by hand it must
-  post a one-line comment on the PR quoting Vickey's "merge" for that PR (its number, where and when she said it) (KAN-336). The conditions for that hand merge are listed in `CLAUDE.md` "Merging". Never enable GitHub's own auto-merge (off
+  post a one-line comment on the PR quoting Vickey's "merge" for that PR (its number, where and when she said it) (KAN-336). Once she turns on code owner review in main's ruleset (KAN-343), her "merge" is her approving review on the head commit in GitHub, and that comment quotes it. The conditions for that hand merge are listed in `CLAUDE.md` "Merging". Never enable GitHub's own auto-merge (off
   repo-wide).
 - "pause" stops all auto-work (an open `auto-work-paused` issue stops every merge); "resume" restarts it.
 - Never close or resolve a thread without her OK, and confirm nothing was skipped.
@@ -76,7 +76,7 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   successful run or job of the head commit, or a comment that embeds one (it must cost $0), Codex clean on
   the head (Vickey, 2026-12-08), and the operon-verifier app's check runs (Operon verifier, plus Operon top review when the PR is risky). A comment does not count for those checks. The verifier (any model) and Fable remain the review before Vickey on a needs-vickey PR. The gate does the merging; agents never merge by hand except as `CLAUDE.md` allows. `needs-vickey` PRs
   (workflow and action files except an edit to the four non-paid workflows, paid-run machinery, evals and scripts
-  except the free ones, model clients, cost and model settings, the merge check, `infra/**`, Claude settings) wait for
+  except the free ones, model clients, cost and model settings, the merge check, the code owners file, `infra/**`, Claude settings) wait for
   her "merge". Approval is per PR and per run: an earlier "merge", a "yes" to another question, green checks, a clean
   Codex review or a reviewer PASS do not count. The rules files (including this one) and safe skill files are only
   `risky`.

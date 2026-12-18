@@ -422,6 +422,7 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - Three masking rules existed and the per-run log used the weakest, only when secrets were on -> every place that hides a secret uses operon.core.secret_text (KAN-376) [guarded: `tests/test_invariants.py::test_secrets_are_masked_in_one_module`].
 - Refactoring the secret masker into one module dropped the run log's fail-closed read (an unreadable secret was logged in clear and the gap was cached) and let a shorter overlapping secret reveal most of a longer one (verifier on KAN-376) -> a masking change keeps the old guarantees: withhold on any unreadable secret, never cache a partial needle set, and mask the union of every match [guarded: `tests/core/test_secret_masker.py::test_an_unreadable_secret_withholds_the_log_line_and_the_gap_is_not_cached`, `::test_overlapping_secrets_never_reveal_more_than_a_longest_first_replace`].
 - The vault signature used st_ino and st_ctime_ns, which Windows reports as 0 and keeps across a replace, so a same-size replacement kept stale needles, and a read error during the signature fell open (verifier on KAN-376) -> identify secret files by a hash of their bytes, never by inode or ctime, and treat any read error as a change [guarded: `tests/core/test_secret_masker.py::test_a_same_size_replacement_in_one_mtime_tick_still_changes_the_signature`, `::test_a_read_error_during_the_signature_is_a_change_not_a_stale_hit`, `::test_a_persistently_unreadable_secret_file_withholds_every_line`].
+- Agents acted as Vickey's account, so GitHub could not tell her merge from theirs, and needs-vickey PRs (#436, #434 and others) merged with no "merge" from her on record -> CODEOWNERS names her for every needs-vickey path and main requires code owner review; the gate treats CODEOWNERS itself as needs-vickey (KAN-343) [guarded: `tests/ci/test_pr_gate.py::test_codeowners_owns_exactly_the_tracked_files_the_gate_holds_for_vickey`, `::test_codeowners_owns_a_new_file_under_every_needs_vickey_rule`].
 
 ## Dev workflow (Claude plans, Haiku scans, Sonnet codes)
 
@@ -450,6 +451,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   PR's own CI could post a fake note or remove labels, so the note and labels alone prove nothing). A fork PR is
   never merged by the gate. Never enable GitHub's own auto-merge (it is off repo-wide): it only waits for required
   checks and skips the verifier check runs. A `needs-vickey` PR is merged by hand only with `gh pr merge --squash --match-head-commit <sha>` and only when: no open `auto-work-paused` issue exists, Vickey wrote "merge" for that PR (by number), the quoting comment above is posted, every required check is green on that head, the description has a "Real check:" line whose link is a run or job of that head, and the branch does not conflict with main. The gate's would-merge note and a `low-risk` or `risky` classify result do not apply to it (KAN-336).
+- **Code owner review (KAN-343).** `.github/CODEOWNERS` names Vickey for every needs-vickey path (a drift test keeps it in step with the gate), and once she turns on code owner review in main's ruleset GitHub blocks every merge of such a PR, by an agent, a bot or the gate, until she approves its head commit. From then on her "merge" for a needs-vickey PR is her approving review on the head commit in GitHub, and the KAN-336 comment quotes that review. Agents work as the agent account (not hers) once she has made it, never approve a PR and never use a bypass.
 - While an open issue labelled `auto-work-paused` exists (Vickey wrote "pause"), the gate merges nothing and posts no would-merge or real-check notes, so no PR merges, and no agent merges by hand, even with an earlier would-merge note.
 - Fable reviews only needs-vickey PRs (Vickey, 2026-12-06), and so does the verifier, which can be any model (Vickey, 2026-12-08). needs-vickey PRs are still never merged by the gate. The story-thread verifier and Fable are still the review before Vickey decides those. The auto-merge gate for a low-risk or risky PR requires the operon-verifier app's check runs (a successful "Operon verifier" check on the head, and "Operon top review" when the PR is risky; KAN-260). A plain risky PR merges on Codex's clean review of the head, or on a clean backup review of that head against main when Codex has not completed a review of it (KAN-337), together with those app check runs. A comment does not count. The needs-vickey review is in a fresh session that is
   not the coordinator and did not write or verify the change, so someone checks on Vickey's behalf. Post its verdict on
@@ -473,7 +475,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
     its frontmatter has anything beyond name, description, model, tools, isolation, color and effort (so no hooks or
     MCP servers; `tools` must be a plain comma-separated list of tool names), if its `name` is not its file name, if a
     body line is `---` or starts with `hooks:` or `mcpServers:`, and `.claude/agents/verifier.md` always waits (the
-    verifier posts the pass check, so its definition is a merge input); the merge check (`scripts/pr_gate.py`, `scripts/gate_common.py`, `scripts/post_review_check.py`, `tests/ci/test_pr_gate.py`, `docs/verifier-app.md`); `evals/**` except
+    verifier posts the pass check, so its definition is a merge input); the merge check (`scripts/pr_gate.py`, `scripts/gate_common.py`, `scripts/post_review_check.py`, `tests/ci/test_pr_gate.py`, `docs/verifier-app.md`); the code owners file (`.github/CODEOWNERS`, and `CODEOWNERS` or `docs/CODEOWNERS` if one is added, KAN-343); `evals/**` except
     JSON recordings under `evals/recordings/`, an edit to a free module (`EVALS_FREE` in `scripts/pr_gate.py`: the
     offline `evals/harness.py`, `scenarios.py`, `scripted_recordings.py`, `__main__.py`, and the old own-suite runners
     no paid workflow runs, `live_hybrid_bench.py`, `live_smoke.py`, `live_view_check.py`; `live_desktop_bench.py`
@@ -501,7 +503,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
     new skill file other than `.claude/skills/pipeline/SKILL.md` needs
     `test_every_tracked_claude_file_is_a_safe_plain_agent_definition` changed; that test is in the merge check's
     tests, so that PR waits for Vickey.
-  - Risky, not Vickey: other GitHub settings files (`dependabot.yml`, `CODEOWNERS`, issue and PR
+  - Risky, not Vickey: other GitHub settings files (`dependabot.yml`, issue and PR
     templates), the rules files (`CLAUDE.md`, `AGENTS.md`, `docs/CLAUDE-CODE-REFERENCE.md`, any `CLAUDE.md` or
     `AGENTS.md` in a subfolder), plain agent definitions `.claude/agents/<name>.md`, safe skill files, and the free
     evals and script edits above.
@@ -512,9 +514,9 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   would use a model key. Approval is per PR and per run: an earlier "merge", a "yes" to another question, a green check,
   a clean Codex review or a reviewer PASS do not count. Every paid job runs in the `paid-runs` environment and waits for
   Vickey's Approve in GitHub (KAN-282); an agent never approves a waiting `paid-runs` run (no pending_deployments call, no
-  bypass), even with her OK for the run. Agents act as Vickey's account, so the Approve button is a hard stop against a
+  bypass), even with her OK for the run. Until agents move to their own account (KAN-343) they act as Vickey's account, so the Approve button is a hard stop against a
   run starting by accident and a notification to her, but an agent's token could still approve through the API; the
-  no-approve rule is what stops that. An agent never changes the `paid-runs` environment (reviewers, branch rule, bypass,
+  no-approve rule is what stops that. After the move only Vickey is a required reviewer of `paid-runs`, so an agent cannot approve. An agent never changes the `paid-runs` environment (reviewers, branch rule, bypass,
   secrets) and never adds a model key as a repo secret.
 - Marker comments come from the same account that opens PRs, so they are only as trustworthy as the review behind them.
   Gate merges use `GITHUB_TOKEN` and start no push CI, so the `start-main-ci` job starts `ci.yml` on `main` after a sweep that merged (KAN-283).

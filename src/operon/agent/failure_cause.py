@@ -130,12 +130,6 @@ def note_failure(
         state.failure_detail = detail.strip()[:DETAIL_LIMIT]
 
 
-def clear_failure(state: AgentState) -> None:
-    """Forget a recorded cause (a resumed run is no longer failed)."""
-    state.failure_cause = None
-    state.failure_detail = None
-
-
 def append_run_end(
     log_path: str | Path,
     state: AgentState,

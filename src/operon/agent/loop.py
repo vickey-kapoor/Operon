@@ -9,6 +9,7 @@ import logging
 import time
 import weakref
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple, TypeVar, cast
@@ -38,7 +39,6 @@ from operon.agent.efficiency import run_efficiency
 from operon.agent.failure_cause import (
     append_run_end,
     cause_of_error,
-    clear_failure,
     error_text,
     note_failure,
 )
@@ -409,6 +409,60 @@ class _TrustApproved:
         return value
 
 
+@dataclass
+class RunScratch:
+    """Everything the loop keeps in memory for one run (KAN-366), in one place.
+
+    ``AgentLoop._runs`` maps run id to one of these; ``_cleanup_completed_run`` ends the run's
+    scratch with a single pop, so a forgotten field cannot outlive the run or leave a stale
+    approval for a reused or restored run id. A new per-run field goes here, not in a new
+    ``dict[str, ...]`` on the loop (``tests/agent/test_run_scratch.py`` enforces that)."""
+
+    # KAN-270: the act_on_controls controls (as the model's last view names them) the gate stage
+    # judged for the action about to run. A person's approval covers these.
+    structure_controls_judged: set[str] = field(default_factory=set)
+    # Human approval of a gate pause. A pause records (action fingerprint, gate, risk category,
+    # trust verdict "deny"/"confirm" or "") as pending; a resume that approves adds that gate to
+    # the action's approved set. The same action then passes the gates it was approved for, and
+    # the approval is used up once it gets through (or the policy picks another).
+    pending_gate: tuple[str, str, str, str] | None = None
+    approved_gate_action: tuple[str, frozenset[str]] | None = None
+    pending_audit: dict[str, str | int] | None = None
+    # Host a person approved a secret type on (None: none known; KAN-103).
+    secret_site_approved: str | None = None
+    # A human paused the run by hand (UI Pause, POST /run/{id}/pause). A step already in
+    # flight finishes its action but ends WAITING_FOR_USER instead of RUNNING.
+    pause_requested: bool = False
+    # KAN-197: the start URL a new run is paused on, opened when the person approves.
+    pending_start_url: str | None = None
+    # The approved start page is opening right now: a second answer waits its turn.
+    opening_start_url: bool = False
+    # KAN-226: this process refilled the pending approval from state.json (once).
+    pending_restored: bool = False
+    # KAN-172: the page dialog the executor cancelled, which the run is paused on.
+    dialog_pause: _DialogPause | None = None
+    # The (type, message) of a dialog the person approved, until its replay has run
+    # (kept across a gate pause on the replay, which re-arms the executor on approval).
+    dialog_approved: tuple[str, str] | None = None
+    # The action a fresh-look skip kept a dialog approval for (KAN-266): only that action may use it.
+    dialog_skipped_fp: str | None = None
+    # OPERON_DONE_PROOF: each finished step's log row, kept for the check (KAN-332).
+    proof_rows: list[dict[str, Any]] = field(default_factory=list)
+    # KAN-116: the last step that got the "write an Expect line" reminder.
+    expect_reminded: int = 0
+
+    def release_backend_state(self) -> None:
+        """Reset the fields that go with the backend's conversation (``_release_backend_run_state``).
+        The gate approvals, the pause request and the restore flag stay: a restart re-prepares a
+        run through this and then restores its pending approval."""
+        self.expect_reminded = 0
+        self.pending_start_url = None
+        self.secret_site_approved = None
+        self.dialog_pause = None
+        self.dialog_approved = None
+        self.dialog_skipped_fp = None
+
+
 class AgentLoop:
     """Coordinates the MVP control loop and terminal benchmark boundaries."""
 
@@ -459,41 +513,13 @@ class AgentLoop:
         # Whether a human approved the trust gate for the action about to run.
         # The flag lives on the run's context; this is the view the loop and tests use.
         self._trust_approved = _TrustApproved()
-        # KAN-270: the act_on_controls controls (as the model's last view names them) the gate
-        # stage judged for the action about to run, per run. A person's approval covers these.
-        self._structure_controls_judged: dict[str, set[str]] = {}
-        # Human approval of a gate pause, per run. A pause records (action fingerprint,
-        # gate) as pending; a resume that approves adds that gate to the action's
-        # approved set. The same action then passes the gates it was approved for, and
-        # the approval is used up once it gets through (or the policy picks another).
-        # run_id -> (action fingerprint, gate, risk category, trust verdict "deny"/"confirm" or "")
-        self._pending_gate_approvals: dict[str, tuple[str, str, str, str]] = {}
-        self._pending_audit: dict[str, dict[str, str | int]] = {}
-        # Host a person approved a secret type on, per run (None: none known; KAN-103).
-        self._secret_site_approved: dict[str, str | None] = {}
+        # Everything the loop keeps for one run lives in one RunScratch (KAN-366), cleared with one
+        # pop when the run ends (``_cleanup_completed_run``). Don't add a loose run-id dict or set here:
+        # add a field to RunScratch. ``tests/agent/test_run_scratch.py`` fails on a leftover.
+        self._runs: dict[str, RunScratch] = {}
         # Runs this process created: they run where they started, so resume skips the provider check.
         # The flag lives on the run's context; this is the view the loop and tests use.
         self._created_runs = _CreatedRuns()
-        # Runs a human paused by hand (UI Pause, POST /run/{id}/pause). A step already
-        # in flight finishes its action but ends WAITING_FOR_USER instead of RUNNING.
-        self._pause_requests: set[str] = set()
-        self._approved_gate_actions: dict[str, tuple[str, frozenset[str]]] = {}
-        # KAN-197: run_id -> start URL a new run is paused on, opened when the person approves.
-        self._pending_start_urls: dict[str, str] = {}
-        # Runs whose approved start page is opening right now: a second answer waits its turn.
-        self._opening_start_urls: set[str] = set()
-        # KAN-226: runs whose pending approval this process refilled from state.json (once each).
-        self._pending_restored: set[str] = set()
-        # KAN-172: run_id -> (dialog type, message, whether the backend holds the action that
-        # raised it) for a run paused on a page dialog the executor cancelled.
-        self._dialog_pauses: dict[str, _DialogPause] = {}
-        # The (type, message) of a dialog the person approved, until its replay has run
-        # (kept across a gate pause on the replay, which re-arms the executor on approval).
-        self._dialog_approved: dict[str, tuple[str, str]] = {}
-        # The action a fresh-look skip kept a dialog approval for (KAN-266): only that action may use it.
-        self._dialog_skipped_fp: dict[str, str] = {}
-        # OPERON_DONE_PROOF: each finished step's log row, kept for the check (KAN-332).
-        self._proof_rows: dict[str, list[dict[str, Any]]] = {}
         # Peeks that timed out and may still finish: held so they are not collected early.
         # Per loop on purpose, not per run: one screen, so a stuck grab makes every run on this
         # loop skip its look (fails open, counted on the run that noticed) instead of piling up.
@@ -501,15 +527,27 @@ class AgentLoop:
         self._stuck_reported: weakref.WeakSet[asyncio.Future] = weakref.WeakSet()
         # KAN-158: errors the loop recovered from, per run and site, not yet saved
         # into the run's state (``AgentState.recovered_errors``). Drained by
-        # ``_flush_recovered_errors`` when a step, start or resume ends.
+        # ``_flush_recovered_errors`` when a step, start or resume ends. Deliberately NOT in RunScratch:
+        # a recovery inside ``_cleanup_completed_run`` is counted after the scratch is popped, and the
+        # caller's flush saves it into the run's state afterwards; the flush drains the entry.
         self._recovered_errors: dict[str, dict[str, int]] = {}
-        # KAN-116: per run, the last step that got the "write an Expect line" reminder.
-        self._expect_reminded: dict[str, int] = {}
         self.executor_adapter: UnifiedBrowserExecutor | UnifiedDesktopExecutor
         if environment is UnifiedEnvironment.BROWSER:
             self.executor_adapter = UnifiedBrowserExecutor(executor)
         else:
             self.executor_adapter = UnifiedDesktopExecutor(executor)
+
+    def _scratch(self, run_id: str) -> RunScratch:
+        """The run's scratch, made on first write."""
+        scratch = self._runs.get(run_id)
+        if scratch is None:
+            scratch = self._runs[run_id] = RunScratch()
+        return scratch
+
+    def _peek(self, run_id: str) -> RunScratch:
+        """The run's scratch for a read. A run with none gets a throwaway default that is not
+        stored, so a read never creates state that cleanup would then have to drop."""
+        return self._runs.get(run_id) or RunScratch()
 
     async def start_run(self, request: RunTaskRequest) -> RunResponse:
         _trace("START_RUN", f"intent={request.intent!r}  origin={url_origin_for_log(request.start_url)!r}")
@@ -632,10 +670,10 @@ class AgentLoop:
         declining or a correction leaves it closed and tells the model so."""
         run_id = record.run_id
         probe = AgentAction(action_type=ActionType.NAVIGATE, url=url)
-        self._pending_gate_approvals[run_id] = (
+        self._scratch(run_id).pending_gate = (
             self._gate_fingerprint(probe), "trust", check.category, check.verdict.value
         )
-        self._pending_start_urls[run_id] = url
+        self._scratch(run_id).pending_start_url = url
         if check.reason.startswith("ask mode"):
             reason = f"Approval needed (ask mode): open the start page {url}. Approve to open it, or correct/stop."
         else:
@@ -651,7 +689,7 @@ class AgentLoop:
         updated = await self.run_store.set_status(run_id, RunStatus.WAITING_FOR_USER)
         if updated.status is RunStatus.WAITING_FOR_USER:
             event = request_event(run_id, 0, "trust")
-            self._pending_audit[run_id] = event
+            self._scratch(run_id).pending_audit = event
             append_event(self._approval_audit_path(run_id), event)
             await self._save_pending_approval(updated)
             self._notify_person(run_id, intent=record.intent, page_hint="unknown", message=reason, url=url)
@@ -660,12 +698,12 @@ class AgentLoop:
     def _remember_pending_approval(self, record) -> None:
         """Copy what the run waits on into its state, so a restart keeps it (KAN-226)."""
         run_id = record.run_id
-        pending = self._pending_gate_approvals.get(run_id)
-        audit = self._pending_audit.get(run_id)
+        pending = self._peek(run_id).pending_gate
+        audit = self._peek(run_id).pending_audit
         if pending is None and audit is None:
             record.pending_approval = None
             return
-        dialog = self._dialog_pauses.get(run_id)
+        dialog = self._peek(run_id).dialog_pause
         record.pending_approval = PendingApproval(
             dialog_kind=dialog.kind if dialog is not None else None,
             dialog_message=dialog.message if dialog is not None else None,
@@ -673,7 +711,7 @@ class AgentLoop:
             gate=pending[1] if pending else None,
             category=pending[2] if pending else "",
             verdict=pending[3] if pending else "",
-            start_url=self._pending_start_urls.get(run_id),
+            start_url=self._peek(run_id).pending_start_url,
             audit=dict(audit) if audit is not None else None,
             reason=record.pause_reason,
         )
@@ -693,22 +731,26 @@ class AgentLoop:
         run_id = record.run_id
         if pending is None or record.status is not RunStatus.WAITING_FOR_USER:
             return
-        if run_id in self._pending_restored and not force:
+        if self._peek(run_id).pending_restored and not force:
             return
-        self._pending_restored.add(run_id)
+        self._scratch(run_id).pending_restored = True
         if pending.gate is not None and pending.fingerprint is not None:
-            self._pending_gate_approvals.setdefault(
-                run_id, (pending.fingerprint, pending.gate, pending.category, pending.verdict)
-            )
+            scratch = self._scratch(run_id)
+            if scratch.pending_gate is None:
+                scratch.pending_gate = (pending.fingerprint, pending.gate, pending.category, pending.verdict)
         if pending.start_url is not None:
-            self._pending_start_urls.setdefault(run_id, pending.start_url)
+            scratch = self._scratch(run_id)
+            if scratch.pending_start_url is None:
+                scratch.pending_start_url = pending.start_url
         if pending.audit is not None:
-            self._pending_audit.setdefault(run_id, dict(pending.audit))
+            scratch = self._scratch(run_id)
+            if scratch.pending_audit is None:
+                scratch.pending_audit = dict(pending.audit)
         if pending.dialog_kind is not None:
             # The page and its held calls are gone: the approve path arms the dialog and hints.
-            self._dialog_pauses.setdefault(
-                run_id, _DialogPause(pending.dialog_kind, pending.dialog_message or "", False, None, 1)
-            )
+            scratch = self._scratch(run_id)
+            if scratch.dialog_pause is None:
+                scratch.dialog_pause = _DialogPause(pending.dialog_kind, pending.dialog_message or "", False, None, 1)
         if pending.reason:
             record.pause_reason = pending.reason  # what the person is about to approve
 
@@ -874,29 +916,29 @@ class AgentLoop:
         if record is None:
             raise ValueError(f"Run {run_id!r} not found")
         if record.status in {RunStatus.PENDING, RunStatus.RUNNING}:
-            self._pause_requests.add(run_id)
+            self._scratch(run_id).pause_requested = True
             record = await self.run_store.set_status(run_id, RunStatus.WAITING_FOR_USER)
         return record
 
     def pending_gate(self, run_id: str) -> str | None:
         """The gate a paused run waits on for approval (``trust``, ``confidence``,
         ``coordinate_thrash``), or None when its pause is not an approvable gate."""
-        pending = self._pending_gate_approvals.get(run_id)
+        pending = self._peek(run_id).pending_gate
         if pending is None:
             # A page dialog the executor cancelled (KAN-172) is also an approval the person
             # answers; auto-confirm must never answer it.
-            return "dialog" if run_id in self._dialog_pauses else None
+            return "dialog" if self._peek(run_id).dialog_pause is not None else None
         return pending[1]
 
     def pending_gate_category(self, run_id: str) -> str | None:
         """The named risk category (KAN-103) of the trust pause a run waits on, if any."""
-        pending = self._pending_gate_approvals.get(run_id)
+        pending = self._peek(run_id).pending_gate
         return (pending[2] or None) if pending is not None and pending[1] == "trust" else None
 
     def pending_gate_verdict(self, run_id: str) -> str | None:
         """``deny`` or ``confirm`` for the trust pause a run waits on, else None.
         A deny is a hard policy block: an unattended caller must not approve it."""
-        pending = self._pending_gate_approvals.get(run_id)
+        pending = self._peek(run_id).pending_gate
         if pending is None or pending[1] != "trust":
             return None
         return pending[3] or None
@@ -991,7 +1033,7 @@ class AgentLoop:
             # A resume would put the agent back in charge with the person's dialog rule (they
             # answer their own dialogs) still on; only hand_back ends a takeover.
             raise TakeoverActiveError(f"Run {run_id!r} is under the user's control; hand it back instead")
-        if run_id in self._opening_start_urls:
+        if self._peek(run_id).opening_start_url:
             # An approval is already opening the start page (KAN-197); that resume finishes the job.
             raise ValueError(f"Run {run_id!r} is already resuming: its start page is opening")
         self._set_person_driving(run_id, False)
@@ -999,17 +1041,19 @@ class AgentLoop:
         self.restore_pending_approval(record)  # before anything below pops it
         if record.stop_reason is StopReason.INTERRUPTED:
             await self._prepare_interrupted(run_id, record)  # a restart lost the conversation (KAN-80)
-        audit = self._pending_audit.get(run_id)
+        audit = self._peek(run_id).pending_audit
         confirmation_lost = (
             audit is not None
             and audit.get("category") == "model_confirmation"
-            and run_id not in self._pending_gate_approvals
-            and run_id not in self._dialog_pauses
+            and self._peek(run_id).pending_gate is None
+            and self._peek(run_id).dialog_pause is None
             and not self._has_held_actions(run_id)  # a restart dropped the calls it asked about
         )
-        dialog_pause = self._dialog_pauses.pop(run_id, None)
-        approved_dialog = self._dialog_approved.pop(run_id, None)
-        kept_after_skip = self._dialog_skipped_fp.pop(run_id, None) is not None
+        scratch = self._peek(run_id)
+        dialog_pause, scratch.dialog_pause = scratch.dialog_pause, None
+        approved_dialog, scratch.dialog_approved = scratch.dialog_approved, None
+        kept_after_skip = scratch.dialog_skipped_fp is not None
+        scratch.dialog_skipped_fp = None
         self._disarm_dialog_accept(run_id)  # nothing stays armed across a resume
         if dialog_pause is not None:
             self._answer_dialog_pause(run_id, dialog_pause, approved=approve_gated_action)
@@ -1017,7 +1061,7 @@ class AgentLoop:
             approved_dialog is not None
             and approve_gated_action
             and not kept_after_skip  # that approval was kept for the skipped action only: never re-arm it
-            and run_id in self._pending_gate_approvals
+            and self._peek(run_id).pending_gate is not None
         ):
             # The replay of an approved dialog was gate-paused and the gate is approved now.
             self._approve_dialog(run_id, approved_dialog)
@@ -1029,7 +1073,7 @@ class AgentLoop:
             )
         if (
             approve_gated_action
-            and run_id not in self._pending_gate_approvals
+            and self._peek(run_id).pending_gate is None
             and self._has_held_actions(run_id)
             and hasattr(record, "approval_count")
         ):
@@ -1037,8 +1081,9 @@ class AgentLoop:
             # and the person said yes: that is an approval like a gate's. A gate
             # pause also holds the calls; its approval is counted below, once.
             record.approval_count += 1
-        pending = self._pending_gate_approvals.pop(run_id, None)
-        start_url = self._pending_start_urls.pop(run_id, None)
+        scratch = self._peek(run_id)
+        pending, scratch.pending_gate = scratch.pending_gate, None
+        start_url, scratch.pending_start_url = scratch.pending_start_url, None
         record.pending_approval = None  # used up here: a later restart must not bring it back
         open_start_url = None
         if start_url is not None:
@@ -1059,9 +1104,9 @@ class AgentLoop:
                     )
         elif approve_gated_action and pending is not None:
             fingerprint, gate, _category, _verdict = pending
-            prior = self._approved_gate_actions.get(run_id)
+            prior = self._peek(run_id).approved_gate_action
             gates = prior[1] if prior is not None and prior[0] == fingerprint else frozenset()
-            self._approved_gate_actions[run_id] = (fingerprint, gates | {gate})
+            self._scratch(run_id).approved_gate_action = (fingerprint, gates | {gate})
             if hasattr(record, "approval_count"):
                 record.approval_count += 1
         if confirmation_lost:
@@ -1075,18 +1120,13 @@ class AgentLoop:
                     else "The person declined the action you asked to confirm. Do not repeat it unless asked."
                 )
                 add_hints([text], source="model_confirmation_answer", run_id=run_id)
-        self._pause_requests.discard(run_id)
-        record.stop_reason = None
-        record.words_only_streak = 0
-        record.ended_at = None  # KAN-257
-        clear_failure(record)
-        if hasattr(record, "pause_reason"):
-            record.pause_reason = None
+        self._peek(run_id).pause_requested = False
+        record.reopen()  # KAN-257, KAN-378: one place clears every end-of-run field
         if open_start_url is not None:
             # Before the run turns RUNNING, so its first step sees the page.
-            self._opening_start_urls.add(run_id)
+            self._scratch(run_id).opening_start_url = True
             try:
-                if run_id in self._pending_restored and hasattr(self.executor, "configure_run"):
+                if self._peek(run_id).pending_restored and hasattr(self.executor, "configure_run"):
                     # Loaded from disk: this executor never heard of the run.
                     try:
                         async with self._executor_lock:
@@ -1095,7 +1135,7 @@ class AgentLoop:
                         self._recovered(run_id, "configure_run", exc)
                 await self._open_approved_start_url(run_id, open_start_url)
             finally:
-                self._opening_start_urls.discard(run_id)
+                self._peek(run_id).opening_start_url = False
             current = await self.run_store.get_run(run_id)
             if (
                 current is None
@@ -1137,7 +1177,7 @@ class AgentLoop:
         """Remember the dialog the person approved. The executor is armed for it only right
         before the replay runs (``_set_dialog_policy``), never earlier."""
         if callable(getattr(self.executor, "arm_accept_next_dialog", None)):
-            self._dialog_approved[run_id] = dialog
+            self._scratch(run_id).dialog_approved = dialog
 
     def _answer_dialog_pause(self, run_id: str, pause: _DialogPause, *, approved: bool) -> None:
         """The person's answer to a page dialog the executor cancelled (KAN-172).
@@ -1265,10 +1305,12 @@ class AgentLoop:
             acquire(run_id)  # this process now steps the run: no scan may call it interrupted
         # Cleared before the first await: a second resume of the same run then fails fast
         # instead of resetting the backend or adding a second hint.
-        origin, record.interrupted_from = record.interrupted_from, None
-        record.stop_reason = None
-        record.ended_at = None  # KAN-257: the interrupted ending is over; the next one writes its own row
-        clear_failure(record)
+        origin = record.interrupted_from
+        # The interrupted ending is over (KAN-257): the next one writes its own row. This clears
+        # words_only_streak and pause_reason too, which this path used to leave: a run that waited
+        # resumes into resume_interrupted, which sets its own pause_reason next, and every other
+        # origin goes on through resume_run, which cleared them both anyway.
+        record.reopen()
         async with self._executor_lock:
             if hasattr(self.executor, "set_current_run_id"):
                 self.executor.set_current_run_id(run_id)
@@ -1600,16 +1642,17 @@ class AgentLoop:
             self.executor.set_current_run_id(ctx.run_id)
         self._drop_stale_dialog(ctx)
         # An approval kept after a fresh-look skip belongs to the skipped action only.
-        skipped_fp = self._dialog_skipped_fp.pop(ctx.run_id, None)
+        skipped_fp = self._peek(ctx.run_id).dialog_skipped_fp
+        self._peek(ctx.run_id).dialog_skipped_fp = None
         if skipped_fp is not None:
             try:
                 same = skipped_fp == self._kept_approval_key(ctx.decision.action)
             except BaseException:
                 # No key to compare: drop the approval so it cannot be armed for this action.
-                self._dialog_approved.pop(ctx.run_id, None)
+                self._peek(ctx.run_id).dialog_approved = None
                 raise
             if not same:
-                self._dialog_approved.pop(ctx.run_id, None)
+                self._peek(ctx.run_id).dialog_approved = None
         try:
             self._set_dialog_policy(ctx)
             await self._execute_attempt(ctx)
@@ -1618,14 +1661,14 @@ class AgentLoop:
             # A person's yes covers the one action it was given for, whatever happened to it,
             # except an action the fresh look skipped: that click never ran.
             if ctx.fresh_look_stale is None:
-                self._dialog_approved.pop(ctx.run_id, None)
-            elif ctx.run_id in self._dialog_approved:
+                self._peek(ctx.run_id).dialog_approved = None
+            elif self._peek(ctx.run_id).dialog_approved is not None:
                 try:
-                    self._dialog_skipped_fp[ctx.run_id] = self._kept_approval_key(ctx.decision.action)
+                    self._scratch(ctx.run_id).dialog_skipped_fp = self._kept_approval_key(ctx.decision.action)
                 except BaseException:
                     # No key: no approval, so it cannot be armed for the next action.
-                    self._dialog_approved.pop(ctx.run_id, None)
-                    self._dialog_skipped_fp.pop(ctx.run_id, None)
+                    self._peek(ctx.run_id).dialog_approved = None
+                    self._peek(ctx.run_id).dialog_skipped_fp = None
                     raise
         self._absorb_dialog_message(ctx)
         self._note_cancelled_dialog(ctx)
@@ -1878,7 +1921,7 @@ class AgentLoop:
             add_hints = getattr(self.perception_service, "add_advisory_hints", None)
             if callable(add_hints):
                 add_hints([EXPECT_INSTRUCTION], source="expect_instruction", run_id=run_id)
-                self._expect_reminded[run_id] = step_index
+                self._scratch(run_id).expect_reminded = step_index
         except Exception as exc:  # noqa: BLE001 - an advisory hint must never fail a run
             self._recovered(run_id, "expect_instruction", exc)
 
@@ -1914,7 +1957,7 @@ class AgentLoop:
             if text and text not in closing:
                 closing = f"{closing} {text}".strip()
             # From memory, not run.jsonl: the log is written by a background queue that may lag a step.
-            rows = self._proof_rows.get(ctx.run_id, [])
+            rows = self._peek(ctx.run_id).proof_rows
             held = {row.get("step_index") for row in rows}
             if any(number not in held for number in range(1, ctx.step_index)):
                 # A resumed run: memory holds only the steps since the restart; the earlier ones are in the file.
@@ -2123,7 +2166,7 @@ class AgentLoop:
             )
             if expectation is None:
                 # The model did not say what it expects: remind it now and then.
-                if ctx.step_index - self._expect_reminded.get(ctx.run_id, 0) >= EXPECT_REMINDER_EVERY:
+                if ctx.step_index - self._peek(ctx.run_id).expect_reminded >= EXPECT_REMINDER_EVERY:
                     self._send_expect_instruction(ctx.run_id, ctx.step_index)
                 return
             observation = compare(expectation, ratio)
@@ -2169,7 +2212,7 @@ class AgentLoop:
             accept=mode is PermissionMode.AUTO or (not self._trust_gate.enabled and mode is not PermissionMode.ASK),
         )
         # The person approved a dialog: accept that one (type and message), once, in this step only.
-        approved = self._dialog_approved.get(ctx.run_id)
+        approved = self._peek(ctx.run_id).dialog_approved
         arm = getattr(self.executor, "arm_accept_next_dialog", None)
         if approved is not None and callable(arm):
             arm(ctx.run_id, approved[0], approved[1])
@@ -2237,7 +2280,7 @@ class AgentLoop:
             ctx.run_id, f"the page's {kind} dialog was cancelled and the person was asked", ran=child_index or 0
         )
         children = ctx.decision.action.actions if ctx.decision.action.action_type is ActionType.BATCH else None
-        self._dialog_pauses[ctx.run_id] = _DialogPause(
+        self._scratch(ctx.run_id).dialog_pause = _DialogPause(
             kind,
             message,
             self._has_held_actions(ctx.run_id),
@@ -2387,7 +2430,7 @@ class AgentLoop:
         )
         append_step_log(self._run_log_path(ctx.run_id), step_log)
         if get_settings().done_proof:
-            self._proof_rows.setdefault(ctx.run_id, []).append(step_log.model_dump(mode="json"))
+            self._scratch(ctx.run_id).proof_rows.append(step_log.model_dump(mode="json"))
 
         if self.memory_store is not None:
             self.memory_store.record_step(
@@ -2456,11 +2499,11 @@ class AgentLoop:
             # Stopped while this step ran: the stop wins over whatever the step found.
             final_status = RunStatus.CANCELLED
             state.stop_reason = None
-        if final_status is RunStatus.RUNNING and run_id in self._pause_requests:
+        if final_status is RunStatus.RUNNING and self._peek(run_id).pause_requested:
             # Paused by hand while this step ran: don't overwrite the pause.
             final_status = RunStatus.WAITING_FOR_USER
         if final_status is not RunStatus.WAITING_FOR_USER:
-            self._pause_requests.discard(run_id)
+            self._peek(run_id).pause_requested = False
         if final_status is RunStatus.FAILED:
             # KAN-175: cause from the stop reason; the word-only stop (KAN-204) names its own.
             note_failure(
@@ -2597,7 +2640,7 @@ class AgentLoop:
         if not (result.verdict is TrustVerdict.CONFIRM and result.always):
             return False
         host = site_of(current_url)
-        return host != self._secret_site_approved.get(run_id)
+        return host != self._peek(run_id).secret_site_approved
 
     def _secret_site_suffix(
         self, leaf: AgentAction, current_url: str | None, whole: AgentAction | None = None
@@ -2665,7 +2708,7 @@ class AgentLoop:
             and decision.confidence < threshold
         ):
             _trace("  3 POLICY -> CONFIDENCE_GATE", f"confidence={decision.confidence:.2f} < threshold={threshold:.2f}")
-            self._pending_gate_approvals[run_id] = (fingerprint, "confidence", "", "")
+            self._scratch(run_id).pending_gate = (fingerprint, "confidence", "", "")
             return (
                 f"Confidence {decision.confidence:.0%} is below your threshold {threshold:.0%}. "
                 f"Planned action: {_describe_for_approval(action)}{_held_in_batch(action)}. "
@@ -2677,7 +2720,7 @@ class AgentLoop:
         leaves = self._with_structure_controls(run_id, _leaf_actions(action))
         if "trust" not in approved:
             # A host approved earlier must not authorise this action's secret (KAN-103).
-            self._secret_site_approved.pop(run_id, None)
+            self._peek(run_id).secret_site_approved = None
             verdicts = [
                 (
                     leaf,
@@ -2713,12 +2756,12 @@ class AgentLoop:
             if blocked:
                 leaf, trust = blocked[0]
                 _trace("  3 POLICY -> TRUST_GATE", f"{trust.verdict.value} (matched {trust.matched!r})")
-                self._pending_gate_approvals[run_id] = (
+                self._scratch(run_id).pending_gate = (
                     fingerprint, "trust", trust.category, trust.verdict.value
                 )
                 if action_uses_secret(action):
                     # What the person approves: the secret may only be typed on this host.
-                    self._secret_site_approved[run_id] = site_of(current_url)
+                    self._scratch(run_id).secret_site_approved = site_of(current_url)
                 if trust.verdict is TrustVerdict.DENY:
                     secret_leaf = next((item for item in leaves if action_uses_secret(item)), None)
                     secret_note = (
@@ -2755,10 +2798,10 @@ class AgentLoop:
         elif leaves and self._secret_host_changed(run_id, leaves[0], current_url):
             # Approved on one site, but the page is on another now (a redirect while the run
             # waited): ask again, naming the site it is on now (KAN-103).
-            self._approved_gate_actions.pop(run_id, None)
+            self._peek(run_id).approved_gate_action = None
             self._trust_approved[run_id] = False
-            self._secret_site_approved[run_id] = site_of(current_url)
-            self._pending_gate_approvals[run_id] = (fingerprint, "trust", "account", TrustVerdict.CONFIRM.value)
+            self._scratch(run_id).secret_site_approved = site_of(current_url)
+            self._scratch(run_id).pending_gate = (fingerprint, "trust", "account", TrustVerdict.CONFIRM.value)
             return (
                 f"Account: approve {_describe_for_approval(leaves[0])}"
                 f"{self._secret_site_suffix(leaves[0], current_url)}? "
@@ -2778,7 +2821,7 @@ class AgentLoop:
                     "named in the task and is outside the run directory and OPERON_ALLOWED_FILE_ROOTS. "
                     "Restart with the path in the task, allow its folder, or stop the run."
                 )
-        self._approved_gate_actions.pop(run_id, None)  # approval used: the action runs now
+        self._peek(run_id).approved_gate_action = None  # approval used: the action runs now
         return None
 
     def _approved_gates(self, run_id: str, action: AgentAction, *, drop: bool = True) -> frozenset[str]:
@@ -2786,12 +2829,12 @@ class AgentLoop:
 
         ``drop=False`` reads without deleting an approval stored for another action.
         """
-        prior = self._approved_gate_actions.get(run_id)
+        prior = self._peek(run_id).approved_gate_action
         if prior is None:
             return frozenset()
         if prior[0] != self._gate_fingerprint(action):
             if drop:
-                del self._approved_gate_actions[run_id]  # the policy moved on
+                self._peek(run_id).approved_gate_action = None  # the policy moved on
             return frozenset()
         return prior[1]
 
@@ -2848,7 +2891,7 @@ class AgentLoop:
             "coordinate_thrash" not in self._approved_gates(record.run_id, decision.action)
             and self._coordinate_thrash_detected(state, decision.action)
         ):
-            self._pending_gate_approvals[record.run_id] = (self._gate_fingerprint(decision.action), "coordinate_thrash", "", "")
+            self._scratch(record.run_id).pending_gate = (self._gate_fingerprint(decision.action), "coordinate_thrash", "", "")
             _trace("  3 POLICY -> COORDINATE_THRASH_HITL", "3 coord failures at same point — escalating to HITL")
             thrash_x, thrash_y = decision.action.x, decision.action.y
             self._note_not_executed(record.run_id, "repeated failures at the same point")
@@ -2903,9 +2946,9 @@ class AgentLoop:
                 out.append(control)
                 judged.add(control.text or "")
         if judged:
-            self._structure_controls_judged[run_id] = judged
+            self._scratch(run_id).structure_controls_judged = judged
         else:
-            self._structure_controls_judged.pop(run_id, None)
+            self._peek(run_id).structure_controls_judged = set()
         return out
 
     def _with_typed_marker(self, control: AgentAction) -> AgentAction:
@@ -2939,7 +2982,7 @@ class AgentLoop:
         # A deny or confirm match (in ask mode, every action) paused the gate stage for a person; once they
         # approved, the control they saw runs (as an approved deny override does on the normal path). A
         # control whose text changed after approval is not in the judged set and stays blocked.
-        if self._trust_approved.get(run_id) and (control.text or "") in self._structure_controls_judged.get(run_id, set()):
+        if self._trust_approved.get(run_id) and (control.text or "") in self._peek(run_id).structure_controls_judged:
             return None
         if result.verdict is TrustVerdict.DENY:
             return f"blocked by policy ({result.reason}: '{result.matched}')"
@@ -2999,7 +3042,7 @@ class AgentLoop:
                 if (
                     result.verdict is TrustVerdict.CONFIRM
                     and result.always
-                    and (host is None or host != self._secret_site_approved.get(run_id))
+                    and (host is None or host != self._peek(run_id).secret_site_approved)
                 ):
                     return "the page is not the site approved for typing a secret; nothing was typed"
             return None
@@ -3113,7 +3156,7 @@ class AgentLoop:
             append_step_log(self._run_log_path(record.run_id), handover_log)
             if get_settings().done_proof:
                 # In memory as in the file; a hand-over is a stop-like row, so citing it reads "did not succeed".
-                self._proof_rows.setdefault(record.run_id, []).append(handover_log.model_dump(mode="json"))
+                self._scratch(record.run_id).proof_rows.append(handover_log.model_dump(mode="json"))
         state.stop_reason = StopReason.WAITING_FOR_USER
         state.step_count = step_index
         await self.run_store.save_state(state)
@@ -3130,7 +3173,7 @@ class AgentLoop:
             if category:
                 self._resolve_approval_audit(record.run_id, "cancelled")
                 event = request_event(record.run_id, step_index, category)
-                self._pending_audit[record.run_id] = event
+                self._scratch(record.run_id).pending_audit = event
                 append_event(self._approval_audit_path(record.run_id), event)
             await self._save_pending_approval(updated)
 
@@ -3377,7 +3420,8 @@ class AgentLoop:
         return Path(self._run_log_path(run_id)).with_name("approval_audit.jsonl")
 
     def _resolve_approval_audit(self, run_id: str, outcome: str) -> None:
-        event = self._pending_audit.pop(run_id, None)
+        scratch = self._peek(run_id)
+        event, scratch.pending_audit = scratch.pending_audit, None
         if event is not None:
             append_event(self._approval_audit_path(run_id), {**event, "outcome": outcome})
 
@@ -3385,14 +3429,12 @@ class AgentLoop:
         self._resolve_approval_audit(run_id, "cancelled")
         self._release_backend_run_state(run_id)
         # The run is over: forget what it waited on, in memory and in its saved state (KAN-226).
-        self._pending_gate_approvals.pop(run_id, None)
-        self._approved_gate_actions.pop(run_id, None)
+        # One pop drops every per-run scratch field (pending and approved gates, controls judged,
+        # pause request, proof rows, restore flag, ...). The trust approval and the created flag
+        # live on the run's RunContext, not on the scratch.
+        self._runs.pop(run_id, None)
         self._trust_approved.pop(run_id, None)
-        self._structure_controls_judged.pop(run_id, None)
-        self._pause_requests.discard(run_id)
-        self._proof_rows.pop(run_id, None)
         self._created_runs.discard(run_id)
-        self._pending_restored.discard(run_id)
         from operon.core.runtime import current_runtime
 
         finished = current_runtime().peek_run(run_id)
@@ -3422,12 +3464,9 @@ class AgentLoop:
     def _release_backend_run_state(self, run_id: str) -> None:
         """Drop the finished run's conversation and last screenshot from the backends,
         which otherwise keep them for the life of the server."""
-        self._expect_reminded.pop(run_id, None)
-        self._pending_start_urls.pop(run_id, None)
-        self._secret_site_approved.pop(run_id, None)
-        self._dialog_pauses.pop(run_id, None)
-        self._dialog_approved.pop(run_id, None)
-        self._dialog_skipped_fp.pop(run_id, None)
+        scratch = self._runs.get(run_id)
+        if scratch is not None:
+            scratch.release_backend_state()
         services = {id(s): s for s in (self.perception_service, self.policy_service)}.values()
         for service in services:
             for target in (service, getattr(service, "delegate", None)):

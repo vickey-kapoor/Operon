@@ -213,7 +213,7 @@ class BrowserStructureBackend:
                 name=row["name"],
                 value=row["value"],
                 states=tuple(row["states"]),
-                bounds=tuple(row["bounds"]),  # type: ignore[arg-type]
+                bounds=tuple(row["bounds"]),
                 options=tuple(row["options"]),
             )
             for row in data["controls"]
@@ -234,7 +234,7 @@ class BrowserStructureBackend:
             if note.ok:
                 await self._executor.settle_now(0.3)
             return note
-        except Exception as exc:  # noqa: BLE001 - Playwright errors become a short failed note
+        except Exception as exc:  # Playwright errors become a short failed note
             return ActResult(False, f"{op} failed: {str(exc).splitlines()[0][:120] if str(exc) else type(exc).__name__}")
 
     def _after_dialog_check(self, done: str) -> ActResult:

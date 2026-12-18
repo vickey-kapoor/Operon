@@ -210,7 +210,7 @@ def save_videos(items: list[tuple[str, Path, str, str]], target: Path) -> int:
         out = target / (f"{_safe(name)}-{_safe(verdict)}.mp4" if verdict else f"{_safe(name)}.mp4")
         try:
             make_video(Path(run_dir), out, task=task_text, verdict=verdict or None)
-        except Exception as exc:  # noqa: BLE001 - never let a video break the benchmark
+        except Exception as exc:  # never let a video break the benchmark
             print(f"  {name}: no video ({exc})", file=sys.stderr)
             out.unlink(missing_ok=True)
             continue

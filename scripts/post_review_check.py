@@ -65,7 +65,7 @@ def sign_rs256(message: str, pem: str) -> str:
         # Administrators).
         with os.fdopen(fd, "w") as f:
             f.write(pem)
-        proc = subprocess.run(  # noqa: S603  # nosec B603 B607: fixed argv
+        proc = subprocess.run(  # fixed argv
             ["openssl", "dgst", "-sha256", "-sign", path], input=message.encode(), capture_output=True, check=False
         )
     finally:
@@ -116,7 +116,7 @@ def check_run_body(kind: str, sha: str, conclusion: str, summary: str) -> dict[s
 
 
 def build_request(method: str, path: str, token: str, body: dict[str, Any] | None = None) -> urllib.request.Request:
-    req = urllib.request.Request(  # noqa: S310  # nosec B310: https base
+    req = urllib.request.Request(  # https base
         API + path,
         data=None if body is None else json.dumps(body).encode(),
         method=method,
@@ -133,7 +133,7 @@ def build_request(method: str, path: str, token: str, body: dict[str, Any] | Non
 
 def _send(req: urllib.request.Request) -> dict[str, Any]:
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310  # nosec B310: https base
+        with urllib.request.urlopen(req, timeout=30) as resp:  # https base
             data = json.loads(resp.read() or b"{}")
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"GitHub answered {e.code} for {req.get_method()} {req.selector}") from None

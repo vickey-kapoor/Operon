@@ -191,7 +191,7 @@ async def _first_turn(backend, client, tmp_path: Path) -> dict:
     async def fake_turn(**_kwargs) -> dict:
         return await client.run_step(prompt="p", screenshot_path="s")
 
-    backend._run_turn = fake_turn  # type: ignore[method-assign]
+    backend._run_turn = fake_turn
     return await _call(backend, tmp_path)
 
 
@@ -222,7 +222,7 @@ async def _perceive_first_turn(backend, client, tmp_path: Path):
     async def fake_turn(**_kwargs) -> dict:
         return await client.run_step(prompt="p", screenshot_path="s")
 
-    backend._run_turn = fake_turn  # type: ignore[method-assign]
+    backend._run_turn = fake_turn
     backend._conversations.setdefault("run-1", _ConversationState())
     shot = tmp_path / "s.png"
     shot.write_bytes(b"png")

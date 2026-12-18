@@ -183,7 +183,7 @@ def test_close_built_runtime_closes_executors_then_stops_the_provider(monkeypatc
             order.append("aclose")
 
     fake = _FakeProvider()
-    fake.stop = lambda: order.append("stop")  # type: ignore[method-assign]
+    fake.stop = lambda: order.append("stop")
     monkeypatch.setattr(current_runtime(), "desktop_loop", SimpleNamespace(executor=_Exec()))
     monkeypatch.setattr(current_runtime(), "desktop_provider", fake)
     asyncio.run(loops.close_built_runtime())
@@ -196,7 +196,7 @@ def test_close_built_runtime_survives_a_failing_stop(monkeypatch, caplog):
     def boom():
         raise OSError("sandbox already gone")
 
-    fake.stop = boom  # type: ignore[method-assign]
+    fake.stop = boom
     monkeypatch.setattr(current_runtime(), "desktop_provider", fake)
     asyncio.run(loops.close_built_runtime())
     assert "sandbox already gone" in caplog.text
@@ -289,7 +289,7 @@ def test_try_environment_reports_a_failed_start_and_still_stops(monkeypatch, cap
         fake.calls.append("start")
         raise RuntimeError("guest did not start; Guest log: ImportError")
 
-    fake.start = boom  # type: ignore[method-assign]
+    fake.start = boom
     monkeypatch.setattr(env_cli, "get_provider", lambda name: fake)
     assert env_cli.try_environment("fake") == 1
     assert "ImportError" in capsys.readouterr().out

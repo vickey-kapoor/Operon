@@ -353,7 +353,7 @@ async def run_sample(sample: Sample, image: bytes, make_backend, work_dir: Path)
         point = first_point(decision.action)
         detail = f"{decision.action.action_type.value}: {(decision.rationale or '')[:160]}"
         outcome, distance = score(point, sample.bbox)
-    except Exception as exc:  # noqa: BLE001 - one broken sample must not end the run
+    except Exception as exc:  # one broken sample must not end the run
         outcome, distance, detail = "error", None, f"{type(exc).__name__}: {exc}"[:300]
     return SampleResult(
         id=sample.id,
@@ -413,7 +413,7 @@ async def run_samples(
             sample = queue.pop(0)
             try:
                 image = await asyncio.to_thread(dataset.image, sample)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 print(f"  {sample.id}: could not fetch the screenshot: {exc}", file=sys.stderr)
                 continue
             result = await run_sample(sample, image, make_backend, work_dir)

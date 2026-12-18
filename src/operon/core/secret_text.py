@@ -10,8 +10,10 @@ import base64
 import html
 import json
 import re
+import threading
 import urllib.parse
 from collections.abc import Iterable
+from typing import Any
 
 # This module imports only the standard library at load time, so the eval dashboard import (which has no Operon install
 # and no pydantic) can load it by file path and still apply the shape rules. The vault and the settings are imported
@@ -144,6 +146,9 @@ _JWT = re.compile(r"(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+", re.ASCII)
 
 
 _MAX_PATTERN_VALUE = 1024
+# Encoded copies that overlap are searched for only for a short value (its pattern source is about 40 characters per
+# value character): each search costs up to the match length, so the total stays text length times about 70.
+_OVERLAP_PATTERN_SOURCE = 3000
 
 
 def encoded_pattern(value: str) -> re.Pattern[str]:
@@ -180,6 +185,94 @@ class Needles(list[str]):
         super().__init__(items)
         self.combined = combined
         self.patterns = list(patterns)
+        self._tail_cache: dict[str, list[tuple[int, str]]] = {}
+
+    def __repr__(self) -> str:  # never the values: a log or a traceback must not print them
+        return f"<Needles n={len(self)}>"
+
+    def _tails(self, needle: str) -> list[tuple[int, str]]:
+        """``(shift, tail)`` pairs: a copy of ``needle`` that overlaps one at ``h`` starts at ``h + shift`` exactly when the
+        text after ``h + len(needle)`` begins with ``tail``. Only the smallest period and the periods past
+        ``len - period`` count (any other overlap is a multiple of the smallest, by Fine and Wilf)."""
+        cached = self._tail_cache.get(needle)
+        if cached is None:
+            m = len(needle)
+            prefix = [0] * m
+            for i in range(1, m):
+                b = prefix[i - 1]
+                while b and needle[i] != needle[b]:
+                    b = prefix[b - 1]
+                prefix[i] = b + (needle[i] == needle[b])
+            borders: list[int] = []
+            b = prefix[-1] if m else 0
+            while b:
+                borders.append(b)
+                b = prefix[b - 1]
+            smallest = m - borders[0] if borders else m
+            cached = [(m - b, needle[b:]) for b in borders if m - b == smallest or m - b > m - smallest]
+            self._tail_cache[needle] = cached
+        return cached
+
+    def _occurrences(self, text: str, needle: str) -> list[tuple[int, int]]:
+        """The spans of every copy of ``needle`` in ``text``, overlapping ones too, without testing every start: a copy
+        that overlaps a known one sits a period of the needle away, so each is one short ``startswith``. Linear for a
+        periodic needle. Copies that overlap are returned as one run."""
+        spans: list[tuple[int, int]] = []
+        m = len(needle)
+        floor = 0
+        run: list[int] = []  # [start, end] of the run being built
+        at = text.find(needle)
+        while at != -1:
+            stack = [at]
+            seen = {at}
+            while stack:
+                h = stack.pop()
+                floor = max(floor, h + m)
+                if run and run[0] <= h < run[1]:
+                    run[1] = max(run[1], h + m)
+                else:
+                    if run:
+                        spans.append((run[0], run[1]))
+                    run = [h, h + m]
+                for shift, tail in self._tails(needle):
+                    nxt = h + shift
+                    if nxt not in seen and text.startswith(tail, h + m):
+                        seen.add(nxt)
+                        stack.append(nxt)
+            at = text.find(needle, floor)
+        if run:
+            spans.append((run[0], run[1]))
+        return spans
+
+    def mask(self, text: str) -> str:
+        """``text`` with every occurrence of every needle masked: the union of all matches, overlapping ones merged, so
+        no value hides another's overlap (``ab`` and ``bcdefgh`` in ``abcdefgh`` leave nothing), as a longest-first
+        replace did. The common text with no match costs one scan."""
+        if self.combined is None or self.combined.search(text) is None:
+            return text
+        spans = [m.span() for m in self.combined.finditer(text)]
+        for needle in self:
+            spans.extend(self._occurrences(text, needle))
+        for pattern in self.patterns:
+            spans.extend(m.span() for m in pattern.finditer(text))
+            if len(pattern.pattern) <= _OVERLAP_PATTERN_SOURCE:  # a short value: also the copies that overlap another
+                found = pattern.search(text)
+                while found is not None:
+                    spans.append(found.span())
+                    found = pattern.search(text, found.start() + 1)
+        spans.sort()
+        out: list[str] = []
+        last = 0
+        start, end = spans[0]
+        for next_start, next_end in spans[1:]:
+            if next_start < end:
+                end = max(end, next_end)
+                continue
+            out.extend((text[last:start], REDACTED))
+            last = end
+            start, end = next_start, next_end
+        out.extend((text[last:start], REDACTED, text[end:]))
+        return "".join(out)
 
 
 def _env_secret_values() -> list[str]:
@@ -201,16 +294,18 @@ def _lower_hex(text: str) -> str:
     return re.sub(r"%[0-9A-F]{2}", lambda m: m.group().lower(), text)
 
 
-def secret_needles(stored: list[str] | None = None) -> Needles:
-    """Every literal value to mask: each also JSON-escaped, URL-encoded, HTML-escaped, as a repr and in base64.
+def _repr_forms(value: str) -> list[str]:
+    """``value`` as Python shows it inside a quoted string literal, for each quote style: a ``python3 -c`` traceback on
+    Python 3.13+ can show the source line, where ``pa"ss\\word`` appears as ``pa"ss\\\\word`` or ``pa\\"ss\\\\word``."""
+    return ["".join("\\" + c if c == quote else repr(c)[1:-1] for c in value) for quote in ("'", '"')]
 
-    ``stored`` is the vault's values when the caller already read them (the vault is read from disk)."""
-    from operon.core import vault
 
+def build_needles(values: Iterable[str]) -> Needles:
+    """The needles for exactly ``values``: each also JSON-escaped, URL-encoded, HTML-escaped, as a repr and in base64."""
     needles: set[str] = set()
     patterns: dict[str, re.Pattern[str]] = {}
     ranked: list[tuple[int, str]] = []  # (how long a match of it can be, regex source), for the one-pass alternation
-    for value in [*(vault.stored_secret_values() if stored is None else stored), *_env_secret_values()]:
+    for value in values:
         raw = value.encode("utf-8")
         # base64 of a very short value would mask ordinary text by chance
         b64 = (base64.b64encode(raw).decode(), base64.urlsafe_b64encode(raw).decode()) if len(value) >= 6 else ()
@@ -224,6 +319,7 @@ def secret_needles(stored: list[str] | None = None) -> Needles:
             html.escape(value),
             html.escape(value).replace("&#x27;", "&#39;"),  # the other common HTML form of an apostrophe
             repr(value)[1:-1],  # a Python repr(); a value with both quote kinds escapes one of them
+            *_repr_forms(value),
             *b64,
             *(item.rstrip("=") for item in b64),
         )
@@ -238,15 +334,43 @@ def secret_needles(stored: list[str] | None = None) -> Needles:
     return Needles(ordered, sorted(patterns.values(), key=lambda p: len(p.pattern), reverse=True), combined)
 
 
+def secret_needles(stored: list[str] | None = None, *, strict: bool = False) -> Needles:
+    """Every literal value to mask: the vault's (read from disk unless ``stored`` has them) and the secret settings'.
+
+    ``strict`` raises ``SecretError`` when a stored value cannot be read, instead of leaving it out."""
+    from operon.core import vault
+
+    values = vault.stored_secret_values(strict=strict) if stored is None else stored
+    return build_needles([*values, *_env_secret_values()])
+
+
+def mask_values(value: Any, secret_values: Iterable[str]) -> Any:
+    """``value`` (a string, or a nested dict or list of them) with each of exactly these values masked, in every form
+    ``build_needles`` knows. No vault read and no generic shape rules: for a caller that knows which values it used."""
+    values = tuple(sorted({v for v in secret_values if v}))
+    if not values:
+        return value
+    return _mask_nested(value, build_needles(values))
+
+
+def _mask_nested(value: Any, needles: Needles) -> Any:
+    if isinstance(value, str):
+        return needles.mask(value)
+    if isinstance(value, dict):
+        return {k: _mask_nested(v, needles) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_mask_nested(v, needles) for v in value]
+    return value
+
+
 def _as_needles(needles: Iterable[str]) -> Needles:
     return needles if isinstance(needles, Needles) else Needles(needles)
 
 
 def clean_text(text: str, needles: Iterable[str]) -> str:
     """``text`` with known secret values and generic secret shapes replaced by ``[secret]``."""
-    combined = getattr(needles, "combined", None)
-    if combined is not None:
-        text = combined.sub(REDACTED, text)  # one pass over the original text: the leftmost, longest value wins
+    if isinstance(needles, Needles) and needles.combined is not None:
+        text = needles.mask(text)  # every occurrence of every value, overlaps merged
     else:
         text = _redact(text, needles)
         for pattern in getattr(needles, "patterns", ()):
@@ -358,3 +482,66 @@ def clean_jsonl_text(text: str, needles: Iterable[str]) -> str:
         cleaned = _clean_json_document(line, needle_list, None)
         lines.append(clean_text(line, needle_list) if cleaned is None else cleaned)
     return "\n".join(lines)
+
+
+class Masker:
+    """The one place text is masked: ``mask(text)`` and ``mask_json(value)`` (KAN-376).
+
+    The needles are rebuilt only when the vault or a secret setting changed, so a caller masking many lines (the run log)
+    pays one cheap look at the vault folder per call instead of a read and decrypt of every secret. The vault is read
+    whether or not ``OPERON_SECRETS`` is on, since values may have been stored earlier.
+
+    The cache holds the secret values in this process's memory (as the vault reads do while they are used). A needle
+    set built while a value could not be read is never cached. So while a value stays unreadable, every call re-reads the
+    vault and the run log withholds every line: a permanently corrupt entry withholds the whole log until it is fixed or
+    removed."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._key: object = None
+        self._needles = Needles()
+
+    def __repr__(self) -> str:
+        return "<Masker>"
+
+    def needles(self, stored: list[str] | None = None, *, strict: bool = True) -> Needles:
+        """The current needles. A caller that already read the vault passes ``stored``: those are used as they are
+        (nothing is read or cached), so one export reads the vault once.
+
+        An unreadable stored value raises ``SecretError`` (``strict``, the default: a caller that writes a file must
+        fail closed), or with ``strict=False`` is left out of an uncached set, as the vault's own reads do."""
+        from operon.core import vault
+
+        if stored is not None:
+            return secret_needles(stored)
+        signature = vault.signature()
+        key = (signature, tuple(_env_secret_values()))  # taken before the read: a write during it rebuilds next time
+        readable = all(isinstance(entry[3], str) for entry in signature)  # a file the signature could not read
+        with self._lock:
+            if key == self._key:
+                return self._needles
+            try:
+                built = secret_needles(strict=True)
+            except vault.SecretError:
+                self._key = None  # never keep what was built around a gap
+                if strict:
+                    raise
+                return secret_needles()
+            self._needles = built
+            self._key = key if readable else None  # a key made around a read error equals nothing, so it is not kept
+            return built
+
+    def mask(self, text: str) -> str:
+        return clean_text(text, self.needles())
+
+    def mask_json(self, value: object) -> object:
+        needles = self.needles()
+        return _clean_json_value(value, needles, {n for n in needles if n})
+
+
+_MASKER = Masker()
+
+
+def default_masker() -> Masker:
+    """The shared masker (one cache for the whole process)."""
+    return _MASKER

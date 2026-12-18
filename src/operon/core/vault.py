@@ -146,12 +146,25 @@ def get_secret(name: str) -> str | None:
     return _decode(blob)
 
 
-def list_secrets() -> list[str]:
-    """The stored names, sorted. Never values."""
+def list_secrets(*, strict: bool = False) -> list[str]:
+    """The stored names, sorted. Never values.
+
+    ``Path.glob`` drops a listing error silently, so with ``strict`` the folder is listed with ``os.scandir`` and a
+    listing that fails (other than a missing folder) raises ``SecretError``: a masking caller then fails closed instead
+    of masking a partial list (KAN-376)."""
     folder = vault_dir()
-    if not folder.is_dir():
+    if not strict:
+        if not folder.is_dir():
+            return []
+        return sorted(p.name[: -len(_SUFFIX)] for p in folder.glob(f"*{_SUFFIX}") if valid_name(p.name[: -len(_SUFFIX)]))
+    try:
+        with os.scandir(folder) as scan:
+            names = [e.name[: -len(_SUFFIX)] for e in scan if e.name.endswith(_SUFFIX)]
+    except FileNotFoundError:
         return []
-    return sorted(p.name[: -len(_SUFFIX)] for p in folder.glob(f"*{_SUFFIX}") if valid_name(p.name[: -len(_SUFFIX)]))
+    except OSError as exc:
+        raise SecretError(f"could not list the secret vault: {exc.strerror or 'read error'}") from None
+    return sorted(name for name in names if valid_name(name))
 
 
 def delete_secret(name: str) -> bool:
@@ -268,19 +281,14 @@ def secret_endpoint_ok(url: str, trusted_host: str | None = None) -> bool:
 
 
 def redact(value: Any, secret_values: Iterable[str]) -> Any:
-    """``value`` (a string, or a nested dict or list of them) with each secret masked."""
-    needles = sorted({v for v in secret_values if v}, key=len, reverse=True)
-    if not needles:
-        return value
-    if isinstance(value, str):
-        for needle in needles:
-            value = value.replace(needle, REDACTED)
-        return value
-    if isinstance(value, dict):
-        return {k: redact(v, needles) for k, v in value.items()}
-    if isinstance(value, list):
-        return [redact(v, needles) for v in value]
-    return value
+    """``value`` (a string, or a nested dict or list of them) with each of these known secrets masked.
+
+    A thin call into ``operon.core.secret_text`` (KAN-376), so the JSON, URL, HTML, repr and base64 forms of each value
+    are masked too. For callers that know the values they themselves filled in; to hide any stored secret, use the
+    ``secret_text`` masker."""
+    from operon.core import secret_text
+
+    return secret_text.mask_values(value, secret_values)
 
 
 def available_names() -> list[str]:
@@ -299,19 +307,53 @@ def secrets_hint(names: list[str]) -> str:
     )
 
 
-def stored_secret_values() -> list[str]:
+def stored_secret_values(*, strict: bool = False) -> list[str]:
     """Every stored secret value, for masking a file that leaves this PC (KAN-103).
 
     Read whether or not ``OPERON_SECRETS`` is on, since values may have been stored earlier.
-    Empty when there is no vault. A value that cannot be read is skipped. Nothing is logged:
-    the values go to the caller only.
+    Empty when there is no vault. A value that cannot be read is skipped, or with ``strict`` raises
+    ``SecretError`` so the caller can fail closed. Nothing is logged: the values go to the caller only.
     """
     values: list[str] = []
-    for name in list_secrets():
+    for name in list_secrets(strict=strict):
         try:
             value = get_secret(name)
         except (SecretError, UnicodeDecodeError, OSError):
+            if strict:
+                raise SecretError(f"could not read secret {name}") from None
             continue
         if value:
             values.append(value)
     return values
+
+
+def signature() -> tuple[tuple[str, int, int, object], ...]:
+    """``(file name, size, mtime_ns, digest)`` of each stored secret: changes when one is added, replaced or removed.
+
+    The digest is a SHA-256 of the name and the file's raw bytes (encrypted on Windows, plaintext on POSIX), read without
+    decrypting, so a replacement of the same size in the same mtime tick is seen on every OS (Windows reports no inode and
+    keeps the creation time across a replace). The digest lives only in the caller's cache key, beside the needles.
+
+    A file that cannot be read gets a fresh ``object()`` in place of its digest, which equals nothing: any read error
+    counts as a change, so a cached needle set is never served past it, and so does a listing that fails part-way. A
+    missing folder is an empty tuple."""
+    import hashlib
+
+    folder = vault_dir()
+    entries: list[tuple[str, int, int, object]] = []
+    try:
+        with os.scandir(folder) as scan:
+            for entry in scan:
+                if not (entry.name.endswith(_SUFFIX) and valid_name(entry.name[: -len(_SUFFIX)])):
+                    continue
+                try:
+                    stat = entry.stat()
+                    digest = hashlib.sha256(entry.name.encode("utf-8") + b"\0" + (folder / entry.name).read_bytes())
+                    entries.append((entry.name, stat.st_size, stat.st_mtime_ns, digest.hexdigest()))
+                except OSError:
+                    entries.append((entry.name, 0, 0, object()))
+    except FileNotFoundError:  # no vault folder
+        pass
+    except OSError:  # the listing failed part-way: a change, never a stale hit
+        entries.append(("", 0, 0, object()))
+    return tuple(sorted(entries, key=lambda e: e[0]))

@@ -18,7 +18,7 @@ from operon.core.secret_text import (
     clean_json_text,
     clean_jsonl_text,
     clean_text,
-    secret_needles,
+    default_masker,
 )
 
 MANIFEST_NAME = "export_manifest.json"
@@ -107,7 +107,7 @@ def clean_entries(run_dir: Path, entries: list[tuple[str, Path, Path | None]]) -
     Returns the files to write and the dropped files with the reason for each.
     """
     stored = vault.stored_secret_values()  # read the vault once for this export
-    needles = secret_needles(stored)
+    needles = default_masker().needles(stored)
     folders = {step[0] for _arc, _src, rel in entries if rel is not None and (step := _step_of(rel)) is not None}
     secret_steps = effective_secret_steps(run_dir, folders, stored)
     run_has_secret = bool(secret_steps) or bool(stored)

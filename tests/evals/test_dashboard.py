@@ -1024,3 +1024,82 @@ def test_an_explicit_drop_threshold_flags_only_osworld_and_grounding_reports() -
     osworld = _osworld_run({**old, "t0": False, "t1": False})
     add_change(_previous_osworld(old), osworld, drop_threshold=1)
     assert osworld["summary"]["drop"]["threshold"] == 1
+
+
+# ---------- KAN-263: Online-Mind2Web reports ----------
+
+
+def _mind2web_report(graded: bool = True, tasks: int = 25, **top) -> dict:
+    """The shape evals/mind2web.py writes (a result row per task; passed/score are null until graded)."""
+    levels = ["easy"] * 7 + ["medium"] * 12 + ["hard"] * 6
+    results = []
+    for i in range(tasks):
+        passed = (i % 5 == 0) if graded else None
+        status = "timed_out" if i == 1 else "error" if i == 2 else "ran"
+        results.append({"task_id": f"{i:032x}", "level": levels[i], "website": f"https://s{i}.example/", "run_id": f"r{i}",
+                        "status": status, "stop_reason": "done", "run_status": "done", "failure_cause": None, "error": None,
+                        "cost_usd": 0.1, "seconds": 60.0, "steps": 5, "passed": passed, "score": None})
+    report = {
+        "benchmark": "online-mind2web-subset", "dataset_revision": "dad834da", "git_sha": "abc123", "model": "", "model_id": "gemini-3.5-flash",
+        "label": "Gemini · Mind2Web", "started_at": "20261220T101500Z", "complete": True, "budget_stop": False,
+        "tasks_planned": tasks, "suite_size": 25, "graded": graded,
+        "grader": {"name": "WebJudge_Online_Mind2Web_eval", "model": "gpt-6-luna", "commit": "1a8db93", "score_threshold": 3} if graded else None,
+        "summary": {"tasks": tasks, "passed": sum(bool(r["passed"]) for r in results), "success_rate": 0.2, "cost_usd": 0.1 * tasks,
+                    "errors": 1, "timed_out": 1, "by_level": {}},
+        "results": results,
+        **top,
+    }
+    return report
+
+
+def test_a_graded_mind2web_report_is_imported_as_mode_and_suite_mind2web(tmp_path) -> None:
+    (tmp_path / "mind2web-20261220T101500.json").write_text(json.dumps(_mind2web_report()))
+    assert [p.name for p in find_reports([tmp_path])] == ["mind2web-20261220T101500.json"]
+    run, tasks = to_rows(prepare(_mind2web_report(), {}))
+    assert (run["mode"], run["suite"], run["backend"], run["model"]) == ("mind2web", "mind2web", "computer_use", "gemini-3.5-flash")
+    assert run["flagged"] is None and run["started_at"] == datetime(2026, 12, 20, 10, 15, tzinfo=timezone.utc)
+    assert run["summary"]["success"] == 5 and run["summary"]["timeout"] == 1 and run["summary"]["error"] == 1
+    assert run["summary"]["failure"] == 18
+    assert len(tasks) == 25 and tasks[0]["task"] == f"{0:032x}" and tasks[0]["category"] == "easy"
+    assert tasks[0]["outcome"] == "success" and tasks[1]["outcome"] == "timeout" and tasks[2]["outcome"] == "error"
+    assert run["config"]["git_sha"] == "abc123"  # the commit the run itself reported, not the branch the import ran on
+    assert prepare(_mind2web_report(), {"git_sha": "branch"})["config"]["git_sha"] == "abc123"
+
+
+def test_an_ungraded_mind2web_report_is_skipped_not_imported(tmp_path, capsys) -> None:
+    with pytest.raises(ValueError, match="graded"):
+        prepare(_mind2web_report(graded=False), {})
+    # A report whose graded flag is a truthy non-boolean is not trusted either.
+    with pytest.raises(ValueError, match="graded"):
+        prepare(_mind2web_report(graded="yes"), {})
+
+
+def test_a_mind2web_pilot_budget_stop_and_profile_model() -> None:
+    assert to_rows(prepare(_mind2web_report(tasks=5), {}))[0]["flagged"] == "partial: 5 of 25 tasks"
+    stopped = prepare(_mind2web_report(tasks=5, budget_stop=True), {})
+    assert not (stopped["config"].get("flagged") or "").startswith("partial")
+    claude = prepare({**_mind2web_report(), "model": "claude-sonnet-5-5"}, {})
+    assert claude["config"]["model"] == "claude-sonnet-5-5" and claude["config"]["model_profile"] == "claude-sonnet-5-5"
+
+
+def test_a_mind2web_drop_is_flagged_like_an_osworld_one() -> None:
+    from evals.leaderboard.changes import DROP_POINTS
+
+    assert DROP_POINTS["mind2web"] == 8.0
+    old = {f"t{i}": True for i in range(25)}
+    results = [{"task_id": t, "level": "easy", "passed": ok, "status": "ran"} for t, ok in {**old, "t0": False, "t1": False, "t2": False}.items()]
+    report = prepare({**_mind2web_report(), "summary": {"tasks": 25, "success_rate": 0.0, "cost_usd": 1.0}, "results": results}, {})
+    previous = ("old-key", {"success": 25, "tasks": 25}, "https://gh/run/1", datetime(2026, 12, 1, tzinfo=timezone.utc))
+    add_change(_CellConn(previous, {"old-key": [(t, "success") for t in old]}), report)
+    assert report["summary"]["change"]["broke"] == ["t0", "t1", "t2"]
+    assert report["summary"]["drop"] == {"points": 12.0, "threshold": 8.0}
+
+
+def test_import_skips_an_ungraded_mind2web_report_with_a_warning(tmp_path, monkeypatch, capsys) -> None:
+    import evals.dashboard as dashboard
+
+    path = tmp_path / "mind2web-20261220T101500.json"
+    path.write_text(json.dumps(_mind2web_report(graded=False)))
+    monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
+    assert import_reports([path], _NoConn(), {}) == []
+    assert "Skipping mind2web-20261220T101500.json" in capsys.readouterr().err

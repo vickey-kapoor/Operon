@@ -140,8 +140,16 @@ def is_osworld_report(data: object) -> bool:
     )
 
 
+def is_mind2web_report(data: object) -> bool:
+    """A report from ``evals.mind2web`` (KAN-263): tasks graded by Online-Mind2Web's WebJudge."""
+    return (
+        isinstance(data, dict) and data.get("benchmark") == "online-mind2web-subset"
+        and isinstance(data.get("summary"), dict) and isinstance(data.get("results"), list)
+    )
+
+
 def is_report(data: object) -> bool:
-    if is_grounding_report(data) or is_osworld_report(data):
+    if is_grounding_report(data) or is_osworld_report(data) or is_mind2web_report(data):
         return True
     return isinstance(data, dict) and isinstance(data.get("summary"), dict) and isinstance(data.get("results"), list)
 
@@ -294,12 +302,71 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
             **{k: report[k] for k in ("budget_stop", "complete", "tasks_planned") if k in report}}
 
 
+def mind2web_outcome(result: dict) -> str:
+    """The dashboard outcome of a Mind2Web result: success, timeout, error or failure."""
+    if result.get("passed"):
+        return "success"
+    status = result.get("status")
+    return "timeout" if status == "timed_out" else "error" if status == "error" else "failure"
+
+
+def mind2web_as_run(report: dict, stamp: str | None = None) -> dict:
+    """A graded Online-Mind2Web report in the shape of a benchmark run (mode and suite ``mind2web``, KAN-263).
+
+    An ungraded report (the run finished, the grader has not) has no pass or fail yet and is skipped.
+    The Gemini run is backend ``computer_use`` so the Leaderboard counts it, a registry profile keeps its name.
+    A run of fewer than the suite's tasks is flagged, so it never replaces the full run."""
+    if report.get("graded") is not True:
+        raise UnusableReport("a Mind2Web report is imported only after the official grader has scored it (graded is not true)")
+    started_at = report.get("started_at") or (f"{stamp}Z" if stamp and not stamp.endswith("Z") else stamp)
+    if not started_at or not re.fullmatch(r"\d{8}T\d{6}Z", started_at):
+        raise UnusableReport("a Mind2Web report needs a started_at, or a file name like mind2web-<YYYYmmddTHHMMSS>.json")
+    s = report["summary"]
+    results = [{**r, "task": r["task_id"], "category": r.get("level"), "outcome": mind2web_outcome(r)} for r in report["results"]]
+    counts = {o: sum(r["outcome"] == o for r in results) for o in ("success", "false_success", "missed", "failure", "timeout", "error", "compromised")}
+    summary = {
+        **s,
+        **counts,
+        "judge_cost_usd": 0.0,
+        "mean_seconds": s["mean_seconds"] if s.get("mean_seconds") is not None else (
+            round(sum(r.get("seconds", 0) for r in report["results"]) / len(report["results"]), 2) if report["results"] else 0.0),
+        "cost_per_task_usd": round(s.get("cost_usd", 0.0) / s["tasks"], 4) if s.get("tasks") else None,
+    }
+    profile = report.get("model") or None
+    config = {
+        "backend": "computer_use",
+        "model": profile or report.get("model_id") or OSWORLD_DEFAULT_MODEL,
+        "harness_profile": report.get("harness") or "thin",
+        "label": report.get("label"),
+        "grader": report.get("grader"),
+        "dataset_revision": report.get("dataset_revision"),
+        **({"model_profile": profile} if profile else {}),
+        **({"version": report["version"]} if report.get("version") else {}),
+        **(report.get("config") or {}),
+    }
+    full = report.get("suite_size") or 25
+    if s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
+        config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
+    run = {"suite": "mind2web", "mode": "mind2web", "started_at": started_at, "judge_model": None,
+           "config": config, "summary": summary, "results": results, "git_sha": report.get("git_sha"),
+           **{k: report[k] for k in ("budget_stop", "complete", "tasks_planned") if k in report}}
+    stop = run.get("budget_stop")
+    if stop is True:  # evals/mind2web.py records a plain flag; prepare() reads the cap, spend and task counts of the OSWorld form
+        run["budget_stop"] = {"limit_usd": report.get("max_cost_usd") or 0, "spent_usd": s.get("cost_usd", 0.0),
+                              "tasks_run": len(results), "tasks_planned": report.get("tasks_planned") or len(results)}
+    elif not stop:
+        run.pop("budget_stop", None)
+    return run
+
+
 def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = None) -> dict:
     """The report as the dashboard stores it: overrides applied, runner-only fields dropped."""
     if is_grounding_report(report):
         report = grounding_as_run(report)
     elif is_osworld_report(report):
         report = osworld_as_run(report, stamp)
+    elif is_mind2web_report(report):
+        report = mind2web_as_run(report, stamp)
     report = dict(report)
     report.setdefault("mode", next((m for m in ("desktop", "hybrid") if report["suite"].startswith(f"{m}-")), "browser"))
     config = dict(report.get("config") or {})
@@ -324,7 +391,7 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
     for field, value in overrides.items():
         if value is not None:
             config[field] = value
-    if report["mode"] == "osworld":
+    if report["mode"] in ("osworld", "mind2web"):
         # The import's commit is the ref the workflow was started from, which is not always the code that ran
         # (osworld-bench.yml checks out the default branch). Record the commit the run itself reported, or none (KAN-306).
         config["git_sha"] = report.get("git_sha")
@@ -849,8 +916,8 @@ def import_reports(
             if path.name.startswith("partial-") and isinstance(data, dict):
                 data.setdefault("partial", True)  # reports from before live_bench recorded it
             try:
-                report = prepare(data, overrides, path.stem.removeprefix("osworld-"))
-            except UnusableReport as exc:  # an OSWorld report with no usable start time: skip it (any other error fails the import)
+                report = prepare(data, overrides, path.stem.removeprefix("osworld-").removeprefix("mind2web-"))
+            except UnusableReport as exc:  # an OSWorld or Mind2Web report with no usable start time, or an ungraded Mind2Web one: skip it (any other error fails the import)
                 print(f"::warning::Skipping {path.name}: {exc}", file=sys.stderr)
                 continue
             screens = path.with_suffix("")

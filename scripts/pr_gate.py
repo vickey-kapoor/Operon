@@ -158,6 +158,7 @@ CLASS_RULES: tuple[ClassRule, ...] = (
     ClassRule("KAN-227", "evals/**", "paid", "eval or script file"),
     ClassRule("KAN-227", "scripts/**", "paid", "eval or script file"),
     ClassRule("KAN-227", "src/operon/models/usage.py", "paid", "cost or model file"),
+    ClassRule("KAN-377", "src/operon/models/catalog.py", "paid", "cost or model file"),
     ClassRule("KAN-227", "src/operon/core/settings.py", "paid", "cost or model file"),
     ClassRule("KAN-227", "src/operon/agent/backends/model_adapter/registry.py", "paid", "cost or model file"),
     ClassRule("KAN-227", "src/operon/agent/backends/model_adapter/models.yaml", "paid", "cost or model file"),

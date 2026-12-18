@@ -33,26 +33,19 @@ SUBSET_FILE = Path(__file__).with_name("osworld_subset.json")
 # OSWorld's own runner waits 20 s before evaluating (lib_run_single.py): Chrome saves preference
 # changes to disk with a delay, and file-based checkers read the stale value if we score at once.
 EVALUATE_SETTLE_S = 20.0
-# The registry profiles (KAN-168, models.yaml) an OSWorld run may use besides Gemini, with the names runs
-# carry in chat. The one allow-list: bench_batch.py reads it from here. This file imports no Operon code.
-MODEL_LABELS = {
-    "claude-sonnet-5-5": "Claude Sonnet 5.5",
-    "claude-opus-5-5": "Claude Opus 5.5",
-    "claude-fable-5-2": "Claude Fable 5.2",
-    "openai-computer-use": "GPT computer use",  # gpt-6.1-sol, kept so old cells keep their meaning
-    "gpt-6.2-sol": "GPT-6.2 Sol",
-    "gpt-6.3-astra": "GPT-6.3 Astra",
-}
+# The OSWorld allow-lists come from osworld_models.json, generated from models.yaml (the one catalog of model ids,
+# prices and labels, KAN-377) by `python -m operon.models.catalog --write`. This file runs without Operon and
+# PyYAML, so it reads the JSON only. To add a model, edit models.yaml and run that command.
+_MODELS = json.loads(Path(__file__).with_name("osworld_models.json").read_text(encoding="utf-8"))
+# The registry profiles (KAN-168) an OSWorld run may use besides Gemini, with the names runs carry in chat.
+# The one allow-list: bench_batch.py reads it from here.
+MODEL_LABELS: dict[str, str] = dict(_MODELS["profiles"])
 # The Gemini models a run without --model may use (KAN-361), set through OPERON_DESKTOP_MODEL. Default first.
-DEFAULT_GEMINI_MODEL = "gemini-3.5-flash"
+DEFAULT_GEMINI_MODEL: str = _MODELS["default_gemini"]
 # Operon's own defaults for the done check and the planner (KAN-373); tests/evals pins them to Settings.
 DONE_CHECK_MODEL = "gemini-3.5-flash"
 PLANNER_MODEL = "gemini-3.5-flash-lite"
-GEMINI_MODELS = {
-    "gemini-3.5-flash": "Gemini 3.5 Flash",
-    "gemini-3.8-flash": "Gemini 3.8 Flash",
-    "gemini-4-carbon": "Gemini 4 Carbon",
-}
+GEMINI_MODELS: dict[str, str] = dict(_MODELS["gemini"])
 # A non-default Gemini model names the run; the default stays plain "Gemini" like earlier reports.
 GEMINI_LABELS = {k: v for k, v in GEMINI_MODELS.items() if k != DEFAULT_GEMINI_MODEL}
 RUN_ID_RE = re.compile(r"Run ([0-9a-f]{8}-[0-9a-f-]{27}|[0-9a-f]{8,}) started")

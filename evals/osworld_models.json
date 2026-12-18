@@ -1,0 +1,17 @@
+{
+  "_generated": "Generated from src/operon/agent/backends/model_adapter/models.yaml by python -m operon.models.catalog --write; do not edit.",
+  "profiles": {
+    "claude-sonnet-5-5": "Claude Sonnet 5.5",
+    "claude-opus-5-5": "Claude Opus 5.5",
+    "claude-fable-5-2": "Claude Fable 5.2",
+    "openai-computer-use": "GPT computer use",
+    "gpt-6.2-sol": "GPT-6.2 Sol",
+    "gpt-6.3-astra": "GPT-6.3 Astra"
+  },
+  "gemini": {
+    "gemini-3.5-flash": "Gemini 3.5 Flash",
+    "gemini-3.8-flash": "Gemini 3.8 Flash",
+    "gemini-4-carbon": "Gemini 4 Carbon"
+  },
+  "default_gemini": "gemini-3.5-flash"
+}

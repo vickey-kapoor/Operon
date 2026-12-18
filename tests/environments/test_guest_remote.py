@@ -463,6 +463,14 @@ def test_a_dropped_connection_on_capture_is_tried_again(tmp_path, monkeypatch):
     assert len(calls) == 3 and pauses == [1.0, 2.0]
 
 
+def test_the_retry_warning_says_what_failed(tmp_path, monkeypatch, caplog):
+    remote, calls, pauses = _flaky_guest(tmp_path, [503, httpx.ConnectError, "ok"], monkeypatch)
+    with caplog.at_level("WARNING", logger="operon.environments.remote"):
+        asyncio.run(remote.capture())
+    warnings = [r.getMessage() for r in caplog.records if "guest capture failed" in r.getMessage()]
+    assert len(warnings) == 2 and "HTTP 503" in warnings[0] and "ConnectError" in warnings[1]
+
+
 def test_a_capture_that_keeps_failing_ends_after_three_tries(tmp_path, monkeypatch):
     remote, calls, pauses = _flaky_guest(tmp_path, [503], monkeypatch)
     with pytest.raises(httpx.HTTPStatusError):
@@ -530,8 +538,13 @@ def test_a_retry_that_trickles_is_cut_at_the_budget(tmp_path, monkeypatch):
 
     monkeypatch.setattr(remote, "_capture_once", once)
     started = real_time.monotonic()
+
+    async def bounded() -> None:
+        # An outer limit, so a retry left unbounded fails this test instead of hanging the run.
+        await asyncio.wait_for(remote.capture(), timeout=20)
+
     with pytest.raises(GuestUnavailableError):
-        asyncio.run(remote.capture())
+        asyncio.run(bounded())
     assert len(calls) == 1 and len(hung) == 1 and pauses == [1.0]
     assert real_time.monotonic() - started < 10.0
 

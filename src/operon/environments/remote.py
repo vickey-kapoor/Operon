@@ -135,23 +135,25 @@ class RemoteDesktopExecutor:
                 except asyncio.TimeoutError as exc:
                     raise httpx.ReadTimeout(f"capture retry outlasted the {left:.1f} s left") from exc
             except httpx.HTTPStatusError as exc:
-                if exc.response.status_code < 500 or not self._can_retry_capture(attempt, deadline):
+                if exc.response.status_code < 500 or not self._can_retry_capture(attempt, deadline, exc):
                     raise
             except httpx.TransportError as exc:
-                if isinstance(exc, httpx.TimeoutException) or not self._can_retry_capture(attempt, deadline):
+                if isinstance(exc, httpx.TimeoutException) or not self._can_retry_capture(attempt, deadline, exc):
                     raise
             await asyncio.sleep(_CAPTURE_BACKOFF_S[min(attempt, len(_CAPTURE_BACKOFF_S) - 1)])
         raise AssertionError("unreachable: the last try returns or raises")
 
     @staticmethod
-    def _can_retry_capture(attempt: int, deadline: float) -> bool:
+    def _can_retry_capture(attempt: int, deadline: float, exc: Exception) -> bool:
         if attempt == _CAPTURE_ATTEMPTS - 1:
             return False
         pause = _CAPTURE_BACKOFF_S[min(attempt, len(_CAPTURE_BACKOFF_S) - 1)]
         if deadline - time.monotonic() - pause < 1.0:
             return False
-        logger.warning("guest capture failed; trying again in %.0f s (try %d of %d)",
-                       pause, attempt + 2, _CAPTURE_ATTEMPTS)
+        reason = (f"HTTP {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError)
+                  else type(exc).__name__)
+        logger.warning("guest capture failed (%s); trying again in %.0f s (try %d of %d)",
+                       reason, pause, attempt + 2, _CAPTURE_ATTEMPTS)
         return True
 
     async def capture(self) -> CaptureFrame:

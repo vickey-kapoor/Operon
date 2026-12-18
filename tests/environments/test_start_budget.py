@@ -44,3 +44,13 @@ def test_an_unknown_environment_boots_nothing(monkeypatch):
 @pytest.mark.parametrize("name", sorted(_PROVIDERS))
 def test_a_budget_is_a_plain_non_negative_number(name):
     assert get_provider(name).start_budget_s >= 0
+
+
+def test_health_budget_never_raises_when_the_provider_cannot_be_built(monkeypatch):
+    def broken():
+        raise PermissionError("cannot read the image files")
+
+    monkeypatch.setitem(_PROVIDERS, "live", broken)
+    monkeypatch.setattr(registry, "environment_name", lambda: "live")
+    assert registry.start_budget_s() == 0.0
+    assert registry.longest_start_budget_s() > 0  # the other providers still count

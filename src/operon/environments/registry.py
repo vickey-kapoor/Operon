@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 
 from operon.core.settings import get_settings
 from operon.environments.base import EnvironmentProvider
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_ENVIRONMENT = "live"
 
@@ -94,11 +97,21 @@ def get_provider(name: str | None = None) -> EnvironmentProvider:
     return factory()
 
 
+def _budget_of(name: str) -> float:
+    try:
+        return float(get_provider(name).start_budget_s)
+    except Exception:
+        logger.debug("start_budget_s: could not build %r", name, exc_info=True)
+        return 0.0
+
+
 def longest_start_budget_s() -> float:
     """The longest time any provider may spend in ``start()``, from this process's settings (seconds).
     The API reports it on ``/health`` so a remote client can outwait a billed machine's boot.
-    ``osworld`` counts too and adds 0: its VM is managed outside Operon, so ``start()`` boots nothing."""
-    return max(float(get_provider(name).start_budget_s) for name in _PROVIDERS)
+    ``osworld`` counts too and adds 0: its VM is managed outside Operon, so ``start()`` boots nothing.
+    Building a provider only reads settings and imports its small module (no docker, pyautogui or
+    browser is loaded), and one that cannot be built here counts 0 instead of failing ``/health``."""
+    return max(_budget_of(name) for name in _PROVIDERS)
 
 
 def start_budget_s() -> float:
@@ -107,5 +120,6 @@ def start_budget_s() -> float:
     only as long as this server's provider needs. Each provider declares its own (``start_budget_s``)."""
     try:
         return float(get_provider().start_budget_s)
-    except ValueError:  # an unknown name boots nothing here
-        return 0.0
+    except Exception:  # /health is unauthenticated and must not fail: an unknown name or a provider that
+        logger.debug("start_budget_s: could not build %r", environment_name(), exc_info=True)
+        return 0.0  # cannot be built here boots nothing

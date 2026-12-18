@@ -139,11 +139,17 @@ class GuestProvider(EnvironmentProvider):
 
             wait_for_guest(self._endpoint, token, timeout_s=timeout_s)
         except BaseException as exc:
+            logs = ""
             try:
-                logs = self.guest_logs()
-            except Exception:  # the log is a courtesy; the start failure is the error to show
-                logs = ""
-            self.stop()
+                # A cancel or Ctrl+C goes straight to stop(): no slow log read first. Only a failure
+                # that will be reported takes the log, and stop() runs even if that read is interrupted.
+                if isinstance(exc, Exception):
+                    try:
+                        logs = self.guest_logs()
+                    except Exception:  # the log is a courtesy; the start failure is the error to show
+                        logs = ""
+            finally:
+                self.stop()
             if isinstance(exc, Exception):
                 raise RuntimeError(f"{exc}\n{self.guest_log_title}:\n{logs.strip()}") from exc
             raise

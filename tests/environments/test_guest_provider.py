@@ -79,3 +79,35 @@ def test_guest_env_passes_structure_only_to_a_guest_that_reads_it(monkeypatch, r
     linux = LinuxContainerProvider(runner=FakeDocker(), root=repo)
     assert linux.guest_env() == {"OPERON_TOOLS": "all", "OPERON_STRUCTURE": "on"}
     assert get_provider("dockur-windows").guest_env() == {"OPERON_TOOLS": "all"}
+
+
+def test_a_cancel_during_the_wait_stops_without_reading_the_logs(monkeypatch, repo):
+    def cancelled(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("operon.environments.remote.wait_for_guest", cancelled)
+    docker = FakeDocker()
+    provider = LinuxContainerProvider(runner=docker, root=repo)
+    with pytest.raises(KeyboardInterrupt):
+        provider.start()
+    assert "logs" not in docker.verbs() and docker.verbs()[-1] == "rm" and provider.container is None
+
+
+def test_an_interrupt_inside_the_log_read_still_stops(monkeypatch, repo):
+    def fails(*args, **kwargs):
+        raise RuntimeError("guest did not answer")
+
+    monkeypatch.setattr("operon.environments.remote.wait_for_guest", fails)
+
+    class InterruptedLogs(FakeDocker):
+        def __call__(self, argv, **kwargs):
+            if argv[1] == "logs":
+                self.calls.append(argv[1:])
+                raise KeyboardInterrupt
+            return super().__call__(argv, **kwargs)
+
+    docker = InterruptedLogs()
+    provider = LinuxContainerProvider(runner=docker, root=repo)
+    with pytest.raises(KeyboardInterrupt):
+        provider.start()
+    assert docker.verbs()[-1] == "rm" and provider.container is None

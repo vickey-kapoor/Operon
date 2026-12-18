@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 
@@ -37,6 +38,16 @@ class EnvironmentProvider(ABC):
     #: a run there hides open windows first, since there is nothing of yours to keep. False for
     #: the live desktop and for a lasting machine such as a cloud VM or Cloud PC.
     throwaway: bool = False
+    #: True when the machine is managed outside Operon (the OSWorld VM at a URL): ``start()`` boots
+    #: nothing and there is no guest agent to start, so ``GuestProvider`` and ``start_budget_s`` do not apply.
+    external_machine: bool = False
+
+    @property
+    def start_budget_s(self) -> float:
+        """The longest ``start()`` may take, in seconds, from this provider's own settings (KAN-375).
+        0 for a provider that boots nothing. The API reports it on ``/health`` and the CLI sizes its
+        wait from it, so a provider that boots a machine sets it here, never in ``registry.py``."""
+        return 0.0
 
     @property
     def billed(self) -> bool:
@@ -75,3 +86,77 @@ def guest_tools_setting() -> str:
     if desktop_mode_config().backend != "computer_use":
         return "off"
     return (get_settings().tools or "").strip()
+
+
+class GuestProvider(EnvironmentProvider):
+    """A provider whose desktop runs on a guest machine, driven through the guest agent (KAN-374).
+
+    It owns what every such provider repeated by hand: the guest token and endpoint, the wait for the
+    guest (with the guest's last log lines in the error, and the machine stopped, when it never
+    answers), the "start() must finish before build_executor()" guard, and the settings every guest
+    needs (``guest_env``). A subclass supplies only boot, ``guest_logs`` and teardown (``stop``).
+    """
+
+    runs_on_host = False
+    #: True when the guest can read screen structure (the Linux guest's AT-SPI, KAN-272), so the host's
+    #: ``OPERON_STRUCTURE`` opt-in is passed to it. Windows guests have no structure backend yet (KAN-275).
+    guest_structure: bool = False
+    #: The heading of the guest's log lines in a start error.
+    guest_log_title: str = "Guest log"
+
+    _token: str | None = None
+    _endpoint: str | None = None
+
+    def guest_env(self) -> dict[str, str]:
+        """The settings every guest machine runs with (name -> value): the tools the model is offered,
+        and, for a guest that supports it, the structure opt-in."""
+        env: dict[str, str] = {}
+        tools = guest_tools_setting()
+        if tools:
+            env["OPERON_TOOLS"] = tools
+        if self.guest_structure:
+            from operon.core.settings import get_settings
+
+            if get_settings().structure:
+                env["OPERON_STRUCTURE"] = "on"
+        return env
+
+    def guest_logs(self) -> str:
+        """The guest's last log lines, for a start error. Empty when the machine has none to show."""
+        return ""
+
+    def guest_trusted_host(self) -> str | None:
+        """The guest's own address when a secret may be sent to it though it is not loopback."""
+        return None
+
+    def await_guest(self, find_endpoint: Callable[[], str], token: str, timeout_s: float) -> None:
+        """Find the guest's endpoint, wait until it answers, and keep it in ``_endpoint``. On any
+        failure, including a cancel or Ctrl+C, take the last log lines, ``stop()`` the machine so it is
+        never left running, and raise (an ``Exception`` is re-raised with the log lines added)."""
+        try:
+            self._endpoint = find_endpoint()
+            from operon.environments.remote import wait_for_guest
+
+            wait_for_guest(self._endpoint, token, timeout_s=timeout_s)
+        except BaseException as exc:
+            logs = ""
+            try:
+                # A cancel or Ctrl+C goes straight to stop(): no slow log read first. Only a failure
+                # that will be reported takes the log, and stop() runs even if that read is interrupted.
+                if isinstance(exc, Exception):
+                    try:
+                        logs = self.guest_logs()
+                    except Exception:  # the log is a courtesy; the start failure is the error to show
+                        logs = ""
+            finally:
+                self.stop()
+            if isinstance(exc, Exception):
+                raise RuntimeError(f"{exc}\n{self.guest_log_title}:\n{logs.strip()}") from exc
+            raise
+
+    def build_executor(self):
+        if self._endpoint is None or self._token is None:
+            raise RuntimeError(f"{self.name}: start() must finish before build_executor()")
+        from operon.environments.remote import RemoteDesktopExecutor
+
+        return RemoteDesktopExecutor(self._endpoint, self._token, trusted_host=self.guest_trusted_host())

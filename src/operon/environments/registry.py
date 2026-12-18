@@ -55,6 +55,12 @@ def _osworld() -> EnvironmentProvider:
     return OSWorldProvider()
 
 
+def _waa() -> EnvironmentProvider:
+    from operon.environments.waa import WAAProvider
+
+    return WAAProvider()
+
+
 # Name -> factory. Factories import lazily so an unused provider's dependencies
 # (pyautogui, docker, az) are never loaded.
 _PROVIDERS: dict[str, Callable[[], EnvironmentProvider]] = {
@@ -64,6 +70,7 @@ _PROVIDERS: dict[str, Callable[[], EnvironmentProvider]] = {
     "dockur-windows": _dockur_windows,
     "windows365": _windows365,
     "osworld": _osworld,
+    "waa": _waa,
     "azure-vm": _azure_vm,
 }
 

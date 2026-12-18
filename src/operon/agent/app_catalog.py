@@ -124,6 +124,10 @@ def launch_targets() -> dict[str, str]:
     """The launch catalog for the configured desktop platform (and the OSWorld machine)."""
     from operon.core.settings import get_settings
 
-    if get_settings().environment == "osworld":
+    environment = get_settings().environment
+    if environment == "osworld":
         return OSWORLD_APP_LAUNCH_TARGETS
+    if environment == "waa":
+        # The Windows Agent Arena VM is Windows whatever the host runs on (KAN-184).
+        return APP_LAUNCH_TARGETS
     return LINUX_APP_LAUNCH_TARGETS if desktop_platform() == LINUX else APP_LAUNCH_TARGETS

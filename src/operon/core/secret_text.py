@@ -182,9 +182,64 @@ class Needles(list[str]):
         super().__init__(items)
         self.combined = combined
         self.patterns = list(patterns)
+        self._tail_cache: dict[str, list[tuple[int, str]]] = {}
 
     def __repr__(self) -> str:  # never the values: a log or a traceback must not print them
         return f"<Needles n={len(self)}>"
+
+    def _tails(self, needle: str) -> list[tuple[int, str]]:
+        """``(shift, tail)`` pairs: a copy of ``needle`` that overlaps one at ``h`` starts at ``h + shift`` exactly when the
+        text after ``h + len(needle)`` begins with ``tail``. Only the smallest period and the periods past
+        ``len - period`` count (any other overlap is a multiple of the smallest, by Fine and Wilf)."""
+        cached = self._tail_cache.get(needle)
+        if cached is None:
+            m = len(needle)
+            prefix = [0] * m
+            for i in range(1, m):
+                b = prefix[i - 1]
+                while b and needle[i] != needle[b]:
+                    b = prefix[b - 1]
+                prefix[i] = b + (needle[i] == needle[b])
+            borders: list[int] = []
+            b = prefix[-1] if m else 0
+            while b:
+                borders.append(b)
+                b = prefix[b - 1]
+            smallest = m - borders[0] if borders else m
+            cached = [(m - b, needle[b:]) for b in borders if m - b == smallest or m - b > m - smallest]
+            self._tail_cache[needle] = cached
+        return cached
+
+    def _occurrences(self, text: str, needle: str) -> list[tuple[int, int]]:
+        """The spans of every copy of ``needle`` in ``text``, overlapping ones too, without testing every start: a copy
+        that overlaps a known one sits a period of the needle away, so each is one short ``startswith``. Linear for a
+        periodic needle. Copies that overlap are returned as one run."""
+        spans: list[tuple[int, int]] = []
+        m = len(needle)
+        floor = 0
+        run: list[int] = []  # [start, end] of the run being built
+        at = text.find(needle)
+        while at != -1:
+            stack = [at]
+            seen = {at}
+            while stack:
+                h = stack.pop()
+                floor = max(floor, h + m)
+                if run and run[0] <= h < run[1]:
+                    run[1] = max(run[1], h + m)
+                else:
+                    if run:
+                        spans.append((run[0], run[1]))
+                    run = [h, h + m]
+                for shift, tail in self._tails(needle):
+                    nxt = h + shift
+                    if nxt not in seen and text.startswith(tail, h + m):
+                        seen.add(nxt)
+                        stack.append(nxt)
+            at = text.find(needle, floor)
+        if run:
+            spans.append((run[0], run[1]))
+        return spans
 
     def mask(self, text: str) -> str:
         """``text`` with every occurrence of every needle masked: the union of all matches, overlapping ones merged, so
@@ -194,10 +249,7 @@ class Needles(list[str]):
             return text
         spans = [m.span() for m in self.combined.finditer(text)]
         for needle in self:
-            at = text.find(needle)
-            while at != -1:
-                spans.append((at, at + len(needle)))
-                at = text.find(needle, at + 1)
+            spans.extend(self._occurrences(text, needle))
         for pattern in self.patterns:
             spans.extend(m.span() for m in pattern.finditer(text))
         spans.sort()
@@ -432,7 +484,9 @@ class Masker:
     whether or not ``OPERON_SECRETS`` is on, since values may have been stored earlier.
 
     The cache holds the secret values in this process's memory (as the vault reads do while they are used). A needle
-    set built while a value could not be read is never cached."""
+    set built while a value could not be read is never cached. So while a value stays unreadable, every call re-reads the
+    vault and the run log withholds every line: a permanently corrupt entry withholds the whole log until it is fixed or
+    removed."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()

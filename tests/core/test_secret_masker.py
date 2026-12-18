@@ -160,3 +160,72 @@ def test_needles_and_masker_never_print_values(vault_dir: Path) -> None:
     masker = secret_text.default_masker()
     masker.mask("x")
     assert "zq7Xk9pw" not in repr(masker) + repr(masker.needles())
+
+
+def test_the_union_scan_matches_a_brute_force_oracle() -> None:
+    import random
+    import re
+
+    rng = random.Random(376)
+    for _ in range(3000):
+        values = list({"".join(rng.choice("ab") for _ in range(rng.randint(1, 6))) for _ in range(rng.randint(1, 3))})
+        text = "".join(rng.choice("abc") for _ in range(rng.randint(0, 24)))
+        covered = [False] * len(text)
+        for v in values:
+            for i in range(len(text)):
+                if text.startswith(v, i):
+                    covered[i : i + len(v)] = [True] * len(v)
+        needles = secret_text.Needles(values)
+        needles.combined = re.compile("|".join(re.escape(v) for v in values))
+        out = needles.mask(text)
+        revealed = [c for c, hit in zip(text, covered, strict=True) if not hit]
+        assert out.replace("[secret]", "") == "".join(revealed), (values, text, out)
+
+
+def test_a_periodic_value_in_a_long_text_is_masked_in_linear_time() -> None:
+    import time
+
+    value = "a" * 5000
+    needles = secret_text.build_needles([value] + ["a" * (4000 + i) for i in range(20)])
+    text = "a" * 100_000
+    start = time.perf_counter()
+    assert needles.mask(text) == "[secret]"
+    # measured about 0.5 s here (21 values); the old overlapping find loop took seconds. The bound is several times the sample.
+    assert time.perf_counter() - start < 3.0
+
+
+def test_a_same_size_replacement_in_one_mtime_tick_still_changes_the_signature(
+    vault_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    from types import SimpleNamespace
+
+    vault.set_secret("a", "zq7Xk9pw")
+    real_scandir = os.scandir
+
+    class _Entry:
+        def __init__(self, entry: os.DirEntry[str]) -> None:
+            self.name = entry.name
+            real = entry.stat()
+            # the same mtime and size on both calls: only the inode and ctime can tell the files apart
+            self._stat = SimpleNamespace(
+                st_mtime_ns=1, st_size=real.st_size, st_ino=real.st_ino, st_ctime_ns=real.st_ctime_ns
+            )
+
+        def stat(self) -> object:
+            return self._stat
+
+    class _Scan:
+        def __init__(self, path: str) -> None:
+            self._inner = real_scandir(path)
+
+        def __enter__(self) -> list[_Entry]:
+            return [_Entry(e) for e in self._inner.__enter__()]
+
+        def __exit__(self, *exc: object) -> None:
+            self._inner.__exit__(*exc)
+
+    monkeypatch.setattr(os, "scandir", _Scan)
+    before = vault.signature()
+    vault.set_secret("a", "mm4Tr8vb")  # os.replace: a new inode
+    assert vault.signature() != before

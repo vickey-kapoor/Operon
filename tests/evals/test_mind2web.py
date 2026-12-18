@@ -81,11 +81,11 @@ def test_the_committed_task_file_keeps_its_invariants() -> None:
 def test_freeze_command_writes_the_document(tmp_path: Path) -> None:
     data, out = tmp_path / "d.json", tmp_path / "t.json"
     data.write_text(json.dumps(synthetic()), encoding="utf-8")
-    assert m.main(["freeze", "--dataset", str(data), "--out-dir", str(out)]) == 0
+    assert m.main(["freeze", "--dataset", str(data), "--out", str(out)]) == 0
     assert len(json.loads(out.read_text(encoding="utf-8"))["tasks"]) == 25
     data.write_text(json.dumps(synthetic()[:12]), encoding="utf-8")
     with pytest.raises(SystemExit):
-        m.main(["freeze", "--dataset", str(data), "--out-dir", str(out)])
+        m.main(["freeze", "--dataset", str(data), "--out", str(out)])
 
 
 # -- the command and its environment ---------------------------------------------------------------

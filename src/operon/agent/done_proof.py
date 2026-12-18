@@ -212,6 +212,9 @@ _PROOF_INSTRUCTION = (
 # turns do not re-send it, Codex on #496), so a number derived from it could point at the wrong step. Each
 # note also lists the steps that can be cited, so a miscount corrects itself.
 _NUMBERING = " Steps are numbered from 1: count each turn you take, in order."
+# KAN-364: where the done call has a ``proof_steps`` field, the steps are data, not prose.
+_FIELD_INSTRUCTION = " Also list those step numbers in the proof_steps field of the call that finishes the task."
+MAX_PROOF_STEPS = 50
 # A step list: "step 3", "steps 2, 4 and 6", "steps 9-11". Two rules keep prose out of it (KAN-332):
 # - Commas: after the plural "steps" a comma always separates ("steps 101,102,103", "steps 5,100"). After
 #   the singular "step" a strict thousands number is one number ("step 1,000" is 1000, never 1 and 0).
@@ -241,6 +244,34 @@ def proof_instruction() -> str:
     if not get_settings().done_proof:
         return ""
     return "\n\n" + _PROOF_INSTRUCTION + _NUMBERING
+
+
+def proof_field_instruction() -> str:
+    """The extra sentence for a backend whose done call has a ``proof_steps`` field (empty when the flag is off)."""
+    return _FIELD_INSTRUCTION if get_settings().done_proof else ""
+
+
+def clean_proof_steps(value: object) -> list[int] | None:
+    """A model's ``proof_steps`` made safe: ints only (no bools, no numeric strings), above 0, no repeats, at most 50.
+
+    None when the model gave no list; an empty list when nothing in it was usable (the check then falls back to the prose).
+    """
+    if not isinstance(value, list | tuple):
+        return None
+    clean: list[int] = []
+    for item in value:
+        if isinstance(item, int) and not isinstance(item, bool) and item > 0 and item not in clean:
+            clean.append(item)
+        if len(clean) >= MAX_PROOF_STEPS:
+            break
+    return clean
+
+
+def steps_cited(message: str, proof_steps: Sequence[int] | None = None) -> tuple[list[int], Literal["field", "prose"]]:
+    """The cited steps and where they came from: the typed field when it holds any, else the prose parser (KAN-364)."""
+    if proof_steps:
+        return list(proof_steps), "field"
+    return cited_steps(message), "prose"
 
 
 def cited_steps(message: str) -> list[int]:
@@ -296,14 +327,17 @@ def steps_hint(steps: dict[int, bool], current_step: int) -> str:
     return f"This done is step {current_step}. Steps that worked and can be cited: {listed}."
 
 
-def check_steps(message: str, steps: dict[int, bool], current_step: int) -> tuple[DoneFinding, ...]:
+def check_steps(
+    message: str, steps: dict[int, bool], current_step: int, proof_steps: Sequence[int] | None = None
+) -> tuple[DoneFinding, ...]:
     """Each cited step must be an earlier step of this run that succeeded; at least one must be cited.
 
     ``steps`` maps a logged step number to whether it can be cited (it ran, succeeded and showed
     something: see :func:`read_rows`). The done's own step
-    (``current_step``) is not evidence of anything.
+    (``current_step``) is not evidence of anything. ``proof_steps`` (the done call's typed field) is read first;
+    the prose parser :func:`cited_steps` is only the fallback (KAN-364).
     """
-    cited = cited_steps(message)
+    cited, _ = steps_cited(message, proof_steps)
     if not cited:
         return (
             DoneFinding(
@@ -320,9 +354,15 @@ def check_steps(message: str, steps: dict[int, bool], current_step: int) -> tupl
     return tuple(findings)
 
 
-def check_proof(message: str, actions: Sequence[LoggedAction], steps: dict[int, bool], current_step: int) -> tuple[DoneFinding, ...]:
+def check_proof(
+    message: str,
+    actions: Sequence[LoggedAction],
+    steps: dict[int, bool],
+    current_step: int,
+    proof_steps: Sequence[int] | None = None,
+) -> tuple[DoneFinding, ...]:
     """:func:`check_done` plus :func:`check_steps`; empty when the done is proven."""
-    return (*check_done(message, actions), *check_steps(message, steps, current_step))
+    return (*check_done(message, actions), *check_steps(message, steps, current_step, proof_steps))
 
 
 # Steps that only look or wait. A read of a file or a page (read_file, http_get) stays citable:

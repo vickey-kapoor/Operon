@@ -102,6 +102,9 @@ class AgentAction(StrictModel):
     tool: str | None = Field(default=None, min_length=1)
     tool_args: dict[str, Any] | None = None
     target_context: TargetSelectionContext | None = None
+    # STOP only (KAN-364, OPERON_DONE_PROOF): the steps the model says show its done, as data. The backend
+    # cleans them (ints above 0, at most 50); the done-proof check reads them before parsing the prose.
+    proof_steps: list[int] | None = Field(default=None, max_length=50)
     # Internal servo flag: skip variance check for known blank-but-valid input regions
     # (e.g. Notepad text area). Set by the loop after target element type lookup.
     is_input_zone: bool = False
@@ -111,6 +114,8 @@ class AgentAction(StrictModel):
         """Ensure action payloads contain only the fields valid for the action type."""
         _new_fields = (self.x_end, self.y_end, self.scroll_amount)
         _typing_flags = (self.clear_before_typing, self.press_enter)
+        if self.proof_steps is not None and self.action_type is not ActionType.STOP:
+            raise ValueError("proof_steps is only valid on stop")
         if self.horizontal is not None and self.action_type is not ActionType.SCROLL:
             raise ValueError("horizontal is only valid on scroll")
         if self.modifiers is not None:

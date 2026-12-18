@@ -891,3 +891,32 @@ def test_a_timeout_kills_a_grandchild_too(tmp_path: Path) -> None:
             return
         time.sleep(0.1)
     raise AssertionError("the grandchild is still running after the timeout")
+
+
+# --- drift checks on the setup script (it cannot run here; the walk-through on Windows proves it) ---
+
+SETUP_PS1 = Path(__file__).resolve().parents[2] / "scripts" / "setup-pc-verifier.ps1"
+
+
+def _ps1_function(name: str) -> str:
+    text = SETUP_PS1.read_text(encoding="utf-8")
+    start = text.index(f"function {name}")
+    end = text.find("\nfunction ", start + 1)
+    return text[start : end if end != -1 else len(text)]
+
+
+def test_drift_takeown_always_gives_the_secrets_to_administrators() -> None:
+    text = SETUP_PS1.read_text(encoding="utf-8")
+    calls = [line for line in text.splitlines() if "takeown.exe" in line and not line.lstrip().startswith("#")]
+    assert calls and all("/A" in line.split() for line in calls)
+
+
+def test_drift_the_secrets_folder_is_locked_in_a_finally() -> None:
+    text = SETUP_PS1.read_text(encoding="utf-8")
+    finally_at = text.index("} finally {\n        $secretsGranted = Lock-SecretsFolder")
+    assert text.rfind("try {", 0, finally_at) > text.index("Open-SecretsForAdmin", text.index("function Step-Install"))
+
+
+def test_drift_the_read_back_never_lists_the_locked_folder() -> None:
+    body = _ps1_function("Assert-SecretsLocked")
+    assert "Get-ChildItem" not in body and "operon-verifier.pem" in body and "gh-token.txt" in body

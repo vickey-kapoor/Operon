@@ -321,8 +321,9 @@ function Set-LockedAcl([string]$Path, [string[]]$Accounts, [string]$Owner, [swit
     return @($Accounts)
 }
 
-# The secrets folder: each file first, then the folder itself, last of all. Once the folder's inheritance is removed and
-# its owner is the verifier, administrators lose access, so nothing may touch it after this (no /T on the folder).
+# The secrets folder: each file first, then the folder itself, last of all. Once the folder's inheritance is removed,
+# only the verifier holds an entry; the owner (Administrators) keeps only the owner's implicit right to read and change
+# the permissions, so nothing may list or open it after this (no /T on the folder).
 function Lock-SecretsFolder([string]$Verifier) {
     $files = @(Get-ChildItem -LiteralPath $SecretsDir -Force -Recurse | Sort-Object { $_.FullName.Length } -Descending)
     $owner = "*$SidAdministrators"   # owned by the Administrators group, never by Vickey's own account
@@ -331,13 +332,16 @@ function Lock-SecretsFolder([string]$Verifier) {
 }
 
 # Read the secrets folder and its files back: the owner must be Administrators, and only the verifier (and the allowed
-# system SIDs, never Everyone, Users, Authenticated Users or you) may hold any entry.
+# system SIDs, never Everyone, Users, Authenticated Users or you) may hold any entry. After the lock an administrator
+# cannot list the folder, so this reads the folder and the two known files by name: Get-Acl needs only the owner's
+# implicit read-permissions right, and Windows lets every account pass through a folder it cannot list.
 function Assert-SecretsLocked([string]$Verifier) {
     $verifierSid = (Resolve-Sid $Verifier).Value
     $mySid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    $items = @(Get-Item -LiteralPath $SecretsDir -Force) + @(Get-ChildItem -LiteralPath $SecretsDir -Force -Recurse)
-    foreach ($item in $items) {
-        $acl = Get-Acl -LiteralPath $item.FullName
+    $paths = @($SecretsDir, (Join-Path $SecretsDir 'operon-verifier.pem'), (Join-Path $SecretsDir 'gh-token.txt'))
+    foreach ($path in $paths) {
+        $item = [pscustomobject]@{ FullName = $path }
+        $acl = Get-Acl -LiteralPath $path
         $ownerSid = ([System.Security.Principal.NTAccount]$acl.Owner).Translate([System.Security.Principal.SecurityIdentifier]).Value
         if ($ownerSid -ne $SidAdministrators) { throw "The owner of $($item.FullName) is $($acl.Owner), not Administrators. Stopping." }
         $seenVerifier = $false
@@ -508,6 +512,9 @@ function Step-Install {
         }
         Write-Utf8NoBom (Join-Path $SecretsDir 'gh-token.txt') $token
         $token = $null
+        # The read-back after the lock can only check the two known files, so nothing else may be in the folder.
+        $extra = @(Get-ChildItem -LiteralPath $SecretsDir -Force | Where-Object { @('operon-verifier.pem', 'gh-token.txt') -notcontains $_.Name })
+        if (@($extra).Count -gt 0) { throw "Not safe: $SecretsDir holds other files ($(@($extra.Name) -join ', ')). Remove them and run Install again." }
     } finally {
         $secretsGranted = Lock-SecretsFolder $verifier
     }
@@ -541,8 +548,8 @@ function Step-Install {
     if (Test-Path $gitBash) { $config['git_bash'] = $gitBash }
     Write-Utf8NoBom $ConfigPath ($config | ConvertTo-Json)
 
-    # ACLs. The verifier owns the secrets folder and nobody else, not even Administrators or SYSTEM, can read it by
-    # default. (An elevated administrator can still take ownership and grant themselves access: Windows allows that.
+    # ACLs. Administrators own the secrets folder, and only the verifier holds an entry: nobody else, not even
+    # Administrators or SYSTEM, can read it by default. (An elevated administrator can still take ownership and grant themselves access: Windows allows that.
     # The aim is to keep the coding agent, which runs as you without elevation, out.)
     $shared = @($verifier, "*$SidSystem", "*$SidAdministrators")
     [void](Set-LockedAcl $Home2 $shared $verifier)                       # the folder itself; its children are locked next

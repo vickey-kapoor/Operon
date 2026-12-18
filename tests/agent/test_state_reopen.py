@@ -119,3 +119,36 @@ async def test_set_status_ends_an_interrupted_run_again_with_its_own_row(
     # reopen(keep_reason=True) cleared the marker, then record_run_end wrote a fresh row.
     assert after.ended_at is not None and after.ended_at != datetime(2026, 1, 1, tzinfo=UTC)
     assert after.stop_reason is StopReason.INTERRUPTED and after.interrupted_from is RunStatus.RUNNING
+
+
+# Every AgentState field that is NOT an end-of-run field, grouped by why. A new field must be marked
+# `json_schema_extra={"ending": True}` (so AgentState.reopen() clears it) or be added here.
+NOT_ENDING = {
+    # What the run is and how it was started.
+    "run_id", "intent", "start_url", "headless", "benchmark", "mode", "environment", "permission_mode",
+    "max_steps", "started_at",
+    # Progress and history that a resumed run carries on from.
+    "status", "current_subgoal", "step_count", "observation_history", "action_history",
+    "verification_history", "retry_counts", "progress_state", "artifact_paths", "target_failure_counts",
+    "force_fresh_perception", "last_rule_trace",
+    # Run totals: they only grow, and a resume must keep them.
+    "done_checks", "recovered_errors", "action_channels", "structure_problems", "approval_count",
+    "takeover_count",
+    # The person's control of the run, handled by hand-back and takeover, not by a resume.
+    "in_takeover",
+    # The pause question: cancel_ask() and the approval paths own it, and a resume may re-pause on it.
+    "hitl_message", "pending_approval",
+    # Saved when a run ends and overwritten by its next ending, never read while it runs.
+    "efficiency", "loop_flag",
+}
+
+
+def test_every_state_field_is_classified_as_ending_or_not() -> None:
+    ending = set(_ending_fields())
+    unclassified = set(AgentState.model_fields) - ending - NOT_ENDING
+    assert not unclassified, (
+        f"{sorted(unclassified)} are in neither group: mark it ending (cleared by AgentState.reopen()) "
+        "or add it to NOT_ENDING"
+    )
+    assert not (ending & NOT_ENDING), f"{sorted(ending & NOT_ENDING)} are both ending and in NOT_ENDING"
+    assert not (NOT_ENDING - set(AgentState.model_fields)), "NOT_ENDING names a field AgentState no longer has"

@@ -1,0 +1,66 @@
+"""KAN-367: no dead or blanket suppression comments.
+
+A ``noqa`` for a rule CI does not run, or a ``type: ignore`` that mypy never checks or that
+hides nothing, looks like a safety net and is not one. CI's lint command selects its rules on
+the command line, which overrides pyproject, so these tests run the wider check themselves.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+# Built from pieces so this file never contains the comment form it forbids.
+TYPE_IGNORE = re.compile(r"#\s*type:\s*" + "ignore")
+
+
+def _mypy_config() -> dict:
+    return tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["mypy"]
+
+
+def test_ci_lint_selection_is_the_one_this_guard_extends() -> None:
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "--select E,F,W,I --ignore E501" in ci, (
+        "CI's ruff selection changed: update the select list in test_no_unused_or_blanket_noqa (KAN-367)"
+    )
+
+
+def test_no_unused_or_blanket_noqa() -> None:
+    result = subprocess.run(
+        [
+            sys.executable, "-m", "ruff", "check", "src", "tests", "evals", "scripts",
+            "--select", "E,F,W,I,RUF100,PGH004", "--ignore", "E501",
+            "--output-format", "concise", "--no-cache",
+        ],
+        cwd=ROOT, capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, (
+        result.stdout + result.stderr + "\ndelete the noqa: a noqa for a rule CI doesn't run hides nothing (KAN-367)"
+    )
+
+
+def test_no_type_ignore_outside_mypy_files() -> None:
+    checked = [ROOT / p for p in _mypy_config()["files"]]
+    offenders = []
+    for top in ("src", "tests", "evals", "scripts"):
+        for path in (ROOT / top).rglob("*.py"):
+            if "__pycache__" in path.parts:
+                continue
+            if any(path == c or c in path.parents for c in checked):
+                continue
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if TYPE_IGNORE.search(line):
+                    offenders.append(f"{path.relative_to(ROOT).as_posix()}:{number}")
+    assert not offenders, (
+        "mypy does not check these files, so the comment hides nothing; delete it (KAN-367): " + ", ".join(offenders)
+    )
+
+
+def test_mypy_warns_on_unused_ignores() -> None:
+    config = _mypy_config()
+    assert config.get("warn_unused_ignores") is True
+    assert "ignore-without-code" in config.get("enable_error_code", [])

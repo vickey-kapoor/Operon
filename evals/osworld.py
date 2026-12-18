@@ -309,7 +309,7 @@ def run_one(env: Any, task: dict[str, str], config: dict[str, Any], *, max_steps
         phase = "evaluate"
         time.sleep(settle_s)  # let the apps flush their state to disk before the checker reads it
         score = float(env.evaluate())  # OSWorld's evaluator decides
-    except Exception as exc:  # noqa: BLE001 - one task's failure must not stop the others
+    except Exception as exc:  # one task's failure must not stop the others
         error = f"{type(exc).__name__}: {exc}"[:300]
         note = f"{phase} error: {error}"
         score = 0.0
@@ -357,11 +357,11 @@ def save_task_videos(results: list[dict[str, Any]], out: Path, python: str,
                 made += 1
                 continue
             why = (done.stderr or done.stdout or "").strip()[-200:]
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             why = str(exc)
         try:
             target.unlink(missing_ok=True)  # never leave a truncated MP4 to be uploaded
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         print(f"::warning::no video for {short}: {why}", flush=True)
     return made
@@ -400,7 +400,7 @@ def save_recordings(results: list[dict[str, Any]], out: Path, python: str,
             (out / "recordings" / f"osw_{short}.json").write_text(json.dumps(recording, indent=2) + "\n",
                                                                    encoding="utf-8")
             made += 1
-        except Exception as exc:  # noqa: BLE001 - a recording is a bonus; the report stands
+        except Exception as exc:  # a recording is a bonus; the report stands
             print(f"::warning::no recording for {short}: {str(exc)[:200]}", flush=True)
     return made
 
@@ -499,7 +499,7 @@ def hybrid_tools_ready(python: str, run: Callable[..., subprocess.CompletedProce
     try:
         done = run([python, "-c", "import " + ", ".join(HYBRID_MODULES)], capture_output=True, text=True,
                    timeout=120, check=False)
-    except Exception:  # noqa: BLE001 - any failure means not ready
+    except Exception:  # any failure means not ready
         return False
     return done.returncode == 0
 
@@ -618,7 +618,7 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
                                  runs_root=str(out / "osworld-runs"),
                                  logs_dir=str(out / "osworld-logs"), model=args.model, done_check=done_check, hybrid=hybrid,
                                  gemini_model=args.gemini_model, run=run)
-            except Exception as exc:  # noqa: BLE001 - keep going with the next task
+            except Exception as exc:  # keep going with the next task
                 error = f"{type(exc).__name__}: {exc}"[:300]
                 result = error_result(task, f"setup error: {error}", error, seconds=round(time.monotonic() - started))
             if result.get("error"):

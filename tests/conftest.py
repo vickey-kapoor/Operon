@@ -21,8 +21,8 @@ os.environ["OPERON_CONFIG_DIR"] = os.path.join(os.path.dirname(__file__), "..", 
 
 # KAN-186: never touch a developer's real credential store (Windows Credential Manager, Keychain, ...).
 os.environ["PYTHON_KEYRING_BACKEND"] = "keyring.backends.null.Keyring"
-import keyring  # noqa: E402
-import keyring.backends.null  # noqa: E402
+import keyring
+import keyring.backends.null
 
 keyring.set_keyring(keyring.backends.null.Keyring())
 
@@ -30,7 +30,7 @@ keyring.set_keyring(keyring.backends.null.Keyring())
 class _MemoryKeyring(keyring.backend.KeyringBackend):
     """A dict-backed keyring for tests that need a working store."""
 
-    priority = 1  # type: ignore[assignment]
+    priority = 1
 
     def __init__(self) -> None:
         self.data: dict[tuple[str, str], str] = {}

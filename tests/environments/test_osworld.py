@@ -123,7 +123,7 @@ def _run_on_fake_vm(snippet: str, *, fail: bool = False, fail_key: str | None = 
     fake = SimpleNamespace(KEYBOARD_KEYS=["ctrl", "shift", "alt", "win", "f4"],
                            **{n: record(n) for n in ("keyDown", "keyUp", "click", "scroll")})
     try:
-        exec(snippet, {"pyautogui": fake})  # noqa: S102 - our own snippet against a fake pyautogui
+        exec(snippet, {"pyautogui": fake})  # our own snippet against a fake pyautogui
     except (RuntimeError, SystemExit):
         pass
     return calls

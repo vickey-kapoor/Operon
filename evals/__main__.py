@@ -49,7 +49,7 @@ def replay_rows() -> list[dict]:
             res = asyncio.run(rp.replay(recording))
             rows.append({"task": task, "ok": res.ok, "matched_steps": res.matched_steps,
                          "total_steps": res.total_steps, "model_view": model_view_label(res.model_view_changes)})
-        except Exception:  # noqa: BLE001 - a recording that cannot replay is a failed row, not a crashed scorecard
+        except Exception:  # a recording that cannot replay is a failed row, not a crashed scorecard
             rows.append({"task": task, "ok": False, "matched_steps": 0, "total_steps": len(recording.get("steps") or []),
                          "model_view": "not recorded"})
     return rows

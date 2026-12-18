@@ -109,6 +109,8 @@ target-version = "py314"
 [tool.ruff.lint]
 select = ["E", "F", "W", "I"]
 ignore = ["E501"]
+# KAN-367: a noqa that suppresses nothing, or a blanket one, fails (tests/test_suppressions.py runs it too)
+extend-select = ["RUF100", "PGH004"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["operon", "evals", "tests"]
@@ -120,6 +122,9 @@ python_version = "3.14"
 files = ["src/operon", "evals/replay.py", "scripts/red_test_check.py"]  # plus the two tools KAN-313 changed
 ignore_missing_imports = true
 warn_unused_configs = true
+# KAN-367: an ignore that suppresses nothing, or names no error code, fails
+warn_unused_ignores = true
+enable_error_code = ["ignore-without-code"]
 
 [tool.coverage.run]
 source = ["operon"]

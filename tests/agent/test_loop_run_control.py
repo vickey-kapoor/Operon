@@ -42,7 +42,7 @@ async def _record_steps(loop: AgentLoop, timeline: list[str]) -> None:
         timeline.append(f"end:{request.run_id}")
         return RunResponse(run_id=request.run_id, status=RunStatus.RUNNING, intent="x", step_count=1)
 
-    loop._step_run_locked = fake_step  # type: ignore[method-assign]
+    loop._step_run_locked = fake_step
 
 
 async def test_concurrent_steps_on_one_run_do_not_interleave() -> None:

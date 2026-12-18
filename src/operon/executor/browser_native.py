@@ -111,7 +111,7 @@ async def _keys_held(page, action: AgentAction) -> AsyncIterator[None]:
         for name in reversed(pressed):
             try:
                 await page.keyboard.up(name)
-            except Exception:  # noqa: BLE001 - release the rest regardless
+            except Exception:  # release the rest regardless
                 logger.warning("could not release held key %r", name, exc_info=True)
 
 
@@ -773,7 +773,7 @@ class NativeBrowserExecutor(Executor):
             if at in {ActionType.NAVIGATE, ActionType.CLICK, ActionType.DOUBLE_CLICK, ActionType.PRESS_KEY, ActionType.HOTKEY}:
                 try:
                     await page.wait_for_load_state(timeout=5000)
-                except Exception as exc:  # noqa: BLE001 - the action already ran
+                except Exception as exc:  # the action already ran
                     # A slow page (or a popup that closed itself) is not a failed
                     # click: the verifier judges the outcome from the screen.
                     logger.debug("wait_for_load_state after %s did not finish: %s", at.value, exc)
@@ -881,14 +881,14 @@ class NativeBrowserExecutor(Executor):
     def _open_pages(self) -> list[Any]:
         """The pages the current run's context holds now (empty when there is no session)."""
         session = self._sessions.get(self._current_run_id) if self._current_run_id is not None else None
-        return list(session.context.pages) if session is not None else []  # type: ignore[attr-defined]
+        return list(session.context.pages) if session is not None else []
 
     def _fresh_pages(self, session: _BrowserSession, pages_before: list[Any]) -> list[Any]:
         """Open pages the context holds now that it did not hold before the click. A page a background
         tab opened meanwhile is never this click's, whatever keys were held (the clicked page is the
         run's page, so it and its popups are never background)."""
         return [
-            p for p in session.context.pages  # type: ignore[attr-defined]
+            p for p in session.context.pages
             if not any(p is q for q in pages_before) and not self._page_closed(p)
             and (p not in self._background_pages or any(p is q for q in session.click_popups))
         ]
@@ -961,7 +961,7 @@ class NativeBrowserExecutor(Executor):
                 session.page = new_page
             try:
                 await new_page.wait_for_load_state("domcontentloaded", timeout=5000)
-            except Exception:  # noqa: BLE001 - a slow page is still the page to work in
+            except Exception:  # a slow page is still the page to work in
                 pass
             moved_on = session.page
             if (
@@ -1013,9 +1013,9 @@ class NativeBrowserExecutor(Executor):
         run's pages; otherwise the clicked page (a link opened with noopener has no opener)."""
         try:
             opener = await opened.opener()
-        except Exception:  # noqa: BLE001 - a closed page or an old driver: fall back to the clicked page
+        except Exception:  # a closed page or an old driver: fall back to the clicked page
             return clicked_page
-        if opener is not None and any(opener is p for p in session.context.pages):  # type: ignore[attr-defined]
+        if opener is not None and any(opener is p for p in session.context.pages):
             return opener
         return clicked_page
 
@@ -1166,7 +1166,7 @@ class NativeBrowserExecutor(Executor):
 
         try:
             on("page", _arrived)
-        except Exception:  # noqa: BLE001 - no page event: late pages count from when they are seen
+        except Exception:  # no page event: late pages count from when they are seen
             return
         session.arrivals_wired = True
 
@@ -1196,7 +1196,7 @@ class NativeBrowserExecutor(Executor):
             return
         now = time.monotonic()
         late = [
-            p for p in session.context.pages  # type: ignore[attr-defined]
+            p for p in session.context.pages
             if not any(p is q for q in pages_before) and not self._page_closed(p)
             and p is not session.page and p not in self._background_pages
             and self._weak_get(self._page_arrivals, p, now) <= until
@@ -1237,7 +1237,7 @@ class NativeBrowserExecutor(Executor):
         try:
             page = await self._current_page(foreground=False)
             shot = await page.screenshot(type="jpeg", quality=40)
-        except Exception as exc:  # noqa: BLE001 - settle falls back to a plain sleep
+        except Exception as exc:  # settle falls back to a plain sleep
             logger.debug("settle: page grab failed: %s", exc)
             return None
         return frame_signature(shot)
@@ -1364,7 +1364,7 @@ class NativeBrowserExecutor(Executor):
         """Whether Playwright reports the page closed (anything else counts as open)."""
         try:
             closed = page.is_closed()  # type: ignore[attr-defined]
-        except Exception:  # noqa: BLE001 - an unreadable page is treated as open
+        except Exception:  # an unreadable page is treated as open
             return False
         if inspect.iscoroutine(closed):  # an async test double, never a real page
             closed.close()

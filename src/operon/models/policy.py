@@ -110,7 +110,7 @@ class AgentAction(StrictModel):
     is_input_zone: bool = False
 
     @model_validator(mode="after")
-    def validate_payload(self) -> "AgentAction":  # noqa: C901
+    def validate_payload(self) -> "AgentAction":
         """Ensure action payloads contain only the fields valid for the action type."""
         _new_fields = (self.x_end, self.y_end, self.scroll_amount)
         _typing_flags = (self.clear_before_typing, self.press_enter)

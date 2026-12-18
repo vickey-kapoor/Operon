@@ -269,16 +269,43 @@ def config_raw(tmp_path: Path, **over: Any) -> dict[str, Any]:
     }
 
 
-def test_post_env_adds_the_app_variables_and_openssl_first(tmp_path: Path) -> None:
+def test_post_env_adds_the_app_variables_and_a_fixed_path(tmp_path: Path) -> None:
     cfg = make_config(tmp_path)
-    environ = {"PATH": "/usr/bin", "ANTHROPIC_API_KEY": "sk-x", "GH_TOKEN": "g", "OPERON_OTHER": "1"}
+    environ = {"PATH": "/evil/bin:/usr/local/bin", "ANTHROPIC_API_KEY": "sk-x", "GH_TOKEN": "g", "OPERON_OTHER": "1"}
     env = rv.post_env(environ, cfg)
     assert env["OPERON_VERIFIER_APP_ID"] == "5966259"
     assert env["OPERON_VERIFIER_APP_KEY_FILE"] == cfg.key_file
-    assert env["PATH"].startswith(cfg.openssl_dir) and env["PATH"].endswith("/usr/bin")
+    assert "evil" not in env["PATH"] and "usr/local" not in env["PATH"]  # nothing inherited
+    assert env["PATH"].split(os.pathsep if sys.platform == "win32" else ":")[0] == cfg.openssl_dir
     assert "ANTHROPIC_API_KEY" not in env and "GH_TOKEN" not in env and "OPERON_OTHER" not in env
-    claude_env = rv.env_allowlist(environ)
-    assert not any(k.startswith("OPERON") for k in claude_env)  # the claude child never gets the app variables
+    assert not any(k.startswith("OPERON") for k in rv.claude_env(environ, cfg))  # claude never gets the app variables
+
+
+def test_fixed_path_holds_only_system_folders_and_the_given_ones() -> None:
+    environ = {"PATH": "C:\\Users\\v\\evil;C:\\Python", "SystemRoot": "C:\\Windows"}
+    got = rv.fixed_path(environ, ["C:\\Program Files\\Git\\cmd", "C:\\Users\\x\\.local\\bin"], windows=True)
+    assert got.split(";") == [
+        "C:\\Windows\\System32", "C:\\Windows", "C:\\Windows\\System32\\WindowsPowerShell\\v1.0",
+        "C:\\Program Files\\Git\\cmd", "C:\\Users\\x\\.local\\bin",
+    ]  # fmt: skip
+    assert "evil" not in got and "Python" not in got
+    assert rv.fixed_path({"PATH": "/evil"}, ["/opt/git/cmd", "/home/x/.local/bin"], windows=False) == (
+        "/opt/git/cmd:/home/x/.local/bin:/usr/bin:/bin"
+    )
+
+
+def test_the_claude_child_gets_a_fixed_path_and_git_isolation(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    environ = {"PATH": "/evil/bin", "HOME": "/home/v", "SystemRoot": "C:\\Windows", "ANTHROPIC_API_KEY": "sk-x"}
+    env = rv.claude_env(environ, cfg)
+    entries = env["PATH"].split(os.pathsep if sys.platform == "win32" else ":")
+    assert "/evil/bin" not in entries
+    assert str(tmp_path) in entries  # the folders of git_exe and claude_exe
+    assert env["GIT_CONFIG_NOSYSTEM"] == "1" and env["GIT_TERMINAL_PROMPT"] == "0"
+    assert env["GIT_CONFIG_GLOBAL"] == str(Path(cfg.state_dir) / "gitconfig")
+    assert Path(env["GIT_CONFIG_GLOBAL"]).read_text() == ""
+    assert (env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]) == ("core.hooksPath", os.devnull)
+    assert "ANTHROPIC_API_KEY" not in env and env["HOME"] == "/home/v"
 
 
 def test_rule_path_for_a_home_relative_and_an_absolute_windows_folder() -> None:
@@ -294,32 +321,36 @@ def test_rule_path_for_a_home_relative_and_an_absolute_windows_folder() -> None:
 def test_access_rules_allow_only_the_clone_and_the_review_and_deny_the_secret_places(tmp_path: Path) -> None:
     cfg = make_config(tmp_path)
     home = str(tmp_path)
-    allows, denies = rv.access_rules(cfg, str(tmp_path / "state" / "review" / "7-x"), home, str(tmp_path / "config.json"))
-    assert allows == [
-        f"{tool}({where}/**)"
-        for tool in ("Read", "Grep", "Glob")
-        for where in (rv.rule_path(cfg.clone_dir, home), rv.rule_path(str(tmp_path / "state" / "review" / "7-x"), home))
-    ]
+    review = str(tmp_path / "state" / "review" / "7-x")
+    allows, denies = rv.access_rules(cfg, review, home, str(tmp_path / "config.json"))
+    assert allows == [f"Read({rv.rule_path(cfg.clone_dir, home)}/**)", f"Read({rv.rule_path(review, home)}/**)"]
+    assert not any(a.startswith(("Grep(", "Glob(")) for a in allows)  # path rules on those tools never match
     assert f"Read({rv.rule_path(cfg.secrets_dir, home)}/**)" in denies
     assert "Read(~/.claude/**)" in denies and "Read(~/.claude.json)" in denies
     assert f"Read({rv.rule_path(str(Path(cfg.state_dir) / 'logs'), home)}/**)" in denies
     assert f"Read({rv.rule_path(str(tmp_path / 'config.json'), home)})" in denies
-    assert not any(a in ("Read", "Grep", "Glob") for a in allows)  # never a bare, unscoped tool
 
 
 def test_claude_argv_is_exactly_the_read_only_form() -> None:
-    allows = ["Read(~/clone/**)", "Grep(~/clone/**)"]
+    allows = ["Read(~/clone/**)", "Read(~/review/**)"]
     denies = ["Read(~/.operon-verifier/secrets/**)", "Read(~/.claude/**)"]
     argv = rv.claude_argv("C:\\claude.exe", "opus", allows, denies, "C:\\rev")
+    settings = '{"permissions":{"blockReadsOutsideWorkingDirectories":true},"disableAllHooks":true}'
     assert argv == [
         "C:\\claude.exe", "-p", "--model", "opus", "--output-format", "json",
         "--permission-mode", "dontAsk",
+        "--settings", settings, "--setting-sources", "user",
         "--allowedTools", *allows,
-        "--disallowedTools", "Bash", "PowerShell", "Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch", "Agent", *denies,
+        "--disallowedTools", "Bash", "PowerShell", "Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch", "Agent",
+        "Skill", "SlashCommand", *denies,
         "--add-dir", "C:\\rev", "--strict-mcp-config", "--no-session-persistence", "--max-turns", "60",
     ]  # fmt: skip
+    assert json.loads(argv[argv.index("--settings") + 1]) == {
+        "permissions": {"blockReadsOutsideWorkingDirectories": True},
+        "disableAllHooks": True,
+    }
     allowed = argv[argv.index("--allowedTools") + 1 : argv.index("--disallowedTools")]
-    assert allowed == allows and "Bash" not in allowed
+    assert allowed == allows and not any(a.startswith(("Grep", "Glob", "Bash")) for a in allowed)
     assert argv[argv.index("--permission-mode") + 1] == "dontAsk"
 
 
@@ -727,6 +758,33 @@ def test_required_checks_hold_a_pr_back_until_they_finish(tmp_path: Path) -> Non
     w.ci = [*GOOD_CI, run_("Lint", app={"id": 15368})]
     w.run(required=["Check code", "Lint"])
     assert w.reviews == ["verifier"]
+
+
+@pytest.mark.parametrize("error", [KeyError("number"), ValueError("bad"), TypeError("bad")])
+def test_main_also_catches_a_bug_shaped_error_from_the_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    make_config(tmp_path)
+    cfg_file = tmp_path / "cfg.json"
+    cfg_file.write_text(json.dumps(config_raw(tmp_path)), encoding="utf-8")
+
+    def boom(*a: Any, **k: Any) -> int:
+        raise error
+
+    monkeypatch.setattr(rv, "run", boom)
+    assert rv.main(["--config", str(cfg_file)]) == 1
+    assert not (tmp_path / "state" / "pass.lock").exists()
+
+
+def test_main_exits_1_when_the_log_folder_cannot_be_made(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    make_config(tmp_path)
+    cfg_file = tmp_path / "cfg.json"
+    cfg_file.write_text(json.dumps(config_raw(tmp_path)), encoding="utf-8")
+
+    def no_log(*a: Any, **k: Any) -> Any:
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(rv, "RunLog", no_log)
+    assert rv.main(["--config", str(cfg_file)]) == 1
+    assert capsys.readouterr().err.startswith("error: cannot open the log folder")
 
 
 def test_main_logs_one_line_and_releases_the_lock_when_the_pass_hits_an_oserror(

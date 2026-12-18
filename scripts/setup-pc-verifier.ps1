@@ -25,6 +25,11 @@
     4. -Step Check       show the task state, the newest log and who can read the secrets
     -Step Uninstall      remove the task and the secrets (the account stays)
 
+  Close VS Code and Claude Code (the coding agent) before step 1 and keep them closed until step 3 has finished.
+  Install refuses unsafe setups (writable programs, writable PATH folders, hooks in the verifier's Claude settings).
+  Install deletes your copy of the .pem after the copy is verified (-KeepPem keeps it).
+  -RequireAlwaysNotify makes Install refuse unless UAC is on "Always notify" (see docs/verifier-app.md).
+
   No secret is ever printed or written to the repo. Passwords and the token are asked for as secure strings.
 
 .EXAMPLE
@@ -39,7 +44,9 @@ param(
     [string]$UserName = 'operon-verifier',
     [string]$PemPath = '',
     [string]$AppId = '5966259',
-    [int]$IntervalMinutes = 30
+    [int]$IntervalMinutes = 30,
+    [switch]$RequireAlwaysNotify,
+    [switch]$KeepPem
 )
 
 Set-StrictMode -Version Latest
@@ -56,6 +63,7 @@ $RunnerUrl = 'https://raw.githubusercontent.com/vickey-kapoor/Operon/main/script
 # Well-known SIDs, so nothing depends on the language of Windows.
 $SidAdministrators = 'S-1-5-32-544'
 $SidSystem = 'S-1-5-18'
+$SidUsers = 'S-1-5-32-545'
 
 # The only accounts that may hold a write bit on a program the verifier runs (compared by SID, not by name):
 # Administrators, SYSTEM, TrustedInstaller and CREATOR OWNER (a placeholder that only applies to new files).
@@ -83,10 +91,10 @@ function Assert-Folder([string]$Path, [string]$What) {
 # A program is only trusted if nobody but the allowed writers can change it: otherwise the coding agent (who runs as
 # you) could swap git, openssl, Python or Claude Code for its own and read the key through them. Works on a file or a
 # folder. -AllowVerifier is for claude.exe, which lives in the verifier's own profile.
-function Assert-NotWritableByOthers([string]$Path, [switch]$AllowVerifier) {
+function Get-UnsafeWriters($Acl, [switch]$AllowVerifier) {
     $verifierSid = (Get-VerifierSid).Value
     $bad = @()
-    foreach ($ace in (Get-Acl -LiteralPath $Path).Access) {
+    foreach ($ace in $Acl.Access) {
         if ($ace.AccessControlType -ne 'Allow') { continue }
         if (([int64]$ace.FileSystemRights -band $WriteMask) -eq 0) { continue }
         try { $sid = $ace.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value }
@@ -95,10 +103,35 @@ function Assert-NotWritableByOthers([string]$Path, [switch]$AllowVerifier) {
         if ($AllowVerifier -and $sid -eq $verifierSid) { continue }
         $bad += "$($ace.IdentityReference.Value) ($($ace.FileSystemRights))"
     }
+    return @($bad)
+}
+
+function Assert-NotWritableByOthers([string]$Path, [switch]$AllowVerifier) {
+    $bad = @(Get-UnsafeWriters (Get-Acl -LiteralPath $Path) -AllowVerifier:$AllowVerifier)
     if (@($bad).Count -gt 0) {
         throw ("Not safe: $Path can be changed by " + ($bad -join ', ') +
             ". Install the program for all users with an installer run as administrator, so only Administrators can write there.")
     }
+}
+
+# The same check for every file and folder under a root (a planted file deep inside Git or Python would run too).
+# Items with the same ACL (same SDDL) are judged once.
+function Assert-TreeNotWritableByOthers([string]$Root, [switch]$AllowVerifier) {
+    $errs = @()
+    $items = @(Get-ChildItem -LiteralPath $Root -Recurse -Force -ErrorVariable +errs -ErrorAction SilentlyContinue)
+    if (@($errs).Count -gt 0) { throw "Could not read everything under $Root ($(@($errs).Count) errors, first: $($errs[0])). Run this from an elevated window." }
+    $cache = @{}
+    $all = @((Get-Item -LiteralPath $Root -Force)) + $items
+    foreach ($item in $all) {
+        $acl = Get-Acl -LiteralPath $item.FullName
+        $key = $acl.Sddl
+        if (-not $cache.ContainsKey($key)) { $cache[$key] = @(Get-UnsafeWriters $acl -AllowVerifier:$AllowVerifier) }
+        if (@($cache[$key]).Count -gt 0) {
+            throw ("Not safe: $($item.FullName) can be changed by " + ($cache[$key] -join ', ') +
+                ". Install the program for all users with an installer run as administrator, so only Administrators can write there.")
+        }
+    }
+    Write-Host "Checked $(@($all).Count) items under $Root ($(@($cache.Keys).Count) different permission sets): only Administrators can change them."
 }
 
 # UAC must be on and must ask before a program on your account becomes administrator. If it does not ask, the coding
@@ -107,10 +140,100 @@ function Assert-UacAsks {
     $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
     $lua = $null
     $prompt = 5
+    $secure = 1
     try { $lua = (Get-ItemProperty -Path $key -Name EnableLUA -ErrorAction Stop).EnableLUA } catch { $lua = $null }
     try { $prompt = (Get-ItemProperty -Path $key -Name ConsentPromptBehaviorAdmin -ErrorAction Stop).ConsentPromptBehaviorAdmin } catch { $prompt = 5 }
+    try { $secure = (Get-ItemProperty -Path $key -Name PromptOnSecureDesktop -ErrorAction Stop).PromptOnSecureDesktop } catch { $secure = 1 }
     if ($lua -ne 1) { throw 'User Account Control is off (EnableLUA is not 1). Turn it on and restart, or the coding agent could become administrator silently and read the key.' }
     if ($prompt -eq 0) { throw 'UAC is set to elevate without prompting (ConsentPromptBehaviorAdmin = 0). Set it to ask for consent, or the coding agent could become administrator silently and read the key.' }
+    # "Always notify" is the prompt on the secure desktop for every change (ConsentPromptBehaviorAdmin 2 and PromptOnSecureDesktop 1).
+    $always = ($prompt -eq 2 -and $secure -eq 1)
+    if (-not $always) {
+        $msg = 'UAC is not on "Always notify". UAC is not a security boundary: at the default level, known auto-elevate bypasses let a program on an administrator account become administrator without a prompt, so the coding agent (which runs as you) could reach the verifier key. Set UAC to "Always notify", or better, do your coding from a standard Windows account (see docs/verifier-app.md).'
+        if ($RequireAlwaysNotify) { throw $msg }
+        Write-Host "WARNING: $msg" -ForegroundColor Yellow
+    }
+}
+
+# Every folder on the machine PATH and on the verifier's own PATH is searched when a program starts without a full path,
+# so none may be writable by anyone but the allowed writers (the verifier's own PATH folders may be written by the verifier).
+function Get-PathFolders([string]$Raw, [string]$ProfileDir) {
+    $out = @()
+    foreach ($entry in ($Raw -split ';')) {
+        $e = $entry.Trim().Trim('"')
+        if (-not $e) { continue }
+        if ($ProfileDir) { $e = $e -replace '(?i)%USERPROFILE%', $ProfileDir }
+        $out += [Environment]::ExpandEnvironmentVariables($e)
+    }
+    return @($out)
+}
+
+function Assert-PathFolderSafe([string]$Folder, [string]$Where, [switch]$AllowVerifier) {
+    $probe = $Folder
+    $note = ''
+    while ($probe -and -not (Test-Path -LiteralPath $probe)) {
+        $parent = Split-Path $probe -Parent
+        if (-not $parent -or $parent -eq $probe) { $probe = $null; break }
+        $probe = $parent
+        $note = ' (the folder does not exist yet: checked the nearest existing parent)'
+    }
+    if (-not $probe) { Write-Host "  skipped $Folder ($Where): no existing parent."; return }
+    $bad = @(Get-UnsafeWriters (Get-Acl -LiteralPath $probe) -AllowVerifier:$AllowVerifier)
+    if (@($bad).Count -gt 0) {
+        throw ("Not safe: the PATH folder $Folder ($Where)$note can be changed by " + ($bad -join ', ') +
+            ". Remove it from the PATH or fix its permissions, or the coding agent could plant a program the verifier would run.")
+    }
+}
+
+function Assert-PathSafe {
+    $machineRaw = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' -Name Path -ErrorAction Stop).Path
+    $machine = @(Get-PathFolders $machineRaw '')
+    foreach ($f in $machine) { Assert-PathFolderSafe $f 'machine PATH' }
+    Write-Host "Checked $(@($machine).Count) folders of the machine PATH."
+    $sid = (Get-VerifierSid).Value
+    $hive = "Registry::HKEY_USERS\$sid\Environment"
+    $userRaw = $null
+    if (Test-Path -LiteralPath $hive) {
+        try { $userRaw = (Get-ItemProperty -LiteralPath $hive -Name Path -ErrorAction Stop).Path } catch { $userRaw = '' }
+    } else {
+        Write-Host "  The verifier's own PATH was not checked: its registry hive is not loaded (it is only loaded while that user is signed in)."
+    }
+    if ($userRaw) {
+        $user = @(Get-PathFolders $userRaw $UserProfile)
+        foreach ($f in $user) { Assert-PathFolderSafe $f "PATH of $UserName" -AllowVerifier }
+        Write-Host "Checked $(@($user).Count) folders of the PATH of $UserName."
+    }
+}
+
+# Claude Code reads settings, hooks, commands, skills and agents from the verifier's own ~/.claude. Anything there could
+# run code or widen what the verifier may do, so Install refuses unless that folder is clean.
+function Test-JsonProp($Obj, [string]$Name) {
+    return ($null -ne $Obj) -and ($null -ne $Obj.PSObject.Properties[$Name])
+}
+
+function Assert-ClaudeConfigClean {
+    $dir = Join-Path $UserProfile '.claude'
+    foreach ($name in @('settings.json', 'settings.local.json')) {
+        $file = Join-Path $dir $name
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
+        $raw = Get-Content -LiteralPath $file -Raw -Encoding UTF8
+        if (-not $raw -or -not $raw.Trim()) { continue }
+        try { $j = $raw | ConvertFrom-Json -ErrorAction Stop }
+        catch { throw "Not safe: $file is not valid JSON, so it cannot be checked. Delete it or fix it." }
+        $found = @()
+        foreach ($k in @('hooks', 'env', 'apiKeyHelper', 'mcpServers')) { if (Test-JsonProp $j $k) { $found += $k } }
+        if ((Test-JsonProp $j 'permissions') -and (Test-JsonProp $j.permissions 'allow')) { $found += 'permissions.allow' }
+        if (@($found).Count -gt 0) { throw "Not safe: $file sets $($found -join ', '). Remove those entries (sign in again if needed) and run Install again." }
+    }
+    foreach ($name in @('CLAUDE.md', 'agents', 'skills', 'commands')) {
+        $path = Join-Path $dir $name
+        if (-not (Test-Path -LiteralPath $path)) { continue }
+        $item = Get-Item -LiteralPath $path -Force
+        $hasContent = $false
+        if ($item.PSIsContainer) { $hasContent = (@(Get-ChildItem -LiteralPath $path -Recurse -Force -File -ErrorAction SilentlyContinue).Count -gt 0) }
+        else { $hasContent = ($item.Length -gt 0) }
+        if ($hasContent) { throw "Not safe: $path has content. The verifier must not load personal instructions, agents, skills or commands. Delete it and run Install again." }
+    }
 }
 
 # Check a program file and the folder it sits in.
@@ -248,7 +371,18 @@ function Step-Account {
         Remove-LocalGroupMember -SID $SidAdministrators -Member $UserName
         Write-Host "Removed '$UserName' from Administrators."
     }
+    # A normal user is a member of Users (by SID, so it works in any language of Windows), also if the account already existed.
+    $inUsers = @(Get-LocalGroupMember -SID $SidUsers -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like "*\$UserName" })
+    if (@($inUsers).Count -eq 0) {
+        Add-LocalGroupMember -SID $SidUsers -Member $UserName
+        Write-Host "Added '$UserName' to the Users group."
+    } else {
+        Write-Host "'$UserName' is already in the Users group."
+    }
     Write-Host ''
+    Write-Host 'FIRST close VS Code and Claude Code (the coding agent) completely, and keep them closed until -Step Install has finished.'
+    Write-Host 'The coding agent runs as you and must not be running while the verifier signs in and its key is stored.'
     Write-Host 'Next, by hand (Windows makes the profile folder only at the first sign-in):'
     Write-Host "  1. runas /user:$UserName powershell"
     Write-Host '  2. in that window:  irm https://claude.ai/install.ps1 | iex'
@@ -263,6 +397,8 @@ function Step-Install {
     if ($IntervalMinutes -lt 5) { throw '-IntervalMinutes must be 5 or more.' }
 
     Assert-UacAsks
+    Assert-PathSafe
+    Assert-ClaudeConfigClean
 
     # The programs the verifier runs must be installed where only Administrators can change them.
     $gitDir = 'C:\Program Files\Git'
@@ -277,17 +413,15 @@ function Step-Install {
     $claude = Join-Path $UserProfile '.local\bin\claude.exe'
     if (-not (Test-Path $claude)) { throw "Claude Code is not installed for '$UserName': $claude is missing (see -Step Account, step 2)." }
 
-    Assert-NotWritableByOthers $gitDir
+    Assert-TreeNotWritableByOthers $gitDir
     Assert-ProgramSafe $gitExe
     Assert-ProgramSafe $opensslExe
     $pyDir = Split-Path $python -Parent
     Assert-ProgramSafe $python
-    foreach ($sub in @('Lib\site-packages', 'Scripts')) {
-        $subPath = Join-Path $pyDir $sub
-        if (Test-Path -LiteralPath $subPath) { Assert-NotWritableByOthers $subPath }   # a writable site-packages would let a module be planted
-    }
+    Assert-TreeNotWritableByOthers $pyDir   # every file under the Python folder, site-packages included: a planted module would run
     # claude.exe lives in the verifier's own profile, so the verifier itself may write there (nobody else may).
     Assert-ProgramSafe $claude -AllowVerifier
+    Assert-TreeNotWritableByOthers (Split-Path $claude -Parent) -AllowVerifier
 
     foreach ($dir in @($Home2, $SecretsDir, $StateDir, $BinDir)) {
         if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
@@ -297,7 +431,11 @@ function Step-Install {
     Open-SecretsForAdmin
     $token = Read-SecureText 'Read-only GitHub token (fine-grained, public repos only)'
     if (-not $token) { throw 'The token is empty.' }
-    Copy-Item -LiteralPath $PemPath -Destination (Join-Path $SecretsDir 'operon-verifier.pem') -Force
+    $pemCopy = Join-Path $SecretsDir 'operon-verifier.pem'
+    Copy-Item -LiteralPath $PemPath -Destination $pemCopy -Force
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $pemCopy).Hash -ne (Get-FileHash -Algorithm SHA256 -LiteralPath $PemPath).Hash) {
+        throw 'The stored copy of the key does not match your .pem file (SHA256 differs). Nothing was deleted.'
+    }
     Write-Utf8NoBom (Join-Path $SecretsDir 'gh-token.txt') $token
     $token = $null
     # The runner comes from GitHub main, never from a local folder (your checkout can be edited by the coding agent).
@@ -359,8 +497,14 @@ function Step-Install {
         -User $verifier -Password $cred.GetNetworkCredential().Password -RunLevel Limited -Force | Out-Null
     Write-Host "Registered the scheduled task '$TaskName' (every $IntervalMinutes minutes, as $UserName)."
     Write-Host ''
-    Write-Host "Now delete your own copy of the key: $PemPath (and empty the Recycle Bin)."
-    Write-Host 'Then run -Step Check.'
+    if ($KeepPem) {
+        Write-Host "Kept your own copy of the key (-KeepPem): $PemPath. Anything that runs as you can read it; delete it when you can."
+    } else {
+        # The stored copy was verified identical above. Remove-Item deletes the file for good (it does not use the Recycle Bin).
+        Remove-Item -LiteralPath $PemPath -Force
+        Write-Host "Deleted your own copy of the key: $PemPath (the verified copy is in the locked secrets folder)."
+    }
+    Write-Host 'Then run -Step Check. You can open VS Code and Claude Code again.'
 }
 
 function Step-Check {

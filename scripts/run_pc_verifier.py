@@ -91,8 +91,14 @@ ENV_ALLOW = (
     "LC_ALL",
 )
 
-DENIED_TOOLS = ("Bash", "PowerShell", "Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch", "Agent")
-ALLOWED_TOOLS = ("Read", "Grep", "Glob")
+DENIED_TOOLS = (
+    "Bash", "PowerShell", "Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch", "Agent", "Skill", "SlashCommand",
+)  # fmt: skip
+# Only Read rules carry a path: a Grep(path) or Glob(path) rule never matches in Claude Code, so the reads are limited
+# by the working folders (main's clone, the review folder), blockReadsOutsideWorkingDirectories and the Read denies.
+CLAUDE_SETTINGS = json.dumps(
+    {"permissions": {"blockReadsOutsideWorkingDirectories": True}, "disableAllHooks": True}, separators=(",", ":")
+)
 
 LEAK_SUMMARY = "The review text was withheld because it may have held a secret; the verifier fails it."
 TOO_LARGE_SUMMARY = "The diff could not be read in full ({why}); the verifier fails it."
@@ -445,25 +451,65 @@ def env_allowlist(environ: Mapping[str, str], git_bash: str | None = None) -> di
     return env
 
 
+def fixed_path(environ: Mapping[str, str], extra: Sequence[str], windows: bool | None = None) -> str:
+    """A PATH that holds only the system folders and ``extra``, never an inherited entry."""
+    if windows is None:
+        windows = sys.platform == "win32"
+    if windows:
+        root = environ.get("SystemRoot") or environ.get("SYSTEMROOT") or "C:\\Windows"
+        base = [
+            str(PureWindowsPath(root) / "System32"),
+            root,
+            str(PureWindowsPath(root) / "System32" / "WindowsPowerShell" / "v1.0"),
+        ]
+        return ";".join([*base, *extra])
+    return ":".join([*extra, "/usr/bin", "/bin"])
+
+
 def post_env(environ: Mapping[str, str], cfg: Config) -> dict[str, str]:
-    """The environment of the post child: the allowlist plus the app variables, and openssl first on PATH."""
+    """The environment of the post child: the allowlist plus the app variables, and a fixed PATH with openssl."""
     env = env_allowlist(environ)
     env["OPERON_VERIFIER_APP_ID"] = cfg.app_id
     env["OPERON_VERIFIER_APP_KEY_FILE"] = cfg.key_file
-    old = env.get("PATH", "")
-    env["PATH"] = cfg.openssl_dir + (os.pathsep + old if old else "")
+    env["PATH"] = fixed_path(environ, [cfg.openssl_dir])
     return env
 
 
-def git_env(environ: Mapping[str, str], state_dir: str) -> dict[str, str]:
-    """No system or user git config (an empty one in the state folder), and never a prompt."""
-    env = env_allowlist(environ)
+def _folder_of(path: str) -> str:
+    return str(PureWindowsPath(path).parent) if PureWindowsPath(path).drive else str(Path(path).parent)
+
+
+def claude_env(environ: Mapping[str, str], cfg: Config) -> dict[str, str]:
+    """The environment of the claude child. Claude Code runs git itself in -p mode, so it gets a fixed PATH (system
+    folders, Git's ``cmd`` folder, claude's own folder) and the same git isolation as the runner's own git calls."""
+    env = env_allowlist(environ, cfg.git_bash)
+    env["PATH"] = fixed_path(environ, [_folder_of(cfg.git_exe), _folder_of(cfg.claude_exe)])
+    env.update(git_isolation(cfg.state_dir))
+    return env
+
+
+def git_isolation(state_dir: str) -> dict[str, str]:
+    """Git variables that ignore the system and user config (an empty one in the state folder), run no hooks and no
+    fsmonitor, and never prompt."""
     gitconfig = Path(state_dir) / "gitconfig"
     gitconfig.parent.mkdir(parents=True, exist_ok=True)
     gitconfig.touch()
-    env["GIT_CONFIG_NOSYSTEM"] = "1"
-    env["GIT_CONFIG_GLOBAL"] = str(gitconfig)
-    env["GIT_TERMINAL_PROMPT"] = "0"
+    return {
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": str(gitconfig),
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "core.hooksPath",
+        "GIT_CONFIG_VALUE_0": os.devnull,
+        "GIT_CONFIG_KEY_1": "core.fsmonitor",
+        "GIT_CONFIG_VALUE_1": "false",
+    }
+
+
+def git_env(environ: Mapping[str, str], state_dir: str) -> dict[str, str]:
+    """No system or user git config, and never a prompt."""
+    env = env_allowlist(environ)
+    env.update(git_isolation(state_dir))
     return env
 
 
@@ -491,9 +537,7 @@ def rule_path(path: str, home: str | None) -> str:
 def access_rules(cfg: Config, review_dir: str, home: str | None, config_path: str) -> tuple[list[str], list[str]]:
     """(allow rules, deny rules). The model may read only main's clone and this review folder; the rest is denied
     by ``dontAsk``, and the places that hold secrets or logs are denied by name as well."""
-    allows = [
-        f"{tool}({rule_path(folder, home)}/**)" for tool in ALLOWED_TOOLS for folder in (cfg.clone_dir, review_dir)
-    ]
+    allows = [f"Read({rule_path(folder, home)}/**)" for folder in (cfg.clone_dir, review_dir)]
     denies = [
         f"Read({rule_path(cfg.secrets_dir, home)}/**)",
         "Read(~/.claude/**)",
@@ -514,6 +558,10 @@ def claude_argv(claude_exe: str, model: str, allows: Sequence[str], denies: Sequ
         "json",
         "--permission-mode",
         "dontAsk",
+        "--settings",
+        CLAUDE_SETTINGS,
+        "--setting-sources",
+        "user",
         "--allowedTools",
         *allows,
         "--disallowedTools",
@@ -1067,7 +1115,7 @@ def copy_post_script(cfg: Config, dest_dir: Path) -> Path:
 
 def make_review_fn(cfg: Config, config_path: str, log: Logger) -> ReviewFn:
     home = os.environ.get("USERPROFILE") or os.environ.get("HOME") or str(Path.home())
-    env = env_allowlist(os.environ, cfg.git_bash)
+    env = claude_env(os.environ, cfg)
 
     def review(kind: str, number: int, sha: str, review_dir: Path, timeout_s: float) -> str | None:
         allows, denies = access_rules(cfg, str(review_dir), home, config_path)
@@ -1170,7 +1218,11 @@ def main(argv: list[str] | None = None) -> int:
     except (ConfigError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    log = RunLog(Path(cfg.state_dir) / "logs")
+    try:
+        log = RunLog(Path(cfg.state_dir) / "logs")
+    except OSError as e:
+        print(f"error: cannot open the log folder: {e.strerror or type(e).__name__}", file=sys.stderr)
+        return 1
     lock = Path(cfg.state_dir) / "pass.lock"
     try:
         if not acquire_lock(lock, stale_s=cfg.pass_budget_s + 1800):
@@ -1183,7 +1235,7 @@ def main(argv: list[str] | None = None) -> int:
     except (ConfigError, GitHubError) as e:
         log(f"pass failed: {e}")
         return 1
-    except (OSError, subprocess.SubprocessError) as e:
+    except (OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError) as e:
         log(f"pass failed: {type(e).__name__}: {e}")
         return 1
     finally:

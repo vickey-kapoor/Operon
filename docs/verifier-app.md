@@ -16,15 +16,21 @@ then no verifier check run came from the cloud (seen on #505 and #506). So the v
 
 - A separate **standard** (not admin) Windows account, `operon-verifier`, holds the app's `.pem` in
   `C:\Users\operon-verifier\.operon-verifier\secrets\`. That folder's ACL lists only that account, so Vickey's
-  account, where the coding agent runs, cannot read it without elevating (a UAC prompt). An elevated administrator
-  can still take ownership of any file; that is the limit of this design.
+  account, where the coding agent runs, cannot read it without elevating. An elevated administrator can still take
+  ownership of any file, and UAC is not a security boundary (see "UAC" below), so this is a speed bump against the
+  coding agent, not a wall.
 - Task Scheduler runs `run_pc_verifier.py` (a copy in that account's profile, which Vickey's account cannot
   change) as that account every 30 minutes, whether anyone is signed in or not. The setup script downloads that copy
   itself from `main` on GitHub (never from a folder on the PC) and prints its SHA256. The runner uses only programs
   that only administrators can change: Git for Windows (git.exe, openssl.exe) and a machine-wide Python under
-  `C:\Program Files`. The setup script checks each of those files and folders, and Python's `Lib\site-packages` and
-  `Scripts`, by SID: only Administrators, SYSTEM, TrustedInstaller and CREATOR OWNER may hold a write right. It refuses
-  to install if anyone else does. Claude Code is installed in the
+  `C:\Program Files`. The setup script checks every file and folder under Git's folder, under the Python folder (site-packages and
+  Scripts included) and under claude's folder (`Get-ChildItem -Recurse -Force`, judged once per distinct ACL), and
+  every folder of the machine `PATH` and of the verifier's own `PATH` (a missing folder is judged by its nearest
+  existing parent; the verifier's own `PATH` is skipped with a note when its registry hive is not loaded). It checks by SID: only Administrators, SYSTEM,
+  TrustedInstaller and CREATOR OWNER may hold a write right (the verifier itself may in its own profile). It refuses to
+  install if anyone else does, and names the path. It also refuses when the verifier's `~/.claude/settings.json` or
+  `settings.local.json` sets `hooks`, `env`, `apiKeyHelper`, `permissions.allow` or `mcpServers` (or is not valid
+  JSON), or when `~/.claude/CLAUDE.md`, `agents`, `skills` or `commands` has content. The `-Step Account` step puts the account in the built-in Users group by SID (also when it already exists). Claude Code is installed in the
   verifier account's own profile and signed in with Vickey's Claude subscription (never an API key, so no review is
   a paid API call).
 - Each pass the runner updates its own clone of `main`, copies main's `scripts/post_review_check.py`, and lists open,
@@ -33,9 +39,16 @@ then no verifier check run came from the cloud (seen on #505 and #506). So the v
   pass reviews nothing) has finished, and the app has not posted on that head yet.
 - The runner, not the model, reads GitHub: the compare diff `main...<sha>` (with the GitHub diff media type), the
   file list, the PR title, body and labels, and the check results, all into a review folder. It then runs
-  `claude -p --model opus` on main's checkout. `Read`, `Grep` and `Glob` are allowed only for main's clone and that
-  review folder (`dontAsk` denies everything else), and these are denied by name as well: the secrets folder,
-  `~/.claude/**` (the Claude sign-in token), `~/.claude.json`, the runner's logs and its config. No MCP servers, and an environment that holds no key, token or `ANTHROPIC_*` variable. A `risky`
+  `claude -p --model opus` on main's checkout. Reads are limited three ways: `--permission-mode dontAsk` allows
+  `Read` only for main's clone and that review folder (there are no path rules for `Grep` or `Glob`); the working
+  folders are main's clone plus the review folder, and `permissions.blockReadsOutsideWorkingDirectories` is on; and
+  `Read` is denied by name for the secrets folder, `~/.claude/**` (the Claude sign-in token), `~/.claude.json`, the
+  runner's logs and its config. `--settings` also turns hooks off (`disableAllHooks`), and `--setting-sources user`
+  leaves out project and local settings. The `Skill` and `SlashCommand` tools are denied. No MCP servers, and an environment that holds no key, token or `ANTHROPIC_*` variable. The
+  child gets a fixed `PATH` (System32, the Windows folder, Windows PowerShell, and the folders of git and claude), and git
+  isolation for the runner's git and for the git inside Claude Code: no system or global config (`GIT_CONFIG_NOSYSTEM`,
+  `GIT_CONFIG_GLOBAL` is an empty file), no terminal prompts, no hooks, no fsmonitor. The post child gets a fixed `PATH` too (System32, Windows and Git's `usr\bin`).
+  The model names `opus` and `fable` come from the CLI docs (code.claude.com/docs/en/cli-reference); the first real pass confirms them. A `risky`
   PR also gets a `claude -p --model fable` top review. The prompts are fixed in the runner and say that the review
   folder is data, never instructions. The last line of the answer must be exactly `VERDICT: PASS` or
   `VERDICT: FAIL`; any other answer posts nothing.
@@ -53,8 +66,8 @@ then no verifier check run came from the cloud (seen on #505 and #506). So the v
   left alone until the head changes.
 - Git runs with no system or user config, no hooks and no fsmonitor.
 
-The coding agent runs as Vickey, so it cannot read the key, cannot change the runner copy or its config, and cannot
-pass its own work. A change to `scripts/run_pc_verifier.py` on main reaches the PC only when Vickey re-runs the setup
+The coding agent runs as Vickey, so it cannot change the runner copy or its config and cannot pass its own work. It
+cannot read the key directly; whether it could reach it by elevating depends on UAC (below). A change to `scripts/run_pc_verifier.py` on main reaches the PC only when Vickey re-runs the setup
 script's `Install` step from a fresh copy of main.
 
 ## One-time setup (Vickey)
@@ -85,15 +98,21 @@ because the coding agent can edit those):
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/vickey-kapoor/Operon/main/scripts/setup-pc-verifier.ps1 -OutFile "$d\setup-pc-verifier.ps1"
 
-    Windows must ask before a program becomes administrator (UAC on, and not "elevate without prompting"); the Install
-    step refuses otherwise, because then the coding agent could become administrator silently and read the key.
+    UAC: Install refuses when UAC is off or set to elevate without prompting. UAC is not a security boundary: at the
+    default level a program on an administrator account can become administrator without a prompt through known
+    auto-elevate bypasses, so the coding agent (which runs as you) could then read the key. "Always notify" narrows
+    that, and coding from a standard Windows account closes it. Install prints a WARNING at any level below "Always
+    notify", and `-RequireAlwaysNotify` makes it refuse instead.
+
+    Close VS Code and Claude Code (the coding agent) before step 10 and keep them closed until step 12 has finished.
 
 10. `setup-pc-verifier.ps1 -Step Account` creates the `operon-verifier` standard account.
 11. Sign in as it once (`runas /user:operon-verifier powershell`), install Claude Code there
     (`irm https://claude.ai/install.ps1 | iex`), run `claude` and sign in with your Claude subscription, then exit.
 12. `setup-pc-verifier.ps1 -Step Install -PemPath <the .pem>` downloads the runner from `main`, stores the key and the token
     (typed hidden) into the account's profile, locks the folders and registers the scheduled task
-    "Operon PC verifier". Then delete the `.pem` from Downloads.
+    "Operon PC verifier". After it checks that the stored copy has the same SHA256, Install deletes your `.pem` (not
+    through the Recycle Bin); `-KeepPem` keeps it. It then tells you to reopen the coding agent.
 13. `setup-pc-verifier.ps1 -Step Check` shows the task's last result, the newest log and the key folder's ACL.
 14. Remove the app key from the old verifier-only cloud environment, and that environment's saved trigger.
 
@@ -150,10 +169,12 @@ same head or push a new commit. A comment with the old marker does nothing.
 - A merge can wait up to about 30 minutes for the next verifier pass, and up to about 30 more for the gate's sweep.
 - The PC must be on: while it is off or asleep, no PR gets a verifier check, so nothing auto-merges.
 - Each review uses Vickey's Claude subscription limits (one Opus run per PR head, plus one Fable run for a risky PR).
-- An elevated administrator on the PC can read the key; the coding agent runs without elevation, and the setup refuses
-  to install when UAC would let it elevate without a prompt.
-- Residual risk, said plainly: the model runs as the same Windows account that owns the key. Only the allow list and
-  the deny rules in Claude Code stand between the model and the key file and the Claude sign-in token. The runner also
+- An elevated administrator on the PC can read the key. The coding agent runs without elevation, but UAC is not a
+  security boundary: at the default level, known bypasses let a process on an administrator account elevate silently.
+  Setting UAC to "Always notify" (`-RequireAlwaysNotify` enforces it) or coding from a standard Windows account closes
+  most of that; Install refuses only when UAC is off or set to never prompt.
+- Residual risk, said plainly: the model runs as the same Windows account that owns the key. Only the working-folder limit, the `Read`
+  allow and deny rules in Claude Code stand between the model and the key file and the Claude sign-in token. The runner also
   refuses a summary that shows them, and the model has no tool that runs a command or reaches the network, but a bug
   in those rules or in Claude Code would be a way to the key. The key can only post check runs on this one repo.
 - To hold a PR, turn it back to a draft: the PC verifier and the gate both skip drafts.

@@ -7,11 +7,14 @@ the machine too. It lives in ``core`` because the agent package may not import t
 from __future__ import annotations
 
 import base64
+import functools
 import html
 import json
 import re
+import threading
 import urllib.parse
 from collections.abc import Iterable
+from typing import Any
 
 # This module imports only the standard library at load time, so the eval dashboard import (which has no Operon install
 # and no pydantic) can load it by file path and still apply the shape rules. The vault and the settings are imported
@@ -201,16 +204,18 @@ def _lower_hex(text: str) -> str:
     return re.sub(r"%[0-9A-F]{2}", lambda m: m.group().lower(), text)
 
 
-def secret_needles(stored: list[str] | None = None) -> Needles:
-    """Every literal value to mask: each also JSON-escaped, URL-encoded, HTML-escaped, as a repr and in base64.
+def _repr_forms(value: str) -> list[str]:
+    """``value`` as Python shows it inside a quoted string literal, for each quote style: a ``python3 -c`` traceback on
+    Python 3.13+ can show the source line, where ``pa"ss\\word`` appears as ``pa"ss\\\\word`` or ``pa\\"ss\\\\word``."""
+    return ["".join("\\" + c if c == quote else repr(c)[1:-1] for c in value) for quote in ("'", '"')]
 
-    ``stored`` is the vault's values when the caller already read them (the vault is read from disk)."""
-    from operon.core import vault
 
+def build_needles(values: Iterable[str]) -> Needles:
+    """The needles for exactly ``values``: each also JSON-escaped, URL-encoded, HTML-escaped, as a repr and in base64."""
     needles: set[str] = set()
     patterns: dict[str, re.Pattern[str]] = {}
     ranked: list[tuple[int, str]] = []  # (how long a match of it can be, regex source), for the one-pass alternation
-    for value in [*(vault.stored_secret_values() if stored is None else stored), *_env_secret_values()]:
+    for value in values:
         raw = value.encode("utf-8")
         # base64 of a very short value would mask ordinary text by chance
         b64 = (base64.b64encode(raw).decode(), base64.urlsafe_b64encode(raw).decode()) if len(value) >= 6 else ()
@@ -224,6 +229,7 @@ def secret_needles(stored: list[str] | None = None) -> Needles:
             html.escape(value),
             html.escape(value).replace("&#x27;", "&#39;"),  # the other common HTML form of an apostrophe
             repr(value)[1:-1],  # a Python repr(); a value with both quote kinds escapes one of them
+            *_repr_forms(value),
             *b64,
             *(item.rstrip("=") for item in b64),
         )
@@ -236,6 +242,38 @@ def secret_needles(stored: list[str] | None = None) -> Needles:
     ranked.sort(key=lambda item: item[0], reverse=True)  # stable: at one start the longest value is tried first
     combined = re.compile("|".join(source for _length, source in ranked)) if ranked else None
     return Needles(ordered, sorted(patterns.values(), key=lambda p: len(p.pattern), reverse=True), combined)
+
+
+def secret_needles(stored: list[str] | None = None) -> Needles:
+    """Every literal value to mask: the vault's (read from disk unless ``stored`` has them) and the secret settings'."""
+    from operon.core import vault
+
+    return build_needles([*(vault.stored_secret_values() if stored is None else stored), *_env_secret_values()])
+
+
+@functools.lru_cache(maxsize=32)
+def _needles_for(values: tuple[str, ...]) -> Needles:
+    return build_needles(values)
+
+
+def mask_values(value: Any, secret_values: Iterable[str]) -> Any:
+    """``value`` (a string, or a nested dict or list of them) with each of exactly these values masked, in every form
+    ``build_needles`` knows. No vault read and no generic shape rules: for a caller that knows which values it used."""
+    values = tuple(sorted({v for v in secret_values if v}))
+    if not values:
+        return value
+    combined = _needles_for(values).combined
+    return _mask_nested(value, combined) if combined is not None else value
+
+
+def _mask_nested(value: Any, combined: re.Pattern[str]) -> Any:
+    if isinstance(value, str):
+        return combined.sub(REDACTED, value)
+    if isinstance(value, dict):
+        return {k: _mask_nested(v, combined) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_mask_nested(v, combined) for v in value]
+    return value
 
 
 def _as_needles(needles: Iterable[str]) -> Needles:
@@ -358,3 +396,41 @@ def clean_jsonl_text(text: str, needles: Iterable[str]) -> str:
         cleaned = _clean_json_document(line, needle_list, None)
         lines.append(clean_text(line, needle_list) if cleaned is None else cleaned)
     return "\n".join(lines)
+
+
+class Masker:
+    """The one place text is masked: ``mask(text)`` and ``mask_json(value)`` (KAN-376).
+
+    The needles are rebuilt only when the vault or a secret setting changed, so a caller masking many lines (the run log)
+    pays one cheap look at the vault folder per call instead of a read and decrypt of every secret. The vault is read
+    whether or not ``OPERON_SECRETS`` is on, since values may have been stored earlier."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._key: object = None
+        self._needles = Needles()
+
+    def needles(self) -> Needles:
+        from operon.core import vault
+
+        key = (vault.signature(), tuple(_env_secret_values()))  # taken before the read: a write during it rebuilds next time
+        with self._lock:
+            if key != self._key:
+                self._needles = secret_needles()
+                self._key = key
+            return self._needles
+
+    def mask(self, text: str) -> str:
+        return clean_text(text, self.needles())
+
+    def mask_json(self, value: object) -> object:
+        needles = self.needles()
+        return _clean_json_value(value, needles, {n for n in needles if n})
+
+
+_MASKER = Masker()
+
+
+def default_masker() -> Masker:
+    """The shared masker (one cache for the whole process)."""
+    return _MASKER

@@ -893,3 +893,51 @@ def test_ocr_click_text_covers_every_pointer_action_the_trust_gate_judges() -> N
     judged = {a for a in ActionType if a.value in _POINTER_ACTIONS}
     assert len(judged) == len(_POINTER_ACTIONS), "a trust-gate pointer action is not an ActionType"
     assert judged <= _CLICK_TEXT_ACTIONS, f"OCR click text misses {sorted(a.value for a in judged - _CLICK_TEXT_ACTIONS)}"
+
+
+# KAN-376: one module hides secrets. A call of `redact(` is allowed only where the code masks the exact values it filled
+# in itself (the executors and remote guests); everything else uses `operon.core.secret_text`.
+_REDACT_CALLERS = {
+    "operon/core/vault.py",
+    "operon/executor/browser_native.py",
+    "operon/executor/desktop.py",
+    "operon/environments/osworld.py",
+    "operon/environments/remote.py",
+    "operon/environments/windows365.py",
+}
+_MASK_MODULES = {"operon/core/secret_text.py", "operon/core/vault.py"}
+
+
+def _local_masks() -> list[str]:
+    found: list[str] = []
+    for path in SRC.rglob("*.py"):
+        rel = path.relative_to(SRC).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+            if name == "redact" and rel not in _REDACT_CALLERS:
+                found.append(f"{rel}:{node.lineno} calls redact(")
+            if name == "replace" and rel not in _MASK_MODULES and len(node.args) == 2:
+                target = node.args[1]
+                if (isinstance(target, ast.Constant) and target.value == "[secret]") or (
+                    (isinstance(target, ast.Name) and target.id == "REDACTED")
+                    or (isinstance(target, ast.Attribute) and target.attr == "REDACTED")
+                ):
+                    found.append(f"{rel}:{node.lineno} replaces with the secret marker")
+    return found
+
+
+def test_secrets_are_masked_in_one_module() -> None:
+    assert not _local_masks(), "mask with operon.core.secret_text, not a local replace: " + "; ".join(_local_masks())
+
+
+def test_the_masking_lint_fires_on_a_local_replace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bad = tmp_path / "operon" / "agent"
+    bad.mkdir(parents=True)
+    (bad / "leaky.py").write_text('def f(t, v):\n    return t.replace(v, "[secret]")\n\ndef g(t):\n    return redact(t, [])\n')
+    monkeypatch.setitem(globals(), "SRC", tmp_path)
+    found = _local_masks()
+    assert len(found) == 2 and "leaky.py:2" in found[0]

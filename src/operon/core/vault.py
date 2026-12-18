@@ -268,19 +268,14 @@ def secret_endpoint_ok(url: str, trusted_host: str | None = None) -> bool:
 
 
 def redact(value: Any, secret_values: Iterable[str]) -> Any:
-    """``value`` (a string, or a nested dict or list of them) with each secret masked."""
-    needles = sorted({v for v in secret_values if v}, key=len, reverse=True)
-    if not needles:
-        return value
-    if isinstance(value, str):
-        for needle in needles:
-            value = value.replace(needle, REDACTED)
-        return value
-    if isinstance(value, dict):
-        return {k: redact(v, needles) for k, v in value.items()}
-    if isinstance(value, list):
-        return [redact(v, needles) for v in value]
-    return value
+    """``value`` (a string, or a nested dict or list of them) with each of these known secrets masked.
+
+    A thin call into ``operon.core.secret_text`` (KAN-376), so the JSON, URL, HTML, repr and base64 forms of each value
+    are masked too. For callers that know the values they themselves filled in; to hide any stored secret, use the
+    ``secret_text`` masker."""
+    from operon.core import secret_text
+
+    return secret_text.mask_values(value, secret_values)
 
 
 def available_names() -> list[str]:
@@ -315,3 +310,19 @@ def stored_secret_values() -> list[str]:
         if value:
             values.append(value)
     return values
+
+
+def signature() -> tuple[tuple[str, int, int], ...]:
+    """``(file name, mtime_ns, size)`` of each stored secret: changes when one is added, replaced or removed.
+
+    Reads no value, so a masker can tell cheaply whether its needles are still current."""
+    entries: list[tuple[str, int, int]] = []
+    try:
+        with os.scandir(vault_dir()) as scan:
+            for entry in scan:
+                if entry.name.endswith(_SUFFIX) and valid_name(entry.name[: -len(_SUFFIX)]):
+                    stat = entry.stat()
+                    entries.append((entry.name, stat.st_mtime_ns, stat.st_size))
+    except OSError:  # no vault folder (or a file vanished mid-listing: the next call sees it)
+        pass
+    return tuple(sorted(entries))

@@ -509,8 +509,10 @@ def test_a_4xx_capture_is_not_tried_again(tmp_path, monkeypatch):
     assert len(calls) == 1 and pauses == []
 
 
-def test_a_capture_timeout_is_not_tried_again(tmp_path, monkeypatch):
-    remote, calls, pauses = _flaky_guest(tmp_path, [httpx.ReadTimeout, "ok"], monkeypatch)
+@pytest.mark.parametrize("timeout", [httpx.ReadTimeout, httpx.ConnectTimeout])
+def test_a_capture_timeout_is_not_tried_again(tmp_path, monkeypatch, timeout):
+    # ConnectTimeout is a timeout, not a ConnectError, so it is not retried either.
+    remote, calls, pauses = _flaky_guest(tmp_path, [timeout, "ok"], monkeypatch)
     with pytest.raises(GuestUnavailableError):
         asyncio.run(remote.capture())
     assert len(calls) == 1 and pauses == []
@@ -542,7 +544,7 @@ def test_a_retry_that_never_answers_is_cut_at_the_budget(tmp_path, monkeypatch):
     import operon.environments.remote as remote_module
 
     # A retry needs budget - elapsed - 1 s pause >= 1 s; 5 s leaves 3 s of slack for a slow runner (KAN-211).
-    # Measured: the hung retry is cut after about 4.0 s, so the limit below is 4x that.
+    # Measured: the hung retry is cut after about 5 s (the pause is faked), so the 20 s limit below is 4x that.
     monkeypatch.setattr(remote_module, "_CAPTURE_RETRY_BUDGET_S", 5.0)
     remote, calls, pauses = _flaky_guest(tmp_path, [500], monkeypatch)
     real_once = remote._capture_once
@@ -564,7 +566,7 @@ def test_a_retry_that_never_answers_is_cut_at_the_budget(tmp_path, monkeypatch):
     with pytest.raises(GuestUnavailableError):
         asyncio.run(bounded())
     assert len(calls) == 1 and len(hung) == 1 and pauses == [1.0]
-    assert real_time.monotonic() - started < 16.0
+    assert real_time.monotonic() - started < 20.0
 
 
 def test_the_peek_is_not_tried_again(tmp_path, monkeypatch):

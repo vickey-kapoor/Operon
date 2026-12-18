@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import shutil
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from pathlib import Path
 
 from operon.core.paths import runs_dir
@@ -18,6 +19,17 @@ from operon.models.state import AgentState
 from operon.models.verification import VerificationResult, VerificationStatus
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _HintBucket:
+    key: str
+    hint: str
+    count: int
+    score: int
+    source: str
+    weight_sum: float = 0.0
+    weight_n: int = 0
 
 GENERIC_TASK = "generic_task"
 
@@ -96,7 +108,7 @@ class FileBackedMemoryStore(MemoryStore):
         limit: int = 4,
     ) -> list[MemoryHint]:
         records = self._load_records()
-        ranked: dict[tuple[str, str], dict[str, object]] = {}
+        ranked: dict[tuple[str, str], _HintBucket] = {}
 
         for record in records:
             if record.benchmark != benchmark:
@@ -128,30 +140,29 @@ class FileBackedMemoryStore(MemoryStore):
             bucket_key = (record.key, record.hint)
             bucket = ranked.setdefault(
                 bucket_key,
-                {"key": record.key, "hint": record.hint, "count": 0, "score": score, "source": "memory",
-                 "weight_sum": 0.0, "weight_n": 0},
+                _HintBucket(key=record.key, hint=record.hint, count=0, score=score, source="memory"),
             )
-            bucket["count"] = int(bucket["count"]) + record.count
-            bucket["score"] = max(int(bucket["score"]), score) + record.count
-            bucket["weight_sum"] = float(bucket["weight_sum"]) + record.weight
-            bucket["weight_n"] = int(bucket["weight_n"]) + 1
+            bucket.count += record.count
+            bucket.score = max(bucket.score, score) + record.count
+            bucket.weight_sum += record.weight
+            bucket.weight_n += 1
 
         # Compute effective weight per bucket (mean of all contributing records) and prune
         pruned = {
             k: v for k, v in ranked.items()
-            if (float(v["weight_sum"]) / max(1, int(v["weight_n"]))) >= self._WEIGHT_PRUNE_THRESHOLD
+            if (v.weight_sum / max(1, v.weight_n)) >= self._WEIGHT_PRUNE_THRESHOLD
         }
         ordered = sorted(
             pruned.values(),
-            key=lambda item: (int(item["score"]), int(item["count"]), str(item["key"])),
+            key=lambda item: (item.score, item.count, item.key),
             reverse=True,
         )
         return [
             MemoryHint(
-                key=str(item["key"]),
-                hint=str(item["hint"]),
-                source=str(item["source"]),
-                count=int(item["count"]),
+                key=item.key,
+                hint=item.hint,
+                source=item.source,
+                count=item.count,
             )
             for item in ordered[:limit]
         ]

@@ -1002,3 +1002,15 @@ def test_observer_events_and_views_never_show_the_stand_in_summary_of_an_old_run
         event["event"] == "perception_requested" and event["detail"] == "Tool call: click."
         for event in body["event_log"]
     )
+
+
+def test_current_phase_is_never_none_for_a_step_without_a_phase() -> None:
+    """KAN-256: at step 0 a current step with no phase gave None, not a phase name."""
+    from types import SimpleNamespace
+
+    from operon.api.observer import _current_phase
+
+    state = SimpleNamespace(status=RunStatus.RUNNING, step_count=0)
+    assert _current_phase(state, {}, None) == "capture"
+    assert _current_phase(state, {"phase": "perceive"}, None) == "perceive"
+    assert _current_phase(state, None, None) == "capture"

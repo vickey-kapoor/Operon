@@ -48,8 +48,8 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class RuntimeServices:
-    perception_service: PerceptionService
-    policy_delegate: PolicyService
+    perception_service: PerceptionService | AgentBackend
+    policy_delegate: PolicyService | AgentBackend
 
 
 def _claude_prompt_name(environment: str) -> str:
@@ -69,13 +69,15 @@ def build_model_backend(
         raise ModelRegistryError(f"profile {profile.name} does not support {environment}")
     if profile.adapter == "claude_native":
         backend_cls = BrowserClaudeComputerUseBackend if environment == "browser" else DesktopClaudeComputerUseBackend
+        if not client:
+            if environment == "desktop":
+                client = AnthropicComputerUseHttpClient(
+                    model=profile.model, effort=profile.effort, custom_tools=(launch_app_tool(),)
+                )
+            else:
+                client = AnthropicComputerUseHttpClient(model=profile.model, effort=profile.effort)
         return backend_cls(
-            client=client
-            or AnthropicComputerUseHttpClient(
-                model=profile.model,
-                effort=profile.effort,
-                **({"custom_tools": (launch_app_tool(),)} if environment == "desktop" else {}),
-            ),
+            client=client,
             prompt_path=_PROMPTS_DIR / _claude_prompt_name(environment),
             **({"browser_runtime": executor} if environment == "browser" else {}),
         )

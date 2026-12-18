@@ -147,12 +147,18 @@ async def test_a_desktop_run_start_still_starts_the_provider(monkeypatch):
     provider = BilledProvider()
     _use(monkeypatch, provider)
 
+    from operon.models.common import RunResponse, RunStatus
+
+    started = RunResponse(run_id="r1", status=RunStatus.PENDING, intent="x", step_count=0)
+
     class _Loop:
+        executor = None
+
         async def start_run(self, request):
-            return "started"
+            return started
 
     monkeypatch.setattr(routes, "get_desktop_agent_loop", lambda: _Loop())
-    assert await routes.desktop_run_task(RunTaskRequest(intent="x")) == "started"
+    assert await routes.desktop_run_task(RunTaskRequest(intent="x")) == started
     assert provider.calls == ["check", "start"]
 
 

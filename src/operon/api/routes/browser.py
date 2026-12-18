@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, status
 
 from operon.agent.efficiency import efficiency_for_response
 from operon.agent.loop import StartUrlBlockedError, TakeoverActiveError
-from operon.api import ws_stream as _ws_stream
+from operon.api import frontdoor as _frontdoor
 from operon.api.dependencies import (
     cancel_auto_run,
     cleanup_cancelled_run,
@@ -19,14 +19,11 @@ from operon.api.dependencies import (
     require_checkpoints,
     resume_and_schedule,
     resume_interrupted_and_schedule,
-    schedule_auto_run,
-    start_or_fail,
     step_or_fail,
     test_safe_mode_enabled,
     validate_run_id,
 )
 from operon.api.runtime import loops as _loops
-from operon.api.runtime.events import fail_saved_run
 from operon.core.run_logging import run_scope_for_store
 from operon.models.common import (
     CleanupRequest,
@@ -54,42 +51,19 @@ async def run_task(request: RunTaskRequest) -> RunResponse:
     """Create a new run and immediately kick off the agent loop in the background."""
     if not test_safe_mode_enabled():
         await ensure_cdp_ready(mode=request.mode)
-    parallel = _loops.runs_in_parallel(request.mode)
     try:
-        if parallel:
-            # The parallel loop frees its own slot on a crash; the run is failed on the shared loop's store.
-            loop, response = await start_or_fail(
-                get_agent_loop(), lambda: _loops.start_parallel_browser_run(request)
-            )
-        else:
-            loop = get_agent_loop()
-            response = await start_or_fail(loop, lambda: loop.start_run(request))
+        return await _frontdoor.begin_run(
+            request,
+            "browser",
+            auto_run=not test_safe_mode_enabled(),
+            loop_factory=get_agent_loop,
+            close_apps_when_done=False,
+        )
     except StartUrlBlockedError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    except _loops.RunSlotsFull as exc:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc), headers={"Retry-After": "5"}
-        ) from exc
-    try:
-        if parallel:
-            _ws_stream.set_active_run(response.run_id, loop=loop)
-        else:
-            _ws_stream.set_active_run(response.run_id)
-        _ws_stream.publish_event({
-            "type": "run_started",
-            "run_id": response.run_id,
-            "intent": request.intent,
-            "status": response.status.value,
-        })
-        if test_safe_mode_enabled():
-            logger.info("[run-task] test safe mode active; auto-run skipped for run %s", response.run_id)
-        else:
-            schedule_auto_run(loop, response.run_id, request.max_steps)
-    except Exception as exc:
-        # KAN-358: a crash after the start saved the run fails it too, and closes what the start opened.
-        detail = await fail_saved_run(loop, response.run_id, exc)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=detail) from exc
-    return response
+    except _frontdoor.FrontDoorError as exc:
+        headers = {"Retry-After": "5"} if exc.status == 429 else None
+        raise HTTPException(status_code=exc.status, detail=str(exc), headers=headers) from exc
 
 
 @router.post("/step", response_model=RunResponse)

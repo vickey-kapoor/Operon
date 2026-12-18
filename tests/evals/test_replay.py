@@ -423,6 +423,11 @@ def test_the_resolved_profile_is_not_a_recordable_setting():
     assert kept == {"OPERON_HARNESS_PROFILE": "thin"}
 
 
+def test_the_operon_version_is_not_a_recordable_setting():
+    kept = rp.recordable_settings({"operon_version": "0.2.0", "OPERON_HARNESS_PROFILE": "thin"})
+    assert kept == {"OPERON_HARNESS_PROFILE": "thin"}
+
+
 def test_a_secondary_monitor_origin_replays(tmp_path):
     """Clicks on a monitor right of a 1920 px screen carry its offset; the replay must too."""
     on_second = [{"success": True, "monitor_origin": [1920, 0]}] * 3

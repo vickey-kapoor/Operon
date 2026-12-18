@@ -132,7 +132,7 @@ def main() -> int:
 
     errors, warnings = startup_problems()
     for warning in warnings:
-        print(f"  ? {warning} (ignored)")
+        print(f"  ? setting warning: {warning}")
     if errors:
         print("-" * 40)
         print("VALIDATION ERRORS:")

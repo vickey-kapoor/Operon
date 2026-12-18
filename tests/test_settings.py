@@ -221,6 +221,7 @@ _PLAIN_SWITCHES_OFF = [
     "strict_errors",
     "trace",
     "w365_power",
+    "benchmark",
 ]
 # Graduated: on by default on purpose. (`tools` is unset by default and resolves to on.)
 _GRADUATED_ON = [("trust_gate", True), ("zoom", "dense")]

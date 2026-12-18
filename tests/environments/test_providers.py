@@ -449,7 +449,7 @@ async def test_the_live_desktop_is_not_started_by_the_async_helper(monkeypatch):
 
 async def test_the_desktop_run_route_starts_the_provider_before_the_loop(monkeypatch):
     from operon.api.routes import desktop as routes
-    from operon.models.common import RunTaskRequest
+    from operon.models.common import RunResponse, RunStatus, RunTaskRequest
 
     order: list[str] = []
 
@@ -459,9 +459,11 @@ async def test_the_desktop_run_route_starts_the_provider_before_the_loop(monkeyp
     class _Loop:
         async def start_run(self, request):
             order.append("start_run")
-            return "ok"
+            return RunResponse(run_id="r1", status=RunStatus.PENDING, intent="x", step_count=0)
+
+        executor = None
 
     monkeypatch.setattr(routes._loops, "ensure_desktop_provider", ensure)
     monkeypatch.setattr(routes, "get_desktop_agent_loop", lambda: (order.append("loop"), _Loop())[1])
-    assert await routes.desktop_run_task(RunTaskRequest(intent="x")) == "ok"
+    assert (await routes.desktop_run_task(RunTaskRequest(intent="x"))).run_id == "r1"
     assert order == ["ensure", "loop", "start_run"]

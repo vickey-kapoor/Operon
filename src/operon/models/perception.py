@@ -60,7 +60,7 @@ class UIElementNameSource(StrEnum):
     SYNTHETIC = "synthetic"
 
 
-def _normalize_optional_text(value: object) -> str | None:
+def _normalize_optional_text(value: Any) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str):

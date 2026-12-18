@@ -509,7 +509,7 @@ async def test_launch_app_ms_settings() -> None:
     action = AgentAction(action_type=ActionType.LAUNCH_APP, text="settings")
 
     with (
-        patch("operon.executor.desktop.os.startfile") as mock_startfile,
+        patch("operon.executor.desktop._startfile") as mock_startfile,
         patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
     ):
         result = await executor.execute(action)
@@ -1403,7 +1403,7 @@ async def test_launch_app_denies_unknown_app() -> None:
     action = AgentAction(action_type=ActionType.LAUNCH_APP, text="some-unknown-tool")
 
     with patch("operon.executor.desktop.subprocess.Popen") as popen, \
-         patch("operon.executor.desktop.os.startfile") as startfile:
+         patch("operon.executor.desktop._startfile") as startfile:
         result = await executor._exec_launch_app(action)
 
     assert result.success is False

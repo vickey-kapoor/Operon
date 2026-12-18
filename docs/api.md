@@ -134,7 +134,9 @@ WS   /ws/stream
 (default 25); poll `GET /run/{run_id}` for its state. `POST /desktop/run-task` only creates
 the run, and each `POST /desktop/step` advances it by one step, so a client can pause,
 resume or stop it between steps. `/run-task` with `"mode": "observable"` attaches to Chrome
-over CDP and streams JPEG frames on `/ws/stream`.
+over CDP and streams JPEG frames on `/ws/stream`. Both `run-task` routes start the run through the
+front door (`operon.api.frontdoor.begin_run`), the same code as `POST /app/api/runs` and `operon run`
+(KAN-200); new clients should prefer `/app/api/runs`.
 
 ## Examples
 

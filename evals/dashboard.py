@@ -31,7 +31,7 @@ and a zip of the whole run folder. The links go into the task's stored result
 files through its ``/api/blob`` route.
 
 ``--alert`` posts to a Slack incoming webhook (``SLACK_WEBHOOK_URL``) only for critical
-problems: a run that stopped at its cost cap. (The workflow adds the other critical one: a
+problems: a run that stopped at its cost cap, or an OSWorld or grounding run that fell beyond the drop threshold (KAN-258). (The workflow adds the other critical one: a
 benchmark or import run that failed.)"""
 
 from __future__ import annotations
@@ -51,8 +51,12 @@ from typing import Any
 
 from evals import scorecard as free_scorecard
 from evals.leaderboard.changes import (
+    DROP_POINTS,
     cell_name,
+    change_line,
     change_markdown,
+    drop_points,
+    grounding_change,
     run_change,
     score_range,
 )
@@ -202,8 +206,12 @@ def grounding_as_run(report: dict) -> dict:
         "backend": report.get("backend"),
         "model": report.get("model"),
         "harness_profile": "grounding",
+        # The sample set (per set and zoom), so a run is only compared with one over the same samples (KAN-258).
+        **{k: report[k] for k in ("per_set",) if k in report},
+        **({"zoom_mode": report["zoom"].get("mode")} if isinstance(report.get("zoom"), dict) else {}),
         # Older reports of other models: keep the profile so a reimport keeps the same run key.
         **({"model_profile": report["model_profile"]} if report.get("model_profile") else {}),
+        **({"version": report["version"]} if report.get("version") else {}),
         **(report.get("config") or {}),
     }
     return {
@@ -273,6 +281,8 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
         "hybrid": bool(report.get("hybrid")),
         "label": report.get("label"),
         **({"model_profile": profile} if profile else {}),
+        # KAN-259: the Operon version next to the commit; reports from before it have none.
+        **({"version": report["version"]} if report.get("version") else {}),
         **(report.get("config") or {}),
     }
     full = report.get("suite_size") or len(load_subset())  # what the run was scored against; else today's subset
@@ -655,10 +665,17 @@ def post_slack(webhook_url: str, text: str) -> None:
 
 
 def check_alerts(conn, report: dict, notify: Callable[[str], None]) -> list[str]:
-    """Notify Slack of a just-written report's critical problems: only a cost-cap stop.
+    """Notify Slack of a just-written report's critical problems: a cost-cap stop, or an OSWorld or
+    grounding run that fell beyond the drop threshold against the last good run (KAN-258, set in ``add_change``).
 
-    Score and cost changes are not critical, so they are not sent."""
+    Other score and cost changes are not critical, so they are not sent."""
     problems = []
+    drop = (report.get("summary") or {}).get("drop")
+    if drop:
+        problems.append(
+            f"Down {drop['points']:g} points against the last good run (flag at {drop['threshold']:g}): "
+            f"{change_line(report['summary'].get('change'))}."
+        )
     stop = report.get("budget_stop")
     if stop:
         problems.append(
@@ -673,12 +690,13 @@ def check_alerts(conn, report: dict, notify: Callable[[str], None]) -> list[str]
 # ---------- run-over-run changes (KAN-60) ----------
 
 # The cell a run belongs to: same mode, suite, backend, harness, model, registry profile and
-# season. Only unflagged runs count, so a run cut short at its cost cap is never a baseline.
+# season. Only unflagged runs count, so a run cut short at its cost cap is never a baseline, and a run that
+# itself dropped (``summary.drop``) is skipped, so the baseline is the last good run (KAN-258).
 _CELL_SQL = """SELECT key, summary, github_run_url, started_at FROM bench_runs
     WHERE mode = %s AND suite = %s AND backend IS NOT DISTINCT FROM %s
       AND harness_profile IS NOT DISTINCT FROM %s AND model IS NOT DISTINCT FROM %s
       AND model_profile IS NOT DISTINCT FROM %s AND (config->>'season') IS NOT DISTINCT FROM %s
-      AND flagged IS NULL AND started_at < %s AND key <> %s
+      AND flagged IS NULL AND NOT (summary ? 'drop') AND started_at < %s AND key <> %s
     ORDER BY started_at DESC LIMIT 1"""
 
 
@@ -704,24 +722,79 @@ def run_task_outcomes(conn, key: str) -> list[dict]:
     return [{"task": task, "outcome": outcome} for task, outcome in rows]
 
 
-def add_change(conn, report: dict) -> None:
+def previous_grounding_run(conn, run: dict, config: dict, summary: dict) -> dict | None:
+    """The latest good grounding run before ``run`` with the same backend, model, sample count per set,
+    zoom mode and sets (a run over other samples is no baseline). Flagged runs and runs that themselves dropped
+    (``summary.drop``) are skipped, so this is the last good run (KAN-258). The match on samples is made in SQL,
+    so many newer runs over other samples cannot hide the baseline."""
+    sets = sorted(((summary.get("grounding") or {}).get("by_set") or {}))
+    per_set, zoom_mode = config.get("per_set"), config.get("zoom_mode")
+    rows = conn.execute(
+        """SELECT key, summary, github_run_url, started_at, config FROM bench_runs
+            WHERE mode = 'grounding' AND backend IS NOT DISTINCT FROM %s AND model IS NOT DISTINCT FROM %s
+              AND model_profile IS NOT DISTINCT FROM %s AND flagged IS NULL AND NOT (summary ? 'drop')
+              AND COALESCE(config->'per_set', 'null'::jsonb) = %s::jsonb
+              AND COALESCE(config->'zoom_mode', 'null'::jsonb) = %s::jsonb
+              AND COALESCE((SELECT array_agg(k ORDER BY k COLLATE "C") FROM jsonb_object_keys(
+                    CASE WHEN jsonb_typeof(summary->'grounding'->'by_set') = 'object'
+                         THEN summary->'grounding'->'by_set' ELSE '{}'::jsonb END) AS k), '{}'::text[]) = %s::text[]
+              AND started_at < %s AND key <> %s
+            ORDER BY started_at DESC LIMIT 20""",
+        (run["backend"], run["model"], run["model_profile"],
+         json.dumps(per_set), json.dumps(zoom_mode), sets, run["started_at"], run["key"]),
+    ).fetchall()
+    for key, old_summary, url, started, old_config in rows:
+        old_summary = old_summary or {}
+        old_sets = sorted((old_summary.get("grounding") or {}).get("by_set") or {})
+        old_config = old_config or {}
+        if "drop" in old_summary or old_sets != sets:
+            continue
+        if all(old_config.get(k) == config.get(k) for k in ("per_set", "zoom_mode")):
+            stamp = started.strftime("%Y%m%dT%H%M%SZ") if hasattr(started, "strftime") else started
+            return {"key": key, "summary": old_summary, "started_at": stamp, "github_run_url": url,
+                    "success": old_summary.get("success"), "tasks": old_summary.get("tasks")}
+    return None
+
+
+def add_change(conn, report: dict, drop_threshold: float | None = None) -> None:
     """Put the score's 95% range and the change vs the cell's previous run in the report's summary.
 
-    A flagged or grounding run gets the range only: it is no fair comparison."""
+    A flagged run gets the range only: it is no fair comparison. A grounding run is compared by accuracy with
+    the last unflagged run over the same samples. An OSWorld or grounding run that fell by ``drop_threshold``
+    points or more (default ``DROP_POINTS``) also gets ``summary["drop"]``, which the Slack alert and the
+    comment read (KAN-258)."""
     summary = report["summary"] = dict(report["summary"])
-    if report.get("mode") == "grounding" or not report["results"]:
+    mode = report.get("mode")
+    if mode == "grounding":
+        run, _ = to_rows(report)
+        if run["flagged"] or not summary.get("grounding"):
+            summary.pop("change", None)
+            return
+        previous = previous_grounding_run(conn, run, report["config"], summary)
+        summary["change"] = grounding_change(
+            summary, previous["summary"] if previous else None,
+            {k: previous.get(k) for k in ("key", "started_at", "success", "tasks", "github_run_url")} if previous else None,
+        )
+    elif not report["results"]:
         return
-    rng = score_range(report["results"])
-    if rng:
-        summary.setdefault("score_range", rng)
-    run, _ = to_rows(report)
-    if run["flagged"]:
-        summary.pop("change", None)
+    else:
+        rng = score_range(report["results"])
+        if rng:
+            summary.setdefault("score_range", rng)
+        run, _ = to_rows(report)
+        if run["flagged"]:
+            summary.pop("change", None)
+            return
+        previous = previous_cell_run(conn, run, report["config"].get("season"))
+        summary["change"] = run_change(
+            report["results"], run_task_outcomes(conn, previous["key"]) if previous else None, previous
+        )
+    summary.pop("drop", None)
+    if str(mode) not in DROP_POINTS:  # only OSWorld and grounding reports are flagged, whatever --drop-points says
         return
-    previous = previous_cell_run(conn, run, report["config"].get("season"))
-    summary["change"] = run_change(
-        report["results"], run_task_outcomes(conn, previous["key"]) if previous else None, previous
-    )
+    threshold = drop_threshold if drop_threshold is not None else DROP_POINTS[str(mode)]
+    if threshold is not None and (points := drop_points(summary["change"], threshold)) is not None:
+        summary["drop"] = {"points": points, "threshold": threshold}
 
 
 def fill_changes(conn) -> int:
@@ -765,6 +838,7 @@ def import_reports(
     uploader: Uploader | None = None,
     notify: Callable[[str], None] | None = None,
     comment_rows: list[dict] | None = None,
+    drop_threshold: float | None = None,
 ) -> list[str]:
     conn.execute(SCHEMA)
     conn.commit()
@@ -787,14 +861,14 @@ def import_reports(
                 except Exception as exc:  # the results matter more than their screenshots
                     print(f"::warning::Could not upload the screenshots for {path.name}: {exc}", file=sys.stderr)
             try:
-                add_change(conn, report)
+                add_change(conn, report, drop_threshold)
             except Exception as exc:  # the results matter more than the comparison
                 print(f"::warning::Could not compare {path.name} with the previous run: {exc}", file=sys.stderr)
             # End the read-only transaction the comparison opened, so write_report's own
             # transaction commits the report rather than nesting as a savepoint.
             conn.rollback()
             keys.append(write_report(conn, report))
-            if comment_rows is not None and report.get("mode") != "grounding":
+            if comment_rows is not None:
                 comment_rows.append(comment_row(report))
             if notify:
                 try:
@@ -916,6 +990,9 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--skip-partial", action="store_true", help="leave out partial-*.json (--only/--category runs; imported and flagged by default)")
     add.add_argument("--blob", action="store_true", help="upload screenshots and traces to Vercel Blob ($BLOB_READ_WRITE_TOKEN)")
     add.add_argument("--alert", action="store_true", help="post critical problems (cost-cap stops) to Slack ($SLACK_WEBHOOK_URL)")
+    add.add_argument("--drop-points", type=float, default=None,
+                     help="flag an OSWorld or grounding run that fell this many points or more against its last good run "
+                          "(default: $OPERON_BENCH_DROP_POINTS, else 8 for OSWorld and 5 for grounding; 0 turns the flag off)")
     add.add_argument("--alerts-file", type=Path, help="append each alert sent to Slack to this file")
     add.add_argument("--comment-file", type=Path, help="write the results table for a /bench PR comment (Markdown) here")
     free = commands.add_parser("import-scorecard", help="write the nightly free scorecard to the dashboard database (KAN-248)")
@@ -965,10 +1042,17 @@ def main(argv: list[str]) -> int:
                         sent.write(text + "\n")
         else:
             print("::warning::SLACK_WEBHOOK_URL is not set; no alerts.", file=sys.stderr)
+    drop_threshold = args.drop_points
+    if drop_threshold is None and os.getenv("OPERON_BENCH_DROP_POINTS"):
+        try:
+            drop_threshold = float(os.environ["OPERON_BENCH_DROP_POINTS"])
+        except ValueError:
+            print("::warning::OPERON_BENCH_DROP_POINTS is not a number; using the defaults.", file=sys.stderr)
     with connect(args.database_url) as conn:
         rows: list[dict] = []
         keys = import_reports(
-            args.paths, conn, overrides, not args.skip_partial, uploader=uploader, notify=notify, comment_rows=rows
+            args.paths, conn, overrides, not args.skip_partial, uploader=uploader, notify=notify, comment_rows=rows,
+            drop_threshold=drop_threshold,
         )
     if args.comment_file and rows:
         args.comment_file.write_text(change_markdown(rows, DASHBOARD_URL), encoding="utf-8")

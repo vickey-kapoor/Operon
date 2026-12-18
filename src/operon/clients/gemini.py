@@ -353,11 +353,11 @@ def _optimize_screenshot(path: Path) -> tuple[bytes, float]:
     to restore Gemini's returned coordinates back to native pixel space before use.
     """
     try:
-        img = Image.open(path)
+        img: Image.Image = Image.open(path)
         scale_ratio = 1.0
         if img.width > _MAX_SCREENSHOT_WIDTH:
             scale_ratio = _MAX_SCREENSHOT_WIDTH / img.width
-            img = img.resize(sent_image_size(img.width, img.height), Image.LANCZOS)
+            img = img.resize(sent_image_size(img.width, img.height), Image.Resampling.LANCZOS)
         if img.mode in ("RGBA", "P"):
             img = img.convert("RGB")
         buf = io.BytesIO()

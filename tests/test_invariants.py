@@ -822,3 +822,74 @@ def test_no_module_level_getattr_alias_shims() -> None:
         f"module-level __getattr__ in {offenders}: migrate callers instead of adding an alias "
         "(or add the file to MODULE_GETATTR_ALLOWED with a reason if it is a real lazy import)"
     )
+
+
+# KAN-200: every task gets in through the front door (``operon.api.frontdoor.begin_run``), so the
+# parallel-slot limit, failed-start handling and start announcements apply to all of them.
+# (relative posix path, call) -> why that file may start or build an agent run itself.
+RUN_START_ALLOWED: dict[tuple[str, str], str] = {
+    ("src/operon/api/frontdoor.py", "start_run"): "begin_run is the front door",
+    ("src/operon/api/runtime/loops.py", "start_run"): "start_parallel_browser_run, which begin_run calls",
+    ("src/operon/api/runtime/loops.py", "loop_cls"): "builds the shared and parallel browser loops",
+    ("src/operon/api/runtime/loops.py", "AgentLoop"): "builds the desktop loop; the front door starts it",
+    ("evals/harness.py", "AgentLoop"): "free offline scenarios on a fake executor, no API in the picture",
+    ("evals/harness.py", "start_run"): "free offline scenarios on a fake executor, no API in the picture",
+    ("evals/replay.py", "AgentLoop"): "offline replay of a recording on a fake executor",
+    ("evals/replay.py", "start_run"): "offline replay of a recording on a fake executor",
+}
+RUN_START_CALLS = {"start_run", "AgentLoop", "ParallelRunLoop", "loop_cls"}
+
+
+def _run_start_calls() -> set[tuple[str, str]]:
+    found: set[tuple[str, str]] = set()
+    for root in (SRC, REPO / "evals", REPO / "scripts"):
+        for path in root.rglob("*.py"):
+            rel = path.relative_to(REPO).as_posix()
+            if rel == "src/operon/agent/loop.py":
+                continue  # the class itself
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if not isinstance(node, ast.Call):
+                    continue
+                func = node.func
+                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+                if name in RUN_START_CALLS:
+                    found.add((rel, name))
+    return found
+
+
+def test_no_code_starts_an_agent_run_around_the_front_door() -> None:
+    stray = _run_start_calls() - set(RUN_START_ALLOWED)
+    assert not stray, (
+        f"{sorted(stray)} start or build an agent run outside the front door "
+        "(operon.api.frontdoor.begin_run, KAN-200). Go through begin_run, or list the call in RUN_START_ALLOWED with a reason."
+    )
+
+
+def test_run_start_allowlist_has_no_stale_entries() -> None:
+    assert set(RUN_START_ALLOWED) <= _run_start_calls()
+
+
+def test_no_module_is_excused_from_the_type_check() -> None:
+    """KAN-256 emptied mypy's ignore_errors baseline; every module stays checked."""
+    import tomllib
+
+    config = tomllib.loads((Path(__file__).resolve().parent.parent / "pyproject.toml").read_text(encoding="utf-8"))
+    mypy = config.get("tool", {}).get("mypy", {})
+    assert not mypy.get("ignore_errors"), "do not turn mypy off for the whole package"
+    excused = [
+        override.get("module")
+        for override in mypy.get("overrides", [])
+        if override.get("ignore_errors")
+    ]
+    assert excused == [], f"these modules are excused from the type check: {excused}"
+
+
+def test_ocr_click_text_covers_every_pointer_action_the_trust_gate_judges() -> None:
+    """KAN-235: narrowing the OCR set silently dropped drag, press_key and hotkey from the unnamed-target check."""
+    from operon.agent.loop import _CLICK_TEXT_ACTIONS
+    from operon.agent.policy.trust_gate import _POINTER_ACTIONS
+    from operon.models.policy import ActionType
+
+    judged = {a for a in ActionType if a.value in _POINTER_ACTIONS}
+    assert len(judged) == len(_POINTER_ACTIONS), "a trust-gate pointer action is not an ActionType"
+    assert judged <= _CLICK_TEXT_ACTIONS, f"OCR click text misses {sorted(a.value for a in judged - _CLICK_TEXT_ACTIONS)}"

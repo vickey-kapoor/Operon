@@ -8,6 +8,7 @@ from dotenv import find_dotenv, load_dotenv
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from operon import __version__
 from operon.core.paths import browser_artifacts_dir, runs_dir
 from operon.core.runtime import current_runtime
 from operon.core.settings import check_startup_settings, get_settings
@@ -129,7 +130,7 @@ def create_app() -> FastAPI:
 
     app = FastAPI(
         title="Operon",
-        version="0.1.0",
+        version=__version__,
         description="Operate any interface with a vision-driven computer-use engine.",
         lifespan=_lifespan,
     )

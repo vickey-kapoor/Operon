@@ -9,7 +9,7 @@ from typing import TypeVar
 from fastapi import HTTPException, status
 from pydantic import ValidationError
 
-from operon.agent.loop import AgentLoop, RunStartFailed
+from operon.agent.loop import AgentLoop
 from operon.api.runtime.cdp import ensure_cdp_ready
 from operon.api.runtime.common import (
     require_checkpoints,
@@ -17,7 +17,6 @@ from operon.api.runtime.common import (
     validate_run_id,
 )
 from operon.api.runtime.events import (
-    fail_started_run,
     mark_run_failed,
     publish_step_outcome,
 )
@@ -74,18 +73,6 @@ async def step_or_fail(
     raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(crash)) from crash
 
 
-async def start_or_fail(loop: AgentLoop, call: Callable[[], Awaitable[T]]) -> T:
-    """Run a start route's call; a crash after the run was saved fails the run and answers 500 (KAN-358).
-
-    ``loop`` only needs the run store the run was saved in. A start refused before the run
-    exists (StartUrlBlockedError, RunSlotsFull) passes through untouched."""
-    try:
-        return await call()
-    except RunStartFailed as exc:
-        detail = await fail_started_run(loop, exc)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=detail) from exc
-
-
 __all__ = [
     "cancel_auto_run",
     "cleanup_cancelled_run",
@@ -99,7 +86,6 @@ __all__ = [
     "resume_and_schedule",
     "resume_interrupted_and_schedule",
     "schedule_auto_run",
-    "start_or_fail",
     "step_or_fail",
     "test_safe_mode_enabled",
     "validate_run_id",

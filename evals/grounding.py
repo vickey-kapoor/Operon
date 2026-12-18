@@ -48,6 +48,7 @@ from typing import Any, Protocol
 
 import httpx
 
+from evals.osworld import checkout_version
 from operon.agent.actions.zoom import zoom_settings
 from operon.models.capture import CaptureFrame
 from operon.models.common import RunStatus
@@ -577,6 +578,7 @@ async def run(args: argparse.Namespace, make_backend=None, dataset: Dataset | No
         "kind": "grounding",
         "suite": "grounding",
         "started_at": started_at,
+        "version": checkout_version(),
         "backend": BACKEND,
         "model": model,
         "effort": effort,

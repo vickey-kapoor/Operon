@@ -2236,7 +2236,8 @@ def test_each_retry_is_bounded_by_the_time_left(tmp_path, monkeypatch):
     asyncio.run(executor.capture())
     assert calls[0]["read"] == 120.0
     # The time left is measured after the pause (not slept here), so the retry gets at most the budget.
-    assert calls[1]["read"] <= osworld_module._CAPTURE_RETRY_BUDGET_S
+    assert calls[1]["read"] < osworld_module._CAPTURE_RETRY_BUDGET_S
+    assert calls[1]["connect"] <= 10.0  # the connect cap stays at most the client's own 10 s
 
 
 def test_a_retry_that_trickles_is_cut_at_the_budget_not_per_read(tmp_path, monkeypatch):

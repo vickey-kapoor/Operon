@@ -769,15 +769,16 @@ def test_a_head_with_no_verdict_twice_is_not_retried(tmp_path: Path) -> None:
     assert json.loads(attempts_file.read_text(encoding="utf-8")) == {}
 
 
-def test_a_failed_claude_run_is_not_a_try_but_unparseable_output_is(tmp_path: Path) -> None:
+def test_a_failed_claude_run_is_not_a_try_but_has_its_own_cap(tmp_path: Path) -> None:
     w = World(tmp_path)
     w.raises = rv.ReviewNotCounted("claude exited 1")
     attempts_file = tmp_path / "attempts.json"
-    for _ in range(4):
+    for _ in range(rv.MAX_UNCOUNTED + 3):
         w.run(attempts=rv.Attempts(attempts_file))
-    assert len(w.reviews) == 4 and w.posts == []  # still tried every pass
-    assert not attempts_file.exists() or json.loads(attempts_file.read_text(encoding="utf-8")) == {}
+    assert len(w.reviews) == rv.MAX_UNCOUNTED and w.posts == []  # never the normal 2, never forever
+    assert json.loads(attempts_file.read_text(encoding="utf-8")) == {f"7:{SHA}:verifier:failed": rv.MAX_UNCOUNTED}
     assert any("not counted as a try" in line for line in w.logs)
+    assert any("skipping it until a new commit" in line for line in w.logs)
 
 
 def test_the_review_folder_is_removed_even_when_the_review_fails(tmp_path: Path) -> None:
@@ -918,5 +919,40 @@ def test_drift_the_secrets_folder_is_locked_in_a_finally() -> None:
 
 
 def test_drift_the_read_back_never_lists_the_locked_folder() -> None:
-    body = _ps1_function("Assert-SecretsLocked")
-    assert "Get-ChildItem" not in body and "operon-verifier.pem" in body and "gh-token.txt" in body
+    # After its own lock an administrator can neither list the folder nor read its files' attributes.
+    assert "Get-ChildItem" not in _ps1_function("Assert-SecretsLocked")
+    assert "Get-ChildItem" not in _ps1_function("Assert-AclSafe")
+    body = _ps1_function("Lock-SecretsFolder")
+    folder_lock = body.index("Set-LockedAcl $SecretsDir")
+    assert "Get-ChildItem" not in body[folder_lock:]
+
+
+def test_drift_the_files_are_read_back_before_the_folder_is_locked() -> None:
+    body = _ps1_function("Lock-SecretsFolder")
+    folder_lock = body.index("Set-LockedAcl $SecretsDir")
+    file_check = body.index("Assert-AclSafe $item.FullName")
+    assert body.index("Get-ChildItem") < file_check < folder_lock
+    assert body.index("Set-LockedAcl $item.FullName") < file_check  # locked first, then read back
+    assert body.index("Assert-AclSafe $SecretsDir") > folder_lock
+    # the extra-files check runs while the folder can still be listed
+    assert body.index("unexpected item") < folder_lock
+
+
+def test_the_runners_own_git_gets_the_fixed_path(tmp_path: Path) -> None:
+    git_dir = str(tmp_path / "git" / "cmd")
+    env = rv.git_env({"PATH": "C:\\evil", "SYSTEMROOT": "C:\\Windows"}, str(tmp_path / "state"), str(Path(git_dir) / "git.exe"))
+    assert "evil" not in env["PATH"] and git_dir in env["PATH"].split(os.pathsep)
+
+
+def test_git_calls_are_bounded_by_the_pass_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = make_config(tmp_path)
+    seen: list[float] = []
+
+    def fake_run(argv: Any, env: Any, cwd: Any, timeout: float, *rest: Any) -> Any:
+        seen.append(timeout)
+        return rv.ProcResult(0, b"", b"", False)
+
+    monkeypatch.setattr(rv, "run_process", fake_run)
+    rv._git(cfg, ["fetch"], None)
+    rv._git(cfg, ["fetch"], None, budget=rv.Budget(90.0, clock=lambda: 0.0))
+    assert seen == [600, 90.0]

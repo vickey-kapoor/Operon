@@ -321,39 +321,60 @@ function Set-LockedAcl([string]$Path, [string[]]$Accounts, [string]$Owner, [swit
     return @($Accounts)
 }
 
-# The secrets folder: each file first, then the folder itself, last of all. Once the folder's inheritance is removed,
-# only the verifier holds an entry; the owner (Administrators) keeps only the owner's implicit right to read and change
-# the permissions, so nothing may list or open it after this (no /T on the folder).
-function Lock-SecretsFolder([string]$Verifier) {
-    $files = @(Get-ChildItem -LiteralPath $SecretsDir -Force -Recurse | Sort-Object { $_.FullName.Length } -Descending)
-    $owner = "*$SidAdministrators"   # owned by the Administrators group, never by Vickey's own account
-    foreach ($item in $files) { [void](Set-LockedAcl $item.FullName @($Verifier) $owner) }
-    return (Set-LockedAcl $SecretsDir @($Verifier) $owner)
-}
-
-# Read the secrets folder and its files back: the owner must be Administrators, and only the verifier (and the allowed
-# system SIDs, never Everyone, Users, Authenticated Users or you) may hold any entry. After the lock an administrator
-# cannot list the folder, so this reads the folder and the two known files by name: Get-Acl needs only the owner's
-# implicit read-permissions right, and Windows lets every account pass through a folder it cannot list.
-function Assert-SecretsLocked([string]$Verifier) {
+# Read ONE item's ACL back: the owner must be Administrators, and only the verifier (and the allowed system SIDs, never
+# Everyone, Users, Authenticated Users or you) may hold an entry, with the verifier present. Get-Acl by name needs only the
+# owner's implicit read-permissions right (and a parent the caller can still list), so it works on a locked folder or file.
+function Assert-AclSafe([string]$Path, [string]$Verifier) {
     $verifierSid = (Resolve-Sid $Verifier).Value
     $mySid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    $paths = @($SecretsDir, (Join-Path $SecretsDir 'operon-verifier.pem'), (Join-Path $SecretsDir 'gh-token.txt'))
-    foreach ($path in $paths) {
-        $item = [pscustomobject]@{ FullName = $path }
-        $acl = Get-Acl -LiteralPath $path
-        $ownerSid = ([System.Security.Principal.NTAccount]$acl.Owner).Translate([System.Security.Principal.SecurityIdentifier]).Value
-        if ($ownerSid -ne $SidAdministrators) { throw "The owner of $($item.FullName) is $($acl.Owner), not Administrators. Stopping." }
-        $seenVerifier = $false
-        foreach ($ace in $acl.Access) {
-            $sid = $ace.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
-            if ($sid -eq $verifierSid) { $seenVerifier = $true; continue }
-            if ($sid -eq $mySid -or $ForbiddenSids -contains $sid -or $AllowedWriterSids -notcontains $sid) {
-                throw "The ACL of $($item.FullName) lists $($ace.IdentityReference.Value), who must not have access. Stopping."
-            }
+    $acl = Get-Acl -LiteralPath $Path
+    $ownerSid = ([System.Security.Principal.NTAccount]$acl.Owner).Translate([System.Security.Principal.SecurityIdentifier]).Value
+    if ($ownerSid -ne $SidAdministrators) { throw "The owner of $Path is $($acl.Owner), not Administrators. Stopping." }
+    $seenVerifier = $false
+    foreach ($ace in $acl.Access) {
+        $sid = $ace.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+        if ($sid -eq $verifierSid) { $seenVerifier = $true; continue }
+        if ($sid -eq $mySid -or $ForbiddenSids -contains $sid -or $AllowedWriterSids -notcontains $sid) {
+            throw "The ACL of $Path lists $($ace.IdentityReference.Value), who must not have access. Stopping."
         }
-        if (-not $seenVerifier) { throw "The ACL of $($item.FullName) does not list $Verifier. Stopping." }
     }
+    if (-not $seenVerifier) { throw "The ACL of $Path does not list $Verifier. Stopping." }
+}
+
+# The secrets folder. The order matters, because once the folder's inheritance is removed only the verifier holds an entry
+# and the owner (Administrators) keeps just the owner's implicit right to read and change the permissions: nobody can list
+# the folder or read its files' attributes any more. So: (1) lock every file; (2) while the folder can still be listed,
+# read each file's ACL back and look for any file that should not be there; (3) lock the folder; (4) read the folder's own
+# ACL back by name (it is reached through its parent, which administrators can list). Everything is locked even when a
+# check fails (the problems are thrown at the end), so a failure never leaves the key open. No /T on the folder.
+function Lock-SecretsFolder([string]$Verifier, [switch]$RequireKnownFiles) {
+    $known = @('operon-verifier.pem', 'gh-token.txt')
+    $owner = "*$SidAdministrators"   # owned by the Administrators group, never by Vickey's own account
+    $problems = @()
+    $items = @(Get-ChildItem -LiteralPath $SecretsDir -Force -Recurse | Sort-Object { $_.FullName.Length } -Descending)
+    foreach ($item in $items) {
+        [void](Set-LockedAcl $item.FullName @($Verifier) $owner)
+        if ($item.PSIsContainer -or ($known -notcontains $item.Name) -or ($item.DirectoryName -ne $SecretsDir)) {
+            $problems += "$SecretsDir holds an unexpected item: $($item.FullName). Remove it and run Install again."
+        }
+    }
+    if ($RequireKnownFiles) {
+        foreach ($name in $known) {
+            if (@($items | Where-Object { $_.Name -eq $name }).Count -eq 0) { $problems += "The secrets folder lacks $name." }
+        }
+    }
+    foreach ($item in $items) {
+        try { Assert-AclSafe $item.FullName $Verifier } catch { $problems += "$_" }
+    }
+    $granted = Set-LockedAcl $SecretsDir @($Verifier) $owner
+    try { Assert-AclSafe $SecretsDir $Verifier } catch { $problems += "$_" }
+    if (@($problems).Count -gt 0) { throw ($problems -join ' ') }
+    return $granted
+}
+
+# The end-of-Install check: the folder's own ACL only (nothing is listed; the files were checked inside the lock).
+function Assert-SecretsLocked([string]$Verifier) {
+    Assert-AclSafe $SecretsDir $Verifier
 }
 
 function Show-Acl([string]$Path) {
@@ -512,11 +533,8 @@ function Step-Install {
         }
         Write-Utf8NoBom (Join-Path $SecretsDir 'gh-token.txt') $token
         $token = $null
-        # The read-back after the lock can only check the two known files, so nothing else may be in the folder.
-        $extra = @(Get-ChildItem -LiteralPath $SecretsDir -Force | Where-Object { @('operon-verifier.pem', 'gh-token.txt') -notcontains $_.Name })
-        if (@($extra).Count -gt 0) { throw "Not safe: $SecretsDir holds other files ($(@($extra.Name) -join ', ')). Remove them and run Install again." }
     } finally {
-        $secretsGranted = Lock-SecretsFolder $verifier
+        $secretsGranted = Lock-SecretsFolder $verifier -RequireKnownFiles
     }
     Assert-NoCurrentUser $SecretsDir $secretsGranted
     Assert-SecretsLocked $verifier

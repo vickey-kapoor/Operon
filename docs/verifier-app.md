@@ -64,8 +64,11 @@ then no verifier check run came from the cloud (seen on #505 and #506). So the v
   minutes) is left. The scheduled task is stopped after 3 hours.
 - A review that ran but gave no parseable verdict (or timed out) is tried at most 2 times for the same head and kind
   (kept in `attempts.json`), then left alone until the head changes. A claude exit with a non-zero code (a usage limit
-  or a sign-in problem) is logged with its last 200 characters and does not count as a try. Deleting
-  `state\attempts.json` resets the count.
+  or a sign-in problem) is logged with its last 200 characters and does not count as a try. Such failures have their own cap: after 8
+  of them for the same head and kind (also kept in `attempts.json`) that head is skipped until a new commit. Deleting
+  `state\attempts.json` resets both counts.
+- The pass budget starts before the clone and fetch, each git call is cut off by the time the budget has left, and the
+  runner's own git runs with the same fixed `PATH` as its children.
 - The review folder of a PR (`state\review\<pr>-<sha>`) is deleted when that PR is handled, and folders older than a day
   are removed at the start of a pass. An unexpected error on one PR (OS, subprocess, value, key or type error) is
   logged and the pass goes on with the next PR.
@@ -145,11 +148,12 @@ CI, and posts that same sha. A stale sha is harmless, because the gate ignores i
 Post with main's copy of the script, never the PR's, and only for the PR's current head. By hand (for example to
 re-post on the same head), as the `operon-verifier` account:
 
-    git fetch origin main && git show origin/main:scripts/post_review_check.py > $env:TEMP\post_review_check.py
+    git fetch origin main
+    cmd /c "git show origin/main:scripts/post_review_check.py > %TEMP%\post_review_check.py"
     python -I $env:TEMP\post_review_check.py --repo vickey-kapoor/Operon --sha <full head sha> `
         --kind verifier --conclusion success --summary-file summary.md
 
-with `OPERON_VERIFIER_APP_ID` and `OPERON_VERIFIER_APP_KEY_FILE` set and Git's `usr\bin` (for `openssl`) on `PATH`.
+(Windows PowerShell 5.1: no `&&`, and `>` in PowerShell would write UTF-16, so `cmd /c` does the redirect and the file keeps git's own bytes.) Run it with `OPERON_VERIFIER_APP_ID` and `OPERON_VERIFIER_APP_KEY_FILE` set and Git's `usr\bin` (for `openssl`) on `PATH`.
 `--kind top-review` posts "Operon top review". Use `--conclusion failure` when the review fails. The script signs an
 app token with `openssl`, asks for a `checks: write` installation token on this one repository, and posts the check
 run. It never prints the key or tokens. It runs on Windows and Linux.

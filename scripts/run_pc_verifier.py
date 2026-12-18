@@ -59,6 +59,7 @@ LOCK_STALE_S = 3 * 3600  # the default; main() uses the pass budget plus 30 minu
 KEEP_LOGS = 50
 MAX_TURNS = "60"
 MAX_SUMMARY_CHARS = 20000
+MAX_UNCOUNTED = 8  # failed claude runs (not counted as tries) per head and kind, then skip that head until a new commit
 MAX_ATTEMPTS = 2  # no-verdict tries per PR head and kind, then stop retrying that head
 JSON_ACCEPT = "application/vnd.github+json"
 DIFF_ACCEPT = "application/vnd.github.diff"
@@ -511,10 +512,12 @@ def git_isolation(state_dir: str) -> dict[str, str]:
     }
 
 
-def git_env(environ: Mapping[str, str], state_dir: str) -> dict[str, str]:
-    """No system or user git config, and never a prompt."""
+def git_env(environ: Mapping[str, str], state_dir: str, git_exe: str | None = None) -> dict[str, str]:
+    """No system or user git config, never a prompt, and (with ``git_exe``) the same fixed PATH as the children."""
     env = env_allowlist(environ)
     env.update(git_isolation(state_dir))
+    if git_exe:
+        env["PATH"] = fixed_path(environ, [_folder_of(git_exe)])
     return env
 
 
@@ -908,6 +911,11 @@ def _review_kinds(
             if attempts.first_mention(key):
                 log(f"PR #{number}: {kind} gave no verdict {MAX_ATTEMPTS} times for this head; not retrying it")
             continue
+        ukey = f"{key}:failed"
+        if attempts.count(ukey) >= MAX_UNCOUNTED:
+            if attempts.first_mention(ukey):
+                log(f"PR #{number}: claude failed {MAX_UNCOUNTED} times on this head for {kind}; skipping it until a new commit")
+            continue
         left = budget.remaining()
         if left < cfg.claude_timeout_s:
             log(f"PR #{number}: the pass budget is used up before the {kind} review; left for the next pass")
@@ -915,7 +923,11 @@ def _review_kinds(
         try:
             result = review(kind, number, sha, review_dir, min(float(cfg.claude_timeout_s), left))
         except ReviewNotCounted as e:
-            log(f"PR #{number}: {kind} review failed ({e}); not counted as a try, it will be tried again next pass")
+            attempts.bump(ukey)
+            log(
+                f"PR #{number}: {kind} review failed ({e}); not counted as a try, but failure {attempts.count(ukey)} of "
+                f"{MAX_UNCOUNTED} for this head"
+            )
             continue
         verdict = None if result is None else parse_verdict(result)
         if result is None or verdict is None:
@@ -1135,23 +1147,25 @@ class RunLog:
 # --------------------------------------------------------------------------------------------------------------
 
 
-def _git(cfg: Config, args: Sequence[str], cwd: str | None, timeout: int = 600) -> bytes:
-    done = run_process(git_argv(cfg.git_exe, args), git_env(os.environ, cfg.state_dir), cwd or os.getcwd(), timeout)
+def _git(cfg: Config, args: Sequence[str], cwd: str | None, timeout: float = 600, budget: Budget | None = None) -> bytes:
+    if budget is not None:
+        timeout = min(timeout, max(1.0, budget.remaining()))  # a hung git cannot outlast the pass budget
+    done = run_process(git_argv(cfg.git_exe, args), git_env(os.environ, cfg.state_dir, cfg.git_exe), cwd or os.getcwd(), timeout)
     if done.timed_out or done.returncode != 0:
         raise GitHubError(f"git {args[0]} failed (exit {done.returncode})")
     return done.stdout
 
 
-def update_main_clone(cfg: Config, log: Logger) -> None:
+def update_main_clone(cfg: Config, log: Logger, budget: Budget | None = None) -> None:
     """Clone if missing, then fetch main and check out ``origin/main`` detached. Never a PR ref."""
     clone = Path(cfg.clone_dir)
     if not (clone / ".git").exists():
         clone.parent.mkdir(parents=True, exist_ok=True)
         log("cloning main")
-        _git(cfg, ["clone", f"https://github.com/{cfg.repo}.git", cfg.clone_dir], None)
-    _git(cfg, ["fetch", "origin", "main"], cfg.clone_dir)
-    _git(cfg, ["checkout", "--detach", "--force", "origin/main"], cfg.clone_dir)
-    _git(cfg, ["clean", "-ffdx"], cfg.clone_dir)
+        _git(cfg, ["clone", f"https://github.com/{cfg.repo}.git", cfg.clone_dir], None, budget=budget)
+    _git(cfg, ["fetch", "origin", "main"], cfg.clone_dir, budget=budget)
+    _git(cfg, ["checkout", "--detach", "--force", "origin/main"], cfg.clone_dir, budget=budget)
+    _git(cfg, ["clean", "-ffdx"], cfg.clone_dir, budget=budget)
 
 
 def copy_post_script(cfg: Config, dest_dir: Path) -> Path:
@@ -1232,7 +1246,8 @@ def run(cfg: Config, args: argparse.Namespace, log: RunLog) -> int:
         return 0
     token = read_token(cfg)
     gh = GitHub(token)
-    update_main_clone(cfg, log)
+    budget = Budget(cfg.pass_budget_s)  # starts before the clone and fetch, so they count against the pass
+    update_main_clone(cfg, log, budget)
     required = read_required_checks(cfg.clone_dir)
     if required is None:
         log("skipped: REQUIRED_CHECKS could not be read from main's scripts/pr_gate.py; refusing to review")
@@ -1252,6 +1267,7 @@ def run(cfg: Config, args: argparse.Namespace, log: RunLog) -> int:
             once_pr=args.once_pr,
             required=required,
             attempts=Attempts(Path(cfg.state_dir) / "attempts.json"),
+            budget=budget,
         )
     return 0
 

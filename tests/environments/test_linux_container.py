@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from operon.environments import get_provider
+from operon.environments import base, get_provider
 from operon.environments import linux_container as lc
 from operon.environments.linux_container import LinuxContainerProvider, image_tag
 from operon.environments.remote import RemoteDesktopExecutor
@@ -161,7 +161,7 @@ def test_start_builds_the_image_the_first_time(monkeypatch, repo):
 def test_start_passes_the_hosts_tool_setting(monkeypatch, repo):
     docker = FakeDocker()
     _healthy(monkeypatch)
-    monkeypatch.setattr(lc, "guest_tools_setting", lambda: "on")
+    monkeypatch.setattr(base, "guest_tools_setting", lambda: "on")
     LinuxContainerProvider(runner=docker, root=repo).start()
     assert "OPERON_TOOLS=on" in docker.calls[1]
 
@@ -202,7 +202,7 @@ def test_a_guest_that_never_answers_removes_the_container_and_shows_its_log(monk
 def test_no_published_port_is_an_error(monkeypatch, repo):
     _healthy(monkeypatch)
     p = LinuxContainerProvider(runner=FakeDocker(port=""), root=repo)
-    with pytest.raises(RuntimeError, match="no published guest port"):
+    with pytest.raises(RuntimeError, match="no guest port published on 127.0.0.1"):
         p.start()
 
 

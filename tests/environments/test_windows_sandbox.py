@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from operon.environments import get_provider
+from operon.environments import base, get_provider
 from operon.environments import windows_sandbox as ws
 from operon.environments.remote import RemoteDesktopExecutor
 from operon.environments.windows_sandbox import WindowsSandboxProvider
@@ -302,9 +302,9 @@ def test_stop_before_start_does_nothing(provider):
 
 
 def test_guest_command_passes_the_hosts_tool_setting(provider, monkeypatch):
-    monkeypatch.setattr(ws, "guest_tools_setting", lambda: "all")
+    monkeypatch.setattr(base, "guest_tools_setting", lambda: "all")
     assert "set OPERON_TOOLS=all" in provider.guest_command()
-    monkeypatch.setattr(ws, "guest_tools_setting", lambda: "")
+    monkeypatch.setattr(base, "guest_tools_setting", lambda: "")
     assert "OPERON_TOOLS" not in provider.guest_command()
 
 

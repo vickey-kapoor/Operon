@@ -325,3 +325,32 @@ def test_write_and_check_outside_a_checkout_exit_2(tmp_path: Path, monkeypatch: 
     for flag in ("--write", "--check"):
         assert catalog_module.main([flag]) == 2
         assert "run from an Operon repo checkout" in capsys.readouterr().err
+
+
+MERGED = """
+base: &base
+  adapter: openai_native
+  model: gpt-x
+  image: &img {resize: long_edge, max_long_edge: 1280, format: png}
+  pricing: {input_per_mtok: 1, output_per_mtok: 2}
+child:
+  <<: *base
+  model: gpt-y
+  image: {<<: *img, max_long_edge: 640}
+"""
+
+
+def test_yaml_merge_keys_still_load_and_an_explicit_key_overrides(tmp_path: Path) -> None:
+    path = tmp_path / "merge.yaml"
+    path.write_text(MERGED, encoding="utf-8")
+    profiles = load_registry(path)
+    assert profiles["child"].adapter == "openai_native" and profiles["child"].pricing.output_per_mtok == 2  # inherited
+    assert profiles["child"].model == "gpt-y" and profiles["base"].model == "gpt-x"  # explicit key wins
+    assert profiles["child"].image.max_long_edge == 640 and profiles["child"].image.format == "png"
+
+
+def test_a_duplicate_explicit_key_next_to_a_merge_key_is_still_refused(tmp_path: Path) -> None:
+    path = tmp_path / "dup.yaml"
+    path.write_text(MERGED + "  model: gpt-z\n", encoding="utf-8")
+    with pytest.raises(ModelRegistryError, match="duplicate key 'model'"):
+        load_registry(path)

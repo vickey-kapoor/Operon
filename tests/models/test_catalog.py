@@ -367,3 +367,16 @@ def test_the_list_form_merges_several_anchors(tmp_path: Path) -> None:
     path = tmp_path / "list_merge.yaml"
     path.write_text(MERGED + "other:\n  <<: [*base]\n  model: gpt-w\n", encoding="utf-8")
     assert load_registry(path)["other"].pricing.output_per_mtok == 2
+
+
+def test_an_inline_merged_anchor_used_again_later_still_loads(tmp_path: Path) -> None:
+    """Codex on d1d98d0: SafeLoader flattens an anchored mapping in place while building the first user, so a later
+    alias of it must not be read as having duplicate keys."""
+    path = tmp_path / "inline_anchor.yaml"
+    path.write_text(
+        "child: {<<: &base {<<: &root {adapter: openai_native, model: x, pricing: {input_per_mtok: 1, output_per_mtok: 2}},"
+        " model: y}, model: z}\nbase: *base\nroot: *root\n",
+        encoding="utf-8",
+    )
+    profiles = load_registry(path)
+    assert (profiles["child"].model, profiles["base"].model, profiles["root"].model) == ("z", "y", "x")

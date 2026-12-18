@@ -174,27 +174,44 @@ def load_catalog(path: Path | None = None) -> dict[str, CatalogEntry]:
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
-    """SafeLoader that refuses a repeated mapping key: PyYAML keeps the last one, so a duplicate would hide a price."""
+    """SafeLoader that refuses a repeated mapping key: PyYAML keeps the last one, so a duplicate would hide a price.
 
-    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
+    The keys are checked on the composed node tree before anything is constructed, because SafeLoader flattens a
+    ``<<`` merge by rewriting the anchored node in place, so a later look at that node would see inherited keys."""
+
+    def construct_document(self, node: yaml.Node) -> Any:
+        self._refuse_repeated_keys(node, set())
+        return super().construct_document(node)
+
+    def _refuse_repeated_keys(self, node: yaml.Node, visited: set[int]) -> None:
+        if id(node) in visited:  # an alias shares its anchor's node
+            return
+        visited.add(id(node))
+        if isinstance(node, yaml.SequenceNode):
+            for item in node.value:
+                self._refuse_repeated_keys(item, visited)
+            return
+        if not isinstance(node, yaml.MappingNode):
+            return
         seen: set[Any] = set()
         merges = 0
-        for key_node, _ in node.value:
+        for key_node, value_node in node.value:
+            line = key_node.start_mark.line + 1
             if key_node.tag == "tag:yaml.org,2002:merge":
-                # `<<: *anchor`: SafeLoader flattens it below; an explicit key may override an inherited one.
+                # `<<: *anchor`: SafeLoader flattens it later; an explicit key may override an inherited one.
                 # A second `<<` would silently hide the first: merge several with the list form `<<: [*a, *b]`.
                 merges += 1
                 if merges > 1:
                     raise ModelRegistryError(
-                        f"duplicate key '<<' in the model registry (line {key_node.start_mark.line + 1});"
-                        " merge several anchors with `<<: [*a, *b]`"
+                        f"duplicate key '<<' in the model registry (line {line}); merge several anchors with `<<: [*a, *b]`"
                     )
-                continue
-            key = self.construct_object(key_node, deep=deep)
-            if isinstance(key, Hashable) and key in seen:
-                raise ModelRegistryError(f"duplicate key {key!r} in the model registry (line {key_node.start_mark.line + 1})")
-            seen.add(key)
-        return super().construct_mapping(node, deep)
+            elif isinstance(key_node, yaml.ScalarNode):
+                key = self.construct_object(key_node)  # a scalar: constructing it changes no node
+                if isinstance(key, Hashable) and key in seen:
+                    raise ModelRegistryError(f"duplicate key {key!r} in the model registry (line {line})")
+                seen.add(key)
+            self._refuse_repeated_keys(key_node, visited)
+            self._refuse_repeated_keys(value_node, visited)
 
 
 def _parse(text: str) -> Any:

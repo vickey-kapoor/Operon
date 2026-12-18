@@ -7,7 +7,6 @@ the machine too. It lives in ``core`` because the agent package may not import t
 from __future__ import annotations
 
 import base64
-import functools
 import html
 import json
 import re
@@ -184,6 +183,37 @@ class Needles(list[str]):
         self.combined = combined
         self.patterns = list(patterns)
 
+    def __repr__(self) -> str:  # never the values: a log or a traceback must not print them
+        return f"<Needles n={len(self)}>"
+
+    def mask(self, text: str) -> str:
+        """``text`` with every occurrence of every needle masked: the union of all matches, overlapping ones merged, so
+        no value hides another's overlap (``ab`` and ``bcdefgh`` in ``abcdefgh`` leave nothing), as a longest-first
+        replace did. The common text with no match costs one scan."""
+        if self.combined is None or self.combined.search(text) is None:
+            return text
+        spans = [m.span() for m in self.combined.finditer(text)]
+        for needle in self:
+            at = text.find(needle)
+            while at != -1:
+                spans.append((at, at + len(needle)))
+                at = text.find(needle, at + 1)
+        for pattern in self.patterns:
+            spans.extend(m.span() for m in pattern.finditer(text))
+        spans.sort()
+        out: list[str] = []
+        last = 0
+        start, end = spans[0]
+        for next_start, next_end in spans[1:]:
+            if next_start < end:
+                end = max(end, next_end)
+                continue
+            out.extend((text[last:start], REDACTED))
+            last = end
+            start, end = next_start, next_end
+        out.extend((text[last:start], REDACTED, text[end:]))
+        return "".join(out)
+
 
 def _env_secret_values() -> list[str]:
     """The values of the settings in ``SECRET_VARIABLES`` (read through the settings object)."""
@@ -244,16 +274,14 @@ def build_needles(values: Iterable[str]) -> Needles:
     return Needles(ordered, sorted(patterns.values(), key=lambda p: len(p.pattern), reverse=True), combined)
 
 
-def secret_needles(stored: list[str] | None = None) -> Needles:
-    """Every literal value to mask: the vault's (read from disk unless ``stored`` has them) and the secret settings'."""
+def secret_needles(stored: list[str] | None = None, *, strict: bool = False) -> Needles:
+    """Every literal value to mask: the vault's (read from disk unless ``stored`` has them) and the secret settings'.
+
+    ``strict`` raises ``SecretError`` when a stored value cannot be read, instead of leaving it out."""
     from operon.core import vault
 
-    return build_needles([*(vault.stored_secret_values() if stored is None else stored), *_env_secret_values()])
-
-
-@functools.lru_cache(maxsize=32)
-def _needles_for(values: tuple[str, ...]) -> Needles:
-    return build_needles(values)
+    values = vault.stored_secret_values(strict=strict) if stored is None else stored
+    return build_needles([*values, *_env_secret_values()])
 
 
 def mask_values(value: Any, secret_values: Iterable[str]) -> Any:
@@ -262,17 +290,16 @@ def mask_values(value: Any, secret_values: Iterable[str]) -> Any:
     values = tuple(sorted({v for v in secret_values if v}))
     if not values:
         return value
-    combined = _needles_for(values).combined
-    return _mask_nested(value, combined) if combined is not None else value
+    return _mask_nested(value, build_needles(values))
 
 
-def _mask_nested(value: Any, combined: re.Pattern[str]) -> Any:
+def _mask_nested(value: Any, needles: Needles) -> Any:
     if isinstance(value, str):
-        return combined.sub(REDACTED, value)
+        return needles.mask(value)
     if isinstance(value, dict):
-        return {k: _mask_nested(v, combined) for k, v in value.items()}
+        return {k: _mask_nested(v, needles) for k, v in value.items()}
     if isinstance(value, list):
-        return [_mask_nested(v, combined) for v in value]
+        return [_mask_nested(v, needles) for v in value]
     return value
 
 
@@ -282,9 +309,8 @@ def _as_needles(needles: Iterable[str]) -> Needles:
 
 def clean_text(text: str, needles: Iterable[str]) -> str:
     """``text`` with known secret values and generic secret shapes replaced by ``[secret]``."""
-    combined = getattr(needles, "combined", None)
-    if combined is not None:
-        text = combined.sub(REDACTED, text)  # one pass over the original text: the leftmost, longest value wins
+    if isinstance(needles, Needles) and needles.combined is not None:
+        text = needles.mask(text)  # every occurrence of every value, overlaps merged
     else:
         text = _redact(text, needles)
         for pattern in getattr(needles, "patterns", ()):
@@ -403,26 +429,42 @@ class Masker:
 
     The needles are rebuilt only when the vault or a secret setting changed, so a caller masking many lines (the run log)
     pays one cheap look at the vault folder per call instead of a read and decrypt of every secret. The vault is read
-    whether or not ``OPERON_SECRETS`` is on, since values may have been stored earlier."""
+    whether or not ``OPERON_SECRETS`` is on, since values may have been stored earlier.
+
+    The cache holds the secret values in this process's memory (as the vault reads do while they are used). A needle
+    set built while a value could not be read is never cached."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._key: object = None
         self._needles = Needles()
 
-    def needles(self, stored: list[str] | None = None) -> Needles:
+    def __repr__(self) -> str:
+        return "<Masker>"
+
+    def needles(self, stored: list[str] | None = None, *, strict: bool = True) -> Needles:
         """The current needles. A caller that already read the vault passes ``stored``: those are used as they are
-        (nothing is read or cached), so one export reads the vault once."""
-        if stored is not None:
-            return secret_needles(stored)
+        (nothing is read or cached), so one export reads the vault once.
+
+        An unreadable stored value raises ``SecretError`` (``strict``, the default: a caller that writes a file must
+        fail closed), or with ``strict=False`` is left out of an uncached set, as the vault's own reads do."""
         from operon.core import vault
 
+        if stored is not None:
+            return secret_needles(stored)
         key = (vault.signature(), tuple(_env_secret_values()))  # taken before the read: a write during it rebuilds next time
         with self._lock:
-            if key != self._key:
-                self._needles = secret_needles()
-                self._key = key
-            return self._needles
+            if key == self._key:
+                return self._needles
+            try:
+                built = secret_needles(strict=True)
+            except vault.SecretError:
+                self._key = None  # never keep what was built around a gap
+                if strict:
+                    raise
+                return secret_needles()
+            self._needles, self._key = built, key
+            return built
 
     def mask(self, text: str) -> str:
         return clean_text(text, self.needles())

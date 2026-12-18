@@ -91,3 +91,72 @@ def test_the_log_handler_masks_a_stored_secret(vault_dir: Path) -> None:
     handler.emit(record)
     text = (run_dir / run_logging.LOG_FILE_NAME).read_text(encoding="utf-8")
     assert "zq7Xk9pw" not in text and "[secret]" in text
+
+
+def _break_one(monkeypatch: pytest.MonkeyPatch, name: str) -> dict[str, bool]:
+    state = {"broken": True}
+    real = vault.get_secret
+
+    def flaky(secret_name: str):
+        if secret_name == name and state["broken"]:
+            raise vault.SecretError("could not read secret")
+        return real(secret_name)
+
+    monkeypatch.setattr(vault, "get_secret", flaky)
+    return state
+
+
+def test_an_unreadable_secret_withholds_the_log_line_and_the_gap_is_not_cached(
+    vault_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault.set_secret("a", "zq7Xk9pw")
+    vault.set_secret("b", "mm4Tr8vb")
+    state = _break_one(monkeypatch, "b")
+    masker = secret_text.default_masker()
+    masker._key = None  # a fresh cache for this test
+    assert "withheld" in run_logging._redact_secrets("x zq7Xk9pw mm4Tr8vb")
+    assert "withheld" in run_logging._redact_secrets("again zq7Xk9pw mm4Tr8vb")
+    state["broken"] = False  # the read recovers, the vault files did not change
+    assert run_logging._redact_secrets("x zq7Xk9pw mm4Tr8vb") == "x [secret] [secret]"
+
+
+def test_the_webhook_path_skips_an_unreadable_value_but_caches_nothing(
+    vault_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault.set_secret("a", "zq7Xk9pw")
+    vault.set_secret("b", "mm4Tr8vb")
+    state = _break_one(monkeypatch, "b")
+    masker = secret_text.Masker()
+    lenient = secret_text.clean_text("zq7Xk9pw mm4Tr8vb", masker.needles(strict=False))
+    assert lenient == "[secret] mm4Tr8vb"
+    with pytest.raises(vault.SecretError):
+        masker.mask("x")
+    state["broken"] = False
+    assert masker.mask("zq7Xk9pw mm4Tr8vb") == "[secret] [secret]"
+
+
+def test_overlapping_secrets_never_reveal_more_than_a_longest_first_replace(
+    vault_dir: Path,
+) -> None:
+    short, long_ = "ab", "bcdefgh"
+    assert "cdefgh" not in vault.redact("abcdefgh", [short, long_])
+    assert vault.redact("abcdefgh", [short, long_]) == "[secret]"
+    vault.set_secret("s", short)
+    vault.set_secret("l", long_)
+    assert secret_text.Masker().mask("abcdefgh") == "[secret]"
+    assert run_logging._redact_secrets("abcdefgh") == "[secret]"
+    assert vault.redact({"k": ["abcdefgh xx"]}, [short, long_]) == {"k": ["[secret] xx"]}
+
+
+def test_a_same_size_replacement_changes_the_vault_signature(vault_dir: Path) -> None:
+    vault.set_secret("a", "zq7Xk9pw")
+    before = vault.signature()
+    vault.set_secret("a", "mm4Tr8vb")
+    assert vault.signature() != before
+
+
+def test_needles_and_masker_never_print_values(vault_dir: Path) -> None:
+    vault.set_secret("a", "zq7Xk9pw")
+    masker = secret_text.default_masker()
+    masker.mask("x")
+    assert "zq7Xk9pw" not in repr(masker) + repr(masker.needles())

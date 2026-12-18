@@ -294,35 +294,37 @@ def secrets_hint(names: list[str]) -> str:
     )
 
 
-def stored_secret_values() -> list[str]:
+def stored_secret_values(*, strict: bool = False) -> list[str]:
     """Every stored secret value, for masking a file that leaves this PC (KAN-103).
 
     Read whether or not ``OPERON_SECRETS`` is on, since values may have been stored earlier.
-    Empty when there is no vault. A value that cannot be read is skipped. Nothing is logged:
-    the values go to the caller only.
+    Empty when there is no vault. A value that cannot be read is skipped, or with ``strict`` raises
+    ``SecretError`` so the caller can fail closed. Nothing is logged: the values go to the caller only.
     """
     values: list[str] = []
     for name in list_secrets():
         try:
             value = get_secret(name)
         except (SecretError, UnicodeDecodeError, OSError):
+            if strict:
+                raise SecretError(f"could not read secret {name}") from None
             continue
         if value:
             values.append(value)
     return values
 
 
-def signature() -> tuple[tuple[str, int, int], ...]:
-    """``(file name, mtime_ns, size)`` of each stored secret: changes when one is added, replaced or removed.
+def signature() -> tuple[tuple[str, int, int, int, int], ...]:
+    """``(file name, mtime_ns, size, inode, ctime_ns)`` of each stored secret: changes when one is added, replaced or removed.
 
     Reads no value, so a masker can tell cheaply whether its needles are still current."""
-    entries: list[tuple[str, int, int]] = []
+    entries: list[tuple[str, int, int, int, int]] = []
     try:
         with os.scandir(vault_dir()) as scan:
             for entry in scan:
                 if entry.name.endswith(_SUFFIX) and valid_name(entry.name[: -len(_SUFFIX)]):
                     stat = entry.stat()
-                    entries.append((entry.name, stat.st_mtime_ns, stat.st_size))
+                    entries.append((entry.name, stat.st_mtime_ns, stat.st_size, stat.st_ino, stat.st_ctime_ns))
     except OSError:  # no vault folder (or a file vanished mid-listing: the next call sees it)
         pass
     return tuple(sorted(entries))

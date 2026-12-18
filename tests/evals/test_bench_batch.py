@@ -55,8 +55,8 @@ def test_an_osworld_cell_and_its_defaults() -> None:
 @pytest.mark.parametrize("word", ["browser", "desktop", "core", "smoke", "all", "safety", "apps", "hard", "long",
                                   "dynamic", "tools", "settle", "note", "planner", "expect", "x3", "season=2"])
 def test_own_suite_words_are_refused(word) -> None:
-    for line in (f"{word} thin", f"grounding {word}", f"osworld {word}"):
-        with pytest.raises(BatchError, match=r"own suites no longer run on paid runs \(KAN-184\); use osworld or grounding cells"):
+    for line in (f"{word} thin", f"grounding {word}", f"osworld {word}", f"mind2web {word}"):
+        with pytest.raises(BatchError, match=r"own suites no longer run on paid runs \(KAN-184\); use osworld, mind2web or grounding cells"):
             parse_line(line, 1)
 
 
@@ -187,7 +187,8 @@ def test_main_writes_the_workflow_outputs(tmp_path, monkeypatch) -> None:
     assert json.loads(values["grounding"])["include"][0]["zoom"] == "dense"
     assert json.loads(values["osworld"])["include"][0]["limit"] == "5"
     assert values["has_grounding"] == "true" and values["has_osworld"] == "true" and values["total_cap"] == "6"
-    assert set(values) == {"grounding", "osworld", "has_grounding", "has_osworld", "total_cap"}
+    assert set(values) == {"grounding", "osworld", "mind2web", "has_grounding", "has_osworld", "has_mind2web", "total_cap"}
+    assert values["has_mind2web"] == "false"
     assert "Gemini · OSWorld · 5 tasks" in summary.read_text(encoding="utf-8")
 
 
@@ -610,3 +611,84 @@ def test_an_openai_profile_needs_the_openai_key_before_the_vm_starts(model) -> N
 def test_the_bench_workflow_passes_the_gemini_model_to_the_osworld_workflow() -> None:
     assert _workflow("benchmark.yml")["jobs"]["batch-osworld"]["with"]["gemini_model"] == (
         "${{ matrix.gemini_model || 'gemini-3.5-flash' }}")
+
+
+# ---------- KAN-263: the mind2web cell ----------
+
+
+def test_a_mind2web_cell_and_its_defaults() -> None:
+    cell = parse_line("mind2web", 1)
+    assert (cell.limit, cell.only, cell.steps, cell.cap) == (25, "", 30, 4.0)
+    assert cell.label == "Gemini · Mind2Web · 25 tasks"
+    assert parse_line("mind2web limit=5 steps=40 cap=1", 1).label == "Gemini · Mind2Web · 5 tasks · 40 steps"
+    assert parse_line("mind2web limit=0", 1).limit == 25
+    assert parse_line("mind2web only=AB12 limit=5", 1).label == "Gemini · Mind2Web · task ab12"
+    assert parse_line("mind2web steps=30", 1).label == "Gemini · Mind2Web · 25 tasks"
+    assert parse_line("mind2web model=claude-sonnet-5-5", 1).model == "claude-sonnet-5-5"
+    assert "Claude" in parse_line("mind2web model=claude-sonnet-5-5", 1).label
+    gem = parse_line("mind2web model=gemini-3.8-flash", 1)
+    assert gem.gemini_model == "gemini-3.8-flash" and gem.model == ""
+    assert parse_line("mind2web model=gemini-3.5-flash", 1).gemini_model == ""  # the default is no model=
+
+
+def test_a_mind2web_cell_takes_pr_and_ref_unlike_osworld() -> None:
+    assert parse_line("mind2web pr=12", 1).pr == "12"
+    assert parse_line("mind2web ref=Main", 1).ref == "Main"
+    assert parse_line("mind2web ref=abcdef1234567890", 1).label.endswith(" · abcdef123456")
+    with pytest.raises(BatchError, match="pr= or ref="):
+        parse_line("mind2web pr=1 ref=x", 1)
+    with pytest.raises(BatchError, match="default branch on its own VM"):
+        parse_line("osworld pr=1", 1)
+
+
+@pytest.mark.parametrize("line, message", [
+    ("mind2web model=claude-sonnet-5-5 model=gemini-3.8-flash", "one model="),
+    ("mind2web model=nope", "model= must be one of"),
+    ("mind2web donecheck", "donecheck is for osworld"),
+    ("mind2web hybrid", "hybrid is for osworld"),
+    ("mind2web only=xyz", "Mind2Web task id"),
+    ("mind2web limit=26", "limit= needs"),
+    ("mind2web steps=0", "steps= needs"),
+    ("mind2web zoom", "unknown word"),
+    ("mind2web per_set=5", "unknown word"),
+    ("mind2web osworld", "name one kind"),
+    ("mind2web cap=0", "cap= needs"),
+    ("grounding model=gemini-3.8-flash", "model= is for osworld and mind2web"),
+])
+def test_mind2web_refusals(line, message) -> None:
+    with pytest.raises(BatchError, match=message):
+        parse_line(line, 1)
+
+
+def test_the_mind2web_matrix_item_and_the_batch_caps() -> None:
+    cells = parse_batch("mind2web limit=5 steps=40 cap=1.5 model=claude-sonnet-5-5\nmind2web ref=abc model=gemini-4-carbon\nosworld limit=1")
+    resolve_refs(cells, lambda pr: "unused")
+    out = matrices(cells)
+    assert out["has_mind2web"] and out["has_osworld"] and not out["has_grounding"]
+    assert out["total_cap"] == "8.5"  # 1.5 + 4 + 3
+    first, second = out["mind2web"]["include"]
+    assert first == {"label": "Claude Sonnet 5.5 · Mind2Web · 5 tasks · 40 steps", "ref": "", "limit": "5", "only": "", "steps": "40",
+                     "model": "claude-sonnet-5-5", "gemini_model": "", "cap": "1.5", "suffix": "-cell1"}
+    assert second["ref"] == "abc" and second["gemini_model"] == "gemini-4-carbon" and second["suffix"] == "-cell2"
+    assert second["cap"] == "4" and second["steps"] == "30"
+    assert matrices(parse_batch("grounding"))["mind2web"] == {"include": []}
+    with pytest.raises(BatchError, match="add up to"):
+        parse_batch("mind2web\nmind2web only=ab\nmind2web only=cd", 10)
+
+
+def test_a_repeated_mind2web_cell_is_refused_and_a_pr_is_pinned() -> None:
+    with pytest.raises(BatchError, match="twice"):
+        parse_batch("mind2web limit=5\nmind2web limit=5")
+    parse_batch("mind2web limit=5\nmind2web limit=5 ref=x")
+    cells = parse_batch("mind2web pr=9")
+    resolve_refs(cells, lambda pr: "sha" + pr)
+    assert cells[0].ref == "sha9" and matrices(cells)["mind2web"]["include"][0]["ref"] == "sha9"
+
+
+def test_main_writes_the_mind2web_outputs(tmp_path, monkeypatch) -> None:
+    out = tmp_path / "out"
+    monkeypatch.setattr("sys.stdin", io.StringIO("mind2web limit=2"))
+    assert bench_batch.main(["--github-output", str(out), "--summary", "", "--max-total-usd", "6"]) == 0
+    values = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())
+    assert json.loads(values["mind2web"])["include"][0]["limit"] == "2"
+    assert values["has_mind2web"] == "true" and values["has_osworld"] == "false"

@@ -149,7 +149,7 @@ with code 3. Prices, where the money goes and the levers to cut it are in [cost.
 
 ## Running benchmarks from a pull request
 
-Paid runs are public benchmarks only (KAN-184): ScreenSpot grounding and OSWorld. Operon's own
+Paid runs are public benchmarks only (KAN-184): ScreenSpot grounding, OSWorld and Online-Mind2Web. Operon's own
 suites (browser, desktop, hybrid) no longer run on paid runs; they stay free ($0: offline evals, replay, the e2e tests).
 
 Repository owners, members and collaborators can comment on a PR to benchmark its head
@@ -164,7 +164,7 @@ commit (PRs from forks are refused):
 |---|---|
 | `/bench grounding` | Grounding eval, 300 samples on Gemini |
 | `/bench grounding zoom` | The same with `OPERON_ZOOM=dense` (KAN-82) |
-| `/bench batch` (cells below) | A queue of grounding and OSWorld cells in one run |
+| `/bench batch` (cells below) | A queue of grounding, OSWorld and Mind2Web cells in one run |
 
 `thin` and `gemini` are accepted and change nothing; `full` and `same-critic` are errors ("the Full harness was removed (KAN-183)").
 `/bench` with `browser`, `desktop`, `hybrid`, any own-suite word, or nothing at all is an error that names KAN-184.

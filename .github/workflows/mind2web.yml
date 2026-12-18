@@ -162,7 +162,7 @@ jobs:
           STEPS: ${{ inputs.steps }}
         run: |
           set -o pipefail
-          args=(--steps "$STEPS" --max-cost-usd "$MAX_RUN_COST_USD" --out-dir mind2web-out)
+          args=(--steps "$STEPS" --max-cost-usd "$MAX_RUN_COST_USD" --out-dir mind2web-out --videos)
           if [ -n "$LIMIT" ] && [ "$LIMIT" != 0 ]; then args+=(--limit "$LIMIT"); fi
           if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
           if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); elif [ -n "$GEMINI_MODEL_ID" ]; then args+=(--gemini-model "$GEMINI_MODEL_ID"); fi
@@ -187,6 +187,16 @@ jobs:
           path: |
             mind2web.txt
             mind2web-out
+            !mind2web-out/videos/**
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload the run videos
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: run-videos-mind2web${{ inputs.artifact_suffix }}
+          path: mind2web-out/videos/*.mp4
           if-no-files-found: ignore
           retention-days: 14
 

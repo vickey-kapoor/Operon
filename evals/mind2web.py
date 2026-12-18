@@ -160,6 +160,7 @@ def operon_env(runs_root: str | None = None, model: str = "", gemini_model: str 
     env["OPERON_TOOLS"] = "off"
     env["OPERON_STRUCTURE"] = "off"
     env["OPERON_AUTO_CONFIRM"] = "on"
+    env["OPERON_BENCHMARK"] = "on"
     return env
 
 
@@ -323,6 +324,40 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
             "steps": counts["steps"], "screenshots": counts["screenshots"], "passed": None, "score": None, **gaps}
 
 
+def save_task_videos(results: list[dict[str, Any]], out: Path, python: str,
+                     run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> int:
+    """One captioned MP4 per finished task: ``<out>/videos/<id prefix>-ran.mp4`` ($0, no model call, never raises).
+
+    Rendered by ``python -m evals.run_video`` under ``python`` (the Operon venv, which has OpenCV). A Mind2Web run is
+    graded later, so the file name says only that the task ran, not whether it passed."""
+    runs_root = out / "runs"
+    repo_root = Path(__file__).resolve().parent.parent
+    made = 0
+    for r in results:
+        short = str(r.get("task_id", ""))[:8]
+        target = out / "videos" / f"{short}-ran.mp4"
+        try:
+            run_dir = runs_root / str(r.get("run_id") or "")
+            if not r.get("run_id") or not run_dir.is_dir():
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            cmd = [python, "-m", "evals.run_video", "--run", str(run_dir.resolve()), "--out", str(target.resolve()),
+                   "--task", f"{r.get('level', '')}: {short}", "--verdict", str(r.get("status") or "ran")]
+            done = run(cmd, cwd=str(repo_root), capture_output=True, text=True, timeout=300)
+            if done.returncode == 0:
+                made += 1
+                continue
+            why = (done.stderr or done.stdout or "").strip()[-200:]
+        except Exception as exc:
+            why = str(exc)
+        try:
+            target.unlink(missing_ok=True)  # never leave a truncated MP4 to be uploaded
+        except OSError:
+            pass
+        print(f"::warning::no video for {short}: {why}", flush=True)
+    return made
+
+
 def summarize(results: list[dict[str, Any]], graded: bool = False) -> dict[str, Any]:
     n = len(results)
     summary: dict[str, Any] = {
@@ -410,11 +445,16 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
         finished = True
     finally:
         save(complete=finished)
+        if args.videos:
+            save_task_videos(results, out, args.operon_python)
     print(json.dumps(summarize(results), indent=1), f"\nreport: {target}")
     return 0
 
 
 # -- the official grader -------------------------------------------------------------------------
+
+
+GRADER_COST_NOTE = "not measured: the official grader reports no usage (README estimate about $0.002 a task)"
 
 
 class GraderError(Exception):
@@ -538,6 +578,9 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
     report["graded"] = True
     report["grader"] = {"name": GRADER_MODE, "model": args.grader_model, "commit": GRADER_COMMIT,
                         "score_threshold": SCORE_THRESHOLD}
+    # The official grader returns no token usage, so its cost is a gap and never $0 (KAN-177).
+    report["grader_cost_usd"] = None
+    report["grader_cost_note"] = GRADER_COST_NOTE
     report["summary"] = summarize(results, graded=True)
     report_path.write_text(json.dumps(report, indent=1), encoding="utf-8")
     s = report["summary"]
@@ -625,6 +668,7 @@ def build_parser() -> argparse.ArgumentParser:
     runp.add_argument("--max-cost-usd", type=float, default=None, help="stop starting tasks past this spend (default $MAX_RUN_COST_USD; 0 = no cap)")
     runp.add_argument("--operon-python", default=sys.executable)
     runp.add_argument("--out-dir", default=".var/bench")
+    runp.add_argument("--videos", action="store_true", help="write one MP4 per task under <out>/videos")
     runp.add_argument("--list", action="store_true", help="print the chosen tasks and exit (free)")
     for name, helptext in (("grade", "grade a report with the official WebJudge grader (paid: grader model)"),
                            ("check-grader", "prove the grader model and key work on one tiny trajectory")):

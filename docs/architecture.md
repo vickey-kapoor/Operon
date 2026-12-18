@@ -448,7 +448,7 @@ Defaults that are **on**: `OPERON_TRUST_GATE`, `OPERON_TOOLS=on` (no `run_shell`
 | Windows Sandbox e2e | `tests/desktop_e2e_windows/`, marker `windows_sandbox` | Free; needs Windows Sandbox; not in CI |
 | Windows runner e2e | `tests/desktop_e2e_windows_runner/`, marker `windows_runner` | Free; needs a real Windows desktop; CI job "Desktop (Windows runner)" (KAN-285) |
 | Live server tests | marker `live_server`: `tests/integration/test_e2e_quick_tasks.py`, `test_bug_fixes_verification.py` | Free; need only a local API on :8080, no model call; CI job "Live server tests" starts it (KAN-286). `test_live_execution.py` needs a real key and desktop and is run by hand; deselected by `addopts` |
-| Paid benchmarks | `evals/osworld.py`, `grounding.py`; workflows `benchmark.yml`, `osworld-bench.yml`, `grounding.yml` (KAN-184: public benchmarks only; `live_bench.py`, `live_desktop_bench.py`, `live_hybrid_bench.py` are local only until the cleanup PR) | Real model credits; run only on request |
+| Paid benchmarks | `evals/osworld.py`, `mind2web.py`, `grounding.py`; workflows `benchmark.yml`, `osworld-bench.yml`, `mind2web.yml`, `grounding.yml` (KAN-184: public benchmarks only; `live_bench.py`, `live_desktop_bench.py`, `live_hybrid_bench.py` are local only until the cleanup PR) | Real model credits; run only on request |
 
 The backends take an injected client, so tests script the model: `evals/harness.py` builds a
 real `AgentLoop` with `FakeComputerUseClient` (same `generate_turn` and `run_step` shape as the

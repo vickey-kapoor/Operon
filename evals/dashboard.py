@@ -31,7 +31,7 @@ and a zip of the whole run folder. The links go into the task's stored result
 files through its ``/api/blob`` route.
 
 ``--alert`` posts to a Slack incoming webhook (``SLACK_WEBHOOK_URL``) only for critical
-problems: a run that stopped at its cost cap, or an OSWorld or grounding run that fell beyond the drop threshold (KAN-258). (The workflow adds the other critical one: a
+problems: a run that stopped at its cost cap, or an OSWorld, Mind2Web or grounding run that fell beyond the drop threshold (KAN-258). (The workflow adds the other critical one: a
 benchmark or import run that failed.)"""
 
 from __future__ import annotations
@@ -327,7 +327,7 @@ def mind2web_as_run(report: dict, stamp: str | None = None) -> dict:
     summary = {
         **s,
         **counts,
-        "judge_cost_usd": 0.0,
+        "judge_cost_usd": None,  # the official grader reports no usage: a gap, not $0 (KAN-177)
         "mean_seconds": s["mean_seconds"] if s.get("mean_seconds") is not None else (
             round(sum(r.get("seconds", 0) for r in report["results"]) / len(report["results"]), 2) if report["results"] else 0.0),
         "cost_per_task_usd": round(s.get("cost_usd", 0.0) / s["tasks"], 4) if s.get("tasks") else None,
@@ -352,7 +352,7 @@ def mind2web_as_run(report: dict, stamp: str | None = None) -> dict:
            **{k: report[k] for k in ("budget_stop", "complete", "tasks_planned") if k in report}}
     stop = run.get("budget_stop")
     if stop is True:  # evals/mind2web.py records a plain flag; prepare() reads the cap, spend and task counts of the OSWorld form
-        run["budget_stop"] = {"limit_usd": report.get("max_cost_usd") or 0, "spent_usd": s.get("cost_usd", 0.0),
+        run["budget_stop"] = {"limit_usd": report.get("cost_cap_usd") or report.get("max_cost_usd") or 0, "spent_usd": s.get("cost_usd", 0.0),
                               "tasks_run": len(results), "tasks_planned": report.get("tasks_planned") or len(results)}
     elif not stop:
         run.pop("budget_stop", None)
@@ -732,7 +732,7 @@ def post_slack(webhook_url: str, text: str) -> None:
 
 
 def check_alerts(conn, report: dict, notify: Callable[[str], None]) -> list[str]:
-    """Notify Slack of a just-written report's critical problems: a cost-cap stop, or an OSWorld or
+    """Notify Slack of a just-written report's critical problems: a cost-cap stop, or an OSWorld, Mind2Web or
     grounding run that fell beyond the drop threshold against the last good run (KAN-258, set in ``add_change``).
 
     Other score and cost changes are not critical, so they are not sent."""
@@ -827,7 +827,7 @@ def add_change(conn, report: dict, drop_threshold: float | None = None) -> None:
     """Put the score's 95% range and the change vs the cell's previous run in the report's summary.
 
     A flagged run gets the range only: it is no fair comparison. A grounding run is compared by accuracy with
-    the last unflagged run over the same samples. An OSWorld or grounding run that fell by ``drop_threshold``
+    the last unflagged run over the same samples. An OSWorld, Mind2Web or grounding run that fell by ``drop_threshold``
     points or more (default ``DROP_POINTS``) also gets ``summary["drop"]``, which the Slack alert and the
     comment read (KAN-258)."""
     summary = report["summary"] = dict(report["summary"])
@@ -857,7 +857,7 @@ def add_change(conn, report: dict, drop_threshold: float | None = None) -> None:
             report["results"], run_task_outcomes(conn, previous["key"]) if previous else None, previous
         )
     summary.pop("drop", None)
-    if str(mode) not in DROP_POINTS:  # only OSWorld and grounding reports are flagged, whatever --drop-points says
+    if str(mode) not in DROP_POINTS:  # only OSWorld, Mind2Web and grounding reports are flagged, whatever --drop-points says
         return
     threshold = drop_threshold if drop_threshold is not None else DROP_POINTS[str(mode)]
     if threshold is not None and (points := drop_points(summary["change"], threshold)) is not None:
@@ -1058,7 +1058,7 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--blob", action="store_true", help="upload screenshots and traces to Vercel Blob ($BLOB_READ_WRITE_TOKEN)")
     add.add_argument("--alert", action="store_true", help="post critical problems (cost-cap stops) to Slack ($SLACK_WEBHOOK_URL)")
     add.add_argument("--drop-points", type=float, default=None,
-                     help="flag an OSWorld or grounding run that fell this many points or more against its last good run "
+                     help="flag an OSWorld, Mind2Web or grounding run that fell this many points or more against its last good run "
                           "(default: $OPERON_BENCH_DROP_POINTS, else 8 for OSWorld and 5 for grounding; 0 turns the flag off)")
     add.add_argument("--alerts-file", type=Path, help="append each alert sent to Slack to this file")
     add.add_argument("--comment-file", type=Path, help="write the results table for a /bench PR comment (Markdown) here")

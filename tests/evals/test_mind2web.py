@@ -108,6 +108,7 @@ def test_a_gemini_run_sets_every_model_setting_whatever_the_parent_has(monkeypat
     assert env["OPERON_BROWSER_MODEL"] == env["GEMINI_MODEL"] == "gemini-3.8-flash"
     assert (env["OPERON_DONE_CHECK"], env["OPERON_PLANNER"], env["OPERON_TOOLS"], env["OPERON_STRUCTURE"]) == ("off",) * 4
     assert env["OPERON_AUTO_CONFIRM"] == "on" and env["OPERON_RUNS_ROOT"] == "/runs"
+    assert env["OPERON_BENCHMARK"] == "on"
     assert m.operon_env()["OPERON_BROWSER_MODEL"] == m.DEFAULT_GEMINI_MODEL
 
 
@@ -168,6 +169,25 @@ def test_run_passes_the_explicit_env_to_every_task_and_records_the_report(tmp_pa
     first = report["results"][0]
     assert first["status"] == "ran" and first["steps"] == 2 and first["cost_usd"] == 1.0 and first["passed"] is None
     assert first["run_status"] == "succeeded" and first["stop_reason"] == "model_done"
+
+
+def test_videos_flag_renders_one_mp4_per_task_without_a_model_call(tmp_path: Path, monkeypatch) -> None:
+    seen: list = []
+    out = tmp_path / "o"
+    calls: list = []
+    real_videos = m.save_task_videos
+
+    def fake_videos(results, out_dir, python, run=None):
+        def vid(cmd, **kw):
+            calls.append(cmd)
+            Path(cmd[cmd.index("--out") + 1]).write_bytes(b"mp4")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return real_videos(results, out_dir, python, run=vid)
+
+    monkeypatch.setattr(m, "save_task_videos", fake_videos)
+    m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 2)), "--out-dir", str(out), "--videos"], run=fake_operon(tmp_path, seen))
+    assert len(calls) == 2 and all("evals.run_video" in c for c in calls)
+    assert len(list((out / "videos").glob("*-ran.mp4"))) == 2
 
 
 def test_a_profile_run_records_the_profile(tmp_path: Path) -> None:
@@ -335,6 +355,8 @@ def test_grade_sets_labels_and_the_summary(tmp_path: Path, monkeypatch, capsys) 
     assert by["nolabel1"]["passed"] is False and by["nolabel1"]["ungraded"] is True
     assert by["noshot1"]["passed"] is False and "no screenshot" in by["noshot1"]["grade_note"] and not by["noshot1"].get("ungraded")
     assert data["graded"] is True
+    # The grader reports no usage: its cost is a gap (null with a note), never $0 (KAN-177).
+    assert data["grader_cost_usd"] is None and "not measured" in data["grader_cost_note"]
     assert data["grader"] == {"name": "WebJudge_Online_Mind2Web_eval", "model": "gpt-test", "commit": m.GRADER_COMMIT,
                               "score_threshold": 3}
     s = data["summary"]

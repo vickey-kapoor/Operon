@@ -224,9 +224,9 @@ _AGENT_ODD_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 # Vickey (infra/ waits for her since KAN-279), so a free module reached by a paid job adds no new power; what waits
 # for Vickey is what starts a paid run or sets its cost or model. Dynamic imports (import_module(f"evals.{x}")) and
 # tests/ are not scanned.
-# KAN-319: offline modules, and the old own-suite runners no paid workflow runs (since KAN-184 paid runs are OSWorld and
-# grounding only); running one locally with a real key still needs Vickey's OK. Every other path under evals/
-# (live_bench, osworld, grounding, bench_batch, judge_check, live_desktop_bench (scripts/azure-desktop-runner runs it by
+# KAN-319: offline modules, and the old own-suite runners no paid workflow runs (since KAN-184 paid runs are OSWorld,
+# Mind2Web and grounding only); running one locally with a real key still needs Vickey's OK. Every other path under evals/
+# (live_bench, osworld, mind2web, grounding, bench_batch, judge_check, live_desktop_bench (scripts/azure-desktop-runner runs it by
 # hand), dashboard, leaderboard/, seasons, *.ps1) and everything else under scripts/ waits, except the report helpers
 # and Markdown files below.
 EVALS_FREE = _patterns("evals-free")

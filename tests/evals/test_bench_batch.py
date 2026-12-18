@@ -251,7 +251,9 @@ def test_a_comment_that_is_not_a_bench_comment_is_named_so() -> None:
     assert "Paid run · from a comment on PR #{0}" in run_name and "Paid run · started by hand" in run_name
 
 
-@pytest.mark.parametrize("name, artifact", [("grounding.yml", "grounding-computer_use"), ("osworld-bench.yml", "osworld-report")])
+@pytest.mark.parametrize("name, artifact", [("grounding.yml", "grounding-computer_use"), ("osworld-bench.yml", "osworld-report"),
+                                            ("mind2web.yml", "mind2web-run"), ("mind2web.yml", "mind2web-report"),
+                                            ("mind2web.yml", "run-videos-mind2web")])
 def test_called_workflows_suffix_their_artifact_names(name, artifact) -> None:
     text = (WORKFLOWS / name).read_text(encoding="utf-8")
     assert f"name: {artifact}${{{{ inputs.artifact_suffix }}}}\n" in text
@@ -262,7 +264,7 @@ def test_called_workflows_suffix_their_artifact_names(name, artifact) -> None:
 
 def test_run_videos_are_kept_for_batch_osworld_cells_only() -> None:
     jobs = _workflow("benchmark.yml")["jobs"]
-    assert jobs["publish-videos"]["needs"] == ["batch-osworld"]
+    assert jobs["publish-videos"]["needs"] == ["batch-osworld", "batch-mind2web"]
     assert jobs["batch-osworld"]["with"]["publish_videos"] == "false"
     # A caller must grant what the called workflow's jobs ask for.
     assert jobs["batch-osworld"]["permissions"] == {"contents": "write", "actions": "read", "id-token": "write"}
@@ -392,6 +394,21 @@ def test_osworld_bench_workflow_takes_a_model_and_gates_the_keys() -> None:
     }
     assert set(jobs["batch-grounding"]["secrets"]) == {"GEMINI_API_KEY"}  # grounding never gets the other keys
     assert set(jobs["grounding"]["secrets"]) == {"GEMINI_API_KEY"}
+
+
+def test_mind2web_workflow_models_match_the_registry_and_the_gemini_list() -> None:
+    """The allow-lists of mind2web.yml are the registry profiles and the Gemini models the runner accepts (as osworld's)."""
+    import re
+
+    from evals.mind2web import GEMINI_MODELS, MODEL_LABELS
+    text = (WORKFLOWS / "mind2web.yml").read_text(encoding="utf-8")
+    profiles = re.findall(r'case "\$MODEL" in \(([^)]*)\)', text)
+    gemini = re.findall(r'case "\$GEMINI_MODEL_ID" in \(([^)]*)\)', text)
+    assert profiles and gemini
+    for allowed in profiles:
+        assert [x.strip() for x in allowed.split("|") if x.strip() not in ("", '""')] == list(MODEL_LABELS)
+    for allowed in gemini:
+        assert [x.strip() for x in allowed.split("|") if x.strip() not in ("", '""')] == list(GEMINI_MODELS)
 
 
 def test_the_donecheck_word_turns_the_done_check_on_for_an_osworld_cell() -> None:

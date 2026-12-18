@@ -1082,6 +1082,14 @@ def test_a_mind2web_pilot_budget_stop_and_profile_model() -> None:
     assert claude["config"]["model"] == "claude-sonnet-5-5" and claude["config"]["model_profile"] == "claude-sonnet-5-5"
 
 
+def test_a_capped_mind2web_report_gets_its_cap_as_the_limit_and_a_null_judge_cost() -> None:
+    stopped = prepare(_mind2web_report(tasks=5, budget_stop=True, cost_cap_usd=1.5), {})
+    assert stopped["budget_stop"]["limit_usd"] == 1.5
+    # The official grader reports no usage: the judge cost is a gap (null), not $0 (KAN-177).
+    assert stopped["summary"]["judge_cost_usd"] is None
+    assert to_rows(stopped)[1][0]["judge_cost_usd"] is None
+
+
 def test_a_mind2web_drop_is_flagged_like_an_osworld_one() -> None:
     from evals.leaderboard.changes import DROP_POINTS
 

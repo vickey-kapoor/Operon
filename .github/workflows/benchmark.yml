@@ -294,8 +294,8 @@ jobs:
   # It only downloads files and uploads them to a release; it never checks out or runs benchmarked code.
   publish-videos:
     name: Keep the run videos
-    needs: [batch-osworld]
-    # Only when an OSWorld cell ran (grounding makes no videos): skipped jobs must not turn every comment into a successful run
+    needs: [batch-osworld, batch-mind2web]
+    # Only when an OSWorld or Mind2Web cell ran (grounding makes no videos): skipped jobs must not turn every comment into a successful run
     # (dashboard-data.yml starts on any run that did not conclude 'skipped').
     if: ${{ !cancelled() && (contains(needs.*.result, 'success') || contains(needs.*.result, 'failure')) }}
     runs-on: ubuntu-latest

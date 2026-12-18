@@ -233,6 +233,38 @@ def test_mypy_overrides_cannot_turn_the_ignore_checks_off() -> None:
     assert not {"disable_error_code", "ignore_errors"} & config.keys(), "turns off checks for every file (KAN-367)"
     for override in config.get("overrides", []):
         assert not banned & override.keys(), f"a mypy override turns off an ignore check (KAN-367): {override}"
+    # Any other key could narrow what mypy checks (exclude, follow_imports, ...), making ignores there dead.
+    assert set(config) - {"overrides"} == {
+        "python_version",
+        "files",
+        "ignore_missing_imports",
+        "warn_unused_configs",
+        "warn_unused_ignores",
+        "enable_error_code",
+    }, "a new [tool.mypy] key can narrow what mypy checks; review it against this guard (KAN-367)"
+
+
+# mypy reads these before pyproject.toml, and ruff uses the nearest config file, so either could
+# replace the settings the tests above pin.
+_OTHER_CONFIG_NAMES = {"mypy.ini", ".mypy.ini", "setup.cfg", "ruff.toml", ".ruff.toml", "pyproject.toml"}
+
+
+def _other_config_files(tracked: list[str]) -> list[str]:
+    return sorted(p for p in tracked if p.rsplit("/", 1)[-1] in _OTHER_CONFIG_NAMES and p != "pyproject.toml")
+
+
+def test_no_other_mypy_or_ruff_config_file() -> None:
+    out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True)
+    tracked = [p for p in out.stdout.decode("utf-8", "replace").split("\0") if p]
+    assert tracked, "git ls-files listed nothing, so this check cannot see the tree (KAN-367)"
+    assert _other_config_files(tracked) == [], (
+        "a mypy.ini, setup.cfg, ruff.toml or nested pyproject.toml overrides the settings pinned here (KAN-367)"
+    )
+
+
+def test_other_config_file_finder_sees_nested_and_root_files() -> None:
+    tracked = ["pyproject.toml", "src/ruff.toml", "mypy.ini", "evals/pyproject.toml", "docs/ruff.md", ".ruff.toml"]
+    assert _other_config_files(tracked) == [".ruff.toml", "evals/pyproject.toml", "mypy.ini", "src/ruff.toml"]
 
 
 def test_only_the_season_hashed_file_is_exempt_from_the_dead_noqa_check() -> None:

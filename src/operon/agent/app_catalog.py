@@ -111,6 +111,38 @@ OSWORLD_APP_LAUNCH_TARGETS: dict[str, str] = {
     "visual studio code": "code",
 }
 
+# Windows Agent Arena task VM (KAN-184): Windows 11 with Edge, Chrome, VS Code, LibreOffice, VLC and the
+# stock apps, no Microsoft Office. A value is one program and its fixed arguments, started with
+# `cmd /c start "" <program> <args>`. NOT YET CHECKED on a real WAA VM: these names are the expected ones.
+WAA_APP_LAUNCH_TARGETS: dict[str, str] = {
+    "notepad": "notepad.exe",
+    "text editor": "notepad.exe",
+    "paint": "mspaint.exe",
+    "mspaint": "mspaint.exe",
+    "calculator": "calc.exe",
+    "calc": "calc.exe",
+    "file explorer": "explorer.exe",
+    "explorer": "explorer.exe",
+    "files": "explorer.exe",
+    "edge": "msedge",
+    "microsoft edge": "msedge",
+    "msedge": "msedge",
+    "browser": "msedge",
+    "chrome": "chrome",
+    "google chrome": "chrome",
+    "vs code": "code",
+    "vscode": "code",
+    "code": "code",
+    "libreoffice calc": "soffice --calc",
+    "calc spreadsheet": "soffice --calc",
+    "spreadsheet": "soffice --calc",
+    "libreoffice writer": "soffice --writer",
+    "writer": "soffice --writer",
+    "vlc": "vlc",
+    "clock": "ms-clock:",
+    "settings": "ms-settings:",
+}
+
 
 def desktop_platform() -> str:
     """``OPERON_DESKTOP_PLATFORM``: ``linux`` drives a Linux (X11) desktop; anything
@@ -128,6 +160,6 @@ def launch_targets() -> dict[str, str]:
     if environment == "osworld":
         return OSWORLD_APP_LAUNCH_TARGETS
     if environment == "waa":
-        # The Windows Agent Arena VM is Windows whatever the host runs on (KAN-184).
-        return APP_LAUNCH_TARGETS
+        # The Windows Agent Arena VM is Windows whatever the host runs on, and has no Office (KAN-184).
+        return WAA_APP_LAUNCH_TARGETS
     return LINUX_APP_LAUNCH_TARGETS if desktop_platform() == LINUX else APP_LAUNCH_TARGETS

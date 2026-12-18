@@ -140,7 +140,7 @@ def run_one(env: Any, task: dict[str, str], config: dict[str, Any], *, url: str,
         phase = "evaluate"
         time.sleep(settle_s)
         score = float(env.evaluate())  # WAA's evaluator decides
-    except Exception as exc:  # noqa: BLE001 - one task's failure must not stop the others
+    except Exception as exc:  # one task's failure must not stop the others
         error = f"{type(exc).__name__}: {exc}"[:300]
         note = f"{phase} error: {error}"
         score = 0.0
@@ -265,7 +265,7 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path, str], An
                                  timeout_s=args.task_timeout, python=args.operon_python,
                                  runs_root=str(out / "waa-runs"), logs_dir=str(out / "waa-logs"),
                                  model=args.model, done_check=done_check, gemini_model=args.gemini_model, run=run)
-            except Exception as exc:  # noqa: BLE001 - keep going with the next task
+            except Exception as exc:  # keep going with the next task
                 error = f"{type(exc).__name__}: {exc}"[:300]
                 result = error_result(task, f"setup error: {error}", error, seconds=round(time.monotonic() - started))
             if result.get("error"):

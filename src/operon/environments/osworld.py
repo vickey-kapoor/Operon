@@ -63,7 +63,7 @@ from operon.core.vault import (
 )
 from operon.environments.base import EnvironmentProvider, ProviderCheck
 from operon.executor.batch_detail import batch_blocked_fields, batch_failure_fields
-from operon.executor.scroll_units import wheel_clicks
+from operon.executor.scroll_units import WIN_WHEEL_DELTA, wheel_clicks
 from operon.models.capture import CaptureFrame
 from operon.models.common import FailureCategory
 from operon.models.execution import ExecutedAction
@@ -191,6 +191,9 @@ def _operon_type(text):
 """
 
 
+_MOUSEEVENTF_HWHEEL = 0x01000  # as in executor/desktop.py
+
+
 @dataclass(frozen=True)
 class GuestOS:
     """What differs between the machines an ``OSWorldExecutor`` can drive (KAN-184): the interpreter the
@@ -202,6 +205,7 @@ class GuestOS:
     launch: Callable[[str], list[str]]  # a catalog command -> the argv that starts it
     typer: str
     structure: bool  # whether the OSWorld structure backend (AT-SPI) exists on it
+    wheel_units: bool = False  # Windows: pyautogui.scroll takes raw wheel units (120 a notch), hscroll is vertical
 
 
 def _linux_launch(command: str) -> list[str]:
@@ -209,11 +213,12 @@ def _linux_launch(command: str) -> list[str]:
 
 
 def _windows_launch(command: str) -> list[str]:
-    return ["cmd", "/c", "start", "", command]
+    # A catalog value is one program and its fixed arguments ("soffice --calc"), never user text.
+    return ["cmd", "/c", "start", "", *command.split()]
 
 
 LINUX_GUEST = GuestOS("linux", "python3", _linux_launch, _UNICODE_TYPER, True)
-WINDOWS_GUEST = GuestOS("windows", "python", _windows_launch, _WINDOWS_UNICODE_TYPER, False)
+WINDOWS_GUEST = GuestOS("windows", "python", _windows_launch, _WINDOWS_UNICODE_TYPER, False, True)
 
 
 _HOLDABLE = ("shift", "ctrl", "alt", "win")
@@ -350,7 +355,7 @@ def snippets_for_pieces(action: AgentAction, pieces: list[str] | None, *,
     the actions that may have them."""
     snippets = _type_snippets(action, pieces, guest) if pieces is not None else None
     if snippets is None:
-        snippet = _plain_snippet(action)
+        snippet = _plain_snippet(action, guest)
         snippets = None if snippet is None else [snippet]
     if snippets is not None and action.modifiers:
         return [_hold_keys(action.modifiers, s) for s in snippets]
@@ -385,7 +390,7 @@ def _type_snippets(action: AgentAction, pieces: list[str], guest: GuestOS = LINU
     return snippets
 
 
-def _plain_snippet(action: AgentAction) -> str | None:
+def _plain_snippet(action: AgentAction, guest: GuestOS = LINUX_GUEST) -> str | None:
     t = action.action_type
     x, y = action.x, action.y
     pos = f"{int(x)}, {int(y)}" if x is not None and y is not None else ""
@@ -414,7 +419,16 @@ def _plain_snippet(action: AgentAction) -> str | None:
     if t is ActionType.SCROLL:
         fn = "hscroll" if action.horizontal else "scroll"
         at = f", x={int(x)}, y={int(y)}" if x is not None and y is not None else ""
-        return f"pyautogui.{fn}({wheel_clicks(int(action.scroll_amount or 0))}{at})"
+        clicks = wheel_clicks(int(action.scroll_amount or 0))
+        if guest.wheel_units:
+            # Windows takes 120 wheel units a notch, and its hscroll scrolls vertically: send the
+            # horizontal wheel event itself, as DesktopExecutor does (KAN-171, KAN-184).
+            units = clicks * WIN_WHEEL_DELTA
+            if not action.horizontal:
+                return f"pyautogui.scroll({units}{at})"
+            move = f"pyautogui.moveTo({int(x)}, {int(y)})\n" if x is not None and y is not None else ""
+            return f"import ctypes\n{move}ctypes.windll.user32.mouse_event({_MOUSEEVENTF_HWHEEL}, 0, 0, {units}, 0)"
+        return f"pyautogui.{fn}({clicks}{at})"
     if t is ActionType.DRAG:
         return (
             "import time\n"

@@ -42,6 +42,9 @@ class WAAProvider(EnvironmentProvider):
             return ProviderCheck(False, ("Set OPERON_WAA_URL to the Windows Agent Arena VM's server, "
                                          "for example http://20.20.20.21:5000.",))
         problems = []
+        if get_settings().desktop_platform == "linux":
+            problems.append("The waa environment is a Windows machine: set OPERON_DESKTOP_PLATFORM=windows "
+                            "(linux would tell the model it is on a Linux desktop).")
         if enabled_tools():
             problems.append("The waa environment is vision-only for now: set OPERON_TOOLS=off "
                             "(its file and shell tools only work on an OSWorld Linux VM).")

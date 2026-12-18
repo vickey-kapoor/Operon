@@ -176,3 +176,63 @@ def test_structure_backend_exists_on_the_linux_guest_only(monkeypatch, tmp_path)
     monkeypatch.setenv("OPERON_STRUCTURE", "on")
     assert _executor(tmp_path, [], guest=LINUX_GUEST).structure_backend is not None
     assert _executor(tmp_path, []).structure_backend is None
+
+
+# ── KAN-184 review fixes ──────────────────────────────────────────
+
+def _scroll(tmp_path, guest, **kw):
+    posts: list = []
+    assert _run(_executor(tmp_path, posts, guest=guest), AgentAction(action_type=ActionType.SCROLL, **kw)).success
+    return posts[0]["command"][2]
+
+
+def test_windows_vertical_scroll_sends_raw_wheel_units(tmp_path):
+    from operon.executor.scroll_units import WIN_WHEEL_DELTA, wheel_clicks
+
+    script = _scroll(tmp_path, WINDOWS_GUEST, x=10, y=20, scroll_amount=300)
+    assert f"pyautogui.scroll({wheel_clicks(300) * WIN_WHEEL_DELTA}, x=10, y=20)" in script
+
+
+def test_windows_horizontal_scroll_sends_a_horizontal_wheel_event(tmp_path):
+    from operon.executor.scroll_units import WIN_WHEEL_DELTA, wheel_clicks
+
+    script = _scroll(tmp_path, WINDOWS_GUEST, x=10, y=20, scroll_amount=300, horizontal=True)
+    assert "hscroll" not in script and "pyautogui.moveTo(10, 20)" in script
+    assert f"mouse_event(4096, 0, 0, {wheel_clicks(300) * WIN_WHEEL_DELTA}, 0)" in script
+
+
+def test_linux_scroll_snippet_is_unchanged(tmp_path):
+    from operon.executor.scroll_units import wheel_clicks
+
+    n = wheel_clicks(300)
+    assert _scroll(tmp_path, LINUX_GUEST, x=10, y=20, scroll_amount=300).endswith(f"\npyautogui.scroll({n}, x=10, y=20)")
+    assert _scroll(tmp_path, LINUX_GUEST, x=10, y=20, scroll_amount=300, horizontal=True).endswith(f"\npyautogui.hscroll({n}, x=10, y=20)")
+
+
+def test_waa_catalog_has_no_office_and_launches_libreoffice_calc(monkeypatch, tmp_path):
+    from operon.agent.app_catalog import WAA_APP_LAUNCH_TARGETS, launch_targets
+
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "waa")
+    monkeypatch.setenv("OPERON_DESKTOP_PLATFORM", "linux")
+    assert launch_targets() is WAA_APP_LAUNCH_TARGETS
+    for name in ("word", "excel", "powerpoint"):
+        assert name not in WAA_APP_LAUNCH_TARGETS
+    posts: list = []
+    action = AgentAction(action_type=ActionType.LAUNCH_APP, text="calc spreadsheet")
+    assert _run(_executor(tmp_path, posts), action).success
+    assert posts[0]["command"] == ["cmd", "/c", "start", "", "soffice", "--calc"]
+
+
+def test_waa_catalog_values_have_no_shell_metacharacters():
+    from operon.agent.app_catalog import WAA_APP_LAUNCH_TARGETS
+
+    for value in WAA_APP_LAUNCH_TARGETS.values():
+        assert not set(value) & set('&|<>^"'), value
+
+
+def test_check_refuses_a_linux_desktop_platform(monkeypatch):
+    monkeypatch.setenv("OPERON_TOOLS", "off")
+    monkeypatch.setenv("OPERON_STRUCTURE", "off")
+    monkeypatch.setenv("OPERON_DESKTOP_PLATFORM", "linux")
+    result = WAAProvider(url="http://vm:5000").check()
+    assert not result.ok and "OPERON_DESKTOP_PLATFORM" in result.problems[0]

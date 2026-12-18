@@ -24,6 +24,8 @@ TYPE_IGNORE = re.compile(r"#\s*type:\s*" + "ignore")
 NOSEC = re.compile("no" + "sec")
 UNUSED_IGNORE_CODE = re.compile(r"#\s*type:\s*" + r"ignore\[[^\]]*unused-ignore")
 MYPY_COMMENT = re.compile(r"#\s*" + "my" + r"py:")
+# A suppression comment listing either dead-noqa rule silences the very check that finds dead ones.
+NOQA_NAMING_THE_CHECK = re.compile(r"\b" + "no" + r"qa\b.*\b(?:RUF100|PGH004)\b", re.IGNORECASE)
 
 
 def _pyproject() -> dict:
@@ -55,6 +57,11 @@ def _file_level_type_ignore(text: str) -> int | None:
 
 
 RUFF_COMMAND = re.compile(r"\bruff\s+check\b")
+# A command named mypy, not mypy.ini or a step name such as "Run mypy".
+MYPY_COMMAND = re.compile(r"(?<![\w./-])mypy(?=\s|$)")
+# The two forms CI runs (ci.yml); any other flag (--config-file, --exclude, --no-warn-unused-ignores)
+# could switch off what test_mypy_warns_on_unused_ignores pins.
+ALLOWED_MYPY_RUN = re.compile(r"(?:- )?run: uv run mypy(?: --platform (?:win32|linux))?")
 # A command named bandit, not the file names .bandit-baseline.json or bandit.json.
 BANDIT_COMMAND = re.compile(r"(?<![\w./-])bandit(?:==\S+)?(?=\s|$)")
 
@@ -118,12 +125,38 @@ def test_ci_lint_selection_is_the_one_this_guard_extends() -> None:
         )
 
 
+def _mypy_runs(folder: Path | None = None) -> list[tuple[str, str]]:
+    return [(n, line) for n, line in _workflow_lines(MYPY_COMMAND, folder) if not re.match(r"(?:- )?name:", line)]
+
+
+def test_every_mypy_command_uses_the_pinned_config() -> None:
+    lines = _mypy_runs()
+    assert lines, "no workflow runs mypy any more: update this guard (KAN-367)"
+    for name, line in lines:
+        assert ALLOWED_MYPY_RUN.fullmatch(line), (
+            f"{name}: a mypy command with extra flags can turn off the unused-ignore check;"
+            f" update test_mypy_warns_on_unused_ignores (KAN-367): {line}"
+        )
+
+
+def test_the_mypy_command_finder_sees_flags_on_continued_lines(tmp_path: Path) -> None:
+    (tmp_path / "a.yml").write_text(
+        "- name: Run mypy\n  run: uv run mypy \\\n    --no-warn-unused-ignores\n"
+        "  run: uv run mypy --platform win32\n  run: cat mypy.ini\n",
+        encoding="utf-8",
+    )
+    lines = [line for _, line in _mypy_runs(tmp_path)]
+    assert lines == ["run: uv run mypy --no-warn-unused-ignores", "run: uv run mypy --platform win32"]
+    assert not ALLOWED_MYPY_RUN.fullmatch(lines[0])
+    assert ALLOWED_MYPY_RUN.fullmatch(lines[1])
+
+
 def test_every_bandit_command_scans_src_only() -> None:
     lines = _workflow_lines(BANDIT_COMMAND)
     assert lines, "no workflow runs bandit any more: update this guard (KAN-367)"
     for name, line in lines:
         assert re.findall(r"\s-r\s+(\S+)", line) == ["src"], (
-            f"{name}: bandit scans more than src: update test_no_nosec_where_bandit_does_not_look (KAN-367): {line}"
+            f"{name}: bandit scans more than src: update test_no_nosec_comments (KAN-367): {line}"
         )
 
 
@@ -183,16 +216,28 @@ def _offenders(files: list[Path], pattern: re.Pattern[str]) -> list[str]:
     ]
 
 
+def test_no_noqa_names_the_dead_noqa_check() -> None:
+    offenders = _offenders(_python_files(), NOQA_NAMING_THE_CHECK)
+    assert not offenders, (
+        "a noqa that lists RUF100 or PGH004 hides itself from the dead-noqa check; delete it (KAN-367): "
+        + ", ".join(offenders)
+    )
+
+
 def test_no_type_ignore_lists_the_unused_ignore_code() -> None:
     """``unused-ignore`` in an ignore's code list hides the warning that finds dead ones."""
     offenders = _offenders(_python_files(), UNUSED_IGNORE_CODE)
     assert not offenders, "drop the ignore or narrow the type instead (KAN-367): " + ", ".join(offenders)
 
 
-def test_no_nosec_where_bandit_does_not_look() -> None:
-    files = [p for p in _python_files() if p.relative_to(ROOT).parts[0] != "src"]
-    offenders = _offenders(files, NOSEC)
-    assert not offenders, "bandit scans only src, so this comment hides nothing (KAN-367): " + ", ".join(offenders)
+def test_no_nosec_comments() -> None:
+    """Outside src bandit never looks, so a nosec hides nothing; inside src a finding is accepted
+    in .bandit-baseline.json, where review sees it, and a nosec with the wrong test id hides nothing."""
+    offenders = _offenders(_python_files(), NOSEC)
+    assert not offenders, (
+        "drop the comment; accept a real bandit finding in .bandit-baseline.json instead (KAN-367): "
+        + ", ".join(offenders)
+    )
 
 
 def test_no_file_level_mypy_comments() -> None:
@@ -221,6 +266,11 @@ def test_the_comment_readers_see_real_comments_only() -> None:
     assert _offenders_in_text(f's = "{"no" + "sec"}"\n', NOSEC) == []
     assert _offenders_in_text("# my" + "py: ignore-errors\n", MYPY_COMMENT) == [1]
     assert _offenders_in_text(f"x = 1  # {marker}[a, unused-ignore]\n", UNUSED_IGNORE_CODE) == [1]
+    noqa = "no" + "qa"
+    assert _offenders_in_text(f"x = 1  # {noqa}: N802, RUF100\n", NOQA_NAMING_THE_CHECK) == [1]
+    assert _offenders_in_text(f"# ruff: {noqa}: PGH004\n", NOQA_NAMING_THE_CHECK) == [1]
+    assert _offenders_in_text(f"x = 1  # {noqa}: F401\n", NOQA_NAMING_THE_CHECK) == []
+    assert _offenders_in_text(f's = "# {noqa}: RUF100"\n', NOQA_NAMING_THE_CHECK) == []
 
 
 def _offenders_in_text(text: str, pattern: re.Pattern[str]) -> list[int]:
@@ -244,8 +294,9 @@ def test_mypy_overrides_cannot_turn_the_ignore_checks_off() -> None:
     }, "a new [tool.mypy] key can narrow what mypy checks; review it against this guard (KAN-367)"
 
 
-# mypy reads these before pyproject.toml, and ruff uses the nearest config file, so either could
-# replace the settings the tests above pin.
+# mypy reads mypy.ini or .mypy.ini instead of pyproject.toml, and setup.cfg when pyproject.toml has
+# no mypy section; ruff uses the config file nearest each source file. Any of them could replace
+# the settings the tests above pin.
 _OTHER_CONFIG_NAMES = {"mypy.ini", ".mypy.ini", "setup.cfg", "ruff.toml", ".ruff.toml", "pyproject.toml"}
 
 
@@ -253,10 +304,25 @@ def _other_config_files(tracked: list[str]) -> list[str]:
     return sorted(p for p in tracked if p.rsplit("/", 1)[-1] in _OTHER_CONFIG_NAMES and p != "pyproject.toml")
 
 
+_SKIPPED_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".claude"}
+
+
+def _project_files() -> list[str]:
+    """Tracked files; outside a git checkout (an exported copy), every file under ROOT instead."""
+    try:
+        out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        return sorted(
+            p.relative_to(ROOT).as_posix()
+            for p in ROOT.rglob("*")
+            if p.is_file() and not _SKIPPED_DIRS & set(p.relative_to(ROOT).parts[:-1])
+        )
+    return [p for p in out.stdout.decode("utf-8", "replace").split("\0") if p]
+
+
 def test_no_other_mypy_or_ruff_config_file() -> None:
-    out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True)
-    tracked = [p for p in out.stdout.decode("utf-8", "replace").split("\0") if p]
-    assert tracked, "git ls-files listed nothing, so this check cannot see the tree (KAN-367)"
+    tracked = _project_files()
+    assert tracked, "no files listed, so this check cannot see the tree (KAN-367)"
     assert _other_config_files(tracked) == [], (
         "a mypy.ini, setup.cfg, ruff.toml or nested pyproject.toml overrides the settings pinned here (KAN-367)"
     )

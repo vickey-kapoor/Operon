@@ -943,3 +943,45 @@ def test_the_masking_lint_fires_on_a_local_replace(tmp_path: Path, monkeypatch: 
     monkeypatch.setitem(globals(), "SRC", tmp_path)
     found = _local_masks()
     assert len(found) == 4 and "leaky.py:2" in found[0]
+
+
+# KAN-377: models.yaml is the one catalog of model ids, prices and labels. A dict entry keyed by a catalog model
+# id in code is a second copy (PR #504 edited four of them) and must come from the catalog instead.
+def _model_id_tables(root: Path) -> list[str]:
+    from operon.models.catalog import catalog
+
+    pattern = re.compile(r"""["'](%s)["']\s*:""" % "|".join(re.escape(m) for m in catalog().model_ids))
+    skip = {"evals/osworld_models.json", "dashboard/models.js"}
+    files: list[Path] = []
+    for folder in ("src", "evals", "scripts"):
+        files += [p for p in (root / folder).rglob("*") if p.suffix in (".py", ".json", ".js")]
+    files += list((root / "dashboard").glob("*.js"))
+    found = []
+    for path in sorted(files):
+        rel = path.relative_to(root).as_posix()
+        if rel in skip or rel.startswith("evals/recordings/") or "__pycache__" in rel or "node_modules" in rel:
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if pattern.search(line):
+                found.append(f"{rel}:{number}")
+    return found
+
+
+def test_model_ids_live_only_in_the_catalog() -> None:
+    found = _model_id_tables(REPO)
+    assert not found, (
+        "add the model to models.yaml; label and price come from there "
+        "(then run python -m operon.models.catalog --write). Found a table keyed by a catalog model id: " + "; ".join(found)
+    )
+
+
+def test_the_model_table_guard_fires_on_a_second_copy(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "evals").mkdir()
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "dashboard").mkdir()
+    (tmp_path / "src" / "prices.py").write_text('PRICES = {\n    "gemini-3.5-flash": (1.5, 9.0, 0.15),\n}\n')
+    (tmp_path / "dashboard" / "app.js").write_text('const N = { "claude-opus-5-5": "Opus" };\n')
+    (tmp_path / "dashboard" / "models.js").write_text('const N = { "claude-opus-5-5": "Opus" };\n')
+    (tmp_path / "evals" / "ok.py").write_text('x = {"not-a-model": 1}\n')
+    assert _model_id_tables(tmp_path) == ["dashboard/app.js:1", "src/prices.py:2"]

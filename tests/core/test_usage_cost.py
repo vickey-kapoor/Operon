@@ -61,4 +61,4 @@ def test_every_gemini_model_the_osworld_runner_or_workflow_accepts_is_priced() -
     assert {"gemini-3.5-flash", "gemini-3.8-flash", "gemini-4-carbon"} <= accepted
     for model in sorted(accepted):
         cost = estimate_usage_cost(provider="gemini", model=model, input_tokens=1, output_tokens=1)[2]
-        assert cost is not None, f"{model} is accepted by the OSWorld runner but has no price in _GEMINI_PRICES"
+        assert cost is not None, f"{model} is accepted by the OSWorld runner but has no price in models.yaml (add the model there)"

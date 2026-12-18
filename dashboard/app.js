@@ -5,18 +5,14 @@
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const BACKEND_NAMES = { computer_use: "Gemini", json: "Gemini" };
-// Gemini plus the registry model profiles OSWorld can run (KAN-168, KAN-361; evals/osworld.py MODEL_LABELS,
-// a test keeps the two in step): they run on the same batch cells as Gemini, so they sit side by side.
-// Runs of any other model stay in the database; they count toward spend on the Cost tab
-// and are left out everywhere else.
+// Gemini plus the registry model profiles OSWorld can run (KAN-168, KAN-361): they run on the same batch cells as
+// Gemini, so they sit side by side. Their names (PROFILE_NAMES, GEMINI_NAMES) come from models.js, generated from the
+// one model catalog, src/operon/agent/backends/model_adapter/models.yaml (KAN-377). Runs of any other model stay in
+// the database; they count toward spend on the Cost tab and are left out everywhere else.
 const OTHER_MODEL = "Other model (earlier runs)";
-const PROFILE_NAMES = {
-  "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-opus-5-5": "Claude Opus 5.5", "claude-fable-5-2": "Claude Fable 5.2",
-  "openai-computer-use": "GPT", "gpt-6.2-sol": "GPT-6.2 Sol", "gpt-6.3-astra": "GPT-6.3 Astra",
-};
-// The Gemini models OSWorld can pick besides the default (KAN-361): a run of one is recorded with its model id
-// and no profile, and gets its own family so it is not merged into the default Gemini row, cell or colour.
-const GEMINI_NAMES = { "gemini-3.8-flash": "Gemini 3.8 Flash", "gemini-4-carbon": "Gemini 4 Carbon" };
+// PROFILE_NAMES: the registry profiles an OSWorld run may use. GEMINI_NAMES: the Gemini models OSWorld can pick
+// besides the default (KAN-361): a run of one is recorded with its model id and no profile, and gets its own family
+// so it is not merged into the default Gemini row, cell or colour.
 // Colors follow the configuration, never its rank: known ones get fixed slots,
 // anything new takes the next free slot in order of first appearance.
 const FIXED_SLOTS = {

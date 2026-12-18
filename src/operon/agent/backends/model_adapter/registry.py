@@ -1,6 +1,7 @@
 """Model registry: ``models.yaml`` next to this module (or ``$OPERON_MODEL_REGISTRY``).
 
 Each top-level key is a profile name; its value says how Operon talks to that model.
+The one reserved key, ``catalog``, is not a profile: it lists priced models that are not profiles (KAN-377).
 A typo in a key fails loudly at load time rather than silently using a default.
 """
 
@@ -9,7 +10,7 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -24,6 +25,9 @@ Adapter = Literal["openai_compat", "claude_native", "gemini_native", "openai_nat
 Parser = Literal["neutral_tools", "ui_tars", "opencua", "native"]
 CoordSpace = Literal["pixels", "relative_1000", "normalized"]
 Environment = Literal["browser", "desktop"]
+
+# The one top-level key of models.yaml that is not a profile (KAN-377).
+CATALOG_KEY = "catalog"
 
 # Adapters whose actions come from Operon's existing native backends; their profile
 # only picks the model, so format, coordinates and images are the backend's own.
@@ -85,9 +89,16 @@ class ModelProfile(_Strict):
     pricing: Pricing = Pricing()
     environments: tuple[Environment, ...] = ("browser", "desktop")
     notes: str = ""
+    # The name an OSWorld run of this profile carries, the dashboard's shorter name where it differs, and whether an
+    # OSWorld run may use the profile (KAN-377; evals and the dashboard read generated files, not this class).
+    label: str | None = Field(default=None, min_length=1)
+    dashboard_label: str | None = Field(default=None, min_length=1)
+    osworld: bool = False
 
     @model_validator(mode="after")
     def _check_pairing(self) -> "ModelProfile":
+        if self.osworld and not self.label:
+            raise ValueError("an osworld profile needs a label")
         if self.adapter == "gemini_native":
             raise ValueError(
                 "adapter gemini_native is not available: Gemini runs through "
@@ -115,6 +126,33 @@ class ModelProfile(_Strict):
         return (os.getenv(self.api_key_env) or "").strip() or None
 
 
+class CatalogPricing(_Strict):
+    """List prices in USD per million tokens of a priced model that is not a profile."""
+
+    input_per_mtok: float = Field(ge=0)
+    output_per_mtok: float = Field(ge=0)
+    cached_input_per_mtok: float = Field(ge=0)
+
+
+class CatalogEntry(_Strict):
+    """A model id the cost cap prices that is not a registry profile (``catalog:`` in models.yaml)."""
+
+    model_id: str = Field(min_length=1)
+    provider: Literal["anthropic", "gemini"]
+    pricing: CatalogPricing
+    label: str | None = Field(default=None, min_length=1)
+    osworld: bool = False
+    osworld_default: bool = False
+
+    @model_validator(mode="after")
+    def _check_osworld(self) -> "CatalogEntry":
+        if (self.osworld or self.osworld_default) and not self.label:
+            raise ValueError("an osworld model needs a label")
+        if self.osworld_default and not (self.osworld and self.provider == "gemini"):
+            raise ValueError("osworld_default must be a gemini model with osworld: true")
+        return self
+
+
 def registry_path() -> Path:
     value = get_settings().model_registry
     return Path(value) if value else Path(__file__).with_name("models.yaml")
@@ -126,8 +164,13 @@ def load_registry(path: Path | None = None) -> dict[str, ModelProfile]:
     return dict(_load(str(path.resolve())))
 
 
-@lru_cache(maxsize=4)
-def _load(path: str) -> tuple[tuple[str, ModelProfile], ...]:
+def load_catalog(path: Path | None = None) -> dict[str, CatalogEntry]:
+    """The ``catalog:`` entries of the registry file (priced models that are not profiles), by model id."""
+    path = path or registry_path()
+    return dict(_load_catalog(str(path.resolve())))
+
+
+def _read(path: str) -> dict[str, Any]:
     try:
         raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
     except OSError as exc:
@@ -136,15 +179,49 @@ def _load(path: str) -> tuple[tuple[str, ModelProfile], ...]:
         raise ModelRegistryError(f"model registry {path} is not valid YAML: {exc}") from exc
     if not isinstance(raw, dict):
         raise ModelRegistryError(f"model registry {path} must map profile names to settings")
+    return raw
+
+
+@lru_cache(maxsize=4)
+def _load(path: str) -> tuple[tuple[str, ModelProfile], ...]:
+    raw = _read(path)
     profiles = []
     for name, body in raw.items():
+        if str(name) == CATALOG_KEY:
+            continue
         if not isinstance(body, dict):
             raise ModelRegistryError(f"profile {name!r} in {path} must be a mapping")
         try:
             profiles.append((str(name), ModelProfile(name=str(name), **body)))
         except ValidationError as exc:
             raise ModelRegistryError(f"profile {name!r} in {path} is invalid: {exc}") from exc
+    entries = _load_catalog(path)
+    priced = {profile.model: name for name, profile in profiles}
+    for model_id, _ in entries:
+        if model_id in priced:
+            raise ModelRegistryError(
+                f"model {model_id!r} in {path} is priced twice: by profile {priced[model_id]!r} and by the catalog"
+            )
     return tuple(profiles)
+
+
+@lru_cache(maxsize=4)
+def _load_catalog(path: str) -> tuple[tuple[str, CatalogEntry], ...]:
+    body = _read(path).get(CATALOG_KEY) or {}
+    if not isinstance(body, dict):
+        raise ModelRegistryError(f"{CATALOG_KEY!r} in {path} must map model ids to settings")
+    entries = []
+    for model_id, fields in body.items():
+        if not isinstance(fields, dict):
+            raise ModelRegistryError(f"catalog entry {model_id!r} in {path} must be a mapping")
+        try:
+            entries.append((str(model_id), CatalogEntry(model_id=str(model_id), **fields)))
+        except ValidationError as exc:
+            raise ModelRegistryError(f"catalog entry {model_id!r} in {path} is invalid: {exc}") from exc
+    defaults = [model_id for model_id, entry in entries if entry.osworld_default]
+    if entries and any(entry.osworld for _, entry in entries) and len(defaults) != 1:
+        raise ModelRegistryError(f"{path}: exactly one catalog entry must be osworld_default, found {len(defaults)}")
+    return tuple(entries)
 
 
 def resolve_profile(name: str | None = None, *, path: Path | None = None) -> ModelProfile:

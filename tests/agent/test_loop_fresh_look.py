@@ -162,10 +162,10 @@ async def test_an_approved_action_runs_without_a_peek(tmp_path, monkeypatch) -> 
     fresh look must still honor it, or an animated target could never be clicked."""
     peek, _ = _peek_returning(tmp_path, popup=True)
     loop, ctx, execute, _ = _setup(tmp_path, monkeypatch, flag=True, action=CLICK, peek=peek)
-    loop._approved_gate_actions["r1"] = (loop._gate_fingerprint(CLICK), frozenset({"coordinate_thrash"}))
+    loop._scratch("r1").approved_gate_action = (loop._gate_fingerprint(CLICK), frozenset({"coordinate_thrash"}))
 
     assert await loop._gate_stage(ctx) is None
-    assert "r1" not in loop._approved_gate_actions  # the gate stage used the approval up
+    assert loop._peek("r1").approved_gate_action is None  # the gate stage used the approval up
     await loop._execute_attempt(ctx)
 
     peek.assert_not_awaited()
@@ -201,7 +201,7 @@ async def test_flag_off_the_gate_stage_leaves_a_stored_approval_alone(tmp_path, 
     wait = AgentAction(action_type=ActionType.WAIT_FOR_USER, text="help")
     loop, ctx, _, _ = _setup(tmp_path, monkeypatch, flag=False, action=wait, peek=None)
     stored = (loop._gate_fingerprint(CLICK), frozenset({"trust"}))
-    loop._approved_gate_actions["r1"] = stored
+    loop._scratch("r1").approved_gate_action = stored
     loop._run_cancelled = AsyncMock(return_value=False)  # type: ignore[method-assign]
     loop._pause_for_user = AsyncMock(return_value="paused")  # type: ignore[method-assign]
     ctx.state = SimpleNamespace(intent="x", target_failure_counts={}, permission_mode=None)
@@ -209,7 +209,7 @@ async def test_flag_off_the_gate_stage_leaves_a_stored_approval_alone(tmp_path, 
 
     await loop._gate_stage(ctx)
 
-    assert loop._approved_gate_actions["r1"] == stored
+    assert loop._peek("r1").approved_gate_action == stored
 
 
 async def test_a_stop_during_the_fresh_look_keeps_the_action_from_running(tmp_path, monkeypatch) -> None:
@@ -273,18 +273,18 @@ async def test_flag_on_the_gate_stage_leaves_a_stored_approval_alone(tmp_path, m
     wait = AgentAction(action_type=ActionType.WAIT_FOR_USER, text="help")
     loop, ctx, _, _ = _setup(tmp_path, monkeypatch, flag=True, action=wait, peek=None)
     stored = (loop._gate_fingerprint(CLICK), frozenset({"trust"}))
-    loop._approved_gate_actions["r1"] = stored
+    loop._scratch("r1").approved_gate_action = stored
     loop._pause_for_user = AsyncMock(return_value="paused")  # type: ignore[method-assign]
     ctx.perception = ctx.perception_debug = ctx.policy_debug = ctx.before_artifact_path = None
 
     await loop._gate_stage(ctx)
 
-    assert loop._approved_gate_actions["r1"] == stored
+    assert loop._peek("r1").approved_gate_action == stored
 
 
 async def test_a_skipped_click_keeps_the_dialog_approval(tmp_path, monkeypatch) -> None:
     loop, ctx, execute, _ = _setup(tmp_path, monkeypatch, flag=True, action=CLICK, peek=None)
-    loop._dialog_approved["r1"] = ("accept", "Delete?")  # type: ignore[assignment]
+    loop._scratch("r1").dialog_approved = ("accept", "Delete?")
     loop._drop_stale_dialog = lambda ctx: None  # type: ignore[method-assign]
     loop._set_dialog_policy = lambda ctx: None  # type: ignore[method-assign]
     loop._disarm_dialog_accept = Mock()  # type: ignore[method-assign]
@@ -297,12 +297,12 @@ async def test_a_skipped_click_keeps_the_dialog_approval(tmp_path, monkeypatch) 
 
     ctx.fresh_look_stale = ExecutedAction(action=CLICK, success=False, detail="screen_changed: x")
     await loop._execute_and_verify_stage(ctx)
-    assert loop._dialog_approved["r1"] == ("accept", "Delete?")
+    assert loop._peek("r1").dialog_approved == ("accept", "Delete?")
     loop._disarm_dialog_accept.assert_called_with("r1")
 
     ctx.fresh_look_stale = None  # a click that ran uses the approval up
     await loop._execute_and_verify_stage(ctx)
-    assert "r1" not in loop._dialog_approved
+    assert loop._peek("r1").dialog_approved is None
 
 
 async def test_a_hung_peek_times_out_counted_and_the_action_runs(tmp_path, monkeypatch) -> None:
@@ -408,10 +408,10 @@ async def test_three_skipped_clicks_at_one_point_pause_the_run_next_time(tmp_pat
 
 def _stage_loop(tmp_path, monkeypatch):
     loop, ctx, _, _ = _setup(tmp_path, monkeypatch, flag=True, action=CLICK, peek=None)
-    loop._dialog_approved["r1"] = ("accept", "Delete?")  # type: ignore[assignment]
+    loop._scratch("r1").dialog_approved = ("accept", "Delete?")
     loop._drop_stale_dialog = lambda ctx: None  # type: ignore[method-assign]
     armed: list = []
-    loop._set_dialog_policy = lambda ctx: armed.append(loop._dialog_approved.get("r1"))  # type: ignore[method-assign]
+    loop._set_dialog_policy = lambda ctx: armed.append(loop._peek("r1").dialog_approved)  # type: ignore[method-assign]
     loop._disarm_dialog_accept = Mock()  # type: ignore[method-assign]
     loop._execute_attempt = AsyncMock()  # type: ignore[method-assign]
     for name in ("_absorb_dialog_message", "_note_cancelled_dialog", "_pass_on_change_note"):
@@ -426,12 +426,12 @@ async def test_a_kept_dialog_approval_is_armed_for_the_same_action_only(tmp_path
     loop, ctx, armed = _stage_loop(tmp_path, monkeypatch)
     ctx.fresh_look_stale = ExecutedAction(action=CLICK, success=False, detail="screen_changed: x")
     await loop._execute_and_verify_stage(ctx)
-    assert loop._dialog_approved["r1"] == ("accept", "Delete?")
+    assert loop._peek("r1").dialog_approved == ("accept", "Delete?")
 
     ctx.fresh_look_stale = None  # same action next step: armed, then used up
     await loop._execute_and_verify_stage(ctx)
     assert armed[-1] == ("accept", "Delete?")
-    assert "r1" not in loop._dialog_approved
+    assert loop._peek("r1").dialog_approved is None
 
 
 async def test_a_kept_dialog_approval_is_dropped_when_the_model_picks_another_action(tmp_path, monkeypatch) -> None:
@@ -444,7 +444,7 @@ async def test_a_kept_dialog_approval_is_dropped_when_the_model_picks_another_ac
     ctx.fresh_look_stale = None
     await loop._execute_and_verify_stage(ctx)
     assert armed[-1] is None
-    assert "r1" not in loop._dialog_approved
+    assert loop._peek("r1").dialog_approved is None
 
 
 async def test_a_kept_dialog_approval_is_dropped_for_a_click_at_another_point(tmp_path, monkeypatch) -> None:
@@ -457,7 +457,7 @@ async def test_a_kept_dialog_approval_is_dropped_for_a_click_at_another_point(tm
     ctx.fresh_look_stale = None
     await loop._execute_and_verify_stage(ctx)
     assert armed[-1] is None
-    assert "r1" not in loop._dialog_approved
+    assert loop._peek("r1").dialog_approved is None
 
 
 async def _kept_then(tmp_path, monkeypatch, next_action: AgentAction):
@@ -465,7 +465,7 @@ async def _kept_then(tmp_path, monkeypatch, next_action: AgentAction):
     ctx.decision = PolicyDecision(action=_BATCH, rationale="r", confidence=0.9, active_subgoal="s")
     ctx.fresh_look_stale = ExecutedAction(action=_BATCH, success=False, detail="screen_changed: x")
     await loop._execute_and_verify_stage(ctx)
-    assert loop._dialog_approved["r1"] == ("accept", "Delete?")
+    assert loop._peek("r1").dialog_approved == ("accept", "Delete?")
     ctx.decision = PolicyDecision(action=next_action, rationale="r", confidence=0.9, active_subgoal="s")
     ctx.fresh_look_stale = None
     await loop._execute_and_verify_stage(ctx)
@@ -617,30 +617,30 @@ async def test_a_raise_in_the_kept_key_leaves_no_accept_armed(tmp_path, monkeypa
     with pytest.raises(RuntimeError):
         await loop._execute_and_verify_stage(ctx)
     loop._disarm_dialog_accept.assert_called_with("r1")
-    assert "r1" not in loop._dialog_approved
-    assert "r1" not in loop._dialog_skipped_fp
+    assert loop._peek("r1").dialog_approved is None
+    assert loop._peek("r1").dialog_skipped_fp is None
 
 
 async def test_a_raise_in_the_kept_key_before_the_action_drops_the_approval(tmp_path, monkeypatch) -> None:
     loop, ctx, armed = _stage_loop(tmp_path, monkeypatch)
-    loop._dialog_skipped_fp["r1"] = "kept"
+    loop._scratch("r1").dialog_skipped_fp = "kept"
     monkeypatch.setattr(AgentLoop, "_kept_approval_key", staticmethod(Mock(side_effect=RuntimeError("boom"))))
     with pytest.raises(RuntimeError):
         await loop._execute_and_verify_stage(ctx)
     assert armed == []
     loop._execute_attempt.assert_not_awaited()
-    assert "r1" not in loop._dialog_approved
-    assert "r1" not in loop._dialog_skipped_fp
+    assert loop._peek("r1").dialog_approved is None
+    assert loop._peek("r1").dialog_skipped_fp is None
 
 
 async def test_a_raise_while_arming_still_drops_the_approval(tmp_path, monkeypatch) -> None:
     loop, ctx, _ = _stage_loop(tmp_path, monkeypatch)
-    loop._dialog_skipped_fp["r1"] = loop._kept_approval_key(CLICK)  # same action: the kept key matches
+    loop._scratch("r1").dialog_skipped_fp = loop._kept_approval_key(CLICK)  # same action: the kept key matches
     loop._set_dialog_policy = Mock(side_effect=RuntimeError("boom"))  # type: ignore[method-assign]
     with pytest.raises(RuntimeError):
         await loop._execute_and_verify_stage(ctx)
     loop._disarm_dialog_accept.assert_called_with("r1")
-    assert "r1" not in loop._dialog_approved
+    assert loop._peek("r1").dialog_approved is None
 
 
 async def test_in_ask_mode_the_look_never_runs(tmp_path, monkeypatch) -> None:

@@ -182,7 +182,7 @@ def test_loop_skips_ocr_in_auto_mode_or_once_approved(tmp_path: Path) -> None:
     reader = _Recorder(["Place order"])
     loop = _loop_with(reader)
     assert asyncio.run(loop._click_text_for_gate(_CLICK, frame, run_id="r", permission_mode="auto")) is None
-    loop._approved_gate_actions["r"] = (loop._gate_fingerprint(_CLICK), frozenset({"trust"}))
+    loop._scratch("r").approved_gate_action = (loop._gate_fingerprint(_CLICK), frozenset({"trust"}))
     assert asyncio.run(loop._click_text_for_gate(_CLICK, frame, run_id="r")) is None
     assert reader.sizes == []
 

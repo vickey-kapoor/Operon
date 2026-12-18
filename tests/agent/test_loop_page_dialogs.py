@@ -175,7 +175,7 @@ async def test_approving_arms_accept_and_reruns_the_held_action_once(monkeypatch
 
     await loop.resume_run("run-1")
     assert executor.armed is None  # armed only right before the replay runs
-    assert loop._dialog_approved == {"run-1": ("confirm", ASKED)}
+    assert loop._peek("run-1").dialog_approved == ("confirm", ASKED)
     second = await loop.step_run(StepRequest(run_id="run-1"))
 
     assert executor.executed == [CLICK, CLICK]
@@ -408,12 +408,12 @@ async def test_a_dialog_left_over_from_before_the_step_is_not_blamed_on_its_acti
 
 async def test_the_hint_is_truthful_when_the_step_pauses_for_another_reason(monkeypatch: pytest.MonkeyPatch) -> None:
     loop, executor, state, hints, policy = _loop(monkeypatch, [CLICK])
-    loop._pause_requests.add("run-1")  # the person pressed Pause while the step ran
+    loop._scratch("run-1").pause_requested = True  # the person pressed Pause while the step ran
 
     first = await loop.step_run(StepRequest(run_id="run-1"))
 
     assert first.status is RunStatus.WAITING_FOR_USER
-    assert "run-1" not in loop._dialog_pauses
+    assert loop._peek("run-1").dialog_pause is None
     texts = _hints(hints, "dialog")
     assert len(texts) == 1 and "not asked" in texts[0] and "and asked the person" not in texts[0]
 
@@ -426,7 +426,7 @@ async def test_approve_takeover_hand_back_leaves_nothing_approved_and_asks_again
 
     await loop.hand_back("run-1")  # resumes without approving anything
 
-    assert loop._dialog_approved == {} and executor.armed is None
+    assert loop._peek("run-1").dialog_approved is None and executor.armed is None
     replay = await loop.step_run(StepRequest(run_id="run-1"))
     assert executor.accepted == 0
     assert replay.status is RunStatus.WAITING_FOR_USER  # cancelled and asked about again

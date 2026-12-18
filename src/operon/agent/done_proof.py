@@ -16,9 +16,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from operon.agent.structure import READ_CONTROLS
+from operon.agent.structure import ACT_ON_CONTROLS, READ_CONTROLS
+from operon.agent.tools import HTTP_GET, LIST_DIR, READ_FILE, RUN_SHELL, WRITE_FILE
 from operon.core.key_names import chord_names
 from operon.core.settings import get_settings
+from operon.models.policy import ActionType
 
 # Same literal as ``GAVE_UP_PREFIX`` in the model adapter. A gave-up stop is not a done.
 GAVE_UP_PREFIX = "Model gave up: "
@@ -325,13 +327,53 @@ def check_proof(message: str, actions: Sequence[LoggedAction], steps: dict[int, 
     return (*check_done(message, actions), *check_steps(message, steps, current_step))
 
 
-# Steps that only look or wait. A read of a file or a page (read_file, http_get) stays citable:
-# a read can prove a check was made. ``read_controls`` is listed separately below.
-_SHOWS_NOTHING = frozenset({"stop", "wait", "wait_for_user", "hover", "screenshot_region"})
+# KAN-365: whether a step of this kind can be proof, decided once per action type and per tool.
+# A new ActionType or tool name has no entry until someone decides (a test fails), so a new look or
+# read-only call is never counted as proof by default. A read of a file or a page stays citable: a
+# read can prove a check was made. A batch is judged by the children that ran, not by this entry.
+CAN_BE_PROOF_BY_ACTION: dict[ActionType, bool] = {
+    ActionType.BATCH: True,
+    ActionType.CLICK: True,
+    ActionType.DOUBLE_CLICK: True,
+    ActionType.TRIPLE_CLICK: True,
+    ActionType.RIGHT_CLICK: True,
+    ActionType.TYPE: True,
+    ActionType.SELECT: True,
+    ActionType.PRESS_KEY: True,
+    ActionType.NAVIGATE: True,
+    ActionType.WAIT: False,
+    ActionType.WAIT_FOR_USER: False,
+    ActionType.STOP: False,
+    ActionType.LAUNCH_APP: True,
+    ActionType.HOTKEY: True,
+    ActionType.DRAG: True,
+    ActionType.SCROLL: True,
+    ActionType.HOVER: False,
+    ActionType.READ_CLIPBOARD: True,
+    ActionType.WRITE_CLIPBOARD: True,
+    ActionType.SCREENSHOT_REGION: False,
+    ActionType.UPLOAD_FILE: True,
+    ActionType.UPLOAD_FILE_NATIVE: True,
+    ActionType.READ_TEXT: True,
+    ActionType.TOOL: True,
+}
+CAN_BE_PROOF_BY_TOOL: dict[str, bool] = {
+    READ_FILE: True,
+    LIST_DIR: True,
+    WRITE_FILE: True,
+    RUN_SHELL: True,
+    HTTP_GET: True,
+    READ_CONTROLS: False,
+    ACT_ON_CONTROLS: True,
+}
 
 
 def _held_for_user(executed: dict[str, Any]) -> bool:
-    """The hand-over row ("Paused for user: ..."): the held action did not run, so it is no proof."""
+    """The hand-over row: the held action did not run, so it is no proof."""
+    flag = executed.get("handed_over")
+    if isinstance(flag, bool):
+        return flag
+    # Fallback for run files from before the typed flag (KAN-365).
     detail = executed.get("detail")
     return isinstance(detail, str) and detail.startswith("Paused for user:")
 
@@ -344,9 +386,13 @@ def _leaf_shows(action: Any) -> bool:
     if action_type == "batch":
         children = action.get("actions")
         return isinstance(children, list) and any(_leaf_shows(child) for child in children)
-    if action_type in _SHOWS_NOTHING:
-        return False
-    return not (action_type == "tool" and action.get("tool") == READ_CONTROLS)
+    if action_type == "tool":
+        return CAN_BE_PROOF_BY_TOOL.get(str(action.get("tool")), True)
+    try:
+        return CAN_BE_PROOF_BY_ACTION.get(ActionType(str(action_type)), True)
+    except ValueError:
+        # A type from a newer or older run file than this code knows.
+        return True
 
 
 def _level_shows(batch: Any, indexes: list[int], *, stopped: bool) -> bool:

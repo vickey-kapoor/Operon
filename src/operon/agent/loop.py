@@ -3064,6 +3064,7 @@ class AgentLoop:
                 action=decision.action,
                 success=True,
                 detail=f"Paused for user: {decision.action.text}",
+                handed_over=True,
             )
             verification = await self.verifier_service.verify(state, decision, executed_action)
             recovery = RecoveryDecision(

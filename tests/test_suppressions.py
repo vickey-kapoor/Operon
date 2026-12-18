@@ -7,9 +7,11 @@ the command line, which overrides pyproject, so these tests run the wider check 
 
 from __future__ import annotations
 
+import io
 import re
 import subprocess
 import sys
+import tokenize
 import tomllib
 from pathlib import Path
 
@@ -18,8 +20,38 @@ ROOT = Path(__file__).resolve().parents[1]
 TYPE_IGNORE = re.compile(r"#\s*type:\s*" + "ignore")
 
 
+# Pieces again, so the forbidden words never sit in a comment of this file.
+NOSEC = re.compile("no" + "sec")
+UNUSED_IGNORE_CODE = re.compile(r"#\s*type:\s*" + r"ignore\[[^\]]*unused-ignore")
+MYPY_COMMENT = re.compile(r"#\s*" + "my" + r"py:")
+
+
+def _pyproject() -> dict:
+    return tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+
+
 def _mypy_config() -> dict:
-    return tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["mypy"]
+    return _pyproject()["tool"]["mypy"]
+
+
+def _comments(text: str) -> list[tuple[int, str]]:
+    """Real comments only (line, text); a ``#`` inside a string is not one."""
+    return [
+        (tok.start[0], tok.string)
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline)
+        if tok.type == tokenize.COMMENT
+    ]
+
+
+def _file_level_type_ignore(text: str) -> int | None:
+    """Line of a type-ignore comment that comes before any code (it silences the whole file)."""
+    skip = {tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.ENCODING}
+    for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+        if tok.type == tokenize.COMMENT and TYPE_IGNORE.search(tok.string):
+            return tok.start[0]
+        if tok.type not in skip:
+            return None
+    return None
 
 
 RUFF_COMMAND = re.compile(r"\bruff\s+check\b")
@@ -48,7 +80,7 @@ def _workflow_lines(pattern: re.Pattern[str], folder: Path | None = None) -> lis
     found = []
     for path in sorted([*folder.glob("*.yml"), *folder.glob("*.yaml")]):
         for line in _logical_lines(path.read_text(encoding="utf-8")):
-            if pattern.search(line):
+            if not line.startswith("#") and pattern.search(line):
                 found.append((path.name, line))
     return found
 
@@ -58,7 +90,8 @@ def test_workflow_helper_joins_continued_lines_and_reads_yaml_files(tmp_path: Pa
         "run: uv run ruff check src \\\n  --select E,F --ignore E501\n"
         "run: uvx bandit==1.9.4 \\\n  -r evals\n"
         "run: uvx bandit -r src -b .bandit-baseline.json > $T/bandit.json\n"
-        "name: Python code (bandit)\n  bandit:\n",
+        "name: Python code (bandit)\n  bandit:\n"
+        "# run bandit -r evals here\n",
         encoding="utf-8",
     )
     ruff = _workflow_lines(RUFF_COMMAND, tmp_path)
@@ -101,10 +134,11 @@ def test_no_unused_or_blanket_noqa() -> None:
             "--select", "E,F,W,I,RUF100,PGH004", "--ignore", "E501",
             "--output-format", "concise", "--no-cache",
         ],
-        cwd=ROOT, capture_output=True, text=True, check=False,
+        cwd=ROOT, capture_output=True, encoding="utf-8", errors="replace", check=False,
     )
     assert result.returncode == 0, (
-        result.stdout + result.stderr + "\ndelete the noqa: a noqa for a rule CI doesn't run hides nothing (KAN-367)"
+        result.stdout + result.stderr + "\nfix each finding. For RUF100 or PGH004, delete the dead or blanket noqa:"
+        " a noqa for a rule CI doesn't run hides nothing (KAN-367). scripts/ is linted here though CI's lint skips it"
     )
 
 
@@ -117,8 +151,8 @@ def test_no_type_ignore_outside_mypy_files() -> None:
                 continue
             if any(path == c or c in path.parents for c in checked):
                 continue
-            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-                if TYPE_IGNORE.search(line):
+            for number, comment in _comments(path.read_text(encoding="utf-8")):
+                if TYPE_IGNORE.search(comment):
                     offenders.append(f"{path.relative_to(ROOT).as_posix()}:{number}")
     assert not offenders, (
         "mypy does not check these files, so the comment hides nothing; delete it (KAN-367): " + ", ".join(offenders)
@@ -140,32 +174,76 @@ def _python_files() -> list[Path]:
     ]
 
 
+def _offenders(files: list[Path], pattern: re.Pattern[str]) -> list[str]:
+    return [
+        f"{p.relative_to(ROOT).as_posix()}:{n}"
+        for p in files
+        for n, comment in _comments(p.read_text(encoding="utf-8"))
+        if pattern.search(comment)
+    ]
+
+
 def test_no_type_ignore_lists_the_unused_ignore_code() -> None:
     """``unused-ignore`` in an ignore's code list hides the warning that finds dead ones."""
-    pattern = re.compile(r"#\s*type:\s*" + r"ignore\[[^\]]*unused-ignore")
-    offenders = [
-        f"{p.relative_to(ROOT).as_posix()}:{n}"
-        for p in _python_files()
-        for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1)
-        if pattern.search(line)
-    ]
+    offenders = _offenders(_python_files(), UNUSED_IGNORE_CODE)
     assert not offenders, "drop the ignore or narrow the type instead (KAN-367): " + ", ".join(offenders)
 
 
 def test_no_nosec_where_bandit_does_not_look() -> None:
-    pattern = re.compile(r"#.*" + "no" + "sec")
-    offenders = [
-        f"{p.relative_to(ROOT).as_posix()}:{n}"
-        for p in _python_files()
-        if "src" not in p.relative_to(ROOT).parts[:1]
-        for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1)
-        if pattern.search(line)
-    ]
+    files = [p for p in _python_files() if p.relative_to(ROOT).parts[0] != "src"]
+    offenders = _offenders(files, NOSEC)
     assert not offenders, "bandit scans only src, so this comment hides nothing (KAN-367): " + ", ".join(offenders)
 
 
+def test_no_file_level_mypy_comments() -> None:
+    offenders = _offenders(_python_files(), MYPY_COMMENT)
+    assert not offenders, "a file-level mypy comment can turn off the unused-ignore check (KAN-367): " + ", ".join(offenders)
+
+
+def test_no_file_level_type_ignore_in_mypys_files() -> None:
+    checked = [ROOT / p for p in _mypy_config()["files"]]
+    offenders = [
+        p.relative_to(ROOT).as_posix()
+        for p in _python_files()
+        if any(p == c or c in p.parents for c in checked)
+        and _file_level_type_ignore(p.read_text(encoding="utf-8")) is not None
+    ]
+    assert not offenders, "a type-ignore before any code silences the whole file (KAN-367): " + ", ".join(offenders)
+
+
+def test_the_comment_readers_see_real_comments_only() -> None:
+    marker = "type: " + "ignore"
+    assert _comments(f'x = "# {marker}"\ny = 1  # {marker}[misc]\n') == [(2, f"# {marker}[misc]")]
+    assert _file_level_type_ignore(f"# {marker}\nimport os\n") == 1
+    assert _file_level_type_ignore(f"# header\n\nimport os  # {marker}\n") is None
+    assert _file_level_type_ignore(f'"""doc"""\n# {marker}\n') is None
+    assert _offenders_in_text(f"# {'no' + 'sec'} B101\n", NOSEC) == [1]
+    assert _offenders_in_text(f's = "{"no" + "sec"}"\n', NOSEC) == []
+    assert _offenders_in_text("# my" + "py: ignore-errors\n", MYPY_COMMENT) == [1]
+    assert _offenders_in_text(f"x = 1  # {marker}[a, unused-ignore]\n", UNUSED_IGNORE_CODE) == [1]
+
+
+def _offenders_in_text(text: str, pattern: re.Pattern[str]) -> list[int]:
+    return [n for n, comment in _comments(text) if pattern.search(comment)]
+
+
+def test_mypy_overrides_cannot_turn_the_ignore_checks_off() -> None:
+    config = _mypy_config()
+    banned = {"warn_unused_ignores", "disable_error_code", "ignore_errors"}
+    assert not {"disable_error_code", "ignore_errors"} & config.keys(), "turns off checks for every file (KAN-367)"
+    for override in config.get("overrides", []):
+        assert not banned & override.keys(), f"a mypy override turns off an ignore check (KAN-367): {override}"
+
+
 def test_only_the_season_hashed_file_is_exempt_from_the_dead_noqa_check() -> None:
-    ruff = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["ruff"]["lint"]
-    assert ruff.get("per-file-ignores") == {"evals/fixture_site.py": ["RUF100"]}, (
+    ruff = _pyproject()["tool"]["ruff"]
+    lint = ruff["lint"]
+    assert lint.get("per-file-ignores") == {"evals/fixture_site.py": ["RUF100"]}, (
         "a new exemption needs a reason like the season-hash one (KAN-367)"
     )
+    # Any other key could exempt files (exclude, extend-exclude, extend-per-file-ignores) or rules.
+    assert set(ruff) == {"target-version", "lint"}, "a new [tool.ruff] key can hide files from the check (KAN-367)"
+    assert set(lint) == {"select", "ignore", "extend-select", "per-file-ignores", "isort"}, (
+        "a new [tool.ruff.lint] key can exempt files or rules from the check (KAN-367)"
+    )
+    assert lint["ignore"] == ["E501"], "ignoring another rule hides noqa uses of it (KAN-367)"

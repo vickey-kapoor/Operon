@@ -1582,7 +1582,8 @@ class DesktopExecutor(Executor):
                     subprocess.Popen,
                     # `command` is a hardcoded catalog constant (above) or the
                     # full path of that same program from the local App Paths registry (quoted);
-                    # neither is user/model input, so shell=True carries no injection risk.
+                    # neither is user/model input, so shell=True carries no injection risk. Bandit reports
+                    # this call as B604; it is accepted in .bandit-baseline.json (not a suppression here).
                     run_command,
                     shell=True,
                     stdout=subprocess.DEVNULL,

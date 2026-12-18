@@ -146,12 +146,25 @@ def get_secret(name: str) -> str | None:
     return _decode(blob)
 
 
-def list_secrets() -> list[str]:
-    """The stored names, sorted. Never values."""
+def list_secrets(*, strict: bool = False) -> list[str]:
+    """The stored names, sorted. Never values.
+
+    ``Path.glob`` drops a listing error silently, so with ``strict`` the folder is listed with ``os.scandir`` and a
+    listing that fails (other than a missing folder) raises ``SecretError``: a masking caller then fails closed instead
+    of masking a partial list (KAN-376)."""
     folder = vault_dir()
-    if not folder.is_dir():
+    if not strict:
+        if not folder.is_dir():
+            return []
+        return sorted(p.name[: -len(_SUFFIX)] for p in folder.glob(f"*{_SUFFIX}") if valid_name(p.name[: -len(_SUFFIX)]))
+    try:
+        with os.scandir(folder) as scan:
+            names = [e.name[: -len(_SUFFIX)] for e in scan if e.name.endswith(_SUFFIX)]
+    except FileNotFoundError:
         return []
-    return sorted(p.name[: -len(_SUFFIX)] for p in folder.glob(f"*{_SUFFIX}") if valid_name(p.name[: -len(_SUFFIX)]))
+    except OSError as exc:
+        raise SecretError(f"could not list the secret vault: {exc.strerror or 'read error'}") from None
+    return sorted(name for name in names if valid_name(name))
 
 
 def delete_secret(name: str) -> bool:
@@ -302,7 +315,7 @@ def stored_secret_values(*, strict: bool = False) -> list[str]:
     ``SecretError`` so the caller can fail closed. Nothing is logged: the values go to the caller only.
     """
     values: list[str] = []
-    for name in list_secrets():
+    for name in list_secrets(strict=strict):
         try:
             value = get_secret(name)
         except (SecretError, UnicodeDecodeError, OSError):
@@ -322,7 +335,8 @@ def signature() -> tuple[tuple[str, int, int, object], ...]:
     keeps the creation time across a replace). The digest lives only in the caller's cache key, beside the needles.
 
     A file that cannot be read gets a fresh ``object()`` in place of its digest, which equals nothing: any read error
-    counts as a change, so a cached needle set is never served past it. A missing folder is an empty tuple."""
+    counts as a change, so a cached needle set is never served past it, and so does a listing that fails part-way. A
+    missing folder is an empty tuple."""
     import hashlib
 
     folder = vault_dir()
@@ -338,6 +352,8 @@ def signature() -> tuple[tuple[str, int, int, object], ...]:
                     entries.append((entry.name, stat.st_size, stat.st_mtime_ns, digest.hexdigest()))
                 except OSError:
                     entries.append((entry.name, 0, 0, object()))
-    except OSError:  # no vault folder
+    except FileNotFoundError:  # no vault folder
         pass
+    except OSError:  # the listing failed part-way: a change, never a stale hit
+        entries.append(("", 0, 0, object()))
     return tuple(sorted(entries, key=lambda e: e[0]))

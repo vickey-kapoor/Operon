@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import urllib.parse
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -268,6 +270,41 @@ def test_a_read_error_during_the_signature_is_a_change_not_a_stale_hit(
     monkeypatch.setattr(Path, "read_bytes", flaky)
     assert masker.mask("x zq7Xk9pw mm4Tr8vb") == "x [secret] [secret]"  # never the stale needles, never in clear
     assert failed
+
+
+def test_a_listing_that_fails_part_way_is_a_change_not_a_stale_hit(
+    vault_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault.set_secret("aaa", "zq7Xk9pw")
+    masker = secret_text.Masker()
+    assert masker.mask("x zq7Xk9pw mm4Tr8vb") == "x [secret] mm4Tr8vb"  # cached for the one-secret vault
+    vault.set_secret("zzz", "mm4Tr8vb")  # sorts last
+    real_scandir = os.scandir
+
+    class _BrokenListing:
+        """Lists the entries before "zzz", then fails as readdir can (EIO)."""
+
+        def __init__(self, path: str | os.PathLike[str]) -> None:
+            self._inner = real_scandir(path)
+
+        def __enter__(self) -> "_BrokenListing":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            self._inner.close()
+
+        def __iter__(self) -> Iterator[os.DirEntry[str]]:
+            for entry in sorted(self._inner, key=lambda e: e.name):
+                if entry.name.startswith("zzz"):
+                    raise OSError(5, "Input/output error")
+                yield entry
+
+    monkeypatch.setattr(vault.os, "scandir", _BrokenListing)
+    # The partial listing is not the cached key, and the strict rebuild cannot list the vault either: it fails closed.
+    with pytest.raises(vault.SecretError):
+        masker.mask("x zq7Xk9pw mm4Tr8vb")
+    record = logging.LogRecord("operon", logging.INFO, __file__, 1, "x zq7Xk9pw mm4Tr8vb", None, None)
+    assert "mm4Tr8vb" not in run_logging._redact_secrets(record.getMessage())  # the run log withholds the line
 
 
 def test_a_persistently_unreadable_secret_file_withholds_every_line(

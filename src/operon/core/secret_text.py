@@ -146,6 +146,9 @@ _JWT = re.compile(r"(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+", re.ASCII)
 
 
 _MAX_PATTERN_VALUE = 1024
+# Encoded copies that overlap are searched for only for a short value (its pattern source is about 40 characters per
+# value character): each search costs up to the match length, so the total stays text length times about 70.
+_OVERLAP_PATTERN_SOURCE = 3000
 
 
 def encoded_pattern(value: str) -> re.Pattern[str]:
@@ -252,6 +255,11 @@ class Needles(list[str]):
             spans.extend(self._occurrences(text, needle))
         for pattern in self.patterns:
             spans.extend(m.span() for m in pattern.finditer(text))
+            if len(pattern.pattern) <= _OVERLAP_PATTERN_SOURCE:  # a short value: also the copies that overlap another
+                found = pattern.search(text)
+                while found is not None:
+                    spans.append(found.span())
+                    found = pattern.search(text, found.start() + 1)
         spans.sort()
         out: list[str] = []
         last = 0

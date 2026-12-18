@@ -162,24 +162,42 @@ def test_needles_and_masker_never_print_values(vault_dir: Path) -> None:
     assert "zq7Xk9pw" not in repr(masker) + repr(masker.needles())
 
 
-def test_the_union_scan_matches_a_brute_force_oracle() -> None:
-    import random
+def _oracle(values: list[str], text: str) -> None:
     import re
 
+    covered = [False] * len(text)
+    for v in values:
+        for i in range(len(text)):
+            if text.startswith(v, i):
+                covered[i : i + len(v)] = [True] * len(v)
+    needles = secret_text.Needles(values)
+    needles.combined = re.compile("|".join(re.escape(v) for v in values))
+    out = needles.mask(text)
+    revealed = [c for c, hit in zip(text, covered, strict=True) if not hit]
+    assert out.replace("[secret]", "") == "".join(revealed), (values, text, out)
+
+
+def test_the_union_scan_matches_a_brute_force_oracle() -> None:
+    import random
+
+    _oracle(["aabaa"], "aabaaabaa")  # a large period: dropping the sporadic tails leaves `[secret]abaa`
     rng = random.Random(376)
     for _ in range(3000):
-        values = list({"".join(rng.choice("ab") for _ in range(rng.randint(1, 6))) for _ in range(rng.randint(1, 3))})
-        text = "".join(rng.choice("abc") for _ in range(rng.randint(0, 24)))
-        covered = [False] * len(text)
-        for v in values:
-            for i in range(len(text)):
-                if text.startswith(v, i):
-                    covered[i : i + len(v)] = [True] * len(v)
-        needles = secret_text.Needles(values)
-        needles.combined = re.compile("|".join(re.escape(v) for v in values))
-        out = needles.mask(text)
-        revealed = [c for c, hit in zip(text, covered, strict=True) if not hit]
-        assert out.replace("[secret]", "") == "".join(revealed), (values, text, out)
+        values = list({"".join(rng.choice("ab") for _ in range(rng.randint(1, 12))) for _ in range(rng.randint(1, 3))})
+        pieces = []
+        for _ in range(rng.randint(0, 8)):
+            v = rng.choice(values)
+            cut = rng.randint(0, len(v))
+            pieces.append(rng.choice([v, v[:cut], v[cut:], rng.choice("abc")]))
+        _oracle(values, "".join(pieces))
+
+
+def test_overlapping_encoded_copies_of_a_periodic_value_are_masked() -> None:
+    needles = secret_text.build_needles(["a" * 6])
+    text = "x%61%61&#97;%61a&#97;ay"  # seven a's in mixed forms: copies at 0 and 1 overlap
+    assert needles.mask(text) == "x[secret]y"
+    needles = secret_text.build_needles(["aa"])
+    assert needles.mask("%61%61%61") == "[secret]"  # three copies of a: the middle pair overlaps
 
 
 def test_a_periodic_value_in_a_long_text_is_masked_in_linear_time() -> None:

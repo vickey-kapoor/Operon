@@ -314,17 +314,23 @@ def stored_secret_values(*, strict: bool = False) -> list[str]:
     return values
 
 
-def signature() -> tuple[tuple[str, int, int, int, int], ...]:
-    """``(file name, mtime_ns, size, inode, ctime_ns)`` of each stored secret: changes when one is added, replaced or removed.
+def signature() -> tuple[tuple[str, int, int, str], ...]:
+    """``(file name, size, mtime_ns, digest)`` of each stored secret: changes when one is added, replaced or removed.
 
-    Reads no value, so a masker can tell cheaply whether its needles are still current."""
-    entries: list[tuple[str, int, int, int, int]] = []
+    The digest is a SHA-256 of the name and the file's raw (still encrypted) bytes, so a replacement of the same size in
+    the same mtime tick is seen on every OS (Windows reports no inode, and keeps the creation time across a replace).
+    Nothing is decrypted, and the digest lives only in the caller's cache key."""
+    import hashlib
+
+    folder = vault_dir()
+    entries: list[tuple[str, int, int, str]] = []
     try:
-        with os.scandir(vault_dir()) as scan:
+        with os.scandir(folder) as scan:
             for entry in scan:
                 if entry.name.endswith(_SUFFIX) and valid_name(entry.name[: -len(_SUFFIX)]):
                     stat = entry.stat()
-                    entries.append((entry.name, stat.st_mtime_ns, stat.st_size, stat.st_ino, stat.st_ctime_ns))
+                    digest = hashlib.sha256(entry.name.encode("utf-8") + b"\0" + (folder / entry.name).read_bytes())
+                    entries.append((entry.name, stat.st_size, stat.st_mtime_ns, digest.hexdigest()))
     except OSError:  # no vault folder (or a file vanished mid-listing: the next call sees it)
         pass
     return tuple(sorted(entries))

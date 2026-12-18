@@ -8,6 +8,7 @@ A typo in a key fails loudly at load time rather than silently using a default.
 from __future__ import annotations
 
 import os
+from collections.abc import Hashable
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
@@ -148,7 +149,9 @@ class CatalogEntry(_Strict):
     def _check_osworld(self) -> "CatalogEntry":
         if (self.osworld or self.osworld_default) and not self.label:
             raise ValueError("an osworld model needs a label")
-        if self.osworld_default and not (self.osworld and self.provider == "gemini"):
+        if (self.osworld or self.osworld_default) and self.provider != "gemini":
+            raise ValueError("only a gemini catalog entry can be osworld (OSWorld runs other models through profiles)")
+        if self.osworld_default and not self.osworld:
             raise ValueError("osworld_default must be a gemini model with osworld: true")
         return self
 
@@ -170,9 +173,30 @@ def load_catalog(path: Path | None = None) -> dict[str, CatalogEntry]:
     return dict(_load_catalog(str(path.resolve())))
 
 
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """SafeLoader that refuses a repeated mapping key: PyYAML keeps the last one, so a duplicate would hide a price."""
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
+        seen: set[Any] = set()
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if isinstance(key, Hashable) and key in seen:
+                raise ModelRegistryError(f"duplicate key {key!r} in the model registry (line {key_node.start_mark.line + 1})")
+            seen.add(key)
+        return super().construct_mapping(node, deep)
+
+
+def _parse(text: str) -> Any:
+    loader = _UniqueKeyLoader(text)
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
+
+
 def _read(path: str) -> dict[str, Any]:
     try:
-        raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+        raw = _parse(Path(path).read_text(encoding="utf-8")) or {}
     except OSError as exc:
         raise ModelRegistryError(f"cannot read model registry {path}: {exc}") from exc
     except yaml.YAMLError as exc:
@@ -197,7 +221,9 @@ def _load(path: str) -> tuple[tuple[str, ModelProfile], ...]:
             raise ModelRegistryError(f"profile {name!r} in {path} is invalid: {exc}") from exc
     entries = _load_catalog(path)
     # Ids are compared in lower case, as the cost cap looks them up (operon.models.catalog).
-    priced = {profile.model.lower(): name for name, profile in profiles}
+    # Only claude_native profiles share the Anthropic price table with the catalog; an OpenAI or open-weight profile
+    # prices itself from its own pricing line, so its model id may equal a catalog id.
+    priced = {profile.model.lower(): name for name, profile in profiles if profile.adapter == "claude_native"}
     seen: set[str] = set()
     for model_id, _ in entries:
         key = model_id.lower()
@@ -217,6 +243,11 @@ def _load_catalog(path: str) -> tuple[tuple[str, CatalogEntry], ...]:
     if not isinstance(body, dict):
         raise ModelRegistryError(f"{CATALOG_KEY!r} in {path} must map model ids to settings")
     entries = []
+    if "adapter" in body or "model" in body:
+        raise ModelRegistryError(
+            f"{CATALOG_KEY!r} in {path} is reserved for the price catalog (model id -> provider and pricing); "
+            "it cannot be a profile, so give the profile another name"
+        )
     for model_id, fields in body.items():
         if not isinstance(fields, dict):
             raise ModelRegistryError(f"catalog entry {model_id!r} in {path} must be a mapping")

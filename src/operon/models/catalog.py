@@ -19,9 +19,11 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from types import MappingProxyType
 
 # (input, output, cache read) in USD per million tokens, as ``estimate_usage_cost`` reads them.
 Prices = tuple[float, float, float]
@@ -35,11 +37,12 @@ FIX_IT = "run python -m operon.models.catalog --write"
 
 @dataclass(frozen=True)
 class Catalog:
-    anthropic_prices: dict[str, Prices]
-    gemini_prices: dict[str, Prices]
-    osworld_profiles: dict[str, str]  # profile name -> label, in models.yaml order
-    dashboard_profiles: dict[str, str]  # the same profiles -> the dashboard's name
-    osworld_gemini: dict[str, str]  # gemini id -> label, default first
+    # Read-only views: the catalog is cached and shared, so nothing may change it.
+    anthropic_prices: Mapping[str, Prices]
+    gemini_prices: Mapping[str, Prices]
+    osworld_profiles: Mapping[str, str]  # profile name -> label, in models.yaml order
+    dashboard_profiles: Mapping[str, str]  # the same profiles -> the dashboard's name
+    osworld_gemini: Mapping[str, str]  # gemini id -> label, default first
     default_gemini: str
 
     @property
@@ -72,7 +75,11 @@ def build_catalog(path: Path) -> Catalog:
         p = profile.pricing
         if p.input_per_mtok is None or p.output_per_mtok is None or p.cached_input_per_mtok is None:
             raise ModelRegistryError(f"profile {name}: a claude_native profile needs input, output and cached input prices")
-        anthropic[profile.model.lower()] = (p.input_per_mtok, p.output_per_mtok, p.cached_input_per_mtok)
+        key = profile.model.lower()
+        prices = (p.input_per_mtok, p.output_per_mtok, p.cached_input_per_mtok)
+        if anthropic.get(key, prices) != prices:
+            raise ModelRegistryError(f"profile {name}: model {profile.model!r} is also priced differently by another profile")
+        anthropic[key] = prices
     for model_id, entry in entries.items():
         price = entry.pricing
         (anthropic if entry.provider == "anthropic" else gemini)[model_id.lower()] = (
@@ -87,11 +94,11 @@ def build_catalog(path: Path) -> Catalog:
         if entry.osworld and entry.provider == "gemini" and model_id != default:
             gemini_labels[model_id] = entry.label or model_id
     return Catalog(
-        anthropic_prices=anthropic,
-        gemini_prices=gemini,
-        osworld_profiles={name: p.label or name for name, p in osworld.items()},
-        dashboard_profiles={name: p.dashboard_label or p.label or name for name, p in osworld.items()},
-        osworld_gemini=gemini_labels,
+        anthropic_prices=MappingProxyType(anthropic),
+        gemini_prices=MappingProxyType(gemini),
+        osworld_profiles=MappingProxyType({name: p.label or name for name, p in osworld.items()}),
+        dashboard_profiles=MappingProxyType({name: p.dashboard_label or p.label or name for name, p in osworld.items()}),
+        osworld_gemini=MappingProxyType(gemini_labels),
         default_gemini=default,
     )
 
@@ -101,14 +108,14 @@ def osworld_json_text(cat: Catalog | None = None) -> str:
     body = {
         "_generated": "Generated from src/operon/agent/backends/model_adapter/models.yaml by "
                       "python -m operon.models.catalog --write; do not edit.",
-        "profiles": cat.osworld_profiles,
-        "gemini": cat.osworld_gemini,
+        "profiles": dict(cat.osworld_profiles),
+        "gemini": dict(cat.osworld_gemini),
         "default_gemini": cat.default_gemini,
     }
     return json.dumps(body, indent=2, ensure_ascii=False) + "\n"
 
 
-def _js_object(name: str, mapping: dict[str, str]) -> str:
+def _js_object(name: str, mapping: Mapping[str, str]) -> str:
     rows = "".join(f"  {json.dumps(k)}: {json.dumps(v, ensure_ascii=False)},\n" for k, v in mapping.items())
     return f"const {name} = {{\n{rows}}};\n"
 
@@ -148,6 +155,9 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--write", action="store_true", help="write the generated files")
     group.add_argument("--check", action="store_true", help="exit 1 when a generated file is stale")
     args = parser.parse_args(argv)
+    if not (OSWORLD_JSON.parent.is_dir() and DASHBOARD_JS.parent.is_dir()):
+        print("run from an Operon repo checkout: evals/ and dashboard/ were not found", file=sys.stderr)
+        return 2
     if args.write:
         for path, text in generated_files().items():
             path.write_bytes(text.encode("utf-8"))

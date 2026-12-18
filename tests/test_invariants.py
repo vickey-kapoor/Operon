@@ -947,6 +947,18 @@ def test_the_masking_lint_fires_on_a_local_replace(tmp_path: Path, monkeypatch: 
 
 # KAN-377: models.yaml is the one catalog of model ids, prices and labels. A dict entry keyed by a catalog model
 # id in code is a second copy (PR #504 edited four of them) and must come from the catalog instead.
+def _tracked_files(root: Path, folders: tuple[str, ...]) -> list[Path] | None:
+    """The files git tracks under ``folders``, or None when ``root`` is not a git checkout or git is missing."""
+    try:
+        done = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--", *folders], capture_output=True, check=False,
+                              stdin=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    return [root / name for name in done.stdout.decode("utf-8").split("\0") if name]
+
+
 def _model_id_tables(root: Path) -> list[str]:
     from operon.models.catalog import catalog
 
@@ -956,9 +968,14 @@ def _model_id_tables(root: Path) -> list[str]:
     # Not seen: YAML, shell and workflow files (osworld-bench.yml is checked by tests/evals/test_bench_batch.py), and a
     # list whose ids sit on different lines.
     skip = {"evals/osworld_models.json", "dashboard/models.js"}
-    files: list[Path] = []
-    for folder in ("src", "evals", "scripts", "dashboard"):
-        files += [p for p in (root / folder).rglob("*") if p.suffix in (".py", ".json", ".js", ".mjs")]
+    # Suffixes scanned: .py, .json, .js, .mjs, .cjs, .ts, .html. Tracked files only (git ls-files), so a local build
+    # folder or a stray scratch file cannot fail or hide anything; without git, every file under the folders.
+    suffixes = {".py", ".json", ".js", ".mjs", ".cjs", ".ts", ".html"}
+    folders = ("src", "evals", "scripts", "dashboard")
+    files = _tracked_files(root, folders)
+    if files is None:
+        files = [p for f in folders for p in (root / f).rglob("*") if p.is_file()]
+    files = [p for p in files if p.suffix in suffixes]
     found = []
     for path in sorted(files):
         rel = path.relative_to(root).as_posix()

@@ -6,7 +6,9 @@ import json
 import re
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 import yaml
@@ -69,10 +71,20 @@ OLD_PROFILE_NAMES = {
 OLD_GEMINI_NAMES = {"gemini-3.8-flash": "Gemini 3.8 Flash", "gemini-4-carbon": "Gemini 4 Carbon"}
 
 
-def test_the_catalog_prices_equal_the_old_tables() -> None:
+def _keeps(old: Mapping[str, object], new: Mapping[str, object], *, ordered: bool = True) -> None:
+    """Every old entry is still there with the same value and in the same relative order. New entries are allowed, so
+    adding a model is one models.yaml edit plus --write; changing an old value still needs this test edited on purpose."""
+    for key, value in old.items():
+        assert key in new, f"{key} is gone from the catalog"
+        assert new[key] == value, f"{key}: {new[key]!r}, was {value!r}"
+    if ordered:  # lists and error messages keep the order; a price table has none
+        assert [k for k in new if k in old] == list(old), "the old entries changed their order"
+
+
+def test_the_catalog_prices_keep_the_old_tables() -> None:
     cat = catalog()
-    assert cat.anthropic_prices == OLD_ANTHROPIC_PRICES
-    assert cat.gemini_prices == OLD_GEMINI_PRICES
+    _keeps(OLD_ANTHROPIC_PRICES, cat.anthropic_prices, ordered=False)
+    _keeps(OLD_GEMINI_PRICES, cat.gemini_prices, ordered=False)
 
 
 @pytest.mark.parametrize(("provider", "table"), [("anthropic", OLD_ANTHROPIC_PRICES), ("gemini", OLD_GEMINI_PRICES)])
@@ -88,18 +100,18 @@ def test_estimate_usage_cost_uses_every_old_price(provider: ModelProvider, table
             assert cached[0] == pytest.approx(rate_cache)
 
 
-def test_osworld_labels_names_and_default_equal_main() -> None:
+def test_osworld_labels_names_and_default_keep_main() -> None:
     cat = catalog()
-    assert list(cat.osworld_profiles.items()) == list(OLD_MODEL_LABELS.items())
-    assert list(cat.osworld_gemini.items()) == list(OLD_GEMINI_MODELS.items())
+    _keeps(OLD_MODEL_LABELS, cat.osworld_profiles)
+    _keeps(OLD_GEMINI_MODELS, cat.osworld_gemini)
     assert cat.default_gemini == "gemini-3.5-flash"
-    assert list(cat.dashboard_profiles.items()) == list(OLD_PROFILE_NAMES.items())
+    _keeps(OLD_PROFILE_NAMES, cat.dashboard_profiles)
     from evals import osworld
 
-    assert list(osworld.MODEL_LABELS.items()) == list(OLD_MODEL_LABELS.items())
-    assert list(osworld.GEMINI_MODELS.items()) == list(OLD_GEMINI_MODELS.items())
+    _keeps(OLD_MODEL_LABELS, osworld.MODEL_LABELS)
+    _keeps(OLD_GEMINI_MODELS, osworld.GEMINI_MODELS)
     assert osworld.DEFAULT_GEMINI_MODEL == "gemini-3.5-flash"
-    assert osworld.GEMINI_LABELS == {"gemini-3.8-flash": "Gemini 3.8 Flash", "gemini-4-carbon": "Gemini 4 Carbon"}
+    _keeps(OLD_GEMINI_NAMES, osworld.GEMINI_LABELS)
 
 
 def test_the_dashboard_file_has_the_old_names() -> None:
@@ -108,7 +120,7 @@ def test_the_dashboard_file_has_the_old_names() -> None:
         body = re.search(rf"^const {name} = (\{{.*?\n\}});\n", text, re.M | re.S)
         assert body, name
         parsed = json.loads(re.sub(r",\s*\}$", "}", body.group(1)))
-        assert list(parsed.items()) == list(old.items())
+        _keeps(old, parsed)
 
 
 def test_the_generated_files_are_up_to_date() -> None:
@@ -254,3 +266,62 @@ def test_a_catalog_with_no_osworld_default_is_a_clear_error(tmp_path: Path) -> N
     with pytest.raises(ModelRegistryError, match="osworld_default"):
         build_catalog(path)
     assert build_catalog(PACKAGED_PATH).default_gemini == "gemini-3.5-flash"
+
+
+def test_a_repeated_key_in_models_yaml_is_refused(tmp_path: Path) -> None:
+    top = tmp_path / "top.yaml"
+    top.write_text("a:\n  adapter: claude_native\n  model: m\na:\n  adapter: claude_native\n  model: n\n", encoding="utf-8")
+    with pytest.raises(ModelRegistryError, match="duplicate key 'a'"):
+        load_registry(top)
+    inner = tmp_path / "inner.yaml"
+    inner.write_text("catalog:\n  x: {provider: gemini, pricing: {input_per_mtok: 1, output_per_mtok: 1, cached_input_per_mtok: 1}}\n"
+                     "  x: {provider: gemini, pricing: {input_per_mtok: 2, output_per_mtok: 1, cached_input_per_mtok: 1}}\n",
+                     encoding="utf-8")
+    with pytest.raises(ModelRegistryError, match="duplicate key 'x'"):
+        load_catalog(inner)
+
+
+def test_two_claude_profiles_with_one_model_and_different_prices_are_refused(tmp_path: Path) -> None:
+    from operon.models.catalog import build_catalog
+
+    def profile(price: float) -> dict:
+        return {"adapter": "claude_native", "model": "claude-x",
+                "pricing": {"input_per_mtok": price, "output_per_mtok": 2, "cached_input_per_mtok": 0.1}}
+
+    other = {"adapter": "claude_native", "model": "CLAUDE-X",
+             "pricing": {"input_per_mtok": 9, "output_per_mtok": 2, "cached_input_per_mtok": 0.1}}
+    with pytest.raises(ModelRegistryError, match="priced differently"):
+        build_catalog(_write(tmp_path, {"a": profile(1), "b": other, "catalog": {"g": GEMINI}}))
+
+
+def test_only_claude_profiles_share_the_catalog_price_table(tmp_path: Path) -> None:
+    openai = {"adapter": "openai_native", "model": "gemini-x", "pricing": {"input_per_mtok": 1, "output_per_mtok": 2}}
+    entry = {"provider": "gemini", "pricing": GEMINI["pricing"]}
+    assert "p" in load_registry(_write(tmp_path, {"p": openai, "catalog": {"gemini-x": entry}}))
+
+
+def test_only_a_gemini_catalog_entry_can_be_osworld(tmp_path: Path) -> None:
+    claude = {"provider": "anthropic", "label": "C", "pricing": GEMINI["pricing"]}
+    with pytest.raises(ModelRegistryError, match="only a gemini"):
+        load_registry(_write(tmp_path, {"catalog": {"c": {**claude, "osworld": True}}}))
+    with pytest.raises(ModelRegistryError, match="only a gemini"):
+        load_registry(_write(tmp_path, {"catalog": {"c": {**claude, "osworld_default": True}}}))
+
+
+def test_a_profile_named_catalog_gets_a_clear_error(tmp_path: Path) -> None:
+    body = {"catalog": {"adapter": "openai_compat", "model": "x/y", "pricing": {"gpu_hour_usd": 1.0}}}
+    with pytest.raises(ModelRegistryError, match="reserved for the price catalog"):
+        load_registry(_write(tmp_path, body))
+
+
+def test_the_catalog_is_read_only() -> None:
+    with pytest.raises(TypeError):
+        cast(Any, catalog().gemini_prices)["x"] = (1.0, 1.0, 1.0)
+
+
+def test_write_and_check_outside_a_checkout_exit_2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    monkeypatch.setattr(catalog_module, "OSWORLD_JSON", tmp_path / "evals" / "osworld_models.json")
+    monkeypatch.setattr(catalog_module, "DASHBOARD_JS", tmp_path / "dashboard" / "models.js")
+    for flag in ("--write", "--check"):
+        assert catalog_module.main([flag]) == 2
+        assert "run from an Operon repo checkout" in capsys.readouterr().err

@@ -271,7 +271,7 @@ change a paid run, change the merge check, or change a Claude Code config file (
 `evals/**` and `scripts/**` apart from a few offline files, price tables, model defaults and ids, model clients,
 settings, the Terraform in `infra/**`, the code owners file; the exact list is in `CLAUDE.md`) is labelled `needs-vickey` and waits for the
 owner's "merge" for that PR (other GitHub settings files besides the code owners file, the rules files, edits to the free eval modules and report helpers,
-`scripts/red_test_check.py`, Markdown files under `evals/`, `infra/` and `scripts/`, and safe skill files are `risky`); the gate does the merging and agents never merge by
+`scripts/red_test_check.py`, Markdown files under `evals/`, `infra/` and `scripts/` are `risky`; every `.claude/` file and the code owners file wait, KAN-343); the gate does the merging and agents never merge by
 hand except as `CLAUDE.md` allows; never enable GitHub's own auto-merge; and no paid run starts without the owner's
 explicit OK for that run and its cost.
 

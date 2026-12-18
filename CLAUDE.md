@@ -469,13 +469,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
     scanning it), except an edit to the four non-paid workflows (`ci.yml`, `security.yml`, `red-test.yml`,
     `dashboard-data.yml`, `WORKFLOWS_FREE` in `scripts/pr_gate.py`), which is risky (Vickey,
     2026-12-02: they run no paid job, and every paid job waits for her Approve in the `paid-runs` environment; adding,
-    removing or renaming one still waits); any `.claude/` folder at any depth or file in it other than a plain agent definition
-    `.claude/agents/<name>.md` or a safe skill file `.claude/skills/<skill>/<file>.md`, and any `.mcp.json`; a plain
-    agent definition also waits if it is not an ordinary file (e.g. a link), if it can't be read or is over 64 KB, if
-    its frontmatter has anything beyond name, description, model, tools, isolation, color and effort (so no hooks or
-    MCP servers; `tools` must be a plain comma-separated list of tool names), if its `name` is not its file name, if a
-    body line is `---` or starts with `hooks:` or `mcpServers:`, and `.claude/agents/verifier.md` always waits (the
-    verifier posts the pass check, so its definition is a merge input); the merge check (`scripts/pr_gate.py`, `scripts/gate_common.py`, `scripts/post_review_check.py`, `tests/ci/test_pr_gate.py`, `docs/verifier-app.md`); the code owners file (`.github/CODEOWNERS`, and `CODEOWNERS` or `docs/CODEOWNERS` if one is added, KAN-343); `evals/**` except
+    removing or renaming one still waits); every file in a `.claude/` folder at any depth (plain agent definitions and skill files too: `.github/CODEOWNERS` owns the whole folder, KAN-343), and any `.mcp.json`; the merge check (`scripts/pr_gate.py`, `scripts/gate_common.py`, `scripts/post_review_check.py`, `tests/ci/test_pr_gate.py`, `docs/verifier-app.md`); the code owners file (`.github/CODEOWNERS`, and `CODEOWNERS` or `docs/CODEOWNERS` if one is added, KAN-343); `evals/**` except
     JSON recordings under `evals/recordings/`, an edit to a free module (`EVALS_FREE` in `scripts/pr_gate.py`: the
     offline `evals/harness.py`, `scenarios.py`, `scripted_recordings.py`, `__main__.py`, and the old own-suite runners
     no paid workflow runs, `live_hybrid_bench.py`, `live_smoke.py`, `live_view_check.py`; `live_desktop_bench.py`
@@ -494,18 +488,11 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
     (`infra/**`, the Terraform and VM startup script: merging creates nothing, but it sets what the paid machines cost
     and may reach, KAN-279); a package with the same name as any listed `.py` file (`usage/` next to `usage.py`); any
     PR with 3000 or more changed files (the file list may be cut short).
-  - Skill files (`.claude/skills/<skill>/<file>.md`) are read at the head commit. A removed skill file is risky
-    without a read. Any other change waits if the file can't be read, is over 64 KB, has a byte-order mark or an odd
-    control character, holds "!" followed by a backtick, or has a code-fence line (three or more backticks or tildes)
-    that also holds "!". `SKILL.md` also waits if it has no frontmatter, a frontmatter beyond `name` (the folder name)
-    and `description`, a body line `---`, or a body line starting `hooks:` or `mcpServers:`. A `SKILL.md` whose name
-    is in another case (e.g. `skill.md`) waits. Any other skill `.md` file waits if it starts with a frontmatter. Any
-    new skill file other than `.claude/skills/pipeline/SKILL.md` needs
-    `test_every_tracked_claude_file_is_a_safe_plain_agent_definition` changed; that test is in the merge check's
-    tests, so that PR waits for Vickey.
+  - No `.claude/` file is read or judged by its text: every one waits for Vickey since KAN-343, because CODEOWNERS owns the folder
+    and GitHub would refuse a merge the gate allowed.
   - Risky, not Vickey: other GitHub settings files (`dependabot.yml`, issue and PR
     templates), the rules files (`CLAUDE.md`, `AGENTS.md`, `docs/CLAUDE-CODE-REFERENCE.md`, any `CLAUDE.md` or
-    `AGENTS.md` in a subfolder), plain agent definitions `.claude/agents/<name>.md`, safe skill files, and the free
+    `AGENTS.md` in a subfolder), and the free
     evals and script edits above.
   - When unsure, or when a file cannot be read, it waits. A `low-risk` label never overrides this; keep such a PR as
     a draft until Vickey says "merge".

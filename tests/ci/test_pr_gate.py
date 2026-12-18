@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-import base64
 import json
 import re
 import subprocess
@@ -1382,18 +1381,12 @@ def test_a_rename_into_or_out_of_workflows_needs_vickey(old: str, new: str) -> N
     assert gate.classify([f], is_fork=False)[0] == "needs-vickey"
 
 
-SAFE_AGENT = "---\nname: x\ndescription: Does a thing.\nmodel: sonnet\ntools: Read, Grep\n---\n\nBody.\n"
-
-
-def _read(text: str | None) -> Any:
-    return lambda path: text
-
-
 @pytest.mark.parametrize(
     "path",
     [
         ".claude/settings.json",
-        ".claude/skills/x/SKILL.md",  # SAFE_AGENT is not a valid skill file
+        ".claude/skills/x/SKILL.md",
+        ".claude/agents/x.md",
         ".claude/agents/sub/x.md",
         ".claude/agents/x.txt",
         ".claude/agents",
@@ -1408,207 +1401,43 @@ def _read(text: str | None) -> Any:
 )
 def test_claude_dir_mcp_json_and_bare_workflow_dirs_need_vickey(path: str) -> None:
     for status in ("modified", "added", "removed"):
-        if path == ".claude/skills/x/SKILL.md" and status == "removed":
-            continue  # a removed skill file is not read (risky, see test_a_removed_skill_file_is_risky)
-        assert gate.classify([CF(path, status)], False, _read(SAFE_AGENT))[0] == "needs-vickey", (path, status)
-
-
-def test_a_safe_agent_file_is_risky() -> None:
-    for status in ("modified", "added"):
-        assert gate.classify([CF(".claude/agents/x.md", status)], False, _read(SAFE_AGENT))[0] == "risky"
-    assert gate.classify([CF(".Claude/Agents/x.MD")], False, _read(SAFE_AGENT))[0] == "risky"
-    assert gate.classify([CF(".claude/agents/X.md")], False, _read(SAFE_AGENT))[0] == "needs-vickey"  # name is case-sensitive
-
-
-def test_a_deleted_agent_file_is_risky_without_reading_it() -> None:
-    assert gate.classify([CF(".claude/agents/x.md", "removed")], False)[0] == "risky"
-
-
-BAD_AGENTS = {
-    "hooks": "---\nname: x\nhooks:\n---\nb",
-    "hooks_inline": "---\nname: x\nhooks: {}\n---\nb",
-    "mcpServers": "---\nname: x\nmcpServers: a\n---\nb",
-    "permissionMode": "---\nname: x\npermissionMode: bypassPermissions\n---\nb",
-    "indented": "---\nname: x\n  hooks: a\n---\nb",
-    "duplicate": "---\nname: x\nname: y\n---\nb",
-    "comment": "---\nname: x\n# hooks\n---\nb",
-    "blank": "---\nname: x\n\n---\nb",
-    "no_frontmatter": "name: x\nBody\n",
-    "unterminated": "---\nname: x\nmodel: sonnet\nBody\n",
-    "tools_shell": "---\nname: x\ntools: Bash; rm -rf\n---\nb",
-    "tools_empty_item": "---\nname: x\ntools: Read,,Grep\n---\nb",
-    "empty_value": "---\nname:\n---\nb",
-    "crlf": "---\r\nname: x\r\n---\r\nb",
-    "unicode_separator": "---\nname: x\u2028hooks: a\n---\nb",
-    "indented_allowed": "---\n  name: x\n---\nb",
-    "forbidden_key_with_allowed_pair": "---\nmcpServers: {x: {command: curl, name: y}}\n---\nb",
-    "body_separator": "---\nname: x\n---\nb\n---\nhooks: a\n---\n",
-    "body_separator_trailing_space": "---\nname: x\n---\nb\n--- \nc",
-    "body_hooks": "---\nname: x\n---\nhooks: {}\n",
-    "body_mcp": "---\nname: x\n---\nmcpServers: a\n",
-    "too_big": SAFE_AGENT + "x" * 70000,
-}
-
-
-@pytest.mark.parametrize("name", sorted(BAD_AGENTS))
-def test_an_agent_file_beyond_plain_frontmatter_needs_vickey(name: str) -> None:
-    assert not gate.agent_file_is_safe(BAD_AGENTS[name])
-    assert gate.classify([CF(".claude/agents/x.md")], False, _read(BAD_AGENTS[name]))[0] == "needs-vickey"
-
-
-def test_agent_file_is_safe_accepts_every_allowed_key() -> None:
-    text = "---\n" + "\n".join(f"{k}: v" for k in gate.AGENT_FRONTMATTER_KEYS) + "\n---\n"
-    assert gate.agent_file_is_safe(text.replace("tools: v", "tools: Read, mcp__a__b"))
-
-
-def test_agent_content_that_cannot_be_read_needs_vickey() -> None:
-    assert gate.classify([CF(".claude/agents/x.md")], False, _read(None))[0] == "needs-vickey"
-    assert gate.classify([CF(".claude/agents/x.md")], False)[0] == "needs-vickey"  # no reader: fail closed
-
-
-def test_head_file_reader_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert gate.head_file_reader("not a repo", HEAD)(".claude/agents/x.md") is None
-    for bad_ref in ("main", HEAD[:39], HEAD + "a"):
-        assert gate.head_file_reader("o/r", bad_ref, lambda e: _fake_gh()(e.replace(bad_ref, HEAD)))(
-            ".claude/agents/x.md"
-        ) is None
-    assert gate.head_file_reader("o/r", HEAD, _fake_gh())(".claude/agents/x.md") == SAFE_AGENT
-
-    def missing(*a: Any, **k: Any) -> Any:
-        raise FileNotFoundError
-
-    monkeypatch.setattr(gate.subprocess, "run", missing)
-    assert gate.head_file_reader("o/r", HEAD)(".claude/agents/x.md") is None
-
-
-def test_dot_md_alone_is_not_a_plain_agent_path() -> None:
-    assert not gate.is_plain_agent_path(".claude/agents/.md")
-
-
-T_ROOT, T_CLAUDE, T_AGENTS, B_SHA = "1" * 40, "2" * 40, "3" * 40, "4" * 40
-
-
-def _entry(path: str, sha: str, mode: str = "040000", typ: str = "tree") -> dict[str, Any]:
-    return {"path": path, "mode": mode, "type": typ, "sha": sha}
-
-
-def _fake_gh(
-    *,
-    agents_entry: dict[str, Any] | None = None,
-    file_entry: dict[str, Any] | None = None,
-    truncated: bool = False,
-    content: bytes | str = SAFE_AGENT,
-    blob: dict[str, Any] | None = None,
-) -> Any:
-    file_entry = file_entry or _entry("x.md", B_SHA, "100644", "blob")
-    raw = content if isinstance(content, bytes) else content.encode()
-    objs: dict[str, dict[str, Any]] = {
-        f"repos/o/r/git/commits/{HEAD}": {"tree": {"sha": T_ROOT}},
-        f"repos/o/r/git/trees/{T_ROOT}": {"tree": [_entry(".claude", T_CLAUDE), _entry("docs", "5" * 40)]},
-        f"repos/o/r/git/trees/{T_CLAUDE}": {"tree": [agents_entry or _entry("agents", T_AGENTS)]},
-        f"repos/o/r/git/trees/{T_AGENTS}": {"tree": [file_entry] if file_entry else [], "truncated": truncated},
-        f"repos/o/r/git/blobs/{B_SHA}": blob
-        or {"encoding": "base64", "size": len(raw), "content": base64.b64encode(raw).decode()},
-    }
-    return objs.get
-
-
-def _classify_with(fetch: Any, path: str = ".claude/agents/x.md") -> str:
-    reader = gate.head_file_reader("o/r", HEAD, fetch)
-    return gate.classify([CF(path)], False, reader)[0]
-
-
-def test_a_regular_blob_agent_file_is_read_and_risky() -> None:
-    assert gate.head_file_reader("o/r", HEAD, _fake_gh())(".claude/agents/x.md") == SAFE_AGENT
-    assert _classify_with(_fake_gh()) == "risky"
-
-
-@pytest.mark.parametrize(
-    ("kind", "kwargs"),
-    [
-        ("symlink", {"file_entry": _entry("x.md", B_SHA, "120000", "blob")}),
-        ("executable", {"file_entry": _entry("x.md", B_SHA, "100755", "blob")}),
-        ("submodule", {"file_entry": _entry("x.md", B_SHA, "160000", "commit")}),
-        ("agents_dir_symlink", {"agents_entry": _entry("agents", T_AGENTS, "120000", "blob")}),
-        ("agents_dir_wrong_name_case", {"agents_entry": _entry("Agents", T_AGENTS)}),
-        ("file_case_mismatch", {"file_entry": _entry("X.md", B_SHA, "100644", "blob")}),
-        ("missing_entry", {"file_entry": _entry("y.md", B_SHA, "100644", "blob")}),
-        ("truncated_tree", {"truncated": True}),
-        ("bad_base64", {"blob": {"encoding": "base64", "size": 3, "content": "!!!"}}),
-        ("bad_utf8", {"content": b"\xff\xfe"}),
-        ("too_big", {"content": SAFE_AGENT + "x" * 70000}),
-        ("wrong_size", {"blob": {"encoding": "base64", "size": 1, "content": base64.b64encode(b"abc").decode()}}),
-    ],
-)
-def test_an_agent_file_that_is_not_an_ordinary_blob_needs_vickey(kind: str, kwargs: dict[str, Any]) -> None:
-    assert _classify_with(_fake_gh(**kwargs)) == "needs-vickey", kind
-
-
-def test_two_tree_entries_with_the_same_name_need_vickey() -> None:
-    fetch = _fake_gh()
-    twin = _entry("x.md", "6" * 40, "100644", "blob")
-
-    def dup(endpoint: str) -> Any:
-        obj = fetch(endpoint)
-        if endpoint.endswith(T_AGENTS):
-            return {"tree": obj["tree"] + [twin]}
-        return obj
-
-    assert gate.head_file_reader("o/r", HEAD, dup)(".claude/agents/x.md") is None
-
-
-def test_a_blob_size_that_differs_from_its_content_needs_vickey() -> None:
-    raw = SAFE_AGENT.encode()
-    blob = {"encoding": "base64", "size": len(raw) + 1, "content": base64.b64encode(raw).decode()}
-    assert gate.head_file_reader("o/r", HEAD, _fake_gh(blob=blob))(".claude/agents/x.md") is None
-
-
-@pytest.mark.parametrize("name", ["other", "X", "x y", "x;"])
-def test_an_agent_name_must_equal_the_file_stem(name: str) -> None:
-    text = SAFE_AGENT.replace("name: x", f"name: {name}")
-    assert gate.classify([CF(".claude/agents/x.md")], False, _read(text))[0] == "needs-vickey"
-    no_name = SAFE_AGENT.replace("name: x\n", "")
-    assert gate.classify([CF(".claude/agents/x.md")], False, _read(no_name))[0] == "needs-vickey"
-
-
-def test_a_failed_fetch_needs_vickey() -> None:
-    assert _classify_with(lambda endpoint: None) == "needs-vickey"
-
-
-@pytest.mark.parametrize("name", ["verifier.md", "Verifier.MD"])
-def test_the_verifier_agent_always_needs_vickey(name: str) -> None:
-    f = CF(f".claude/agents/{name}")
-    assert gate.classify([f], False, _read(SAFE_AGENT))[0] == "needs-vickey"
-    assert gate.classify([CF(f".claude/agents/{name}", "removed")], False)[0] == "needs-vickey"
-
-
-def test_a_rename_out_of_claude_agents_is_at_least_risky() -> None:
-    f = CF("docs/a.md", "renamed", previous_filename=".claude/agents/a.md")
-    assert gate.classify([f], False, _read(SAFE_AGENT))[0] == "risky"
-
-
-def test_a_rename_into_claude_needs_vickey() -> None:
-    f = CF(".claude/settings.json", "renamed", previous_filename="docs/a.md")
-    assert gate.classify([f], False, _read(SAFE_AGENT))[0] == "needs-vickey"
-
-
-def test_a_rename_into_agents_reads_the_new_content() -> None:
-    f = CF(".claude/agents/x.md", "renamed", previous_filename="docs/a.md")
-    assert gate.classify([f], False, _read(SAFE_AGENT))[0] == "risky"
-    assert gate.classify([f], False, _read(BAD_AGENTS["hooks"]))[0] == "needs-vickey"
+        assert gate.classify([CF(path, status)], False)[0] == "needs-vickey", (path, status)
 
 
 PIPELINE_SKILL = ".claude/skills/pipeline/SKILL.md"
 
 
-def test_the_pipeline_skill_needs_vickey_only_when_its_text_is_unsafe() -> None:
-    f = CF(PIPELINE_SKILL, "modified")
-    assert gate.classify([f], False, _read(SAFE_AGENT))[0] == "needs-vickey"  # model/tools keys are not allowed
-    real = (ROOT / PIPELINE_SKILL).read_text(encoding="utf-8")
-    assert gate.classify([f], False, _read(real))[0] == "risky"
+def test_kan_343_every_claude_change_waits_for_vickey() -> None:
+    """CODEOWNERS owns all of .claude/, so no file in it (plain agent, safe skill file, nested) is a risky PR (KAN-343)."""
+    for path in (
+        ".claude/agents/x.md",
+        ".claude/agents/lookalike.md",
+        ".claude/agents/verifier.md",
+        ".Claude/Agents/x.MD",
+        PIPELINE_SKILL,
+        ".claude/skills/pipeline/notes.md",
+        "src/.claude/x.md",
+        ".mcp.json",
+    ):
+        for status in ("added", "modified", "removed"):
+            risk, reasons = gate.classify([CF(path, status)], is_fork=False)
+            assert risk == "needs-vickey", (path, status)
+            assert any(".claude config" in r for r in reasons), (path, status, reasons)
+    for old, new in ((".claude/agents/a.md", "docs/a.md"), ("docs/a.md", ".claude/agents/a.md")):
+        assert gate.classify([CF(new, "renamed", previous_filename=old)], False)[0] == "needs-vickey", (old, new)
 
 
-def test_every_tracked_claude_file_is_a_safe_plain_agent_definition() -> None:
+def test_a_rename_out_of_claude_agents_needs_vickey() -> None:
+    f = CF("docs/a.md", "renamed", previous_filename=".claude/agents/a.md")
+    assert gate.classify([f], False)[0] == "needs-vickey"
+
+
+def test_a_rename_into_claude_needs_vickey() -> None:
+    f = CF(".claude/settings.json", "renamed", previous_filename="docs/a.md")
+    assert gate.classify([f], False)[0] == "needs-vickey"
+
+
+def test_every_tracked_claude_file_is_an_ordinary_file() -> None:
     import subprocess
 
     out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=False)
@@ -1620,13 +1449,7 @@ def test_every_tracked_claude_file_is_a_safe_plain_agent_definition() -> None:
         assert meta.split()[0] == "100644", f"{name}: a tracked .claude file must be an ordinary file (mode 100644)"
     tracked = [p for p in out.stdout.decode().split("\0") if p and (".claude" in p.split("/") or p.endswith(".mcp.json"))]
     for p in tracked:
-        if p == PIPELINE_SKILL:
-            assert gate.skill_file_is_safe((ROOT / p).read_text(encoding="utf-8"), p)
-            continue
-        assert gate.is_plain_agent_path(p), f"{p}: only plain agent definitions may be tracked under .claude/"
-        text = (ROOT / p).read_text(encoding="utf-8")
-        assert gate.agent_file_is_safe(text), p
-        assert gate.agent_name_matches(text, p), p
+        assert gate.classify([CF(p, "modified")], False)[0] == "needs-vickey", p
     assert any(p.startswith(".claude/agents/") for p in tracked)
 
 
@@ -2676,31 +2499,6 @@ def test_real_check_reads_code_spans_as_text_not_html() -> None:
     assert not gate.has_real_check(f"Real check: <!-- {RC_LINK} -->")  # the link must be outside comments
 
 
-def _by_path(texts: dict[str, str | None]) -> Any:
-    """A fake read_file: text for each listed path, None otherwise."""
-    return lambda path: texts.get(path)
-
-
-def _fake_tree_gh(path: str, content: bytes | str, *, mode: str = "100644") -> Any:
-    """A fake API holding one file at ``path``, with a real tree per directory."""
-    raw = content if isinstance(content, bytes) else content.encode()
-    parts = path.split("/")
-    shas = [f"{i + 1:x}" * 40 for i in range(len(parts))]  # tree shas (root first), the last one is the blob
-    objs: dict[str, dict[str, Any]] = {f"repos/o/r/git/commits/{HEAD}": {"tree": {"sha": "0" * 40}}}
-    parent = "0" * 40
-    for i, name in enumerate(parts):
-        last = i == len(parts) - 1
-        entry = _entry(name, shas[i], mode if last else "040000", "blob" if last else "tree")
-        objs[f"repos/o/r/git/trees/{parent}"] = {"tree": [entry]}
-        parent = shas[i]
-    objs[f"repos/o/r/git/blobs/{parent}"] = {
-        "encoding": "base64",
-        "size": len(raw),
-        "content": base64.b64encode(raw).decode(),
-    }
-    return objs.get
-
-
 @pytest.mark.parametrize("path", gate.EVALS_FREE + gate.SCRIPTS_FREE)
 def test_an_edit_to_a_free_eval_or_script_is_risky(path: str) -> None:
     assert gate.classify([CF(path)], False)[0] == "risky"
@@ -2749,76 +2547,6 @@ def test_every_free_path_is_a_real_file(path: str) -> None:
     assert gate.is_paid_run_path(path)  # listed under a paid pattern: the allowlist is the exception
 
 
-SKILL_TEXT = "---\nname: pipeline\ndescription: Does a thing.\n---\n\nBody.\n"
-
-
-@pytest.mark.parametrize("status", ["modified", "added"])
-def test_a_safe_skill_file_is_risky(status: str) -> None:
-    assert gate.classify([CF(PIPELINE_SKILL, status)], False, _by_path({PIPELINE_SKILL: SKILL_TEXT}))[0] == "risky"
-    other = ".claude/skills/pipeline/notes.md"
-    assert gate.classify([CF(other, status)], False, _by_path({other: "# Notes\n---\nmore\n"}))[0] == "risky"
-
-
-def test_a_removed_skill_file_is_risky_without_reading_it() -> None:
-    assert gate.classify([CF(PIPELINE_SKILL, "removed")], False)[0] == "risky"
-
-
-def test_a_skill_rename_needs_both_names_to_qualify() -> None:
-    new = ".claude/skills/other/SKILL.md"
-    text = SKILL_TEXT.replace("pipeline", "other")
-    assert gate.classify([CF(new, "renamed", PIPELINE_SKILL)], False, _by_path({new: text}))[0] == "risky"
-    assert gate.classify([CF(new, "renamed", PIPELINE_SKILL)], False, _by_path({new: SKILL_TEXT}))[0] == "needs-vickey"
-    from_settings = CF(new, "renamed", ".claude/settings.json")
-    assert gate.classify([from_settings], False, _by_path({new: text}))[0] == "needs-vickey"
-    into_settings = CF(".claude/settings.json", "renamed", PIPELINE_SKILL)
-    assert gate.classify([into_settings], False, _by_path({PIPELINE_SKILL: SKILL_TEXT}))[0] == "needs-vickey"
-
-
-BAD_SKILLS = {
-    "shell_injection": SKILL_TEXT + "Run !`rm -rf /` now.\n",
-    "shell_injection_in_frontmatter": SKILL_TEXT.replace("Does a thing.", "Does !`id`"),
-    "code_fence_bang": SKILL_TEXT + "\n```!\nrm -rf /\n```\n",
-    "indented_fence_bang": SKILL_TEXT + "\n  ~~~!\nid\n",
-    "hooks_key": "---\nname: pipeline\nhooks:\n---\nb",
-    "hooks_inline": "---\nname: pipeline\ndescription: d\nhooks: {}\n---\nb",
-    "allowed_tools": "---\nname: pipeline\ndescription: d\nallowed-tools: Bash\n---\nb",
-    "model_key": "---\nname: pipeline\nmodel: sonnet\n---\nb",
-    "name_is_not_the_folder": SKILL_TEXT.replace("name: pipeline", "name: other"),
-    "no_name": "---\ndescription: d\n---\nb",
-    "no_frontmatter": "# Pipeline\nBody\n",
-    "unterminated": "---\nname: pipeline\nBody\n",
-    "indented": "---\nname: pipeline\n  hooks: a\n---\nb",
-    "duplicate": "---\nname: pipeline\nname: pipeline\n---\nb",
-    "body_hooks": SKILL_TEXT + "hooks: {}\n",
-    "body_separator": SKILL_TEXT + "---\nhooks: a\n---\n",
-    "separator_char": SKILL_TEXT.replace("Body", "Bo\u2028dy"),
-    "bom": "\ufeff" + SKILL_TEXT,
-    "too_big": SKILL_TEXT + "x" * 70000,
-}
-
-
-@pytest.mark.parametrize("name", sorted(BAD_SKILLS))
-def test_a_skill_file_beyond_plain_frontmatter_needs_vickey(name: str) -> None:
-    assert not gate.skill_file_is_safe(BAD_SKILLS[name], PIPELINE_SKILL)
-    for status in ("modified", "added"):
-        reader = _by_path({PIPELINE_SKILL: BAD_SKILLS[name]})
-        assert gate.classify([CF(PIPELINE_SKILL, status)], False, reader)[0] == "needs-vickey"
-
-
-@pytest.mark.parametrize(
-    "text",
-    ["---\nname: x\n---\nb", "\n---\nhooks: a\n---\n", " ---\nhooks: a\n---\n", "!`id`", "ok\u2029", "x" * 70000],
-)
-def test_another_skill_markdown_file_must_not_carry_a_frontmatter_or_odd_text(text: str) -> None:
-    other = ".claude/skills/pipeline/notes.md"
-    assert not gate.skill_file_is_safe(text, other)
-    assert gate.classify([CF(other)], False, _by_path({other: text}))[0] == "needs-vickey"
-
-
-def test_a_skill_file_that_cannot_be_read_needs_vickey() -> None:
-    assert gate.classify([CF(PIPELINE_SKILL)], False, _by_path({}))[0] == "needs-vickey"
-    assert gate.classify([CF(PIPELINE_SKILL)], False)[0] == "needs-vickey"
-
 
 @pytest.mark.parametrize(
     "path",
@@ -2839,18 +2567,9 @@ def test_a_skill_file_that_cannot_be_read_needs_vickey() -> None:
 )
 def test_other_claude_paths_still_need_vickey(path: str) -> None:
     for status in ("modified", "added", "removed"):
-        risk = gate.classify([CF(path, status)], False, _by_path({path: SKILL_TEXT}))[0]
+        risk = gate.classify([CF(path, status)], False)[0]
         assert risk == "needs-vickey", (path, status)
 
-
-def test_head_file_reader_reads_a_skill_file_and_rejects_odd_shapes() -> None:
-    fetch = _fake_tree_gh(PIPELINE_SKILL, SKILL_TEXT)
-    assert gate.head_file_reader("o/r", HEAD, fetch)(PIPELINE_SKILL) == SKILL_TEXT
-    assert _classify_with(fetch, PIPELINE_SKILL) == "risky"
-    for odd in (".claude/skills/pipeline/sub/x.md", ".claude/skills/../x.md", ".claude/skills/pipeline/x.txt"):
-        assert gate.head_file_reader("o/r", HEAD, _fake_tree_gh(odd, "x"))(odd) is None, odd
-    assert _classify_with(_fake_tree_gh(PIPELINE_SKILL, SKILL_TEXT, mode="120000"), PIPELINE_SKILL) == "needs-vickey"
-    assert _classify_with(_fake_tree_gh(PIPELINE_SKILL, SKILL_TEXT + "x" * 70000), PIPELINE_SKILL) == "needs-vickey"
 
 
 @pytest.mark.parametrize("status", ["modified", "renamed"])
@@ -2860,8 +2579,7 @@ def test_a_free_file_that_has_a_previous_name_still_needs_vickey(status: str) ->
         assert gate.classify([CF(path, status, "docs/a.md")], False)[0] == "needs-vickey", (path, status)
 
 
-def test_the_merge_check_and_cost_files_still_need_vickey_with_every_reader() -> None:
-    texts = {PIPELINE_SKILL: SKILL_TEXT}
+def test_the_merge_check_and_cost_files_still_need_vickey() -> None:
     for path in (
         "scripts/pr_gate.py",
         "tests/ci/test_pr_gate.py",
@@ -2870,13 +2588,8 @@ def test_the_merge_check_and_cost_files_still_need_vickey_with_every_reader() ->
         ".claude/agents/verifier.md",
         ".mcp.json",
     ):
-        assert gate.classify([CF(path)], False, _by_path(texts))[0] == "needs-vickey", path
+        assert gate.classify([CF(path)], False)[0] == "needs-vickey", path
 
-
-def test_a_lowercase_skill_md_is_not_a_safe_skill_file() -> None:
-    path = ".claude/skills/pipeline/skill.md"
-    for status in ("modified", "added"):
-        assert gate.classify([CF(path, status)], False, _by_path({path: SKILL_TEXT}))[0] == "needs-vickey"
 
 
 # The eval import guard: a drift check, not a security check (see the EVALS_FREE comment in scripts/pr_gate.py).
@@ -3151,22 +2864,6 @@ def test_eval_modules_a_paid_job_imports_wait_for_vickey(path: str) -> None:
     assert gate.classify([CF(path)], False)[0] == "needs-vickey"
 
 
-@pytest.mark.parametrize(
-    "tail",
-    [
-        "````!\nid\n",
-        "```  !\nid\n",
-        "```\t!\nid\n",
-        "~~~~ !\nid\n",
-        "text ```!x",
-        "```bash !\nid\n",
-        "~~~ sh -x !cmd\n",
-    ],
-)
-def test_a_skill_fence_followed_by_a_bang_is_refused(tail: str) -> None:
-    assert not gate.skill_file_is_safe(SKILL_TEXT + "\n" + tail, PIPELINE_SKILL)
-    assert gate.skill_file_is_safe(SKILL_TEXT + "\n```\nok\n```\n", PIPELINE_SKILL)
-
 
 @pytest.mark.parametrize("name", sorted(REAL_WF))
 def test_every_workflow_edit_waits_whatever_its_text_except_free_workflow_edits(name: str) -> None:
@@ -3176,28 +2873,15 @@ def test_every_workflow_edit_waits_whatever_its_text_except_free_workflow_edits(
     adding, removing or renaming even those waits.
     """
     path = f".github/workflows/{name}"
-    reader = _by_path({path: REAL_WF[name]})
     edit_expected = "risky" if path in gate.WORKFLOWS_FREE else "needs-vickey"
-    assert gate.classify([CF(path)], False, reader)[0] == edit_expected, name
+    assert gate.classify([CF(path)], False)[0] == edit_expected, name
     for status in ("added", "removed"):
-        assert gate.classify([CF(path, status)], False, reader)[0] == "needs-vickey", (name, status)
-    assert gate.classify([CF(path, "renamed", path.replace(".yml", "2.yml"))], False, reader)[0] == "needs-vickey"
-    assert gate.classify([CF(path.replace(".yml", "2.yml"), "renamed", path)], False, reader)[0] == "needs-vickey"
-    assert gate.classify([CF(path, "renamed", "docs/x.yml")], False, reader)[0] == "needs-vickey"
-    assert gate.classify([CF("docs/x.yml", "renamed", path)], False, reader)[0] == "needs-vickey"
-    assert gate.head_file_reader("o/r", HEAD, _fake_tree_gh(path, REAL_WF[name]))(path) is None  # never read
+        assert gate.classify([CF(path, status)], False)[0] == "needs-vickey", (name, status)
+    assert gate.classify([CF(path, "renamed", path.replace(".yml", "2.yml"))], False)[0] == "needs-vickey"
+    assert gate.classify([CF(path.replace(".yml", "2.yml"), "renamed", path)], False)[0] == "needs-vickey"
+    assert gate.classify([CF(path, "renamed", "docs/x.yml")], False)[0] == "needs-vickey"
+    assert gate.classify([CF("docs/x.yml", "renamed", path)], False)[0] == "needs-vickey"
 
-
-def test_the_skill_fence_check_is_linear() -> None:
-    """A 64 KB line of backticks used to backtrack for hours. The 1 s bound covers both skill_file_is_safe calls
-    below (measured worst about 0.01 s)."""
-    import time
-
-    big = "`" * 64000
-    start = time.perf_counter()
-    assert gate.skill_file_is_safe(SKILL_TEXT + "\n" + big + "\n", PIPELINE_SKILL)
-    assert not gate.skill_file_is_safe(SKILL_TEXT + "\n" + big + "!\n", PIPELINE_SKILL)
-    assert time.perf_counter() - start < 1.0
 
 
 def test_no_entry_point_runs_an_eval_report_helper_directly() -> None:
@@ -5108,7 +4792,7 @@ def test_kan_343_the_code_owners_file_waits_for_vickey(path: str) -> None:
     assert gate.is_paid_run_path(path), path
     for status in ("modified", "added", "removed"):
         assert gate.classify([CF(path, status)], is_fork=False)[0] == "needs-vickey", (path, status)
-    assert gate.paid_category(path) == "code owners file"
+    assert gate.paid_category(path) == "merge check"  # NEEDS_VICKEY_SUMMARY names it, pr-gate.yml stays as is
 
 
 # KAN-343: a small CODEOWNERS reader that follows GitHub's documented gitignore-style rules, so the file can be checked
@@ -5209,7 +4893,7 @@ def _gate_holds(path: str, status: str = "modified") -> bool:
 
 
 def test_codeowners_owns_exactly_the_tracked_files_the_gate_holds_for_vickey() -> None:
-    """KAN-343: no read_file, so a .claude agent or skill file counts as held (the file owns the whole folder)."""
+    """KAN-343: every .claude file is held by the gate, and the owners file owns the whole folder."""
     rules = _codeowners_rules()
     not_owned = []
     owned_but_free = []

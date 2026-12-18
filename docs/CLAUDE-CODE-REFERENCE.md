@@ -78,8 +78,8 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   (workflow and action files except an edit to the four non-paid workflows, paid-run machinery, evals and scripts
   except the free ones, model clients, cost and model settings, the merge check, the code owners file, `infra/**`, Claude settings) wait for
   her "merge". Approval is per PR and per run: an earlier "merge", a "yes" to another question, green checks, a clean
-  Codex review or a reviewer PASS do not count. The rules files (including this one) and safe skill files are only
-  `risky`.
+  Codex review or a reviewer PASS do not count. The rules files (including this one) are only
+  `risky`; every `.claude/` file, skill files too, waits for her since KAN-343.
 - The benchmark VM runners are one-job (JIT) runners
   minted per run (KAN-195, KAN-289), so nothing stays registered for such a workflow to use. A lasting runner on a VM
   started by hand could be handed an approved fork PR's job, so Settings > Actions > Runners should list none; delete

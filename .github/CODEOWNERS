@@ -10,6 +10,7 @@
 # Known gaps (the gate and GitHub differ): GitHub paths are case-sensitive and the gate folds case, so a variant such
 # as Scripts/x is needs-vickey in the gate but not owned here. Removing or adding one of the free files below is
 # needs-vickey in the gate but unowned here. A PR with 3000 or more files is needs-vickey only in the gate.
+# A rename is judged by the gate under both names, while GitHub's owners go by the new path alone.
 
 # 1. Owned: every path the gate holds for Vickey.
 /.github/workflows/ @vickey-kapoor
@@ -62,8 +63,8 @@
 /infra/**/.* @vickey-kapoor
 /scripts/**/.* @vickey-kapoor
 
-# 4. Owned at any depth: Claude Code config (stricter than the gate, which lets plain agent and safe skill files
-# through as risky), and the code owners files themselves.
+# 4. Owned at any depth: Claude Code config (the gate holds every file in it too, KAN-343), and the code owners files
+# themselves.
 .claude/ @vickey-kapoor
 .mcp.json @vickey-kapoor
 /.github/CODEOWNERS @vickey-kapoor

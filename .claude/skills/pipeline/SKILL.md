@@ -31,7 +31,7 @@ integrates. It does not write the code itself, except under the light pipeline b
 - Post the plan in the thread and carry on. Stop for Vickey only where "Merging" in `CLAUDE.md` says she decides (paid
   runs, `needs-vickey` merges: every workflow and action file, except an edit to the four non-paid workflows (ci.yml,
   security.yml, red-test.yml, dashboard-data.yml), which is risky; paid-run and merge-check changes, the Terraform in
-  `infra/`, see the list in `CLAUDE.md`).
+  `infra/`, the code owners file and every `.claude/` file, see the list in `CLAUDE.md`).
 
 ## 2. Scan (Haiku)
 - Start `scanner` subagents (`.claude/agents/scanner.md`, Haiku) in parallel, one per area of the plan.
@@ -73,7 +73,7 @@ integrates. It does not write the code itself, except under the light pipeline b
 - Codex review: at most 3 rounds. If problems remain after round 3, ask Vickey. The Codex review after a Fable
   fix commit (below) does not count toward the 3.
 - Fable reviews only needs-vickey PRs (Vickey, 2026-12-06), with the verifier above. A plain risky PR merges on Codex plus the app's check runs. A needs-vickey PR
-  still waits for Vickey's own merge; before an agent merges one by hand it must post a one-line comment on the PR quoting Vickey's "merge" for that PR (its number, where and when she said it) (KAN-336).
+  still waits for Vickey's own merge; before an agent merges one by hand it must post a one-line comment on the PR quoting Vickey's "merge" for that PR (its number, where and when she said it) (KAN-336). Once code owner review is on in main's ruleset (KAN-343), her "merge" is her approving review on the head commit in GitHub, and that comment quotes it.
 - Run Fable once, at the end, on the final commit (after Codex and the verifier), not after every fix. Fix every note
   it makes, optional ones too. If that needs a new commit, run the verifier, one more Codex review (comment `@codex review`; the PR gate needs a Codex review on the head
   commit) and one more Fable pass on the new head. That is the only extra round: if the second Fable pass or that Codex

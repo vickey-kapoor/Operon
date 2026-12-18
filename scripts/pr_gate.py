@@ -9,8 +9,7 @@ Stdlib only. Fail closed: anything unknown, missing or odd means "risky" / "not 
     python scripts/pr_gate.py paused --issues issues.json
 
 ``classify`` prints ``low-risk``, ``risky`` or ``needs-vickey`` on stdout (needs-vickey beats risky
-beats low-risk; agent and skill files are read with ``--repo`` and ``--ref``, else they need
-Vickey); ``merge-ready`` prints ``ready``, ``not-ready`` or ``no-real-check`` (the only thing
+beats low-risk; every ``.claude/`` file needs Vickey, KAN-343); ``merge-ready`` prints ``ready``, ``not-ready`` or ``no-real-check`` (the only thing
 missing is the "Real check:" line, KAN-298; a stale or unreadable proof, a "Who did what" line
 that still says a placeholder (such as pending, running or TBD), or a branch that conflicts with main or
 is behind main is ``not-ready``).
@@ -25,7 +24,6 @@ also needs "Operon top review" (KAN-260; see docs/verifier-app.md). A comment do
 from __future__ import annotations
 
 import argparse
-import base64
 import fnmatch
 import io
 import json
@@ -170,9 +168,9 @@ CLASS_RULES: tuple[ClassRule, ...] = (
     ClassRule("KAN-260", "docs/verifier-app.md", "paid", "merge check"),
     # KAN-343: GitHub reads the code owners file from these three places, in this order. It names who must approve a
     # needs-vickey PR, so a change to it is a merge input.
-    ClassRule("KAN-343", ".github/CODEOWNERS", "paid", "code owners file"),
-    ClassRule("KAN-343", "CODEOWNERS", "paid", "code owners file"),
-    ClassRule("KAN-343", "docs/CODEOWNERS", "paid", "code owners file"),
+    ClassRule("KAN-343", ".github/CODEOWNERS", "paid", "merge check"),
+    ClassRule("KAN-343", "CODEOWNERS", "paid", "merge check"),
+    ClassRule("KAN-343", "docs/CODEOWNERS", "paid", "merge check"),
     ClassRule("KAN-319", "evals/__main__.py", "evals-free"),
     ClassRule("KAN-319", "evals/harness.py", "evals-free"),
     ClassRule("KAN-319", "evals/scenarios.py", "evals-free"),
@@ -205,21 +203,13 @@ def _patterns(kind: str) -> tuple[str, ...]:
 # start or fund a paid run now merge as a risky PR. Fable reviews only needs-vickey PRs (Vickey, 2026-12-06). Every workflow and action file still
 # waits, except an edit to a WORKFLOWS_FREE file: a text check of workflow YAML kept missing tricks, so none is
 # approved by scanning its text. PAID_RUN_PATTERNS is the broad list; the exceptions below it (EVALS_FREE,
-# SCRIPTS_FREE, safe skill files) turn a modified file back into a plain risky one. Everything else, and every added,
-# removed or renamed file in these paths (except safe skill files), waits (fail closed). A rename counts under both
+# SCRIPTS_FREE) turn a modified file back into a plain risky one. Everything else, and every added,
+# removed or renamed file in these paths waits (fail closed). A rename counts under both
 # names. Same pattern syntax as RISKY_PATTERNS; every entry must match a real file (tests/ci/test_pr_gate.py). The
 # rules files (CLAUDE.md, AGENTS.md, ...) and other .github/ files (dependabot.yml, templates) are risky,
-# not here (the code owners file is listed here, KAN-343). .claude/ and .mcp.json are not listed here: see is_claude_gated.
+# not here (the code owners file is listed here, KAN-343). .claude/ and .mcp.json are not listed here: see is_claude_gated
+# (every file in them waits, KAN-343).
 PAID_RUN_PATTERNS = _patterns("paid")
-# Agent definitions (.claude/agents/<name>.md) can only be a plain risky change while their frontmatter carries no
-# hooks, MCP servers or permission settings (those run commands in the next Claude Code session). Only these keys.
-AGENT_FRONTMATTER_KEYS: tuple[str, ...] = ("name", "description", "model", "tools", "isolation", "color", "effort")
-AGENT_FILE_MAX_BYTES = 64 * 1024
-_AGENT_WORD_RE = re.compile(r"\w+")
-# Control characters (other than newline and tab) and Unicode line or paragraph separators: a YAML reader could treat
-# them as line breaks that this check does not see.
-_AGENT_ODD_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
-
 # Offline eval modules, old own-suite runners and helper scripts that cannot start or fund a paid run: an edit is risky,
 # not needs-vickey. tests/ci/test_pr_gate.py computes the import closure of what the non-offline workflows,
 # .github/actions, scripts/, evals/*.ps1, docker/, infra/ and src/ name (the files scanned are listed in that test),
@@ -251,12 +241,6 @@ DOCS_FREE_FOLDERS = _patterns("docs-folder")
 # The one script here is the red-test check: red-test.yml runs main's copy with a read-only token and no secrets.
 # A risky PR can weaken that required check for later PRs; agents can already skip it with the no-red-test label.
 SCRIPTS_FREE = _patterns("scripts-free")
-
-# Skill files (.claude/skills/<skill>/<file>.md) are read by the next Claude Code session: an injected shell command
-# ("!`...`"), hooks or a permission key would run there. SKILL.md may carry only these frontmatter keys.
-SKILL_FRONTMATTER_KEYS: tuple[str, ...] = ("name", "description")
-SKILL_FILE_MAX_BYTES = 64 * 1024
-_SKILL_PATH_RE = re.compile(r"\.claude/skills/([A-Za-z0-9][A-Za-z0-9_.-]*)/([A-Za-z0-9][A-Za-z0-9_.-]*\.md)", re.ASCII)
 
 # Data recorded for the free replay tests: not a way to start or fund a paid run.
 PAID_RUN_EXEMPT = _patterns("exempt")
@@ -418,96 +402,14 @@ def is_risky_path(path: str, status: str = "modified") -> bool:
     return not _low_risk_kind(path)
 
 
-def is_plain_agent_path(path: str) -> bool:
-    """Whether ``path`` is exactly ``.claude/agents/<name>.md`` (one level, no odd parts), case-insensitively."""
-    parts = path.replace("\\", "/").casefold().split("/")
-    return (
-        len(parts) == 3
-        and parts[0] == ".claude"
-        and parts[1] == "agents"
-        and parts[2].endswith(".md")
-        and len(parts[2]) > 3
-    )
+def is_claude_gated(normalized: str) -> bool:
+    """Any ``.claude`` path part or ``.mcp.json`` file, at any depth, with no exception (KAN-343).
 
-
-def is_claude_gated(raw: str, normalized: str) -> bool:
-    """Any ``.claude`` path part or ``.mcp.json`` file, at any depth, except a plain agent definition."""
+    ``.github/CODEOWNERS`` owns the whole ``.claude/`` folder, so the gate waits for Vickey on every file in it,
+    plain agent definitions and skill files too: a risky label there would only send the gate to a merge GitHub refuses.
+    """
     parts = normalized.split("/")
-    if parts[-1] == ".mcp.json":
-        return True
-    return ".claude" in parts and not is_plain_agent_path(raw)
-
-
-def _has_odd_chars(text: str) -> bool:
-    return any(unicodedata.category(c) in _AGENT_ODD_CATEGORIES and c not in "\n\t" for c in text)
-
-
-def _plain_frontmatter_is_safe(text: str, keys: tuple[str, ...], max_bytes: int) -> bool:
-    """A strict frontmatter of ``key: value`` lines for ``keys`` only, each at most once, no leading whitespace."""
-    if len(text.encode("utf-8", "surrogatepass")) > max_bytes or _has_odd_chars(text):
-        return False
-    lines = text.split("\n")
-    if lines[0] != "---" or "---" not in lines[1:]:
-        return False
-    end = lines.index("---", 1)
-    if any(ln.rstrip() == "---" or ln.startswith(("hooks:", "mcpServers:")) for ln in lines[end + 1 :]):
-        return False  # a second frontmatter-like block or a hooks line in the body
-    line_re = re.compile(r"(" + "|".join(keys) + r"): (\S.*)")
-    seen: set[str] = set()
-    for line in lines[1:end]:
-        m = line_re.fullmatch(line)
-        if m is None or m.group(1) in seen:
-            return False
-        seen.add(m.group(1))
-        if m.group(1) == "tools" and not all(_AGENT_WORD_RE.fullmatch(t.strip()) for t in m.group(2).split(",")):
-            return False
-    return True
-
-
-def agent_file_is_safe(text: str) -> bool:
-    """Whether an agent definition's text cannot run commands: a strict frontmatter of plain keys only.
-
-    The frontmatter (between the first line ``---`` and the next ``---`` line) may hold only ``key: value`` lines for
-    ``AGENT_FRONTMATTER_KEYS``, each at most once, with no leading whitespace; ``tools`` is a comma-separated list of
-    plain words. Anything else (indentation, comments, blank lines, ``hooks:``, ``mcpServers:``, odd control or
-    line-separator characters, a missing or unterminated frontmatter, a file over 64 KB) is not safe.
-    """
-    return _plain_frontmatter_is_safe(text, AGENT_FRONTMATTER_KEYS, AGENT_FILE_MAX_BYTES)
-
-
-def skill_path_parts(path: str) -> tuple[str, str] | None:
-    """``(skill folder, file name)`` when ``path`` is exactly ``.claude/skills/<skill>/<file>.md`` (case-exact).
-
-    Anything else gives None.
-    """
-    m = _SKILL_PATH_RE.fullmatch(path)
-    return (m.group(1), m.group(2)) if m else None
-
-
-def skill_file_is_safe(text: str, path: str) -> bool:
-    """Whether a skill file's text cannot run commands in the next session.
-
-    Size cap, no odd control characters or byte-order mark, no ``!`` followed by a backtick anywhere (skill shell
-    injection), no ``!`` anywhere on a code-fence line (three or more backticks or tildes, any info string).
-    ``SKILL.md`` needs the plain frontmatter (keys ``name`` and ``description`` only, ``name`` equal to the folder);
-    any other ``.md`` file must not start a frontmatter.
-    """
-    parts = skill_path_parts(path)
-    if parts is None or "!`" in text or "\ufeff" in text:
-        return False
-    if any(("```" in ln or "~~~" in ln) and "!" in ln for ln in text.split("\n")):
-        return False
-    folder, name = parts
-    if name.casefold() == "skill.md":
-        if name != "SKILL.md" or not _plain_frontmatter_is_safe(text, SKILL_FRONTMATTER_KEYS, SKILL_FILE_MAX_BYTES):
-            return False
-        m = re.search(r"^name: (\S.*)$", text.split("\n---", 1)[0], re.M)
-        return m is not None and m.group(1) == folder
-    return (
-        len(text.encode("utf-8", "surrogatepass")) <= SKILL_FILE_MAX_BYTES
-        and not _has_odd_chars(text)
-        and not text.lstrip().startswith("---")
-    )
+    return parts[-1] == ".mcp.json" or ".claude" in parts
 
 
 def _gh_json(endpoint: str) -> dict[str, Any] | None:
@@ -519,80 +421,6 @@ def _gh_json(endpoint: str) -> dict[str, Any] | None:
 def _gh_text(endpoint: str, accept: str) -> str | None:
     """``gh api`` response body for ``endpoint``, or None on any failure. Nothing is logged."""
     return gate_common.gh_text(["api", "-H", f"Accept: {accept}", endpoint])
-
-
-def agent_name_matches(text: str, path: str) -> bool:
-    """Whether the frontmatter ``name:`` is a plain word equal to the file stem (case-sensitive), so no file shadows another."""
-    stem = path.replace("\\", "/").rsplit("/", 1)[-1][:-3]
-    m = re.search(r"^name: (\S.*)$", text.split("\n---", 1)[0], re.M)
-    return m is not None and _AGENT_WORD_RE.fullmatch(m.group(1)) is not None and m.group(1) == stem
-
-
-def _readable_max_bytes(path: str) -> int | None:
-    """The size cap for a path the gate may read (an agent file or a skill file), else None."""
-    parts = path.split("/")
-    if len(parts) == 3 and parts[:2] == [".claude", "agents"] and is_plain_agent_path(path):
-        return AGENT_FILE_MAX_BYTES
-    if skill_path_parts(path) is not None:
-        return SKILL_FILE_MAX_BYTES
-    return None
-
-
-def head_file_reader(
-    repo: str, ref: str, fetch: Callable[[str], dict[str, Any] | None] = _gh_json
-) -> Callable[[str], str | None]:
-    """A reader of a changed file's text at commit ``ref`` of ``repo``. None on any failure (fail closed).
-
-    Only these paths can be read: ``.claude/agents/<name>.md`` and ``.claude/skills/<skill>/<file>.md``. It walks
-    the git tree (commit, then each directory, then the file) so it can require every directory to be a real tree
-    and the file a regular blob of mode 100644: a symlink, executable, submodule, missing or truncated entry, a
-    case mismatch, a file over 64 KB or bad base64 or UTF-8 gives None. ``fetch(endpoint)`` returns a JSON object
-    (default: ``gh api``).
-    """
-
-    def read(path: str) -> str | None:
-        if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or not re.fullmatch(r"[0-9a-fA-F]{40}", ref):
-            return None
-        parts = path.split("/")
-        cap = _readable_max_bytes(path)
-        if cap is None:
-            return None
-        try:
-            commit = fetch(f"repos/{repo}/git/commits/{ref}")
-            sha = ((commit or {}).get("tree") or {}).get("sha")
-            for i, name in enumerate(parts):
-                if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
-                    return None
-                tree = fetch(f"repos/{repo}/git/trees/{sha}")
-                entries = (tree or {}).get("tree")
-                if tree is None or tree.get("truncated") or not isinstance(entries, list):
-                    return None
-                match = [e for e in entries if isinstance(e, dict) and e.get("path") == name]
-                if len(match) != 1:
-                    return None
-                entry = match[0]
-                last = i == len(parts) - 1
-                if entry.get("type") != ("blob" if last else "tree") or entry.get("mode") != (
-                    "100644" if last else "040000"
-                ):
-                    return None
-                sha = entry.get("sha")
-            if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
-                return None
-            blob = fetch(f"repos/{repo}/git/blobs/{sha}")
-            if blob is None or blob.get("encoding") != "base64" or not isinstance(blob.get("content"), str):
-                return None
-            size = blob.get("size")
-            if not isinstance(size, int) or size > cap:
-                return None
-            raw = base64.b64decode(blob["content"], validate=False)
-            if len(raw) > cap or len(raw) != size:
-                return None
-            return raw.decode("utf-8")
-        except (ValueError, UnicodeDecodeError, TypeError, AttributeError):
-            return None
-
-    return read
 
 
 PAID_FALLBACK_CATEGORY = "paid-run, merge-check or infrastructure file"  # only if a paid row has no category (a test forbids it)
@@ -608,7 +436,7 @@ def _paid_rule(path: str) -> ClassRule | str | None:
     """
     raw = path.replace("\\", "/").casefold()
     path = posixpath.normpath(raw).casefold()
-    if is_claude_gated(raw, path):
+    if is_claude_gated(path):
         return CLAUDE_CONFIG_CATEGORY
     if any(_matches(p, path) for p in PAID_RUN_EXEMPT):
         return None
@@ -638,25 +466,18 @@ def paid_category(path: str) -> str:
     return (rule.category if rule else "") or PAID_FALLBACK_CATEGORY
 
 
-def _free_exception(name: str, status: str, renamed: bool, read_file: Callable[[str], str | None] | None) -> str | None:
+def _free_exception(name: str, status: str, renamed: bool) -> str | None:
     """Why a path under a needs-vickey pattern is still free, or None when it waits.
 
     Only an EDIT can be free for an evals module or a script (``status`` modified, the file not renamed).
-    A skill file can also be added or removed, and renamed when both names are skill files; its text is read at head.
     """
     folded = posixpath.normpath(name.replace("\\", "/")).casefold()
     in_dot_folder = any(part.startswith(".") for part in folded.split("/"))  # nested .claude/, any dot folder
     if folded.endswith(".md") and folded.startswith(DOCS_FREE_FOLDERS) and not in_dot_folder:
-        if not is_claude_gated(name.replace("\\", "/").casefold(), folded):
-            return "docs only"
+        return "docs only"
     if status == "modified" and not renamed:
         if name in EVALS_FREE or name in SCRIPTS_FREE or name in EVALS_REPORT_HELPERS or name in WORKFLOWS_FREE:
             return "free offline module"
-    if skill_path_parts(name) is not None:
-        if status == "removed":
-            return "skill file removed"
-        text = read_file(name) if read_file else None
-        return "safe skill file" if text is not None and skill_file_is_safe(text, name) else None
     return None
 
 
@@ -664,17 +485,14 @@ def _is_test(path: str) -> bool:
     return path.casefold().startswith("tests/")
 
 
-def classify(
-    files: list[ChangedFile], is_fork: bool, read_file: Callable[[str], str | None] | None = None
-) -> tuple[str, list[str]]:
+def classify(files: list[ChangedFile], is_fork: bool) -> tuple[str, list[str]]:
     """Return (``low-risk`` | ``risky`` | ``needs-vickey``, reasons). Risky when in any doubt.
 
     A fork is at least risky (needs-vickey when it also touches paid-run files); ``merge_ready`` refuses every fork.
     A PR with ``MAX_FILES`` or more files is needs-vickey: the files API may have cut its list short.
-    ``read_file(path)`` returns a changed file's text at the head commit (or None); a plain agent definition
-    (``.claude/agents/<name>.md``, not deleted) is risky only when it is read and ``agent_file_is_safe``, else needs-vickey.
-    The same holds for a skill file (``skill_file_is_safe``); an edit to an ``EVALS_FREE``, ``EVALS_REPORT_HELPERS``, ``SCRIPTS_FREE`` or ``WORKFLOWS_FREE`` file, or any Markdown file under evals/, infra/ or scripts/, is
-    risky without reading it. Workflow files are never read; they all wait except an edit to a ``WORKFLOWS_FREE`` file.
+    Every ``.claude/`` file at any depth and every ``.mcp.json`` is needs-vickey (KAN-343); no file is read. An edit to an
+    ``EVALS_FREE``, ``EVALS_REPORT_HELPERS``, ``SCRIPTS_FREE`` or ``WORKFLOWS_FREE`` file, or any Markdown file under
+    evals/, infra/ or scripts/, is risky. Workflow files are never read; they all wait except an edit to a ``WORKFLOWS_FREE`` file.
     """
     if len(files) >= MAX_FILES:
         return PAID, [f"{len(files)} changed files reaches the API limit: the list may be incomplete"]
@@ -687,20 +505,14 @@ def classify(
     for f in files:
         names = [(f.filename, f.status)] + ([(f.previous_filename, "removed")] if f.previous_filename else [])
         for name, status in names:
-            if is_plain_agent_path(name) and name.replace("\\", "/").casefold().endswith("/verifier.md"):
-                paid.append(f"needs Vickey's merge (the verifier posts the pass check, so its definition is a merge input): {name}")
             if is_paid_run_path(name):
-                why = _free_exception(name, status, bool(f.previous_filename), read_file)
+                why = _free_exception(name, status, bool(f.previous_filename))
                 if why is None:
                     paid.append(f"needs Vickey's merge ({paid_category(name)}): {name}")
                 elif why == "docs only":
                     reasons.append(f"risky path (docs under evals/, infra/ or scripts/): {name}")
             if is_risky_path(name, status):
                 reasons.append(f"risky path: {name}" + (f" ({status})" if status != "modified" else ""))
-        if is_plain_agent_path(f.filename) and f.status != "removed" and not is_paid_run_path(f.filename):
-            text = read_file(f.filename) if read_file else None
-            if text is None or not agent_file_is_safe(text) or not agent_name_matches(text, f.filename):
-                paid.append(f"needs Vickey's merge (agent definition unreadable or beyond plain frontmatter): {f.filename}")
         if f.status == "removed" and _is_test(f.filename):
             reasons.append(f"test file deleted: {f.filename}")
         if f.status == "renamed" and f.previous_filename and _is_collected_test(f.previous_filename):
@@ -2602,10 +2414,9 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("classify")
     c.add_argument("--files", required=True)
     c.add_argument("--fork", action="store_true")
-    c.add_argument(
-        "--repo", help="owner/name, to read agent definitions and skill files at --ref (without both, they need Vickey)"
-    )
-    c.add_argument("--ref", help="the PR head commit sha")
+    # No file is read at the head any more (KAN-343); pr-gate.yml still passes these when the script lists --ref.
+    c.add_argument("--repo", help="owner/name (unused, kept for pr-gate.yml)")
+    c.add_argument("--ref", help="the PR head commit sha (unused, kept for pr-gate.yml)")
     m = sub.add_parser("merge-ready")
     m.add_argument("--pr", required=True)
     m.add_argument("--files", required=True)
@@ -2629,8 +2440,7 @@ def main(argv: list[str] | None = None) -> int:
         print("paused" if paused else "running")
         return 0
     if a.cmd == "classify":
-        reader = head_file_reader(a.repo, a.ref) if a.repo and a.ref else None
-        risk, reasons = classify(_files(a.files), a.fork, reader)
+        risk, reasons = classify(_files(a.files), a.fork)
         _report(risk, reasons, "PR risk")
         print(risk)
         return 0
@@ -2651,9 +2461,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     pr = _load(a.pr)
     base_repo = ((pr.get("base") or {}).get("repo") or {}).get("full_name") or ""
-    reader = head_file_reader(base_repo, (pr.get("head") or {}).get("sha") or "")
     files = _files(a.files)
-    risk, _ = classify(files, is_fork_pr(pr), reader)
+    risk, _ = classify(files, is_fork_pr(pr))
     checks = _load(a.checks)
     comments = _load(a.comments)
     try:

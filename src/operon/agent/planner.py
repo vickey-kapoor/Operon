@@ -80,7 +80,7 @@ async def make_plan(client: Any, intent: str) -> tuple[list[str], ModelUsage | N
     prompt = PLAN_PROMPT.format(intent=intent.strip(), max_steps=MAX_STEPS)
     try:
         raw = await client.generate_policy(prompt)
-    except Exception as exc:  # noqa: BLE001 - a planner failure must never fail a run
+    except Exception as exc:  # a planner failure must never fail a run
         logger.warning("planner: call failed, running without a plan: %s", exc)
         return [], None
     usage = client.latest_usage() if hasattr(client, "latest_usage") else None

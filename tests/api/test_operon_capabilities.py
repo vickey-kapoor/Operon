@@ -172,7 +172,7 @@ def _make_loop(
         executor=executor,
         verifier_service=verifier_service,
         recovery_manager=recovery_manager,
-        gemini_client=stub_gemini,  # type: ignore[arg-type]
+        gemini_client=stub_gemini,
     )
 
 

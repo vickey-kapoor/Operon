@@ -82,7 +82,7 @@ async def check(api: str, key: str, out: Path, *, max_steps: int, timeout_s: flo
                 while time.time() - started < timeout_s:
                     await asyncio.sleep(3)
                     if listener.done() and listener.exception() is not None:
-                        raise listener.exception()  # type: ignore[misc]
+                        raise listener.exception()
                     status = (await http.get(f"/app/api/runs/{run_id}")).json()
                     if status["done"]:
                         break

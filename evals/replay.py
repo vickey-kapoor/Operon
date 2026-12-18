@@ -391,7 +391,7 @@ def _sha(data: bytes) -> str:
 
 def _git_sha() -> str | None:
     try:
-        out = subprocess.run(  # noqa: S603 - a fixed command, no shell
+        out = subprocess.run(  # a fixed command, no shell
             ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parent, capture_output=True,
             text=True, timeout=10, check=False,
         )
@@ -481,7 +481,7 @@ def _backend_tools(fmt: str, profile_name: str | None, environment: str) -> list
                 mapper=CoordinateMapper("pixels", 1, 1, 1, 1), task_prompt="")
             tools = get_format(_profile(profile_name).parser).tools(ctx)
             return list(tools or [])
-    except Exception:  # noqa: BLE001 - a list that cannot be built offline is "not recorded"
+    except Exception:  # a list that cannot be built offline is "not recorded"
         return None
     return None
 

@@ -45,7 +45,7 @@ document.getElementById('l').addEventListener('click',e=>{const i=+e.target.data
 
 
 class _Handler(BaseHTTPRequestHandler):
-    def do_GET(self):  # noqa: N802
+    def do_GET(self):
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()

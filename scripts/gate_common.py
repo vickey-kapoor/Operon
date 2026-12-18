@@ -155,7 +155,7 @@ def run_gh(args: list[str], *, timeout: int = GH_TIMEOUT_S) -> subprocess.Comple
     Nothing is logged: output can hold a token-bearing URL.
     """
     try:
-        return subprocess.run(["gh", *args], capture_output=True, timeout=timeout, check=False)  # noqa: S603, S607
+        return subprocess.run(["gh", *args], capture_output=True, timeout=timeout, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
 

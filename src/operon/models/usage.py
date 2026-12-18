@@ -7,7 +7,6 @@ from typing import Literal
 
 from pydantic import Field
 
-from operon.models.catalog import catalog
 from operon.models.common import StrictModel
 
 ModelProvider = Literal["gemini", "anthropic", "openai", "openai_compat"]
@@ -92,6 +91,10 @@ def estimate_usage_cost(
     prompt count includes cached tokens, and its candidate count excludes the
     thinking tokens, which bill as output.
     """
+    # Imported here, not at module load: this module is imported very early (operon.models.logs), and the catalog is
+    # only needed once a price is looked up.
+    from operon.models.catalog import catalog
+
     cat = catalog()
     prices = (cat.anthropic_prices if provider == "anthropic" else cat.gemini_prices).get(model.strip().lower())
     if prices is None:

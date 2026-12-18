@@ -218,3 +218,20 @@ def test_dashboard_families_named_in_app_js_are_model_labels() -> None:
     assert others, "expected the non-Gemini families to be found in app.js"
     shown = set(catalog().dashboard_profiles.values())
     assert others <= shown, f"app.js names {sorted(others - shown)}, which no label in models.yaml gives; update app.js"
+
+
+@pytest.mark.parametrize("module", ["operon.models.usage", "operon.models.logs", "operon.models.catalog", "evals.live_bench"])
+def test_a_fresh_interpreter_imports_the_cost_modules_first(module: str) -> None:
+    """KAN-377: the registry's package imports operon.models.usage, so usage must not need the catalog's registry at load."""
+    code = (
+        "import sys; sys.path[:0] = ['src', '.']; "
+        f"import {module}; "
+        "assert not [m for m in sys.modules if m == 'operon.agent' or m.startswith('operon.agent.')], 'pulled in operon.agent'"
+    )
+    done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, encoding="utf-8", cwd=REPO,
+                          stdin=subprocess.DEVNULL, timeout=120)
+    if module == "evals.live_bench":  # it imports the agent for its own reasons; only the import itself must work
+        code = f"import sys; sys.path[:0] = ['src', '.']; import {module}"
+        done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, encoding="utf-8", cwd=REPO,
+                              stdin=subprocess.DEVNULL, timeout=120)
+    assert done.returncode == 0, done.stderr

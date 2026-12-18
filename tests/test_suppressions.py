@@ -22,17 +22,62 @@ def _mypy_config() -> dict:
     return tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["mypy"]
 
 
-def _workflow_lines(needle: str) -> list[tuple[str, str]]:
+RUFF_COMMAND = re.compile(r"\bruff\s+check\b")
+# A command named bandit, not the file names .bandit-baseline.json or bandit.json.
+BANDIT_COMMAND = re.compile(r"(?<![\w./-])bandit(?:==\S+)?(?=\s|$)")
+
+
+def _logical_lines(text: str) -> list[str]:
+    """Join lines that end in a backslash with the next one, as the shell does."""
+    joined: list[str] = []
+    pending = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.endswith("\\"):
+            pending += line[:-1].rstrip() + " "
+            continue
+        joined.append(pending + line)
+        pending = ""
+    if pending:
+        joined.append(pending.strip())
+    return joined
+
+
+def _workflow_lines(pattern: re.Pattern[str], folder: Path | None = None) -> list[tuple[str, str]]:
+    folder = folder or ROOT / ".github" / "workflows"
     found = []
-    for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if needle in line:
-                found.append((path.name, line.strip()))
+    for path in sorted([*folder.glob("*.yml"), *folder.glob("*.yaml")]):
+        for line in _logical_lines(path.read_text(encoding="utf-8")):
+            if pattern.search(line):
+                found.append((path.name, line))
     return found
 
 
+def test_workflow_helper_joins_continued_lines_and_reads_yaml_files(tmp_path: Path) -> None:
+    (tmp_path / "a.yaml").write_text(
+        "run: uv run ruff check src \\\n  --select E,F --ignore E501\n"
+        "run: uvx bandit==1.9.4 \\\n  -r evals\n"
+        "run: uvx bandit -r src -b .bandit-baseline.json > $T/bandit.json\n"
+        "name: Python code (bandit)\n  bandit:\n",
+        encoding="utf-8",
+    )
+    ruff = _workflow_lines(RUFF_COMMAND, tmp_path)
+    assert ruff == [("a.yaml", "run: uv run ruff check src --select E,F --ignore E501")]
+    bandit = _workflow_lines(BANDIT_COMMAND, tmp_path)
+    assert [line for _, line in bandit] == [
+        "run: uvx bandit==1.9.4 -r evals",
+        "run: uvx bandit -r src -b .bandit-baseline.json > $T/bandit.json",
+    ]
+    assert re.findall(r"\s-r\s+(\S+)", bandit[0][1]) == ["evals"]  # the scope check would fire on it
+
+
+def test_the_bandit_pattern_matches_exactly_the_two_security_commands() -> None:
+    lines = _workflow_lines(BANDIT_COMMAND)
+    assert [n for n, _ in lines] == ["security.yml", "security.yml"]
+
+
 def test_ci_lint_selection_is_the_one_this_guard_extends() -> None:
-    lines = _workflow_lines("ruff check")
+    lines = _workflow_lines(RUFF_COMMAND)
     assert lines, "no workflow runs ruff check any more: update this guard (KAN-367)"
     for name, line in lines:
         assert "--select E,F,W,I --ignore E501" in line, (
@@ -41,7 +86,7 @@ def test_ci_lint_selection_is_the_one_this_guard_extends() -> None:
 
 
 def test_every_bandit_command_scans_src_only() -> None:
-    lines = _workflow_lines("bandit==")
+    lines = _workflow_lines(BANDIT_COMMAND)
     assert lines, "no workflow runs bandit any more: update this guard (KAN-367)"
     for name, line in lines:
         assert re.findall(r"\s-r\s+(\S+)", line) == ["src"], (

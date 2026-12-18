@@ -3,7 +3,7 @@
  "source": "https://github.com/microsoft/WindowsAgentArena",
  "commit": "eb220c4dcf64babefc1bfc287edda91ab04132ed",
  "index": "src/win-arena-container/client/evaluation_examples_windows/test_all.json",
- "chosen": "2026-12-18, before any run (KAN-184): 25 of the 154 tasks, infeasible (INF-) tasks left out, at least one per domain and the rest in proportion to domain size (largest remainder), random.Random(184).sample per domain, sorted",
+ "chosen": "2026-12-18, before any run (KAN-184): 25 of the 154 tasks, infeasible (INF-) tasks left out, at least one per domain and the rest in proportion to domain size (largest remainder), one shared random.Random(184) sampling each domain in turn (domains in sorted order, each domain's ids sorted first), result sorted",
  "tasks": [
   {
    "domain": "chrome",

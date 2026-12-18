@@ -147,23 +147,17 @@ async def test_a_finished_run_forgets_what_it_waited_for(
 ) -> None:
     loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE], gate=CONFIRM)
     run_id = (await loop.start_run(RunTaskRequest(intent="Look", start_url=URL))).run_id
-    loop._approved_gate_actions[run_id] = ("f", frozenset({"trust"}))
+    loop._scratch(run_id).approved_gate_action = ("f", frozenset({"trust"}))
     loop._trust_approved[run_id] = True
-    loop._pause_requests.add(run_id)
+    loop._scratch(run_id).pause_requested = True
     status = RunStatus.SUCCEEDED if end == "succeeded" else RunStatus.CANCELLED
     await loop.run_store.set_status(run_id, status)
 
     await loop._cleanup_completed_run(run_id)
 
-    for held in (
-        loop._pending_gate_approvals,
-        loop._pending_start_urls,
-        loop._pending_audit,
-        loop._approved_gate_actions,
-        loop._trust_approved,
-    ):
-        assert run_id not in held
-    assert run_id not in loop._pause_requests and run_id not in loop._created_runs
+    assert run_id not in loop._runs  # one pop drops the gates, start URL, audit and approvals
+    assert run_id not in loop._trust_approved
+    assert not loop._peek(run_id).pause_requested and run_id not in loop._created_runs
     await bg_writer.flush()
     assert _on_disk(tmp_path, run_id).pending_approval is None
     assert _outcomes(tmp_path, run_id)[-1] == "cancelled"
@@ -264,10 +258,10 @@ async def test_a_dialog_pause_is_answered_after_a_restart(
     await loop.resume_run(run_id, approve_gated_action=approve)
 
     if approve:
-        assert loop._dialog_approved[run_id] == ("confirm", "Delete?")
+        assert loop._peek(run_id).dialog_approved == ("confirm", "Delete?")
         assert any("approved the page's confirm dialog" in h and "Repeat the action" in h for h in hints)
     else:
-        assert run_id not in loop._dialog_approved
+        assert loop._peek(run_id).dialog_approved is None
         assert any("declined the page's confirm dialog" in h for h in hints)
 
 
@@ -304,7 +298,7 @@ async def test_a_taken_over_dialog_pause_is_not_an_approval_after_a_restart(
     executor.arm_accept_next_dialog = lambda *a: None
     await again.resume_run(run_id)
 
-    assert run_id not in again._dialog_approved
+    assert again._peek(run_id).dialog_approved is None
     assert not any("approved the page's" in h for h in hints)
 
 

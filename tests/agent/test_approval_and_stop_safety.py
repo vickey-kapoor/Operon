@@ -405,7 +405,7 @@ async def test_approving_the_start_url_opens_it_once(monkeypatch: pytest.MonkeyP
     assert [c.args[0].url for c in execute.call_args_list] == [CHECKOUT_URL]
     assert state.approval_count == 1
     # The yes was for opening the start page only: no later action is pre-approved.
-    assert "run-1" not in loop._approved_gate_actions
+    assert loop._peek("run-1").approved_gate_action is None
     assert loop.pending_gate("run-1") is None
 
 

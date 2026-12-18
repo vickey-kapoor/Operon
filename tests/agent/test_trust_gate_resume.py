@@ -332,7 +332,7 @@ async def test_resume_does_not_rearm_an_approval_kept_after_a_skip(monkeypatch: 
     loop.executor.arm_accept_next_dialog = lambda *a, **k: None  # type: ignore[attr-defined]
 
     # The real path: a fresh-look skip in the execute stage keeps the person's dialog approval.
-    loop._dialog_approved["run-1"] = ("accept", "Delete?")  # type: ignore[assignment]
+    loop._scratch("run-1").dialog_approved = ("accept", "Delete?")
     loop._drop_stale_dialog = lambda ctx: None  # type: ignore[method-assign]
     loop._set_dialog_policy = lambda ctx: None  # type: ignore[method-assign]
     loop._execute_attempt = AsyncMock()  # type: ignore[method-assign]
@@ -348,10 +348,10 @@ async def test_resume_does_not_rearm_an_approval_kept_after_a_skip(monkeypatch: 
         fresh_look_stale=ExecutedAction(action=click, success=False, detail="screen_changed: x"),
     )
     await loop._execute_and_verify_stage(ctx)
-    assert loop._dialog_approved["run-1"] == ("accept", "Delete?")
+    assert loop._peek("run-1").dialog_approved == ("accept", "Delete?")
 
     await loop.step_run(StepRequest(run_id="run-1"))  # gate pause
     await loop.resume_run("run-1")
 
-    assert "run-1" not in loop._dialog_approved
-    assert "run-1" not in loop._dialog_skipped_fp
+    assert loop._peek("run-1").dialog_approved is None
+    assert loop._peek("run-1").dialog_skipped_fp is None

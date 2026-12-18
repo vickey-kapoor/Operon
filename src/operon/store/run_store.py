@@ -157,7 +157,7 @@ class FileBackedRunStore(RunStore):
             if record.interrupted_from is not None:
                 # The restart's "interrupted" row ended an earlier stretch; a stop of the still
                 # interrupted run is a new ending and writes its own row (a resume clears both).
-                record.ended_at = None
+                record.reopen(end_marker_only=True)
             record_run_end(self.run_log_path(run_id), record, outcome)
         self._write_state(record)
         if get_settings().checkpoints and status in (RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED):

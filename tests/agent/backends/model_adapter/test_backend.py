@@ -289,3 +289,16 @@ async def test_done_with_no_words_has_an_empty_rationale_never_task_complete(fra
     decision = await _step(_backend(ScriptedChat([reply])), frame, state((ActionType.CLICK, True)), "s1")
     assert decision.action.action_type is ActionType.STOP
     assert decision.rationale == ""
+
+
+async def test_done_carries_the_typed_proof_steps(frame, monkeypatch) -> None:
+    """KAN-364: a done call's proof_steps reaches the STOP action, cleaned; without the field it is None."""
+    monkeypatch.setenv("OPERON_DONE_PROOF", "on")
+    client = ScriptedChat([chat_reply(tool_calls=[tool_call("done", answer="ok", proof_steps=[2, "x", -1, 2, 3])])])
+    backend = _backend(client)
+    decision = await _step(backend, frame, state(), "s1")
+    assert decision.action.action_type is ActionType.STOP
+    assert decision.action.proof_steps == [2, 3]
+    assert "proof_steps" in client.requests[0]["messages"][1]["content"]
+    plain = _backend(ScriptedChat([chat_reply(tool_calls=[tool_call("done", answer="ok")])]))
+    assert (await _step(plain, frame, state(), "s1")).action.proof_steps is None

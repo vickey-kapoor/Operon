@@ -310,3 +310,38 @@ def test_a_done_on_the_last_allowed_step_stands_and_is_recorded(monkeypatch, tmp
     assert state["done_checks"] == {}
     (saved,) = _proof_files(tmp_path)
     assert saved["proven"] is False and saved["stands"] is True and saved["note"] is None
+
+
+# ── KAN-364: a typed proof_steps on the done reaches the check ───────────
+
+
+def _with_proof_steps(monkeypatch, steps: list[int]) -> None:
+    """The scripted Gemini done is text; give its STOP the typed field a model adapter done would carry."""
+    original = BrowserComputerUseBackend.choose_action
+
+    async def choose(self, state, perception):
+        decision = await original(self, state, perception)
+        if decision.action.action_type.value == "stop":
+            decision = decision.model_copy(update={"action": decision.action.model_copy(update={"proof_steps": steps})})
+        return decision
+
+    monkeypatch.setattr(BrowserComputerUseBackend, "choose_action", choose)
+
+
+def test_a_typed_proof_steps_proves_a_done_whose_text_cites_nothing(monkeypatch, tmp_path: Path) -> None:
+    _with_proof_steps(monkeypatch, [1])
+    result, _, hints = _run(monkeypatch, tmp_path, _scenario([UNCITED]))
+    assert (result.status, result.steps) == ("succeeded", 2)
+    assert not [h for h, source in hints if source == "done_proof"]
+    (saved,) = _proof_files(tmp_path)
+    assert saved["proven"] is True and saved["cited_by"] == "field"
+
+
+@pytest.mark.parametrize("steps", [[7], [2]])  # step 7 does not exist; step 2 is the done itself
+def test_a_typed_proof_steps_naming_a_bad_step_is_not_proven(monkeypatch, tmp_path: Path, steps: list[int]) -> None:
+    _with_proof_steps(monkeypatch, steps)
+    _, _, hints = _run(monkeypatch, tmp_path, _scenario([CITED]))  # the text cites step 1, but the field wins
+    first = _proof_files(tmp_path)[0]
+    assert first["proven"] is False and first["cited_by"] == "field"
+    assert first["findings"][0]["kind"] == "step_not_in_run"
+    assert [h for h, source in hints if source == "done_proof"]

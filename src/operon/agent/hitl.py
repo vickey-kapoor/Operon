@@ -188,9 +188,12 @@ async def post_hitl_webhook(
         return
     # KAN-103: the webhook leaves the machine, so mask stored secrets, env keys and key-shaped text
     # in every free-text field, as the cleaned run export does.
-    from operon.core.secret_text import clean_text, secret_needles
+    from operon.core.secret_text import clean_text, default_masker
 
-    needles = await asyncio.to_thread(secret_needles)  # reads the vault from disk
+    def secret_needles() -> list[str]:
+        return default_masker().needles()  # reads the vault from disk only when it changed
+
+    needles = await asyncio.to_thread(secret_needles)
 
     def clean(text: str | None) -> str | None:
         return None if text is None else clean_text(text, needles)

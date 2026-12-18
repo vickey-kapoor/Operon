@@ -410,7 +410,11 @@ class Masker:
         self._key: object = None
         self._needles = Needles()
 
-    def needles(self) -> Needles:
+    def needles(self, stored: list[str] | None = None) -> Needles:
+        """The current needles. A caller that already read the vault passes ``stored``: those are used as they are
+        (nothing is read or cached), so one export reads the vault once."""
+        if stored is not None:
+            return secret_needles(stored)
         from operon.core import vault
 
         key = (vault.signature(), tuple(_env_secret_values()))  # taken before the read: a write during it rebuilds next time

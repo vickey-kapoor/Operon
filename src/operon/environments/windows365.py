@@ -25,7 +25,7 @@ import httpx
 from operon.core.settings import get_settings
 from operon.core.urls import transport_host
 from operon.core.vault import redact, secret_endpoint_ok
-from operon.environments.base import EnvironmentProvider, ProviderCheck
+from operon.environments.base import GuestProvider, ProviderCheck
 
 logger = logging.getLogger(__name__)
 
@@ -108,14 +108,13 @@ def _graph_error_text(response: httpx.Response, token: str) -> str:
     return f" ({redact(text, [token])[:200]})" if text else ""
 
 
-class Windows365Provider(EnvironmentProvider):
+class Windows365Provider(GuestProvider):
     name = "windows365"
     summary = (
         "A Windows 365 Cloud PC reached through a loopback forward to its guest agent "
         "(the Graph cloud PC APIs are in preview and unverified)."
     )
     experimental = True
-    runs_on_host = False
 
     @property
     def billed(self) -> bool:
@@ -135,7 +134,6 @@ class Windows365Provider(EnvironmentProvider):
         self._wait = wait
         self.start_timeout_s = float(settings.w365_start_timeout) if start_timeout_s is None else start_timeout_s
         self._started = False
-        self._ready = False  # start() finished: the guest answered
         self._powered_on = False
 
     def platform(self) -> str:
@@ -166,7 +164,7 @@ class Windows365Provider(EnvironmentProvider):
         return self._graph
 
     def start(self) -> None:
-        if self._ready:
+        if self._endpoint is not None:  # start() finished: the guest answered
             return
         if self._started:
             self.stop()  # an earlier start failed and its power-off did not go through: retry it first
@@ -192,8 +190,10 @@ class Windows365Provider(EnvironmentProvider):
             from operon.environments.remote import wait_for_guest
 
             wait = self._wait or wait_for_guest
-            wait(s.w365_guest_url, s.w365_guest_token or "", timeout_s=self.start_timeout_s)
-            self._ready = True
+            guest_secret = s.w365_guest_token or ""
+            wait(s.w365_guest_url, guest_secret, timeout_s=self.start_timeout_s)
+            self._endpoint = s.w365_guest_url
+            self._token = guest_secret
         except BaseException as exc:  # includes cancel and Ctrl+C: never leave a powered-on Cloud PC
             try:
                 self.stop()
@@ -204,18 +204,10 @@ class Windows365Provider(EnvironmentProvider):
             raise
         logger.info("windows365: guest ready at %s", s.w365_guest_url)
 
-    def build_executor(self):
-        if not self._ready:
-            raise RuntimeError("windows365: start() must finish before build_executor()")
-        from operon.environments.remote import RemoteDesktopExecutor
-
-        # No trusted_host: a secret goes only to loopback, which the URL check guarantees.
-        return RemoteDesktopExecutor(self._settings.w365_guest_url, self._settings.w365_guest_token or "")
-
     def stop(self) -> None:
         if not self._started:
             return
-        self._ready = False
+        self._endpoint = self._token = None
         if self._powered_on:
             # The flags stay set until the power-off went through, so a failure here is retried by the
             # next stop() (a later start, a shutdown) instead of looking like a clean stop.

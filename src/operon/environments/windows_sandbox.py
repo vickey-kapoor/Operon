@@ -30,11 +30,7 @@ from operon.core.launch_env import launch_env
 from operon.core.paths import user_config_dir
 from operon.core.settings import get_settings
 from operon.core.vault import private_ip_literal
-from operon.environments.base import (
-    EnvironmentProvider,
-    ProviderCheck,
-    guest_tools_setting,
-)
+from operon.environments.base import GuestProvider, ProviderCheck
 from operon.environments.guest import DEFAULT_GUEST_PORT, new_token
 
 logger = logging.getLogger(__name__)
@@ -126,10 +122,9 @@ def guest_python() -> Path:
     return windowless if windowless.exists() else exe
 
 
-class WindowsSandboxProvider(EnvironmentProvider):
+class WindowsSandboxProvider(GuestProvider):
     name = "windows-sandbox"
     summary = "A clean, throwaway Windows on this PC (Windows Sandbox), wiped when it closes."
-    runs_on_host = False
     throwaway = True
 
     def __init__(self, *, work_dir: Path | None = None) -> None:
@@ -139,8 +134,6 @@ class WindowsSandboxProvider(EnvironmentProvider):
         settings = get_settings()
         self.memory_mb = settings.sandbox_memory_mb
         self.start_timeout_s = settings.sandbox_start_timeout
-        self._token: str | None = None
-        self._endpoint: str | None = None
         self._guest_host: str | None = None
         self._started = False
 
@@ -171,7 +164,6 @@ class WindowsSandboxProvider(EnvironmentProvider):
         """The batch file the sandbox runs at logon."""
         ex = self.exchange
         python = guest_python()
-        tools = guest_tools_setting()
         dpi_aware = get_settings().dpi_aware
         return "\r\n".join(
             [
@@ -182,7 +174,7 @@ class WindowsSandboxProvider(EnvironmentProvider):
                 f"set OPERON_RUNTIME_ROOT={_GUEST_RUNTIME}",
                 f"set OPERON_CONFIG_DIR={_GUEST_RUNTIME}",
                 f'set PYTHONPATH={source_dir()}',
-                *([f"set OPERON_TOOLS={tools}"] if tools else []),
+                *[f"set {key}={value}" for key, value in self.guest_env().items()],
                 *(["set OPERON_DPI_AWARE=on"] if dpi_aware else []),
                 f'"{python}" -m operon.cli guest --port {self.port} --token-file "{ex / "token.txt"}" '
                 f'--ready-file "{ex / "ready.json"}" --log-file "{ex / "guest.log"}"',
@@ -337,12 +329,8 @@ class WindowsSandboxProvider(EnvironmentProvider):
             raise
         logger.info("windows-sandbox: guest ready at %s (%s)", self._endpoint, health)
 
-    def build_executor(self):
-        if self._endpoint is None or self._token is None:
-            raise RuntimeError("windows-sandbox: start() must finish before build_executor()")
-        from operon.environments.remote import RemoteDesktopExecutor
-
-        return RemoteDesktopExecutor(self._endpoint, self._token, trusted_host=self._guest_host)
+    def guest_trusted_host(self) -> str | None:
+        return self._guest_host
 
     def stop(self) -> None:
         if not self._started:

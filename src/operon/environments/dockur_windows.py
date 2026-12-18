@@ -28,17 +28,13 @@ import shutil
 import subprocess
 import sys
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from pathlib import Path
 
-from operon.core.launch_env import launch_env
 from operon.core.paths import source_checkout, user_config_dir
 from operon.core.settings import get_settings
-from operon.environments.base import (
-    EnvironmentProvider,
-    ProviderCheck,
-    guest_tools_setting,
-)
+from operon.environments.base import GuestProvider, ProviderCheck
+from operon.environments.docker_guest import LOOPBACK, DockerGuestMixin
 from operon.environments.guest import DEFAULT_GUEST_PORT, new_token
 
 logger = logging.getLogger(__name__)
@@ -68,11 +64,13 @@ _GUEST_DIR = r"C:\operon-guest"
 Runner = Callable[..., subprocess.CompletedProcess]
 
 
-class DockurWindowsProvider(EnvironmentProvider):
+class DockurWindowsProvider(DockerGuestMixin, GuestProvider):
     name = "dockur-windows"
     summary = "Windows in a local Docker container (dockur/windows); needs a Linux host with KVM."
-    runs_on_host = False
     throwaway = True
+    guest_log_title = "Container log"
+    # This container keeps its Windows disk between starts: stop gracefully, force-remove only on failure.
+    graceful_stop_s = STOP_TIMEOUT_S
 
     def __init__(self, *, runner: Runner | None = None, root: Path | None = None,
                  work_dir: Path | None = None, kvm_path: str = KVM_DEVICE) -> None:
@@ -90,23 +88,9 @@ class DockurWindowsProvider(EnvironmentProvider):
         self.storage = Path(s.dockur_storage) if s.dockur_storage else self.work_dir / "storage"
         self.oem = self.work_dir / "oem"
         self.container: str | None = None
-        self._token: str | None = None
-        self._endpoint: str | None = None
 
     def platform(self) -> str:
         return "windows"
-
-    # ── docker ───────────────────────────────────────────────────
-
-    def _docker(self, args: Sequence[str], *, timeout: float = 60) -> subprocess.CompletedProcess:
-        return self._run(
-            ["docker", *args],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env=launch_env(),
-            check=False,
-        )
 
     # ── check (no side effects) ──────────────────────────────────
 
@@ -150,7 +134,6 @@ class DockurWindowsProvider(EnvironmentProvider):
         url_problem = python_url_problem(self.python_url)
         if url_problem:
             raise RuntimeError("dockur-windows: " + url_problem)
-        tools = guest_tools_setting()
         port = DEFAULT_GUEST_PORT
         lines = [
             "@echo off",
@@ -162,8 +145,7 @@ class DockurWindowsProvider(EnvironmentProvider):
             f'"{_GUEST_DIR}\\python-setup.exe" /quiet InstallAllUsers=1 PrependPath=1 Include_test=0',
             'py -3 -m pip install "C:\\OEM\\operon"',
         ]
-        if tools:
-            lines.append(f"setx /M OPERON_TOOLS {tools}")
+        lines += [f"setx /M {key} {value}" for key, value in self.guest_env().items()]
         lines += [
             f'schtasks /Create /F /SC ONLOGON /RL HIGHEST /TN OperonGuest /TR "py -3 '
             f'-m operon.cli guest --port {port} --token-file {_GUEST_DIR}\\token.txt --log-file {_GUEST_DIR}\\guest.log"',
@@ -207,7 +189,7 @@ class DockurWindowsProvider(EnvironmentProvider):
     def run_args(self) -> list[str]:
         """``docker run`` arguments. No secret is in them: the token is in the OEM folder."""
         assert self.container is not None
-        publish = f"127.0.0.1:{self.port or ''}:{DEFAULT_GUEST_PORT}"
+        publish = f"{LOOPBACK}:{self.port or ''}:{DEFAULT_GUEST_PORT}"
         return [
             "run", "-d", "--rm",
             "--name", self.container,
@@ -225,18 +207,6 @@ class DockurWindowsProvider(EnvironmentProvider):
             "-v", f"{self.oem}:/oem:ro",
             self.image,
         ]
-
-    def published_endpoint(self) -> str:
-        out = self._docker(["port", self.container or "", f"{DEFAULT_GUEST_PORT}/tcp"]).stdout or ""
-        for line in out.splitlines():
-            host, _, port = line.strip().rpartition(":")
-            # Only a loopback publish counts: run_args binds 127.0.0.1, and a port docker reports
-            # on any other address would expose the guest agent beyond this machine.
-            if port.isdigit() and host == "127.0.0.1":
-                return f"http://127.0.0.1:{port}"
-        raise RuntimeError(
-            f"dockur-windows: no guest port published on 127.0.0.1 ({out.strip() or 'docker port said nothing'})"
-        )
 
     # ── lifecycle ────────────────────────────────────────────────
 
@@ -258,44 +228,5 @@ class DockurWindowsProvider(EnvironmentProvider):
             message = (result.stderr or result.stdout or "").strip()
             self.container = None
             raise RuntimeError(f"dockur-windows: docker run failed: {message}")
-        try:
-            self._endpoint = self.published_endpoint()
-            from operon.environments.remote import wait_for_guest
-
-            wait_for_guest(self._endpoint, self._token, timeout_s=self.boot_timeout_s)
-        except BaseException as exc:
-            logs = ""
-            try:
-                logs = self._docker(["logs", "--tail", "30", self.container or ""]).stdout or ""
-            except (OSError, subprocess.TimeoutExpired):
-                pass
-            self.stop()
-            if isinstance(exc, Exception):
-                raise RuntimeError(f"{exc}\nContainer log:\n{logs.strip()}") from exc
-            raise
+        self.await_guest(self.published_endpoint, self._token, self.boot_timeout_s)
         logger.info("dockur-windows: %s ready at %s", self.container, self._endpoint)
-
-    def build_executor(self):
-        if self._endpoint is None or self._token is None:
-            raise RuntimeError("dockur-windows: start() must finish before build_executor()")
-        from operon.environments.remote import RemoteDesktopExecutor
-
-        # The endpoint is on loopback, so a secret may be sent to it (secret_endpoint_ok).
-        return RemoteDesktopExecutor(self._endpoint, self._token)
-
-    def stop(self) -> None:
-        if self.container is None:
-            return
-        name, self.container, self._endpoint = self.container, None, None
-        # A graceful stop first: this provider keeps its Windows disk between starts, and `rm -f` is a
-        # SIGKILL that can lose buffered writes. Force-remove only when the graceful stop fails.
-        graceful = False
-        try:
-            stopped = self._docker(["stop", "-t", str(STOP_TIMEOUT_S), name], timeout=STOP_TIMEOUT_S + 30)
-            graceful = stopped.returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
-            logger.warning("dockur-windows: graceful stop of %s failed; forcing removal", name, exc_info=True)
-        try:
-            self._docker(["rm", name] if graceful else ["rm", "-f", name], timeout=180)
-        except (OSError, subprocess.TimeoutExpired):
-            logger.warning("dockur-windows: could not remove %s", name, exc_info=True)

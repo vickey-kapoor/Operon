@@ -19,17 +19,14 @@ import logging
 import shutil
 import subprocess
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from pathlib import Path
 
 from operon.core.launch_env import launch_env
 from operon.core.paths import source_checkout
 from operon.core.settings import get_settings
-from operon.environments.base import (
-    EnvironmentProvider,
-    ProviderCheck,
-    guest_tools_setting,
-)
+from operon.environments.base import GuestProvider, ProviderCheck
+from operon.environments.docker_guest import LOOPBACK, DockerGuestMixin
 from operon.environments.guest import DEFAULT_GUEST_PORT, new_token
 
 logger = logging.getLogger(__name__)
@@ -51,11 +48,14 @@ def image_tag(root: Path) -> str:
     return f"{IMAGE_REPO}:{digest.hexdigest()[:12]}"
 
 
-class LinuxContainerProvider(EnvironmentProvider):
+class LinuxContainerProvider(DockerGuestMixin, GuestProvider):
     name = "linux-container"
     summary = "A Linux (XFCE) desktop in a Docker container on this machine; needs Docker Desktop."
-    runs_on_host = False
     throwaway = True
+    # The guest reads the accessibility tree (KAN-272), so it gets the host's OPERON_STRUCTURE opt-in.
+    # Deliberate: the Windows guests have no structure backend yet (KAN-275), so they are not given it.
+    guest_structure = True
+    guest_log_title = "Container log"
 
     def __init__(self, *, runner: Runner | None = None, root: Path | None = None) -> None:
         self._run = runner or subprocess.run
@@ -64,24 +64,9 @@ class LinuxContainerProvider(EnvironmentProvider):
         self.image = settings.container_image or (image_tag(self.root) if self.root is not None else "")
         self.start_timeout_s = settings.container_start_timeout
         self.container: str | None = None
-        self._token: str | None = None
-        self._endpoint: str | None = None
 
     def platform(self) -> str:
         return "linux"
-
-    # ── docker ───────────────────────────────────────────────────
-
-    def _docker(self, args: Sequence[str], *, timeout: float = 60, env: dict | None = None,
-                capture: bool = True) -> subprocess.CompletedProcess:
-        return self._run(
-            ["docker", *args],
-            capture_output=capture,
-            text=True,
-            timeout=timeout,
-            env=launch_env() if env is None else env,
-            check=False,
-        )
 
     def _image_present(self) -> bool:
         return bool(self.image) and self._docker(["image", "inspect", self.image]).returncode == 0
@@ -128,28 +113,16 @@ class LinuxContainerProvider(EnvironmentProvider):
         args = [
             "run", "-d", "--rm",
             "--name", self.container,
-            "-p", f"127.0.0.1::{DEFAULT_GUEST_PORT}",
+            "-p", f"{LOOPBACK}::{DEFAULT_GUEST_PORT}",
             "--shm-size", "1g",
             "-e", "OPERON_GUEST_TOKEN",
         ]
-        tools = guest_tools_setting()
-        if tools:
-            args += ["-e", f"OPERON_TOOLS={tools}"]
-        if get_settings().structure:
-            # The guest reads the accessibility tree (KAN-272), so it needs the host's opt-in.
-            args += ["-e", "OPERON_STRUCTURE=on"]
+        for key, value in self.guest_env().items():
+            args += ["-e", f"{key}={value}"]
         if self.root is not None and (self.root / "src" / "operon").is_dir():
             args += ["-v", f"{self.root / 'src'}:/opt/operon-src:ro"]
         args.append(self.image)
         return args
-
-    def published_endpoint(self) -> str:
-        out = self._docker(["port", self.container or "", f"{DEFAULT_GUEST_PORT}/tcp"]).stdout or ""
-        for line in out.splitlines():
-            host, _, port = line.strip().rpartition(":")
-            if port.isdigit() and host in {"127.0.0.1", "0.0.0.0"}:
-                return f"http://127.0.0.1:{port}"
-        raise RuntimeError(f"linux-container: no published guest port ({out.strip() or 'docker port said nothing'})")
 
     def start(self) -> None:
         if self.container is not None:
@@ -159,36 +132,13 @@ class LinuxContainerProvider(EnvironmentProvider):
         self._token = new_token()
         self.container = f"operon-desktop-{uuid.uuid4().hex[:8]}"
         env = {**launch_env(), "OPERON_GUEST_TOKEN": self._token}
-        result = self._docker(self.run_args(), env=env, timeout=120)
+        try:
+            result = self._docker(self.run_args(), env=env, timeout=120)
+        except BaseException:  # includes cancel and Ctrl+C: never leave the container running
+            self.stop()
+            raise
         if result.returncode != 0:
             self.container = None
             raise RuntimeError(f"linux-container: docker run failed: {(result.stderr or result.stdout).strip()}")
-        try:
-            self._endpoint = self.published_endpoint()
-            from operon.environments.remote import wait_for_guest
-
-            wait_for_guest(self._endpoint, self._token, timeout_s=self.start_timeout_s)
-        except BaseException as exc:  # includes cancel and Ctrl+C: never leave the container running
-            if not isinstance(exc, Exception):
-                self.stop()
-                raise
-            logs = self._docker(["logs", "--tail", "30", self.container]).stdout or ""
-            self.stop()
-            raise RuntimeError(f"{exc}\nContainer log:\n{logs.strip()}") from exc
+        self.await_guest(self.published_endpoint, self._token, self.start_timeout_s)
         logger.info("linux-container: %s ready at %s", self.container, self._endpoint)
-
-    def build_executor(self):
-        if self._endpoint is None or self._token is None:
-            raise RuntimeError("linux-container: start() must finish before build_executor()")
-        from operon.environments.remote import RemoteDesktopExecutor
-
-        return RemoteDesktopExecutor(self._endpoint, self._token)
-
-    def stop(self) -> None:
-        if self.container is None:
-            return
-        name, self.container, self._endpoint = self.container, None, None
-        try:
-            self._docker(["rm", "-f", name], timeout=60)
-        except (OSError, subprocess.TimeoutExpired):
-            logger.warning("linux-container: could not remove %s", name, exc_info=True)

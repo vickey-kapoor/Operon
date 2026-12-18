@@ -22,11 +22,31 @@ def _mypy_config() -> dict:
     return tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["mypy"]
 
 
+def _workflow_lines(needle: str) -> list[tuple[str, str]]:
+    found = []
+    for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if needle in line:
+                found.append((path.name, line.strip()))
+    return found
+
+
 def test_ci_lint_selection_is_the_one_this_guard_extends() -> None:
-    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    assert "--select E,F,W,I --ignore E501" in ci, (
-        "CI's ruff selection changed: update the select list in test_no_unused_or_blanket_noqa (KAN-367)"
-    )
+    lines = _workflow_lines("ruff check")
+    assert lines, "no workflow runs ruff check any more: update this guard (KAN-367)"
+    for name, line in lines:
+        assert "--select E,F,W,I --ignore E501" in line, (
+            f"{name}: a ruff command with another selection: update test_no_unused_or_blanket_noqa (KAN-367): {line}"
+        )
+
+
+def test_every_bandit_command_scans_src_only() -> None:
+    lines = _workflow_lines("bandit==")
+    assert lines, "no workflow runs bandit any more: update this guard (KAN-367)"
+    for name, line in lines:
+        assert re.findall(r"\s-r\s+(\S+)", line) == ["src"], (
+            f"{name}: bandit scans more than src: update test_no_nosec_where_bandit_does_not_look (KAN-367): {line}"
+        )
 
 
 def test_no_unused_or_blanket_noqa() -> None:
@@ -88,8 +108,6 @@ def test_no_type_ignore_lists_the_unused_ignore_code() -> None:
 
 
 def test_no_nosec_where_bandit_does_not_look() -> None:
-    security = (ROOT / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8")
-    assert "-r src" in security, "bandit's scope changed: update this guard (KAN-367)"
     pattern = re.compile(r"#.*" + "no" + "sec")
     offenders = [
         f"{p.relative_to(ROOT).as_posix()}:{n}"

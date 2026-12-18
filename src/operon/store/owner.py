@@ -53,6 +53,8 @@ def _windows_pid_alive(pid: int) -> bool:
         # Only "no such pid" means dead. Access denied (5: another account's or a protected
         # process) and every other failure mean it exists or we cannot tell: alive.
         return _win_last_error() != _ERROR_INVALID_PARAMETER
+    # Lets mypy narrow the Windows-only ctypes call below (KAN-367); never reached off Windows,
+    # because _open_process raises first.
     if sys.platform != "win32":
         raise OSError("Windows only")
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)

@@ -54,7 +54,7 @@ def test_every_gemini_model_the_osworld_runner_or_workflow_accepts_is_priced() -
     text = workflow.read_text(encoding="utf-8")
     options = yaml.safe_load(text)[True]["workflow_dispatch"]["inputs"]["gemini_model"]["options"]
     case_lists = re.findall(r'case "\$OSWORLD_GEMINI_MODEL" in \(([^)]*)\)', text)
-    assert case_lists, "the start-vm and bench allow-lists were not found"
+    assert len(case_lists) >= 2, f"both the start-vm and the bench allow-lists must be found, got {len(case_lists)}"
     accepted = set(GEMINI_MODELS) | set(options)
     for allowed in case_lists:
         accepted |= {m.strip() for m in allowed.split("|") if m.strip() not in ("", '""')}

@@ -84,7 +84,7 @@ _ANTHROPIC_CACHE_WRITE_MULTIPLIER = 1.25
 _GEMINI_PRICES: dict[str, tuple[float, float, float]] = {
     "gemini-4-carbon": (4.00, 20.00, 0.20),
     # Google's INTRO price, through 2026-12-31 (checked 2026-12-16). From 2027-01-01 it is 1.50 / 7.50 / 0.15:
-    # recheck before merge and after that date.
+    # KAN-372 changes this price on 2027-01-01.
     "gemini-3.8-flash": (0.75, 3.75, 0.075),
     "gemini-3.5-flash": (1.50, 9.00, 0.15),
     "gemini-3.5-flash-lite": (0.30, 2.50, 0.03),

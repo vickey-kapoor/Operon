@@ -112,6 +112,11 @@ ignore = ["E501"]
 # KAN-367: a noqa that suppresses nothing, or a blanket one, fails (tests/test_suppressions.py runs it too)
 extend-select = ["RUF100", "PGH004"]
 
+[tool.ruff.lint.per-file-ignores]
+# Frozen eval seasons hash this file's bytes (evals/leaderboard/season.py), so its two old
+# `noqa: N802` comments stay; editing them would change every frozen task's hash (KAN-367).
+"evals/fixture_site.py" = ["RUF100"]
+
 [tool.ruff.lint.isort]
 known-first-party = ["operon", "evals", "tests"]
 

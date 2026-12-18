@@ -616,9 +616,11 @@ _MASK_FALLBACK = "f15"
 
 def _keybd_event() -> Callable[..., Any]:
     """``user32.keybd_event`` (Windows only; raises elsewhere, which selects the fallback key)."""
+    if sys.platform != "win32":
+        raise OSError("keybd_event is only available on Windows")
     import ctypes
 
-    return ctypes.windll.user32.keybd_event  # type: ignore[attr-defined,no-any-return,unused-ignore]
+    return ctypes.windll.user32.keybd_event
 
 
 def _mask_key(pressed: list[str]) -> str | None:
@@ -1578,7 +1580,7 @@ class DesktopExecutor(Executor):
             else:
                 proc = await asyncio.to_thread(
                     subprocess.Popen,
-                    # nosec B602: `command` is a hardcoded catalog constant (above) or the
+                    # `command` is a hardcoded catalog constant (above) or the
                     # full path of that same program from the local App Paths registry (quoted);
                     # neither is user/model input, so shell=True carries no injection risk.
                     run_command,

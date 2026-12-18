@@ -64,3 +64,45 @@ def test_mypy_warns_on_unused_ignores() -> None:
     config = _mypy_config()
     assert config.get("warn_unused_ignores") is True
     assert "ignore-without-code" in config.get("enable_error_code", [])
+
+
+def _python_files() -> list[Path]:
+    return [
+        p
+        for top in ("src", "tests", "evals", "scripts")
+        for p in (ROOT / top).rglob("*.py")
+        if "__pycache__" not in p.parts
+    ]
+
+
+def test_no_type_ignore_lists_the_unused_ignore_code() -> None:
+    """``unused-ignore`` in an ignore's code list hides the warning that finds dead ones."""
+    pattern = re.compile(r"#\s*type:\s*" + r"ignore\[[^\]]*unused-ignore")
+    offenders = [
+        f"{p.relative_to(ROOT).as_posix()}:{n}"
+        for p in _python_files()
+        for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1)
+        if pattern.search(line)
+    ]
+    assert not offenders, "drop the ignore or narrow the type instead (KAN-367): " + ", ".join(offenders)
+
+
+def test_no_nosec_where_bandit_does_not_look() -> None:
+    security = (ROOT / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8")
+    assert "-r src" in security, "bandit's scope changed: update this guard (KAN-367)"
+    pattern = re.compile(r"#.*" + "no" + "sec")
+    offenders = [
+        f"{p.relative_to(ROOT).as_posix()}:{n}"
+        for p in _python_files()
+        if "src" not in p.relative_to(ROOT).parts[:1]
+        for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1)
+        if pattern.search(line)
+    ]
+    assert not offenders, "bandit scans only src, so this comment hides nothing (KAN-367): " + ", ".join(offenders)
+
+
+def test_only_the_season_hashed_file_is_exempt_from_the_dead_noqa_check() -> None:
+    ruff = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["ruff"]["lint"]
+    assert ruff.get("per-file-ignores") == {"evals/fixture_site.py": ["RUF100"]}, (
+        "a new exemption needs a reason like the season-hash one (KAN-367)"
+    )

@@ -1241,13 +1241,7 @@ def _expect_loop(tmp_path):
     loop = AgentLoop.__new__(AgentLoop)
     loop.perception_service = MagicMock()
     loop._recovered_errors = {}
-    loop._expect_reminded = {}
-    loop._pending_start_urls = {}
-    loop._opening_start_urls = set()
-    loop._secret_site_approved = {}
-    loop._dialog_pauses = {}
-    loop._dialog_approved = {}
-    loop._dialog_skipped_fp = {}
+    loop._runs = {}
     loop._artifacts = MagicMock()
     loop._artifacts.before_path.return_value = str(tmp_path / "step_1" / "before.png")
     return loop
@@ -1405,9 +1399,9 @@ def test_release_backend_run_state_forgets_expect_reminder(tmp_path):
 
     loop = _expect_loop(tmp_path)
     loop.policy_service = MagicMock()
-    loop._expect_reminded["r1"] = 4
+    loop._scratch("r1").expect_reminded = 4
     loop._release_backend_run_state("r1")
-    assert "r1" not in loop._expect_reminded
+    assert loop._peek("r1").expect_reminded == 0
 
 
 @pytest.mark.asyncio

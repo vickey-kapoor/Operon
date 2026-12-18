@@ -56,8 +56,8 @@ def test_a_restart_mid_run_keeps_the_earlier_steps_citable(tmp_path: Path, monke
 
         async def restarted(ctx):
             # The process restarted after step 1: memory holds only the rows written since.
-            for rows in loop._proof_rows.values():
-                del rows[:1]
+            for scratch in loop._runs.values():
+                del scratch.proof_rows[:1]
             await check(ctx)
 
         loop._check_done_proof = restarted

@@ -133,14 +133,13 @@ class RunLogFileHandler(logging.Handler):
 
 
 def _redact_secrets(text: str) -> str:
-    """Mask any stored secret value (KAN-103) in a line, as a last line of defence."""
-    from operon.core import vault
+    """Mask stored secret values (KAN-103) and common key shapes in a line, as a last line of defence.
 
-    if not vault.secrets_enabled():
-        return text
+    Whether or not ``OPERON_SECRETS`` is on: a value may have been stored earlier."""
+    from operon.core import secret_text
+
     try:
-        values = [v for name in vault.list_secrets() if (v := vault.get_secret(name))]
-        return str(vault.redact(text, values))
+        return secret_text.default_masker().mask(text)
     except Exception:  # noqa: BLE001 - if the vault cannot be read, write nothing it could leak
         return "[log line withheld: the secret vault could not be read]"
 

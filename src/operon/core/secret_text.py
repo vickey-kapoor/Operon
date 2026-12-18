@@ -514,7 +514,9 @@ class Masker:
 
         if stored is not None:
             return secret_needles(stored)
-        key = (vault.signature(), tuple(_env_secret_values()))  # taken before the read: a write during it rebuilds next time
+        signature = vault.signature()
+        key = (signature, tuple(_env_secret_values()))  # taken before the read: a write during it rebuilds next time
+        readable = all(isinstance(entry[3], str) for entry in signature)  # a file the signature could not read
         with self._lock:
             if key == self._key:
                 return self._needles
@@ -525,7 +527,8 @@ class Masker:
                 if strict:
                     raise
                 return secret_needles()
-            self._needles, self._key = built, key
+            self._needles = built
+            self._key = key if readable else None  # a key made around a read error equals nothing, so it is not kept
             return built
 
     def mask(self, text: str) -> str:

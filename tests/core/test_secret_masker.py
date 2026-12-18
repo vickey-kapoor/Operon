@@ -225,9 +225,9 @@ def test_a_same_size_replacement_in_one_mtime_tick_still_changes_the_signature(
         def __init__(self, entry: os.DirEntry[str]) -> None:
             self.name = entry.name
             real = entry.stat()
-            # the same mtime and size on both calls: only the inode and ctime can tell the files apart
+            # as Windows reports: the same mtime, size and ctime on both calls and no inode, so only the content differs
             self._stat = SimpleNamespace(
-                st_mtime_ns=1, st_size=real.st_size, st_ino=real.st_ino, st_ctime_ns=real.st_ctime_ns
+                st_mtime_ns=1, st_size=real.st_size, st_ino=0, st_ctime_ns=7
             )
 
         def stat(self) -> object:
@@ -247,3 +247,43 @@ def test_a_same_size_replacement_in_one_mtime_tick_still_changes_the_signature(
     before = vault.signature()
     vault.set_secret("a", "mm4Tr8vb")  # os.replace: a new inode
     assert vault.signature() != before
+
+
+def test_a_read_error_during_the_signature_is_a_change_not_a_stale_hit(
+    vault_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault.set_secret("aaa", "zq7Xk9pw")
+    masker = secret_text.Masker()
+    assert masker.mask("x zq7Xk9pw mm4Tr8vb") == "x [secret] mm4Tr8vb"  # cached for the one-secret vault
+    vault.set_secret("zzz", "mm4Tr8vb")  # sorts last
+    real = Path.read_bytes
+    failed: list[int] = []
+
+    def flaky(self: Path) -> bytes:
+        if self.name.startswith("zzz") and not failed:
+            failed.append(1)
+            raise PermissionError("sharing violation")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", flaky)
+    assert masker.mask("x zq7Xk9pw mm4Tr8vb") == "x [secret] [secret]"  # never the stale needles, never in clear
+    assert failed
+
+
+def test_a_persistently_unreadable_secret_file_withholds_every_line(
+    vault_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault.set_secret("aaa", "zq7Xk9pw")
+    vault.set_secret("zzz", "mm4Tr8vb")
+    real = Path.read_bytes
+
+    def broken(self: Path) -> bytes:
+        if self.name.startswith("zzz"):
+            raise PermissionError("locked")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", broken)
+    masker = secret_text.default_masker()
+    masker._key = None
+    for _ in range(3):
+        assert "withheld" in run_logging._redact_secrets("x zq7Xk9pw mm4Tr8vb")

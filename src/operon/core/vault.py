@@ -314,23 +314,30 @@ def stored_secret_values(*, strict: bool = False) -> list[str]:
     return values
 
 
-def signature() -> tuple[tuple[str, int, int, str], ...]:
+def signature() -> tuple[tuple[str, int, int, object], ...]:
     """``(file name, size, mtime_ns, digest)`` of each stored secret: changes when one is added, replaced or removed.
 
-    The digest is a SHA-256 of the name and the file's raw (still encrypted) bytes, so a replacement of the same size in
-    the same mtime tick is seen on every OS (Windows reports no inode, and keeps the creation time across a replace).
-    Nothing is decrypted, and the digest lives only in the caller's cache key."""
+    The digest is a SHA-256 of the name and the file's raw bytes (encrypted on Windows, plaintext on POSIX), read without
+    decrypting, so a replacement of the same size in the same mtime tick is seen on every OS (Windows reports no inode and
+    keeps the creation time across a replace). The digest lives only in the caller's cache key, beside the needles.
+
+    A file that cannot be read gets a fresh ``object()`` in place of its digest, which equals nothing: any read error
+    counts as a change, so a cached needle set is never served past it. A missing folder is an empty tuple."""
     import hashlib
 
     folder = vault_dir()
-    entries: list[tuple[str, int, int, str]] = []
+    entries: list[tuple[str, int, int, object]] = []
     try:
         with os.scandir(folder) as scan:
             for entry in scan:
-                if entry.name.endswith(_SUFFIX) and valid_name(entry.name[: -len(_SUFFIX)]):
+                if not (entry.name.endswith(_SUFFIX) and valid_name(entry.name[: -len(_SUFFIX)])):
+                    continue
+                try:
                     stat = entry.stat()
                     digest = hashlib.sha256(entry.name.encode("utf-8") + b"\0" + (folder / entry.name).read_bytes())
                     entries.append((entry.name, stat.st_size, stat.st_mtime_ns, digest.hexdigest()))
-    except OSError:  # no vault folder (or a file vanished mid-listing: the next call sees it)
+                except OSError:
+                    entries.append((entry.name, 0, 0, object()))
+    except OSError:  # no vault folder
         pass
-    return tuple(sorted(entries))
+    return tuple(sorted(entries, key=lambda e: e[0]))

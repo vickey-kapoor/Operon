@@ -42,7 +42,7 @@ from pathlib import Path
 
 from operon.core.launch_env import launch_env
 from operon.core.settings import get_settings
-from operon.environments.base import EnvironmentProvider, ProviderCheck
+from operon.environments.base import GuestProvider, ProviderCheck
 from operon.environments.guest import new_token
 
 logger = logging.getLogger(__name__)
@@ -92,14 +92,17 @@ def free_local_port() -> int:
         return int(probe.getsockname()[1])
 
 
-class AzureVmProvider(EnvironmentProvider):
+class AzureVmProvider(GuestProvider):
     name = "azure-vm"
     summary = (
         "An existing Windows VM in Azure, started on demand and deallocated after "
         "(starting it starts a billed VM)."
     )
-    runs_on_host = False
     billed = True  # start() starts a billed VM
+
+    @property
+    def start_budget_s(self) -> float:
+        return self.start_timeout_s + self.guest_timeout_s
 
     def __init__(
         self,
@@ -127,8 +130,6 @@ class AzureVmProvider(EnvironmentProvider):
         self._sleep = sleep
         self._which = which
         self._pick_port = port_picker
-        self._token: str | None = None
-        self._endpoint: str | None = None
         self._tunnel: subprocess.Popen | None = None
         # True from the moment ``az vm start`` is sent until a deallocate succeeds.
         self._billing = False
@@ -338,15 +339,6 @@ class AzureVmProvider(EnvironmentProvider):
                     raise AzureVmError(f"{exc} | {stop_exc}") from exc
             raise
         logger.info("azure-vm: guest ready at %s", self._endpoint)
-
-    def build_executor(self):
-        if self._endpoint is None or self._token is None:
-            raise RuntimeError("azure-vm: start() must finish before build_executor()")
-        from operon.environments.remote import RemoteDesktopExecutor
-
-        # A loopback address (the tunnel's end), so a typed secret is allowed to go to it
-        # without any trusted_host: the guest itself is only reachable through the ssh tunnel.
-        return RemoteDesktopExecutor(self._endpoint, self._token)
 
     def _close_tunnel(self) -> None:
         tunnel, self._tunnel = self._tunnel, None

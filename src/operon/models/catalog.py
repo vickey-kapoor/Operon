@@ -50,6 +50,11 @@ class Catalog:
 
 @lru_cache(maxsize=1)
 def catalog() -> Catalog:
+    """The catalog of the packaged models.yaml."""
+    return build_catalog(PACKAGED_REGISTRY)
+
+
+def build_catalog(path: Path) -> Catalog:
     # Imported here: the registry's package pulls in operon.models.usage, which imports this module.
     from operon.agent.backends.model_adapter.registry import (
         ModelRegistryError,
@@ -57,8 +62,8 @@ def catalog() -> Catalog:
         load_registry,
     )
 
-    profiles = load_registry(PACKAGED_REGISTRY)
-    entries = load_catalog(PACKAGED_REGISTRY)
+    profiles = load_registry(path)
+    entries = load_catalog(path)
     anthropic: dict[str, Prices] = {}
     gemini: dict[str, Prices] = {}
     for name, profile in profiles.items():
@@ -73,7 +78,9 @@ def catalog() -> Catalog:
         (anthropic if entry.provider == "anthropic" else gemini)[model_id.lower()] = (
             price.input_per_mtok, price.output_per_mtok, price.cached_input_per_mtok)
     osworld = {name: p for name, p in profiles.items() if p.osworld}
-    default = next(model_id for model_id, entry in entries.items() if entry.osworld_default)
+    default = next((model_id for model_id, entry in entries.items() if entry.osworld_default), None)
+    if default is None:
+        raise ModelRegistryError(f"{path}: the catalog needs one entry with osworld_default: true")
     # Default first, then models.yaml order.
     gemini_labels = {default: entries[default].label or default}
     for model_id, entry in entries.items():

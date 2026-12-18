@@ -950,7 +950,11 @@ def test_the_masking_lint_fires_on_a_local_replace(tmp_path: Path, monkeypatch: 
 def _model_id_tables(root: Path) -> list[str]:
     from operon.models.catalog import catalog
 
-    pattern = re.compile(r"""["'](%s)["']\s*:""" % "|".join(re.escape(m) for m in catalog().model_ids))
+    ids = "|".join(re.escape(m) for m in catalog().model_ids)
+    pattern = re.compile(r"""["'](%s)["']\s*:""" % ids)  # a dict entry keyed by an id
+    quoted = re.compile(r"""["'](%s)["']""" % ids)  # two or more ids on one line: a list, tuple or set copy
+    # Not seen: YAML, shell and workflow files (osworld-bench.yml is checked by tests/evals/test_bench_batch.py), and a
+    # list whose ids sit on different lines.
     skip = {"evals/osworld_models.json", "dashboard/models.js"}
     files: list[Path] = []
     for folder in ("src", "evals", "scripts", "dashboard"):
@@ -961,7 +965,7 @@ def _model_id_tables(root: Path) -> list[str]:
         if rel in skip or rel.startswith("evals/recordings/") or "__pycache__" in rel or "node_modules" in rel:
             continue
         for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-            if pattern.search(line):
+            if pattern.search(line) or len({m.group(1) for m in quoted.finditer(line)}) >= 2:
                 found.append(f"{rel}:{number}")
     return found
 
@@ -986,7 +990,8 @@ def test_the_model_table_guard_fires_on_a_second_copy(tmp_path: Path) -> None:
     (tmp_path / "dashboard" / "api").mkdir()
     (tmp_path / "dashboard" / "api" / "runs.js").write_text('const M = { "gpt-6.2-sol": "Sol" };\n')
     (tmp_path / "dashboard" / "api" / "more.mjs").write_text('export const M = { "gemini-4-carbon": 1 };\n')
+    (tmp_path / "evals" / "list.py").write_text('X = ("gemini-3.5-flash", "gemini-3.8-flash")\nY = ("claude-opus-5-5", "claude-fable-")\n')
     (tmp_path / "dashboard" / "node_modules").mkdir()
     (tmp_path / "dashboard" / "node_modules" / "dep.js").write_text('const M = { "gpt-6.2-sol": 1 };\n')
     assert _model_id_tables(tmp_path) == [
-        "dashboard/api/more.mjs:1", "dashboard/api/runs.js:1", "dashboard/app.js:1", "src/prices.py:2"]
+        "dashboard/api/more.mjs:1", "dashboard/api/runs.js:1", "dashboard/app.js:1", "evals/list.py:1", "src/prices.py:2"]

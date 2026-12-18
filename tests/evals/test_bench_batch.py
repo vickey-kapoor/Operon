@@ -346,7 +346,8 @@ def test_the_model_is_part_of_a_cells_identity_and_the_matrix() -> None:
 def test_osworld_bench_workflow_takes_a_model_and_gates_the_keys() -> None:
     wf = _workflow("osworld-bench.yml")
     dispatch = wf[True]["workflow_dispatch"]["inputs"]["model"]
-    # The expected lists come from models.yaml (KAN-377). A model added there needs this workflow edited by Vickey.
+    # The expected lists come from the catalog (models.yaml, KAN-377), whose values tests/models/test_catalog.py pins to
+    # main's literals. A model added there needs this workflow edited by Vickey.
     fix = "models.yaml lists a model this workflow does not: edit .github/workflows/osworld-bench.yml (Vickey must)"
     profiles = list(osworld.MODEL_LABELS)
     assert dispatch["type"] == "choice" and dispatch["options"] == ["", *profiles], fix

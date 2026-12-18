@@ -196,11 +196,17 @@ def _load(path: str) -> tuple[tuple[str, ModelProfile], ...]:
         except ValidationError as exc:
             raise ModelRegistryError(f"profile {name!r} in {path} is invalid: {exc}") from exc
     entries = _load_catalog(path)
-    priced = {profile.model: name for name, profile in profiles}
+    # Ids are compared in lower case, as the cost cap looks them up (operon.models.catalog).
+    priced = {profile.model.lower(): name for name, profile in profiles}
+    seen: set[str] = set()
     for model_id, _ in entries:
-        if model_id in priced:
+        key = model_id.lower()
+        if key in seen:
+            raise ModelRegistryError(f"catalog in {path} lists model {model_id!r} twice (ids differ only by case)")
+        seen.add(key)
+        if key in priced:
             raise ModelRegistryError(
-                f"model {model_id!r} in {path} is priced twice: by profile {priced[model_id]!r} and by the catalog"
+                f"model {model_id!r} in {path} is priced twice: by profile {priced[key]!r} and by the catalog"
             )
     return tuple(profiles)
 

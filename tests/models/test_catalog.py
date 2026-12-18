@@ -27,6 +27,7 @@ from operon.models.catalog import (
 from operon.models.usage import ModelProvider, estimate_usage_cost
 
 REPO = Path(__file__).resolve().parents[2]
+PACKAGED_PATH = catalog_module.PACKAGED_REGISTRY
 
 # Copied from main (src/operon/models/usage.py before KAN-377): (input, output, cache read) per million tokens.
 OLD_ANTHROPIC_PRICES = {
@@ -235,3 +236,21 @@ def test_a_fresh_interpreter_imports_the_cost_modules_first(module: str) -> None
         done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, encoding="utf-8", cwd=REPO,
                               stdin=subprocess.DEVNULL, timeout=120)
     assert done.returncode == 0, done.stderr
+
+
+def test_ids_are_compared_in_lower_case(tmp_path: Path) -> None:
+    profile = {"adapter": "claude_native", "model": "Claude-X", "pricing": {"input_per_mtok": 1, "output_per_mtok": 2}}
+    entry = {"provider": "anthropic", "pricing": GEMINI["pricing"]}
+    with pytest.raises(ModelRegistryError, match="priced twice"):
+        load_registry(_write(tmp_path, {"p": profile, "catalog": {"claude-x": entry}}))
+    with pytest.raises(ModelRegistryError, match="differ only by case"):
+        load_registry(_write(tmp_path, {"catalog": {"claude-y": entry, "Claude-Y": entry}}))
+
+
+def test_a_catalog_with_no_osworld_default_is_a_clear_error(tmp_path: Path) -> None:
+    from operon.models.catalog import build_catalog
+
+    path = _write(tmp_path, {"catalog": {"a": {"provider": "gemini", "pricing": GEMINI["pricing"]}}})
+    with pytest.raises(ModelRegistryError, match="osworld_default"):
+        build_catalog(path)
+    assert build_catalog(PACKAGED_PATH).default_gemini == "gemini-3.5-flash"

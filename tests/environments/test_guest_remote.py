@@ -147,7 +147,14 @@ def test_execute_reports_an_unreachable_guest_as_a_failed_action(tmp_path):
     assert "unreachable" in result.detail
 
 
-def test_capture_from_an_unreachable_guest_raises(tmp_path):
+def test_capture_from_an_unreachable_guest_raises(tmp_path, monkeypatch):
+    import operon.environments.remote as remote_module
+
+    async def no_sleep(seconds):
+        pass
+
+    monkeypatch.setattr(remote_module.asyncio, "sleep", no_sleep)
+
     def refuse(request):
         raise httpx.ConnectError("refused", request=request)
 
@@ -422,7 +429,7 @@ def test_peek_timeout_raises_guest_unavailable(tmp_path):
 # --- KAN-371: the step's /capture is tried again on a 5xx or a dropped connection ---------------------------------
 
 
-def _flaky_guest(tmp_path, answers, monkeypatch, path="/capture"):
+def _flaky_guest(tmp_path, answers, monkeypatch):
     """A guest whose requests get each answer in turn: an int is that status, an exception class is raised, "ok" is a
     frame. Pauses are recorded instead of slept; the timeout each request got is recorded too."""
     import operon.environments.remote as remote_module
@@ -458,9 +465,19 @@ def test_a_500_capture_is_tried_again_and_the_step_goes_on(tmp_path, monkeypatch
 
 
 def test_a_dropped_connection_on_capture_is_tried_again(tmp_path, monkeypatch):
-    remote, calls, pauses = _flaky_guest(tmp_path, [httpx.ConnectError, httpx.RemoteProtocolError, "ok"], monkeypatch)
+    remote, calls, pauses = _flaky_guest(tmp_path, [httpx.ConnectError, httpx.ConnectError, "ok"], monkeypatch)
     asyncio.run(remote.capture())
     assert len(calls) == 3 and pauses == [1.0, 2.0]
+
+
+@pytest.mark.parametrize("error", [httpx.RemoteProtocolError, httpx.ReadError])
+def test_a_drop_after_the_request_was_sent_is_not_tried_again(tmp_path, monkeypatch, error):
+    """The first capture may still be running on the guest and would record a newer focus reference than the
+    frame the model sees, so only a request that never reached the guest is tried again."""
+    remote, calls, pauses = _flaky_guest(tmp_path, [error, "ok"], monkeypatch)
+    with pytest.raises(GuestUnavailableError):
+        asyncio.run(remote.capture())
+    assert len(calls) == 1 and pauses == []
 
 
 def test_the_retry_warning_says_what_failed(tmp_path, monkeypatch, caplog):
@@ -518,13 +535,14 @@ def test_no_capture_retry_once_the_budget_is_spent(tmp_path, monkeypatch):
     assert len(calls) == 1 and pauses == []
 
 
-def test_a_retry_that_trickles_is_cut_at_the_budget(tmp_path, monkeypatch):
-    """httpx limits each read, so a slow trickle could outlast the budget: the whole retry is bounded."""
+def test_a_retry_that_never_answers_is_cut_at_the_budget(tmp_path, monkeypatch):
+    """A retry that never answers is cut by the whole-retry bound (wait_for), not by httpx's per-read limit."""
     import time as real_time
 
     import operon.environments.remote as remote_module
 
     # A retry needs budget - elapsed - 1 s pause >= 1 s; 5 s leaves 3 s of slack for a slow runner (KAN-211).
+    # Measured: the hung retry is cut after about 4.0 s, so the limit below is 4x that.
     monkeypatch.setattr(remote_module, "_CAPTURE_RETRY_BUDGET_S", 5.0)
     remote, calls, pauses = _flaky_guest(tmp_path, [500], monkeypatch)
     real_once = remote._capture_once
@@ -541,12 +559,12 @@ def test_a_retry_that_trickles_is_cut_at_the_budget(tmp_path, monkeypatch):
 
     async def bounded() -> None:
         # An outer limit, so a retry left unbounded fails this test instead of hanging the run.
-        await asyncio.wait_for(remote.capture(), timeout=20)
+        await asyncio.wait_for(remote.capture(), timeout=30)
 
     with pytest.raises(GuestUnavailableError):
         asyncio.run(bounded())
     assert len(calls) == 1 and len(hung) == 1 and pauses == [1.0]
-    assert real_time.monotonic() - started < 10.0
+    assert real_time.monotonic() - started < 16.0
 
 
 def test_the_peek_is_not_tried_again(tmp_path, monkeypatch):

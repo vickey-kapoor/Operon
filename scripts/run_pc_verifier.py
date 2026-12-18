@@ -23,6 +23,7 @@ Nothing secret is ever printed or logged.
 from __future__ import annotations
 
 import argparse
+import ast
 import ctypes
 import json
 import os
@@ -35,7 +36,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
@@ -54,9 +55,11 @@ MAX_FILES = 300
 PER_PAGE = 100
 MAX_PAGES = 20
 MAX_BODY_BYTES = 25 * 1024 * 1024
-LOCK_STALE_S = 3 * 3600
+LOCK_STALE_S = 3 * 3600  # the default; main() uses the pass budget plus 30 minutes
 KEEP_LOGS = 50
 MAX_TURNS = "60"
+MAX_SUMMARY_CHARS = 20000
+MAX_ATTEMPTS = 2  # no-verdict tries per PR head and kind, then stop retrying that head
 JSON_ACCEPT = "application/vnd.github+json"
 DIFF_ACCEPT = "application/vnd.github.diff"
 
@@ -124,7 +127,7 @@ _APP_ID_RE = re.compile(r"[0-9]{1,12}")
 _CONFIG_KEYS = frozenset(
     {
         "repo", "app_id", "key_file", "gh_token_file", "clone_dir", "state_dir", "claude_exe", "git_exe",
-        "python_exe", "openssl_dir", "git_bash", "secrets_dir", "min_free_mb", "claude_timeout_s",
+        "python_exe", "openssl_dir", "git_bash", "secrets_dir", "min_free_mb", "claude_timeout_s", "pass_budget_s",
         "verifier_model", "top_review_model",
     }
 )  # fmt: skip
@@ -159,6 +162,7 @@ class Config:
     secrets_dir: str
     min_free_mb: int
     claude_timeout_s: int
+    pass_budget_s: int
     verifier_model: str
     top_review_model: str
 
@@ -215,6 +219,7 @@ def parse_config(raw: Any) -> Config:
         secrets_dir=_text(raw, "secrets_dir"),
         min_free_mb=_whole_number(raw, "min_free_mb", 1500, 0),
         claude_timeout_s=_whole_number(raw, "claude_timeout_s", 1800, 1),
+        pass_budget_s=_whole_number(raw, "pass_budget_s", 6000, 60),
         verifier_model=_text(raw, "verifier_model", "opus"),
         top_review_model=_text(raw, "top_review_model", "fable"),
     )
@@ -302,18 +307,47 @@ def kinds_needed(pr: Mapping[str, Any], runs: Sequence[Mapping[str, Any]]) -> li
     return kinds
 
 
-def ci_ready(runs: Sequence[Mapping[str, Any]]) -> tuple[bool, str]:
-    """CI is ready when it has run, all of it has finished, and none of it ended badly."""
+def ci_ready(runs: Sequence[Mapping[str, Any]], required: Sequence[str] = ()) -> tuple[bool, str]:
+    """CI is ready when it has run, every required check has finished, and none of it ended badly."""
     ci = [r for r in runs if not is_app_run(r)]
     if not ci:
         return False, "no CI check runs yet"
     waiting = [r for r in ci if r.get("status") != "completed"]
     if waiting:
         return False, f"CI still running ({len(waiting)} of {len(ci)} not completed)"
+    done = {r.get("name") for r in ci}
+    missing = [name for name in required if name not in done]
+    if missing:
+        return False, f"required check not finished or not started: {missing[0]} ({len(missing)} missing)"
     bad = [r for r in ci if r.get("conclusion") in BAD_CONCLUSIONS]
     if bad:
         return False, f"CI has {len(bad)} check run(s) that ended badly"
     return True, "CI finished"
+
+
+def read_required_checks(clone_dir: str) -> list[str] | None:
+    """REQUIRED_CHECKS from main's ``scripts/pr_gate.py``, read as text with ``ast`` (never imported or run)."""
+    try:
+        tree = ast.parse(Path(clone_dir, "scripts", "pr_gate.py").read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError):
+        return None
+    for node in tree.body:
+        name: str | None = None
+        value: ast.expr | None = None
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            name, value = node.targets[0].id, node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+            name, value = node.target.id, node.value
+        if name != "REQUIRED_CHECKS" or value is None:
+            continue
+        try:
+            found = ast.literal_eval(value)
+        except ValueError:
+            return None
+        if isinstance(found, (tuple, list)) and found and all(type(x) is str for x in found):
+            return [str(x) for x in found]
+        return None
+    return None
 
 
 def parse_verdict(result: str) -> str | None:
@@ -344,21 +378,58 @@ def parse_claude_output(stdout: str) -> str | None:
     return result if isinstance(result, str) else None
 
 
-def leaks_secret(summary: str, pem: str, token: str) -> bool:
-    """True if the summary shows a private key, any 20 characters of the key's body lines, or the token."""
-    if "PRIVATE KEY" in summary:
+_B64_RUN = re.compile(r"[A-Za-z0-9+/=]{200,}", re.ASCII)
+
+
+def string_values(data: Any) -> list[str]:
+    """Every string of 20 or more characters anywhere in decoded JSON."""
+    if isinstance(data, str):
+        return [data] if len(data) >= 20 else []
+    values: list[str] = []
+    if isinstance(data, dict):
+        for item in data.values():
+            values.extend(string_values(item))
+    elif isinstance(data, list):
+        for item in data:
+            values.extend(string_values(item))
+    return values
+
+
+def read_credential_strings(path: Path) -> list[str] | None:
+    """The long strings of the Claude credentials file, or None when it cannot be read (that source is skipped)."""
+    try:
+        return string_values(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return None
+
+
+def _slice_in(text: str, secret: str) -> bool:
+    body = "".join(secret.split())
+    return len(body) >= 20 and any(body[i : i + 20] in text for i in range(len(body) - 19))
+
+
+def leaks_secret(summary: str, pem: str, token: str, extra: Sequence[str] = ()) -> bool:
+    """True if the summary shows a private key, any 20 characters of a secret, or a long run of base64.
+
+    The secrets are the key's body lines, the GitHub token, and ``extra`` (long strings of the Claude credentials).
+    """
+    if "PRIVATE KEY" in summary or _B64_RUN.search(summary):
         return True
     squeezed = "".join(summary.split())
     for line in pem.splitlines():
-        body = "".join(line.split())
-        if not body or body.startswith("-----"):
-            continue
-        if len(body) < 20:
-            continue
-        if any(body[i : i + 20] in squeezed for i in range(len(body) - 19)):
+        if not line.strip().startswith("-----") and _slice_in(squeezed, line):
             return True
+    if any(_slice_in(squeezed, secret) for secret in extra):
+        return True
     token = token.strip()
     return bool(token) and token in summary
+
+
+def cap_summary(text: str) -> str:
+    if len(text) <= MAX_SUMMARY_CHARS:
+        return text
+    note = "\n\n[The summary was cut at 20000 characters.]\n"
+    return text[: MAX_SUMMARY_CHARS - len(note)] + note
 
 
 def env_allowlist(environ: Mapping[str, str], git_bash: str | None = None) -> dict[str, str]:
@@ -384,29 +455,56 @@ def post_env(environ: Mapping[str, str], cfg: Config) -> dict[str, str]:
     return env
 
 
-def git_env(environ: Mapping[str, str]) -> dict[str, str]:
+def git_env(environ: Mapping[str, str], state_dir: str) -> dict[str, str]:
+    """No system or user git config (an empty one in the state folder), and never a prompt."""
     env = env_allowlist(environ)
+    gitconfig = Path(state_dir) / "gitconfig"
+    gitconfig.parent.mkdir(parents=True, exist_ok=True)
+    gitconfig.touch()
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = str(gitconfig)
     env["GIT_TERMINAL_PROMPT"] = "0"
     return env
 
 
-def deny_rule(secrets_dir: str, home: str | None) -> str:
-    """The Claude Code deny rule that hides the secrets folder: ``~/...`` under home, else ``//c/...``."""
-    path = PureWindowsPath(secrets_dir)
+def git_argv(git_exe: str, args: Sequence[str]) -> list[str]:
+    """Every git call runs with no hooks and no fsmonitor, whatever the clone's own config says."""
+    return [git_exe, "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false", *args]
+
+
+def rule_path(path: str, home: str | None) -> str:
+    """A path as Claude Code permission rules write it: ``~/...`` under home, else ``//c/...`` (drive lowercased)."""
+    p = PureWindowsPath(path)
     if home:
         try:
-            rel = path.relative_to(PureWindowsPath(home))
+            rel = p.relative_to(PureWindowsPath(home))
         except ValueError:
             pass
         else:
-            return f"Read(~/{rel.as_posix()}/**)"
-    if path.drive:
-        rest = path.as_posix()[len(path.drive) :].lstrip("/")
-        return f"Read(//{path.drive[0].lower()}/{rest}/**)"
-    return "Read(//" + path.as_posix().lstrip("/") + "/**)"
+            return f"~/{rel.as_posix()}"
+    if p.drive:
+        rest = p.as_posix()[len(p.drive) :].lstrip("/")
+        return f"//{p.drive[0].lower()}/{rest}"
+    return "//" + p.as_posix().lstrip("/")
 
 
-def claude_argv(claude_exe: str, model: str, deny: str, review_dir: str) -> list[str]:
+def access_rules(cfg: Config, review_dir: str, home: str | None, config_path: str) -> tuple[list[str], list[str]]:
+    """(allow rules, deny rules). The model may read only main's clone and this review folder; the rest is denied
+    by ``dontAsk``, and the places that hold secrets or logs are denied by name as well."""
+    allows = [
+        f"{tool}({rule_path(folder, home)}/**)" for tool in ALLOWED_TOOLS for folder in (cfg.clone_dir, review_dir)
+    ]
+    denies = [
+        f"Read({rule_path(cfg.secrets_dir, home)}/**)",
+        "Read(~/.claude/**)",
+        "Read(~/.claude.json)",
+        f"Read({rule_path(str(Path(cfg.state_dir) / 'logs'), home)}/**)",
+        f"Read({rule_path(config_path, home)})",
+    ]
+    return allows, denies
+
+
+def claude_argv(claude_exe: str, model: str, allows: Sequence[str], denies: Sequence[str], review_dir: str) -> list[str]:
     return [
         claude_exe,
         "-p",
@@ -417,10 +515,10 @@ def claude_argv(claude_exe: str, model: str, deny: str, review_dir: str) -> list
         "--permission-mode",
         "dontAsk",
         "--allowedTools",
-        *ALLOWED_TOOLS,
+        *allows,
         "--disallowedTools",
         *DENIED_TOOLS,
-        deny,
+        *denies,
         "--add-dir",
         review_dir,
         "--strict-mcp-config",
@@ -560,7 +658,11 @@ def gather_review_data(
     shutil.rmtree(review_dir, ignore_errors=True)
     review_dir.mkdir(parents=True)
     compare = f"/repos/{repo}/compare/main...{sha}"
-    files = gh.pages(compare, key="files", stop_at=MAX_FILES)
+    # GitHub returns up to 300 files on page 1 and no files on later pages, so read page 1 once.
+    data = gh.get_json(compare)
+    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(files, list):
+        raise GitHubError(f"unexpected answer for GET {compare}")
     if len(files) >= MAX_FILES:
         return f"{MAX_FILES} or more files changed"
     status, diff = gh.request(compare, accept=DIFF_ACCEPT)
@@ -596,9 +698,61 @@ def gather_review_data(
 # One pass
 # --------------------------------------------------------------------------------------------------------------
 
-ReviewFn = Callable[[str, int, str, Path], str | None]  # (kind, pr number, sha, review dir) -> the model's text
+ReviewFn = Callable[[str, int, str, Path, float], str | None]  # (kind, pr, sha, review dir, seconds) -> text
 PostFn = Callable[[str, str, str, str], bool]  # (sha, kind, conclusion, summary) -> posted
 Logger = Callable[[str], None]
+
+
+class Budget:
+    """One total time budget for a whole pass (KAN-281 Lesson): no review starts without its full time left."""
+
+    def __init__(self, total_s: float, clock: Callable[[], float] = time.monotonic):
+        self._clock = clock
+        self._end = clock() + total_s
+
+    def remaining(self) -> float:
+        return max(0.0, self._end - self._clock())
+
+
+class Attempts:
+    """No-verdict tries per ``<pr>:<sha>:<kind>``, kept in ``attempts.json`` so a head is not retried forever."""
+
+    def __init__(self, path: Path | None):
+        self._path = path
+        self._counts: dict[str, int] = {}
+        self._told: set[str] = set()
+        if path is not None:
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                data = {}
+            if isinstance(data, dict):
+                self._counts = {str(k): v for k, v in data.items() if type(v) is int}
+
+    def count(self, key: str) -> int:
+        return self._counts.get(key, 0)
+
+    def bump(self, key: str) -> None:
+        self._counts[key] = self.count(key) + 1
+        self._save()
+
+    def first_mention(self, key: str) -> bool:
+        """True once per pass for a key, so a given-up head is logged once."""
+        if key in self._told:
+            return False
+        self._told.add(key)
+        return True
+
+    def prune(self, open_numbers: Collection[int]) -> None:
+        keep = {k: v for k, v in self._counts.items() if k.split(":", 1)[0].isdigit() and int(k.split(":", 1)[0]) in open_numbers}
+        if keep != self._counts:
+            self._counts = keep
+            self._save()
+
+    def _save(self) -> None:
+        if self._path is not None:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            self._path.write_text(json.dumps(self._counts, sort_keys=True), encoding="utf-8")
 
 
 def model_for(cfg: Config, kind: str) -> str:
@@ -629,6 +783,7 @@ def _post_if_current(
     if is_stale(gh, cfg.repo, number, sha):
         log(f"PR #{number}: stale (head changed, closed or draft); posted nothing for {kind}")
         return
+    summary = cap_summary(summary)
     if guard(summary):
         log(f"PR #{number}: the {kind} text looked like a secret; posting a failure with fixed text")
         summary, conclusion = LEAK_SUMMARY, "failure"
@@ -646,6 +801,9 @@ def process_pr(
     guard: Callable[[str], bool],
     log: Logger,
     dry_run: bool,
+    budget: Budget,
+    attempts: Attempts,
+    required: Sequence[str] = (),
 ) -> None:
     number = int(pr["number"])
     sha = str((pr.get("head") or {}).get("sha", ""))
@@ -653,12 +811,15 @@ def process_pr(
     kinds = kinds_needed(pr, runs)
     if not kinds:
         return
-    ready, why = ci_ready(runs)
+    ready, why = ci_ready(runs, required)
     if not ready:
         log(f"PR #{number} {sha[:12]}: skipped this pass, {why}")
         return
     if dry_run:
         log(f"PR #{number} {sha[:12]}: would review for {', '.join(kinds)} (dry run: no model, no post)")
+        return
+    if budget.remaining() < cfg.claude_timeout_s:
+        log(f"PR #{number}: the pass budget is used up; left for the next pass")
         return
     review_dir = review_root / f"{number}-{sha}"
     too_large = gather_review_data(cfg.repo, gh, pr, sha, runs, review_dir)
@@ -667,10 +828,20 @@ def process_pr(
             summary = TOO_LARGE_SUMMARY.format(why=too_large)
             _post_if_current(gh, cfg, number, sha, kind, "failure", summary, guard, post, log)
             continue
-        result = review(kind, number, sha, review_dir)
+        key = f"{number}:{sha}:{kind}"
+        if attempts.count(key) >= MAX_ATTEMPTS:
+            if attempts.first_mention(key):
+                log(f"PR #{number}: {kind} gave no verdict {MAX_ATTEMPTS} times for this head; not retrying it")
+            continue
+        left = budget.remaining()
+        if left < cfg.claude_timeout_s:
+            log(f"PR #{number}: the pass budget is used up before the {kind} review; left for the next pass")
+            return
+        result = review(kind, number, sha, review_dir, min(float(cfg.claude_timeout_s), left))
         verdict = None if result is None else parse_verdict(result)
         if result is None or verdict is None:
-            log(f"PR #{number}: no verdict for {kind}; posted nothing this pass")
+            attempts.bump(key)
+            log(f"PR #{number}: no verdict for {kind} (try {attempts.count(key)} of {MAX_ATTEMPTS}); posted nothing")
             continue
         summary = summary_text(model_for(cfg, kind), sha, result)
         _post_if_current(gh, cfg, number, sha, kind, verdict, summary, guard, post, log)
@@ -687,15 +858,21 @@ def run_pass(
     *,
     dry_run: bool = False,
     once_pr: int | None = None,
+    required: Sequence[str] = (),
+    budget: Budget | None = None,
+    attempts: Attempts | None = None,
 ) -> None:
     """List the open PRs and process each. A GitHub failure for one PR skips it; a failed listing fails the pass."""
+    budget = budget if budget is not None else Budget(cfg.pass_budget_s)
+    attempts = attempts if attempts is not None else Attempts(None)
     prs = select_prs(gh.pages(f"/repos/{cfg.repo}/pulls?state=open&base=main"), cfg.repo)
     log(f"{len(prs)} open non-draft PR(s) from this repo into main")
+    attempts.prune({int(p["number"]) for p in prs})
     for pr in prs:
         if once_pr is not None and pr.get("number") != once_pr:
             continue
         try:
-            process_pr(cfg, gh, pr, review_root, review, post, guard, log, dry_run)
+            process_pr(cfg, gh, pr, review_root, review, post, guard, log, dry_run, budget, attempts, required)
         except GitHubError as e:
             log(f"PR #{pr.get('number')}: skipped this pass: {e}")
 
@@ -757,7 +934,11 @@ def run_process(
             return ProcResult(proc.returncode, out, err, False)
         except subprocess.TimeoutExpired:
             _kill_tree(proc)
-            out, err = proc.communicate(timeout=60)
+            try:
+                out, err = proc.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                _kill_tree(proc)  # a pipe is still held open: kill again and give back what we have
+                return ProcResult(-1, b"", b"", True)
             return ProcResult(proc.returncode, out, err, True)
     finally:
         if proc.poll() is None:
@@ -796,8 +977,8 @@ def free_memory_mb() -> int | None:
     return None
 
 
-def acquire_lock(path: Path, now: float | None = None) -> bool:
-    """Create the lock file; a lock older than 3 hours is stale and is taken over. False if another pass holds it."""
+def acquire_lock(path: Path, now: float | None = None, stale_s: float = LOCK_STALE_S) -> bool:
+    """Create the lock file; a lock older than ``stale_s`` (the pass budget plus 30 minutes) is stale and is taken over. False if another pass holds it."""
     now = time.time() if now is None else now
     path.parent.mkdir(parents=True, exist_ok=True)
     for _ in range(2):
@@ -808,7 +989,7 @@ def acquire_lock(path: Path, now: float | None = None) -> bool:
                 age = now - path.stat().st_mtime
             except OSError:
                 continue
-            if age < LOCK_STALE_S:
+            if age < stale_s:
                 return False
             try:
                 path.unlink()
@@ -858,7 +1039,7 @@ class RunLog:
 
 
 def _git(cfg: Config, args: Sequence[str], cwd: str | None, timeout: int = 600) -> bytes:
-    done = run_process([cfg.git_exe, *args], git_env(os.environ), cwd or os.getcwd(), timeout)
+    done = run_process(git_argv(cfg.git_exe, args), git_env(os.environ, cfg.state_dir), cwd or os.getcwd(), timeout)
     if done.timed_out or done.returncode != 0:
         raise GitHubError(f"git {args[0]} failed (exit {done.returncode})")
     return done.stdout
@@ -884,17 +1065,17 @@ def copy_post_script(cfg: Config, dest_dir: Path) -> Path:
     return dest
 
 
-def make_review_fn(cfg: Config, log: Logger) -> ReviewFn:
+def make_review_fn(cfg: Config, config_path: str, log: Logger) -> ReviewFn:
     home = os.environ.get("USERPROFILE") or os.environ.get("HOME") or str(Path.home())
-    deny = deny_rule(cfg.secrets_dir, home)
     env = env_allowlist(os.environ, cfg.git_bash)
 
-    def review(kind: str, number: int, sha: str, review_dir: Path) -> str | None:
-        argv = claude_argv(cfg.claude_exe, model_for(cfg, kind), deny, str(review_dir))
+    def review(kind: str, number: int, sha: str, review_dir: Path, timeout_s: float) -> str | None:
+        allows, denies = access_rules(cfg, str(review_dir), home, config_path)
+        argv = claude_argv(cfg.claude_exe, model_for(cfg, kind), allows, denies, str(review_dir))
         prompt = build_prompt(kind, cfg.repo, number, sha, str(review_dir))
-        done = run_process(argv, env, cfg.clone_dir, cfg.claude_timeout_s, prompt.encode("utf-8"))
+        done = run_process(argv, env, cfg.clone_dir, timeout_s, prompt.encode("utf-8"))
         if done.timed_out:
-            log(f"PR #{number}: claude ({kind}) timed out after {cfg.claude_timeout_s} s and was killed")
+            log(f"PR #{number}: claude ({kind}) timed out after {int(timeout_s)} s and was killed")
             return None
         if done.returncode != 0:
             log(f"PR #{number}: claude ({kind}) exited {done.returncode}")
@@ -926,13 +1107,21 @@ def make_post_fn(cfg: Config, script: Path, tmp: Path, log: Logger) -> PostFn:
     return post
 
 
-def make_guard(cfg: Config, token: str) -> Callable[[str], bool]:
+def make_guard(cfg: Config, token: str, log: Logger) -> Callable[[str], bool]:
+    home = os.environ.get("USERPROFILE") or os.environ.get("HOME") or str(Path.home())
+    credentials = Path(home) / ".claude" / ".credentials.json"
+    told: list[bool] = []
+
     def guard(summary: str) -> bool:
         try:
             pem = Path(cfg.key_file).read_text(encoding="utf-8")
         except OSError:
             return True  # cannot check, so do not let the text out
-        return leaks_secret(summary, pem, token)
+        extra = read_credential_strings(credentials)
+        if extra is None and not told:
+            told.append(True)
+            log("the Claude credentials file could not be read; it is not part of the leak check this pass")
+        return leaks_secret(summary, pem, token, extra or ())
 
     return guard
 
@@ -945,6 +1134,10 @@ def run(cfg: Config, args: argparse.Namespace, log: RunLog) -> int:
     token = read_token(cfg)
     gh = GitHub(token)
     update_main_clone(cfg, log)
+    required = read_required_checks(cfg.clone_dir)
+    if required is None:
+        log("skipped: REQUIRED_CHECKS could not be read from main's scripts/pr_gate.py; refusing to review")
+        return 0
     with tempfile.TemporaryDirectory(prefix="pc-verifier-") as tmp_name:
         tmp = Path(tmp_name)
         script = copy_post_script(cfg, tmp)
@@ -952,12 +1145,14 @@ def run(cfg: Config, args: argparse.Namespace, log: RunLog) -> int:
             cfg,
             gh,
             Path(cfg.state_dir) / "review",
-            make_review_fn(cfg, log),
+            make_review_fn(cfg, os.path.abspath(args.config), log),
             make_post_fn(cfg, script, tmp, log),
-            make_guard(cfg, token),
+            make_guard(cfg, token, log),
             log,
             dry_run=args.dry_run,
             once_pr=args.once_pr,
+            required=required,
+            attempts=Attempts(Path(cfg.state_dir) / "attempts.json"),
         )
     return 0
 
@@ -978,7 +1173,7 @@ def main(argv: list[str] | None = None) -> int:
     log = RunLog(Path(cfg.state_dir) / "logs")
     lock = Path(cfg.state_dir) / "pass.lock"
     try:
-        if not acquire_lock(lock):
+        if not acquire_lock(lock, stale_s=cfg.pass_budget_s + 1800):
             log("another pass holds the lock; nothing to do")
             return 0
         try:
@@ -987,6 +1182,9 @@ def main(argv: list[str] | None = None) -> int:
             release_lock(lock)
     except (ConfigError, GitHubError) as e:
         log(f"pass failed: {e}")
+        return 1
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"pass failed: {type(e).__name__}: {e}")
         return 1
     finally:
         log.prune()

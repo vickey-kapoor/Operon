@@ -109,6 +109,40 @@ def test_ci_ready_rules() -> None:
     assert rv.ci_ready([*GOOD_CI, run_("x", conclusion="skipped"), run_("y", conclusion="neutral")])[0] is True
 
 
+def test_ci_ready_waits_for_every_required_check() -> None:
+    required = ["Lint", "Type check"]
+    ci = [run_("Lint"), run_("Type check")]
+    assert rv.ci_ready(ci, required)[0] is True
+    assert rv.ci_ready([run_("Lint"), run_("Other")], required)[0] is False  # Type check has not started
+    assert rv.ci_ready([run_("Lint"), run_("Type check", status="queued", conclusion=None)], required)[0] is False
+    assert rv.ci_ready([run_("Lint"), run_("Type check", conclusion="failure")], required)[0] is False
+    # An app run named like a required check does not stand in for it.
+    assert rv.ci_ready([run_("Lint"), run_("Operon verifier")], ["Lint", "Operon verifier"])[0] is False
+
+
+def test_required_checks_are_read_from_the_clone_with_ast(tmp_path: Path) -> None:
+    gate = tmp_path / "scripts"
+    gate.mkdir()
+    (gate / "pr_gate.py").write_text(
+        'import os\nREQUIRED_CHECKS: tuple[str, ...] = (\n    "Lint",  # a comment\n    "Type check",\n)\nOTHER = os.getcwd()\n',
+        encoding="utf-8",
+    )
+    assert rv.read_required_checks(str(tmp_path)) == ["Lint", "Type check"]
+    (gate / "pr_gate.py").write_text('REQUIRED_CHECKS = ["A"]\n', encoding="utf-8")
+    assert rv.read_required_checks(str(tmp_path)) == ["A"]
+    for bad in ('REQUIRED_CHECKS = tuple(x for x in "ab")\n', "REQUIRED_CHECKS = ()\n", "x = 1\n", "def (:\n", "REQUIRED_CHECKS = (1,)\n"):
+        (gate / "pr_gate.py").write_text(bad, encoding="utf-8")
+        assert rv.read_required_checks(str(tmp_path)) is None, bad
+    (gate / "pr_gate.py").unlink()
+    assert rv.read_required_checks(str(tmp_path)) is None
+
+
+def test_the_real_gate_file_yields_its_required_checks() -> None:
+    root = Path(__file__).resolve().parents[2]
+    found = rv.read_required_checks(str(root))
+    assert found and "Lint" in found and found == list(load_script("pr_gate").REQUIRED_CHECKS)
+
+
 # ---------------------------------------------------------------- verdict, claude output, leak guard
 
 
@@ -153,6 +187,30 @@ def test_leak_guard_catches_key_slices_and_the_token() -> None:
     assert not rv.leaks_secret("A clean review", PEM, "")  # an empty token never matches everything
 
 
+def test_leak_guard_covers_the_claude_credentials_and_long_base64_runs(tmp_path: Path) -> None:
+    creds = tmp_path / ".credentials.json"
+    secret = "oauth-" + "Xk9vQ2mT7pL4wZ8nB5cR1dF6"  # a fake long string
+    creds.write_text(json.dumps({"claudeAiOauth": {"accessToken": secret, "short": "abc", "n": [secret[::-1]]}}), encoding="utf-8")
+    extra = rv.read_credential_strings(creds)
+    assert extra is not None and secret in extra and "abc" not in extra
+    assert rv.leaks_secret(f"it says {secret[8:30]} here", PEM, TOKEN_VALUE, extra)
+    assert rv.leaks_secret(f"reversed {secret[::-1][3:25]}", PEM, TOKEN_VALUE, extra)
+    assert not rv.leaks_secret("a clean review", PEM, TOKEN_VALUE, extra)
+    assert rv.read_credential_strings(tmp_path / "missing.json") is None
+    creds.write_text("not json", encoding="utf-8")
+    assert rv.read_credential_strings(creds) is None
+    run = "A" * 199
+    assert not rv.leaks_secret(run, PEM, TOKEN_VALUE)
+    assert rv.leaks_secret(run + "A", PEM, TOKEN_VALUE)
+    assert rv.leaks_secret("x " + "Qw1/" * 60, PEM, TOKEN_VALUE)
+
+
+def test_the_summary_is_capped_at_20000_characters() -> None:
+    assert rv.cap_summary("x" * 20000) == "x" * 20000
+    cut = rv.cap_summary("x" * 30000)
+    assert len(cut) <= 20000 and cut.endswith("cut at 20000 characters.]\n")
+
+
 # ---------------------------------------------------------------- environment and argv
 
 
@@ -188,7 +246,15 @@ def make_config(tmp_path: Path, **over: Any) -> Any:
         f.write_text("")
     (secrets / "key.pem").write_text(PEM)
     (secrets / "tok.txt").write_text(TOKEN_VALUE + "\n")
-    raw = {
+    raw = config_raw(tmp_path, **over)
+    return rv.parse_config({k: v for k, v in raw.items() if v is not None})
+
+
+def config_raw(tmp_path: Path, **over: Any) -> dict[str, Any]:
+    secrets = tmp_path / "home" / ".operon-verifier" / "secrets"
+    ssl = tmp_path / "ssl"
+    files = {n: tmp_path / n for n in ("claude", "git", "python", "bash")}
+    return {
         "app_id": "5966259",
         "key_file": str(secrets / "key.pem"),
         "gh_token_file": str(secrets / "tok.txt"),
@@ -201,7 +267,6 @@ def make_config(tmp_path: Path, **over: Any) -> Any:
         "secrets_dir": str(secrets),
         **over,
     }
-    return rv.parse_config({k: v for k, v in raw.items() if v is not None})
 
 
 def test_post_env_adds_the_app_variables_and_openssl_first(tmp_path: Path) -> None:
@@ -216,29 +281,58 @@ def test_post_env_adds_the_app_variables_and_openssl_first(tmp_path: Path) -> No
     assert not any(k.startswith("OPERON") for k in claude_env)  # the claude child never gets the app variables
 
 
-def test_deny_rule_for_a_home_relative_and_an_absolute_windows_folder() -> None:
+def test_rule_path_for_a_home_relative_and_an_absolute_windows_folder() -> None:
     home = "C:\\Users\\operon-verifier"
     inside = "C:\\Users\\operon-verifier\\.operon-verifier\\secrets"
-    assert rv.deny_rule(inside, home) == "Read(~/.operon-verifier/secrets/**)"
-    assert rv.deny_rule(inside.lower(), home) == "Read(~/.operon-verifier/secrets/**)"
-    assert rv.deny_rule("D:\\keys\\Operon", home) == "Read(//d/keys/Operon/**)"
-    assert rv.deny_rule("C:\\Users\\other\\secrets", home) == "Read(//c/Users/other/secrets/**)"
-    assert rv.deny_rule("C:\\Users\\operon-verifier\\s", None) == "Read(//c/Users/operon-verifier/s/**)"
+    assert rv.rule_path(inside, home) == "~/.operon-verifier/secrets"
+    assert rv.rule_path(inside.lower(), home) == "~/.operon-verifier/secrets"
+    assert rv.rule_path("D:\\keys\\Operon", home) == "//d/keys/Operon"
+    assert rv.rule_path("C:\\Users\\other\\secrets", home) == "//c/Users/other/secrets"
+    assert rv.rule_path("C:\\Users\\operon-verifier\\s", None) == "//c/Users/operon-verifier/s"
+
+
+def test_access_rules_allow_only_the_clone_and_the_review_and_deny_the_secret_places(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    home = str(tmp_path)
+    allows, denies = rv.access_rules(cfg, str(tmp_path / "state" / "review" / "7-x"), home, str(tmp_path / "config.json"))
+    assert allows == [
+        f"{tool}({where}/**)"
+        for tool in ("Read", "Grep", "Glob")
+        for where in (rv.rule_path(cfg.clone_dir, home), rv.rule_path(str(tmp_path / "state" / "review" / "7-x"), home))
+    ]
+    assert f"Read({rv.rule_path(cfg.secrets_dir, home)}/**)" in denies
+    assert "Read(~/.claude/**)" in denies and "Read(~/.claude.json)" in denies
+    assert f"Read({rv.rule_path(str(Path(cfg.state_dir) / 'logs'), home)}/**)" in denies
+    assert f"Read({rv.rule_path(str(tmp_path / 'config.json'), home)})" in denies
+    assert not any(a in ("Read", "Grep", "Glob") for a in allows)  # never a bare, unscoped tool
 
 
 def test_claude_argv_is_exactly_the_read_only_form() -> None:
-    deny = "Read(~/.operon-verifier/secrets/**)"
-    argv = rv.claude_argv("C:\\claude.exe", "opus", deny, "C:\\rev")
+    allows = ["Read(~/clone/**)", "Grep(~/clone/**)"]
+    denies = ["Read(~/.operon-verifier/secrets/**)", "Read(~/.claude/**)"]
+    argv = rv.claude_argv("C:\\claude.exe", "opus", allows, denies, "C:\\rev")
     assert argv == [
         "C:\\claude.exe", "-p", "--model", "opus", "--output-format", "json",
         "--permission-mode", "dontAsk",
-        "--allowedTools", "Read", "Grep", "Glob",
-        "--disallowedTools", "Bash", "PowerShell", "Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch", "Agent", deny,
+        "--allowedTools", *allows,
+        "--disallowedTools", "Bash", "PowerShell", "Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch", "Agent", *denies,
         "--add-dir", "C:\\rev", "--strict-mcp-config", "--no-session-persistence", "--max-turns", "60",
     ]  # fmt: skip
     allowed = argv[argv.index("--allowedTools") + 1 : argv.index("--disallowedTools")]
-    assert allowed == ["Read", "Grep", "Glob"] and "Bash" not in allowed
+    assert allowed == allows and "Bash" not in allowed
     assert argv[argv.index("--permission-mode") + 1] == "dontAsk"
+
+
+def test_git_runs_with_no_user_config_hooks_or_fsmonitor(tmp_path: Path) -> None:
+    env = rv.git_env({"PATH": "x", "GIT_DIR": "evil", "GIT_SSH_COMMAND": "evil", "HOME": "h"}, str(tmp_path / "state"))
+    assert env["GIT_CONFIG_NOSYSTEM"] == "1" and env["GIT_TERMINAL_PROMPT"] == "0"
+    assert env["GIT_CONFIG_GLOBAL"] == str(tmp_path / "state" / "gitconfig")
+    assert Path(env["GIT_CONFIG_GLOBAL"]).read_text() == ""
+    assert "GIT_DIR" not in env and "GIT_SSH_COMMAND" not in env
+    argv = rv.git_argv("git", ["fetch", "origin", "main"])
+    import os
+
+    assert argv == ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false", "fetch", "origin", "main"]
 
 
 def test_prompts_are_ascii_and_frame_the_files_as_data() -> None:
@@ -380,6 +474,7 @@ class World:
         self.file_count = 3
         self.diff_status = 200
         self.reviews: list[str] = []
+        self.timeouts: list[float] = []
         self.posts: list[tuple[str, str, str, str]] = []
         self.result = "Looks fine.\nVERDICT: PASS"
         self.leaky = False
@@ -394,18 +489,17 @@ class World:
             return jbody(self.fresh)
         if "/check-runs?" in path:
             return jbody({"check_runs": self.ci} if path.endswith("page=1") else {"check_runs": []})
-        if path.startswith(f"/repos/{REPO}/compare/main...{SHA}?"):
-            page = int(path.rsplit("page=", 1)[1])
-            first, last = (page - 1) * 100, min(page * 100, self.file_count)
-            files = [{"filename": f"f{i}.py", "status": "modified", "additions": 1, "deletions": 0} for i in range(first, max(first, last))]
-            return jbody({"files": files})
         if path == f"/repos/{REPO}/compare/main...{SHA}":
-            assert accept == "application/vnd.github.diff"
-            return self.diff_status, b"diff --git a/f0.py b/f0.py\n"
+            if accept == "application/vnd.github.diff":
+                return self.diff_status, b"diff --git a/f0.py b/f0.py\n"
+            # GitHub's real shape: up to 300 files on page 1 (no paging query), none on later pages.
+            files = [{"filename": f"f{i}.py", "status": "modified", "additions": 1, "deletions": 0} for i in range(min(self.file_count, 300))]
+            return jbody({"files": files})
         raise AssertionError(f"unexpected request {path}")
 
-    def review(self, kind: str, number: int, sha: str, review_dir: Path) -> str | None:
+    def review(self, kind: str, number: int, sha: str, review_dir: Path, timeout_s: float) -> str | None:
         self.reviews.append(kind)
+        self.timeouts.append(timeout_s)
         assert sorted(p.name for p in review_dir.iterdir()) == ["ci.json", "diff.patch", "files.json", "pr.json"]
         return self.result
 
@@ -575,3 +669,95 @@ def test_the_runner_runs_alone_and_dry_run_needs_a_config(tmp_path: Path) -> Non
         capture_output=True, text=True, timeout=60, cwd=tmp_path,
     )  # fmt: skip
     assert done.returncode == 1 and done.stderr.startswith("error: config: cannot read")
+
+
+def test_150_files_are_reviewed_not_skipped(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    w.file_count = 150
+    w.run()
+    assert w.reviews == ["verifier"] and [p[2] for p in w.posts] == ["success"]
+    assert len(json.loads((w.root / f"7-{SHA}" / "files.json").read_text(encoding="utf-8"))) == 150
+    assert not any("per_page" in c and "/compare/" in c for c in w.fake.calls)  # the compare is read once, unpaged
+
+
+def test_a_summary_over_20000_characters_is_cut_before_posting(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    w.result = ("word " * 6000) + "\nVERDICT: PASS"
+    w.run()
+    assert len(w.posts[0][3]) <= 20000
+
+
+def test_the_pass_budget_stops_reviews_that_could_not_finish(tmp_path: Path) -> None:
+    w = World(tmp_path, labels=("risky",))
+    w.run(budget=rv.Budget(100))  # less than claude_timeout_s (1800)
+    assert w.reviews == [] and w.posts == [] and any("budget" in line for line in w.logs)
+    clock = [0.0]
+    budget = rv.Budget(1800 + 600, clock=lambda: clock[0])
+
+    def tick(kind: str, number: int, sha: str, review_dir: Path, timeout_s: float) -> str | None:
+        w.reviews.append(kind)
+        w.timeouts.append(timeout_s)
+        clock[0] += 1000  # the first review used 1000 s: the top review no longer fits
+        return w.result
+
+    rv.run_pass(w.cfg, w.fake.gh, w.root, tick, w.post, lambda s: False, w.logs.append, budget=budget)
+    assert w.reviews == ["verifier"] and w.timeouts == [1800.0]
+    assert budget.remaining() == 1800 + 600 - 1000
+
+
+def test_a_head_with_no_verdict_twice_is_not_retried(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    w.result = "no verdict here"
+    attempts_file = tmp_path / "attempts.json"
+    for _ in range(4):
+        w.run(attempts=rv.Attempts(attempts_file))
+    assert w.reviews == ["verifier", "verifier"]
+    assert json.loads(attempts_file.read_text(encoding="utf-8")) == {f"7:{SHA}:verifier": 2}
+    assert sum("not retrying" in line for line in w.logs) == 2  # once per pass, for the last two passes
+    # A PR that is no longer open loses its keys.
+    attempts = rv.Attempts(attempts_file)
+    attempts.prune({8})
+    assert json.loads(attempts_file.read_text(encoding="utf-8")) == {}
+
+
+def test_required_checks_hold_a_pr_back_until_they_finish(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    w.run(required=["Check code", "Lint"])  # Lint has not started
+    assert w.reviews == [] and any("required check" in line for line in w.logs)
+    w.ci = [*GOOD_CI, run_("Lint", app={"id": 15368})]
+    w.run(required=["Check code", "Lint"])
+    assert w.reviews == ["verifier"]
+
+
+def test_main_logs_one_line_and_releases_the_lock_when_the_pass_hits_an_oserror(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_config(tmp_path)  # creates the files the config names
+    cfg_file = tmp_path / "cfg.json"
+    cfg_file.write_text(json.dumps(config_raw(tmp_path)), encoding="utf-8")
+
+    def boom(*a: Any, **k: Any) -> int:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(rv, "run", boom)
+    assert rv.main(["--config", str(cfg_file)]) == 1
+    state = tmp_path / "state"
+    assert not (state / "pass.lock").exists()
+    [log] = list((state / "logs").glob("*.log"))
+    assert "pass failed: PermissionError" in log.read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+def test_a_timeout_kills_a_grandchild_too(tmp_path: Path) -> None:
+    pidfile = tmp_path / "pid"
+    script = f"sleep 300 & echo $! > {pidfile}; wait"
+    done = rv.run_process(["sh", "-c", script], _py_env(), str(tmp_path), 2.0)
+    assert done.timed_out is True
+    pid = int(pidfile.read_text().strip())
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    raise AssertionError("the grandchild is still running after the timeout")

@@ -60,8 +60,9 @@ def sign_rs256(message: str, pem: str) -> str:
     try:
         if sys.platform != "win32":
             os.fchmod(fd, 0o600)
-        # On Windows there is no fchmod: mkstemp puts the file in the user's own %TEMP% under their profile, whose
-        # ACL already limits it to that user (plus SYSTEM and Administrators).
+        # Windows has no fchmod before Python 3.13, and on 3.13+ it only sets the read-only flag. mkstemp already puts
+        # the file in the user's own %TEMP% under their profile, whose ACL limits it to that user (plus SYSTEM and
+        # Administrators).
         with os.fdopen(fd, "w") as f:
             f.write(pem)
         proc = subprocess.run(  # noqa: S603  # nosec B603 B607: fixed argv

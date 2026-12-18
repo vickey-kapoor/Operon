@@ -193,7 +193,7 @@ def test_signing_works_where_os_has_no_fchmod(monkeypatch: pytest.MonkeyPatch) -
         return subprocess.CompletedProcess(argv, 0, stdout=b"\xfbsig", stderr=b"")
 
     monkeypatch.setattr(prc.sys, "platform", "win32")
-    monkeypatch.delattr(prc.os, "fchmod")
+    monkeypatch.delattr(prc.os, "fchmod", raising=False)
     monkeypatch.setattr(prc.subprocess, "run", fake_run)
     assert prc.sign_rs256("msg", "PEM-TEXT") == prc.b64url(b"\xfbsig")
     assert not Path(seen["path"]).exists()
@@ -205,7 +205,7 @@ def test_real_signing_works_where_os_has_no_fchmod(monkeypatch: pytest.MonkeyPat
     subprocess.run(["openssl", "genrsa", "-out", str(key), "2048"], check=True, capture_output=True)
     pem = key.read_text(encoding="utf-8")
     monkeypatch.setattr(prc.sys, "platform", "win32")
-    monkeypatch.delattr(prc.os, "fchmod")
+    monkeypatch.delattr(prc.os, "fchmod", raising=False)
     assert prc.sign_rs256("msg", pem)
 
 

@@ -39,7 +39,6 @@ from operon.agent.efficiency import run_efficiency
 from operon.agent.failure_cause import (
     append_run_end,
     cause_of_error,
-    clear_failure,
     error_text,
     note_failure,
 )
@@ -1122,12 +1121,7 @@ class AgentLoop:
                 )
                 add_hints([text], source="model_confirmation_answer", run_id=run_id)
         self._peek(run_id).pause_requested = False
-        record.stop_reason = None
-        record.words_only_streak = 0
-        record.ended_at = None  # KAN-257
-        clear_failure(record)
-        if hasattr(record, "pause_reason"):
-            record.pause_reason = None
+        record.reopen()  # KAN-257, KAN-378: one place clears every end-of-run field
         if open_start_url is not None:
             # Before the run turns RUNNING, so its first step sees the page.
             self._scratch(run_id).opening_start_url = True
@@ -1311,10 +1305,12 @@ class AgentLoop:
             acquire(run_id)  # this process now steps the run: no scan may call it interrupted
         # Cleared before the first await: a second resume of the same run then fails fast
         # instead of resetting the backend or adding a second hint.
-        origin, record.interrupted_from = record.interrupted_from, None
-        record.stop_reason = None
-        record.ended_at = None  # KAN-257: the interrupted ending is over; the next one writes its own row
-        clear_failure(record)
+        origin = record.interrupted_from
+        # The interrupted ending is over (KAN-257): the next one writes its own row. This clears
+        # words_only_streak and pause_reason too, which this path used to leave: a run that waited
+        # resumes into resume_interrupted, which sets its own pause_reason next, and every other
+        # origin goes on through resume_run, which cleared them both anyway.
+        record.reopen()
         async with self._executor_lock:
             if hasattr(self.executor, "set_current_run_id"):
                 self.executor.set_current_run_id(run_id)

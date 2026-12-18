@@ -59,12 +59,13 @@ class AgentState(StrictModel):
     target_failure_counts: dict[str, int] = Field(default_factory=dict)
     progress_state: ProgressState = Field(default_factory=ProgressState)
     artifact_paths: list[str] = Field(default_factory=list)
-    stop_reason: StopReason | None = None
+    # Fields marked ``ending`` hold how the run ended; ``AgentState.reopen()`` clears them all (KAN-378).
+    stop_reason: StopReason | None = Field(default=None, json_schema_extra={"ending": True})
     # KAN-175: the one cause a failed run ended with, and its text (an error message,
     # the model's reason). Set once by operon.agent.failure_cause.note_failure; None on
     # runs that did not fail and on runs saved before the field existed.
-    failure_cause: RunFailureCause | None = None
-    failure_detail: str | None = None
+    failure_cause: RunFailureCause | None = Field(default=None, json_schema_extra={"ending": True})
+    failure_detail: str | None = Field(default=None, json_schema_extra={"ending": True})
     hitl_message: str | None = Field(default=None, description="LLM-generated message shown to the human when a run pauses for intervention")
     force_fresh_perception: bool = Field(default=False, description="When True the loop waits an extra settle delay before the next capture, then resets. Set by the no-progress recovery rule after a visual perturbation.")
     # Leftover from the full harness. Nothing reads it. Kept so a run saved before
@@ -85,12 +86,12 @@ class AgentState(StrictModel):
     in_takeover: bool = False
     # KAN-204: how many replies in a row had words only and no action (reset by any action
     # or by a person's answer). The thin recovery stops the run at 3.
-    words_only_streak: int = Field(default=0, ge=0)
+    words_only_streak: int = Field(default=0, ge=0, json_schema_extra={"ending": True})
     takeover_count: int = Field(default=0, ge=0)
     # Gate pauses the person approved.
     approval_count: int = Field(default=0, ge=0)
     # Why the run is paused for the person (the gate's or the model's own words).
-    pause_reason: str | None = None
+    pause_reason: str | None = Field(default=None, json_schema_extra={"ending": True})
     # KAN-226: what the pause waits on, so an approval survives a restart; None otherwise.
     pending_approval: PendingApproval | None = None
 
@@ -106,15 +107,33 @@ class AgentState(StrictModel):
         pending = self.pending_approval
         if pending is not None:
             self.pending_approval = PendingApproval(start_url=pending.start_url)
+
+    def reopen(self, *, keep_reason: bool = False) -> None:
+        """Forget how the run ended, because it is going on (KAN-378).
+
+        Every field marked ``ending`` goes back to its default, so no resume path keeps its own
+        shorter list. The caller reads ``interrupted_from`` first if it needs where the run was.
+        ``keep_reason=True`` is for ``RunStore.set_status`` ending a still-interrupted run again:
+        only ``ended_at`` (the run.jsonl end-row marker) is cleared, so that ending writes its own
+        row; the stop reason and failure the caller just set, and ``interrupted_from``, stay.
+        """
+        if keep_reason:
+            self.ended_at = None
+            return
+        for name, info in type(self).model_fields.items():
+            extra = info.json_schema_extra
+            if isinstance(extra, dict) and extra.get("ending"):
+                setattr(self, name, info.get_default(call_default_factory=True))
+
     # OPERON_CHECKPOINTS (KAN-80): what the run was doing when the process died (running,
     # pending or waiting_for_user), kept while stop_reason is "interrupted". A run that
     # was waiting for the person re-pauses on resume instead of continuing.
-    interrupted_from: RunStatus | None = None
+    interrupted_from: RunStatus | None = Field(default=None, json_schema_extra={"ending": True})
     # KAN-257: when the run was created, and when its end row was written to run.jsonl
     # (cleared when a restart-interrupted run is resumed, so its next ending writes its own).
     # None on runs saved before the fields existed.
     started_at: datetime | None = None
-    ended_at: datetime | None = None
+    ended_at: datetime | None = Field(default=None, json_schema_extra={"ending": True})
     # KAN-85: the step-efficiency score (agent/efficiency.py), saved when the run ends.
     efficiency: dict[str, Any] | None = None
     # KAN-85 (OPERON_LOOP_FLAG): count, first_step, last_step and last pattern of the steps where the

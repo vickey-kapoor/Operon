@@ -11,7 +11,12 @@ import subprocess
 
 import pytest
 
-from tests.evals.test_dashboard_brief import APP_JS, _constant_source, _function_source
+from tests.evals.test_dashboard_brief import (
+    APP_JS,
+    MODELS_JS,
+    _constant_source,
+    _function_source,
+)
 
 FUNCTIONS = ("isShownRun", "familyName", "suiteId", "hasCost", "listedSpend", "modelFamily", "harnessMode", "planCell", "harnessDelta", "planGrid")
 CONSTANTS = ("BACKEND_NAMES", "PROFILE_NAMES", "GEMINI_NAMES", "RUN_PLAN", "PLAN_SEASON", "PLAN_CATEGORIES")
@@ -20,7 +25,7 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node
 
 
 def _run(expression: str):
-    source = APP_JS.read_text(encoding="utf-8")
+    source = APP_JS.read_text(encoding="utf-8") + "\n" + MODELS_JS.read_text(encoding="utf-8")
     script = "\n".join(_constant_source(source, name) for name in CONSTANTS)
     script += "\n" + "\n".join(_function_source(source, name) for name in FUNCTIONS)
     script += (
@@ -141,8 +146,9 @@ def test_a_cell_carries_its_score_range_and_change_vs_the_previous_run() -> None
 
 def test_every_osworld_model_profile_is_a_shown_dashboard_profile() -> None:
     """KAN-361: a profile the OSWorld runner can import must not be hidden by the dashboard's PROFILE_NAMES."""
-    from evals.osworld import MODEL_LABELS
+    from operon.models.catalog import catalog
 
+    MODEL_LABELS = catalog().osworld_profiles
     names = _run("PROFILE_NAMES")
     assert set(MODEL_LABELS) <= set(names)
     assert names["claude-sonnet-5-5"] == "Claude Sonnet 5.5" and names["openai-computer-use"] == "GPT"
@@ -153,9 +159,12 @@ def test_every_osworld_model_profile_is_a_shown_dashboard_profile() -> None:
 
 
 def test_a_non_default_gemini_model_is_its_own_family_and_the_default_is_unchanged() -> None:
-    from evals.osworld import GEMINI_LABELS
+    from operon.models.catalog import catalog
 
-    for model, label in GEMINI_LABELS.items():
+    default = catalog().default_gemini
+    for model, label in catalog().osworld_gemini.items():
+        if model == default:
+            continue
         assert _run(f"familyName({{ config: {{ backend: 'computer_use', model: '{model}' }} }})") == label
     assert _run("familyName({ config: { backend: 'computer_use', model: 'gemini-3.5-flash' } })") == "Gemini"
     assert _run("familyName({ config: { backend: 'computer_use' } })") == "Gemini"

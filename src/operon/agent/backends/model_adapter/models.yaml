@@ -15,36 +15,55 @@
 #   image           {resize: long_edge, max_long_edge: 1280} or {resize: smart, factor: 28, max_pixels: ...}
 #   history_screens screenshots kept in the request (current one included)
 #   pricing         {input_per_mtok, output_per_mtok} or {gpu_hour_usd} for self-hosted
+#                   (cached_input_per_mtok: the cache-read price; the cost cap reads it for claude_native)
+#   label           the name an OSWorld run of this profile carries in chat and reports
+#   dashboard_label the eval dashboard's shorter name, only where it differs from label
+#   osworld         true: an OSWorld run may use this profile (needs a label)
 #   environments    [browser, desktop] by default
+#
+# This file is the one catalog of model ids, prices and labels (KAN-377). The cost cap (operon.models.usage),
+# the OSWorld runner (evals/osworld_models.json) and the eval dashboard (dashboard/models.js) all read it; the
+# two generated files come from `python -m operon.models.catalog --write`, and a test fails when they are stale.
+# To add a model: add a profile below (a model Operon can run through the registry) or, for a priced model that
+# is not a profile (Gemini, and the older Claude ids usage files may name), an entry under `catalog:` at the end.
 #
 # Model ids for the open-weight models are confirmed against their model cards when
 # they are first served; a smoke run checks parsing and coordinates before any sweep.
 
 # ── Closed models, native computer-use APIs ─────────────────────────────────────
-claude-opus-5-5:
-  adapter: claude_native
-  model: claude-opus-5-5
-  effort: low
-  pricing: {input_per_mtok: 4.0, output_per_mtok: 20.0}
-
+# The six profiles marked `osworld: true` are the ones an OSWorld run may use; keep them in this order (the order
+# of lists and error messages), and a model added to the catalog follows the same file: add it here, then run
+# python -m operon.models.catalog --write (KAN-377).
 claude-sonnet-5-5:
   adapter: claude_native
   model: claude-sonnet-5-5
   effort: low
-  pricing: {input_per_mtok: 2.0, output_per_mtok: 10.0}
+  label: Claude Sonnet 5.5
+  osworld: true
+  pricing: {input_per_mtok: 2.0, cached_input_per_mtok: 0.20, output_per_mtok: 10.0}
+
+claude-opus-5-5:
+  adapter: claude_native
+  model: claude-opus-5-5
+  effort: low
+  label: Claude Opus 5.5
+  osworld: true
+  pricing: {input_per_mtok: 4.0, cached_input_per_mtok: 0.20, output_per_mtok: 20.0}
 
 # Anthropic's newest model (KAN-361). Pricing from Anthropic's pricing page, checked 2026-12-16
-# ($8 in, $40 out); the cost cap reads the same prices from src/operon/models/usage.py.
+# ($8 in, $40 out); the cost cap reads these same prices (operon.models.catalog).
 claude-fable-5-2:
   adapter: claude_native
   model: claude-fable-5-2
   effort: low
-  pricing: {input_per_mtok: 8.0, output_per_mtok: 40.0}
+  label: Claude Fable 5.2
+  osworld: true
+  pricing: {input_per_mtok: 8.0, cached_input_per_mtok: 0.20, output_per_mtok: 40.0}
 
 claude-haiku-5-5:
   adapter: claude_native
   model: claude-haiku-5-5
-  pricing: {input_per_mtok: 0.10, output_per_mtok: 0.50}
+  pricing: {input_per_mtok: 0.10, cached_input_per_mtok: 0.01, output_per_mtok: 0.50}
 
 # ── Open-weight models, served by vLLM (OpenAI-compatible) ──────────────────────
 qwen3-vl-32b:
@@ -88,16 +107,21 @@ opencua-32b:
 openai-computer-use:
   adapter: openai_native
   model: gpt-6.1-sol
+  label: GPT computer use  # gpt-6.1-sol, kept so old cells keep their meaning
+  dashboard_label: GPT
+  osworld: true
   image: {resize: long_edge, max_long_edge: 1280, format: png}
   pricing: {input_per_mtok: 2.0, cached_input_per_mtok: 0.10, output_per_mtok: 10.0}
 
 # KAN-361: OpenAI's newer computer-use models. `openai-computer-use` above stays on gpt-6.1-sol on purpose, so old
 # reports and cells keep their meaning; pick a newer one by its own profile name. Both support the computer_use tool
 # in the Responses API (OpenAI's model pages, checked 2026-12-16). The computer-use guide's {"type": "computer"}
-# examples now use gpt-6.2-sol. OpenAI has no price table in usage.py: the cost cap reads these pricing lines.
+# examples now use gpt-6.2-sol. The cost cap reads these pricing lines.
 gpt-6.2-sol:
   adapter: openai_native
   model: gpt-6.2-sol
+  label: GPT-6.2 Sol
+  osworld: true
   image: {resize: long_edge, max_long_edge: 1280, format: png}
   pricing: {input_per_mtok: 2.0, cached_input_per_mtok: 0.10, output_per_mtok: 10.0}
 
@@ -109,5 +133,56 @@ gpt-6.2-sol:
 gpt-6.3-astra:
   adapter: openai_native
   model: gpt-6.3-astra
+  label: GPT-6.3 Astra
+  osworld: true
   image: {resize: long_edge, max_long_edge: 1280, format: png}
   pricing: {input_per_mtok: 8.0, cached_input_per_mtok: 0.40, output_per_mtok: 40.0}
+
+# ── Priced models that are not profiles (KAN-377) ───────────────────────────────
+# `catalog` is the one reserved key: it is not a profile. Each entry is a model id with its provider and list
+# prices in USD per million tokens (input, output, cache read), checked 2026-12-16; update when providers change
+# them. Gemini cannot be a profile (it runs through OPERON_BROWSER_BACKEND=computer_use), and usage files of older
+# runs name the older Claude ids, so those stay priced here. `osworld: true` lets an OSWorld run use the Gemini model
+# (set through OPERON_DESKTOP_MODEL) and needs a label; exactly one entry is `osworld_default`. Anthropic cache
+# writes (5-minute TTL) bill at 1.25x input (a billing rule in operon.models.usage); Gemini bills thinking tokens
+# as output.
+catalog:
+  claude-fable-5-1:
+    provider: anthropic
+    pricing: {input_per_mtok: 10.0, output_per_mtok: 50.0, cached_input_per_mtok: 0.25}
+  claude-opus-5:
+    provider: anthropic
+    pricing: {input_per_mtok: 5.0, output_per_mtok: 25.0, cached_input_per_mtok: 0.50}
+  claude-sonnet-5:
+    provider: anthropic
+    pricing: {input_per_mtok: 2.0, output_per_mtok: 10.0, cached_input_per_mtok: 0.20}
+  gemini-3.5-flash:
+    provider: gemini
+    label: Gemini 3.5 Flash
+    osworld: true
+    osworld_default: true
+    pricing: {input_per_mtok: 1.50, output_per_mtok: 9.00, cached_input_per_mtok: 0.15}
+  # Google's INTRO price, through 2026-12-31 (checked 2026-12-16). From 2027-01-01 it is 1.50 / 7.50 / 0.15:
+  # KAN-372 changes this price on 2027-01-01.
+  gemini-3.8-flash:
+    provider: gemini
+    label: Gemini 3.8 Flash
+    osworld: true
+    pricing: {input_per_mtok: 0.75, output_per_mtok: 3.75, cached_input_per_mtok: 0.075}
+  gemini-4-carbon:
+    provider: gemini
+    label: Gemini 4 Carbon
+    osworld: true
+    pricing: {input_per_mtok: 4.00, output_per_mtok: 20.00, cached_input_per_mtok: 0.20}
+  gemini-3.5-flash-lite:
+    provider: gemini
+    pricing: {input_per_mtok: 0.30, output_per_mtok: 2.50, cached_input_per_mtok: 0.03}
+  gemini-3-flash-preview:
+    provider: gemini
+    pricing: {input_per_mtok: 0.50, output_per_mtok: 3.00, cached_input_per_mtok: 0.05}
+  gemini-2.5-flash:
+    provider: gemini
+    pricing: {input_per_mtok: 0.30, output_per_mtok: 2.50, cached_input_per_mtok: 0.03}
+  gemini-2.5-computer-use-preview-10-2025:
+    provider: gemini
+    pricing: {input_per_mtok: 1.25, output_per_mtok: 10.00, cached_input_per_mtok: 0.125}

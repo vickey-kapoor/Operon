@@ -60,7 +60,7 @@ $StateDir = Join-Path $Home2 'state'
 $BinDir = Join-Path $Home2 'bin'
 $ConfigPath = Join-Path $Home2 'config.json'
 $RunnerUrl = 'https://raw.githubusercontent.com/vickey-kapoor/Operon/main/scripts/run_pc_verifier.py'
-# Well-known SIDs, so nothing depends on the language of Windows.
+# Well-known SIDs, so group names do not depend on the language of Windows (takeown's /D Y still assumes English Windows).
 $SidAdministrators = 'S-1-5-32-544'
 $SidSystem = 'S-1-5-18'
 $SidUsers = 'S-1-5-32-545'
@@ -224,7 +224,7 @@ function Assert-PathSafe {
     $hive = "Registry::HKEY_USERS\$sid\Environment"
     $userRaw = $null
     if (Test-Path -LiteralPath $hive) {
-        try { $userRaw = (Get-Item -LiteralPath $hive).GetValue('Path', '', 'DoNotExpandEnvironmentNames') } catch { $userRaw = '' }
+        try { $userRaw = (Get-Item -LiteralPath $hive).GetValue('Path', '', 'DoNotExpandEnvironmentNames') } catch { $userRaw = ''; Write-Host "  The verifier's own PATH was not checked: reading it failed ($($_.Exception.Message))." }
     } else {
         Write-Host "  The verifier's own PATH was not checked: its registry hive is not loaded (it is only loaded while that user is signed in)."
     }
@@ -272,7 +272,7 @@ function Assert-ClaudeConfigClean {
         $hasContent = $false
         if ($item.PSIsContainer) { $hasContent = (@(Get-ChildItem -LiteralPath $path -Recurse -Force -File -ErrorAction SilentlyContinue).Count -gt 0) }
         else { $hasContent = ($item.Length -gt 0) }
-        if ($hasContent) { throw "Not safe: $path has content. The verifier must not load personal instructions, agents, skills or commands. Delete it and run Install again." }
+        if ($hasContent) { throw "Not safe: $path has content. The verifier must not load personal instructions, agents, skills, commands or rules. Delete it and run Install again." }
     }
 }
 
@@ -351,7 +351,8 @@ function Lock-SecretsFolder([string]$Verifier, [switch]$RequireKnownFiles) {
     $known = @('operon-verifier.pem', 'gh-token.txt')
     $owner = "*$SidAdministrators"   # owned by the Administrators group, never by Vickey's own account
     $problems = @()
-    $items = @(Get-ChildItem -LiteralPath $SecretsDir -Force -Recurse | Sort-Object { $_.FullName.Length } -Descending)
+    $items = @()
+    try { $items = @(Get-ChildItem -LiteralPath $SecretsDir -Force -Recurse | Sort-Object { $_.FullName.Length } -Descending) } catch { $problems += "Could not list ${SecretsDir}: $($_.Exception.Message)" }
     foreach ($item in $items) {
         try { [void](Set-LockedAcl $item.FullName @($Verifier) $owner) } catch { $problems += "Could not lock $($item.FullName): $($_.Exception.Message)" }
         if ($item.PSIsContainer -or ($known -notcontains $item.Name) -or ($item.DirectoryName -ne $SecretsDir)) {
@@ -570,7 +571,7 @@ function Step-Install {
         claude_timeout_s = 1800
         pass_budget_s    = 6000
         verifier_model   = 'opus'
-        top_review_model = 'fable'
+        top_review_model = 'opus'    # never Fable: in -p mode it can bill usage credits without asking
     }
     if (Test-Path $gitBash) { $config['git_bash'] = $gitBash }
     Write-Utf8NoBom $ConfigPath ($config | ConvertTo-Json)

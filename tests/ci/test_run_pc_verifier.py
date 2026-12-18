@@ -403,7 +403,7 @@ def test_summary_is_ascii_safe_for_the_post_script() -> None:
 def test_config_validation_fails_in_one_line(tmp_path: Path) -> None:
     cfg = make_config(tmp_path)
     assert cfg.repo == REPO and cfg.min_free_mb == 1500 and cfg.claude_timeout_s == 1800
-    assert cfg.verifier_model == "opus" and cfg.top_review_model == "fable" and cfg.git_bash is None
+    assert cfg.verifier_model == "opus" and cfg.top_review_model == "opus" and cfg.git_bash is None
     other = tmp_path / "elsewhere.pem"
     other.write_text(PEM)
     cases: list[tuple[dict[str, Any], str]] = [
@@ -582,7 +582,7 @@ def test_a_risky_pr_gets_the_top_review_after_the_verifier(tmp_path: Path) -> No
     w.run()
     assert w.reviews == ["verifier", "top-review"]
     assert [p[1] for p in w.posts] == ["verifier", "top-review"]
-    assert "(model fable)" in w.posts[1][3]
+    assert "(model opus)" in w.posts[1][3]
 
 
 def test_a_failing_verdict_posts_a_failure(tmp_path: Path) -> None:
@@ -973,3 +973,20 @@ def test_drift_a_failed_file_lock_still_locks_the_folder() -> None:
     body = _ps1_function("Lock-SecretsFolder")
     assert body.index("catch") < body.index("Set-LockedAcl $SecretsDir")
     assert body.count("try { [void](Set-LockedAcl $item.FullName") == 1
+
+
+@pytest.mark.parametrize("key", ["verifier_model", "top_review_model"])
+@pytest.mark.parametrize("model", ["fable", "claude-fable-5-2", "Fable[1m]"])
+def test_a_fable_model_is_refused_because_it_may_bill_usage_credits(tmp_path: Path, key: str, model: str) -> None:
+    with pytest.raises(rv.ConfigError, match="usage credits"):
+        make_config(tmp_path, **{key: model})
+
+
+def test_skipped_lists_heads_given_up_after_no_verdict_too(tmp_path: Path) -> None:
+    attempts = rv.Attempts(tmp_path / "attempts.json")
+    for _ in range(rv.MAX_ATTEMPTS):
+        attempts.bump(f"7:{SHA}:verifier")
+    attempts.bump(f"8:{SHA}:verifier")  # one try left: not skipped
+    assert attempts.skipped_lines() == [
+        f"PR #7 {SHA[:12]} verifier: {rv.MAX_ATTEMPTS} tries gave no verdict; skipped until a new commit"
+    ]

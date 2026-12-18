@@ -121,7 +121,7 @@ VERIFIER_PROMPT = (
     "You are the independent verifier for PR #{number} of {repo} at head {sha}.\n" + _COMMON_FRAME + _REVIEW_TAIL
 )
 TOP_REVIEW_PROMPT = (
-    "You are the top reviewer (Fable) as in .claude/agents/reviewer.md in main's checkout, but you do not run any "
+    "You are the top reviewer as in .claude/agents/reviewer.md in main's checkout, but you do not run any "
     "command. You review PR #{number} of {repo} at head {sha}.\n"
     + _COMMON_FRAME
     + "Review the whole diff, and look for look-alike flaws too (other places that do the same kind of thing as the "
@@ -233,11 +233,18 @@ def parse_config(raw: Any) -> Config:
         claude_timeout_s=_whole_number(raw, "claude_timeout_s", 1800, 1),
         pass_budget_s=_whole_number(raw, "pass_budget_s", 6000, 60),
         verifier_model=_text(raw, "verifier_model", "opus"),
-        top_review_model=_text(raw, "top_review_model", "fable"),
+        top_review_model=_text(raw, "top_review_model", "opus"),
     )
     for model_key in ("verifier_model", "top_review_model"):
         if not _MODEL_RE.fullmatch(getattr(cfg, model_key)):
             raise ConfigError(f"config: {model_key} has characters a model name does not")
+        if "fable" in getattr(cfg, model_key).lower():
+            # Claude Code bills Fable to usage credits on some plans, and in -p mode it never asks first
+            # (code.claude.com/docs/en/model-config, "Fable and usage credits"). An unattended task cannot get
+            # Vickey's OK for that run and its cost, so a Fable model is refused.
+            raise ConfigError(
+                f"config: {model_key} is a Fable model, which may bill usage credits without asking; use opus"
+            )
     for key in ("key_file", "gh_token_file", "claude_exe", "git_exe", "python_exe"):
         _need_file(getattr(cfg, key), key)
     if cfg.git_bash is not None:
@@ -802,6 +809,10 @@ class Attempts:
                 lines.append(
                     f"PR #{parts[0]} {parts[1][:12]} {parts[2]}: claude failed {n} times (not counted as tries); "
                     "skipped until a new commit"
+                )
+            elif len(parts) == 3 and n >= MAX_ATTEMPTS:
+                lines.append(
+                    f"PR #{parts[0]} {parts[1][:12]} {parts[2]}: {n} tries gave no verdict; skipped until a new commit"
                 )
         return lines
 

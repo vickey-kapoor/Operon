@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -178,13 +179,21 @@ def test_claude_output_must_be_a_clean_json_result() -> None:
 
 def test_leak_guard_catches_key_slices_and_the_token() -> None:
     body = PEM.splitlines()[1]
-    assert rv.leaks_secret("it has a PRIVATE KEY in it", PEM, TOKEN_VALUE)
+    assert rv.leaks_secret("it has a -----BEGIN " + "EC PRIVATE KEY----- in it", PEM, TOKEN_VALUE)
     assert rv.leaks_secret(f"see {body[:20]} here", PEM, TOKEN_VALUE)
     assert rv.leaks_secret(f"see {body[10:30]} here", PEM, TOKEN_VALUE)  # a slice from the middle
     assert rv.leaks_secret("see " + body[5:25].replace("", " ")[1:-1] + " here", PEM, TOKEN_VALUE)  # split by spaces
     assert rv.leaks_secret(f"the token {TOKEN_VALUE}", PEM, TOKEN_VALUE)
     assert not rv.leaks_secret("A clean review of a.py:3. VERDICT: PASS", PEM, TOKEN_VALUE)
     assert not rv.leaks_secret("A clean review", PEM, "")  # an empty token never matches everything
+
+
+def test_leak_guard_catches_a_partial_token_and_ignores_the_bare_words() -> None:
+    assert rv.leaks_secret(f"half of it: {TOKEN_VALUE[5:30]}", PEM, TOKEN_VALUE)
+    assert not rv.leaks_secret("It reads the private key file path only; no PRIVATE KEY text is shown.", PEM, TOKEN_VALUE)
+    header = "-----BEGIN " + "RSA PRIVATE KEY-----"
+    assert rv.leaks_secret(f"here: {header}", PEM, TOKEN_VALUE)
+    assert rv.leaks_secret("-----BEGIN " + "PRIVATE KEY-----", PEM, TOKEN_VALUE)
 
 
 def test_leak_guard_covers_the_claude_credentials_and_long_base64_runs(tmp_path: Path) -> None:
@@ -509,7 +518,9 @@ class World:
         self.reviews: list[str] = []
         self.timeouts: list[float] = []
         self.posts: list[tuple[str, str, str, str]] = []
-        self.result = "Looks fine.\nVERDICT: PASS"
+        self.result: str | None = "Looks fine.\nVERDICT: PASS"
+        self.raises: Exception | None = None
+        self.seen: Path = tmp_path / "seen-review"
         self.leaky = False
         self.logs: list[str] = []
         self.root = tmp_path / "review"
@@ -534,6 +545,10 @@ class World:
         self.reviews.append(kind)
         self.timeouts.append(timeout_s)
         assert sorted(p.name for p in review_dir.iterdir()) == ["ci.json", "diff.patch", "files.json", "pr.json"]
+        shutil.rmtree(self.seen, ignore_errors=True)
+        shutil.copytree(review_dir, self.seen)  # the real folder is deleted after the PR is handled
+        if self.raises is not None:
+            raise self.raises
         return self.result
 
     def post(self, sha: str, kind: str, conclusion: str, summary: str) -> bool:
@@ -551,7 +566,8 @@ def test_a_pass_reviews_and_posts_the_verdict(tmp_path: Path) -> None:
     [(sha, kind, conclusion, summary)] = w.posts
     assert (sha, kind, conclusion) == (SHA, "verifier", "success")
     assert summary.startswith(f"Reviewed by the PC verifier (model opus) at {SHA}.")
-    review_dir = w.root / f"7-{SHA}"
+    assert not (w.root / f"7-{SHA}").exists()  # deleted once the PR is handled
+    review_dir = w.seen
     pr_json = json.loads((review_dir / "pr.json").read_text(encoding="utf-8"))
     assert pr_json["number"] == 7 and pr_json["head_sha"] == SHA and pr_json["base"] == "main"
     assert json.loads((review_dir / "ci.json").read_text(encoding="utf-8")) == [
@@ -709,7 +725,7 @@ def test_150_files_are_reviewed_not_skipped(tmp_path: Path) -> None:
     w.file_count = 150
     w.run()
     assert w.reviews == ["verifier"] and [p[2] for p in w.posts] == ["success"]
-    assert len(json.loads((w.root / f"7-{SHA}" / "files.json").read_text(encoding="utf-8"))) == 150
+    assert len(json.loads((w.seen / "files.json").read_text(encoding="utf-8"))) == 150
     assert not any("per_page" in c and "/compare/" in c for c in w.fake.calls)  # the compare is read once, unpaged
 
 
@@ -751,6 +767,60 @@ def test_a_head_with_no_verdict_twice_is_not_retried(tmp_path: Path) -> None:
     attempts = rv.Attempts(attempts_file)
     attempts.prune({8})
     assert json.loads(attempts_file.read_text(encoding="utf-8")) == {}
+
+
+def test_a_failed_claude_run_is_not_a_try_but_unparseable_output_is(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    w.raises = rv.ReviewNotCounted("claude exited 1")
+    attempts_file = tmp_path / "attempts.json"
+    for _ in range(4):
+        w.run(attempts=rv.Attempts(attempts_file))
+    assert len(w.reviews) == 4 and w.posts == []  # still tried every pass
+    assert not attempts_file.exists() or json.loads(attempts_file.read_text(encoding="utf-8")) == {}
+    assert any("not counted as a try" in line for line in w.logs)
+
+
+def test_the_review_folder_is_removed_even_when_the_review_fails(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    w.raises = RuntimeError("boom")
+    with pytest.raises(RuntimeError):
+        w.run()
+    assert not (w.root / f"7-{SHA}").exists()
+
+
+def test_old_review_folders_are_removed_at_the_start_of_a_pass(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    old, fresh = w.root / "5-old", w.root / "6-new"
+    old.mkdir(parents=True)
+    fresh.mkdir()
+    (old / "diff.patch").write_text("x")
+    two_days_ago = time.time() - 2 * 86400
+    os.utime(old, (two_days_ago, two_days_ago))
+    w.run(dry_run=True)
+    assert not old.exists() and fresh.exists()
+
+
+@pytest.mark.parametrize("error", [OSError("disk"), subprocess.SubprocessError("x"), ValueError("v"), KeyError("k"), TypeError("t")])
+def test_a_bug_shaped_error_on_one_pr_does_not_stop_the_next(tmp_path: Path, error: Exception) -> None:
+    w = World(tmp_path)
+    w.raises = error
+    w.run()
+    assert w.posts == [] and any("skipped this pass" in line and type(error).__name__ in line for line in w.logs)
+
+
+def test_a_nonzero_claude_exit_raises_not_counted_and_a_timeout_does_not(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = make_config(tmp_path)
+    logs: list[str] = []
+    review = rv.make_review_fn(cfg, str(tmp_path / "config.json"), logs.append)
+    run_dir = tmp_path / "rd"
+    run_dir.mkdir()
+    done = rv.ProcResult(1, b"usage limit reached", b"", False)
+    monkeypatch.setattr(rv, "run_process", lambda *a, **k: done)
+    with pytest.raises(rv.ReviewNotCounted):
+        review("verifier", 7, SHA, run_dir, 10.0)
+    assert any("usage limit reached" in line for line in logs)
+    done = rv.ProcResult(-9, b"", b"", True)
+    assert review("verifier", 7, SHA, run_dir, 10.0) is None  # a timeout is a counted try
 
 
 def test_required_checks_hold_a_pr_back_until_they_finish(tmp_path: Path) -> None:

@@ -169,7 +169,29 @@ function Get-PathFolders([string]$Raw, [string]$ProfileDir) {
     foreach ($entry in ($Raw -split ';')) {
         $e = $entry.Trim().Trim('"')
         if (-not $e) { continue }
-        if ($ProfileDir) { $e = $e -replace '(?i)%USERPROFILE%', $ProfileDir }
+        if ($ProfileDir) {
+            # The verifier's own PATH: variables that point into a profile mean the VERIFIER's profile, not the one running this.
+            $drive = [System.IO.Path]::GetPathRoot($ProfileDir).TrimEnd('\')
+            $homePath = $ProfileDir.Substring($drive.Length)
+            $map = @{
+                'USERPROFILE'  = $ProfileDir
+                'LOCALAPPDATA' = (Join-Path $ProfileDir 'AppData\Local')
+                'APPDATA'      = (Join-Path $ProfileDir 'AppData\Roaming')
+                'HOMEDRIVE'    = $drive
+                'HOMEPATH'     = $homePath
+            }
+            foreach ($name in @($map.Keys)) {
+                $val = [string]$map[$name]
+                $e = [regex]::Replace($e, [regex]::Escape("%$name%"), [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $val }, 'IgnoreCase')
+            }
+            # Machine-wide variables mean the same for everyone.
+            $machineWide = @('SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMDATA', 'COMMONPROGRAMFILES')
+            foreach ($m in [regex]::Matches($e, '%([^%]+)%')) {
+                if ($machineWide -notcontains $m.Groups[1].Value.ToUpperInvariant()) {
+                    throw "The PATH of $UserName holds $($m.Value) in '$entry', which cannot be resolved for that user. Replace it with a full path (or remove it) and run Install again."
+                }
+            }
+        }
         $out += [Environment]::ExpandEnvironmentVariables($e)
     }
     return @($out)
@@ -227,12 +249,20 @@ function Assert-ClaudeConfigClean {
         if (-not $raw -or -not $raw.Trim()) { continue }
         try { $j = $raw | ConvertFrom-Json -ErrorAction Stop }
         catch { throw "Not safe: $file is not valid JSON, so it cannot be checked. Delete it or fix it." }
+        # An allowlist: only top-level keys known to be harmless may be present. Anything else (hooks, env, statusLine,
+        # apiKeyHelper, mcpServers, enabledPlugins, sandbox, ...) could run code or widen access, so it refuses.
+        $okKeys = @('model', 'permissions', 'theme', 'cleanupPeriodDays', 'includeCoAuthoredBy', 'autoUpdates', 'verbose', 'preferredNotifChannel')
         $found = @()
-        foreach ($k in @('hooks', 'env', 'apiKeyHelper', 'mcpServers', 'enabledPlugins')) { if (Test-JsonProp $j $k) { $found += $k } }
-        foreach ($k in @('allow', 'additionalDirectories')) {
-            if ((Test-JsonProp $j 'permissions') -and (Test-JsonProp $j.permissions $k)) { $found += "permissions.$k" }
+        foreach ($prop in @($j.PSObject.Properties)) {
+            if ($okKeys -notcontains $prop.Name) { $found += $prop.Name }
         }
-        if (@($found).Count -gt 0) { throw "Not safe: $file sets $($found -join ', '). Remove those entries (sign in again if needed) and run Install again." }
+        if ((Test-JsonProp $j 'permissions') -and ($null -ne $j.permissions)) {
+            foreach ($prop in @($j.permissions.PSObject.Properties)) {
+                if (@('deny', 'ask', 'defaultMode') -notcontains $prop.Name) { $found += "permissions.$($prop.Name)" }
+            }
+            if ((Test-JsonProp $j.permissions 'defaultMode') -and "$($j.permissions.defaultMode)" -eq 'bypassPermissions') { $found += 'permissions.defaultMode=bypassPermissions' }
+        }
+        if (@($found).Count -gt 0) { throw "Not safe: $file sets $($found -join ', '). Only model, theme, cleanupPeriodDays, includeCoAuthoredBy, autoUpdates, verbose, preferredNotifChannel and permissions (deny, ask, defaultMode) are allowed. Remove the other entries (sign in again if needed) and run Install again." }
     }
     foreach ($name in @('CLAUDE.md', 'agents', 'skills', 'commands')) {
         $path = Join-Path $dir $name
@@ -274,8 +304,8 @@ function Invoke-Icacls([string]$Path, [string[]]$IcaclsArgs, [string]$What) {
 }
 
 # Lock ONE file or folder with icacls only. The order matters: reset to the defaults, GRANT the wanted accounts first,
-# only then remove the inherited entries (so the administrator running this still has access until the grant is in),
-# and set the owner LAST. A folder grants (OI)(CI) so what is inside follows. $Accounts may be names or '*S-1-5-...' SIDs.
+# then set the owner, and only then remove the inherited entries (the administrator running this still holds rights
+# while the owner changes). A folder grants (OI)(CI) so what is inside follows. $Accounts may be names or '*S-1-5-...' SIDs.
 # -Recurse does the same for everything inside (only for folders that keep Administrators in, so access is never lost).
 function Set-LockedAcl([string]$Path, [string[]]$Accounts, [string]$Owner, [switch]$Recurse) {
     $suffix = ':F'
@@ -286,8 +316,8 @@ function Set-LockedAcl([string]$Path, [string[]]$Accounts, [string]$Owner, [swit
     foreach ($account in $Accounts) { $grants += ('{0}{1}' -f $account, $suffix) }
     Invoke-Icacls $Path (@('/reset') + $tree) 'reset'
     Invoke-Icacls $Path (@('/grant:r') + $grants + $tree) 'grant'
-    Invoke-Icacls $Path (@('/inheritance:r') + $tree) 'stop inheriting'
     Invoke-Icacls $Path (@('/setowner', $Owner) + $tree) 'set owner'
+    Invoke-Icacls $Path (@('/inheritance:r') + $tree) 'stop inheriting'
     return @($Accounts)
 }
 
@@ -295,12 +325,38 @@ function Set-LockedAcl([string]$Path, [string[]]$Accounts, [string]$Owner, [swit
 # its owner is the verifier, administrators lose access, so nothing may touch it after this (no /T on the folder).
 function Lock-SecretsFolder([string]$Verifier) {
     $files = @(Get-ChildItem -LiteralPath $SecretsDir -Force -Recurse | Sort-Object { $_.FullName.Length } -Descending)
-    foreach ($item in $files) { [void](Set-LockedAcl $item.FullName @($Verifier) $Verifier) }
-    return (Set-LockedAcl $SecretsDir @($Verifier) $Verifier)
+    $owner = "*$SidAdministrators"   # owned by the Administrators group, never by Vickey's own account
+    foreach ($item in $files) { [void](Set-LockedAcl $item.FullName @($Verifier) $owner) }
+    return (Set-LockedAcl $SecretsDir @($Verifier) $owner)
+}
+
+# Read the secrets folder and its files back: the owner must be Administrators, and only the verifier (and the allowed
+# system SIDs, never Everyone, Users, Authenticated Users or you) may hold any entry.
+function Assert-SecretsLocked([string]$Verifier) {
+    $verifierSid = (Resolve-Sid $Verifier).Value
+    $mySid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $items = @(Get-Item -LiteralPath $SecretsDir -Force) + @(Get-ChildItem -LiteralPath $SecretsDir -Force -Recurse)
+    foreach ($item in $items) {
+        $acl = Get-Acl -LiteralPath $item.FullName
+        $ownerSid = ([System.Security.Principal.NTAccount]$acl.Owner).Translate([System.Security.Principal.SecurityIdentifier]).Value
+        if ($ownerSid -ne $SidAdministrators) { throw "The owner of $($item.FullName) is $($acl.Owner), not Administrators. Stopping." }
+        $seenVerifier = $false
+        foreach ($ace in $acl.Access) {
+            $sid = $ace.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+            if ($sid -eq $verifierSid) { $seenVerifier = $true; continue }
+            if ($sid -eq $mySid -or $ForbiddenSids -contains $sid -or $AllowedWriterSids -notcontains $sid) {
+                throw "The ACL of $($item.FullName) lists $($ace.IdentityReference.Value), who must not have access. Stopping."
+            }
+        }
+        if (-not $seenVerifier) { throw "The ACL of $($item.FullName) does not list $Verifier. Stopping." }
+    }
 }
 
 function Show-Acl([string]$Path) {
-    $lines = @(& icacls.exe $Path 2>$null)
+    # stderr is dropped, and under 'Stop' PowerShell 5.1 can turn native stderr into a terminating error: relax it here.
+    $saved = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { $lines = @(& icacls.exe $Path 2>$null) } finally { $ErrorActionPreference = $saved }
     if ($LASTEXITCODE -ne 0) {
         Write-Host '  (not readable from this window: only the verifier user has access, as intended)'
         return
@@ -341,10 +397,11 @@ function Assert-AclHolds([string]$Path, [string[]]$Accounts) {
 }
 
 # On a re-run (or Uninstall) the locked secrets folder is closed to administrators too: take it over for this run.
-# Install locks it again at the end.
+# /A makes the Administrators group the owner (never your own account). Install locks it again right after the files are
+# written, and also on every failure path (try/finally).
 function Open-SecretsForAdmin {
     if (-not (Test-Path -LiteralPath $SecretsDir)) { return }
-    & takeown.exe /F $SecretsDir /R /D Y | Out-Null
+    & takeown.exe /F $SecretsDir /A /R /D Y | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "takeown failed on $SecretsDir (exit $LASTEXITCODE)." }
     & icacls.exe $SecretsDir /grant "*${SidAdministrators}:(OI)(CI)F" /T | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "icacls could not give Administrators access to $SecretsDir (exit $LASTEXITCODE)." }
@@ -437,17 +494,25 @@ function Step-Install {
         if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
     }
 
-    # Fill the folder first (we are elevated, so we can write), then lock it.
-    Open-SecretsForAdmin
+    # The token is asked for before anything is opened. Then the folder is opened, filled and locked again at once, and the
+    # lock also runs if anything fails on the way (try/finally), so the key is never left in a folder you own.
+    $verifier = "$env:COMPUTERNAME\$UserName"
     $token = Read-SecureText 'Read-only GitHub token (fine-grained, public repos only)'
     if (-not $token) { throw 'The token is empty.' }
     $pemCopy = Join-Path $SecretsDir 'operon-verifier.pem'
-    Copy-Item -LiteralPath $PemPath -Destination $pemCopy -Force
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $pemCopy).Hash -ne (Get-FileHash -Algorithm SHA256 -LiteralPath $PemPath).Hash) {
-        throw 'The stored copy of the key does not match your .pem file (SHA256 differs). Nothing was deleted.'
+    Open-SecretsForAdmin
+    try {
+        Copy-Item -LiteralPath $PemPath -Destination $pemCopy -Force
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $pemCopy).Hash -ne (Get-FileHash -Algorithm SHA256 -LiteralPath $PemPath).Hash) {
+            throw 'The stored copy of the key does not match your .pem file (SHA256 differs). Nothing was deleted.'
+        }
+        Write-Utf8NoBom (Join-Path $SecretsDir 'gh-token.txt') $token
+        $token = $null
+    } finally {
+        $secretsGranted = Lock-SecretsFolder $verifier
     }
-    Write-Utf8NoBom (Join-Path $SecretsDir 'gh-token.txt') $token
-    $token = $null
+    Assert-NoCurrentUser $SecretsDir $secretsGranted
+    Assert-SecretsLocked $verifier
     # The runner comes from GitHub main, never from a local folder (your checkout can be edited by the coding agent).
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $runnerPath = Join-Path $BinDir 'run_pc_verifier.py'
@@ -479,18 +544,16 @@ function Step-Install {
     # ACLs. The verifier owns the secrets folder and nobody else, not even Administrators or SYSTEM, can read it by
     # default. (An elevated administrator can still take ownership and grant themselves access: Windows allows that.
     # The aim is to keep the coding agent, which runs as you without elevation, out.)
-    $verifier = "$env:COMPUTERNAME\$UserName"
     $shared = @($verifier, "*$SidSystem", "*$SidAdministrators")
     [void](Set-LockedAcl $Home2 $shared $verifier)                       # the folder itself; its children are locked next
     [void](Set-LockedAcl $BinDir $shared $verifier -Recurse)
     [void](Set-LockedAcl $StateDir $shared $verifier -Recurse)
     [void](Set-LockedAcl $ConfigPath $shared $verifier)
     foreach ($locked in @($Home2, $BinDir, $StateDir, $ConfigPath)) { Assert-AclHolds $locked $shared }
-    # The secrets folder last of all (its files first): afterwards administrators can no longer read it.
-    $secretsGranted = Lock-SecretsFolder $verifier
-    Assert-NoCurrentUser $SecretsDir $secretsGranted
-    Write-Host 'Secrets folder ACL now:'
-    Write-Host "  $verifier  FullControl (and nobody else)"
+    # The secrets folder was locked right after the key was stored; read it back once more now that everything is done.
+    Assert-SecretsLocked $verifier
+    Write-Host 'Secrets folder ACL (read back): owner Administrators; only the verifier has access.'
+    Show-Acl $SecretsDir
 
     # The scheduled task: every IntervalMinutes, as the verifier, never as Vickey.
     $cred = Get-Credential -UserName $verifier -Message "Windows password of $UserName (for the scheduled task)"
@@ -548,7 +611,13 @@ function Step-Uninstall {
     if (Test-Path $SecretsDir) {
         # Admin may not have access (that is the point of the ACL), so take ownership first, then delete.
         Open-SecretsForAdmin
-        Get-ChildItem -LiteralPath $SecretsDir -Force | Remove-Item -Recurse -Force
+        try {
+            Get-ChildItem -LiteralPath $SecretsDir -Force | Remove-Item -Recurse -Force
+        } finally {
+            if (@(Get-ChildItem -LiteralPath $SecretsDir -Force -ErrorAction SilentlyContinue).Count -gt 0) {
+                [void](Lock-SecretsFolder "$env:COMPUTERNAME\$UserName")   # a failed delete must not leave files open to you
+            }
+        }
         Write-Host 'Deleted the contents of the secrets folder.'
     }
     Write-Host "The Windows user '$UserName' was left in place. To remove it and its files:"

@@ -143,6 +143,10 @@ class ConfigError(Exception):
     """A bad config: one plain line, never a secret."""
 
 
+class ReviewNotCounted(Exception):
+    """The model run failed in a way that is not the model's fault (usage limit, sign-in): do not count a try."""
+
+
 class GitHubError(Exception):
     """A GitHub read that failed; the message names the path and status, never the token."""
 
@@ -384,6 +388,7 @@ def parse_claude_output(stdout: str) -> str | None:
     return result if isinstance(result, str) else None
 
 
+_PEM_HEADER = re.compile(r"-----BEGIN[A-Z0-9 ]*PRIVATE KEY-----", re.ASCII)
 _B64_RUN = re.compile(r"[A-Za-z0-9+/=]{200,}", re.ASCII)
 
 
@@ -419,7 +424,7 @@ def leaks_secret(summary: str, pem: str, token: str, extra: Sequence[str] = ()) 
 
     The secrets are the key's body lines, the GitHub token, and ``extra`` (long strings of the Claude credentials).
     """
-    if "PRIVATE KEY" in summary or _B64_RUN.search(summary):
+    if _PEM_HEADER.search(summary) or _B64_RUN.search(summary):
         return True
     squeezed = "".join(summary.split())
     for line in pem.splitlines():
@@ -428,7 +433,7 @@ def leaks_secret(summary: str, pem: str, token: str, extra: Sequence[str] = ()) 
     if any(_slice_in(squeezed, secret) for secret in extra):
         return True
     token = token.strip()
-    return bool(token) and token in summary
+    return bool(token) and (token in summary or _slice_in(squeezed, token))
 
 
 def cap_summary(text: str) -> str:
@@ -870,6 +875,28 @@ def process_pr(
         log(f"PR #{number}: the pass budget is used up; left for the next pass")
         return
     review_dir = review_root / f"{number}-{sha}"
+    try:
+        _review_kinds(cfg, gh, pr, number, sha, runs, kinds, review_dir, review, post, guard, log, budget, attempts)
+    finally:
+        shutil.rmtree(review_dir, ignore_errors=True)  # the diff of a PR is not kept after its review
+
+
+def _review_kinds(
+    cfg: Config,
+    gh: GitHub,
+    pr: Mapping[str, Any],
+    number: int,
+    sha: str,
+    runs: Sequence[Mapping[str, Any]],
+    kinds: Sequence[str],
+    review_dir: Path,
+    review: ReviewFn,
+    post: PostFn,
+    guard: Callable[[str], bool],
+    log: Logger,
+    budget: Budget,
+    attempts: Attempts,
+) -> None:
     too_large = gather_review_data(cfg.repo, gh, pr, sha, runs, review_dir)
     for kind in kinds:
         if too_large is not None:
@@ -885,7 +912,11 @@ def process_pr(
         if left < cfg.claude_timeout_s:
             log(f"PR #{number}: the pass budget is used up before the {kind} review; left for the next pass")
             return
-        result = review(kind, number, sha, review_dir, min(float(cfg.claude_timeout_s), left))
+        try:
+            result = review(kind, number, sha, review_dir, min(float(cfg.claude_timeout_s), left))
+        except ReviewNotCounted as e:
+            log(f"PR #{number}: {kind} review failed ({e}); not counted as a try, it will be tried again next pass")
+            continue
         verdict = None if result is None else parse_verdict(result)
         if result is None or verdict is None:
             attempts.bump(key)
@@ -893,6 +924,21 @@ def process_pr(
             continue
         summary = summary_text(model_for(cfg, kind), sha, result)
         _post_if_current(gh, cfg, number, sha, kind, verdict, summary, guard, post, log)
+
+
+def remove_old_review_dirs(review_root: Path, max_age_s: float = 86400.0, now: float | None = None) -> None:
+    """Delete review folders left by a pass that was killed (older than a day)."""
+    now = time.time() if now is None else now
+    try:
+        entries = list(review_root.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            if entry.is_dir() and now - entry.stat().st_mtime > max_age_s:
+                shutil.rmtree(entry, ignore_errors=True)
+        except OSError:
+            continue
 
 
 def run_pass(
@@ -916,6 +962,7 @@ def run_pass(
     prs = select_prs(gh.pages(f"/repos/{cfg.repo}/pulls?state=open&base=main"), cfg.repo)
     log(f"{len(prs)} open non-draft PR(s) from this repo into main")
     attempts.prune({int(p["number"]) for p in prs})
+    remove_old_review_dirs(review_root)
     for pr in prs:
         if once_pr is not None and pr.get("number") != once_pr:
             continue
@@ -923,6 +970,8 @@ def run_pass(
             process_pr(cfg, gh, pr, review_root, review, post, guard, log, dry_run, budget, attempts, required)
         except GitHubError as e:
             log(f"PR #{pr.get('number')}: skipped this pass: {e}")
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as e:
+            log(f"PR #{pr.get('number')}: skipped this pass: {type(e).__name__}: {e}")
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -1126,8 +1175,10 @@ def make_review_fn(cfg: Config, config_path: str, log: Logger) -> ReviewFn:
             log(f"PR #{number}: claude ({kind}) timed out after {int(timeout_s)} s and was killed")
             return None
         if done.returncode != 0:
-            log(f"PR #{number}: claude ({kind}) exited {done.returncode}")
-            return None
+            # A usage limit or a sign-in problem exits non-zero and is not this head's fault: say so, count no try.
+            tail = ascii_safe((done.stdout + done.stderr).decode("utf-8", "replace").strip()[-200:])
+            log(f"PR #{number}: claude ({kind}) exited {done.returncode}: {tail}")
+            raise ReviewNotCounted(f"claude exited {done.returncode}")
         result = parse_claude_output(done.stdout.decode("utf-8", "replace"))
         if result is None:
             log(f"PR #{number}: claude ({kind}) gave no clean JSON result")

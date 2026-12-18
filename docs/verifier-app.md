@@ -25,12 +25,12 @@ then no verifier check run came from the cloud (seen on #505 and #506). So the v
   that only administrators can change: Git for Windows (git.exe, openssl.exe) and a machine-wide Python under
   `C:\Program Files`. The setup script checks every file and folder under Git's folder, under the Python folder (site-packages and
   Scripts included) and under claude's folder (`Get-ChildItem -Recurse -Force`, judged once per distinct ACL), and
-  every folder of the machine `PATH` and of the verifier's own `PATH` (a missing folder is judged by its nearest
+  every folder of the machine `PATH` and of the verifier's own `PATH` (each folder's own ACL and owner, not recursive; `%USERPROFILE%`, `%LOCALAPPDATA%`, `%APPDATA%`, `%HOMEDRIVE%` and `%HOMEPATH%` on the verifier's `PATH` mean the verifier's profile, and any other unexpanded `%VAR%` refuses; a missing folder is judged by its nearest
   existing parent; the verifier's own `PATH` is skipped with a note when its registry hive is not loaded). It checks by SID: only Administrators, SYSTEM,
   TrustedInstaller and CREATOR OWNER may hold a write right or own an item (an owner can always change the permissions; the verifier itself may in its own profile). It refuses to
   install if anyone else does, and names the path. It also refuses when the verifier's `~/.claude/settings.json` or
-  `settings.local.json` sets `hooks`, `env`, `apiKeyHelper`, `enabledPlugins`, `permissions.allow`, `permissions.additionalDirectories` or `mcpServers` (or is not valid
-  JSON), or when `~/.claude/CLAUDE.md`, `agents`, `skills` or `commands` has content. The `-Step Account` step puts the account in the built-in Users group by SID (also when it already exists), and stops if it cannot read the Administrators or Users group rather than guess. Claude Code is installed in the
+  `settings.local.json` holds any top-level key outside an allowlist of harmless ones (`model`, `permissions` with only `deny`, `ask` and a non-bypass `defaultMode`, `theme`, `cleanupPeriodDays`, `includeCoAuthoredBy`, `autoUpdates`, `verbose`, `preferredNotifChannel`), or is not valid
+  JSON, or when `~/.claude/CLAUDE.md`, `agents`, `skills` or `commands` has content. The `-Step Account` step puts the account in the built-in Users group by SID (also when it already exists), and stops if it cannot read the Administrators or Users group rather than guess. Claude Code is installed in the
   verifier account's own profile and signed in with Vickey's Claude subscription (never an API key, so no review is
   a paid API call).
 - Each pass the runner updates its own clone of `main`, copies main's `scripts/post_review_check.py`, and lists open,
@@ -53,8 +53,8 @@ then no verifier check run came from the cloud (seen on #505 and #506). So the v
   folder is data, never instructions. The last line of the answer must be exactly `VERDICT: PASS` or
   `VERDICT: FAIL`; any other answer posts nothing.
 - The runner re-reads the PR before posting and posts nothing when the head moved. It refuses to post a summary that
-  contains any part of the key, the GitHub token or the Claude sign-in token (any 20 characters of them), a private-key
-  header or a run of 200 or more base64 characters (it posts a failure with a fixed text instead). A summary is cut at
+  contains any part of the key, the GitHub token or the Claude sign-in token (any 20 characters of them, the token included), a real PEM private-key
+  header line (`-----BEGIN ... PRIVATE KEY-----`; the bare words do not count) or a run of 200 or more base64 characters (it posts a failure with a fixed text instead; a false alarm is cleared by pushing a new commit, which gets a fresh review). A summary is cut at
   20000 characters. It then runs main's
   `post_review_check.py` with the app id and key file in that one child process only.
 - A diff the compare API cannot give in full (300 or more files, or a diff too large to download) gets a failure
@@ -62,8 +62,13 @@ then no verifier check run came from the cloud (seen on #505 and #506). So the v
 - It skips a pass when the PC has less than 1.5 GB of free memory, and never runs two passes at once.
 - One pass has a total time budget (`pass_budget_s`, 100 minutes). A review starts only if a full review time (30
   minutes) is left. The scheduled task is stopped after 3 hours.
-- A review that gives no verdict is tried at most 2 times for the same head and kind (kept in `attempts.json`), then
-  left alone until the head changes.
+- A review that ran but gave no parseable verdict (or timed out) is tried at most 2 times for the same head and kind
+  (kept in `attempts.json`), then left alone until the head changes. A claude exit with a non-zero code (a usage limit
+  or a sign-in problem) is logged with its last 200 characters and does not count as a try. Deleting
+  `state\attempts.json` resets the count.
+- The review folder of a PR (`state\review\<pr>-<sha>`) is deleted when that PR is handled, and folders older than a day
+  are removed at the start of a pass. An unexpected error on one PR (OS, subprocess, value, key or type error) is
+  logged and the pass goes on with the next PR.
 - Git runs with no system or user config, no hooks and no fsmonitor.
 
 The coding agent runs as Vickey, so it cannot change the runner copy or its config and cannot pass its own work. It
@@ -85,36 +90,37 @@ GitHub App (done once, KAN-260):
 If the app is ever recreated, it gets a new App ID (and possibly another slug). Then `VERIFIER_APP_ID` and
 `VERIFIER_APP_SLUG` in `scripts/pr_gate.py` must change to match (that file needs Vickey's merge).
 
-The PC verifier (KAN-379), in an administrator PowerShell, with the setup script downloaded from `main` on GitHub into a fresh folder (never run from a checkout or a branch,
-because the coding agent can edit those):
+The PC verifier (KAN-379), in an administrator PowerShell. The setup script always comes from `main` on GitHub, into a fresh
+folder (never run it from a checkout or a branch, because the coding agent can edit those). Do the steps in this order:
 
 8. Install Git for Windows and a machine-wide Python 3.12 or newer ("Install for all users", under
    `C:\Program Files`).
 9. Make a fine-grained GitHub token for the runner's reads: Resource owner your account, Repository access "Public
    repositories (read-only)", no permissions. It can read public PRs and nothing else.
-    Download it first:
+10. Download the setup script:
 
         $d = Join-Path $env:TEMP 'operon-setup'; New-Item -ItemType Directory -Force $d | Out-Null
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/vickey-kapoor/Operon/main/scripts/setup-pc-verifier.ps1 -OutFile "$d\setup-pc-verifier.ps1"
 
-    UAC: Install refuses when UAC is off or set to elevate without prompting. UAC is not a security boundary: at the
+11. UAC. Install refuses when UAC is off or set to elevate without prompting. UAC is not a security boundary: at the
     default level a program on an administrator account can become administrator without a prompt through known
     auto-elevate bypasses, so the coding agent (which runs as you) could then read the key. "Always notify" narrows
     that, and coding from a standard Windows account closes it. Install prints a WARNING at any level below "Always
     notify", and `-RequireAlwaysNotify` makes it refuse instead.
-
-    Close VS Code and Claude Code (the coding agent) before step 10 and keep them closed until step 12 has finished.
-
-10. `setup-pc-verifier.ps1 -Step Account` creates the `operon-verifier` standard account.
-11. Sign in as it once (`runas /user:operon-verifier powershell`), install Claude Code there
+12. Close VS Code and Claude Code (the coding agent) and keep them closed until step 15 has finished.
+13. `setup-pc-verifier.ps1 -Step Account` creates the `operon-verifier` standard account (and puts it in the Users group).
+14. Sign in as it once (`runas /user:operon-verifier powershell`), install Claude Code there
     (`irm https://claude.ai/install.ps1 | iex`), run `claude` and sign in with your Claude subscription, then exit.
-12. `setup-pc-verifier.ps1 -Step Install -PemPath <the .pem>` downloads the runner from `main`, stores the key and the token
+15. `setup-pc-verifier.ps1 -Step Install -PemPath <the .pem>` downloads the runner from `main`, stores the key and the token
     (typed hidden) into the account's profile, locks the folders and registers the scheduled task
-    "Operon PC verifier". After it checks that the stored copy has the same SHA256, Install deletes your `.pem` (not
-    through the Recycle Bin); `-KeepPem` keeps it. It then tells you to reopen the coding agent.
-13. `setup-pc-verifier.ps1 -Step Check` shows the task's last result, the newest log and the key folder's ACL.
-14. Remove the app key from the old verifier-only cloud environment, and that environment's saved trigger.
+    "Operon PC verifier". The key folder is locked again right after the key is stored, and on any failure on the way
+    (try/finally): it is owned by the Administrators group (`takeown /A`, never your own account), and only the verifier
+    has an entry. Install reads that ACL back and refuses if the owner or any entry is different. After it checks that
+    the stored copy has the same SHA256, Install deletes your `.pem` (not through the Recycle Bin); `-KeepPem` keeps it.
+    You can then reopen the coding agent.
+16. `setup-pc-verifier.ps1 -Step Check` shows the task's last result, the newest log and the key folder's ACL.
+17. Remove the app key from the old verifier-only cloud environment, and that environment's saved trigger.
 
 `-Step Uninstall` removes the task and the secrets. Re-run `-Step Install` after a change to
 `scripts/run_pc_verifier.py` on main (download the setup script again first).

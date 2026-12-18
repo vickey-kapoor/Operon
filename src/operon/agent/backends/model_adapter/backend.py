@@ -181,6 +181,8 @@ class ModelAdapterBackend(AgentBackend):
                 raise RuntimeError("No cached model decision available")
             await self.perceive(frame.model_copy(update={"artifact_path": perception.capture_artifact_path}), state)
         decision, self._cached_decision = self._cached_decision, None
+        if decision is None:
+            raise RuntimeError("No model decision was produced")
         return decision
 
     def latest_debug_artifacts(self) -> ModelDebugArtifacts | None:

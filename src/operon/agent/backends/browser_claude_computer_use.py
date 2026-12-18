@@ -89,7 +89,8 @@ def encode_screenshot(path: Path, max_long_edge: int = _MAX_LONG_EDGE) -> tuple[
     try:
         from PIL import Image
 
-        with Image.open(io.BytesIO(raw)) as image:
+        with Image.open(io.BytesIO(raw)) as opened:
+            image: Image.Image = opened
             width, height = image.size
             ratio = min(1.0, max_long_edge / max(width, height))
             if ratio < 1.0:
@@ -330,6 +331,8 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             await self.perceive(frame.model_copy(update={"artifact_path": perception.capture_artifact_path}), state)
         decision = self._cached_decision
         self._cached_decision = None
+        if decision is None:
+            raise RuntimeError("No computer-use decision was produced")
         return decision
 
     def latest_debug_artifacts(self) -> ModelDebugArtifacts | None:
@@ -520,7 +523,7 @@ def _zoom_result(call: dict[str, Any], screenshot: Path, sent_width: int, sent_h
     try:
         from PIL import Image
 
-        x0, y0, x1, y1 = (float(value) for value in region)
+        x0, y0, x1, y1 = (float(value) for value in region or ())
         with Image.open(screenshot) as image:
             width, height = image.size
             scale_x = width / sent_width if sent_width else 1.0

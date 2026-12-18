@@ -17,7 +17,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import cv2
@@ -66,13 +66,18 @@ from operon.models.execution import (
 )
 from operon.models.policy import ActionType, AgentAction
 
+if TYPE_CHECKING:
+    from playwright.async_api import Browser, BrowserContext, Page, Playwright
+
 logger = logging.getLogger(__name__)
 
 # Windows-only: pass to subprocess.run/Popen so the spawned process does NOT
 # allocate a conhost.exe console window — that flash steals focus from the
 # user's foreground app on every PowerShell/taskkill call. 0 on non-Windows
 # is a no-op (creationflags is ignored outside win32).
-_NO_CONSOLE = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+_NO_CONSOLE = 0
+if sys.platform == "win32":
+    _NO_CONSOLE = subprocess.CREATE_NO_WINDOW
 
 
 def _normalize_key_playwright(key: str) -> str:
@@ -133,7 +138,7 @@ _LATE_PAGE_WATCH_S = 5.0
 class _PendingTabs:
     """A held-key click whose new page is looked for after the settle wait (KAN-314)."""
 
-    clicked_page: Any
+    clicked_page: Page
     pages_before: list[Any]
     background: bool
     run_id: str | None
@@ -166,10 +171,10 @@ def _opens_background_tab(action: AgentAction) -> bool:
 
 @dataclass(slots=True)
 class _BrowserSession:
-    playwright: object
-    browser: object
-    context: object
-    page: object
+    playwright: Playwright
+    browser: Browser
+    context: BrowserContext
+    page: Page
     video_dir: Path | None = None
     browser_pid: int | None = None
     owns_context: bool = True   # False for CDP mode — context is the shared default, only page is ours
@@ -280,8 +285,8 @@ class NativeBrowserExecutor(Executor):
         self._executing_child: int | None = None
         # Shared Playwright+Browser instance kept alive across observable-mode tasks.
         # Batch-mode runs always launch and close their own isolated instances.
-        self._obs_playwright: object | None = None
-        self._obs_browser: object | None = None
+        self._obs_playwright: Playwright | None = None
+        self._obs_browser: Browser | None = None
 
     @property
     def viewport_size(self) -> tuple[int, int]:
@@ -642,7 +647,7 @@ class NativeBrowserExecutor(Executor):
                         await page.mouse.wheel(0, -amount)  # positive = up
             elif at is ActionType.DRAG:
                 page = await self._current_page()
-                if None in (action.x, action.y, action.x_end, action.y_end):
+                if action.x is None or action.y is None or action.x_end is None or action.y_end is None:
                     return self._fail(action, "drag requires x,y,x_end,y_end", FailureCategory.EXECUTION_TARGET_NOT_FOUND)
                 _require_holdable(action)  # same check as _keys_held, here to refuse before the pointer moves
                 await page.mouse.move(action.x, action.y)
@@ -889,7 +894,7 @@ class NativeBrowserExecutor(Executor):
         ]
 
     async def _follow_click_tabs(
-        self, action: AgentAction, clicked_page: object, pages_before: list[Any], background: bool,
+        self, action: AgentAction, clicked_page: Page, pages_before: list[Page], background: bool,
         run_id: str | None = None, *, clicked_at: float | None = None,
     ) -> str | None:
         """Handle a page the click just opened, as a person's browser does (KAN-314), and return
@@ -1003,7 +1008,7 @@ class NativeBrowserExecutor(Executor):
         return note
 
     @staticmethod
-    async def _real_opener(session: _BrowserSession, opened: Any, clicked_page: object) -> object:
+    async def _real_opener(session: _BrowserSession, opened: Page, clicked_page: Page) -> Page:
         """The page that really opened ``opened`` when the browser knows it and it is still one of this
         run's pages; otherwise the clicked page (a link opened with noopener has no opener)."""
         try:
@@ -1035,7 +1040,7 @@ class NativeBrowserExecutor(Executor):
     async def _execute_batch_children(self, action: AgentAction, outermost: bool) -> ExecutedAction:
         completed: list[str] = []
         last_artifact_path: str | None = None
-        for index, child_action in enumerate(action.actions):
+        for index, child_action in enumerate(action.actions or []):
             if outermost:
                 self._executing_child = index
             # The first child was checked before the batch started; later ones may
@@ -1347,7 +1352,7 @@ class NativeBrowserExecutor(Executor):
             frame = await self.capture()  # _current_page moves the run off a closed page first
         return frame.artifact_path
 
-    async def _current_page(self, *, foreground: bool = True):
+    async def _current_page(self, *, foreground: bool = True) -> Page:
         if self._current_run_id is None:
             raise RuntimeError("No active browser run id set.")
         session = await self._ensure_session(self._current_run_id, foreground=foreground)
@@ -1366,13 +1371,13 @@ class NativeBrowserExecutor(Executor):
             return False
         return closed is True
 
-    def _open_page_after_close(self, session: _BrowserSession, opener: object | None = None) -> object | None:
+    def _open_page_after_close(self, session: _BrowserSession, opener: Page | None = None) -> Page | None:
         """The page to work in when the current one closed: the opener when still open,
         else the most recently opened page that is. None when no page is left."""
         if opener is not None and opener is not session.page and not self._page_closed(opener):
             return opener
         open_pages = [
-            p for p in reversed(list(session.context.pages))  # type: ignore[attr-defined]
+            p for p in reversed(list(session.context.pages))
             if p is not session.page and not self._page_closed(p)
         ]
         # A tab a ctrl-click left in the background is the last choice: the run never moved there.
@@ -1466,6 +1471,9 @@ class NativeBrowserExecutor(Executor):
             self._obs_browser = obs_browser
             logger.info("Observable mode: persistent Chromium launched (port 9222, --headless=new)")
         else:
+            # Set together with _obs_browser at launch, so neither is None here.
+            if self._obs_playwright is None or self._obs_browser is None:
+                raise RuntimeError("observable browser is not running: its Playwright driver or browser is missing")
             obs_playwright = self._obs_playwright
             obs_browser = self._obs_browser
             logger.info("Observable mode: reusing persistent browser for run %s", run_id)
@@ -1619,7 +1627,7 @@ class NativeBrowserExecutor(Executor):
                 return
             await self._attach_live_view(page, 9222)
 
-    def _attach_page_listeners(self, page: object, run_id: str, opener: object | None = None) -> None:
+    def _attach_page_listeners(self, page: Page, run_id: str, opener: Page | None = None) -> None:
         """Wire console/network/dialog/close listeners onto a newly created page.
 
         ``opener`` is the page that opened this one (a popup), where the run goes back to
@@ -1762,6 +1770,8 @@ class NativeBrowserExecutor(Executor):
 
     @staticmethod
     def _find_browser_window_handles(browser_pid: int | None = None) -> list[int]:
+        if sys.platform != "win32":
+            return []
         user32 = ctypes.windll.user32
         handles: list[int] = []
 
@@ -1794,7 +1804,7 @@ class NativeBrowserExecutor(Executor):
 
     @staticmethod
     def _activate_window_handle(hwnd: int) -> bool:
-        if os.name != "nt":
+        if sys.platform != "win32":
             return False
         user32 = ctypes.windll.user32
         kernel32 = ctypes.windll.kernel32
@@ -2093,4 +2103,4 @@ def _screens_differ(before: bytes, after: bytes) -> bool:
     if first is None or second is None or first.shape != second.shape:
         return True  # cannot compare: do not claim that nothing happened
     changed = np.count_nonzero(cv2.absdiff(first, second) > _PIXEL_DELTA)
-    return changed / first.size > _CHANGED_SHARE
+    return bool(changed / first.size > _CHANGED_SHARE)

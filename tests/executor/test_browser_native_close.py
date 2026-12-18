@@ -178,3 +178,12 @@ async def test_observable_start_closes_only_the_new_context_when_new_page_fails(
     pw.stop.assert_not_awaited()
     assert executor._obs_browser is browser
     assert "obs" not in executor._sessions
+
+
+@pytest.mark.asyncio
+async def test_observable_start_raises_when_the_persistent_browser_is_half_set(executor):
+    """A browser without its driver is an error even under ``python -O`` (no bare assert)."""
+    executor._obs_browser = AsyncMock()
+    executor._obs_playwright = None
+    with pytest.raises(RuntimeError, match="observable browser is not running"):
+        await executor._ensure_session_observable("obs", foreground=False)

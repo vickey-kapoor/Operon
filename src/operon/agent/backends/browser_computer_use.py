@@ -7,6 +7,7 @@ import logging
 import mimetypes
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from operon.agent import tools as _tools
 from operon.agent._agent_utils import collect_latest_usage
@@ -218,8 +219,11 @@ class BrowserComputerUseBackend(AgentBackend):
             answers.clear()
 
         conversation = self._conversations.get(state.run_id)
-        model_turn = not (conversation is not None and conversation.held_calls)
-        if not model_turn:
+        held_conversation = conversation if conversation is not None and conversation.held_calls else None
+        model_turn = held_conversation is None
+        response_payload: dict[str, Any]
+        if held_conversation is not None:
+            conversation = held_conversation
             # The run paused before these calls ran (the model's require_confirmation,
             # or an Operon gate) and the person approved: run them now, with no
             # model turn. Queued hints stay queued for the next turn.

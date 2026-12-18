@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal, overload
 
 from operon.agent.actions.translation import key_action
 from operon.agent.backends.base import BackendCompatibilityError
@@ -106,6 +106,14 @@ class CoordinateMapper:
         return f"x and y are pixels of the {self.sent_width}x{self.sent_height} screenshot, origin top left"
 
 
+@overload
+def _xy(args: dict[str, Any], mapper: CoordinateMapper, *, required: Literal[True]) -> tuple[int, int]: ...
+
+
+@overload
+def _xy(args: dict[str, Any], mapper: CoordinateMapper, *, required: bool) -> tuple[int, int] | None: ...
+
+
 def _xy(args: dict[str, Any], mapper: CoordinateMapper, *, required: bool) -> tuple[int, int] | None:
     x, y = args.get("x"), args.get("y")
     if x is None or y is None:
@@ -179,7 +187,7 @@ def to_payload(actions: list[NeutralAction], mapper: CoordinateMapper) -> dict[s
                 and "modifiers" not in previous
                 and (point is None or (abs(point[0] - previous["x"]) <= 2 and abs(point[1] - previous["y"]) <= 2))
             )
-            if clicked_here:
+            if clicked_here and previous is not None:
                 # Focus and type in one atomic TYPE, never a CLICK then a TYPE on the same field.
                 payloads.pop()
                 typed.update(x=previous["x"], y=previous["y"])

@@ -57,7 +57,8 @@ def target_size(width: int, height: int, rule: ImageRule) -> tuple[int, int]:
 def prepare_image(path: Path, rule: ImageRule) -> SentImage:
     from PIL import Image
 
-    with Image.open(path) as image:
+    with Image.open(path) as opened:
+        image: Image.Image = opened
         source_width, source_height = image.size
         width, height = target_size(source_width, source_height, rule)
         if (width, height) != (source_width, source_height):

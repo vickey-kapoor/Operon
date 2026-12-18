@@ -15,7 +15,7 @@ from typing import Any, NamedTuple, TypeVar, cast
 
 from operon.agent import control as run_control
 from operon.agent.artifacts.step_artifacts import StepArtifactsManager
-from operon.agent.backends.base import ModelBlockedError
+from operon.agent.backends.base import AgentBackend, ModelBlockedError
 from operon.agent.channels import OTHER, add_counts, count_channels, structure_problems
 from operon.agent.done_check import (
     DONE_CHECK_DEADLINE_S,
@@ -138,6 +138,22 @@ from operon.store.run_store import RunStore
 MAX_DONE_PROOF_NOTES = 2
 
 logger = logging.getLogger(__name__)
+
+# Every pointer action the trust gate judges when it names no target (``trust_gate._POINTER_ACTIONS``, KAN-163,
+# KAN-235): the clicks, a drag (its start point x, y), and press_key and hotkey (the browser executor clicks at
+# x, y before pressing). Hover, type, scroll and the rest are not read. tests/test_invariants.py keeps the two
+# sets in step.
+_CLICK_TEXT_ACTIONS = frozenset(
+    {
+        ActionType.CLICK,
+        ActionType.DOUBLE_CLICK,
+        ActionType.TRIPLE_CLICK,
+        ActionType.RIGHT_CLICK,
+        ActionType.PRESS_KEY,
+        ActionType.HOTKEY,
+        ActionType.DRAG,
+    }
+)
 
 
 # First step: the fixed wait for the OS and browser window to finish drawing. With
@@ -399,7 +415,7 @@ class AgentLoop:
     def __init__(
         self,
         capture_service: CaptureService,
-        perception_service: PerceptionService,
+        perception_service: PerceptionService | AgentBackend,
         run_store: RunStore,
         policy_service: PolicyService,
         executor: Executor,
@@ -483,6 +499,7 @@ class AgentLoop:
         self._recovered_errors: dict[str, dict[str, int]] = {}
         # KAN-116: per run, the last step that got the "write an Expect line" reminder.
         self._expect_reminded: dict[str, int] = {}
+        self.executor_adapter: UnifiedBrowserExecutor | UnifiedDesktopExecutor
         if environment is UnifiedEnvironment.BROWSER:
             self.executor_adapter = UnifiedBrowserExecutor(executor)
         else:
@@ -894,14 +911,15 @@ class AgentLoop:
         if lock is None:
             lock = self._run_locks[run_id] = asyncio.Lock()
         async with lock:
-            record = await self.run_store.get_run(run_id)
-            if record is not None and record.status is RunStatus.RUNNING:
+            reread = await self.run_store.get_run(run_id)
+            if reread is not None and reread.status is RunStatus.RUNNING:
                 # An approved start page was loading under this lock and its resume set the
                 # run RUNNING; pause again while still holding the lock, so no step starts.
-                record = await self.pause_run(run_id)
-        if record is None or record.status is not RunStatus.WAITING_FOR_USER:
-            state = record.status.value if record is not None else "gone"
+                reread = await self.pause_run(run_id)
+        if reread is None or reread.status is not RunStatus.WAITING_FOR_USER:
+            state = reread.status.value if reread is not None else "gone"
             raise ValueError(f"Run {run_id!r} is {state}; nothing to take over")
+        record = reread
         if not getattr(record, "in_takeover", False):
             record.in_takeover = True
             record.takeover_count = getattr(record, "takeover_count", 0) + 1
@@ -1973,6 +1991,7 @@ class AgentLoop:
                 closing = f"{closing} {text}".strip()
             t0 = time.perf_counter()
             counts["checked"] = counts.get("checked", 0) + 1
+            result: DoneCheckResult | None
             if screenshot is None:
                 result = DoneCheckResult("error", error="no screenshot to check")
             else:
@@ -2496,7 +2515,7 @@ class AgentLoop:
     ) -> str | None:
         """The text the screenshot shows under a click (KAN-163), or None.
 
-        Only for a pointer action at a point with no element name, with the gate on and
+        Only for a pointer action the trust gate judges (click, drag start, press_key, hotkey; KAN-235) at a point with no element name, with the gate on and
         ``OPERON_CLICK_TEXT`` set: that is the case where the gate otherwise cannot tell
         what is pressed. Skipped when its answer can't matter: the action was already
         approved, or the run's ``auto`` mode skips confirmations. A click inside a batch
@@ -2510,6 +2529,7 @@ class AgentLoop:
             or not self._trust_gate.enabled
             or action.x is None
             or action.y is None
+            or action.action_type not in _CLICK_TEXT_ACTIONS
             or not names_no_target(action)
             or "trust" in self._approved_gates(run_id, action)
             or resolve_permission_mode(permission_mode) is PermissionMode.AUTO
@@ -3058,6 +3078,7 @@ class AgentLoop:
             # held action itself did not run, so it is not counted as pixels.
             handover = {OTHER: 1} if decision.action.action_type is ActionType.WAIT_FOR_USER else {}
             add_counts(state.action_channels, handover)
+            timing_kwargs: dict[str, Any] = dict(step_ctx.timing_fields()) if step_ctx is not None else {}
             handover_log = StepLog(
                 run_id=record.run_id,
                 step_id=f"step_{step_index}",
@@ -3074,7 +3095,7 @@ class AgentLoop:
                 recovery_decision=recovery,
                 decision_source=self._decision_source(decision, policy_debug, perception_debug),
                 action_channels=handover,
-                **(step_ctx.timing_fields() if step_ctx is not None else {}),
+                **timing_kwargs,
             )
             append_step_log(self._run_log_path(record.run_id), handover_log)
             if get_settings().done_proof:

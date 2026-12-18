@@ -243,12 +243,12 @@ def proof_instruction() -> str:
     """
     if not get_settings().done_proof:
         return ""
-    return "\n\n" + _PROOF_INSTRUCTION + _NUMBERING
+    return proof_text()
 
 
-def proof_field_instruction() -> str:
-    """The extra sentence for a backend whose done call has a ``proof_steps`` field (empty when the flag is off)."""
-    return _FIELD_INSTRUCTION if get_settings().done_proof else ""
+def proof_text(*, steps_field: bool = False) -> str:
+    """The proof instruction itself, whatever the flag says (``task_suffix`` decides whether to add it)."""
+    return "\n\n" + _PROOF_INSTRUCTION + _NUMBERING + (_FIELD_INSTRUCTION if steps_field else "")
 
 
 def clean_proof_steps(value: object) -> list[int] | None:

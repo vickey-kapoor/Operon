@@ -10,9 +10,10 @@ from operon.agent.done_proof import (
     MAX_PROOF_STEPS,
     check_steps,
     clean_proof_steps,
-    proof_field_instruction,
     steps_cited,
 )
+from operon.agent.task_suffix import task_suffix
+from operon.core.settings import get_settings
 from operon.models.policy import ActionType, AgentAction
 
 from .test_done_proof_loop import CITED, UNCITED, _proof_files, _run, _scenario
@@ -54,10 +55,10 @@ def test_the_done_tool_has_the_field_only_when_the_flag_is_on(monkeypatch) -> No
         return tool["function"]["parameters"]["properties"]
 
     monkeypatch.setenv("OPERON_DONE_PROOF", "off")
-    assert set(done_properties()) == {"answer"} and proof_field_instruction() == ""
+    assert set(done_properties()) == {"answer"}
     monkeypatch.setenv("OPERON_DONE_PROOF", "on")
     assert done_properties()["proof_steps"]["type"] == "array"
-    assert "proof_steps" in proof_field_instruction()
+    assert "proof_steps" in task_suffix(get_settings(), proof_steps_field=True)
 
 
 def test_the_fallback_is_recorded_in_the_proof_row(monkeypatch, tmp_path) -> None:

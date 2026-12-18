@@ -178,9 +178,18 @@ class _UniqueKeyLoader(yaml.SafeLoader):
 
     def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
         seen: set[Any] = set()
+        merges = 0
         for key_node, _ in node.value:
             if key_node.tag == "tag:yaml.org,2002:merge":
-                continue  # `<<: *anchor`: SafeLoader flattens it below; an explicit key may override an inherited one
+                # `<<: *anchor`: SafeLoader flattens it below; an explicit key may override an inherited one.
+                # A second `<<` would silently hide the first: merge several with the list form `<<: [*a, *b]`.
+                merges += 1
+                if merges > 1:
+                    raise ModelRegistryError(
+                        f"duplicate key '<<' in the model registry (line {key_node.start_mark.line + 1});"
+                        " merge several anchors with `<<: [*a, *b]`"
+                    )
+                continue
             key = self.construct_object(key_node, deep=deep)
             if isinstance(key, Hashable) and key in seen:
                 raise ModelRegistryError(f"duplicate key {key!r} in the model registry (line {key_node.start_mark.line + 1})")

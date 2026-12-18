@@ -354,3 +354,16 @@ def test_a_duplicate_explicit_key_next_to_a_merge_key_is_still_refused(tmp_path:
     path.write_text(MERGED + "  model: gpt-z\n", encoding="utf-8")
     with pytest.raises(ModelRegistryError, match=rf"{re.escape(str(path))}.*duplicate key 'model'"):
         load_registry(path)
+
+
+def test_two_merge_keys_in_one_mapping_are_refused(tmp_path: Path) -> None:
+    path = tmp_path / "two_merges.yaml"
+    path.write_text(MERGED + "  <<: *base\n", encoding="utf-8")
+    with pytest.raises(ModelRegistryError, match=rf"{re.escape(str(path))}.*duplicate key '<<'"):
+        load_registry(path)
+
+
+def test_the_list_form_merges_several_anchors(tmp_path: Path) -> None:
+    path = tmp_path / "list_merge.yaml"
+    path.write_text(MERGED + "other:\n  <<: [*base]\n  model: gpt-w\n", encoding="utf-8")
+    assert load_registry(path)["other"].pricing.output_per_mtok == 2

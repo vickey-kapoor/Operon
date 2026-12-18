@@ -356,7 +356,7 @@ class RemoteDesktopExecutor:
         self._secrets_used.clear()
         try:
             await self._call("aclose")
-        except Exception:  # noqa: BLE001 - the machine may already be gone at shutdown
+        except Exception:  # the machine may already be gone at shutdown
             logger.debug("remote aclose failed", exc_info=True)
         if self._client is not None:
             await self._client.aclose()

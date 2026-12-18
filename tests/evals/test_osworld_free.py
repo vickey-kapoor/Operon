@@ -155,7 +155,7 @@ def _play_run(*replies: dict):
         calls.append(list(args))
         return subprocess.CompletedProcess(args, 0, stdout="noise\n" + json.dumps(next(it)) + "\n", stderr="")
 
-    run.calls = calls  # type: ignore[attr-defined]
+    run.calls = calls
     return run
 
 

@@ -147,7 +147,7 @@ class TestSite:
             return self._post(path, request)
         return None
 
-    def _get(self, path: str, request: Request) -> Reply | None:  # noqa: C901
+    def _get(self, path: str, request: Request) -> Reply | None:
         if path == "/home":
             return _page("Home", _link("link_products", "/t/products", "Products")
                          + _link("link_about", "/t/about", "About us"))

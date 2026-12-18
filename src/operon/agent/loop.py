@@ -830,7 +830,7 @@ class AgentLoop:
             }
             run_dir.mkdir(parents=True, exist_ok=True)
             (run_dir / "plan.json").write_text(json.dumps(saved, indent=2), encoding="utf-8")
-        except Exception as exc:  # noqa: BLE001 - a planner problem must never fail a run
+        except Exception as exc:  # a planner problem must never fail a run
             self._recovered(record.run_id, "planner", exc)
 
     @staticmethod
@@ -1247,7 +1247,7 @@ class AgentLoop:
             try:
                 if callable(drop) and drop(run_id, index, action_count) is True:
                     return True
-            except Exception as exc:  # noqa: BLE001 - falls back to the model repeating the action
+            except Exception as exc:  # falls back to the model repeating the action
                 self._recovered(run_id, "drop_held_calls", exc)
         return False
 
@@ -1765,7 +1765,7 @@ class AgentLoop:
                     spot_changed, ctx.frame.artifact_path, fresh.artifact_path, point[0] - left, point[1] - top
                 )
             ctx.fresh_look_changed = changed
-        except Exception as exc:  # noqa: BLE001 - the fresh look must never fail a step
+        except Exception as exc:  # the fresh look must never fail a step
             self._recovered(ctx.run_id, "fresh_look", exc)
             return None
         finally:
@@ -1801,7 +1801,7 @@ class AgentLoop:
             frame = task.result()
             if frame is not None:
                 Path(frame.artifact_path).unlink(missing_ok=True)
-        except Exception:  # noqa: BLE001 - nothing is waiting on this result
+        except Exception:  # nothing is waiting on this result
             pass
 
     def _finish_fresh_look_skip(self, ctx: StepContext, executed: ExecutedAction) -> ExecutedAction:
@@ -1922,7 +1922,7 @@ class AgentLoop:
             if callable(add_hints):
                 add_hints([EXPECT_INSTRUCTION], source="expect_instruction", run_id=run_id)
                 self._scratch(run_id).expect_reminded = step_index
-        except Exception as exc:  # noqa: BLE001 - an advisory hint must never fail a run
+        except Exception as exc:  # an advisory hint must never fail a run
             self._recovered(run_id, "expect_instruction", exc)
 
     def _backend_reports_expected_change(self) -> bool:
@@ -2004,7 +2004,7 @@ class AgentLoop:
                 ),
                 encoding="utf-8",
             )
-        except Exception as exc:  # noqa: BLE001 - a free advisory check must never fail a step
+        except Exception as exc:  # a free advisory check must never fail a step
             self._recovered(ctx.run_id, "done_proof", exc)
 
     async def _check_done_claim(self, ctx: StepContext) -> None:
@@ -2060,7 +2060,7 @@ class AgentLoop:
                         client = GeminiHttpClient(
                             model=settings.done_check_model, timeout_seconds=DONE_CHECK_DEADLINE_S - 2, max_retries=0
                         )
-                    except Exception as exc:  # noqa: BLE001 - e.g. Vertex on without a project
+                    except Exception as exc:  # e.g. Vertex on without a project
                         result = DoneCheckResult("error", error=f"could not build the checker: {exc}")
                 if result is None:
                     result = await check_done(client, ctx.state.intent, closing, screenshot)
@@ -2088,7 +2088,7 @@ class AgentLoop:
                     add_hints([rejection_note(result.reason)], source="done_check", run_id=ctx.run_id)
             else:
                 logger.warning("done check: no usable verdict, the model's done stands: %s", result.error)
-        except Exception as exc:  # noqa: BLE001 - an independent check must never fail a step
+        except Exception as exc:  # an independent check must never fail a step
             self._recovered(ctx.run_id, "done_check", exc)
 
     def _save_done_check(
@@ -2192,7 +2192,7 @@ class AgentLoop:
                 ),
                 encoding="utf-8",
             )
-        except Exception as exc:  # noqa: BLE001 - an advisory check must never fail a step
+        except Exception as exc:  # an advisory check must never fail a step
             self._recovered(ctx.run_id, "expect_check", exc)
 
     def _set_dialog_policy(self, ctx: StepContext) -> None:
@@ -3058,7 +3058,7 @@ class AgentLoop:
         try:
             # ``ran``: the first actions of a stopped batch really ran; the backend says so per call.
             note(run_id, reason, ran=ran) if ran else note(run_id, reason)
-        except Exception as exc:  # noqa: BLE001 - a courtesy to the backend, never a blocker
+        except Exception as exc:  # a courtesy to the backend, never a blocker
             self._recovered(run_id, "note_not_executed", exc)
 
     def _has_held_actions(self, run_id: str) -> bool:
@@ -3067,7 +3067,7 @@ class AgentLoop:
             try:
                 if held is not None and held(run_id):
                     return True
-            except Exception as exc:  # noqa: BLE001 - only feeds a counter
+            except Exception as exc:  # only feeds a counter
                 self._recovered(run_id, "has_held_actions", exc)
         return False
 
@@ -3078,7 +3078,7 @@ class AgentLoop:
                 continue
             try:
                 discard(run_id, reason)
-            except Exception as exc:  # noqa: BLE001 - never block a resume on it
+            except Exception as exc:  # never block a resume on it
                 self._recovered(run_id, "discard_held_actions", exc)
 
     async def _pause_for_user(
@@ -3475,7 +3475,7 @@ class AgentLoop:
                     continue
                 try:
                     release(run_id)
-                except Exception as exc:  # noqa: BLE001 - cleanup is best-effort
+                except Exception as exc:  # cleanup is best-effort
                     self._recovered(run_id, "release_run", exc)
 
     async def _persist_cleanup_artifacts(self, run_id: str) -> None:

@@ -227,7 +227,7 @@ class OSWorldStructureBackend:
         try:
             with Image.open(io.BytesIO(png)) as image:
                 return image.size
-        except Exception:  # noqa: BLE001 - only narrows the filter
+        except Exception:  # only narrows the filter
             return None
 
     async def read(self) -> StructureSnapshot:

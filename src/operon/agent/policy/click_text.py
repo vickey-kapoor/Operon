@@ -52,7 +52,7 @@ class RapidOcrReader:
                     from rapidocr import RapidOCR  # optional: the "ocr" extra
 
                     self._engine = RapidOCR()
-                except Exception:  # noqa: BLE001 - missing or broken engine: the gate runs without it
+                except Exception:  # missing or broken engine: the gate runs without it
                     self._failed = True
                     logger.warning(
                         "OPERON_CLICK_TEXT is on but RapidOCR could not load; install the ocr extra (pip install -e \".[ocr]\"). "
@@ -105,7 +105,7 @@ def read_click_text(
         if box is None:
             return None
         texts = reader(image.crop(box))
-    except Exception:  # noqa: BLE001 - reading text is advisory; it must never break a step
+    except Exception:  # reading text is advisory; it must never break a step
         logger.debug("click text: could not read the crop", exc_info=True)
         return None
     text = " ".join(" ".join(texts).split()).lower()[:MAX_TEXT_CHARS]

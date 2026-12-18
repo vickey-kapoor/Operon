@@ -96,7 +96,7 @@ def fetch_screenshot(url: str) -> tuple[int, int]:  # pragma: no cover - needs a
     try:
         with opener.open(url, timeout=15) as response:
             return int(response.status), len(response.read())
-    except Exception:  # noqa: BLE001 - not up yet: refused, reset, timed out
+    except Exception:  # not up yet: refused, reset, timed out
         return 0, 0
 
 
@@ -177,7 +177,7 @@ def probe(
                                    f"{boot_timeout_s:.0f} s; first answer at {result['first_response_seconds']}")
                 break
             sleep(POLL_EVERY_S)
-    except Exception as exc:  # noqa: BLE001 - any start failure is the probe's answer
+    except Exception as exc:  # any start failure is the probe's answer
         result["error"] = f"boot failed: {type(exc).__name__}: {exc}"
     result["loadavg"] = load()
     if not result["ok"]:
@@ -185,7 +185,7 @@ def probe(
             result["docker_logs_tail"] = _text(run(["docker", "logs", "--tail", "200", CONTAINER],
                                                    capture_output=True, text=True, check=False, timeout=60))
             out.with_name(out.stem + "-docker-tail.log").write_text(result["docker_logs_tail"] + "\n", encoding="utf-8")
-        except Exception as exc:  # noqa: BLE001 - the logs are a bonus, the verdict stands
+        except Exception as exc:  # the logs are a bonus, the verdict stands
             result["docker_logs_tail"] = f"could not read the logs: {exc}"
     result["disk_free_gb_after"] = disk()
     out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
@@ -214,7 +214,7 @@ def play(recording: Path, url: str, python: str, run: Run) -> dict[str, Any]:
         if not lines:
             return {**stub, "message": f"replay gave no result (exit {done.returncode}): {_text(done)[-200:]}"}
         return {**stub, **json.loads(lines[-1])}
-    except Exception as exc:  # noqa: BLE001 - a hung or broken replay is that task's row, not the run's end
+    except Exception as exc:  # a hung or broken replay is that task's row, not the run's end
         return {**stub, "message": f"replay failed: {type(exc).__name__}: {exc}"[:300]}
 
 
@@ -242,7 +242,7 @@ def replay_task(env: Any, recording: Path, python: str, *, run: Run, settle_s: f
         row.update(matched_steps=result.get("matched_steps", 0), total_steps=result.get("total_steps", 0),
                    model_view_changes=result.get("model_view_changes"), message=result.get("message", ""))
         row["verdict"] = verdict(recorded, row["score"], bool(result.get("ok")))
-    except Exception as exc:  # noqa: BLE001 - one task must not stop the others
+    except Exception as exc:  # one task must not stop the others
         row["error"] = f"{type(exc).__name__}: {exc}"[:300]
     row["seconds"] = round(clock() - started)
     return row

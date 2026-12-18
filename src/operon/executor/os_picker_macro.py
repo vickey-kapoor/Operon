@@ -24,25 +24,25 @@ from enum import Enum
 from types import SimpleNamespace
 
 try:
-    import pyautogui  # type: ignore[import-not-found]
+    import pyautogui
     _PYAUTOGUI_IMPORT_ERROR: Exception | None = None
 except Exception as exc:  # pragma: no cover - headless CI path
     _PYAUTOGUI_IMPORT_ERROR = exc
 
-    def _unavailable(*_args, **_kwargs):  # type: ignore[no-redef]
+    def _unavailable(*_args, **_kwargs):
         raise RuntimeError("pyautogui is unavailable in this environment") from _PYAUTOGUI_IMPORT_ERROR
 
-    pyautogui = SimpleNamespace(  # type: ignore[assignment]
+    pyautogui = SimpleNamespace(
         write=_unavailable,
         press=_unavailable,
     )
 
 try:
-    import pygetwindow  # type: ignore[import-not-found]
+    import pygetwindow
     _PYGETWINDOW_IMPORT_ERROR: Exception | None = None
 except Exception as exc:  # pragma: no cover - headless CI path
     _PYGETWINDOW_IMPORT_ERROR = exc
-    pygetwindow = None  # type: ignore[assignment]
+    pygetwindow = None
 
 
 class PickerOutcome(str, Enum):

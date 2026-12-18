@@ -30,7 +30,7 @@ async def backend():
     async with pw_mod.async_playwright() as pw:
         try:
             browser = await pw.chromium.launch()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # CI's Chromium job sets this, so a missing browser there fails instead of hiding these tests.
             unavailable = pytest.fail if os.environ.get("OPERON_E2E_REQUIRE_BROWSER") else pytest.skip
             unavailable(f"Chromium unavailable: {exc}")
@@ -50,9 +50,9 @@ async def backend():
                 return self.dialog
 
         ex = _Ex()
-        be = BrowserStructureBackend(ex)  # type: ignore[arg-type]
-        be.ex = ex  # type: ignore[attr-defined]
-        be.page = page  # type: ignore[attr-defined]
+        be = BrowserStructureBackend(ex)
+        be.ex = ex
+        be.page = page
         yield be
         await browser.close()
 

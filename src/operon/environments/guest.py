@@ -236,7 +236,7 @@ def serve(args) -> int:
 
     if args.log_file:
         # pythonw (no console, so no window in the screenshots) has no stdout/stderr.
-        log = open(args.log_file, "a", encoding="utf-8", buffering=1)  # noqa: SIM115 - lives as long as the process
+        log = open(args.log_file, "a", encoding="utf-8", buffering=1)  # lives as long as the process
         sys.stdout = sys.stderr = log
         logging.basicConfig(stream=log, level=logging.INFO, force=True)
 

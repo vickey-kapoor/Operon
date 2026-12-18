@@ -128,7 +128,7 @@ class RunLogFileHandler(logging.Handler):
             text = _redact_secrets(self.format(record))
             with (Path(run_dir) / LOG_FILE_NAME).open("a", encoding="utf-8") as fh:
                 fh.write(text + "\n")
-        except Exception:  # noqa: BLE001 - a log line must never break the run
+        except Exception:  # a log line must never break the run
             return
 
 
@@ -140,7 +140,7 @@ def _redact_secrets(text: str) -> str:
 
     try:
         return secret_text.default_masker().mask(text)
-    except Exception:  # noqa: BLE001 - if the vault cannot be read, write nothing it could leak
+    except Exception:  # if the vault cannot be read, write nothing it could leak
         return "[log line withheld: the secret vault could not be read]"
 
 
@@ -154,7 +154,7 @@ class _TraceConsoleHandler(logging.Handler):
             print(f"\033[36m{msg}\033[0m", flush=True)
         except UnicodeEncodeError:
             print(msg.encode("ascii", "replace").decode("ascii"), flush=True)
-        except Exception:  # noqa: BLE001
+        except Exception:
             return
 
 

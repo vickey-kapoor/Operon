@@ -467,7 +467,7 @@ def _check_the_inputs(**env: str) -> subprocess.CompletedProcess[str]:
     script = next(step["run"] for step in steps if step.get("name") == "Check the inputs")
     inputs = {"LIMIT": "5", "ONLY": "", "MAX_COST": "3", "MAX_STEPS": "50", "DONE_CHECK": "off", "HYBRID": "off",
               "MODEL": "", **env}
-    return subprocess.run(["bash", "-e", "-c", script], env={"PATH": "/usr/bin:/bin", **inputs},  # noqa: S603, S607
+    return subprocess.run(["bash", "-e", "-c", script], env={"PATH": "/usr/bin:/bin", **inputs},
                           capture_output=True, text=True, timeout=30, check=False)
 
 
@@ -490,7 +490,7 @@ def _start_vm_step(name: str, cwd: Path | None = None, **env: str) -> subprocess
     script = next(step["run"] for step in steps if step.get("name") == name)
     inputs = {"LIMIT": "25", "ONLY": "", "HYBRID": "off", "MODEL": "", "DRY_RUN": "true", "GEMINI_API_KEY": "fake-test-key",
               "RUNNER_ADMIN_TOKEN_SET": "true", "GITHUB_OUTPUT": "/dev/null", **env}
-    return subprocess.run(["bash", "-e", "-c", script], env={"PATH": "/usr/bin:/bin", **inputs},  # noqa: S603, S607
+    return subprocess.run(["bash", "-e", "-c", script], env={"PATH": "/usr/bin:/bin", **inputs},
                           cwd=cwd or Path(__file__).resolve().parents[2], capture_output=True, text=True, timeout=60,
                           check=False)
 

@@ -49,14 +49,14 @@ def try_environment(name: str, *, out_dir: Path | None = None, yes: bool = False
         shutil.copyfile(frame.artifact_path, target)
         print(f"{name}: screenshot {frame.width}x{frame.height} saved to {target}")
         return 0
-    except Exception as exc:  # noqa: BLE001 - report it, then still close the environment
+    except Exception as exc:  # report it, then still close the environment
         print(f"{name}: failed: {exc}")
         return 1
     finally:
         if executor is not None and hasattr(executor, "aclose"):
             try:
                 asyncio.run(executor.aclose())
-            except Exception:  # noqa: BLE001 - closing anyway
+            except Exception:  # closing anyway
                 pass
         print(f"{name}: closing.", flush=True)
         provider.stop()

@@ -30,7 +30,7 @@ IN_FLIGHT = frozenset({RunStatus.PENDING, RunStatus.RUNNING, RunStatus.WAITING_F
 def _load(state_path: Path) -> AgentState | None:
     try:
         return AgentState.model_validate_json(state_path.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001 - one unreadable run must not hide the rest
+    except Exception:  # one unreadable run must not hide the rest
         return None
 
 

@@ -699,7 +699,7 @@ def _image_dimensions(path_value: str | None) -> dict[str, int] | None:
     if not path.exists():
         return None
     try:
-        from PIL import Image  # type: ignore
+        from PIL import Image
 
         with Image.open(path) as image:
             return {"width": image.width, "height": image.height}

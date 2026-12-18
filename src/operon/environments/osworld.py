@@ -522,7 +522,7 @@ class OSWorldExecutor:
             response = await self._http().get("/screenshot", timeout=_AFTER_SHOT_TIMEOUT)
             response.raise_for_status()
             return frame_signature(response.content)
-        except Exception:  # noqa: BLE001 - a lost grab only ends the wait early
+        except Exception:  # a lost grab only ends the wait early
             logger.debug("OSWorld signature grab skipped", exc_info=True)
             return None
 
@@ -553,7 +553,7 @@ class OSWorldExecutor:
             path = self._dir / f"osworld_after_{uuid4().hex[:8]}.png"
             path.write_bytes(response.content)
             return str(path)
-        except Exception:  # noqa: BLE001 - the after shot is a record; losing it must not fail the action
+        except Exception:  # the after shot is a record; losing it must not fail the action
             logger.debug("OSWorld after screenshot skipped", exc_info=True)
             return None
 
@@ -723,7 +723,7 @@ class OSWorldExecutor:
             response = await self._http().get("/screenshot")
             response.raise_for_status()
             variance = region_variance(response.content, x, y)
-        except Exception:  # noqa: BLE001 - a screenshot that cannot be read must not block the action
+        except Exception:  # a screenshot that cannot be read must not block the action
             logger.debug("OSWorld visual servo skipped", exc_info=True)
             return None
         if variance is None or variance > _SERVO_THRESHOLD:
@@ -738,7 +738,7 @@ class OSWorldExecutor:
                     before, now = region_mean(self._seen_png, x, y), region_mean(response.content, x, y)
                     same_blank = (before is not None and now is not None
                                   and max(abs(a - b) for a, b in zip(before, now)) <= _SERVO_SAME_COLOUR)
-            except Exception:  # noqa: BLE001 - an unreadable earlier frame leaves the plain blank check
+            except Exception:  # an unreadable earlier frame leaves the plain blank check
                 logger.debug("OSWorld visual servo: model's screenshot unreadable", exc_info=True)
         if same_blank:
             logger.info("OSWorld visual servo: (%s, %s) was the same blank in the model's screenshot; allowed", x, y)

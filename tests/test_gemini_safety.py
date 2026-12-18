@@ -63,7 +63,7 @@ def test_plain_gemini_client_matches(monkeypatch, mode: str, expected: bool) -> 
             raise RuntimeError("stop after capturing the request")
 
     client = GeminiHttpClient(api_key="k", model="gemini-3.5-flash")
-    client._client = _Http()  # type: ignore[assignment]
+    client._client = _Http()
     try:
         asyncio.run(client.generate_policy("hi"))
     except Exception:

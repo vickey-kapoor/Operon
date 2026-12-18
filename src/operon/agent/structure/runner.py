@@ -184,7 +184,7 @@ class StructureRunner:
                 return ToolOutput(tool=name, ok=ok, output=text)
         except _Refused as exc:
             return ToolOutput(tool=name, ok=False, output=f"{name} {exc}")
-        except Exception as exc:  # noqa: BLE001 - a backend failure is the model's answer, not a crash
+        except Exception as exc:  # a backend failure is the model's answer, not a crash
             return ToolOutput(tool=name, ok=False, output=f"{name} failed: {type(exc).__name__}: {exc}"[:300])
         return ToolOutput(tool=name, ok=False, output=f"There is no tool named {name}.")
 
@@ -278,7 +278,7 @@ class StructureRunner:
                     problem = result_note or "the backend could not do it"
             except _TimedOut as exc:
                 problem = str(exc)
-            except Exception as exc:  # noqa: BLE001 - one item's failure must not lose the lines already earned
+            except Exception as exc:  # one item's failure must not lose the lines already earned
                 problem = _scrub(f"{type(exc).__name__}: {exc}", value)
             failure = problem
             lines.append(f"{cid} {op}: FAILED - {problem}")
@@ -322,7 +322,7 @@ class StructureRunner:
         """One line on what changed. A changed window makes the model's ids stale."""
         try:
             snapshot: StructureSnapshot | None = await asyncio.wait_for(backend.read(), READ_TIMEOUT_S)
-        except Exception:  # noqa: BLE001 - only feeds a note
+        except Exception:  # only feeds a note
             snapshot = None
         if snapshot is None:
             self._views.pop(run_id, None)

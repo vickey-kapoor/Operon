@@ -1014,7 +1014,7 @@ def write_videos(results: list[TaskResult], season_run, target: Path) -> int:
     a video problem must not change the report or the exit code."""
     try:
         return save_task_videos(shown_results(results, season_run), target)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         print(f"videos skipped: {exc}", file=sys.stderr)
         return 0
 

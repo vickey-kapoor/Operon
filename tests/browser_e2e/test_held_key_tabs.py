@@ -46,7 +46,7 @@ pytestmark = pytest.mark.skipif(sys.platform == "darwin", reason="ctrl-click on 
 
 
 class _Handler(BaseHTTPRequestHandler):
-    def do_GET(self):  # noqa: N802
+    def do_GET(self):
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()

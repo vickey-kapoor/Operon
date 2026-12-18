@@ -56,7 +56,7 @@ def test_unknown_names_are_ignored(memory_keyring) -> None:
 
 def test_raising_backend_is_tolerated_and_never_logged(caplog) -> None:
     class Boom(keyring.backend.KeyringBackend):
-        priority = 1  # type: ignore[assignment]
+        priority = 1
 
         def get_password(self, service, username):
             raise RuntimeError(f"cannot read {SECRET}")

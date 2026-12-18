@@ -1,0 +1,134 @@
+{
+ "benchmark": "Windows Agent Arena",
+ "source": "https://github.com/microsoft/WindowsAgentArena",
+ "commit": "eb220c4dcf64babefc1bfc287edda91ab04132ed",
+ "index": "src/win-arena-container/client/evaluation_examples_windows/test_all.json",
+ "chosen": "2026-12-18, before any run (KAN-184): 25 of the 154 tasks, infeasible (INF-) tasks left out, at least one per domain and the rest in proportion to domain size (largest remainder), random.Random(184).sample per domain, sorted",
+ "tasks": [
+  {
+   "domain": "chrome",
+   "id": "030eeff7-b492-4218-b312-701ec99ee0cc-wos",
+   "instruction": "Can you enable the 'Do Not Track' feature in Chrome to enhance my online privacy?"
+  },
+  {
+   "domain": "chrome",
+   "id": "2ae9ba84-3a0d-4d4c-8338-3a1478dc5fe3-wos",
+   "instruction": "Lately I have changed my English name to Thomas. I want to update my username. Could you help me change the username in chrome profiles to Thomas?"
+  },
+  {
+   "domain": "chrome",
+   "id": "7b6c7e24-c58a-49fc-a5bb-d57b80e5b4c3-wos",
+   "instruction": "Can you help me clean up my computer by getting rid of all the tracking things that Amazon might have saved? I want to make sure my browsing is private and those sites don't remember me."
+  },
+  {
+   "domain": "clock",
+   "id": "91A30BE9-0E11-4374-8D43-41D4D097080A-WOS",
+   "instruction": "Please add Munich, Germany to my list of world clocks in the Clock app."
+  },
+  {
+   "domain": "file_explorer",
+   "id": "34a4fee9-e52e-4a4a-96d2-68d35091504a-WOS",
+   "instruction": "Change the view in File Explorer to \"Details\" view."
+  },
+  {
+   "domain": "file_explorer",
+   "id": "7AB09EF1-331B-4A21-90C9-996ADE3B6E1A-WOS",
+   "instruction": "Create a shortcut on the Desktop for the folder named \"Projects\" that is located in the Documents folder. Name the shortcut \"Projects - Shortcut\"."
+  },
+  {
+   "domain": "file_explorer",
+   "id": "f934d80d-84d2-4b46-953c-89f77b5a709a-WOS",
+   "instruction": "Restore the recently deleted file named 'example.txt' to the original location."
+  },
+  {
+   "domain": "libreoffice_calc",
+   "id": "4de54231-e4b5-49e3-b2ba-61a0bec721c0-WOS",
+   "instruction": "I have compute the acceleration in row 2 and I want you to fill out other rows for column B and D. Next concatenate the values from columns A to D, including their headers (the pattern is \"Header: cell value, ..., Header: cell value\"), into a new column named \"Combined Data\" for all rows. In the new column, only keep 2 decimal digits."
+  },
+  {
+   "domain": "libreoffice_calc",
+   "id": "5f8601f8-6e90-4d2c-91bb-eb5836ad1d5c-WOS",
+   "instruction": "Summarize the total subtotals for each Expense Account in a new sheet. Display the results in a bar chart."
+  },
+  {
+   "domain": "libreoffice_calc",
+   "id": "7efeb4b1-3d19-4762-b163-63328d66303b-WOS",
+   "instruction": "Fill the Sequence Numbers as \"No. #\" in the \"Seq No.\" column"
+  },
+  {
+   "domain": "libreoffice_writer",
+   "id": "0810415c-bde4-4443-9047-d5f70165a697-WOS",
+   "instruction": "Make the line spacing of first two paragraph into double line spacing"
+  },
+  {
+   "domain": "libreoffice_writer",
+   "id": "0e763496-b6bb-4508-a427-fad0b6c3e195-WOS",
+   "instruction": "Change the font to \"Times New Roman\" throughout the text."
+  },
+  {
+   "domain": "libreoffice_writer",
+   "id": "6a33f9b9-0a56-4844-9c3f-96ec3ffb3ba2-WOS",
+   "instruction": "I have been editing my document and some words that needed to be rewritten are highlighted in yellow. As I fixed those words, please help me remove all highlight. I want to make sure that there is no highlight word."
+  },
+  {
+   "domain": "microsoft_paint",
+   "id": "3544ac9a-6aee-4a0b-a203-bc7b59b272b6-WOS",
+   "instruction": "Save the Paint image as \"circle.png\" in the downloads folder"
+  },
+  {
+   "domain": "msedge",
+   "id": "1376d5e7-deb7-471a-9ecc-c5d4e155b0c8-wos",
+   "instruction": "I am looking for an website address I accessed a month ago, but Youtube websites which take almost all of my browsing history are interrupting my search. This is too annoying. I want to remove all my Youtube browsing history first to facilitate my search. Could you help me clear my Youtube browsing history?"
+  },
+  {
+   "domain": "msedge",
+   "id": "2acd62b4-a2ab-44a7-a7e3-f5227bbd8324-wos",
+   "instruction": "My grandmother has been using the Edge lately and told me that the font size is way too small for her poor eyesight. Could you set the default font size to the largest for her?"
+  },
+  {
+   "domain": "notepad",
+   "id": "366de66e-cbae-4d72-b042-26390db2b145-WOS",
+   "instruction": "Please open Notepad, create a new file named \"draft.txt\", type \"This is a draft.\", and save it to the Documents folder."
+  },
+  {
+   "domain": "settings",
+   "id": "37e10fc4-b4c5-4b02-a65c-bfae8bc51d3f-wos",
+   "instruction": "I need to \"turn off\" notifications for my system in the settings."
+  },
+  {
+   "domain": "settings",
+   "id": "9504989a-0d6e-4017-aefb-d359f6c752aa-wos",
+   "instruction": "I need to change my system time zone to 'Pacific (US & Canada)'. Can you help me do that?"
+  },
+  {
+   "domain": "vlc",
+   "id": "8ba5ae7a-5ae5-4eab-9fcc-5dd4fe3abf89-2-WOS",
+   "instruction": "Can you change the folder that stores my VLC player recordings to the Downloads folder?"
+  },
+  {
+   "domain": "vlc",
+   "id": "efcf0d81-0835-4880-b2fd-d866e8bc2294-WOS",
+   "instruction": "Make this frame of the current video my computer's desktop background picture"
+  },
+  {
+   "domain": "vs_code",
+   "id": "276cc624-87ea-4f08-ab93-f770e3790175-WOS",
+   "instruction": "Please help me set the current user's line length to 50 characters in VS Code."
+  },
+  {
+   "domain": "vs_code",
+   "id": "4e60007a-f5be-4bfc-9723-c39affa0a6d3-2-WOS",
+   "instruction": "Install the pylance extension in VS Code."
+  },
+  {
+   "domain": "vs_code",
+   "id": "eabc805a-bfcf-4460-b250-ac92135819f6-WOS",
+   "instruction": "Please help me install the extension Python in VS Code."
+  },
+  {
+   "domain": "windows_calc",
+   "id": "28b91a24-5d97-4c2a-891c-dccbd3820c62-WOS-3",
+   "instruction": "Use the calculator app, how many days are there between 13/01/2023 and 20/08/2024? Can you save the answer in 'numdays.txt' on the Desktop (e.g. X days)"
+  }
+ ]
+}

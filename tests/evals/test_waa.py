@@ -1,0 +1,202 @@
+"""evals/waa.py (KAN-184): the Windows Agent Arena runner, offline with a fake env and a fake operon run."""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import subprocess
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+from evals import waa
+
+SUBSET = json.loads(waa.SUBSET_FILE.read_text(encoding="utf-8"))["tasks"]
+WAA_DOMAINS = {"chrome", "clock", "file_explorer", "libreoffice_calc", "libreoffice_writer", "microsoft_paint",
+               "msedge", "notepad", "settings", "vlc", "vs_code", "windows_calc"}
+
+
+class Done:
+    returncode, stdout, stderr = 0, "", ""
+
+
+class FakeEnv:
+    def __init__(self, reset_result=None, evaluate=1.0, fail_evaluate_on=()):
+        self.reset_result = {"obs": 1} if reset_result is None else reset_result
+        self.evaluate_value = evaluate
+        self.fail_evaluate_on = set(fail_evaluate_on)
+        self.resets = 0
+        self.closed = False
+
+    def reset(self, task_config):
+        self.resets += 1
+        return None if self.reset_result == "none" and self.resets == 1 else {"obs": 1}
+
+    def evaluate(self):
+        if self.resets in self.fail_evaluate_on:
+            raise ValueError("checker blew up")
+        return self.evaluate_value
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def repo(tmp_path):
+    root = tmp_path / "waa"
+    for t in SUBSET:
+        d = waa.client_dir(root) / "evaluation_examples_windows" / "examples" / t["domain"]
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"{t['id']}.json").write_text(json.dumps({"id": t["id"]}), encoding="utf-8")
+    return root
+
+
+@pytest.fixture(autouse=True)
+def quiet(monkeypatch):
+    monkeypatch.setattr(waa, "wait_for_desktop", lambda *a, **k: True)
+    monkeypatch.setattr(waa.time, "sleep", lambda s: None)
+    monkeypatch.setattr(waa, "operon_model_id", lambda *a, **k: "gemini-3.5-flash")
+
+
+def go(argv, repo, tmp_path, env=None, run=None):
+    calls = {"factory": 0, "run": []}
+    the_env = env or FakeEnv()
+
+    def factory(r, ip):
+        calls["factory"] += 1
+        calls["ip"] = ip
+        return the_env
+
+    def fake_run(cmd, env=None, **kw):
+        calls["run"].append((cmd, env, kw))
+        if run:
+            return run(cmd, env, **kw)
+        return Done()
+
+    with mock.patch.dict(os.environ):
+        code = waa.main(["--waa-repo", str(repo), "--out", str(tmp_path / "out"), *argv],
+                        env_factory=factory, run=fake_run)
+    return code, calls, the_env
+
+
+def report(tmp_path):
+    return json.loads(next((tmp_path / "out").glob("waa-*.json")).read_text("utf-8"))
+
+
+def test_the_subset_is_25_tasks_over_all_12_domains() -> None:
+    assert len(SUBSET) == 25 and len({t["id"] for t in SUBSET}) == 25
+    assert {t["domain"] for t in SUBSET} == WAA_DOMAINS
+    assert not any(t["id"].startswith("INF-") for t in SUBSET)
+    assert all(t["instruction"].strip() for t in SUBSET)
+
+
+def test_list_prints_every_task_and_runs_nothing(capsys, tmp_path) -> None:
+    def boom(*a, **k):
+        raise AssertionError("must not run")
+
+    assert waa.main(["--list"], env_factory=boom, run=boom) == 0
+    assert len(capsys.readouterr().out.strip().splitlines()) == 25
+
+
+@pytest.mark.parametrize("argv,text", [
+    (["--model", "claude-haiku-5-5"], "--model must be one of"),
+    (["--gemini-model", "gemini-9"], "--gemini-model must be one of"),
+    (["--model", "claude-sonnet-5-5", "--gemini-model", "gemini-4-carbon"], "Drop one"),
+])
+def test_refusals_run_nothing(argv, text, repo, tmp_path, capsys) -> None:
+    with pytest.raises(SystemExit):
+        go(argv, repo, tmp_path)
+    err = capsys.readouterr().err
+    assert text in err and "Nothing ran." in err
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_missing_waa_repo_runs_nothing(tmp_path, capsys, monkeypatch) -> None:
+    monkeypatch.delenv("WAA_REPO", raising=False)
+    calls = []
+    with pytest.raises(SystemExit):
+        waa.main([], env_factory=lambda *a: calls.append("factory"), run=lambda *a, **k: calls.append("run"))
+    assert calls == [] and "--waa-repo" in capsys.readouterr().err
+
+
+def test_waa_env_overrides_everything_the_parent_holds(monkeypatch) -> None:
+    for name, value in {"OPERON_DESKTOP_MODEL": "x1", "GEMINI_MODEL": "x2", "OPERON_DONE_CHECK_MODEL": "x3",
+                        "OPERON_PLANNER_MODEL": "x4", "OPERON_TOOLS": "all", "OPERON_ENVIRONMENT": "osworld",
+                        "OPERON_STRUCTURE": "on", "OPERON_ALLOWED_FILE_ROOTS": "/etc", "OPERON_DONE_CHECK": "on",
+                        "OPERON_DESKTOP_BACKEND": "model", "OPERON_MODEL_PROFILE": "gpt-6.2-sol",
+                        "OPERON_DESKTOP_PLATFORM": "linux"}.items():
+        monkeypatch.setenv(name, value)
+    env = waa.waa_env("http://1.2.3.4:5000", "/runs")
+    assert env["OPERON_DESKTOP_MODEL"] == env["GEMINI_MODEL"] == waa.DEFAULT_GEMINI_MODEL
+    assert env["OPERON_DONE_CHECK_MODEL"] == waa.DONE_CHECK_MODEL
+    assert env["OPERON_PLANNER_MODEL"] == waa.PLANNER_MODEL
+    assert (env["OPERON_TOOLS"], env["OPERON_STRUCTURE"], env["OPERON_ALLOWED_FILE_ROOTS"]) == ("off", "off", "")
+    assert (env["OPERON_DONE_CHECK"], env["OPERON_DESKTOP_BACKEND"], env["OPERON_MODEL_PROFILE"]) == (
+        "off", "computer_use", "")
+    assert env["OPERON_ENVIRONMENT"] == "waa" and env["OPERON_WAA_URL"] == "http://1.2.3.4:5000"
+    assert env["OPERON_DESKTOP_PLATFORM"] == "windows" and env["OPERON_AUTO_CONFIRM"] == "on"
+    assert env["OPERON_RUNS_ROOT"] == "/runs"
+    other = waa.waa_env("http://h:5000", None, "", True, "gemini-4-carbon")
+    assert other["OPERON_DESKTOP_MODEL"] == other["GEMINI_MODEL"] == "gemini-4-carbon"
+    assert other["OPERON_DONE_CHECK"] == "on"
+    assert waa.waa_env("u", None, "claude-sonnet-5-5")["OPERON_DESKTOP_BACKEND"] == "model"
+
+
+def test_the_task_subprocess_gets_the_waa_argv_and_env(repo, tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
+    monkeypatch.setenv("OPERON_TOOLS", "all")
+    code, calls, _ = go(["--limit", "1", "--emulator-ip", "9.9.9.9", "--max-steps", "7"], repo, tmp_path)
+    assert code == 0 and calls["ip"] == "9.9.9.9" and len(calls["run"]) == 1
+    cmd, env, _kw = calls["run"][0]
+    assert cmd[1:9] == ["-m", "operon.cli", "run", "--desktop", "--env", "waa", "--mode", "auto"]
+    assert cmd[9:11] == ["--max-steps", "7"] and cmd[-1] == SUBSET[0]["instruction"]
+    assert env["OPERON_ENVIRONMENT"] == "waa" and env["OPERON_WAA_URL"] == "http://9.9.9.9:5000"
+    assert env["OPERON_TOOLS"] == "off" and env["OPERON_DESKTOP_PLATFORM"] == "windows"
+
+
+def test_a_failed_reset_a_failed_evaluate_and_a_timeout_do_not_stop_the_run(repo, tmp_path) -> None:
+    def run(cmd, env, **kw):
+        if cmd[-1] == SUBSET[2]["instruction"]:
+            raise subprocess.TimeoutExpired(cmd, 1, output=b"partial", stderr=b"")
+        return Done()
+
+    fake = FakeEnv(reset_result="none", evaluate=0.0, fail_evaluate_on={2})
+    code, calls, env = go(["--limit", "4"], repo, tmp_path, env=fake, run=run)
+    assert code == 0 and env.closed
+    rows = report(tmp_path)["results"]
+    assert [r["status"] for r in rows] == ["error", "error", "timed_out", "failed"]
+    assert "reset error" in rows[0]["note"] and "no observation" in rows[0]["error"]
+    assert "evaluate error" in rows[1]["note"] and "checker blew up" in rows[1]["error"]
+    assert rows[2]["failure_cause"] == "timeout"
+    assert len(calls["run"]) == 3  # the task whose reset failed never ran Operon
+
+
+def test_the_cost_cap_stops_starting_tasks(repo, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(waa, "run_cost", lambda *a, **k: 2.0)
+    code, calls, _ = go(["--max-cost-usd", "3"], repo, tmp_path)
+    assert code == 0 and len(calls["run"]) == 2
+    rep = report(tmp_path)
+    assert rep["complete"] is True and rep["budget_stop"]["tasks_run"] == 2 and rep["tasks_planned"] == 25
+
+
+def test_the_report_has_the_fields_and_label(repo, tmp_path) -> None:
+    go(["--limit", "2", "--gemini-model", "gemini-4-carbon"], repo, tmp_path)
+    rep = report(tmp_path)
+    for key in ("benchmark", "harness", "started_at", "git_sha", "version", "model", "model_id", "done_check",
+                "label", "summary", "results", "tasks_planned", "suite_size", "complete", "budget_stop"):
+        assert key in rep
+    assert rep["benchmark"] == "windows-agent-arena-subset" and rep["harness"] == "thin"
+    assert rep["label"] == "Gemini 4 Carbon · Windows Agent Arena"
+    assert (rep["suite_size"], rep["tasks_planned"], rep["complete"]) == (25, 2, True)
+    assert rep["summary"]["passed"] == 2
+
+
+def test_the_default_label_and_a_model_label(repo, tmp_path) -> None:
+    go(["--limit", "1"], repo, tmp_path)
+    assert report(tmp_path)["label"] == "Gemini · Windows Agent Arena"
+
+
+def test_waa_py_parses_as_python_39() -> None:
+    ast.parse(Path(waa.__file__).read_text(encoding="utf-8"), feature_version=(3, 9))

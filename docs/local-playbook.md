@@ -98,7 +98,7 @@ normal pipeline (light is fine); a major bump or a breaking note is held and she
 - Every comment starts with "(from Claude)". The Atlassian connector posts as her account, so a comment that does not start
   that way would read as her approval. Waiting on her is In Review, started is In Progress.
 - Story text: a few short plain paragraphs, no headings: "We ..." with what happens today, how the fix works, why not the
-  obvious alternative, and "Small and free to build" or the cost. Plain title, no `Fix:` prefix, every story under an epic.
+  obvious alternative, and "Small and free to build" or the cost. Plain title, no `Fix:` prefix, every story under the one open epic, KAN-380 "Operon open work".
 - A new bug found while coding becomes a `tech-debt` story without asking (only if small, free, no model call and not a
   gated file; else label `inbox`). A feature idea is not a story: tell Vickey in the summary.
 - Cancelled work: comment, move to Done, add label `cancelled`. No "deferred" stories.

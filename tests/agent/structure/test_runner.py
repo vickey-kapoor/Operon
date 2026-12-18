@@ -28,7 +28,7 @@ async def _allow(_ref: ControlRef) -> str | None:
 class _AllowRunner(StructureRunner):
     """A runner whose calls get an allow-all gate unless a test passes its own (a gate is required to act)."""
 
-    async def run(self, name, args, run_id=None, gate=None):  # type: ignore[no-untyped-def,override]
+    async def run(self, name, args, run_id=None, gate=None):
         return await super().run(name, args, run_id, gate or _allow)
 
 

@@ -208,7 +208,7 @@ class _Backend(AgentBackend):
     def __init__(self) -> None:
         self._conversations: dict[str, list[str]] = {}
 
-    perceive = choose_action = latest_debug_artifacts = None  # type: ignore[assignment]
+    perceive = choose_action = latest_debug_artifacts = None
 
 
 async def test_each_parallel_run_has_its_own_backend_so_conversations_are_distinct(parallel, monkeypatch):

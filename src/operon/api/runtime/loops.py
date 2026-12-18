@@ -53,7 +53,7 @@ async def close_built_runtime() -> None:
             continue
         try:
             await aclose()
-        except Exception as exc:  # noqa: BLE001 - shutdown cleanup must not raise
+        except Exception as exc:  # shutdown cleanup must not raise
             logger.warning("executor shutdown cleanup skipped: %s", exc)
     runtime = current_runtime()
     runtime.shutting_down = True  # first: a retry still running in a worker thread must not start a machine now
@@ -62,7 +62,7 @@ async def close_built_runtime() -> None:
     if provider is not None:
         try:
             await asyncio.to_thread(provider.stop)
-        except Exception as exc:  # noqa: BLE001 - shutdown cleanup must not raise
+        except Exception as exc:  # shutdown cleanup must not raise
             if getattr(provider, "billed", False):
                 # The machine may still be billing: say so loudly, on stderr too.
                 message = f"environment {provider.name!r} could NOT be stopped and may still be billing: {exc}"
@@ -351,7 +351,7 @@ class ParallelRunLoop(AgentLoop):
         if aclose is not None:
             try:
                 await aclose()
-            except Exception as exc:  # noqa: BLE001 - cleanup must not raise
+            except Exception as exc:  # cleanup must not raise
                 logger.warning("parallel run executor cleanup skipped: %s", exc)
         if self._slot_held:
             self._slot_held = False

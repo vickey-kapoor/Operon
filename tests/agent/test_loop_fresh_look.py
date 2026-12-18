@@ -48,11 +48,11 @@ def _setup(tmp_path, monkeypatch, *, flag: bool, action: AgentAction, peek, left
         recovery_manager=Mock(),
     )
     loop.executor_adapter = SimpleNamespace(execute=execute)
-    loop._run_cancelled = AsyncMock(return_value=False)  # type: ignore[method-assign]
-    loop._current_url_for_trust_gate = AsyncMock(return_value=None)  # type: ignore[method-assign]
-    loop._click_text_for_gate = AsyncMock(return_value=None)  # type: ignore[method-assign]
+    loop._run_cancelled = AsyncMock(return_value=False)
+    loop._current_url_for_trust_gate = AsyncMock(return_value=None)
+    loop._click_text_for_gate = AsyncMock(return_value=None)
     loop.run_store = SimpleNamespace(root_dir=str(tmp_path))
-    loop._persist_execution_trace = lambda run_id, step, ex: ex  # type: ignore[method-assign]
+    loop._persist_execution_trace = lambda run_id, step, ex: ex
     ctx = SimpleNamespace(
         run_id="r1",
         step_index=1,
@@ -190,8 +190,8 @@ async def test_flag_off_the_gate_stage_leaves_a_stored_approval_alone(tmp_path, 
     loop, ctx, _, _ = _setup(tmp_path, monkeypatch, flag=False, action=wait, peek=None)
     stored = (loop._gate_fingerprint(CLICK), frozenset({"trust"}))
     loop._scratch("r1").approved_gate_action = stored
-    loop._run_cancelled = AsyncMock(return_value=False)  # type: ignore[method-assign]
-    loop._pause_for_user = AsyncMock(return_value="paused")  # type: ignore[method-assign]
+    loop._run_cancelled = AsyncMock(return_value=False)
+    loop._pause_for_user = AsyncMock(return_value="paused")
     ctx.state = SimpleNamespace(intent="x", target_failure_counts={}, permission_mode=None)
     ctx.perception = ctx.perception_debug = ctx.policy_debug = ctx.before_artifact_path = None
 
@@ -215,8 +215,8 @@ async def test_a_stop_during_the_fresh_look_keeps_the_action_from_running(tmp_pa
         return _frame(_save(tmp_path / "peek2.png"))
 
     loop.executor.peek_frame = peek_then_stop
-    loop._run_cancelled = stopped_after_peek  # type: ignore[method-assign]
-    loop._cancelled_response = lambda record: SimpleNamespace(status=RunStatus.CANCELLED)  # type: ignore[method-assign]
+    loop._run_cancelled = stopped_after_peek
+    loop._cancelled_response = lambda record: SimpleNamespace(status=RunStatus.CANCELLED)
 
     early = await _run(loop, ctx)
 
@@ -240,12 +240,12 @@ async def test_a_stop_during_the_look_writes_no_trace_hint_or_no_progress_update
         return _frame(_save(tmp_path / "peek2.png", popup=True))
 
     loop.executor.peek_frame = peek_changed_then_stop
-    loop._run_cancelled = stopped  # type: ignore[method-assign]
-    loop._cancelled_response = lambda record: SimpleNamespace(status=RunStatus.CANCELLED)  # type: ignore[method-assign]
+    loop._run_cancelled = stopped
+    loop._cancelled_response = lambda record: SimpleNamespace(status=RunStatus.CANCELLED)
     trace = Mock()
     no_progress = Mock()
-    loop._persist_execution_trace = trace  # type: ignore[method-assign]
-    loop._apply_no_progress_detection = no_progress  # type: ignore[method-assign]
+    loop._persist_execution_trace = trace
+    loop._apply_no_progress_detection = no_progress
 
     early = await _run(loop, ctx)
 
@@ -262,7 +262,7 @@ async def test_flag_on_the_gate_stage_leaves_a_stored_approval_alone(tmp_path, m
     loop, ctx, _, _ = _setup(tmp_path, monkeypatch, flag=True, action=wait, peek=None)
     stored = (loop._gate_fingerprint(CLICK), frozenset({"trust"}))
     loop._scratch("r1").approved_gate_action = stored
-    loop._pause_for_user = AsyncMock(return_value="paused")  # type: ignore[method-assign]
+    loop._pause_for_user = AsyncMock(return_value="paused")
     ctx.perception = ctx.perception_debug = ctx.policy_debug = ctx.before_artifact_path = None
 
     await loop._gate_stage(ctx)
@@ -273,15 +273,15 @@ async def test_flag_on_the_gate_stage_leaves_a_stored_approval_alone(tmp_path, m
 async def test_a_skipped_click_keeps_the_dialog_approval(tmp_path, monkeypatch) -> None:
     loop, ctx, execute, _ = _setup(tmp_path, monkeypatch, flag=True, action=CLICK, peek=None)
     loop._scratch("r1").dialog_approved = ("accept", "Delete?")
-    loop._drop_stale_dialog = lambda ctx: None  # type: ignore[method-assign]
-    loop._set_dialog_policy = lambda ctx: None  # type: ignore[method-assign]
-    loop._disarm_dialog_accept = Mock()  # type: ignore[method-assign]
-    loop._execute_attempt = AsyncMock()  # type: ignore[method-assign]
+    loop._drop_stale_dialog = lambda ctx: None
+    loop._set_dialog_policy = lambda ctx: None
+    loop._disarm_dialog_accept = Mock()
+    loop._execute_attempt = AsyncMock()
     for name in ("_absorb_dialog_message", "_note_cancelled_dialog", "_pass_on_change_note"):
         setattr(loop, name, lambda ctx: None)
-    loop._verify_attempt = AsyncMock()  # type: ignore[method-assign]
-    loop._check_done_claim = AsyncMock()  # type: ignore[method-assign]
-    loop._check_expected_change = lambda ctx: None  # type: ignore[method-assign]
+    loop._verify_attempt = AsyncMock()
+    loop._check_done_claim = AsyncMock()
+    loop._check_expected_change = lambda ctx: None
 
     ctx.fresh_look_stale = ExecutedAction(action=CLICK, success=False, detail="screen_changed: x")
     await loop._execute_and_verify_stage(ctx)
@@ -369,9 +369,9 @@ async def test_the_fresh_look_stop_saves_efficiency(tmp_path, monkeypatch) -> No
         return _frame(_save(tmp_path / "peek3.png"))
 
     loop.executor.peek_frame = peek_then_stop
-    loop._run_cancelled = stopped  # type: ignore[method-assign]
-    loop._cancelled_response = lambda record: SimpleNamespace(status=RunStatus.CANCELLED)  # type: ignore[method-assign]
-    loop._save_efficiency = AsyncMock()  # type: ignore[method-assign]
+    loop._run_cancelled = stopped
+    loop._cancelled_response = lambda record: SimpleNamespace(status=RunStatus.CANCELLED)
+    loop._save_efficiency = AsyncMock()
 
     early = await loop._gate_stage(ctx)
 
@@ -397,16 +397,16 @@ async def test_three_skipped_clicks_at_one_point_pause_the_run_next_time(tmp_pat
 def _stage_loop(tmp_path, monkeypatch):
     loop, ctx, _, _ = _setup(tmp_path, monkeypatch, flag=True, action=CLICK, peek=None)
     loop._scratch("r1").dialog_approved = ("accept", "Delete?")
-    loop._drop_stale_dialog = lambda ctx: None  # type: ignore[method-assign]
+    loop._drop_stale_dialog = lambda ctx: None
     armed: list = []
-    loop._set_dialog_policy = lambda ctx: armed.append(loop._peek("r1").dialog_approved)  # type: ignore[method-assign]
-    loop._disarm_dialog_accept = Mock()  # type: ignore[method-assign]
-    loop._execute_attempt = AsyncMock()  # type: ignore[method-assign]
+    loop._set_dialog_policy = lambda ctx: armed.append(loop._peek("r1").dialog_approved)
+    loop._disarm_dialog_accept = Mock()
+    loop._execute_attempt = AsyncMock()
     for name in ("_absorb_dialog_message", "_note_cancelled_dialog", "_pass_on_change_note"):
         setattr(loop, name, lambda ctx: None)
-    loop._verify_attempt = AsyncMock()  # type: ignore[method-assign]
-    loop._check_done_claim = AsyncMock()  # type: ignore[method-assign]
-    loop._check_expected_change = lambda ctx: None  # type: ignore[method-assign]
+    loop._verify_attempt = AsyncMock()
+    loop._check_done_claim = AsyncMock()
+    loop._check_expected_change = lambda ctx: None
     return loop, ctx, armed
 
 
@@ -624,7 +624,7 @@ async def test_a_raise_in_the_kept_key_before_the_action_drops_the_approval(tmp_
 async def test_a_raise_while_arming_still_drops_the_approval(tmp_path, monkeypatch) -> None:
     loop, ctx, _ = _stage_loop(tmp_path, monkeypatch)
     loop._scratch("r1").dialog_skipped_fp = loop._kept_approval_key(CLICK)  # same action: the kept key matches
-    loop._set_dialog_policy = Mock(side_effect=RuntimeError("boom"))  # type: ignore[method-assign]
+    loop._set_dialog_policy = Mock(side_effect=RuntimeError("boom"))
     with pytest.raises(RuntimeError):
         await loop._execute_and_verify_stage(ctx)
     loop._disarm_dialog_accept.assert_called_with("r1")
@@ -640,7 +640,7 @@ async def test_in_ask_mode_the_look_never_runs(tmp_path, monkeypatch) -> None:
     ctx.state.permission_mode = PermissionMode.ASK
     ctx.perception = ctx.perception_debug = ctx.policy_debug = ctx.before_artifact_path = None
     paused = object()
-    loop._pause_for_user = AsyncMock(return_value=paused)  # type: ignore[method-assign]
+    loop._pause_for_user = AsyncMock(return_value=paused)
     assert await loop._gate_stage(ctx) is paused  # ask mode pauses every action before the look
     peek.assert_not_awaited()
     execute.assert_not_awaited()
@@ -650,11 +650,11 @@ async def test_the_click_text_stop_saves_efficiency(tmp_path, monkeypatch) -> No
     from operon.models.common import RunStatus
 
     loop, ctx, _, _ = _setup(tmp_path, monkeypatch, flag=False, action=CLICK, peek=None)
-    loop._click_reader = object()  # type: ignore[attr-defined]
+    loop._click_reader = object()
     calls = iter([False, True])  # not stopped at the first check, stopped after the click text
-    loop._run_cancelled = AsyncMock(side_effect=lambda run_id: next(calls))  # type: ignore[method-assign]
-    loop._cancelled_response = lambda record: SimpleNamespace(status=RunStatus.CANCELLED)  # type: ignore[method-assign]
-    loop._save_efficiency = AsyncMock()  # type: ignore[method-assign]
+    loop._run_cancelled = AsyncMock(side_effect=lambda run_id: next(calls))
+    loop._cancelled_response = lambda record: SimpleNamespace(status=RunStatus.CANCELLED)
+    loop._save_efficiency = AsyncMock()
 
     early = await loop._gate_stage(ctx)
 

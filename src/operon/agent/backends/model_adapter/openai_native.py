@@ -519,7 +519,7 @@ class OpenAIComputerUseBackend(AgentBackend):
             try:
                 if url := await self.browser_runtime.get_current_url():
                     parts.append(f"Current URL: {url}")
-            except Exception:  # noqa: BLE001 - the URL is a courtesy, never a blocker
+            except Exception:  # the URL is a courtesy, never a blocker
                 pass
         hints = self._hints.pop(run_id, None) or self._hints.pop("", None) or []
         if hints:

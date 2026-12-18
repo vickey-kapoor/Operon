@@ -75,7 +75,7 @@ async def _active_run_in_takeover() -> bool:
         return True  # No run to fight with: the live view is just a browser.
     try:
         record = await loop.run_store.get_run(run_id)
-    except Exception:  # noqa: BLE001 - refuse on doubt
+    except Exception:  # refuse on doubt
         return False
     return record is None or bool(getattr(record, "in_takeover", False)) or record.status.value not in {
         "pending",

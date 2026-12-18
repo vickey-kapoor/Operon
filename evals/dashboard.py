@@ -660,7 +660,7 @@ def post_slack(webhook_url: str, text: str) -> None:
     request = urllib.request.Request(
         webhook_url, data=json.dumps({"text": text}).encode(), headers={"Content-Type": "application/json"}
     )
-    with urllib.request.urlopen(request, timeout=15) as response:  # noqa: S310 - the webhook URL is ours
+    with urllib.request.urlopen(request, timeout=15) as response:  # the webhook URL is ours
         response.read()
 
 

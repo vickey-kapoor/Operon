@@ -69,14 +69,16 @@ def _use_dpapi() -> bool:
 
 def _blob_call(function_name: str, data: bytes) -> bytes:
     """Run ``CryptProtectData`` / ``CryptUnprotectData`` over ``data`` (current user, no UI)."""
+    if sys.platform != "win32":
+        raise OSError("DPAPI is only available on Windows")
     import ctypes
     from ctypes import wintypes
 
     class DataBlob(ctypes.Structure):
         _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
 
-    crypt32: Any = ctypes.WinDLL("crypt32", use_last_error=True)  # type: ignore[attr-defined]
-    kernel32: Any = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    crypt32: Any = ctypes.WinDLL("crypt32", use_last_error=True)
+    kernel32: Any = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.LocalFree.argtypes = [ctypes.c_void_p]
     kernel32.LocalFree.restype = ctypes.c_void_p
     function = getattr(crypt32, function_name)

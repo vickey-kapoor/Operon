@@ -304,6 +304,6 @@ async def test_adapter_actions_give_ups_and_bad_calls_are_not_marked(tmp_path: P
 
 
 def test_the_three_no_action_parses_set_no_action() -> None:
-    ctx = PromptContext(intent="t", environment="browser", mapper=None, task_prompt="t")  # type: ignore[arg-type]
+    ctx = PromptContext(intent="t", environment="browser", mapper=None, task_prompt="t")
     for name, text in _WORDS.items():
         assert get_format(name).parse({"role": "assistant", "content": text}, ctx).no_action is True

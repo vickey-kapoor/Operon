@@ -203,6 +203,8 @@ def _read(path: str) -> dict[str, Any]:
         raise ModelRegistryError(f"cannot read model registry {path}: {exc}") from exc
     except yaml.YAMLError as exc:
         raise ModelRegistryError(f"model registry {path} is not valid YAML: {exc}") from exc
+    except ModelRegistryError as exc:  # a duplicate key, from _UniqueKeyLoader
+        raise ModelRegistryError(f"model registry {path}: {exc}") from exc
     if not isinstance(raw, dict):
         raise ModelRegistryError(f"model registry {path} must map profile names to settings")
     return raw

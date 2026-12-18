@@ -271,13 +271,13 @@ def test_a_catalog_with_no_osworld_default_is_a_clear_error(tmp_path: Path) -> N
 def test_a_repeated_key_in_models_yaml_is_refused(tmp_path: Path) -> None:
     top = tmp_path / "top.yaml"
     top.write_text("a:\n  adapter: claude_native\n  model: m\na:\n  adapter: claude_native\n  model: n\n", encoding="utf-8")
-    with pytest.raises(ModelRegistryError, match="duplicate key 'a'"):
+    with pytest.raises(ModelRegistryError, match=rf"{re.escape(str(top))}.*duplicate key 'a'"):
         load_registry(top)
     inner = tmp_path / "inner.yaml"
     inner.write_text("catalog:\n  x: {provider: gemini, pricing: {input_per_mtok: 1, output_per_mtok: 1, cached_input_per_mtok: 1}}\n"
                      "  x: {provider: gemini, pricing: {input_per_mtok: 2, output_per_mtok: 1, cached_input_per_mtok: 1}}\n",
                      encoding="utf-8")
-    with pytest.raises(ModelRegistryError, match="duplicate key 'x'"):
+    with pytest.raises(ModelRegistryError, match=rf"{re.escape(str(inner))}.*duplicate key 'x'"):
         load_catalog(inner)
 
 
@@ -352,5 +352,5 @@ def test_yaml_merge_keys_still_load_and_an_explicit_key_overrides(tmp_path: Path
 def test_a_duplicate_explicit_key_next_to_a_merge_key_is_still_refused(tmp_path: Path) -> None:
     path = tmp_path / "dup.yaml"
     path.write_text(MERGED + "  model: gpt-z\n", encoding="utf-8")
-    with pytest.raises(ModelRegistryError, match="duplicate key 'model'"):
+    with pytest.raises(ModelRegistryError, match=rf"{re.escape(str(path))}.*duplicate key 'model'"):
         load_registry(path)

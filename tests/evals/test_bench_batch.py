@@ -206,7 +206,7 @@ def test_the_batch_workflow_passes_every_cell_field_to_the_called_workflows() ->
     jobs = batch["jobs"]
     assert jobs["batch-osworld"]["strategy"]["max-parallel"] == 1
     assert jobs["batch-osworld"]["permissions"] == {"contents": "write", "actions": "read", "id-token": "write"}
-    for job, called in (("batch-grounding", "grounding.yml"), ("batch-osworld", "osworld-bench.yml")):
+    for job, called in (("batch-grounding", "grounding.yml"), ("batch-osworld", "osworld-bench.yml"), ("batch-mind2web", "mind2web.yml")):
         inputs = _workflow(called)[True]["workflow_call"]["inputs"]
         assert set(jobs[job]["with"]) <= set(inputs), f"{job} passes an input {called} does not take"
         # The model keys are passed by name (KAN-282; a reusable workflow gets an empty one otherwise) and the
@@ -217,8 +217,9 @@ def test_the_batch_workflow_passes_every_cell_field_to_the_called_workflows() ->
         assert jobs[job]["with"]["artifact_suffix"] == "${{ matrix.suffix }}"
         assert inputs["artifact_suffix"]["default"] == ""
     # Every matrix field the workflow reads is one the parser writes.
-    fields = {"grounding": ("label", "ref", "zoom", "per_set", "cap", "suffix"), "osworld": ("label", "limit", "only", "steps", "model", "gemini_model", "done_check", "hybrid", "cap", "suffix")}
-    for job, kind in (("batch-grounding", "grounding"), ("batch-osworld", "osworld")):
+    fields = {"grounding": ("label", "ref", "zoom", "per_set", "cap", "suffix"), "osworld": ("label", "limit", "only", "steps", "model", "gemini_model", "done_check", "hybrid", "cap", "suffix"),
+              "mind2web": ("label", "ref", "limit", "only", "steps", "model", "gemini_model", "cap", "suffix")}
+    for job, kind in (("batch-grounding", "grounding"), ("batch-osworld", "osworld"), ("batch-mind2web", "mind2web")):
         text = json.dumps(jobs[job])
         for used in {part.split("}}")[0].split("||")[0].strip() for part in text.split("matrix.")[1:]}:  # a `|| default` is allowed
             assert used in fields[kind], f"{job} reads matrix.{used}"
@@ -237,6 +238,9 @@ def test_the_dashboard_import_listens_for_osworld_and_downloads_its_report() -> 
     downloads = [ln for ln in (WORKFLOWS / "dashboard-data.yml").read_text(encoding="utf-8").splitlines() if "gh run download" in ln and "--pattern" in ln]
     assert len(downloads) == 2
     assert all("--pattern 'osworld-report*'" in ln for ln in downloads)
+    assert _workflow("mind2web.yml")["name"] == "Run Online-Mind2Web web tasks (engine)"
+    assert "Run Online-Mind2Web web tasks (engine)" in listed
+    assert all("--pattern 'mind2web-report*'" in ln for ln in downloads)
 
 
 def test_a_comment_that_is_not_a_bench_comment_is_named_so() -> None:
@@ -288,7 +292,7 @@ def test_benchmark_workflow_jobs_only_wait_on_jobs_that_exist() -> None:
     inputs = _workflow("grounding.yml")[True]["workflow_call"]["inputs"]
     assert set(jobs["grounding"]["with"]) <= set(inputs)
     # Paid runs are public benchmarks only: no own-suite job is left.
-    assert set(jobs) == {"parse", "plan", "batch-grounding", "batch-osworld", "grounding", "publish-videos"}
+    assert set(jobs) == {"parse", "plan", "batch-grounding", "batch-osworld", "batch-mind2web", "grounding", "publish-videos"}
     assert set(wf[True]) == {"issue_comment", "workflow_dispatch"}  # no schedule
     assert wf[True]["workflow_dispatch"]["inputs"]["cells"]["required"] is True
 

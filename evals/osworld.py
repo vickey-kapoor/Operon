@@ -471,6 +471,19 @@ def checkout_commit(run: Callable[..., subprocess.CompletedProcess] = subprocess
     return sha if out.returncode == 0 and re.fullmatch(r"[0-9a-f]{40,64}", sha) else None
 
 
+def checkout_version() -> str | None:
+    """The Operon version of the code this run checked out (KAN-259), read from ``pyproject.toml`` next to the
+    commit (this venv never imports Operon), or None when it cannot be read."""
+    import tomllib
+
+    try:
+        data = tomllib.loads((Path(__file__).resolve().parent.parent / "pyproject.toml").read_text(encoding="utf-8"))
+        value = data["project"]["version"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return value if isinstance(value, str) and value else None
+
+
 def hybrid_tools_ready(python: str, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> bool:
     """True when Operon's Python has the OSWorld tool runner (KAN-273). Without it, Operon's environment check
     refuses ``OPERON_TOOLS=all`` for osworld, so every task would fail; checking first stops before any task VM
@@ -572,7 +585,7 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
 
     def save(complete: bool = False) -> dict[str, Any]:
         report = {"benchmark": "osworld-verified-subset", "harness": "thin", "auto_confirm": True,
-                  "started_at": started_at, "git_sha": git_sha,
+                  "started_at": started_at, "git_sha": git_sha, "version": checkout_version(),
                   "model": args.model, "model_id": model_id, "done_check": done_check, "hybrid": hybrid,
                   "label": f"{MODEL_LABELS.get(args.model) or GEMINI_LABELS.get(args.gemini_model, 'Gemini')} · OSWorld" + (" · hybrid" if hybrid else "")
                   + (" · done check" if done_check else ""),

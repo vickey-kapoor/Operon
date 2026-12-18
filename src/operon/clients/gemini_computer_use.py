@@ -31,6 +31,13 @@ class GeminiPromptBlockedError(GeminiComputerUseError):
 
 
 class GeminiComputerUseClient(ABC):
+    # Custom tools sent next to the computer_use tool (the backend adds give_up to it).
+    function_declarations: list[dict[str, Any]]
+
+    @abstractmethod
+    async def run_step(self, *, prompt: str, screenshot_path: str) -> dict[str, Any]:
+        """Run one turn from a prompt and a screenshot file."""
+
     @abstractmethod
     async def generate_turn(self, *, contents: list[dict[str, Any]]) -> dict[str, Any]:
         """Generate one Computer Use turn from fully formed content history."""
@@ -290,15 +297,13 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
             for part in parts
             if isinstance(part, dict) and isinstance(part.get("text"), str)
         ]
-        function_calls = [
-            part.get("function_call") or part.get("functionCall")
-            for part in parts
-            if isinstance(part, dict)
-            and (
-                isinstance(part.get("function_call"), dict)
-                or isinstance(part.get("functionCall"), dict)
-            )
-        ]
+        function_calls: list[dict[str, Any]] = []
+        for part in parts:
+            if not isinstance(part, dict):
+                continue
+            call = part.get("function_call") or part.get("functionCall")
+            if isinstance(call, dict):
+                function_calls.append(call)
         summary = " ".join(text for text in texts if text).strip()
         if not function_calls:
             return {

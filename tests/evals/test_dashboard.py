@@ -24,6 +24,7 @@ from evals.dashboard import (
     to_rows,
     trace_files,
 )
+from evals.leaderboard.changes import change_line
 
 
 def _report(**top) -> dict:
@@ -871,3 +872,155 @@ def test_result_text_is_cleaned_not_dropped_when_operon_is_not_importable(monkey
     assert rows[0]["error"] == "Authorization: [secret]"
     assert rows[0]["judge_reason"] == "fine" and rows[0]["note"] == "n"
     assert "log" not in rows[0]
+
+
+# ---------- KAN-258: compare each benchmark run with the last good one and flag a drop ----------
+
+
+def _osworld_run(passed: dict[str, bool]) -> dict:
+    results = [{"id": t, "domain": "d", "passed": ok, "status": "completed"} for t, ok in passed.items()]
+    report = {
+        "benchmark": "osworld-verified-subset", "started_at": "20261210T000000Z", "model": "", "git_sha": "abc123",
+        "summary": {"tasks": len(results), "success": sum(passed.values()), "success_rate": 0.0, "cost_usd": 1.0},
+        "results": results,
+    }
+    return prepare(report, {})
+
+
+def _previous_osworld(passed: dict[str, bool]):
+    rows = [(f"d/{t}", "success" if ok else "failure") for t, ok in passed.items()]
+    previous = ("old-key", {"success": sum(passed.values()), "tasks": len(passed)}, "https://gh/run/1",
+                datetime(2026, 12, 1, tzinfo=timezone.utc))
+    return _CellConn(previous, {"old-key": rows})
+
+
+def test_an_osworld_drop_beyond_the_threshold_is_flagged_and_alerted() -> None:
+    old = {f"t{i}": True for i in range(25)}
+    new = {**old, "t0": False, "t1": False, "t2": False}
+    report = _osworld_run(new)
+    add_change(_previous_osworld(old), report)
+    assert report["summary"]["drop"] == {"points": 12.0, "threshold": 8.0}
+    assert report["summary"]["change"]["broke"] == ["d/t0", "d/t1", "d/t2"]
+    sent: list[str] = []
+    problems = check_alerts(None, report, sent.append)
+    assert problems == ["Down 12 points against the last good run (flag at 8): down 3 tasks (now fail: d/t0, d/t1, d/t2)."]
+    assert len(sent) == 1
+    assert report["config"]["git_sha"] == "abc123" and report["config"]["model"] == "gemini-3.5-flash"
+
+
+def test_a_small_osworld_move_or_a_rise_is_not_flagged() -> None:
+    old = {f"t{i}": True for i in range(25)}
+    one_less = _osworld_run({**old, "t0": False})  # 4 points: one task
+    add_change(_previous_osworld(old), one_less)
+    assert "drop" not in one_less["summary"] and check_alerts(None, one_less, [].append) == []
+    better = _osworld_run(old)
+    add_change(_previous_osworld({**old, "t0": False}), better)
+    assert "drop" not in better["summary"]
+    assert change_line(better["summary"]["change"]) == "up 1 tasks (now pass: d/t0)"
+
+
+def test_the_drop_threshold_is_a_setting() -> None:
+    old = {f"t{i}": True for i in range(25)}
+    report = _osworld_run({**old, "t0": False})
+    add_change(_previous_osworld(old), report, drop_threshold=4)
+    assert report["summary"]["drop"]["points"] == 4.0
+    off = _osworld_run({**old, "t0": False, "t1": False})
+    add_change(_previous_osworld(old), off, drop_threshold=0)
+    assert "drop" not in off["summary"]
+
+
+class _GroundingConn:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def execute(self, sql, params=None):
+        return self
+
+    def fetchall(self):
+        return self.rows
+
+
+def _grounding(hit: int, per_set: int = 100, **extra) -> dict:
+    raw = _grounding_report()
+    raw["per_set"] = per_set
+    raw["summary"] = {**raw["summary"], "hit": hit, "accuracy": hit / 200, "samples": 200,
+                      "by_set": {"v2-web": {"accuracy": hit / 200}, "v2-mobile": {"accuracy": hit / 200}}}
+    raw.update(extra)
+    return prepare(raw, {})
+
+
+def test_grounding_is_compared_with_the_last_run_over_the_same_samples_and_a_drop_is_flagged() -> None:
+    previous = _grounding(180)
+    started = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    other_set = _grounding(190, per_set=50)
+    rows = [("other", other_set["summary"], None, started, other_set["config"]),
+            ("old", previous["summary"], "https://gh/run/1", started, previous["config"])]
+    report = _grounding(160)
+    add_change(_GroundingConn(rows), report)
+    change = report["summary"]["change"]
+    assert (change["label"], change["hit_delta"], change["previous"]["key"]) == ("Down", -20, "old")
+    assert report["summary"]["drop"] == {"points": 10.0, "threshold": 5.0}
+    assert change_line(change) == "down 20 samples"
+
+
+def test_a_first_grounding_run_has_nothing_to_compare() -> None:
+    report = _grounding(160)
+    add_change(_GroundingConn([]), report)
+    assert report["summary"]["change"] == {"label": "First run", "previous": None}
+    assert "drop" not in report["summary"]
+
+
+class _RecordingGroundingConn(_GroundingConn):
+    def __init__(self, rows):
+        super().__init__(rows)
+        self.queries: list[tuple[str, tuple]] = []
+
+    def execute(self, sql, params=None):
+        self.queries.append((sql, params))
+        return self
+
+
+def test_the_grounding_baseline_skips_a_run_that_itself_dropped() -> None:
+    good = _grounding(180)
+    dropped = _grounding(150)
+    dropped["summary"] = {**dropped["summary"], "drop": {"points": 15.0, "threshold": 5.0}}
+    started = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    rows = [("dropped", dropped["summary"], None, started, dropped["config"]),
+            ("good", good["summary"], None, started, good["config"])]
+    report = _grounding(160)
+    add_change(_GroundingConn(rows), report)
+    assert report["summary"]["change"]["previous"]["key"] == "good"
+    assert report["summary"]["drop"]["points"] == 10.0
+
+
+def test_the_baseline_queries_leave_out_dropped_runs_and_match_the_samples_in_sql() -> None:
+    conn = _RecordingGroundingConn([])
+    report = _grounding(160, per_set=100)
+    add_change(conn, report)
+    sql, params = conn.queries[0]
+    assert "NOT (summary ? 'drop')" in sql
+    # the sample count, zoom mode and sets are matched in SQL, so newer runs over other samples cannot fill the limit
+    flat = " ".join(sql.split())
+    assert "COALESCE(config->'per_set', 'null'::jsonb) = %s::jsonb" in flat
+    assert "COALESCE(config->'zoom_mode', 'null'::jsonb) = %s::jsonb" in flat
+    assert "jsonb_object_keys" in flat
+    assert "CASE WHEN jsonb_typeof(summary->'grounding'->'by_set') = 'object'" in flat
+    assert 'COLLATE "C"' in flat
+    # per_set and zoom_mode go in as JSON, so 10 and 10.0 match and a missing key equals null
+    assert params[3:5] == ("100", json.dumps(report["config"].get("zoom_mode")))
+    assert ["v2-mobile", "v2-web"] in params
+    tasks = {f"t{i}": True for i in range(25)}
+    osworld_conn = _previous_osworld(tasks)
+    add_change(osworld_conn, _osworld_run(tasks))
+    assert any("NOT (summary ? 'drop')" in q for q, _ in osworld_conn.queries)
+
+
+def test_an_explicit_drop_threshold_flags_only_osworld_and_grounding_reports() -> None:
+    old = {f"t{i}": True for i in range(25)}
+    report = _osworld_run({**old, "t0": False, "t1": False})
+    report["mode"] = "desktop"
+    add_change(_previous_osworld(old), report, drop_threshold=1)
+    assert "drop" not in report["summary"]
+    osworld = _osworld_run({**old, "t0": False, "t1": False})
+    add_change(_previous_osworld(old), osworld, drop_threshold=1)
+    assert osworld["summary"]["drop"]["threshold"] == 1

@@ -220,9 +220,9 @@ def normalize_computer_use_function_call(
             return {"action_type": "hotkey", "key": _chord(held, [key])}
         return {"action_type": "press_key", "key": key}
     if name == "hotkey":
-        keys = args["keys"]
-        keys = [str(k) for k in keys] if isinstance(keys, list) else str(keys).split("+")
-        return {"action_type": "hotkey", "key": _chord(held, keys)}
+        raw_keys = args["keys"]
+        chord_keys = [str(k) for k in raw_keys] if isinstance(raw_keys, list) else str(raw_keys).split("+")
+        return {"action_type": "hotkey", "key": _chord(held, chord_keys)}
     if name == "wait":
         return {"action_type": "wait", "wait_ms": int(float(args.get("seconds", 1)) * 1000)}
     if name == "launch_app":

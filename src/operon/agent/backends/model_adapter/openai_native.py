@@ -97,7 +97,7 @@ def computer_actions(call: dict[str, Any]) -> list[NeutralAction]:
         raw = [call["action"]]
     if not isinstance(raw, list) or not raw:
         raise InvalidAction("computer_call has no actions")
-    actions = []
+    actions: list[NeutralAction] = []
     for action in raw:
         if not isinstance(action, dict):
             raise InvalidAction("a computer action must be an object")
@@ -365,7 +365,7 @@ class OpenAIComputerUseBackend(AgentBackend):
             if _has_acted(state):
                 decision = _stop(text or "", None)
             else:
-                payload: dict[str, Any] = {
+                wait_payload: dict[str, Any] = {
                     "action": {"action_type": "wait", "wait_ms": 1000},
                     "rationale": text or "",
                     "confidence": 0.4,
@@ -373,8 +373,8 @@ class OpenAIComputerUseBackend(AgentBackend):
                 }
                 if not calls and response.get("status") in (None, "completed"):
                     # Words only, before acting: the loop counts these (KAN-204).
-                    payload["words_only"] = text
-                decision = build_policy_decision(payload)
+                    wait_payload["words_only"] = text
+                decision = build_policy_decision(wait_payload)
         self._cached_decision = decision
 
         perception = ScreenPerception(
@@ -416,6 +416,8 @@ class OpenAIComputerUseBackend(AgentBackend):
                 raise RuntimeError("No cached OpenAI decision available")
             await self.perceive(frame.model_copy(update={"artifact_path": perception.capture_artifact_path}), state)
         decision, self._cached_decision = self._cached_decision, None
+        if decision is None:
+            raise RuntimeError("No OpenAI decision was produced")
         return decision
 
     def latest_debug_artifacts(self) -> ModelDebugArtifacts | None:

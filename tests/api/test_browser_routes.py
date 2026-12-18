@@ -39,9 +39,9 @@ def test_run_task_outside_safe_mode_readies_cdp_and_schedules_the_auto_run(clien
     with (
         patch(f"{ROUTES}.test_safe_mode_enabled", return_value=False),
         patch(f"{ROUTES}.ensure_cdp_ready", new=AsyncMock()) as ensure_cdp,
-        patch(f"{ROUTES}.schedule_auto_run") as schedule,
+        patch("operon.api.frontdoor._tasks.schedule_auto_run") as schedule,
         patch(f"{ROUTES}.get_agent_loop") as get_loop,
-        patch(f"{ROUTES}._ws_stream") as ws,
+        patch("operon.api.frontdoor._ws_stream") as ws,
     ):
         get_loop.return_value.start_run = AsyncMock(return_value=_response(RunStatus.PENDING))
         resp = client.post("/run-task", json={"intent": "go", "mode": "observable"})
@@ -50,7 +50,7 @@ def test_run_task_outside_safe_mode_readies_cdp_and_schedules_the_auto_run(clien
     ensure_cdp.assert_awaited_once_with(mode="observable")
     schedule.assert_called_once()
     assert schedule.call_args.args[1] == "run-1"
-    ws.set_active_run.assert_called_once_with("run-1")
+    ws.set_active_run.assert_called_once_with("run-1", loop=get_loop.return_value)
     assert ws.publish_event.call_args.args[0]["type"] == "run_started"
 
 
@@ -58,9 +58,9 @@ def test_run_task_in_safe_mode_does_not_auto_run(client: TestClient) -> None:
     with (
         patch(f"{ROUTES}.test_safe_mode_enabled", return_value=True),
         patch(f"{ROUTES}.ensure_cdp_ready", new=AsyncMock()) as ensure_cdp,
-        patch(f"{ROUTES}.schedule_auto_run") as schedule,
+        patch("operon.api.frontdoor._tasks.schedule_auto_run") as schedule,
         patch(f"{ROUTES}.get_agent_loop") as get_loop,
-        patch(f"{ROUTES}._ws_stream"),
+        patch("operon.api.frontdoor._ws_stream"),
     ):
         get_loop.return_value.start_run = AsyncMock(return_value=_response(RunStatus.PENDING))
         assert client.post("/run-task", json={"intent": "go"}).status_code == 202

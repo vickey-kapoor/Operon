@@ -36,9 +36,9 @@ def compute_screen_change_ratio(before_path: str, after_path: str) -> float:
             return 0.0
 
         with Image.open(before_path) as _b:
-            before_data = _b.convert("L").resize((_COMPARE_WIDTH, _COMPARE_HEIGHT), Image.LANCZOS).tobytes()
+            before_data = _b.convert("L").resize((_COMPARE_WIDTH, _COMPARE_HEIGHT), Image.Resampling.LANCZOS).tobytes()
         with Image.open(after_path) as _a:
-            after_data = _a.convert("L").resize((_COMPARE_WIDTH, _COMPARE_HEIGHT), Image.LANCZOS).tobytes()
+            after_data = _a.convert("L").resize((_COMPARE_WIDTH, _COMPARE_HEIGHT), Image.Resampling.LANCZOS).tobytes()
 
         total = len(before_data)
         if total == 0:
@@ -166,8 +166,8 @@ def channel_variance(rgb: bytes) -> float:
     """Largest per-channel variance of raw RGB bytes (a flat colour of any hue is 0)."""
     import numpy as np
 
-    px = np.frombuffer(rgb, dtype=np.uint8)
-    px = px[: len(px) // 3 * 3].reshape(-1, 3)
+    flat = np.frombuffer(rgb, dtype=np.uint8)
+    px = flat[: len(flat) // 3 * 3].reshape(-1, 3)
     if len(px) == 0:
         return 0.0
     return float(px.astype(np.float64).var(axis=0).max())
@@ -176,8 +176,8 @@ def channel_variance(rgb: bytes) -> float:
 def _mean_color(rgb: bytes) -> tuple[float, float, float]:
     import numpy as np
 
-    px = np.frombuffer(rgb, dtype=np.uint8)
-    px = px[: len(px) // 3 * 3].reshape(-1, 3)
+    flat = np.frombuffer(rgb, dtype=np.uint8)
+    px = flat[: len(flat) // 3 * 3].reshape(-1, 3)
     m = px.mean(axis=0) if len(px) else np.array([255.0, 255.0, 255.0])
     return (float(m[0]), float(m[1]), float(m[2]))
 

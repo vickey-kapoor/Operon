@@ -100,7 +100,7 @@ class ScreenRecorder:
                 h, w = frame.shape[:2]
                 new_w = int(w * _CAPTURE_SCALE)
                 new_h = int(h * _CAPTURE_SCALE)
-                frame = cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
+                resized = cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
 
                 if self.streaming:
                     if writer is None:
@@ -109,9 +109,9 @@ class ScreenRecorder:
                         writer = cv2.VideoWriter(
                             str(self.output_path), fourcc, self.fps, (new_w, new_h)
                         )
-                    writer.write(frame)
+                    writer.write(resized)
                 else:
-                    self._frames.append(frame)
+                    self._frames.append(resized)
                     self._width = new_w
                     self._height = new_h
 

@@ -147,18 +147,18 @@ class OpenCUAFormat(ActionFormat):
             keys = list(args) or kw.get("keys") or []
             return NeutralAction("key", {"keys": "+".join(str(k) for k in keys)})
         if name in {"scroll", "hscroll"}:
-            clicks = kw.get("clicks", args[0] if args else None)
-            if clicks is None:
+            raw_clicks = kw.get("clicks", args[0] if args else None)
+            if raw_clicks is None:
                 raise CallSyntaxError(f"{name} needs an amount")
-            clicks = float(clicks)
+            scroll_amount = float(raw_clicks)
             if name == "scroll":
-                direction = "up" if clicks > 0 else "down"
+                direction = "up" if scroll_amount > 0 else "down"
             else:
-                direction = "right" if clicks > 0 else "left"
-            payload: dict[str, Any] = {"direction": direction, "amount": max(1, min(50, round(abs(clicks))))}
-            point = _xy(Call(call.name, list(args[1:3]), {k: v for k, v in kw.items() if k in {"x", "y"}}))
-            if point:
-                payload.update(point)
+                direction = "right" if scroll_amount > 0 else "left"
+            payload: dict[str, Any] = {"direction": direction, "amount": max(1, min(50, round(abs(scroll_amount))))}
+            scroll_point = _xy(Call(call.name, list(args[1:3]), {k: v for k, v in kw.items() if k in {"x", "y"}}))
+            if scroll_point:
+                payload.update(scroll_point)
             return NeutralAction("scroll", payload)
         if name == "computer.wait":
             return NeutralAction("wait", {"seconds": float(kw.get("seconds", args[0] if args else 3) or 3)})

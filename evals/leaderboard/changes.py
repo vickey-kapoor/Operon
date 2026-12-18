@@ -87,6 +87,58 @@ def run_change(results: Iterable[Mapping], previous_results: Iterable[Mapping] |
     }
 
 
+# A drop worth flagging, in percentage points of the pass rate or grounding accuracy (KAN-258). OSWorld has 25
+# tasks, so one task is 4 points and two tasks (8) is the smallest move that is not one task's luck; grounding
+# scores hundreds of samples, so 5 points is a real move. ``--drop-points`` or $OPERON_BENCH_DROP_POINTS sets both.
+DROP_POINTS = {"osworld": 8.0, "grounding": 5.0}
+
+
+def grounding_change(summary: Mapping, previous: Mapping | None, info: Mapping | None = None) -> dict:
+    """A grounding run against the previous one of the same model and sample set (KAN-258).
+
+    Grounding has no task rows, only hit counts per set, so this is a plain difference of accuracy
+    (overall and per set), with no statistical label."""
+    if previous is None:
+        return {"label": FIRST_RUN, "previous": None}
+    new, old = summary.get("grounding") or {}, previous.get("grounding") or {}
+    if new.get("accuracy") is None or old.get("accuracy") is None:
+        return {"label": NO_CLEAR_CHANGE, "previous": dict(info or {})}
+    diff = round(new["accuracy"] - old["accuracy"], 4)
+    by_set = {
+        name: round(rate["accuracy"] - old["by_set"][name]["accuracy"], 4)
+        for name, rate in (new.get("by_set") or {}).items()
+        if name in (old.get("by_set") or {}) and "accuracy" in rate and "accuracy" in old["by_set"][name]
+    }
+    return {
+        "label": "Up" if diff > 0 else "Down" if diff < 0 else "Same",
+        "difference": diff,
+        "hit_delta": (new.get("hit") or 0) - (old.get("hit") or 0),
+        "by_set": by_set,
+        "previous": dict(info or {}),
+    }
+
+
+def change_line(change: Mapping | None) -> str:
+    """One plain line for a summary or alert: "up 2 tasks (now pass: a, b)", "down 3 tasks (now fail: ...)"."""
+    if not change or change.get("label") == FIRST_RUN or "difference" not in change and "fixed" not in change:
+        return "first run, nothing to compare" if change and change.get("label") == FIRST_RUN else "no comparison"
+    if "hit_delta" in change:
+        net, unit = change["hit_delta"], "samples"
+    else:
+        net, unit = len(change.get("fixed") or []) - len(change.get("broke") or []), "tasks"
+    head = f"up {net} {unit}" if net > 0 else f"down {-net} {unit}" if net < 0 else "no net change"
+    flips = fmt_flips(change)
+    return head + (f" ({flips})" if flips not in ("–", "none") else "")
+
+
+def drop_points(change: Mapping | None, threshold: float) -> float | None:
+    """How many points the run fell against its previous run, when that is at or past ``threshold``; else None."""
+    if not change or change.get("difference") is None:
+        return None
+    fell = round(-change["difference"] * 100, 1)
+    return fell if fell >= threshold > 0 else None
+
+
 def fmt_range(rng: Mapping | None) -> str:
     if not rng:
         return "–"
@@ -140,8 +192,11 @@ def change_markdown(rows: Iterable[Mapping], dashboard_url: str | None = None) -
         cell = f"[{row['cell']}]({row['run_url']})" if row.get("run_url") else row["cell"]
         change = s.get("change")
         flips = fmt_flips(change)
+        drop = s.get("drop")
         passed = f"{s.get('success')}/{s.get('tasks')}" + (f" ⚠️ {row['flagged']}" if row.get("flagged") else "")
         lines.append(f"| {cell} | {passed} | {fmt_range(s.get('score_range'))} | {fmt_change(change)} | {flips} |")
+        if drop:
+            lines.append(f"| ⚠️ drop | down {drop['points']:g} points (flag at {drop['threshold']:g}) | | {change_line(change)} | |")
     lines += [
         "",
         "Improved or Regressed shows only when the 95% range of the paired difference excludes zero; with about "

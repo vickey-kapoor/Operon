@@ -9,11 +9,11 @@ from fastapi import APIRouter, HTTPException, status
 
 from operon.agent.efficiency import efficiency_for_response
 from operon.agent.loop import StartUrlBlockedError, TakeoverActiveError
+from operon.api import frontdoor as _frontdoor
 from operon.api.dependencies import (
     get_desktop_agent_loop,
     require_checkpoints,
     resume_interrupted_and_schedule,
-    start_or_fail,
     step_or_fail,
     validate_run_id,
 )
@@ -54,11 +54,15 @@ def _response_of(run) -> RunResponse:
 async def desktop_run_task(request: RunTaskRequest) -> RunResponse:
     """Create a new desktop automation run."""
     try:
-        await _loops.ensure_desktop_provider()
-        loop = get_desktop_agent_loop()
-        return await start_or_fail(loop, lambda: loop.start_run(request))
+        # The caller steps this run itself (/desktop/step) and calls /desktop/cleanup after it has graded the
+        # screen, so nothing is auto-run and the apps stay open when the run ends.
+        return await _frontdoor.begin_run(
+            request, "desktop", auto_run=False, loop_factory=get_desktop_agent_loop, close_apps_when_done=False
+        )
     except StartUrlBlockedError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except _frontdoor.FrontDoorError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 
 
 @router.post("/desktop/step", response_model=RunResponse)

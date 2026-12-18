@@ -143,7 +143,10 @@ async def _receiver(ws: WebSocket, scope: str = "control") -> None:
 async def _resume_active_run(*, approve_gated_action: bool = True) -> None:
     # Local import: runtime.tasks imports this module at load time.
     from operon.api.runtime.tasks import resume_and_schedule
-    await resume_and_schedule(_control_loop(), _stream().active_run_id, approve_gated_action=approve_gated_action)
+    run_id = _stream().active_run_id
+    if run_id is None:
+        raise ValueError("no active run to resume")
+    await resume_and_schedule(_control_loop(), run_id, approve_gated_action=approve_gated_action)
 
 
 async def _handle_control(msg: dict) -> None:

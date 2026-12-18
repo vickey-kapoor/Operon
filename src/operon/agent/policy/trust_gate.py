@@ -388,7 +388,7 @@ class TrustGate:
             if keyword in description:
                 return TrustResult(TrustVerdict.CONFIRM, "matched high-risk rule", keyword)
         if self.categories:
-            found = self._category_result(action, stated_reason)
+            found = self._category_result(action, stated_reason, click_text)
             if found is not None:
                 return found
         if is_tool and getattr(action, "tool", None) == "run_shell":
@@ -410,9 +410,12 @@ class TrustGate:
                 return TrustResult(TrustVerdict.CONFIRM, "the model says this step does a high-risk action", keyword)
         return TrustResult(TrustVerdict.ALLOW)
 
-    def _category_result(self, action: object, stated_reason: str | None) -> TrustResult | None:
+    def _category_result(
+        self, action: object, stated_reason: str | None, click_text: str | None = None
+    ) -> TrustResult | None:
         """CONFIRM when the clicked element's short label (or, when the action names no
-        target, the model's stated intent) names an enabled risk category. Typed text and
+        target, the text read under the click point (KAN-163, KAN-235) and then the model's
+        stated intent) names an enabled risk category. Typed text and
         URLs are never judged here: typing "send" into a field is not sending."""
         action_type = getattr(getattr(action, "action_type", None), "value", None)
         if action_type == "tool":
@@ -427,7 +430,9 @@ class TrustGate:
         else:
             if action_type in _KEY_ACTIONS and str(getattr(action, "key", "") or "").strip().lower() not in _ENTER_KEYS:
                 return None  # only Enter / Return can submit; other keys never take the reason's word
-            category, phrase = match_reason_category(stated_reason or "", self.categories)
+            category, phrase = match_risk_category(click_text or "", self.categories) if click_text else ("", "")
+            if not category:
+                category, phrase = match_reason_category(stated_reason or "", self.categories)
         if not category:
             return None
         return TrustResult(TrustVerdict.CONFIRM, f"matched {category} risk category", phrase, category)

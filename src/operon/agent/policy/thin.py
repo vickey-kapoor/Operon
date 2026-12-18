@@ -23,6 +23,7 @@ stop) stay in the loop.
 
 from __future__ import annotations
 
+from operon.agent.backends.base import AgentBackend
 from operon.models.common import FailureCategory, LoopStage, StopReason
 from operon.models.execution import ExecutedAction
 from operon.models.logs import ModelDebugArtifacts
@@ -45,7 +46,7 @@ _WORDS_SHOWN = 350
 class ThinPolicy(PolicyService):
     """The backend's decision, unchanged."""
 
-    def __init__(self, delegate: PolicyService) -> None:
+    def __init__(self, delegate: PolicyService | AgentBackend) -> None:
         self.delegate = delegate
 
     async def choose_action(self, state: AgentState, perception: ScreenPerception) -> PolicyDecision:

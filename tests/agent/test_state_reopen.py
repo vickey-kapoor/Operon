@@ -39,8 +39,21 @@ def _ended(run_id: str = "r1") -> AgentState:
     return state
 
 
+# The end-of-run fields, written out so these tests fail on their own if the marking is lost.
+EXPECTED_ENDING_FIELDS = {
+    "stop_reason",
+    "failure_cause",
+    "failure_detail",
+    "ended_at",
+    "words_only_streak",
+    "pause_reason",
+    "interrupted_from",
+}
+
+
 def _assert_all_defaults(state: AgentState, how: str) -> None:
-    for name in _ending_fields():
+    assert set(_ending_fields()) == EXPECTED_ENDING_FIELDS, "the ending fields changed: update EXPECTED_ENDING_FIELDS"
+    for name in EXPECTED_ENDING_FIELDS:
         default = AgentState.model_fields[name].get_default(call_default_factory=True)
         assert getattr(state, name) == default, (
             f"{name} is an end-of-run field and is still set after {how}: clear it in AgentState.reopen()"
@@ -61,9 +74,9 @@ def test_reopen_clears_every_ending_field() -> None:
     _assert_all_defaults(state, "reopen()")
 
 
-def test_reopen_keep_reason_clears_only_the_end_row_marker() -> None:
+def test_reopen_end_marker_only_clears_only_the_end_row_marker() -> None:
     state = _ended()
-    state.reopen(keep_reason=True)
+    state.reopen(end_marker_only=True)
     assert state.ended_at is None
     assert state.stop_reason is StopReason.MAX_STEP_LIMIT_REACHED and state.interrupted_from is RunStatus.RUNNING
     assert state.failure_cause is RunFailureCause.OTHER
@@ -116,7 +129,7 @@ async def test_set_status_ends_an_interrupted_run_again_with_its_own_row(
 
     after = await loop.run_store.set_status(run_id, RunStatus.CANCELLED)
 
-    # reopen(keep_reason=True) cleared the marker, then record_run_end wrote a fresh row.
+    # reopen(end_marker_only=True) cleared the marker, then record_run_end wrote a fresh row.
     assert after.ended_at is not None and after.ended_at != datetime(2026, 1, 1, tzinfo=UTC)
     assert after.stop_reason is StopReason.INTERRUPTED and after.interrupted_from is RunStatus.RUNNING
 

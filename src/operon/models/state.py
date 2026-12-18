@@ -108,16 +108,16 @@ class AgentState(StrictModel):
         if pending is not None:
             self.pending_approval = PendingApproval(start_url=pending.start_url)
 
-    def reopen(self, *, keep_reason: bool = False) -> None:
+    def reopen(self, *, end_marker_only: bool = False) -> None:
         """Forget how the run ended, because it is going on (KAN-378).
 
         Every field marked ``ending`` goes back to its default, so no resume path keeps its own
         shorter list. The caller reads ``interrupted_from`` first if it needs where the run was.
-        ``keep_reason=True`` is for ``RunStore.set_status`` ending a still-interrupted run again:
+        ``end_marker_only=True`` is for ``RunStore.set_status`` ending a still-interrupted run again:
         only ``ended_at`` (the run.jsonl end-row marker) is cleared, so that ending writes its own
         row; the stop reason and failure the caller just set, and ``interrupted_from``, stay.
         """
-        if keep_reason:
+        if end_marker_only:
             self.ended_at = None
             return
         for name, info in type(self).model_fields.items():

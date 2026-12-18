@@ -81,11 +81,11 @@ def test_the_committed_task_file_keeps_its_invariants() -> None:
 def test_freeze_command_writes_the_document(tmp_path: Path) -> None:
     data, out = tmp_path / "d.json", tmp_path / "t.json"
     data.write_text(json.dumps(synthetic()), encoding="utf-8")
-    assert m.main(["freeze", "--dataset", str(data), "--out", str(out)]) == 0
+    assert m.main(["freeze", "--dataset", str(data), "--out-dir", str(out)]) == 0
     assert len(json.loads(out.read_text(encoding="utf-8"))["tasks"]) == 25
     data.write_text(json.dumps(synthetic()[:12]), encoding="utf-8")
     with pytest.raises(SystemExit):
-        m.main(["freeze", "--dataset", str(data), "--out", str(out)])
+        m.main(["freeze", "--dataset", str(data), "--out-dir", str(out)])
 
 
 # -- the command and its environment ---------------------------------------------------------------
@@ -155,7 +155,7 @@ def fake_operon(tmp_path: Path, seen: list, cost: float = 0.5):
 def test_run_passes_the_explicit_env_to_every_task_and_records_the_report(tmp_path: Path) -> None:
     seen: list = []
     out = tmp_path / "out"
-    assert m.main(["run", "--tasks-file", str(tasks_file(tmp_path)), "--out", str(out), "--gemini-model", "gemini-4-carbon",
+    assert m.main(["run", "--tasks-file", str(tasks_file(tmp_path)), "--out-dir", str(out), "--gemini-model", "gemini-4-carbon",
                    "--steps", "9", "--max-cost-usd", "0"], run=fake_operon(tmp_path, seen)) == 0
     assert len(seen) == 3
     for cmd, env in seen:
@@ -172,7 +172,7 @@ def test_run_passes_the_explicit_env_to_every_task_and_records_the_report(tmp_pa
 
 def test_a_profile_run_records_the_profile(tmp_path: Path) -> None:
     seen: list = []
-    m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 1)), "--out", str(tmp_path / "o"), "--model", "claude-sonnet-5-5"],
+    m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 1)), "--out-dir", str(tmp_path / "o"), "--model", "claude-sonnet-5-5"],
            run=fake_operon(tmp_path, seen))
     assert seen[0][1]["OPERON_BROWSER_BACKEND"] == "model" and seen[0][1]["OPERON_MODEL_PROFILE"] == "claude-sonnet-5-5"
     report = json.loads(next((tmp_path / "o").glob("mind2web-*.json")).read_text(encoding="utf-8"))
@@ -181,7 +181,7 @@ def test_a_profile_run_records_the_profile(tmp_path: Path) -> None:
 
 def test_the_cost_cap_stops_between_tasks(tmp_path: Path) -> None:
     seen: list = []
-    m.main(["run", "--tasks-file", str(tasks_file(tmp_path)), "--out", str(tmp_path / "o"), "--max-cost-usd", "1.0"],
+    m.main(["run", "--tasks-file", str(tasks_file(tmp_path)), "--out-dir", str(tmp_path / "o"), "--max-cost-usd", "1.0"],
            run=fake_operon(tmp_path, seen))  # each task costs 2 x 0.5
     assert len(seen) == 1
     report = json.loads(next((tmp_path / "o").glob("mind2web-*.json")).read_text(encoding="utf-8"))
@@ -191,7 +191,7 @@ def test_the_cost_cap_stops_between_tasks(tmp_path: Path) -> None:
 def test_the_cap_defaults_from_the_environment(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("MAX_RUN_COST_USD", "1.0")
     seen: list = []
-    m.main(["run", "--tasks-file", str(tasks_file(tmp_path)), "--out", str(tmp_path / "o")], run=fake_operon(tmp_path, seen))
+    m.main(["run", "--tasks-file", str(tasks_file(tmp_path)), "--out-dir", str(tmp_path / "o")], run=fake_operon(tmp_path, seen))
     assert len(seen) == 1
 
 
@@ -204,14 +204,14 @@ def test_a_timeout_and_a_crash_are_recorded_and_the_run_goes_on(tmp_path: Path) 
             raise subprocess.TimeoutExpired(cmd, 1, output="Run 11111111 started", stderr="")
         raise OSError("no python")
 
-    m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 2)), "--out", str(tmp_path / "o")], run=fake)
+    m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 2)), "--out-dir", str(tmp_path / "o")], run=fake)
     report = json.loads(next((tmp_path / "o").glob("mind2web-*.json")).read_text(encoding="utf-8"))
     assert [r["status"] for r in report["results"]] == ["timed_out", "error"]
     assert report["results"][0]["failure_cause"] == "timeout" and "no python" in report["results"][1]["error"]
 
 
 def test_bad_model_settings_are_refused_before_anything_runs(tmp_path: Path) -> None:
-    base = ["run", "--tasks-file", str(tasks_file(tmp_path)), "--out", str(tmp_path / "o")]
+    base = ["run", "--tasks-file", str(tasks_file(tmp_path)), "--out-dir", str(tmp_path / "o")]
     for extra in (["--model", "nope"], ["--gemini-model", "nope"], ["--model", "claude-sonnet-5-5", "--gemini-model", "gemini-4-carbon"],
                   ["--only", "zzz"]):
         with pytest.raises(SystemExit):

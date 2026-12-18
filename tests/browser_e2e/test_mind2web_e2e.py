@@ -87,7 +87,7 @@ def test_a_scripted_run_is_graded_by_the_official_grader(tmp_path: Path, site, m
     try:
         monkeypatch.setenv("GEMINI_API_BASE_URL", gemini.url)
         monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
-        assert m.main(["run", "--tasks-file", str(tasks), "--only", "e2e0", "--steps", "6", "--out", str(out),
+        assert m.main(["run", "--tasks-file", str(tasks), "--only", "e2e0", "--steps", "6", "--out-dir", str(out),
                        "--max-cost-usd", "0"]) == 0
         report_path = next(out.glob("mind2web-*.json"))
         report = json.loads(report_path.read_text(encoding="utf-8"))

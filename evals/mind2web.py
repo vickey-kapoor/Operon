@@ -377,7 +377,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
             parser.error("MAX_RUN_COST_USD is not a number. Nothing ran.")
     model_id = None if args.model else (args.gemini_model or DEFAULT_GEMINI_MODEL)
     git_sha = checkout_commit()
-    out = Path(args.out)
+    out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     target = out / f"mind2web-{time.strftime('%Y%m%dT%H%M%S')}.json"
     started_at = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
@@ -624,7 +624,7 @@ def build_parser() -> argparse.ArgumentParser:
     runp.add_argument("--gemini-model", default="", help="Gemini model for a run without --model (" + ", ".join(GEMINI_MODELS) + ")")
     runp.add_argument("--max-cost-usd", type=float, default=None, help="stop starting tasks past this spend (default $MAX_RUN_COST_USD; 0 = no cap)")
     runp.add_argument("--operon-python", default=sys.executable)
-    runp.add_argument("--out", default=".var/bench")
+    runp.add_argument("--out-dir", default=".var/bench")
     runp.add_argument("--list", action="store_true", help="print the chosen tasks and exit (free)")
     for name, helptext in (("grade", "grade a report with the official WebJudge grader (paid: grader model)"),
                            ("check-grader", "prove the grader model and key work on one tiny trajectory")):

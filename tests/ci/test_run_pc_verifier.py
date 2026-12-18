@@ -276,7 +276,9 @@ def test_post_env_adds_the_app_variables_and_a_fixed_path(tmp_path: Path) -> Non
     assert env["OPERON_VERIFIER_APP_ID"] == "5966259"
     assert env["OPERON_VERIFIER_APP_KEY_FILE"] == cfg.key_file
     assert "evil" not in env["PATH"] and "usr/local" not in env["PATH"]  # nothing inherited
-    assert env["PATH"].split(os.pathsep if sys.platform == "win32" else ":")[0] == cfg.openssl_dir
+    parts = env["PATH"].split(";" if sys.platform == "win32" else ":")
+    # Windows puts its system folders first and openssl last; POSIX puts openssl before /usr/bin.
+    assert parts[-1 if sys.platform == "win32" else 0] == cfg.openssl_dir
     assert "ANTHROPIC_API_KEY" not in env and "GH_TOKEN" not in env and "OPERON_OTHER" not in env
     assert not any(k.startswith("OPERON") for k in rv.claude_env(environ, cfg))  # claude never gets the app variables
 

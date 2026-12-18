@@ -287,7 +287,7 @@ PAUSE_LABEL = "auto-work-paused"
 
 # KAN-260: the verifier's pass is a check run posted by a separate GitHub App, not a comment the coding account
 # could post itself. VERIFIER_APP_SLUG is the slug of the GitHub App Vickey creates (see docs/verifier-app.md);
-# changing it needs Vickey. Only the verifier-only session holds that app's key.
+# changing it needs Vickey. Only the PC verifier (its own Windows account, scripts/run_pc_verifier.py, KAN-379) holds that app's key.
 VERIFIER_APP_SLUG = "operon-verifier"
 # The numeric App ID is pinned too: a slug alone could be squatted by another app, an ID cannot.
 VERIFIER_APP_ID = 5966259

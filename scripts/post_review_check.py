@@ -1,6 +1,6 @@
 """Post the verifier's verdict as a check run from the operon-verifier GitHub App (KAN-260).
 
-Run by the verifier-only cloud session, the only place that holds the app's key. The merge gate
+Run by the PC verifier (scripts/run_pc_verifier.py) under its own Windows account, the only place that holds the app's key (KAN-379). The merge gate
 (``scripts/pr_gate.py``) trusts only check runs from that app, so the coding account cannot post a pass itself.
 Stdlib only; the RS256 signature comes from the ``openssl`` CLI. Nothing secret is printed.
 
@@ -58,7 +58,10 @@ def sign_rs256(message: str, pem: str) -> str:
     """Sign ``message`` with the PEM key through ``openssl``; the key sits in an owner-only temp file, deleted after."""
     fd, path = tempfile.mkstemp(prefix="appkey-")
     try:
-        os.fchmod(fd, 0o600)
+        if sys.platform != "win32":
+            os.fchmod(fd, 0o600)
+        # On Windows there is no fchmod: mkstemp puts the file in the user's own %TEMP% under their profile, whose
+        # ACL already limits it to that user (plus SYSTEM and Administrators).
         with os.fdopen(fd, "w") as f:
             f.write(pem)
         proc = subprocess.run(  # noqa: S603  # nosec B603 B607: fixed argv
@@ -148,7 +151,7 @@ def post_check(repo: str, sha: str, kind: str, conclusion: str, summary: str, ap
     inst = _send(build_request("GET", f"/repos/{repo}/installation", jwt))
     inst_id = inst.get("id")
     # A positive int; bool is an int in Python and is never an id. Kept here, not imported from gate_common: the
-    # verifier session copies this one file out of main and runs it alone (docs/verifier-app.md), so it must not
+    # PC verifier (scripts/run_pc_verifier.py) copies this one file out of main and runs it alone (docs/verifier-app.md), so it must not
     # import another script (KAN-345).
     if type(inst_id) is not int or inst_id <= 0:
         raise RuntimeError("the app is not installed on this repository")
@@ -167,7 +170,7 @@ def read_key(env: dict[str, str]) -> str:
         return key.replace("\\n", "\n") if "\n" not in key else key
     path = env.get("OPERON_VERIFIER_APP_KEY_FILE")
     if path:
-        return Path(path).read_text()
+        return Path(path).read_text(encoding="utf-8")
     raise ValueError("set OPERON_VERIFIER_APP_KEY or OPERON_VERIFIER_APP_KEY_FILE")
 
 
@@ -183,7 +186,7 @@ def main(argv: list[str] | None = None) -> int:
         app_id = os.environ.get("OPERON_VERIFIER_APP_ID", "")
         if not app_id:
             raise ValueError("set OPERON_VERIFIER_APP_ID")
-        summary = Path(args.summary_file).read_text()
+        summary = Path(args.summary_file).read_text(encoding="utf-8")
         url = post_check(args.repo, args.sha, args.kind, args.conclusion, summary, app_id, read_key(dict(os.environ)))
     except (ValueError, RuntimeError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)

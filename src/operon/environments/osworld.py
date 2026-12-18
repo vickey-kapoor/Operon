@@ -197,18 +197,6 @@ def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
     return merged
 
 
-def _mask_forms(secret_values: tuple[str, ...]) -> tuple[str, ...]:
-    """Each secret as raw text and as Python shows it inside a quoted string literal (either quote
-    style): a ``python3 -c`` traceback on Python 3.13+ can show the source line, where
-    ``pa"ss\\word`` appears as ``pa"ss\\\\word``."""
-    forms: list[str] = []
-    for value in secret_values:
-        forms.append(value)
-        for quote in ("'", '"'):
-            forms.append("".join("\\" + c if c == quote else repr(c)[1:-1] for c in value))
-    return tuple(dict.fromkeys(f for f in forms if f))
-
-
 def type_pieces(text: str, keep_spans: tuple[tuple[int, int], ...] = ()) -> list[str]:
     """``text`` cut into pieces whose estimated typing time on the VM each fits ``_TYPE_BUDGET_S``,
     in order (joined, they are ``text`` again). Short text is one piece. A cut never falls inside
@@ -561,7 +549,7 @@ class OSWorldExecutor:
                         failure_category=result.failure_category, failure_stage=result.failure_stage), any_input
             return ExecutedAction(action=action, success=True, detail=f"Executed batch: {', '.join(detail)}"), any_input
         t = action.action_type
-        masks = _mask_forms(())  # replaced once the text is resolved, so every error below is masked
+        masks: tuple[str, ...] = ()  # replaced once the text is resolved, so every error below is masked
         try:
             if t in (ActionType.STOP, ActionType.WAIT_FOR_USER):
                 return ExecutedAction(action=action, success=True, detail=f"{t.value}: nothing to do"), False
@@ -642,7 +630,7 @@ class OSWorldExecutor:
                                            "on this keyboard; type the secret on its own"), False
                 to_type = action.model_copy(update={"text": resolved})
             pieces = type_pieces(to_type.text or "", keep_spans=secret_spans) if t is ActionType.TYPE else None
-            masks = _mask_forms(secret_values)
+            masks = secret_values
             snippets = snippets_for_pieces(to_type, pieces)
             if snippets is None:
                 return _failed(action, f"{t.value} is not supported on an OSWorld machine"), False

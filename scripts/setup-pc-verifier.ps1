@@ -94,6 +94,13 @@ function Assert-Folder([string]$Path, [string]$What) {
 function Get-UnsafeWriters($Acl, [switch]$AllowVerifier) {
     $verifierSid = (Get-VerifierSid).Value
     $bad = @()
+    # The owner can always change the permissions, so the owner must be an allowed writer too.
+    try { $ownerSid = ([System.Security.Principal.NTAccount]$Acl.Owner).Translate([System.Security.Principal.SecurityIdentifier]).Value }
+    catch { $ownerSid = $null }
+    if (-not $ownerSid) { $bad += "$($Acl.Owner) (owner, unknown account)" }
+    elseif (-not (($AllowedWriterSids -contains $ownerSid) -or ($AllowVerifier -and $ownerSid -eq $verifierSid))) {
+        $bad += "$($Acl.Owner) (owner)"
+    }
     foreach ($ace in $Acl.Access) {
         if ($ace.AccessControlType -ne 'Allow') { continue }
         if (([int64]$ace.FileSystemRights -band $WriteMask) -eq 0) { continue }
@@ -221,8 +228,10 @@ function Assert-ClaudeConfigClean {
         try { $j = $raw | ConvertFrom-Json -ErrorAction Stop }
         catch { throw "Not safe: $file is not valid JSON, so it cannot be checked. Delete it or fix it." }
         $found = @()
-        foreach ($k in @('hooks', 'env', 'apiKeyHelper', 'mcpServers')) { if (Test-JsonProp $j $k) { $found += $k } }
-        if ((Test-JsonProp $j 'permissions') -and (Test-JsonProp $j.permissions 'allow')) { $found += 'permissions.allow' }
+        foreach ($k in @('hooks', 'env', 'apiKeyHelper', 'mcpServers', 'enabledPlugins')) { if (Test-JsonProp $j $k) { $found += $k } }
+        foreach ($k in @('allow', 'additionalDirectories')) {
+            if ((Test-JsonProp $j 'permissions') -and (Test-JsonProp $j.permissions $k)) { $found += "permissions.$k" }
+        }
         if (@($found).Count -gt 0) { throw "Not safe: $file sets $($found -join ', '). Remove those entries (sign in again if needed) and run Install again." }
     }
     foreach ($name in @('CLAUDE.md', 'agents', 'skills', 'commands')) {
@@ -365,15 +374,16 @@ function Step-Account {
         Write-Host "'$UserName' already exists."
     }
     # A standard user only: never in Administrators.
-    $admins = Get-LocalGroupMember -SID $SidAdministrators -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -like "*\$UserName" }
-    if ($admins) {
+    # -ErrorAction Stop: a failed read (for example an orphaned account in the group) must not look like "not a member".
+    try { $admins = @(Get-LocalGroupMember -SID $SidAdministrators -ErrorAction Stop | Where-Object { $_.Name -like "*\$UserName" }) }
+    catch { throw "Could not read the Administrators group ($_). Remove orphaned accounts from it (lusrmgr.msc) and run this step again." }
+    if (@($admins).Count -gt 0) {
         Remove-LocalGroupMember -SID $SidAdministrators -Member $UserName
         Write-Host "Removed '$UserName' from Administrators."
     }
     # A normal user is a member of Users (by SID, so it works in any language of Windows), also if the account already existed.
-    $inUsers = @(Get-LocalGroupMember -SID $SidUsers -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -like "*\$UserName" })
+    try { $inUsers = @(Get-LocalGroupMember -SID $SidUsers -ErrorAction Stop | Where-Object { $_.Name -like "*\$UserName" }) }
+    catch { throw "Could not read the Users group ($_). Remove orphaned accounts from it (lusrmgr.msc) and run this step again." }
     if (@($inUsers).Count -eq 0) {
         Add-LocalGroupMember -SID $SidUsers -Member $UserName
         Write-Host "Added '$UserName' to the Users group."

@@ -27,10 +27,10 @@ then no verifier check run came from the cloud (seen on #505 and #506). So the v
   Scripts included) and under claude's folder (`Get-ChildItem -Recurse -Force`, judged once per distinct ACL), and
   every folder of the machine `PATH` and of the verifier's own `PATH` (a missing folder is judged by its nearest
   existing parent; the verifier's own `PATH` is skipped with a note when its registry hive is not loaded). It checks by SID: only Administrators, SYSTEM,
-  TrustedInstaller and CREATOR OWNER may hold a write right (the verifier itself may in its own profile). It refuses to
+  TrustedInstaller and CREATOR OWNER may hold a write right or own an item (an owner can always change the permissions; the verifier itself may in its own profile). It refuses to
   install if anyone else does, and names the path. It also refuses when the verifier's `~/.claude/settings.json` or
-  `settings.local.json` sets `hooks`, `env`, `apiKeyHelper`, `permissions.allow` or `mcpServers` (or is not valid
-  JSON), or when `~/.claude/CLAUDE.md`, `agents`, `skills` or `commands` has content. The `-Step Account` step puts the account in the built-in Users group by SID (also when it already exists). Claude Code is installed in the
+  `settings.local.json` sets `hooks`, `env`, `apiKeyHelper`, `enabledPlugins`, `permissions.allow`, `permissions.additionalDirectories` or `mcpServers` (or is not valid
+  JSON), or when `~/.claude/CLAUDE.md`, `agents`, `skills` or `commands` has content. The `-Step Account` step puts the account in the built-in Users group by SID (also when it already exists), and stops if it cannot read the Administrators or Users group rather than guess. Claude Code is installed in the
   verifier account's own profile and signed in with Vickey's Claude subscription (never an API key, so no review is
   a paid API call).
 - Each pass the runner updates its own clone of `main`, copies main's `scripts/post_review_check.py`, and lists open,

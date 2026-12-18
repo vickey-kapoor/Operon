@@ -67,31 +67,11 @@ def step_missing_usage(step: Path) -> bool:
     return False
 
 
-# List prices in USD per million tokens: (input, output, cache read). Anthropic
-# cache writes (5-minute TTL) bill at 1.25x input; Gemini bills thinking tokens as
-# output. Checked 2026-12-16; update when providers change their prices.
-# OpenAI has no table here: its cost comes from the pricing line of the profile in models.yaml.
-_ANTHROPIC_PRICES: dict[str, tuple[float, float, float]] = {
-    "claude-fable-5-2": (8.0, 40.0, 0.20),
-    "claude-fable-5-1": (10.0, 50.0, 0.25),
-    "claude-opus-5-5": (4.0, 20.0, 0.20),
-    "claude-opus-5": (5.0, 25.0, 0.50),
-    "claude-sonnet-5-5": (2.0, 10.0, 0.20),
-    "claude-sonnet-5": (2.0, 10.0, 0.20),
-    "claude-haiku-5-5": (0.10, 0.50, 0.01),
-}
+# List prices (USD per million tokens: input, output, cache read) live in models.yaml, the one catalog of model ids,
+# prices and labels (KAN-377); operon.models.catalog reads the packaged file, so a custom OPERON_MODEL_REGISTRY cannot
+# move the cost cap. Add or change a price there. Anthropic cache writes (5-minute TTL) bill at 1.25x input, a billing
+# rule that stays here; Gemini bills thinking tokens as output. OpenAI's cost comes from the profile's pricing line.
 _ANTHROPIC_CACHE_WRITE_MULTIPLIER = 1.25
-_GEMINI_PRICES: dict[str, tuple[float, float, float]] = {
-    "gemini-4-carbon": (4.00, 20.00, 0.20),
-    # Google's INTRO price, through 2026-12-31 (checked 2026-12-16). From 2027-01-01 it is 1.50 / 7.50 / 0.15:
-    # KAN-372 changes this price on 2027-01-01.
-    "gemini-3.8-flash": (0.75, 3.75, 0.075),
-    "gemini-3.5-flash": (1.50, 9.00, 0.15),
-    "gemini-3.5-flash-lite": (0.30, 2.50, 0.03),
-    "gemini-3-flash-preview": (0.50, 3.00, 0.05),
-    "gemini-2.5-flash": (0.30, 2.50, 0.03),
-    "gemini-2.5-computer-use-preview-10-2025": (1.25, 10.00, 0.125),
-}
 
 
 def estimate_usage_cost(
@@ -111,7 +91,12 @@ def estimate_usage_cost(
     prompt count includes cached tokens, and its candidate count excludes the
     thinking tokens, which bill as output.
     """
-    prices = (_ANTHROPIC_PRICES if provider == "anthropic" else _GEMINI_PRICES).get(model.strip().lower())
+    # Imported here, not at module load: this module is imported very early (operon.models.logs), and the catalog is
+    # only needed once a price is looked up.
+    from operon.models.catalog import catalog
+
+    cat = catalog()
+    prices = (cat.anthropic_prices if provider == "anthropic" else cat.gemini_prices).get(model.strip().lower())
     if prices is None:
         return None, None, None
     input_rate, output_rate, cache_read_rate = prices

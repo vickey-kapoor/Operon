@@ -9,7 +9,6 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
 
 from evals import osworld
 
@@ -31,8 +30,9 @@ def test_a_model_run_selects_the_model_backend(profile) -> None:
 
 
 def test_the_allow_list_names_real_registry_profiles() -> None:
-    path = Path(osworld.__file__).parents[1] / "src/operon/agent/backends/model_adapter/models.yaml"
-    assert set(osworld.MODEL_LABELS) <= set(yaml.safe_load(path.read_text("utf-8")))
+    from operon.agent.backends.model_adapter.registry import load_registry
+
+    assert set(osworld.MODEL_LABELS) <= set(load_registry())
 
 
 def test_main_passes_the_model_and_records_it(tmp_path, monkeypatch) -> None:

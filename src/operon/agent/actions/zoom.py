@@ -203,7 +203,7 @@ async def refine_click(
         out_dir.mkdir(parents=True, exist_ok=True)
         with Image.open(screenshot_path) as image:
             image.crop((box.left, box.top, box.left + box.width, box.top + box.height)).save(crop_path)
-    except Exception as exc:  # noqa: BLE001 - a broken crop keeps the original click
+    except Exception as exc:  # a broken crop keeps the original click
         logger.warning("zoom crop failed: %s", exc)
         return ZoomResult(function_calls, zoomed=False, detail=f"crop failed: {exc}")
 
@@ -215,7 +215,7 @@ async def refine_click(
     )
     try:
         response = await client.run_step(prompt=prompt, screenshot_path=str(crop_path))
-    except Exception as exc:  # noqa: BLE001 - a failed zoom keeps the original click
+    except Exception as exc:  # a failed zoom keeps the original click
         logger.warning("zoom request failed: %s", exc)
         return ZoomResult(function_calls, zoomed=False, detail=f"zoom request failed: {exc}", requested=True)
     usage = client.latest_usage() if hasattr(client, "latest_usage") else None

@@ -246,8 +246,10 @@ class WindowsSandboxProvider(GuestProvider):
                 [str(exe), str(wsb)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 env=launch_env(),
             )
+        elif sys.platform == "win32":
+            os.startfile(str(wsb))
         else:
-            os.startfile(str(wsb))  # type: ignore[attr-defined]
+            raise OSError("Windows Sandbox is only available on Windows")
 
     def timeout_message(self) -> str:
         """What a start timeout observed: whether the logon command ran, and the guest log."""

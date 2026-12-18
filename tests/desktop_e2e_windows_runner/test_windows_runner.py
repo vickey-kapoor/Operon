@@ -36,7 +36,7 @@ def click_into_front_window() -> dict:
     (the inverse of the loop's scaling over the primary screen). The point sits on the console's
     banner text, so the visual servo (which stays on) sees content there.
     """
-    user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+    user32 = ctypes.windll.user32
     rect = wintypes.RECT()
     assert user32.GetWindowRect(user32.GetForegroundWindow(), ctypes.byref(rect)), "no foreground window"
     width, height = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)

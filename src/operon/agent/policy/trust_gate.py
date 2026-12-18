@@ -442,7 +442,7 @@ class TrustGate:
         and select ops are judged; typed text never is."""
         from operon.agent.structure.runner import is_control_action
 
-        if not is_control_action(action):  # type: ignore[arg-type]
+        if not is_control_action(action):
             return None
         args = getattr(action, "tool_args", None) or {}
         if args.get("op") not in ("click", "select"):

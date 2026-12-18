@@ -95,7 +95,7 @@ def get(name: str) -> str | None:
         return None
 
 
-def set(name: str, value: str) -> None:  # noqa: A001 - mirrors keyring's own verbs
+def set(name: str, value: str) -> None:  # mirrors keyring's own verbs
     try:
         import keyring
 

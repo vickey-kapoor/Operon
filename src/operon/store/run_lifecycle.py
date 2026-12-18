@@ -101,7 +101,7 @@ def record_run_end(
             in_step=_ending_in_step.get(),
         )
         (append_step_log_critical if critical else append_step_log)(log_path, entry)
-    except Exception as exc:  # noqa: BLE001 - see the docstring
+    except Exception as exc:  # see the docstring
         logger.warning("could not write the end row of run %s: %s", state.run_id, exc)
         return False
     state.ended_at = ended

@@ -23,7 +23,7 @@ _EXACT_NAMES = {"run.jsonl", "state.json"}
 def safe_name(nodeid: str) -> str:
     name = re.sub(r"[^A-Za-z0-9._-]+", "_", nodeid).strip("_.")
     if len(name) > 120:
-        digest = hashlib.sha1(nodeid.encode("utf-8")).hexdigest()[:8]  # noqa: S324 - not security
+        digest = hashlib.sha1(nodeid.encode("utf-8")).hexdigest()[:8]  # not security
         name = name[:111].rstrip("_.") + "_" + digest
     return name
 

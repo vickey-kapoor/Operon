@@ -117,6 +117,10 @@ class Windows365Provider(GuestProvider):
     experimental = True
 
     @property
+    def start_budget_s(self) -> float:
+        return float(self._settings.w365_start_timeout)
+
+    @property
     def billed(self) -> bool:
         """Billed only when Operon powers the Cloud PC on itself (``OPERON_W365_POWER``)."""
         return bool(self._settings.w365_power)

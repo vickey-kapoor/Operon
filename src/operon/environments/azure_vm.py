@@ -100,6 +100,10 @@ class AzureVmProvider(GuestProvider):
     )
     billed = True  # start() starts a billed VM
 
+    @property
+    def start_budget_s(self) -> float:
+        return self.start_timeout_s + self.guest_timeout_s
+
     def __init__(
         self,
         *,

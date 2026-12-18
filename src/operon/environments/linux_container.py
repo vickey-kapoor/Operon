@@ -57,6 +57,10 @@ class LinuxContainerProvider(DockerGuestMixin, GuestProvider):
     guest_structure = True
     guest_log_title = "Container log"
 
+    @property
+    def start_budget_s(self) -> float:
+        return float(self.start_timeout_s)
+
     def __init__(self, *, runner: Runner | None = None, root: Path | None = None) -> None:
         self._run = runner or subprocess.run
         self.root = root if root is not None else source_checkout()

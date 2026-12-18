@@ -96,30 +96,16 @@ def get_provider(name: str | None = None) -> EnvironmentProvider:
 
 def longest_start_budget_s() -> float:
     """The longest time any provider may spend in ``start()``, from this process's settings (seconds).
-    The API reports it on ``/health`` so a remote client can outwait a billed machine's boot."""
-    s = get_settings()
-    return float(
-        max(
-            s.azure_start_timeout + s.azure_guest_timeout,
-            s.w365_start_timeout,
-            s.dockur_boot_timeout,
-            s.sandbox_start_timeout,
-            s.container_start_timeout,
-        )
-    )
+    The API reports it on ``/health`` so a remote client can outwait a billed machine's boot.
+    ``osworld`` counts too and adds 0: its VM is managed outside Operon, so ``start()`` boots nothing."""
+    return max(float(get_provider(name).start_budget_s) for name in _PROVIDERS)
 
 
 def start_budget_s() -> float:
     """The longest this process's own run environment may spend in ``start()`` (seconds); 0 for the
     live desktop and any environment that boots nothing. ``/health`` reports it so a remote client waits
-    only as long as this server's provider needs."""
-    s = get_settings()
-    return float(
-        {
-            "azure-vm": s.azure_start_timeout + s.azure_guest_timeout,
-            "windows365": s.w365_start_timeout,
-            "dockur-windows": s.dockur_boot_timeout,
-            "windows-sandbox": s.sandbox_start_timeout,
-            "linux-container": s.container_start_timeout,
-        }.get(environment_name(), 0)
-    )
+    only as long as this server's provider needs. Each provider declares its own (``start_budget_s``)."""
+    try:
+        return float(get_provider().start_budget_s)
+    except ValueError:  # an unknown name boots nothing here
+        return 0.0

@@ -39,8 +39,15 @@ class EnvironmentProvider(ABC):
     #: the live desktop and for a lasting machine such as a cloud VM or Cloud PC.
     throwaway: bool = False
     #: True when the machine is managed outside Operon (the OSWorld VM at a URL): ``start()`` boots
-    #: nothing and there is no guest agent to start, so ``GuestProvider`` does not apply.
+    #: nothing and there is no guest agent to start, so ``GuestProvider`` and ``start_budget_s`` do not apply.
     external_machine: bool = False
+
+    @property
+    def start_budget_s(self) -> float:
+        """The longest ``start()`` may take, in seconds, from this provider's own settings (KAN-375).
+        0 for a provider that boots nothing. The API reports it on ``/health`` and the CLI sizes its
+        wait from it, so a provider that boots a machine sets it here, never in ``registry.py``."""
+        return 0.0
 
     @property
     def billed(self) -> bool:

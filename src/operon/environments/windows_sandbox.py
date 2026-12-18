@@ -127,6 +127,10 @@ class WindowsSandboxProvider(GuestProvider):
     summary = "A clean, throwaway Windows on this PC (Windows Sandbox), wiped when it closes."
     throwaway = True
 
+    @property
+    def start_budget_s(self) -> float:
+        return float(self.start_timeout_s)
+
     def __init__(self, *, work_dir: Path | None = None) -> None:
         self.work_dir = work_dir or (user_config_dir() / "windows-sandbox")
         self.exchange = self.work_dir / "exchange"

@@ -72,6 +72,10 @@ class DockurWindowsProvider(DockerGuestMixin, GuestProvider):
     # This container keeps its Windows disk between starts: stop gracefully, force-remove only on failure.
     graceful_stop_s = STOP_TIMEOUT_S
 
+    @property
+    def start_budget_s(self) -> float:
+        return float(self.boot_timeout_s)
+
     def __init__(self, *, runner: Runner | None = None, root: Path | None = None,
                  work_dir: Path | None = None, kvm_path: str = KVM_DEVICE) -> None:
         self._run = runner or subprocess.run

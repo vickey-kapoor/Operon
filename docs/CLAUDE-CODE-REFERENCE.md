@@ -175,7 +175,7 @@ memory, the run-time log, the story pickup) do not apply on the PC.
 
 | What | Where / how |
 |---|---|
-| Jira | Project **KAN**, board 1. One open epic, KAN-380 "Operon open work": every open story sits under it, and the older epics are closed (Vickey, 2026-12-18). The board shows only active work; Done items and waiting stories (decisions, paid runs, held, not yet approved) stay in the Backlog. |
+| Jira | Project **KAN**, board 1. One open epic, KAN-380 "Operon open work": every open story sits under it, and the older epics are closed (Vickey, 2026-12-18). Everything not Done is on the board; Done stories and epics go to the Backlog. |
 | Confluence | Space **OPERON**, home page 295140 (hand-written TOC). |
 | GitHub | `vickey-kapoor/Operon`. API keys (Gemini, Anthropic, OpenAI) and `RUNNER_ADMIN_TOKEN` (OSWorld start-vm only) are secrets of the `paid-runs` environment: every paid run waits for Vickey's Approve (KAN-282). Actions: approval required for all external contributors. |
 | Paid workflow | `benchmark.yml` "Run Operon on test tasks (paid)": manual dispatch (`cells`), `/bench grounding` or `/bench batch` PR comments. Paid runs are OSWorld and grounding only (KAN-184). Engines: `osworld-bench.yml`, `grounding.yml`. Syntax in `evals/CLAUDE.md`. |

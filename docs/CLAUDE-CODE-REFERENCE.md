@@ -71,6 +71,8 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   writes "merge" for that PR.
 
 ### Merging and PRs
+- Ordinary PRs (main's `pr_gate.py classify` says low-risk or risky) never come to her for a merge word (2026-12-18):
+  the story thread merges them itself once CI and Codex are clean. See "Merging" in `CLAUDE.md`.
 - Every PR can merge itself, but no paid run without her explicit OK (2026-11-26). Full rule: "Merging" in
   `CLAUDE.md`; follow it exactly. In short: checks green, Codex answered, a "Real check:" line whose link is a
   successful run or job of the head commit, or a comment that embeds one (it must cost $0), Codex clean on

@@ -361,6 +361,7 @@ class OSWorldProvider(EnvironmentProvider):
     # shell). build_executor() wraps it itself, with a runner that acts on the VM (KAN-273).
     runs_on_host = False
     throwaway = True
+    external_machine = True  # the VM is managed outside Operon: no guest agent, nothing booted (start budget 0)
 
     def __init__(self, *, url: str | None = None) -> None:
         self.url = (url if url is not None else get_settings().osworld_url).strip().rstrip("/")

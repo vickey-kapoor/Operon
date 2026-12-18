@@ -16,7 +16,8 @@ Stdlib only and it imports no other script: it is copied out of main into the ve
     python -I run_pc_verifier.py --config CONFIG.json [--dry-run] [--once-pr N]
 
 Config (JSON): repo, app_id, key_file, gh_token_file, clone_dir, state_dir, claude_exe, git_exe, python_exe,
-openssl_dir, git_bash (optional), secrets_dir, min_free_mb, claude_timeout_s, verifier_model, top_review_model.
+openssl_dir, git_bash (optional), secrets_dir, min_free_mb, claude_timeout_s, pass_budget_s, verifier_model,
+top_review_model.
 Nothing secret is ever printed or logged.
 """
 
@@ -792,6 +793,18 @@ class Attempts:
         self._counts[key] = self.count(key) + 1
         self._save()
 
+    def skipped_lines(self) -> list[str]:
+        """One line per head that is skipped for good (too many failed claude runs), for ``skipped.txt``."""
+        lines = []
+        for key, n in sorted(self._counts.items()):
+            parts = key.split(":")
+            if len(parts) == 4 and parts[3] == "failed" and n >= MAX_UNCOUNTED:
+                lines.append(
+                    f"PR #{parts[0]} {parts[1][:12]} {parts[2]}: claude failed {n} times (not counted as tries); "
+                    "skipped until a new commit"
+                )
+        return lines
+
     def first_mention(self, key: str) -> bool:
         """True once per pass for a key, so a given-up head is logged once."""
         if key in self._told:
@@ -953,6 +966,19 @@ def remove_old_review_dirs(review_root: Path, max_age_s: float = 86400.0, now: f
             continue
 
 
+def write_skipped_file(path: Path, attempts: Attempts) -> None:
+    """``state\\skipped.txt`` lists the heads given up on, so -Step Check can show them; removed when there are none."""
+    lines = attempts.skipped_lines()
+    try:
+        if lines:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        else:
+            path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def run_pass(
     cfg: Config,
     gh: GitHub,
@@ -984,6 +1010,7 @@ def run_pass(
             log(f"PR #{pr.get('number')}: skipped this pass: {e}")
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as e:
             log(f"PR #{pr.get('number')}: skipped this pass: {type(e).__name__}: {e}")
+    write_skipped_file(Path(cfg.state_dir) / "skipped.txt", attempts)
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -1168,9 +1195,9 @@ def update_main_clone(cfg: Config, log: Logger, budget: Budget | None = None) ->
     _git(cfg, ["clean", "-ffdx"], cfg.clone_dir, budget=budget)
 
 
-def copy_post_script(cfg: Config, dest_dir: Path) -> Path:
+def copy_post_script(cfg: Config, dest_dir: Path, budget: Budget | None = None) -> Path:
     """Main's copy of the post script, never the PR's."""
-    data = _git(cfg, ["show", "origin/main:scripts/post_review_check.py"], cfg.clone_dir)
+    data = _git(cfg, ["show", "origin/main:scripts/post_review_check.py"], cfg.clone_dir, budget=budget)
     dest = dest_dir / "post_review_check.py"
     dest.write_bytes(data)
     return dest
@@ -1254,7 +1281,7 @@ def run(cfg: Config, args: argparse.Namespace, log: RunLog) -> int:
         return 0
     with tempfile.TemporaryDirectory(prefix="pc-verifier-") as tmp_name:
         tmp = Path(tmp_name)
-        script = copy_post_script(cfg, tmp)
+        script = copy_post_script(cfg, tmp, budget)
         run_pass(
             cfg,
             gh,

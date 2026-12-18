@@ -66,7 +66,8 @@ then no verifier check run came from the cloud (seen on #505 and #506). So the v
   (kept in `attempts.json`), then left alone until the head changes. A claude exit with a non-zero code (a usage limit
   or a sign-in problem) is logged with its last 200 characters and does not count as a try. Such failures have their own cap: after 8
   of them for the same head and kind (also kept in `attempts.json`) that head is skipped until a new commit. Deleting
-  `state\attempts.json` resets both counts.
+  `state\attempts.json` resets both counts. Heads given up on are listed one per line in `state\skipped.txt`
+  (rewritten every pass, removed when there are none); `-Step Check` prints it.
 - The pass budget starts before the clone and fetch, each git call is cut off by the time the budget has left, and the
   runner's own git runs with the same fixed `PATH` as its children.
 - The review folder of a PR (`state\review\<pr>-<sha>`) is deleted when that PR is handled, and folders older than a day
@@ -118,8 +119,12 @@ folder (never run it from a checkout or a branch, because the coding agent can e
 15. `setup-pc-verifier.ps1 -Step Install -PemPath <the .pem>` downloads the runner from `main`, stores the key and the token
     (typed hidden) into the account's profile, locks the folders and registers the scheduled task
     "Operon PC verifier". The key folder is locked again right after the key is stored, and on any failure on the way
-    (try/finally): it is owned by the Administrators group (`takeown /A`, never your own account), and only the verifier
-    has an entry. Install reads that ACL back and refuses if the owner or any entry is different. After it checks that
+    (try/finally; if locking one file fails, the rest and the folder are still locked and the failure is reported at the end,
+    after the original error): it is owned by the Administrators group (`takeown /A`, never your own account), and only the verifier
+    has an entry (no SYSTEM, no Administrators entry). Install reads each file's ACL back before the folder is locked and the
+    folder's own ACL after, and refuses if the owner or any entry is different, or if the folder holds anything but the
+    two key files. If it refuses for that reason, run `-Step Uninstall` first (it deletes the contents of the secrets
+    folder), then Install again. After it checks that
     the stored copy has the same SHA256, Install deletes your `.pem` (not through the Recycle Bin); `-KeepPem` keeps it.
     You can then reopen the coding agent.
 16. `setup-pc-verifier.ps1 -Step Check` shows the task's last result, the newest log and the key folder's ACL.
@@ -148,6 +153,7 @@ CI, and posts that same sha. A stale sha is harmless, because the gate ignores i
 Post with main's copy of the script, never the PR's, and only for the PR's current head. By hand (for example to
 re-post on the same head), as the `operon-verifier` account:
 
+    cd C:\Users\operon-verifier\.operon-verifier\state\main-clone
     git fetch origin main
     cmd /c "git show origin/main:scripts/post_review_check.py > %TEMP%\post_review_check.py"
     python -I $env:TEMP\post_review_check.py --repo vickey-kapoor/Operon --sha <full head sha> `

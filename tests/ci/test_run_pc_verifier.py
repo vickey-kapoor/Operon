@@ -779,6 +779,12 @@ def test_a_failed_claude_run_is_not_a_try_but_has_its_own_cap(tmp_path: Path) ->
     assert json.loads(attempts_file.read_text(encoding="utf-8")) == {f"7:{SHA}:verifier:failed": rv.MAX_UNCOUNTED}
     assert any("not counted as a try" in line for line in w.logs)
     assert any("skipping it until a new commit" in line for line in w.logs)
+    skipped = (Path(w.cfg.state_dir) / "skipped.txt").read_text(encoding="utf-8").splitlines()
+    assert skipped == [f"PR #7 {SHA[:12]} verifier: claude failed {rv.MAX_UNCOUNTED} times (not counted as tries); skipped until a new commit"]
+    attempts_file.write_text("{}", encoding="utf-8")
+    w.raises = None
+    w.run(attempts=rv.Attempts(attempts_file))
+    assert not (Path(w.cfg.state_dir) / "skipped.txt").exists()  # nothing skipped any more: the file goes away
 
 
 def test_the_review_folder_is_removed_even_when_the_review_fails(tmp_path: Path) -> None:
@@ -914,7 +920,7 @@ def test_drift_takeown_always_gives_the_secrets_to_administrators() -> None:
 
 def test_drift_the_secrets_folder_is_locked_in_a_finally() -> None:
     text = SETUP_PS1.read_text(encoding="utf-8")
-    finally_at = text.index("} finally {\n        $secretsGranted = Lock-SecretsFolder")
+    finally_at = text.index("} finally {\n        try { $secretsGranted = Lock-SecretsFolder")
     assert text.rfind("try {", 0, finally_at) > text.index("Open-SecretsForAdmin", text.index("function Step-Install"))
 
 
@@ -956,3 +962,14 @@ def test_git_calls_are_bounded_by_the_pass_budget(tmp_path: Path, monkeypatch: p
     rv._git(cfg, ["fetch"], None)
     rv._git(cfg, ["fetch"], None, budget=rv.Budget(90.0, clock=lambda: 0.0))
     assert seen == [600, 90.0]
+
+
+def test_drift_the_verifier_path_is_read_unexpanded() -> None:
+    body = _ps1_function("Assert-PathSafe")
+    assert body.count("DoNotExpandEnvironmentNames") == 2 and "(Get-ItemProperty" not in body
+
+
+def test_drift_a_failed_file_lock_still_locks_the_folder() -> None:
+    body = _ps1_function("Lock-SecretsFolder")
+    assert body.index("catch") < body.index("Set-LockedAcl $SecretsDir")
+    assert body.count("try { [void](Set-LockedAcl $item.FullName") == 1

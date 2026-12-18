@@ -215,7 +215,8 @@ function Assert-PathFolderSafe([string]$Folder, [string]$Where, [switch]$AllowVe
 }
 
 function Assert-PathSafe {
-    $machineRaw = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' -Name Path -ErrorAction Stop).Path
+    # Raw values: Get-ItemProperty would expand %VAR% with THIS account's environment, so the mapping below would never see them.
+    $machineRaw = (Get-Item -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').GetValue('Path', '', 'DoNotExpandEnvironmentNames')
     $machine = @(Get-PathFolders $machineRaw '')
     foreach ($f in $machine) { Assert-PathFolderSafe $f 'machine PATH' }
     Write-Host "Checked $(@($machine).Count) folders of the machine PATH."
@@ -223,7 +224,7 @@ function Assert-PathSafe {
     $hive = "Registry::HKEY_USERS\$sid\Environment"
     $userRaw = $null
     if (Test-Path -LiteralPath $hive) {
-        try { $userRaw = (Get-ItemProperty -LiteralPath $hive -Name Path -ErrorAction Stop).Path } catch { $userRaw = '' }
+        try { $userRaw = (Get-Item -LiteralPath $hive).GetValue('Path', '', 'DoNotExpandEnvironmentNames') } catch { $userRaw = '' }
     } else {
         Write-Host "  The verifier's own PATH was not checked: its registry hive is not loaded (it is only loaded while that user is signed in)."
     }
@@ -264,7 +265,7 @@ function Assert-ClaudeConfigClean {
         }
         if (@($found).Count -gt 0) { throw "Not safe: $file sets $($found -join ', '). Only model, theme, cleanupPeriodDays, includeCoAuthoredBy, autoUpdates, verbose, preferredNotifChannel and permissions (deny, ask, defaultMode) are allowed. Remove the other entries (sign in again if needed) and run Install again." }
     }
-    foreach ($name in @('CLAUDE.md', 'agents', 'skills', 'commands')) {
+    foreach ($name in @('CLAUDE.md', 'agents', 'skills', 'commands', 'rules')) {
         $path = Join-Path $dir $name
         if (-not (Test-Path -LiteralPath $path)) { continue }
         $item = Get-Item -LiteralPath $path -Force
@@ -321,12 +322,11 @@ function Set-LockedAcl([string]$Path, [string[]]$Accounts, [string]$Owner, [swit
     return @($Accounts)
 }
 
-# Read ONE item's ACL back: the owner must be Administrators, and only the verifier (and the allowed system SIDs, never
-# Everyone, Users, Authenticated Users or you) may hold an entry, with the verifier present. Get-Acl by name needs only the
+# Read ONE item's ACL back: the owner must be Administrators, and only the verifier (never
+# Everyone, Users, Authenticated Users, SYSTEM, Administrators or you) may hold an entry, with the verifier present. Get-Acl by name needs only the
 # owner's implicit read-permissions right (and a parent the caller can still list), so it works on a locked folder or file.
 function Assert-AclSafe([string]$Path, [string]$Verifier) {
     $verifierSid = (Resolve-Sid $Verifier).Value
-    $mySid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $acl = Get-Acl -LiteralPath $Path
     $ownerSid = ([System.Security.Principal.NTAccount]$acl.Owner).Translate([System.Security.Principal.SecurityIdentifier]).Value
     if ($ownerSid -ne $SidAdministrators) { throw "The owner of $Path is $($acl.Owner), not Administrators. Stopping." }
@@ -334,9 +334,8 @@ function Assert-AclSafe([string]$Path, [string]$Verifier) {
     foreach ($ace in $acl.Access) {
         $sid = $ace.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
         if ($sid -eq $verifierSid) { $seenVerifier = $true; continue }
-        if ($sid -eq $mySid -or $ForbiddenSids -contains $sid -or $AllowedWriterSids -notcontains $sid) {
-            throw "The ACL of $Path lists $($ace.IdentityReference.Value), who must not have access. Stopping."
-        }
+        # Exactly the verifier's entries and nothing else (no SYSTEM, no Administrators entry: the owner's implicit rights suffice).
+        throw "The ACL of $Path lists $($ace.IdentityReference.Value), who must not have access. Stopping."
     }
     if (-not $seenVerifier) { throw "The ACL of $Path does not list $Verifier. Stopping." }
 }
@@ -346,16 +345,17 @@ function Assert-AclSafe([string]$Path, [string]$Verifier) {
 # the folder or read its files' attributes any more. So: (1) lock every file; (2) while the folder can still be listed,
 # read each file's ACL back and look for any file that should not be there; (3) lock the folder; (4) read the folder's own
 # ACL back by name (it is reached through its parent, which administrators can list). Everything is locked even when a
-# check fails (the problems are thrown at the end), so a failure never leaves the key open. No /T on the folder.
+# check fails, and also when locking one file fails (that failure is noted and the rest and the folder are still locked;
+# the problems are thrown at the end). No /T on the folder.
 function Lock-SecretsFolder([string]$Verifier, [switch]$RequireKnownFiles) {
     $known = @('operon-verifier.pem', 'gh-token.txt')
     $owner = "*$SidAdministrators"   # owned by the Administrators group, never by Vickey's own account
     $problems = @()
     $items = @(Get-ChildItem -LiteralPath $SecretsDir -Force -Recurse | Sort-Object { $_.FullName.Length } -Descending)
     foreach ($item in $items) {
-        [void](Set-LockedAcl $item.FullName @($Verifier) $owner)
+        try { [void](Set-LockedAcl $item.FullName @($Verifier) $owner) } catch { $problems += "Could not lock $($item.FullName): $($_.Exception.Message)" }
         if ($item.PSIsContainer -or ($known -notcontains $item.Name) -or ($item.DirectoryName -ne $SecretsDir)) {
-            $problems += "$SecretsDir holds an unexpected item: $($item.FullName). Remove it and run Install again."
+            $problems += "$SecretsDir holds an unexpected item: $($item.FullName). Run -Step Uninstall first (it deletes the contents of the secrets folder), then run Install again."
         }
     }
     if ($RequireKnownFiles) {
@@ -366,7 +366,8 @@ function Lock-SecretsFolder([string]$Verifier, [switch]$RequireKnownFiles) {
     foreach ($item in $items) {
         try { Assert-AclSafe $item.FullName $Verifier } catch { $problems += "$_" }
     }
-    $granted = Set-LockedAcl $SecretsDir @($Verifier) $owner
+    $granted = @($Verifier)
+    try { $granted = Set-LockedAcl $SecretsDir @($Verifier) $owner } catch { $problems += "Could not lock ${SecretsDir}: $($_.Exception.Message)" }
     try { Assert-AclSafe $SecretsDir $Verifier } catch { $problems += "$_" }
     if (@($problems).Count -gt 0) { throw ($problems -join ' ') }
     return $granted
@@ -526,6 +527,8 @@ function Step-Install {
     if (-not $token) { throw 'The token is empty.' }
     $pemCopy = Join-Path $SecretsDir 'operon-verifier.pem'
     Open-SecretsForAdmin
+    $firstError = $null
+    $lockError = $null
     try {
         Copy-Item -LiteralPath $PemPath -Destination $pemCopy -Force
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $pemCopy).Hash -ne (Get-FileHash -Algorithm SHA256 -LiteralPath $PemPath).Hash) {
@@ -533,9 +536,15 @@ function Step-Install {
         }
         Write-Utf8NoBom (Join-Path $SecretsDir 'gh-token.txt') $token
         $token = $null
+    } catch {
+        $firstError = $_
     } finally {
-        $secretsGranted = Lock-SecretsFolder $verifier -RequireKnownFiles
+        try { $secretsGranted = Lock-SecretsFolder $verifier -RequireKnownFiles } catch { $lockError = $_ }
     }
+    # Report the real cause first; the lock's own complaint (for example a missing file) is only a consequence.
+    if ($firstError -and $lockError) { throw "$($firstError.Exception.Message) (Also, while locking the secrets folder: $($lockError.Exception.Message))" }
+    if ($firstError) { throw $firstError }
+    if ($lockError) { throw $lockError }
     Assert-NoCurrentUser $SecretsDir $secretsGranted
     Assert-SecretsLocked $verifier
     # The runner comes from GitHub main, never from a local folder (your checkout can be edited by the coding agent).
@@ -582,6 +591,7 @@ function Step-Install {
 
     # The scheduled task: every IntervalMinutes, as the verifier, never as Vickey.
     $cred = Get-Credential -UserName $verifier -Message "Windows password of $UserName (for the scheduled task)"
+    if ($null -eq $cred) { throw 'The password window was cancelled, so the scheduled task was not registered. Run -Step Install again.' }
     $action = New-ScheduledTaskAction -Execute $python `
         -Argument ('-I "{0}" --config "{1}"' -f (Join-Path $BinDir 'run_pc_verifier.py'), $ConfigPath) `
         -WorkingDirectory $StateDir
@@ -623,6 +633,12 @@ function Step-Check {
     } else {
         Write-Host 'No log yet.'
     }
+    $skipped = Join-Path $StateDir 'skipped.txt'
+    if (Test-Path -LiteralPath $skipped) {
+        Write-Host ''
+        Write-Host "Heads the verifier gave up on ($skipped; delete state\attempts.json to try them again, or push a new commit):"
+        Get-Content -LiteralPath $skipped
+    }
     Write-Host ''
     Write-Host "Who can use $SecretsDir :"
     if (Test-Path $SecretsDir) { Show-Acl $SecretsDir }
@@ -636,13 +652,21 @@ function Step-Uninstall {
     if (Test-Path $SecretsDir) {
         # Admin may not have access (that is the point of the ACL), so take ownership first, then delete.
         Open-SecretsForAdmin
+        $firstError = $null
+        $lockError = $null
         try {
             Get-ChildItem -LiteralPath $SecretsDir -Force | Remove-Item -Recurse -Force
+        } catch {
+            $firstError = $_
         } finally {
             if (@(Get-ChildItem -LiteralPath $SecretsDir -Force -ErrorAction SilentlyContinue).Count -gt 0) {
-                [void](Lock-SecretsFolder "$env:COMPUTERNAME\$UserName")   # a failed delete must not leave files open to you
+                # a failed delete must not leave files open to you
+                try { [void](Lock-SecretsFolder "$env:COMPUTERNAME\$UserName") } catch { $lockError = $_ }
             }
         }
+        if ($firstError -and $lockError) { throw "$($firstError.Exception.Message) (Also, while locking the secrets folder: $($lockError.Exception.Message))" }
+        if ($firstError) { throw $firstError }
+        if ($lockError) { throw $lockError }
         Write-Host 'Deleted the contents of the secrets folder.'
     }
     Write-Host "The Windows user '$UserName' was left in place. To remove it and its files:"

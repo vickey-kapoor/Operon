@@ -873,6 +873,19 @@ def test_cli_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     assert capsys.readouterr().out.strip() == "not-ready"
 
 
+def test_classify_still_accepts_the_repo_and_ref_flags_pr_gate_yml_passes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """pr-gate.yml greps `classify --help` for --ref and then passes --repo and --ref; the script ignores them (KAN-343)."""
+    files = tmp_path / "files.json"
+    files.write_text(json.dumps([{"filename": ".claude/agents/x.md", "status": "modified"}]))
+    assert gate.main(["classify", "--files", str(files), "--repo", "o/r", "--ref", "a" * 40]) == 0
+    assert capsys.readouterr().out.strip() == "needs-vickey"
+    with pytest.raises(SystemExit):
+        gate.main(["classify", "--help"])
+    assert "--ref" in capsys.readouterr().out
+
+
 # KAN-320: the real status PR 424 (no dashboard file) got on 2026-12-02 when Vercel's free plan hit its daily limit.
 RATE_LIMITED_VERCEL = {
     "context": "Vercel",
@@ -1450,6 +1463,23 @@ def test_every_tracked_claude_file_is_an_ordinary_file() -> None:
     tracked = [p for p in out.stdout.decode().split("\0") if p and (".claude" in p.split("/") or p.endswith(".mcp.json"))]
     for p in tracked:
         assert gate.classify([CF(p, "modified")], False)[0] == "needs-vickey", p
+    assert any(p.startswith(".claude/agents/") for p in tracked)
+
+
+def test_only_agents_and_the_pipeline_skill_are_committed_under_claude() -> None:
+    import subprocess
+
+    out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=False)
+    if out.returncode != 0:
+        pytest.skip("not a git checkout")
+    tracked = [p for p in out.stdout.decode().split("\0") if p and ".claude" in p.split("/")]
+    for p in tracked:
+        if p == PIPELINE_SKILL:
+            continue
+        m = re.fullmatch(r"\.claude/agents/(\w+)\.md", p)
+        assert m, f"{p}: only .claude/agents/<word>.md and {PIPELINE_SKILL} may be committed under .claude/"
+        named = re.search(r"^name: (\S.*)$", (ROOT / p).read_text(encoding="utf-8").split("\n---", 1)[0], re.M)
+        assert named and named.group(1) == m.group(1), f"{p}: frontmatter name must equal the file name"
     assert any(p.startswith(".claude/agents/") for p in tracked)
 
 

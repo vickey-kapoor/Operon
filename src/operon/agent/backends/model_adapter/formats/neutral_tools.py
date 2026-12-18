@@ -21,6 +21,7 @@ from operon.agent.backends.model_adapter.formats.base import (
     Turn,
     _text_of,
 )
+from operon.core.settings import get_settings
 
 _NUMBER = {"type": "number"}
 
@@ -88,11 +89,19 @@ def neutral_tools(environment: str) -> list[dict[str, Any]]:
         )
     else:
         tools.append(_fn("navigate", "Open an http or https URL in the current tab.", {"url": {"type": "string"}}, ["url"]))
+    done_properties: dict[str, Any] = {"answer": {"type": "string"}}
+    if get_settings().done_proof:
+        # KAN-364: an optional field, only when the proof check is on, so default prompts and schemas stay as they were.
+        done_properties["proof_steps"] = {
+            "type": "array",
+            "items": {"type": "integer"},
+            "description": "The step numbers that show each part of the task was done.",
+        }
     tools += [
         _fn(
             "done",
             "Finish: the task is fully done. Put any answer the task asks for in answer.",
-            {"answer": {"type": "string"}},
+            done_properties,
             [],
         ),
         _fn("fail", "Give up: the task cannot be done. Say why.", {"reason": {"type": "string"}}, ["reason"]),
@@ -119,6 +128,7 @@ A reply without a tool call is not an action."""
 
 class NeutralToolsFormat(ActionFormat):
     name = "neutral_tools"
+    done_has_proof_steps = True
 
     def system_prompt(self, ctx: PromptContext) -> str:
         return "You operate a computer to complete a task.\n\n" + _FORMAT_RULES.format(coords=ctx.mapper.describe())

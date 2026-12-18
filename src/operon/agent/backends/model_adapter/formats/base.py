@@ -75,6 +75,8 @@ class ActionFormat(ABC):
     # Send the format's prompt as the first user message instead of a system message,
     # as models trained that way (UI-TARS) expect.
     system_as_user: bool = False
+    # True when the format's done call has a typed ``proof_steps`` field (KAN-364).
+    done_has_proof_steps: bool = False
 
     @abstractmethod
     def system_prompt(self, ctx: PromptContext) -> str: ...

@@ -953,9 +953,8 @@ def _model_id_tables(root: Path) -> list[str]:
     pattern = re.compile(r"""["'](%s)["']\s*:""" % "|".join(re.escape(m) for m in catalog().model_ids))
     skip = {"evals/osworld_models.json", "dashboard/models.js"}
     files: list[Path] = []
-    for folder in ("src", "evals", "scripts"):
-        files += [p for p in (root / folder).rglob("*") if p.suffix in (".py", ".json", ".js")]
-    files += list((root / "dashboard").glob("*.js"))
+    for folder in ("src", "evals", "scripts", "dashboard"):
+        files += [p for p in (root / folder).rglob("*") if p.suffix in (".py", ".json", ".js", ".mjs")]
     found = []
     for path in sorted(files):
         rel = path.relative_to(root).as_posix()
@@ -984,4 +983,10 @@ def test_the_model_table_guard_fires_on_a_second_copy(tmp_path: Path) -> None:
     (tmp_path / "dashboard" / "app.js").write_text('const N = { "claude-opus-5-5": "Opus" };\n')
     (tmp_path / "dashboard" / "models.js").write_text('const N = { "claude-opus-5-5": "Opus" };\n')
     (tmp_path / "evals" / "ok.py").write_text('x = {"not-a-model": 1}\n')
-    assert _model_id_tables(tmp_path) == ["dashboard/app.js:1", "src/prices.py:2"]
+    (tmp_path / "dashboard" / "api").mkdir()
+    (tmp_path / "dashboard" / "api" / "runs.js").write_text('const M = { "gpt-6.2-sol": "Sol" };\n')
+    (tmp_path / "dashboard" / "api" / "more.mjs").write_text('export const M = { "gemini-4-carbon": 1 };\n')
+    (tmp_path / "dashboard" / "node_modules").mkdir()
+    (tmp_path / "dashboard" / "node_modules" / "dep.js").write_text('const M = { "gpt-6.2-sol": 1 };\n')
+    assert _model_id_tables(tmp_path) == [
+        "dashboard/api/more.mjs:1", "dashboard/api/runs.js:1", "dashboard/app.js:1", "src/prices.py:2"]

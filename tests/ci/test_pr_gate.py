@@ -1139,6 +1139,8 @@ def test_every_paid_run_pattern_matches_a_real_file(pattern: str) -> None:
         "src/operon/api/run_usage.py",
         "src/operon/api/run_usage/__init__.py",
         "src/operon/models/usage/__init__.py",
+        "src/operon/models/catalog.py",  # KAN-377: decides which file the cost cap's prices come from
+        "src/operon/models/catalog/__init__.py",
         "src/operon/core/settings/__init__.py",
         "src/operon/api/runtime_config/__init__.py",
         "src/operon/api/runtime/services/__init__.py",

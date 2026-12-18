@@ -2,7 +2,9 @@
 
 ``src/operon/agent/backends/model_adapter/models.yaml`` holds every model Operon prices or names: the registry
 profiles and the ``catalog:`` entries (Gemini, and older Claude ids). This module reads the PACKAGED file, never
-``$OPERON_MODEL_REGISTRY``, so the run cost cap does not move with a custom registry.
+``$OPERON_MODEL_REGISTRY``, so the Anthropic and Gemini prices the run cost cap uses do not move with a custom
+registry. OpenAI and open-weight cost still comes from the pricing line of the resolved profile, which a custom
+registry can change.
 
 Two files are generated from it, for code that must not import Operon or PyYAML:
 

@@ -1189,7 +1189,7 @@ function renderBurn(entries, runs) {
     unpriced.length ? el("p", { class: "warn-note" },
       `${unpriced.reduce((n, r) => n + r.summary.unpriced_calls, 0)} model calls this month had no price ` +
       `(${[...new Set(unpriced.flatMap((r) => r.summary.unpriced_models || []))].join(", ")}), so they count as $0. ` +
-      "Add the model to the price table in src/operon/models/usage.py.") : null].filter(Boolean));
+      "Add the model to src/operon/agent/backends/model_adapter/models.yaml, then run python -m operon.models.catalog --write.") : null].filter(Boolean));
 }
 
 function renderMonths(entries) {

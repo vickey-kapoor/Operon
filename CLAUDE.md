@@ -486,7 +486,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
     eval file waits; `scripts/**` except an edit to `scripts/red_test_check.py` (`risky`); a Markdown file (`.md`) under
     `evals/`, `infra/` or `scripts/` is `risky` whatever the change (it cannot run; for a rename both names must be
     Markdown, and not in a dot folder such as a nested `.claude/`); cost caps, model prices, ids, defaults and settings
-    (`src/operon/models/usage.py`, `src/operon/core/settings.py`,
+    (`src/operon/models/usage.py`, `src/operon/models/catalog.py`, `src/operon/core/settings.py`,
     `src/operon/agent/backends/model_adapter/registry.py`, `src/operon/agent/backends/model_adapter/models.yaml`,
     `src/operon/api/runtime_config.py`, `src/operon/api/runtime/services.py`, `src/operon/clients/**`,
     `src/operon/agent/backends/model_adapter/transports/**`, `src/operon/api/run_usage.py`, the run cost totals; `observer.py` is `risky`, as it only shows the totals

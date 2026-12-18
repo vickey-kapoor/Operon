@@ -192,3 +192,29 @@ def test_exactly_one_osworld_default_and_it_is_gemini(tmp_path: Path) -> None:
 def test_a_catalog_entry_with_an_unknown_field_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ModelRegistryError, match="invalid"):
         load_registry(_write(tmp_path, {"catalog": {"a": {**GEMINI, "colour": "red"}}}))
+
+
+def test_the_catalog_default_gemini_is_the_settings_default() -> None:
+    """KAN-377: the OSWorld runner's default model and the Settings defaults it relies on must move together."""
+    from evals import osworld
+    from operon.core.settings import Settings
+
+    defaults = Settings.from_env({})
+    assert catalog().default_gemini == defaults.desktop_model == defaults.gemini_model
+    assert osworld.DEFAULT_GEMINI_MODEL == catalog().default_gemini
+    # The done check and the planner defaults the runner pins (KAN-373) are priced models too.
+    assert osworld.DONE_CHECK_MODEL in catalog().gemini_prices and osworld.PLANNER_MODEL in catalog().gemini_prices
+
+
+def test_dashboard_families_named_in_app_js_are_model_labels() -> None:
+    """KAN-377: app.js keys FIXED_SLOTS and RUN_PLAN by display name; renaming a label in models.yaml must fail here."""
+    app = (REPO / "dashboard" / "app.js").read_text(encoding="utf-8")
+    slots = re.search(r"^const FIXED_SLOTS = \{(.*?)\};", app, re.M | re.S)
+    plan = re.search(r"^const RUN_PLAN = \[(.*?)\n\];", app, re.M | re.S)
+    assert slots and plan
+    families = set(re.findall(r'^\s*\{ family: "([^"]+)"', plan.group(1), re.M))
+    families |= {key.split(" · ")[0] for key in re.findall(r'"([^"]+)":\s*\d', slots.group(1))}
+    others = {name for name in families if name != "Gemini"}
+    assert others, "expected the non-Gemini families to be found in app.js"
+    shown = set(catalog().dashboard_profiles.values())
+    assert others <= shown, f"app.js names {sorted(others - shown)}, which no label in models.yaml gives; update app.js"

@@ -6,6 +6,7 @@ import ast
 import importlib.metadata
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -943,3 +944,88 @@ def test_the_masking_lint_fires_on_a_local_replace(tmp_path: Path, monkeypatch: 
     monkeypatch.setitem(globals(), "SRC", tmp_path)
     found = _local_masks()
     assert len(found) == 4 and "leaky.py:2" in found[0]
+
+
+# KAN-377: models.yaml is the one catalog of model ids, prices and labels. A dict entry keyed by a catalog model
+# id in code is a second copy (PR #504 edited four of them) and must come from the catalog instead.
+def _tracked_files(root: Path, folders: tuple[str, ...]) -> list[Path] | None:
+    """The files under ``folders`` that git tracks or would add (untracked but not ignored), or None when ``root`` is not
+    a git checkout or git is missing."""
+    try:
+        done = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *folders], capture_output=True, check=False,
+                              stdin=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    names = [root / name for name in done.stdout.decode("utf-8").split("\0") if name]
+    return names or None  # an empty listing is not trusted: read the folders instead
+
+
+def _model_id_tables(root: Path) -> list[str]:
+    from operon.models.catalog import catalog
+
+    ids = "|".join(re.escape(m) for m in catalog().model_ids)
+    pattern = re.compile(r"""["'](%s)["']\s*:""" % ids)  # a dict entry keyed by an id
+    quoted = re.compile(r"""["'](%s)["']""" % ids)  # two or more ids on one line: a list, tuple or set copy
+    # Not seen: YAML, shell and workflow files (osworld-bench.yml is checked by tests/evals/test_bench_batch.py), and a
+    # list whose ids sit on different lines.
+    skip = {"evals/osworld_models.json", "dashboard/models.js"}
+    # Suffixes scanned: .py, .json, .js, .mjs, .cjs, .ts, .html. Files git tracks or would add (git ls-files; ignored
+    # files such as a local build folder are left out, a new file not yet added is still read); without git, or when
+    # git lists nothing, every file under the folders.
+    suffixes = {".py", ".json", ".js", ".mjs", ".cjs", ".ts", ".html"}
+    folders = ("src", "evals", "scripts", "dashboard")
+    files = _tracked_files(root, folders)
+    if files is None:
+        files = [p for f in folders for p in (root / f).rglob("*") if p.is_file()]
+    files = [p for p in files if p.suffix in suffixes]
+    found = []
+    for path in sorted(files):
+        rel = path.relative_to(root).as_posix()
+        if rel in skip or rel.startswith("evals/recordings/") or "__pycache__" in rel or "node_modules" in rel:
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if pattern.search(line) or len({m.group(1) for m in quoted.finditer(line)}) >= 2:
+                found.append(f"{rel}:{number}")
+    return found
+
+
+def test_model_ids_live_only_in_the_catalog() -> None:
+    found = _model_id_tables(REPO)
+    assert not found, (
+        "add the model to models.yaml; label and price come from there "
+        "(then run python -m operon.models.catalog --write). Found a table keyed by a catalog model id: " + "; ".join(found)
+    )
+
+
+def test_the_model_table_guard_fires_on_a_second_copy(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "evals").mkdir()
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "dashboard").mkdir()
+    (tmp_path / "src" / "prices.py").write_text('PRICES = {\n    "gemini-3.5-flash": (1.5, 9.0, 0.15),\n}\n')
+    (tmp_path / "dashboard" / "app.js").write_text('const N = { "claude-opus-5-5": "Opus" };\n')
+    (tmp_path / "dashboard" / "models.js").write_text('const N = { "claude-opus-5-5": "Opus" };\n')
+    (tmp_path / "evals" / "ok.py").write_text('x = {"not-a-model": 1}\n')
+    (tmp_path / "dashboard" / "api").mkdir()
+    (tmp_path / "dashboard" / "api" / "runs.js").write_text('const M = { "gpt-6.2-sol": "Sol" };\n')
+    (tmp_path / "dashboard" / "api" / "more.mjs").write_text('export const M = { "gemini-4-carbon": 1 };\n')
+    (tmp_path / "evals" / "list.py").write_text('X = ("gemini-3.5-flash", "gemini-3.8-flash")\nY = ("claude-opus-5-5", "claude-fable-")\n')
+    (tmp_path / "dashboard" / "node_modules").mkdir()
+    (tmp_path / "dashboard" / "node_modules" / "dep.js").write_text('const M = { "gpt-6.2-sol": 1 };\n')
+    assert _model_id_tables(tmp_path) == [
+        "dashboard/api/more.mjs:1", "dashboard/api/runs.js:1", "dashboard/app.js:1", "evals/list.py:1", "src/prices.py:2"]
+
+
+def test_the_catalog_guard_reads_a_new_file_not_yet_added_and_skips_ignored_ones(tmp_path: Path) -> None:
+    """Fable on 06925dd: the guard read only `git ls-files`, so a copy in a file not yet `git add`ed passed locally."""
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, stdin=subprocess.DEVNULL, timeout=60)
+    (tmp_path / "src").mkdir()
+    (tmp_path / ".gitignore").write_text("src/build/\n")
+    (tmp_path / "src" / "new.py").write_text('P = {"gemini-3.5-flash": 1}\n')
+    (tmp_path / "src" / "build").mkdir()
+    (tmp_path / "src" / "build" / "out.py").write_text('P = {"gemini-3.5-flash": 1}\n')
+    assert _model_id_tables(tmp_path) == ["src/new.py:1"]

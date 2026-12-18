@@ -2,6 +2,9 @@
 
 Document control: created 2026-12-11 · approver: Vickey · status: draft for her merge · version 1.
 
+All coding runs in Claude Code in the cloud (claude.ai/code), not on the PC (Vickey, 2026-12-18). This checklist is only
+for when you work in your own checkout on the PC.
+
 Do these once, in order. Each line says what it is for. Nothing here needs a paid account beyond what you already have.
 No secrets go in the repo: keys stay in `.env`, the Windows Credential Manager (`operon keys set NAME`) or GitHub secrets.
 

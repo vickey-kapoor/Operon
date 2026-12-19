@@ -24,8 +24,8 @@ TYPE_IGNORE = re.compile(r"#\s*type:\s*" + "ignore")
 NOSEC = re.compile("no" + "sec")
 UNUSED_IGNORE_CODE = re.compile(r"#\s*type:\s*" + r"ignore\[[^\]]*unused-ignore")
 MYPY_COMMENT = re.compile(r"#\s*" + "my" + r"py:")
-# A suppression comment listing either dead-noqa rule silences the very check that finds dead ones.
-NOQA_NAMING_THE_CHECK = re.compile(r"\b" + "no" + r"qa\b.*\b(?:RUF100|PGH004)\b", re.IGNORECASE)
+# A suppression comment listing any dead-noqa rule silences the very check that finds dead ones.
+NOQA_NAMING_THE_CHECK = re.compile(r"\b" + "no" + r"qa\b.*\b(?:RUF100|RUF102|PGH004)\b", re.IGNORECASE)
 
 
 def _pyproject() -> dict:
@@ -57,8 +57,9 @@ def _file_level_type_ignore(text: str) -> int | None:
 
 
 RUFF_COMMAND = re.compile(r"\bruff\s+check\b")
-# A command named mypy, not mypy.ini or a step name such as "Run mypy".
-MYPY_COMMAND = re.compile(r"(?<![\w./-])mypy(?=\s|$)")
+# A command named mypy, not mypy.ini, a job key "mypy:" or a step name such as "Run mypy". A pinned
+# version (mypy==1.19) or a shell operator right after it (mypy;true, mypy&&x) is still the command (KAN-387).
+MYPY_COMMAND = re.compile(r"(?<![\w./-])mypy(?![\w.-]|:(?:\s|$))")
 # The two forms CI runs (ci.yml); any other flag (--config-file, --exclude, --no-warn-unused-ignores)
 # could switch off what test_mypy_warns_on_unused_ignores pins.
 ALLOWED_MYPY_RUN = re.compile(r"(?:- )?run: uv run mypy(?: --platform (?:win32|linux))?")
@@ -151,6 +152,24 @@ def test_the_mypy_command_finder_sees_flags_on_continued_lines(tmp_path: Path) -
     assert ALLOWED_MYPY_RUN.fullmatch(lines[1])
 
 
+def test_the_mypy_command_finder_sees_a_pinned_version_and_shell_operators(tmp_path: Path) -> None:
+    """KAN-387: ``uvx mypy==1.19`` and ``uv run mypy;true`` are mypy commands the allowed form refuses."""
+    (tmp_path / "a.yml").write_text(
+        "  run: uvx mypy==1.19 --no-warn-unused-ignores\n  run: uv run mypy;true\n"
+        "  run: uv run mypy&&echo ok\n  run: uv run mypy\n"
+        "  mypy:\n  run: rm -rf .mypy_cache mypy.ini mypy-report\n",
+        encoding="utf-8",
+    )
+    lines = [line for _, line in _mypy_runs(tmp_path)]
+    assert lines == [
+        "run: uvx mypy==1.19 --no-warn-unused-ignores",
+        "run: uv run mypy;true",
+        "run: uv run mypy&&echo ok",
+        "run: uv run mypy",
+    ]
+    assert [bool(ALLOWED_MYPY_RUN.fullmatch(line)) for line in lines] == [False, False, False, True]
+
+
 def test_every_bandit_command_scans_src_only() -> None:
     lines = _workflow_lines(BANDIT_COMMAND)
     assert lines, "no workflow runs bandit any more: update this guard (KAN-367)"
@@ -160,19 +179,42 @@ def test_every_bandit_command_scans_src_only() -> None:
         )
 
 
+# CI's rules plus the dead (RUF100), unknown-code (RUF102, KAN-387) and blanket (PGH004) noqa checks.
+NOQA_CHECK_RULES = "E,F,W,I,RUF100,RUF102,PGH004"
+
+
 def test_no_unused_or_blanket_noqa() -> None:
     result = subprocess.run(
         [
             sys.executable, "-m", "ruff", "check", "src", "tests", "evals", "scripts",
-            "--select", "E,F,W,I,RUF100,PGH004", "--ignore", "E501",
+            "--select", NOQA_CHECK_RULES, "--ignore", "E501",
             "--output-format", "concise", "--no-cache",
         ],
         cwd=ROOT, capture_output=True, encoding="utf-8", errors="replace", check=False,
     )
     assert result.returncode == 0, (
-        result.stdout + result.stderr + "\nfix each finding. For RUF100 or PGH004, delete the dead or blanket noqa:"
-        " a noqa for a rule CI doesn't run hides nothing (KAN-367). scripts/ is linted here though CI's lint skips it"
+        result.stdout + result.stderr + "\nfix each finding. For RUF100, RUF102 or PGH004, delete the dead, unknown"
+        " or blanket noqa: a noqa for a rule CI doesn't run hides nothing (KAN-367, KAN-387)."
+        " scripts/ is linted here though CI's lint skips it"
     )
+
+
+def test_the_noqa_check_refuses_an_unknown_code(tmp_path: Path) -> None:
+    """KAN-387: a noqa naming a code ruff does not know (``XYZ999``, pylint's ``C0103``) hides nothing."""
+    noqa = "no" + "qa"
+    (tmp_path / "a.py").write_text(
+        f"x = 1  # {noqa}: XYZ999\ny = 2  # {noqa}: WPS421, C0103\nz = 3\n", encoding="utf-8"
+    )
+    result = subprocess.run(
+        [
+            sys.executable, "-m", "ruff", "check", "a.py", "--isolated",
+            "--select", NOQA_CHECK_RULES, "--ignore", "E501",
+            "--output-format", "concise", "--no-cache",
+        ],
+        cwd=tmp_path, capture_output=True, encoding="utf-8", errors="replace", check=False,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stdout.count("RUF102") == 2, result.stdout
 
 
 def test_no_type_ignore_outside_mypy_files() -> None:
@@ -307,17 +349,42 @@ def _other_config_files(tracked: list[str]) -> list[str]:
 _SKIPPED_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".claude"}
 
 
-def _project_files() -> list[str]:
-    """Tracked files; outside a git checkout (an exported copy), every file under ROOT instead."""
+def _project_files(root: Path = ROOT) -> list[str]:
+    """Tracked files; outside a git checkout (an exported copy), every file under root instead."""
     try:
-        out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True)
+        out = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, check=True)
     except (OSError, subprocess.CalledProcessError):
         return sorted(
-            p.relative_to(ROOT).as_posix()
-            for p in ROOT.rglob("*")
-            if p.is_file() and not _SKIPPED_DIRS & set(p.relative_to(ROOT).parts[:-1])
+            p.relative_to(root).as_posix()
+            for p in root.rglob("*")
+            if p.is_file() and not _SKIPPED_DIRS & set(p.relative_to(root).parts[:-1])
         )
     return [p for p in out.stdout.decode("utf-8", "replace").split("\0") if p]
+
+
+def test_the_no_git_fallback_lists_files_and_still_finds_a_nested_config(tmp_path: Path) -> None:
+    """KAN-387: in an exported copy with no git, the walk still sees a nested ruff.toml and skips tool folders."""
+    for name in (
+        "pyproject.toml", "src/ruff.toml", "src/a.py", "mypy.ini",
+        ".venv/lib/setup.cfg", "node_modules/x/pyproject.toml", ".claude/ruff.toml", "a/__pycache__/m.pyc",
+    ):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("", encoding="utf-8")
+    # A .git file that is not a repository makes git fail, as in an export that kept a stray .git.
+    (tmp_path / ".git").write_text("gitdir: /nowhere\n", encoding="utf-8")
+    files = _project_files(tmp_path)
+    assert files == [".git", "mypy.ini", "pyproject.toml", "src/a.py", "src/ruff.toml"]
+    assert _other_config_files(files) == ["mypy.ini", "src/ruff.toml"]
+
+
+def test_the_no_git_fallback_runs_when_git_is_missing(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "ruff.toml").write_text("", encoding="utf-8")
+
+    def no_git(*args, **kwargs):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(subprocess, "run", no_git)
+    assert _project_files(tmp_path) == ["ruff.toml"]
 
 
 def test_no_other_mypy_or_ruff_config_file() -> None:

@@ -1469,12 +1469,7 @@ def test_every_tracked_claude_file_is_an_ordinary_file() -> None:
 
 
 def test_only_agents_and_the_pipeline_skill_are_committed_under_claude() -> None:
-    import subprocess
-
-    out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=False)
-    if out.returncode != 0:
-        pytest.skip("not a git checkout")
-    tracked = [p for p in out.stdout.decode().split("\0") if p and ".claude" in p.split("/")]
+    tracked = [p for p in _git_tracked_paths() if ".claude" in p.split("/")]
     for p in tracked:
         if p == PIPELINE_SKILL:
             continue
@@ -2601,7 +2596,6 @@ def test_other_claude_paths_still_need_vickey(path: str) -> None:
     for status in ("modified", "added", "removed"):
         risk = gate.classify([CF(path, status)], False)[0]
         assert risk == "needs-vickey", (path, status)
-
 
 
 @pytest.mark.parametrize("status", ["modified", "renamed"])
@@ -5003,6 +4997,16 @@ CODEOWNERS_EXTRA_SAMPLES: tuple[str, ...] = (
     "evals/harness.py/x.py",
     "scripts/red_test_check.py/__main__.py",
     ".github/workflows/ci.yml/x",
+    # a file named like an owned folder (the owned lines carry no trailing slash, so they cover a file too)
+    "scripts",
+    "evals",
+    "infra",
+    ".github/workflows",
+    ".github/actions",
+    "src/operon/clients",
+    "src/operon/core/settings",
+    "src/operon/agent/backends/model_adapter/transports",
+    "tests/ci/test_pr_gate",
 )
 
 
@@ -5032,21 +5036,28 @@ def test_codeowners_owns_a_new_file_under_every_needs_vickey_rule() -> None:
             )
 
 
-CASE_GUARDED_NAMES = {name.casefold(): name for name in (".claude", ".mcp.json", ".github", "scripts", "evals", "infra", "CODEOWNERS")}
+def _guarded_names() -> dict[str, str]:
+    """Every directory or file name in an owned CODEOWNERS line or a paid gate pattern, by its folded spelling."""
+    names: dict[str, str] = {}
+    patterns = [pattern for pattern, owners, _regex in _codeowners_rules() if owners]
+    patterns += [rule.pattern for rule in gate.CLASS_RULES if rule.kind == "paid"]
+    for pattern in patterns:
+        for part in pattern.strip("/").split("/"):
+            if part and not set(part) & set("*?"):
+                names.setdefault(part.casefold(), part)
+    return names
 
 
+CASE_GUARDED_NAMES = _guarded_names()
 def _git_tracked_paths() -> list[str]:
     out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout
     return [p for p in out.decode("utf-8").split("\0") if p]
 
 
-def _case_variant_paths(paths: list[str]) -> list[str]:
+def _case_variant_paths(paths: list[str], guarded: dict[str, str] | None = None) -> list[str]:
     """Paths with a part that folds to a guarded name but is spelled differently (the gate folds case, GitHub does not)."""
-    return [
-        path
-        for path in paths
-        if any(CASE_GUARDED_NAMES.get(part.casefold(), part) != part for part in path.split("/"))
-    ]
+    names = CASE_GUARDED_NAMES if guarded is None else guarded
+    return [path for path in paths if any(names.get(part.casefold(), part) != part for part in path.split("/"))]
 
 
 def test_the_case_variant_helper_finds_variants_and_only_variants() -> None:
@@ -5054,6 +5065,16 @@ def test_the_case_variant_helper_finds_variants_and_only_variants() -> None:
         [".Claude/settings.json", "src/Scripts/x.py", "EVALS/a.py", "a/.GitHub/b", "docs/codeowners", ".MCP.json", "scripts/ok.py", ".claude/a", ".github/CODEOWNERS"]
     )
     assert found == [".Claude/settings.json", "src/Scripts/x.py", "EVALS/a.py", "a/.GitHub/b", "docs/codeowners", ".MCP.json"]
+    deeper = [
+        "src/Operon/core/settings.py",
+        "SRC/operon/clients/a.py",
+        ".github/Workflows/x.yml",
+        "tests/CI/test_pr_gate.py",
+        "docs/Verifier-app.md",
+        "Docs/CODEOWNERS",
+    ]
+    assert _case_variant_paths(deeper) == deeper
+    assert _case_variant_paths(["src/operon/core/settings.py", "tests/ci/test_pr_gate.py", "docs/verifier-app.md"]) == []
 
 
 def test_no_tracked_path_is_a_case_variant_of_a_guarded_name() -> None:

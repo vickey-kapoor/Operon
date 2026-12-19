@@ -8,22 +8,25 @@
 # the docs folders (owned again), then the paths owned at any depth.
 #
 # Known gaps (the gate and GitHub differ): GitHub paths are case-sensitive and the gate folds case, so a variant such
-# as Scripts/x or .Claude/settings.json is needs-vickey in the gate but not owned here (a test fails when a tracked path
-# has such a variant spelling). A PR with 3000 or more files is needs-vickey only in the gate.
+# as Scripts/x or .Claude/settings.json is needs-vickey in the gate but not owned here. A test fails when a tracked path
+# has a directory or file name that matches, ignoring case, a name used in an owned line below or in the gate's
+# needs-vickey patterns but is spelled differently (src/Operon/core/settings.py, Docs/CODEOWNERS).
+# A PR with 3000 or more files is needs-vickey only in the gate.
 # How GitHub treats a rename for owners is not checked; the gate holds a rename under both names.
 # Adding or removing one of the free files below is needs-vickey in the gate, but the file stays ownerless here
 # (GitHub reads the path, not the kind of change). A folder named like a free file or like a starred free pattern is
 # owned (section 3), so it is not a way round the gate.
 # The other way round (GitHub asks for Vickey, the gate says risky): a recording whose name starts with a dot or that sits
 # in a dot folder (evals/recordings/.x.json), an upper-case .JSON recording, and a free file inside a folder named like a
-# starred free pattern (evals/x.md/readme.md, evals/recordings/a.json/b.json), which section 3 owns.
+# starred free pattern (evals/x.md/readme.md, evals/recordings/a.json/b.json), which section 3 owns, and a folder named
+# .mcp.json or CODEOWNERS (.github/.mcp.json/x.py, .github/CODEOWNERS/x), which the any-depth lines below own.
 
 # 1. Owned: every path the gate holds for Vickey.
-/.github/workflows/ @vickey-kapoor
-/.github/actions/ @vickey-kapoor
-/scripts/ @vickey-kapoor
-/evals/ @vickey-kapoor
-/infra/ @vickey-kapoor
+/.github/workflows @vickey-kapoor
+/.github/actions @vickey-kapoor
+/scripts @vickey-kapoor
+/evals @vickey-kapoor
+/infra @vickey-kapoor
 /tests/ci/test_pr_gate.py @vickey-kapoor
 /docs/verifier-app.md @vickey-kapoor
 /src/operon/models/usage.py @vickey-kapoor
@@ -33,18 +36,18 @@
 /src/operon/agent/backends/model_adapter/models.yaml @vickey-kapoor
 /src/operon/api/runtime_config.py @vickey-kapoor
 /src/operon/api/runtime/services.py @vickey-kapoor
-/src/operon/clients/ @vickey-kapoor
-/src/operon/agent/backends/model_adapter/transports/ @vickey-kapoor
+/src/operon/clients @vickey-kapoor
+/src/operon/agent/backends/model_adapter/transports @vickey-kapoor
 /src/operon/api/run_usage.py @vickey-kapoor
 # A package next to a listed module would shadow it (KAN-230), so the gate treats it as that module.
-/tests/ci/test_pr_gate/ @vickey-kapoor
-/src/operon/models/usage/ @vickey-kapoor
-/src/operon/models/catalog/ @vickey-kapoor
-/src/operon/core/settings/ @vickey-kapoor
-/src/operon/agent/backends/model_adapter/registry/ @vickey-kapoor
-/src/operon/api/runtime_config/ @vickey-kapoor
-/src/operon/api/runtime/services/ @vickey-kapoor
-/src/operon/api/run_usage/ @vickey-kapoor
+/tests/ci/test_pr_gate @vickey-kapoor
+/src/operon/models/usage @vickey-kapoor
+/src/operon/models/catalog @vickey-kapoor
+/src/operon/core/settings @vickey-kapoor
+/src/operon/agent/backends/model_adapter/registry @vickey-kapoor
+/src/operon/api/runtime_config @vickey-kapoor
+/src/operon/api/runtime/services @vickey-kapoor
+/src/operon/api/run_usage @vickey-kapoor
 
 # 2. Ownerless: an edit to these is risky in the gate, not needs-vickey.
 /evals/__main__.py

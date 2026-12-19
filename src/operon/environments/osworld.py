@@ -215,6 +215,7 @@ class GuestOS:
     typer: str
     structure: bool  # whether the OSWorld structure backend (AT-SPI) exists on it
     wheel_units: bool = False  # Windows: pyautogui.scroll takes raw wheel units (120 a notch), hscroll is vertical
+    checks_launch_reply: bool = False  # Windows: `cmd /c start` reports a failed launch; Linux's nohup & never does
 
 
 def _linux_launch(command: str) -> list[str]:
@@ -227,7 +228,7 @@ def _windows_launch(command: str) -> list[str]:
 
 
 LINUX_GUEST = GuestOS("linux", "python3", _linux_launch, _UNICODE_TYPER, True)
-WINDOWS_GUEST = GuestOS("windows", "python", _windows_launch, _WINDOWS_UNICODE_TYPER, False, True)
+WINDOWS_GUEST = GuestOS("windows", "python", _windows_launch, _WINDOWS_UNICODE_TYPER, False, True, True)
 
 
 _HOLDABLE = ("shift", "ctrl", "alt", "win")
@@ -389,9 +390,10 @@ def _type_snippets(action: AgentAction, pieces: list[str], guest: GuestOS = LINU
         if piece.isascii() and "<" not in piece:
             lines.append(f"pyautogui.write({piece!r}, interval=0.02)")
         else:
-            # pyautogui.write drops characters X11 has no key for and can type "<" as ">".
-            # Type them with XTest on a temporarily remapped keycode (what `xdotool type` does):
-            # no clipboard, and no fallback, so a VM that cannot do it fails the step.
+            # pyautogui.write drops characters X11 has no key for and can type "<" as ">" (Linux guest);
+            # the Windows guest has its own typer (SendInput Unicode). Each types what pyautogui cannot
+            # through `guest.typer` (on Linux XTest on a temporarily remapped keycode, what `xdotool type`
+            # does): no clipboard, and no fallback, so a VM that cannot do it fails the step.
             lines.append(guest.typer + f"_operon_type({piece!r})")
         if index == len(pieces) - 1 and action.press_enter:
             lines.append("pyautogui.press('enter')")
@@ -433,9 +435,10 @@ def _plain_snippet(action: AgentAction, guest: GuestOS = LINUX_GUEST) -> str | N
             # Windows takes 120 wheel units a notch, and its hscroll scrolls vertically: send the
             # horizontal wheel event itself, as DesktopExecutor does (KAN-171, KAN-184).
             units = clicks * WIN_WHEEL_DELTA
-            if not action.horizontal:
-                return f"pyautogui.scroll({units}{at})"
+            # On Windows pyautogui's wheel event does not move the pointer, so move it first (both axes).
             move = f"pyautogui.moveTo({int(x)}, {int(y)})\n" if x is not None and y is not None else ""
+            if not action.horizontal:
+                return f"{move}pyautogui.scroll({units})"
             return f"import ctypes\n{move}ctypes.windll.user32.mouse_event({_MOUSEEVENTF_HWHEEL}, 0, 0, {units}, 0)"
         return f"pyautogui.{fn}({clicks}{at})"
     if t is ActionType.DRAG:
@@ -729,11 +732,15 @@ class OSWorldExecutor:
                     if blocked is not None:
                         raise _StoppedBeforeLaunch(blocked)
                 try:
-                    await self._shell(self._guest.launch(command))
+                    launch_reply = await self._shell(self._guest.launch(command))
                 except (httpx.HTTPError, ValueError) as exc:
                     if not _may_have_run(exc):
                         raise  # nothing ran: the outer handler reports it as no input
                     return _failed(action, f"OSWorld VM gave no good answer, the launch may have run: {exc}"), True
+                if self._guest.checks_launch_reply and (launch_reply.get("status") == "error"
+                                                        or launch_reply.get("returncode", 0) not in (0, None)):
+                    shown = json.dumps(launch_reply)[:300]
+                    return _failed(action, f"VM refused launch_app: {shown}"), True  # may have run: counts as input
                 seen = await self._wait_for_screen_change(before) if waiting else True
                 note = "" if seen else f" (no screen change seen within {_LAUNCH_WAIT_S:g} s)"
                 return ExecutedAction(action=action, success=True, detail=f"Launched {action.text}{note}"), True
@@ -770,8 +777,9 @@ class OSWorldExecutor:
                     return _failed(action, "type failed: the OSWorld VM is not at a loopback address"), False
                 if secret_values and not resolved.isascii():
                     # Keep non-ASCII secrets and non-ASCII text mixed with secrets refused (fail closed).
-                    # ASCII secrets may contain "<" or share text with it: _operon_type types "<" via
-                    # XTest on a remapped keycode, never via the clipboard, and replies still mask secrets.
+                    # ASCII secrets may contain "<" or share text with it: _operon_type types "<" through the
+                    # guest's typer (Linux: XTest on a remapped keycode; Windows: SendInput Unicode), never
+                    # via the clipboard, and replies still mask secrets.
                     if any(not value.isascii() for value in secret_values):
                         return _failed(action, "type failed: this secret has a character with no key on this keyboard"), False
                     return _failed(action, "type failed: text with a secret can't also hold a character with no key "

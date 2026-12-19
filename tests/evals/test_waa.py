@@ -22,6 +22,10 @@ class Done:
     returncode, stdout, stderr = 0, "", ""
 
 
+class Pre:
+    returncode, stdout, stderr = 0, "", ""
+
+
 class FakeEnv:
     def __init__(self, reset_result=None, evaluate=1.0, fail_evaluate_on=()):
         self.reset_result = {"obs": 1} if reset_result is None else reset_result
@@ -70,6 +74,9 @@ def go(argv, repo, tmp_path, env=None, run=None):
         return the_env
 
     def fake_run(cmd, env=None, **kw):
+        if cmd[1:] == ["-c", "import operon"]:  # the pre-flight import check
+            calls["preflight"] = calls.get("preflight", 0) + 1
+            return Pre()
         calls["run"].append((cmd, env, kw))
         if run:
             return run(cmd, env, **kw)
@@ -198,5 +205,38 @@ def test_the_default_label_and_a_model_label(repo, tmp_path) -> None:
     assert report(tmp_path)["label"] == "Gemini · Windows Agent Arena"
 
 
-def test_waa_py_parses_as_python_39() -> None:
-    ast.parse(Path(waa.__file__).read_text(encoding="utf-8"), feature_version=(3, 9))
+def test_the_waa_runner_files_parse_as_python_39() -> None:
+    """waa.py runs in WAA's Python 3.9 and imports these evals modules, so they parse as 3.9 too."""
+    for module in ("waa", "osworld", "failure_cause", "__init__"):
+        path = Path(waa.__file__).with_name(f"{module}.py")
+        ast.parse(path.read_text(encoding="utf-8"), feature_version=(3, 9))
+
+
+def test_a_missing_httpx_runs_nothing(repo, tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(waa.importlib.util, "find_spec", lambda name: None if name == "httpx" else object())
+    with pytest.raises(SystemExit):
+        go([], repo, tmp_path)
+    err = capsys.readouterr().err
+    assert "httpx" in err and "Nothing ran." in err and not (tmp_path / "out").exists()
+
+
+def test_an_operon_that_cannot_be_imported_runs_nothing_and_builds_no_env(repo, tmp_path, capsys) -> None:
+    class Bad:
+        returncode, stdout, stderr = 1, "", "No module named operon"
+
+    calls = {"factory": 0}
+
+    def run(cmd, env=None, **kw):
+        assert cmd[1:] == ["-c", "import operon"], "nothing else may run"
+        return Bad()
+
+    with pytest.raises(SystemExit):
+        waa.main(["--waa-repo", str(repo), "--out", str(tmp_path / "out")],
+                 env_factory=lambda *a: calls.update(factory=1), run=run)
+    err = capsys.readouterr().err
+    assert "not importable by --operon-python" in err and "Nothing ran." in err
+    assert calls["factory"] == 0 and not (tmp_path / "out").exists()
+
+
+def test_the_desktop_size_floor_is_not_the_unsourced_100k() -> None:
+    assert waa.DESKTOP_MIN_BYTES == 30_000

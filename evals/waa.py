@@ -7,7 +7,8 @@ Per task: WAA's ``DesktopEnv`` (from the WAA client container, ``src/win-arena-c
 Windows task VM and sets the task up; Operon (``operon run --desktop --env waa``, thin harness, vision only)
 drives that VM from screenshots; then WAA's own evaluator scores the end state. Operon's done-check is not the score.
 The task list is fixed in ``evals/waa_subset.json`` (25 tasks, chosen before any run).
-It runs inside WAA's client container Python (3.9), so it imports no Operon code and uses nothing newer than 3.9.
+It runs inside WAA's client container Python (3.9), so it imports no `operon` package code (only evals.osworld helpers) and uses nothing newer than 3.9.
+It needs `httpx` in that Python (WAA's client container has it) and Operon importable by --operon-python.
 Costs real credits and needs a running WAA Windows VM: it is started by hand and needs Vickey's OK.
 Not built yet: ``--videos`` and ``--recordings`` (OSWorld has both), hybrid tools, a workflow or batch cell.
 """
@@ -15,6 +16,7 @@ Not built yet: ``--videos`` and ``--recordings`` (OSWorld has both), hybrid tool
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import subprocess
@@ -56,8 +58,9 @@ DEFAULT_EMULATOR_IP = "20.20.20.21"
 SERVER_PORT = 5000
 # WAA's own runner evaluates at once, but evaluate reads files the apps may still be writing, so wait first.
 EVALUATE_SETTLE_S = 5.0
-# A drawn 1920x1200 Windows desktop PNG is far above this; the blank first frames after boot are about 9 KB.
-DESKTOP_MIN_BYTES = 100_000
+# Smallest PNG that counts as a drawn Windows desktop. NOT measured on WAA: a conservative guess (a blank
+# first frame is tiny, a drawn 1920x1200 desktop is far larger); measure it on the first real run.
+DESKTOP_MIN_BYTES = 30_000
 
 
 def load_subset(path: Path = SUBSET_FILE) -> list[dict[str, str]]:
@@ -221,6 +224,15 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path, str], An
         parser.error(f"--gemini-model is for Gemini runs; --model {args.model} does not read it. Drop one. Nothing ran.")
     if not args.waa_repo:
         parser.error("--waa-repo (or $WAA_REPO) is required to run. Nothing ran.")
+    if importlib.util.find_spec("httpx") is None:
+        parser.error("httpx is not installed in this Python (run this inside WAA's client container). Nothing ran.")
+    try:
+        probe = run([args.operon_python, "-c", "import operon"], capture_output=True, text=True, timeout=60, check=False)
+        importable = probe.returncode == 0
+    except (OSError, ValueError, subprocess.SubprocessError):
+        importable = False
+    if not importable:
+        parser.error(f"Operon is not importable by --operon-python ({args.operon_python}). Nothing ran.")
     repo = Path(args.waa_repo).expanduser()
     done_check = args.done_check == "on"
     url = server_url(args.emulator_ip)

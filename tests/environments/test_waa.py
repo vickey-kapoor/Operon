@@ -190,7 +190,9 @@ def test_windows_vertical_scroll_sends_raw_wheel_units(tmp_path):
     from operon.executor.scroll_units import WIN_WHEEL_DELTA, wheel_clicks
 
     script = _scroll(tmp_path, WINDOWS_GUEST, x=10, y=20, scroll_amount=300)
-    assert f"pyautogui.scroll({wheel_clicks(300) * WIN_WHEEL_DELTA}, x=10, y=20)" in script
+    units = wheel_clicks(300) * WIN_WHEEL_DELTA
+    # Windows' wheel event does not move the pointer, so the script moves it first.
+    assert script.endswith(f"pyautogui.moveTo(10, 20)\npyautogui.scroll({units})")
 
 
 def test_windows_horizontal_scroll_sends_a_horizontal_wheel_event(tmp_path):
@@ -218,9 +220,17 @@ def test_waa_catalog_has_no_office_and_launches_libreoffice_calc(monkeypatch, tm
     for name in ("word", "excel", "powerpoint"):
         assert name not in WAA_APP_LAUNCH_TARGETS
     posts: list = []
-    action = AgentAction(action_type=ActionType.LAUNCH_APP, text="calc spreadsheet")
+    action = AgentAction(action_type=ActionType.LAUNCH_APP, text="libreoffice calc")
     assert _run(_executor(tmp_path, posts), action).success
     assert posts[0]["command"] == ["cmd", "/c", "start", "", "soffice", "--calc"]
+
+
+def test_waa_catalog_has_no_bare_calc_names():
+    from operon.agent.app_catalog import WAA_APP_LAUNCH_TARGETS
+
+    assert "calc" not in WAA_APP_LAUNCH_TARGETS and "calc spreadsheet" not in WAA_APP_LAUNCH_TARGETS
+    assert WAA_APP_LAUNCH_TARGETS["calculator"] == "calc.exe"
+    assert WAA_APP_LAUNCH_TARGETS["libreoffice calc"] == "soffice --calc"
 
 
 def test_waa_catalog_values_have_no_shell_metacharacters():
@@ -236,3 +246,97 @@ def test_check_refuses_a_linux_desktop_platform(monkeypatch):
     monkeypatch.setenv("OPERON_DESKTOP_PLATFORM", "linux")
     result = WAAProvider(url="http://vm:5000").check()
     assert not result.ok and "OPERON_DESKTOP_PLATFORM" in result.problems[0]
+
+
+# ── Fable review fixes (KAN-184, #518) ────────────────────────────────
+
+def _reply_executor(tmp_path, reply, guest):
+    posts: list = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/screenshot":
+            return httpx.Response(404)
+        posts.append(json.loads(request.content))
+        return httpx.Response(200, json=reply)
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0, guest=guest)
+    return executor, posts
+
+
+@pytest.mark.parametrize("reply", [{"status": "error", "returncode": 1, "error": "no such file"},
+                                   {"status": "success", "returncode": 2}])
+def test_a_failed_windows_launch_is_reported_as_failed_and_as_input(monkeypatch, tmp_path, reply):
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "waa")
+    executor, posts = _reply_executor(tmp_path, reply, WINDOWS_GUEST)
+    result, did_input = asyncio.run(executor._execute_one(AgentAction(action_type=ActionType.LAUNCH_APP, text="notepad")))
+    assert not result.success and did_input and posts
+    assert result.detail.startswith("VM refused launch_app: ")
+
+
+def test_a_linux_launch_ignores_the_reply_as_before(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
+    executor, _posts = _reply_executor(tmp_path, {"status": "error", "returncode": 1}, LINUX_GUEST)
+    result = _run(executor, AgentAction(action_type=ActionType.LAUNCH_APP, text="notepad"))
+    assert result.success and result.detail.startswith("Launched notepad")
+
+
+def test_the_windows_guest_still_refuses_alt_f4(tmp_path):
+    posts: list = []
+    for key in ("alt+f4", "f4+alt"):
+        result = _run(_executor(tmp_path, posts), AgentAction(action_type=ActionType.HOTKEY, key=key))
+        assert not result.success and "blocked for safety" in result.detail
+    assert posts == []
+
+
+def test_the_windows_guest_refuses_a_secret_for_a_vm_that_is_not_loopback(tmp_path, monkeypatch):
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("OPERON_SECRETS", "on")
+    stored = "Zq9-hunter-two"
+    vault.set_secret("pw", stored)
+    posts: list = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        posts.append(request)
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    executor = OSWorldExecutor("http://20.20.20.21:5000", artifact_dir=tmp_path,
+                               transport=httpx.MockTransport(handler), post_action_wait_s=0, guest=WINDOWS_GUEST)
+    result = _run(executor, AgentAction(action_type=ActionType.TYPE, text="{{secret:pw}}"))
+    assert not result.success and "not at a loopback address" in result.detail
+    assert posts == [] and stored not in result.detail
+
+
+def _png_bytes(noisy: bool) -> bytes:
+    import io
+    import random
+
+    from PIL import Image
+
+    image = Image.new("RGB", (400, 300), (255, 255, 255))
+    if noisy:
+        rnd = random.Random(1)
+        image.putdata([(rnd.randrange(256),) * 3 for _ in range(400 * 300)])
+    out = io.BytesIO()
+    image.save(out, "PNG")
+    return out.getvalue()
+
+
+def test_the_windows_guest_servo_refuses_a_region_that_went_blank_since_the_models_screenshot(tmp_path):
+    shown = {"noisy": True}
+    posts: list = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, content=_png_bytes(shown["noisy"]))
+        posts.append(1)
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0, guest=WINDOWS_GUEST)
+    asyncio.run(executor.capture())  # the model saw content at the spot
+    shown["noisy"] = False  # then it went blank
+    result = _run(executor, AgentAction(action_type=ActionType.CLICK, x=200, y=150))
+    assert not result.success and "visual servo" in result.detail and posts == []

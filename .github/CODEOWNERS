@@ -8,9 +8,12 @@
 # the docs folders (owned again), then the paths owned at any depth.
 #
 # Known gaps (the gate and GitHub differ): GitHub paths are case-sensitive and the gate folds case, so a variant such
-# as Scripts/x is needs-vickey in the gate but not owned here. Removing or adding one of the free files below is
-# needs-vickey in the gate but unowned here. A PR with 3000 or more files is needs-vickey only in the gate.
-# A rename is judged by the gate under both names, while GitHub's owners go by the new path alone.
+# as Scripts/x or .Claude/settings.json is needs-vickey in the gate but not owned here (a test fails when a tracked path
+# has such a variant spelling). A PR with 3000 or more files is needs-vickey only in the gate.
+# How GitHub treats a rename for owners is not checked; the gate holds a rename under both names.
+# Adding or removing one of the free files below is risky in the gate for an edit but needs-vickey for an add or a
+# remove; here the free file stays ownerless either way (GitHub reads the path, not the change). A folder named like
+# a free file or like a starred free pattern is owned (section 3), so it is not a way round the gate.
 # The other way round (GitHub asks for Vickey, the gate says risky): a recording whose name starts with a dot or that sits
 # in a dot folder (evals/recordings/.x.json), and an upper-case .JSON recording.
 
@@ -62,8 +65,27 @@
 /infra/**/*.md
 /scripts/**/*.md
 
-# 3. Owned again: the docs exception does not reach a dot folder or a dot file under these folders. A pattern whose
-# last name has a star does not cover what is under a folder, so the dot folders have their own lines.
+# 3. Owned again: a folder named like a free file (or like a starred free pattern) is not free, and the docs
+# exception does not reach a dot folder or a dot file under these folders. A pattern whose last name has a star does
+# not cover what is under a folder, so the dot folders have their own lines.
+/evals/__main__.py/ @vickey-kapoor
+/evals/harness.py/ @vickey-kapoor
+/evals/scenarios.py/ @vickey-kapoor
+/evals/scripted_recordings.py/ @vickey-kapoor
+/evals/live_hybrid_bench.py/ @vickey-kapoor
+/evals/live_smoke.py/ @vickey-kapoor
+/evals/live_view_check.py/ @vickey-kapoor
+/evals/failure_cause.py/ @vickey-kapoor
+/evals/replay.py/ @vickey-kapoor
+/.github/workflows/ci.yml/ @vickey-kapoor
+/.github/workflows/security.yml/ @vickey-kapoor
+/.github/workflows/red-test.yml/ @vickey-kapoor
+/.github/workflows/dashboard-data.yml/ @vickey-kapoor
+/scripts/red_test_check.py/ @vickey-kapoor
+/evals/**/*.md/ @vickey-kapoor
+/infra/**/*.md/ @vickey-kapoor
+/scripts/**/*.md/ @vickey-kapoor
+/evals/recordings/**/*.json/ @vickey-kapoor
 /evals/**/.* @vickey-kapoor
 /infra/**/.* @vickey-kapoor
 /scripts/**/.* @vickey-kapoor

@@ -4834,13 +4834,15 @@ CODEOWNERS_FILE = ROOT / ".github" / "CODEOWNERS"
 CODEOWNER = "@vickey-kapoor"
 
 
-def _codeowners_regex(pattern: str) -> re.Pattern[str]:
+def _codeowners_regex(pattern: str, reference: bool = False) -> re.Pattern[str]:
     anchored = pattern.startswith("/")
     dir_only = pattern.endswith("/")
     segments = pattern.strip("/").split("/")
     # GitHub: "docs/*" matches docs/getting-started.md but not docs/build-app/troubleshooting.md, so only a literal last
     # name also covers what is under a directory of that name.
-    literal_last = not set(segments[-1]) & set("*?")
+    # reference=True is the other reading, the hmarr/codeowners matcher: any last name except a bare "*" also matches
+    # what is under a directory of that name. The file has to be safe under both readings.
+    literal_last = not set(segments[-1]) & set("*?") or (reference and segments[-1] not in ("*", "**"))
     out = ""
     for i, seg in enumerate(segments):
         last = i == len(segments) - 1
@@ -4854,7 +4856,9 @@ def _codeowners_regex(pattern: str) -> re.Pattern[str]:
     return re.compile(head + out + tail)
 
 
-def _codeowners_rules(text: str | None = None) -> list[tuple[str, list[str], re.Pattern[str]]]:
+def _codeowners_rules(
+    text: str | None = None, reference: bool = False
+) -> list[tuple[str, list[str], re.Pattern[str]]]:
     if text is None:
         text = CODEOWNERS_FILE.read_text(encoding="utf-8")
     rules = []
@@ -4863,7 +4867,7 @@ def _codeowners_rules(text: str | None = None) -> list[tuple[str, list[str], re.
         if not line or line.startswith("#"):
             continue
         pattern, *owners = line.split()
-        rules.append((pattern, owners, _codeowners_regex(pattern)))
+        rules.append((pattern, owners, _codeowners_regex(pattern, reference)))
     return rules
 
 
@@ -4910,6 +4914,18 @@ def test_the_codeowners_matcher_follows_githubs_rules() -> None:
         assert _is_owned(path, rules) is expected, path
 
 
+def test_the_codeowners_matcher_has_a_directory_only_starred_line_and_a_reference_reading() -> None:
+    text = "/a/ @o\n/a/**/*.md\n/a/**/*.md/ @o\n"
+    for reference in (False, True):
+        rules = _codeowners_rules(text, reference)
+        assert not _is_owned("a/notes.md", rules), reference  # the free file
+        assert _is_owned("a/x/notes.md/run.py", rules), reference  # a folder named like it is owned again
+        assert not _is_owned("a/x/notes.md", rules), reference  # the trailing slash is directory only
+    only_ownerless = "/a/ @o\n/a/**/*.md\n"
+    assert _is_owned("a/notes.md/run.py", _codeowners_rules(only_ownerless))  # GitHub's reading: not covered
+    assert not _is_owned("a/notes.md/run.py", _codeowners_rules(only_ownerless, True))  # the reference reading covers it
+
+
 def test_the_codeowners_file_uses_only_the_syntax_the_matcher_reads() -> None:
     rules = _codeowners_rules()
     assert rules
@@ -4936,9 +4952,10 @@ def _gate_holds(path: str, status: str = "modified") -> bool:
     return gate.classify([CF(path, status)], is_fork=False)[0] == "needs-vickey"
 
 
-def test_codeowners_owns_exactly_the_tracked_files_the_gate_holds_for_vickey() -> None:
+@pytest.mark.parametrize("reference", [False, True], ids=["githubs-reading", "reference-reading"])
+def test_codeowners_owns_exactly_the_tracked_files_the_gate_holds_for_vickey(reference: bool) -> None:
     """KAN-343: every .claude file is held by the gate, and the owners file owns the whole folder."""
-    rules = _codeowners_rules()
+    rules = _codeowners_rules(reference=reference)
     not_owned = []
     owned_but_free = []
     for path in sorted(_tracked_paths()):
@@ -4977,16 +4994,75 @@ CODEOWNERS_EXTRA_SAMPLES: tuple[str, ...] = (
     ".claude/agents/new_agent.md",
     ".claude",  # a file named .claude
     "src/.claude",
+    # a folder named like a free file, or like a starred free pattern, is held by the gate and has to be owned
+    "evals/x.md/paid.py",
+    "evals/sub/notes.md/run.py",
+    "scripts/a.md/pr_gate_helper.py",
+    "infra/gcp/README.md/main.tf",
+    "evals/recordings/a.json/evil.py",
+    "evals/harness.py/x.py",
+    "scripts/red_test_check.py/__main__.py",
+    ".github/workflows/ci.yml/x",
 )
+
+
+def _folder_named_like_each_ownerless_literal_line() -> list[str]:
+    """One sample per literal ownerless line of the real CODEOWNERS file: a folder with that name and a file inside."""
+    samples = []
+    for pattern, owners, _regex in _codeowners_rules():
+        if not owners and pattern.startswith("/") and not pattern.endswith("/") and not set(pattern) & set("*?"):
+            samples.append(pattern.lstrip("/") + "/x.py")
+    return samples
 
 
 def test_codeowners_owns_a_new_file_under_every_needs_vickey_rule() -> None:
     """KAN-343: a future needs-vickey row is covered with no edit here; the owners file has to catch up or this fails."""
-    rules = _codeowners_rules()
     samples = _sample_new_paths()
     assert len(samples) >= len([r for r in gate.CLASS_RULES if r.kind == "paid"])
-    for path in samples:
+    folders = _folder_named_like_each_ownerless_literal_line()
+    assert len(folders) >= 14, folders  # the free files of section 2, so the generator cannot find nothing
+    everything = (*samples, *CODEOWNERS_EXTRA_SAMPLES, *folders)
+    for path in everything:
         assert _gate_holds(path, "added"), f"the sample {path} is not needs-vickey, so this test would pass for nothing"
-    for path in (*samples, *CODEOWNERS_EXTRA_SAMPLES):
-        if _gate_holds(path, "added"):
-            assert _is_owned(path, rules), f"{path} waits for Vickey in the gate but .github/CODEOWNERS does not own it"
+    for reference in (False, True):
+        rules = _codeowners_rules(reference=reference)
+        for path in everything:
+            assert _is_owned(path, rules), (
+                f"{path} waits for Vickey in the gate but .github/CODEOWNERS does not own it (reference reading: {reference})"
+            )
+
+
+CASE_GUARDED_NAMES = {name.casefold(): name for name in (".claude", ".mcp.json", ".github", "scripts", "evals", "infra", "CODEOWNERS")}
+
+
+def _git_tracked_paths() -> list[str]:
+    out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout
+    return [p for p in out.decode("utf-8").split("\0") if p]
+
+
+def _case_variant_paths(paths: list[str]) -> list[str]:
+    """Paths with a part that folds to a guarded name but is spelled differently (the gate folds case, GitHub does not)."""
+    return [
+        path
+        for path in paths
+        if any(CASE_GUARDED_NAMES.get(part.casefold(), part) != part for part in path.split("/"))
+    ]
+
+
+def test_the_case_variant_helper_finds_variants_and_only_variants() -> None:
+    found = _case_variant_paths(
+        [".Claude/settings.json", "src/Scripts/x.py", "EVALS/a.py", "a/.GitHub/b", "docs/codeowners", ".MCP.json", "scripts/ok.py", ".claude/a", ".github/CODEOWNERS"]
+    )
+    assert found == [".Claude/settings.json", "src/Scripts/x.py", "EVALS/a.py", "a/.GitHub/b", "docs/codeowners", ".MCP.json"]
+
+
+def test_no_tracked_path_is_a_case_variant_of_a_guarded_name() -> None:
+    """KAN-343: Scripts/x is needs-vickey in the gate but unowned by CODEOWNERS, so no such path may be tracked."""
+    assert _case_variant_paths(_git_tracked_paths()) == []
+
+
+def test_no_root_or_docs_codeowners_file_is_tracked() -> None:
+    """GitHub reads .github/CODEOWNERS first only while CODEOWNERS and docs/CODEOWNERS are absent (KAN-343)."""
+    tracked = set(_git_tracked_paths())
+    assert ".github/CODEOWNERS" in tracked
+    assert not tracked & {"CODEOWNERS", "docs/CODEOWNERS"}

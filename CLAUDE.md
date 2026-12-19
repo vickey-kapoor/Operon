@@ -10,8 +10,9 @@ for the long-form design. Standing rules and infrastructure notes for any Claude
 
 @docs/CLAUDE-CODE-REFERENCE.md
 
-Coding now happens locally in Claude Code on Vickey's Windows PC (2026-12-11). The local playbook, imported here, holds the
-PC limits, the story-to-merge steps, gate gotchas, Jira and Dependabot rules; first-time setup is `docs/local-setup.md`.
+All coding runs in Claude Code in the cloud (claude.ai/code), not on Vickey's PC (Vickey, 2026-12-18). The playbook,
+imported here, holds the session limits, the story-to-merge steps, gate gotchas, Jira and Dependabot rules;
+`docs/local-setup.md` is only for when she works in her own checkout on the PC.
 
 @docs/local-playbook.md
 

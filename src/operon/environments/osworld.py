@@ -17,7 +17,8 @@ import json
 import logging
 import math
 import time
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -66,7 +67,7 @@ from operon.environments.base import (
     ProviderCheck,
 )
 from operon.executor.batch_detail import batch_blocked_fields, batch_failure_fields
-from operon.executor.scroll_units import wheel_clicks
+from operon.executor.scroll_units import WIN_WHEEL_DELTA, wheel_clicks
 from operon.models.capture import CaptureFrame
 from operon.models.common import FailureCategory
 from operon.models.execution import ExecutedAction
@@ -135,6 +136,103 @@ def _operon_type(text):
         d.change_keyboard_mapping(kc, [tuple(saved)])
         d.sync()
 """
+
+
+# Windows guest (Windows Agent Arena, KAN-184). Runs inside `python -c` on the VM (pyautogui is already
+# imported). The struct definitions are a separate string so a test can build them on any OS (ctypes
+# structures need no windll; the fixed-width types are what wintypes names on Windows, the same on every OS).
+# The layout is the 64-bit one: INPUT is 40 bytes, with a ULONG_PTR dwExtraInfo.
+_WINDOWS_INPUT_STRUCTS = """\
+import ctypes
+
+_ULONG_PTR = ctypes.c_size_t
+
+
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", ctypes.c_int32), ("dy", ctypes.c_int32), ("mouseData", ctypes.c_uint32),
+                ("dwFlags", ctypes.c_uint32), ("time", ctypes.c_uint32), ("dwExtraInfo", _ULONG_PTR)]
+
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", ctypes.c_uint16), ("wScan", ctypes.c_uint16), ("dwFlags", ctypes.c_uint32),
+                ("time", ctypes.c_uint32), ("dwExtraInfo", _ULONG_PTR)]
+
+
+class _HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [("uMsg", ctypes.c_uint32), ("wParamL", ctypes.c_uint16), ("wParamH", ctypes.c_uint16)]
+
+
+class _INPUTUNION(ctypes.Union):
+    _fields_ = [("mi", _MOUSEINPUT), ("ki", _KEYBDINPUT), ("hi", _HARDWAREINPUT)]
+
+
+class _INPUT(ctypes.Structure):
+    _anonymous_ = ("u",)
+    _fields_ = [("type", ctypes.c_uint32), ("u", _INPUTUNION)]
+"""
+
+# Imports come first, so a VM without ctypes or windll raises before anything is typed.
+_WINDOWS_UNICODE_TYPER = _WINDOWS_INPUT_STRUCTS + """\
+_user32 = ctypes.windll.user32
+_user32.SendInput.argtypes = (ctypes.c_uint32, ctypes.POINTER(_INPUT), ctypes.c_int)
+_user32.SendInput.restype = ctypes.c_uint32
+
+
+def _operon_key(unit, up):
+    # KEYEVENTF_UNICODE (0x4) with a UTF-16 code unit in wScan; KEYEVENTF_KEYUP is 0x2.
+    event = _INPUT(type=1)
+    event.ki = _KEYBDINPUT(0, unit, 0x4 | (0x2 if up else 0), 0, 0)
+    if _user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(_INPUT)) != 1:
+        raise OSError("SendInput refused a key event: " + str(ctypes.GetLastError()))
+
+
+def _operon_type(text):
+    import re
+    import time
+    for run in re.findall(r"[\\x00-\\x3b\\x3d-\\x7f]+|[^\\x00-\\x3b\\x3d-\\x7f]", text):
+        if run.isascii() and run != "<":
+            pyautogui.write(run, interval=0.02)
+            continue
+        data = run.encode("utf-16-le")
+        for i in range(0, len(data), 2):  # a character outside the BMP is a surrogate pair: two units
+            unit = int.from_bytes(data[i:i + 2], "little")
+            _operon_key(unit, False)
+            _operon_key(unit, True)
+            time.sleep(0.02)
+        time.sleep(0.05)  # let the app read the key before the next run
+    time.sleep(0.2)
+"""
+
+
+_MOUSEEVENTF_HWHEEL = 0x01000  # as in executor/desktop.py
+
+
+@dataclass(frozen=True)
+class GuestOS:
+    """What differs between the machines an ``OSWorldExecutor`` can drive (KAN-184): the interpreter the
+    VM runs input scripts with, the argv that starts a catalog app, and the typer for text pyautogui
+    cannot type. Every detail and error string stays the same on both."""
+
+    name: str
+    interpreter: str
+    launch: Callable[[str], list[str]]  # a catalog command -> the argv that starts it
+    typer: str
+    structure: bool  # whether the OSWorld structure backend (AT-SPI) exists on it
+    wheel_units: bool = False  # Windows: pyautogui.scroll takes raw wheel units (120 a notch), hscroll is vertical
+    checks_launch_reply: bool = False  # Windows: `cmd /c start` reports a failed launch; Linux's nohup & never does
+
+
+def _linux_launch(command: str) -> list[str]:
+    return ["bash", "-c", f"DISPLAY=:0 nohup {command} >/dev/null 2>&1 &"]
+
+
+def _windows_launch(command: str) -> list[str]:
+    # A catalog value is one program and its fixed arguments ("soffice --calc"), never user text.
+    return ["cmd", "/c", "start", "", *command.split()]
+
+
+LINUX_GUEST = GuestOS("linux", "python3", _linux_launch, _UNICODE_TYPER, True)
+WINDOWS_GUEST = GuestOS("windows", "python", _windows_launch, _WINDOWS_UNICODE_TYPER, False, True, True)
 
 
 _HOLDABLE = ("shift", "ctrl", "alt", "win")
@@ -261,23 +359,24 @@ def type_seconds(text: str) -> float:
     return total
 
 
-def snippets_for_pieces(action: AgentAction, pieces: list[str] | None) -> list[str] | None:
+def snippets_for_pieces(action: AgentAction, pieces: list[str] | None, *,
+                        guest: GuestOS = LINUX_GUEST) -> list[str] | None:
     """The pyautogui statements for one action, one string per /execute command, or None when it
     needs no input. ``pieces`` are the TYPE text already cut by ``type_pieces`` (``None`` for any
     other action). Only a long TYPE takes several commands (KAN-301), and a TYPE never has held
     keys (``AgentAction`` refuses ``modifiers`` on it), so no key is held across separate processes,
     where it would stay down if a command were killed (KAN-292). Held keys wrap the one command of
     the actions that may have them."""
-    snippets = _type_snippets(action, pieces) if pieces is not None else None
+    snippets = _type_snippets(action, pieces, guest) if pieces is not None else None
     if snippets is None:
-        snippet = _plain_snippet(action)
+        snippet = _plain_snippet(action, guest)
         snippets = None if snippet is None else [snippet]
     if snippets is not None and action.modifiers:
         return [_hold_keys(action.modifiers, s) for s in snippets]
     return snippets
 
 
-def _type_snippets(action: AgentAction, pieces: list[str]) -> list[str]:
+def _type_snippets(action: AgentAction, pieces: list[str], guest: GuestOS = LINUX_GUEST) -> list[str]:
     x, y = action.x, action.y
     snippets = []
     for index, piece in enumerate(pieces):
@@ -295,17 +394,18 @@ def _type_snippets(action: AgentAction, pieces: list[str]) -> list[str]:
         if piece.isascii() and "<" not in piece:
             lines.append(f"pyautogui.write({piece!r}, interval=0.02)")
         else:
-            # pyautogui.write drops characters X11 has no key for and can type "<" as ">".
-            # Type them with XTest on a temporarily remapped keycode (what `xdotool type` does):
-            # no clipboard, and no fallback, so a VM that cannot do it fails the step.
-            lines.append(_UNICODE_TYPER + f"_operon_type({piece!r})")
+            # pyautogui.write drops characters X11 has no key for and can type "<" as ">" (Linux guest);
+            # the Windows guest has its own typer (SendInput Unicode). Each types what pyautogui cannot
+            # through `guest.typer` (on Linux XTest on a temporarily remapped keycode, what `xdotool type`
+            # does): no clipboard, and no fallback, so a VM that cannot do it fails the step.
+            lines.append(guest.typer + f"_operon_type({piece!r})")
         if index == len(pieces) - 1 and action.press_enter:
             lines.append("pyautogui.press('enter')")
         snippets.append("\n".join(lines))
     return snippets
 
 
-def _plain_snippet(action: AgentAction) -> str | None:
+def _plain_snippet(action: AgentAction, guest: GuestOS = LINUX_GUEST) -> str | None:
     t = action.action_type
     x, y = action.x, action.y
     pos = f"{int(x)}, {int(y)}" if x is not None and y is not None else ""
@@ -334,7 +434,17 @@ def _plain_snippet(action: AgentAction) -> str | None:
     if t is ActionType.SCROLL:
         fn = "hscroll" if action.horizontal else "scroll"
         at = f", x={int(x)}, y={int(y)}" if x is not None and y is not None else ""
-        return f"pyautogui.{fn}({wheel_clicks(int(action.scroll_amount or 0))}{at})"
+        clicks = wheel_clicks(int(action.scroll_amount or 0))
+        if guest.wheel_units:
+            # Windows takes 120 wheel units a notch, and its hscroll scrolls vertically: send the
+            # horizontal wheel event itself, as DesktopExecutor does (KAN-171, KAN-184).
+            units = clicks * WIN_WHEEL_DELTA
+            # On Windows pyautogui's wheel event does not move the pointer, so move it first (both axes).
+            move = f"pyautogui.moveTo({int(x)}, {int(y)})\n" if x is not None and y is not None else ""
+            if not action.horizontal:
+                return f"{move}pyautogui.scroll({units})"
+            return f"import ctypes\n{move}ctypes.windll.user32.mouse_event({_MOUSEEVENTF_HWHEEL}, 0, 0, {units}, 0)"
+        return f"pyautogui.{fn}({clicks}{at})"
     if t is ActionType.DRAG:
         return (
             "import time\n"
@@ -413,7 +523,8 @@ class OSWorldExecutor:
 
     def __init__(self, base_url: str, *, artifact_dir: str | Path | None = None,
                  transport: httpx.AsyncBaseTransport | None = None, trusted_host: str | None = None,
-                 post_action_wait_s: float | None = None) -> None:
+                 post_action_wait_s: float | None = None, guest: GuestOS = LINUX_GUEST) -> None:
+        self._guest = guest
         self.base_url = base_url.rstrip("/")
         self._trusted_host = trusted_host  # the one non-loopback address a secret may go to
         self._dir = Path(artifact_dir) if artifact_dir is not None else desktop_artifacts_dir()
@@ -437,7 +548,7 @@ class OSWorldExecutor:
     def structure_backend(self) -> StructureBackend | None:
         """The control reader/actor for read_controls / act_on_controls (KAN-273), or None when
         ``OPERON_STRUCTURE`` is off. Made on first use."""
-        if not structure_enabled():
+        if not self._guest.structure or not structure_enabled():
             return None
         if self._structure_backend is None:
             from operon.environments.osworld_structure import OSWorldStructureBackend
@@ -639,11 +750,15 @@ class OSWorldExecutor:
                     if blocked is not None:
                         raise _StoppedBeforeLaunch(blocked)
                 try:
-                    await self._shell(["bash", "-c", f"DISPLAY=:0 nohup {command} >/dev/null 2>&1 &"])
+                    launch_reply = await self._shell(self._guest.launch(command))
                 except (httpx.HTTPError, ValueError) as exc:
                     if not _may_have_run(exc):
                         raise  # nothing ran: the outer handler reports it as no input
                     return _failed(action, f"OSWorld VM gave no good answer, the launch may have run: {exc}"), True
+                if self._guest.checks_launch_reply and (launch_reply.get("status") == "error"
+                                                        or launch_reply.get("returncode", 0) not in (0, None)):
+                    shown = json.dumps(launch_reply)[:300]
+                    return _failed(action, f"VM refused launch_app: {shown}"), True  # may have run: counts as input
                 seen = await self._wait_for_screen_change(before) if waiting else True
                 note = "" if seen else f" (no screen change seen within {_LAUNCH_WAIT_S:g} s)"
                 return ExecutedAction(action=action, success=True, detail=f"Launched {action.text}{note}"), True
@@ -680,8 +795,9 @@ class OSWorldExecutor:
                     return _failed(action, "type failed: the OSWorld VM is not at a loopback address"), False
                 if secret_values and not resolved.isascii():
                     # Keep non-ASCII secrets and non-ASCII text mixed with secrets refused (fail closed).
-                    # ASCII secrets may contain "<" or share text with it: _operon_type types "<" via
-                    # XTest on a remapped keycode, never via the clipboard, and replies still mask secrets.
+                    # ASCII secrets may contain "<" or share text with it: _operon_type types "<" through the
+                    # guest's typer (Linux: XTest on a remapped keycode; Windows: SendInput Unicode), never
+                    # via the clipboard, and replies still mask secrets.
                     if any(not value.isascii() for value in secret_values):
                         return _failed(action, "type failed: this secret has a character with no key on this keyboard"), False
                     return _failed(action, "type failed: text with a secret can't also hold a character with no key "
@@ -689,7 +805,7 @@ class OSWorldExecutor:
                 to_type = action.model_copy(update={"text": resolved})
             pieces = type_pieces(to_type.text or "", keep_spans=secret_spans) if t is ActionType.TYPE else None
             masks = secret_values
-            snippets = snippets_for_pieces(to_type, pieces)
+            snippets = snippets_for_pieces(to_type, pieces, guest=self._guest)
             if snippets is None:
                 return _failed(action, f"{t.value} is not supported on an OSWorld machine"), False
             typed = 0
@@ -706,7 +822,7 @@ class OSWorldExecutor:
                                                             masks), typed, bool(secret_values)), True
                 script = "import pyautogui; pyautogui.FAILSAFE = False\n" + snippet
                 try:
-                    reply = await self._shell(["python3", "-c", script])
+                    reply = await self._shell([self._guest.interpreter, "-c", script])
                 except (httpx.HTTPError, ValueError) as exc:
                     if index == 0:
                         if _may_have_run(exc):

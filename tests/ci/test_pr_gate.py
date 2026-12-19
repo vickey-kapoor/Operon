@@ -5049,6 +5049,8 @@ def _guarded_names() -> dict[str, str]:
 
 
 CASE_GUARDED_NAMES = _guarded_names()
+
+
 def _git_tracked_paths() -> list[str]:
     out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout
     return [p for p in out.decode("utf-8").split("\0") if p]

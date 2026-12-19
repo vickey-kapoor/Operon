@@ -1144,13 +1144,14 @@ def test_a_report_from_a_mind2web_run_artifact_is_cost_only_even_if_it_says_grad
         assert not run_flag
 
 
+@pytest.mark.parametrize("folder", ["mind2web-run", "mind2web-report-cell2"])
 @pytest.mark.parametrize("shape", ["osworld", "plain"])
-def test_only_a_mind2web_report_is_imported_from_a_mind2web_run_artifact(tmp_path, monkeypatch, capsys, shape) -> None:
-    """The verifier and Fable on #521: the benchmarked ref writes that artifact, so an OSWorld-shaped or plain suite
-    report in it would bypass the cost-only rule and land as a scored run. It is skipped instead."""
+def test_only_a_mind2web_report_is_imported_from_a_mind2web_run_artifact(tmp_path, monkeypatch, capsys, shape, folder) -> None:
+    """The verifier and Fable on #521: the benchmarked ref may write files in a Mind2Web artifact, so an OSWorld-shaped
+    or plain suite report there would land as a scored run of another benchmark. It is skipped instead."""
     import evals.dashboard as dashboard
 
-    path = tmp_path / "artifacts" / "7" / "mind2web-run" / "mind2web-20261220T101500.json"
+    path = tmp_path / "artifacts" / "7" / folder / "mind2web-20261220T101500.json"
     path.parent.mkdir(parents=True)
     other = _osworld_report() if shape == "osworld" else {"summary": {"tasks": 1, "success_rate": 1.0},
                                                          "results": [{"task": "t", "outcome": "success"}]}

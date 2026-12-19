@@ -450,15 +450,20 @@ def save_task_videos(results: list[dict[str, Any]], out: Path, python: str, vide
     return made
 
 
+def _num(value: Any) -> float:
+    """A number from a result field the run wrote, or 0: a string or other odd value must not stop the summary."""
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+
+
 def summarize(results: list[dict[str, Any]], graded: bool = False) -> dict[str, Any]:
     n = len(results)
     summary: dict[str, Any] = {
         "tasks": n, "errors": sum(r.get("status") == "error" for r in results),
         "timed_out": sum(r.get("status") == "timed_out" for r in results),
-        "cost_usd": round(sum(r.get("cost_usd") or 0.0 for r in results), 4),
-        "mean_seconds": round(sum(r.get("seconds", 0) for r in results) / n, 2) if n else 0.0,
-        "steps_without_usage": sum(r.get("steps_without_usage", 0) for r in results),
-        "unreadable_usage_files": sum(r.get("unreadable_usage_files", 0) for r in results)}
+        "cost_usd": round(sum(_num(r.get("cost_usd")) for r in results), 4),
+        "mean_seconds": round(sum(_num(r.get("seconds")) for r in results) / n, 2) if n else 0.0,
+        "steps_without_usage": sum(_num(r.get("steps_without_usage")) for r in results),
+        "unreadable_usage_files": sum(_num(r.get("unreadable_usage_files")) for r in results)}
     if graded:
         passed = sum(bool(r.get("passed")) for r in results)
         by_level = {lv: {"tasks": sum(r.get("level") == lv for r in results),
@@ -621,7 +626,8 @@ KEY_PLACEHOLDER = "from-OPENAI_API_KEY"
 
 def run_in_own_group(cmd: list[str], *, timeout: float, **kwargs: Any) -> subprocess.CompletedProcess:
     """``subprocess.run`` that, on a timeout, kills the grader and the workers it started, not only the grader:
-    upstream's multiprocessing worker would otherwise keep calling OpenAI until the job ends (Fable on #521)."""
+    upstream's multiprocessing worker would otherwise keep calling OpenAI until the job ends (Fable on #521).
+    POSIX only: on Windows it is plain ``subprocess.run``, which kills only the grader (the workflows run on Linux)."""
     if sys.platform == "win32":
         return subprocess.run(cmd, timeout=timeout, **kwargs)
     kwargs.pop("check", None)
@@ -781,12 +787,21 @@ def drop_grades(report: dict[str, Any]) -> None:
 def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
               run: Callable[..., subprocess.CompletedProcess] = run_in_own_group) -> int:
     report_path = Path(args.report)
-    report = json.loads(report_path.read_text(encoding="utf-8"))
     # The run job wrote this report with the benchmarked ref's code, so any score in it is not the grader's. Clear
     # it on disk before anything can fail: the workflow keeps the report after a failed grading, and the dashboard
-    # must import that as cost only (Codex on #521).
-    drop_grades(report)
-    report_path.write_text(json.dumps(report, indent=1), encoding="utf-8")
+    # must import that as cost only (Codex on #521). A file that is not a Mind2Web report, or that the clearing
+    # cannot handle, is removed instead, so nothing the run wrote can pass as graded (Fable and the verifier).
+    try:
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        if not isinstance(report, dict) or report.get("benchmark") != BENCHMARK:
+            raise ValueError("it is not an Online-Mind2Web report")
+        drop_grades(report)
+        report_path.write_text(json.dumps(report, indent=1), encoding="utf-8")
+    except Exception as exc:
+        report_path.unlink(missing_ok=True)
+        print(f"error: the run's report cannot be graded ({exc}); it was removed so none of it passes as graded",
+              file=sys.stderr)
+        return 2
     api_key = os.environ.get("OPENAI_API_KEY", "")
     if not api_key:
         parser.error("grade needs OPENAI_API_KEY in the environment (the grader model's key). Nothing was graded.")
@@ -814,9 +829,15 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
             for r in todo:  # the grader reads every folder in its trajectories dir: give it only the gradable ones
                 stage_trajectory(trajectories / r["task_id"], stage / "trajectories" / r["task_id"], texts[r["task_id"]])
             deadline = time.monotonic() + GRADE_BUDGET_S
-            labels = run_grader(grader_dir, stage / "trajectories", stage / "out", model=args.grader_model,
-                                python=args.grader_python, api_key=api_key, run=run,
-                                timeout=min(GRADER_TIMEOUT_S, deadline - time.monotonic()))
+            first_error: GraderError | None = None
+            try:
+                labels = run_grader(grader_dir, stage / "trajectories", stage / "out", model=args.grader_model,
+                                    python=args.grader_python, api_key=api_key, run=run,
+                                    timeout=min(GRADER_TIMEOUT_S, deadline - time.monotonic()))
+            except GraderError as exc:  # keep what it labelled before it failed, and ask the rest again below
+                first_error = exc
+                print(f"warning: {str(exc).replace(api_key, '***')}", file=sys.stderr)
+                labels = read_labels(stage / "out", args.grader_model)
             # One error in the grader's single sorted worker leaves every later task without a label (upstream
             # run.py has no per-task error handling), so a task still missing is asked again on its own, in its own
             # folder: a task that always crashes the grader cannot hold back the tasks after it. The output folder
@@ -834,6 +855,8 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
                                                  timeout=min(GRADER_TIMEOUT_S, left)))
                     except GraderError as exc:  # this task stays without a label; the others still get asked
                         print(f"warning: {str(exc).replace(api_key, '***')}", file=sys.stderr)
+            if first_error is not None and not labels:  # the grader itself does not work: fail loudly
+                raise first_error
         except (GraderError, OSError, ValueError, subprocess.SubprocessError) as exc:
             print(f"error: {str(exc).replace(api_key, '***')}", file=sys.stderr)
             return 3

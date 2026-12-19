@@ -309,6 +309,9 @@ FAKE_GRADER = textwrap.dedent('''
                 continue
             if i.startswith("crash"):  # upstream's one sorted worker dies here: no later task gets a label
                 break
+            if i.startswith("zdie"):  # the grader process fails after labelling the tasks before this one
+                f.flush()
+                sys.exit(1)
             if i.startswith("flaky"):  # no label on the first call only, like a worker that died mid-run
                 seen = os.path.join(a.output_path, "seen-" + i)
                 if not os.path.exists(seen):
@@ -325,7 +328,7 @@ def fake_grader_dir(tmp_path: Path, monkeypatch) -> Path:
     (d / "src").mkdir(parents=True)
     (d / "src" / "run.py").write_text(FAKE_GRADER, encoding="utf-8")
     monkeypatch.setattr(m, "GRADER_SHA256", {"src/run.py": m.sha256_file(d / "src" / "run.py")})
-    monkeypatch.setattr(m, "frozen_tasks", lambda path=m.TASKS_FILE: {i: f"Frozen task {i}." for i in ("pass1", "fail1", "nolabel1", "noshot1", "flaky1", "crash1")})
+    monkeypatch.setattr(m, "frozen_tasks", lambda path=m.TASKS_FILE: {i: f"Frozen task {i}." for i in ("pass1", "fail1", "nolabel1", "noshot1", "flaky1", "crash1", "zdie1")})
     return d
 
 
@@ -758,6 +761,45 @@ def test_a_task_that_always_crashes_the_grader_does_not_hold_back_the_others(tmp
     by = {r["task_id"]: r for r in json.loads(report.read_text(encoding="utf-8"))["results"]}
     assert by["pass1"]["passed"] is True and "ungraded" not in by["pass1"]
     assert by["crash1"]["ungraded"] is True
+
+
+@pytest.mark.parametrize("bad", ["string cost", "another benchmark", "a row that is not a task"])
+def test_a_report_the_clearing_cannot_handle_never_stays_graded(tmp_path: Path, monkeypatch, capsys, bad) -> None:
+    """Fable and the verifier on #521: one odd field made the clearing crash before it saved, and a report of another
+    benchmark was graded and imported as an official run. An odd field is summed as 0; anything else is removed."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1"])
+    forged = json.loads(report.read_text(encoding="utf-8"))
+    forged.update(graded=True, summary={"tasks": 1, "passed": 1, "success_rate": 1.0, "ungraded": []})
+    forged["results"][0].update(passed=True, score=1)
+    if bad == "string cost":
+        forged["results"][0]["cost_usd"] = "x"
+    elif bad == "another benchmark":
+        forged["benchmark"] = "osworld-verified-subset"
+    else:
+        forged["results"].append([1])
+    report.write_text(json.dumps(forged), encoding="utf-8")
+    code = grade(tmp_path, report, traj, grader, capsys)
+    if bad == "string cost":
+        assert code == 0
+        data = json.loads(report.read_text(encoding="utf-8"))
+        assert data["graded"] is True and data["summary"]["cost_usd"] == 0 and data["results"][0]["passed"] is True
+        assert data["grader"]["model"] == "gpt-test"  # this pass came from the grader, not from the run's file
+    else:
+        assert code == 2 and not report.exists()
+        assert "cannot be graded" in capsys.readouterr().err
+
+
+def test_a_grader_that_fails_midway_keeps_the_labels_it_wrote(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Fable on #521: a non-zero exit in the first pass threw away labels already written; now they are kept and
+    the missing task is asked again alone. A grader that labels nothing at all still fails loudly (exit 3)."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1", "zdie1"])
+    assert grade(tmp_path, report, traj, grader, capsys) == 0
+    by = {r["task_id"]: r for r in json.loads(report.read_text(encoding="utf-8"))["results"]}
+    assert by["pass1"]["passed"] is True and by["zdie1"]["ungraded"] is True
 
 
 def test_the_grader_judges_the_frozen_task_text_not_the_runs(tmp_path: Path, monkeypatch, capsys) -> None:

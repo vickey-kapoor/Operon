@@ -938,14 +938,15 @@ def import_reports(
             data = json.loads(path.read_text(encoding="utf-8"))
             if path.name.startswith("partial-") and isinstance(data, dict):
                 data.setdefault("partial", True)  # reports from before live_bench recorded it
+            if path.parent.name.startswith("mind2web-") and not is_mind2web_report(data):
+                # A Mind2Web artifact holds a file the benchmarked ref may have written: only a Mind2Web report is
+                # imported from it, never one shaped like another benchmark's (KAN-263, the verifier and Fable on #521).
+                print(f"::warning::Skipping {path.name}: only a Mind2Web report is imported from a Mind2Web artifact",
+                      file=sys.stderr)
+                continue
             if from_a_mind2web_run_artifact(path):
                 # The run job writes this file with the benchmarked ref's code (maybe a PR's), so a score in it is not
-                # the official grader's: import only a Mind2Web report from there, for its spend only, whatever it
-                # says (KAN-263, the verifier and Fable on #521).
-                if not is_mind2web_report(data):
-                    print(f"::warning::Skipping {path.name}: only a Mind2Web report is imported from a run's own artifact",
-                          file=sys.stderr)
-                    continue
+                # the official grader's: import it for its spend only, whatever it says.
                 data["graded"] = False
             try:
                 report = prepare(data, overrides, path.stem.removeprefix("osworld-").removeprefix("mind2web-"))

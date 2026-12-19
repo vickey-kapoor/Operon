@@ -4838,6 +4838,9 @@ def _codeowners_regex(pattern: str) -> re.Pattern[str]:
     anchored = pattern.startswith("/")
     dir_only = pattern.endswith("/")
     segments = pattern.strip("/").split("/")
+    # GitHub: "docs/*" matches docs/getting-started.md but not docs/build-app/troubleshooting.md, so only a literal last
+    # name also covers what is under a directory of that name.
+    literal_last = not set(segments[-1]) & set("*?")
     out = ""
     for i, seg in enumerate(segments):
         last = i == len(segments) - 1
@@ -4847,7 +4850,7 @@ def _codeowners_regex(pattern: str) -> re.Pattern[str]:
         out += "".join("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in seg)
         out += "" if last else "/"
     head = "^" if anchored else "^(?:.*/)?"
-    tail = "/.*$" if dir_only else "(?:/.*)?$"  # a file, or anything under a directory of that name
+    tail = "/.*$" if dir_only else "(?:/.*)?$" if literal_last else "$"
     return re.compile(head + out + tail)
 
 
@@ -4875,7 +4878,7 @@ def _is_owned(path: str, rules: list[tuple[str, list[str], re.Pattern[str]]] | N
 
 def test_the_codeowners_matcher_follows_githubs_rules() -> None:
     rules = _codeowners_rules(
-        "/a/ @o\n/b/**/c.md @o\n/d/*.json @o\n/e/? @o\nf.txt @o\ng/ @o\n/h/**/.* @o\n/a/x.py\n"
+        "/a/ @o\n/b/**/c.md @o\n/d/*.json @o\n/e/? @o\nf.txt @o\ng/ @o\n/h/**/.* @o\n/h/**/.*/ @o\n/a/x.py\n/docs/* @o\n.c @o\n"
     )
     owned = {
         "a/y.py": True,  # under an anchored directory
@@ -4895,9 +4898,13 @@ def test_the_codeowners_matcher_follows_githubs_rules() -> None:
         "g/x": True,
         "m/g/x": True,
         "g": False,  # trailing slash: directory only
-        "h/.hidden/notes.md": True,
+        "h/.hidden/notes.md": True,  # via the dot-folder line: a globbed last name does not cover what is under it
         "h/m/.x": True,
         "h/notes.md": False,
+        "docs/getting-started.md": True,  # GitHub's own example for docs/*
+        "docs/build-app/troubleshooting.md": False,
+        ".c": True,  # a literal name covers a file ...
+        "m/.c/x": True,  # ... and the contents of a directory of that name
     }
     for path, expected in owned.items():
         assert _is_owned(path, rules) is expected, path
@@ -4917,7 +4924,11 @@ def test_codeowners_gives_the_gates_answer_for_the_edge_paths() -> None:
     assert _is_owned("scripts/.hidden/notes.md", rules)
     assert not _is_owned("scripts/notes.md", rules)
     assert not _is_owned("evals/recordings/osw_x.json", rules)
+    assert _is_owned("evals/.hidden/notes.md", rules)
+    assert _is_owned("infra/a/.hidden/notes.md", rules)
+    assert _is_owned("scripts/.hidden.md", rules)
     assert _is_owned("src/.claude/settings.json", rules)
+    assert _is_owned("src/.claude", rules)  # a file named .claude is held by the gate too
     assert not _is_owned("src/operon/agent/loop.py", rules)
 
 
@@ -4964,6 +4975,8 @@ CODEOWNERS_EXTRA_SAMPLES: tuple[str, ...] = (
     "scripts/.hidden/notes.md",
     "evals/new_module.py",
     ".claude/agents/new_agent.md",
+    ".claude",  # a file named .claude
+    "src/.claude",
 )
 
 

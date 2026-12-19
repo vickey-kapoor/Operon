@@ -11,6 +11,8 @@
 # as Scripts/x is needs-vickey in the gate but not owned here. Removing or adding one of the free files below is
 # needs-vickey in the gate but unowned here. A PR with 3000 or more files is needs-vickey only in the gate.
 # A rename is judged by the gate under both names, while GitHub's owners go by the new path alone.
+# The other way round (GitHub asks for Vickey, the gate says risky): a recording whose name starts with a dot or that sits
+# in a dot folder (evals/recordings/.x.json), and an upper-case .JSON recording.
 
 # 1. Owned: every path the gate holds for Vickey.
 /.github/workflows/ @vickey-kapoor
@@ -60,14 +62,18 @@
 /infra/**/*.md
 /scripts/**/*.md
 
-# 3. Owned again: the docs exception does not reach a dot folder or a dot file under these folders.
+# 3. Owned again: the docs exception does not reach a dot folder or a dot file under these folders. A pattern whose
+# last name has a star does not cover what is under a folder, so the dot folders have their own lines.
 /evals/**/.* @vickey-kapoor
 /infra/**/.* @vickey-kapoor
 /scripts/**/.* @vickey-kapoor
+/evals/**/.*/ @vickey-kapoor
+/infra/**/.*/ @vickey-kapoor
+/scripts/**/.*/ @vickey-kapoor
 
 # 4. Owned at any depth: Claude Code config (the gate holds every file in it too, KAN-343), and the code owners files
 # themselves.
-.claude/ @vickey-kapoor
+.claude @vickey-kapoor
 .mcp.json @vickey-kapoor
 /.github/CODEOWNERS @vickey-kapoor
 /CODEOWNERS @vickey-kapoor

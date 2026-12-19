@@ -89,11 +89,11 @@ def test_a_scripted_run_is_graded_by_the_official_grader(tmp_path: Path, site, m
         monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
         assert m.main(["run", "--tasks-file", str(tasks), "--only", "e2e0", "--steps", "6", "--out-dir", str(out),
                        "--max-cost-usd", "0"]) == 0
-        report_path = next(out.glob("mind2web-*.json"))
+        report_path = next(out.rglob("mind2web-*.json"))  # inside the run's own folder
         report = json.loads(report_path.read_text(encoding="utf-8"))
         row = report["results"][0]
         assert row["status"] == "ran" and row["run_status"] == "succeeded" and row["steps"] >= 2, row
-        trajectory = out / "trajectories" / task["task_id"]
+        trajectory = report_path.parent / "trajectories" / task["task_id"]
         result = json.loads((trajectory / "result.json").read_text(encoding="utf-8"))
         assert result["schema_version"] == m.SCHEMA_VERSION and result["action_history"]
         assert any(step["action"].startswith("click (") for step in result["action_history"]), result
@@ -109,7 +109,7 @@ def test_a_scripted_run_is_graded_by_the_official_grader(tmp_path: Path, site, m
                        check=True, capture_output=True)
         monkeypatch.setenv("OPENAI_BASE_URL", judge.url + "/v1")
         monkeypatch.setenv("OPENAI_API_KEY", "fake-grader-credential")
-        assert m.main(["grade", "--report", str(report_path), "--trajectories", str(out / "trajectories"),
+        assert m.main(["grade", "--report", str(report_path), "--trajectories", str(report_path.parent / "trajectories"),
                        "--grader-dir", str(grader), "--grader-python", str(python), "--grader-model", "gpt-fake",
                        "--fetch"]) == 0
     finally:

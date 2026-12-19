@@ -209,19 +209,63 @@ def describe(action: dict[str, Any]) -> str | None:
     return None
 
 
+def _flatten_stopped(batch: dict[str, Any], indexes: list[int], no_text: bool) -> list[dict[str, Any]]:
+    """The leaf actions of a batch a page dialog stopped: children through the stopping index (the stopping child
+    ran), the deeper levels of ``indexes`` (inside out, the outer child last) applied inside that child. A type that
+    stopped before typing keeps only its focus click."""
+    children = batch.get("actions") or []
+    if not indexes:
+        return _flatten(batch, None, None)
+    index = indexes[-1]
+    out: list[dict[str, Any]] = []
+    for child in children[:index]:
+        out.extend(_flatten(child, None, None))
+    if index >= len(children):
+        return out
+    last = children[index]
+    if last.get("action_type") == "batch" and indexes[:-1]:
+        out.extend(_flatten_stopped(last, indexes[:-1], no_text))
+    elif last.get("action_type") == "type" and no_text:
+        if last.get("x") is not None and last.get("y") is not None:
+            out.append({"action_type": "click", "x": last["x"], "y": last["y"]})
+    else:
+        out.extend(_flatten(last, None, None))
+    return out
+
+
+def _stop_indexes(executed: dict[str, Any]) -> list[int]:
+    inner = executed.get("inner_stopped_indexes")
+    if isinstance(inner, list) and inner and all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in inner):
+        return list(inner)
+    index = executed.get("batch_failed_index")
+    return [index] if isinstance(index, int) and not isinstance(index, bool) and index >= 0 else []
+
+
 def step_actions(row: dict[str, Any]) -> list[str]:
     """The action strings of one run.jsonl step row: only what ran (a failed action and the batch children after a
-    failure add nothing). A fresh-look skip ran nothing either."""
+    failure add nothing; a batch a dialog stopped keeps the children through the stopping one). A fresh-look skip
+    ran nothing either."""
     executed = row.get("executed_action") or {}
     action = executed.get("action") or {}
     if not executed.get("success") and action.get("action_type") != "batch":
         return []
     if "stale_target_before_action" in str(executed.get("failure_category") or ""):
         return []
-    failed = executed.get("batch_failed_index") if not executed.get("success") else None
-    if action.get("action_type") == "batch" and not executed.get("success") and failed is None:
-        return []
-    texts = (describe(a) for a in _flatten(action, failed, executed.get("inner_failed_indexes")))
+    no_text = executed.get("stopped_before_typing") is True
+    if executed.get("success"):
+        stops = _stop_indexes(executed)
+        if action.get("action_type") == "batch" and stops:
+            leaves = _flatten_stopped(action, stops, no_text)
+        elif action.get("action_type") == "type" and no_text:
+            leaves = _flatten_stopped({"actions": [action]}, [0], True)
+        else:
+            leaves = _flatten(action, None, None)
+    else:
+        failed = executed.get("batch_failed_index")
+        if failed is None:
+            return []
+        leaves = _flatten(action, failed, executed.get("inner_failed_indexes"))
+    texts = (describe(a) for a in leaves)
     return [t for t in texts if t]
 
 
@@ -285,6 +329,19 @@ def write_trajectory(task: dict[str, Any], run_dir: Path | None, dest: Path) -> 
     return {"steps": len(steps), "screenshots": len(history)}
 
 
+_KEY_SHAPES = re.compile(r"AIza[\w-]{20,}|sk-[\w-]{16,}|(?i:bearer)\s+[\w.~+/=-]{12,}")
+
+
+def _stderr_tail(text: str, limit: int = 300) -> str:
+    """The last lines of a process's output, trimmed, with every key-like value hidden before it is cut."""
+    for name, value in os.environ.items():
+        if len(value) >= 8 and re.search(r"KEY|TOKEN|SECRET|PASSWORD", name, re.I):
+            text = text.replace(value, "***")
+    text = _KEY_SHAPES.sub("***", text)
+    lines = [ln.strip() for ln in text.strip().splitlines() if ln.strip()]
+    return " | ".join(lines[-3:])[-limit:] or "no output"
+
+
 def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path, python: str | None = None,
             model: str = "", gemini_model: str = "",
             run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> dict[str, Any]:
@@ -292,11 +349,13 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
     started, wall = time.monotonic(), time.time()
     runs_root = str(out / "runs")
     run_id, error, timed_out, out_text, err_text = None, None, False, "", ""
+    exit_code: int | None = None
     try:
         Path(runs_root).mkdir(parents=True, exist_ok=True)
         done = run(operon_command(task, max_steps, python), env=operon_env(runs_root, model, gemini_model),
                    capture_output=True, text=True, timeout=timeout_s, check=False)
         out_text, err_text = done.stdout or "", done.stderr or ""
+        exit_code = done.returncode
         run_id = parse_run_id(out_text + err_text)
     except subprocess.TimeoutExpired as exc:
         out_text, err_text = [(x.decode("utf-8", "replace") if isinstance(x, bytes) else x or "") for x in (exc.stdout, exc.stderr)]
@@ -314,6 +373,8 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
         error = error or f"trajectory: {type(exc).__name__}: {exc}"[:300]
     run_status, stop_reason = run_state(run_id, runs_root)
     state_cause, state_detail = run_failure(run_id, runs_root)
+    if exit_code and not error and not run_status:  # a non-zero exit that no saved run state explains
+        error = f"operon run exited {exit_code}: {_stderr_tail(err_text or out_text)}"
     cause = bench_cause(passed=False, bench_error=bool(error) and not state_cause, run_status=run_status,
                         stop_reason=stop_reason, state_cause=state_cause, timed_out=timed_out)
     gaps = run_usage_gaps(run_id, runs_root)
@@ -324,7 +385,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
             "steps": counts["steps"], "screenshots": counts["screenshots"], "passed": None, "score": None, **gaps}
 
 
-def save_task_videos(results: list[dict[str, Any]], out: Path, python: str,
+def save_task_videos(results: list[dict[str, Any]], out: Path, python: str, videos_dir: Path | None = None,
                      run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> int:
     """One captioned MP4 per finished task: ``<out>/videos/<id prefix>-ran.mp4`` ($0, no model call, never raises).
 
@@ -335,7 +396,7 @@ def save_task_videos(results: list[dict[str, Any]], out: Path, python: str,
     made = 0
     for r in results:
         short = str(r.get("task_id", ""))[:8]
-        target = out / "videos" / f"{short}-ran.mp4"
+        target = (videos_dir or out / "videos") / f"{short}-ran.mp4"
         try:
             run_dir = runs_root / str(r.get("run_id") or "")
             if not r.get("run_id") or not run_dir.is_dir():
@@ -412,9 +473,20 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
             parser.error("MAX_RUN_COST_USD is not a number. Nothing ran.")
     model_id = None if args.model else (args.gemini_model or DEFAULT_GEMINI_MODEL)
     git_sha = checkout_commit()
-    out = Path(args.out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    target = out / f"mind2web-{time.strftime('%Y%m%dT%H%M%S')}.json"
+    base = Path(args.out_dir)
+    base.mkdir(parents=True, exist_ok=True)
+    # Each run gets its own folder, so a second run into the same out dir cannot overwrite this one's trajectories.
+    stamp = time.strftime("%Y%m%dT%H%M%S")
+    name, n = f"mind2web-{stamp}", 1
+    while True:
+        try:
+            (base / name).mkdir()
+            break
+        except FileExistsError:
+            n += 1
+            name = f"mind2web-{stamp}-{n}"
+    out = base / name
+    target = out / f"{name}.json"
     started_at = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     results: list[dict[str, Any]] = []
     state = {"stopped": False}
@@ -446,7 +518,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
     finally:
         save(complete=finished)
         if args.videos:
-            save_task_videos(results, out, args.operon_python)
+            save_task_videos(results, out, args.operon_python, videos_dir=base / "videos")  # where the workflow uploads from
     print(json.dumps(summarize(results), indent=1), f"\nreport: {target}")
     return 0
 

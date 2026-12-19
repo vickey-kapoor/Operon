@@ -162,7 +162,7 @@ def test_run_passes_the_explicit_env_to_every_task_and_records_the_report(tmp_pa
     for cmd, env in seen:
         assert env["OPERON_BROWSER_MODEL"] == "gemini-4-carbon" and env["OPERON_BROWSER_BACKEND"] == "computer_use"
         assert cmd[cmd.index("--max-steps") + 1] == "9"
-    report = json.loads(next(out.glob("mind2web-*.json")).read_text(encoding="utf-8"))
+    report = json.loads(next(out.rglob("mind2web-*.json")).read_text(encoding="utf-8"))
     assert report["benchmark"] == "online-mind2web-subset" and report["graded"] is False and report["grader"] is None
     assert report["complete"] and not report["budget_stop"] and report["suite_size"] == 25
     assert report["model_id"] == "gemini-4-carbon" and report["label"] == "Gemini 4 Carbon · Mind2Web"
@@ -177,12 +177,12 @@ def test_videos_flag_renders_one_mp4_per_task_without_a_model_call(tmp_path: Pat
     calls: list = []
     real_videos = m.save_task_videos
 
-    def fake_videos(results, out_dir, python, run=None):
+    def fake_videos(results, out_dir, python, videos_dir=None, run=None):
         def vid(cmd, **kw):
             calls.append(cmd)
             Path(cmd[cmd.index("--out") + 1]).write_bytes(b"mp4")
             return subprocess.CompletedProcess(cmd, 0, "", "")
-        return real_videos(results, out_dir, python, run=vid)
+        return real_videos(results, out_dir, python, videos_dir=videos_dir, run=vid)
 
     monkeypatch.setattr(m, "save_task_videos", fake_videos)
     m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 2)), "--out-dir", str(out), "--videos"], run=fake_operon(tmp_path, seen))
@@ -195,7 +195,7 @@ def test_a_profile_run_records_the_profile(tmp_path: Path) -> None:
     m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 1)), "--out-dir", str(tmp_path / "o"), "--model", "claude-sonnet-5-5"],
            run=fake_operon(tmp_path, seen))
     assert seen[0][1]["OPERON_BROWSER_BACKEND"] == "model" and seen[0][1]["OPERON_MODEL_PROFILE"] == "claude-sonnet-5-5"
-    report = json.loads(next((tmp_path / "o").glob("mind2web-*.json")).read_text(encoding="utf-8"))
+    report = json.loads(next((tmp_path / "o").rglob("mind2web-*.json")).read_text(encoding="utf-8"))
     assert report["model"] == "claude-sonnet-5-5" and report["label"] == "Claude Sonnet 5.5 · Mind2Web"
 
 
@@ -204,7 +204,7 @@ def test_the_cost_cap_stops_between_tasks(tmp_path: Path) -> None:
     m.main(["run", "--tasks-file", str(tasks_file(tmp_path)), "--out-dir", str(tmp_path / "o"), "--max-cost-usd", "1.0"],
            run=fake_operon(tmp_path, seen))  # each task costs 2 x 0.5
     assert len(seen) == 1
-    report = json.loads(next((tmp_path / "o").glob("mind2web-*.json")).read_text(encoding="utf-8"))
+    report = json.loads(next((tmp_path / "o").rglob("mind2web-*.json")).read_text(encoding="utf-8"))
     assert report["budget_stop"] is True and report["complete"] is True and len(report["results"]) == 1
 
 
@@ -225,7 +225,7 @@ def test_a_timeout_and_a_crash_are_recorded_and_the_run_goes_on(tmp_path: Path) 
         raise OSError("no python")
 
     m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 2)), "--out-dir", str(tmp_path / "o")], run=fake)
-    report = json.loads(next((tmp_path / "o").glob("mind2web-*.json")).read_text(encoding="utf-8"))
+    report = json.loads(next((tmp_path / "o").rglob("mind2web-*.json")).read_text(encoding="utf-8"))
     assert [r["status"] for r in report["results"]] == ["timed_out", "error"]
     assert report["results"][0]["failure_cause"] == "timeout" and "no python" in report["results"][1]["error"]
 
@@ -445,3 +445,97 @@ def test_the_tiny_png_is_a_valid_png() -> None:
     from PIL import Image
 
     assert Image.open(io.BytesIO(m.tiny_png())).size == (64, 64)
+
+
+# -- KAN-263 Codex round 1 -----------------------------------------------------------------------------------
+
+
+def test_two_runs_into_one_out_dir_keep_separate_reports_and_trajectories(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    for _ in range(2):
+        m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 1)), "--out-dir", str(out)], run=fake_operon(tmp_path, []))
+    folders = sorted(p for p in out.iterdir() if p.is_dir())
+    assert len(folders) == 2 and all(f.name.startswith("mind2web-") for f in folders)
+    seen_reports = set()
+    for folder in folders:
+        report_path = folder / f"{folder.name}.json"
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        assert report["trajectories"] == str(folder / "trajectories")
+        assert (folder / "trajectories" / "abc00000" / "result.json").is_file()
+        assert (folder / "runs").is_dir() and (folder / "logs").is_dir()
+        seen_reports.add(report_path)
+    assert len(seen_reports) == 2
+    assert len(list(out.rglob("mind2web-*.json"))) == 2  # the workflow's `find ... -name 'mind2web-*.json'` still sees both
+
+
+def test_videos_stay_where_the_workflow_uploads_them(tmp_path: Path, monkeypatch) -> None:
+    out = tmp_path / "o"
+    real = m.save_task_videos
+
+    def fake_videos(results, out_dir, python, videos_dir=None, run=None):
+        def vid(cmd, **kw):
+            Path(cmd[cmd.index("--out") + 1]).write_bytes(b"mp4")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return real(results, out_dir, python, videos_dir=videos_dir, run=vid)
+
+    monkeypatch.setattr(m, "save_task_videos", fake_videos)
+    m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 1)), "--out-dir", str(out), "--videos"], run=fake_operon(tmp_path, []))
+    assert len(list((out / "videos").glob("*-ran.mp4"))) == 1
+
+
+def test_a_batch_a_dialog_stopped_keeps_the_children_through_the_stopping_one() -> None:
+    click = {"action_type": "click", "x": 5, "y": 6}
+    other = {"action_type": "click", "x": 7, "y": 8}
+    key = {"action_type": "press_key", "key": "Enter"}
+    batch = {"action_type": "batch", "actions": [click, other, key]}
+    assert m.step_actions(step(1, batch, batch_failed_index=1)) == ["click (5, 6)", "click (7, 8)"]
+
+
+def test_nested_dialog_stops_apply_inside_out_at_two_and_three_levels() -> None:
+    a, b, c, d = ({"action_type": "click", "x": i, "y": i} for i in (1, 2, 3, 4))
+    inner = {"action_type": "batch", "actions": [a, b, c]}
+    outer = {"action_type": "batch", "actions": [d, inner, d]}
+    # inner stopped on its child 1, which is the outer batch's child 1
+    assert m.step_actions(step(1, outer, batch_failed_index=1, inner_stopped_indexes=[1, 1])) == [
+        "click (4, 4)", "click (1, 1)", "click (2, 2)"]
+    deepest = {"action_type": "batch", "actions": [c, d]}
+    mid = {"action_type": "batch", "actions": [a, deepest, b]}
+    top = {"action_type": "batch", "actions": [d, mid, a]}
+    assert m.step_actions(step(1, top, batch_failed_index=1, inner_stopped_indexes=[0, 1, 1])) == [
+        "click (4, 4)", "click (1, 1)", "click (3, 3)"]
+
+
+def test_a_type_that_stopped_before_typing_keeps_only_its_focus_click() -> None:
+    typed = {"action_type": "type", "text": "secret words", "x": 9, "y": 9}
+    click = {"action_type": "click", "x": 1, "y": 2}
+    batch = {"action_type": "batch", "actions": [click, typed, click]}
+    assert m.step_actions(step(1, batch, batch_failed_index=1, stopped_before_typing=True)) == ["click (1, 2)", "click (9, 9)"]
+    assert m.step_actions(step(1, typed, stopped_before_typing=True)) == ["click (9, 9)"]
+    no_point = {"action_type": "type", "text": "x"}
+    assert m.step_actions(step(1, {"action_type": "batch", "actions": [no_point]}, batch_failed_index=0,
+                               stopped_before_typing=True)) == []
+
+
+def run_that_exits(code: int, stderr: str, write_state: bool):
+    def fake(cmd, env, **kw):
+        run_id = "00000001-0000-0000-0000-000000000000"
+        if write_state:
+            write_run(Path(env["OPERON_RUNS_ROOT"]), run_id, [step(1, {"action_type": "click", "x": 1, "y": 1})])
+        return subprocess.CompletedProcess(cmd, code, f"Run {run_id} started: browser\n" if write_state else "", stderr)
+    return fake
+
+
+def test_a_non_zero_exit_with_no_run_state_is_an_error_and_hides_keys(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key-value")
+    task = {"task_id": "abc00000", "confirmed_task": "t", "website": "https://s.test/", "level": "easy"}
+    result = m.run_one(task, max_steps=3, timeout_s=5, out=tmp_path,
+                       run=run_that_exits(2, "line one\nTraceback boom fake-test-key-value\nValueError: bad", False))
+    assert result["status"] == "error" and result["failure_cause"] == "bench_error"
+    assert result["error"].startswith("operon run exited 2: ") and "ValueError: bad" in result["error"]
+    assert "fake-test-key-value" not in result["error"]
+
+
+def test_a_non_zero_exit_that_the_run_state_explains_stays_ran(tmp_path: Path) -> None:
+    task = {"task_id": "abc00000", "confirmed_task": "t", "website": "https://s.test/", "level": "easy"}
+    result = m.run_one(task, max_steps=3, timeout_s=5, out=tmp_path, run=run_that_exits(1, "failed run", True))
+    assert result["status"] == "ran" and result["run_status"] == "succeeded"

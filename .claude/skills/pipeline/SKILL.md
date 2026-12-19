@@ -66,7 +66,7 @@ integrates. It does not write the code itself, except under the light pipeline b
 - The gate refuses to merge without that line and leaves a note (KAN-298). It requires the operon-verifier app's "Operon verifier" check run on the head, and "Operon top review" when the PR is risky. A comment does not count (docs/verifier-app.md).
 
 ## 6. Verify (needs-vickey only)
-- Verifier and Fable are for needs-vickey PRs: that is the story-thread review. A low-risk or risky PR has no story-thread verifier step. Codex's clean review of the head is its independent review (Vickey, 2026-12-08). The trusted auto-merge pass is the app check posted by the keyed verifier-only session, not a comment (docs/verifier-app.md).
+- Verifier and Fable are for needs-vickey PRs: that is the story-thread review. A low-risk or risky PR has no story-thread verifier step. Codex's clean review of the head is its independent review (Vickey, 2026-12-08). The trusted auto-merge pass is the app check posted by the PC verifier (its own Windows account on Vickey's PC, KAN-379), not a comment (docs/verifier-app.md).
 - For a needs-vickey PR, start a fresh verifier (any model, `.claude/agents/verifier.md`) that did not write the change. It checks every
   finding and every fix, checks the "Real check:" line and that its link shows what the line claims, and reruns lint, types and tests. Send what it finds back to a coder (light pipeline: the main session fixes it
   itself), then verify again on the new head. The gate does not read this story-thread result: Vickey decides needs-vickey PRs.

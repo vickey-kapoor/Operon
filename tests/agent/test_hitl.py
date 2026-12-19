@@ -47,7 +47,7 @@ async def test_generate_hitl_message_llm_failure_returns_fallback() -> None:
         page_hint="login",
         url=None,
         visible_element_names=[],
-        gemini_client=client,  # type: ignore[arg-type]
+        gemini_client=client,
     )
     assert "login" in msg.lower() or "Resume" in msg
 
@@ -63,7 +63,7 @@ async def test_generate_hitl_message_empty_llm_response_returns_fallback() -> No
         page_hint="checkout",
         url="https://shop.example.com",
         visible_element_names=["Credit card form", "Pay button"],
-        gemini_client=client,  # type: ignore[arg-type]
+        gemini_client=client,
     )
     assert msg  # never empty
     assert "checkout" in msg.lower() or "Resume" in msg
@@ -81,7 +81,7 @@ async def test_generate_hitl_message_uses_llm_response_when_valid() -> None:
         page_hint="captcha",
         url="https://example.com",
         visible_element_names=["CAPTCHA"],
-        gemini_client=client,  # type: ignore[arg-type]
+        gemini_client=client,
     )
     assert msg == expected
 

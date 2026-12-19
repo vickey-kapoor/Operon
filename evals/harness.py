@@ -487,7 +487,7 @@ async def run_scenario(scenario: Scenario, *, root: Path | None = None) -> RunRe
             # One more step lets the loop record its own max-steps ending (cause, run_end row).
             try:
                 await loop.step_run(StepRequest(run_id=run_id))
-            except Exception:  # noqa: BLE001 - the extra step only records the ending; the grade is already fixed
+            except Exception:  # the extra step only records the ending; the grade is already fixed
                 pass
         state = await loop.run_store.get_run(run_id)
         await bg_writer.flush()  # artifact writes land in the temp dir; finish them before it goes

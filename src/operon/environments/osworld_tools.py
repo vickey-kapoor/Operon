@@ -241,7 +241,7 @@ class OSWorldToolRunner:
         """Send the VM the kill for one run token, bounded and never raising (cleanup after a cancel)."""
         try:
             await asyncio.wait_for(self._shell(["python3", "-c", _KILL.replace("{token}", token)]), KILL_TIMEOUT)
-        except Exception:  # noqa: BLE001 - cleanup must not mask the cancellation
+        except Exception:  # cleanup must not mask the cancellation
             pass
 
     async def run(self, name: str, args: dict[str, Any] | None, run_id: str | None = None) -> ToolOutput:
@@ -315,7 +315,7 @@ class OSWorldToolRunner:
         script = _script(_WRITE_CLEAN, {"path": path, "suffix": suffix})
         try:
             await asyncio.wait_for(self._call(script), KILL_TIMEOUT)
-        except Exception:  # noqa: BLE001 - cleanup must not mask the failure
+        except Exception:  # cleanup must not mask the failure
             pass
 
     async def _run_shell(self, args: dict[str, Any], run_id: str | None) -> str:

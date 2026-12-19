@@ -728,7 +728,7 @@ def test_a_release_never_writes_the_fail_safe_flag() -> None:
     def checked_key_up(key: str) -> None:
         raise AssertionError("the checked keyUp must not be called by a release")
 
-    checked_key_up.__wrapped__ = lambda key: None  # type: ignore[attr-defined]
+    checked_key_up.__wrapped__ = lambda key: None
     fake = Fake()
     fake.FAILSAFE = True
     fake.keyUp = checked_key_up

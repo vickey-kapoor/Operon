@@ -227,7 +227,8 @@ def grounding_as_run(report: dict) -> dict:
 
 
 # For reports from before evals/osworld.py wrote ``model_id`` (KAN-306), and for a run that could not record its
-# model (the Operon interpreter could not be asked): the model such a run used.
+# model (the Operon interpreter could not be asked): the model such a run used. This names the model those runs really
+# ran, so it must NOT follow a later change of the default (models.yaml's osworld_default); it is not tied to a test.
 OSWORLD_DEFAULT_MODEL = "gemini-3.5-flash"
 
 
@@ -662,7 +663,7 @@ def post_slack(webhook_url: str, text: str) -> None:
     request = urllib.request.Request(
         webhook_url, data=json.dumps({"text": text}).encode(), headers={"Content-Type": "application/json"}
     )
-    with urllib.request.urlopen(request, timeout=15) as response:  # noqa: S310 - the webhook URL is ours
+    with urllib.request.urlopen(request, timeout=15) as response:  # the webhook URL is ours
         response.read()
 
 

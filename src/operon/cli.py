@@ -213,7 +213,7 @@ class _Interrupts:
     def __init__(self) -> None:
         self.count = 0
 
-    def __call__(self, signum, frame) -> None:  # noqa: ARG002 - signal handler signature
+    def __call__(self, signum, frame) -> None:  # signal handler signature
         self.count += 1
         if self.count >= 2:
             raise KeyboardInterrupt
@@ -394,7 +394,7 @@ async def _runs(args: argparse.Namespace) -> int:
             return 2
         try:
             runs = await client.interrupted()
-        except Exception as exc:  # noqa: BLE001 - an unreachable API ends the command
+        except Exception as exc:  # an unreachable API ends the command
             print(f"operon runs: {exc}", file=sys.stderr)
             return 1
         finally:
@@ -439,7 +439,7 @@ async def _resume(args: argparse.Namespace) -> int:
             leave_paused=bool(args.request), resume_run_id=args.run_id,
         )
         return code
-    except Exception as exc:  # noqa: BLE001 - a run that cannot resume ends the command
+    except Exception as exc:  # a run that cannot resume ends the command
         print(f"operon resume: {exc}", file=sys.stderr)
         return 1
     finally:
@@ -486,7 +486,7 @@ async def _run(args: argparse.Namespace) -> int:
             leave_paused=bool(args.request),
         )
         return code
-    except Exception as exc:  # noqa: BLE001 - a refused task or an unreachable API ends the command
+    except Exception as exc:  # a refused task or an unreachable API ends the command
         print(f"operon run: {exc}", file=sys.stderr)
         return 1
     finally:

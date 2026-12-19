@@ -75,7 +75,7 @@ def test_batching_raises_actions_per_model_call() -> None:
 
 
 def test_old_run_missing_fields_never_crashes() -> None:
-    result = compute_efficiency([{}, {"executed_action": None}, {"verification_result": "junk"}, "junk"])  # type: ignore[list-item]
+    result = compute_efficiency([{}, {"executed_action": None}, {"verification_result": "junk"}, "junk"])
     assert result["total_steps"] == 3
     assert result["model_calls"] is None and result["wall_seconds"] is None
 

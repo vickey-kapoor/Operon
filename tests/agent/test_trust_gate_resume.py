@@ -329,18 +329,18 @@ async def test_the_live_check_judges_a_nested_batch_by_its_next_action(monkeypat
 
 async def test_resume_does_not_rearm_an_approval_kept_after_a_skip(monkeypatch: pytest.MonkeyPatch) -> None:
     loop, execute, _ = _loop(monkeypatch, [PURCHASE])
-    loop.executor.arm_accept_next_dialog = lambda *a, **k: None  # type: ignore[attr-defined]
+    loop.executor.arm_accept_next_dialog = lambda *a, **k: None
 
     # The real path: a fresh-look skip in the execute stage keeps the person's dialog approval.
     loop._scratch("run-1").dialog_approved = ("accept", "Delete?")
-    loop._drop_stale_dialog = lambda ctx: None  # type: ignore[method-assign]
-    loop._set_dialog_policy = lambda ctx: None  # type: ignore[method-assign]
-    loop._execute_attempt = AsyncMock()  # type: ignore[method-assign]
+    loop._drop_stale_dialog = lambda ctx: None
+    loop._set_dialog_policy = lambda ctx: None
+    loop._execute_attempt = AsyncMock()
     for name in ("_absorb_dialog_message", "_note_cancelled_dialog", "_pass_on_change_note"):
         setattr(loop, name, lambda ctx: None)
-    loop._verify_attempt = AsyncMock()  # type: ignore[method-assign]
-    loop._check_done_claim = AsyncMock()  # type: ignore[method-assign]
-    loop._check_expected_change = lambda ctx: None  # type: ignore[method-assign]
+    loop._verify_attempt = AsyncMock()
+    loop._check_done_claim = AsyncMock()
+    loop._check_expected_change = lambda ctx: None
     click = AgentAction(action_type=ActionType.CLICK, x=5, y=5)
     ctx = SimpleNamespace(
         run_id="run-1",

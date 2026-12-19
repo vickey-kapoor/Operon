@@ -546,7 +546,7 @@ def recent_runs(limit: int = 20) -> list[dict[str, Any]]:
         state_path = run_dir / "state.json"
         try:
             state = AgentState.model_validate_json(state_path.read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001 - one unreadable run must not hide the rest
+        except Exception:  # one unreadable run must not hide the rest
             continue
         runs.append({
             "run_id": state.run_id,
@@ -586,7 +586,7 @@ def _usage_cost(run_id: str) -> float | None:
         from operon.api.run_usage import summarize_run_usage
 
         return round(summarize_run_usage(run_id).estimated_cost_usd, 4)
-    except Exception:  # noqa: BLE001 - a report without cost beats no report
+    except Exception:  # a report without cost beats no report
         logger.debug("usage summary failed for %s", run_id, exc_info=True)
         return None
 

@@ -306,7 +306,7 @@ async def test_an_execute_that_raises_leaves_nothing_armed(monkeypatch: pytest.M
 
     try:
         await loop.step_run(StepRequest(run_id="run-1"))
-    except Exception:  # noqa: BLE001 - strict errors may re-raise; only the disarm matters here
+    except Exception:  # strict errors may re-raise; only the disarm matters here
         pass
 
     assert executor.armed is None

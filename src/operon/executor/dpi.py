@@ -57,7 +57,7 @@ def get_awareness() -> str:
     if sys.platform != "win32":
         return UNKNOWN
     try:
-        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        user32 = ctypes.windll.user32
         user32.GetThreadDpiAwarenessContext.restype = ctypes.c_void_p
         user32.GetAwarenessFromDpiAwarenessContext.argtypes = [ctypes.c_void_p]
         ctx = user32.GetThreadDpiAwarenessContext()
@@ -71,7 +71,7 @@ def set_process_per_monitor_v2() -> bool:
     if sys.platform != "win32":
         return False
     try:
-        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        user32 = ctypes.windll.user32
         user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
         return bool(user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(_PMV2)))
     except (AttributeError, OSError):
@@ -82,7 +82,7 @@ def get_system_dpi() -> int:
     if sys.platform != "win32":
         return 96
     try:
-        return int(ctypes.windll.user32.GetDpiForSystem())  # type: ignore[attr-defined]
+        return int(ctypes.windll.user32.GetDpiForSystem())
     except (AttributeError, OSError):
         return 96
 
@@ -101,12 +101,12 @@ def enum_monitors() -> list[MonitorInfo]:
     try:
         from ctypes import wintypes
 
-        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
-        shcore = ctypes.windll.shcore  # type: ignore[attr-defined]
+        user32 = ctypes.windll.user32
+        shcore = ctypes.windll.shcore
         user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
         user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
         old_ctx = user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(_PMV2))
-        proc_t = ctypes.WINFUNCTYPE(  # type: ignore[attr-defined]
+        proc_t = ctypes.WINFUNCTYPE(
             ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(wintypes.RECT), ctypes.c_void_p,
         )
 

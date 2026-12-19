@@ -212,7 +212,6 @@ jobs:
       actions: read  # gh run download
     env:
       UV_PYTHON: "3.14"
-      GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       RUN_ID: ${{ github.run_id }}
       ARTIFACT: mind2web-run${{ inputs.artifact_suffix }}
@@ -244,6 +243,9 @@ jobs:
 
       # gh itself downloads the artifact (no third-party action); the files are data, never run.
       - name: Download the run's report and trajectories
+        env:
+          # Only this step holds the token, so the downloaded grader and its packages never see it (Fable on #521).
+          GH_TOKEN: ${{ github.token }}
         run: gh run download "$RUN_ID" --name "$ARTIFACT" --dir run-data
 
       - name: Grade

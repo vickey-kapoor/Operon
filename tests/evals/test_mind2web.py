@@ -759,3 +759,69 @@ def test_held_keys_are_part_of_a_click_scroll_or_drag_description() -> None:
     assert m.describe({"action_type": "drag", "x": 1, "y": 2, "x_end": 3, "y_end": 4,
                        "modifiers": ["shift"]}) == "drag (1, 2) to (3, 4) holding shift"
     assert m.describe({"action_type": "click", "x": 4, "y": 5, "modifiers": []}) == "click (4, 5)"
+
+
+def _workflow(name: str) -> dict:
+    import yaml
+
+    return yaml.safe_load((Path(__file__).resolve().parents[2] / ".github/workflows" / name).read_text(encoding="utf-8"))
+
+
+def test_only_the_download_step_of_the_grade_job_holds_the_github_token() -> None:
+    """Fable on #521: the fetched grader and its packages run next to OPENAI_API_KEY and must not also see GH_TOKEN."""
+    job = _workflow("mind2web.yml")["jobs"]["grade"]
+    assert "GH_TOKEN" not in job["env"]
+    holders = [s["name"] for s in job["steps"] if "GH_TOKEN" in (s.get("env") or {})]
+    assert holders == ["Download the run's report and trajectories"]
+
+
+FAKE_GH = '''#!/usr/bin/env bash
+if [ "$1" = api ]; then cat "$NAMES_FIXTURE"; exit 0; fi
+if [ "$1" = run ] && [ "$2" = download ]; then
+  name=""; dir=""; prev=""
+  for a in "$@"; do [ "$prev" = --name ] && name="$a"; [ "$prev" = --dir ] && dir="$a"; prev="$a"; done
+  if [ -n "$name" ]; then
+    mkdir -p "$dir/mind2web-20261219T000000/trajectories/t1"
+    echo '{"benchmark": "online-mind2web-subset"}' > "$dir/mind2web-20261219T000000/mind2web-20261219T000000.json"
+    echo '{}' > "$dir/mind2web-20261219T000000/trajectories/t1/result.json"
+    echo "$name" >> "$DOWNLOADED"
+  fi
+  exit 0
+fi
+exit 1
+'''
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash step; bash on Windows may be WSL with no distro")
+@pytest.mark.parametrize("names, imported", [
+    (["mind2web-run", "run-videos-mind2web"], ["mind2web-report/mind2web-20261219T000000.json"]),
+    (["mind2web-run", "mind2web-report"], []),
+    (["mind2web-run-cell2", "mind2web-report-cell1", "mind2web-run-cell1"],
+     ["mind2web-report-cell2/mind2web-20261219T000000.json"]),
+    (["osworld-report"], []),
+])
+def test_the_import_keeps_the_spend_of_a_run_that_was_never_graded(tmp_path: Path, names, imported) -> None:
+    """Fable on #521: when the grade job fails before grading or is never approved, no mind2web-report artifact
+    exists, so the import takes that cell's ungraded report from its mind2web-run artifact (cost only), and never
+    for a cell that has a graded report. Only the report is copied, not its trajectories."""
+    step = next(s for s in _workflow("dashboard-data.yml")["jobs"]["import"]["steps"]
+                if s.get("name") == "Import the finished test run")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(FAKE_GH, encoding="utf-8")
+    (bin_dir / "python3").write_text('#!/usr/bin/env bash\necho "$3" > "$IMPORTED_DIR"\n', encoding="utf-8")
+    for f in bin_dir.iterdir():
+        f.chmod(0o755)
+    (tmp_path / "names.txt").write_text("".join(n + "\n" for n in names), encoding="utf-8")
+    env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path / "rt"),
+           "RUN_ID": "7", "RUN_URL": "u", "GIT_SHA": "", "GITHUB_REPOSITORY": "o/r",
+           "NAMES_FIXTURE": str(tmp_path / "names.txt"), "DOWNLOADED": str(tmp_path / "downloaded.txt"),
+           "IMPORTED_DIR": str(tmp_path / "imported.txt")}
+    (tmp_path / "rt").mkdir()
+    done = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env=env, cwd=tmp_path,
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    root = tmp_path / "rt" / "artifacts" / "7"
+    found = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()) if root.exists() else []
+    assert found == imported
+    assert (tmp_path / "imported.txt").exists() == bool(imported)

@@ -130,7 +130,7 @@ merge, then step 7.
 1. Create the environment `paid-runs`.
 2. Required reviewers: Vickey.
 3. Untick "Allow administrators to bypass configured protection rules".
-4. Leave "Prevent self-review" off: agents start runs as her account, so it would lock her out.
+4. Leave "Prevent self-review" off: agents start runs as her account (until agents move to their own account, KAN-343), so it would lock her out.
 5. Deployment branches and tags: Selected branches and tags, `main` only.
 6. Add `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `RUNNER_ADMIN_TOKEN` as environment secrets (for
    `RUNNER_ADMIN_TOKEN` make a new token and revoke the old one; do not copy the old value).

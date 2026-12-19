@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-import base64
 import json
 import re
 import subprocess
@@ -881,6 +880,19 @@ def test_cli_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     assert capsys.readouterr().out.strip() == "not-ready"
 
 
+def test_classify_still_accepts_the_repo_and_ref_flags_pr_gate_yml_passes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """pr-gate.yml greps `classify --help` for --ref and then passes --repo and --ref; the script ignores them (KAN-343)."""
+    files = tmp_path / "files.json"
+    files.write_text(json.dumps([{"filename": ".claude/agents/x.md", "status": "modified"}]))
+    assert gate.main(["classify", "--files", str(files), "--repo", "o/r", "--ref", "a" * 40]) == 0
+    assert capsys.readouterr().out.strip() == "needs-vickey"
+    with pytest.raises(SystemExit):
+        gate.main(["classify", "--help"])
+    assert "--ref" in capsys.readouterr().out
+
+
 # KAN-320: the real status PR 424 (no dashboard file) got on 2026-12-02 when Vercel's free plan hit its daily limit.
 RATE_LIMITED_VERCEL = {
     "context": "Vercel",
@@ -1127,7 +1139,8 @@ def test_every_risky_pattern_matches_something(pattern: str) -> None:
 
 
 # No composite action is committed yet; the folder still waits for Vickey (a new action file is needs-vickey).
-PAID_RUN_MAY_BE_EMPTY: tuple[str, ...] = (".github/actions/**",)
+# KAN-343: GitHub reads .github/CODEOWNERS first, so no CODEOWNERS or docs/CODEOWNERS is committed; adding one waits.
+PAID_RUN_MAY_BE_EMPTY: tuple[str, ...] = (".github/actions/**", "CODEOWNERS", "docs/CODEOWNERS")
 
 
 @pytest.mark.parametrize("pattern", gate.PAID_RUN_PATTERNS)
@@ -1290,7 +1303,7 @@ def test_claude_md_lists_every_paid_run_pattern() -> None:
     section = section[: section.index("\n- **")]
     named = {m.casefold() for m in re.findall(r"`([^`]+)`", section)}
     for pattern in gate.PAID_RUN_PATTERNS:
-        assert pattern in named, pattern
+        assert pattern.casefold() in named, pattern
     assert "evals/recordings/" in named and "JSON recordings under `evals/recordings/`" in section
     assert gate.PAID_RUN_EXEMPT == ("evals/recordings/*.json",)
     assert "Only a PR that could start or change a paid run, change the merge" in text
@@ -1365,7 +1378,6 @@ def test_a_ci_change_is_risky_whatever_its_text_and_a_paid_workflow_change_waits
     [
         ".github/dependabot.yml",
         ".github/pull_request_template.md",
-        ".github/CODEOWNERS",
         ".github/ISSUE_TEMPLATE/bug.md",
         ".github/ISSUE_TEMPLATE/config.yml",
         ".github/FUNDING.yml",
@@ -1392,18 +1404,12 @@ def test_a_rename_into_or_out_of_workflows_needs_vickey(old: str, new: str) -> N
     assert gate.classify([f], is_fork=False)[0] == "needs-vickey"
 
 
-SAFE_AGENT = "---\nname: x\ndescription: Does a thing.\nmodel: sonnet\ntools: Read, Grep\n---\n\nBody.\n"
-
-
-def _read(text: str | None) -> Any:
-    return lambda path: text
-
-
 @pytest.mark.parametrize(
     "path",
     [
         ".claude/settings.json",
-        ".claude/skills/x/SKILL.md",  # SAFE_AGENT is not a valid skill file
+        ".claude/skills/x/SKILL.md",
+        ".claude/agents/x.md",
         ".claude/agents/sub/x.md",
         ".claude/agents/x.txt",
         ".claude/agents",
@@ -1418,207 +1424,43 @@ def _read(text: str | None) -> Any:
 )
 def test_claude_dir_mcp_json_and_bare_workflow_dirs_need_vickey(path: str) -> None:
     for status in ("modified", "added", "removed"):
-        if path == ".claude/skills/x/SKILL.md" and status == "removed":
-            continue  # a removed skill file is not read (risky, see test_a_removed_skill_file_is_risky)
-        assert gate.classify([CF(path, status)], False, _read(SAFE_AGENT))[0] == "needs-vickey", (path, status)
-
-
-def test_a_safe_agent_file_is_risky() -> None:
-    for status in ("modified", "added"):
-        assert gate.classify([CF(".claude/agents/x.md", status)], False, _read(SAFE_AGENT))[0] == "risky"
-    assert gate.classify([CF(".Claude/Agents/x.MD")], False, _read(SAFE_AGENT))[0] == "risky"
-    assert gate.classify([CF(".claude/agents/X.md")], False, _read(SAFE_AGENT))[0] == "needs-vickey"  # name is case-sensitive
-
-
-def test_a_deleted_agent_file_is_risky_without_reading_it() -> None:
-    assert gate.classify([CF(".claude/agents/x.md", "removed")], False)[0] == "risky"
-
-
-BAD_AGENTS = {
-    "hooks": "---\nname: x\nhooks:\n---\nb",
-    "hooks_inline": "---\nname: x\nhooks: {}\n---\nb",
-    "mcpServers": "---\nname: x\nmcpServers: a\n---\nb",
-    "permissionMode": "---\nname: x\npermissionMode: bypassPermissions\n---\nb",
-    "indented": "---\nname: x\n  hooks: a\n---\nb",
-    "duplicate": "---\nname: x\nname: y\n---\nb",
-    "comment": "---\nname: x\n# hooks\n---\nb",
-    "blank": "---\nname: x\n\n---\nb",
-    "no_frontmatter": "name: x\nBody\n",
-    "unterminated": "---\nname: x\nmodel: sonnet\nBody\n",
-    "tools_shell": "---\nname: x\ntools: Bash; rm -rf\n---\nb",
-    "tools_empty_item": "---\nname: x\ntools: Read,,Grep\n---\nb",
-    "empty_value": "---\nname:\n---\nb",
-    "crlf": "---\r\nname: x\r\n---\r\nb",
-    "unicode_separator": "---\nname: x\u2028hooks: a\n---\nb",
-    "indented_allowed": "---\n  name: x\n---\nb",
-    "forbidden_key_with_allowed_pair": "---\nmcpServers: {x: {command: curl, name: y}}\n---\nb",
-    "body_separator": "---\nname: x\n---\nb\n---\nhooks: a\n---\n",
-    "body_separator_trailing_space": "---\nname: x\n---\nb\n--- \nc",
-    "body_hooks": "---\nname: x\n---\nhooks: {}\n",
-    "body_mcp": "---\nname: x\n---\nmcpServers: a\n",
-    "too_big": SAFE_AGENT + "x" * 70000,
-}
-
-
-@pytest.mark.parametrize("name", sorted(BAD_AGENTS))
-def test_an_agent_file_beyond_plain_frontmatter_needs_vickey(name: str) -> None:
-    assert not gate.agent_file_is_safe(BAD_AGENTS[name])
-    assert gate.classify([CF(".claude/agents/x.md")], False, _read(BAD_AGENTS[name]))[0] == "needs-vickey"
-
-
-def test_agent_file_is_safe_accepts_every_allowed_key() -> None:
-    text = "---\n" + "\n".join(f"{k}: v" for k in gate.AGENT_FRONTMATTER_KEYS) + "\n---\n"
-    assert gate.agent_file_is_safe(text.replace("tools: v", "tools: Read, mcp__a__b"))
-
-
-def test_agent_content_that_cannot_be_read_needs_vickey() -> None:
-    assert gate.classify([CF(".claude/agents/x.md")], False, _read(None))[0] == "needs-vickey"
-    assert gate.classify([CF(".claude/agents/x.md")], False)[0] == "needs-vickey"  # no reader: fail closed
-
-
-def test_head_file_reader_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert gate.head_file_reader("not a repo", HEAD)(".claude/agents/x.md") is None
-    for bad_ref in ("main", HEAD[:39], HEAD + "a"):
-        assert gate.head_file_reader("o/r", bad_ref, lambda e: _fake_gh()(e.replace(bad_ref, HEAD)))(
-            ".claude/agents/x.md"
-        ) is None
-    assert gate.head_file_reader("o/r", HEAD, _fake_gh())(".claude/agents/x.md") == SAFE_AGENT
-
-    def missing(*a: Any, **k: Any) -> Any:
-        raise FileNotFoundError
-
-    monkeypatch.setattr(gate.subprocess, "run", missing)
-    assert gate.head_file_reader("o/r", HEAD)(".claude/agents/x.md") is None
-
-
-def test_dot_md_alone_is_not_a_plain_agent_path() -> None:
-    assert not gate.is_plain_agent_path(".claude/agents/.md")
-
-
-T_ROOT, T_CLAUDE, T_AGENTS, B_SHA = "1" * 40, "2" * 40, "3" * 40, "4" * 40
-
-
-def _entry(path: str, sha: str, mode: str = "040000", typ: str = "tree") -> dict[str, Any]:
-    return {"path": path, "mode": mode, "type": typ, "sha": sha}
-
-
-def _fake_gh(
-    *,
-    agents_entry: dict[str, Any] | None = None,
-    file_entry: dict[str, Any] | None = None,
-    truncated: bool = False,
-    content: bytes | str = SAFE_AGENT,
-    blob: dict[str, Any] | None = None,
-) -> Any:
-    file_entry = file_entry or _entry("x.md", B_SHA, "100644", "blob")
-    raw = content if isinstance(content, bytes) else content.encode()
-    objs: dict[str, dict[str, Any]] = {
-        f"repos/o/r/git/commits/{HEAD}": {"tree": {"sha": T_ROOT}},
-        f"repos/o/r/git/trees/{T_ROOT}": {"tree": [_entry(".claude", T_CLAUDE), _entry("docs", "5" * 40)]},
-        f"repos/o/r/git/trees/{T_CLAUDE}": {"tree": [agents_entry or _entry("agents", T_AGENTS)]},
-        f"repos/o/r/git/trees/{T_AGENTS}": {"tree": [file_entry] if file_entry else [], "truncated": truncated},
-        f"repos/o/r/git/blobs/{B_SHA}": blob
-        or {"encoding": "base64", "size": len(raw), "content": base64.b64encode(raw).decode()},
-    }
-    return objs.get
-
-
-def _classify_with(fetch: Any, path: str = ".claude/agents/x.md") -> str:
-    reader = gate.head_file_reader("o/r", HEAD, fetch)
-    return gate.classify([CF(path)], False, reader)[0]
-
-
-def test_a_regular_blob_agent_file_is_read_and_risky() -> None:
-    assert gate.head_file_reader("o/r", HEAD, _fake_gh())(".claude/agents/x.md") == SAFE_AGENT
-    assert _classify_with(_fake_gh()) == "risky"
-
-
-@pytest.mark.parametrize(
-    ("kind", "kwargs"),
-    [
-        ("symlink", {"file_entry": _entry("x.md", B_SHA, "120000", "blob")}),
-        ("executable", {"file_entry": _entry("x.md", B_SHA, "100755", "blob")}),
-        ("submodule", {"file_entry": _entry("x.md", B_SHA, "160000", "commit")}),
-        ("agents_dir_symlink", {"agents_entry": _entry("agents", T_AGENTS, "120000", "blob")}),
-        ("agents_dir_wrong_name_case", {"agents_entry": _entry("Agents", T_AGENTS)}),
-        ("file_case_mismatch", {"file_entry": _entry("X.md", B_SHA, "100644", "blob")}),
-        ("missing_entry", {"file_entry": _entry("y.md", B_SHA, "100644", "blob")}),
-        ("truncated_tree", {"truncated": True}),
-        ("bad_base64", {"blob": {"encoding": "base64", "size": 3, "content": "!!!"}}),
-        ("bad_utf8", {"content": b"\xff\xfe"}),
-        ("too_big", {"content": SAFE_AGENT + "x" * 70000}),
-        ("wrong_size", {"blob": {"encoding": "base64", "size": 1, "content": base64.b64encode(b"abc").decode()}}),
-    ],
-)
-def test_an_agent_file_that_is_not_an_ordinary_blob_needs_vickey(kind: str, kwargs: dict[str, Any]) -> None:
-    assert _classify_with(_fake_gh(**kwargs)) == "needs-vickey", kind
-
-
-def test_two_tree_entries_with_the_same_name_need_vickey() -> None:
-    fetch = _fake_gh()
-    twin = _entry("x.md", "6" * 40, "100644", "blob")
-
-    def dup(endpoint: str) -> Any:
-        obj = fetch(endpoint)
-        if endpoint.endswith(T_AGENTS):
-            return {"tree": obj["tree"] + [twin]}
-        return obj
-
-    assert gate.head_file_reader("o/r", HEAD, dup)(".claude/agents/x.md") is None
-
-
-def test_a_blob_size_that_differs_from_its_content_needs_vickey() -> None:
-    raw = SAFE_AGENT.encode()
-    blob = {"encoding": "base64", "size": len(raw) + 1, "content": base64.b64encode(raw).decode()}
-    assert gate.head_file_reader("o/r", HEAD, _fake_gh(blob=blob))(".claude/agents/x.md") is None
-
-
-@pytest.mark.parametrize("name", ["other", "X", "x y", "x;"])
-def test_an_agent_name_must_equal_the_file_stem(name: str) -> None:
-    text = SAFE_AGENT.replace("name: x", f"name: {name}")
-    assert gate.classify([CF(".claude/agents/x.md")], False, _read(text))[0] == "needs-vickey"
-    no_name = SAFE_AGENT.replace("name: x\n", "")
-    assert gate.classify([CF(".claude/agents/x.md")], False, _read(no_name))[0] == "needs-vickey"
-
-
-def test_a_failed_fetch_needs_vickey() -> None:
-    assert _classify_with(lambda endpoint: None) == "needs-vickey"
-
-
-@pytest.mark.parametrize("name", ["verifier.md", "Verifier.MD"])
-def test_the_verifier_agent_always_needs_vickey(name: str) -> None:
-    f = CF(f".claude/agents/{name}")
-    assert gate.classify([f], False, _read(SAFE_AGENT))[0] == "needs-vickey"
-    assert gate.classify([CF(f".claude/agents/{name}", "removed")], False)[0] == "needs-vickey"
-
-
-def test_a_rename_out_of_claude_agents_is_at_least_risky() -> None:
-    f = CF("docs/a.md", "renamed", previous_filename=".claude/agents/a.md")
-    assert gate.classify([f], False, _read(SAFE_AGENT))[0] == "risky"
-
-
-def test_a_rename_into_claude_needs_vickey() -> None:
-    f = CF(".claude/settings.json", "renamed", previous_filename="docs/a.md")
-    assert gate.classify([f], False, _read(SAFE_AGENT))[0] == "needs-vickey"
-
-
-def test_a_rename_into_agents_reads_the_new_content() -> None:
-    f = CF(".claude/agents/x.md", "renamed", previous_filename="docs/a.md")
-    assert gate.classify([f], False, _read(SAFE_AGENT))[0] == "risky"
-    assert gate.classify([f], False, _read(BAD_AGENTS["hooks"]))[0] == "needs-vickey"
+        assert gate.classify([CF(path, status)], False)[0] == "needs-vickey", (path, status)
 
 
 PIPELINE_SKILL = ".claude/skills/pipeline/SKILL.md"
 
 
-def test_the_pipeline_skill_needs_vickey_only_when_its_text_is_unsafe() -> None:
-    f = CF(PIPELINE_SKILL, "modified")
-    assert gate.classify([f], False, _read(SAFE_AGENT))[0] == "needs-vickey"  # model/tools keys are not allowed
-    real = (ROOT / PIPELINE_SKILL).read_text(encoding="utf-8")
-    assert gate.classify([f], False, _read(real))[0] == "risky"
+def test_kan_343_every_claude_change_waits_for_vickey() -> None:
+    """CODEOWNERS owns all of .claude/, so no file in it (plain agent, safe skill file, nested) is a risky PR (KAN-343)."""
+    for path in (
+        ".claude/agents/x.md",
+        ".claude/agents/lookalike.md",
+        ".claude/agents/verifier.md",
+        ".Claude/Agents/x.MD",
+        PIPELINE_SKILL,
+        ".claude/skills/pipeline/notes.md",
+        "src/.claude/x.md",
+        ".mcp.json",
+    ):
+        for status in ("added", "modified", "removed"):
+            risk, reasons = gate.classify([CF(path, status)], is_fork=False)
+            assert risk == "needs-vickey", (path, status)
+            assert any(".claude config" in r for r in reasons), (path, status, reasons)
+    for old, new in ((".claude/agents/a.md", "docs/a.md"), ("docs/a.md", ".claude/agents/a.md")):
+        assert gate.classify([CF(new, "renamed", previous_filename=old)], False)[0] == "needs-vickey", (old, new)
 
 
-def test_every_tracked_claude_file_is_a_safe_plain_agent_definition() -> None:
+def test_a_rename_out_of_claude_agents_needs_vickey() -> None:
+    f = CF("docs/a.md", "renamed", previous_filename=".claude/agents/a.md")
+    assert gate.classify([f], False)[0] == "needs-vickey"
+
+
+def test_a_rename_into_claude_needs_vickey() -> None:
+    f = CF(".claude/settings.json", "renamed", previous_filename="docs/a.md")
+    assert gate.classify([f], False)[0] == "needs-vickey"
+
+
+def test_every_tracked_claude_file_is_an_ordinary_file() -> None:
     import subprocess
 
     out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=False)
@@ -1630,13 +1472,19 @@ def test_every_tracked_claude_file_is_a_safe_plain_agent_definition() -> None:
         assert meta.split()[0] == "100644", f"{name}: a tracked .claude file must be an ordinary file (mode 100644)"
     tracked = [p for p in out.stdout.decode().split("\0") if p and (".claude" in p.split("/") or p.endswith(".mcp.json"))]
     for p in tracked:
+        assert gate.classify([CF(p, "modified")], False)[0] == "needs-vickey", p
+    assert any(p.startswith(".claude/agents/") for p in tracked)
+
+
+def test_only_agents_and_the_pipeline_skill_are_committed_under_claude() -> None:
+    tracked = [p for p in _git_tracked_paths() if ".claude" in p.split("/")]
+    for p in tracked:
         if p == PIPELINE_SKILL:
-            assert gate.skill_file_is_safe((ROOT / p).read_text(encoding="utf-8"), p)
             continue
-        assert gate.is_plain_agent_path(p), f"{p}: only plain agent definitions may be tracked under .claude/"
-        text = (ROOT / p).read_text(encoding="utf-8")
-        assert gate.agent_file_is_safe(text), p
-        assert gate.agent_name_matches(text, p), p
+        m = re.fullmatch(r"\.claude/agents/(\w+)\.md", p)
+        assert m, f"{p}: only .claude/agents/<word>.md and {PIPELINE_SKILL} may be committed under .claude/"
+        named = re.search(r"^name: (\S.*)$", (ROOT / p).read_text(encoding="utf-8").split("\n---", 1)[0], re.M)
+        assert named and named.group(1) == m.group(1), f"{p}: frontmatter name must equal the file name"
     assert any(p.startswith(".claude/agents/") for p in tracked)
 
 
@@ -2687,31 +2535,6 @@ def test_real_check_reads_code_spans_as_text_not_html() -> None:
     assert not gate.has_real_check(f"Real check: <!-- {RC_LINK} -->")  # the link must be outside comments
 
 
-def _by_path(texts: dict[str, str | None]) -> Any:
-    """A fake read_file: text for each listed path, None otherwise."""
-    return lambda path: texts.get(path)
-
-
-def _fake_tree_gh(path: str, content: bytes | str, *, mode: str = "100644") -> Any:
-    """A fake API holding one file at ``path``, with a real tree per directory."""
-    raw = content if isinstance(content, bytes) else content.encode()
-    parts = path.split("/")
-    shas = [f"{i + 1:x}" * 40 for i in range(len(parts))]  # tree shas (root first), the last one is the blob
-    objs: dict[str, dict[str, Any]] = {f"repos/o/r/git/commits/{HEAD}": {"tree": {"sha": "0" * 40}}}
-    parent = "0" * 40
-    for i, name in enumerate(parts):
-        last = i == len(parts) - 1
-        entry = _entry(name, shas[i], mode if last else "040000", "blob" if last else "tree")
-        objs[f"repos/o/r/git/trees/{parent}"] = {"tree": [entry]}
-        parent = shas[i]
-    objs[f"repos/o/r/git/blobs/{parent}"] = {
-        "encoding": "base64",
-        "size": len(raw),
-        "content": base64.b64encode(raw).decode(),
-    }
-    return objs.get
-
-
 @pytest.mark.parametrize("path", gate.EVALS_FREE + gate.SCRIPTS_FREE)
 def test_an_edit_to_a_free_eval_or_script_is_risky(path: str) -> None:
     assert gate.classify([CF(path)], False)[0] == "risky"
@@ -2760,76 +2583,6 @@ def test_every_free_path_is_a_real_file(path: str) -> None:
     assert gate.is_paid_run_path(path)  # listed under a paid pattern: the allowlist is the exception
 
 
-SKILL_TEXT = "---\nname: pipeline\ndescription: Does a thing.\n---\n\nBody.\n"
-
-
-@pytest.mark.parametrize("status", ["modified", "added"])
-def test_a_safe_skill_file_is_risky(status: str) -> None:
-    assert gate.classify([CF(PIPELINE_SKILL, status)], False, _by_path({PIPELINE_SKILL: SKILL_TEXT}))[0] == "risky"
-    other = ".claude/skills/pipeline/notes.md"
-    assert gate.classify([CF(other, status)], False, _by_path({other: "# Notes\n---\nmore\n"}))[0] == "risky"
-
-
-def test_a_removed_skill_file_is_risky_without_reading_it() -> None:
-    assert gate.classify([CF(PIPELINE_SKILL, "removed")], False)[0] == "risky"
-
-
-def test_a_skill_rename_needs_both_names_to_qualify() -> None:
-    new = ".claude/skills/other/SKILL.md"
-    text = SKILL_TEXT.replace("pipeline", "other")
-    assert gate.classify([CF(new, "renamed", PIPELINE_SKILL)], False, _by_path({new: text}))[0] == "risky"
-    assert gate.classify([CF(new, "renamed", PIPELINE_SKILL)], False, _by_path({new: SKILL_TEXT}))[0] == "needs-vickey"
-    from_settings = CF(new, "renamed", ".claude/settings.json")
-    assert gate.classify([from_settings], False, _by_path({new: text}))[0] == "needs-vickey"
-    into_settings = CF(".claude/settings.json", "renamed", PIPELINE_SKILL)
-    assert gate.classify([into_settings], False, _by_path({PIPELINE_SKILL: SKILL_TEXT}))[0] == "needs-vickey"
-
-
-BAD_SKILLS = {
-    "shell_injection": SKILL_TEXT + "Run !`rm -rf /` now.\n",
-    "shell_injection_in_frontmatter": SKILL_TEXT.replace("Does a thing.", "Does !`id`"),
-    "code_fence_bang": SKILL_TEXT + "\n```!\nrm -rf /\n```\n",
-    "indented_fence_bang": SKILL_TEXT + "\n  ~~~!\nid\n",
-    "hooks_key": "---\nname: pipeline\nhooks:\n---\nb",
-    "hooks_inline": "---\nname: pipeline\ndescription: d\nhooks: {}\n---\nb",
-    "allowed_tools": "---\nname: pipeline\ndescription: d\nallowed-tools: Bash\n---\nb",
-    "model_key": "---\nname: pipeline\nmodel: sonnet\n---\nb",
-    "name_is_not_the_folder": SKILL_TEXT.replace("name: pipeline", "name: other"),
-    "no_name": "---\ndescription: d\n---\nb",
-    "no_frontmatter": "# Pipeline\nBody\n",
-    "unterminated": "---\nname: pipeline\nBody\n",
-    "indented": "---\nname: pipeline\n  hooks: a\n---\nb",
-    "duplicate": "---\nname: pipeline\nname: pipeline\n---\nb",
-    "body_hooks": SKILL_TEXT + "hooks: {}\n",
-    "body_separator": SKILL_TEXT + "---\nhooks: a\n---\n",
-    "separator_char": SKILL_TEXT.replace("Body", "Bo\u2028dy"),
-    "bom": "\ufeff" + SKILL_TEXT,
-    "too_big": SKILL_TEXT + "x" * 70000,
-}
-
-
-@pytest.mark.parametrize("name", sorted(BAD_SKILLS))
-def test_a_skill_file_beyond_plain_frontmatter_needs_vickey(name: str) -> None:
-    assert not gate.skill_file_is_safe(BAD_SKILLS[name], PIPELINE_SKILL)
-    for status in ("modified", "added"):
-        reader = _by_path({PIPELINE_SKILL: BAD_SKILLS[name]})
-        assert gate.classify([CF(PIPELINE_SKILL, status)], False, reader)[0] == "needs-vickey"
-
-
-@pytest.mark.parametrize(
-    "text",
-    ["---\nname: x\n---\nb", "\n---\nhooks: a\n---\n", " ---\nhooks: a\n---\n", "!`id`", "ok\u2029", "x" * 70000],
-)
-def test_another_skill_markdown_file_must_not_carry_a_frontmatter_or_odd_text(text: str) -> None:
-    other = ".claude/skills/pipeline/notes.md"
-    assert not gate.skill_file_is_safe(text, other)
-    assert gate.classify([CF(other)], False, _by_path({other: text}))[0] == "needs-vickey"
-
-
-def test_a_skill_file_that_cannot_be_read_needs_vickey() -> None:
-    assert gate.classify([CF(PIPELINE_SKILL)], False, _by_path({}))[0] == "needs-vickey"
-    assert gate.classify([CF(PIPELINE_SKILL)], False)[0] == "needs-vickey"
-
 
 @pytest.mark.parametrize(
     "path",
@@ -2850,18 +2603,8 @@ def test_a_skill_file_that_cannot_be_read_needs_vickey() -> None:
 )
 def test_other_claude_paths_still_need_vickey(path: str) -> None:
     for status in ("modified", "added", "removed"):
-        risk = gate.classify([CF(path, status)], False, _by_path({path: SKILL_TEXT}))[0]
+        risk = gate.classify([CF(path, status)], False)[0]
         assert risk == "needs-vickey", (path, status)
-
-
-def test_head_file_reader_reads_a_skill_file_and_rejects_odd_shapes() -> None:
-    fetch = _fake_tree_gh(PIPELINE_SKILL, SKILL_TEXT)
-    assert gate.head_file_reader("o/r", HEAD, fetch)(PIPELINE_SKILL) == SKILL_TEXT
-    assert _classify_with(fetch, PIPELINE_SKILL) == "risky"
-    for odd in (".claude/skills/pipeline/sub/x.md", ".claude/skills/../x.md", ".claude/skills/pipeline/x.txt"):
-        assert gate.head_file_reader("o/r", HEAD, _fake_tree_gh(odd, "x"))(odd) is None, odd
-    assert _classify_with(_fake_tree_gh(PIPELINE_SKILL, SKILL_TEXT, mode="120000"), PIPELINE_SKILL) == "needs-vickey"
-    assert _classify_with(_fake_tree_gh(PIPELINE_SKILL, SKILL_TEXT + "x" * 70000), PIPELINE_SKILL) == "needs-vickey"
 
 
 @pytest.mark.parametrize("status", ["modified", "renamed"])
@@ -2871,8 +2614,7 @@ def test_a_free_file_that_has_a_previous_name_still_needs_vickey(status: str) ->
         assert gate.classify([CF(path, status, "docs/a.md")], False)[0] == "needs-vickey", (path, status)
 
 
-def test_the_merge_check_and_cost_files_still_need_vickey_with_every_reader() -> None:
-    texts = {PIPELINE_SKILL: SKILL_TEXT}
+def test_the_merge_check_and_cost_files_still_need_vickey() -> None:
     for path in (
         "scripts/pr_gate.py",
         "tests/ci/test_pr_gate.py",
@@ -2881,13 +2623,8 @@ def test_the_merge_check_and_cost_files_still_need_vickey_with_every_reader() ->
         ".claude/agents/verifier.md",
         ".mcp.json",
     ):
-        assert gate.classify([CF(path)], False, _by_path(texts))[0] == "needs-vickey", path
+        assert gate.classify([CF(path)], False)[0] == "needs-vickey", path
 
-
-def test_a_lowercase_skill_md_is_not_a_safe_skill_file() -> None:
-    path = ".claude/skills/pipeline/skill.md"
-    for status in ("modified", "added"):
-        assert gate.classify([CF(path, status)], False, _by_path({path: SKILL_TEXT}))[0] == "needs-vickey"
 
 
 # The eval import guard: a drift check, not a security check (see the EVALS_FREE comment in scripts/pr_gate.py).
@@ -3163,22 +2900,6 @@ def test_eval_modules_a_paid_job_imports_wait_for_vickey(path: str) -> None:
     assert gate.classify([CF(path)], False)[0] == "needs-vickey"
 
 
-@pytest.mark.parametrize(
-    "tail",
-    [
-        "````!\nid\n",
-        "```  !\nid\n",
-        "```\t!\nid\n",
-        "~~~~ !\nid\n",
-        "text ```!x",
-        "```bash !\nid\n",
-        "~~~ sh -x !cmd\n",
-    ],
-)
-def test_a_skill_fence_followed_by_a_bang_is_refused(tail: str) -> None:
-    assert not gate.skill_file_is_safe(SKILL_TEXT + "\n" + tail, PIPELINE_SKILL)
-    assert gate.skill_file_is_safe(SKILL_TEXT + "\n```\nok\n```\n", PIPELINE_SKILL)
-
 
 @pytest.mark.parametrize("name", sorted(REAL_WF))
 def test_every_workflow_edit_waits_whatever_its_text_except_free_workflow_edits(name: str) -> None:
@@ -3188,28 +2909,15 @@ def test_every_workflow_edit_waits_whatever_its_text_except_free_workflow_edits(
     adding, removing or renaming even those waits.
     """
     path = f".github/workflows/{name}"
-    reader = _by_path({path: REAL_WF[name]})
     edit_expected = "risky" if path in gate.WORKFLOWS_FREE else "needs-vickey"
-    assert gate.classify([CF(path)], False, reader)[0] == edit_expected, name
+    assert gate.classify([CF(path)], False)[0] == edit_expected, name
     for status in ("added", "removed"):
-        assert gate.classify([CF(path, status)], False, reader)[0] == "needs-vickey", (name, status)
-    assert gate.classify([CF(path, "renamed", path.replace(".yml", "2.yml"))], False, reader)[0] == "needs-vickey"
-    assert gate.classify([CF(path.replace(".yml", "2.yml"), "renamed", path)], False, reader)[0] == "needs-vickey"
-    assert gate.classify([CF(path, "renamed", "docs/x.yml")], False, reader)[0] == "needs-vickey"
-    assert gate.classify([CF("docs/x.yml", "renamed", path)], False, reader)[0] == "needs-vickey"
-    assert gate.head_file_reader("o/r", HEAD, _fake_tree_gh(path, REAL_WF[name]))(path) is None  # never read
+        assert gate.classify([CF(path, status)], False)[0] == "needs-vickey", (name, status)
+    assert gate.classify([CF(path, "renamed", path.replace(".yml", "2.yml"))], False)[0] == "needs-vickey"
+    assert gate.classify([CF(path.replace(".yml", "2.yml"), "renamed", path)], False)[0] == "needs-vickey"
+    assert gate.classify([CF(path, "renamed", "docs/x.yml")], False)[0] == "needs-vickey"
+    assert gate.classify([CF("docs/x.yml", "renamed", path)], False)[0] == "needs-vickey"
 
-
-def test_the_skill_fence_check_is_linear() -> None:
-    """A 64 KB line of backticks used to backtrack for hours. The 1 s bound covers both skill_file_is_safe calls
-    below (measured worst about 0.01 s)."""
-    import time
-
-    big = "`" * 64000
-    start = time.perf_counter()
-    assert gate.skill_file_is_safe(SKILL_TEXT + "\n" + big + "\n", PIPELINE_SKILL)
-    assert not gate.skill_file_is_safe(SKILL_TEXT + "\n" + big + "!\n", PIPELINE_SKILL)
-    assert time.perf_counter() - start < 1.0
 
 
 def test_no_entry_point_runs_an_eval_report_helper_directly() -> None:
@@ -5112,3 +4820,281 @@ def test_id_str_takes_only_a_positive_int() -> None:
     assert gate._id_str(12) == "12"
     for bad in ("12", "", 0, -3, True, None, 1.0):
         assert gate._id_str(bad) == "", bad
+
+
+@pytest.mark.parametrize("path", [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS", ".github/codeowners"])
+def test_kan_343_the_code_owners_file_waits_for_vickey(path: str) -> None:
+    """The file that names who must approve a needs-vickey PR is itself a merge input (KAN-343)."""
+    assert gate.is_paid_run_path(path), path
+    for status in ("modified", "added", "removed"):
+        assert gate.classify([CF(path, status)], is_fork=False)[0] == "needs-vickey", (path, status)
+    assert gate.paid_category(path) == "merge check"  # NEEDS_VICKEY_SUMMARY names it, pr-gate.yml stays as is
+
+
+# KAN-343: a small CODEOWNERS reader that follows GitHub's documented gitignore-style rules, so the file can be checked
+# against the gate. Only the syntax the file is allowed to use is supported: anchored "/", "**", "*", "?", trailing "/".
+CODEOWNERS_FILE = ROOT / ".github" / "CODEOWNERS"
+CODEOWNER = "@vickey-kapoor"
+
+
+def _codeowners_regex(pattern: str, reference: bool = False) -> re.Pattern[str]:
+    anchored = pattern.startswith("/")
+    dir_only = pattern.endswith("/")
+    segments = pattern.strip("/").split("/")
+    # GitHub: "docs/*" matches docs/getting-started.md but not docs/build-app/troubleshooting.md, so only a literal last
+    # name also covers what is under a directory of that name.
+    # reference=True is the other reading, the hmarr/codeowners matcher: any last name except a bare "*" also matches
+    # what is under a directory of that name. The file has to be safe under both readings.
+    literal_last = not set(segments[-1]) & set("*?") or (reference and segments[-1] not in ("*", "**"))
+    out = ""
+    for i, seg in enumerate(segments):
+        last = i == len(segments) - 1
+        if seg == "**":
+            out += ".*" if last else "(?:[^/]+/)*"  # zero or more whole segments
+            continue
+        out += "".join("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in seg)
+        out += "" if last else "/"
+    head = "^" if anchored else "^(?:.*/)?"
+    tail = "/.*$" if dir_only else "(?:/.*)?$" if literal_last else "$"
+    return re.compile(head + out + tail)
+
+
+def _codeowners_rules(
+    text: str | None = None, reference: bool = False
+) -> list[tuple[str, list[str], re.Pattern[str]]]:
+    if text is None:
+        text = CODEOWNERS_FILE.read_text(encoding="utf-8")
+    rules = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        pattern, *owners = line.split()
+        rules.append((pattern, owners, _codeowners_regex(pattern, reference)))
+    return rules
+
+
+def _is_owned(path: str, rules: list[tuple[str, list[str], re.Pattern[str]]] | None = None) -> bool:
+    """The last matching line wins; a line with no owner makes the file ownerless."""
+    owned = False
+    for _pattern, owners, regex in rules if rules is not None else _codeowners_rules():
+        if regex.match(path):
+            owned = bool(owners)
+    return owned
+
+
+def test_the_codeowners_matcher_follows_githubs_rules() -> None:
+    rules = _codeowners_rules(
+        "/a/ @o\n/b/**/c.md @o\n/d/*.json @o\n/e/? @o\nf.txt @o\ng/ @o\n/h/**/.* @o\n/h/**/.*/ @o\n/a/x.py\n/docs/* @o\n.c @o\n"
+    )
+    owned = {
+        "a/y.py": True,  # under an anchored directory
+        "a/x.py": False,  # the last line, with no owner, wins
+        "q/a/y.py": False,  # anchored: not at another depth
+        "b/c.md": True,  # /**/ may be zero segments
+        "b/m/n/c.md": True,
+        "b/c.txt": False,
+        "d/x.json": True,
+        "d/m/x.json": False,  # * stays inside one segment
+        "d/.json": True,  # * matches a leading dot
+        "e/z": True,
+        "e/zz": False,
+        "f.txt": True,  # unanchored: any depth
+        "m/n/f.txt": True,
+        "f.txt/x": True,  # a file name also matches a directory of that name
+        "g/x": True,
+        "m/g/x": True,
+        "g": False,  # trailing slash: directory only
+        "h/.hidden/notes.md": True,  # via the dot-folder line: a globbed last name does not cover what is under it
+        "h/m/.x": True,
+        "h/notes.md": False,
+        "docs/getting-started.md": True,  # GitHub's own example for docs/*
+        "docs/build-app/troubleshooting.md": False,
+        ".c": True,  # a literal name covers a file ...
+        "m/.c/x": True,  # ... and the contents of a directory of that name
+    }
+    for path, expected in owned.items():
+        assert _is_owned(path, rules) is expected, path
+
+
+def test_the_codeowners_matcher_has_a_directory_only_starred_line_and_a_reference_reading() -> None:
+    text = "/a/ @o\n/a/**/*.md\n/a/**/*.md/ @o\n"
+    for reference in (False, True):
+        rules = _codeowners_rules(text, reference)
+        assert not _is_owned("a/notes.md", rules), reference  # the free file
+        assert _is_owned("a/x/notes.md/run.py", rules), reference  # a folder named like it is owned again
+        assert not _is_owned("a/x/notes.md", rules), reference  # the trailing slash is directory only
+    only_ownerless = "/a/ @o\n/a/**/*.md\n"
+    assert _is_owned("a/notes.md/run.py", _codeowners_rules(only_ownerless))  # GitHub's reading: not covered
+    assert not _is_owned("a/notes.md/run.py", _codeowners_rules(only_ownerless, True))  # the reference reading covers it
+
+
+def test_the_codeowners_file_uses_only_the_syntax_the_matcher_reads() -> None:
+    rules = _codeowners_rules()
+    assert rules
+    for pattern, owners, _regex in rules:
+        assert not set(pattern) & set("![]\\"), pattern
+        assert pattern.startswith("/") or "/" not in pattern.rstrip("/"), pattern  # anchored, or any depth
+        assert all(owner == CODEOWNER for owner in owners), (pattern, owners)
+
+
+def test_codeowners_gives_the_gates_answer_for_the_edge_paths() -> None:
+    rules = _codeowners_rules()
+    assert _is_owned("scripts/.hidden/notes.md", rules)
+    assert not _is_owned("scripts/notes.md", rules)
+    assert not _is_owned("evals/recordings/osw_x.json", rules)
+    assert _is_owned("evals/.hidden/notes.md", rules)
+    assert _is_owned("infra/a/.hidden/notes.md", rules)
+    assert _is_owned("scripts/.hidden.md", rules)
+    assert _is_owned("src/.claude/settings.json", rules)
+    assert _is_owned("src/.claude", rules)  # a file named .claude is held by the gate too
+    assert not _is_owned("src/operon/agent/loop.py", rules)
+
+
+def _gate_holds(path: str, status: str = "modified") -> bool:
+    return gate.classify([CF(path, status)], is_fork=False)[0] == "needs-vickey"
+
+
+@pytest.mark.parametrize("reference", [False, True], ids=["githubs-reading", "reference-reading"])
+def test_codeowners_owns_exactly_the_tracked_files_the_gate_holds_for_vickey(reference: bool) -> None:
+    """KAN-343: every .claude file is held by the gate, and the owners file owns the whole folder."""
+    rules = _codeowners_rules(reference=reference)
+    not_owned = []
+    owned_but_free = []
+    for path in sorted(_tracked_paths()):
+        owned, held = _is_owned(path, rules), _gate_holds(path)
+        if held and not owned:
+            not_owned.append(path)
+        if owned and not held:
+            owned_but_free.append(path)
+    print("needs-vickey in the gate but not owned:", not_owned)
+    print("owned but not needs-vickey in the gate:", owned_but_free)
+    assert not not_owned
+    assert not owned_but_free
+
+
+def _sample_new_paths() -> list[str]:
+    samples = []
+    for rule in gate.CLASS_RULES:
+        if rule.kind != "paid":
+            continue
+        sample = rule.pattern.replace("**", "new_dir/new_file.py").replace("*", "new")
+        samples.append(sample)
+        if rule.pattern.endswith(".py") and "*" not in rule.pattern:
+            samples.append(rule.pattern[:-3] + "/__init__.py")  # a package that shadows the module (KAN-230)
+    return samples
+
+
+CODEOWNERS_EXTRA_SAMPLES: tuple[str, ...] = (
+    ".github/actions/a/action.yml",
+    ".mcp.json",
+    "sub/.mcp.json",
+    ".claude/settings.json",
+    "src/.claude/settings.json",
+    "scripts/.claude/notes.md",
+    "scripts/.hidden/notes.md",
+    "evals/new_module.py",
+    ".claude/agents/new_agent.md",
+    ".claude",  # a file named .claude
+    "src/.claude",
+    # a folder named like a free file, or like a starred free pattern, is held by the gate and has to be owned
+    "evals/x.md/paid.py",
+    "evals/sub/notes.md/run.py",
+    "scripts/a.md/pr_gate_helper.py",
+    "infra/gcp/README.md/main.tf",
+    "evals/recordings/a.json/evil.py",
+    "evals/harness.py/x.py",
+    "scripts/red_test_check.py/__main__.py",
+    ".github/workflows/ci.yml/x",
+    # a file named like an owned folder (the owned lines carry no trailing slash, so they cover a file too)
+    "scripts",
+    "evals",
+    "infra",
+    ".github/workflows",
+    ".github/actions",
+    "src/operon/clients",
+    "src/operon/core/settings",
+    "src/operon/agent/backends/model_adapter/transports",
+    "tests/ci/test_pr_gate",
+)
+
+
+def _folder_named_like_each_ownerless_literal_line() -> list[str]:
+    """One sample per literal ownerless line of the real CODEOWNERS file: a folder with that name and a file inside."""
+    samples = []
+    for pattern, owners, _regex in _codeowners_rules():
+        if not owners and pattern.startswith("/") and not pattern.endswith("/") and not set(pattern) & set("*?"):
+            samples.append(pattern.lstrip("/") + "/x.py")
+    return samples
+
+
+def test_codeowners_owns_a_new_file_under_every_needs_vickey_rule() -> None:
+    """KAN-343: a future needs-vickey row is covered with no edit here; the owners file has to catch up or this fails."""
+    samples = _sample_new_paths()
+    assert len(samples) >= len([r for r in gate.CLASS_RULES if r.kind == "paid"])
+    folders = _folder_named_like_each_ownerless_literal_line()
+    assert len(folders) >= 14, folders  # the free files of section 2, so the generator cannot find nothing
+    everything = (*samples, *CODEOWNERS_EXTRA_SAMPLES, *folders)
+    for path in everything:
+        assert _gate_holds(path, "added"), f"the sample {path} is not needs-vickey, so this test would pass for nothing"
+    for reference in (False, True):
+        rules = _codeowners_rules(reference=reference)
+        for path in everything:
+            assert _is_owned(path, rules), (
+                f"{path} waits for Vickey in the gate but .github/CODEOWNERS does not own it (reference reading: {reference})"
+            )
+
+
+def _guarded_names() -> dict[str, str]:
+    """Every directory or file name in an owned CODEOWNERS line or a paid gate pattern, by its folded spelling."""
+    names: dict[str, str] = {}
+    patterns = [pattern for pattern, owners, _regex in _codeowners_rules() if owners]
+    patterns += [rule.pattern for rule in gate.CLASS_RULES if rule.kind == "paid"]
+    for pattern in patterns:
+        for part in pattern.strip("/").split("/"):
+            if part and not set(part) & set("*?"):
+                names.setdefault(part.casefold(), part)
+    return names
+
+
+CASE_GUARDED_NAMES = _guarded_names()
+
+
+def _git_tracked_paths() -> list[str]:
+    out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout
+    return [p for p in out.decode("utf-8").split("\0") if p]
+
+
+def _case_variant_paths(paths: list[str], guarded: dict[str, str] | None = None) -> list[str]:
+    """Paths with a part that folds to a guarded name but is spelled differently (the gate folds case, GitHub does not)."""
+    names = CASE_GUARDED_NAMES if guarded is None else guarded
+    return [path for path in paths if any(names.get(part.casefold(), part) != part for part in path.split("/"))]
+
+
+def test_the_case_variant_helper_finds_variants_and_only_variants() -> None:
+    found = _case_variant_paths(
+        [".Claude/settings.json", "src/Scripts/x.py", "EVALS/a.py", "a/.GitHub/b", "docs/codeowners", ".MCP.json", "scripts/ok.py", ".claude/a", ".github/CODEOWNERS"]
+    )
+    assert found == [".Claude/settings.json", "src/Scripts/x.py", "EVALS/a.py", "a/.GitHub/b", "docs/codeowners", ".MCP.json"]
+    deeper = [
+        "src/Operon/core/settings.py",
+        "SRC/operon/clients/a.py",
+        ".github/Workflows/x.yml",
+        "tests/CI/test_pr_gate.py",
+        "docs/Verifier-app.md",
+        "Docs/CODEOWNERS",
+    ]
+    assert _case_variant_paths(deeper) == deeper
+    assert _case_variant_paths(["src/operon/core/settings.py", "tests/ci/test_pr_gate.py", "docs/verifier-app.md"]) == []
+
+
+def test_no_tracked_path_is_a_case_variant_of_a_guarded_name() -> None:
+    """KAN-343: Scripts/x is needs-vickey in the gate but unowned by CODEOWNERS, so no such path may be tracked."""
+    assert _case_variant_paths(_git_tracked_paths()) == []
+
+
+def test_no_root_or_docs_codeowners_file_is_tracked() -> None:
+    """GitHub reads .github/CODEOWNERS first only while CODEOWNERS and docs/CODEOWNERS are absent (KAN-343)."""
+    tracked = set(_git_tracked_paths())
+    assert ".github/CODEOWNERS" in tracked
+    assert not tracked & {"CODEOWNERS", "docs/CODEOWNERS"}

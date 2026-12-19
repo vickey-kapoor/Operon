@@ -11,7 +11,8 @@ No secrets go in the repo: keys stay in `.env`, the Windows Credential Manager (
       `.venv\Scripts\python.exe -m pip install -e ".[dev]"` and `.venv\Scripts\python.exe -m playwright install chromium`.
       Use `python.exe -m pip`, because Smart App Control can block `pip.exe`.
 - [ ] **GitHub CLI (`gh`)**, then `gh auth login` (GitHub.com, HTTPS, your own account). Check: `gh auth status`.
-      The gate, CI dispatch and PR comments all run through it.
+      The gate, CI dispatch and PR comments all run through it. Once Vickey has made the agent account (KAN-343 step 1),
+      Claude Code's GitHub CLI signs in as that account, not hers.
 - [ ] **uv** (for the lint, workflow-lint and audit commands that use `uvx`): `winget install astral-sh.uv`.
 - [ ] **Node.js** only if you touch `dashboard/` (the `npm audit` check).
 - [ ] Optional: **gitleaks** (`winget install gitleaks`) to run `gitleaks git --no-banner --redact .` before a first push.

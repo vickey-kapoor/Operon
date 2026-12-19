@@ -9,10 +9,11 @@ run-name: Online-Mind2Web (manual)
 # Three jobs, each waiting for Vickey's Approve in the paid-runs environment (KAN-282):
 #   check-grader  main's code: proves the grader model and OPENAI_API_KEY work on a one-step trajectory (about $0.002)
 #                 before any agent spend;
-#   run           the code at `ref` (a PR's code may be benchmarked): the agent runs the tasks. It holds only the key
-#                 its model needs, never the grader key;
+#   run           the default branch's code (never a PR's, so no untrusted code runs in the default branch's cache
+#                 scope; CodeQL cache poisoning): the agent runs the tasks. It holds only the key its model needs,
+#                 never the grader key;
 #   grade         main's code: reads the run's artifact as DATA (never executes it) and grades it with the official
-#                 grader. A run from PR code is therefore graded by main's grader wrapper.
+#                 grader.
 
 on:
   workflow_dispatch:
@@ -44,7 +45,7 @@ on:
   workflow_call:
     inputs:
       ref:
-        description: "Git ref to evaluate (empty: the triggering ref)"
+        description: "Must stay empty: Mind2Web runs only the default branch (kept so callers stay valid)"
         type: string
         default: ""
       limit: {type: string, default: ""}
@@ -126,10 +127,12 @@ jobs:
     steps:
       - name: Check the inputs and the key before anything is installed
         env:
+          REF: ${{ inputs.ref }}
           LIMIT: ${{ inputs.limit }}
           ONLY: ${{ inputs.only }}
           STEPS: ${{ inputs.steps }}
         run: |
+          if [ -n "$REF" ]; then echo "::error::Mind2Web runs only the default branch; ref must be empty."; exit 1; fi
           case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra"; exit 1;; esac
           case "$GEMINI_MODEL_ID" in ("" | gemini-3.5-flash | gemini-3.8-flash | gemini-4-carbon) ;; (*) echo "::error::gemini_model must be gemini-3.5-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
           if [ -n "$MODEL" ] && [ -n "$GEMINI_MODEL_ID" ] && [ "$GEMINI_MODEL_ID" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
@@ -141,9 +144,10 @@ jobs:
           if [ "${MODEL#claude}" != "$MODEL" ] && [ -z "$ANTHROPIC_API_KEY" ]; then echo "::error::ANTHROPIC_API_KEY is missing from the paid-runs environment."; exit 1; fi
           if { [ "${MODEL#openai}" != "$MODEL" ] || [ "${MODEL#gpt-}" != "$MODEL" ]; } && [ -z "$OPENAI_API_KEY" ]; then echo "::error::OPENAI_API_KEY is missing from the paid-runs environment."; exit 1; fi
 
+      # Always the default branch: running a PR's code here would let it write the default branch's cache (CodeQL).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || '' }}
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
       - name: Install uv

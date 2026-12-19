@@ -370,11 +370,15 @@ def test_mind2web_jobs_each_hold_only_the_keys_they_need() -> None:
 
 def test_mind2web_grading_runs_main_code_and_never_runs_the_downloaded_artifact() -> None:
     jobs = _workflows()["mind2web.yml"]["jobs"]
-    for job in ("check-grader", "grade"):
+    # Every job, the agent's run too, checks out the default branch: running a PR's code there could poison the
+    # default branch's Actions cache (CodeQL cache poisoning on #521), so a ref passed in is refused, never used.
+    for job in ("check-grader", "run", "grade"):
         checkout = next(s for s in jobs[job]["steps"] if str(s.get("uses", "")).startswith("actions/checkout@"))
         assert checkout["with"]["ref"] == "${{ github.event.repository.default_branch }}"
-    run_checkout = next(s for s in jobs["run"]["steps"] if str(s.get("uses", "")).startswith("actions/checkout@"))
-    assert run_checkout["with"]["ref"] == "${{ inputs.ref || '' }}"
+    check = jobs["run"]["steps"][0]
+    assert check["env"]["REF"] == "${{ inputs.ref }}"
+    assert 'if [ -n "$REF" ]; then' in check["run"] and "exit 1" in check["run"].split("\n")[0]
+    assert "inputs.ref" not in str([s for s in jobs["run"]["steps"] if s is not check])
     for job in jobs.values():
         for step in job["steps"]:
             if str(step.get("uses", "")).startswith("actions/checkout@"):

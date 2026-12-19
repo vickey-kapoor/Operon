@@ -35,8 +35,8 @@ default off, Gemini only for now, needs KAN-273), ``cap=<USD>`` (default 3). OSW
 ``mind2web`` words (KAN-263: a fixed list of 25 Online-Mind2Web tasks on live sites, each in a fresh headless browser,
 graded by the benchmark's own WebJudge): ``limit=<0..25>`` (the first N tasks; 0 or leaving it out runs all 25),
 ``only=<task id prefix>`` (hex digits), ``steps=<1..200>`` (per task, default 30), ``model=<name>`` (the same
-registry profiles and Gemini models as osworld), ``pr=<number>`` or ``ref=<ref>`` (the code to run; default: the
-default branch), ``cap=<USD>`` (default 4). ``donecheck`` and ``hybrid`` are refused on a mind2web cell.
+registry profiles and Gemini models as osworld), ``cap=<USD>`` (default 4). Mind2Web always runs the default branch
+(running a PR's code there could poison the default branch's cache), so ``pr=`` and ``ref=`` are refused. ``donecheck`` and ``hybrid`` are refused on a mind2web cell.
 
 ``gemini`` and ``thin`` are accepted and change nothing (``full`` and ``same-critic`` are errors:
 the Full harness was removed, KAN-183). A line for Operon's own suites (browser, desktop, hybrid, ...)
@@ -132,10 +132,6 @@ class Cell:
             label = f"{name} · Mind2Web · " + (f"task {self.only}" if self.only else f"{self.limit} tasks")
             if self.steps != MIND2WEB_STEPS:
                 label += f" · {self.steps} steps"
-            if self.pr:
-                label += f" · PR #{self.pr}"
-            elif self.ref:
-                label += f" · {self.ref[:12]}"
             return label
         label = "Gemini · Grounding"
         if self.zoom != "off":
@@ -241,7 +237,9 @@ def parse_line(line: str, number: int) -> Cell | None:
         raise BatchError(f"{where}: hybrid is Gemini only for now (KAN-276): the model adapter does not give "
                          f"{cell.model} the tools or screen structure. Drop model= or hybrid.")
     if cell.kind == "osworld" and (cell.pr or cell.ref):
-        raise BatchError(f"{where}: OSWorld runs the default branch on its own VM; pr= and ref= are for grounding and mind2web cells.")
+        raise BatchError(f"{where}: OSWorld runs the default branch on its own VM; pr= and ref= are for grounding cells.")
+    if cell.kind == "mind2web" and (cell.pr or cell.ref):
+        raise BatchError(f"{where}: Mind2Web runs only the default branch (a PR's code could poison its cache); pr= and ref= are for grounding cells.")
     return cell
 
 

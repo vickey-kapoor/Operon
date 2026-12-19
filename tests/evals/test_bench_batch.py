@@ -658,12 +658,11 @@ def test_a_mind2web_cell_and_its_defaults() -> None:
     assert parse_line("mind2web model=gemini-3.5-flash", 1).gemini_model == ""  # the default is no model=
 
 
-def test_a_mind2web_cell_takes_pr_and_ref_unlike_osworld() -> None:
-    assert parse_line("mind2web pr=12", 1).pr == "12"
-    assert parse_line("mind2web ref=Main", 1).ref == "Main"
-    assert parse_line("mind2web ref=abcdef1234567890", 1).label.endswith(" · abcdef123456")
-    with pytest.raises(BatchError, match="pr= or ref="):
-        parse_line("mind2web pr=1 ref=x", 1)
+@pytest.mark.parametrize("line", ["mind2web pr=12", "mind2web ref=Main", "mind2web ref=abcdef1234567890 limit=5"])
+def test_a_mind2web_cell_runs_only_the_default_branch(line) -> None:
+    # Running a PR's code in the default branch's context could poison its Actions cache (CodeQL, #521).
+    with pytest.raises(BatchError, match="Mind2Web runs only the default branch"):
+        parse_line(line, 1)
     with pytest.raises(BatchError, match="default branch on its own VM"):
         parse_line("osworld pr=1", 1)
 
@@ -688,7 +687,7 @@ def test_mind2web_refusals(line, message) -> None:
 
 
 def test_the_mind2web_matrix_item_and_the_batch_caps() -> None:
-    cells = parse_batch("mind2web limit=5 steps=40 cap=1.5 model=claude-sonnet-5-5\nmind2web ref=abc model=gemini-4-carbon\nosworld limit=1")
+    cells = parse_batch("mind2web limit=5 steps=40 cap=1.5 model=claude-sonnet-5-5\nmind2web model=gemini-4-carbon\nosworld limit=1")
     resolve_refs(cells, lambda pr: "unused")
     out = matrices(cells)
     assert out["has_mind2web"] and out["has_osworld"] and not out["has_grounding"]
@@ -696,20 +695,19 @@ def test_the_mind2web_matrix_item_and_the_batch_caps() -> None:
     first, second = out["mind2web"]["include"]
     assert first == {"label": "Claude Sonnet 5.5 · Mind2Web · 5 tasks · 40 steps", "ref": "", "limit": "5", "only": "", "steps": "40",
                      "model": "claude-sonnet-5-5", "gemini_model": "", "cap": "1.5", "suffix": "-cell1"}
-    assert second["ref"] == "abc" and second["gemini_model"] == "gemini-4-carbon" and second["suffix"] == "-cell2"
+    assert second["ref"] == "" and second["gemini_model"] == "gemini-4-carbon" and second["suffix"] == "-cell2"
     assert second["cap"] == "4" and second["steps"] == "30"
     assert matrices(parse_batch("grounding"))["mind2web"] == {"include": []}
     with pytest.raises(BatchError, match="add up to"):
         parse_batch("mind2web\nmind2web only=ab\nmind2web only=cd", 10)
 
 
-def test_a_repeated_mind2web_cell_is_refused_and_a_pr_is_pinned() -> None:
+def test_a_repeated_mind2web_cell_is_refused() -> None:
     with pytest.raises(BatchError, match="twice"):
         parse_batch("mind2web limit=5\nmind2web limit=5")
-    parse_batch("mind2web limit=5\nmind2web limit=5 ref=x")
-    cells = parse_batch("mind2web pr=9")
-    resolve_refs(cells, lambda pr: "sha" + pr)
-    assert cells[0].ref == "sha9" and matrices(cells)["mind2web"]["include"][0]["ref"] == "sha9"
+    cells = parse_batch("mind2web limit=5")
+    resolve_refs(cells, lambda pr: "unused")
+    assert matrices(cells)["mind2web"]["include"][0]["ref"] == ""
 
 
 def test_main_writes_the_mind2web_outputs(tmp_path, monkeypatch) -> None:

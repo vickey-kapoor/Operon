@@ -55,8 +55,8 @@ The first versioned entry. Version 0.1.0 never had a changelog, so this one cove
   focus on the test bench (#330 to #332).
 - Workflows trimmed and renamed in plain words; one benchmark entry point (#301, #303, #318, #401).
 - Pull requests are labelled `low-risk`, `risky` or `needs-vickey`, and the gate merges the first two itself once
-  checks, a real $0 check run, Codex and the operon-verifier app pass (KAN-216, 260, 298, 319, 337;
-  #369, #393, #429, #472, #489). Paid runs wait for Vickey's approval in the `paid-runs` environment (KAN-282, #391).
+  checks, a real $0 check run and Codex pass (KAN-216, 298, 319, 337;
+  #369, #393, #429, #472, #489). The operon-verifier app checks are not required. Paid runs wait for Vickey's approval in the `paid-runs` environment (KAN-282, #391).
 - Code shared by seven copied patterns was merged into shared helpers (KAN-199, #501, #503).
 - Coding moved to Claude Code on the Windows PC; the local playbook and setup guide were added (#475, #483).
 

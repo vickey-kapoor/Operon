@@ -92,7 +92,7 @@ async def check_done(client: Any, intent: str, closing_message: str, screenshot_
     )
     try:
         raw = await asyncio.wait_for(client.generate_perception(prompt, screenshot_path), timeout=DONE_CHECK_DEADLINE_S)
-    except Exception as exc:  # noqa: BLE001 - a checker failure must never fail a run (TimeoutError included)
+    except Exception as exc:  # a checker failure must never fail a run (TimeoutError included)
         return DoneCheckResult("error", error=f"{type(exc).__name__}: {exc}"[:300], prompt=None)
     latest = getattr(client, "latest_usage", None)
     usage = latest() if callable(latest) else None

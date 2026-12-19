@@ -269,8 +269,8 @@ def _run_test_report(
         "NO_ENV": "success",
         "MAIN_ONLY": main_only,
     }
-    return subprocess.run(  # noqa: S603
-        ["bash", "-eo", "pipefail", "-c", _report_script("report")],  # noqa: S607
+    return subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", _report_script("report")],
         env=env,
         capture_output=True,
         text=True,

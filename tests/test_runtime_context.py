@@ -91,7 +91,7 @@ def test_stream_and_loops_live_on_the_runtime(fresh_runtime) -> None:
     assert fresh_runtime.stream.active_run_id == "r1" and fresh_runtime.stream.active_loop is marker
     ws_stream.set_agent_loop(marker)
     assert fresh_runtime.browser_loop is marker
-    set_active_manager(marker)  # type: ignore[arg-type]
+    set_active_manager(marker)
     assert get_active_manager() is marker
     fresh_runtime.browser_loop = None
     fresh_runtime.desktop_loop = type("L", (), {"executor": "desk"})()

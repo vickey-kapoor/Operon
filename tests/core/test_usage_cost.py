@@ -66,4 +66,4 @@ def test_every_gemini_model_the_osworld_runner_or_workflow_accepts_is_priced() -
         accepted |= {m.strip() for m in allowed.split("|") if m.strip() not in ("", '""')}
     for model in sorted(accepted):
         cost = estimate_usage_cost(provider="gemini", model=model, input_tokens=1, output_tokens=1)[2]
-        assert cost is not None, f"{model} is accepted by a benchmark runner but has no price in _GEMINI_PRICES"
+        assert cost is not None, f"{model} is accepted by a benchmark runner but has no price in models.yaml (add the model there)"

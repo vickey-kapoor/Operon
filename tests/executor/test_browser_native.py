@@ -329,11 +329,11 @@ async def test_bring_browser_to_foreground_retries_until_success(tmp_path: Path)
 async def test_bring_browser_to_foreground_uses_app_activate_fallback(tmp_path: Path) -> None:
     executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=False)
     executor._focus_browser_window = lambda _pid=None: False
-    executor._app_activate_browser_window = Mock(return_value=True)  # type: ignore[method-assign]
+    executor._app_activate_browser_window = Mock(return_value=True)
 
     await executor._bring_browser_to_foreground()
 
-    executor._app_activate_browser_window.assert_called_once()  # type: ignore[attr-defined]
+    executor._app_activate_browser_window.assert_called_once()
 
 
 def test_recorded_video_path_prefers_finalized_session_name(tmp_path: Path) -> None:
@@ -763,7 +763,7 @@ async def test_batch_child_check_stops_a_batch_before_a_blocked_child(tmp_path: 
     async def check(child: AgentAction) -> str | None:
         return "page left the allowlist" if child.text == "secret" else None
 
-    executor.execute = fake_execute  # type: ignore[method-assign]
+    executor.execute = fake_execute
     executor.batch_child_check = check
     batch = AgentAction(
         action_type=ActionType.BATCH,

@@ -123,7 +123,7 @@ def _paused(url: str, batch: AgentAction, gate: TrustGate, mode: str | None = No
     async def _alive(run_id: str) -> bool:
         return False
 
-    loop._run_cancelled = _alive  # type: ignore[method-assign]
+    loop._run_cancelled = _alive
     decision = PolicyDecision(action=batch, rationale="log in", confidence=0.9, active_subgoal="s")
     page = asyncio.run(loop._current_url_for_trust_gate("r", secret=True))
     text = loop._pre_execution_gate_text(decision, intent="x", run_id="r", current_url=page, permission_mode=mode)
@@ -207,7 +207,7 @@ async def _alive(run_id: str) -> bool:
 def test_approved_desktop_batch_types_the_secret() -> None:
     desktop = _DesktopBatch()
     loop = _loop(desktop, TrustGate(enabled=True))
-    loop._run_cancelled = _alive  # type: ignore[method-assign]
+    loop._run_cancelled = _alive
     batch = _batch(
         AgentAction(action_type=ActionType.TYPE, text="alice"),
         AgentAction(action_type=ActionType.PRESS_KEY, key="tab"),

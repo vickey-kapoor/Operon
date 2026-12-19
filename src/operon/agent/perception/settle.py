@@ -78,7 +78,7 @@ def frame_signature(image_bytes: bytes) -> bytes | None:
     try:
         with Image.open(io.BytesIO(image_bytes)) as img:
             return img.convert("L").resize(SIGNATURE_SIZE, Image.Resampling.BILINEAR).tobytes()
-    except Exception:  # noqa: BLE001 - a bad frame must never break an action
+    except Exception:  # a bad frame must never break an action
         logger.debug("settle: could not read frame", exc_info=True)
         return None
 
@@ -88,7 +88,7 @@ def signature_from_rgb(rgb: bytes, size: tuple[int, int]) -> bytes | None:
     try:
         with Image.frombytes("RGB", size, rgb) as img:
             return img.convert("L").resize(SIGNATURE_SIZE, Image.Resampling.BILINEAR).tobytes()
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("settle: could not read raw frame", exc_info=True)
         return None
 
@@ -178,7 +178,7 @@ async def _bounded_grab(grab: FrameGrab, timeout_s: float) -> bytes | None:
     """One grab, given up on (None) if it fails or outlasts ``timeout_s``."""
     try:
         return await asyncio.wait_for(grab(), timeout=max(timeout_s, 0.05))
-    except Exception:  # noqa: BLE001 - includes TimeoutError: a slow grab counts as a failed one
+    except Exception:  # includes TimeoutError: a slow grab counts as a failed one
         logger.debug("settle: frame grab failed or timed out", exc_info=True)
         return None
 
@@ -186,7 +186,7 @@ async def _bounded_grab(grab: FrameGrab, timeout_s: float) -> bytes | None:
 def _notify(observer: FrameObserver, index: int, signature: bytes, change: float | None) -> None:
     try:
         observer.observe(index, signature, change)
-    except Exception:  # noqa: BLE001 - an observer must never stall an action
+    except Exception:  # an observer must never stall an action
         logger.debug("settle: observer failed", exc_info=True)
 
 

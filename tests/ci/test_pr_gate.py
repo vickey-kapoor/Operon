@@ -830,7 +830,7 @@ def test_a_fork_pr_is_never_ready(head: dict[str, Any]) -> None:
 
 def test_merge_ready_requires_a_risk() -> None:
     with pytest.raises(TypeError):
-        gate.merge_ready(_pr(), GOOD_CHECKS, [_codex(), _marker()], status=GOOD_STATUS)  # type: ignore[call-arg]
+        gate.merge_ready(_pr(), GOOD_CHECKS, [_codex(), _marker()], status=GOOD_STATUS)
 
 
 def test_cli_low_risk_label_with_a_workflow_file_is_not_ready(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1139,6 +1139,8 @@ def test_every_paid_run_pattern_matches_a_real_file(pattern: str) -> None:
         "src/operon/api/run_usage.py",
         "src/operon/api/run_usage/__init__.py",
         "src/operon/models/usage/__init__.py",
+        "src/operon/models/catalog.py",  # KAN-377: decides which file the cost cap's prices come from
+        "src/operon/models/catalog/__init__.py",
         "src/operon/core/settings/__init__.py",
         "src/operon/api/runtime_config/__init__.py",
         "src/operon/api/runtime/services/__init__.py",
@@ -2301,7 +2303,7 @@ def test_pending_outside_the_who_did_what_line_is_not_flagged() -> None:
     assert not gate.has_pending_step(body)
     assert _ready(pr=_pr(body=body)) == (True, ["all gates passed"])
     assert not gate.has_pending_step(None)
-    assert not gate.has_pending_step(5)  # type: ignore[arg-type]
+    assert not gate.has_pending_step(5)
 
 
 @pytest.mark.parametrize(

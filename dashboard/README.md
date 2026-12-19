@@ -26,6 +26,7 @@ lists the tasks that flipped (`summary.score_range` and `summary.change`, writte
 importer; KAN-60, docs/evaluation.md).
 
 - `index.html`, `app.js`, `style.css`: the page. Plain JS and inline SVG charts, no build step.
+- `models.js`: the model display names (`PROFILE_NAMES`, `GEMINI_NAMES`), generated from `src/operon/agent/backends/model_adapter/models.yaml` by `python -m operon.models.catalog --write`; do not edit it by hand (KAN-377).
 - `api/runs.js` (`GET /api/runs`): every run with its summary and config.
 - `api/report.js` (`GET /api/report?key=<run key>`): one run with its per-task results.
 - `api/tasks.js` (`GET /api/tasks`): every task result of every run, slimmed for the history and cost cards.
@@ -106,7 +107,7 @@ flagged on its own when it stopped at its cost cap, ended early (`live_bench` sa
 its report after every task, marked incomplete until the run finishes, so a crash,
 timeout or cancelled workflow keeps what it spent), ran only some tasks
 (`--only`/`--category`, saved as `partial-*.json`; `--skip-partial` leaves those out),
-or made model calls with no price (a model missing from the price table, which would
+or made model calls with no price (a model missing from the price catalog, `models.yaml`, which would
 count as $0).
 
 ## Screenshots and traces

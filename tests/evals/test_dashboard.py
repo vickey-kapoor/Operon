@@ -790,8 +790,8 @@ def test_free_score_import_writes_the_card_the_line_and_the_merges(tmp_path) -> 
     assert import_scorecards([tmp_path], conn, "https://github.example/run/1") == [123]
     sql, row = conn.calls[-1]
     assert "INSERT INTO free_scores" in sql and "ON CONFLICT (run_id) DO UPDATE" in sql
-    assert row["verdict"] == "worse" and json.loads(row["merges"]) == [380]  # type: ignore[index]
-    assert row["run_url"] == "https://github.example/run/1" and json.loads(row["scorecard"])["scenarios"]["total"] == 1  # type: ignore[index]
+    assert row["verdict"] == "worse" and json.loads(row["merges"]) == [380]
+    assert row["run_url"] == "https://github.example/run/1" and json.loads(row["scorecard"])["scenarios"]["total"] == 1
 
 
 def test_free_score_import_without_a_verdict_file_still_saves_the_card(tmp_path) -> None:
@@ -800,7 +800,7 @@ def test_free_score_import_without_a_verdict_file_still_saves_the_card(tmp_path)
     _write_night(tmp_path, _card())
     conn = _FakeConn()
     assert import_scorecards([tmp_path], conn) == [123]
-    assert conn.calls[-1][1]["verdict"] is None  # type: ignore[index]
+    assert conn.calls[-1][1]["verdict"] is None
 
 
 def test_a_bad_scorecard_is_refused_and_not_written(tmp_path, capsys) -> None:
@@ -814,7 +814,7 @@ def test_a_bad_scorecard_is_refused_and_not_written(tmp_path, capsys) -> None:
     assert not any("INSERT" in sql for sql, _ in conn.calls)
     assert "Skipping" in capsys.readouterr().err
     with pytest.raises(ScorecardError):
-        write_scorecard(conn, _card(run_id=None))  # type: ignore[arg-type]
+        write_scorecard(conn, _card(run_id=None))
 
 
 def test_the_free_scores_table_grants_select_only_when_the_role_exists() -> None:

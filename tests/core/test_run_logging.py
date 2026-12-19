@@ -176,7 +176,7 @@ async def test_a_resume_logs_with_the_run_tag(monkeypatch: pytest.MonkeyPatch, t
     monkeypatch.setattr(loop, "check_resume_environment", check)
     try:
         await loop.resume_run(state.run_id)
-    except Exception:  # noqa: BLE001 - only the line made on the way in matters here
+    except Exception:  # only the line made on the way in matters here
         pass
 
     assert seen == [state.run_id]

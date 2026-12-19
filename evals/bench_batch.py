@@ -63,7 +63,7 @@ from dataclasses import dataclass
 from evals.osworld import (
     DEFAULT_GEMINI_MODEL,
     GEMINI_MODELS,  # the Gemini allow-list (KAN-361)
-    MODEL_LABELS,  # the one allow-list of OSWorld models; the module imports no Operon code
+    MODEL_LABELS,  # the one allow-list of OSWorld models, generated from models.yaml; the module imports no Operon code
 )
 
 KINDS = ("grounding", "osworld", "mind2web")

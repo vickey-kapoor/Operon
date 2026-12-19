@@ -176,7 +176,7 @@ def _browser(frame: np.ndarray, url: str = "https://app.test/deep"):
     page.screenshot = AsyncMock(return_value=_png(frame))
     page.keyboard.press = AsyncMock()
     page.mouse.click = AsyncMock()
-    ex._current_page = AsyncMock(return_value=page)  # type: ignore[method-assign]
+    ex._current_page = AsyncMock(return_value=page)
     return ex, page
 
 

@@ -1,0 +1,176 @@
+"""The one catalog of model ids, prices and labels (KAN-377).
+
+``src/operon/agent/backends/model_adapter/models.yaml`` holds every model Operon prices or names: the registry
+profiles and the ``catalog:`` entries (Gemini, and older Claude ids). This module reads the PACKAGED file, never
+``$OPERON_MODEL_REGISTRY``, so the Anthropic and Gemini prices the run cost cap uses do not move with a custom
+registry. OpenAI and open-weight cost still comes from the pricing line of the resolved profile, which a custom
+registry can change.
+
+Two files are generated from it, for code that must not import Operon or PyYAML:
+
+* ``evals/osworld_models.json``: the OSWorld runner's allow-lists and labels.
+* ``dashboard/models.js``: the eval dashboard's display names (Vercel's root is ``dashboard/``).
+
+``python -m operon.models.catalog --write`` writes them; ``--check`` fails when they are stale.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections.abc import Mapping
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+from types import MappingProxyType
+
+# (input, output, cache read) in USD per million tokens, as ``estimate_usage_cost`` reads them.
+Prices = tuple[float, float, float]
+
+PACKAGED_REGISTRY = Path(__file__).resolve().parents[1] / "agent" / "backends" / "model_adapter" / "models.yaml"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+OSWORLD_JSON = REPO_ROOT / "evals" / "osworld_models.json"
+DASHBOARD_JS = REPO_ROOT / "dashboard" / "models.js"
+FIX_IT = "run python -m operon.models.catalog --write"
+
+
+@dataclass(frozen=True)
+class Catalog:
+    # Read-only views: the catalog is cached and shared, so nothing may change it.
+    anthropic_prices: Mapping[str, Prices]
+    gemini_prices: Mapping[str, Prices]
+    osworld_profiles: Mapping[str, str]  # profile name -> label, in models.yaml order
+    dashboard_profiles: Mapping[str, str]  # the same profiles -> the dashboard's name
+    osworld_gemini: Mapping[str, str]  # gemini id -> label, default first
+    default_gemini: str
+
+    @property
+    def model_ids(self) -> list[str]:
+        """Every id and name the catalog knows, for the guard that finds a second copy of the list."""
+        return sorted({*self.anthropic_prices, *self.gemini_prices, *self.osworld_profiles, *self.osworld_gemini})
+
+
+@lru_cache(maxsize=1)
+def catalog() -> Catalog:
+    """The catalog of the packaged models.yaml."""
+    return build_catalog(PACKAGED_REGISTRY)
+
+
+def build_catalog(path: Path) -> Catalog:
+    # Imported here: the registry's package pulls in operon.models.usage, which imports this module.
+    from operon.agent.backends.model_adapter.registry import (
+        ModelRegistryError,
+        load_catalog,
+        load_registry,
+    )
+
+    profiles = load_registry(path)
+    entries = load_catalog(path)
+    anthropic: dict[str, Prices] = {}
+    gemini: dict[str, Prices] = {}
+    for name, profile in profiles.items():
+        if profile.adapter != "claude_native":
+            continue
+        p = profile.pricing
+        if p.input_per_mtok is None or p.output_per_mtok is None or p.cached_input_per_mtok is None:
+            raise ModelRegistryError(f"profile {name}: a claude_native profile needs input, output and cached input prices")
+        key = profile.model.lower()
+        prices = (p.input_per_mtok, p.output_per_mtok, p.cached_input_per_mtok)
+        if anthropic.get(key, prices) != prices:
+            raise ModelRegistryError(f"profile {name}: model {profile.model!r} is also priced differently by another profile")
+        anthropic[key] = prices
+    for model_id, entry in entries.items():
+        price = entry.pricing
+        (anthropic if entry.provider == "anthropic" else gemini)[model_id.lower()] = (
+            price.input_per_mtok, price.output_per_mtok, price.cached_input_per_mtok)
+    osworld = {name: p for name, p in profiles.items() if p.osworld}
+    default = next((model_id for model_id, entry in entries.items() if entry.osworld_default), None)
+    if default is None:
+        raise ModelRegistryError(f"{path}: the catalog needs one entry with osworld_default: true")
+    # Default first, then models.yaml order.
+    gemini_labels = {default: entries[default].label or default}
+    for model_id, entry in entries.items():
+        if entry.osworld and entry.provider == "gemini" and model_id != default:
+            gemini_labels[model_id] = entry.label or model_id
+    return Catalog(
+        anthropic_prices=MappingProxyType(anthropic),
+        gemini_prices=MappingProxyType(gemini),
+        osworld_profiles=MappingProxyType({name: p.label or name for name, p in osworld.items()}),
+        dashboard_profiles=MappingProxyType({name: p.dashboard_label or p.label or name for name, p in osworld.items()}),
+        osworld_gemini=MappingProxyType(gemini_labels),
+        default_gemini=default,
+    )
+
+
+def osworld_json_text(cat: Catalog | None = None) -> str:
+    cat = cat or catalog()
+    body = {
+        "_generated": "Generated from src/operon/agent/backends/model_adapter/models.yaml by "
+                      "python -m operon.models.catalog --write; do not edit.",
+        "profiles": dict(cat.osworld_profiles),
+        "gemini": dict(cat.osworld_gemini),
+        "default_gemini": cat.default_gemini,
+    }
+    return json.dumps(body, indent=2, ensure_ascii=False) + "\n"
+
+
+def _js_object(name: str, mapping: Mapping[str, str]) -> str:
+    rows = "".join(f"  {json.dumps(k)}: {json.dumps(v, ensure_ascii=False)},\n" for k, v in mapping.items())
+    return f"const {name} = {{\n{rows}}};\n"
+
+
+def dashboard_js_text(cat: Catalog | None = None) -> str:
+    cat = cat or catalog()
+    non_default = {k: v for k, v in cat.osworld_gemini.items() if k != cat.default_gemini}
+    return (
+        "// Generated from src/operon/agent/backends/model_adapter/models.yaml by\n"
+        "// python -m operon.models.catalog --write; do not edit.\n"
+        '"use strict";\n\n'
+        + _js_object("PROFILE_NAMES", cat.dashboard_profiles)
+        + _js_object("GEMINI_NAMES", non_default)
+    )
+
+
+def generated_files() -> dict[Path, str]:
+    return {OSWORLD_JSON: osworld_json_text(), DASHBOARD_JS: dashboard_js_text()}
+
+
+def stale_files() -> list[Path]:
+    """Generated files that are missing or differ from what models.yaml produces."""
+    stale = []
+    for path, text in generated_files().items():
+        try:
+            current = path.read_bytes()
+        except OSError:
+            current = None
+        if current != text.encode("utf-8"):
+            stale.append(path)
+    return stale
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--write", action="store_true", help="write the generated files")
+    group.add_argument("--check", action="store_true", help="exit 1 when a generated file is stale")
+    args = parser.parse_args(argv)
+    if not (OSWORLD_JSON.parent.is_dir() and DASHBOARD_JS.parent.is_dir()):
+        print("run from an Operon repo checkout: evals/ and dashboard/ were not found", file=sys.stderr)
+        return 2
+    if args.write:
+        for path, text in generated_files().items():
+            path.write_bytes(text.encode("utf-8"))
+            print(f"wrote {path.relative_to(REPO_ROOT).as_posix()}")
+        return 0
+    stale = stale_files()
+    for path in stale:
+        print(f"stale: {path.relative_to(REPO_ROOT).as_posix()}", file=sys.stderr)
+    if stale:
+        print(FIX_IT, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

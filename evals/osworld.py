@@ -33,26 +33,19 @@ SUBSET_FILE = Path(__file__).with_name("osworld_subset.json")
 # OSWorld's own runner waits 20 s before evaluating (lib_run_single.py): Chrome saves preference
 # changes to disk with a delay, and file-based checkers read the stale value if we score at once.
 EVALUATE_SETTLE_S = 20.0
-# The registry profiles (KAN-168, models.yaml) an OSWorld run may use besides Gemini, with the names runs
-# carry in chat. The one allow-list: bench_batch.py reads it from here. This file imports no Operon code.
-MODEL_LABELS = {
-    "claude-sonnet-5-5": "Claude Sonnet 5.5",
-    "claude-opus-5-5": "Claude Opus 5.5",
-    "claude-fable-5-2": "Claude Fable 5.2",
-    "openai-computer-use": "GPT computer use",  # gpt-6.1-sol, kept so old cells keep their meaning
-    "gpt-6.2-sol": "GPT-6.2 Sol",
-    "gpt-6.3-astra": "GPT-6.3 Astra",
-}
+# The OSWorld allow-lists come from osworld_models.json, generated from models.yaml (the one catalog of model ids,
+# prices and labels, KAN-377) by `python -m operon.models.catalog --write`. This file runs without Operon and
+# PyYAML, so it reads the JSON only. To add a model, edit models.yaml and run that command.
+_MODELS = json.loads(Path(__file__).with_name("osworld_models.json").read_text(encoding="utf-8"))
+# The registry profiles (KAN-168) an OSWorld run may use besides Gemini, with the names runs carry in chat.
+# The one allow-list: bench_batch.py reads it from here.
+MODEL_LABELS: dict[str, str] = dict(_MODELS["profiles"])
 # The Gemini models a run without --model may use (KAN-361), set through OPERON_DESKTOP_MODEL. Default first.
-DEFAULT_GEMINI_MODEL = "gemini-3.5-flash"
+DEFAULT_GEMINI_MODEL: str = _MODELS["default_gemini"]
 # Operon's own defaults for the done check and the planner (KAN-373); tests/evals pins them to Settings.
 DONE_CHECK_MODEL = "gemini-3.5-flash"
 PLANNER_MODEL = "gemini-3.5-flash-lite"
-GEMINI_MODELS = {
-    "gemini-3.5-flash": "Gemini 3.5 Flash",
-    "gemini-3.8-flash": "Gemini 3.8 Flash",
-    "gemini-4-carbon": "Gemini 4 Carbon",
-}
+GEMINI_MODELS: dict[str, str] = dict(_MODELS["gemini"])
 # A non-default Gemini model names the run; the default stays plain "Gemini" like earlier reports.
 GEMINI_LABELS = {k: v for k, v in GEMINI_MODELS.items() if k != DEFAULT_GEMINI_MODEL}
 RUN_ID_RE = re.compile(r"Run ([0-9a-f]{8}-[0-9a-f-]{27}|[0-9a-f]{8,}) started")
@@ -309,7 +302,7 @@ def run_one(env: Any, task: dict[str, str], config: dict[str, Any], *, max_steps
         phase = "evaluate"
         time.sleep(settle_s)  # let the apps flush their state to disk before the checker reads it
         score = float(env.evaluate())  # OSWorld's evaluator decides
-    except Exception as exc:  # noqa: BLE001 - one task's failure must not stop the others
+    except Exception as exc:  # one task's failure must not stop the others
         error = f"{type(exc).__name__}: {exc}"[:300]
         note = f"{phase} error: {error}"
         score = 0.0
@@ -357,11 +350,11 @@ def save_task_videos(results: list[dict[str, Any]], out: Path, python: str,
                 made += 1
                 continue
             why = (done.stderr or done.stdout or "").strip()[-200:]
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             why = str(exc)
         try:
             target.unlink(missing_ok=True)  # never leave a truncated MP4 to be uploaded
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         print(f"::warning::no video for {short}: {why}", flush=True)
     return made
@@ -400,7 +393,7 @@ def save_recordings(results: list[dict[str, Any]], out: Path, python: str,
             (out / "recordings" / f"osw_{short}.json").write_text(json.dumps(recording, indent=2) + "\n",
                                                                    encoding="utf-8")
             made += 1
-        except Exception as exc:  # noqa: BLE001 - a recording is a bonus; the report stands
+        except Exception as exc:  # a recording is a bonus; the report stands
             print(f"::warning::no recording for {short}: {str(exc)[:200]}", flush=True)
     return made
 
@@ -499,7 +492,7 @@ def hybrid_tools_ready(python: str, run: Callable[..., subprocess.CompletedProce
     try:
         done = run([python, "-c", "import " + ", ".join(HYBRID_MODULES)], capture_output=True, text=True,
                    timeout=120, check=False)
-    except Exception:  # noqa: BLE001 - any failure means not ready
+    except Exception:  # any failure means not ready
         return False
     return done.returncode == 0
 
@@ -618,7 +611,7 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
                                  runs_root=str(out / "osworld-runs"),
                                  logs_dir=str(out / "osworld-logs"), model=args.model, done_check=done_check, hybrid=hybrid,
                                  gemini_model=args.gemini_model, run=run)
-            except Exception as exc:  # noqa: BLE001 - keep going with the next task
+            except Exception as exc:  # keep going with the next task
                 error = f"{type(exc).__name__}: {exc}"[:300]
                 result = error_result(task, f"setup error: {error}", error, seconds=round(time.monotonic() - started))
             if result.get("error"):

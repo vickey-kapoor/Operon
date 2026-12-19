@@ -164,7 +164,7 @@ def test_overlapping_releases_never_see_the_fail_safe_off_and_both_finish() -> N
     def checked(key: str) -> None:
         raise AssertionError("the checked keyUp must not be used by a release")
 
-    checked.__wrapped__ = key_up  # type: ignore[attr-defined]
+    checked.__wrapped__ = key_up
     fake.keyUp = checked
     with patch("operon.executor.desktop.pyautogui", fake), patch("operon.executor.desktop._is_windows", return_value=False):
         threads = [threading.Thread(target=_with_keys_held, args=(["shift"], lambda: None)) for _ in range(2)]

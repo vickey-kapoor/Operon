@@ -98,7 +98,7 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   contents (page 295140). Every doc starts with a document control header: dates, approver, status, doc version. One
   short "Spec:" page per weekly initiative; bugs get none.
 - Jira: a few short plain paragraphs like KAN-202, no headings; plain titles (paid stories are recognised by the
-  `paid-run` label, not a title prefix); every story under an epic. Start each Claude comment with "(from Claude)". No
+  `paid-run` label, not a title prefix); every story under the one open epic, KAN-380. Start each Claude comment with "(from Claude)". No
   "deferred" stories: cancel with a comment, Done and label `cancelled`.
 - Don't propose new in-house eval tasks or seasons without asking (see "Direction").
 
@@ -177,7 +177,7 @@ memory, the run-time log, the story pickup) do not apply on the PC.
 
 | What | Where / how |
 |---|---|
-| Jira | Project **KAN**, board 1. Epics: KAN-7 (project), KAN-77 (architecture v2), KAN-113 (self-driving perception), KAN-139 (scaling stages), KAN-149 (audit). |
+| Jira | Project **KAN**, board 1. One open epic, KAN-380 "Operon open work": every open story sits under it, and the older epics are closed (Vickey, 2026-12-18). Everything not Done is on the board; Done stories and epics go to the Backlog. |
 | Confluence | Space **OPERON**, home page 295140 (hand-written TOC). |
 | GitHub | `vickey-kapoor/Operon`. API keys (Gemini, Anthropic, OpenAI) and `RUNNER_ADMIN_TOKEN` (OSWorld start-vm only) are secrets of the `paid-runs` environment: every paid run waits for Vickey's Approve (KAN-282). Actions: approval required for all external contributors. |
 | Paid workflow | `benchmark.yml` "Run Operon on test tasks (paid)": manual dispatch (`cells`), `/bench grounding` or `/bench batch` PR comments. Paid runs are OSWorld and grounding only (KAN-184). Engines: `osworld-bench.yml`, `grounding.yml`. Syntax in `evals/CLAUDE.md`. |

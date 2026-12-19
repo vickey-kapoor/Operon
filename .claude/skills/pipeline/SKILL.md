@@ -63,16 +63,16 @@ integrates. It does not write the code itself, except under the light pipeline b
 - Run the change for real at $0: a real end-to-end test run, a dry run on GitHub, or a replay of real data. Never a paid run, never a real model key.
 - Put a "Real check:" line in the PR body with the run or log link and what it showed. Tests and reviews alone do not count.
 - Every claim in the PR body (Proof, Real check, results) names its source (link, command output, `file:line`, test run) or says "not checked" (KAN-334).
-- The gate refuses to merge without that line and leaves a note (KAN-298). It requires the operon-verifier app's "Operon verifier" check run on the head, and "Operon top review" when the PR is risky. A comment does not count (docs/verifier-app.md).
+- The gate refuses to merge without that line and leaves a note (KAN-298). An ordinary PR merges on green required checks and a clean Codex review. The operon-verifier app's check runs are not required. A comment does not count as that review (docs/verifier-app.md).
 
 ## 6. Verify (needs-vickey only)
-- Verifier and Fable are for needs-vickey PRs: that is the story-thread review. A low-risk or risky PR has no story-thread verifier step. Codex's clean review of the head is its independent review (Vickey, 2026-12-08). The trusted auto-merge pass is the app check posted by the PC verifier (its own Windows account on Vickey's PC, KAN-379), not a comment (docs/verifier-app.md).
+- Verifier and Fable are for needs-vickey PRs: that is the story-thread review. A low-risk or risky PR has no story-thread verifier step. Codex's clean review of the head is its independent review (Vickey, 2026-12-08). The auto-merge gate trusts Codex's clean review of the head, not a comment and not the PC verifier's app checks (docs/verifier-app.md).
 - For a needs-vickey PR, start a fresh verifier (any model, `.claude/agents/verifier.md`) that did not write the change. It checks every
   finding and every fix, checks the "Real check:" line and that its link shows what the line claims, and reruns lint, types and tests. Send what it finds back to a coder (light pipeline: the main session fixes it
   itself), then verify again on the new head. The gate does not read this story-thread result: Vickey decides needs-vickey PRs.
 - Codex review: at most 3 rounds. If problems remain after round 3, ask Vickey. The Codex review after a Fable
   fix commit (below) does not count toward the 3.
-- Fable reviews only needs-vickey PRs (Vickey, 2026-12-06), with the verifier above. A plain risky PR merges on Codex plus the app's check runs. A needs-vickey PR
+- Fable reviews only needs-vickey PRs (Vickey, 2026-12-06), with the verifier above. A plain risky PR merges on Codex's clean review of the head. A needs-vickey PR
   still waits for Vickey's own merge; before an agent merges one by hand it must post a one-line comment on the PR quoting Vickey's "merge" for that PR (its number, where and when she said it) (KAN-336). Once code owner review is on in main's ruleset (KAN-343), her "merge" is her approving review on the head commit in GitHub, and that comment quotes it.
 - Run Fable once, at the end, on the final commit (after Codex and the verifier), not after every fix. Fix every note
   it makes, optional ones too. If that needs a new commit, run the verifier, one more Codex review (comment `@codex review`; the PR gate needs a Codex review on the head

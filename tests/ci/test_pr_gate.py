@@ -334,7 +334,7 @@ def _ready(**kw: Any) -> tuple[bool, list[str]]:
     if "checks" in kw:
         checks = kw["checks"]
     else:
-        checks = TOP_CHECKS if risk == "risky" else GOOD_CHECKS
+        checks = BASE_CHECKS
     return gate.merge_ready(
         kw.get("pr", _pr()),
         checks,
@@ -558,8 +558,7 @@ def _real_codex() -> dict[str, Any]:
 def test_real_codex_comment_ready_when_sha_matches() -> None:
     pr = _pr(head={"sha": REAL_SHA, "repo": {"full_name": "o/r"}})
     proof = {"runs": {"1": _one_run(REAL_SHA)}, "comments": {}, "unreadable": {}}
-    checks = [*BASE_CHECKS, _run(gate.VERIFIER_CHECK, sha=REAL_SHA)]
-    assert _ready(pr=pr, checks=checks, comments=[_real_codex()], proof=proof) == (True, ["all gates passed"])
+    assert _ready(pr=pr, checks=BASE_CHECKS, comments=[_real_codex()], proof=proof) == (True, ["all gates passed"])
 
 
 def test_real_codex_comment_stale_sha_is_not_ready() -> None:
@@ -586,25 +585,18 @@ RISKY_PR = _pr(labels=[{"name": "risky"}])
 
 
 def test_risky_with_every_other_proof_and_no_top_review_is_ready() -> None:
-    ok, why = _ready(pr=RISKY_PR, risk="risky", checks=GOOD_CHECKS, comments=[_codex(), _marker()])
-    assert not ok
-    assert any("no 'Operon top review' check run" in w for w in why), why
+    assert _ready(pr=RISKY_PR, risk="risky", checks=BASE_CHECKS, comments=[_codex(), _marker()]) == (
+        True,
+        ["all gates passed"],
+    )
 
 
 @pytest.mark.parametrize("risk", ["low-risk", "risky"])
 def test_codex_clean_and_no_verifier_marker_is_ready(risk: str) -> None:
-    """A marker comment grants nothing. The app's check run is what makes the PR ready."""
+    """A marker comment grants nothing. Green CI and a clean Codex review make an ordinary PR ready."""
     pr = _pr(labels=[{"name": risk}])
-    ok, why = _ready(pr=pr, risk=risk, checks=BASE_CHECKS, comments=[_codex(), _marker()])
-    assert not ok
-    assert any("no 'Operon verifier' check run" in w for w in why), why
-    if risk == "risky":
-        ok, why = _ready(pr=pr, risk=risk, checks=GOOD_CHECKS, comments=[_codex()])
-        assert not ok
-        assert any("no 'Operon top review' check run" in w for w in why), why
-        assert _ready(pr=pr, risk=risk, checks=TOP_CHECKS, comments=[_codex()]) == (True, ["all gates passed"])
-    else:
-        assert _ready(pr=pr, risk=risk, checks=GOOD_CHECKS, comments=[_codex()]) == (True, ["all gates passed"])
+    assert _ready(pr=pr, risk=risk, checks=BASE_CHECKS, comments=[_codex()]) == (True, ["all gates passed"])
+    assert _ready(pr=pr, risk=risk, checks=BASE_CHECKS, comments=[_codex(), _marker()]) == (True, ["all gates passed"])
 
 
 def test_codex_findings_open_or_an_older_head_is_not_ready() -> None:
@@ -616,10 +608,8 @@ def test_codex_findings_open_or_an_older_head_is_not_ready() -> None:
 
 def test_risky_with_top_review_for_the_head_is_ready() -> None:
     comments = [_codex(), _marker(), _top()]
+    assert _ready(pr=RISKY_PR, risk="risky", checks=BASE_CHECKS, comments=comments) == (True, ["all gates passed"])
     assert _ready(pr=RISKY_PR, risk="risky", checks=TOP_CHECKS, comments=comments) == (True, ["all gates passed"])
-    ok, why = _ready(pr=RISKY_PR, risk="risky", checks=GOOD_CHECKS, comments=comments)
-    assert not ok
-    assert any("no 'Operon top review' check run" in w for w in why), why
 
 
 @pytest.mark.parametrize(
@@ -633,7 +623,7 @@ def test_risky_with_top_review_for_the_head_is_ready() -> None:
     ids=["old-sha", "bot", "non-collaborator", "contributor"],
 )
 def test_a_bad_top_review_marker_does_not_block_a_risky_pr(top: dict[str, Any]) -> None:
-    assert _ready(pr=RISKY_PR, risk="risky", checks=TOP_CHECKS, comments=[_codex(), _marker(), top]) == (
+    assert _ready(pr=RISKY_PR, risk="risky", checks=BASE_CHECKS, comments=[_codex(), _marker(), top]) == (
         True,
         ["all gates passed"],
     )
@@ -641,10 +631,7 @@ def test_a_bad_top_review_marker_does_not_block_a_risky_pr(top: dict[str, Any]) 
 
 def test_a_verifier_or_top_review_marker_does_not_block_a_risky_pr() -> None:
     both = _top(body=f"\n<!-- operon-verifier: PASS {HEAD} -->")
-    assert _ready(pr=RISKY_PR, risk="risky", checks=TOP_CHECKS, comments=[_codex(), both]) == (True, ["all gates passed"])
-    ok, why = _ready(pr=RISKY_PR, risk="risky", checks=BASE_CHECKS, comments=[_codex(), both])
-    assert not ok
-    assert any("no 'Operon verifier' check run" in w for w in why), why
+    assert _ready(pr=RISKY_PR, risk="risky", checks=BASE_CHECKS, comments=[_codex(), both]) == (True, ["all gates passed"])
 
 
 @pytest.mark.parametrize(
@@ -679,11 +666,17 @@ def test_an_old_marker_comment_alone_no_longer_makes_anything_ready() -> None:
         "author_association": "OWNER",
         "body": f"<!-- operon-verifier: PASS {HEAD} -->",
     }
-    _bad(_ready(checks=BASE_CHECKS, comments=[_codex(), marker]), "no 'Operon verifier' check run")
+    _bad(_ready(checks=BASE_CHECKS, comments=[marker]), "no Codex review summary")
+    assert _ready(checks=BASE_CHECKS, comments=[_codex(), marker]) == (True, ["all gates passed"])
 
 
 def test_the_verifier_app_check_run_passes() -> None:
     assert _ready(checks=[*BASE_CHECKS, _run(gate.VERIFIER_CHECK, head_sha=HEAD.upper())]) == (True, ["all gates passed"])
+
+
+def test_an_ordinary_pr_is_ready_without_the_verifier_app_checks() -> None:
+    assert _ready(checks=BASE_CHECKS) == (True, ["all gates passed"])
+    assert _ready(pr=RISKY_PR, risk="risky", checks=BASE_CHECKS) == (True, ["all gates passed"])
 
 
 @pytest.mark.parametrize(
@@ -705,28 +698,27 @@ def test_the_verifier_app_check_run_passes() -> None:
     ],
     ids=["actions", "other-app", "no-app", "empty-app", "slug-case", "wrong-id", "no-id", "null-id", "string-id", "old-head", "null-head", "empty-head", "other-name"],
 )
-def test_a_verifier_run_that_does_not_count_is_not_ready(run: dict[str, Any]) -> None:
-    _bad(_ready(checks=[*BASE_CHECKS, run]), "no 'Operon verifier' check run from the operon-verifier app")
+def test_a_successful_verifier_run_that_is_not_the_app_does_not_block(run: dict[str, Any]) -> None:
+    """A successful run that is not the app's pass does not block, and is not required."""
+    assert _ready(checks=[*BASE_CHECKS, run]) == (True, ["all gates passed"])
 
 
-def test_a_verifier_run_without_a_head_sha_key_does_not_count() -> None:
+def test_a_successful_verifier_run_without_a_head_sha_does_not_block() -> None:
     run = _run(gate.VERIFIER_CHECK)
     del run["head_sha"]
-    _bad(_ready(checks=[*BASE_CHECKS, run]), "no 'Operon verifier' check run")
+    assert _ready(checks=[*BASE_CHECKS, run]) == (True, ["all gates passed"])
 
 
-def test_no_verifier_run_at_all_is_not_ready() -> None:
-    _bad(_ready(checks=BASE_CHECKS), "no 'Operon verifier' check run")
+def test_no_verifier_run_at_all_is_ready() -> None:
+    assert _ready(checks=BASE_CHECKS) == (True, ["all gates passed"])
 
 
 @pytest.mark.parametrize(
     ("over", "reason"),
     [
-        ({"conclusion": "failure"}, "check is failure"),
-        ({"conclusion": "cancelled"}, "check is cancelled"),
-        ({"conclusion": "neutral"}, "check is neutral"),
-        ({"conclusion": "skipped"}, "check is skipped"),
-        ({"conclusion": None}, "check is None"),
+        ({"conclusion": "failure"}, "check failure: Operon verifier"),
+        ({"conclusion": "cancelled"}, "check cancelled: Operon verifier"),
+        ({"conclusion": None}, "check None: Operon verifier"),
         ({"status": "in_progress", "conclusion": None}, "still running"),
         ({"status": "queued", "conclusion": None}, "still running"),
     ],
@@ -735,9 +727,17 @@ def test_a_verifier_run_that_is_not_a_success_is_not_ready(over: dict[str, Any],
     _bad(_ready(checks=[*BASE_CHECKS, _run(gate.VERIFIER_CHECK, **over)]), reason)
 
 
-def test_a_success_from_another_app_does_not_hide_the_missing_verifier() -> None:
+@pytest.mark.parametrize("conclusion", ["neutral", "skipped"])
+def test_a_neutral_or_skipped_verifier_run_does_not_block(conclusion: str) -> None:
+    assert _ready(checks=[*BASE_CHECKS, _run(gate.VERIFIER_CHECK, conclusion=conclusion)]) == (
+        True,
+        ["all gates passed"],
+    )
+
+
+def test_a_success_from_another_app_does_not_block() -> None:
     other = _run(gate.VERIFIER_CHECK, app={"slug": "github-actions"})
-    _bad(_ready(checks=[*BASE_CHECKS, other]), "from the operon-verifier app")
+    assert _ready(checks=[*BASE_CHECKS, other]) == (True, ["all gates passed"])
 
 
 def test_another_app_can_block_but_not_make_a_pr_ready() -> None:
@@ -749,8 +749,8 @@ def test_another_app_can_block_but_not_make_a_pr_ready() -> None:
 def test_the_newest_verifier_run_wins_a_later_failure_blocks() -> None:
     old = _run(gate.VERIFIER_CHECK, id=1)
     new = _run(gate.VERIFIER_CHECK, id=2, conclusion="failure")
-    _bad(_ready(checks=[*BASE_CHECKS, old, new]), "check is failure")
-    _bad(_ready(checks=[*BASE_CHECKS, new, old]), "check is failure")  # the order of the list does not matter
+    _bad(_ready(checks=[*BASE_CHECKS, old, new]), "check failure: Operon verifier")
+    _bad(_ready(checks=[*BASE_CHECKS, new, old]), "check failure: Operon verifier")  # the order of the list does not matter
 
 
 def test_an_older_failure_still_blocks_even_when_a_newer_success_exists() -> None:
@@ -771,13 +771,13 @@ def test_newest_run_is_picked_by_completed_at_when_ids_tie() -> None:
     assert why == ["check failure: Operon verifier"], why  # only the generic loop objects, not the newest-run rule
 
 
-def test_risky_needs_the_top_review_run_too() -> None:
-    _bad(_risky(GOOD_CHECKS), "no 'Operon top review' check run from the operon-verifier app")
+def test_risky_does_not_need_the_top_review_run() -> None:
+    assert _risky(BASE_CHECKS) == (True, ["all gates passed"])
     assert _risky(TOP_CHECKS) == (True, ["all gates passed"])
 
 
 def test_low_risk_does_not_need_the_top_review_run() -> None:
-    assert _ready(checks=GOOD_CHECKS)[0]
+    assert _ready(checks=BASE_CHECKS)[0]
 
 
 @pytest.mark.parametrize(
@@ -790,8 +790,8 @@ def test_low_risk_does_not_need_the_top_review_run() -> None:
     ],
     ids=["old-head", "no-head", "actions", "no-app"],
 )
-def test_risky_with_a_top_review_that_does_not_count_is_not_ready(top: dict[str, Any]) -> None:
-    _bad(_risky([*GOOD_CHECKS, top]), "no 'Operon top review' check run")
+def test_risky_with_a_successful_top_review_that_is_not_the_app_does_not_block(top: dict[str, Any]) -> None:
+    assert _risky([*BASE_CHECKS, top]) == (True, ["all gates passed"])
 
 
 @pytest.mark.parametrize("over", [{"conclusion": "failure"}, {"status": "in_progress", "conclusion": None}])
@@ -800,16 +800,23 @@ def test_risky_with_a_top_review_that_is_not_a_success_is_not_ready(over: dict[s
 
 
 def test_a_verifier_run_does_not_stand_in_for_the_top_review() -> None:
-    _bad(_risky([*GOOD_CHECKS, _run(gate.VERIFIER_CHECK, id=5)]), "no 'Operon top review'")
+    assert _risky([*BASE_CHECKS, _run(gate.VERIFIER_CHECK, id=5)]) == (True, ["all gates passed"])
 
 
 def test_a_top_review_run_does_not_stand_in_for_the_verifier() -> None:
-    _bad(_risky([*BASE_CHECKS, _run(gate.TOP_REVIEW_CHECK)]), "no 'Operon verifier'")
+    assert _risky([*BASE_CHECKS, _run(gate.TOP_REVIEW_CHECK)]) == (True, ["all gates passed"])
 
 
 def test_the_gate_no_longer_reads_markers() -> None:
     assert not hasattr(gate, "VERIFIER_RE") and not hasattr(gate, "TOP_REVIEW_RE")
     assert not hasattr(gate, "OWNER_ASSOCIATIONS")
+
+
+def test_the_verifier_app_identity_helper_still_recognises_a_real_pass() -> None:
+    assert gate._review_check_problems([_run(gate.VERIFIER_CHECK)], HEAD, gate.VERIFIER_CHECK) == []
+    assert gate._review_check_problems(BASE_CHECKS, HEAD, gate.VERIFIER_CHECK) == [
+        "no 'Operon verifier' check run from the operon-verifier app on the head commit"
+    ]
 
 
 @pytest.mark.parametrize(

@@ -21,6 +21,7 @@
 /tests/ci/test_pr_gate.py @vickey-kapoor
 /docs/verifier-app.md @vickey-kapoor
 /src/operon/models/usage.py @vickey-kapoor
+/src/operon/models/catalog.py @vickey-kapoor
 /src/operon/core/settings.py @vickey-kapoor
 /src/operon/agent/backends/model_adapter/registry.py @vickey-kapoor
 /src/operon/agent/backends/model_adapter/models.yaml @vickey-kapoor
@@ -32,6 +33,7 @@
 # A package next to a listed module would shadow it (KAN-230), so the gate treats it as that module.
 /tests/ci/test_pr_gate/ @vickey-kapoor
 /src/operon/models/usage/ @vickey-kapoor
+/src/operon/models/catalog/ @vickey-kapoor
 /src/operon/core/settings/ @vickey-kapoor
 /src/operon/agent/backends/model_adapter/registry/ @vickey-kapoor
 /src/operon/api/runtime_config/ @vickey-kapoor

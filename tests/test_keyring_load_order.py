@@ -81,7 +81,7 @@ def test_create_app_real_env_beats_dotenv_and_keyring(folder, memory_keyring, mo
 
 def test_create_app_survives_a_raising_backend(folder, monkeypatch) -> None:
     class Boom(keyring.backend.KeyringBackend):
-        priority = 1  # type: ignore[assignment]
+        priority = 1
 
         def get_password(self, service, username):
             raise RuntimeError("store locked")

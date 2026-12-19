@@ -214,7 +214,7 @@ class UiaPywinDriver:
         if sys.platform != "win32":
             raise UiaUnavailable("Windows UI Automation works only on Windows")
         try:
-            import uiautomation  # type: ignore[import-not-found,unused-ignore]
+            import uiautomation
         except ImportError as exc:
             raise UiaUnavailable("install the optional package: pip install uiautomation") from exc
         return uiautomation
@@ -295,7 +295,9 @@ def _process_name(pid: int) -> str:
     import ctypes
     from ctypes import wintypes
 
-    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined,unused-ignore]
+    if sys.platform != "win32":
+        raise OSError("Windows only")
+    kernel32 = ctypes.windll.kernel32
     handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
     if not handle:
         return str(pid)

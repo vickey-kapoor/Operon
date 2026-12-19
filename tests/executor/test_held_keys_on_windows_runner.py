@@ -166,7 +166,7 @@ def _keys_still_down() -> list[str]:
 @pytest.fixture(scope="module")
 def app(tmp_path_factory, layouts):
     out = tmp_path_factory.mktemp("held_keys_app")
-    process = subprocess.Popen([sys.executable, "-c", APP_SOURCE, str(out)])  # noqa: S603 - our own source
+    process = subprocess.Popen([sys.executable, "-c", APP_SOURCE, str(out)])  # our own source
     try:
         ready = _wait_for(lambda: (out / "ready.json").exists(), "the Tk window to report its rows")
         assert ready
@@ -190,7 +190,7 @@ def executor(tmp_path):
     yield instance
     try:
         asyncio.run(instance.aclose())
-    except Exception:  # noqa: BLE001 - nothing to clean up on a failed start
+    except Exception:  # nothing to clean up on a failed start
         pass
 
 

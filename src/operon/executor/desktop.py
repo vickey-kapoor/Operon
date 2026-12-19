@@ -73,7 +73,7 @@ except Exception as exc:  # pragma: no cover - exercised on headless CI
     def _unavailable(*_args, **_kwargs):
         raise RuntimeError("pyautogui is unavailable in this environment") from _PYAUTOGUI_IMPORT_ERROR
 
-    pyautogui = SimpleNamespace(  # type: ignore[assignment]
+    pyautogui = SimpleNamespace(
         FAILSAFE=True,
         PAUSE=0,
         click=_unavailable,
@@ -164,7 +164,7 @@ def _hscroll(pixels: int, x: int, y: int) -> None:
     clicks = wheel_clicks(pixels)
     pyautogui.moveTo(x, y)
     if sys.platform == "win32":
-        ctypes.windll.user32.mouse_event(_MOUSEEVENTF_HWHEEL, 0, 0, clicks * WIN_WHEEL_DELTA, 0)  # type: ignore[attr-defined]
+        ctypes.windll.user32.mouse_event(_MOUSEEVENTF_HWHEEL, 0, 0, clicks * WIN_WHEEL_DELTA, 0)
     else:
         pyautogui.hscroll(clicks, x=x, y=y)
 
@@ -179,7 +179,7 @@ def _double_click_interval_s() -> float:
     double-click. Windows reports the user's setting; elsewhere use the common default."""
     if sys.platform == "win32":
         try:
-            ms = int(ctypes.windll.user32.GetDoubleClickTime())  # type: ignore[attr-defined]
+            ms = int(ctypes.windll.user32.GetDoubleClickTime())
             if ms > 0:
                 return min(ms / 1000.0, _MAX_DOUBLE_CLICK_S)
         except Exception as exc:
@@ -297,13 +297,13 @@ def _set_dpi_awareness() -> None:
         # The handle must be passed pointer-sized; a plain int is 32-bit and the call fails.
         # It also fails (returns 0, no exception) when awareness was already fixed, e.g. by
         # pyautogui's import-time SetProcessDPIAware: dpi.warn_if_drifting() reports that (KAN-90).
-        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))  # type: ignore[attr-defined]
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
     except (AttributeError, OSError):
         try:
-            ctypes.windll.shcore.SetProcessDpiAwareness(2)  # type: ignore[attr-defined]
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
         except (AttributeError, OSError):
             try:
-                ctypes.windll.user32.SetProcessDPIAware()  # type: ignore[attr-defined]
+                ctypes.windll.user32.SetProcessDPIAware()
             except (AttributeError, OSError):
                 pass
 
@@ -317,7 +317,7 @@ def _foreground_monitor() -> dict | None:
     if sys.platform != "win32":
         return None
     try:
-        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        user32 = ctypes.windll.user32
         hwnd = user32.GetForegroundWindow()
         if not hwnd:
             return None
@@ -334,7 +334,7 @@ def _foreground_monitor() -> dict | None:
         left, top, right, bottom = (ctypes.c_int32.from_buffer(info, 4 + i * 4).value for i in range(4))
         with _mss() as sct:
             # skip monitors[0] (the virtual combined display)
-            return dpi.match_monitor(sct.monitors[1:], (left, top, right, bottom))  # type: ignore[arg-type]
+            return dpi.match_monitor(sct.monitors[1:], (left, top, right, bottom))
     except Exception as exc:
         logger.debug("_foreground_monitor: %s", exc)
     return None
@@ -345,7 +345,7 @@ def _foreground_window() -> int | None:
     if sys.platform != "win32":
         return None
     try:
-        return int(ctypes.windll.user32.GetForegroundWindow()) or None  # type: ignore[attr-defined]
+        return int(ctypes.windll.user32.GetForegroundWindow()) or None
     except Exception:
         return None
 
@@ -355,7 +355,7 @@ def _window_owner(hwnd: int) -> tuple[int | None, str]:
     if sys.platform != "win32":
         return None, ""
     try:
-        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        user32 = ctypes.windll.user32
         pid = ctypes.c_ulong(0)
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         buf = ctypes.create_unicode_buffer(256)
@@ -375,7 +375,7 @@ def _visible_windows() -> frozenset[int] | None:
     try:
         from ctypes import wintypes
 
-        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        user32 = ctypes.windll.user32
         found: set[int] = set()
 
         def _visit(hwnd: int, _lparam: int) -> bool:
@@ -383,7 +383,7 @@ def _visible_windows() -> frozenset[int] | None:
                 return True
             cloaked = ctypes.c_int(0)
             try:  # DWMWA_CLOAKED = 14: a suspended Store app is "visible" but not on screen
-                hresult = ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked), 4)  # type: ignore[attr-defined]
+                hresult = ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked), 4)
                 if hresult != 0:  # the call failed: do not trust the value
                     cloaked.value = 0
             except Exception:
@@ -392,7 +392,7 @@ def _visible_windows() -> frozenset[int] | None:
                 found.add(int(hwnd))
             return True
 
-        callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(_visit)  # type: ignore[attr-defined]
+        callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(_visit)
         user32.EnumWindows(callback, 0)
         return frozenset(found)
     except Exception:
@@ -473,7 +473,7 @@ def _window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
         from ctypes import wintypes
 
         rect = wintypes.RECT()
-        if not ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(rect)):  # type: ignore[attr-defined]
+        if not ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(rect)):
             return None
         return (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
     except Exception:
@@ -485,7 +485,7 @@ def _bring_to_front(hwnd: int) -> bool:
     if sys.platform != "win32":
         return False
     try:
-        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        user32 = ctypes.windll.user32
         if not user32.IsWindow(hwnd) or user32.GetForegroundWindow() == hwnd:
             return False
         if user32.IsIconic(hwnd):
@@ -585,7 +585,7 @@ def _drag_gesture(x: int, y: int, x_end: int, y_end: int) -> None:
         if pressed:
             try:
                 _release_mouse()
-            except Exception:  # noqa: BLE001 - the original failure matters more
+            except Exception:  # the original failure matters more
                 logger.warning("could not release the mouse button", exc_info=True)
         raise
     _release_mouse()
@@ -616,9 +616,11 @@ _MASK_FALLBACK = "f15"
 
 def _keybd_event() -> Callable[..., Any]:
     """``user32.keybd_event`` (Windows only; raises elsewhere, which selects the fallback key)."""
+    if sys.platform != "win32":
+        raise OSError("keybd_event is only available on Windows")
     import ctypes
 
-    return ctypes.windll.user32.keybd_event  # type: ignore[attr-defined,no-any-return,unused-ignore]
+    return ctypes.windll.user32.keybd_event
 
 
 def _mask_key(pressed: list[str]) -> str | None:
@@ -642,7 +644,7 @@ def _tap(name: str, down: Callable[[], Any], up: Callable[[], Any]) -> None:
     finally:
         try:
             up()
-        except Exception:  # noqa: BLE001 - the held keys are still released after this
+        except Exception:  # the held keys are still released after this
             logger.warning("could not release mask key %s", name, exc_info=True)
 
 
@@ -656,7 +658,7 @@ def _tap_mask(mask: str, key_down: Callable[..., Any], key_up: Callable[..., Any
                 lambda: keybd_event(_UNASSIGNED_VK, 0, _KEYEVENTF_KEYUP, 0),
             )
             return
-        except Exception:  # noqa: BLE001 - fall back to a key pyautogui can press
+        except Exception:  # fall back to a key pyautogui can press
             logger.warning("could not tap virtual key 0xE8; using %s as the mask key", _MASK_FALLBACK, exc_info=True)
             mask = _MASK_FALLBACK
     _tap(mask, lambda: key_down(mask), lambda: key_up(mask))
@@ -672,13 +674,13 @@ def _release_held(pressed: list[str]) -> None:
         if mask is not None:
             try:
                 _tap_mask(mask, key_down, key_up)
-            except Exception:  # noqa: BLE001 - the release below still matters most
+            except Exception:  # the release below still matters most
                 logger.warning("could not tap the mask key", exc_info=True)
     finally:
         for key in reversed(pressed):
             try:
                 key_up(key)
-            except Exception:  # noqa: BLE001 - release the rest regardless
+            except Exception:  # release the rest regardless
                 logger.warning("could not release held key %r", key, exc_info=True)
 
 
@@ -1071,7 +1073,7 @@ class DesktopExecutor(Executor):
                 monitor = _foreground_monitor() or sct.monitors[1]
                 shot = screen_grab.grab_rgb(sct, monitor)
                 return signature_from_rgb(bytes(shot.rgb), shot.size)
-        except Exception as exc:  # noqa: BLE001 - settle falls back to a plain sleep
+        except Exception as exc:  # settle falls back to a plain sleep
             logger.debug("settle: screen grab failed: %s", exc)
             return None
 
@@ -1578,9 +1580,10 @@ class DesktopExecutor(Executor):
             else:
                 proc = await asyncio.to_thread(
                     subprocess.Popen,
-                    # nosec B602: `command` is a hardcoded catalog constant (above) or the
+                    # `command` is a hardcoded catalog constant (above) or the
                     # full path of that same program from the local App Paths registry (quoted);
-                    # neither is user/model input, so shell=True carries no injection risk.
+                    # neither is user/model input, so shell=True carries no injection risk. Bandit reports
+                    # this call as B604; it is accepted in .bandit-baseline.json (not a suppression here).
                     run_command,
                     shell=True,
                     stdout=subprocess.DEVNULL,

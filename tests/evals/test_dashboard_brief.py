@@ -14,6 +14,8 @@ from pathlib import Path
 import pytest
 
 APP_JS = Path(__file__).resolve().parents[2] / "dashboard" / "app.js"
+# PROFILE_NAMES and GEMINI_NAMES are generated from models.yaml into models.js (KAN-377).
+MODELS_JS = APP_JS.with_name("models.js")
 FUNCTIONS = ("isShownRun", "familyName", "harnessSuffix", "baseLabel", "configLabel", "fmtUsd", "taskResults", "likelyCause", "runChanges",
              "previousRun", "briefHeadline", "burnHeadline")
 CONSTANTS = ("BACKEND_NAMES", "PROFILE_NAMES", "GEMINI_NAMES", "OTHER_MODEL", "OUTCOME_LABELS", "fmtPct", "fmtSec")
@@ -39,7 +41,7 @@ def _constant_source(source: str, name: str) -> str:
 
 
 def _run(expression: str, multi_model: tuple[str, ...] = ()):
-    source = APP_JS.read_text(encoding="utf-8")
+    source = APP_JS.read_text(encoding="utf-8") + "\n" + MODELS_JS.read_text(encoding="utf-8")
     script = f"const MULTI_MODEL = {json.dumps(list(multi_model))};\n"
     script += "\n".join(_constant_source(source, name) for name in CONSTANTS)
     script += "\n" + "\n".join(_function_source(source, name) for name in FUNCTIONS)

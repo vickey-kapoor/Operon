@@ -64,7 +64,7 @@ def _events(units: list[int]) -> list[Input]:
 
 
 def _user32():
-    return ctypes.windll.user32  # type: ignore[attr-defined]
+    return ctypes.windll.user32
 
 
 def _send(events: list[Input]) -> None:

@@ -99,7 +99,7 @@ def encode_screenshot(path: Path, max_long_edge: int = _MAX_LONG_EDGE) -> tuple[
             buffer = io.BytesIO()
             image.convert("RGB").save(buffer, format="JPEG", quality=85)
         return base64.b64encode(buffer.getvalue()).decode("ascii"), "image/jpeg", width, height
-    except Exception:  # noqa: BLE001 - an unreadable image is sent as-is
+    except Exception:  # an unreadable image is sent as-is
         logger.debug("Could not decode screenshot %s; sending raw bytes", path)
         return base64.b64encode(raw).decode("ascii"), "image/png", 0, 0
 
@@ -481,7 +481,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         if self.browser_runtime is not None and hasattr(self.browser_runtime, "get_current_url"):
             try:
                 return await self.browser_runtime.get_current_url()
-            except Exception:  # noqa: BLE001 - the URL is a courtesy, never a blocker
+            except Exception:  # the URL is a courtesy, never a blocker
                 return None
         return None
 
@@ -543,7 +543,7 @@ def _zoom_result(call: dict[str, Any], screenshot: Path, sent_width: int, sent_h
         )
         buffer = io.BytesIO()
         crop.save(buffer, format="JPEG", quality=85)
-    except Exception:  # noqa: BLE001 - a bad region is Claude's to fix, never a crash
+    except Exception:  # a bad region is Claude's to fix, never a crash
         result["is_error"] = True
         result["content"] = "Error: zoom needs region [x0, y0, x1, y1] inside the screenshot."
         return result

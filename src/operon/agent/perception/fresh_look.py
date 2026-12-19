@@ -96,6 +96,6 @@ def spot_changed(
         if not data:
             return None
         return sum(1 for v in data if v > PIXEL_DIFF) / len(data)
-    except Exception as exc:  # noqa: BLE001 - an unreadable image means "no answer", never a failure
+    except Exception as exc:  # an unreadable image means "no answer", never a failure
         logger.debug("fresh look: compare failed: %s", exc)
         return None

@@ -829,7 +829,7 @@ def test_a_fork_pr_is_never_ready(head: dict[str, Any]) -> None:
 
 def test_merge_ready_requires_a_risk() -> None:
     with pytest.raises(TypeError):
-        gate.merge_ready(_pr(), GOOD_CHECKS, [_codex(), _marker()], status=GOOD_STATUS)  # type: ignore[call-arg]
+        gate.merge_ready(_pr(), GOOD_CHECKS, [_codex(), _marker()], status=GOOD_STATUS)
 
 
 def test_cli_low_risk_label_with_a_workflow_file_is_not_ready(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1152,6 +1152,8 @@ def test_every_paid_run_pattern_matches_a_real_file(pattern: str) -> None:
         "src/operon/api/run_usage.py",
         "src/operon/api/run_usage/__init__.py",
         "src/operon/models/usage/__init__.py",
+        "src/operon/models/catalog.py",  # KAN-377: decides which file the cost cap's prices come from
+        "src/operon/models/catalog/__init__.py",
         "src/operon/core/settings/__init__.py",
         "src/operon/api/runtime_config/__init__.py",
         "src/operon/api/runtime/services/__init__.py",
@@ -2152,7 +2154,7 @@ def test_pending_outside_the_who_did_what_line_is_not_flagged() -> None:
     assert not gate.has_pending_step(body)
     assert _ready(pr=_pr(body=body)) == (True, ["all gates passed"])
     assert not gate.has_pending_step(None)
-    assert not gate.has_pending_step(5)  # type: ignore[arg-type]
+    assert not gate.has_pending_step(5)
 
 
 @pytest.mark.parametrize(
@@ -2641,7 +2643,8 @@ def _free_modules() -> set[str]:
 
 # Eval modules that still wait for Vickey: judge_check calls the paid judge model, and live_desktop_bench is run by
 # hand by scripts/azure-desktop-runner/setup-runner.ps1 (its comment names it; the drift check reads that).
-_UNREACHED_BUT_WAITING = {"evals.judge_check", "evals.live_desktop_bench"}
+# evals.waa (KAN-184): the Windows Agent Arena runner has no paid workflow yet; it is paid code, never free.
+_UNREACHED_BUT_WAITING = {"evals.judge_check", "evals.live_desktop_bench", "evals.waa"}
 
 
 def _helper_modules() -> set[str]:
@@ -2938,7 +2941,7 @@ def test_every_eval_report_helper_is_a_real_file_under_a_paid_pattern() -> None:
 
 
 def test_the_closure_seeds_only_from_entry_points() -> None:
-    assert _paid_eval_closure() == set(_evals_modules()) - _free_modules() - (_UNREACHED_BUT_WAITING & {"evals.judge_check"})
+    assert _paid_eval_closure() == set(_evals_modules()) - _free_modules() - (_UNREACHED_BUT_WAITING & {"evals.judge_check", "evals.waa"})
     assert "evals.live_bench" in _paid_eval_closure({"scripts/x.sh": "python -m evals.live_bench"})
 
 

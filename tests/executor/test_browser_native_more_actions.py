@@ -291,7 +291,7 @@ async def test_read_text_unwritable_output_path_becomes_a_failure(tmp_path: Path
 
 def _takeover_executor(tmp_path: Path, page: SimpleNamespace, run_id: str = "run-1") -> NativeBrowserExecutor:
     executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=True)
-    executor._sessions[run_id] = SimpleNamespace(page=page)  # type: ignore[assignment]
+    executor._sessions[run_id] = SimpleNamespace(page=page)
     return executor
 
 

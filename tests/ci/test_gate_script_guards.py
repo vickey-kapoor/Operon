@@ -114,9 +114,10 @@ def test_the_guard_sees_an_imported_or_aliased_subprocess_call() -> None:
 
 
 # Scripts that are copied out of main and run alone, with no other file of scripts/ beside them: the verifier session
-# copies post_review_check.py (docs/verifier-app.md) and red-test.yml copies red_test_check.py. Neither may import
-# gate_common or another script, or every post (or every red test) would crash before doing anything.
-RUN_ALONE = ("post_review_check.py", "red_test_check.py")
+# copies post_review_check.py (docs/verifier-app.md), red-test.yml copies red_test_check.py, and the PC verifier's
+# setup copies run_pc_verifier.py into the verifier user's profile (KAN-379). None may import gate_common or another
+# script, or every post (or every red test, or every verifier pass) would crash before doing anything.
+RUN_ALONE = ("post_review_check.py", "red_test_check.py", "run_pc_verifier.py")
 
 
 def test_scripts_that_are_copied_alone_still_run_alone(tmp_path: Path) -> None:

@@ -31,7 +31,7 @@ def chromium():
 
         with sync_playwright() as p:
             installed = Path(p.chromium.executable_path).exists()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         unavailable(f"Playwright is unavailable: {exc}")
     if not installed:
         unavailable("Playwright Chromium is not installed (playwright install chromium)")

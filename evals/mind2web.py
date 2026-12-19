@@ -716,6 +716,8 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
         if label is None:
             r.update(passed=False, score=0, ungraded=True, grade_note="the grader returned no label")
         else:
+            r.pop("ungraded", None)  # a regrade that now has a label clears an earlier attempt's marker
+            r.pop("grade_note", None)
             r.update(passed=label == 1, score=label)
     report["graded"] = True
     report["grader"] = {"name": GRADER_MODE, "model": args.grader_model, "commit": GRADER_COMMIT,

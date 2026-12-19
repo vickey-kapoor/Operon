@@ -653,3 +653,18 @@ def test_a_result_json_for_another_task_is_not_graded_and_a_plain_one_is(tmp_pat
     assert m.ungradable_reason({"task_id": "pass1", "steps": 1}, tmp_path, frozenset({"pass1"})) is None
     (folder / "result.json").write_text(json.dumps({**ok, "task_id": "fail1"}), encoding="utf-8")
     assert m.ungradable_reason({"task_id": "pass1", "steps": 1}, tmp_path, frozenset({"pass1"})) is not None
+
+
+def test_a_regrade_with_a_label_clears_the_earlier_ungraded_marker(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Codex on #521: a first grade that gave no label marks the task ungraded; a later grade that labels it must
+    clear that marker and its note, or the dashboard keeps hiding the whole run's score."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1", "fail1"])
+    data = json.loads(report.read_text(encoding="utf-8"))
+    data["results"][0].update(passed=False, score=0, ungraded=True, grade_note="the grader returned no label")
+    report.write_text(json.dumps(data), encoding="utf-8")
+    assert grade(tmp_path, report, traj, grader, capsys) == 0
+    by = {r["task_id"]: r for r in json.loads(report.read_text(encoding="utf-8"))["results"]}
+    assert by["pass1"]["passed"] is True and "ungraded" not in by["pass1"] and "grade_note" not in by["pass1"]
+    assert json.loads(report.read_text(encoding="utf-8"))["summary"]["ungraded"] == []

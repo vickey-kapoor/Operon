@@ -605,12 +605,15 @@ def grader_output_path(output_dir: Path, model: str) -> Path:
 # None, which argparse never lets happen (upstream src/utils.py OpenaiEngine, src/run.py). So the key must reach
 # that argument, but not the OS command line, where other processes could read it. This launcher puts the
 # key from the environment into sys.argv inside the grader's own process and then runs run.py as __main__.
+# It also drops the working folder from sys.path, so the grader imports only from its own src/ and its packages.
+# The grader hands its OpenAI client to multiprocessing workers, which works only with the fork start method:
+# keep its venv on Python 3.12 (the workflows and the e2e test use `uv venv --python 3.12`; 3.14 uses forkserver).
 GRADER_LAUNCHER = (
     "import os, runpy, sys\n"
     "argv = sys.argv[1:]\n"
     "argv[argv.index('--api_key') + 1] = os.environ['OPENAI_API_KEY']\n"
     "sys.argv = argv\n"
-    "sys.path.insert(0, os.path.dirname(os.path.abspath(argv[0])))\n"
+    "sys.path[:] = [os.path.dirname(os.path.abspath(argv[0]))] + [p for p in sys.path if p not in ('', os.getcwd())]\n"
     "runpy.run_path(argv[0], run_name='__main__')\n"
 )
 KEY_PLACEHOLDER = "from-OPENAI_API_KEY"

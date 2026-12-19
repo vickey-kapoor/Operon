@@ -174,6 +174,11 @@ def find_reports(paths: list[Path], include_partial: bool = True) -> list[Path]:
     return found
 
 
+def from_a_mind2web_run_artifact(path: Path) -> bool:
+    """A report the dashboard-data workflow took from a ``mind2web-run*`` artifact (its grade job uploaded none)."""
+    return any(part.startswith("mind2web-run") for part in path.parent.parts)
+
+
 def run_key(report: dict) -> str:
     config = report.get("config") or {}
     parts = [
@@ -932,6 +937,10 @@ def import_reports(
             data = json.loads(path.read_text(encoding="utf-8"))
             if path.name.startswith("partial-") and isinstance(data, dict):
                 data.setdefault("partial", True)  # reports from before live_bench recorded it
+            if is_mind2web_report(data) and from_a_mind2web_run_artifact(path):
+                # The run job writes this file with the benchmarked ref's code (maybe a PR's), so a score in it is not
+                # the official grader's: import it for its spend only, whatever it says (KAN-263, verifier on #521).
+                data["graded"] = False
             try:
                 report = prepare(data, overrides, path.stem.removeprefix("osworld-").removeprefix("mind2web-"))
             except UnusableReport as exc:  # an OSWorld or Mind2Web report with no usable start time, or a WAA report (no import yet): skip it (any other error fails the import)

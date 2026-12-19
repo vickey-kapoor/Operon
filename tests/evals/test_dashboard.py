@@ -1120,6 +1120,30 @@ def test_import_saves_an_ungraded_mind2web_report_as_a_flagged_cost_only_run(tmp
     assert written and written[0]["config"]["flagged"].startswith("ungraded")
 
 
+@pytest.mark.parametrize("folder, flagged", [("mind2web-run-cell2", True), ("mind2web-run", True), ("mind2web-report", False)])
+def test_a_report_from_a_mind2web_run_artifact_is_cost_only_even_if_it_says_graded(tmp_path, monkeypatch, folder, flagged) -> None:
+    """Verifier on #521: the run job writes that file with the benchmarked ref's code, so a "graded": true and all
+    passes in it must not become a scored run. Only the grade job's mind2web-report artifact is scored."""
+    import evals.dashboard as dashboard
+
+    path = tmp_path / "artifacts" / "7" / folder / "mind2web-20261220T101500.json"
+    path.parent.mkdir(parents=True)
+    report = _mind2web_report(graded=True)
+    for r in report["results"]:
+        r["passed"] = True
+    path.write_text(json.dumps(report))
+    written: list[dict] = []
+    monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
+    monkeypatch.setattr(dashboard, "write_report", lambda conn, report: written.append(report) or "key")
+    assert import_reports([tmp_path / "artifacts" / "7"], _NoConn(), {}) == ["key"]
+    run_flag = written[0]["config"].get("flagged")
+    if flagged:
+        assert run_flag and run_flag.startswith("ungraded")
+        assert written[0]["summary"]["success_rate"] is None
+    else:
+        assert not run_flag
+
+
 def test_a_waa_report_is_skipped_and_an_osworld_report_next_to_it_is_imported(tmp_path, monkeypatch, capsys) -> None:
     """KAN-184: no dashboard import for Windows Agent Arena yet; it must not stop the folder's import."""
     import evals.dashboard as dashboard

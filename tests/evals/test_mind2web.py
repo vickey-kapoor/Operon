@@ -761,6 +761,23 @@ def test_held_keys_are_part_of_a_click_scroll_or_drag_description() -> None:
     assert m.describe({"action_type": "click", "x": 4, "y": 5, "modifiers": []}) == "click (4, 5)"
 
 
+def test_the_grader_launcher_does_not_import_from_the_working_folder(tmp_path: Path) -> None:
+    """Verifier on #521: under ``python -c`` the working folder is on sys.path; the grader must import only from
+    its own src/ and the installed packages, never a file that happens to sit in the folder it runs from."""
+    src = tmp_path / "grader" / "src"
+    src.mkdir(parents=True)
+    (src / "run.py").write_text("import sys, os\nprint(repr(sys.path[:2]))\nimport shadowme\n", encoding="utf-8")
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "shadowme.py").write_text("raise SystemExit('imported from the working folder')\n", encoding="utf-8")
+    env = {**os.environ, "OPENAI_API_KEY": "k"}
+    env.pop("PYTHONPATH", None)
+    done = subprocess.run([sys.executable, "-c", m.GRADER_LAUNCHER, str(src / "run.py"), "--api_key", m.KEY_PLACEHOLDER],
+                          cwd=work, env=env, capture_output=True, text=True, timeout=60)
+    assert "imported from the working folder" not in done.stdout + done.stderr
+    assert "ModuleNotFoundError" in done.stderr and "shadowme" in done.stderr
+
+
 def _workflow(name: str) -> dict:
     import yaml
 

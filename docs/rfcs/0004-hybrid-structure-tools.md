@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Proposed (rules only; no code yet) |
+| **Status** | Implemented behind `OPERON_STRUCTURE` (off by default). Declared only on the Gemini computer-use backends. Making hybrid the default still waits for a measured run |
 | **Created** | 2026-12-09 |
 | **Story** | KAN-269 (epic KAN-268; spec in Confluence, OPERON page 10485809) |
 | **Related** | [RFC 0001](0001-cua-v2.md) (Move 7, reopened), [RFC 0002](0002-tool-action-channel.md), [`../architecture.md`](../architecture.md) |
@@ -24,18 +24,27 @@ the default and the fallback, for any app that shows little structure.
 3. Pixels are the fallback. With structure off, or when an app shows none, nothing changes.
 4. Every action, by any way, goes through the same safety gates (the list in `CLAUDE.md`, for example the trust
    gate, file guard, permission modes, confidence gate, step budget and secret-type gate) and the same run logs as a click.
-   The visual servo applies to an act-by-id unless KAN-270 decides otherwise and writes it back here.
+   The visual servo applies to an act-by-id when that act becomes a pixel click. OSWorld structure
+   clicks and types go through the OSWorld executor, so its servo still runs. Browser, Windows UIA
+   and Linux AT-SPI act on the control itself and do not send a mouse click, so the desktop visual
+   servo does not run on those acts.
 5. Structure is model-called tools only. It is read inside the tools and their backends
    (browser page structure, Linux AT-SPI, Windows UIA), kept outside the folders that
    `tests/test_invariants.py` scans. Policy, loop and prompts never read it themselves.
 6. It ships behind an env flag that starts off (new setting, `.env.example` and `Settings` updated in the
    story that adds it). Making hybrid the default waits for a measured run.
 
-## 3. Tools (built in later stories)
+## 3. Tools (built)
 
 Two tools: read the controls on screen, and act on them by id (a batch of acts in one call).
-KAN-270 builds the interface and gates on a fake screen; KAN-271 (browser), KAN-272 (Linux),
-KAN-273 (OSWorld VM) and KAN-275 (Windows) add the backends; KAN-274 logs which way each step went.
+KAN-270 built the interface and gates; KAN-271 (browser), KAN-272 (Linux AT-SPI),
+KAN-273 (OSWorld VM) and KAN-275 (Windows UIA) added the backends; KAN-274 logs which way each
+step went. See [`../structure-tools.md`](../structure-tools.md).
+
+Wiring today: `OPERON_STRUCTURE` defaults to off. `api/runtime/loops.py:_with_tools` attaches
+the tools only when the backend is Gemini `computer_use`. A registry-model run does not get
+them. Guest machines without a structure backend answer that structure is not available.
+The `waa` environment refuses to start while tools or structure are on.
 
 ## 4. Why this is not a rejected idea
 

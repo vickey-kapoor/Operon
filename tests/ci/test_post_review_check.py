@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -180,3 +181,76 @@ def test_main_reports_a_missing_app_id(capsys: pytest.CaptureFixture[str], monke
     argv = ["--repo", "o/r", "--sha", SHA, "--kind", "verifier", "--conclusion", "success", "--summary-file", str(summary)]
     assert prc.main(argv) == 1
     assert "OPERON_VERIFIER_APP_ID" in capsys.readouterr().err
+
+
+def test_signing_works_where_os_has_no_fchmod(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows has no os.fchmod (KAN-379): signing must not call it, and must still delete the key file."""
+    seen: dict[str, str] = {}
+
+    def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        seen["path"] = argv[-1]
+        assert Path(argv[-1]).read_text(encoding="utf-8") == "PEM-TEXT"
+        return subprocess.CompletedProcess(argv, 0, stdout=b"\xfbsig", stderr=b"")
+
+    monkeypatch.setattr(prc.sys, "platform", "win32")
+    monkeypatch.delattr(prc.os, "fchmod", raising=False)
+    monkeypatch.setattr(prc.subprocess, "run", fake_run)
+    assert prc.sign_rs256("msg", "PEM-TEXT") == prc.b64url(b"\xfbsig")
+    assert not Path(seen["path"]).exists()
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="needs the openssl CLI")
+def test_real_signing_works_where_os_has_no_fchmod(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    key = tmp_path / "key.pem"
+    subprocess.run(["openssl", "genrsa", "-out", str(key), "2048"], check=True, capture_output=True)
+    pem = key.read_text(encoding="utf-8")
+    monkeypatch.setattr(prc.sys, "platform", "win32")
+    monkeypatch.delattr(prc.os, "fchmod", raising=False)
+    assert prc.sign_rs256("msg", pem)
+
+
+# Runs the script's main() in a child whose default text encoding is not UTF-8 (cp1252 on Windows, ASCII with
+# LC_ALL=C elsewhere), so a bare read_text() fails or garbles (KAN-379).
+_CHILD = """
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("prc_child", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+got = {}
+def fake_post(repo, sha, kind, conclusion, summary, app_id, pem):
+    got["summary"] = summary
+    got["pem"] = pem
+    return "url"
+m.post_check = fake_post
+code = m.main(["--repo", "o/r", "--sha", sys.argv[2], "--kind", "verifier", "--conclusion", "success",
+               "--summary-file", sys.argv[3]])
+open(sys.argv[4], "w", encoding="utf-8").write(json.dumps({"code": code, **got}))
+"""
+
+
+def test_summary_and_key_file_are_read_as_utf8_whatever_the_locale(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    text = "Review \u2014 passed \u2713"
+    pem = "-----BEGIN TEST DATA-----\n# caf\u00e9\nAAAA\n-----END TEST DATA-----\n"
+    summary = tmp_path / "s.md"
+    summary.write_bytes(text.encode("utf-8"))
+    keyfile = tmp_path / "k.pem"
+    keyfile.write_bytes(pem.encode("utf-8"))
+    out = tmp_path / "out.json"
+    env = {k: v for k, v in os.environ.items() if k not in ("OPERON_VERIFIER_APP_KEY",)}
+    env.update(
+        OPERON_VERIFIER_APP_ID="1",
+        OPERON_VERIFIER_APP_KEY_FILE=str(keyfile),
+        PYTHONUTF8="0",
+        PYTHONCOERCECLOCALE="0",
+        PYTHONIOENCODING="utf-8",
+        LC_ALL="C",
+    )
+    res = subprocess.run(
+        [sys.executable, "-c", _CHILD, str(ROOT / "scripts" / "post_review_check.py"), SHA, str(summary), str(out)],
+        env=env,
+        capture_output=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr.decode(errors="replace")
+    got = json.loads(out.read_text(encoding="utf-8"))
+    assert got == {"code": 0, "summary": text, "pem": pem}

@@ -1132,3 +1132,16 @@ def test_a_waa_report_is_skipped_and_an_osworld_report_next_to_it_is_imported(tm
     assert import_reports([tmp_path], _NoConn(), {}) == ["stored-key"]
     err = capsys.readouterr().err
     assert "Skipping waa-20261130T101500Z.json" in err and "Windows Agent Arena" in err
+
+
+def test_two_mind2web_runs_in_the_same_second_get_different_keys() -> None:
+    """Codex on #521: parallel cells with different Gemini models, or the same model twice, start in the same second;
+    the second import must not overwrite the first (and its spend)."""
+    from evals.dashboard import run_key
+
+    flash = prepare({**_mind2web_report(), "model_id": "gemini-3.5-flash", "run_uid": "a1"}, {})
+    carbon = prepare({**_mind2web_report(), "model_id": "gemini-4-carbon", "run_uid": "b2"}, {})
+    again = prepare({**_mind2web_report(), "model_id": "gemini-3.5-flash", "run_uid": "c3"}, {})
+    keys = {run_key(flash), run_key(carbon), run_key(again)}
+    assert len(keys) == 3 and all("mind2web" in k for k in keys)
+    assert "gemini-4-carbon" in run_key(carbon)

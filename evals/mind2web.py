@@ -28,6 +28,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+import uuid
 import zlib
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -498,13 +499,14 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
     out = base / name
     target = out / f"{name}.json"
     started_at = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    run_uid = uuid.uuid4().hex[:12]  # two runs that start in the same second (parallel batch cells) stay apart
     results: list[dict[str, Any]] = []
     state = {"stopped": False}
 
     def save(complete: bool = False) -> None:
         report = {"benchmark": BENCHMARK, "harness": "thin", "auto_confirm": True, "started_at": started_at,
                   "dataset_revision": DATASET_REVISION, "git_sha": git_sha, "version": checkout_version(),
-                  "model": args.model, "model_id": model_id,
+                  "model": args.model, "model_id": model_id, "run_uid": run_uid,
                   "label": f"{model_label(args.model, args.gemini_model)} · Mind2Web",
                   "max_steps": args.steps, "cost_cap_usd": cap, "tasks_planned": len(tasks), "suite_size": SUITE_SIZE,
                   "complete": complete, "budget_stop": state["stopped"], "graded": False, "grader": None,
@@ -622,6 +624,32 @@ def unsafe_trajectory(folder: Path) -> bool:
     return any(p.is_symlink() for p in folder.rglob("*")) if folder.is_dir() else False
 
 
+_SHOT_NAME = re.compile(r"[0-9]{1,4}\.png")
+
+
+def trajectory_names_are_plain(folder: Path, task_id: str) -> bool:
+    """The grader joins each ``action_history[].screenshot`` to the trajectory folder and opens it, and keys its label
+    by the file's ``task_id``: both must be what ``write_trajectory`` writes (``<n>.png`` files in ``trajectory/``, and
+    this folder's own id). A missing or unreadable file passes here; the screenshot check below fails it."""
+    path = folder / "result.json"
+    if not path.is_file():
+        return True
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict) or data.get("task_id") != task_id:
+        return False
+    history = data.get("action_history") or []
+    if not isinstance(history, list):
+        return False
+    for step in history:
+        name = step.get("screenshot") if isinstance(step, dict) else None
+        if not isinstance(name, str) or not _SHOT_NAME.fullmatch(name) or not (folder / "trajectory" / name).is_file():
+            return False
+    return True
+
+
 def ungradable_reason(result: dict[str, Any], trajectories: Path, known_ids: frozenset[str] | None = None) -> str | None:
     """Why a task is failed without grading: its id is not one of the frozen subset's (the report comes from the run
     artifact, which a PR's code may have written, so its id never becomes a path before this check), its folder
@@ -631,6 +659,8 @@ def ungradable_reason(result: dict[str, Any], trajectories: Path, known_ids: fro
         return "its task id is not one of the frozen subset's"
     if unsafe_trajectory(trajectories / task_id):
         return "its trajectory folder holds a link"
+    if not trajectory_names_are_plain(trajectories / task_id, task_id):
+        return "its result.json names another task or a screenshot outside its own folder"
     shots = list((trajectories / task_id / "trajectory").glob("*.png"))
     if result.get("status") == "error" and not result.get("steps"):
         return "the run errored before any step"

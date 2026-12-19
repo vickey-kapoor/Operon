@@ -184,6 +184,9 @@ def run_key(report: dict) -> str:
         *([config["model_profile"]] if config.get("model_profile") else []),
         report["started_at"],
     ]
+    if report["suite"] == "mind2web":  # KAN-263: Gemini variants have no profile, and parallel cells can share a second
+        parts[-1:-1] = [config.get("model") or "unknown"] if not config.get("model_profile") else []
+        parts += [config["run_uid"]] if config.get("run_uid") else []
     return "-".join(str(part).replace("/", "_") for part in parts)
 
 
@@ -343,6 +346,7 @@ def mind2web_as_run(report: dict, stamp: str | None = None) -> dict:
         "label": report.get("label"),
         "grader": report.get("grader"),
         "dataset_revision": report.get("dataset_revision"),
+        **({"run_uid": str(report["run_uid"])} if report.get("run_uid") else {}),
         **({"model_profile": profile} if profile else {}),
         **({"version": report["version"]} if report.get("version") else {}),
         **(report.get("config") or {}),

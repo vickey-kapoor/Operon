@@ -624,3 +624,27 @@ def test_grade_never_copies_a_crafted_id_into_the_grader(tmp_path: Path, monkeyp
     graded = {r["task_id"]: r for r in json.loads(report.read_text(encoding="utf-8"))["results"]}
     assert graded[evil]["passed"] is False and "frozen subset" in graded[evil]["grade_note"]
     assert not (grader / "src" / "backoff").exists() and graded["pass1"]["passed"] is True
+
+
+@pytest.mark.parametrize("shot", ["/etc/passwd", "../../secret.png", "1.png/../../x.png", "a.png", 5])
+def test_a_result_json_naming_a_screenshot_outside_its_folder_is_not_graded(tmp_path: Path, shot) -> None:
+    """Verifier on #521: the official grader opens os.path.join(trajectory, screenshot) and sends it to the grader
+    model, so a crafted name could send any file on the runner."""
+    folder = tmp_path / "pass1"
+    (folder / "trajectory").mkdir(parents=True)
+    (folder / "trajectory" / "1.png").write_bytes(b"png")
+    (folder / "result.json").write_text(json.dumps({"task_id": "pass1", "action_history": [{"action": "a", "screenshot": shot}]}),
+                                        encoding="utf-8")
+    reason = m.ungradable_reason({"task_id": "pass1", "steps": 1}, tmp_path, frozenset({"pass1"}))
+    assert reason == "its result.json names another task or a screenshot outside its own folder"
+
+
+def test_a_result_json_for_another_task_is_not_graded_and_a_plain_one_is(tmp_path: Path) -> None:
+    folder = tmp_path / "pass1"
+    (folder / "trajectory").mkdir(parents=True)
+    (folder / "trajectory" / "1.png").write_bytes(b"png")
+    ok = {"task_id": "pass1", "action_history": [{"action": "a", "screenshot": "1.png"}]}
+    (folder / "result.json").write_text(json.dumps(ok), encoding="utf-8")
+    assert m.ungradable_reason({"task_id": "pass1", "steps": 1}, tmp_path, frozenset({"pass1"})) is None
+    (folder / "result.json").write_text(json.dumps({**ok, "task_id": "fail1"}), encoding="utf-8")
+    assert m.ungradable_reason({"task_id": "pass1", "steps": 1}, tmp_path, frozenset({"pass1"})) is not None

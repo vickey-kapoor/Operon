@@ -853,7 +853,8 @@ def add_change(conn, report: dict, drop_threshold: float | None = None) -> None:
     elif not report["results"]:
         return
     else:
-        rng = score_range(report["results"])
+        ungraded = str((report.get("config") or {}).get("flagged") or "").startswith("ungraded")
+        rng = None if ungraded else score_range(report["results"])  # a cost-only Mind2Web run has no score
         if rng:
             summary.setdefault("score_range", rng)
         run, _ = to_rows(report)

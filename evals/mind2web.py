@@ -606,9 +606,32 @@ def run_grader(grader_dir: Path, trajectories: Path, output_dir: Path, *, model:
     return labels
 
 
-def ungradable_reason(result: dict[str, Any], trajectories: Path) -> str | None:
-    """Why a task is failed without grading: it ran no step, or took no screenshot."""
-    shots = list((trajectories / result["task_id"] / "trajectory").glob("*.png"))
+_TASK_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")  # never a path: no dot, slash or backslash
+
+
+def frozen_task_ids(path: Path = TASKS_FILE) -> frozenset[str]:
+    """The ids of the fixed subset in this checkout (the grade job runs main's copy)."""
+    return frozenset(str(t["task_id"]) for t in load_tasks(path))
+
+
+def unsafe_trajectory(folder: Path) -> bool:
+    """True when a trajectory folder holds a link, or is one: the grade step copies it, so a link could pull a file
+    from outside the downloaded artifact into what the grader reads."""
+    if folder.is_symlink():
+        return True
+    return any(p.is_symlink() for p in folder.rglob("*")) if folder.is_dir() else False
+
+
+def ungradable_reason(result: dict[str, Any], trajectories: Path, known_ids: frozenset[str] | None = None) -> str | None:
+    """Why a task is failed without grading: its id is not one of the frozen subset's (the report comes from the run
+    artifact, which a PR's code may have written, so its id never becomes a path before this check), its folder
+    holds a link, it ran no step, or it took no screenshot."""
+    task_id = result.get("task_id")
+    if not isinstance(task_id, str) or not _TASK_ID.fullmatch(task_id) or task_id not in (known_ids or frozen_task_ids()):
+        return "its task id is not one of the frozen subset's"
+    if unsafe_trajectory(trajectories / task_id):
+        return "its trajectory folder holds a link"
+    shots = list((trajectories / task_id / "trajectory").glob("*.png"))
     if result.get("status") == "error" and not result.get("steps"):
         return "the run errored before any step"
     if not shots:
@@ -632,8 +655,9 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
         return 2
     results = report.get("results", [])
     todo = []
+    known_ids = frozen_task_ids(Path(args.tasks_file))
     for r in results:
-        reason = ungradable_reason(r, trajectories)
+        reason = ungradable_reason(r, trajectories, known_ids)
         if reason:
             r.update(passed=False, score=0, grade_note=f"failed without grading: {reason}")
         else:
@@ -643,7 +667,7 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
         stage = Path(tempfile.mkdtemp(prefix="mind2web-grade-"))
         try:
             for r in todo:  # the grader reads every folder in its trajectories dir: give it only the gradable ones
-                shutil.copytree(trajectories / r["task_id"], stage / "trajectories" / r["task_id"])
+                shutil.copytree(trajectories / r["task_id"], stage / "trajectories" / r["task_id"], symlinks=True)
             labels = run_grader(grader_dir, stage / "trajectories", stage / "out", model=args.grader_model, python=args.grader_python,
                                 api_key=api_key, run=run)
         except (GraderError, OSError, subprocess.SubprocessError) as exc:
@@ -762,6 +786,8 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "grade":
             p.add_argument("--report", required=True)
             p.add_argument("--trajectories", required=True)
+            p.add_argument("--tasks-file", default=str(TASKS_FILE),
+                           help="the frozen task list; only its ids are graded (the report may come from a PR's code)")
     return parser
 
 

@@ -111,6 +111,7 @@ def test_a_scripted_run_is_graded_by_the_official_grader(tmp_path: Path, site, m
         monkeypatch.setenv("OPENAI_API_KEY", "fake-grader-credential")
         assert m.main(["grade", "--report", str(report_path), "--trajectories", str(report_path.parent / "trajectories"),
                        "--grader-dir", str(grader), "--grader-python", str(python), "--grader-model", "gpt-fake",
+                       "--tasks-file", str(tasks),
                        "--fetch"]) == 0
     finally:
         gemini.stop()

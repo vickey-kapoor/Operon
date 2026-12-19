@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import textwrap
@@ -314,6 +315,7 @@ def fake_grader_dir(tmp_path: Path, monkeypatch) -> Path:
     (d / "src").mkdir(parents=True)
     (d / "src" / "run.py").write_text(FAKE_GRADER, encoding="utf-8")
     monkeypatch.setattr(m, "GRADER_SHA256", {"src/run.py": m.sha256_file(d / "src" / "run.py")})
+    monkeypatch.setattr(m, "frozen_task_ids", lambda path=m.TASKS_FILE: frozenset({"pass1", "fail1", "nolabel1", "noshot1"}))
     return d
 
 
@@ -580,3 +582,45 @@ def test_the_grade_step_keeps_the_report_when_grading_fails() -> None:
     script = step["run"]
     assert "|| status=$?" in script
     assert script.index("|| status=$?") < script.index('cp "$report" graded/') < script.index('exit "$status"')
+
+
+@pytest.mark.parametrize("task_id", ["../../.var/grader/src/backoff", "..", "a/b", "a\\b", "pass1.", "", 7, None])
+def test_a_task_id_that_is_not_a_frozen_id_never_becomes_a_path(tmp_path: Path, task_id) -> None:
+    """Verifier on #521: the report comes from the run artifact, which a PR's code may write; a crafted id could copy
+    a package into the grader's folder. Such an id is refused before any path is built."""
+    reason = m.ungradable_reason({"task_id": task_id, "steps": 3}, tmp_path, frozenset({"pass1"}))
+    assert reason == "its task id is not one of the frozen subset's"
+
+
+def test_an_id_outside_the_real_frozen_list_is_refused_and_a_listed_one_is_not() -> None:
+    ids = m.frozen_task_ids()
+    assert len(ids) == 25 and "6db4a0e346976f2729ba9afcd3208941" in ids
+    assert m.ungradable_reason({"task_id": "0" * 32, "steps": 1}, Path("/nonexistent"), ids) == "its task id is not one of the frozen subset's"
+    assert m.ungradable_reason({"task_id": "6db4a0e346976f2729ba9afcd3208941", "steps": 1}, Path("/nonexistent"), ids) == "no screenshot was saved"
+
+
+def test_a_trajectory_folder_with_a_link_is_not_graded(tmp_path: Path) -> None:
+    folder = tmp_path / "pass1" / "trajectory"
+    folder.mkdir(parents=True)
+    (folder / "0.png").write_bytes(b"png")
+    try:
+        (folder / "secret.png").symlink_to(tmp_path / "elsewhere")
+    except OSError:
+        pytest.skip("this system cannot make a symlink")
+    assert m.ungradable_reason({"task_id": "pass1", "steps": 1}, tmp_path, frozenset({"pass1"})) == "its trajectory folder holds a link"
+
+
+def test_grade_never_copies_a_crafted_id_into_the_grader(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1"])
+    data = json.loads(report.read_text(encoding="utf-8"))
+    evil = os.path.relpath(grader / "src" / "backoff", traj / "x" / "y")  # copytree's target is stage/trajectories/<id>
+    (traj / evil).mkdir(parents=True, exist_ok=True)
+    (traj / evil / "__init__.py").write_text("raise SystemExit('planted')", encoding="utf-8")
+    data["results"].append({**data["results"][0], "task_id": evil})
+    report.write_text(json.dumps(data), encoding="utf-8")
+    assert grade(tmp_path, report, traj, grader, capsys) == 0
+    graded = {r["task_id"]: r for r in json.loads(report.read_text(encoding="utf-8"))["results"]}
+    assert graded[evil]["passed"] is False and "frozen subset" in graded[evil]["grade_note"]
+    assert not (grader / "src" / "backoff").exists() and graded["pass1"]["passed"] is True

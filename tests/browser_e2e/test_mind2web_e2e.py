@@ -28,13 +28,24 @@ JUDGE_REPLY = ('**Key Points**:\n1. Open the page\n**Reasoning**: The page is sh
 class FakeServer:
     """A local HTTP server answering every POST with ``reply(path, body)``; keeps what it was asked."""
 
-    def __init__(self, reply) -> None:
+    def __init__(self, reply, bearer: str | None = None) -> None:
         self.requests: list[tuple[str, dict]] = []
+        self.refused = 0
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+                if bearer is not None and self.headers.get("Authorization") != f"Bearer {bearer}":
+                    # Fable on #521: like OpenAI, refuse a request that does not carry the real key.
+                    outer.refused += 1
+                    data = json.dumps({"error": {"message": "Incorrect API key provided", "code": "invalid_api_key"}}).encode()
+                    self.send_response(401)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 outer.requests.append((self.path, body))
                 data = json.dumps(reply(self.path, body, len(outer.requests))).encode()
                 self.send_response(200)
@@ -83,7 +94,7 @@ def test_a_scripted_run_is_graded_by_the_official_grader(tmp_path: Path, site, m
     tasks.write_text(json.dumps({"tasks": [task]}), encoding="utf-8")
     out = tmp_path / "out"
 
-    gemini, judge = FakeServer(gemini_reply), FakeServer(openai_reply)
+    gemini, judge = FakeServer(gemini_reply), FakeServer(openai_reply, bearer="fake-grader-credential")
     try:
         monkeypatch.setenv("GEMINI_API_BASE_URL", gemini.url)
         monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
@@ -121,5 +132,6 @@ def test_a_scripted_run_is_graded_by_the_official_grader(tmp_path: Path, site, m
     assert graded["graded"] is True and graded["grader"]["commit"] == m.GRADER_COMMIT
     assert graded["summary"]["tasks"] == 1 and graded["summary"]["passed"] == 1 and graded["summary"]["success_rate"] == 1.0
     assert graded["results"][0]["passed"] is True
+    assert judge.refused == 0  # every grader call carried the real key
     assert len(judge.requests) >= 3  # key points, at least one image, the verdict
     assert any(p.endswith("/chat/completions") for p, _ in judge.requests)

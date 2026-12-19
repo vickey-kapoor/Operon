@@ -349,7 +349,6 @@ def mind2web_as_run(report: dict, stamp: str | None = None) -> dict:
         **({"run_uid": str(report["run_uid"])} if report.get("run_uid") else {}),
         **({"model_profile": profile} if profile else {}),
         **({"version": report["version"]} if report.get("version") else {}),
-        **(report.get("config") or {}),
     }
     full = report.get("suite_size") or 25
     unlabelled = [r["task_id"] for r in report["results"] if r.get("ungraded")] if graded else []

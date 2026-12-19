@@ -97,6 +97,8 @@ SCORE_THRESHOLD = 3
 SCHEMA_VERSION = "online-mind2web-v2"
 TASK_TIMEOUT_S = 480.0
 GRADER_TIMEOUT_S = 3600.0
+GRADER_ATTEMPTS = 3  # the first call plus two more for tasks still without a label
+GRADE_BUDGET_S = 1200.0  # all attempts together, well inside the workflow grade job's 30 minutes
 FETCH_URL = "https://raw.githubusercontent.com/" + GRADER_REPO + "/{commit}/{path}"
 
 
@@ -152,6 +154,10 @@ def operon_env(runs_root: str | None = None, model: str = "", gemini_model: str 
     chosen = gemini_model or DEFAULT_GEMINI_MODEL
     env["OPERON_BROWSER_BACKEND"] = "model" if model else "computer_use"
     env["OPERON_MODEL_PROFILE"] = model
+    # Which registry file and which endpoints the model keys go to are model settings too (Fable on #521).
+    env["OPERON_MODEL_REGISTRY"] = ""
+    env["ANTHROPIC_API_BASE_URL"] = "https://api.anthropic.com/v1/messages"
+    env["OPENAI_API_BASE_URL"] = ""
     env["OPERON_BROWSER_MODEL"] = chosen
     env["GEMINI_MODEL"] = chosen
     env["OPERON_DONE_CHECK_MODEL"] = DONE_CHECK_MODEL
@@ -587,21 +593,40 @@ def grader_output_path(output_dir: Path, model: str) -> Path:
     return output_dir / f"{GRADER_MODE}_{model}_score_threshold_{SCORE_THRESHOLD}_auto_eval_results.json"
 
 
+# The grader's run.py requires ``--api_key`` and uses it as given: it reads OPENAI_API_KEY only when that argument is
+# None, which argparse never lets happen (upstream src/utils.py OpenaiEngine, src/run.py). So the key must reach
+# that argument, but not the OS command line, where other processes could read it. This launcher puts the
+# key from the environment into sys.argv inside the grader's own process and then runs run.py as __main__.
+GRADER_LAUNCHER = (
+    "import os, runpy, sys\n"
+    "argv = sys.argv[1:]\n"
+    "argv[argv.index('--api_key') + 1] = os.environ['OPENAI_API_KEY']\n"
+    "sys.argv = argv\n"
+    "sys.path.insert(0, os.path.dirname(os.path.abspath(argv[0])))\n"
+    "runpy.run_path(argv[0], run_name='__main__')\n"
+)
+KEY_PLACEHOLDER = "from-OPENAI_API_KEY"
+
+
 def run_grader(grader_dir: Path, trajectories: Path, output_dir: Path, *, model: str, python: str | None,
-               api_key: str, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> dict[str, int]:
+               api_key: str, run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+               notes: list[str] | None = None, timeout: float = GRADER_TIMEOUT_S) -> dict[str, int]:
     """Run the official grader once over ``trajectories`` and return ``{task_id: predicted_label}``.
 
-    The key goes to the grader through OPENAI_API_KEY (it prefers that over ``--api_key``), never on the command
-    line, and is never printed; the grader's own output is scrubbed of it anyway."""
+    The key reaches the grader's ``--api_key`` only inside its own process (``GRADER_LAUNCHER``), never the OS
+    command line, and is never printed; the grader's own output is scrubbed of it. The scrubbed tail of that
+    output is appended to ``notes`` when given, so a run that gives no label can say why."""
     output_dir.mkdir(parents=True, exist_ok=True)
-    cmd = [python or sys.executable, str(grader_dir / "src" / "run.py"), "--mode", GRADER_MODE, "--model", model,
-           "--trajectories_dir", str(trajectories), "--api_key", "from-OPENAI_API_KEY", "--output_path", str(output_dir),
-           "--num_worker", "1", "--score_threshold", str(SCORE_THRESHOLD)]
+    cmd = [python or sys.executable, "-c", GRADER_LAUNCHER, str(grader_dir / "src" / "run.py"), "--mode", GRADER_MODE,
+           "--model", model, "--trajectories_dir", str(trajectories), "--api_key", KEY_PLACEHOLDER,
+           "--output_path", str(output_dir), "--num_worker", "1", "--score_threshold", str(SCORE_THRESHOLD)]
     done = run(cmd, env={**os.environ, "OPENAI_API_KEY": api_key}, capture_output=True, text=True,
-               timeout=GRADER_TIMEOUT_S, check=False)
+               timeout=timeout, check=False)
+    tail = ((done.stderr or "") + (done.stdout or "")).replace(api_key, "***")[-600:]
     if done.returncode != 0:
-        tail = ((done.stderr or "") + (done.stdout or "")).replace(api_key, "***")[-600:]
         raise GraderError(f"the grader exited {done.returncode}: {tail}")
+    if notes is not None and tail.strip():
+        notes.append(tail)
     labels: dict[str, int] = {}
     path = grader_output_path(output_dir, model)
     if path.is_file():
@@ -695,6 +720,7 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
     for r in results:
         reason = ungradable_reason(r, trajectories, known_ids)
         if reason:
+            r.pop("ungraded", None)  # this attempt never asked the grader: an earlier "no label" no longer applies
             r.update(passed=False, score=0, grade_note=f"failed without grading: {reason}")
         else:
             todo.append(r)
@@ -704,8 +730,19 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
         try:
             for r in todo:  # the grader reads every folder in its trajectories dir: give it only the gradable ones
                 shutil.copytree(trajectories / r["task_id"], stage / "trajectories" / r["task_id"], symlinks=True)
-            labels = run_grader(grader_dir, stage / "trajectories", stage / "out", model=args.grader_model, python=args.grader_python,
-                                api_key=api_key, run=run)
+            # One error in the grader's single worker leaves every later task without a label (upstream run.py
+            # has no per-task error handling), and it skips ids already in its output file, so asking again
+            # grades only what is still missing (Fable on #521).
+            deadline = time.monotonic() + GRADE_BUDGET_S
+            for _ in range(GRADER_ATTEMPTS):
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                labels = run_grader(grader_dir, stage / "trajectories", stage / "out", model=args.grader_model,
+                                    python=args.grader_python, api_key=api_key, run=run,
+                                    timeout=min(GRADER_TIMEOUT_S, left))
+                if all(r["task_id"] in labels for r in todo):
+                    break
         except (GraderError, OSError, subprocess.SubprocessError) as exc:
             print(f"error: {str(exc).replace(api_key, '***')}", file=sys.stderr)
             return 3
@@ -766,16 +803,18 @@ def cmd_check_grader(args: argparse.Namespace, parser: argparse.ArgumentParser,
             "schema_version": SCHEMA_VERSION, "task_id": task["task_id"], "task": task["confirmed_task"],
             "action_history": [{"action": "navigate https://example.com/", "screenshot": "1.png"}],
             "agent_final_answer": None}), encoding="utf-8")
+        notes: list[str] = []
         try:
             labels = run_grader(grader_dir, stage / "trajectories", stage / "out", model=args.grader_model,
-                                python=args.grader_python, api_key=api_key, run=run)
+                                python=args.grader_python, api_key=api_key, run=run, notes=notes)
         except (GraderError, OSError, subprocess.SubprocessError) as exc:
             print(f"error: {str(exc).replace(api_key, '***')}", file=sys.stderr)
             return 3
     finally:
         shutil.rmtree(stage, ignore_errors=True)
     if "check0001" not in labels:
-        print("error: the grader gave no label for the check trajectory", file=sys.stderr)
+        said = f"; its output ends: {notes[-1].strip()}" if notes else ""
+        print(f"error: the grader gave no label for the check trajectory{said}", file=sys.stderr)
         return 3
     print(f"grader ok: model {args.grader_model} answered (label {labels['check0001']})")
     return 0

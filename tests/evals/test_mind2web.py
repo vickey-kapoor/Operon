@@ -296,7 +296,9 @@ FAKE_GRADER = textwrap.dedent('''
     for a in ("--mode", "--model", "--trajectories_dir", "--api_key", "--output_path", "--num_worker", "--score_threshold"):
         p.add_argument(a)
     a = p.parse_args()
-    assert a.api_key != os.environ["OPENAI_API_KEY"], "the key must not be on the command line"
+    # Upstream uses --api_key as given (it reads OPENAI_API_KEY only when the argument is None, which argparse never
+    # allows), so the real key must arrive there; the wrapper's tests check it stays off the OS command line.
+    assert a.api_key == os.environ["OPENAI_API_KEY"], "the grader would call OpenAI with " + repr(a.api_key[:4])
     ids = sorted(d for d in os.listdir(a.trajectories_dir) if os.path.isdir(os.path.join(a.trajectories_dir, d)))
     os.makedirs(a.output_path, exist_ok=True)
     out = os.path.join(a.output_path, f"{a.mode}_{a.model}_score_threshold_{a.score_threshold}_auto_eval_results.json")
@@ -304,6 +306,11 @@ FAKE_GRADER = textwrap.dedent('''
         for i in ids:
             if i.startswith("nolabel"):
                 continue
+            if i.startswith("flaky"):  # no label on the first call only, like a worker that died mid-run
+                seen = os.path.join(a.output_path, "seen-" + i)
+                if not os.path.exists(seen):
+                    open(seen, "w").close()
+                    continue
             f.write(json.dumps({"task_id": i, "predicted_label": 1 if i.startswith("pass") else 0}) + "\\n")
     print("key is", os.environ["OPENAI_API_KEY"])  # a leaky grader: the wrapper must not repeat this
 ''')
@@ -315,7 +322,7 @@ def fake_grader_dir(tmp_path: Path, monkeypatch) -> Path:
     (d / "src").mkdir(parents=True)
     (d / "src" / "run.py").write_text(FAKE_GRADER, encoding="utf-8")
     monkeypatch.setattr(m, "GRADER_SHA256", {"src/run.py": m.sha256_file(d / "src" / "run.py")})
-    monkeypatch.setattr(m, "frozen_task_ids", lambda path=m.TASKS_FILE: frozenset({"pass1", "fail1", "nolabel1", "noshot1"}))
+    monkeypatch.setattr(m, "frozen_task_ids", lambda path=m.TASKS_FILE: frozenset({"pass1", "fail1", "nolabel1", "noshot1", "flaky1"}))
     return d
 
 
@@ -668,3 +675,78 @@ def test_a_regrade_with_a_label_clears_the_earlier_ungraded_marker(tmp_path: Pat
     by = {r["task_id"]: r for r in json.loads(report.read_text(encoding="utf-8"))["results"]}
     assert by["pass1"]["passed"] is True and "ungraded" not in by["pass1"] and "grade_note" not in by["pass1"]
     assert json.loads(report.read_text(encoding="utf-8"))["summary"]["ungraded"] == []
+
+
+def recording_run(seen: list[list[str]]):
+    def run(cmd, **kwargs):
+        seen.append(list(cmd))
+        return subprocess.run(cmd, **kwargs)
+    return run
+
+
+def test_the_grader_gets_the_key_in_its_own_process_not_on_the_command_line(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Fable on #521: upstream's run.py sends --api_key as given, so the placeholder reached OpenAI and every grade got
+    a 401. The fake grader now fails unless --api_key is the real key; the OS command line must still not hold it."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1"])
+    cmds: list[list[str]] = []
+    assert m.main(["grade", "--report", str(report), "--trajectories", str(traj), "--grader-dir", str(grader),
+                   "--grader-python", sys.executable, "--grader-model", "gpt-test"], run=recording_run(cmds)) == 0
+    assert json.loads(report.read_text(encoding="utf-8"))["results"][0]["passed"] is True
+    assert cmds and all(KEY not in " ".join(c) for c in cmds)
+    assert cmds[0][cmds[0].index("--api_key") + 1] == m.KEY_PLACEHOLDER
+
+
+def test_a_task_the_grader_missed_is_asked_again(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Fable on #521: one error in the grader's single worker leaves later tasks unlabelled; a second call grades
+    only what is missing, and a task that never gets a label stops after GRADER_ATTEMPTS calls."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1", "flaky1"])
+    cmds: list[list[str]] = []
+    assert m.main(["grade", "--report", str(report), "--trajectories", str(traj), "--grader-dir", str(grader),
+                   "--grader-python", sys.executable, "--grader-model", "gpt-test"], run=recording_run(cmds)) == 0
+    by = {r["task_id"]: r for r in json.loads(report.read_text(encoding="utf-8"))["results"]}
+    assert by["flaky1"]["score"] == 0 and "ungraded" not in by["flaky1"] and len(cmds) == 2
+    report, traj = report_for(tmp_path / "again", ["pass1", "nolabel1"])
+    cmds.clear()
+    assert m.main(["grade", "--report", str(report), "--trajectories", str(traj), "--grader-dir", str(grader),
+                   "--grader-python", sys.executable, "--grader-model", "gpt-test"], run=recording_run(cmds)) == 0
+    assert len(cmds) == m.GRADER_ATTEMPTS
+
+
+def test_a_regrade_that_cannot_grade_a_task_clears_its_earlier_no_label_marker(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Fable on #521: the failed-without-grading path also drops an earlier attempt's ``ungraded`` marker."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1", "noshot1"], {"noshot1": False})
+    data = json.loads(report.read_text(encoding="utf-8"))
+    data["results"][1].update(ungraded=True, grade_note="the grader returned no label")
+    report.write_text(json.dumps(data), encoding="utf-8")
+    assert grade(tmp_path, report, traj, grader, capsys) == 0
+    by = {r["task_id"]: r for r in json.loads(report.read_text(encoding="utf-8"))["results"]}
+    assert "ungraded" not in by["noshot1"] and "no screenshot" in by["noshot1"]["grade_note"]
+
+
+def test_check_grader_says_why_it_got_no_label(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Fable on #521: a grader whose worker failed exits 0 with no label; the check shows its masked output."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    (grader / "src" / "run.py").write_text(f"print('Error code: 401 for {KEY}')", encoding="utf-8")
+    monkeypatch.setattr(m, "GRADER_SHA256", {"src/run.py": m.sha256_file(grader / "src" / "run.py")})
+    assert m.main(["check-grader", "--grader-dir", str(grader), "--grader-python", sys.executable]) == 3
+    err = capsys.readouterr().err
+    assert "Error code: 401" in err and KEY not in err
+
+
+def test_the_registry_and_model_endpoints_are_set_not_inherited(monkeypatch) -> None:
+    """Fable on #521: the registry file and the Anthropic/OpenAI endpoints decide which model runs and where its
+    key is sent, so a value in the caller's shell must not reach a task."""
+    monkeypatch.setenv("OPERON_MODEL_REGISTRY", "/elsewhere/models.yaml")
+    monkeypatch.setenv("ANTHROPIC_API_BASE_URL", "https://proxy.example/v1/messages")
+    monkeypatch.setenv("OPENAI_API_BASE_URL", "https://proxy.example/v1")
+    env = m.operon_env("/runs", "claude-sonnet-5-5")
+    assert env["OPERON_MODEL_REGISTRY"] == ""
+    assert env["ANTHROPIC_API_BASE_URL"] == "https://api.anthropic.com/v1/messages"
+    assert env["OPENAI_API_BASE_URL"] == ""

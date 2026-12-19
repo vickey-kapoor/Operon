@@ -352,9 +352,14 @@ def mind2web_as_run(report: dict, stamp: str | None = None) -> dict:
         **(report.get("config") or {}),
     }
     full = report.get("suite_size") or 25
-    if not graded:
-        config["flagged"] = "ungraded: the official grader did not score this run; imported for its cost only"
-        summary.update({"passed": None, "success_rate": None, "ungraded": [r["task_id"] for r in report["results"]]})
+    unlabelled = [r["task_id"] for r in report["results"] if r.get("ungraded")] if graded else []
+    if not graded or unlabelled:
+        # Codex on #521: a grader that exits cleanly but leaves tasks without a label is not a scored run either.
+        why = ("the official grader did not score this run" if not graded
+               else f"the official grader gave no label for {len(unlabelled)} of {len(report['results'])} tasks")
+        config["flagged"] = f"ungraded: {why}; imported for its cost only"
+        summary.update({"passed": None, "success_rate": None,
+                        "ungraded": unlabelled or [r["task_id"] for r in report["results"]]})
     elif s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
     run = {"suite": "mind2web", "mode": "mind2web", "started_at": started_at, "judge_model": None,

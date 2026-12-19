@@ -1145,3 +1145,15 @@ def test_two_mind2web_runs_in_the_same_second_get_different_keys() -> None:
     keys = {run_key(flash), run_key(carbon), run_key(again)}
     assert len(keys) == 3 and all("mind2web" in k for k in keys)
     assert "gemini-4-carbon" in run_key(carbon)
+
+
+def test_a_graded_mind2web_report_with_unlabelled_tasks_is_flagged_not_scored() -> None:
+    """Codex on #521: an empty or partial grader output must not become an official 0% that replaces the baseline."""
+    report = _mind2web_report()
+    report["results"][0]["ungraded"] = True
+    report["results"][1]["ungraded"] = True
+    run = prepare(report, {})
+    assert run["config"]["flagged"].startswith("ungraded: the official grader gave no label for 2 of 25 tasks")
+    assert run["summary"]["success_rate"] is None and len(run["summary"]["ungraded"]) == 2
+    assert to_rows(run)[0]["flagged"].startswith("ungraded")
+    assert not prepare(_mind2web_report(), {})["config"].get("flagged")

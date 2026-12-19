@@ -1,8 +1,8 @@
 # Benchmarks and eval tools
 
 Benchmarks cost real credits: run only when asked. Paid runs are public benchmarks only (KAN-184): **OSWorld**
-(`evals/osworld.py`, workflow `osworld-bench.yml`) and **ScreenSpot grounding** (`evals/grounding.py`, `grounding.yml`),
-both on Gemini (gemini-3.5-flash); **Windows Agent Arena** (`evals/waa.py`) is built but has no paid entry point yet (no workflow, batch cell or dashboard import); OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), and Gemini 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. The free
+(`evals/osworld.py`, workflow `osworld-bench.yml`), **Online-Mind2Web** (`evals/mind2web.py`, `mind2web.yml`: 25 fixed web tasks, graded by its official grader on GPT-6 Luna, which needs `OPENAI_API_KEY`) and **ScreenSpot grounding** (`evals/grounding.py`, `grounding.yml`),
+all three on Gemini (gemini-3.5-flash) by default; **Windows Agent Arena** (`evals/waa.py`) is built but has no paid entry point yet (no workflow, batch cell or dashboard import); OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), and Gemini 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. The free
 checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are unchanged.
 
 ```
@@ -69,7 +69,8 @@ checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are 
 #     (KAN-105, benchmark.yml, evals/bench_batch.py). Cells:
 #       grounding [zoom|zoom=always] [per_set=<1..500>] [pr=<n>|ref=<ref>] [cap=<USD>]
 #       osworld [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<profile above>|gemini-3.8-flash|gemini-4-carbon] [donecheck] [hybrid] [cap=<USD>]   (default branch, own VM; no pr=/ref=)
-#   Own-suite words (browser, desktop, hybrid, core, smoke, ...) are refused, with a KAN-184 message (hybrid on an osworld line is its switch, KAN-276). model= is for osworld cells only.
+#       mind2web [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (Online-Mind2Web, default branch only, graded by its official grader; needs OPENAI_API_KEY in paid-runs; default cap 4)
+#   Own-suite words (browser, desktop, hybrid, core, smoke, ...) are refused, with a KAN-184 message (hybrid on an osworld line is its switch, KAN-276). model= is for osworld and mind2web cells only.
 #   OSWorld by hand: Actions > Run OSWorld test tasks (own VM) > Run workflow (osworld-bench.yml).
 # Record and replay (KAN-167, evals/replay.py): --keep-screens also writes <report>/recordings/<task>.json for each
 # thin-harness run (Gemini's answers + the actions Operon ran). Copy one into evals/recordings/ and every PR
@@ -90,13 +91,13 @@ cd dashboard; npm install; npm run dev   # page + API on :3000, reads $env:DATAB
 ## Run videos (KAN-185)
 
 Every benchmark workflow run makes one short captioned MP4 per task (`--videos` on
-`evals.live_bench` and `evals.osworld`): the screenshots a run already saved, stitched by
+`evals.live_bench`, `evals.osworld` and `evals.mind2web`): the screenshots a run already saved, stitched by
 `evals/run_video.py` with the task and "Step N/M: action" as captions and the verdict on the held
-last frame. $0: no model calls. Held-out season tasks never get a video. Try one by hand:
+last frame (a Mind2Web video is named `<task>-ran.mp4` and shows the run's status, since the grader scores it later). $0: no model calls. Held-out season tasks never get a video. Try one by hand:
 `python -m evals.run_video --run .var/runs/<run_id> --out run.mp4` (or `--all .var/runs --out-dir videos`).
 With `ffmpeg` on PATH the file is H.264 (plays in browsers, Windows, Loom); without it, mp4v.
 
-- Workflow artifact `run-videos-<cell suffix>` (`run-videos-osworld`, or `run-videos-osworld-cell2` in a batch), kept 14 days.
+- Workflow artifact `run-videos-<cell suffix>` (`run-videos-osworld`, `run-videos-mind2web`, or `run-videos-osworld-cell2` in a batch), kept 14 days.
 - GitHub prerelease `videos-<bench|osworld>-<run id>-<attempt>` (job "Keep the run videos"), kept
   forever, asset names prefixed by the artifact name.
 - Loom, by hand: ask Claude to download the release asset and upload it with the Atlassian
@@ -112,12 +113,35 @@ Every non-passing live-bench and OSWorld result carries `failure_cause` (one of 
 
 ## Run against the last good run (KAN-258)
 
-The dashboard import stores each OSWorld and grounding run with its commit (`git_sha`), model and score in `bench_runs`, and
+The dashboard import stores each OSWorld, Mind2Web and grounding run with its commit (`git_sha`), model and score in `bench_runs`, and
 `add_change` puts `summary.change` (OSWorld: paired change and the tasks that flipped; grounding: accuracy change vs the last
-unflagged run over the same samples) in it. A run that fell by the drop threshold (8 points OSWorld, 5 grounding; `--drop-points` or
+unflagged run over the same samples) in it. A run that fell by the drop threshold (8 points OSWorld and Mind2Web, 5 grounding; `--drop-points` or
 `OPERON_BENCH_DROP_POINTS`, 0 turns it off) gets `summary.drop`, a line in the /bench comment and a Slack alert through `--alert`.
 
 Grounding runs imported before KAN-258 have no `per_set` or `zoom_mode` in their config, so they never match a later run's samples. The first grounding run after that change shows "First run" (no change line) until the old runs are re-imported.
+
+## Online-Mind2Web subset (KAN-263)
+
+`evals/mind2web.py`: Operon on 25 fixed live-web tasks of Online-Mind2Web (7 easy, 12 medium, 6 hard, `evals/mind2web_tasks.json`,
+made by `freeze` from the official dataset revision named in the file; CC-BY-4.0, attribution in the file), scored by the OFFICIAL
+WebJudge grader, not by Operon. The grader is not vendored: `--fetch` downloads it at one upstream commit and checks every file's sha256
+(a mismatch aborts before grading). It needs its own Python with `openai==1.68.2`, `backoff`, `Pillow` (`--grader-python`).
+Default grader model `gpt-6-luna` (`--grader-model`); it costs OpenAI credits, as does the agent model. Both are paid: only with Vickey's OK.
+
+```
+python -m evals.mind2web run [--limit N] [--only <task id prefix>] [--steps 30] [--model <profile>|--gemini-model <id>] [--max-cost-usd X] [--list]
+python -m evals.mind2web grade --report .var/bench/mind2web-<stamp>/mind2web-<stamp>.json --trajectories .var/bench/mind2web-<stamp>/trajectories --grader-dir G --grader-python PY --fetch
+python -m evals.mind2web check-grader --grader-dir G --grader-python PY --fetch   # one tiny trajectory, about $0.002: proves the grader model and key work first
+python -m evals.mind2web freeze --dataset Online_Mind2Web.json                    # free; only to remake the list
+```
+
+`run` starts a fresh headless Chromium per task (`operon run --url <site> --mode auto --headless`), sets every model setting explicitly
+(never inherited), stops between tasks once spent reaches the cap, and writes the official v2 trajectory (`result.json` plus one
+screenshot per step; actions only from what ran). `grade` needs `OPENAI_API_KEY` (the launcher puts it into the grader's `--api_key` inside the grader's own process, never on its
+command line), clears any score in the report first, grades each task against the frozen task text (not the run's own), asks a task
+with no label again on its own, marks a task with no screenshot or no label as failed, and rewrites the report with `graded: true`.
+Free tests: `tests/evals/test_mind2web.py`; end to end with the real grader and fakes for both models:
+`tests/browser_e2e/test_mind2web_e2e.py` (`-m browser_e2e`).
 
 ## Free evaluation (KAN-245, $0)
 

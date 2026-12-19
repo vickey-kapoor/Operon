@@ -4,7 +4,7 @@ run-name: >-
   || 'Paid run · started by hand' }}
 
 # The one place paid runs start. Every run spends model credits, so nothing runs on a push.
-# Paid runs are public benchmarks only (KAN-184): OSWorld and ScreenSpot grounding. Operon's own
+# Paid runs are public benchmarks only (KAN-184): OSWorld, ScreenSpot grounding and Online-Mind2Web. Operon's own
 # suites (browser, desktop, hybrid) no longer run on paid runs; they stay free (offline evals, replay, e2e tests).
 #
 # 1. By hand (Actions > Run Operon on test tasks (paid) > Run workflow): give cells to run a batch (KAN-105).
@@ -22,7 +22,7 @@ run-name: >-
 # A batch (manual or "/bench batch") is a list of cells, one per line or separated by
 # ";" (evals/bench_batch.py):
 #
-#   grounding zoom per_set=50 pr=242; osworld limit=5 cap=1
+#   grounding zoom per_set=50 pr=242; osworld limit=5 cap=1; mind2web limit=5 cap=1
 #
 # grounding cells take zoom, per_set=<n>, pr=<n> (that PR's head; forks refused) or ref=<branch|tag|commit>
 # and cap=<USD> (default $3). osworld cells take limit=<0..25>, only=<task id prefix>, steps=<n>,
@@ -31,11 +31,14 @@ run-name: >-
 # 25-task Claude/GPT cell, more for claude-fable-5-2 and gpt-6.3-astra),
 # donecheck (KAN-208: OPERON_DONE_CHECK on for that cell), hybrid (KAN-276: screen structure, file and shell
 # tools on the task VM, http_get from the runner, for that cell; off by default, Gemini only, needs KAN-273) and
-# cap=<USD>. Grounding cells run side by side on hosted runners; OSWorld cells run one after another
+# cap=<USD>. mind2web cells (KAN-263, Online-Mind2Web, 25 fixed tasks on live sites, graded by its official
+# grader, mind2web.yml) take limit=<0..25>, only=<task id prefix>, steps=<n>, model=<as osworld> and
+# cap=<USD> (default $4), and always run the default branch (pr= and ref= are refused); they run on hosted runners and need the OPENAI_API_KEY of the paid-runs
+# environment for the grader. Grounding cells run side by side on hosted runners; OSWorld cells run one after another
 # on the OSWorld VM (the OSWorld workflow starts and stops it). The batch is refused before anything
 # starts when the cells' caps add up to more than the batch cap, so the most it can spend is known up front.
 #
-# The engines it calls (grounding.yml, osworld-bench.yml) are also startable by hand. PRs from forks
+# The engines it calls (grounding.yml, osworld-bench.yml, mind2web.yml) are also startable by hand. PRs from forks
 # are refused: the run has the repository's API key.
 
 on:
@@ -45,7 +48,7 @@ on:
   workflow_dispatch:
     inputs:
       cells:
-        description: "Cells, separated by ';', e.g. grounding zoom pr=242; osworld limit=5 cap=1"
+        description: "Cells, separated by ';', e.g. grounding zoom pr=242; osworld limit=5 cap=1; mind2web limit=5"
         required: true
       max_total_usd:
         description: "Batch cost cap: refuse the batch if its cells' caps add up to more (0: no cap)"
@@ -171,6 +174,8 @@ jobs:
       osworld: ${{ steps.read.outputs.osworld }}
       has_grounding: ${{ steps.read.outputs.has_grounding }}
       has_osworld: ${{ steps.read.outputs.has_osworld }}
+      mind2web: ${{ steps.read.outputs.mind2web }}
+      has_mind2web: ${{ steps.read.outputs.has_mind2web }}
     steps:
       # The parser always comes from the default branch, never from a benchmarked PR.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -243,6 +248,36 @@ jobs:
       # paid-runs environment of that job (KAN-289). The benchmarked code never gets it.
       RUNNER_ADMIN_TOKEN: ${{ secrets.RUNNER_ADMIN_TOKEN }}
 
+  # Online-Mind2Web (KAN-263): 25 fixed tasks on live sites, graded by the benchmark's official grader. Cells run
+  # side by side on hosted runners (no VM); the called workflow's jobs each wait for Vickey's Approve.
+  batch-mind2web:
+    name: ${{ matrix.label }}
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.has_mind2web == 'true' }}
+    # The called grade job downloads the run's artifact with gh (actions: read); a caller must grant what a called job asks for.
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.mind2web) }}
+    uses: ./.github/workflows/mind2web.yml
+    with:
+      ref: ${{ matrix.ref }}
+      limit: ${{ matrix.limit }}
+      only: ${{ matrix.only }}
+      steps: ${{ matrix.steps }}
+      model: ${{ matrix.model }}
+      gemini_model: ${{ matrix.gemini_model || 'gemini-3.5-flash' }}
+      max_cost_usd: ${{ matrix.cap }}
+      artifact_suffix: ${{ matrix.suffix }}
+    # Named, never inherited. Passed by name (a called job gets an empty secret otherwise); the values come from the
+    # paid-runs environment of the called jobs (KAN-282), and each called job reads only the key it needs.
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+
   grounding:
     name: ${{ needs.parse.outputs.label }}
     needs: parse
@@ -259,8 +294,8 @@ jobs:
   # It only downloads files and uploads them to a release; it never checks out or runs benchmarked code.
   publish-videos:
     name: Keep the run videos
-    needs: [batch-osworld]
-    # Only when an OSWorld cell ran (grounding makes no videos): skipped jobs must not turn every comment into a successful run
+    needs: [batch-osworld, batch-mind2web]
+    # Only when an OSWorld or Mind2Web cell ran (grounding makes no videos): skipped jobs must not turn every comment into a successful run
     # (dashboard-data.yml starts on any run that did not conclude 'skipped').
     if: ${{ !cancelled() && (contains(needs.*.result, 'success') || contains(needs.*.result, 'failure')) }}
     runs-on: ubuntu-latest

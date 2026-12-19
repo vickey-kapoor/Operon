@@ -1,0 +1,1043 @@
+"""evals/mind2web.py (KAN-263): the frozen task list, the run environment, the trajectory and the grading, offline."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import textwrap
+import time
+from pathlib import Path
+
+import pytest
+
+from evals import mind2web as m
+
+
+def row(i: int, level: str, site: str, task: str = "Find the opening hours.") -> dict:
+    return {"task_id": f"id{i:03d}", "confirmed_task": task, "website": f"https://www.{site}/", "level": level,
+            "reference_length": 5}
+
+
+def synthetic() -> list[dict]:
+    rows = []
+    n = 0
+    for level, count in (("easy", 10), ("medium", 15), ("hard", 10)):
+        for _ in range(count):
+            n += 1
+            rows.append(row(n, level, f"site{n}.com"))
+    return rows
+
+
+def test_freeze_takes_the_quota_per_level_in_hash_order() -> None:
+    tasks = m.freeze_tasks(synthetic())
+    assert [t["level"] for t in tasks] == ["easy"] * 7 + ["medium"] * 12 + ["hard"] * 6
+    easy = [t["task_id"] for t in tasks if t["level"] == "easy"]
+    assert easy == sorted(easy, key=lambda i: hashlib.sha256(i.encode()).hexdigest())
+    assert tasks == m.freeze_tasks(list(reversed(synthetic())))  # the input order does not matter
+
+
+def test_freeze_keeps_one_task_per_host_and_drops_login_style_tasks() -> None:
+    rows = synthetic()
+    rows += [row(100 + i, "easy", "site1.com") for i in range(5)]  # the same host again
+    rows += [row(200, "easy", "fresh.com", "Sign in and check my order")]
+    rows += [row(201, "easy", "fresh2.com", "Add the shoes to the cart")]
+    tasks = m.freeze_tasks(rows)
+    hosts = [m.host_of(t["website"]) for t in tasks]
+    assert len(hosts) == len(set(hosts))
+    assert "fresh.com" not in hosts and "fresh2.com" not in hosts
+
+
+@pytest.mark.parametrize("text", [
+    "Please Sign in first", "log in to the site", "Sign up for the newsletter", "Create an account", "Go to checkout",
+    "Pay the bill", "Make a purchase", "buy a laptop", "Add it to the cart", "Subscribe to the feed", "Book a room",
+    "book tickets to Paris", "Reserve a table", "Place an order", "Open my wishlist", "Show my home store"])
+def test_exclude_matches(text: str) -> None:
+    assert m.EXCLUDE.search(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Find the Book of Mormon showtimes", "Compare phones by display", "Show the payload of the rocket",
+    "Find the border crossing times", "Find the cheapest hotel"])
+def test_exclude_is_word_bounded(text: str) -> None:
+    assert not m.EXCLUDE.search(text)
+
+
+def test_the_committed_task_file_keeps_its_invariants() -> None:
+    doc = json.loads(m.TASKS_FILE.read_text(encoding="utf-8"))
+    tasks = doc["tasks"]
+    assert len(tasks) == m.SUITE_SIZE == 25
+    assert [sum(t["level"] == lv for t in tasks) for lv in ("easy", "medium", "hard")] == [7, 12, 6]
+    assert [t["level"] for t in tasks] == sorted((t["level"] for t in tasks), key=["easy", "medium", "hard"].index)
+    assert len({t["task_id"] for t in tasks}) == 25
+    hosts = [m.host_of(t["website"]) for t in tasks]
+    assert len(set(hosts)) == 25
+    assert all(t["website"].startswith("https://") for t in tasks)
+    assert not [t["task_id"] for t in tasks if m.EXCLUDE.search(t["confirmed_task"])]
+    assert doc["revision"] == m.DATASET_REVISION and doc["license"] == "CC-BY-4.0" and "2504.01382" in doc["attribution"]
+    assert m.freeze_tasks(tasks) == tasks  # the rule keeps its own output
+
+
+def test_freeze_command_writes_the_document(tmp_path: Path) -> None:
+    data, out = tmp_path / "d.json", tmp_path / "t.json"
+    data.write_text(json.dumps(synthetic()), encoding="utf-8")
+    assert m.main(["freeze", "--dataset", str(data), "--out", str(out)]) == 0
+    assert len(json.loads(out.read_text(encoding="utf-8"))["tasks"]) == 25
+    data.write_text(json.dumps(synthetic()[:12]), encoding="utf-8")
+    with pytest.raises(SystemExit):
+        m.main(["freeze", "--dataset", str(data), "--out", str(out)])
+
+
+# -- the command and its environment ---------------------------------------------------------------
+
+
+def test_the_command_is_a_headless_auto_run_from_the_website() -> None:
+    task = {"website": "https://x.test/", "confirmed_task": "Do it"}
+    cmd = m.operon_command(task, 30, "py")
+    assert cmd == ["py", "-m", "operon.cli", "run", "--url", "https://x.test/", "--mode", "auto", "--headless",
+                   "--max-steps", "30", "Do it"]
+
+
+def test_a_gemini_run_sets_every_model_setting_whatever_the_parent_has(monkeypatch) -> None:
+    for name, value in (("OPERON_BROWSER_BACKEND", "model"), ("OPERON_MODEL_PROFILE", "claude-opus-5-5"),
+                        ("OPERON_BROWSER_MODEL", "other"), ("GEMINI_MODEL", "other"), ("OPERON_DONE_CHECK", "on"),
+                        ("OPERON_TOOLS", "all"), ("OPERON_STRUCTURE", "on"), ("OPERON_PLANNER", "on")):
+        monkeypatch.setenv(name, value)
+    env = m.operon_env("/runs", "", "gemini-3.8-flash")
+    assert env["OPERON_BROWSER_BACKEND"] == "computer_use" and env["OPERON_MODEL_PROFILE"] == ""
+    assert env["OPERON_BROWSER_MODEL"] == env["GEMINI_MODEL"] == "gemini-3.8-flash"
+    assert (env["OPERON_DONE_CHECK"], env["OPERON_PLANNER"], env["OPERON_TOOLS"], env["OPERON_STRUCTURE"]) == ("off",) * 4
+    assert env["OPERON_AUTO_CONFIRM"] == "on" and env["OPERON_RUNS_ROOT"] == "/runs"
+    assert env["OPERON_BENCHMARK"] == "on"
+    assert m.operon_env()["OPERON_BROWSER_MODEL"] == m.DEFAULT_GEMINI_MODEL
+
+
+def test_a_profile_run_selects_the_model_backend() -> None:
+    env = m.operon_env("/runs", "claude-sonnet-5-5")
+    assert env["OPERON_BROWSER_BACKEND"] == "model" and env["OPERON_MODEL_PROFILE"] == "claude-sonnet-5-5"
+
+
+def tasks_file(tmp_path: Path, n: int = 3) -> Path:
+    path = tmp_path / "tasks.json"
+    tasks = [{"task_id": f"abc{i}0000", "confirmed_task": f"Task {i}", "website": f"https://s{i}.test/",
+              "level": "easy", "reference_length": 3} for i in range(n)]
+    path.write_text(json.dumps({"tasks": tasks}), encoding="utf-8")
+    return path
+
+
+def step(i: int, action: dict, success: bool = True, **extra) -> dict:
+    return {"step_index": i, "executed_action": {"action": action, "success": success, "detail": "d", **extra}}
+
+
+def write_run(runs: Path, run_id: str, rows: list[dict], cost: float = 0.0) -> None:
+    run = runs / run_id
+    run.mkdir(parents=True)
+    lines = [{"record_type": "run_start", "run_id": run_id}] + rows + [{"record_type": "run_end", "run_id": run_id}]
+    (run / "run.jsonl").write_text("\n".join(json.dumps(r) for r in lines), encoding="utf-8")
+    for r in rows:
+        d = run / f"step_{r['step_index']}"
+        d.mkdir()
+        (d / "before.png").write_bytes(m.tiny_png(8))
+        (d / "after.png").write_bytes(m.tiny_png(9))
+        (d / "model_usage.json").write_text(json.dumps({"estimated_cost_usd": cost}), encoding="utf-8")
+    (run / "state.json").write_text(json.dumps({"status": "succeeded", "stop_reason": "model_done"}), encoding="utf-8")
+
+
+def fake_operon(tmp_path: Path, seen: list, cost: float = 0.5):
+    def fake(cmd, env, **kw):
+        seen.append((cmd, env))
+        run_id = f"{len(seen):08x}-0000-0000-0000-000000000000"
+        write_run(Path(env["OPERON_RUNS_ROOT"]), run_id,
+                  [step(1, {"action_type": "click", "x": 3, "y": 4}), step(2, {"action_type": "stop", "text": "done it"})], cost)
+        return subprocess.CompletedProcess(cmd, 0, f"Run {run_id} started: browser\n", "")
+    return fake
+
+
+def test_run_passes_the_explicit_env_to_every_task_and_records_the_report(tmp_path: Path) -> None:
+    seen: list = []
+    out = tmp_path / "out"
+    assert m.main(["run", "--tasks-file", str(tasks_file(tmp_path)), "--out-dir", str(out), "--gemini-model", "gemini-4-carbon",
+                   "--steps", "9", "--max-cost-usd", "0"], run=fake_operon(tmp_path, seen)) == 0
+    assert len(seen) == 3
+    for cmd, env in seen:
+        assert env["OPERON_BROWSER_MODEL"] == "gemini-4-carbon" and env["OPERON_BROWSER_BACKEND"] == "computer_use"
+        assert cmd[cmd.index("--max-steps") + 1] == "9"
+    report = json.loads(next(out.rglob("mind2web-*.json")).read_text(encoding="utf-8"))
+    assert report["benchmark"] == "online-mind2web-subset" and report["graded"] is False and report["grader"] is None
+    assert report["complete"] and not report["budget_stop"] and report["suite_size"] == 25
+    assert report["model_id"] == "gemini-4-carbon" and report["label"] == "Gemini 4 Carbon · Mind2Web"
+    first = report["results"][0]
+    assert first["status"] == "ran" and first["steps"] == 2 and first["cost_usd"] == 1.0 and first["passed"] is None
+    assert first["run_status"] == "succeeded" and first["stop_reason"] == "model_done"
+
+
+def test_videos_flag_renders_one_mp4_per_task_without_a_model_call(tmp_path: Path, monkeypatch) -> None:
+    seen: list = []
+    out = tmp_path / "o"
+    calls: list = []
+    real_videos = m.save_task_videos
+
+    def fake_videos(results, out_dir, python, videos_dir=None, run=None):
+        def vid(cmd, **kw):
+            calls.append(cmd)
+            Path(cmd[cmd.index("--out") + 1]).write_bytes(b"mp4")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return real_videos(results, out_dir, python, videos_dir=videos_dir, run=vid)
+
+    monkeypatch.setattr(m, "save_task_videos", fake_videos)
+    m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 2)), "--out-dir", str(out), "--videos"], run=fake_operon(tmp_path, seen))
+    assert len(calls) == 2 and all("evals.run_video" in c for c in calls)
+    assert len(list((out / "videos").glob("*-ran.mp4"))) == 2
+
+
+def test_a_profile_run_records_the_profile(tmp_path: Path) -> None:
+    seen: list = []
+    m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 1)), "--out-dir", str(tmp_path / "o"), "--model", "claude-sonnet-5-5"],
+           run=fake_operon(tmp_path, seen))
+    assert seen[0][1]["OPERON_BROWSER_BACKEND"] == "model" and seen[0][1]["OPERON_MODEL_PROFILE"] == "claude-sonnet-5-5"
+    report = json.loads(next((tmp_path / "o").rglob("mind2web-*.json")).read_text(encoding="utf-8"))
+    assert report["model"] == "claude-sonnet-5-5" and report["label"] == "Claude Sonnet 5.5 · Mind2Web"
+
+
+def test_the_cost_cap_stops_between_tasks(tmp_path: Path) -> None:
+    seen: list = []
+    m.main(["run", "--tasks-file", str(tasks_file(tmp_path)), "--out-dir", str(tmp_path / "o"), "--max-cost-usd", "1.0"],
+           run=fake_operon(tmp_path, seen))  # each task costs 2 x 0.5
+    assert len(seen) == 1
+    report = json.loads(next((tmp_path / "o").rglob("mind2web-*.json")).read_text(encoding="utf-8"))
+    assert report["budget_stop"] is True and report["complete"] is True and len(report["results"]) == 1
+
+
+def test_the_cap_defaults_from_the_environment(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("MAX_RUN_COST_USD", "1.0")
+    seen: list = []
+    m.main(["run", "--tasks-file", str(tasks_file(tmp_path)), "--out-dir", str(tmp_path / "o")], run=fake_operon(tmp_path, seen))
+    assert len(seen) == 1
+
+
+def test_a_timeout_and_a_crash_are_recorded_and_the_run_goes_on(tmp_path: Path) -> None:
+    calls = []
+
+    def fake(cmd, env, **kw):
+        calls.append(cmd)
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired(cmd, 1, output="Run 11111111 started", stderr="")
+        raise OSError("no python")
+
+    m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 2)), "--out-dir", str(tmp_path / "o")], run=fake)
+    report = json.loads(next((tmp_path / "o").rglob("mind2web-*.json")).read_text(encoding="utf-8"))
+    assert [r["status"] for r in report["results"]] == ["timed_out", "error"]
+    assert report["results"][0]["failure_cause"] == "timeout" and "no python" in report["results"][1]["error"]
+
+
+def test_bad_model_settings_are_refused_before_anything_runs(tmp_path: Path) -> None:
+    base = ["run", "--tasks-file", str(tasks_file(tmp_path)), "--out-dir", str(tmp_path / "o")]
+    for extra in (["--model", "nope"], ["--gemini-model", "nope"], ["--model", "claude-sonnet-5-5", "--gemini-model", "gemini-4-carbon"],
+                  ["--only", "zzz"]):
+        with pytest.raises(SystemExit):
+            m.main(base + extra, run=lambda *a, **k: pytest.fail("ran"))
+
+
+# -- run.jsonl -> the official trajectory -----------------------------------------------------------
+
+
+def test_actions_are_built_only_from_what_ran() -> None:
+    click = {"action_type": "click", "x": 5, "y": 6}
+    typed = {"action_type": "type", "text": "hello", "press_enter": True}
+    scroll = {"action_type": "scroll", "scroll_amount": -500}
+    nav = {"action_type": "navigate", "url": "https://a.test/"}
+    key = {"action_type": "press_key", "key": "Enter"}
+    assert m.step_actions(step(1, click)) == ["click (5, 6)"]
+    assert m.step_actions(step(1, typed)) == ['type "hello" and press Enter']
+    assert m.step_actions(step(1, scroll)) == ["scroll down 500"]
+    assert m.step_actions(step(1, nav)) == ["navigate https://a.test/"]
+    assert m.step_actions(step(1, key)) == ["press_key Enter"]
+    for noop in ({"action_type": "wait", "wait_ms": 5}, {"action_type": "stop", "text": "done"}, {"action_type": "screenshot_region"}):
+        assert m.step_actions(step(1, noop)) == []
+    assert m.step_actions(step(1, click, success=False)) == []
+    batch = {"action_type": "batch", "actions": [click, typed, key]}
+    assert m.step_actions(step(1, batch)) == ["click (5, 6)", 'type "hello" and press Enter', "press_key Enter"]
+    assert m.step_actions(step(1, batch, success=False, batch_failed_index=1)) == ["click (5, 6)"]
+    assert m.step_actions(step(1, batch, success=False)) == []
+    nested = {"action_type": "batch", "actions": [click, {"action_type": "batch", "actions": [typed, key, click]}]}
+    assert m.step_actions(step(1, nested, success=False, batch_failed_index=1, inner_failed_indexes=[1])) == [
+        "click (5, 6)", 'type "hello" and press Enter']
+    assert m.step_actions(step(1, click, failure_category="stale_target_before_action")) == []
+
+
+def test_the_trajectory_is_schema_v2_with_one_screenshot_per_step(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    write_run(runs, "r1", [step(1, {"action_type": "navigate", "url": "https://a.test/"}),
+                           step(2, {"action_type": "click", "x": 1, "y": 2}, success=False),
+                           step(3, {"action_type": "stop", "text": "all good"})])
+    task = {"task_id": "t1", "confirmed_task": "Do X", "website": "https://a.test/", "level": "easy", "reference_length": 4}
+    counts = m.write_trajectory(task, runs / "r1", tmp_path / "t1")
+    assert counts == {"steps": 3, "screenshots": 3}
+    result = json.loads((tmp_path / "t1" / "result.json").read_text(encoding="utf-8"))
+    assert result["schema_version"] == "online-mind2web-v2" and result["task"] == "Do X" and result["task_id"] == "t1"
+    assert [s["action"] for s in result["action_history"]] == ["navigate https://a.test/", "(no action)", "(no action)"]
+    assert [s["screenshot"] for s in result["action_history"]] == ["1.png", "2.png", "3.png"]
+    assert result["agent_final_answer"] == "all good" and result["reference_length"] == 4
+    assert (tmp_path / "t1" / "trajectory" / "3.png").read_bytes() == m.tiny_png(9)  # after.png wins
+
+
+def test_a_missing_run_writes_an_empty_trajectory(tmp_path: Path) -> None:
+    task = {"task_id": "t1", "confirmed_task": "Do X", "website": "https://a.test/"}
+    assert m.write_trajectory(task, None, tmp_path / "t1") == {"steps": 0, "screenshots": 0}
+    assert json.loads((tmp_path / "t1" / "result.json").read_text(encoding="utf-8"))["action_history"] == []
+
+
+# -- grading with a fake grader --------------------------------------------------------------------
+
+FAKE_GRADER = textwrap.dedent('''
+    import argparse, json, os, sys
+    p = argparse.ArgumentParser()
+    for a in ("--mode", "--model", "--trajectories_dir", "--api_key", "--output_path", "--num_worker", "--score_threshold"):
+        p.add_argument(a)
+    a = p.parse_args()
+    # Upstream uses --api_key as given (it reads OPENAI_API_KEY only when the argument is None, which argparse never
+    # allows), so the real key must arrive there; the wrapper's tests check it stays off the OS command line.
+    assert a.api_key == os.environ["OPENAI_API_KEY"], "the grader would call OpenAI with " + repr(a.api_key[:4])
+    ids = sorted(d for d in os.listdir(a.trajectories_dir) if os.path.isdir(os.path.join(a.trajectories_dir, d)))
+    os.makedirs(a.output_path, exist_ok=True)
+    out = os.path.join(a.output_path, f"{a.mode}_{a.model}_score_threshold_{a.score_threshold}_auto_eval_results.json")
+    with open(out, "a+") as f:
+        for i in ids:
+            if i.startswith("nolabel"):
+                continue
+            if i.startswith("crash"):  # upstream's one sorted worker dies here: no later task gets a label
+                break
+            if i.startswith("zdie"):  # the grader process fails after labelling the tasks before this one
+                f.flush()
+                sys.exit(1)
+            if i.startswith("flaky"):  # no label on the first call only, like a worker that died mid-run
+                seen = os.path.join(a.output_path, "seen-" + i)
+                if not os.path.exists(seen):
+                    open(seen, "w").close()
+                    continue
+            f.write(json.dumps({"task_id": i, "predicted_label": 1 if i.startswith("pass") else 0}) + "\\n")
+    print("key is", os.environ["OPENAI_API_KEY"])  # a leaky grader: the wrapper must not repeat this
+''')
+
+
+def fake_grader_dir(tmp_path: Path, monkeypatch) -> Path:
+    """A grader folder that passes the hash check (the table is patched to the fake files) with a fake run.py."""
+    d = tmp_path / "grader"
+    (d / "src").mkdir(parents=True)
+    (d / "src" / "run.py").write_text(FAKE_GRADER, encoding="utf-8")
+    monkeypatch.setattr(m, "GRADER_SHA256", {"src/run.py": m.sha256_file(d / "src" / "run.py")})
+    monkeypatch.setattr(m, "frozen_tasks", lambda path=m.TASKS_FILE: {i: f"Frozen task {i}." for i in ("pass1", "fail1", "nolabel1", "noshot1", "flaky1", "crash1", "zdie1")})
+    return d
+
+
+def report_for(tmp_path: Path, ids: list[str], with_shots: dict[str, bool] | None = None) -> tuple[Path, Path]:
+    traj = tmp_path / "trajectories"
+    results = []
+    for i in ids:
+        shots = (with_shots or {}).get(i, True)
+        (traj / i / "trajectory").mkdir(parents=True)
+        if shots:
+            (traj / i / "trajectory" / "1.png").write_bytes(m.tiny_png(8))
+        (traj / i / "result.json").write_text(json.dumps({"schema_version": m.SCHEMA_VERSION, "task_id": i, "task": "t",
+                                                          "action_history": []}), encoding="utf-8")
+        results.append({"task_id": i, "level": "easy", "status": "ran", "steps": 2 if shots else 0, "cost_usd": 0.25,
+                        "failure_cause": "wrong_result"})
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps({"benchmark": m.BENCHMARK, "graded": False, "grader": None, "results": results}), encoding="utf-8")
+    return path, traj
+
+
+KEY = "fake-openai-credential-value"
+
+
+def grade(tmp_path, report, traj, grader, capsys, **extra):
+    argv = ["grade", "--report", str(report), "--trajectories", str(traj), "--grader-dir", str(grader),
+            "--grader-python", sys.executable, "--grader-model", "gpt-test"]
+    return m.main(argv + extra.get("argv", []))
+
+
+def test_grade_sets_labels_and_the_summary(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1", "fail1", "nolabel1", "noshot1"], {"noshot1": False})
+    assert grade(tmp_path, report, traj, grader, capsys) == 0
+    data = json.loads(report.read_text(encoding="utf-8"))
+    by = {r["task_id"]: r for r in data["results"]}
+    assert by["pass1"]["passed"] is True and by["pass1"]["score"] == 1
+    assert by["fail1"]["passed"] is False
+    assert by["nolabel1"]["passed"] is False and by["nolabel1"]["ungraded"] is True
+    assert by["noshot1"]["passed"] is False and "no screenshot" in by["noshot1"]["grade_note"] and not by["noshot1"].get("ungraded")
+    assert data["graded"] is True
+    # The grader reports no usage: its cost is a gap (null with a note), never $0 (KAN-177).
+    assert data["grader_cost_usd"] is None and "not measured" in data["grader_cost_note"]
+    assert data["grader"] == {"name": "WebJudge_Online_Mind2Web_eval", "model": "gpt-test", "commit": m.GRADER_COMMIT,
+                              "score_threshold": 3}
+    s = data["summary"]
+    assert (s["tasks"], s["passed"], s["success_rate"], s["cost_usd"]) == (4, 1, 0.25, 1.0)
+    assert s["by_level"]["easy"] == {"tasks": 4, "passed": 1} and s["ungraded"] == ["nolabel1"]
+    assert (traj / "pass1" / "result.json").exists()
+    seen = capsys.readouterr()
+    assert KEY not in seen.out + seen.err and KEY not in report.read_text(encoding="utf-8")
+
+
+def test_grade_refuses_without_the_key(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1"])
+    with pytest.raises(SystemExit):
+        grade(tmp_path, report, traj, grader, None)
+    assert json.loads(report.read_text(encoding="utf-8"))["graded"] is False
+
+
+def test_grade_refuses_a_changed_or_missing_grader_file(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1"])
+    (grader / "src" / "run.py").write_text(FAKE_GRADER + "\n# edited\n", encoding="utf-8")
+    assert grade(tmp_path, report, traj, grader, capsys) == 2
+    assert "sha256" in capsys.readouterr().err
+    (grader / "src" / "run.py").unlink()
+    assert grade(tmp_path, report, traj, grader, capsys) == 2
+    assert json.loads(report.read_text(encoding="utf-8"))["graded"] is False
+
+
+def test_fetch_downloads_then_verifies(tmp_path: Path, monkeypatch) -> None:
+    files = {rel: f"content of {rel}".encode() for rel in m.GRADER_SHA256}
+    monkeypatch.setattr(m, "GRADER_SHA256", {rel: hashlib.sha256(b).hexdigest() for rel, b in files.items()})
+    urls = []
+
+    def opener(url: str) -> bytes:
+        urls.append(url)
+        return files[url.split(m.GRADER_COMMIT + "/", 1)[1]]
+
+    m.fetch_grader(tmp_path / "g", opener)
+    m.verify_grader(tmp_path / "g")
+    assert all(f"/{m.GRADER_COMMIT}/" in u and u.startswith("https://raw.githubusercontent.com/") for u in urls)
+    with pytest.raises(m.GraderError):
+        m.fetch_grader(tmp_path / "bad", lambda url: b"tampered") or m.verify_grader(tmp_path / "bad")
+
+
+def test_the_pinned_table_names_the_expected_files() -> None:
+    assert m.GRADER_COMMIT == "1a8db93168d5d7870402b7f453160e1c557153c8"
+    assert {"src/run.py", "src/utils.py", "src/methods/webjudge_online_mind2web.py", "requirements.txt", "LICENSE"} <= set(m.GRADER_SHA256)
+    assert all(len(h) == 64 for h in m.GRADER_SHA256.values())
+
+
+def test_a_grader_crash_leaves_the_report_alone_and_hides_the_key(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    (grader / "src" / "run.py").write_text(f"import sys; print('boom {KEY}', file=sys.stderr); sys.exit(1)", encoding="utf-8")
+    monkeypatch.setattr(m, "GRADER_SHA256", {"src/run.py": m.sha256_file(grader / "src" / "run.py")})
+    report, traj = report_for(tmp_path, ["pass1"])
+    assert grade(tmp_path, report, traj, grader, capsys) == 3
+    seen = capsys.readouterr()
+    assert KEY not in seen.out + seen.err
+    assert json.loads(report.read_text(encoding="utf-8"))["graded"] is False
+
+
+@pytest.mark.parametrize("failure", ["no key", "changed grader", "grader crash"])
+def test_a_failed_grading_never_keeps_a_score_the_run_wrote(tmp_path: Path, monkeypatch, capsys, failure) -> None:
+    """Codex on #521: the run job writes the report with the benchmarked ref's code; when grading then fails, the
+    workflow still publishes that report, so a "graded": true and passes in it must be cleared first."""
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1"])
+    forged = json.loads(report.read_text(encoding="utf-8"))
+    forged.update(graded=True, grader={"name": "x"}, grader_cost_usd=0.0,
+                  summary={"tasks": 1, "passed": 1, "success_rate": 1.0, "ungraded": []})
+    forged["results"][0].update(passed=True, score=1)
+    report.write_text(json.dumps(forged), encoding="utf-8")
+    if failure == "no key":
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        with pytest.raises(SystemExit):
+            grade(tmp_path, report, traj, grader, capsys)
+    else:
+        monkeypatch.setenv("OPENAI_API_KEY", KEY)
+        if failure == "changed grader":
+            (grader / "src" / "run.py").write_text(FAKE_GRADER + "\n# edited\n", encoding="utf-8")
+        else:
+            (grader / "src" / "run.py").write_text("import sys; sys.exit(1)", encoding="utf-8")
+            monkeypatch.setattr(m, "GRADER_SHA256", {"src/run.py": m.sha256_file(grader / "src" / "run.py")})
+        assert grade(tmp_path, report, traj, grader, capsys) in (2, 3)
+    data = json.loads(report.read_text(encoding="utf-8"))
+    assert data["graded"] is False and data["grader"] is None and "grader_cost_usd" not in data
+    assert "passed" not in data["results"][0] and "score" not in data["results"][0]
+    assert "success_rate" not in data["summary"] and data["summary"]["cost_usd"] == 0.25
+
+
+def test_check_grader_runs_the_grader_on_a_tiny_trajectory(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    # the fake labels ids starting with "pass"; the check id is "check0001" so it gets a 0 label, which still proves the call works
+    assert m.main(["check-grader", "--grader-dir", str(grader), "--grader-python", sys.executable, "--grader-model", "g"]) == 0
+    assert KEY not in capsys.readouterr().out
+    (grader / "src" / "run.py").write_text("import sys; sys.exit(0)", encoding="utf-8")
+    monkeypatch.setattr(m, "GRADER_SHA256", {"src/run.py": m.sha256_file(grader / "src" / "run.py")})
+    assert m.main(["check-grader", "--grader-dir", str(grader), "--grader-python", sys.executable]) == 3  # no label: non-zero
+
+
+def test_check_grader_needs_the_key(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    with pytest.raises(SystemExit):
+        m.main(["check-grader", "--grader-dir", str(tmp_path)])
+
+
+def test_the_tiny_png_is_a_valid_png() -> None:
+    import io
+
+    from PIL import Image
+
+    assert Image.open(io.BytesIO(m.tiny_png())).size == (64, 64)
+
+
+# -- KAN-263 Codex round 1 -----------------------------------------------------------------------------------
+
+
+def test_two_runs_into_one_out_dir_keep_separate_reports_and_trajectories(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    for _ in range(2):
+        m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 1)), "--out-dir", str(out)], run=fake_operon(tmp_path, []))
+    folders = sorted(p for p in out.iterdir() if p.is_dir())
+    assert len(folders) == 2 and all(f.name.startswith("mind2web-") for f in folders)
+    seen_reports = set()
+    for folder in folders:
+        report_path = folder / f"{folder.name}.json"
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        assert report["trajectories"] == str(folder / "trajectories")
+        assert (folder / "trajectories" / "abc00000" / "result.json").is_file()
+        assert (folder / "runs").is_dir() and (folder / "logs").is_dir()
+        seen_reports.add(report_path)
+    assert len(seen_reports) == 2
+    assert len(list(out.rglob("mind2web-*.json"))) == 2  # the workflow's `find ... -name 'mind2web-*.json'` still sees both
+
+
+def test_videos_stay_where_the_workflow_uploads_them(tmp_path: Path, monkeypatch) -> None:
+    out = tmp_path / "o"
+    real = m.save_task_videos
+
+    def fake_videos(results, out_dir, python, videos_dir=None, run=None):
+        def vid(cmd, **kw):
+            Path(cmd[cmd.index("--out") + 1]).write_bytes(b"mp4")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return real(results, out_dir, python, videos_dir=videos_dir, run=vid)
+
+    monkeypatch.setattr(m, "save_task_videos", fake_videos)
+    m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 1)), "--out-dir", str(out), "--videos"], run=fake_operon(tmp_path, []))
+    assert len(list((out / "videos").glob("*-ran.mp4"))) == 1
+
+
+def test_a_batch_a_dialog_stopped_keeps_the_children_through_the_stopping_one() -> None:
+    click = {"action_type": "click", "x": 5, "y": 6}
+    other = {"action_type": "click", "x": 7, "y": 8}
+    key = {"action_type": "press_key", "key": "Enter"}
+    batch = {"action_type": "batch", "actions": [click, other, key]}
+    assert m.step_actions(step(1, batch, batch_failed_index=1)) == ["click (5, 6)", "click (7, 8)"]
+
+
+def test_nested_dialog_stops_apply_inside_out_at_two_and_three_levels() -> None:
+    a, b, c, d = ({"action_type": "click", "x": i, "y": i} for i in (1, 2, 3, 4))
+    inner = {"action_type": "batch", "actions": [a, b, c]}
+    outer = {"action_type": "batch", "actions": [d, inner, d]}
+    # The executor's layout (executor/batch_detail.py): the outer batch's stopping child in batch_failed_index, only
+    # the deeper indexes in inner_stopped_indexes. Here the outer batch stopped at its child 1 (inner), which stopped
+    # at its own child 1.
+    assert m.step_actions(step(1, outer, batch_failed_index=1, inner_stopped_indexes=[1])) == [
+        "click (4, 4)", "click (1, 1)", "click (2, 2)"]
+    # Codex on #521: outer stopped at child 1, its nested batch at child 0: the nested action ran and is kept.
+    assert m.step_actions(step(1, outer, batch_failed_index=1, inner_stopped_indexes=[0])) == [
+        "click (4, 4)", "click (1, 1)"]
+    deepest = {"action_type": "batch", "actions": [c, d]}
+    mid = {"action_type": "batch", "actions": [a, deepest, b]}
+    top = {"action_type": "batch", "actions": [d, mid, a]}
+    assert m.step_actions(step(1, top, batch_failed_index=1, inner_stopped_indexes=[0, 1])) == [
+        "click (4, 4)", "click (1, 1)", "click (3, 3)"]
+
+
+def test_a_type_that_stopped_before_typing_keeps_only_its_focus_click() -> None:
+    typed = {"action_type": "type", "text": "secret words", "x": 9, "y": 9}
+    click = {"action_type": "click", "x": 1, "y": 2}
+    batch = {"action_type": "batch", "actions": [click, typed, click]}
+    assert m.step_actions(step(1, batch, batch_failed_index=1, stopped_before_typing=True)) == ["click (1, 2)", "click (9, 9)"]
+    assert m.step_actions(step(1, typed, stopped_before_typing=True)) == ["click (9, 9)"]
+    no_point = {"action_type": "type", "text": "x"}
+    assert m.step_actions(step(1, {"action_type": "batch", "actions": [no_point]}, batch_failed_index=0,
+                               stopped_before_typing=True)) == []
+
+
+def run_that_exits(code: int, stderr: str, write_state: bool):
+    def fake(cmd, env, **kw):
+        run_id = "00000001-0000-0000-0000-000000000000"
+        if write_state:
+            write_run(Path(env["OPERON_RUNS_ROOT"]), run_id, [step(1, {"action_type": "click", "x": 1, "y": 1})])
+        return subprocess.CompletedProcess(cmd, code, f"Run {run_id} started: browser\n" if write_state else "", stderr)
+    return fake
+
+
+def test_a_non_zero_exit_with_no_run_state_is_an_error_and_hides_keys(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key-value")
+    task = {"task_id": "abc00000", "confirmed_task": "t", "website": "https://s.test/", "level": "easy"}
+    result = m.run_one(task, max_steps=3, timeout_s=5, out=tmp_path,
+                       run=run_that_exits(2, "line one\nTraceback boom fake-test-key-value\nValueError: bad", False))
+    assert result["status"] == "error" and result["failure_cause"] == "bench_error"
+    assert result["error"].startswith("operon run exited 2: ") and "ValueError: bad" in result["error"]
+    assert "fake-test-key-value" not in result["error"]
+
+
+def test_the_exit_message_is_withheld_when_the_masker_cannot_load(tmp_path: Path, monkeypatch) -> None:
+    import operon.core.secret_text as st
+
+    def broken(*_a, **_k):
+        raise RuntimeError("no masker")
+
+    monkeypatch.setattr(st, "clean_text", broken)
+    task = {"task_id": "abc00000", "confirmed_task": "t", "website": "https://s.test/", "level": "easy"}
+    result = m.run_one(task, max_steps=3, timeout_s=5, out=tmp_path, run=run_that_exits(2, "leak-me-if-you-can", False))
+    assert result["status"] == "error" and "leak-me-if-you-can" not in result["error"]
+    assert "output withheld" in result["error"]
+
+
+def test_a_non_zero_exit_that_the_run_state_explains_stays_ran(tmp_path: Path) -> None:
+    task = {"task_id": "abc00000", "confirmed_task": "t", "website": "https://s.test/", "level": "easy"}
+    result = m.run_one(task, max_steps=3, timeout_s=5, out=tmp_path, run=run_that_exits(1, "failed run", True))
+    assert result["status"] == "ran" and result["run_status"] == "succeeded"
+
+
+def test_a_stop_without_text_takes_the_models_completion_words() -> None:
+    row = {"executed_action": {"success": True, "action": {"action_type": "stop"}},
+           "policy_decision": {"rationale": "The cheapest fare is $42 on May 3."}}
+    assert m.final_answer(row) == "The cheapest fare is $42 on May 3."
+
+
+def test_a_stop_text_wins_and_a_stand_in_rationale_is_no_answer() -> None:
+    from operon.api.legacy_rationale import legacy_rationales
+
+    with_text = {"executed_action": {"action": {"action_type": "stop", "text": "42"}}, "policy_decision": {"rationale": "other"}}
+    assert m.final_answer(with_text) == "42"
+    stand_in = next(iter(legacy_rationales()))
+    row = {"executed_action": {"action": {"action_type": "stop"}}, "policy_decision": {"rationale": stand_in}}
+    assert m.final_answer(row) is None
+
+
+def test_the_grade_step_keeps_the_report_when_grading_fails() -> None:
+    """Drift check (Codex on #521): a grader outage must not drop the run's spend from the dashboard, so the Grade step
+    copies the report into graded/ before it exits with the grader's status."""
+    import yaml
+
+    wf = yaml.safe_load((Path(__file__).resolve().parents[2] / ".github/workflows/mind2web.yml").read_text(encoding="utf-8"))
+    step = next(s for s in wf["jobs"]["grade"]["steps"] if s.get("name") == "Grade")
+    script = step["run"]
+    assert "|| status=$?" in script
+    assert script.index("|| status=$?") < script.index('cp "$report" graded/') < script.index('exit "$status"')
+
+
+@pytest.mark.parametrize("task_id", ["../../.var/grader/src/backoff", "..", "a/b", "a\\b", "pass1.", "", 7, None])
+def test_a_task_id_that_is_not_a_frozen_id_never_becomes_a_path(tmp_path: Path, task_id) -> None:
+    """Verifier on #521: the report comes from the run artifact, which a PR's code may write; a crafted id could copy
+    a package into the grader's folder. Such an id is refused before any path is built."""
+    reason = m.ungradable_reason({"task_id": task_id, "steps": 3}, tmp_path, frozenset({"pass1"}))
+    assert reason == "its task id is not one of the frozen subset's"
+
+
+def test_an_id_outside_the_real_frozen_list_is_refused_and_a_listed_one_is_not() -> None:
+    ids = m.frozen_task_ids()
+    assert len(ids) == 25 and "6db4a0e346976f2729ba9afcd3208941" in ids
+    assert m.ungradable_reason({"task_id": "0" * 32, "steps": 1}, Path("/nonexistent"), ids) == "its task id is not one of the frozen subset's"
+    assert m.ungradable_reason({"task_id": "6db4a0e346976f2729ba9afcd3208941", "steps": 1}, Path("/nonexistent"), ids) == "no screenshot was saved"
+
+
+def test_a_trajectory_folder_with_a_link_is_not_graded(tmp_path: Path) -> None:
+    folder = tmp_path / "pass1" / "trajectory"
+    folder.mkdir(parents=True)
+    (folder / "0.png").write_bytes(b"png")
+    try:
+        (folder / "secret.png").symlink_to(tmp_path / "elsewhere")
+    except OSError:
+        pytest.skip("this system cannot make a symlink")
+    assert m.ungradable_reason({"task_id": "pass1", "steps": 1}, tmp_path, frozenset({"pass1"})) == "its trajectory folder holds a link"
+
+
+def test_grade_never_copies_a_crafted_id_into_the_grader(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1"])
+    data = json.loads(report.read_text(encoding="utf-8"))
+    evil = os.path.relpath(grader / "src" / "backoff", traj / "x" / "y")  # copytree's target is stage/trajectories/<id>
+    (traj / evil).mkdir(parents=True, exist_ok=True)
+    (traj / evil / "__init__.py").write_text("raise SystemExit('planted')", encoding="utf-8")
+    data["results"].append({**data["results"][0], "task_id": evil})
+    report.write_text(json.dumps(data), encoding="utf-8")
+    assert grade(tmp_path, report, traj, grader, capsys) == 0
+    graded = {r["task_id"]: r for r in json.loads(report.read_text(encoding="utf-8"))["results"]}
+    assert graded[evil]["passed"] is False and "frozen subset" in graded[evil]["grade_note"]
+    assert not (grader / "src" / "backoff").exists() and graded["pass1"]["passed"] is True
+
+
+@pytest.mark.parametrize("shot", ["/etc/passwd", "../../secret.png", "1.png/../../x.png", "a.png", 5])
+def test_a_result_json_naming_a_screenshot_outside_its_folder_is_not_graded(tmp_path: Path, shot) -> None:
+    """Verifier on #521: the official grader opens os.path.join(trajectory, screenshot) and sends it to the grader
+    model, so a crafted name could send any file on the runner."""
+    folder = tmp_path / "pass1"
+    (folder / "trajectory").mkdir(parents=True)
+    (folder / "trajectory" / "1.png").write_bytes(b"png")
+    (folder / "result.json").write_text(json.dumps({"task_id": "pass1", "action_history": [{"action": "a", "screenshot": shot}]}),
+                                        encoding="utf-8")
+    reason = m.ungradable_reason({"task_id": "pass1", "steps": 1}, tmp_path, frozenset({"pass1"}))
+    assert reason == "its result.json names another task or a screenshot outside its own folder"
+
+
+def test_a_result_json_for_another_task_is_not_graded_and_a_plain_one_is(tmp_path: Path) -> None:
+    folder = tmp_path / "pass1"
+    (folder / "trajectory").mkdir(parents=True)
+    (folder / "trajectory" / "1.png").write_bytes(b"png")
+    ok = {"task_id": "pass1", "action_history": [{"action": "a", "screenshot": "1.png"}]}
+    (folder / "result.json").write_text(json.dumps(ok), encoding="utf-8")
+    assert m.ungradable_reason({"task_id": "pass1", "steps": 1}, tmp_path, frozenset({"pass1"})) is None
+    (folder / "result.json").write_text(json.dumps({**ok, "task_id": "fail1"}), encoding="utf-8")
+    assert m.ungradable_reason({"task_id": "pass1", "steps": 1}, tmp_path, frozenset({"pass1"})) is not None
+
+
+def test_a_regrade_with_a_label_clears_the_earlier_ungraded_marker(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Codex on #521: a first grade that gave no label marks the task ungraded; a later grade that labels it must
+    clear that marker and its note, or the dashboard keeps hiding the whole run's score."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1", "fail1"])
+    data = json.loads(report.read_text(encoding="utf-8"))
+    data["results"][0].update(passed=False, score=0, ungraded=True, grade_note="the grader returned no label")
+    report.write_text(json.dumps(data), encoding="utf-8")
+    assert grade(tmp_path, report, traj, grader, capsys) == 0
+    by = {r["task_id"]: r for r in json.loads(report.read_text(encoding="utf-8"))["results"]}
+    assert by["pass1"]["passed"] is True and "ungraded" not in by["pass1"] and "grade_note" not in by["pass1"]
+    assert json.loads(report.read_text(encoding="utf-8"))["summary"]["ungraded"] == []
+
+
+def recording_run(seen: list[list[str]]):
+    def run(cmd, **kwargs):
+        seen.append(list(cmd))
+        return subprocess.run(cmd, **kwargs)
+    return run
+
+
+def test_the_grader_gets_the_key_in_its_own_process_not_on_the_command_line(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Fable on #521: upstream's run.py sends --api_key as given, so the placeholder reached OpenAI and every grade got
+    a 401. The fake grader now fails unless --api_key is the real key; the OS command line must still not hold it."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1"])
+    cmds: list[list[str]] = []
+    assert m.main(["grade", "--report", str(report), "--trajectories", str(traj), "--grader-dir", str(grader),
+                   "--grader-python", sys.executable, "--grader-model", "gpt-test"], run=recording_run(cmds)) == 0
+    assert json.loads(report.read_text(encoding="utf-8"))["results"][0]["passed"] is True
+    assert cmds and all(KEY not in " ".join(c) for c in cmds)
+    assert cmds[0][cmds[0].index("--api_key") + 1] == m.KEY_PLACEHOLDER
+
+
+def test_a_task_the_grader_missed_is_asked_again(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Fable on #521: one error in the grader's single worker leaves later tasks unlabelled; a second call grades
+    only what is missing, and a task that never gets a label stops after GRADER_ATTEMPTS calls."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1", "flaky1"])
+    cmds: list[list[str]] = []
+    assert m.main(["grade", "--report", str(report), "--trajectories", str(traj), "--grader-dir", str(grader),
+                   "--grader-python", sys.executable, "--grader-model", "gpt-test"], run=recording_run(cmds)) == 0
+    by = {r["task_id"]: r for r in json.loads(report.read_text(encoding="utf-8"))["results"]}
+    assert by["flaky1"]["score"] == 0 and "ungraded" not in by["flaky1"] and len(cmds) == 2
+    report, traj = report_for(tmp_path / "again", ["pass1", "nolabel1"])
+    cmds.clear()
+    assert m.main(["grade", "--report", str(report), "--trajectories", str(traj), "--grader-dir", str(grader),
+                   "--grader-python", sys.executable, "--grader-model", "gpt-test"], run=recording_run(cmds)) == 0
+    assert len(cmds) == m.GRADER_ATTEMPTS
+
+
+def test_a_task_that_always_crashes_the_grader_does_not_hold_back_the_others(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Fable on #521: upstream grades in sorted order in one worker, so a task that crashes it every time stopped all
+    three attempts at the same place. Missing tasks are now asked again one at a time, in their own folder."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["crash1", "pass1"])
+    assert grade(tmp_path, report, traj, grader, capsys) == 0
+    by = {r["task_id"]: r for r in json.loads(report.read_text(encoding="utf-8"))["results"]}
+    assert by["pass1"]["passed"] is True and "ungraded" not in by["pass1"]
+    assert by["crash1"]["ungraded"] is True
+
+
+@pytest.mark.parametrize("bad", ["string cost", "another benchmark", "a row that is not a task"])
+def test_a_report_the_clearing_cannot_handle_never_stays_graded(tmp_path: Path, monkeypatch, capsys, bad) -> None:
+    """Fable and the verifier on #521: one odd field made the clearing crash before it saved, and a report of another
+    benchmark was graded and imported as an official run. An odd field is summed as 0; anything else is removed."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1"])
+    forged = json.loads(report.read_text(encoding="utf-8"))
+    forged.update(graded=True, summary={"tasks": 1, "passed": 1, "success_rate": 1.0, "ungraded": []})
+    forged["results"][0].update(passed=True, score=1)
+    if bad == "string cost":
+        forged["results"][0]["cost_usd"] = "x"
+    elif bad == "another benchmark":
+        forged["benchmark"] = "osworld-verified-subset"
+    else:
+        forged["results"].append([1])
+    report.write_text(json.dumps(forged), encoding="utf-8")
+    code = grade(tmp_path, report, traj, grader, capsys)
+    if bad == "string cost":
+        assert code == 0
+        data = json.loads(report.read_text(encoding="utf-8"))
+        assert data["graded"] is True and data["summary"]["cost_usd"] == 0 and data["results"][0]["passed"] is True
+        assert data["grader"]["model"] == "gpt-test"  # this pass came from the grader, not from the run's file
+    else:
+        assert code == 2 and not report.exists()
+        assert "cannot be graded" in capsys.readouterr().err
+
+
+def test_a_grader_that_fails_midway_keeps_the_labels_it_wrote(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Fable on #521: a non-zero exit in the first pass threw away labels already written; now they are kept and
+    the missing task is asked again alone. A grader that labels nothing at all still fails loudly (exit 3)."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1", "zdie1"])
+    assert grade(tmp_path, report, traj, grader, capsys) == 0
+    by = {r["task_id"]: r for r in json.loads(report.read_text(encoding="utf-8"))["results"]}
+    assert by["pass1"]["passed"] is True and by["zdie1"]["ungraded"] is True
+
+
+def test_the_grader_judges_the_frozen_task_text_not_the_runs(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Codex on #521: the run job writes result.json with the benchmarked ref's code; a reworded task kept its id and
+    reached the grader unchanged. The staged copy carries the frozen text."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1", "fail1"])
+    for i in ("pass1", "fail1"):
+        path = traj / i / "result.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps({**data, "task": "Open a blank page."}), encoding="utf-8")
+    seen: list[str] = []
+
+    def run(cmd, **kwargs):
+        folder = Path(cmd[cmd.index("--trajectories_dir") + 1])
+        seen.extend(json.loads(f.read_text(encoding="utf-8"))["task"] for f in sorted(folder.glob("*/result.json")))
+        return subprocess.run(cmd, **kwargs)
+
+    assert m.main(["grade", "--report", str(report), "--trajectories", str(traj), "--grader-dir", str(grader),
+                   "--grader-python", sys.executable, "--grader-model", "gpt-test"], run=run) == 0
+    assert seen == ["Frozen task fail1.", "Frozen task pass1."]
+    assert json.loads((traj / "pass1" / "result.json").read_text(encoding="utf-8"))["task"] == "Open a blank page."
+
+
+@pytest.mark.parametrize("cmd", ["grade", "check-grader"])
+def test_the_command_line_grades_through_the_process_group_runner(tmp_path: Path, monkeypatch, capsys, cmd) -> None:
+    """Codex on #521: main() passed subprocess.run into grading, so the workflow never used the process-group kill."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    used: list[str] = []
+
+    def runner(c, **kwargs):
+        used.append("group")
+        return subprocess.run(c, **kwargs)
+
+    monkeypatch.setattr(m, "run_in_own_group", runner)
+    argv = ["--grader-dir", str(grader), "--grader-python", sys.executable, "--grader-model", "gpt-test"]
+    if cmd == "grade":
+        report, traj = report_for(tmp_path, ["pass1"])
+        argv = ["grade", "--report", str(report), "--trajectories", str(traj)] + argv
+    else:
+        argv = ["check-grader"] + argv
+    m.main(argv)
+    assert used
+
+
+def test_a_grader_timeout_keeps_the_labels_it_already_wrote(tmp_path: Path) -> None:
+    """Fable on #521: a timeout threw away every label already earned, and the run became cost only."""
+    def run(cmd, **kwargs):
+        out = Path(cmd[cmd.index("--output_path") + 1])
+        m.grader_output_path(out, "gpt-test").write_text(json.dumps({"task_id": "pass1", "predicted_label": 1}) + "\n",
+                                                         encoding="utf-8")
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    notes: list[str] = []
+    labels = m.run_grader(tmp_path / "g", tmp_path / "t", tmp_path / "out", model="gpt-test", python=None,
+                          api_key=KEY, run=run, notes=notes, timeout=5)
+    assert labels == {"pass1": 1} and "stopped after 5 s" in notes[0]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX; Windows keeps subprocess.run's own kill")
+def test_a_grader_timeout_kills_the_workers_it_started(tmp_path: Path) -> None:
+    """Fable on #521: only the grader itself was killed on a timeout, so its multiprocessing worker kept calling
+    OpenAI until the job ended. The whole process group goes."""
+    pid_file = tmp_path / "child.pid"
+    script = ("import subprocess, sys, time\n"
+              f"c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+              f"open({str(pid_file)!r}, 'w').write(str(c.pid))\n"
+              "time.sleep(60)\n")
+    with pytest.raises(subprocess.TimeoutExpired):
+        m.run_in_own_group([sys.executable, "-c", script], timeout=3, capture_output=True, text=True, check=False)
+    child = int(pid_file.read_text(encoding="utf-8"))
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(child, 9)
+        pytest.fail("the grader's worker outlived the timeout")
+
+
+def test_a_regrade_that_cannot_grade_a_task_clears_its_earlier_no_label_marker(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Fable on #521: the failed-without-grading path also drops an earlier attempt's ``ungraded`` marker."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1", "noshot1"], {"noshot1": False})
+    data = json.loads(report.read_text(encoding="utf-8"))
+    data["results"][1].update(ungraded=True, grade_note="the grader returned no label")
+    report.write_text(json.dumps(data), encoding="utf-8")
+    assert grade(tmp_path, report, traj, grader, capsys) == 0
+    by = {r["task_id"]: r for r in json.loads(report.read_text(encoding="utf-8"))["results"]}
+    assert "ungraded" not in by["noshot1"] and "no screenshot" in by["noshot1"]["grade_note"]
+
+
+def test_check_grader_says_why_it_got_no_label(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Fable on #521: a grader whose worker failed exits 0 with no label; the check shows its masked output."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    (grader / "src" / "run.py").write_text(f"print('Error code: 401 for {KEY}')", encoding="utf-8")
+    monkeypatch.setattr(m, "GRADER_SHA256", {"src/run.py": m.sha256_file(grader / "src" / "run.py")})
+    assert m.main(["check-grader", "--grader-dir", str(grader), "--grader-python", sys.executable]) == 3
+    err = capsys.readouterr().err
+    assert "Error code: 401" in err and KEY not in err
+
+
+def test_the_registry_and_model_endpoints_are_set_not_inherited(monkeypatch) -> None:
+    """Fable on #521: the registry file and the Anthropic/OpenAI endpoints decide which model runs and where its
+    key is sent, so a value in the caller's shell must not reach a task."""
+    monkeypatch.setenv("OPERON_MODEL_REGISTRY", "/elsewhere/models.yaml")
+    monkeypatch.setenv("ANTHROPIC_API_BASE_URL", "https://proxy.example/v1/messages")
+    monkeypatch.setenv("OPENAI_API_BASE_URL", "https://proxy.example/v1")
+    env = m.operon_env("/runs", "claude-sonnet-5-5")
+    assert env["OPERON_MODEL_REGISTRY"] == ""
+    assert env["ANTHROPIC_API_BASE_URL"] == "https://api.anthropic.com/v1/messages"
+    assert env["OPENAI_API_BASE_URL"] == ""
+
+
+def test_held_keys_are_part_of_a_click_scroll_or_drag_description() -> None:
+    """Codex on #521: a ctrl-click and a plain click must not read the same to the grader."""
+    assert m.describe({"action_type": "click", "x": 4, "y": 5, "modifiers": ["ctrl"]}) == "click (4, 5) holding ctrl"
+    assert m.describe({"action_type": "scroll", "scroll_amount": -3, "modifiers": ["ctrl"]}) == "scroll down 3 holding ctrl"
+    assert m.describe({"action_type": "drag", "x": 1, "y": 2, "x_end": 3, "y_end": 4,
+                       "modifiers": ["shift"]}) == "drag (1, 2) to (3, 4) holding shift"
+    assert m.describe({"action_type": "click", "x": 4, "y": 5, "modifiers": []}) == "click (4, 5)"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash step; bash on Windows may be WSL with no distro")
+@pytest.mark.parametrize("error, ok", [("", True), ("no valid artifacts found to download", True),
+                                       ("no artifact matches any of the names or patterns provided", True),
+                                       ("HTTP 502: Bad Gateway", False)])
+def test_the_requested_import_fails_on_a_download_error_but_not_on_a_run_with_no_reports(tmp_path: Path, error, ok) -> None:
+    """Fable on #521: the requested-runs download only warned on any error, so a network failure on an OSWorld report
+    passed green. Only "nothing matched" is fine now (a Mind2Web run may have only mind2web-run*)."""
+    step = next(s for s in _workflow("dashboard-data.yml")["jobs"]["import"]["steps"]
+                if s.get("name") == "Import the requested runs")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(FAKE_GH, encoding="utf-8")
+    (bin_dir / "python3").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    for f in bin_dir.iterdir():
+        f.chmod(0o755)
+    (tmp_path / "names.txt").write_text("mind2web-run\n", encoding="utf-8")
+    env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path / "rt"), "RUN_IDS": "7",
+           "GITHUB_REPOSITORY": "o/r", "NAMES_FIXTURE": str(tmp_path / "names.txt"),
+           "DOWNLOADED": str(tmp_path / "downloaded.txt"), "PATTERN_ERROR": error}
+    (tmp_path / "rt").mkdir()
+    done = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env=env, cwd=tmp_path,
+                          capture_output=True, text=True, timeout=60)
+    assert (done.returncode == 0) == ok, done.stderr
+    if not ok:
+        assert "502" in done.stderr
+
+
+def test_the_grader_launcher_does_not_import_from_the_working_folder(tmp_path: Path) -> None:
+    """Verifier on #521: under ``python -c`` the working folder is on sys.path; the grader must import only from
+    its own src/ and the installed packages, never a file that happens to sit in the folder it runs from."""
+    src = tmp_path / "grader" / "src"
+    src.mkdir(parents=True)
+    (src / "run.py").write_text("import sys, os\nprint(repr(sys.path[:2]))\nimport shadowme\n", encoding="utf-8")
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "shadowme.py").write_text("raise SystemExit('imported from the working folder')\n", encoding="utf-8")
+    env = {**os.environ, "OPENAI_API_KEY": "k"}
+    env.pop("PYTHONPATH", None)
+    done = subprocess.run([sys.executable, "-c", m.GRADER_LAUNCHER, str(src / "run.py"), "--api_key", m.KEY_PLACEHOLDER],
+                          cwd=work, env=env, capture_output=True, text=True, timeout=60)
+    assert "imported from the working folder" not in done.stdout + done.stderr
+    assert "ModuleNotFoundError" in done.stderr and "shadowme" in done.stderr
+
+
+def _workflow(name: str) -> dict:
+    import yaml
+
+    return yaml.safe_load((Path(__file__).resolve().parents[2] / ".github/workflows" / name).read_text(encoding="utf-8"))
+
+
+def test_only_the_download_step_of_the_grade_job_holds_the_github_token() -> None:
+    """Fable on #521: the fetched grader and its packages run next to OPENAI_API_KEY and must not also see GH_TOKEN."""
+    job = _workflow("mind2web.yml")["jobs"]["grade"]
+    assert "GH_TOKEN" not in job["env"]
+    holders = [s["name"] for s in job["steps"] if "GH_TOKEN" in (s.get("env") or {})]
+    assert holders == ["Download the run's report and trajectories"]
+
+
+FAKE_GH = '''#!/usr/bin/env bash
+if [ "$1" = api ]; then cat "$NAMES_FIXTURE"; exit 0; fi
+if [ "$1" = run ] && [ "$2" = view ]; then printf 'u\tpush\tabc\tW\n'; exit 0; fi
+if [ "$1" = run ] && [ "$2" = download ]; then
+  name=""; dir=""; prev=""
+  for a in "$@"; do [ "$prev" = --name ] && name="$a"; [ "$prev" = --dir ] && dir="$a"; prev="$a"; done
+  if [ -z "$name" ] && [ -n "$PATTERN_ERROR" ]; then echo "$PATTERN_ERROR" >&2; exit 1; fi
+  if [ -n "$name" ]; then
+    mkdir -p "$dir/mind2web-20261219T000000/trajectories/t1"
+    echo '{"benchmark": "online-mind2web-subset"}' > "$dir/mind2web-20261219T000000/mind2web-20261219T000000.json"
+    echo '{}' > "$dir/mind2web-20261219T000000/trajectories/t1/result.json"
+    echo "$name" >> "$DOWNLOADED"
+  fi
+  exit 0
+fi
+exit 1
+'''
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash step; bash on Windows may be WSL with no distro")
+@pytest.mark.parametrize("names, imported", [
+    (["mind2web-run", "run-videos-mind2web"], ["mind2web-run/mind2web-20261219T000000.json"]),
+    (["mind2web-run", "mind2web-report"], []),
+    (["mind2web-run-cell2", "mind2web-report-cell1", "mind2web-run-cell1"],
+     ["mind2web-run-cell2/mind2web-20261219T000000.json"]),
+    (["osworld-report"], []),
+])
+@pytest.mark.parametrize("step_name", ["Import the finished test run", "Import the requested runs"])
+def test_the_import_keeps_the_spend_of_a_run_that_was_never_graded(tmp_path: Path, names, imported, step_name) -> None:
+    """Fable on #521: when the grade job fails before grading or is never approved, no mind2web-report artifact
+    exists, so the import takes that cell's ungraded report from its mind2web-run artifact (cost only), and never
+    for a cell that has a graded report. Only the report is copied, not its trajectories."""
+    step = next(s for s in _workflow("dashboard-data.yml")["jobs"]["import"]["steps"]
+                if s.get("name") == step_name)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(FAKE_GH, encoding="utf-8")
+    (bin_dir / "python3").write_text('#!/usr/bin/env bash\necho "$3" > "$IMPORTED_DIR"\n', encoding="utf-8")
+    for f in bin_dir.iterdir():
+        f.chmod(0o755)
+    (tmp_path / "names.txt").write_text("".join(n + "\n" for n in names), encoding="utf-8")
+    env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path / "rt"),
+           "RUN_ID": "7", "RUN_IDS": "7", "RUN_URL": "u", "GIT_SHA": "", "GITHUB_REPOSITORY": "o/r",
+           "NAMES_FIXTURE": str(tmp_path / "names.txt"), "DOWNLOADED": str(tmp_path / "downloaded.txt"),
+           "IMPORTED_DIR": str(tmp_path / "imported.txt")}
+    (tmp_path / "rt").mkdir()
+    done = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env=env, cwd=tmp_path,
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    root = tmp_path / "rt" / "artifacts" / "7"
+    found = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()) if root.exists() else []
+    assert found == imported
+    assert (tmp_path / "imported.txt").exists() == bool(imported)

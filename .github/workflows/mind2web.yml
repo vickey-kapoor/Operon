@@ -1,0 +1,310 @@
+name: Run Online-Mind2Web web tasks (engine)
+run-name: Online-Mind2Web (manual)
+
+# Runs the fixed Online-Mind2Web subset (evals/mind2web.py, KAN-263): 25 tasks on live sites, each in a fresh
+# headless Chromium through Operon's real loop, graded by the benchmark's OFFICIAL grader (WebJudge, upstream code
+# checked against pinned sha256 hashes). Every run spends model credits (the agent's and the grader's), so nothing
+# starts it for you: it is a batch cell of benchmark.yml or started by hand. Stops once it has spent max_cost_usd.
+#
+# Three jobs, each waiting for Vickey's Approve in the paid-runs environment (KAN-282):
+#   check-grader  main's code: proves the grader model and OPENAI_API_KEY work on a one-step trajectory (about $0.002)
+#                 before any agent spend;
+#   run           the default branch's code (never a PR's, so no untrusted code runs in the default branch's cache
+#                 scope; CodeQL cache poisoning): the agent runs the tasks. It holds only the key its model needs,
+#                 never the grader key;
+#   grade         main's code: reads the run's artifact as DATA (never executes it) and grades it with the official
+#                 grader.
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Tasks to run, the first N of the 25 (empty or 0: all)"
+        default: ""
+      only:
+        description: "Only the task whose id starts with this (hex prefix)"
+        default: ""
+      steps:
+        description: "Max steps per task"
+        default: "30"
+      model:
+        description: "Registry model profile: claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra (empty: Gemini)"
+        default: ""
+      gemini_model:
+        description: "Gemini model, used only when model is empty: gemini-3.5-flash, gemini-3.8-flash or gemini-4-carbon"
+        default: "gemini-3.5-flash"
+      max_cost_usd:
+        description: "Stop starting tasks once the agent has spent this many USD (0: no cap)"
+        default: "4"
+      dry_run:
+        description: "Check the keys and stop: no checkout of evaluated code, no model call (KAN-282 gate check)"
+        type: choice
+        options: ["false", "true"]
+        default: "false"
+  # Called by benchmark.yml for a `mind2web` batch cell.
+  workflow_call:
+    inputs:
+      ref:
+        description: "Must stay empty: Mind2Web runs only the default branch (kept so callers stay valid)"
+        type: string
+        default: ""
+      limit: {type: string, default: ""}
+      only: {type: string, default: ""}
+      steps: {type: string, default: "30"}
+      model: {type: string, default: ""}
+      gemini_model: {type: string, default: "gemini-3.5-flash"}
+      max_cost_usd: {type: string, default: "4"}
+      # Set by the paid-run workflow (benchmark.yml) so its cells' artifacts do not share a name.
+      artifact_suffix: {type: string, default: ""}
+      # "true": check the keys and stop (KAN-282 gate check).
+      dry_run: {type: string, default: "false"}
+    secrets:
+      # The caller passes the keys by name; the values come from the paid-runs environment of the jobs below.
+      GEMINI_API_KEY: {required: false}
+      ANTHROPIC_API_KEY: {required: false}
+      OPENAI_API_KEY: {required: false}
+
+permissions:
+  contents: read
+
+jobs:
+  check-grader:
+    name: Check the grader works
+    if: ${{ inputs.dry_run != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: paid-runs
+    env:
+      UV_PYTHON: "3.14"
+      # Only the grader's key; no agent key reaches this job.
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+    steps:
+      - name: Check the key
+        run: |
+          if [ -z "$OPENAI_API_KEY" ]; then
+            echo "::error::OPENAI_API_KEY is missing from the paid-runs environment (the grader needs it)."; exit 1
+          fi
+
+      # The wrapper always comes from the default branch, never from a benchmarked ref.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Install uv
+        run: python -m pip install --upgrade pip uv
+
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev
+
+      # The pins are the official grader's requirements.txt; the wrapper checks that file's hash when it fetches it.
+      - name: Make the grader's Python environment
+        run: |
+          uv venv --python 3.12 .grader-venv
+          uv pip install --python .grader-venv/bin/python backoff==2.2.1 openai==1.68.2 Pillow==11.1.0
+
+      - name: Run the official grader on a one-step trajectory
+        run: uv run python -m evals.mind2web check-grader --fetch --grader-dir .var/grader --grader-python .grader-venv/bin/python
+
+  run:
+    name: Run the web tasks
+    needs: check-grader
+    if: ${{ inputs.dry_run != 'true' }}
+    runs-on: ubuntu-latest
+    # 25 tasks at about 8 minutes each plus setup is under 4 hours; GitHub expressions cannot do arithmetic, so one
+    # ceiling (the platform maximum) serves every limit. The cost cap stops the run well before it for any real model.
+    timeout-minutes: 360
+    environment: paid-runs
+    env:
+      UV_PYTHON: "3.14"
+      MAX_RUN_COST_USD: ${{ inputs.max_cost_usd }}
+      MODEL: ${{ inputs.model }}
+      GEMINI_MODEL_ID: ${{ inputs.gemini_model }}
+      # Only the key this run's model needs reaches the job (the same gating as osworld-bench.yml); never the grader's.
+      GEMINI_API_KEY: ${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}
+      ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
+      OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
+    steps:
+      - name: Check the inputs and the key before anything is installed
+        env:
+          REF: ${{ inputs.ref }}
+          LIMIT: ${{ inputs.limit }}
+          ONLY: ${{ inputs.only }}
+          STEPS: ${{ inputs.steps }}
+        run: |
+          if [ -n "$REF" ]; then echo "::error::Mind2Web runs only the default branch; ref must be empty."; exit 1; fi
+          case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra"; exit 1;; esac
+          case "$GEMINI_MODEL_ID" in ("" | gemini-3.5-flash | gemini-3.8-flash | gemini-4-carbon) ;; (*) echo "::error::gemini_model must be gemini-3.5-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
+          if [ -n "$MODEL" ] && [ -n "$GEMINI_MODEL_ID" ] && [ "$GEMINI_MODEL_ID" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
+          if [ -n "$LIMIT" ] && ! printf '%s' "$LIMIT" | grep -Eq '^[0-9]{1,2}$'; then echo "::error::limit must be a number from 0 to 25"; exit 1; fi
+          if [ -n "$ONLY" ] && ! printf '%s' "$ONLY" | grep -Eq '^[0-9a-f]{1,32}$'; then echo "::error::only must be a hex task id prefix"; exit 1; fi
+          if ! printf '%s' "$STEPS" | grep -Eq '^[0-9]{1,3}$'; then echo "::error::steps must be a number"; exit 1; fi
+          if ! printf '%s' "$MAX_RUN_COST_USD" | grep -Eq '^[0-9]+(\.[0-9]+)?$'; then echo "::error::max_cost_usd must be a number"; exit 1; fi
+          if [ -z "$MODEL" ] && [ -z "$GEMINI_API_KEY" ]; then echo "::error::GEMINI_API_KEY is missing from the paid-runs environment."; exit 1; fi
+          if [ "${MODEL#claude}" != "$MODEL" ] && [ -z "$ANTHROPIC_API_KEY" ]; then echo "::error::ANTHROPIC_API_KEY is missing from the paid-runs environment."; exit 1; fi
+          if { [ "${MODEL#openai}" != "$MODEL" ] || [ "${MODEL#gpt-}" != "$MODEL" ]; } && [ -z "$OPENAI_API_KEY" ]; then echo "::error::OPENAI_API_KEY is missing from the paid-runs environment."; exit 1; fi
+
+      # Always the default branch: running a PR's code here would let it write the default branch's cache (CodeQL).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Install uv
+        run: python -m pip install --upgrade pip uv
+
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev
+
+      - name: Install Chromium
+        run: uv run playwright install --with-deps chromium
+
+      - name: Run the web tasks
+        env:
+          LIMIT: ${{ inputs.limit }}
+          ONLY: ${{ inputs.only }}
+          STEPS: ${{ inputs.steps }}
+        run: |
+          set -o pipefail
+          args=(--steps "$STEPS" --max-cost-usd "$MAX_RUN_COST_USD" --out-dir mind2web-out --videos)
+          if [ -n "$LIMIT" ] && [ "$LIMIT" != 0 ]; then args+=(--limit "$LIMIT"); fi
+          if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
+          if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); elif [ -n "$GEMINI_MODEL_ID" ]; then args+=(--gemini-model "$GEMINI_MODEL_ID"); fi
+          uv run python -m evals.mind2web run "${args[@]}" | tee mind2web.txt
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## Online-Mind2Web run (not graded yet)"
+            echo '```'
+            tail -n 30 mind2web.txt 2>/dev/null || echo "no report"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the report and trajectories
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          # Not mind2web-report*: that name is the graded report the dashboard imports.
+          name: mind2web-run${{ inputs.artifact_suffix }}
+          path: |
+            mind2web.txt
+            mind2web-out
+            !mind2web-out/videos/**
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload the run videos
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: run-videos-mind2web${{ inputs.artifact_suffix }}
+          path: mind2web-out/videos/*.mp4
+          if-no-files-found: ignore
+          retention-days: 14
+
+  grade:
+    name: Grade with the official grader
+    needs: run
+    if: ${{ !cancelled() && inputs.dry_run != 'true' && needs.run.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: paid-runs
+    permissions:
+      contents: read
+      actions: read  # gh run download
+    env:
+      UV_PYTHON: "3.14"
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.run_id }}
+      ARTIFACT: mind2web-run${{ inputs.artifact_suffix }}
+      # Only the grader's key; no agent key reaches this job.
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+    steps:
+      - name: Check the key
+        run: |
+          if [ -z "$OPENAI_API_KEY" ]; then
+            echo "::error::OPENAI_API_KEY is missing from the paid-runs environment (the grader needs it)."; exit 1
+          fi
+
+      # The grading code always comes from the default branch, never from the benchmarked ref.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Install uv
+        run: python -m pip install --upgrade pip uv
+
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev
+
+      - name: Make the grader's Python environment
+        run: |
+          uv venv --python 3.12 .grader-venv
+          uv pip install --python .grader-venv/bin/python backoff==2.2.1 openai==1.68.2 Pillow==11.1.0
+
+      # gh itself downloads the artifact (no third-party action); the files are data, never run.
+      - name: Download the run's report and trajectories
+        env:
+          # Only this step holds the token, so the downloaded grader and its packages never see it (Fable on #521).
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$RUN_ID" --name "$ARTIFACT" --dir run-data
+
+      - name: Grade
+        run: |
+          set -o pipefail
+          report="$(find run-data -type f -name 'mind2web-*.json' | head -n 1)"
+          if [ -z "$report" ]; then echo "::error::The run left no report to grade."; exit 1; fi
+          # A failed grading still keeps the report (graded is not true), so the dashboard imports its spend as a
+          # flagged, cost-only run; the step still fails.
+          status=0
+          uv run python -m evals.mind2web grade --fetch --report "$report" --trajectories "$(dirname "$report")/trajectories" \
+            --grader-dir .var/grader --grader-python .grader-venv/bin/python | tee mind2web-grade.txt || status=$?
+          mkdir -p graded && cp "$report" graded/
+          exit "$status"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## Online-Mind2Web"
+            echo '```'
+            tail -n 30 mind2web-grade.txt 2>/dev/null || echo "no report"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the graded report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          # The "Save run results to dashboard" workflow imports mind2web-report* artifacts.
+          name: mind2web-report${{ inputs.artifact_suffix }}
+          path: |
+            graded/mind2web-*.json
+            mind2web-grade.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The gate check: waits for Approve on paid-runs, checks the keys arrived, and stops. It checks out nothing, installs
+  # nothing and calls no model; it prints no value.
+  dry-run:
+    name: Dry run, check the keys only
+    if: ${{ inputs.dry_run == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: paid-runs
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+    steps:
+      - name: Check the keys and stop
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "::error::GEMINI_API_KEY is missing from the paid-runs environment."; exit 1
+          fi
+          if [ -z "$OPENAI_API_KEY" ]; then
+            echo "::error::OPENAI_API_KEY is missing from the paid-runs environment (the grader needs it)."; exit 1
+          fi
+          echo "Dry run: keys present, nothing run" >> "$GITHUB_STEP_SUMMARY"

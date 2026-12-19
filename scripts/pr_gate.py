@@ -18,8 +18,10 @@ is behind main is ``not-ready``).
 ``running`` (KAN-229). The reasons go to stderr and, when set, to ``$GITHUB_STEP_SUMMARY``.
 A clean Codex review and its Real check carry to a later head when every later first-parent commit
 leaves the PR's own added and removed lines unchanged; the stderr note names the reviewed sha.
-A ready PR needs the operon-verifier app's "Operon verifier" check run on the head, and a risky PR
-also needs "Operon top review" (KAN-260; see docs/verifier-app.md). A comment does not count.
+A ready low-risk or risky PR needs green required checks and a clean Codex review of the head
+(or a clean backup review when Codex has not completed one). The operon-verifier app's
+"Operon verifier" and "Operon top review" check runs are not required: the PC that posts them
+cannot stay on. A failed or still-running check of either name still blocks, like any other check.
 """
 
 from __future__ import annotations
@@ -289,6 +291,8 @@ PAUSE_LABEL = "auto-work-paused"
 # KAN-260: the verifier's pass is a check run posted by a separate GitHub App, not a comment the coding account
 # could post itself. VERIFIER_APP_SLUG is the slug of the GitHub App Vickey creates (see docs/verifier-app.md);
 # changing it needs Vickey. Only the PC verifier (its own Windows account, scripts/run_pc_verifier.py, KAN-379) holds that app's key.
+# The merge gate no longer requires those check runs (the PC cannot stay on). The constants stay so a posted
+# run is still recognised, and a failed or running run of either name still blocks like any other check.
 VERIFIER_APP_SLUG = "operon-verifier"
 # The numeric App ID is pinned too: a slug alone could be squatted by another app, an ID cannot.
 VERIFIER_APP_ID = 5966259
@@ -2387,11 +2391,9 @@ def merge_ready(
     ``status`` the head's combined status (the older status API, which check runs do not cover).
 
     ``risk`` is a fresh classification of the PR's files. A fork PR and a ``needs-vickey`` PR are never ready.
-    Every PR needs a completed, successful "Operon verifier" check run for the head commit from the
-    ``operon-verifier`` GitHub App (KAN-260); a risky PR also needs that app's "Operon top review" check run.
-    If several such runs exist the newest decides. A run with that name from any other app, or for another commit,
-    never counts. A comment does not count. A failed or running run of any name still blocks (the loop over all
-    relevant runs below), so another app can block a PR but cannot make one ready.
+    A low-risk or risky PR does not need the operon-verifier app's "Operon verifier" or "Operon top review"
+    check run. A comment still grants nothing. A failed or running run of any name still blocks (the loop over
+    all relevant runs below), so a posted verifier failure still holds the PR.
     Codex's clean review of this head is the independent review for a low-risk or risky PR (Vickey, 2026-12-08).
     A clean review of an older commit carries to this head when ``carry`` shows every first-parent commit
     after it left the pull request's own diff unchanged. A merge of main may ignore index lines, hunk
@@ -2403,7 +2405,7 @@ def merge_ready(
     head. It never overrides a completed Codex review of this head. needs-vickey still returns before the other
     checks, but it carries ``PENDING_STEP_REASON`` after its own reason when the line is pending (KAN-309).
     needs-vickey PRs are never merged here. The story-thread verifier and Fable are still the review before
-    Vickey decides those; the auto-merge gate trusts the app check runs above, not a comment. Every PR also needs a
+    Vickey decides those. Every PR also needs a
     "Real check:" line with a link in its description (``has_real_check``, KAN-298); when it is the only reason, the
     CLI prints ``no-real-check``. The link is then checked against ``proof`` (``proof_problems``): it must be a
     successful workflow run or job of this head, or a comment that embeds one. A commit URL, a run of another commit,
@@ -2535,12 +2537,6 @@ def merge_ready(
             why.append(backup_problem)
         if verdict is not None and verdict.get("has_unresolved_findings") is not False:
             why.append("backup review has unresolved findings")
-
-    # A comment cannot stand in for these. The loop above still fails any non-success run of any name, so an
-    # older failed run that is still listed blocks even when the newest run succeeded.
-    why.extend(_review_check_problems(checks, head, VERIFIER_CHECK))
-    if risk == RISKY:
-        why.extend(_review_check_problems(checks, head, TOP_REVIEW_CHECK))
 
     return (not why), why or ["all gates passed"]
 

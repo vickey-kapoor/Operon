@@ -194,8 +194,16 @@ def describe(action: dict[str, Any]) -> str | None:
     kind = action.get("action_type")
     x, y = action.get("x"), action.get("y")
     at = f" ({x}, {y})" if x is not None and y is not None else ""
+    # A key held through a click, scroll or drag changes what it does (a ctrl-click opens a background tab, a
+    # ctrl-wheel zooms), so it is part of the evidence, worded as the executor's own detail (Codex on #521).
+    mods = action.get("modifiers")
+    hold = ""
+    if isinstance(mods, list) and mods and all(isinstance(k, str) for k in mods):
+        from operon.core.held_keys import holding_phrase
+
+        hold = holding_phrase(mods)
     if kind in ("click", "double_click", "triple_click", "right_click", "hover"):
-        return f"{kind.replace('_', ' ')}{at}" if at else None
+        return f"{kind.replace('_', ' ')}{at}{hold}" if at else None
     if kind == "type":
         return f'type "{action.get("text") or ""}"' + (" and press Enter" if action.get("press_enter") else "")
     if kind == "press_key":
@@ -207,10 +215,10 @@ def describe(action: dict[str, Any]) -> str | None:
     if kind == "scroll":
         amount = action.get("scroll_amount") or 0
         if action.get("horizontal"):
-            return f"scroll {'right' if amount > 0 else 'left'} {abs(amount)}"
-        return f"scroll {'up' if amount > 0 else 'down'} {abs(amount)}"
+            return f"scroll {'right' if amount > 0 else 'left'} {abs(amount)}{hold}"
+        return f"scroll {'up' if amount > 0 else 'down'} {abs(amount)}{hold}"
     if kind == "drag":
-        return f"drag{at} to ({action.get('x_end')}, {action.get('y_end')})"
+        return f"drag{at} to ({action.get('x_end')}, {action.get('y_end')}){hold}"
     if kind == "select":
         return f'select "{action.get("text") or ""}"'
     return None

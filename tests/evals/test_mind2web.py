@@ -750,3 +750,12 @@ def test_the_registry_and_model_endpoints_are_set_not_inherited(monkeypatch) -> 
     assert env["OPERON_MODEL_REGISTRY"] == ""
     assert env["ANTHROPIC_API_BASE_URL"] == "https://api.anthropic.com/v1/messages"
     assert env["OPENAI_API_BASE_URL"] == ""
+
+
+def test_held_keys_are_part_of_a_click_scroll_or_drag_description() -> None:
+    """Codex on #521: a ctrl-click and a plain click must not read the same to the grader."""
+    assert m.describe({"action_type": "click", "x": 4, "y": 5, "modifiers": ["ctrl"]}) == "click (4, 5) holding ctrl"
+    assert m.describe({"action_type": "scroll", "scroll_amount": -3, "modifiers": ["ctrl"]}) == "scroll down 3 holding ctrl"
+    assert m.describe({"action_type": "drag", "x": 1, "y": 2, "x_end": 3, "y_end": 4,
+                       "modifiers": ["shift"]}) == "drag (1, 2) to (3, 4) holding shift"
+    assert m.describe({"action_type": "click", "x": 4, "y": 5, "modifiers": []}) == "click (4, 5)"

@@ -30,7 +30,7 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   asking her to merge. No follow-up stories for them. Reply on each finding: fixed and how, or not fixed and why.
 - Codex reviews every PR: at most 3 rounds, then ask Vickey. Codex's clean review of the head is the independent review for a low-risk or risky PR (Vickey, 2026-12-08). Fable reviews only needs-vickey PRs (Vickey, 2026-12-06), and so does a verifier of any model. Fable is
   the top model available (today Fable 5.2), in a fresh session that is not the coordinator and did not write or verify the change,
-  once, at the end, on the final commit, with its `operon-top-review` comment, before she is asked to merge. That comment is for her decision on a needs-vickey PR; the auto-merge gate does not read it. A plain risky PR merges on Codex and the operon-verifier app's check runs (Operon verifier, and Operon top review when the PR is risky).
+  once, at the end, on the final commit, with its `operon-top-review` comment, before she is asked to merge. That comment is for her decision on a needs-vickey PR; the auto-merge gate does not read it. A plain risky PR merges on Codex's clean review of the head. The operon-verifier app's check runs are not required.
   If fixing its notes needs a new commit, re-run the verifier and Codex and do one more review on the new head; if problems remain, ask Vickey instead of starting another round (she wants no
   open notes before she reviews, so she decides then). The Codex review after a Fable fix commit does not count toward
   the 3.
@@ -72,11 +72,11 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 
 ### Merging and PRs
 - Ordinary PRs (main's `pr_gate.py classify` says low-risk or risky) never come to her for a merge word (2026-12-18):
-  the story thread merges them itself once CI and Codex are clean. See "Merging" in `CLAUDE.md`.
+  the gate merges them once CI and Codex are clean. See "Merging" in `CLAUDE.md`.
 - Every PR can merge itself, but no paid run without her explicit OK (2026-11-26). Full rule: "Merging" in
   `CLAUDE.md`; follow it exactly. In short: checks green, Codex answered, a "Real check:" line whose link is a
   successful run or job of the head commit, or a comment that embeds one (it must cost $0), Codex clean on
-  the head (Vickey, 2026-12-08), and the operon-verifier app's check runs (Operon verifier, plus Operon top review when the PR is risky). A comment does not count for those checks. The verifier (any model) and Fable remain the review before Vickey on a needs-vickey PR. The gate does the merging; agents never merge by hand except as `CLAUDE.md` allows. `needs-vickey` PRs
+  the head (Vickey, 2026-12-08). The operon-verifier app's check runs are not required. A comment does not count as the Codex review. The verifier (any model) and Fable remain the review before Vickey on a needs-vickey PR. The gate does the merging; agents never merge by hand except as `CLAUDE.md` allows. `needs-vickey` PRs
   (workflow and action files except an edit to the four non-paid workflows, paid-run machinery, evals and scripts
   except the free ones, model clients, cost and model settings, the merge check, `infra/**`, Claude settings) wait for
   her "merge". Approval is per PR and per run: an earlier "merge", a "yes" to another question, green checks, a clean
@@ -190,7 +190,7 @@ when she works in her own checkout on the PC. The agents are `scanner`, `coder`,
 | Google Cloud | Project `propane-cubist-479515-c5`, VM `operon-osworld` (us-central1-a, n2-standard-4, made by Terraform in `infra/gcp`, see `infra/gcp/README.md`): the OSWorld runner (a one-job runner minted per run, label `operon-osworld-<run>-<attempt>-<random>`, delivered through the metadata key `operon-jit-script`; needs the `paid-runs` environment secret `RUNNER_ADMIN_TOKEN` (only start-vm reads it; the next run's `start-vm` job (`jit-runner.sh cleanup`) tries to remove a one-job runner whose job never started) and repo variables `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_SERVICE_ACCOUNT`; KAN-195, KAN-224). The workflow signs in with OIDC as `operon-osworld-ci`. |
 | Azure Linux VM | `operon-linux` was deleted; the OSWorld runner moved to Google Cloud (KAN-224). |
 | Deallocate after runs | `az vm deallocate -g operon-bench -n operon-desktop`; the OSWorld VM: `gcloud compute instances stop operon-osworld --zone us-central1-a --project propane-cubist-479515-c5`. Workflows stop their VMs on their own; check by hand after manual work. |
-| PC verifier | Windows standard account `operon-verifier` on Vickey's PC (KAN-379): holds the operon-verifier app's key, and the Task Scheduler task "Operon PC verifier" runs `scripts/run_pc_verifier.py` as it every 30 minutes to post the "Operon verifier" and "Operon top review" check runs. Set up with `scripts/setup-pc-verifier.ps1`; see `docs/verifier-app.md`. The PC must be on for PRs to auto-merge. |
+| PC verifier | Windows standard account `operon-verifier` on Vickey's PC (KAN-379): holds the operon-verifier app's key, and the Task Scheduler task "Operon PC verifier" runs `scripts/run_pc_verifier.py` as it every 30 minutes to post the "Operon verifier" and "Operon top review" check runs. Set up with `scripts/setup-pc-verifier.ps1`; see `docs/verifier-app.md`. Those checks are optional: the gate merges an ordinary PR without them, and a failed or still-running run of either name still blocks. |
 | Eval dashboard | Vercel project `operon-evals` (root `dashboard/`, don't move it), Neon Postgres. Dashboard reads through the read-only role `dashboard_ro` (`DASHBOARD_DATABASE_URL`). New tables need `GRANT SELECT ... TO dashboard_ro`. Never "Rotate Neon Secrets". Backfill via the "Save run results to dashboard" workflow. |
 | Slack | Critical alerts only (cost cap, failed run, failed import). |
 | PyPI | Package `operon-agent`: releases stopped on 2026-11-18 (the release workflow was removed); published versions stay on PyPI. |

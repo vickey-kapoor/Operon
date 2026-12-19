@@ -3,9 +3,11 @@
 ## Why
 
 The merge gate used to accept a comment `<!-- operon-verifier: PASS <sha> -->` from the owner or a collaborator.
-The coding agent posts as that same account, so it could pass its own work. Now the gate trusts only a check run
+The coding agent posts as that same account, so it could pass its own work. A later rule required a check run
 named "Operon verifier" (and "Operon top review" for `risky` PRs) posted by a separate GitHub App. Only the PC
-verifier, a separate Windows account on Vickey's PC, holds that app's key (KAN-379).
+verifier, a separate Windows account on Vickey's PC, holds that app's key (KAN-379). The PC cannot stay on, so
+the gate no longer requires those check runs. An ordinary PR merges on green required checks and a clean Codex
+review. A failed or still-running run of either name still blocks, like any other check.
 
 ## Where the verifier lives (KAN-379)
 
@@ -170,16 +172,14 @@ re-post on the same head), as the `operon-verifier` account:
 app token with `openssl`, asks for a `checks: write` installation token on this one repository, and posts the check
 run. It never prints the key or tokens. It runs on Windows and Linux.
 
-Nothing auto-merges until the app posts.
+The app checks are optional. The gate merges an ordinary PR without them.
 
 ## What the gate checks
 
-For the PR head, a check run with the exact name, from the app with slug `operon-verifier` and App ID 5966259 (both must match; the ID is compared as an integer, so
-a missing, null or string id never counts), whose `head_sha` is the
-head, completed with conclusion `success`. If there are several, the newest decides. A run with that name from any
-other app (including GitHub Actions) never counts. As with any check run, a failed or running run on the head also
-blocks the merge. The gate reads GitHub's default (latest run per name), so to fix a failed run, re-post on the
-same head or push a new commit. A comment with the old marker does nothing.
+The gate does not require a check run named "Operon verifier" or "Operon top review". If one of those runs is
+posted, a failed or still-running run on the head blocks the merge, like any other check. A successful run from
+the app with slug `operon-verifier` and App ID 5966259 is recognised by `_review_check_problems` in
+`scripts/pr_gate.py`, but a missing run does not hold the PR. A comment with the old marker does nothing.
 
 ## Known limits
 
@@ -189,7 +189,7 @@ same head or push a new commit. A comment with the old marker does nothing.
   "Operon verifier" check. That is out of scope for KAN-260.
 - The PC verifier fails a PR whose diff it cannot read in full (the compare API caps at 300 files).
 - A merge can wait up to about 30 minutes for the next verifier pass, and up to about 30 more for the gate's sweep.
-- The PC must be on: while it is off or asleep, no PR gets a verifier check, so nothing auto-merges.
+- The PC can be off: an ordinary PR still auto-merges on green required checks and a clean Codex review. A posted verifier failure still blocks until it is re-posted or the head changes.
 - Each review uses Vickey's Claude subscription limits (one Opus run per PR head, plus a second Opus run for a risky PR).
 - An elevated administrator on the PC can read the key. The coding agent runs without elevation, but UAC is not a
   security boundary: at the default level, known bypasses let a process on an administrator account elevate silently.

@@ -1,5 +1,5 @@
 # Operon Architecture Reference
-_Last refreshed: 2026-11-19_
+_Last refreshed: 2026-12-18_
 
 This document describes the code currently present in this repository. It is the
 single canonical engineering reference; contributor
@@ -23,34 +23,41 @@ FastAPI app
 Browser and desktop runs share `operon.agent.loop.AgentLoop`. The API builds one loop for browser runs and one for desktop runs on first use, and keeps both on the process runtime (`operon.core.runtime.OperonRuntime`, KAN-156). The runtime also holds a `RunContext` per run for state that belongs to that run: its pending override hint, its auto-run task, and its start and finish times. See [Runtime and State](#runtime-and-state).
 
 The perception and policy path never reads the DOM, CSS selectors, XPath or the accessibility
-tree; targets are pixel coordinates. Operon is moving to a hybrid design (KAN-269, [RFC 0004](rfcs/0004-hybrid-structure-tools.md)):
+tree; targets are pixel coordinates. Operon has a hybrid design (KAN-269, [RFC 0004](rfcs/0004-hybrid-structure-tools.md)):
 the model picks between code, screen structure and pixels, pixels are the fallback, and structure arrives only as
-model-called tools behind an env flag that starts off, with every action going through the same safety gates.
+model-called tools behind `OPERON_STRUCTURE` (off by default), with every action going through the same safety gates.
 The perception/policy rule above stays true for everything outside those tools. `tests/test_invariants.py` enforces this statically by
 scanning `agent/perception`, `agent/policy` and `agent/backends` for identifiers such as
 `locator`, `query_selector`, `get_by_role` and `accessibility`. Structured machine state is read
 only by graders after a run (`evals/desktop_state.py`, `evals/hybrid_state.py`), and by the agent only through
-the structure tools (never perception or policy) once they exist and are switched on (RFC 0004). The reason pixels stay the default is portability: the same loop works on any app that draws pixels, and bad
+the structure tools (never perception or policy) when `OPERON_STRUCTURE` is on (RFC 0004). File, HTTP and structure
+tools are declared only on the Gemini computer-use backends; a registry-model run (`OPERON_*_BACKEND=model`) stays
+vision-only. The reason pixels stay the default is portability: the same loop works on any app that draws pixels, and bad
 targeting is fixed by improving perception rather than by reaching into app internals.
 
 ## Package Layout
 
 ```text
 src/
-  agent/      loop, perception, thin policy, recovery, verifier,
-              browser backends, targeting, progress tracking
-  api/        FastAPI server, routes, observer endpoints, runtime config, websocket stream
-  browser/    CDP BrowserManager for observable browser mode
-  clients/    Gemini and Gemini Computer Use HTTP clients
-  core/       shared Environment enum used to select the execution path
-  executor/   browser, desktop, adapters, native upload macro
-  models/     Pydantic schemas for state, perception, policy, execution, logs, memory
-  store/      run persistence, memory, replay, cleanup, background writer
+  agent/         loop, perception, thin policy, recovery, verifier,
+                 computer-use and registry-model backends, targeting,
+                 progress tracking, tools, structure tools, done proof
+  api/           FastAPI server, routes, front door, observer endpoints,
+                 runtime wiring, websocket stream
+  browser/       CDP BrowserManager for observable browser mode
+  clients/       Gemini, Claude and Gemini/Claude Computer Use HTTP clients
+  core/          settings, process runtime, paths, URLs, secrets, launch env
+  environments/  desktop machine providers (live, sandbox, containers,
+                 OSWorld, WAA, Azure VM, Windows 365) and the guest agent
+  executor/      browser, Windows desktop, Linux desktop, tools wrapper,
+                 structure backends, native upload macro
+  models/        Pydantic schemas for state, perception, policy, execution, logs, memory
+  store/         run persistence, memory, replay, cleanup, background writer
 ```
 
 ## Control Loop
 
-`AgentLoop.step_run()` (`agent/loop.py`, about 3,000 lines) runs one step per call, so runs are
+`AgentLoop.step_run()` (`agent/loop.py`, 3,747 lines) runs one step per call, so runs are
 resumable and pausable between steps. It takes a per-run lock and the loop's `_executor_lock`
 (one executor serves one step at a time), then calls `_step_run_locked`, which chains stage
 methods over a `StepContext` (`agent/step_context.py`, KAN-155). Fields a stage sets are
@@ -63,8 +70,8 @@ methods over a `StepContext` (`agent/step_context.py`, KAN-155). Fields a stage 
 | 1b | `_consume_force_fresh_perception` | When the run record has `force_fresh_perception` set, waits for the UI to settle (1.0 s in a browser, 0.5 s on the desktop; `OPERON_SETTLE_DETECT` swaps the fixed sleep for settle detection), then clears the flag |
 | 2 | `_capture_stage` | `ScreenCaptureService.capture` (`agent/perception/capture.py`) asks the executor for a frame and moves it to `step_N/before.png` |
 | 3 | `_consume_override_hint`, `_add_task_note`, `_add_secrets_hint` | Queue advisory text hints for the model: a user correction, `OPERON_TASK_NOTE`, secret names |
-| 4 | `_perceive_stage` | Memory hints, then `perception_service.perceive` (or reuses the last perception when the screen is unchanged after a wait); stamps the monitor origin; saves the observation |
-| 5 | `_decide_stage` | `policy_service.choose_action`; `_apply_monitor_origin` (monitor origin) |
+| 4 | `_perceive_stage` | Memory hints, then `perception_service.perceive` (or reuses the last perception when the screen is unchanged after a wait); stamps the monitor origin; saves the observation. Computer-use backends make the model call here and cache the decision |
+| 5 | `_decide_stage` | `policy_service.choose_action` (computer-use backends return the decision cached in perceive); `_apply_monitor_origin` (monitor origin) |
 | 6 | `_gate_stage` | Cancel check, then `_gate_pause_decision`: the model asked for a human, coordinate thrash (3 failures at one point), confidence threshold, trust gate, file guard. A blocked action becomes WAIT_FOR_USER and the run pauses. With `OPERON_FRESH_LOOK` on, a pointer action that passes then gets a fresh look at its target spot (changed: the action is not run, KAN-207) |
 | 7 | `_execute_and_verify_stage` | `_execute_action` once (no retry), then `verifier_service.verify` and the change note |
 | 8 | `_recover_stage` | `recovery_manager.recover`, then `validate_benchmark_integrity`; progress tracking and `progress_trace.json` |
@@ -110,9 +117,13 @@ A Gemini computer-use click in batch browser mode:
 9. **Persist.** The step log, progress trace and run state are written (see
    [Persistence](#persistence)).
 
-On the desktop the same flow uses `DesktopExecutor.capture` (`executor/desktop.py`): an `mss`
+On the desktop the same flow uses `DesktopExecutor.capture` (`executor/desktop.py`): a
 burst of the foreground monitor (three grabs 100 ms apart, `visual_velocity` from pixel change,
-one re-capture if velocity is above 0.02) at native resolution. The monitor's origin is stamped
+one re-capture if velocity is above 0.02) at native resolution. Capture defaults to `mss`.
+On Windows, `OPERON_CAPTURE_BACKEND=dxgi` (optional `fastcapture` extra) uses DXGI Desktop
+Duplication for that burst and the settle signature; any failure falls back to `mss`. The
+visual servo, region grabs, click-text OCR, live view and screen recorder stay on `mss`
+(`executor/screen_grab.py`, KAN-91). The monitor's origin is stamped
 on the perception (`_with_capture_origin`) and added to the action (`_apply_monitor_origin`) so
 clicks land on secondary monitors. Every click variant goes through `_click_preamble`: a
 monitor-bounds check and the visual servo `_region_has_content` (pixel variance in a 50 px
@@ -134,7 +145,10 @@ Executor: `NativeBrowserExecutor`.
 Default backend: the Gemini computer-use desktop backend (`desktop_computer_use.py`,
 `OPERON_DESKTOP_BACKEND=computer_use`, `gemini-3.5-flash`), which adds a `launch_app` function.
 
-Executor: `DesktopExecutor`.
+Executor: `DesktopExecutor` on Windows, `LinuxDesktopExecutor` on an X11 Linux desktop.
+The machine comes from an environment provider (`OPERON_ENVIRONMENT`, default `live`;
+see [environments.md](environments.md)): `live`, `windows-sandbox`, `linux-container`,
+`osworld`, `waa`, `dockur-windows`, `azure-vm`, `windows365`. The loop only sees the executor.
 
 ### The harness
 
@@ -289,8 +303,14 @@ computer-use model may call `read_file`, `list_dir`, `write_file`, `http_get` an
 gates as any action (trust gate, file guard), and `ToolExecutor` (`executor/tools.py`) runs it in
 front of the environment's executor; the output goes back to the model as the answer to its call.
 Perception does not change: the screen stays the only thing the model sees on its own.
+Only the Gemini computer-use backends declare these tools (`api/runtime/loops.py:_with_tools`);
+a registry-model backend does not get them.
 With `OPERON_STRUCTURE=on` (off by default, KAN-270) the same channel also carries `read_controls` and
-`act_on_controls`, which work only on an executor that has a structure backend; see [structure-tools.md](structure-tools.md).
+`act_on_controls`, which work only on an executor that has a structure backend (browser, Windows UIA,
+Linux AT-SPI, OSWorld Linux guest). Guest machines without a backend answer that structure is not
+available. The `waa` environment refuses to start while tools or structure are on. See
+[structure-tools.md](structure-tools.md). Channel counts (KAN-274) record whether each step went
+by code, structure or pixels (`agent/channels.py`).
 
 ## Runtime and State
 
@@ -299,8 +319,8 @@ With `OPERON_STRUCTURE=on` (off by default, KAN-270) the same channel also carri
   `desktop_provider`, operator `ControlSettings` (confidence threshold, disabled rules),
   live-stream state, and `runs: OrderedDict[str, RunContext]`. Do not add module-level globals;
   tests patch `current_runtime()` fields.
-- **Per-run state.** `RunContext` holds `started_at`, `finished_at`, `override_hint` and
-  `auto_run_task`.
+- **Per-run state.** `RunContext` holds `started_at`, `finished_at`, `override_hint`,
+  `auto_run_task`, `created_here`, `trust_approved` and `perception_skipped`.
 - **Loops.** Built lazily in `api/runtime/loops.py` (`get_agent_loop`, `get_desktop_agent_loop`).
   With `OPERON_PARALLEL_RUNS` > 1, each **batch** browser run gets a `ParallelRunLoop` with its
   own executor and a slot (`start_parallel_browser_run`); a full semaphore raises `RunSlotsFull`,
@@ -409,6 +429,11 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_LOOP_FLAG` | off | Record a loop the progress tracker finds (run state, `efficiency.json`, report, observer) and give the model one advisory note; never stops or changes its action (KAN-85) |
 | `OPERON_FOCUS_GUARD` | off | Skip the first action after a capture if focus was stolen (Windows) |
 | `OPERON_DPI_AWARE` | off | Per-monitor-v2 DPI awareness before `pyautogui` loads (Windows) |
+| `OPERON_CAPTURE_BACKEND` | `mss` | Windows: `dxgi` uses GPU Desktop Duplication for the burst screenshot and settle signature; falls back to `mss` (KAN-91) |
+| `OPERON_EXPECT_CHECK` | off | The model writes what it expects after the action; a mismatch is a note, never a retry (KAN-116) |
+| `OPERON_BATCH_HINT` | off | One line telling Gemini and Claude they may send several certain actions in one reply (KAN-85) |
+| `OPERON_KEEP_SCREENSHOTS` | 0 (keep all) | Send the model only its most recent screenshots (KAN-85) |
+| `OPERON_STRUCTURE` | off | `read_controls` and `act_on_controls` on the Gemini computer-use backends (KAN-270) |
 | `OPERON_PLANNER` / `OPERON_PLANNER_MODEL` | off / `gemini-3.5-flash-lite` | One text-only plan at task start |
 | `OPERON_DONE_PROOF` | off | A free check of the model's done against the run log (claimed actions, cited steps): an unproven done is a note, at most 2 per run; cited steps are read from a typed `proof_steps` list when the done call has one (model adapter), else parsed from the text |
 | `OPERON_DONE_CHECK` / `OPERON_DONE_CHECK_MODEL` | off / `gemini-3.5-flash` | One independent check of the model's done: a rejection is a hint, at most 2 checks per run |
@@ -423,7 +448,7 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_*_BACKEND=model` with `OPERON_MODEL_PROFILE` | off | Registry models (Claude, OpenAI, open-weight) |
 
 Defaults that are **on**: `OPERON_TRUST_GATE`, `OPERON_TOOLS=on` (no `run_shell`),
-`OPERON_ZOOM=dense`.
+`OPERON_ZOOM=dense`. `OPERON_STRUCTURE` stays off.
 
 ## Invariants
 
@@ -465,13 +490,18 @@ world. `addopts` in `pyproject.toml` deselects `live_server`, `desktop_container
 - Open-weight profiles need an external OpenAI-compatible server; Operon ships no local model
   runtime.
 - The browser executor has no visual servo; OSWorld uses a fixed threshold, not calibration.
-- Desktop capture is `mss` on every platform; there is no GPU capture path.
+- Desktop capture defaults to `mss`. Optional Windows DXGI (`OPERON_CAPTURE_BACKEND=dxgi`) covers
+  only the burst screenshot and settle signature, only GPU 0, and only when the output rect matches
+  the monitor exactly; otherwise `mss` is used. Servo, OCR, live view and the recorder stay on `mss`.
+- File, HTTP and structure tools are declared only on the Gemini computer-use backends.
+- Structure tools stay off unless `OPERON_STRUCTURE=on`. Guest machines without a structure backend
+  cannot act by id. `waa` refuses to start while tools or structure are on.
 - Windows Sandbox: one sandbox at a time; if it closes before the guest is ready (a busy or
   low-memory PC) the start is retried once (`WindowsSandboxProvider.start`).
 - The focus guard is Windows only (`LinuxDesktopExecutor._focus_guard_platform = False`).
 - Secrets are not encrypted at rest outside Windows.
 - Replay covers only thin-harness runs (older recordings of removed Full runs are refused) and compares the action sequence, not screens.
-- `agent/loop.py` is still one file of about 3,000 lines.
+- `agent/loop.py` is still one file of 3,747 lines.
 
 ## Not Present / Intentionally Removed
 

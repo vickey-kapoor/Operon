@@ -872,7 +872,7 @@ def tiny_png(size: int = 64) -> bytes:
 
 
 def cmd_check_grader(args: argparse.Namespace, parser: argparse.ArgumentParser,
-                     run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> int:
+                     run: Callable[..., subprocess.CompletedProcess] = run_in_own_group) -> int:
     """Run the official grader on one tiny bundled one-step trajectory: proves the grader model and key work
     (about $0.002) before any agent spend. Non-zero when it gives no label."""
     api_key = os.environ.get("OPENAI_API_KEY", "")
@@ -960,16 +960,18 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None, *,
-         run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> int:
+         run: Callable[..., subprocess.CompletedProcess] | None = None) -> int:
+    """``run`` replaces the process runner in tests. By default the grader runs through ``run_in_own_group``, so a
+    timeout also stops the workers it started (Codex on #521), and Operon tasks through ``subprocess.run``."""
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.cmd == "freeze":
         return cmd_freeze(args, parser)
     if args.cmd == "run":
-        return cmd_run(args, parser, run)
+        return cmd_run(args, parser, run or subprocess.run)
     if args.cmd == "grade":
-        return cmd_grade(args, parser, run)
-    return cmd_check_grader(args, parser, run)
+        return cmd_grade(args, parser, run or run_in_own_group)
+    return cmd_check_grader(args, parser, run or run_in_own_group)
 
 
 if __name__ == "__main__":

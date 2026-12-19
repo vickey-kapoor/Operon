@@ -783,6 +783,28 @@ def test_the_grader_judges_the_frozen_task_text_not_the_runs(tmp_path: Path, mon
     assert json.loads((traj / "pass1" / "result.json").read_text(encoding="utf-8"))["task"] == "Open a blank page."
 
 
+@pytest.mark.parametrize("cmd", ["grade", "check-grader"])
+def test_the_command_line_grades_through_the_process_group_runner(tmp_path: Path, monkeypatch, capsys, cmd) -> None:
+    """Codex on #521: main() passed subprocess.run into grading, so the workflow never used the process-group kill."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    used: list[str] = []
+
+    def runner(c, **kwargs):
+        used.append("group")
+        return subprocess.run(c, **kwargs)
+
+    monkeypatch.setattr(m, "run_in_own_group", runner)
+    argv = ["--grader-dir", str(grader), "--grader-python", sys.executable, "--grader-model", "gpt-test"]
+    if cmd == "grade":
+        report, traj = report_for(tmp_path, ["pass1"])
+        argv = ["grade", "--report", str(report), "--trajectories", str(traj)] + argv
+    else:
+        argv = ["check-grader"] + argv
+    m.main(argv)
+    assert used
+
+
 def test_a_grader_timeout_keeps_the_labels_it_already_wrote(tmp_path: Path) -> None:
     """Fable on #521: a timeout threw away every label already earned, and the run became cost only."""
     def run(cmd, **kwargs):

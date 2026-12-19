@@ -497,13 +497,18 @@ def test_nested_dialog_stops_apply_inside_out_at_two_and_three_levels() -> None:
     a, b, c, d = ({"action_type": "click", "x": i, "y": i} for i in (1, 2, 3, 4))
     inner = {"action_type": "batch", "actions": [a, b, c]}
     outer = {"action_type": "batch", "actions": [d, inner, d]}
-    # inner stopped on its child 1, which is the outer batch's child 1
-    assert m.step_actions(step(1, outer, batch_failed_index=1, inner_stopped_indexes=[1, 1])) == [
+    # The executor's layout (executor/batch_detail.py): the outer batch's stopping child in batch_failed_index, only
+    # the deeper indexes in inner_stopped_indexes. Here the outer batch stopped at its child 1 (inner), which stopped
+    # at its own child 1.
+    assert m.step_actions(step(1, outer, batch_failed_index=1, inner_stopped_indexes=[1])) == [
         "click (4, 4)", "click (1, 1)", "click (2, 2)"]
+    # Codex on #521: outer stopped at child 1, its nested batch at child 0: the nested action ran and is kept.
+    assert m.step_actions(step(1, outer, batch_failed_index=1, inner_stopped_indexes=[0])) == [
+        "click (4, 4)", "click (1, 1)"]
     deepest = {"action_type": "batch", "actions": [c, d]}
     mid = {"action_type": "batch", "actions": [a, deepest, b]}
     top = {"action_type": "batch", "actions": [d, mid, a]}
-    assert m.step_actions(step(1, top, batch_failed_index=1, inner_stopped_indexes=[0, 1, 1])) == [
+    assert m.step_actions(step(1, top, batch_failed_index=1, inner_stopped_indexes=[0, 1])) == [
         "click (4, 4)", "click (1, 1)", "click (3, 3)"]
 
 

@@ -235,11 +235,17 @@ def _flatten_stopped(batch: dict[str, Any], indexes: list[int], no_text: bool) -
 
 
 def _stop_indexes(executed: dict[str, Any]) -> list[int]:
-    inner = executed.get("inner_stopped_indexes")
-    if isinstance(inner, list) and inner and all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in inner):
-        return list(inner)
+    """Dialog-stop indexes from the inside out, the outer batch's child last. The executor keeps that outer index in
+    ``batch_failed_index`` and only the deeper ones in ``inner_stopped_indexes`` (``executor/batch_detail.py``)."""
+    def plain(i: object) -> bool:
+        return isinstance(i, int) and not isinstance(i, bool) and i >= 0
+
     index = executed.get("batch_failed_index")
-    return [index] if isinstance(index, int) and not isinstance(index, bool) and index >= 0 else []
+    if not plain(index):
+        return []
+    inner = executed.get("inner_stopped_indexes")
+    deeper = list(inner) if isinstance(inner, list) and all(plain(i) for i in inner) else []
+    return [*deeper, index]
 
 
 def step_actions(row: dict[str, Any]) -> list[str]:

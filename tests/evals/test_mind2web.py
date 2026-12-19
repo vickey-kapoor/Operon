@@ -552,3 +552,19 @@ def test_a_non_zero_exit_that_the_run_state_explains_stays_ran(tmp_path: Path) -
     task = {"task_id": "abc00000", "confirmed_task": "t", "website": "https://s.test/", "level": "easy"}
     result = m.run_one(task, max_steps=3, timeout_s=5, out=tmp_path, run=run_that_exits(1, "failed run", True))
     assert result["status"] == "ran" and result["run_status"] == "succeeded"
+
+
+def test_a_stop_without_text_takes_the_models_completion_words() -> None:
+    row = {"executed_action": {"success": True, "action": {"action_type": "stop"}},
+           "policy_decision": {"rationale": "The cheapest fare is $42 on May 3."}}
+    assert m.final_answer(row) == "The cheapest fare is $42 on May 3."
+
+
+def test_a_stop_text_wins_and_a_stand_in_rationale_is_no_answer() -> None:
+    from operon.api.legacy_rationale import legacy_rationales
+
+    with_text = {"executed_action": {"action": {"action_type": "stop", "text": "42"}}, "policy_decision": {"rationale": "other"}}
+    assert m.final_answer(with_text) == "42"
+    stand_in = next(iter(legacy_rationales()))
+    row = {"executed_action": {"action": {"action_type": "stop"}}, "policy_decision": {"rationale": stand_in}}
+    assert m.final_answer(row) is None

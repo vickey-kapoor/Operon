@@ -1066,12 +1066,17 @@ def test_a_graded_mind2web_report_is_imported_as_mode_and_suite_mind2web(tmp_pat
     assert prepare(_mind2web_report(), {"git_sha": "branch"})["config"]["git_sha"] == "abc123"
 
 
-def test_an_ungraded_mind2web_report_is_skipped_not_imported(tmp_path, capsys) -> None:
-    with pytest.raises(ValueError, match="graded"):
-        prepare(_mind2web_report(graded=False), {})
-    # A report whose graded flag is a truthy non-boolean is not trusted either.
-    with pytest.raises(ValueError, match="graded"):
-        prepare(_mind2web_report(graded="yes"), {})
+def test_an_ungraded_mind2web_report_keeps_its_cost_but_is_flagged_and_unscored() -> None:
+    # A grader outage after the agent spent must not drop that spend from the Cost tab (Codex on #521).
+    for flag in (False, "yes"):  # a truthy non-boolean graded flag is not trusted either
+        report = _mind2web_report(graded=flag)
+        report["summary"]["cost_usd"] = 1.23
+        run = prepare(report, {})
+        assert run["config"]["flagged"].startswith("ungraded")
+        assert run["summary"]["cost_usd"] == 1.23 and run["summary"]["success_rate"] is None
+        assert {r["outcome"] for r in run["results"]} == {"error"}
+        row = to_rows(run)[0]
+        assert row["flagged"].startswith("ungraded")
 
 
 def test_a_mind2web_pilot_budget_stop_and_profile_model() -> None:
@@ -1103,11 +1108,13 @@ def test_a_mind2web_drop_is_flagged_like_an_osworld_one() -> None:
     assert report["summary"]["drop"] == {"points": 12.0, "threshold": 8.0}
 
 
-def test_import_skips_an_ungraded_mind2web_report_with_a_warning(tmp_path, monkeypatch, capsys) -> None:
+def test_import_saves_an_ungraded_mind2web_report_as_a_flagged_cost_only_run(tmp_path, monkeypatch) -> None:
     import evals.dashboard as dashboard
 
     path = tmp_path / "mind2web-20261220T101500.json"
     path.write_text(json.dumps(_mind2web_report(graded=False)))
+    written: list[dict] = []
     monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
-    assert import_reports([path], _NoConn(), {}) == []
-    assert "Skipping mind2web-20261220T101500.json" in capsys.readouterr().err
+    monkeypatch.setattr(dashboard, "write_report", lambda conn, report: written.append(report) or "key")
+    assert import_reports([path], _NoConn(), {}) == ["key"]
+    assert written and written[0]["config"]["flagged"].startswith("ungraded")

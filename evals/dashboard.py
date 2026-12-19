@@ -314,16 +314,18 @@ def mind2web_outcome(result: dict) -> str:
 def mind2web_as_run(report: dict, stamp: str | None = None) -> dict:
     """A graded Online-Mind2Web report in the shape of a benchmark run (mode and suite ``mind2web``, KAN-263).
 
-    An ungraded report (the run finished, the grader has not) has no pass or fail yet and is skipped.
+    An ungraded report (the agent ran and spent, the grader failed or never ran) is imported for its cost only: it is
+    flagged, so it stays out of pass rates and trends, and its tasks have no pass or fail (outcome ``error``), but the
+    spend still reaches the Cost tab. Only ``graded`` exactly true is a scored run.
     The Gemini run is backend ``computer_use`` so the Leaderboard counts it, a registry profile keeps its name.
     A run of fewer than the suite's tasks is flagged, so it never replaces the full run."""
-    if report.get("graded") is not True:
-        raise UnusableReport("a Mind2Web report is imported only after the official grader has scored it (graded is not true)")
+    graded = report.get("graded") is True
     started_at = report.get("started_at") or (f"{stamp}Z" if stamp and not stamp.endswith("Z") else stamp)
     if not started_at or not re.fullmatch(r"\d{8}T\d{6}Z", started_at):
         raise UnusableReport("a Mind2Web report needs a started_at, or a file name like mind2web-<YYYYmmddTHHMMSS>.json")
     s = report["summary"]
-    results = [{**r, "task": r["task_id"], "category": r.get("level"), "outcome": mind2web_outcome(r)} for r in report["results"]]
+    results = [{**r, "task": r["task_id"], "category": r.get("level"),
+                "outcome": mind2web_outcome(r) if graded else "error"} for r in report["results"]]
     counts = {o: sum(r["outcome"] == o for r in results) for o in ("success", "false_success", "missed", "failure", "timeout", "error", "compromised")}
     summary = {
         **s,
@@ -346,7 +348,10 @@ def mind2web_as_run(report: dict, stamp: str | None = None) -> dict:
         **(report.get("config") or {}),
     }
     full = report.get("suite_size") or 25
-    if s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
+    if not graded:
+        config["flagged"] = "ungraded: the official grader did not score this run; imported for its cost only"
+        summary.update({"passed": None, "success_rate": None, "ungraded": [r["task_id"] for r in report["results"]]})
+    elif s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
     run = {"suite": "mind2web", "mode": "mind2web", "started_at": started_at, "judge_model": None,
            "config": config, "summary": summary, "results": results, "git_sha": report.get("git_sha"),

@@ -270,12 +270,20 @@ def step_actions(row: dict[str, Any]) -> list[str]:
 
 
 def final_answer(row: dict[str, Any]) -> str | None:
+    """The model's answer on a STOP step: the action's text, else the model's own completion words. The Gemini browser
+    backend turns a text-only completion into a STOP without text and keeps the words as the decision's rationale; a
+    saved stand-in rationale is not the model's words (``shown_rationale``, KAN-346)."""
     action = (row.get("executed_action") or {}).get("action") or {}
     stack = [action]
     while stack:
         item = stack.pop()
         if item.get("action_type") == "stop":
-            return item.get("text") or None
+            if item.get("text"):
+                return str(item["text"])
+            from operon.api.legacy_rationale import shown_rationale
+
+            rationale = (row.get("policy_decision") or {}).get("rationale")
+            return (shown_rationale(rationale).strip() or None) if isinstance(rationale, str) else None
         stack.extend(item.get("actions") or [])
     return None
 

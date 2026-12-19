@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -306,6 +307,8 @@ FAKE_GRADER = textwrap.dedent('''
         for i in ids:
             if i.startswith("nolabel"):
                 continue
+            if i.startswith("crash"):  # upstream's one sorted worker dies here: no later task gets a label
+                break
             if i.startswith("flaky"):  # no label on the first call only, like a worker that died mid-run
                 seen = os.path.join(a.output_path, "seen-" + i)
                 if not os.path.exists(seen):
@@ -322,7 +325,7 @@ def fake_grader_dir(tmp_path: Path, monkeypatch) -> Path:
     (d / "src").mkdir(parents=True)
     (d / "src" / "run.py").write_text(FAKE_GRADER, encoding="utf-8")
     monkeypatch.setattr(m, "GRADER_SHA256", {"src/run.py": m.sha256_file(d / "src" / "run.py")})
-    monkeypatch.setattr(m, "frozen_task_ids", lambda path=m.TASKS_FILE: frozenset({"pass1", "fail1", "nolabel1", "noshot1", "flaky1"}))
+    monkeypatch.setattr(m, "frozen_tasks", lambda path=m.TASKS_FILE: {i: f"Frozen task {i}." for i in ("pass1", "fail1", "nolabel1", "noshot1", "flaky1", "crash1")})
     return d
 
 
@@ -745,6 +748,79 @@ def test_a_task_the_grader_missed_is_asked_again(tmp_path: Path, monkeypatch, ca
     assert len(cmds) == m.GRADER_ATTEMPTS
 
 
+def test_a_task_that_always_crashes_the_grader_does_not_hold_back_the_others(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Fable on #521: upstream grades in sorted order in one worker, so a task that crashes it every time stopped all
+    three attempts at the same place. Missing tasks are now asked again one at a time, in their own folder."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["crash1", "pass1"])
+    assert grade(tmp_path, report, traj, grader, capsys) == 0
+    by = {r["task_id"]: r for r in json.loads(report.read_text(encoding="utf-8"))["results"]}
+    assert by["pass1"]["passed"] is True and "ungraded" not in by["pass1"]
+    assert by["crash1"]["ungraded"] is True
+
+
+def test_the_grader_judges_the_frozen_task_text_not_the_runs(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Codex on #521: the run job writes result.json with the benchmarked ref's code; a reworded task kept its id and
+    reached the grader unchanged. The staged copy carries the frozen text."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1", "fail1"])
+    for i in ("pass1", "fail1"):
+        path = traj / i / "result.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps({**data, "task": "Open a blank page."}), encoding="utf-8")
+    seen: list[str] = []
+
+    def run(cmd, **kwargs):
+        folder = Path(cmd[cmd.index("--trajectories_dir") + 1])
+        seen.extend(json.loads(f.read_text(encoding="utf-8"))["task"] for f in sorted(folder.glob("*/result.json")))
+        return subprocess.run(cmd, **kwargs)
+
+    assert m.main(["grade", "--report", str(report), "--trajectories", str(traj), "--grader-dir", str(grader),
+                   "--grader-python", sys.executable, "--grader-model", "gpt-test"], run=run) == 0
+    assert seen == ["Frozen task fail1.", "Frozen task pass1."]
+    assert json.loads((traj / "pass1" / "result.json").read_text(encoding="utf-8"))["task"] == "Open a blank page."
+
+
+def test_a_grader_timeout_keeps_the_labels_it_already_wrote(tmp_path: Path) -> None:
+    """Fable on #521: a timeout threw away every label already earned, and the run became cost only."""
+    def run(cmd, **kwargs):
+        out = Path(cmd[cmd.index("--output_path") + 1])
+        m.grader_output_path(out, "gpt-test").write_text(json.dumps({"task_id": "pass1", "predicted_label": 1}) + "\n",
+                                                         encoding="utf-8")
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    notes: list[str] = []
+    labels = m.run_grader(tmp_path / "g", tmp_path / "t", tmp_path / "out", model="gpt-test", python=None,
+                          api_key=KEY, run=run, notes=notes, timeout=5)
+    assert labels == {"pass1": 1} and "stopped after 5 s" in notes[0]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX; Windows keeps subprocess.run's own kill")
+def test_a_grader_timeout_kills_the_workers_it_started(tmp_path: Path) -> None:
+    """Fable on #521: only the grader itself was killed on a timeout, so its multiprocessing worker kept calling
+    OpenAI until the job ended. The whole process group goes."""
+    pid_file = tmp_path / "child.pid"
+    script = ("import subprocess, sys, time\n"
+              f"c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+              f"open({str(pid_file)!r}, 'w').write(str(c.pid))\n"
+              "time.sleep(60)\n")
+    with pytest.raises(subprocess.TimeoutExpired):
+        m.run_in_own_group([sys.executable, "-c", script], timeout=3, capture_output=True, text=True, check=False)
+    child = int(pid_file.read_text(encoding="utf-8"))
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(child, 9)
+        pytest.fail("the grader's worker outlived the timeout")
+
+
 def test_a_regrade_that_cannot_grade_a_task_clears_its_earlier_no_label_marker(tmp_path: Path, monkeypatch, capsys) -> None:
     """Fable on #521: the failed-without-grading path also drops an earlier attempt's ``ungraded`` marker."""
     monkeypatch.setenv("OPENAI_API_KEY", KEY)
@@ -790,6 +866,33 @@ def test_held_keys_are_part_of_a_click_scroll_or_drag_description() -> None:
     assert m.describe({"action_type": "click", "x": 4, "y": 5, "modifiers": []}) == "click (4, 5)"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash step; bash on Windows may be WSL with no distro")
+@pytest.mark.parametrize("error, ok", [("", True), ("no valid artifacts found to download", True),
+                                       ("no artifact matches any of the names or patterns provided", True),
+                                       ("HTTP 502: Bad Gateway", False)])
+def test_the_requested_import_fails_on_a_download_error_but_not_on_a_run_with_no_reports(tmp_path: Path, error, ok) -> None:
+    """Fable on #521: the requested-runs download only warned on any error, so a network failure on an OSWorld report
+    passed green. Only "nothing matched" is fine now (a Mind2Web run may have only mind2web-run*)."""
+    step = next(s for s in _workflow("dashboard-data.yml")["jobs"]["import"]["steps"]
+                if s.get("name") == "Import the requested runs")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(FAKE_GH, encoding="utf-8")
+    (bin_dir / "python3").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    for f in bin_dir.iterdir():
+        f.chmod(0o755)
+    (tmp_path / "names.txt").write_text("mind2web-run\n", encoding="utf-8")
+    env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path / "rt"), "RUN_IDS": "7",
+           "GITHUB_REPOSITORY": "o/r", "NAMES_FIXTURE": str(tmp_path / "names.txt"),
+           "DOWNLOADED": str(tmp_path / "downloaded.txt"), "PATTERN_ERROR": error}
+    (tmp_path / "rt").mkdir()
+    done = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env=env, cwd=tmp_path,
+                          capture_output=True, text=True, timeout=60)
+    assert (done.returncode == 0) == ok, done.stderr
+    if not ok:
+        assert "502" in done.stderr
+
+
 def test_the_grader_launcher_does_not_import_from_the_working_folder(tmp_path: Path) -> None:
     """Verifier on #521: under ``python -c`` the working folder is on sys.path; the grader must import only from
     its own src/ and the installed packages, never a file that happens to sit in the folder it runs from."""
@@ -827,6 +930,7 @@ if [ "$1" = run ] && [ "$2" = view ]; then printf 'u\tpush\tabc\tW\n'; exit 0; f
 if [ "$1" = run ] && [ "$2" = download ]; then
   name=""; dir=""; prev=""
   for a in "$@"; do [ "$prev" = --name ] && name="$a"; [ "$prev" = --dir ] && dir="$a"; prev="$a"; done
+  if [ -z "$name" ] && [ -n "$PATTERN_ERROR" ]; then echo "$PATTERN_ERROR" >&2; exit 1; fi
   if [ -n "$name" ]; then
     mkdir -p "$dir/mind2web-20261219T000000/trajectories/t1"
     echo '{"benchmark": "online-mind2web-subset"}' > "$dir/mind2web-20261219T000000/mind2web-20261219T000000.json"

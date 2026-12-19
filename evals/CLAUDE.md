@@ -138,7 +138,8 @@ python -m evals.mind2web freeze --dataset Online_Mind2Web.json                  
 `run` starts a fresh headless Chromium per task (`operon run --url <site> --mode auto --headless`), sets every model setting explicitly
 (never inherited), stops between tasks once spent reaches the cap, and writes the official v2 trajectory (`result.json` plus one
 screenshot per step; actions only from what ran). `grade` needs `OPENAI_API_KEY` (the launcher puts it into the grader's `--api_key` inside the grader's own process, never on its
-command line), marks a task with no screenshot or no label as failed, and rewrites the report with `graded: true`.
+command line), clears any score in the report first, grades each task against the frozen task text (not the run's own), asks a task
+with no label again on its own, marks a task with no screenshot or no label as failed, and rewrites the report with `graded: true`.
 Free tests: `tests/evals/test_mind2web.py`; end to end with the real grader and fakes for both models:
 `tests/browser_e2e/test_mind2web_e2e.py` (`-m browser_e2e`).
 

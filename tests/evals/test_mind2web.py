@@ -535,6 +535,19 @@ def test_a_non_zero_exit_with_no_run_state_is_an_error_and_hides_keys(tmp_path: 
     assert "fake-test-key-value" not in result["error"]
 
 
+def test_the_exit_message_is_withheld_when_the_masker_cannot_load(tmp_path: Path, monkeypatch) -> None:
+    import operon.core.secret_text as st
+
+    def broken(*_a, **_k):
+        raise RuntimeError("no masker")
+
+    monkeypatch.setattr(st, "clean_text", broken)
+    task = {"task_id": "abc00000", "confirmed_task": "t", "website": "https://s.test/", "level": "easy"}
+    result = m.run_one(task, max_steps=3, timeout_s=5, out=tmp_path, run=run_that_exits(2, "leak-me-if-you-can", False))
+    assert result["status"] == "error" and "leak-me-if-you-can" not in result["error"]
+    assert "output withheld" in result["error"]
+
+
 def test_a_non_zero_exit_that_the_run_state_explains_stays_ran(tmp_path: Path) -> None:
     task = {"task_id": "abc00000", "confirmed_task": "t", "website": "https://s.test/", "level": "easy"}
     result = m.run_one(task, max_steps=3, timeout_s=5, out=tmp_path, run=run_that_exits(1, "failed run", True))

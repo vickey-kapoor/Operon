@@ -329,15 +329,17 @@ def write_trajectory(task: dict[str, Any], run_dir: Path | None, dest: Path) -> 
     return {"steps": len(steps), "screenshots": len(history)}
 
 
-_KEY_SHAPES = re.compile(r"AIza[\w-]{20,}|sk-[\w-]{16,}|(?i:bearer)\s+[\w.~+/=-]{12,}")
-
-
 def _stderr_tail(text: str, limit: int = 300) -> str:
-    """The last lines of a process's output, trimmed, with every key-like value hidden before it is cut."""
-    for name, value in os.environ.items():
-        if len(value) >= 8 and re.search(r"KEY|TOKEN|SECRET|PASSWORD", name, re.I):
-            text = text.replace(value, "***")
-    text = _KEY_SHAPES.sub("***", text)
+    """The last lines of a process's output, trimmed, with secrets hidden by ``operon.core.secret_text`` before it is
+    cut. If the masker cannot be loaded, the output is withheld, never shown unmasked."""
+    try:
+        from operon.core.secret_text import build_needles, clean_text
+        from operon.core.settings import SECRET_VARIABLES
+
+        values = [os.environ[name] for name in sorted(SECRET_VARIABLES) if os.environ.get(name)]
+        text = clean_text(text, build_needles(values))
+    except Exception as exc:  # fail closed: no masker, no output
+        return f"output withheld ({type(exc).__name__})"
     lines = [ln.strip() for ln in text.strip().splitlines() if ln.strip()]
     return " | ".join(lines[-3:])[-limit:] or "no output"
 

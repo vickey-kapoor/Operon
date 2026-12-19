@@ -15,7 +15,8 @@
 # (GitHub reads the path, not the kind of change). A folder named like a free file or like a starred free pattern is
 # owned (section 3), so it is not a way round the gate.
 # The other way round (GitHub asks for Vickey, the gate says risky): a recording whose name starts with a dot or that sits
-# in a dot folder (evals/recordings/.x.json), and an upper-case .JSON recording.
+# in a dot folder (evals/recordings/.x.json), an upper-case .JSON recording, and a free file inside a folder named like a
+# starred free pattern (evals/x.md/readme.md, evals/recordings/a.json/b.json), which section 3 owns.
 
 # 1. Owned: every path the gate holds for Vickey.
 /.github/workflows/ @vickey-kapoor

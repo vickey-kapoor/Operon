@@ -29,6 +29,10 @@ jobs:
             echo "::error::Set CLAUDE_CODE_OAUTH_TOKEN in Actions secrets using claude setup-token."
             exit 1
           fi
+          if [[ "$TOKEN" =~ [[:space:]] ]]; then
+            echo "::error::Save only the raw Claude OAuth token, on one line without whitespace."
+            exit 1
+          fi
       # Use trusted base instructions. Only read the proposed changes as a diff.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,9 +58,32 @@ jobs:
             under 6000 characters. Do not post comments or modify files.
           claude_args: >-
             --max-turns 15
-            --tools "Read,Glob,Grep"
+            --tools "Read,Glob,Grep,StructuredOutput"
             --allowedTools "Read,Glob,Grep"
             --json-schema '{"type":"object","properties":{"review":{"type":"string","minLength":1,"maxLength":6000}},"required":["review"]}'
+
+      # The execution log may contain private content. Report only fixed categories.
+      - name: Diagnose Claude failures
+        if: failure() && steps.claude.outcome == 'failure'
+        shell: bash
+        run: |
+          file="$RUNNER_TEMP/claude-execution-output.json"
+          if [[ ! -f "$file" ]]; then
+            echo "::error::Claude stopped before writing an execution log."
+            exit 1
+          fi
+          result=$(jq -rs '[.. | objects | select(.type == "result") | .result, .errors] | tostring | ascii_downcase' "$file")
+          case "$result" in
+            *401*|*unauthorized*|*authentication*|*oauth*|*invalid*key*|*login*|*"log in"*) reason="Authentication failed. Refresh the Claude subscription token." ;;
+            *429*|*limit*|*quota*|*overloaded*) reason="Claude usage limit or service capacity reached." ;;
+            *credit*|*billing*) reason="Claude reported a billing or credit restriction." ;;
+            *403*|*forbidden*|*permission*) reason="Claude denied access. Check account permissions." ;;
+            *model*) reason="Check model availability on this subscription." ;;
+            *schema*|*structured*) reason="Claude could not produce the required review format." ;;
+            *connection*|*timeout*) reason="Claude connection failed or timed out." ;;
+            *) reason="No usable review. Check workflow setup and service availability." ;;
+          esac
+          echo "::error::$reason"
 
   publish:
     needs: review

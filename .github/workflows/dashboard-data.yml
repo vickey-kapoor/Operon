@@ -98,14 +98,15 @@ jobs:
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --pattern 'osworld-report*' --pattern 'mind2web-report*' --dir "$dir" || true
           RID="$RUN_ID"
           # A Mind2Web run whose grade job never uploaded a report (it failed before grading, or its Approve was
-          # rejected) still spent money: import that cell's ungraded report as a flagged, cost-only run (KAN-263).
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RID/artifacts?per_page=100" --jq '.artifacts[].name' > "$RUNNER_TEMP/names-$RID.txt" || true
+          # rejected) still spent money: import that cell's ungraded report as a flagged, cost-only run (KAN-263). It goes in a
+          # mind2web-run* folder, which the import always treats as cost only: the benchmarked ref wrote that file, so a score in it is not trusted.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RID/artifacts?per_page=100" --jq '.artifacts[].name' > "$RUNNER_TEMP/names-$RID.txt" || true
           { grep -E '^mind2web-run[A-Za-z0-9_-]*$' "$RUNNER_TEMP/names-$RID.txt" || true; } | while read -r name; do
             graded="mind2web-report${name#mind2web-run}"
             if grep -qxF "$graded" "$RUNNER_TEMP/names-$RID.txt"; then continue; fi
             gh run download "$RID" --repo "$GITHUB_REPOSITORY" --name "$name" --dir "$RUNNER_TEMP/m2w-$RID/$name" || continue
-            mkdir -p "$dir/$graded"
-            find "$RUNNER_TEMP/m2w-$RID/$name" -type f -name 'mind2web-*.json' -exec cp {} "$dir/$graded/" \;
+            mkdir -p "$dir/$name"
+            find "$RUNNER_TEMP/m2w-$RID/$name" -type f -name 'mind2web-*.json' -exec cp {} "$dir/$name/" \;
           done
           if [ ! -d "$dir" ]; then echo "No benchmark artifacts in this run."; exit 0; fi
           python3 -m evals.dashboard import "$dir" --run-url "$RUN_URL" --git-sha "$GIT_SHA" --blob --alert --alerts-file alerts.txt --comment-file results.md
@@ -147,17 +148,18 @@ jobs:
             read -r run_url event head_sha workflow < <(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json url,event,headSha,workflowName --jq '[.url, .event, .headSha, .workflowName] | @tsv')
             # Click-accuracy keeps head_sha because it is the ref it ran. An OSWorld run takes the commit recorded in its own report instead.
             { [ "$event" = "issue_comment" ] || [ "$workflow" = "Run Operon on test tasks (paid)" ]; } && head_sha=""
-            gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --pattern 'osworld-report*' --pattern 'mind2web-report*' --dir "$RUNNER_TEMP/artifacts/$run_id" || true
+            gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --pattern 'osworld-report*' --pattern 'mind2web-report*' --dir "$RUNNER_TEMP/artifacts/$run_id" || echo "::warning::Could not download the reports of run $run_id (it may have none)."
             RID="$run_id"; dir="$RUNNER_TEMP/artifacts/$run_id"
             # A Mind2Web run whose grade job never uploaded a report (it failed before grading, or its Approve was
-            # rejected) still spent money: import that cell's ungraded report as a flagged, cost-only run (KAN-263).
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RID/artifacts?per_page=100" --jq '.artifacts[].name' > "$RUNNER_TEMP/names-$RID.txt" || true
+            # rejected) still spent money: import that cell's ungraded report as a flagged, cost-only run (KAN-263). It goes in a
+            # mind2web-run* folder, which the import always treats as cost only: the benchmarked ref wrote that file, so a score in it is not trusted.
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RID/artifacts?per_page=100" --jq '.artifacts[].name' > "$RUNNER_TEMP/names-$RID.txt" || true
             { grep -E '^mind2web-run[A-Za-z0-9_-]*$' "$RUNNER_TEMP/names-$RID.txt" || true; } | while read -r name; do
               graded="mind2web-report${name#mind2web-run}"
               if grep -qxF "$graded" "$RUNNER_TEMP/names-$RID.txt"; then continue; fi
               gh run download "$RID" --repo "$GITHUB_REPOSITORY" --name "$name" --dir "$RUNNER_TEMP/m2w-$RID/$name" || continue
-              mkdir -p "$dir/$graded"
-              find "$RUNNER_TEMP/m2w-$RID/$name" -type f -name 'mind2web-*.json' -exec cp {} "$dir/$graded/" \;
+              mkdir -p "$dir/$name"
+              find "$RUNNER_TEMP/m2w-$RID/$name" -type f -name 'mind2web-*.json' -exec cp {} "$dir/$name/" \;
             done
             if [ ! -d "$dir" ]; then echo "No benchmark artifacts in run $run_id."; continue; fi
             python3 -m evals.dashboard import "$RUNNER_TEMP/artifacts/$run_id" --run-url "$run_url" --git-sha "$head_sha" --blob

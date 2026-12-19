@@ -794,6 +794,7 @@ def test_only_the_download_step_of_the_grade_job_holds_the_github_token() -> Non
 
 FAKE_GH = '''#!/usr/bin/env bash
 if [ "$1" = api ]; then cat "$NAMES_FIXTURE"; exit 0; fi
+if [ "$1" = run ] && [ "$2" = view ]; then printf 'u\tpush\tabc\tW\n'; exit 0; fi
 if [ "$1" = run ] && [ "$2" = download ]; then
   name=""; dir=""; prev=""
   for a in "$@"; do [ "$prev" = --name ] && name="$a"; [ "$prev" = --dir ] && dir="$a"; prev="$a"; done
@@ -811,18 +812,19 @@ exit 1
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash step; bash on Windows may be WSL with no distro")
 @pytest.mark.parametrize("names, imported", [
-    (["mind2web-run", "run-videos-mind2web"], ["mind2web-report/mind2web-20261219T000000.json"]),
+    (["mind2web-run", "run-videos-mind2web"], ["mind2web-run/mind2web-20261219T000000.json"]),
     (["mind2web-run", "mind2web-report"], []),
     (["mind2web-run-cell2", "mind2web-report-cell1", "mind2web-run-cell1"],
-     ["mind2web-report-cell2/mind2web-20261219T000000.json"]),
+     ["mind2web-run-cell2/mind2web-20261219T000000.json"]),
     (["osworld-report"], []),
 ])
-def test_the_import_keeps_the_spend_of_a_run_that_was_never_graded(tmp_path: Path, names, imported) -> None:
+@pytest.mark.parametrize("step_name", ["Import the finished test run", "Import the requested runs"])
+def test_the_import_keeps_the_spend_of_a_run_that_was_never_graded(tmp_path: Path, names, imported, step_name) -> None:
     """Fable on #521: when the grade job fails before grading or is never approved, no mind2web-report artifact
     exists, so the import takes that cell's ungraded report from its mind2web-run artifact (cost only), and never
     for a cell that has a graded report. Only the report is copied, not its trajectories."""
     step = next(s for s in _workflow("dashboard-data.yml")["jobs"]["import"]["steps"]
-                if s.get("name") == "Import the finished test run")
+                if s.get("name") == step_name)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "gh").write_text(FAKE_GH, encoding="utf-8")
@@ -831,7 +833,7 @@ def test_the_import_keeps_the_spend_of_a_run_that_was_never_graded(tmp_path: Pat
         f.chmod(0o755)
     (tmp_path / "names.txt").write_text("".join(n + "\n" for n in names), encoding="utf-8")
     env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path / "rt"),
-           "RUN_ID": "7", "RUN_URL": "u", "GIT_SHA": "", "GITHUB_REPOSITORY": "o/r",
+           "RUN_ID": "7", "RUN_IDS": "7", "RUN_URL": "u", "GIT_SHA": "", "GITHUB_REPOSITORY": "o/r",
            "NAMES_FIXTURE": str(tmp_path / "names.txt"), "DOWNLOADED": str(tmp_path / "downloaded.txt"),
            "IMPORTED_DIR": str(tmp_path / "imported.txt")}
     (tmp_path / "rt").mkdir()

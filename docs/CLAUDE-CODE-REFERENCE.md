@@ -19,7 +19,7 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 - **Cloud project = planning only (Vickey, 2026-12-11: "I will use you for all research, planning, brainstorming,
   discussing work for Operon except Coding").** The claude.ai project does research, planning, specs, Jira,
   Confluence, health checks and summaries. It starts no coding thread, opens no code PR and runs no story pickup, fix-main
-  or Dependabot thread. All coding runs in Claude Code on her PC; its to-do list is Jira (To Do, `tech-debt` or `spec-approved`, bugs first); the nightly tidy's `ready.md` is only a copy you can paste. Rule
+  or Dependabot thread. All coding runs in Claude Code in the cloud (claude.ai/code), not on her PC (Vickey, 2026-12-18); its to-do list is Jira (To Do, `tech-debt` or `spec-approved`, bugs first); the nightly tidy's `ready.md` is only a copy you can paste. Rule
   changes still go through a docs-only PR.
 - Every code change follows the pipeline skill (`.claude/skills/pipeline/SKILL.md`): Claude plans, Haiku scans, Sonnet
   codes (Vickey, 2026-12-08; Codex is the reviewer, not the coder). Codex is the independent review for a low-risk or risky PR. A needs-vickey PR also gets a verifier of any model, and Fable. Never open a PR with failing tests.
@@ -38,7 +38,7 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   or check; Codex, and on a needs-vickey PR the verifier and Fable, fail any PR that does. One try per break; a flaky result waits for the
   weekly summary, and she is told only if the try failed or stalled. No new story starts while a try is running. The
   pickup never starts a `paid-run` story on its own. The daily and weekly checks (KAN-222, KAN-223) run as scheduled tasks; their prompts live
-  in the project. The story pickup (KAN-217) is retired (2026-12-11): stories are built locally.
+  in the project. The story pickup (KAN-217) is retired (2026-12-11): stories are built in her cloud Claude Code sessions.
 - Never drop or change a step of an approved plan without asking; if a run or step can't go as planned, stop and ask
   with options and a cost estimate.
 - One story at a time; a story waiting only on her "merge" does not count. Bugs are filed in Jira with the `tech-debt`
@@ -50,7 +50,7 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 ### Approvals
 - Only work on Jira stories she approved: her own "Approved" comment, the `spec-approved` label, the `tech-debt` label, or the `pre-approved` label below. Story
   approval is never given by chat (a "merge" or a paid-run OK is a different thing and is given in chat). Claude never
-  types "Approved" for her. Story discussion goes in Jira comments. A `tech-debt` or `spec-approved` label counts as her approval (Vickey, 2026-12-12, so local Claude stops asking
+  types "Approved" for her. Story discussion goes in Jira comments. A `tech-debt` or `spec-approved` label counts as her approval (Vickey, 2026-12-12, so her coding sessions stop asking
   per story); the label is added only under the rules in `tech-debt.md`. A PR that touches a needs-vickey file still waits for her "merge".
 - A `needs-vickey` PR merges only on her word "merge" for that PR. Before an agent merges one by hand it must
   post a one-line comment on the PR quoting Vickey's "merge" for that PR (its number, where and when she said it) (KAN-336). Once she turns on code owner review in main's ruleset (KAN-343), her "merge" is her approving review on the head commit in GitHub, and that comment quotes it. The conditions for that hand merge are listed in `CLAUDE.md` "Merging". Never enable GitHub's own auto-merge (off
@@ -164,14 +164,16 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   never touch or sync her local repo; she updates it herself with `git pull`. Smart App Control can block
   `.venv\Scripts\pip.exe` and `operon.exe` there: use `.venv\Scripts\python.exe -m pip` and `-m operon.cli`.
 
-## Local coding on the PC (Vickey, 2026-12-11)
-"I am taking all my coding work to Claude Code in my machine vs code." All coding runs in Claude Code on her Windows PC.
-The cloud Claude project keeps planning, specs, Jira and Confluence, health checks and summaries, and no longer codes.
+## Coding in Claude Code in the cloud (Vickey, 2026-12-18)
+"All coding is happening in Claude Code Cloud not local." All coding runs in Claude Code in the cloud (claude.ai/code),
+not on her PC. The claude.ai planning project keeps planning, specs, Jira and Confluence, health checks and summaries,
+and does not code.
 The same rules apply: this file, `CLAUDE.md`, the pipeline skill and the gate win. `docs/local-playbook.md` (imported by
-`CLAUDE.md`) has the PC limits, the steps from story to merged PR, the gate gotchas, Dependabot, Jira rules for code work
-and the broken-main rules; `docs/local-setup.md` is her install and sign-in checklist. The agents are `scanner`, `coder`,
-`verifier`, `lookalike` (finds other places doing the same thing as a change) and `reviewer` (Fable 5.2) under `.claude/agents/`. Cloud-only habits (PR attribution lines, project
-memory, the run-time log, the story pickup) do not apply on the PC.
+`CLAUDE.md`) has the session limits, the steps from story to merged PR, the gate gotchas, Dependabot, Jira rules for code work
+and the broken-main rules; `docs/local-setup.md` is her install checklist for
+when she works in her own checkout on the PC. The agents are `scanner`, `coder`,
+`verifier`, `lookalike` (finds other places doing the same thing as a change) and `reviewer` (Fable 5.2) under `.claude/agents/`. Planning-project habits (project memory,
+`/mnt/project-files/`, the run-time log, the story pickup) do not apply in a coding session.
 
 ## Infrastructure
 

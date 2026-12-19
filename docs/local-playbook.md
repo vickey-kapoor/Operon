@@ -1,31 +1,33 @@
-# Local playbook: coding Operon with Claude Code on the Windows PC
+# Playbook: coding Operon with Claude Code in the cloud
 
-Document control: created 2026-12-11 · approver: Vickey · status: draft for her merge · version 1.
+Document control: created 2026-12-11 · approver: Vickey · status: draft for her merge · version 2 (2026-12-18: coding runs in the cloud, not on
+the PC).
 
-Since 2026-12-11 all coding happens in Claude Code on Vickey's PC (VS Code). The Claude project in the cloud keeps only
-planning, specs, Jira and Confluence upkeep, health checks and summaries. `CLAUDE.md` imports this file, so it loads
+All coding happens in Claude Code in the cloud (claude.ai/code), not on Vickey's PC (Vickey, 2026-12-18). The claude.ai
+planning project keeps only planning, specs, Jira and Confluence upkeep, health checks and summaries. `CLAUDE.md` imports this file, so it loads
 every session. It adds what used to live only in the cloud project's memory and instructions. Rules in `CLAUDE.md`,
-`docs/CLAUDE-CODE-REFERENCE.md` and the pipeline skill win if they differ. First-time setup: `docs/local-setup.md`.
+`docs/CLAUDE-CODE-REFERENCE.md` and the pipeline skill win if they differ. `docs/local-setup.md` is only for when she works in her own checkout on the PC.
 
-## What does not apply on the PC
-- Cloud-only things: the PR attribution lines ("Requested by", "Generated with Claude Code" session links), assigning
-  a PR to Vickey, `/mnt/project-files/`, project memory, thread checklists and thread messages, the run-time log, the
-  story pickup and its scheduled tasks. Do not recreate them locally.
-- Do not touch the cloud's repo copy, and do not start paid runs, ever, without her explicit OK for that run and cost.
-- The PC is the one place that edits her checkout, so run `git status` first and never overwrite her uncommitted work.
-  Never delete her old local branches or stashes.
+## What does not apply in a coding session
+- Planning-project things: `/mnt/project-files/`, project memory, the run-time log, the story pickup and its scheduled
+  tasks. Do not recreate them in a coding session. PR attribution lines and assignees follow what the session itself
+  is told.
+- Never touch her checkout on the PC (she updates it herself with `git pull`), and do not start paid runs, ever,
+  without her explicit OK for that run and cost.
+- Run `git status` first and never overwrite uncommitted work. Never delete her old branches or stashes.
 
-## The PC has 8 GB RAM: how to stay light
-- Work in worktrees only when a coder subagent needs one; close other heavy programs before a test run.
-- Run lint (`ruff`), `mypy` and the tests for the touched area locally. For the full offline suite run it alone with
-  nothing else open; if it runs out of memory, run it one folder at a time (`tests/agent`, `tests/api`, ...), which covers the
+## How to stay light
+- The cloud session is a Linux container: use `.venv/bin/python` where a command here shows `.venv\Scripts\python.exe`.
+- Work in worktrees only when a coder subagent needs one.
+- Run lint (`ruff`), `mypy` and the tests for the touched area in the session. For the full offline suite run it alone;
+  if it runs out of memory or disk, run it one folder at a time (`tests/agent`, `tests/api`, ...), which covers the
   same tests. Or let GitHub do it for free: `gh workflow run ci.yml --ref <branch>` runs every free job (Linux and
   Windows tests, lint, types, browser and desktop e2e) on the pushed branch.
 - Never run Docker (the desktop container test), Windows Sandbox tests, the browser e2e suite, `live_server` tests or
-  any benchmark locally. CI runs them for $0. The first push is fine before a PR exists: "never open a PR with failing
+  any benchmark in the session. CI runs them for $0. The first push is fine before a PR exists: "never open a PR with failing
   tests" means open the PR only after the dispatch run above is green.
 - Any run that uses a real `GEMINI_API_KEY` is a paid run. Keep `GEMINI_API_KEY=fake-test-key` in every test command.
-- Smart App Control can block `pip.exe` and `operon.exe`: use `.venv\Scripts\python.exe -m pip` and `-m operon.cli`.
+- On her PC only (8 GB RAM, so no heavy jobs there): Smart App Control can block `pip.exe` and `operon.exe`: use `.venv\Scripts\python.exe -m pip` and `-m operon.cli`.
 
 ## From story to merged PR (what each step needs)
 1. **Story.** Take the next story with this exact Jira search, and never one outside it (an unlabelled story is NOT approved, even if it is first on the board; do not ask Vickey about it, just skip it): `project = KAN AND status = "To Do" AND labels in (tech-debt, spec-approved) AND labels not in (decision, paid-run) ORDER BY Rank ASC`. Take the first result; a bug (wrong behaviour) before tests or cleanup. A label is the approval: do not ask Vickey to approve a story that has one. The cloud project's nightly list `planning/ready.md` lives in its own files, not in this repo, so Vickey can paste it in; Jira is the source of truth. Work only on an approved Jira story (see "Jira" below). Check main is green first: the newest `ci.yml`
@@ -35,8 +37,8 @@ every session. It adds what used to live only in the cloud project's memory and 
 2. **Plan, scan, code.** Follow `.claude/skills/pipeline/SKILL.md`: Claude plans, `scanner` subagents (Haiku) look,
    `coder` subagents (Sonnet) write code in worktrees, and a one-file bug fix may use the light pipeline. Codex
    reviews; it does not code. The `lookalike` agent (Opus, read-only) lists other places that do the same kind of thing as the change; send each hit it says should be covered to a coder. The coder worktree has no `.venv`: use the main checkout's
-   `.venv\Scripts\python.exe` by absolute path with `PYTHONPATH=src`.
-3. **Integrate.** Run lint, types and the tests, and run the `lookalike` agent. If the story fixes a failure found in a paid run, add its free check: a scripted scenario in `evals/scenarios.py` that fails without the fix (the default; required when the fix changes what the model sees or how the loop acts), or, for an executor fix, keeps the failing task's recording `evals/recordings/osw_*.json` with `expected_score` so the nightly real-desktop replay tracks it. Name it on a "Free guard:" line of the PR body (KAN-252); a PR that fixes no paid-run failure needs no such line ("n/a" is also fine). Run the red-test check (`.venv\Scripts\python scripts/red_test_check.py --base origin/main`):
+   `.venv/bin/python` by absolute path with `PYTHONPATH=src`.
+3. **Integrate.** Run lint, types and the tests, and run the `lookalike` agent. If the story fixes a failure found in a paid run, add its free check: a scripted scenario in `evals/scenarios.py` that fails without the fix (the default; required when the fix changes what the model sees or how the loop acts), or, for an executor fix, keeps the failing task's recording `evals/recordings/osw_*.json` with `expected_score` so the nightly real-desktop replay tracks it. Name it on a "Free guard:" line of the PR body (KAN-252); a PR that fixes no paid-run failure needs no such line ("n/a" is also fine). Run the red-test check (`.venv/bin/python scripts/red_test_check.py --base origin/main`):
    every changed test must fail on main's code. Put the lesson in `CLAUDE.md` "Lessons" (or a guard in `tests/test_invariants.py`) if the fix is for a mistake found in review or by a failed run. Put a gitleaks-looking test string such as `key="..."` in a variable before the first push, because the scan reads every commit.
 4. **Real $0 check.** Push the branch and dispatch the free CI on it: `gh workflow run ci.yml --ref <branch>`, then
    `gh run list --workflow ci.yml --branch <branch>`. A green run (or job, e.g. "Browser end to end" or

@@ -568,3 +568,15 @@ def test_a_stop_text_wins_and_a_stand_in_rationale_is_no_answer() -> None:
     stand_in = next(iter(legacy_rationales()))
     row = {"executed_action": {"action": {"action_type": "stop"}}, "policy_decision": {"rationale": stand_in}}
     assert m.final_answer(row) is None
+
+
+def test_the_grade_step_keeps_the_report_when_grading_fails() -> None:
+    """Drift check (Codex on #521): a grader outage must not drop the run's spend from the dashboard, so the Grade step
+    copies the report into graded/ before it exits with the grader's status."""
+    import yaml
+
+    wf = yaml.safe_load((Path(__file__).resolve().parents[2] / ".github/workflows/mind2web.yml").read_text(encoding="utf-8"))
+    step = next(s for s in wf["jobs"]["grade"]["steps"] if s.get("name") == "Grade")
+    script = step["run"]
+    assert "|| status=$?" in script
+    assert script.index("|| status=$?") < script.index('cp "$report" graded/') < script.index('exit "$status"')

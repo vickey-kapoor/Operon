@@ -251,9 +251,13 @@ jobs:
           set -o pipefail
           report="$(find run-data -type f -name 'mind2web-*.json' | head -n 1)"
           if [ -z "$report" ]; then echo "::error::The run left no report to grade."; exit 1; fi
+          # A failed grading still keeps the report (graded is not true), so the dashboard imports its spend as a
+          # flagged, cost-only run; the step still fails.
+          status=0
           uv run python -m evals.mind2web grade --fetch --report "$report" --trajectories "$(dirname "$report")/trajectories" \
-            --grader-dir .var/grader --grader-python .grader-venv/bin/python | tee mind2web-grade.txt
+            --grader-dir .var/grader --grader-python .grader-venv/bin/python | tee mind2web-grade.txt || status=$?
           mkdir -p graded && cp "$report" graded/
+          exit "$status"
 
       - name: Summary
         if: always()

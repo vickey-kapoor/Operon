@@ -1416,8 +1416,8 @@ class AgentLoop:
     async def _step_run_locked(self, request: StepRequest) -> RunResponse:
         """Run one step as a sequence of stages over a typed ``StepContext`` (KAN-155).
 
-        capture -> perceive -> decide -> gate -> execute/verify (with in-step
-        retries) -> recover -> record -> finish. A stage that ends the step early
+        capture -> perceive -> decide -> gate -> execute/verify (once, no retry)
+        -> recover -> record -> finish. A stage that ends the step early
         (run not steppable, perception failed, run cancelled, action gated for a
         human) returns the step's ``RunResponse``; otherwise it returns ``None``.
         """

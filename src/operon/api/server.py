@@ -1,4 +1,4 @@
-"""FastAPI application bootstrap for the MVP browser-only agent."""
+"""FastAPI application bootstrap for the Operon browser and desktop agent."""
 
 import asyncio
 import logging

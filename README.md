@@ -5,9 +5,10 @@
 **A vision-first computer-use agent for the browser and the desktop.**
 
 By default Operon sees pixels. It reads the screen, picks a coordinate action, runs it and checks
-the result. No DOM, no selectors, no accessibility tree in its screen perception. It is becoming a hybrid agent: the model
-will also be able to pick screen-structure tools and code, with pixels as the fallback, behind a setting
-that starts off ([RFC 0004](docs/rfcs/0004-hybrid-structure-tools.md)).
+the result. No DOM, no selectors, no accessibility tree in its screen perception. On the Gemini
+computer-use backends the model can also use file and HTTP tools (`OPERON_TOOLS`, on by default)
+and, with `OPERON_STRUCTURE=on` (off by default), read labelled controls and act on them by id.
+Pixels stay the fallback ([RFC 0004](docs/rfcs/0004-hybrid-structure-tools.md)).
 
 The focus is reliability you can measure: an agent engine, benchmarks, and a record of every
 failure and its fix. It is not a consumer product.

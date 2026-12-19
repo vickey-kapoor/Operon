@@ -27,6 +27,7 @@ def test_the_budgets_are_the_ones_the_registry_used_to_list(monkeypatch):
         "linux-container": s.container_start_timeout,
         "live": 0,
         "osworld": 0,  # the VM is managed outside Operon: start() boots nothing
+        "waa": 0,  # the same (KAN-184)
     }
     assert set(expected) == set(_PROVIDERS)
     for name, seconds in expected.items():

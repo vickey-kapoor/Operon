@@ -1024,3 +1024,17 @@ def test_an_explicit_drop_threshold_flags_only_osworld_and_grounding_reports() -
     osworld = _osworld_run({**old, "t0": False, "t1": False})
     add_change(_previous_osworld(old), osworld, drop_threshold=1)
     assert osworld["summary"]["drop"]["threshold"] == 1
+
+
+def test_a_waa_report_is_skipped_and_an_osworld_report_next_to_it_is_imported(tmp_path, monkeypatch, capsys) -> None:
+    """KAN-184: no dashboard import for Windows Agent Arena yet; it must not stop the folder's import."""
+    import evals.dashboard as dashboard
+
+    (tmp_path / "osworld-20261129T101500Z.json").write_text(json.dumps(_osworld_report()))
+    waa = {**_osworld_report(), "benchmark": "windows-agent-arena-subset"}
+    (tmp_path / "waa-20261130T101500Z.json").write_text(json.dumps(waa))
+    monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
+    monkeypatch.setattr(dashboard, "write_report", lambda conn, report: "stored-key")
+    assert import_reports([tmp_path], _NoConn(), {}) == ["stored-key"]
+    err = capsys.readouterr().err
+    assert "Skipping waa-20261130T101500Z.json" in err and "Windows Agent Arena" in err

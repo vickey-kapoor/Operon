@@ -50,8 +50,9 @@ REAL_PC_CLICK_SAFETY_DEFAULT = False
 
 
 def benchmark_run(benchmark: bool, environment: str) -> bool:
-    """The one rule for a benchmark run (KAN-235): ``OPERON_BENCHMARK`` is on, or the environment is the OSWorld VM."""
-    return benchmark or environment == "osworld"
+    """The one rule for a benchmark run (KAN-235): ``OPERON_BENCHMARK`` is on, or the environment is a benchmark task
+    VM (OSWorld, or Windows Agent Arena, KAN-184)."""
+    return benchmark or environment in ("osworld", "waa")
 
 
 # Variables some module still reads itself, and why (the contract test allows these).
@@ -244,6 +245,10 @@ class Settings(BaseModel):
     # it runs up to OPERON_SETTLE_MAX_S while the screen keeps moving. OPERON_CHANGE_NOTE has no effect here.
     # 0 also turns off the launch wait; a launch with no visible change waits the full 10 s.
     osworld_post_action_wait_s: float = _env_field("OPERON_OSWORLD_POST_ACTION_WAIT_S", 2.0)
+    # "" : no Windows Agent Arena VM (KAN-184). Otherwise its server URL, e.g. http://20.20.20.21:5000.
+    waa_url: str = _env_field("OPERON_WAA_URL", "")
+    # Seconds the waa executor waits after each input action or app launch (the same wait as OSWorld's, 0 = off).
+    waa_post_action_wait_s: float = _env_field("OPERON_WAA_POST_ACTION_WAIT_S", 2.0)
     browser_width: int = _env_field("BROWSER_WIDTH", 1920)
     browser_height: int = _env_field("BROWSER_HEIGHT", 1080)
     browser_headless: bool = _env_field("BROWSER_HEADLESS", False)
@@ -259,7 +264,7 @@ class Settings(BaseModel):
 
     @property
     def is_benchmark_run(self) -> bool:
-        """A benchmark run: ``OPERON_BENCHMARK`` is on, or the environment is the OSWorld VM (KAN-235)."""
+        """A benchmark run: ``OPERON_BENCHMARK`` is on, or the environment is a benchmark task VM (OSWorld, waa; KAN-235)."""
         return benchmark_run(self.benchmark, self.environment)
 
     @classmethod
@@ -556,6 +561,9 @@ class _Parser:
             osworld_url=self.text("OPERON_OSWORLD_URL").strip(),
             osworld_post_action_wait_s=min(
                 10.0, max(0.0, self.number("OPERON_OSWORLD_POST_ACTION_WAIT_S", "2", float, fatal=False))),
+            waa_url=self.text("OPERON_WAA_URL").strip(),
+            waa_post_action_wait_s=min(
+                10.0, max(0.0, self.number("OPERON_WAA_POST_ACTION_WAIT_S", "2", float, fatal=False))),
             browser_width=self.number("BROWSER_WIDTH", "1920", int, fatal=True),
             browser_height=self.number("BROWSER_HEIGHT", "1080", int, fatal=True),
             browser_headless=self.text("BROWSER_HEADLESS", "false").lower() == "true",

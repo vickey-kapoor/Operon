@@ -175,8 +175,9 @@ def find_reports(paths: list[Path], include_partial: bool = True) -> list[Path]:
 
 
 def from_a_mind2web_run_artifact(path: Path) -> bool:
-    """A report the dashboard-data workflow took from a ``mind2web-run*`` artifact (its grade job uploaded none)."""
-    return any(part.startswith("mind2web-run") for part in path.parent.parts)
+    """A report the dashboard-data workflow took from a ``mind2web-run*`` artifact (its grade job uploaded none): the
+    workflow copies it straight into a folder named after that artifact."""
+    return path.parent.name.startswith("mind2web-run")
 
 
 def run_key(report: dict) -> str:
@@ -937,9 +938,14 @@ def import_reports(
             data = json.loads(path.read_text(encoding="utf-8"))
             if path.name.startswith("partial-") and isinstance(data, dict):
                 data.setdefault("partial", True)  # reports from before live_bench recorded it
-            if is_mind2web_report(data) and from_a_mind2web_run_artifact(path):
+            if from_a_mind2web_run_artifact(path):
                 # The run job writes this file with the benchmarked ref's code (maybe a PR's), so a score in it is not
-                # the official grader's: import it for its spend only, whatever it says (KAN-263, verifier on #521).
+                # the official grader's: import only a Mind2Web report from there, for its spend only, whatever it
+                # says (KAN-263, the verifier and Fable on #521).
+                if not is_mind2web_report(data):
+                    print(f"::warning::Skipping {path.name}: only a Mind2Web report is imported from a run's own artifact",
+                          file=sys.stderr)
+                    continue
                 data["graded"] = False
             try:
                 report = prepare(data, overrides, path.stem.removeprefix("osworld-").removeprefix("mind2web-"))

@@ -2,7 +2,7 @@
 
 Benchmarks cost real credits: run only when asked. Paid runs are public benchmarks only (KAN-184): **OSWorld**
 (`evals/osworld.py`, workflow `osworld-bench.yml`), **Online-Mind2Web** (`evals/mind2web.py`, `mind2web.yml`: 25 fixed web tasks, graded by its official grader on GPT-6 Luna, which needs `OPENAI_API_KEY`) and **ScreenSpot grounding** (`evals/grounding.py`, `grounding.yml`),
-both on Gemini (gemini-3.5-flash); **Windows Agent Arena** (`evals/waa.py`) is built but has no paid entry point yet (no workflow, batch cell or dashboard import); OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), and Gemini 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. The free
+all three on Gemini (gemini-3.5-flash) by default; **Windows Agent Arena** (`evals/waa.py`) is built but has no paid entry point yet (no workflow, batch cell or dashboard import); OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), and Gemini 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. The free
 checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are unchanged.
 
 ```
@@ -130,14 +130,14 @@ Default grader model `gpt-6-luna` (`--grader-model`); it costs OpenAI credits, a
 
 ```
 python -m evals.mind2web run [--limit N] [--only <task id prefix>] [--steps 30] [--model <profile>|--gemini-model <id>] [--max-cost-usd X] [--list]
-python -m evals.mind2web grade --report .var/bench/mind2web-<stamp>.json --trajectories .var/bench/trajectories --grader-dir G --grader-python PY --fetch
+python -m evals.mind2web grade --report .var/bench/mind2web-<stamp>/mind2web-<stamp>.json --trajectories .var/bench/mind2web-<stamp>/trajectories --grader-dir G --grader-python PY --fetch
 python -m evals.mind2web check-grader --grader-dir G --grader-python PY --fetch   # one tiny trajectory, about $0.002: proves the grader model and key work first
 python -m evals.mind2web freeze --dataset Online_Mind2Web.json                    # free; only to remake the list
 ```
 
 `run` starts a fresh headless Chromium per task (`operon run --url <site> --mode auto --headless`), sets every model setting explicitly
 (never inherited), stops between tasks once spent reaches the cap, and writes the official v2 trajectory (`result.json` plus one
-screenshot per step; actions only from what ran). `grade` needs `OPENAI_API_KEY` (passed to the grader by environment, never on its
+screenshot per step; actions only from what ran). `grade` needs `OPENAI_API_KEY` (the launcher puts it into the grader's `--api_key` inside the grader's own process, never on its
 command line), marks a task with no screenshot or no label as failed, and rewrites the report with `graded: true`.
 Free tests: `tests/evals/test_mind2web.py`; end to end with the real grader and fakes for both models:
 `tests/browser_e2e/test_mind2web_e2e.py` (`-m browser_e2e`).

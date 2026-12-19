@@ -1144,6 +1144,37 @@ def test_a_report_from_a_mind2web_run_artifact_is_cost_only_even_if_it_says_grad
         assert not run_flag
 
 
+@pytest.mark.parametrize("shape", ["osworld", "plain"])
+def test_only_a_mind2web_report_is_imported_from_a_mind2web_run_artifact(tmp_path, monkeypatch, capsys, shape) -> None:
+    """The verifier and Fable on #521: the benchmarked ref writes that artifact, so an OSWorld-shaped or plain suite
+    report in it would bypass the cost-only rule and land as a scored run. It is skipped instead."""
+    import evals.dashboard as dashboard
+
+    path = tmp_path / "artifacts" / "7" / "mind2web-run" / "mind2web-20261220T101500.json"
+    path.parent.mkdir(parents=True)
+    other = _osworld_report() if shape == "osworld" else {"summary": {"tasks": 1, "success_rate": 1.0},
+                                                         "results": [{"task": "t", "outcome": "success"}]}
+    path.write_text(json.dumps(other))
+    monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
+    monkeypatch.setattr(dashboard, "write_report", lambda conn, report: "key")
+    assert import_reports([tmp_path / "artifacts" / "7"], _NoConn(), {}) == []
+    assert "only a Mind2Web report" in capsys.readouterr().err
+
+
+def test_a_graded_report_in_a_checkout_folder_named_like_a_run_artifact_is_still_scored(tmp_path, monkeypatch) -> None:
+    """Fable on #521: only the folder right above the file is the artifact; a parent such as mind2web-runs/ is not."""
+    import evals.dashboard as dashboard
+
+    path = tmp_path / "mind2web-runs" / "mind2web-report" / "mind2web-20261220T101500.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(_mind2web_report(graded=True)))
+    written: list[dict] = []
+    monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
+    monkeypatch.setattr(dashboard, "write_report", lambda conn, report: written.append(report) or "key")
+    assert import_reports([tmp_path], _NoConn(), {}) == ["key"]
+    assert not written[0]["config"].get("flagged")
+
+
 def test_a_waa_report_is_skipped_and_an_osworld_report_next_to_it_is_imported(tmp_path, monkeypatch, capsys) -> None:
     """KAN-184: no dashboard import for Windows Agent Arena yet; it must not stop the folder's import."""
     import evals.dashboard as dashboard

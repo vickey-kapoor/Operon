@@ -711,13 +711,36 @@ def ungradable_reason(result: dict[str, Any], trajectories: Path, known_ids: fro
     return None
 
 
+GRADE_KEYS = ("passed", "score", "ungraded", "grade_note")
+
+
+def drop_grades(report: dict[str, Any]) -> None:
+    """Make ``report`` ungraded: no ``graded`` flag, grader, grader cost or per-task pass, score or grading note."""
+    report["graded"] = False
+    report["grader"] = None
+    for key in ("grader_cost_usd", "grader_cost_note"):
+        report.pop(key, None)
+    results = report.get("results")
+    if not isinstance(results, list):
+        report["results"] = results = []
+    for r in results:
+        for key in GRADE_KEYS:
+            r.pop(key, None)
+    report["summary"] = summarize(results)
+
+
 def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
               run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> int:
+    report_path = Path(args.report)
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    # The run job wrote this report with the benchmarked ref's code, so any score in it is not the grader's. Clear
+    # it on disk before anything can fail: the workflow keeps the report after a failed grading, and the dashboard
+    # must import that as cost only (Codex on #521).
+    drop_grades(report)
+    report_path.write_text(json.dumps(report, indent=1), encoding="utf-8")
     api_key = os.environ.get("OPENAI_API_KEY", "")
     if not api_key:
         parser.error("grade needs OPENAI_API_KEY in the environment (the grader model's key). Nothing was graded.")
-    report_path = Path(args.report)
-    report = json.loads(report_path.read_text(encoding="utf-8"))
     trajectories = Path(args.trajectories)
     grader_dir = Path(args.grader_dir)
     try:
@@ -731,7 +754,6 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
     for r in results:
         reason = ungradable_reason(r, trajectories, known_ids)
         if reason:
-            r.pop("ungraded", None)  # this attempt never asked the grader: an earlier "no label" no longer applies
             r.update(passed=False, score=0, grade_note=f"failed without grading: {reason}")
         else:
             todo.append(r)

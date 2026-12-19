@@ -431,6 +431,35 @@ def test_a_grader_crash_leaves_the_report_alone_and_hides_the_key(tmp_path: Path
     assert json.loads(report.read_text(encoding="utf-8"))["graded"] is False
 
 
+@pytest.mark.parametrize("failure", ["no key", "changed grader", "grader crash"])
+def test_a_failed_grading_never_keeps_a_score_the_run_wrote(tmp_path: Path, monkeypatch, capsys, failure) -> None:
+    """Codex on #521: the run job writes the report with the benchmarked ref's code; when grading then fails, the
+    workflow still publishes that report, so a "graded": true and passes in it must be cleared first."""
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1"])
+    forged = json.loads(report.read_text(encoding="utf-8"))
+    forged.update(graded=True, grader={"name": "x"}, grader_cost_usd=0.0,
+                  summary={"tasks": 1, "passed": 1, "success_rate": 1.0, "ungraded": []})
+    forged["results"][0].update(passed=True, score=1)
+    report.write_text(json.dumps(forged), encoding="utf-8")
+    if failure == "no key":
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        with pytest.raises(SystemExit):
+            grade(tmp_path, report, traj, grader, capsys)
+    else:
+        monkeypatch.setenv("OPENAI_API_KEY", KEY)
+        if failure == "changed grader":
+            (grader / "src" / "run.py").write_text(FAKE_GRADER + "\n# edited\n", encoding="utf-8")
+        else:
+            (grader / "src" / "run.py").write_text("import sys; sys.exit(1)", encoding="utf-8")
+            monkeypatch.setattr(m, "GRADER_SHA256", {"src/run.py": m.sha256_file(grader / "src" / "run.py")})
+        assert grade(tmp_path, report, traj, grader, capsys) in (2, 3)
+    data = json.loads(report.read_text(encoding="utf-8"))
+    assert data["graded"] is False and data["grader"] is None and "grader_cost_usd" not in data
+    assert "passed" not in data["results"][0] and "score" not in data["results"][0]
+    assert "success_rate" not in data["summary"] and data["summary"]["cost_usd"] == 0.25
+
+
 def test_check_grader_runs_the_grader_on_a_tiny_trajectory(tmp_path: Path, monkeypatch, capsys) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", KEY)
     grader = fake_grader_dir(tmp_path, monkeypatch)

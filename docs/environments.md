@@ -29,7 +29,7 @@ desktop loop from being built, with the missing pieces in the error.
 
 A desktop run on your own PC (`live`) leaves your open windows alone. A run hides every window
 first (Win+D on Windows, ctrl+alt+d on the Linux desktop) only when it runs on a throwaway machine
-(a provider with `throwaway = True`: `windows-sandbox`, `linux-container`, `dockur-windows`, `osworld`), or when its request sets a `benchmark` name or `"clear_desktop": true`.
+(a provider with `throwaway = True`: `windows-sandbox`, `linux-container`, `dockur-windows`, `osworld`, `waa`), or when its request sets a `benchmark` name or `"clear_desktop": true`.
 `azure-vm` and `windows365` are lasting machines, not throwaway ones, so like `live` they leave the windows
 alone unless the request asks. The live desktop and hybrid benchmarks send `"clear_desktop": true`. A request with
 `"clear_desktop": false` never hides them.
@@ -42,6 +42,7 @@ alone unless the request asks. The live desktop and hybrid benchmarks send `"cle
 | `windows-sandbox` | built, being tried on a real PC | A clean, throwaway Windows on a Windows 10/11 Pro PC, wiped on close (below) |
 | `linux-container` | built, being tried on a real PC | A Linux (XFCE) desktop in a Docker container on this machine (below) |
 | `osworld` | built (KAN-169) | An OSWorld task VM reached at `OPERON_OSWORLD_URL`; used by `python -m evals.osworld` and the "Run OSWorld test tasks (own VM)" workflow, see `docs/osworld-runner.md` (25 fixed OSWorld-Verified tasks, scored by OSWorld). Vision-only: screenshots in, pyautogui input out |
+| `waa` | built (KAN-184), not yet run against a real WAA VM | A Windows Agent Arena task VM (Windows 11) reached at `OPERON_WAA_URL`; the OSWorld executor with a Windows guest (below). Vision-only: screenshots in, pyautogui input out |
 | `dockur-windows` | built (KAN-80 part 1), not yet tried on a real KVM host | Windows inside Docker on a Linux host with KVM (below) |
 | `azure-vm` | built (KAN-80), not tried on a real VM | An existing Windows VM in Azure, started on demand and deallocated after. **Starting it starts a billed VM** (below) |
 | `windows365` | built, EXPERIMENTAL (KAN-80 part 3) | A Windows 365 Cloud PC, reached through a loopback forward to its guest agent (below). Microsoft's agent-oriented Cloud PC APIs are in preview, so the Graph calls are unverified |
@@ -107,6 +108,25 @@ What was NOT verified, and must be checked before a real run:
   Cloud PC's lock screen or idle disconnect affects screenshots.
 - Microsoft's agent-oriented Windows 365 APIs (preview) may replace this transport; the provider only needs
   `GraphCloudPc` swapped.
+
+## Windows Agent Arena (`waa`, KAN-184)
+
+Windows Agent Arena (WAA, Microsoft) is a public benchmark of Windows 11 tasks. Each task VM runs the same small Flask
+server OSWorld's does (`GET /screenshot`, `POST /execute`, port 5000), so `waa` reuses `OSWorldExecutor`
+(`src/operon/environments/osworld.py`) with its Windows guest (`WINDOWS_GUEST`); the provider is `environments/waa.py`.
+Nothing changes unless `OPERON_ENVIRONMENT=waa`. It has not yet run against a real WAA VM.
+
+- `OPERON_WAA_URL` is the VM's server, for example `http://20.20.20.21:5000`; `OPERON_WAA_POST_ACTION_WAIT_S` is the same
+  settle wait as OSWorld's. A run here counts as a benchmark run (like `osworld`), and the Windows app catalog is used
+  whatever the host runs on.
+- Vision-only. The OSWorld tool runner and structure backend are Linux-only, so `check()` refuses to start (and
+  `operon envs` shows it not ready) while `OPERON_TOOLS` is on (it is on by default: set `OPERON_TOOLS=off`) or
+  `OPERON_STRUCTURE` is on.
+- Input scripts run with `python -c` (WAA's interpreter), not `python3`. Text pyautogui cannot type (non-ASCII, and `<`)
+  is typed with `SendInput` Unicode key events, one UTF-16 unit at a time; no clipboard, and an error fails the step.
+- `launch_app` runs `cmd /c start "" <app>` for an app in the Windows catalog.
+- A typed secret may only go to a loopback VM, as on OSWorld.
+- Scoring is WAA's own evaluator, run by `python -m evals.waa`; Operon's done-check is never the score.
 
 ## Windows Sandbox (`windows-sandbox`)
 

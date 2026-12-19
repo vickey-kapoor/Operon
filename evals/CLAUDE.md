@@ -2,7 +2,7 @@
 
 Benchmarks cost real credits: run only when asked. Paid runs are public benchmarks only (KAN-184): **OSWorld**
 (`evals/osworld.py`, workflow `osworld-bench.yml`), **Online-Mind2Web** (`evals/mind2web.py`, `mind2web.yml`: 25 fixed web tasks, graded by its official grader on GPT-6 Luna, which needs `OPENAI_API_KEY`) and **ScreenSpot grounding** (`evals/grounding.py`, `grounding.yml`),
-both on Gemini (gemini-3.5-flash); OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), and Gemini 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. The free
+both on Gemini (gemini-3.5-flash); **Windows Agent Arena** (`evals/waa.py`) is built but has no paid entry point yet (no workflow, batch cell or dashboard import); OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), and Gemini 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. The free
 checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are unchanged.
 
 ```
@@ -15,6 +15,13 @@ checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are 
 # --done-check on (default off; batch word `donecheck`) sets OPERON_DONE_CHECK (KAN-208): one independent check of the model's done; each task result carries done_checks (checked/accepted/rejected/error, plus proof_notes when OPERON_DONE_PROOF is on).
 # --hybrid on (default off; batch word `hybrid`, workflow input hybrid) sets OPERON_TOOLS=all and OPERON_STRUCTURE=on (KAN-276): screen structure, file and shell tools on the task VM, http_get from the runner, file paths allowed under /home, /tmp and ~ (the file guard would otherwise stop the task). Gemini only for now (refused with --model/model=). Needs KAN-273 merged; without it every task would fail Operon's environment check, so the run stops before any task VM boots. Off sets both to off.
 # --model (empty = Gemini) runs Claude or GPT through the KAN-168 model adapter (OPERON_DESKTOP_BACKEND=model); they spend Anthropic/OpenAI credits: need Vickey's cost OK (about $3-6 per 25 tasks per model). Batch cell: osworld model=<profile>
+
+# Windows Agent Arena subset (KAN-184; 25 fixed tasks in evals/waa_subset.json, scored by WAA's own evaluator):
+.venv\Scripts\python -m evals.waa --list    # free
+.venv\Scripts\python -m evals.waa --waa-repo <WindowsAgentArena checkout> [--emulator-ip 20.20.20.21] [--limit 5] [--only <id prefix>] [--max-cost-usd 8] [--model <profile> | --gemini-model <model>] [--done-check on]
+# Runs in WAA's client container Python (3.9, no Operon import); drives `operon run --desktop --env waa` (OPERON_WAA_URL) on a running WAA Windows VM (needs KVM).
+# There is no machine or workflow for it yet, and every run needs Vickey's OK. Vision only (no --hybrid, --videos or --recordings yet).
+# Name cells like "Gemini · Windows Agent Arena · 25 tasks · once, about $X"; plan estimate $3 to $5 per 25 tasks on Gemini (not measured).
 
 # Grounding eval: ScreenSpot-v2/Pro samples, one model call each through the real backend, click scored vs the box
 .venv\Scripts\python -m evals.grounding [--per-set 100] [--set v2-web] [--list] [--zoom off|dense|always]

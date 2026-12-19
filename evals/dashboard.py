@@ -367,6 +367,8 @@ def mind2web_as_run(report: dict, stamp: str | None = None) -> dict:
 
 def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = None) -> dict:
     """The report as the dashboard stores it: overrides applied, runner-only fields dropped."""
+    if isinstance(report, dict) and report.get("benchmark") == "windows-agent-arena-subset":
+        raise UnusableReport("no dashboard import for Windows Agent Arena yet")
     if is_grounding_report(report):
         report = grounding_as_run(report)
     elif is_osworld_report(report):
@@ -923,7 +925,7 @@ def import_reports(
                 data.setdefault("partial", True)  # reports from before live_bench recorded it
             try:
                 report = prepare(data, overrides, path.stem.removeprefix("osworld-").removeprefix("mind2web-"))
-            except UnusableReport as exc:  # an OSWorld or Mind2Web report with no usable start time, or an ungraded Mind2Web one: skip it (any other error fails the import)
+            except UnusableReport as exc:  # an OSWorld or Mind2Web report with no usable start time, or a WAA report (no import yet): skip it (any other error fails the import)
                 print(f"::warning::Skipping {path.name}: {exc}", file=sys.stderr)
                 continue
             screens = path.with_suffix("")

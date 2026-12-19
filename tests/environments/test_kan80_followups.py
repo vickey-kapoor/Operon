@@ -33,7 +33,7 @@ def _no_built_runtime(monkeypatch):
 # ── attributes ──────────────────────────────────────────────────
 
 ALL = [("live", False), ("azure-vm", False), ("windows365", False), ("windows-sandbox", True),
-       ("linux-container", True), ("dockur-windows", True), ("osworld", True)]
+       ("linux-container", True), ("dockur-windows", True), ("osworld", True), ("waa", True)]
 
 
 @pytest.mark.parametrize(("name", "throwaway"), ALL)
@@ -46,7 +46,7 @@ def test_billed_is_true_for_azure_and_follows_the_power_setting_for_windows365(m
     assert get_provider("windows365").billed is False
     monkeypatch.setenv("OPERON_W365_POWER", "true")
     assert get_provider("windows365").billed is True
-    for name in ("live", "windows-sandbox", "linux-container", "dockur-windows", "osworld"):
+    for name in ("live", "windows-sandbox", "linux-container", "dockur-windows", "osworld", "waa"):
         assert get_provider(name).billed is False
 
 

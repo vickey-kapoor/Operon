@@ -91,6 +91,7 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.92em; }
 .chip-tag { padding: 1px 8px; border-radius: 999px; font-size: 11px; background: #EEF1F5; color: #4B5260; }
 .step-body { margin: 6px 0 0 38px; display: flex; flex-direction: column; gap: 8px; }
 .thought > summary { cursor: pointer; font-size: 13px; color: var(--text2); }
+.step-answer { margin: 0; font-size: 14px; color: var(--text); white-space: pre-wrap; }
 .thought-text { margin: 6px 0 0; font-size: 13px; color: var(--text2); white-space: pre-wrap; }
 .tool-card { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: #fff; display: flex; flex-direction: column; gap: 4px; }
 .tool-ran { font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace; }
@@ -165,3 +166,4 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.92em; }
   .samples { grid-template-columns: 1fr; }
   .headline { font-size: 26px; }
 }
+.run.has-final .step-answer { display: none; }

@@ -119,6 +119,7 @@ GET  /app/api/runs/{run_id}            # status, what it waits on, recent steps
 GET  /app/api/runs/{run_id}/report
 POST /app/api/runs/{run_id}/approve
 POST /app/api/runs/{run_id}/decline    # {note}
+POST /app/api/runs/{run_id}/message    # {note} steer a live run; read on its next step
 POST /app/api/runs/{run_id}/pause      # pause between steps; approve continues
 POST /app/api/runs/{run_id}/takeover
 POST /app/api/runs/{run_id}/handback   # {note}

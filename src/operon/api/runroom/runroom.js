@@ -215,6 +215,8 @@
 
   function sendTask(ev) {
     ev.preventDefault();
+    // A start already in flight: a second Ctrl+Enter must not start the same task twice.
+    if ($("send").disabled) return;
     var intent = $("task-input").value.trim();
     var err = $("home-error");
     err.hidden = true;
@@ -253,7 +255,9 @@
     if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
     runPoll = null;
     closeLive();
-    live.shotPath = null;
+    // The next run must never show this run's screen as its own.
+    clearImage();
+    showLiveNote("");
     freeStepLog();
   }
 
@@ -615,6 +619,9 @@
     $("live-img").hidden = true;
     $("live-img").removeAttribute("src");
     if (live.objectUrl) { URL.revokeObjectURL(live.objectUrl); live.objectUrl = null; }
+    // Forget the loaded screenshot and drop any fetch in flight, so it loads again when shown.
+    live.shotPath = null;
+    live.shotToken++;
   }
 
   function closeLive() {

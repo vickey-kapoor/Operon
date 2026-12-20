@@ -39,6 +39,9 @@ from .site import VIEWPORT, grid_point
 
 _KEY = "run-room-e2e-key-0123456789abcdef"
 INTENT = "Click the button labelled B"
+# Longer than the 80-character action summary, so the step log has to show the whole answer.
+ANSWER = ("The task is complete. I clicked the button labelled B, and the page now shows that "
+          "button as pressed, so nothing else is left to do.")
 
 
 def _scripted_loop(tmp_path: Path, script: list[dict]) -> tuple[AgentLoop, NativeBrowserExecutor]:
@@ -68,7 +71,7 @@ def server(tmp_path: Path, site, monkeypatch: pytest.MonkeyPatch) -> Iterator[st
     monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path / "runs"))
     monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path / "runtime"))
     script = [call("navigate", url=site.url("/t/buttons")), call("click_at", **grid_point("btn_bravo")),
-              say("The task is complete.")]
+              say(ANSWER)]
     loop, executor = _scripted_loop(tmp_path, script)
     runtime = current_runtime()
     previous = runtime.browser_loop
@@ -109,7 +112,13 @@ def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
                 time.sleep(0.8)
                 route.continue_()
 
-            page.route("**/app/api/runs", lambda route: slow_once(route) if route.request.method == "POST" else route.continue_())
+            starts: list[int] = []
+
+            def slow_start(route):
+                starts.append(1)
+                slow_once(route)
+
+            page.route("**/app/api/runs", lambda route: slow_start(route) if route.request.method == "POST" else route.continue_())
             page.route("**/app/api/runs/*", lambda route: (slow_once(route) if not seen_status else route.continue_())
                        or seen_status.append(1))
             seen_status: list[int] = []
@@ -126,6 +135,7 @@ def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
             page.select_option("#mode-select", "auto")
             page.get_by_role("button", name="Send").click()
             expect(page.locator("#send")).to_have_text("Sending")
+            page.locator("#task-input").press("Control+Enter")  # a second start while the first is in flight
 
             page.wait_for_url("**/app/runs/*")
             run_url = page.url
@@ -141,6 +151,8 @@ def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
             assert page.locator("#status-pill").inner_text() not in {"Starting run...", "In progress"}
             expect(page.locator("#live-img")).to_be_visible(timeout=15_000)
             expect(page.locator("#step-counter")).to_contain_text("Step 3 of 25")
+            assert len(starts) == 1, "a repeated Ctrl+Enter started the task twice"
+            expect(page.locator("#steps")).to_contain_text(ANSWER)  # the whole answer, not 80 characters
 
             # the step log (KAN-390): a labelled row per step, a browser group, a Thought block, a loaded thumbnail
             expect(page.locator("#steps .step-row .step-label", has_text="Clicked (").first).to_be_visible(timeout=15_000)
@@ -173,6 +185,17 @@ def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
             page.get_by_role("button", name="LIVE", exact=True).click()
             expect(page.locator("#live-toggle")).to_have_attribute("aria-pressed", "false")
             expect(page.locator("#live-img")).to_be_hidden()
+            page.get_by_role("button", name="LIVE", exact=True).click()  # back on: the picture comes back
+            expect(page.locator("#live-img")).to_be_visible(timeout=15_000)
+
+            # moving to another run (here one that does not exist) never keeps this run's picture
+            before = len(problems)
+            page.evaluate("history.pushState(null, '', '/app/runs/no-such-run');"
+                          "window.dispatchEvent(new PopStateEvent('popstate'))")
+            expect(page.locator("#live-img")).to_be_hidden()
+            page.wait_for_timeout(500)
+            assert all("404" in text for text in problems[before:]), problems[before:]  # that run is unknown
+            del problems[before:]
 
             # a wrong key opens the Connect panel instead of failing quietly
             page.evaluate("localStorage.setItem('operon.apiKey', 'wrong')")

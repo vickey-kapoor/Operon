@@ -1,4 +1,4 @@
-# The official Online-Mind2Web grader's own requirements (backoff==2.2.1, openai==1.68.2, Pillow==11.1.0, its
+# The official Online-Mind2Web grader's own requirements (backoff==2.2.1, openai==1.68.2, Pillow==13.0.0, its
 # requirements.txt at the pinned commit) with every dependency pinned and hash-checked (Fable on #521). Install with
 # uv pip install --require-hashes -r evals/mind2web_grader_requirements.txt. Remake with:
 # uv pip compile <those three pins> --universal --python-version 3.12 --generate-hashes --no-header

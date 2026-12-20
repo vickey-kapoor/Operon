@@ -68,6 +68,7 @@ async def test_status_marks_a_streamable_desktop_as_live(monkeypatch) -> None:
     monkeypatch.setattr(frontdoor, "_steps", lambda loop, run_id: [])
     monkeypatch.setattr(frontdoor, "_waiting", lambda loop, record: None)
     monkeypatch.setattr(frontdoor, "_environment_of", lambda run_id: "desktop")
+    monkeypatch.setattr(current_runtime().stream, "active_run_id", "desk-1")
     assert (await frontdoor.run_status("desk-1"))["live_view"] is True
 
     async def require_windows(run_id, **_):
@@ -75,3 +76,55 @@ async def test_status_marks_a_streamable_desktop_as_live(monkeypatch) -> None:
 
     monkeypatch.setattr(frontdoor, "_require_run", require_windows)
     assert (await frontdoor.run_status("desk-1"))["live_view"] is False
+
+
+async def test_only_the_run_that_owns_the_stream_reports_a_live_view(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from operon.models.common import RunStatus
+
+    def record(run_id):
+        return SimpleNamespace(
+            run_id=run_id, intent="x", status=RunStatus.RUNNING, step_count=0, max_steps=5,
+            permission_mode=None, in_takeover=False,
+        )
+
+    async def require(run_id, **_):
+        return SimpleNamespace(executor=_Desktop()), record(run_id)
+
+    monkeypatch.setattr(frontdoor, "_require_run", require)
+    monkeypatch.setattr(frontdoor, "_steps", lambda loop, run_id: [])
+    monkeypatch.setattr(frontdoor, "_waiting", lambda loop, record: None)
+    monkeypatch.setattr(frontdoor, "_environment_of", lambda run_id: "desktop")
+    monkeypatch.setattr(current_runtime().stream, "active_run_id", "old-run")
+    assert (await frontdoor.run_status("old-run"))["live_view"] is True
+    # A newer run starts and takes the stream: the older one no longer shows its frames.
+    monkeypatch.setattr(current_runtime().stream, "active_run_id", "new-run")
+    assert (await frontdoor.run_status("old-run"))["live_view"] is False
+    assert (await frontdoor.run_status("new-run"))["live_view"] is True
+
+
+async def test_the_run_room_never_gets_a_secret_steps_screenshot(monkeypatch, tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from operon.models.common import RunStatus
+
+    record = SimpleNamespace(
+        run_id="r1", intent="x", status=RunStatus.RUNNING, step_count=1, max_steps=5,
+        permission_mode=None, in_takeover=False,
+    )
+    step_dir = tmp_path / "r1" / "step_1"
+    step_dir.mkdir(parents=True)
+    shot = "step_1/after.png"
+    loop = SimpleNamespace(executor=object(), run_store=SimpleNamespace(root_dir=tmp_path))
+
+    async def require(run_id, **_):
+        return loop, record
+
+    monkeypatch.setattr(frontdoor, "_require_run", require)
+    monkeypatch.setattr(frontdoor, "_steps", lambda loop, run_id: [{"step": 1, "screenshot": shot}])
+    monkeypatch.setattr(frontdoor, "_waiting", lambda loop, record: None)
+    monkeypatch.setattr(frontdoor, "_environment_of", lambda run_id: "browser")
+    assert (await frontdoor.run_status("r1"))["latest_screenshot"] == shot
+    (step_dir / "policy_decision.json").write_text('{"text": "{{secret:PW}}"}', encoding="utf-8")
+    assert (await frontdoor.run_status("r1"))["latest_screenshot"] is None

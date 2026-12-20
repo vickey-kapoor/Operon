@@ -673,7 +673,7 @@ def build_parser() -> argparse.ArgumentParser:
     open_cmd.set_defaults(func=_open)
 
     app_cmd = sub.add_parser("app", help="open the Run room in its own window (needs the app extra; KAN-405)")
-    app_cmd.add_argument("--port", type=int, default=None, help="loopback port for the server (default: a free one)")
+    app_cmd.add_argument("--port", type=int, default=None, help="loopback port for the server (default: 8766, or a free one when that is taken)")
     app_cmd.add_argument("--start-with-windows", choices=("on", "off"), default=None,
                          help="start Operon's window when you sign in to Windows (Windows only); changes only that setting and exits")
     app_cmd.set_defaults(func=_app)

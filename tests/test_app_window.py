@@ -38,6 +38,11 @@ class FakeWebview(types.ModuleType):
             self.on_start(self)
 
 
+@pytest.fixture(autouse=True)
+def _runtime_root(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path / "runtime"))
+
+
 def test_the_window_starts_the_server_and_stops_it_when_it_closes(monkeypatch, capsys) -> None:
     monkeypatch.setenv("API_KEYS", _KEY)
     seen: dict = {}
@@ -224,3 +229,103 @@ def test_headless_start_logs_to_an_owner_only_file_without_the_key(monkeypatch, 
     if sys.platform != "win32":
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
     log_holder["out"].close()
+
+
+def test_the_window_keeps_its_storage_in_an_owner_only_folder_between_launches(monkeypatch, tmp_path) -> None:
+    """Codex on #536: pywebview's default private mode forgot the Run room's settings on every launch."""
+    import os
+
+    from operon import app_window
+
+    monkeypatch.setenv("API_KEYS", _KEY)
+    fake = FakeWebview()
+    monkeypatch.setitem(sys.modules, "webview", fake)
+    monkeypatch.setattr(app_window, "DEFAULT_APP_PORT", _free_port())
+    assert cli.main(["app"]) == 0
+    args = fake.started[0]
+    assert args["private_mode"] is False
+    storage = tmp_path / "runtime" / "app-webview"
+    assert args["storage_path"] == str(storage)
+    assert storage.is_dir()
+    if sys.platform != "win32":
+        assert (os.stat(storage).st_mode & 0o777) == 0o700
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def test_without_a_port_the_app_uses_the_same_port_each_launch(monkeypatch) -> None:
+    """The window's storage belongs to the page's origin, so the port must not change between launches."""
+    from operon import app_window
+
+    monkeypatch.setenv("API_KEYS", _KEY)
+    port = _free_port()
+    monkeypatch.setattr(app_window, "DEFAULT_APP_PORT", port)
+    ports = []
+    for _ in range(2):
+        fake = FakeWebview()
+        monkeypatch.setitem(sys.modules, "webview", fake)
+        assert cli.main(["app"]) == 0
+        ports.append(int(fake.windows[0][0][1].split(":")[2].split("/")[0]))
+    assert ports == [port, port]
+
+
+def test_a_taken_default_port_falls_back_to_a_free_one_and_says_so(monkeypatch, capsys) -> None:
+    from operon import app_window
+
+    monkeypatch.setenv("API_KEYS", _KEY)
+    fake = FakeWebview()
+    monkeypatch.setitem(sys.modules, "webview", fake)
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen()
+        taken = busy.getsockname()[1]
+        monkeypatch.setattr(app_window, "DEFAULT_APP_PORT", taken)
+        assert cli.main(["app"]) == 0
+    used = int(fake.windows[0][0][1].split(":")[2].split("/")[0])
+    assert used != taken
+    assert "saved settings will not load" in capsys.readouterr().err
+
+
+def test_startup_waits_past_30_seconds_while_the_server_is_still_starting(monkeypatch, capsys) -> None:
+    """Codex on #536: a Windows Sandbox boot takes about two minutes, inside the server's own startup."""
+    import threading
+
+    from operon import app_window
+
+    clock = {"now": 0.0}
+    monkeypatch.setattr(app_window.time, "monotonic", lambda: clock["now"])
+
+    def advance(_seconds: float) -> None:
+        clock["now"] += 10.0  # each failed poll is 10 s later
+
+    monkeypatch.setattr(app_window.time, "sleep", advance)
+    attempts = {"n": 0}
+
+    def connect(*_args, **_kwargs):
+        attempts["n"] += 1
+        if clock["now"] < 120.0:
+            raise ConnectionRefusedError
+        return socket.socket()
+
+    monkeypatch.setattr(app_window.socket, "create_connection", connect)
+    alive = threading.Thread(target=threading.Event().wait, args=(5,), daemon=True)
+    alive.start()
+    assert app_window._wait_until_up(1, alive) is True
+    assert clock["now"] >= 120.0
+    assert "can take a few minutes" in capsys.readouterr().out
+
+
+def test_startup_stops_waiting_when_the_server_thread_ends(monkeypatch) -> None:
+    import threading
+
+    from operon import app_window
+
+    done = threading.Thread(target=lambda: None)
+    done.start()
+    done.join()
+    monkeypatch.setattr(app_window.socket, "create_connection", lambda *a, **k: (_ for _ in ()).throw(OSError()))
+    assert app_window._wait_until_up(1, done) is False

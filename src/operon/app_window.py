@@ -17,6 +17,10 @@ from typing import Any
 
 _HOST = "127.0.0.1"
 _STOP_NOTICE_AFTER_S = 5.0
+_START_NOTICE_AFTER_S = 30.0
+# The app's own port when --port is not given: the Run room keeps its settings in the window's
+# storage, which belongs to the page's origin, so a new random port each launch would lose them.
+DEFAULT_APP_PORT = 8766
 _RUN_VALUE = "Operon"
 _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 INSTALL_HINT = "Install the app extra: pip install operon-agent[app]"
@@ -90,15 +94,57 @@ def set_start_with_windows(enabled: bool) -> int:
     return 0
 
 
-def _wait_until_up(port: int, thread: threading.Thread, timeout: float = 30.0) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline and thread.is_alive():
+def _wait_until_up(port: int, thread: threading.Thread, timeout: float | None = None) -> bool:
+    """Wait until the server answers. No fixed time limit by default: the server's startup brings up the
+    configured desktop environment, which can take minutes (a Windows Sandbox boot, a first container
+    build), and has its own start budget; a startup that fails ends the server thread, which ends the wait."""
+    started = time.monotonic()
+    noticed = False
+    while thread.is_alive():
         try:
             with socket.create_connection((_HOST, port), timeout=0.5):
                 return True
         except OSError:
+            waited = time.monotonic() - started
+            if timeout is not None and waited >= timeout:
+                return False
+            if not noticed and waited >= _START_NOTICE_AFTER_S:
+                print("Starting Operon (a desktop environment can take a few minutes to start)...", flush=True)
+                noticed = True
             time.sleep(0.05)
     return False
+
+
+def _webview_storage() -> str:
+    """An owner-only folder for the window's storage, so the Run room's settings (permission mode, maximum
+    steps, sidebar) survive a restart. pywebview's default private mode keeps nothing between launches."""
+    import os
+
+    from operon.core.paths import runtime_dir
+
+    path = runtime_dir() / "app-webview"
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(path, 0o700)  # also tightens a folder that already existed
+    return str(path)
+
+
+def _bind(port: int | None) -> tuple[socket.socket | None, str]:
+    """Bind the asked port, or the app's default port, falling back to a free one when the default is
+    taken. Returns the socket (None on failure) and a note or an error to print."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind((_HOST, port or DEFAULT_APP_PORT))
+        return sock, ""
+    except OSError as exc:
+        sock.close()
+        if port:
+            return None, f"operon app: cannot listen on {_HOST}:{port}: {exc.strerror or exc}"
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind((_HOST, 0))
+    return sock, (
+        f"operon app: port {DEFAULT_APP_PORT} is in use, so another one is used; "
+        "the Run room's saved settings will not load this time."
+    )
 
 
 def run_app(port: int | None = None) -> int:
@@ -120,13 +166,12 @@ def run_app(port: int | None = None) -> int:
     if not get_settings().api_keys and not auth_disabled():
         local_api_key()  # creates the key file
 
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        sock.bind((_HOST, port or 0))
-    except OSError as exc:
-        sock.close()
-        print(f"operon app: cannot listen on {_HOST}:{port}: {exc.strerror or exc}", file=sys.stderr)
+    sock, note = _bind(port)
+    if sock is None:
+        print(note, file=sys.stderr)
         return 1
+    if note:
+        print(note, file=sys.stderr)
     chosen = sock.getsockname()[1]
 
     from operon.api.server import app as api_app
@@ -153,7 +198,11 @@ def run_app(port: int | None = None) -> int:
         url = f"http://{_HOST}:{chosen}/app" + (f"#key={quote(key, safe='')}" if key else "")
         _set_taskbar_identity()
         webview.create_window("Operon", url, width=1200, height=800)
-        start_args: dict[str, Any] = {"icon": icon_path("operon.png")}
+        start_args: dict[str, Any] = {
+            "icon": icon_path("operon.png"),
+            "private_mode": False,
+            "storage_path": _webview_storage(),
+        }
         webview.start(**start_args)
     finally:
         server.should_exit = True

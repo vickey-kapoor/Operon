@@ -496,6 +496,7 @@ def model_view(mode: str, settings: dict, screen: Any) -> dict:
     list. Call it inside :func:`loop_environment` so the recorded settings (platform, tools) apply."""
     from operon.agent.batch_hint import batch_instruction
     from operon.agent.done_proof import proof_instruction
+    from operon.agent.running_plan import plan_prompt_note
     from operon.core.settings import get_settings
 
     environment = loop_mode(mode)
@@ -525,6 +526,9 @@ def model_view(mode: str, settings: dict, screen: Any) -> dict:
     batch = batch_instruction()
     if batch:
         prompt_record["batch_sha256"] = _sha(batch.replace("\r\n", "\n").encode("utf-8"))
+    # And the running-plan note (KAN-388, OPERON_RUNNING_PLAN): empty when off.
+    if get_settings().running_plan:
+        prompt_record["plan_sha256"] = _sha(plan_prompt_note().replace("\r\n", "\n").encode("utf-8"))
     return {
         "screen": [int(width), int(height)],
         "sent": _sent_size(fmt, profile_name, int(width), int(height)),
@@ -559,6 +563,8 @@ def model_view_changes(old: dict | None, new: dict) -> list[str] | None:
         out.append(f"the model would now see a different done-proof instruction; {judge}")
     elif old_prompt.get("batch_sha256") != new["prompt"].get("batch_sha256"):
         out.append(f"the model would now see a different batch hint; {judge}")
+    elif old_prompt.get("plan_sha256") != new["prompt"].get("plan_sha256"):
+        out.append(f"the model would now see a different running-plan note; {judge}")
     # A recording from before this field was kept every screenshot (0).
     if old.get("keep_screenshots", 0) != new.get("keep_screenshots", 0):
         out.append(f"the model would now be sent a different number of earlier screenshots "

@@ -23,7 +23,7 @@ from operon.agent.backends.base import (
     snapshot_hints,
 )
 from operon.agent.batch_hint import batch_instruction
-from operon.agent.running_plan import plan_prompt_text
+from operon.agent.running_plan import plan_prompt_text, plan_reminder
 from operon.agent.screenshot_trim import claude_messages_for_model
 from operon.agent.task_suffix import task_suffix
 from operon.clients.anthropic import AnthropicClientError
@@ -382,7 +382,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
 
         if not conversation.pending_calls:
             # The last turn had no tool call: show the current screen and nudge on.
-            text = _CONTINUE + _hint_text(hints)
+            text = _CONTINUE + _hint_text(hints) + self._plan_reminder(state)
             return {"role": "user", "content": [{"type": "text", "text": text}, image_block]}
 
         # Answer every open call. A mid-step re-look (an execution or adaptation
@@ -473,10 +473,17 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             else:
                 extra.append(image_block)
         current_url = await self._current_url()
-        note = (f"Current URL: {current_url}" if current_url else "") + _hint_text(hints)
+        note = (f"Current URL: {current_url}" if current_url else "") + _hint_text(hints) + self._plan_reminder(state)
         if note.strip():
             extra.append({"type": "text", "text": note.strip()})
         return {"role": "user", "content": [*results, *extra]}
+
+    @staticmethod
+    def _plan_reminder(state: AgentState) -> str:
+        """The last saved running plan (KAN-388) for a later turn; empty with the flag off."""
+        if not get_settings().running_plan:
+            return ""
+        return plan_reminder(getattr(state, "running_plan", None))
 
     async def _current_url(self) -> str | None:
         if self.browser_runtime is not None and hasattr(self.browser_runtime, "get_current_url"):

@@ -60,7 +60,7 @@ def test_steps_are_capped_at_eight_and_long_lines_are_cut() -> None:
     assert long is not None and len(long.steps[0].text) <= 200
 
 
-@pytest.mark.parametrize("text", [None, "", "no plan here", "PLAN:", "PLAN:\njust words", "PLAN: [x] inline", "[x] no header"])
+@pytest.mark.parametrize("text", [None, "", "no plan here", "PLAN:", "PLAN:\njust words", "[x] no header"])
 def test_no_block_or_garbage_is_none(text) -> None:
     assert parse_plan_block(text) is None
 
@@ -158,3 +158,31 @@ def test_a_secret_in_the_plan_is_masked_in_the_report(monkeypatch) -> None:
     }))
     field = _plan_field(state)
     assert field is not None and secret not in json.dumps(field)
+
+
+def test_a_block_joined_onto_one_line_is_read() -> None:
+    plan = parse_plan_block("Clicking now. PLAN: [x] a [>] b [ ] c ANSWER: d")
+    assert plan is None  # the header must start its own text line; a mid-sentence PLAN: is not a block
+    plan = parse_plan_block("Clicking now.\nPLAN: [x] a [>] b b2 [ ] c ANSWER: d")
+    assert plan is not None
+    assert [(s.text, s.status) for s in plan.steps] == [("a", "done"), ("b b2", "now"), ("c", "todo")]
+    assert plan.answer == "d"
+
+
+def test_the_inline_and_line_forms_read_the_same() -> None:
+    lines = parse_plan_block("PLAN:\n[x] a\n[>] b\n[ ] c\nANSWER: d")
+    assert parse_plan_block("PLAN: [x] a [>] b [ ] c ANSWER: d") == lines
+
+
+async def test_the_hand_over_row_keeps_the_plan(monkeypatch, tmp_path) -> None:
+    from operon.models.policy import ActionType, AgentAction
+
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", "on")
+    handover = AgentAction(action_type=ActionType.WAIT_FOR_USER, text="need you")
+    loop, _ = build_loop(monkeypatch, tmp_path, [handover])
+    _with_plan_text(loop, PLAN)
+    run_id = loop.run_store.create_run("Save the form").run_id
+    await loop.step_run(StepRequest(run_id=run_id))
+    rows = [json.loads(x) for x in (tmp_path / run_id / "run.jsonl").read_text(encoding="utf-8").splitlines()]
+    step_rows = [r for r in rows if r.get("record_type") not in ("run_start", "run_end")]
+    assert step_rows and step_rows[-1]["running_plan"]["steps"][1]["status"] == "now"

@@ -27,11 +27,29 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+_INLINE_BREAK = re.compile(r"\s+(?=\[\s*[xX> ]?\s*\]\s)|\s+(?=ANSWER\s*:)", re.IGNORECASE)
+_INLINE_HEADER = re.compile(r"^(\s*\**PLAN\**\s*:\**)\s+(?=\[)", re.IGNORECASE)
+
+
+def _split_inline(lines: list[str]) -> list[str]:
+    """Some clients join a turn's text parts with spaces, so a block can arrive on one line
+    ("PLAN: [x] a [>] b ANSWER: c"): break such a line before its header's body, each checkbox and ANSWER."""
+    out: list[str] = []
+    for line in lines:
+        head = _INLINE_HEADER.match(line)
+        if head is None:
+            out.append(line)
+            continue
+        out.append(head.group(1))
+        out.extend(_INLINE_BREAK.split(line[head.end():]))
+    return out
+
+
 def parse_plan_block(text: str | None) -> RunningPlan | None:
     """The last ``PLAN:`` block in ``text``, or None when there is none (or it has no step lines)."""
     if not text:
         return None
-    lines = text.splitlines()
+    lines = _split_inline(text.splitlines())
     starts = [i for i, line in enumerate(lines) if _HEADER.match(line)]
     if not starts:
         return None

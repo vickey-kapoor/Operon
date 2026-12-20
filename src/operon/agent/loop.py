@@ -3158,6 +3158,7 @@ class AgentLoop:
                 recovery_decision=recovery,
                 decision_source=self._decision_source(decision, policy_debug, perception_debug),
                 action_channels=handover,
+                running_plan=state.running_plan if get_settings().running_plan else None,
                 **timing_kwargs,
             )
             append_step_log(self._run_log_path(record.run_id), handover_log)

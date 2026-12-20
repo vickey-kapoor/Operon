@@ -45,6 +45,7 @@ from operon.agent.backends.model_adapter.formats.base import PromptContext
 from operon.agent.backends.model_adapter.images import SentImage, prepare_image
 from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
+from operon.agent.running_plan import plan_prompt_text
 from operon.agent.task_suffix import task_suffix
 from operon.core.held_keys import held_key_duplicate, held_key_refusal, holding_phrase
 from operon.core.settings import get_settings
@@ -466,7 +467,7 @@ class OpenAIComputerUseBackend(AgentBackend):
         if conv.previous_response_id is None:
             task = self._task_template.format(
                 intent=state.intent, environment_rules=PromptContext.environment_rules(self.environment)
-            ) + task_suffix(get_settings())
+            ) + task_suffix(get_settings()) + plan_prompt_text(get_settings().running_plan, state)
             text = "\n\n".join(p for p in (task, notes) if p)
             return [{"role": "user", "content": [{"type": "input_text", "text": text}, screenshot_part]}]
         if not conv.pending:

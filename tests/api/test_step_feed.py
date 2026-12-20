@@ -13,6 +13,7 @@ from operon.api import frontdoor, step_feed
 from operon.api.runtime import loops
 from operon.api.server import app
 from operon.core import vault
+from operon.core.secret_text import Needles
 from operon.models.execution import ExecutedAction, ToolOutput
 from operon.models.logs import ModelDebugArtifacts, StepLog
 from operon.models.perception import ScreenPerception
@@ -55,7 +56,10 @@ def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     vault.set_secret("bank", SECRET)
     run_dir = tmp_path / "runs" / RUN_ID
     run_dir.mkdir(parents=True)
-    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=tmp_path / "runs"))
+    async def get_run(run_id: str):
+        return SimpleNamespace(run_id=run_id)
+
+    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=tmp_path / "runs", get_run=get_run))
     monkeypatch.setattr(loops, "loop_for_run", lambda run_id: loop)
     return run_dir
 
@@ -208,3 +212,62 @@ def test_the_feed_never_reads_a_folder_outside_the_runs_root(tmp_path: Path, run
 def test_a_plain_run_id_reads_its_own_folder(tmp_path: Path) -> None:
     feed = step_feed.feed_context("run-1_a", tmp_path, None)
     assert feed.run_dir == tmp_path.resolve() / "run-1_a"
+
+
+def _batch_row(run: Path, index: int, children: list[AgentAction], **executed_fields) -> dict:
+    """A batch row whose executed action carries the executor's own stop and failure fields."""
+    action = _act(action_type=ActionType.BATCH, actions=children)
+    row = _row(run, index, action)
+    row["executed_action"].update(executed_fields)
+    return row
+
+
+_CLICK = dict(action_type=ActionType.CLICK, x=10, y=20)
+
+
+def test_a_batch_a_dialog_stopped_names_only_what_ran(run: Path) -> None:
+    kids = [_act(**_CLICK), _act(action_type=ActionType.TYPE, text="hello")]
+    _write(run, [_batch_row(run, 1, kids, batch_failed_index=0, inner_stopped_indexes=[0])])
+    assert _steps(run)[0]["label"] == "Clicked (10, 20); stopped before 1 more"
+
+
+def test_a_batch_whose_child_failed_does_not_claim_it(run: Path) -> None:
+    kids = [_act(**_CLICK), _act(action_type=ActionType.TYPE, text="x"), _act(action_type=ActionType.PRESS_KEY, key="Enter")]
+    row = _batch_row(run, 1, kids, batch_failed_index=1, success=False, detail="Batch failed on type: nope")
+    _write(run, [row])
+    assert _steps(run)[0]["label"] == "Clicked (10, 20); stopped before 2 more"
+
+
+def test_a_nested_batch_keeps_only_the_inner_children_that_ran(run: Path) -> None:
+    inner = _act(action_type=ActionType.BATCH, actions=[_act(**_CLICK), _act(action_type=ActionType.TYPE, text="x"),
+                                                         _act(action_type=ActionType.PRESS_KEY, key="Tab")])
+    kids = [_act(action_type=ActionType.PRESS_KEY, key="Escape"), inner, _act(action_type=ActionType.WAIT, wait_ms=10)]
+    # the inner batch failed on its second child (index 1), inside the outer batch's second child (index 1)
+    row = _batch_row(run, 1, kids, batch_failed_index=1, success=False, inner_failed_indexes=[1, 1], detail="Batch failed on batch: inner")
+    _write(run, [row])
+    assert _steps(run)[0]["label"] == "Pressed Escape, then Clicked (10, 20); stopped before 3 more"
+
+
+def test_a_batch_that_ran_whole_keeps_its_label(run: Path) -> None:
+    kids = [_act(**_CLICK), _act(action_type=ActionType.TYPE, text="hello")]
+    _write(run, [_batch_row(run, 1, kids)])
+    assert _steps(run)[0]["label"] == "Clicked (10, 20), then Typed text"
+
+
+def test_the_feed_keeps_the_maskers_needles_object(run: Path) -> None:
+    feed = step_feed.feed_context(RUN_ID, run.parent, None)
+    assert isinstance(feed.needles, Needles)  # never list(needles): that drops the encoded patterns
+
+
+def test_encoded_forms_of_a_stored_secret_are_masked_everywhere(run: Path, monkeypatch) -> None:
+    vault.set_secret("odd", "p@ss!word")
+    typed = ["x=p%40ss!word", "y=p&#64;ss!word"]
+    stop = _act(action_type=ActionType.STOP, text=f"answer {typed[0]} {typed[1]}")
+    out = [ToolOutput(tool="read_file", ok=True, output=f"got {typed[0]} and {typed[1]}")]
+    tool = _act(action_type=ActionType.TOOL, tool="read_file", tool_args={"path": f"/tmp/{typed[0]}"})
+    _write(run, [_row(run, 1, tool, thought=f"thinking {typed[0]} {typed[1]}", outputs=out), _row(run, 2, stop)])
+    # the feed's own fields (the older keys such as detail and text are not part of this change)
+    dumped = json.dumps([{k: s[k] for k in ("label", "thought", "answer", "tools")} for s in _steps(run)])
+    for leaked in ("p%40ss!word", "p&#64;ss!word", "p@ss!word"):
+        assert leaked not in dumped
+    assert "[secret]" in dumped

@@ -279,10 +279,17 @@ def _steps(loop, run_id: str) -> list[dict[str, Any]]:
     return steps
 
 
-def step_screenshot(run_id: str, step: int) -> Path | None:
+async def step_screenshot(run_id: str, step: int) -> Path | None:
     """The image file for one step of a run, or None (KAN-390): the one rule that
-    ``step_feed.step_image`` also applies to the ``screenshot_url`` a step carries."""
-    root = _loop_of(run_id).run_store.root_dir
+    ``step_feed.step_image`` also applies to the ``screenshot_url`` a step carries.
+
+    A read: the run is found the way status and report find it (``drive=False``), so a desktop run
+    after a restart never starts its (possibly billed) machine to show a stored thumbnail."""
+    loop, _record = await _require_run(run_id, drive=False)  # FrontDoorError 404 for an unknown run
+    return await asyncio.to_thread(_step_image_file, run_id, step, loop.run_store.root_dir)
+
+
+def _step_image_file(run_id: str, step: int, root: Any) -> Path | None:
     try:
         entries = load_run_replay(run_id, root_dir=root)
     except (FileNotFoundError, OSError):

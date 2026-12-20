@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import stat
 import sys
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -96,6 +97,16 @@ _SYSTEM_FOLDERS = [
     (".config", "google-chrome-unstable"),
     (".config", "vivaldi"),
     (".config", "opera"),
+    (".config", "microsoft-edge-beta"),
+    (".config", "microsoft-edge-dev"),
+    ("AppData", "Local", "Microsoft", "Edge Beta"),
+    ("AppData", "Local", "Microsoft", "Edge Dev"),
+    ("AppData", "Local", "Google", "Chrome SxS"),
+    ("AppData", "Local", "Google", "Chrome Beta"),
+    ("Library", "Application Support", "Microsoft Edge Beta"),
+    ("Library", "Application Support", "Microsoft Edge Dev"),
+    ("Library", "Application Support", "Arc"),
+    (".CONFIG", "Google-Chrome"),
     (".var", "app", "com.google.Chrome"),
     (".var", "app", "org.chromium.Chromium"),
     (".var", "app", "com.brave.Browser"),
@@ -289,7 +300,7 @@ def test_the_command_is_listed_and_its_help_says_runs_need_the_flag():
     parser = build_parser()
     sub = next(a for a in parser._actions if getattr(a, "choices", None) and "browser-profile" in a.choices)
     help_text = sub.choices["browser-profile"].format_help()
-    assert "OPERON_BROWSER_PROFILE=on" in help_text.replace("\n", " ") or "OPERON_BROWSER_PROFILE" in help_text
+    assert "OPERON_BROWSER_PROFILE=on" in " ".join(help_text.split())
 
 
 def test_the_environment_flag_is_off_by_default():
@@ -369,3 +380,81 @@ async def test_a_cancelled_context_close_during_a_failed_start_still_stops_playw
     again = profile_mod.ProfileLock()
     assert again.try_acquire()
     again.release()
+
+
+@pytest.mark.asyncio
+async def test_any_os_error_preparing_the_profile_falls_back_to_a_fresh_browser(executor, monkeypatch, caplog):
+    monkeypatch.setenv("OPERON_BROWSER_PROFILE", "on")
+    monkeypatch.setattr("operon.executor.browser_native.ensure_profile_dir", MagicMock(side_effect=FileExistsError("a file is in the way")))
+    pw = _fake_pw()
+    with caplog.at_level("WARNING"):
+        session = await _start(executor, pw)
+    pw.chromium.launch.assert_awaited_once()
+    pw.chromium.launch_persistent_context.assert_not_called()
+    assert session.profile_lock is None
+    assert "fresh, empty browser" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_an_os_error_taking_the_lock_falls_back_to_a_fresh_browser(executor, monkeypatch):
+    monkeypatch.setenv("OPERON_BROWSER_PROFILE", "on")
+    monkeypatch.setattr(profile_mod.os, "open", MagicMock(side_effect=PermissionError("no")))
+    pw = _fake_pw()
+    session = await _start(executor, pw)
+    pw.chromium.launch.assert_awaited_once()
+    assert session.profile_lock is None
+
+
+def test_open_prints_one_line_and_exits_1_on_an_os_error(runtime_root, monkeypatch, capsys):
+    pw, _context, _page = _closing_pw()
+    monkeypatch.setattr(browser_profile_command, "ensure_profile_dir", MagicMock(side_effect=FileExistsError("in the way")))
+    assert _open_with(pw) == 1
+    err = capsys.readouterr().err
+    assert "in the way" in err and "Traceback" not in err
+
+
+def test_open_prints_one_line_and_exits_1_when_the_lock_file_cannot_be_made(runtime_root, monkeypatch, capsys):
+    pw, _context, _page = _closing_pw()
+    monkeypatch.setattr(profile_mod.os, "open", MagicMock(side_effect=PermissionError("no lock")))
+    assert _open_with(pw) == 1
+    assert "no lock" in capsys.readouterr().err
+
+
+def test_a_page_that_fails_to_load_keeps_the_sign_in_window_open(runtime_root, capsys):
+    pw, _context, page = _closing_pw()
+    page.goto = AsyncMock(side_effect=RuntimeError("net::ERR_NAME_NOT_RESOLVED"))
+    assert _open_with(pw, "https://example.com/login") == 0
+    err = capsys.readouterr().err
+    assert "ERR_NAME_NOT_RESOLVED" in err and "window stays open" in err
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_page_close_in_a_cdp_session_still_runs_the_later_steps(executor):
+    from operon.executor.browser_native import _BrowserSession
+
+    session = _BrowserSession.__new__(_BrowserSession)
+    session.page = AsyncMock()
+    session.page.close = AsyncMock(side_effect=asyncio.CancelledError())
+    session.owns_context = False
+    session.context = AsyncMock()
+    session.browser = None
+    session.playwright = None
+    session.profile_lock = MagicMock()
+    session.video_dir = None
+    with patch.object(executor, "_stop_live_view", AsyncMock()), pytest.raises(asyncio.CancelledError):
+        await executor._close_session(session, observable=True)
+    session.profile_lock.release.assert_called_once()  # the step after the cancelled page close still ran
+
+
+@posix_only
+def test_the_profile_folder_is_made_with_owner_only_mode_from_the_start(runtime_root, monkeypatch):
+    modes: list[int] = []
+    real = Path.mkdir
+
+    def spy(self, mode=0o777, parents=False, exist_ok=False):
+        modes.append(mode)
+        return real(self, mode, parents, exist_ok)
+
+    monkeypatch.setattr(Path, "mkdir", spy)
+    profile_mod.ensure_profile_dir()
+    assert modes and modes[-1] == 0o700

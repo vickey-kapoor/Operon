@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 import weakref
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -362,7 +362,9 @@ class NativeBrowserExecutor(Executor):
     ) -> None:
         """Close pieces a start opened before the session was stored. Best-effort, in order.
 
-        The caller's exception still propagates. Skip anything that was never created.
+        An ordinary error from a close is logged and skipped. A cancellation does not skip the later
+        parts: it is re-raised once all of them are closed. The caller's own exception still
+        propagates otherwise. Skip anything that was never created.
         """
         cancelled: BaseException | None = None
         for name, part, method in (
@@ -1559,28 +1561,35 @@ class NativeBrowserExecutor(Executor):
                 # One persistent Chromium can hold the profile at a time (KAN-406): a run that cannot
                 # take the lock (another run, or the sign-in window) gets a fresh browser, as before.
                 profile_dir: Path | None = None
+                profile_lock = ProfileLock()
                 try:
                     profile_dir = ensure_profile_dir()
-                except ProfileError as exc:
-                    logger.warning("OPERON_BROWSER_PROFILE is on but %s: run %s uses a fresh, empty browser", exc, run_id)
-                if profile_dir is not None:
-                    profile_lock = ProfileLock()
-                    if profile_lock.try_acquire():
-                        # A failure here is cleaned up by the handler below, which frees the lock
-                        # only after Chromium and the driver are stopped.
-                        context = await playwright.chromium.launch_persistent_context(
-                            user_data_dir=str(profile_dir),
-                            headless=launch_headless,
-                            args=launch_args,
-                            **context_kwargs,
-                        )
-                    else:
+                    acquired = profile_lock.try_acquire()
+                except (ProfileError, OSError) as exc:
+                    # A folder or lock that cannot be prepared is the same outcome as a busy one.
+                    profile_dir, acquired = None, False
+                    logger.warning(
+                        "OPERON_BROWSER_PROFILE is on but the profile cannot be prepared (%s): run %s uses a fresh, empty browser",
+                        exc, run_id,
+                    )
+                    profile_lock = None
+                else:
+                    if not acquired:
                         profile_lock = None
                         logger.warning(
                             "OPERON_BROWSER_PROFILE is on but the profile is in use (another run or "
                             "`operon browser-profile open`): run %s uses a fresh, empty browser",
                             run_id,
                         )
+                if profile_dir is not None and acquired:
+                    # A failure here is cleaned up by the handler below, which frees the lock
+                    # only after Chromium and the driver are stopped.
+                    context = await playwright.chromium.launch_persistent_context(
+                        user_data_dir=str(profile_dir),
+                        headless=launch_headless,
+                        args=launch_args,
+                        **context_kwargs,
+                    )
             if context is None:
                 browser = await playwright.chromium.launch(
                     headless=launch_headless,
@@ -2019,7 +2028,7 @@ class NativeBrowserExecutor(Executor):
         # the profile is freed; the first error (a cancellation too) is re-raised at the end (KAN-406).
         first_error: BaseException | None = None
 
-        async def step(coro) -> None:
+        async def step(coro: Coroutine[Any, Any, Any]) -> None:
             nonlocal first_error
             try:
                 await coro
@@ -2027,15 +2036,18 @@ class NativeBrowserExecutor(Executor):
                 if first_error is None:
                     first_error = exc
 
-        if observable:
-            await step(self._stop_live_view())
-        if observable and not session.owns_context:
-            # CDP mode: the context is the user's default Chrome context — never close it.
-            # Only close our task page.
+        async def close_page() -> None:
             try:
                 await session.page.close()
             except Exception:
                 pass
+
+        if observable:
+            await step(self._stop_live_view())
+        if observable and not session.owns_context:
+            # CDP mode: the context is the user's default Chrome context — never close it.
+            # Only close our task page (an ordinary error is ignored; a cancellation still runs the rest).
+            await step(close_page())
         else:
             await step(session.context.close())
         if not observable:

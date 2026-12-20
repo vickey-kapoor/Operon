@@ -22,6 +22,8 @@ _SYSTEM_PROFILE_PARTS: tuple[tuple[str, ...], ...] = (
     (".config", "google-chrome"),
     (".config", "chromium"),
     (".config", "microsoft-edge"),
+    (".config", "microsoft-edge-beta"),
+    (".config", "microsoft-edge-dev"),
     (".config", "BraveSoftware"),
     (".config", "google-chrome-beta"),
     (".config", "google-chrome-unstable"),
@@ -37,6 +39,9 @@ _SYSTEM_PROFILE_PARTS: tuple[tuple[str, ...], ...] = (
     ("Library", "Application Support", "Google", "Chrome"),
     ("Library", "Application Support", "Chromium"),
     ("Library", "Application Support", "Microsoft Edge"),
+    ("Library", "Application Support", "Microsoft Edge Beta"),
+    ("Library", "Application Support", "Microsoft Edge Dev"),
+    ("Library", "Application Support", "Arc"),
     ("Library", "Application Support", "BraveSoftware"),
     ("Library", "Application Support", "Google", "Chrome Beta"),
     ("Library", "Application Support", "Google", "Chrome Canary"),
@@ -45,6 +50,10 @@ _SYSTEM_PROFILE_PARTS: tuple[tuple[str, ...], ...] = (
     ("AppData", "Local", "Google", "Chrome"),
     ("AppData", "Local", "Chromium"),
     ("AppData", "Local", "Microsoft", "Edge"),
+    ("AppData", "Local", "Microsoft", "Edge Beta"),
+    ("AppData", "Local", "Microsoft", "Edge Dev"),
+    ("AppData", "Local", "Google", "Chrome SxS"),
+    ("AppData", "Local", "Google", "Chrome Beta"),
     ("AppData", "Local", "BraveSoftware"),
     ("AppData", "Local", "Vivaldi"),
     ("AppData", "Roaming", "Opera Software"),
@@ -57,9 +66,13 @@ class ProfileError(RuntimeError):
 
 def is_system_browser_profile(path: Path) -> bool:
     """True when ``path`` is, or is inside, a known everyday-browser user-data folder."""
-    resolved = path.expanduser().resolve()
-    home = Path.home().resolve()
-    return any(resolved.is_relative_to(home.joinpath(*parts)) for parts in _SYSTEM_PROFILE_PARTS)
+    resolved = tuple(part.lower() for part in path.expanduser().resolve().parts)
+    home = tuple(part.lower() for part in Path.home().resolve().parts)
+    for parts in _SYSTEM_PROFILE_PARTS:
+        known = home + tuple(part.lower() for part in parts)
+        if resolved[: len(known)] == known:
+            return True
+    return False
 
 
 def ensure_profile_dir() -> Path:
@@ -67,9 +80,9 @@ def ensure_profile_dir() -> Path:
     path = browser_profile_dir()
     if is_system_browser_profile(path):
         raise ProfileError(f"{path} is inside a system browser's profile folder; Operon will not use it")
-    path.mkdir(parents=True, exist_ok=True)
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)  # owner-only from the first moment
     if sys.platform != "win32":
-        os.chmod(path, 0o700)  # owner-only, also when an earlier version left it wider
+        os.chmod(path, 0o700)  # and also when an earlier version left it wider
     return path
 
 
@@ -97,24 +110,32 @@ class ProfileLock:
         path = _lock_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
-        if sys.platform != "win32":
-            os.chmod(path, 0o600)
         handle = os.fdopen(fd, "r+b", buffering=0)
         try:
+            if sys.platform != "win32":
+                os.chmod(path, 0o600)
             if sys.platform == "win32":
                 import msvcrt
 
                 if os.fstat(fd).st_size == 0:
                     handle.write(b"x")
                 handle.seek(0)
-                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                except OSError:
+                    handle.close()
+                    return False  # held by another holder
             else:
                 import fcntl
 
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    handle.close()
+                    return False  # held by another holder
+        except BaseException:
             handle.close()
-            return False
+            raise
         self._handle = handle
         return True
 

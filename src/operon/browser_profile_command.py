@@ -27,11 +27,16 @@ async def _open(url: str | None) -> int:
         return 2
     try:
         folder = ensure_profile_dir()
-    except ProfileError as exc:
+    except (ProfileError, OSError) as exc:
         print(f"Refused: {exc}", file=sys.stderr)
         return 1
     lock = ProfileLock()
-    if not lock.try_acquire():
+    try:
+        acquired = lock.try_acquire()
+    except OSError as exc:
+        print(f"Could not lock the profile: {exc}", file=sys.stderr)
+        return 1
+    if not acquired:
         print("The profile is in use by a run or another window. Try again when it is closed.", file=sys.stderr)
         return 1
     playwright = None
@@ -48,7 +53,11 @@ async def _open(url: str | None) -> int:
         context.on("close", lambda *_: closed.set())
         page = context.pages[0] if context.pages else await context.new_page()
         if url is not None:
-            await page.goto(url)
+            try:
+                await page.goto(url)
+            except Exception as exc:
+                # A page that does not load (offline, DNS, timeout) must not end the sign-in window.
+                print(f"Could not load that page ({str(exc).splitlines()[0] if str(exc) else type(exc).__name__}); the window stays open.", file=sys.stderr)
         print("Sign in to the sites you want, then close the window. Runs use this profile only with OPERON_BROWSER_PROFILE=on.")
         await closed.wait()
         return 0

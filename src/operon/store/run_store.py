@@ -273,7 +273,11 @@ class FileBackedRunStore(RunStore):
 def stored_environment(run_id: str, root_dir: str | Path | None = None) -> str | None:
     """The environment saved in a run's state.json, or None (unknown run, or a run
     saved before the field existed). Reads the file only; loads no loop."""
-    path = (Path(root_dir) if root_dir is not None else runs_dir()) / run_id / "state.json"
+    root = os.path.normpath(os.path.abspath(root_dir if root_dir is not None else runs_dir()))
+    folder = os.path.normpath(os.path.join(root, run_id))
+    if not run_id or not folder.startswith(root + os.sep) or os.sep in os.path.relpath(folder, root):
+        return None  # not one folder directly inside the runs root: never read outside it
+    path = Path(folder) / "state.json"
     try:
         value = json.loads(path.read_text(encoding="utf-8")).get("environment")
     except (OSError, ValueError, AttributeError):

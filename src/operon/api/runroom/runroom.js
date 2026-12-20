@@ -325,8 +325,15 @@
     box.textContent = "";
     steps.forEach(function (s) {
       // A stop step carries the model's answer: show all of it, not the 80-character summary. The answer is
-      // the stop text, else the model's own words, the same order as the report's final message.
-      var answer = s.action_type === "stop" ? (s.text || s.why || s.detail) : "";
+      // the stop text, else the model's own words, and the plan's ANSWER line is added once when those words
+      // do not already hold it (alone when there are none), the same rule as the report's final message.
+      var answer = "";
+      if (s.action_type === "stop") {
+        var words = s.text || s.why;
+        var plan = s.plan_answer;
+        if (plan && (words || "").indexOf(plan) === -1) answer = words ? words + " " + plan : plan;
+        else answer = words || s.detail;
+      }
       var said = answer || s.action;
       box.appendChild(el("div", "step-line" + (s.ok === false ? " bad" : ""), "Step " + s.step + ": " + said));
     });

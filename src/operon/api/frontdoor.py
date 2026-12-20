@@ -237,8 +237,8 @@ def _checked_by(result) -> str:
 
 def _own_plan_answer(entry: StepLog) -> str | None:
     """The ANSWER line of the plan in this step's own reply, masked like the plan (KAN-388); none for old rows."""
-    answer = getattr(entry, "plan_answer", None)
-    if not answer or not get_settings().running_plan:
+    answer = getattr(entry, "plan_answer", None)  # saved only with the flag on, shown whatever the flag says now
+    if not answer:
         return None
     return clean_text(answer, default_masker().needles(strict=False))
 

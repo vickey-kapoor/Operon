@@ -4,6 +4,8 @@ and in the backend checks that run before the loop sees the decision."""
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,6 +17,7 @@ from operon.agent.backends.browser_computer_use import (
     _give_up_reason,
 )
 from operon.api import frontdoor
+from operon.api.routes import runroom
 from operon.api.runtime import events as runtime_events
 from operon.models.common import RunStatus, StepRequest
 from operon.models.policy import ActionType, AgentAction
@@ -291,3 +294,59 @@ async def test_an_earlier_plan_answer_is_not_the_final_answer_when_the_last_repl
     record = await loop.run_store.get_run(run_id)
     assert record.running_plan is not None and record.running_plan.answer == "41"  # the plan is carried on
     assert frontdoor._final_message(frontdoor._steps(loop, run_id), record) == "All done."
+
+
+@pytest.mark.parametrize("flag", ["on", "off"])
+def test_a_long_plan_cannot_push_gemini_words_past_the_cut(monkeypatch, flag: str) -> None:
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", flag)
+    long_plan = "PLAN:\n" + "\n".join(f"[ ] {'step ' * 40}{i}" for i in range(12))
+    payload = {"raw_candidate": {"text_parts": [f"{long_plan}\n\nThe refund was issued."]}}
+    words = BrowserComputerUseBackend._words_of(payload)
+    assert ("The refund was issued." in words) is (flag == "on")
+    assert len(words) <= 2000
+
+
+@pytest.mark.parametrize(("plan_answer", "expected"), [(None, "Done."), ("R-1042", "Done. R-1042"), ("Done.", "Done.")])
+def test_the_offline_done_check_joins_the_saved_plan_answer(plan_answer, expected: str) -> None:
+    from operon.agent.done_proof import _stop_outcome
+
+    row = {"policy_decision": {"action": {"action_type": "stop"}, "rationale": "Done."}}
+    if plan_answer:
+        row["plan_answer"] = plan_answer
+    assert _stop_outcome(row) == ("done", expected)
+
+
+async def test_a_saved_plan_answer_is_still_shown_when_the_flag_is_off_later(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", "on")
+    loop, _ = build_loop(monkeypatch, tmp_path, [STOP])
+    _with_rationale(loop, f"Finished.\n{ANSWER_PLAN}")
+    run_id = loop.run_store.create_run("Find the refund").run_id
+    await loop.step_run(StepRequest(run_id=run_id))
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", "off")
+    record = await loop.run_store.get_run(run_id)
+    assert frontdoor._final_message(frontdoor._steps(loop, run_id), record) == "Finished. R-1042"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="no node")
+@pytest.mark.parametrize(
+    ("step", "shown"),
+    [
+        ({"text": "", "why": "Finished.", "plan_answer": "R-1042"}, "Finished. R-1042"),
+        ({"text": "", "why": "", "plan_answer": "R-1042", "detail": "ok"}, "R-1042"),
+        ({"text": "R-1042", "why": "", "plan_answer": "R-1042"}, "R-1042"),
+        ({"text": "", "why": "Finished.", "detail": "ok"}, "Finished."),
+    ],
+)
+def test_the_run_room_shows_the_plan_answer_once_like_the_report(step: dict, shown: str) -> None:
+    source = (Path(runroom.ASSET_DIR) / "runroom.js").read_text(encoding="utf-8")
+    start = source.index("function renderSteps")
+    body = source[start : source.index("// ---- live view", start)]
+    script = (
+        "var lines=[];var box={textContent:'',appendChild:function(n){lines.push(n.text)}};"
+        "function $(){return box}function el(t,c,text){return {text:text}}"
+        + body
+        + f"renderSteps([Object.assign({{step:1,action_type:'stop',action:'stop'}},{json.dumps(step)})]);"
+        "console.log(JSON.stringify(lines))"
+    )
+    out = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True, timeout=60)
+    assert json.loads(out.stdout) == [f"Step 1: {shown}"]

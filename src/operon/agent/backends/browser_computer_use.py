@@ -317,7 +317,7 @@ class BrowserComputerUseBackend(AgentBackend):
         elif model_turn and self._is_clean_text_only(response_payload):
             # Words only, before acting: the loop counts these (KAN-204). The reply is
             # not changed; this only records what the model said.
-            response_payload = {**response_payload, "words_only": visible_words(self._words_of(response_payload))}
+            response_payload = {**response_payload, "words_only": self._words_of(response_payload)}
         decision = build_policy_decision(response_payload)
         self._cached_decisions[state.run_id] = decision
         bg_writer.enqueue(
@@ -738,12 +738,18 @@ class BrowserComputerUseBackend(AgentBackend):
     @staticmethod
     def _words_of(response_payload: dict) -> str:
         """What the model said in a word-only reply: its text parts, "" when it wrote none."""
+        # KAN-388: strip the PLAN block first, so a long plan cannot push the words past the cut.
+        return visible_words(BrowserComputerUseBackend._all_words_of(response_payload))[:2000]
+
+    @staticmethod
+    def _all_words_of(response_payload: dict) -> str:
+        """The text parts of a reply, whole."""
         parts = (response_payload.get("raw_candidate") or {}).get("text_parts")
         if isinstance(parts, list) and parts:
             words = " ".join(str(part) for part in parts if part).strip()
         else:
             words = str(response_payload.get("rationale") or "").strip()
-        return words[:2000]
+        return words
 
     @staticmethod
     def _is_completion_text(response_payload: dict, state: AgentState) -> bool:
@@ -756,7 +762,7 @@ class BrowserComputerUseBackend(AgentBackend):
             return False
         if get_settings().running_plan:
             # KAN-388: a reply that is only the model's PLAN block says nothing about being done.
-            words = BrowserComputerUseBackend._words_of(response_payload)
+            words = BrowserComputerUseBackend._all_words_of(response_payload)
             if words and not strip_plan_block(words):
                 return False
         return any(

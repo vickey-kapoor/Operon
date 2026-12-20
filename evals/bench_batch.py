@@ -309,7 +309,7 @@ def matrices(cells: list[Cell]) -> dict:
             )
         elif cell.kind == "mind2web":
             mind2web.append(
-                {"label": cell.label, "ref": cell.ref, "limit": str(cell.limit), "only": cell.only, "steps": str(cell.steps), "model": cell.model, "gemini_model": cell.gemini_model, "cap": cap, "suffix": suffix}
+                {"label": cell.label, "limit": str(cell.limit), "only": cell.only, "steps": str(cell.steps), "model": cell.model, "gemini_model": cell.gemini_model, "cap": cap, "suffix": suffix}
             )
         else:
             osworld.append(

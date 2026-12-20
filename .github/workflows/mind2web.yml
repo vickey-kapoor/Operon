@@ -6,7 +6,8 @@ run-name: Online-Mind2Web (manual)
 # checked against pinned sha256 hashes). Every run spends model credits (the agent's and the grader's), so nothing
 # starts it for you: it is a batch cell of benchmark.yml or started by hand. Stops once it has spent max_cost_usd.
 #
-# Three jobs, each waiting for Vickey's Approve in the paid-runs environment (KAN-282):
+# check-inputs checks the run settings first, with no key and outside paid-runs, so a bad input costs nothing.
+# Then three jobs, each waiting for Vickey's Approve in the paid-runs environment (KAN-282):
 #   check-grader  main's code: proves the grader model and OPENAI_API_KEY work on a one-step trajectory (about $0.002)
 #                 before any agent spend;
 #   run           the default branch's code (never a PR's, so no untrusted code runs in the default branch's cache
@@ -44,10 +45,6 @@ on:
   # Called by benchmark.yml for a `mind2web` batch cell.
   workflow_call:
     inputs:
-      ref:
-        description: "Must stay empty: Mind2Web runs only the default branch (kept so callers stay valid)"
-        type: string
-        default: ""
       limit: {type: string, default: ""}
       only: {type: string, default: ""}
       steps: {type: string, default: "30"}
@@ -68,8 +65,35 @@ permissions:
   contents: read
 
 jobs:
+  # The run settings are checked first, outside paid-runs and with no key, so a bad input is refused before any Approve
+  # or grader call (Fable on #521; the KAN-361 rule: check a run setting before anything that bills).
+  check-inputs:
+    name: Check the run settings
+    if: ${{ inputs.dry_run != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      MAX_RUN_COST_USD: ${{ inputs.max_cost_usd }}
+      MODEL: ${{ inputs.model }}
+      GEMINI_MODEL_ID: ${{ inputs.gemini_model }}
+      LIMIT: ${{ inputs.limit }}
+      ONLY: ${{ inputs.only }}
+      STEPS: ${{ inputs.steps }}
+    steps:
+      - name: Check the run settings
+        run: |
+          case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra"; exit 1;; esac
+          case "$GEMINI_MODEL_ID" in ("" | gemini-3.5-flash | gemini-3.8-flash | gemini-4-carbon) ;; (*) echo "::error::gemini_model must be gemini-3.5-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
+          if [ -n "$MODEL" ] && [ -n "$GEMINI_MODEL_ID" ] && [ "$GEMINI_MODEL_ID" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
+          if [ -n "$LIMIT" ] && ! printf '%s' "$LIMIT" | grep -Eq '^[0-9]{1,2}$'; then echo "::error::limit must be a number from 0 to 25"; exit 1; fi
+          if [ -n "$ONLY" ] && ! printf '%s' "$ONLY" | grep -Eq '^[0-9a-f]{1,32}$'; then echo "::error::only must be a hex task id prefix"; exit 1; fi
+          if ! printf '%s' "$STEPS" | grep -Eq '^[0-9]{1,3}$'; then echo "::error::steps must be a number"; exit 1; fi
+          if ! printf '%s' "$MAX_RUN_COST_USD" | grep -Eq '^[0-9]+(\.[0-9]+)?$'; then echo "::error::max_cost_usd must be a number"; exit 1; fi
+
   check-grader:
     name: Check the grader works
+    needs: check-inputs
     if: ${{ inputs.dry_run != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -85,7 +109,7 @@ jobs:
             echo "::error::OPENAI_API_KEY is missing from the paid-runs environment (the grader needs it)."; exit 1
           fi
 
-      # The wrapper always comes from the default branch, never from a benchmarked ref.
+      # Every job checks out the default branch, so its code is main's.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
@@ -97,11 +121,11 @@ jobs:
       - name: Install dependencies (exact versions from uv.lock)
         run: uv sync --locked --extra dev
 
-      # The pins are the official grader's requirements.txt; the wrapper checks that file's hash when it fetches it.
+      # The official grader's requirements.txt pins, with every dependency pinned and hash-checked (Fable on #521).
       - name: Make the grader's Python environment
         run: |
           uv venv --python 3.12 .grader-venv
-          uv pip install --python .grader-venv/bin/python backoff==2.2.1 openai==1.68.2 Pillow==11.1.0
+          uv pip install --python .grader-venv/bin/python --require-hashes -r evals/mind2web_grader_requirements.txt
 
       - name: Run the official grader on a one-step trajectory
         run: uv run python -m evals.mind2web check-grader --fetch --grader-dir .var/grader --grader-python .grader-venv/bin/python
@@ -125,21 +149,9 @@ jobs:
       ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
       OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
     steps:
-      - name: Check the inputs and the key before anything is installed
-        env:
-          REF: ${{ inputs.ref }}
-          LIMIT: ${{ inputs.limit }}
-          ONLY: ${{ inputs.only }}
-          STEPS: ${{ inputs.steps }}
+      # The run settings were checked by check-inputs; this checks only the key.
+      - name: Check the key before anything is installed
         run: |
-          if [ -n "$REF" ]; then echo "::error::Mind2Web runs only the default branch; ref must be empty."; exit 1; fi
-          case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra"; exit 1;; esac
-          case "$GEMINI_MODEL_ID" in ("" | gemini-3.5-flash | gemini-3.8-flash | gemini-4-carbon) ;; (*) echo "::error::gemini_model must be gemini-3.5-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
-          if [ -n "$MODEL" ] && [ -n "$GEMINI_MODEL_ID" ] && [ "$GEMINI_MODEL_ID" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
-          if [ -n "$LIMIT" ] && ! printf '%s' "$LIMIT" | grep -Eq '^[0-9]{1,2}$'; then echo "::error::limit must be a number from 0 to 25"; exit 1; fi
-          if [ -n "$ONLY" ] && ! printf '%s' "$ONLY" | grep -Eq '^[0-9a-f]{1,32}$'; then echo "::error::only must be a hex task id prefix"; exit 1; fi
-          if ! printf '%s' "$STEPS" | grep -Eq '^[0-9]{1,3}$'; then echo "::error::steps must be a number"; exit 1; fi
-          if ! printf '%s' "$MAX_RUN_COST_USD" | grep -Eq '^[0-9]+(\.[0-9]+)?$'; then echo "::error::max_cost_usd must be a number"; exit 1; fi
           if [ -z "$MODEL" ] && [ -z "$GEMINI_API_KEY" ]; then echo "::error::GEMINI_API_KEY is missing from the paid-runs environment."; exit 1; fi
           if [ "${MODEL#claude}" != "$MODEL" ] && [ -z "$ANTHROPIC_API_KEY" ]; then echo "::error::ANTHROPIC_API_KEY is missing from the paid-runs environment."; exit 1; fi
           if { [ "${MODEL#openai}" != "$MODEL" ] || [ "${MODEL#gpt-}" != "$MODEL" ]; } && [ -z "$OPENAI_API_KEY" ]; then echo "::error::OPENAI_API_KEY is missing from the paid-runs environment."; exit 1; fi
@@ -228,7 +240,7 @@ jobs:
             echo "::error::OPENAI_API_KEY is missing from the paid-runs environment (the grader needs it)."; exit 1
           fi
 
-      # The grading code always comes from the default branch, never from the benchmarked ref.
+      # The grading code comes from the default branch, like every job here.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
@@ -243,7 +255,7 @@ jobs:
       - name: Make the grader's Python environment
         run: |
           uv venv --python 3.12 .grader-venv
-          uv pip install --python .grader-venv/bin/python backoff==2.2.1 openai==1.68.2 Pillow==11.1.0
+          uv pip install --python .grader-venv/bin/python --require-hashes -r evals/mind2web_grader_requirements.txt
 
       # gh itself downloads the artifact (no third-party action); the files are data, never run.
       - name: Download the run's report and trajectories

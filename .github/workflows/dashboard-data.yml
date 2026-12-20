@@ -99,8 +99,13 @@ jobs:
           RID="$RUN_ID"
           # A Mind2Web run whose grade job never uploaded a report (it failed before grading, or its Approve was
           # rejected) still spent money: import that cell's ungraded report as a flagged, cost-only run (KAN-263). It goes in a
-          # mind2web-run* folder, which the import always treats as cost only: the benchmarked ref wrote that file, so a score in it is not trusted.
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RID/artifacts?per_page=100" --jq '.artifacts[].name' > "$RUNNER_TEMP/names-$RID.txt" || echo "::warning::Could not list the artifacts of run $RID, so the spend of a never-graded Mind2Web cell may be missing."
+          # mind2web-run* folder, which the import always treats as cost only: the run job wrote that file, not the grader, so a score in it is not trusted.
+          # A listing that failed (even part-way) may miss a graded report's name, so the fallback is skipped then:
+          # it must never add a cost-only copy next to a graded report of the same cell (Fable on #521).
+          if ! gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RID/artifacts?per_page=100" --jq '.artifacts[].name' > "$RUNNER_TEMP/names-$RID.txt"; then
+            echo "::warning::Could not list the artifacts of run $RID, so the spend of a never-graded Mind2Web cell may be missing."
+            : > "$RUNNER_TEMP/names-$RID.txt"
+          fi
           { grep -E '^mind2web-run[A-Za-z0-9_-]*$' "$RUNNER_TEMP/names-$RID.txt" || true; } | while read -r name; do
             graded="mind2web-report${name#mind2web-run}"
             if grep -qxF "$graded" "$RUNNER_TEMP/names-$RID.txt"; then continue; fi
@@ -152,12 +157,19 @@ jobs:
             # download error fails the step, as before KAN-263.
             if ! out=$(gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --pattern 'osworld-report*' --pattern 'mind2web-report*' --dir "$RUNNER_TEMP/artifacts/$run_id" 2>&1); then
               if ! printf '%s' "$out" | grep -qE 'no valid artifacts found|no artifact matches'; then echo "$out" >&2; exit 1; fi
+              # Not an error (a Mind2Web run may have only mind2web-run*), but say so: expired artifacts look the same.
+              echo "::warning::Run $run_id has no report artifact to download (none matched, or they expired)."
             fi
             RID="$run_id"; dir="$RUNNER_TEMP/artifacts/$run_id"
             # A Mind2Web run whose grade job never uploaded a report (it failed before grading, or its Approve was
             # rejected) still spent money: import that cell's ungraded report as a flagged, cost-only run (KAN-263). It goes in a
-            # mind2web-run* folder, which the import always treats as cost only: the benchmarked ref wrote that file, so a score in it is not trusted.
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RID/artifacts?per_page=100" --jq '.artifacts[].name' > "$RUNNER_TEMP/names-$RID.txt" || echo "::warning::Could not list the artifacts of run $RID, so the spend of a never-graded Mind2Web cell may be missing."
+            # mind2web-run* folder, which the import always treats as cost only: the run job wrote that file, not the grader, so a score in it is not trusted.
+            # A listing that failed (even part-way) may miss a graded report's name, so the fallback is skipped then:
+            # it must never add a cost-only copy next to a graded report of the same cell (Fable on #521).
+            if ! gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RID/artifacts?per_page=100" --jq '.artifacts[].name' > "$RUNNER_TEMP/names-$RID.txt"; then
+              echo "::warning::Could not list the artifacts of run $RID, so the spend of a never-graded Mind2Web cell may be missing."
+              : > "$RUNNER_TEMP/names-$RID.txt"
+            fi
             { grep -E '^mind2web-run[A-Za-z0-9_-]*$' "$RUNNER_TEMP/names-$RID.txt" || true; } | while read -r name; do
               graded="mind2web-report${name#mind2web-run}"
               if grep -qxF "$graded" "$RUNNER_TEMP/names-$RID.txt"; then continue; fi

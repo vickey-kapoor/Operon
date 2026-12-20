@@ -704,7 +704,7 @@ def frozen_task_ids(path: Path = TASKS_FILE) -> frozenset[str]:
 
 def stage_trajectory(source: Path, dest: Path, task_text: str) -> None:
     """Copy one task's trajectory for the grader, with the frozen task text in its result.json: the run job wrote
-    that file with the benchmarked ref's code, and the grader judges against its ``task`` (Codex on #521)."""
+    that file, not the grader, and the grader judges against its ``task`` (Codex on #521)."""
     shutil.copytree(source, dest, symlinks=True)
     result = dest / "result.json"
     if result.is_file():
@@ -749,7 +749,7 @@ def trajectory_names_are_plain(folder: Path, task_id: str) -> bool:
 
 def ungradable_reason(result: dict[str, Any], trajectories: Path, known_ids: frozenset[str] | None = None) -> str | None:
     """Why a task is failed without grading: its id is not one of the frozen subset's (the report comes from the run
-    artifact, which a PR's code may have written, so its id never becomes a path before this check), its folder
+    artifact, which the grader did not write, so its id never becomes a path before this check), its folder
     holds a link, it ran no step, or it took no screenshot."""
     task_id = result.get("task_id")
     if not isinstance(task_id, str) or not _TASK_ID.fullmatch(task_id) or task_id not in (known_ids or frozen_task_ids()):
@@ -787,7 +787,7 @@ def drop_grades(report: dict[str, Any]) -> None:
 def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
               run: Callable[..., subprocess.CompletedProcess] = run_in_own_group) -> int:
     report_path = Path(args.report)
-    # The run job wrote this report with the benchmarked ref's code, so any score in it is not the grader's. Clear
+    # The run job wrote this report, not the grader, so any score in it is not the grader's. Clear
     # it on disk before anything can fail: the workflow keeps the report after a failed grading, and the dashboard
     # must import that as cost only (Codex on #521). A file that is not a Mind2Web report, or that the clearing
     # cannot handle, is removed instead, so nothing the run wrote can pass as graded (Fable and the verifier).
@@ -978,7 +978,7 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--report", required=True)
             p.add_argument("--trajectories", required=True)
             p.add_argument("--tasks-file", default=str(TASKS_FILE),
-                           help="the frozen task list; only its ids are graded (the report may come from a PR's code)")
+                           help="the frozen task list; only its ids are graded (the report is the run's, not the grader's)")
     return parser
 
 

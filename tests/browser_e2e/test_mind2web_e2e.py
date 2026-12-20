@@ -16,8 +16,6 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import pytest
-
 from evals import mind2web as m
 
 # One reply that satisfies all three grader calls: key points, an image score, and the final verdict.
@@ -86,8 +84,9 @@ def openai_reply(path: str, body: dict, n: int) -> dict:
 
 
 def test_a_scripted_run_is_graded_by_the_official_grader(tmp_path: Path, site, monkeypatch) -> None:
-    if shutil.which("uv") is None:
-        pytest.skip("uv is needed to build the grader's own environment")
+    # CI installs uv; a missing one fails, never skips, so the required check cannot pass without running (KAN-286).
+    assert shutil.which("uv") is not None, "uv is needed to build the grader's own environment"
+
     task = {"task_id": "e2e00000aaaa", "confirmed_task": "Click the page and finish.", "website": site.url("/t/buttons"),
             "level": "easy", "reference_length": 2}
     tasks = tmp_path / "tasks.json"
@@ -110,13 +109,15 @@ def test_a_scripted_run_is_graded_by_the_official_grader(tmp_path: Path, site, m
         assert any(step["action"].startswith("click (") for step in result["action_history"]), result
         assert all((trajectory / "trajectory" / step["screenshot"]).is_file() for step in result["action_history"])
 
-        # The real official grader, fetched at its pinned commit, in its own venv with its pinned requirements.
+        # The real official grader, fetched at its pinned commit, in its own venv with the same hash-checked
+        # requirements the workflow installs (Fable on #521).
         grader = tmp_path / "grader"
         m.fetch_grader(grader)
         venv = tmp_path / "gvenv"
         subprocess.run(["uv", "venv", "--python", "3.12", str(venv)], check=True, capture_output=True)
         python = venv / ("Scripts/python.exe" if (venv / "Scripts").exists() else "bin/python")
-        subprocess.run(["uv", "pip", "install", "--python", str(python), "-r", str(grader / "requirements.txt")],
+        requirements = Path(__file__).resolve().parents[2] / "evals" / "mind2web_grader_requirements.txt"
+        subprocess.run(["uv", "pip", "install", "--python", str(python), "--require-hashes", "-r", str(requirements)],
                        check=True, capture_output=True)
         monkeypatch.setenv("OPENAI_BASE_URL", judge.url + "/v1")
         monkeypatch.setenv("OPENAI_API_KEY", "fake-grader-credential")

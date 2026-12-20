@@ -125,7 +125,7 @@ Grounding runs imported before KAN-258 have no `per_set` or `zoom_mode` in their
 `evals/mind2web.py`: Operon on 25 fixed live-web tasks of Online-Mind2Web (7 easy, 12 medium, 6 hard, `evals/mind2web_tasks.json`,
 made by `freeze` from the official dataset revision named in the file; CC-BY-4.0, attribution in the file), scored by the OFFICIAL
 WebJudge grader, not by Operon. The grader is not vendored: `--fetch` downloads it at one upstream commit and checks every file's sha256
-(a mismatch aborts before grading). It needs its own Python with `openai==1.68.2`, `backoff`, `Pillow` (`--grader-python`).
+(a mismatch aborts before grading). It needs its own Python 3.12 with its packages installed from `evals/mind2web_grader_requirements.txt` (every dependency pinned and hash-checked: `uv pip install --require-hashes -r`; `--grader-python`).
 Default grader model `gpt-6-luna` (`--grader-model`); it costs OpenAI credits, as does the agent model. Both are paid: only with Vickey's OK.
 
 ```

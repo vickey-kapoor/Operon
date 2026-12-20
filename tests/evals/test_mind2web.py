@@ -955,6 +955,8 @@ def test_the_requested_import_fails_on_a_download_error_but_not_on_a_run_with_no
     assert (done.returncode == 0) == ok, done.stderr
     if not ok:
         assert "502" in done.stderr
+    # Fable on #521: "nothing matched" also covers expired artifacts, so it passes with a warning, never silently.
+    assert ("::warning::Run 7 has no report artifact" in done.stdout) == (ok and bool(error))
 
 
 def test_the_grader_launcher_does_not_import_from_the_working_folder(tmp_path: Path) -> None:
@@ -989,7 +991,7 @@ def test_only_the_download_step_of_the_grade_job_holds_the_github_token() -> Non
 
 
 FAKE_GH = '''#!/usr/bin/env bash
-if [ "$1" = api ]; then cat "$NAMES_FIXTURE"; exit 0; fi
+if [ "$1" = api ]; then cat "$NAMES_FIXTURE"; [ -n "$LIST_FAIL" ] && exit 1; exit 0; fi
 if [ "$1" = run ] && [ "$2" = view ]; then printf 'u\tpush\tabc\tW\n'; exit 0; fi
 if [ "$1" = run ] && [ "$2" = download ]; then
   name=""; dir=""; prev=""
@@ -1041,3 +1043,28 @@ def test_the_import_keeps_the_spend_of_a_run_that_was_never_graded(tmp_path: Pat
     found = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()) if root.exists() else []
     assert found == imported
     assert (tmp_path / "imported.txt").exists() == bool(imported)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash step; bash on Windows may be WSL with no distro")
+@pytest.mark.parametrize("step_name", ["Import the finished test run", "Import the requested runs"])
+def test_a_failed_artifact_listing_never_adds_a_cost_only_copy(tmp_path: Path, step_name) -> None:
+    """Fable on #521: a listing that failed part-way could miss the graded report's name, and the fallback would then
+    import the cell twice (graded and cost only). A failed listing now skips the fallback with a warning."""
+    step = next(s for s in _workflow("dashboard-data.yml")["jobs"]["import"]["steps"] if s.get("name") == step_name)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(FAKE_GH, encoding="utf-8")
+    (bin_dir / "python3").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    for f in bin_dir.iterdir():
+        f.chmod(0o755)
+    (tmp_path / "names.txt").write_text("mind2web-run\n", encoding="utf-8")  # the graded report's name is missing
+    env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path / "rt"),
+           "RUN_ID": "7", "RUN_IDS": "7", "RUN_URL": "u", "GIT_SHA": "", "GITHUB_REPOSITORY": "o/r",
+           "NAMES_FIXTURE": str(tmp_path / "names.txt"), "DOWNLOADED": str(tmp_path / "downloaded.txt"), "LIST_FAIL": "1"}
+    (tmp_path / "rt").mkdir()
+    done = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env=env, cwd=tmp_path,
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert "::warning::Could not list the artifacts of run 7" in done.stdout
+    assert not (tmp_path / "downloaded.txt").exists()
+    assert not (tmp_path / "rt" / "artifacts" / "7" / "mind2web-run").exists()

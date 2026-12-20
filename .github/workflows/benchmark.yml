@@ -263,7 +263,6 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.mind2web) }}
     uses: ./.github/workflows/mind2web.yml
     with:
-      ref: ${{ matrix.ref }}
       limit: ${{ matrix.limit }}
       only: ${{ matrix.only }}
       steps: ${{ matrix.steps }}

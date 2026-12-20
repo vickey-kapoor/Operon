@@ -218,7 +218,7 @@ def test_the_batch_workflow_passes_every_cell_field_to_the_called_workflows() ->
         assert inputs["artifact_suffix"]["default"] == ""
     # Every matrix field the workflow reads is one the parser writes.
     fields = {"grounding": ("label", "ref", "zoom", "per_set", "cap", "suffix"), "osworld": ("label", "limit", "only", "steps", "model", "gemini_model", "done_check", "hybrid", "cap", "suffix"),
-              "mind2web": ("label", "ref", "limit", "only", "steps", "model", "gemini_model", "cap", "suffix")}
+              "mind2web": ("label", "limit", "only", "steps", "model", "gemini_model", "cap", "suffix")}
     for job, kind in (("batch-grounding", "grounding"), ("batch-osworld", "osworld"), ("batch-mind2web", "mind2web")):
         text = json.dumps(jobs[job])
         for used in {part.split("}}")[0].split("||")[0].strip() for part in text.split("matrix.")[1:]}:  # a `|| default` is allowed
@@ -693,9 +693,9 @@ def test_the_mind2web_matrix_item_and_the_batch_caps() -> None:
     assert out["has_mind2web"] and out["has_osworld"] and not out["has_grounding"]
     assert out["total_cap"] == "8.5"  # 1.5 + 4 + 3
     first, second = out["mind2web"]["include"]
-    assert first == {"label": "Claude Sonnet 5.5 · Mind2Web · 5 tasks · 40 steps", "ref": "", "limit": "5", "only": "", "steps": "40",
+    assert first == {"label": "Claude Sonnet 5.5 · Mind2Web · 5 tasks · 40 steps", "limit": "5", "only": "", "steps": "40",
                      "model": "claude-sonnet-5-5", "gemini_model": "", "cap": "1.5", "suffix": "-cell1"}
-    assert second["ref"] == "" and second["gemini_model"] == "gemini-4-carbon" and second["suffix"] == "-cell2"
+    assert "ref" not in second and second["gemini_model"] == "gemini-4-carbon" and second["suffix"] == "-cell2"
     assert second["cap"] == "4" and second["steps"] == "30"
     assert matrices(parse_batch("grounding"))["mind2web"] == {"include": []}
     with pytest.raises(BatchError, match="add up to"):
@@ -707,7 +707,7 @@ def test_a_repeated_mind2web_cell_is_refused() -> None:
         parse_batch("mind2web limit=5\nmind2web limit=5")
     cells = parse_batch("mind2web limit=5")
     resolve_refs(cells, lambda pr: "unused")
-    assert matrices(cells)["mind2web"]["include"][0]["ref"] == ""
+    assert "ref" not in matrices(cells)["mind2web"]["include"][0]  # Mind2Web runs only the default branch
 
 
 def test_main_writes_the_mind2web_outputs(tmp_path, monkeypatch) -> None:

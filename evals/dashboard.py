@@ -939,14 +939,14 @@ def import_reports(
             if path.name.startswith("partial-") and isinstance(data, dict):
                 data.setdefault("partial", True)  # reports from before live_bench recorded it
             if path.parent.name.startswith("mind2web-") and not is_mind2web_report(data):
-                # A Mind2Web artifact holds a file the benchmarked ref may have written: only a Mind2Web report is
+                # A Mind2Web artifact holds a file the run job wrote, not the grader: only a Mind2Web report is
                 # imported from it, never one shaped like another benchmark's (KAN-263, the verifier and Fable on #521).
                 print(f"::warning::Skipping {path.name}: only a Mind2Web report is imported from a Mind2Web artifact",
                       file=sys.stderr)
                 continue
             if from_a_mind2web_run_artifact(path):
-                # The run job writes this file with the benchmarked ref's code (maybe a PR's), so a score in it is not
-                # the official grader's: import it for its spend only, whatever it says.
+                # The run job writes this file, not the grader (and a workflow started by hand from another branch runs
+                # that branch's copy), so a score in it is not the official grader's: import it for its spend only.
                 data["graded"] = False
             try:
                 report = prepare(data, overrides, path.stem.removeprefix("osworld-").removeprefix("mind2web-"))
@@ -1092,7 +1092,7 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--alert", action="store_true", help="post critical problems (cost-cap stops) to Slack ($SLACK_WEBHOOK_URL)")
     add.add_argument("--drop-points", type=float, default=None,
                      help="flag an OSWorld, Mind2Web or grounding run that fell this many points or more against its last good run "
-                          "(default: $OPERON_BENCH_DROP_POINTS, else 8 for OSWorld and 5 for grounding; 0 turns the flag off)")
+                          "(default: $OPERON_BENCH_DROP_POINTS, else 8 for OSWorld and Mind2Web and 5 for grounding; 0 turns the flag off)")
     add.add_argument("--alerts-file", type=Path, help="append each alert sent to Slack to this file")
     add.add_argument("--comment-file", type=Path, help="write the results table for a /bench PR comment (Markdown) here")
     free = commands.add_parser("import-scorecard", help="write the nightly free scorecard to the dashboard database (KAN-248)")

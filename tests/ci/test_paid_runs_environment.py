@@ -352,8 +352,8 @@ def test_the_paid_jobs_wait_for_approval(file: str, job: str) -> None:
 
 
 def test_mind2web_jobs_each_hold_only_the_keys_they_need() -> None:
-    # KAN-263: the agent's run (which may be a PR's code) never gets the grader's OpenAI key unless its own model is a
-    # GPT one, and the grader jobs (main's code) never get an agent key.
+    # KAN-263: the agent's run (driving live, untrusted sites) never gets the grader's OpenAI key unless its own model is
+    # a GPT one, and the grader jobs never get an agent key.
     jobs = _workflows()["mind2web.yml"]["jobs"]
     for job in ("check-grader", "grade"):
         env = jobs[job]["env"]
@@ -371,17 +371,45 @@ def test_mind2web_jobs_each_hold_only_the_keys_they_need() -> None:
 def test_mind2web_grading_runs_main_code_and_never_runs_the_downloaded_artifact() -> None:
     jobs = _workflows()["mind2web.yml"]["jobs"]
     # Every job, the agent's run too, checks out the default branch: running a PR's code there could poison the
-    # default branch's Actions cache (CodeQL cache poisoning on #521), so a ref passed in is refused, never used.
+    # default branch's Actions cache (CodeQL cache poisoning on #521), so the workflow takes no ref at all.
     for job in ("check-grader", "run", "grade"):
         checkout = next(s for s in jobs[job]["steps"] if str(s.get("uses", "")).startswith("actions/checkout@"))
         assert checkout["with"]["ref"] == "${{ github.event.repository.default_branch }}"
-    check = jobs["run"]["steps"][0]
-    assert check["env"]["REF"] == "${{ inputs.ref }}"
-    assert 'if [ -n "$REF" ]; then' in check["run"] and "exit 1" in check["run"].split("\n")[0]
-    assert "inputs.ref" not in str([s for s in jobs["run"]["steps"] if s is not check])
+    workflow = _workflows()["mind2web.yml"]
+    on = workflow.get("on", workflow.get(True))
+    assert "ref" not in on["workflow_call"]["inputs"] and "ref" not in on["workflow_dispatch"]["inputs"]
+    assert "inputs.ref" not in json.dumps(jobs)
     for job in jobs.values():
         for step in job["steps"]:
             if str(step.get("uses", "")).startswith("actions/checkout@"):
                 assert step["with"]["persist-credentials"] is False
     assert jobs["grade"]["needs"] == "run" and jobs["run"]["needs"] == "check-grader"
     assert jobs["grade"]["permissions"] == {"contents": "read", "actions": "read"}
+
+
+def test_mind2web_checks_the_run_settings_before_any_approve_or_spend() -> None:
+    # Fable on #521: a bad hand-started input was refused only in the run job, after an Approve and a paid grader call.
+    jobs = _workflows()["mind2web.yml"]["jobs"]
+    check = jobs["check-inputs"]
+    assert "environment" not in check and check["permissions"] == {}
+    assert "secrets." not in json.dumps(check)
+    script = check["steps"][0]["run"]
+    for name in ("$MODEL", "$GEMINI_MODEL_ID", "$LIMIT", "$ONLY", "$STEPS", "$MAX_RUN_COST_USD"):
+        assert name in script, name
+    assert jobs["check-grader"]["needs"] == "check-inputs" and jobs["run"]["needs"] == "check-grader"
+
+
+def test_the_grader_packages_are_installed_with_hashes() -> None:
+    # Fable on #521: the jobs holding OPENAI_API_KEY installed the grader's packages by version only.
+    jobs = _workflows()["mind2web.yml"]["jobs"]
+    for job in ("check-grader", "grade"):
+        script = next(s["run"] for s in jobs[job]["steps"] if s.get("name") == "Make the grader's Python environment")
+        install = [line for line in script.splitlines() if "pip install" in line]
+        assert install and all("--require-hashes -r evals/mind2web_grader_requirements.txt" in line for line in install)
+    text = (WORKFLOWS.parents[1] / "evals" / "mind2web_grader_requirements.txt").read_text(encoding="utf-8")
+    pins = [line.split(" ")[0] for line in text.splitlines() if line and not line.startswith((" ", "#"))]
+    assert {"backoff==2.2.1", "openai==1.68.2", "pillow==11.1.0"} <= set(pins)
+    blocks = [b for b in text.split("\n") if b and not b.startswith("#")]
+    for pin in pins:
+        start = blocks.index(next(b for b in blocks if b.startswith(pin)))
+        assert blocks[start + 1].strip().startswith("--hash=sha256:"), pin

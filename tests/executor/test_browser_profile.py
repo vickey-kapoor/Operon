@@ -172,6 +172,30 @@ async def test_a_cancelled_start_closes_everything_and_releases_the_profile(exec
     again.release()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="chmod runs only off Windows")
+def test_a_lock_that_fails_while_being_taken_closes_its_file_and_raises(runtime_root):
+    """Fable note 4 on #534: an error after the lock file is opened must not leak its handle."""
+    import os
+
+    opened: list = []
+    real_fdopen = os.fdopen
+
+    def tracking_fdopen(*args, **kwargs):
+        handle = real_fdopen(*args, **kwargs)
+        opened.append(handle)
+        return handle
+
+    lock = profile_mod.ProfileLock()
+    with (
+        patch.object(profile_mod.os, "fdopen", tracking_fdopen),
+        patch.object(profile_mod.os, "chmod", side_effect=PermissionError("denied")),
+        pytest.raises(PermissionError),
+    ):
+        lock.try_acquire()
+    assert len(opened) == 1 and opened[0].closed
+    assert not lock.held
+
+
 def test_a_second_holder_cannot_take_the_lock_until_the_first_lets_go(runtime_root):
     first, second = profile_mod.ProfileLock(), profile_mod.ProfileLock()
     assert first.try_acquire()

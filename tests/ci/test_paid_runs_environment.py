@@ -408,7 +408,8 @@ def test_the_grader_packages_are_installed_with_hashes() -> None:
         assert install and all("--require-hashes -r evals/mind2web_grader_requirements.txt" in line for line in install)
     text = (WORKFLOWS.parents[1] / "evals" / "mind2web_grader_requirements.txt").read_text(encoding="utf-8")
     pins = [line.split(" ")[0] for line in text.splitlines() if line and not line.startswith((" ", "#"))]
-    assert {"backoff==2.2.1", "openai==1.68.2", "pillow==11.1.0"} <= set(pins)
+    assert {"backoff==2.2.1", "openai==1.68.2", "pillow==13.0.0"} <= set(pins)
+    assert not any(p.startswith("pillow==11.") for p in pins)  # Dependabot alerts on 11.1.0
     blocks = [b for b in text.split("\n") if b and not b.startswith("#")]
     for pin in pins:
         start = blocks.index(next(b for b in blocks if b.startswith(pin)))

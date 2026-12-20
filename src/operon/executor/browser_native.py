@@ -2011,27 +2011,39 @@ class NativeBrowserExecutor(Executor):
             logger.debug("Observable mode: stopping the screencast failed", exc_info=True)
 
     async def _close_session(self, session: _BrowserSession, *, observable: bool = False) -> None:
-        try:
-            if observable:
-                await self._stop_live_view()
-            if observable and not session.owns_context:
-                # CDP mode: the context is the user's default Chrome context — never close it.
-                # Only close our task page.
-                try:
-                    await session.page.close()
-                except Exception:
-                    pass
-            else:
-                await session.context.close()
-            if not observable:
-                if session.browser is not None:
-                    await session.browser.close()
-                if session.playwright is not None:
-                    await session.playwright.stop()
-        finally:
-            # Only after Chromium is gone may another run or the sign-in window take the profile (KAN-406).
-            if session.profile_lock is not None:
-                session.profile_lock.release()
+        # Every step runs even when an earlier one fails or is cancelled, so Chromium is stopped before
+        # the profile is freed; the first error (a cancellation too) is re-raised at the end (KAN-406).
+        first_error: BaseException | None = None
+
+        async def step(coro) -> None:
+            nonlocal first_error
+            try:
+                await coro
+            except BaseException as exc:
+                if first_error is None:
+                    first_error = exc
+
+        if observable:
+            await step(self._stop_live_view())
+        if observable and not session.owns_context:
+            # CDP mode: the context is the user's default Chrome context — never close it.
+            # Only close our task page.
+            try:
+                await session.page.close()
+            except Exception:
+                pass
+        else:
+            await step(session.context.close())
+        if not observable:
+            if session.browser is not None:
+                await step(session.browser.close())
+            if session.playwright is not None:
+                await step(session.playwright.stop())
+        # Only after Chromium is gone may another run or the sign-in window take the profile.
+        if session.profile_lock is not None:
+            session.profile_lock.release()
+        if first_error is not None:
+            raise first_error
         self._finalize_recorded_video(session)
 
     async def close_persistent_browser(self) -> None:

@@ -310,3 +310,24 @@ async def test_replacing_a_profile_run_stops_its_playwright_driver(executor, mon
     await executor._close_other_sessions("new")
     pw.stop.assert_awaited()
     assert not session.profile_lock.held
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("boom"), asyncio.CancelledError()])
+@pytest.mark.asyncio
+async def test_a_context_close_that_fails_still_stops_playwright_before_freeing_the_profile(
+    executor, monkeypatch, failure
+):
+    monkeypatch.setenv("OPERON_BROWSER_PROFILE", "on")
+    pw = _fake_pw()
+    session = await _start(executor, pw)
+    order: list[str] = []
+    session.context.close = AsyncMock(side_effect=failure)
+
+    async def stopped():
+        order.append(f"stop (lock held: {session.profile_lock.held})")
+
+    pw.stop = AsyncMock(side_effect=stopped)
+    with pytest.raises(type(failure)):
+        await executor._close_session(session)
+    assert order == ["stop (lock held: True)"]
+    assert not session.profile_lock.held

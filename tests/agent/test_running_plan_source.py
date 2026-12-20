@@ -498,7 +498,9 @@ def test_gemini_text_part_boundaries_survive_before_the_plan_is_stripped(monkeyp
 
 @pytest.mark.parametrize("flag", ["on", "off"])
 def test_a_gemini_done_in_its_own_part_after_a_plan_part_is_a_completion(monkeypatch, flag):
-    from operon.agent.backends.browser_computer_use import BrowserComputerUseBackend as Backend
+    from operon.agent.backends.browser_computer_use import (
+        BrowserComputerUseBackend as Backend,
+    )
     from operon.models.policy import ActionType, AgentAction
 
     monkeypatch.setenv("OPERON_RUNNING_PLAN", flag)

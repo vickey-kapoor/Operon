@@ -26,7 +26,12 @@ from operon.agent.backends.base import (
 )
 from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
 from operon.agent.batch_hint import batch_instruction
-from operon.agent.running_plan import join_text_parts, plan_prompt_text, strip_plan_block, visible_words
+from operon.agent.running_plan import (
+    join_text_parts,
+    plan_prompt_text,
+    strip_plan_block,
+    visible_words,
+)
 from operon.agent.structure import STRUCTURE_TOOL_NAMES
 from operon.agent.task_suffix import task_suffix
 from operon.clients.gemini_computer_use import (

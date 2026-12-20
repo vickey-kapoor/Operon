@@ -99,3 +99,12 @@ def test_the_control_button_and_banner_are_in_the_page(client: TestClient) -> No
     js = client.get("/app/static/runroom.js").text
     assert "/takeover" in js and "/handback" in js and "/input" in js
     assert "style=" not in html and "onclick" not in html
+
+
+def test_control_drives_on_live_view_hands_back_with_a_note_and_types_altgr(client: TestClient) -> None:
+    """KAN-392 look-alike fixes, as far as the script text shows them (the browser e2e runs the behaviour)."""
+    js = client.get("/app/static/runroom.js").text
+    assert 'environment !== "desktop"' not in js
+    assert "lastRun.live_view" in js
+    assert 'body = { note: text }' in js
+    assert "AltGraph" in js

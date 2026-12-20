@@ -120,3 +120,151 @@ def test_take_control_click_and_hand_back(tmp_path: Path, site, app, monkeypatch
             assert problems == []
         finally:
             browser.close()
+
+
+def _reach_the_second_pause(page, url: str, model) -> None:
+    """Start an ask-mode run, approve the first action and wait at the second one."""
+    from playwright.sync_api import expect
+
+    page.goto(f"{url}/app#key={KEY}")
+    page.fill("#task-input", "Click the button labelled C")
+    page.select_option("#mode-select", "ask")
+    page.get_by_role("button", name="Send").click()
+    page.wait_for_url("**/app/runs/*")
+    card = page.locator(".approve-card")
+    expect(card).to_be_visible(timeout=30_000)
+    card.get_by_role("button", name="Approve").click()
+    deadline = time.monotonic() + 30
+    while model.turns < 2 and time.monotonic() < deadline:
+        page.wait_for_timeout(100)
+    expect(page.locator("#status-pill")).to_have_text("Waiting for you", timeout=30_000)
+    expect(page.locator("#live-img")).to_be_visible(timeout=30_000)
+
+
+def _patch_status(page, fields: dict) -> None:
+    """Make the run's status read say something else (a desktop run, a run that lost the live view)."""
+    import json
+
+    def patch(route):
+        if route.request.method != "GET" or route.request.url.rsplit("/", 1)[-1] in {"report", "steps"}:
+            return route.continue_()
+        response = route.fetch()
+        try:
+            body = response.json()
+        except ValueError:
+            return route.fulfill(response=response)
+        if isinstance(body, dict) and "in_takeover" in body:
+            body.update(fields)
+        return route.fulfill(response=response, body=json.dumps(body))
+
+    page.route("**/app/api/runs/*", patch)
+
+
+def _control_session(tmp_path, site, monkeypatch, patch, body):
+    from playwright.sync_api import expect, sync_playwright
+
+    script = [call("navigate", url=site.url("/t/buttons")), call("click_at", **grid_point("btn_bravo")),
+              say("The task is complete.")]
+    with serve_run_room(tmp_path, monkeypatch, script) as (url, model), sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_context(viewport={"width": 1280, "height": 800}).new_page()
+            inputs: list[str] = []
+            page.on("request", lambda req: inputs.append(req.post_data or "") if req.url.endswith("/input") else None)
+            _reach_the_second_pause(page, url, model)
+            if patch is not None:
+                _patch_status(page, patch)
+            page.locator("#control-btn").click()
+            expect(page.locator("#control-btn")).to_have_text("Hand back", timeout=15_000)
+            body(page, url, model, inputs)
+        finally:
+            browser.close()
+
+
+def test_a_desktop_run_with_a_live_view_takes_input(tmp_path: Path, site, monkeypatch: pytest.MonkeyPatch) -> None:
+    from playwright.sync_api import expect
+
+    def body(page, url, model, inputs):
+        expect(page.locator("#control-hint")).to_contain_text("Click and type in the live view", timeout=15_000)
+        page.locator("#live-img").click(position={"x": 100, "y": 100})
+        deadline = time.monotonic() + 15
+        while not inputs and time.monotonic() < deadline:
+            page.wait_for_timeout(100)
+        assert inputs and '"input_type":"click"' in inputs[0]
+
+    _control_session(tmp_path, site, monkeypatch, {"environment": "desktop", "live_view": True}, body)
+
+
+def test_without_a_live_view_a_click_sends_nothing(tmp_path: Path, site, monkeypatch: pytest.MonkeyPatch) -> None:
+    from playwright.sync_api import expect
+
+    def body(page, url, model, inputs):
+        expect(page.locator("#control-hint")).to_contain_text("cannot be sent from here", timeout=15_000)
+        page.locator("#live-img").click(position={"x": 100, "y": 100})
+        page.keyboard.type("x")
+        page.wait_for_timeout(600)
+        assert inputs == []
+
+    _control_session(tmp_path, site, monkeypatch, {"live_view": False}, body)
+
+
+def test_a_desktop_run_without_a_live_view_says_to_use_your_own_mouse(
+        tmp_path: Path, site, monkeypatch: pytest.MonkeyPatch) -> None:
+    from playwright.sync_api import expect
+
+    def body(page, url, model, inputs):
+        expect(page.locator("#control-hint")).to_contain_text("own mouse and keyboard", timeout=15_000)
+
+    _control_session(tmp_path, site, monkeypatch, {"environment": "desktop", "live_view": False}, body)
+
+
+def test_hand_back_with_a_note_from_the_composer(tmp_path: Path, site, monkeypatch: pytest.MonkeyPatch) -> None:
+    from playwright.sync_api import expect
+
+    def body(page, url, model, inputs):
+        handbacks: list[str] = []
+        page.on("request", lambda req: handbacks.append(req.post_data or "") if req.url.endswith("/handback") else None)
+        expect(page.locator("#message-send")).to_have_text("Hand back with note")
+        page.fill("#message-input", "use the third button")
+        page.locator("#message-send").click()
+        expect(page.locator("#control-btn")).to_have_text("Control", timeout=15_000)
+        assert handbacks == ['{"note":"use the third button"}']
+        expect(page.locator("#message-send")).to_have_text("Send")
+        deadline = time.monotonic() + 40
+        while not any("use the third button" in r for r in model.requests[2:]) and time.monotonic() < deadline:
+            if page.locator(".approve-card").count():
+                page.locator(".approve-card").get_by_role("button", name="Approve").click()
+            page.wait_for_timeout(300)
+        assert any("use the third button" in r for r in model.requests[2:])
+
+    _control_session(tmp_path, site, monkeypatch, None, body)
+
+
+def test_the_hand_back_button_sends_the_composer_text_as_its_note(
+        tmp_path: Path, site, monkeypatch: pytest.MonkeyPatch) -> None:
+    from playwright.sync_api import expect
+
+    def body(page, url, model, inputs):
+        handbacks: list[str] = []
+        page.on("request", lambda req: handbacks.append(req.post_data or "") if req.url.endswith("/handback") else None)
+        page.fill("#message-input", "go on")
+        page.locator("#control-btn").click()
+        expect(page.locator("#control-btn")).to_have_text("Control", timeout=15_000)
+        assert handbacks == ['{"note":"go on"}']
+
+    _control_session(tmp_path, site, monkeypatch, None, body)
+
+
+def test_an_altgr_character_is_typed_not_sent_as_a_chord(tmp_path: Path, site, monkeypatch: pytest.MonkeyPatch) -> None:
+    def body(page, url, model, inputs):
+        page.evaluate(
+            """() => { const i = document.getElementById('live-img'); i.focus();
+            i.dispatchEvent(new KeyboardEvent('keydown', {key: '@', ctrlKey: true, altKey: true, bubbles: true, cancelable: true})); }"""
+        )
+        deadline = time.monotonic() + 15
+        while not inputs and time.monotonic() < deadline:
+            page.wait_for_timeout(100)
+        assert inputs == ['{"input_type":"type","text":"@"}'] or (
+            len(inputs) == 1 and '"input_type":"type"' in inputs[0] and '"text":"@"' in inputs[0])
+
+    _control_session(tmp_path, site, monkeypatch, None, body)

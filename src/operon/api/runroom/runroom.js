@@ -684,6 +684,10 @@
     $("message-input").disabled = off;
     $("message-send").disabled = off;
     $("composer-stop").disabled = off;
+    // While the person is in control the server refuses /message, so the composer hands back with the text as its note.
+    var hand = !off && !!run.in_takeover;
+    $("message-send").textContent = hand ? "Hand back with note" : "Send";
+    $("message-input").placeholder = hand ? "Type a note to hand back with, or press Hand back" : "Type a message, or press Stop";
     if (off) $("message-note").hidden = true;
   }
 
@@ -699,6 +703,7 @@
     var input = $("message-input");
     var text = input.value.trim();
     if (!text || !currentRunId || input.disabled) return;
+    if (inControl()) { toggleControl(text); return; }
     var note = $("message-note");
     $("message-send").disabled = true;
     api("/app/api/runs/" + encodeURIComponent(currentRunId) + "/message", { method: "POST", body: { note: text } }).then(function () {
@@ -872,12 +877,13 @@
   // ---- take control and hand back (KAN-392) ----
   // The server decides who has control (run.in_takeover); the page only mirrors it. On a browser run the
   // person's clicks, keys and wheel on the live image go to /input, which the server refuses unless the run is
-  // in takeover. On a desktop run the person uses their own mouse and keyboard, so nothing is sent.
+  // in takeover. Input is sent whenever the run has a live view (a browser, or a remote desktop the API
+  // streams); a desktop run with no live view is driven with the person's own mouse and keyboard.
   var NAMED_KEYS = /^(Enter|Tab|Backspace|Delete|Escape|Insert|Home|End|PageUp|PageDown|Arrow(Up|Down|Left|Right)|F([1-9]|1[0-2]))$/;
   var control = { queue: Promise.resolve(), wheelDy: 0, wheelAt: null, wheelTimer: null, busy: false, was: false };
 
   function inControl() { return !!(lastRun && lastRun.in_takeover && !lastRun.done); }
-  function drivesBrowser() { return inControl() && lastRun.environment !== "desktop"; }
+  function drivesLive() { return inControl() && !!lastRun.live_view; }
 
   function controlError(text) { $("control-error").textContent = text || ""; }
 
@@ -891,25 +897,34 @@
     $("control-banner").hidden = !on;
     $("live-box").classList.toggle("in-control", on);
     var img = $("live-img");
-    var drive = on && run.environment !== "desktop";
+    var drive = on && !!run.live_view;
     img.classList.toggle("drivable", drive);
     img.tabIndex = drive ? 0 : -1;
     img.setAttribute("aria-label", drive ? "Live view. You have control: clicks and keys go to the run's browser." : "");
-    $("control-hint").textContent = run.environment === "desktop"
-      ? "Use your own mouse and keyboard. Press Hand back when you are done."
-      : "Click and type in the live view. Press Hand back when you are done.";
+    $("control-hint").textContent = run.live_view
+      ? "Click and type in the live view. Press Hand back when you are done."
+      : run.environment === "desktop"
+        ? "Use your own mouse and keyboard. Press Hand back when you are done."
+        : "Input cannot be sent from here: the live view is not showing this run. Press Hand back when you are done.";
     if (on && !control.was && drive && !img.hidden) img.focus();
     if (!on) controlError("");
     control.was = on;
   }
 
-  function toggleControl() {
+  // Hand back may carry a note (the composer's text): the route takes {"note": text}, as the CLI sends it.
+  function toggleControl(noteText) {
     if (!currentRunId || !lastRun || control.busy) return;
-    var path = "/app/api/runs/" + encodeURIComponent(currentRunId) + (inControl() ? "/handback" : "/takeover");
+    var handing = inControl();
+    var path = "/app/api/runs/" + encodeURIComponent(currentRunId) + (handing ? "/handback" : "/takeover");
+    var typed = typeof noteText === "string" ? noteText : $("message-input").value;
+    var text = handing ? typed.trim() : "";
+    var opts = { method: "POST" };
+    if (text) opts.body = { note: text };
     control.busy = true;
     $("control-btn").disabled = true;
     controlError("");
-    api(path, { method: "POST" }).then(function (run) {
+    api(path, opts).then(function (run) {
+      if (text) $("message-input").value = "";
       if (run && run.run_id === currentRunId) lastRun = Object.assign({}, lastRun, { in_takeover: run.in_takeover });
     }).catch(function (e) {
       if (e && e.status === 401) return;
@@ -924,7 +939,7 @@
     var id = currentRunId;
     // One at a time, in the order the person made them.
     control.queue = control.queue.then(function () {
-      if (!drivesBrowser() || currentRunId !== id) return null;
+      if (!drivesLive() || currentRunId !== id) return null;
       return api("/app/api/runs/" + encodeURIComponent(id) + "/input", { method: "POST", body: body }).then(function () {
         controlError("");
       }).catch(function (e) {
@@ -952,6 +967,9 @@
   function keyBody(ev) {
     var k = ev.key;
     if (k === "Control" || k === "Shift" || k === "Alt" || k === "Meta") return null;
+    // AltGr on a Windows European layout reports ctrl and alt together: a printable character with both is text.
+    var altGr = k.length === 1 && ((ev.ctrlKey && ev.altKey) || (ev.getModifierState && ev.getModifierState("AltGraph")));
+    if (altGr && !ev.metaKey) return { input_type: "type", text: k };
     var chord = ev.ctrlKey || ev.altKey || ev.metaKey;
     if (!chord && k.length === 1) return { input_type: "type", text: k };
     var name = k.length === 1 ? k.toLowerCase() : k;
@@ -975,22 +993,22 @@
 
   function initControl() {
     var img = $("live-img");
-    $("control-btn").addEventListener("click", toggleControl);
+    $("control-btn").addEventListener("click", function () { toggleControl(); });
     img.addEventListener("click", function (ev) {
-      if (!drivesBrowser()) return;
+      if (!drivesLive()) return;
       img.focus();
       var at = imageRatio(ev);
       if (at) sendInput({ input_type: "click", x_ratio: at.x_ratio, y_ratio: at.y_ratio });
     });
     img.addEventListener("keydown", function (ev) {
-      if (!drivesBrowser() || ev.isComposing) return;
+      if (!drivesLive() || ev.isComposing) return;
       var body = keyBody(ev);
       if (!body) return;
       ev.preventDefault();
       sendInput(body);
     });
     img.addEventListener("wheel", function (ev) {
-      if (!drivesBrowser()) return;
+      if (!drivesLive()) return;
       var at = imageRatio(ev);
       if (!at) return;
       ev.preventDefault();

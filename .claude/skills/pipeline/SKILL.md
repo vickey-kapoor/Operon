@@ -8,11 +8,11 @@ description: Operon's coding pipeline for any code change - Claude plans, Haiku 
 Use this for every code change in Operon, small ones too. The main session (Opus) plans, hands out the work and
 integrates. It does not write the code itself, except under the light pipeline below.
 
-## Local sessions (Vickey's PC, since 2026-12-11)
-- Coding runs in Claude Code on her Windows PC (8 GB RAM). Read `docs/local-playbook.md` first: PC limits, the Real check
+## Coding sessions (Claude Code in the cloud, Vickey, 2026-12-18)
+- Coding runs in Claude Code in the cloud (claude.ai/code), not on her PC. Read `docs/local-playbook.md` first: session limits, the Real check
   by dispatching free CI on the pushed branch (`gh workflow run ci.yml --ref <branch>`), gate gotchas, Jira rules.
-- Step 6's Fable review uses the `reviewer` agent (`.claude/agents/reviewer.md`). The cloud-only PR attribution
-  lines, project memory and run-time log do not apply.
+- Step 6's Fable review uses the `reviewer` agent (`.claude/agents/reviewer.md`). The planning project's memory
+  and run-time log do not apply; PR attribution lines follow what the session itself is told.
 
 ## Light pipeline (tiny fixes)
 - A bug fix that changes one file (plus its test) may skip steps 2 and 3: the main session finds the code and writes

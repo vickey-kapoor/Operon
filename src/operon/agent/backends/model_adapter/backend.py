@@ -32,7 +32,7 @@ from operon.agent.backends.model_adapter.images import SentImage, prepare_image
 from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
 from operon.agent.done_proof import clean_proof_steps
-from operon.agent.running_plan import plan_prompt_text
+from operon.agent.running_plan import parse_plan_block, plan_prompt_text, visible_words
 from operon.agent.task_suffix import task_suffix
 from operon.core.settings import get_settings
 from operon.models.capture import CaptureFrame
@@ -140,7 +140,7 @@ class ModelAdapterBackend(AgentBackend):
         self._cached_decision = decision
 
         perception = ScreenPerception(
-            summary=parsed.thought[:2000] or f"{self.environment.title()} screen observed",
+            summary=visible_words(parsed.thought)[:2000] or f"{self.environment.title()} screen observed",
             page_hint=PageHint.UNKNOWN,
             visible_elements=[],
             capture_artifact_path=screenshot.artifact_path,
@@ -299,20 +299,23 @@ class ModelAdapterBackend(AgentBackend):
 
     def _decide(self, parsed: ParsedReply, ctx: PromptContext) -> PolicyDecision:
         thought = parsed.thought.strip()
+        plan = parse_plan_block(thought) if get_settings().running_plan else None
+        thought = visible_words(thought).strip()
         if parsed.invalid is None and parsed.terminal is not None:
             args = parsed.terminal.args or {}
             if parsed.terminal.name == "fail":
                 reason = str(args.get("reason") or thought or "no reason given")
-                return _stop(f"{GAVE_UP_PREFIX}{reason}", None)
+                return _stop(f"{GAVE_UP_PREFIX}{reason}", None).model_copy(update={"running_plan": plan})
             answer = str(args.get("answer") or "").strip() or None
-            return _stop(thought or answer or "", answer, clean_proof_steps(args.get("proof_steps")))
+            decision = _stop(thought or answer or "", answer, clean_proof_steps(args.get("proof_steps")))
+            return decision.model_copy(update={"running_plan": plan})
         if parsed.invalid is None:
             try:
                 payload = to_payload(parsed.actions, ctx.mapper)
             except InvalidAction as exc:
                 parsed.invalid = str(exc)
             else:
-                return build_policy_decision(
+                decision = build_policy_decision(
                     {
                         "action": payload,
                         "rationale": thought,
@@ -320,7 +323,8 @@ class ModelAdapterBackend(AgentBackend):
                         "active_subgoal": _describe(parsed),
                     }
                 )
-        return build_policy_decision(
+                return decision.model_copy(update={"running_plan": plan})
+        decision = build_policy_decision(
             {
                 "action": {"action_type": "wait", "wait_ms": 500},
                 "rationale": f"{INVALID_PREFIX}{parsed.invalid}",
@@ -329,12 +333,17 @@ class ModelAdapterBackend(AgentBackend):
                 "words_only": thought[:2000] if parsed.no_action else None,
             }
         )
+        return decision.model_copy(update={"running_plan": plan})
 
 
 def _stop(rationale: str, answer: str | None, proof_steps: list[int] | None = None) -> PolicyDecision:
+    # KAN-388: with the running plan on, the PLAN block is cut out BEFORE the text is shortened, so a long plan
+    # cannot push the done words out; the plan travels on the decision for the loop to save.
+    plan = parse_plan_block(rationale) if get_settings().running_plan else None
     return PolicyDecision(
         action=AgentAction(action_type=ActionType.STOP, text=answer, proof_steps=proof_steps or None),
-        rationale=rationale[:2000],
+        rationale=visible_words(rationale)[:2000],
+        running_plan=plan,
         confidence=0.7,
         active_subgoal="complete task",
     )

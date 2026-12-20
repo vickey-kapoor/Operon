@@ -26,7 +26,7 @@ from operon.agent.backends.base import (
 )
 from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
 from operon.agent.batch_hint import batch_instruction
-from operon.agent.running_plan import plan_prompt_text, strip_plan_block
+from operon.agent.running_plan import plan_prompt_text, strip_plan_block, visible_words
 from operon.agent.structure import STRUCTURE_TOOL_NAMES
 from operon.agent.task_suffix import task_suffix
 from operon.clients.gemini_computer_use import (
@@ -134,7 +134,7 @@ def _give_up_call(function_calls: list[dict]) -> dict | None:
 def _give_up_reason(call: dict, rationale: object) -> str:
     reason = str((call.get("args") or {}).get("reason") or "").strip()
     if not reason:
-        text = str(rationale or "").strip()
+        text = visible_words(str(rationale or "")).strip()
         reason = text or "no reason given"
     return reason
 
@@ -317,7 +317,7 @@ class BrowserComputerUseBackend(AgentBackend):
         elif model_turn and self._is_clean_text_only(response_payload):
             # Words only, before acting: the loop counts these (KAN-204). The reply is
             # not changed; this only records what the model said.
-            response_payload = {**response_payload, "words_only": self._words_of(response_payload)}
+            response_payload = {**response_payload, "words_only": visible_words(self._words_of(response_payload))}
         decision = build_policy_decision(response_payload)
         self._cached_decisions[state.run_id] = decision
         bg_writer.enqueue(
@@ -456,7 +456,7 @@ class BrowserComputerUseBackend(AgentBackend):
             width=screenshot.width,
             height=screenshot.height,
             intent=state.intent,
-            rationale=str(response_payload.get("rationale") or ""),
+            rationale=visible_words(str(response_payload.get("rationale") or "")),
         )
         if result.detail:
             logger.info("%s", result.detail)

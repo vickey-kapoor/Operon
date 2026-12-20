@@ -45,7 +45,12 @@ from operon.agent.backends.model_adapter.formats.base import PromptContext
 from operon.agent.backends.model_adapter.images import SentImage, prepare_image
 from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
-from operon.agent.running_plan import plan_prompt_text, plan_reminder
+from operon.agent.running_plan import (
+    is_plan_only,
+    plan_prompt_text,
+    plan_reminder,
+    visible_words,
+)
 from operon.agent.task_suffix import task_suffix
 from operon.core.held_keys import held_key_duplicate, held_key_refusal, holding_phrase
 from operon.core.settings import get_settings
@@ -364,7 +369,7 @@ class OpenAIComputerUseBackend(AgentBackend):
                 "active_subgoal": "reply with valid actions",
             })
         if decision is None:
-            if _has_acted(state):
+            if _has_acted(state) and not is_plan_only(text):
                 decision = _stop(text or "", None)
             else:
                 wait_payload: dict[str, Any] = {
@@ -375,7 +380,7 @@ class OpenAIComputerUseBackend(AgentBackend):
                 }
                 if not calls and response.get("status") in (None, "completed"):
                     # Words only, before acting: the loop counts these (KAN-204).
-                    wait_payload["words_only"] = text
+                    wait_payload["words_only"] = visible_words(text)
                 decision = build_policy_decision(wait_payload)
         self._cached_decision = decision
 

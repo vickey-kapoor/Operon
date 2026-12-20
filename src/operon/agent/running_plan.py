@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 
+from operon.core.settings import get_settings
 from operon.models.plan import PlanStatus, PlanStep, RunningPlan
 
 MAX_STEPS = 8
@@ -108,6 +109,19 @@ def strip_plan_block(text: str | None) -> str:
                 continue
             break
     return "\n".join(out).strip()
+
+
+def visible_words(text: str | None) -> str:
+    """The model's words without its PLAN block when ``OPERON_RUNNING_PLAN`` is on; exactly as written (or "")
+    when it is off. For a backend check that runs before the loop strips the decision (KAN-388)."""
+    if get_settings().running_plan:
+        return strip_plan_block(text)
+    return text or ""
+
+
+def is_plan_only(text: str | None) -> bool:
+    """Whether a reply is nothing but the model's PLAN block (flag on): it says nothing about being done."""
+    return bool(text and text.strip()) and not visible_words(text).strip() and get_settings().running_plan
 
 
 _MARKS = {"done": "[x]", "now": "[>]", "todo": "[ ]"}

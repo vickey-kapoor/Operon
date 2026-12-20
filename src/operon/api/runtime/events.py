@@ -17,6 +17,7 @@ from operon.agent.failure_cause import (
     note_failure,
 )
 from operon.agent.loop import AgentLoop, RunStartFailed
+from operon.agent.running_plan import visible_words
 from operon.api import ws_stream as _ws_stream
 from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
@@ -107,7 +108,11 @@ def _build_step_event(loop, response: RunResponse) -> dict:
         "subgoal": policy_decision.get("active_subgoal"),
         "action_type": action.get("action_type"),
         "rule_name": policy_decision.get("rule_name"),
-        "rationale": policy_decision.get("rationale"),
+        # KAN-388: the file is the backend's own saved reply; with the running plan on, the PLAN block stays off the
+        # ws step, action_intent and hitl_required events (the plan itself is shown by the observer).
+        "rationale": (
+            visible_words(rationale) if isinstance(rationale := policy_decision.get("rationale"), str) else rationale
+        ),
         "action_expected_change": policy_decision.get("expected_change"),
         "action_target": target,
     })

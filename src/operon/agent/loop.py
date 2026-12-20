@@ -1584,25 +1584,22 @@ class AgentLoop:
         _enriched = self._apply_monitor_origin(decision.action, ctx.perception)
         if _enriched is not decision.action:
             decision = decision.model_copy(update={"action": _enriched})
+        plan = None
+        if get_settings().running_plan:
+            # KAN-388: take the model's own plan text once, here, and keep it out of everything else: the gates,
+            # the done checks, the step log, events and reports all read the stripped words. Nothing acts on it.
+            plan = decision.running_plan or parse_plan_block(decision.rationale)
+            decision = decision.model_copy(
+                update={"rationale": strip_plan_block(decision.rationale), "running_plan": None}
+            )
         ctx.decision = decision
         words = getattr(decision, "words_only", None)
         ctx.state.words_only_streak = ctx.state.words_only_streak + 1 if isinstance(words, str) else 0
         _trace("  3 POLICY OK", f"{ctx.record_stage('policy', _t0):.2f}s  action={decision.action.action_type.value!r}  target={decision.action.target_element_id!r}  rationale={decision.rationale[:80]!r}")
         ctx.policy_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, "policy", self.policy_service)
         ctx.state.current_subgoal = decision.active_subgoal
-        if get_settings().running_plan:
-            # KAN-388: save the model's own plan text, as it wrote it. Nothing here acts on it.
-            plan = parse_plan_block(decision.rationale)
-            if plan is not None:
-                ctx.state.running_plan = plan
-
-    @staticmethod
-    def _step_reasoning(rationale: str | None) -> str:
-        """The model's words about this step for the gates and checks: with OPERON_RUNNING_PLAN on, without its
-        PLAN block (KAN-388); with it off, exactly as written."""
-        if get_settings().running_plan:
-            return strip_plan_block(rationale)
-        return rationale or ""
+        if plan is not None:
+            ctx.state.running_plan = plan
 
     async def _gate_stage(self, ctx: StepContext) -> RunResponse | None:
         """Stop if the run was cancelled; pause if the action needs a human."""
@@ -1966,7 +1963,7 @@ class AgentLoop:
             counts = ctx.state.done_checks
             # Past the cap, or on the last allowed step, the done stands: the check still runs and is recorded.
             can_reject = counts.get("proof_notes", 0) < MAX_DONE_PROOF_NOTES and ctx.step_index < ctx.state.max_steps
-            closing = self._step_reasoning(ctx.decision.rationale)
+            closing = ctx.decision.rationale or ""
             text = ctx.decision.action.text
             if text and text not in closing:
                 closing = f"{closing} {text}".strip()
@@ -2054,7 +2051,7 @@ class AgentLoop:
                 None,
             )
             decision = ctx.decision
-            closing = self._step_reasoning(decision.rationale)
+            closing = decision.rationale or ""
             text = decision.action.text
             if text and text not in closing:
                 closing = f"{closing} {text}".strip()
@@ -2176,7 +2173,7 @@ class AgentLoop:
                 decision, "model_fields_set", ()
             )
             expectation = parse_expectation(
-                self._step_reasoning(decision.rationale), decision.expected_change, field_is_reliable=reliable
+                decision.rationale or "", decision.expected_change, field_is_reliable=reliable
             )
             if expectation is None:
                 # The model did not say what it expects: remind it now and then.
@@ -2743,7 +2740,7 @@ class AgentLoop:
                         self._trust_gate.evaluate(
                             leaf,
                             current_url=current_url,
-                            stated_reason=self._step_reasoning(decision.rationale),
+                            stated_reason=decision.rationale or "",
                             click_text=click_text if leaf is action else None,
                             intent=intent,
                         ),

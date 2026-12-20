@@ -23,7 +23,12 @@ from operon.agent.backends.base import (
     snapshot_hints,
 )
 from operon.agent.batch_hint import batch_instruction
-from operon.agent.running_plan import plan_prompt_text, plan_reminder
+from operon.agent.running_plan import (
+    is_plan_only,
+    plan_prompt_text,
+    plan_reminder,
+    visible_words,
+)
 from operon.agent.screenshot_trim import claude_messages_for_model
 from operon.agent.task_suffix import task_suffix
 from operon.clients.anthropic import AnthropicClientError
@@ -278,7 +283,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 "confidence": 0.7,
                 "active_subgoal": self._describe(calls),
             }
-        elif not calls and self._has_acted(state):
+        elif not calls and self._has_acted(state) and not is_plan_only(text):
             # A reply without tool calls after acting is Claude saying the task is
             # done. Surface it as STOP so the verifier judges the claim.
             decision_payload = {
@@ -296,7 +301,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             }
             if not calls and response.get("stop_reason") in (None, "end_turn", "stop_sequence"):
                 # Words only, before acting: the loop counts these (KAN-204).
-                decision_payload["words_only"] = text
+                decision_payload["words_only"] = visible_words(text)
         self._cached_decision = build_policy_decision(decision_payload)
         proposed = self._cached_decision.action
         conversation.proposed_action_types = (

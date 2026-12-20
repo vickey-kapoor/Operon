@@ -147,7 +147,10 @@ def artifact_path_for_request(path_value: str) -> Path:
         os.path.realpath(root) for root in (runs_root(), browser_artifacts_root(), desktop_artifacts_dir())
     ]
     resolved = os.path.realpath(os.path.join(os.getcwd(), path_value))  # an absolute value wins the join
-    if not any(resolved == root or resolved.startswith(root + os.sep) for root in allowed_roots):
+    # A plain startswith check in an if, not inside any(): the form CodeQL reads as a path guard. A root itself
+    # is a folder, never an artifact, so only paths inside a root are kept.
+    root = next((r for r in allowed_roots if resolved.startswith(r + os.sep)), "")
+    if not root or not resolved.startswith(root + os.sep):
         raise ValueError("Artifact path is outside the allowed artifact roots")
     if not os.path.isfile(resolved):
         # A directory (or nothing) is not an artifact to serve.

@@ -74,10 +74,7 @@ def test_approve_a_risky_step_steer_the_run_and_stop_it(tmp_path: Path, site, mo
             expect(page.locator(".approve-card")).to_be_visible(timeout=30_000)
             deadline = time.monotonic() + 20
             while model.turns <= turns_before and time.monotonic() < deadline:
-                # Not time.sleep: the sync Playwright API runs page.route handlers only while a Playwright call is
-                # running, so a plain sleep here leaves the intercepted Approve POST waiting for its handler and the
-                # model never gets its turn (the CI flake with `2 > 2`, KAN-391).
-                page.wait_for_timeout(100)
+                time.sleep(0.1)
             assert model.turns > turns_before
             assert any(NOTE in request for request in model.requests[turns_before:])
             assert not any(NOTE in request for request in model.requests[:turns_before])

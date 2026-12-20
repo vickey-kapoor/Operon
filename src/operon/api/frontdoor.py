@@ -319,8 +319,8 @@ def _public_screenshot(loop, run_id: str, step: dict[str, Any]) -> str | None:
         return None  # a refused run folder (not a plain name, or linked out of the root): show no screenshot
     try:
         secret = effective_secret_steps(run_dir)
-    except OSError:
-        return path  # no run folder to judge (a run kept only in memory)
+    except (AttributeError, OSError):
+        return path  # no run folder to judge (a run kept only in memory), as before
     is_before = Path(str(path)).name != "after.png"
     return None if screenshot_is_secret(int(step["step"]), is_before, secret) else path
 
@@ -574,6 +574,10 @@ def recent_runs(limit: int = 20) -> list[dict[str, Any]]:
             state = AgentState.model_validate_json(state_path.read_text(encoding="utf-8"))
         except Exception:  # one unreadable run must not hide the rest
             continue
+        try:
+            safe_run_dir(root, state.run_id)
+        except ValueError:
+            continue  # a hand-edited id or a folder linked out of the root: its own page answers 404, so skip it
         runs.append({
             "run_id": state.run_id,
             "intent": state.intent,

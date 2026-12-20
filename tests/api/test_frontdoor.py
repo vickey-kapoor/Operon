@@ -541,3 +541,22 @@ def test_a_run_id_that_leaves_the_runs_folder_never_has_its_secret_steps_read(tm
 
     assert frontdoor._public_screenshot(loop, "../outside", step) is None
     assert frontdoor._public_screenshot(loop, "run-1", step) == step["screenshot"]
+
+
+def test_the_run_room_list_skips_a_run_folder_linked_out_of_the_root(monkeypatch, tmp_path) -> None:
+    from operon.models.state import AgentState
+
+    root, archive = tmp_path / "runs", tmp_path / "archive" / "run-old"
+    for folder, run_id in ((root / "run-good", "run-good"), (archive, "run-old")):
+        folder.mkdir(parents=True)
+        (folder / "state.json").write_text(
+            AgentState(run_id=run_id, intent="x", status=RunStatus.FAILED, step_count=0).model_dump_json(), encoding="utf-8"
+        )
+    try:
+        (root / "run-old").symlink_to(archive, target_is_directory=True)
+    except OSError:
+        pytest.skip("this system cannot make a directory symlink")
+    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=str(root)))
+    monkeypatch.setattr(frontdoor._loops, "get_agent_loop", lambda: loop)
+
+    assert [run["run_id"] for run in frontdoor.recent_runs()] == ["run-good"]

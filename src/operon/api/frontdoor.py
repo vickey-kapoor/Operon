@@ -269,6 +269,8 @@ def _steps(loop, run_id: str) -> list[dict[str, Any]]:
             "why": shown_rationale(entry.policy_decision.rationale, placeholders),
             # The full typed text: a STOP carries the task's answer here.
             "text": entry.executed_action.action.text,
+            # KAN-388: the stripped plan's ANSWER line, for a stop that has no typed answer.
+            "plan_answer": (plan_field(entry) or {}).get("answer") if get_settings().running_plan else None,
             "screenshot": _screenshot(entry),
         })
     return steps
@@ -570,7 +572,11 @@ def _final_message(steps: list[dict[str, Any]], record) -> str | None:
     for step in reversed(steps):
         if step["action_type"] == "stop":
             # The answer of an information task is the STOP text, not the rationale.
-            return step.get("text") or step["why"] or step["detail"]
+            said = step.get("text") or step["why"]
+            answer = step.get("plan_answer")  # KAN-388: the stripped plan's ANSWER line, once
+            if answer and answer not in (said or ""):
+                return f"{said} {answer}" if said else answer
+            return said or step["detail"]
     pause = getattr(record, "pause_reason", None) or record.hitl_message
     if steps:
         last = steps[-1]

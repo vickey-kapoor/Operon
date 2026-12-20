@@ -74,7 +74,7 @@ async def test_the_loop_strips_the_plan_once_so_nothing_downstream_reads_it(
     record = await loop.run_store.get_run(run_id)
     surfaces = [steps[0]["why"], frontdoor._final_message(steps, record)]
     if flag == "on":
-        assert all(s == "The answer is 42." for s in surfaces), surfaces
+        assert surfaces == ["The answer is 42.", "The answer is 42. not yet"], surfaces  # plan ANSWER joins the last word
         assert [s.text for s in record.running_plan.steps] == ["fill the form", "finish", "place order"]
     else:
         assert all("PLAN:" in s for s in surfaces), surfaces
@@ -184,3 +184,89 @@ async def test_the_adapter_give_up_reason_and_gpt_done_words_have_no_plan(monkey
     assert decision.rationale == "All done." and decision.running_plan is not None
 
 
+
+
+ANSWER_PLAN = "PLAN:\n[x] open the order\n[>] report\nANSWER: R-1042"
+
+
+@pytest.mark.parametrize("flag", ["on", "off"])
+async def test_a_claude_perception_summary_has_no_plan_block(monkeypatch, tmp_path: Path, flag: str) -> None:
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", flag)
+    reply = claude_tests._reply(
+        {"type": "text", "text": f"Clicking Save.\n{PLAN}"}, claude_tests._call("left_click", "t1", coordinate=[10, 10])
+    )
+    backend = claude_tests._backend(claude_tests.ScriptedClient([reply]))
+    perception = await backend.perceive(claude_tests._frame(tmp_path), claude_tests._state())
+    assert perception.summary == ("Clicking Save." if flag == "on" else f"Clicking Save.\n{PLAN}")
+
+
+@pytest.mark.parametrize("flag", ["on", "off"])
+async def test_a_gpt_perception_summary_is_stripped_before_the_cut(monkeypatch, frame, flag: str) -> None:
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", flag)
+    long_plan = "PLAN:\n" + "\n".join(f"[ ] {'step ' * 40}{i}" for i in range(12))
+    reply = openai_tests._response("r1", openai_tests._message(f"{long_plan}\nAll set."))
+    backend = openai_tests._backend(openai_tests.ScriptedResponses([reply]))
+    perception = await backend.perceive(frame("s1"), state((ActionType.CLICK, True)))
+    assert (perception.summary == "All set.") is (flag == "on")
+
+
+@pytest.mark.parametrize("flag", ["on", "off"])
+def test_a_gemini_perception_summary_has_no_plan_block(monkeypatch, flag: str) -> None:
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", flag)
+    built = BrowserComputerUseBackend._build_perception(payload={"summary": f"A form.\n{PLAN}"}, screenshot_path="f.png")
+    assert built.summary == ("A form." if flag == "on" else f"A form.\n{PLAN}")
+
+
+@pytest.mark.parametrize("flag", ["on", "off"])
+def test_the_observer_summary_helper_hides_a_saved_plan_block(monkeypatch, flag: str) -> None:
+    from operon.api.legacy_rationale import said_summary
+
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", flag)
+    assert said_summary(f"A form.\n{PLAN}") == ("A form." if flag == "on" else f"A form.\n{PLAN}")
+
+
+@pytest.mark.parametrize("flag", ["on", "off"])
+def test_the_action_intent_event_rationale_has_no_plan_block(monkeypatch, tmp_path: Path, flag: str) -> None:
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", flag)
+    published: list[dict] = []
+    monkeypatch.setattr(runtime_events._ws_stream, "publish_event", published.append)
+    step = tmp_path / "run-1" / "step_1"
+    step.mkdir(parents=True)
+    saved = {"action": {"action_type": "click", "x": 1, "y": 2}, "confidence": 0.9, "rationale": f"Click Save.\n{PLAN}"}
+    (step / "policy_decision.json").write_text(json.dumps(saved), encoding="utf-8")
+    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=tmp_path), executor=SimpleNamespace())
+    runtime_events._build_step_event(loop, SimpleNamespace(run_id="run-1", status=RunStatus.RUNNING, step_count=1))
+    [intent] = [e for e in published if e["type"] == "action_intent"]
+    assert intent["rationale"] == ("Click Save." if flag == "on" else f"Click Save.\n{PLAN}")
+
+
+@pytest.mark.parametrize(("visible", "expected"), [("", "R-1042"), ("The refund is R-1042.", "The refund is R-1042.")])
+async def test_the_plan_answer_reaches_the_final_message_once(monkeypatch, tmp_path: Path, visible: str, expected: str) -> None:
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", "on")
+    loop, _ = build_loop(monkeypatch, tmp_path, [STOP])
+    _with_rationale(loop, f"{visible}\n{ANSWER_PLAN}".strip())
+    run_id = loop.run_store.create_run("Find the refund").run_id
+    await loop.step_run(StepRequest(run_id=run_id))
+    record = await loop.run_store.get_run(run_id)
+    assert frontdoor._final_message(frontdoor._steps(loop, run_id), record) == expected
+
+
+def test_the_plan_answer_reaches_the_done_check(monkeypatch, tmp_path: Path) -> None:
+    import evals.harness as harness
+    from tests.agent.test_done_proof_loop import _run, _scenario
+    from tests.agent.test_running_plan_strip import _Checker
+
+    checker = _Checker()
+    original = harness._build_loop
+
+    def build(scn, world, root):
+        loop, executor, client = original(scn, world, root)
+        loop.done_check_client = checker
+        return loop, executor, client
+
+    monkeypatch.setattr(harness, "_build_loop", build)
+    scenario = _scenario([f"I clicked Submit (step 1). The task is complete.\n{ANSWER_PLAN}"], proof=False)
+    scenario.env.update({"OPERON_RUNNING_PLAN": "on", "OPERON_DONE_CHECK": "on"})
+    _run(monkeypatch, tmp_path, scenario)
+    assert checker.prompts and checker.prompts[0].count("R-1042") == 1
+    assert "[>] report" not in checker.prompts[0]

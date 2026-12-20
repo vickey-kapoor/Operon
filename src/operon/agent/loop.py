@@ -1585,6 +1585,7 @@ class AgentLoop:
         if _enriched is not decision.action:
             decision = decision.model_copy(update={"action": _enriched})
         plan = None
+        ctx.plan_answer = None
         if get_settings().running_plan:
             # KAN-388: take the model's own plan text once, here, and keep it out of everything else: the gates,
             # the done checks, the step log, events and reports all read the stripped words. Nothing acts on it.
@@ -1600,6 +1601,7 @@ class AgentLoop:
         ctx.state.current_subgoal = decision.active_subgoal
         if plan is not None:
             ctx.state.running_plan = plan
+            ctx.plan_answer = plan.answer
 
     async def _gate_stage(self, ctx: StepContext) -> RunResponse | None:
         """Stop if the run was cancelled; pause if the action needs a human."""
@@ -1967,6 +1969,8 @@ class AgentLoop:
             text = ctx.decision.action.text
             if text and text not in closing:
                 closing = f"{closing} {text}".strip()
+            if ctx.plan_answer and ctx.plan_answer not in closing:
+                closing = f"{closing} {ctx.plan_answer}".strip()  # KAN-388: the stripped plan's ANSWER line
             # From memory, not run.jsonl: the log is written by a background queue that may lag a step.
             rows = self._peek(ctx.run_id).proof_rows
             held = {row.get("step_index") for row in rows}
@@ -2055,6 +2059,8 @@ class AgentLoop:
             text = decision.action.text
             if text and text not in closing:
                 closing = f"{closing} {text}".strip()
+            if ctx.plan_answer and ctx.plan_answer not in closing:
+                closing = f"{closing} {ctx.plan_answer}".strip()  # KAN-388: the stripped plan's ANSWER line
             t0 = time.perf_counter()
             counts["checked"] = counts.get("checked", 0) + 1
             result: DoneCheckResult | None

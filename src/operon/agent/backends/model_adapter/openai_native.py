@@ -385,7 +385,7 @@ class OpenAIComputerUseBackend(AgentBackend):
         self._cached_decision = decision
 
         perception = ScreenPerception(
-            summary=text[:2000] or f"{self.environment.title()} screen observed",
+            summary=visible_words(text)[:2000] or f"{self.environment.title()} screen observed",
             page_hint=PageHint.UNKNOWN,
             visible_elements=[],
             capture_artifact_path=screenshot.artifact_path,

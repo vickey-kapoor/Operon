@@ -145,7 +145,7 @@ def _build_step_event(loop, response: RunResponse) -> dict:
             "confidence": policy_decision.get("confidence", 0.0),
             "rule_name": policy_decision.get("rule_name"),
             "subgoal": policy_decision.get("active_subgoal"),
-            "rationale": policy_decision.get("rationale", ""),
+            "rationale": visible_words(policy_decision.get("rationale", "")),
         })
     return event
 

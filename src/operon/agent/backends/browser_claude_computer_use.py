@@ -254,7 +254,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         )
 
         perception = ScreenPerception(
-            summary=text or self._describe(calls) or f"{self.screen_name} screen observed",
+            summary=visible_words(text) or self._describe(calls) or f"{self.screen_name} screen observed",
             page_hint=PageHint.UNKNOWN,
             visible_elements=[],
             capture_artifact_path=screenshot.artifact_path,

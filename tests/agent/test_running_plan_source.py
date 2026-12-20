@@ -350,3 +350,19 @@ def test_the_run_room_shows_the_plan_answer_once_like_the_report(step: dict, sho
     )
     out = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True, timeout=60)
     assert json.loads(out.stdout) == [f"Step 1: {shown}"]
+
+
+@pytest.mark.parametrize("flag", ["on", "off"])
+async def test_an_opencua_malformed_reply_keeps_its_words_and_the_plan_answer(monkeypatch, tmp_path: Path, flag: str) -> None:
+    from tests.agent.backends.test_words_only_marking import _adapter, _decide, _state
+
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", flag)
+    steps = "\n".join(f"[ ] {'step ' * 20}{i}" for i in range(8))
+    text = f"PLAN:\n{steps}\nANSWER: R-1042\n\nI am not sure which account to use."
+    decision = await _decide(_adapter("opencua", chat_reply(content=text)), tmp_path, _state())
+    if flag == "on":
+        assert decision.words_only == "I am not sure which account to use."
+        assert decision.running_plan is not None and decision.running_plan.answer == "R-1042"
+    else:  # as before: the first 500 characters of the raw text, plan block included
+        assert decision.words_only is not None and decision.words_only == text[:500]
+        assert decision.running_plan is None

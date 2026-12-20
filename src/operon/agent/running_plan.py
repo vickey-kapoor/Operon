@@ -119,6 +119,18 @@ def visible_words(text: str | None) -> str:
     return text or ""
 
 
+def cut_keeping_plan(text: str, limit: int) -> str:
+    """``text[:limit]``; with the flag on, the visible words are cut to ``limit`` and the model's plan is kept
+    whole after them, so a PLAN block at the front can neither use up the cut nor lose its ANSWER (KAN-388)."""
+    if not get_settings().running_plan:
+        return text[:limit]
+    plan = parse_plan_block(text)
+    words = strip_plan_block(text)[:limit]
+    if plan is None:
+        return words
+    return f"{words}\n\nPLAN:\n{render_plan(plan)}".strip()
+
+
 def is_plan_only(text: str | None) -> bool:
     """Whether a reply is nothing but the model's PLAN block (flag on): it says nothing about being done."""
     return bool(text and text.strip()) and not visible_words(text).strip() and get_settings().running_plan

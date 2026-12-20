@@ -565,6 +565,37 @@ def _serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _open(args: argparse.Namespace) -> int:
+    """Open the Run room in the default browser (KAN-389). The key goes in the URL fragment, which the
+    page removes at once; this command never prints the key or the full address."""
+    import webbrowser
+    from urllib.parse import quote
+
+    from operon.api.auth import client_api_key
+
+    base = (args.url or get_settings().api_url or _DEFAULT_API).rstrip("/")
+    from operon.api.auth import _LOOPBACK_HOSTS
+    from operon.core.urls import transport_host
+
+    # The key goes in the address, so only a loopback http(s) address is ever opened: a foreign page
+    # there (or one that answers 401 like Operon) could read it. Checked before any request.
+    if transport_host(base) not in _LOOPBACK_HOSTS:
+        print("operon open: only a loopback address (localhost, 127.0.0.1 or ::1, over http or https) is opened, "
+              "because the page receives your API key.", file=sys.stderr)
+        return 1
+    if not _api_answers(base):
+        print(f"operon open: no API answers at {base}. Start it with `operon serve` first.", file=sys.stderr)
+        return 1
+    path = f"/app/runs/{quote(args.run, safe='')}" if args.run else "/app"
+    key = client_api_key()
+    target = f"{base}{path}" + (f"#key={quote(key, safe='')}" if key else "")
+    if not webbrowser.open(target):
+        print(f"operon open: could not start a browser. Open {base}{path} yourself.", file=sys.stderr)
+        return 1
+    print(f"Opening the Run room at {base}/app")
+    return 0
+
+
 def _resolve_api_key(args: argparse.Namespace) -> str | None:
     """--api-key wins; else the contents of --api-key-file; raises ValueError when that file is unusable."""
     if args.api_key or not getattr(args, "api_key_file", None):
@@ -618,6 +649,11 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--log-level", choices=("debug", "info", "warning", "error", "critical"), default="info")
     serve.add_argument("--allow-remote", action="store_true", help="allow a non-loopback --host; this exposes the API beyond this machine")
     serve.set_defaults(func=_serve)
+
+    open_cmd = sub.add_parser("open", help="open the Run room (start and watch a run) in your browser")
+    open_cmd.add_argument("--run", default=None, help="open this run's page")
+    open_cmd.add_argument("--url", default=None, help=f"API address (default $OPERON_API_URL or {_DEFAULT_API})")
+    open_cmd.set_defaults(func=_open)
 
     from operon import browser_profile_command, keys_command, secrets_command
     from operon.environments import cli as environments_cli

@@ -14,11 +14,13 @@ from evals.dashboard import (
     BLOB_SCRIPT,
     BlobStore,
     attach_traces,
+    clean_up_after_import,
     clean_up_blobs,
     cleanup_plan,
     main,
     prepare,
     run_key,
+    task_blob_paths,
 )
 
 NOW = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
@@ -67,6 +69,47 @@ def test_screens_go_up_as_jpeg_and_steps_are_scaled_down(tmp_path) -> None:
         assert image.format == "JPEG" and image.width == 1280
     with Image.open(names[f"bench/{key}/go_back/final.jpg"]) as image:
         assert image.width == 2560  # the graded screen keeps its size
+
+
+def test_dotted_names_never_share_a_converted_file(tmp_path) -> None:
+    # Codex and the verifier on #532: with_suffix cut "a.red" and "a.blue" to one "a.jpg", so both got the last image.
+    screens = tmp_path / "screens"
+    screens.mkdir()
+    Image.new("RGB", (40, 20), (255, 0, 0)).save(screens / "a.red.png")
+    Image.new("RGB", (40, 20), (0, 0, 255)).save(screens / "a.blue.png")
+    report = _report()
+    report["results"] = [{"task": "a.red", "outcome": "success"}, {"task": "a.blue", "outcome": "success"}]
+    report["config"]["model_profile"] = "gpt-6.2-sol"  # a dotted run key too
+    uploaded: list = []
+    work = tmp_path / "work"
+    work.mkdir()
+
+    attach_traces(report, screens, _uploader(uploaded), work)
+
+    colours = {}
+    for path, pathname in uploaded:
+        with Image.open(path) as image:
+            colours[pathname.split("/")[-2]] = image.convert("RGB").getpixel((5, 5))
+    assert colours["a.red"][0] > 200 and colours["a.red"][2] < 50
+    assert colours["a.blue"][2] > 200 and colours["a.blue"][0] < 50
+
+
+def test_a_long_timeout_keeps_its_last_ten_steps_and_a_failure_its_first_forty(tmp_path) -> None:
+    # Codex on #532: the 40 cap ran first, so a 60-step timeout kept steps 31-40, not 51-60.
+    screens = tmp_path / "screens"
+    for task in ("slow_task", "go_back"):
+        for step in range(1, 61):
+            _png(screens / task / f"step_{step}" / "before.png", 20, 10)
+    uploaded: list = []
+    work = tmp_path / "work"
+    work.mkdir()
+    report = _report()
+
+    attach_traces(report, screens, _uploader(uploaded), work)
+
+    timeout, failure = report["results"]
+    assert [s["step"] for s in timeout["step_screenshots"]] == list(range(51, 61))
+    assert [s["step"] for s in failure["step_screenshots"]] == list(range(1, 41))
 
 
 def test_only_a_failed_task_keeps_every_step_screen(tmp_path) -> None:
@@ -133,6 +176,27 @@ def test_the_plan_deletes_unlinked_copies_and_old_steps_but_keeps_final_screens(
     ]
     assert plan["clear"] == [("old", "t", 1)]
     assert plan["kept"] == 4
+
+
+def test_an_old_run_re_imported_in_the_grace_period_keeps_its_links_and_files() -> None:
+    # The verifier on #532: its links were cleared while the grace period kept its fresh files.
+    fresh = (NOW - timedelta(hours=2)).isoformat()
+    blobs = [_blob("bench/old/t/final.jpg", uploaded=fresh), _blob("bench/old/t/step_001.jpg", uploaded=fresh)]
+    tasks = [_task("old", OLD_RUN, "bench/old/t/final.jpg", ["bench/old/t/step_001.jpg"])]
+    plan = cleanup_plan(blobs, tasks, NOW)
+    assert plan["deletes"] == [] and plan["clear"] == []
+
+
+def test_the_list_sha_covers_the_links_it_clears() -> None:
+    blobs, tasks = _store_and_tasks()
+    with_clear = cleanup_plan(blobs, tasks, NOW)
+    without = cleanup_plan(blobs, [{**t, "started_at": NOW} for t in tasks], NOW)
+    assert with_clear["clear"] and not without["clear"] and with_clear["sha"] != without["sha"]
+
+
+def test_a_percent_encoded_link_matches_its_listed_pathname() -> None:
+    paths, _ = task_blob_paths({"screenshot_url": "https://store.example/bench/run/a%20b/final.jpg"})
+    assert paths == {"bench/run/a b/final.jpg"}
 
 
 def test_the_plan_refuses_when_the_database_links_to_nothing() -> None:
@@ -207,3 +271,24 @@ def test_the_command_refuses_a_delete_without_a_sha(monkeypatch, capsys) -> None
     monkeypatch.setenv("BLOB_READ_WRITE_TOKEN", "vercel_blob_rw_fake_value")
     assert main(["cleanup-blobs", "--database-url", "postgresql://unused", "--delete"]) == 2
     assert "--expect-sha" in capsys.readouterr().err
+
+
+def test_the_import_cleanup_dry_run_deletes_nothing_and_a_failure_never_raises(capsys) -> None:
+    blobs, tasks = _store_and_tasks()
+    store, conn = _FakeStore(blobs), _FakeConn(tasks)
+    clean_up_after_import(conn, store, "dry-run")
+    assert store.deleted == [] and conn.updates == []
+
+    class _Broken(_FakeStore):
+        def files(self) -> list[dict]:
+            raise RuntimeError("store unreachable")
+
+    clean_up_after_import(conn, _Broken(blobs), "delete")
+    assert "Could not clean up the blob store: store unreachable" in capsys.readouterr().err
+
+
+def test_the_import_cleanup_delete_mode_deletes_its_own_plan() -> None:
+    blobs, tasks = _store_and_tasks()
+    store, conn = _FakeStore(blobs), _FakeConn(tasks)
+    clean_up_after_import(conn, store, "delete")
+    assert len(store.deleted) == 3 and conn.updates == [("old", "t", 1)]

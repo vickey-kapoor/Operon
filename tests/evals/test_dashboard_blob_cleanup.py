@@ -1,0 +1,209 @@
+"""KAN-386: the eval site's blob store gets fixed names, smaller screens and a cleanup that never deletes unasked."""
+
+from __future__ import annotations
+
+import contextlib
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from evals.dashboard import (
+    BLOB_CLEANUP_SCRIPT,
+    BLOB_SCRIPT,
+    BlobStore,
+    attach_traces,
+    clean_up_blobs,
+    cleanup_plan,
+    main,
+    prepare,
+    run_key,
+)
+
+NOW = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+OLD_RUN = NOW - timedelta(days=90)
+NEW_RUN = NOW - timedelta(days=5)
+LONG_AGO = (NOW - timedelta(days=80)).isoformat()
+
+
+def _report() -> dict:
+    return prepare({
+        "suite": "full", "mode": "browser", "started_at": "20261024T012945Z", "backend": "computer_use",
+        "summary": {"tasks": 2, "success": 0, "success_rate": 0.0},
+        "results": [{"task": "slow_task", "outcome": "timeout"}, {"task": "go_back", "outcome": "failure"}],
+    }, {})
+
+
+def _png(path: Path, width: int = 2560, height: int = 1440) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (width, height), (40, 90, 160)).save(path, "PNG")
+
+
+def _uploader(uploaded: list):
+    def upload(files):
+        uploaded.extend(files)
+        return [f"https://store.example/{pathname}" for _, pathname in files]
+    return upload
+
+
+def test_screens_go_up_as_jpeg_and_steps_are_scaled_down(tmp_path) -> None:
+    screens = tmp_path / "screens"
+    _png(screens / "go_back.png")
+    _png(screens / "go_back" / "step_1" / "before.png")
+    (screens / "slow_task.png").write_bytes(b"not an image")  # still uploaded, as the PNG it is
+    uploaded: list = []
+    work = tmp_path / "work"
+    work.mkdir()
+
+    attach_traces(_report(), screens, _uploader(uploaded), work)
+
+    key = run_key(_report())
+    names = {pathname: path for path, pathname in uploaded}
+    assert f"bench/{key}/slow_task/final.png" in names
+    assert f"bench/{key}/go_back/final.jpg" in names
+    step = names[f"bench/{key}/go_back/step_001.jpg"]
+    with Image.open(step) as image:
+        assert image.format == "JPEG" and image.width == 1280
+    with Image.open(names[f"bench/{key}/go_back/final.jpg"]) as image:
+        assert image.width == 2560  # the graded screen keeps its size
+
+
+def test_only_a_failed_task_keeps_every_step_screen(tmp_path) -> None:
+    screens = tmp_path / "screens"
+    for task in ("slow_task", "go_back"):
+        for step in range(1, 16):
+            _png(screens / task / f"step_{step}" / "before.png", 20, 10)
+    uploaded: list = []
+    work = tmp_path / "work"
+    work.mkdir()
+    report = _report()
+
+    attach_traces(report, screens, _uploader(uploaded), work)
+
+    timeout, failure = report["results"]
+    assert [s["step"] for s in timeout["step_screenshots"]] == list(range(6, 16))
+    assert [s["step"] for s in failure["step_screenshots"]] == list(range(1, 16))
+
+
+def test_uploads_use_fixed_names_that_overwrite() -> None:
+    script = BLOB_SCRIPT.read_text(encoding="utf-8")
+    assert "addRandomSuffix: false" in script and "allowOverwrite: true" in script
+    assert "immutable" not in (BLOB_SCRIPT.parents[1] / "api" / "blob.js").read_text(encoding="utf-8")
+    assert BLOB_CLEANUP_SCRIPT.is_file()
+
+
+def _blob(pathname: str, size: int = 1_000_000, uploaded: str = LONG_AGO) -> dict:
+    return {"url": f"https://store.example/{pathname}", "pathname": pathname, "size": size, "uploadedAt": uploaded}
+
+
+def _task(run: str, started: datetime, final: str, steps: list[str] = (), trace: str | None = None) -> dict:
+    result: dict = {"task": "t", "screenshot_url": f"https://store.example/{final}"}
+    if steps:
+        result["step_screenshots"] = [{"step": i, "url": f"https://store.example/{p}"} for i, p in enumerate(steps)]
+    if trace:
+        result["trace_url"] = f"https://store.example/{trace}"
+    return {"run_key": run, "task": "t", "attempt": 1, "result": result, "started_at": started}
+
+
+def _store_and_tasks():
+    blobs = [
+        _blob("bench/old/t/final-AbC123.png"),           # linked: kept
+        _blob("bench/old/t/step_001-AbC123.png"),        # old run's step screen: expired
+        _blob("bench/old/t/trace-AbC123.zip"),           # old run's trace: expired
+        _blob("bench/old/t/final-ZzZ999.png"),           # a copy an earlier import left: not linked
+        _blob("bench/new/t/final.jpg"),                  # linked: kept
+        _blob("bench/new/t/step_001.jpg"),               # new run's step screen: kept
+        _blob("bench/new/t/step_002.jpg", uploaded=(NOW - timedelta(hours=1)).isoformat()),  # just uploaded: kept
+    ]
+    tasks = [
+        _task("old", OLD_RUN, "bench/old/t/final-AbC123.png", ["bench/old/t/step_001-AbC123.png"],
+              "bench/old/t/trace-AbC123.zip"),
+        _task("new", NEW_RUN, "bench/new/t/final.jpg", ["bench/new/t/step_001.jpg"]),
+    ]
+    return blobs, tasks
+
+
+def test_the_plan_deletes_unlinked_copies_and_old_steps_but_keeps_final_screens() -> None:
+    blobs, tasks = _store_and_tasks()
+    plan = cleanup_plan(blobs, tasks, NOW)
+    assert [b["pathname"] for b in plan["orphans"]] == ["bench/old/t/final-ZzZ999.png"]
+    assert sorted(b["pathname"] for b in plan["expired"]) == [
+        "bench/old/t/step_001-AbC123.png", "bench/old/t/trace-AbC123.zip",
+    ]
+    assert plan["clear"] == [("old", "t", 1)]
+    assert plan["kept"] == 4
+
+
+def test_the_plan_refuses_when_the_database_links_to_nothing() -> None:
+    blobs, _ = _store_and_tasks()
+    with pytest.raises(RuntimeError, match="links to no stored file"):
+        cleanup_plan(blobs, [], NOW)
+
+
+class _FakeStore(BlobStore):
+    def __init__(self, blobs: list[dict]) -> None:
+        self.blobs = blobs
+        self.deleted: list[str] = []
+
+    def files(self) -> list[dict]:
+        return list(self.blobs)
+
+    def delete(self, urls: list[str]) -> int:
+        self.deleted.extend(urls)
+        return len(urls)
+
+
+class _FakeConn:
+    def __init__(self, tasks: list[dict]) -> None:
+        self.tasks = tasks
+        self.updates: list[tuple] = []
+
+    def execute(self, sql: str, params: tuple = ()):
+        if sql.startswith("UPDATE"):
+            self.updates.append(params)
+        rows = [(t["run_key"], t["task"], t["attempt"], t["result"], t["started_at"]) for t in self.tasks]
+        return type("Cursor", (), {"fetchall": lambda _self: rows})()
+
+    def transaction(self):
+        return contextlib.nullcontext()
+
+    def rollback(self) -> None:
+        pass
+
+    def commit(self) -> None:
+        pass
+
+
+def test_a_dry_run_deletes_nothing_and_writes_the_full_list(tmp_path, capsys) -> None:
+    blobs, tasks = _store_and_tasks()
+    store, conn = _FakeStore(blobs), _FakeConn(tasks)
+    listing = tmp_path / "list.tsv"
+
+    plan = clean_up_blobs(conn, store, list_file=listing, now=NOW)
+
+    assert store.deleted == [] and conn.updates == []
+    out = capsys.readouterr().out
+    assert "would delete 3 files, 3.0 MB" in out and plan["sha"] in out and "dry run: nothing deleted" in out
+    assert listing.read_text(encoding="utf-8").count("bench/") == 3
+
+
+def test_a_delete_needs_the_approved_list_sha(tmp_path) -> None:
+    blobs, tasks = _store_and_tasks()
+    store, conn = _FakeStore(blobs), _FakeConn(tasks)
+    with pytest.raises(RuntimeError, match="nothing deleted"):
+        clean_up_blobs(conn, store, delete=True, expect_sha="0123456789abcdef", now=NOW)
+    assert store.deleted == [] and conn.updates == []
+
+    sha = cleanup_plan(blobs, tasks, NOW)["sha"]
+    clean_up_blobs(conn, store, delete=True, expect_sha=sha, now=NOW)
+    assert sorted(store.deleted) == sorted(
+        f"https://store.example/bench/old/t/{n}" for n in ("final-ZzZ999.png", "step_001-AbC123.png", "trace-AbC123.zip")
+    )
+    assert conn.updates == [("old", "t", 1)]
+
+
+def test_the_command_refuses_a_delete_without_a_sha(monkeypatch, capsys) -> None:
+    monkeypatch.setenv("BLOB_READ_WRITE_TOKEN", "vercel_blob_rw_fake_value")
+    assert main(["cleanup-blobs", "--database-url", "postgresql://unused", "--delete"]) == 2
+    assert "--expect-sha" in capsys.readouterr().err

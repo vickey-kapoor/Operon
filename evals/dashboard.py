@@ -28,7 +28,16 @@ and a zip of the whole run folder. The links go into the task's stored result
 (``screenshot_url``, ``step_screenshots``, ``trace_url``). The upload itself runs
 ``dashboard/scripts/blob-upload.mjs`` (Vercel's ``@vercel/blob`` client), so it needs
 ``npm ci`` in ``dashboard/`` first. The store is private; the dashboard reads the
-files through its ``/api/blob`` route.
+files through its ``/api/blob`` route. Files have fixed names and a re-import overwrites
+them. Screens are saved as JPEG when Pillow is installed (PNG otherwise), step screens
+scaled down, and only the last 10 steps are kept unless the task failed (KAN-386).
+
+``cleanup-blobs`` lists the store and finds files no ``bench_task_results`` row points to
+(copies left by older imports) and the step screens and trace zips of runs older than 60
+days (each task's final screen stays). It only prints and writes the list unless
+``--delete --expect-sha <sha>`` is given with the list hash a dry run printed: a deleted
+file cannot be brought back, so only a list a person approved is ever deleted. ``import
+--blob-cleanup`` runs the same check at the end of an import.
 
 ``--alert`` posts to a Slack incoming webhook (``SLACK_WEBHOOK_URL``) only for critical
 problems: a run that stopped at its cost cap, or an OSWorld, Mind2Web or grounding run that fell beyond the drop threshold (KAN-258). (The workflow adds the other critical one: a
@@ -37,15 +46,17 @@ benchmark or import run that failed.)"""
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -119,6 +130,16 @@ DASHBOARD_URL = "https://operon-evals.vercel.app"
 BLOB_SCRIPT = Path(__file__).resolve().parents[1] / "dashboard" / "scripts" / "blob-upload.mjs"
 # A task's step screens beyond this many are left out of the dashboard (the zip has them all).
 MAX_STEP_SCREENS = 40
+# KAN-386: a task that did not fail outright (a timeout, an error, a false success) keeps only its last steps.
+KEPT_STEP_SCREENS = 10
+STEP_SCREEN_WIDTH = 1280  # step screens are scaled down to this width
+FINAL_JPEG_QUALITY = 85
+STEP_JPEG_QUALITY = 70
+# KAN-386: the store's step screens and trace zips of runs older than this are deleted; final screens stay.
+BLOB_RETENTION_DAYS = 60
+# A file uploaded this recently is never deleted, so an import that is still writing its rows keeps its files.
+BLOB_CLEANUP_GRACE_HOURS = 24
+BLOB_CLEANUP_SCRIPT = BLOB_SCRIPT.with_name("blob-cleanup.mjs")
 
 # Takes (local file, blob pathname) pairs; returns each file's public URL, in order.
 Uploader = Callable[[list[tuple[Path, str]]], list[str]]
@@ -663,6 +684,28 @@ def trace_files(screens: Path, task: str) -> tuple[Path | None, list[tuple[int, 
     return (final if final_ok else None), steps[:MAX_STEP_SCREENS], (run_dir if run_dir_ok else None)
 
 
+def shrink_screen(path: Path, dest_stem: Path, max_width: int | None, quality: int) -> Path:
+    """A JPEG copy of a PNG screen at ``dest_stem.jpg``, at most ``max_width`` wide (KAN-386).
+
+    The import job may run without Pillow; then, or when the image cannot be read, the PNG
+    itself is uploaded, as before."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return path
+    dest = dest_stem.with_suffix(".jpg")
+    try:
+        with Image.open(path) as source:
+            image = source.convert("RGB")
+        if max_width and image.width > max_width:
+            image = image.resize((max_width, round(image.height * max_width / image.width)), Image.Resampling.LANCZOS)
+        image.save(dest, "JPEG", quality=quality, optimize=True)
+    except Exception as exc:  # a screen that will not convert is still worth uploading
+        print(f"::warning::Could not convert {path.name} to JPEG, uploading the PNG: {exc}", file=sys.stderr)
+        return path
+    return dest
+
+
 def attach_traces(report: dict, screens: Path, uploader: Uploader, work_dir: Path) -> int:
     """Upload a prepared report's screens and record their links in its results; returns the file count."""
     key = run_key(report)
@@ -674,11 +717,15 @@ def attach_traces(report: dict, screens: Path, uploader: Uploader, work_dir: Pat
         task = str(result["task"]) if attempt == 1 else f"{result['task']}-try{attempt}"
         safe = re.sub(r"[^A-Za-z0-9_.-]", "_", task)
         final, steps, run_dir = trace_files(screens, task)
+        if result.get("outcome") != "failure":
+            steps = steps[-KEPT_STEP_SCREENS:]
         if final:
-            uploads.append((final, f"bench/{key}/{safe}/final.png"))
+            shot = shrink_screen(final, work_dir / f"{key}-{safe}-final", None, FINAL_JPEG_QUALITY)
+            uploads.append((shot, f"bench/{key}/{safe}/final{shot.suffix}"))
             slots.append((result, "screenshot_url", None))
         for number, path in steps:
-            uploads.append((path, f"bench/{key}/{safe}/step_{number:03d}.png"))
+            shot = shrink_screen(path, work_dir / f"{key}-{safe}-step_{number:03d}", STEP_SCREEN_WIDTH, STEP_JPEG_QUALITY)
+            uploads.append((shot, f"bench/{key}/{safe}/step_{number:03d}{shot.suffix}"))
             slots.append((result, "step_screenshots", number))
         if run_dir:
             archive = work_dir / f"{key}-{safe}.zip"
@@ -714,6 +761,190 @@ def blob_uploader(token: str) -> Uploader:
 
     return upload
 
+
+
+# ---------- cleaning up the blob store (KAN-386) ----------
+
+# A step screen (``step_007.png`` or ``.jpg``) or a trace zip, with or without the random suffix older imports
+# added (``step_007-AbC123.png``): what the retention rule removes from old runs. A final screen never matches.
+_RETAINED_ONLY_WHILE_NEW = re.compile(r"/(step_\d+(-[A-Za-z0-9]+)?\.(png|jpg|webp)|trace(-[A-Za-z0-9]+)?\.zip)$")
+
+
+class BlobStore:
+    """The store's file list and its delete call; ``blob_store`` runs Vercel's own client, tests pass a fake."""
+
+    def files(self) -> list[dict]:  # {url, pathname, size, uploadedAt}
+        raise NotImplementedError
+
+    def delete(self, urls: list[str]) -> int:
+        raise NotImplementedError
+
+
+def blob_store(token: str) -> BlobStore:
+    """List and delete through ``dashboard/scripts/blob-cleanup.mjs``."""
+
+    def node(mode: str, stdin: str = "") -> Any:
+        done = subprocess.run(
+            ["node", str(BLOB_CLEANUP_SCRIPT), mode],
+            input=stdin, capture_output=True, text=True, check=False,
+            env={**os.environ, "BLOB_READ_WRITE_TOKEN": token},
+        )
+        if done.returncode != 0:
+            raise RuntimeError(f"blob {mode} failed: {done.stderr.strip()[-500:]}")
+        return json.loads(done.stdout)
+
+    class _Store(BlobStore):
+        def files(self) -> list[dict]:
+            return node("list")
+
+        def delete(self, urls: list[str]) -> int:
+            return int(node("delete", json.dumps(urls)))
+
+    return _Store()
+
+
+def _blob_path(url: object) -> str | None:
+    """The store pathname (``bench/...``) a stored link points to, or None for anything else."""
+    if not isinstance(url, str) or not url:
+        return None
+    path = urllib.parse.unquote(urllib.parse.urlparse(url).path).lstrip("/")
+    return path or None
+
+
+def task_blob_paths(result: dict) -> tuple[set[str], set[str]]:
+    """The pathnames a stored task result links to: (all of them, the step screens and trace zip only)."""
+    steps = [s.get("url") for s in result.get("step_screenshots") or [] if isinstance(s, dict)]
+    old_only = {p for p in (_blob_path(u) for u in [result.get("trace_url"), *steps]) if p}
+    final = _blob_path(result.get("screenshot_url"))
+    return old_only | ({final} if final else set()), old_only
+
+
+def _as_utc(value: object) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, str) and value:
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    return None
+
+
+def cleanup_plan(blobs: list[dict], tasks: list[dict], now: datetime) -> dict:
+    """What a cleanup deletes: files no task row links to, and old runs' step screens and trace zips.
+
+    ``tasks`` are stored task rows (``run_key``, ``task``, ``attempt``, ``result``, ``started_at``). A file
+    uploaded in the last ``BLOB_CLEANUP_GRACE_HOURS`` is never deleted. ``clear`` names the old task rows whose
+    step-screen and trace links go, so the dashboard shows no broken link. With files in the store but not
+    one link in the database the plan refuses: an empty or unreadable table would otherwise delete everything.
+    """
+    referenced: set[str] = set()
+    expired_paths: set[str] = set()
+    clear: list[tuple[str, str, int]] = []
+    cutoff = now - timedelta(days=BLOB_RETENTION_DAYS)
+    for row in tasks:
+        result = row.get("result") or {}
+        paths, old_only = task_blob_paths(result)
+        referenced |= paths
+        started = _as_utc(row.get("started_at"))
+        if started is not None and started < cutoff and (result.get("step_screenshots") or result.get("trace_url")):
+            expired_paths |= {p for p in old_only if _RETAINED_ONLY_WHILE_NEW.search(p)}
+            clear.append((row["run_key"], row["task"], int(row.get("attempt") or 1)))
+    if blobs and not referenced:
+        raise RuntimeError("the database links to no stored file at all, so nothing is deleted (is it the right database?)")
+    grace = now - timedelta(hours=BLOB_CLEANUP_GRACE_HOURS)
+    orphans, expired = [], []
+    for blob in blobs:
+        pathname = str(blob.get("pathname") or "")
+        uploaded = _as_utc(blob.get("uploadedAt"))
+        if not pathname.startswith("bench/") or uploaded is None or uploaded > grace:
+            continue
+        if pathname not in referenced:
+            orphans.append(blob)
+        elif pathname in expired_paths:
+            expired.append(blob)
+    deletes = sorted(orphans + expired, key=lambda b: b["pathname"])
+    digest = hashlib.sha256("\n".join(b["pathname"] for b in deletes).encode("utf-8")).hexdigest()[:16]
+    return {"orphans": orphans, "expired": expired, "deletes": deletes, "clear": clear, "sha": digest,
+            "kept": len(blobs) - len(deletes), "kept_bytes": sum(int(b.get("size") or 0) for b in blobs) - _bytes(deletes)}
+
+
+def _bytes(blobs: list[dict]) -> int:
+    return sum(int(b.get("size") or 0) for b in blobs)
+
+
+def _mb(size: int) -> str:
+    return f"{size / 1_000_000:.1f} MB"
+
+
+def cleanup_summary(plan: dict, sample: int = 10) -> str:
+    deletes = plan["deletes"]
+    lines = [
+        f"would delete {len(deletes)} files, {_mb(_bytes(deletes))} (list sha {plan['sha']})",
+        f"  not linked from any task row: {len(plan['orphans'])} files, {_mb(_bytes(plan['orphans']))}",
+        f"  step screens and trace zips of runs older than {BLOB_RETENTION_DAYS} days: "
+        f"{len(plan['expired'])} files, {_mb(_bytes(plan['expired']))}",
+        f"  task rows whose step-screen and trace links would be cleared: {len(plan['clear'])}",
+        f"would keep {plan['kept']} files, {_mb(plan['kept_bytes'])}",
+    ]
+    if deletes:
+        lines.append(f"first {min(sample, len(deletes))} of the list:")
+        lines += [f"  {b['pathname']}" for b in deletes[:sample]]
+    return "\n".join(lines)
+
+
+def write_cleanup_list(plan: dict, path: Path) -> None:
+    orphans = {id(b) for b in plan["orphans"]}
+    with path.open("w", encoding="utf-8") as out:
+        out.write(f"# list sha {plan['sha']}\nreason\tbytes\tuploaded_at\tpathname\n")
+        for b in plan["deletes"]:
+            reason = "not-linked" if id(b) in orphans else f"older-than-{BLOB_RETENTION_DAYS}-days"
+            out.write(f"{reason}\t{b.get('size')}\t{b.get('uploadedAt')}\t{b['pathname']}\n")
+
+
+def stored_tasks(conn) -> list[dict]:
+    rows = conn.execute(
+        "SELECT t.run_key, t.task, t.attempt, t.result, r.started_at "
+        "FROM bench_task_results t JOIN bench_runs r ON r.key = t.run_key"
+    ).fetchall()
+    return [{"run_key": k, "task": t, "attempt": a, "result": res, "started_at": st} for k, t, a, res, st in rows]
+
+
+def clean_up_blobs(
+    conn, store: BlobStore, *, delete: bool = False, expect_sha: str | None = None,
+    list_file: Path | None = None, now: datetime | None = None,
+) -> dict:
+    """Plan a cleanup and print it; with ``delete`` and the plan's own sha, clear the old links and delete the files.
+
+    The links are cleared first and committed, then the files deleted: a delete that fails half-way only leaves
+    unlinked files, which the next cleanup finds.
+    """
+    plan = cleanup_plan(store.files(), stored_tasks(conn), now or datetime.now(timezone.utc))
+    conn.rollback()  # end the read
+    print(cleanup_summary(plan))
+    if list_file:
+        write_cleanup_list(plan, list_file)
+    if not delete:
+        print("dry run: nothing deleted")
+        return plan
+    if not expect_sha or expect_sha != plan["sha"]:
+        raise RuntimeError(
+            f"the list has sha {plan['sha']}, not the approved {expect_sha or '(none)'}: nothing deleted; "
+            "run a dry run again and approve that list"
+        )
+    if plan["clear"]:
+        with conn.transaction():
+            for run_key_, task, attempt in plan["clear"]:
+                conn.execute(
+                    "UPDATE bench_task_results SET result = result - 'step_screenshots' - 'trace_url' "
+                    "WHERE run_key = %s AND task = %s AND attempt = %s",
+                    (run_key_, task, attempt),
+                )
+        conn.commit()
+    deleted = store.delete([b["url"] for b in plan["deletes"]]) if plan["deletes"] else 0
+    print(f"deleted {deleted} files and cleared the step-screen and trace links of {len(plan['clear'])} task rows")
+    return plan
 
 # ---------- alerts ----------
 
@@ -1089,12 +1320,20 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--flag", help="why this run is left out of trends")
     add.add_argument("--skip-partial", action="store_true", help="leave out partial-*.json (--only/--category runs; imported and flagged by default)")
     add.add_argument("--blob", action="store_true", help="upload screenshots and traces to Vercel Blob ($BLOB_READ_WRITE_TOKEN)")
+    add.add_argument("--blob-cleanup", choices=("off", "dry-run", "delete"), default="off",
+                     help="after the import, check the blob store for unlinked files and old step screens (KAN-386); "
+                          "delete removes them without a list approval, so it is only for after the first approved cleanup")
     add.add_argument("--alert", action="store_true", help="post critical problems (cost-cap stops) to Slack ($SLACK_WEBHOOK_URL)")
     add.add_argument("--drop-points", type=float, default=None,
                      help="flag an OSWorld, Mind2Web or grounding run that fell this many points or more against its last good run "
                           "(default: $OPERON_BENCH_DROP_POINTS, else 8 for OSWorld and Mind2Web and 5 for grounding; 0 turns the flag off)")
     add.add_argument("--alerts-file", type=Path, help="append each alert sent to Slack to this file")
     add.add_argument("--comment-file", type=Path, help="write the results table for a /bench PR comment (Markdown) here")
+    clean = commands.add_parser("cleanup-blobs", help="find (and with --delete remove) blob files nothing needs (KAN-386)")
+    clean.add_argument("--database-url", default=os.getenv("DATABASE_URL"), help="Postgres URL (default: $DATABASE_URL)")
+    clean.add_argument("--list-file", type=Path, help="write the full list of files to delete here (tab-separated)")
+    clean.add_argument("--delete", action="store_true", help="really delete; needs --expect-sha")
+    clean.add_argument("--expect-sha", help="the list sha a dry run printed and a person approved")
     free = commands.add_parser("import-scorecard", help="write the nightly free scorecard to the dashboard database (KAN-248)")
     free.add_argument("paths", nargs="+", type=Path, help="free-scorecard.json files or folders holding them (and free-score.json)")
     free.add_argument("--database-url", default=os.getenv("DATABASE_URL"), help="Postgres URL (default: $DATABASE_URL)")
@@ -1115,6 +1354,22 @@ def main(argv: list[str]) -> int:
         if not ids:
             print("No free scorecard found.", file=sys.stderr)
             return 1
+        return 0
+    if args.command == "cleanup-blobs":
+        token = os.getenv("BLOB_READ_WRITE_TOKEN")
+        if not token:
+            print("Set BLOB_READ_WRITE_TOKEN to the blob store's token.", file=sys.stderr)
+            return 2
+        if args.delete and not args.expect_sha:
+            print("--delete needs --expect-sha: the sha of the list a person approved.", file=sys.stderr)
+            return 2
+        with connect(args.database_url) as conn:
+            try:
+                clean_up_blobs(conn, blob_store(token), delete=args.delete, expect_sha=args.expect_sha,
+                               list_file=args.list_file)
+            except RuntimeError as exc:
+                print(f"::error::{exc}", file=sys.stderr)
+                return 1
         return 0
     overrides = {
         "backend": args.backend,
@@ -1154,6 +1409,19 @@ def main(argv: list[str]) -> int:
             args.paths, conn, overrides, not args.skip_partial, uploader=uploader, notify=notify, comment_rows=rows,
             drop_threshold=drop_threshold,
         )
+        if uploader and args.blob_cleanup != "off":
+            token = os.environ["BLOB_READ_WRITE_TOKEN"]
+            try:
+                store = blob_store(token)
+                if args.blob_cleanup == "delete":  # turned on only after the first list was approved
+                    plan = cleanup_plan(store.files(), stored_tasks(conn), datetime.now(timezone.utc))
+                    conn.rollback()
+                    clean_up_blobs(conn, store, delete=True, expect_sha=plan["sha"])
+                else:
+                    clean_up_blobs(conn, store)
+            except Exception as exc:  # the import is saved; a cleanup that fails waits for the next one
+                conn.rollback()
+                print(f"::warning::Could not clean up the blob store: {exc}", file=sys.stderr)
     if args.comment_file and rows:
         args.comment_file.write_text(change_markdown(rows, DASHBOARD_URL), encoding="utf-8")
     for key in keys:

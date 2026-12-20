@@ -142,6 +142,24 @@ def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
             expect(page.locator("#live-img")).to_be_visible(timeout=15_000)
             expect(page.locator("#step-counter")).to_contain_text("Step 3 of 25")
 
+            # the step log (KAN-390): a labelled row per step, a browser group, a Thought block, a loaded thumbnail
+            expect(page.locator("#steps .step-row .step-label", has_text="Clicked (").first).to_be_visible(timeout=15_000)
+            expect(page.locator("#steps details.env-group > summary").first).to_have_text("Using web browser")
+            thought = page.locator("#steps details.thought").first
+            expect(thought).to_be_attached()
+            assert thought.get_attribute("open") is None
+            thought.locator("summary").click()
+            expect(thought).to_have_attribute("open", "")
+            page.wait_for_function(
+                "() => { const i = document.querySelector('#steps img.thumb'); return !!i && i.naturalWidth > 0; }",
+                timeout=15_000,
+            )
+            page.locator("#steps img.thumb").first.click()
+            expect(page.locator(".lightbox-img")).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(page.locator(".lightbox")).to_have_count(0)
+            assert "Step 1" not in page.locator("#steps").inner_text()  # the old "Step N: action" lines are gone
+
             # a reload comes back to the same run, and the run is in the sidebar
             page.reload()
             assert page.url == run_url

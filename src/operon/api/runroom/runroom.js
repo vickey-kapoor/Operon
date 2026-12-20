@@ -254,6 +254,7 @@
     runPoll = null;
     closeLive();
     live.shotPath = null;
+    freeStepLog();
   }
 
   function showRun(id) {
@@ -263,6 +264,7 @@
     $("run").hidden = false;
     $("run").classList.remove("expanded");
     $("expand").setAttribute("aria-pressed", "false");
+    freeStepLog();
     $("steps").textContent = "";
     $("run-title").hidden = true;
     $("step-counter").hidden = true;
@@ -312,16 +314,277 @@
     counter.hidden = false;
     counter.textContent = "Step " + run.step_count + " of " + run.max_steps;
     $("stop-run").hidden = !!run.done;
-    renderSteps(run.recent_steps || []);
+    renderSteps(run);
     updateLiveView(run);
   }
 
-  function renderSteps(steps) {
+  // ---- step log (KAN-390) ----
+  // Only the server's masked fields are read here: label, channel, thought, tools, screenshot_url and
+  // environment_block. The raw action, detail, why and text keys of a step are never shown.
+  var CHANNEL_NAMES = { pixels: "Pixels", structure: "Screen structure", code: "Code" };
+  var RESULT_SHORT = 160;
+  var stepLog = null;
+
+  function newStepLog() {
     var box = $("steps");
     box.textContent = "";
-    steps.forEach(function (s) {
-      box.appendChild(el("div", "step-line" + (s.ok === false ? " bad" : ""), "Step " + s.step + ": " + s.action));
+    var plan = el("section", "plan-card");
+    plan.hidden = true;
+    var list = el("div", "step-list");
+    var tail = el("div", "step-tail");
+    box.appendChild(plan);
+    box.appendChild(list);
+    box.appendChild(tail);
+    stepLog = { plan: plan, planSig: "", list: list, tail: tail, rows: {}, order: [], groups: {}, reportLoads: 0 };
+  }
+
+  function freeStepLog() {
+    if (!stepLog) return;
+    Object.keys(stepLog.rows).forEach(function (k) {
+      var row = stepLog.rows[k];
+      if (row.blobUrl) URL.revokeObjectURL(row.blobUrl);
+      row.blobUrl = null;
     });
+    closeLightbox();
+    stepLog = null;
+  }
+
+  function stepKey(s, seenRetries) {
+    if (s.checked_by === "retried") {
+      var n = (seenRetries[s.step] = (seenRetries[s.step] || 0) + 1);
+      return s.step + "r" + n;
+    }
+    return String(s.step);
+  }
+
+  function sortKey(key) {
+    var m = /^(\d+)(?:r(\d+))?$/.exec(key);
+    return [parseInt(m[1], 10), m[2] ? parseInt(m[2], 10) : 1000];
+  }
+
+  function renderPlan(plan) {
+    var card = stepLog.plan;
+    var sig = JSON.stringify(plan || null);
+    if (sig === stepLog.planSig) return;
+    stepLog.planSig = sig;
+    card.textContent = "";
+    if (!plan || !plan.steps || !plan.steps.length) { card.hidden = true; return; }
+    card.hidden = false;
+    card.appendChild(el("h3", "section-label", "PLAN"));
+    var ul = el("ul", "plan-list");
+    plan.steps.forEach(function (item) {
+      var status = item.status === "done" || item.status === "now" ? item.status : "todo";
+      var mark = status === "done" ? "\u2713" : status === "now" ? "\u2192" : "\u00b7";
+      var li = el("li", "plan-item " + status);
+      li.appendChild(el("span", "plan-mark", mark));
+      li.appendChild(el("span", "plan-text", String(item.text)));
+      ul.appendChild(li);
+    });
+    card.appendChild(ul);
+    if (plan.answer) card.appendChild(el("p", "plan-answer", "Answer: " + plan.answer));
+  }
+
+  function toolCard(t) {
+    var card = el("div", "tool-card");
+    card.appendChild(el("div", "tool-ran", t.name + " ran: " + (t.ran || "")));
+    var result = String(t.result || "");
+    if (result) {
+      var res = el("div", "tool-result", result.length > RESULT_SHORT ? result.slice(0, RESULT_SHORT) + "..." : result);
+      card.appendChild(res);
+      if (result.length > RESULT_SHORT) {
+        var more = el("button", "show-more", "Show more");
+        more.type = "button";
+        more.addEventListener("click", function () {
+          var open = more.textContent === "Show more";
+          res.textContent = open ? result : result.slice(0, RESULT_SHORT) + "...";
+          more.textContent = open ? "Show less" : "Show more";
+        });
+        card.appendChild(more);
+      }
+    }
+    var needed = t.approval === "needed";
+    var badge = el("span", "approval-badge " + (needed ? "needed" : "safe"), needed ? "Needed your approval" : "Safe, no approval needed");
+    badge.title = "Approval is recorded per step, not per tool";
+    badge.setAttribute("aria-label", badge.textContent + ". Approval is recorded per step.");
+    card.appendChild(badge);
+    return card;
+  }
+
+  function buildRow(key, s) {
+    var node = el("div", "step-row" + (s.ok === false ? " bad" : ""));
+    var head = el("div", "step-head");
+    head.appendChild(el("span", "step-num", String(s.step)));
+    head.appendChild(el("span", "step-label", s.label || ""));
+    var chip = CHANNEL_NAMES[s.channel];
+    if (chip) head.appendChild(el("span", "chip-tag " + s.channel, chip));
+    node.appendChild(head);
+    var body = el("div", "step-body");
+    if (s.thought) {
+      var d = el("details", "thought");
+      d.appendChild(el("summary", "", "Thought"));
+      d.appendChild(el("p", "thought-text", s.thought));
+      body.appendChild(d);
+    }
+    (s.tools || []).forEach(function (t) { body.appendChild(toolCard(t)); });
+    var shot = el("div", "step-shot");
+    body.appendChild(shot);
+    node.appendChild(body);
+    return { key: key, node: node, shot: shot, sig: "", shotUrl: null, blobUrl: null, inflight: false, tries: 0, block: s.environment_block || null };
+  }
+
+  function rowSig(s) {
+    return JSON.stringify([s.label, s.channel, s.thought, s.tools, s.environment_block, s.ok]);
+  }
+
+  function loadThumb(row, url) {
+    if (!url || row.inflight || row.shotUrl === url || row.tries >= 3) return;
+    var log = stepLog;
+    row.inflight = true;
+    row.tries += 1;
+    fetch(url, { headers: { "X-API-Key": getKey() }, cache: "no-store" })
+      .then(function (res) { if (!res.ok) throw new Error("no image"); return res.blob(); })
+      .then(function (blob) {
+        row.inflight = false;
+        if (stepLog !== log) return;
+        var old = row.blobUrl;
+        row.blobUrl = URL.createObjectURL(blob);
+        row.shotUrl = url;
+        row.shot.textContent = "";
+        var img = el("img", "thumb");
+        img.alt = "Screenshot of this step";
+        img.src = row.blobUrl;
+        img.tabIndex = 0;
+        img.addEventListener("click", function () { openLightbox(row.blobUrl); });
+        img.addEventListener("keydown", function (ev) { if (ev.key === "Enter") openLightbox(row.blobUrl); });
+        row.shot.appendChild(img);
+        if (old) URL.revokeObjectURL(old);
+      })
+      .catch(function () { row.inflight = false; });
+  }
+
+  var lightbox = null;
+  function openLightbox(src) {
+    closeLightbox();
+    var overlay = el("div", "overlay lightbox");
+    overlay.setAttribute("role", "dialog");
+    overlay.setAttribute("aria-label", "Screenshot");
+    var img = el("img", "lightbox-img");
+    img.alt = "Screenshot of this step, larger";
+    img.src = src;
+    overlay.appendChild(img);
+    overlay.addEventListener("click", closeLightbox);
+    document.body.appendChild(overlay);
+    lightbox = overlay;
+  }
+  function closeLightbox() {
+    if (lightbox) { lightbox.remove(); lightbox = null; }
+  }
+
+  function mergeSteps(steps) {
+    var log = stepLog;
+    var seen = {};
+    var added = false;
+    steps.forEach(function (s) {
+      var key = stepKey(s, seen);
+      var row = log.rows[key];
+      if (!row) {
+        row = buildRow(key, s);
+        log.rows[key] = row;
+        log.order.push(key);
+        added = true;
+      }
+      var sig = rowSig(s);
+      if (row.sig !== sig) {
+        if (row.sig) {
+          var fresh = buildRow(key, s);
+          row.node.className = fresh.node.className;
+          row.node.textContent = "";
+          while (fresh.node.firstChild) row.node.appendChild(fresh.node.firstChild);
+          row.shot = fresh.shot;
+          row.shotUrl = null;
+          row.tries = 0;
+          if (row.block !== fresh.block) added = true;
+        }
+        row.sig = sig;
+        row.block = s.environment_block || null;
+      }
+      loadThumb(row, s.screenshot_url);
+    });
+    if (added) layoutSteps();
+  }
+
+  function layoutSteps() {
+    var log = stepLog;
+    log.order.sort(function (a, b) {
+      var x = sortKey(a), y = sortKey(b);
+      return x[0] - y[0] || x[1] - y[1];
+    });
+    var current = null;
+    var wanted = [];
+    log.order.forEach(function (key) {
+      var row = log.rows[key];
+      if (row.block) {
+        if (!current || current.block !== row.block) {
+          var gid = row.block + "@" + key;
+          var group = log.groups[gid];
+          if (!group) {
+            var node = el("details", "env-group");
+            node.open = true;
+            node.appendChild(el("summary", "", row.block));
+            group = { node: node, block: row.block };
+            log.groups[gid] = group;
+          }
+          current = group;
+          wanted.push(group.node);
+        }
+        current.node.appendChild(row.node);
+      } else {
+        current = null;
+        wanted.push(row.node);
+      }
+    });
+    wanted.forEach(function (node, i) {
+      if (log.list.children[i] !== node) log.list.insertBefore(node, log.list.children[i] || null);
+    });
+    while (log.list.children.length > wanted.length) log.list.removeChild(log.list.lastChild);
+  }
+
+  function renderTail(run, steps) {
+    var tail = stepLog.tail;
+    var last = steps.length ? steps[steps.length - 1] : null;
+    var waiting = !run.done && run.status === "waiting_for_user" && !(last && last.label === "Waiting for you");
+    if (waiting && !tail.firstChild) {
+      var row = el("div", "step-row waiting");
+      var head = el("div", "step-head");
+      head.appendChild(el("span", "step-num", "\u2026"));
+      head.appendChild(el("span", "step-label", "Waiting for you"));
+      row.appendChild(head);
+      tail.appendChild(row);
+    } else if (!waiting && tail.firstChild) {
+      tail.textContent = "";
+    }
+  }
+
+  function loadReportOnce(run) {
+    var log = stepLog;
+    if (log.reportLoads >= 2 || (log.reportLoads === 1 && !run.done)) return;
+    log.reportLoads += 1;
+    api("/app/api/runs/" + encodeURIComponent(run.run_id) + "/report").then(function (report) {
+      if (stepLog !== log) return;
+      mergeSteps((report && report.timeline) || []);
+    }).catch(function () { /* the status window still shows the newest steps */ });
+  }
+
+  function renderSteps(run) {
+    if (!stepLog) newStepLog();
+    var box = $("steps");
+    var nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    var steps = run.recent_steps || [];
+    renderPlan(run.plan);
+    mergeSteps(steps);
+    renderTail(run, steps);
+    loadReportOnce(run);
+    if (nearBottom) box.scrollTop = box.scrollHeight;
   }
 
   // ---- live view ----
@@ -508,6 +771,7 @@
       showConnect("");
     });
     document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape" && lightbox) { closeLightbox(); return; }
       if (ev.key === "Escape" && !$("settings-panel").hidden) { toggleSettings(false); $("settings-btn").focus(); }
     });
 

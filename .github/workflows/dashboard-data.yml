@@ -22,7 +22,7 @@ run-name: Save run results to dashboard (${{ github.event.workflow_run.name || '
 on:
   # guarded: the import job skips runs from forks (head repository check) and skipped runs
   workflow_run: # zizmor: ignore[dangerous-triggers]
-    workflows: ["Run Operon on test tasks (paid)", "Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Check code (tests, lint, types)"]
+    workflows: ["Run Operon on test tasks (paid)", "Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Check code (tests, lint, types)"]
     types: [completed]
   workflow_dispatch:
     inputs:
@@ -76,7 +76,7 @@ jobs:
           fi
 
       - name: Install the Postgres driver
-        run: python3 -m pip install --quiet "psycopg[binary]==3.2.9"
+        run: python3 -m pip install --quiet "psycopg[binary]==3.3.9"
 
       - name: Install the Vercel Blob client
         if: env.BLOB_READ_WRITE_TOKEN != ''
@@ -95,7 +95,24 @@ jobs:
         run: |
           # Artifacts go outside the workspace ($RUNNER_TEMP), so nothing in them can shadow the checked-out code.
           dir="$RUNNER_TEMP/artifacts/$RUN_ID"
-          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --pattern 'osworld-report*' --dir "$dir" || true
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --pattern 'osworld-report*' --pattern 'mind2web-report*' --dir "$dir" || true
+          RID="$RUN_ID"
+          # A Mind2Web run whose grade job never uploaded a report (it failed before grading, or its Approve was
+          # rejected) still spent money: import that cell's ungraded report as a flagged, cost-only run (KAN-263). It goes in a
+          # mind2web-run* folder, which the import always treats as cost only: the run job wrote that file, not the grader, so a score in it is not trusted.
+          # A listing that failed (even part-way) may miss a graded report's name, so the fallback is skipped then:
+          # it must never add a cost-only copy next to a graded report of the same cell (Fable on #521).
+          if ! gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RID/artifacts?per_page=100" --jq '.artifacts[].name' > "$RUNNER_TEMP/names-$RID.txt"; then
+            echo "::warning::Could not list the artifacts of run $RID, so the spend of a never-graded Mind2Web cell may be missing."
+            : > "$RUNNER_TEMP/names-$RID.txt"
+          fi
+          { grep -E '^mind2web-run[A-Za-z0-9_-]*$' "$RUNNER_TEMP/names-$RID.txt" || true; } | while read -r name; do
+            graded="mind2web-report${name#mind2web-run}"
+            if grep -qxF "$graded" "$RUNNER_TEMP/names-$RID.txt"; then continue; fi
+            gh run download "$RID" --repo "$GITHUB_REPOSITORY" --name "$name" --dir "$RUNNER_TEMP/m2w-$RID/$name" || { echo "::warning::Could not download $name of run $RID, so its spend is missing."; continue; }
+            mkdir -p "$dir/$name"
+            find "$RUNNER_TEMP/m2w-$RID/$name" -type f -name 'mind2web-*.json' -exec cp {} "$dir/$name/" \;
+          done
           if [ ! -d "$dir" ]; then echo "No benchmark artifacts in this run."; exit 0; fi
           python3 -m evals.dashboard import "$dir" --run-url "$RUN_URL" --git-sha "$GIT_SHA" --blob --alert --alerts-file alerts.txt --comment-file results.md
 
@@ -136,7 +153,31 @@ jobs:
             read -r run_url event head_sha workflow < <(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json url,event,headSha,workflowName --jq '[.url, .event, .headSha, .workflowName] | @tsv')
             # Click-accuracy keeps head_sha because it is the ref it ran. An OSWorld run takes the commit recorded in its own report instead.
             { [ "$event" = "issue_comment" ] || [ "$workflow" = "Run Operon on test tasks (paid)" ]; } && head_sha=""
-            gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --pattern 'osworld-report*' --dir "$RUNNER_TEMP/artifacts/$run_id"
+            # A run with no matching artifact is fine (a Mind2Web run may have only mind2web-run*); any other
+            # download error fails the step, as before KAN-263.
+            if ! out=$(gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --pattern 'osworld-report*' --pattern 'mind2web-report*' --dir "$RUNNER_TEMP/artifacts/$run_id" 2>&1); then
+              if ! printf '%s' "$out" | grep -qE 'no valid artifacts found|no artifact matches'; then echo "$out" >&2; exit 1; fi
+              # Not an error (a Mind2Web run may have only mind2web-run*), but say so: expired artifacts look the same.
+              echo "::warning::Run $run_id has no report artifact to download (none matched, or they expired)."
+            fi
+            RID="$run_id"; dir="$RUNNER_TEMP/artifacts/$run_id"
+            # A Mind2Web run whose grade job never uploaded a report (it failed before grading, or its Approve was
+            # rejected) still spent money: import that cell's ungraded report as a flagged, cost-only run (KAN-263). It goes in a
+            # mind2web-run* folder, which the import always treats as cost only: the run job wrote that file, not the grader, so a score in it is not trusted.
+            # A listing that failed (even part-way) may miss a graded report's name, so the fallback is skipped then:
+            # it must never add a cost-only copy next to a graded report of the same cell (Fable on #521).
+            if ! gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RID/artifacts?per_page=100" --jq '.artifacts[].name' > "$RUNNER_TEMP/names-$RID.txt"; then
+              echo "::warning::Could not list the artifacts of run $RID, so the spend of a never-graded Mind2Web cell may be missing."
+              : > "$RUNNER_TEMP/names-$RID.txt"
+            fi
+            { grep -E '^mind2web-run[A-Za-z0-9_-]*$' "$RUNNER_TEMP/names-$RID.txt" || true; } | while read -r name; do
+              graded="mind2web-report${name#mind2web-run}"
+              if grep -qxF "$graded" "$RUNNER_TEMP/names-$RID.txt"; then continue; fi
+              gh run download "$RID" --repo "$GITHUB_REPOSITORY" --name "$name" --dir "$RUNNER_TEMP/m2w-$RID/$name" || { echo "::warning::Could not download $name of run $RID, so its spend is missing."; continue; }
+              mkdir -p "$dir/$name"
+              find "$RUNNER_TEMP/m2w-$RID/$name" -type f -name 'mind2web-*.json' -exec cp {} "$dir/$name/" \;
+            done
+            if [ ! -d "$dir" ]; then echo "No benchmark artifacts in run $run_id."; continue; fi
             python3 -m evals.dashboard import "$RUNNER_TEMP/artifacts/$run_id" --run-url "$run_url" --git-sha "$head_sha" --blob
           done
 
@@ -178,7 +219,7 @@ jobs:
           persist-credentials: false
 
       - name: Install the Postgres driver
-        run: python3 -m pip install --quiet "psycopg[binary]==3.2.9"
+        run: python3 -m pip install --quiet "psycopg[binary]==3.3.9"
 
       - name: Save the scorecard and the line
         env:

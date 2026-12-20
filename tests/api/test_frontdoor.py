@@ -529,3 +529,15 @@ def test_the_stand_in_rationales_older_runs_saved_are_hidden() -> None:
     for text in ("No action proposed.", "The model asked for confirmation.", "Task complete."):
         assert shown_rationale(text, frozenset()) == text  # only the stand-in set hides them
         assert shown_rationale(text) == ""
+
+
+def test_a_run_id_that_leaves_the_runs_folder_never_has_its_secret_steps_read(tmp_path) -> None:
+    root = tmp_path / "runs"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()  # a folder next to the runs root that a "../outside" id would reach
+    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=str(root)))
+    step = {"step": 1, "screenshot": str(outside / "step_1" / "before.png")}
+
+    assert frontdoor._public_screenshot(loop, "../outside", step) is None
+    assert frontdoor._public_screenshot(loop, "run-1", step) == step["screenshot"]

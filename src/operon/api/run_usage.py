@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from operon.api.run_outcome import done_fields
-from operon.core.paths import runs_dir, safe_run_dir
+from operon.core.paths import RUN_ID_RE, runs_dir, safe_run_dir
 from operon.models.logs import PreStepFailureLog, StepLog
 from operon.models.state import AgentState
 from operon.models.usage import ModelUsage, UsageAggregate, step_missing_usage
@@ -94,6 +94,8 @@ def usage_dashboard(limit: int = 50) -> dict[str, Any]:
             state = load_state_from_path(state_path)
         except Exception:
             continue
+        if not RUN_ID_RE.fullmatch(state.run_id):
+            continue  # a hand-edited state.json with an unusable id: skip it, do not fail the whole list
         usage = summarize_run_usage(state.run_id)
         _merge_aggregate(overall, usage)
         runs.append(

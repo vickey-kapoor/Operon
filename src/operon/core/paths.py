@@ -21,7 +21,9 @@ def safe_run_dir(root: str | Path, run_id: str) -> Path:
         raise ValueError(f"invalid run id: {run_id!r}")
     base = os.path.realpath(root)
     full = os.path.realpath(os.path.join(base, run_id))
-    if not full.startswith(base + os.sep):
+    # Strip a trailing separator first, so a filesystem root ("/") still gives one separator. Keep the
+    # "... + os.sep" shape: CodeQL does not read startswith(os.path.join(base, "")) as a guard.
+    if not full.startswith(base.rstrip(os.sep) + os.sep):
         raise ValueError(f"run id {run_id!r} escapes the runs directory")
     return Path(full)
 

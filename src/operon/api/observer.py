@@ -20,6 +20,7 @@ from operon.api.run_usage import (
     summarize_run_usage,
 )
 from operon.core.paths import (
+    RUN_ID_RE,
     browser_artifacts_dir,
     desktop_artifacts_dir,
     runs_dir,
@@ -59,6 +60,8 @@ def list_runs(limit: int = 20) -> list[dict[str, Any]]:
             state = load_state_from_path(state_path)
         except Exception:
             continue
+        if not RUN_ID_RE.fullmatch(state.run_id):
+            continue  # a hand-edited state.json with an unusable id: skip it, do not fail the whole list
         runs.append(
             {
                 "run_id": state.run_id,
@@ -147,10 +150,13 @@ def artifact_path_for_request(path_value: str) -> Path:
         os.path.realpath(root) for root in (runs_root(), browser_artifacts_root(), desktop_artifacts_dir())
     ]
     resolved = os.path.realpath(os.path.join(os.getcwd(), path_value))  # an absolute value wins the join
-    # A plain startswith check in an if, not inside any(): the form CodeQL reads as a path guard. A root itself
-    # is a folder, never an artifact, so only paths inside a root are kept.
-    root = next((r for r in allowed_roots if resolved.startswith(r + os.sep)), "")
-    if not root or not resolved.startswith(root + os.sep):
+    if resolved in allowed_roots:
+        # A root itself is a folder, never an artifact: not found, as before.
+        raise FileNotFoundError(f"Artifact not found: {resolved}")
+    # A plain startswith check in an if, not inside any(): the form CodeQL reads as a path guard. The trailing
+    # separator is stripped first, so a filesystem root still gives one separator.
+    prefix = next((r.rstrip(os.sep) + os.sep for r in allowed_roots if resolved.startswith(r.rstrip(os.sep) + os.sep)), "")
+    if not prefix or not resolved.startswith(prefix):
         raise ValueError("Artifact path is outside the allowed artifact roots")
     if not os.path.isfile(resolved):
         # A directory (or nothing) is not an artifact to serve.

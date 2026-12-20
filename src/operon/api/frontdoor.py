@@ -29,6 +29,7 @@ from operon.api.run_export import effective_secret_steps, screenshot_is_secret
 from operon.api.runtime import loops as _loops
 from operon.api.runtime import tasks as _tasks
 from operon.api.runtime.events import fail_saved_run, fail_started_run
+from operon.core.paths import safe_run_dir
 from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
 from operon.core.settings import get_settings
@@ -309,8 +310,10 @@ def _public_screenshot(loop, run_id: str, step: dict[str, Any]) -> str | None:
     if not path:
         return None
     try:
-        run_dir = Path(loop.run_store.root_dir) / run_id
+        run_dir = safe_run_dir(loop.run_store.root_dir, run_id)
         secret = effective_secret_steps(run_dir)
+    except ValueError:
+        return None  # an id that is not a plain run folder name: show no screenshot rather than guess
     except (AttributeError, OSError):
         return path  # no run folder to judge (a run kept only in memory)
     is_before = Path(str(path)).name != "after.png"

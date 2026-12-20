@@ -1014,3 +1014,28 @@ def test_current_phase_is_never_none_for_a_step_without_a_phase() -> None:
     assert _current_phase(state, {}, None) == "capture"
     assert _current_phase(state, {"phase": "perceive"}, None) == "perceive"
     assert _current_phase(state, None, None) == "capture"
+
+
+def test_a_hand_edited_run_id_is_skipped_not_fatal_to_the_lists(monkeypatch) -> None:
+    root_dir = _local_test_dir("test-observer-bad-id") / "runs"
+    _write_state(root_dir / "run-good", AgentState(run_id="run-good", intent="ok", status=RunStatus.RUNNING, step_count=0))
+    _write_state(root_dir / "run-edited", AgentState(run_id="../outside", intent="bad", status=RunStatus.RUNNING, step_count=0))
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(root_dir))
+
+    from operon.api.observer import list_runs
+
+    assert [run["run_id"] for run in list_runs()] == ["run-good"]
+    with TestClient(app) as client:
+        usage = client.get("/observer/api/usage")
+    assert usage.status_code == 200
+    assert [run["run_id"] for run in usage.json()["runs"]] == ["run-good"]
+
+
+def test_an_artifact_request_for_a_root_itself_is_not_found(monkeypatch) -> None:
+    root_dir = _local_test_dir("test-observer-root-artifact") / "runs"
+    root_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(root_dir))
+
+    with TestClient(app) as client:
+        resp = client.get(f"/observer/api/artifact?path={root_dir}")
+    assert resp.status_code == 404

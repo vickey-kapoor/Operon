@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from operon.core import paths
@@ -149,3 +150,8 @@ def test_a_run_folder_that_is_a_symlink_out_of_the_root_is_refused(tmp_path: Pat
         pytest.skip("this system cannot make a directory symlink")
     with pytest.raises(ValueError):
         paths.safe_run_dir(root, "linked-run")
+
+
+def test_a_filesystem_root_as_the_runs_root_still_accepts_a_plain_id() -> None:
+    root = os.path.abspath(os.sep)
+    assert str(paths.safe_run_dir(root, "run-1")) == os.path.join(os.path.realpath(root), "run-1")

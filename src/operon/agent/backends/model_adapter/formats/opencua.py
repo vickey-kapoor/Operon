@@ -24,7 +24,7 @@ from operon.agent.backends.model_adapter.formats.base import (
     PromptContext,
     _text_of,
 )
-from operon.agent.running_plan import cut_keeping_plan
+from operon.agent.running_plan import cut_keeping_plan, join_text_parts
 
 _PROMPT = """You are a GUI agent. You are given a task and a screenshot of the screen. You need to perform a series of pyautogui actions to complete the task.
 
@@ -82,7 +82,7 @@ class OpenCUAFormat(ActionFormat):
     def parse(self, message: dict[str, Any], ctx: PromptContext) -> ParsedReply:
         text = _text_of(message).strip()
         sections = {name.lower(): body.strip() for name, body in _SECTION.findall(text)}
-        thought = " ".join(part for part in (sections.get("thought"), sections.get("action")) if part)
+        thought = join_text_parts([part for part in (sections.get("thought"), sections.get("action")) if part])
         code_text = sections.get("code") or text
         fence = _FENCE.search(code_text)
         code = fence.group(1) if fence else (sections.get("code") or "")

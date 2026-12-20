@@ -52,6 +52,12 @@ def _split_late_headers(lines: list[str]) -> list[str]:
     return out
 
 
+# Where the last item of a one-line block ends and the model's other words begin: a sentence end before a
+# capital letter, or a "Tool call:" trailer (the Gemini perception summary adds one).
+_TRAILER = re.compile(r"\s+(?=Tool call:)")
+_INLINE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z])|\s+(?=Tool call:)")
+
+
 def _split_inline(lines: list[str]) -> list[str]:
     """Some clients join a turn's text parts with spaces, so a block can arrive on one line
     ("PLAN: [x] a [>] b ANSWER: c"): break such a line before its header's body, each checkbox and ANSWER."""
@@ -59,10 +65,15 @@ def _split_inline(lines: list[str]) -> list[str]:
     for line in _split_late_headers(lines):
         head = _INLINE_HEADER.match(line)
         if head is None:
-            out.append(line)
+            if _STEP.match(line) or _ANSWER.match(line):
+                out.extend(_TRAILER.split(line, maxsplit=1))  # a joined "Tool call:" trailer is not part of the step
+            else:
+                out.append(line)
             continue
         out.append(head.group(1))
-        out.extend(_INLINE_BREAK.split(line[head.end():]))
+        pieces = _INLINE_BREAK.split(line[head.end():])
+        tail = _INLINE_END.split(pieces[-1], maxsplit=1)
+        out.extend(pieces[:-1] + tail)
     return out
 
 

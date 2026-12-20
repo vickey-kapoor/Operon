@@ -81,6 +81,11 @@ def _read_perception_summary(perception_path: Path) -> str | None:
     return " . ".join(parts) if parts else None
 
 
+def _shown(rationale):
+    """A saved rationale without its PLAN block (flag on); anything that is not text (a stored None) as it was."""
+    return visible_words(rationale) if isinstance(rationale, str) else rationale
+
+
 def _build_step_event(loop, response: RunResponse) -> dict:
     event: dict = {
         "type": "step",
@@ -110,9 +115,7 @@ def _build_step_event(loop, response: RunResponse) -> dict:
         "rule_name": policy_decision.get("rule_name"),
         # KAN-388: the file is the backend's own saved reply; with the running plan on, the PLAN block stays off the
         # ws step, action_intent and hitl_required events (the plan itself is shown by the observer).
-        "rationale": (
-            visible_words(rationale) if isinstance(rationale := policy_decision.get("rationale"), str) else rationale
-        ),
+        "rationale": _shown(policy_decision.get("rationale")),
         "action_expected_change": policy_decision.get("expected_change"),
         "action_target": target,
     })
@@ -145,7 +148,7 @@ def _build_step_event(loop, response: RunResponse) -> dict:
             "confidence": policy_decision.get("confidence", 0.0),
             "rule_name": policy_decision.get("rule_name"),
             "subgoal": policy_decision.get("active_subgoal"),
-            "rationale": visible_words(policy_decision.get("rationale", "")),
+            "rationale": _shown(policy_decision.get("rationale", "")),
         })
     return event
 

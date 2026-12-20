@@ -402,3 +402,66 @@ async def test_a_joined_plan_never_reaches_the_rationale_the_loop_keeps(monkeypa
     await loop.step_run(StepRequest(run_id=run_id))
     why = frontdoor._steps(loop, run_id)[0]["why"]
     assert ("place order" not in why and why == "Click Save.") is (flag == "on")
+
+
+def test_a_single_gemini_part_with_a_header_after_words_is_stripped() -> None:
+    from operon.agent.running_plan import parse_plan_block, strip_plan_block
+
+    text = "I will click buy. PLAN:\n[x] open site\n[>] click buy\n[ ] confirm order"
+    plan = parse_plan_block(text)
+    assert plan is not None and [s.text for s in plan.steps] == ["open site", "click buy", "confirm order"]
+    assert strip_plan_block(text) == "I will click buy."
+    joined = "I will click buy. PLAN:\n[>] click buy\n[ ] confirm order Tool call: click_at."
+    assert strip_plan_block(joined) == "I will click buy.\nTool call: click_at."
+
+
+def test_words_after_a_one_line_plan_stay_outside_it() -> None:
+    from operon.agent.running_plan import parse_plan_block, strip_plan_block
+
+    text = "PLAN: [x] open [>] read price Tool call: click_at."
+    plan = parse_plan_block(text)
+    assert plan is not None and [s.text for s in plan.steps] == ["open", "read price"]
+    assert strip_plan_block(text) == "Tool call: click_at."
+    text = "PLAN: [x] open [>] read price. The price is 5."
+    assert strip_plan_block(text) == "The price is 5."
+    assert [s.text for s in parse_plan_block(text).steps] == ["open", "read price."]
+
+
+@pytest.mark.parametrize("flag", ["on", "off"])
+def test_flag_off_keeps_a_stored_none_as_none(monkeypatch, tmp_path: Path, flag: str) -> None:
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", flag)
+    published: list[dict] = []
+    monkeypatch.setattr(runtime_events._ws_stream, "publish_event", published.append)
+    step = tmp_path / "run-1" / "step_1"
+    step.mkdir(parents=True)
+    saved = {"action": {"action_type": "click", "x": 1, "y": 2}, "confidence": 0.9, "rationale": None}
+    (step / "policy_decision.json").write_text(json.dumps(saved), encoding="utf-8")
+    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=tmp_path), executor=SimpleNamespace())
+    event = runtime_events._build_step_event(loop, SimpleNamespace(run_id="run-1", status=RunStatus.RUNNING, step_count=1))
+    [intent] = [e for e in published if e["type"] == "action_intent"]
+    assert event["rationale"] is None and intent["rationale"] is None
+
+
+def test_flag_off_leaves_a_none_gemini_summary_to_the_schema_as_before(monkeypatch) -> None:
+    from pydantic import ValidationError
+
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", "off")
+    with pytest.raises(ValidationError):  # a None summary was never turned into ""
+        BrowserComputerUseBackend._build_perception(payload={"summary": None}, screenshot_path="f.png")
+
+
+@pytest.mark.parametrize("flag", ["on", "off"])
+async def test_an_opencua_action_after_a_plan_step_keeps_its_words(monkeypatch, tmp_path: Path, flag: str) -> None:
+    from tests.agent.backends.test_words_only_marking import _adapter, _decide, _state
+
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", flag)
+    text = (
+        "## Thought\nPLAN:\n[x] open\n[ ] Check receipt\n"
+        '## Action\nClick "Place order".\n'
+        "## Code\n```python\npyautogui.click(x=0.5, y=0.5)\n```"
+    )
+    decision = await _decide(_adapter("opencua", chat_reply(content=text)), tmp_path, _state())
+    if flag == "on":
+        assert decision.rationale == 'Click "Place order".'
+    else:
+        assert 'Click "Place order".' in decision.rationale and "Check receipt Click" in decision.rationale

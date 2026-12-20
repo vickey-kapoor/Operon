@@ -785,8 +785,9 @@ class BrowserComputerUseBackend(AgentBackend):
 
     @staticmethod
     def _build_perception(*, payload: dict, screenshot_path: str) -> ScreenPerception:
+        summary = payload.get("summary", "Browser screen observed")
         return ScreenPerception(
-            summary=visible_words(payload.get("summary", "Browser screen observed")),
+            summary=visible_words(summary) if isinstance(summary, str) else summary,
             page_hint=payload.get("page_hint", PageHint.UNKNOWN),
             visible_elements=payload.get("visible_elements", []),
             focused_element_id=payload.get("focused_element_id"),

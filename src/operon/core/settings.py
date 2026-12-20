@@ -130,6 +130,8 @@ class Settings(BaseModel):
     parallel_runs: int = _env_field("OPERON_PARALLEL_RUNS", 1)
     # Wait for the screen to stop changing after an action, not a fixed time (KAN-110).
     settle_detect: bool = _env_field("OPERON_SETTLE_DETECT", False)
+    # Batch browser runs share one persistent profile of Operon's own, so sign-ins last between runs (KAN-406).
+    browser_profile: bool = _env_field("OPERON_BROWSER_PROFILE", False)
     # Look at the screen again just before a pointer action; skip it if the spot changed (KAN-207).
     fresh_look: bool = _env_field("OPERON_FRESH_LOOK", False)
     # Gemini's own content filter: "default" sends no safetySettings, "high_only" relaxes it to
@@ -487,6 +489,7 @@ class _Parser:
             progress_revisit=self.flag("OPERON_PROGRESS_REVISIT", "off"),
             parallel_runs=max(1, self.number("OPERON_PARALLEL_RUNS", "1", int, fatal=False)),
             settle_detect=self.flag("OPERON_SETTLE_DETECT", "off"),
+            browser_profile=self.flag("OPERON_BROWSER_PROFILE", "off"),
             fresh_look=self.flag("OPERON_FRESH_LOOK", "off"),
             gemini_safety=gemini_safety,
             auto_confirm=self.flag("OPERON_AUTO_CONFIRM", "off"),

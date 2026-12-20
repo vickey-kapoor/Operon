@@ -14,12 +14,13 @@ def safe_run_dir(root: str | Path, run_id: str) -> Path:
     """``root/run_id``, refusing any id that is not one plain name or that leaves ``root``.
 
     One shared check for every run folder built from an id that may come from a URL. It is
-    written with ``os.path`` (realpath, normpath, startswith) because that is the shape CodeQL
-    recognises as a path-injection sanitizer; ``pathlib`` ``resolve`` checks are not."""
+    written with ``os.path`` (realpath, startswith) because that is the shape CodeQL
+    recognises as a path-injection sanitizer; ``pathlib`` ``resolve`` checks are not. The joined
+    path is resolved too, so a run folder that is a symlink out of ``root`` is refused."""
     if not isinstance(run_id, str) or not RUN_ID_RE.fullmatch(run_id):
         raise ValueError(f"invalid run id: {run_id!r}")
     base = os.path.realpath(root)
-    full = os.path.normpath(os.path.join(base, run_id))
+    full = os.path.realpath(os.path.join(base, run_id))
     if not full.startswith(base + os.sep):
         raise ValueError(f"run id {run_id!r} escapes the runs directory")
     return Path(full)

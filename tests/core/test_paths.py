@@ -135,3 +135,17 @@ def test_run_path_accepts_a_plain_run_id_and_refuses_anything_else(tmp_path: Pat
     for bad in ("../x", "a/b", "", "a" * 65, "abc\n", "..", "a\\b", "/etc"):
         with pytest.raises(ValueError):
             paths.safe_run_dir(tmp_path, bad)
+
+
+def test_a_run_folder_that_is_a_symlink_out_of_the_root_is_refused(tmp_path: Path) -> None:
+    import pytest
+
+    root, outside = tmp_path / "runs", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    try:
+        (root / "linked-run").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("this system cannot make a directory symlink")
+    with pytest.raises(ValueError):
+        paths.safe_run_dir(root, "linked-run")

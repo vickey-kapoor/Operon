@@ -1,0 +1,184 @@
+{
+ "source": "osunlp/Online-Mind2Web",
+ "revision": "dad834da5ab5058193b9490371173cec7a41f53c",
+ "license": "CC-BY-4.0",
+ "attribution": "Online-Mind2Web tasks (c) OSU NLP Group, CC-BY-4.0: Xue et al., 'An Illusion of Progress? Assessing the Current State of Web Agents', arXiv:2504.01382",
+ "selection": "Drop tasks whose text names a login, sign-up, account, checkout, payment, purchase, cart, subscription, booking, reservation, order or a 'my ...' page; sort the rest by sha256(task_id); keep at most one task per website host; take the first 7 easy, 12 medium and 6 hard.",
+ "tasks": [
+  {
+   "task_id": "6db4a0e346976f2729ba9afcd3208941",
+   "confirmed_task": "Look up tracking information for shipment #3023858502.",
+   "website": "https://www.fedex.com/en-us/home.html",
+   "level": "easy",
+   "reference_length": 2
+  },
+  {
+   "task_id": "461ab9b0c7b20ac5f912704480979c65",
+   "confirmed_task": "Find the NYSE Rule 605 Market Center Files data for July 2024.",
+   "website": "https://www.nyse.com/",
+   "level": "easy",
+   "reference_length": 5
+  },
+  {
+   "task_id": "34ccd15a8ea8fd3895af83f5ccf62369",
+   "confirmed_task": "Find out what to do when I lose an item on a bus on us.megabus.",
+   "website": "https://us.megabus.com/",
+   "level": "easy",
+   "reference_length": 3
+  },
+  {
+   "task_id": "c8d7f2aa7eb5dd074c48c9f76f8659ad",
+   "confirmed_task": "Show Teen Driver Safety program information.",
+   "website": "https://www.dmv.virginia.gov/",
+   "level": "easy",
+   "reference_length": 2
+  },
+  {
+   "task_id": "20a460a8fe1971b84411c5b1e6ac4186",
+   "confirmed_task": "Show theatre events for Las Vegas and select one.",
+   "website": "https://www.stubhub.com/",
+   "level": "easy",
+   "reference_length": 3
+  },
+  {
+   "task_id": "5c00e9561eae94789443f405525a5869",
+   "confirmed_task": "Find the recommended dosage for Vivitrol.",
+   "website": "https://www.healthline.com/",
+   "level": "easy",
+   "reference_length": 5
+  },
+  {
+   "task_id": "3f312ae3efc3c3e90ababe050dd4e7ae",
+   "confirmed_task": "Find the current NFL standings for the AFC East division on NFL.com and go to the page on which team is in first place.",
+   "website": "https://www.nfl.com/",
+   "level": "easy",
+   "reference_length": 4
+  },
+  {
+   "task_id": "2fc51dd3febd447f0fdcdabca8d944ce_110325",
+   "confirmed_task": "Locate a self-storage unit near zip code 60538 that can fit the contens of two small bedrooms and is climate-controlled.",
+   "website": "https://www.publicstorage.com/",
+   "level": "medium",
+   "reference_length": 8
+  },
+  {
+   "task_id": "07ec4a12cba8090e2dc524d558ac7675",
+   "confirmed_task": "Check drug interaction for melatonin and Folate Forte.",
+   "website": "https://www.drugs.com/",
+   "level": "medium",
+   "reference_length": 6
+  },
+  {
+   "task_id": "e7301bb694871429bf2eb36c3a72186c_110325",
+   "confirmed_task": "Find boys' shoes priced under $20 with a 5-star average rating.",
+   "website": "https://www.jcpenney.com/",
+   "level": "medium",
+   "reference_length": 7
+  },
+  {
+   "task_id": "da8f3823a827c7d3a492f383808e7912",
+   "confirmed_task": "Find and open the earliest press release.",
+   "website": "https://www.instructure.com/",
+   "level": "medium",
+   "reference_length": 6
+  },
+  {
+   "task_id": "2218042362d8fae73756eb309848c2b2",
+   "confirmed_task": "Compare Audi A7 with Audi A6, both made in 2023, and hide similarities.",
+   "website": "https://www.cars.com/",
+   "level": "medium",
+   "reference_length": 9
+  },
+  {
+   "task_id": "d9a8689393effeed75ea0866e44e1def",
+   "confirmed_task": "Find the address and phone of the Office of the Inspector General (OIG).",
+   "website": "https://www.justice.gov/",
+   "level": "medium",
+   "reference_length": 8
+  },
+  {
+   "task_id": "7c09c2c7c87cf6bb1138701eb54284ea",
+   "confirmed_task": "Find the comments for the most popular news in the past month under the Quantum Physics topic.",
+   "website": "https://phys.org/",
+   "level": "medium",
+   "reference_length": 8
+  },
+  {
+   "task_id": "ab6ee3b83aab6cd283320f5e01003cff",
+   "confirmed_task": "Find the tech specs of the MacBook Pro 16-inch introduced in November 2023.",
+   "website": "https://www.apple.com/",
+   "level": "medium",
+   "reference_length": 7
+  },
+  {
+   "task_id": "b962927dfe03bf2274a54381127ed433",
+   "confirmed_task": "Find the best-selling vinyl record by an artist from New York City in the classical music genre.",
+   "website": "https://bandcamp.com/",
+   "level": "medium",
+   "reference_length": 8
+  },
+  {
+   "task_id": "6ca20f1da01edeb49a7a42c816d8c6fe",
+   "confirmed_task": "Find the Eligibility to get the child benefit and How it works and how to claim",
+   "website": "https://www.gov.uk/",
+   "level": "medium",
+   "reference_length": 8
+  },
+  {
+   "task_id": "3084bc225219fcb73dc1cb0f97276c1c",
+   "confirmed_task": "Get quotes for a package weighing 10 lbs with dimensions of 2 inches in length, width, and height, being shipped from Long Beach, 90802 to Portland, 97201.",
+   "website": "https://www.ups.com/",
+   "level": "medium",
+   "reference_length": 7
+  },
+  {
+   "task_id": "64345c365f544375357c7b67917f08a0_070826",
+   "confirmed_task": "Find me the most viewed refrigerator that is 33-36 inches wide, with stainless steel finish, and has a customer review rating of 4 stars or higher",
+   "website": "https://www.us-appliance.com/",
+   "level": "medium",
+   "reference_length": 8
+  },
+  {
+   "task_id": "f158345f8489e0d1d91e28768c39bca1",
+   "confirmed_task": "Estimate the total cost (with basic support) of using 5 million input tokens and 5 million output tokens each for GPT-4o and GPT-4o Mini, both deployed in the US/EU Data Zones under Standard (On-Demand) in the East US region.",
+   "website": "https://azure.microsoft.com/",
+   "level": "hard",
+   "reference_length": 13
+  },
+  {
+   "task_id": "28e7574e7bd6d14f36d2988a5ef2bd23",
+   "confirmed_task": "Get a part-time job within 5 miles of Moscow, Idaho in the accommodation and food services industry, as a chef, and show jobs for corporate only.",
+   "website": "https://ohiomeansjobs.ohio.gov/",
+   "level": "hard",
+   "reference_length": 12
+  },
+  {
+   "task_id": "c39d6c245f8243993e707d54d2f4acec",
+   "confirmed_task": "Browse the final skin in the list for the champion Ahri.",
+   "website": "https://www.leagueoflegends.com/",
+   "level": "hard",
+   "reference_length": 18
+  },
+  {
+   "task_id": "b2f4fde2fce122a93c7b578086cb0585",
+   "confirmed_task": "Find the cheapest hotel + flight + car package from New York to San Francisco, departing tomorrow and returning on the fourth day from departure, for two adults and a six-year-old child. The package should be one room with free breakfast and spa access.",
+   "website": "https://www.booking.com/",
+   "level": "hard",
+   "reference_length": 19
+  },
+  {
+   "task_id": "bfa2de159be6978acf2702be31a2eeeb",
+   "confirmed_task": "Show me the options for a roundtrip leaving from Las Vegas on flexible dates on the interactive map on united.",
+   "website": "https://www.united.com/",
+   "level": "hard",
+   "reference_length": 12
+  },
+  {
+   "task_id": "367d843c640637745e8fafa741cca13b",
+   "confirmed_task": "Find a condo for rent in Houston, TX, with a monthly rent of no more than 30% of an income of $8000. The condo should have a minimum area of 600 square feet, and the move-in date is the 1st of next month.",
+   "website": "https://www.apartments.com/",
+   "level": "hard",
+   "reference_length": 15
+  }
+ ]
+}

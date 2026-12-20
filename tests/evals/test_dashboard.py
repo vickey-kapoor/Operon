@@ -1026,6 +1026,156 @@ def test_an_explicit_drop_threshold_flags_only_osworld_and_grounding_reports() -
     assert osworld["summary"]["drop"]["threshold"] == 1
 
 
+# ---------- KAN-263: Online-Mind2Web reports ----------
+
+
+def _mind2web_report(graded: bool = True, tasks: int = 25, **top) -> dict:
+    """The shape evals/mind2web.py writes (a result row per task; passed/score are null until graded)."""
+    levels = ["easy"] * 7 + ["medium"] * 12 + ["hard"] * 6
+    results = []
+    for i in range(tasks):
+        passed = (i % 5 == 0) if graded else None
+        status = "timed_out" if i == 1 else "error" if i == 2 else "ran"
+        results.append({"task_id": f"{i:032x}", "level": levels[i], "website": f"https://s{i}.example/", "run_id": f"r{i}",
+                        "status": status, "stop_reason": "done", "run_status": "done", "failure_cause": None, "error": None,
+                        "cost_usd": 0.1, "seconds": 60.0, "steps": 5, "passed": passed, "score": None})
+    report = {
+        "benchmark": "online-mind2web-subset", "dataset_revision": "dad834da", "git_sha": "abc123", "model": "", "model_id": "gemini-3.5-flash",
+        "label": "Gemini · Mind2Web", "started_at": "20261220T101500Z", "complete": True, "budget_stop": False,
+        "tasks_planned": tasks, "suite_size": 25, "graded": graded,
+        "grader": {"name": "WebJudge_Online_Mind2Web_eval", "model": "gpt-6-luna", "commit": "1a8db93", "score_threshold": 3} if graded else None,
+        "summary": {"tasks": tasks, "passed": sum(bool(r["passed"]) for r in results), "success_rate": 0.2, "cost_usd": 0.1 * tasks,
+                    "errors": 1, "timed_out": 1, "by_level": {}},
+        "results": results,
+        **top,
+    }
+    return report
+
+
+def test_a_graded_mind2web_report_is_imported_as_mode_and_suite_mind2web(tmp_path) -> None:
+    (tmp_path / "mind2web-20261220T101500.json").write_text(json.dumps(_mind2web_report()))
+    assert [p.name for p in find_reports([tmp_path])] == ["mind2web-20261220T101500.json"]
+    run, tasks = to_rows(prepare(_mind2web_report(), {}))
+    assert (run["mode"], run["suite"], run["backend"], run["model"]) == ("mind2web", "mind2web", "computer_use", "gemini-3.5-flash")
+    assert run["flagged"] is None and run["started_at"] == datetime(2026, 12, 20, 10, 15, tzinfo=timezone.utc)
+    assert run["summary"]["success"] == 5 and run["summary"]["timeout"] == 1 and run["summary"]["error"] == 1
+    assert run["summary"]["failure"] == 18
+    assert len(tasks) == 25 and tasks[0]["task"] == f"{0:032x}" and tasks[0]["category"] == "easy"
+    assert tasks[0]["outcome"] == "success" and tasks[1]["outcome"] == "timeout" and tasks[2]["outcome"] == "error"
+    assert run["config"]["git_sha"] == "abc123"  # the commit the run itself reported, not the branch the import ran on
+    assert prepare(_mind2web_report(), {"git_sha": "branch"})["config"]["git_sha"] == "abc123"
+
+
+def test_an_ungraded_mind2web_report_keeps_its_cost_but_is_flagged_and_unscored() -> None:
+    # A grader outage after the agent spent must not drop that spend from the Cost tab (Codex on #521).
+    for flag in (False, "yes"):  # a truthy non-boolean graded flag is not trusted either
+        report = _mind2web_report(graded=flag)
+        report["summary"]["cost_usd"] = 1.23
+        run = prepare(report, {})
+        assert run["config"]["flagged"].startswith("ungraded")
+        assert run["summary"]["cost_usd"] == 1.23 and run["summary"]["success_rate"] is None
+        assert {r["outcome"] for r in run["results"]} == {"error"}
+        row = to_rows(run)[0]
+        assert row["flagged"].startswith("ungraded")
+
+
+def test_a_mind2web_pilot_budget_stop_and_profile_model() -> None:
+    assert to_rows(prepare(_mind2web_report(tasks=5), {}))[0]["flagged"] == "partial: 5 of 25 tasks"
+    stopped = prepare(_mind2web_report(tasks=5, budget_stop=True), {})
+    assert not (stopped["config"].get("flagged") or "").startswith("partial")
+    claude = prepare({**_mind2web_report(), "model": "claude-sonnet-5-5"}, {})
+    assert claude["config"]["model"] == "claude-sonnet-5-5" and claude["config"]["model_profile"] == "claude-sonnet-5-5"
+
+
+def test_a_capped_mind2web_report_gets_its_cap_as_the_limit_and_a_null_judge_cost() -> None:
+    stopped = prepare(_mind2web_report(tasks=5, budget_stop=True, cost_cap_usd=1.5), {})
+    assert stopped["budget_stop"]["limit_usd"] == 1.5
+    # The official grader reports no usage: the judge cost is a gap (null), not $0 (KAN-177).
+    assert stopped["summary"]["judge_cost_usd"] is None
+    assert to_rows(stopped)[1][0]["judge_cost_usd"] is None
+
+
+def test_a_mind2web_drop_is_flagged_like_an_osworld_one() -> None:
+    from evals.leaderboard.changes import DROP_POINTS
+
+    assert DROP_POINTS["mind2web"] == 8.0
+    old = {f"t{i}": True for i in range(25)}
+    results = [{"task_id": t, "level": "easy", "passed": ok, "status": "ran"} for t, ok in {**old, "t0": False, "t1": False, "t2": False}.items()]
+    report = prepare({**_mind2web_report(), "summary": {"tasks": 25, "success_rate": 0.0, "cost_usd": 1.0}, "results": results}, {})
+    previous = ("old-key", {"success": 25, "tasks": 25}, "https://gh/run/1", datetime(2026, 12, 1, tzinfo=timezone.utc))
+    add_change(_CellConn(previous, {"old-key": [(t, "success") for t in old]}), report)
+    assert report["summary"]["change"]["broke"] == ["t0", "t1", "t2"]
+    assert report["summary"]["drop"] == {"points": 12.0, "threshold": 8.0}
+
+
+def test_import_saves_an_ungraded_mind2web_report_as_a_flagged_cost_only_run(tmp_path, monkeypatch) -> None:
+    import evals.dashboard as dashboard
+
+    path = tmp_path / "mind2web-20261220T101500.json"
+    path.write_text(json.dumps(_mind2web_report(graded=False)))
+    written: list[dict] = []
+    monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
+    monkeypatch.setattr(dashboard, "write_report", lambda conn, report: written.append(report) or "key")
+    assert import_reports([path], _NoConn(), {}) == ["key"]
+    assert written and written[0]["config"]["flagged"].startswith("ungraded")
+
+
+@pytest.mark.parametrize("folder, flagged", [("mind2web-run-cell2", True), ("mind2web-run", True), ("mind2web-report", False)])
+def test_a_report_from_a_mind2web_run_artifact_is_cost_only_even_if_it_says_graded(tmp_path, monkeypatch, folder, flagged) -> None:
+    """Verifier on #521: the run job writes that file with the benchmarked ref's code, so a "graded": true and all
+    passes in it must not become a scored run. Only the grade job's mind2web-report artifact is scored."""
+    import evals.dashboard as dashboard
+
+    path = tmp_path / "artifacts" / "7" / folder / "mind2web-20261220T101500.json"
+    path.parent.mkdir(parents=True)
+    report = _mind2web_report(graded=True)
+    for r in report["results"]:
+        r["passed"] = True
+    path.write_text(json.dumps(report))
+    written: list[dict] = []
+    monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
+    monkeypatch.setattr(dashboard, "write_report", lambda conn, report: written.append(report) or "key")
+    assert import_reports([tmp_path / "artifacts" / "7"], _NoConn(), {}) == ["key"]
+    run_flag = written[0]["config"].get("flagged")
+    if flagged:
+        assert run_flag and run_flag.startswith("ungraded")
+        assert written[0]["summary"]["success_rate"] is None
+    else:
+        assert not run_flag
+
+
+@pytest.mark.parametrize("folder", ["mind2web-run", "mind2web-report-cell2"])
+@pytest.mark.parametrize("shape", ["osworld", "plain"])
+def test_only_a_mind2web_report_is_imported_from_a_mind2web_run_artifact(tmp_path, monkeypatch, capsys, shape, folder) -> None:
+    """The verifier and Fable on #521: the benchmarked ref may write files in a Mind2Web artifact, so an OSWorld-shaped
+    or plain suite report there would land as a scored run of another benchmark. It is skipped instead."""
+    import evals.dashboard as dashboard
+
+    path = tmp_path / "artifacts" / "7" / folder / "mind2web-20261220T101500.json"
+    path.parent.mkdir(parents=True)
+    other = _osworld_report() if shape == "osworld" else {"summary": {"tasks": 1, "success_rate": 1.0},
+                                                         "results": [{"task": "t", "outcome": "success"}]}
+    path.write_text(json.dumps(other))
+    monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
+    monkeypatch.setattr(dashboard, "write_report", lambda conn, report: "key")
+    assert import_reports([tmp_path / "artifacts" / "7"], _NoConn(), {}) == []
+    assert "only a Mind2Web report" in capsys.readouterr().err
+
+
+def test_a_graded_report_in_a_checkout_folder_named_like_a_run_artifact_is_still_scored(tmp_path, monkeypatch) -> None:
+    """Fable on #521: only the folder right above the file is the artifact; a parent such as mind2web-runs/ is not."""
+    import evals.dashboard as dashboard
+
+    path = tmp_path / "mind2web-runs" / "mind2web-report" / "mind2web-20261220T101500.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(_mind2web_report(graded=True)))
+    written: list[dict] = []
+    monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
+    monkeypatch.setattr(dashboard, "write_report", lambda conn, report: written.append(report) or "key")
+    assert import_reports([tmp_path], _NoConn(), {}) == ["key"]
+    assert not written[0]["config"].get("flagged")
+
+
 def test_a_waa_report_is_skipped_and_an_osworld_report_next_to_it_is_imported(tmp_path, monkeypatch, capsys) -> None:
     """KAN-184: no dashboard import for Windows Agent Arena yet; it must not stop the folder's import."""
     import evals.dashboard as dashboard
@@ -1038,3 +1188,28 @@ def test_a_waa_report_is_skipped_and_an_osworld_report_next_to_it_is_imported(tm
     assert import_reports([tmp_path], _NoConn(), {}) == ["stored-key"]
     err = capsys.readouterr().err
     assert "Skipping waa-20261130T101500Z.json" in err and "Windows Agent Arena" in err
+
+
+def test_two_mind2web_runs_in_the_same_second_get_different_keys() -> None:
+    """Codex on #521: parallel cells with different Gemini models, or the same model twice, start in the same second;
+    the second import must not overwrite the first (and its spend)."""
+    from evals.dashboard import run_key
+
+    flash = prepare({**_mind2web_report(), "model_id": "gemini-3.5-flash", "run_uid": "a1"}, {})
+    carbon = prepare({**_mind2web_report(), "model_id": "gemini-4-carbon", "run_uid": "b2"}, {})
+    again = prepare({**_mind2web_report(), "model_id": "gemini-3.5-flash", "run_uid": "c3"}, {})
+    keys = {run_key(flash), run_key(carbon), run_key(again)}
+    assert len(keys) == 3 and all("mind2web" in k for k in keys)
+    assert "gemini-4-carbon" in run_key(carbon)
+
+
+def test_a_graded_mind2web_report_with_unlabelled_tasks_is_flagged_not_scored() -> None:
+    """Codex on #521: an empty or partial grader output must not become an official 0% that replaces the baseline."""
+    report = _mind2web_report()
+    report["results"][0]["ungraded"] = True
+    report["results"][1]["ungraded"] = True
+    run = prepare(report, {})
+    assert run["config"]["flagged"].startswith("ungraded: the official grader gave no label for 2 of 25 tasks")
+    assert run["summary"]["success_rate"] is None and len(run["summary"]["ungraded"]) == 2
+    assert to_rows(run)[0]["flagged"].startswith("ungraded")
+    assert not prepare(_mind2web_report(), {})["config"].get("flagged")

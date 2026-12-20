@@ -58,6 +58,22 @@ _TRAILER = re.compile(r"\s+(?=Tool call:)")
 _INLINE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z])|\s+(?=Tool call:)")
 
 
+# A run of whitespace longer than this inside one line is cut to this length before parsing. The patterns above
+# scan a whitespace run once per position in it, so an unbounded run (a model that pads with 200 KB of spaces)
+# took quadratic time (Fable on #540, as in the #507 secret-shape lesson). A real plan line never has a gap this
+# wide, and the cut only touches the model's own padding; the patterns then cost at most this much per character.
+_MAX_GAP = 64
+_LONG_GAP = re.compile(r"\s{%d,}" % (_MAX_GAP + 1))
+
+
+def _bound_gaps(line: str) -> str:
+    return _LONG_GAP.sub(lambda m: m.group()[:_MAX_GAP], line) if len(line) > _MAX_GAP else line
+
+
+def _lines(text: str) -> list[str]:
+    return [_bound_gaps(line) for line in text.splitlines()]
+
+
 def _split_inline(lines: list[str]) -> list[str]:
     """Some clients join a turn's text parts with spaces, so a block can arrive on one line
     ("PLAN: [x] a [>] b ANSWER: c"): break such a line before its header's body, each checkbox and ANSWER."""
@@ -81,7 +97,7 @@ def parse_plan_block(text: str | None) -> RunningPlan | None:
     """The last ``PLAN:`` block in ``text``, or None when there is none (or it has no step lines)."""
     if not text:
         return None
-    lines = _split_inline(text.splitlines())
+    lines = _split_inline(_lines(text))
     starts = [i for i, line in enumerate(lines) if _HEADER.match(line)]
     if not starts:
         return None
@@ -115,7 +131,7 @@ def strip_plan_block(text: str | None) -> str:
     Text with no block comes back unchanged."""
     if not text:
         return text or ""
-    lines = _split_inline(text.splitlines())
+    lines = _split_inline(_lines(text))
     if not any(_HEADER.match(line) for line in lines):
         return text
     out: list[str] = []
@@ -150,6 +166,12 @@ def visible_words(text: str | None) -> str:
     return text or ""
 
 
+def saved_words(text: str | None) -> str:
+    """Saved model text as a reader shows it, whatever the flag is now (KAN-388): a run saved with the flag on may
+    hold a PLAN block, and turning the flag off later must not show it. Text with no block is returned as it was."""
+    return strip_plan_block(text)
+
+
 def cut_keeping_plan(text: str, limit: int) -> str:
     """``text[:limit]``; with the flag on, the visible words are cut to ``limit`` and the model's plan is kept
     whole after them, so a PLAN block at the front can neither use up the cut nor lose its ANSWER (KAN-388)."""
@@ -160,12 +182,6 @@ def cut_keeping_plan(text: str, limit: int) -> str:
     if plan is None:
         return words
     return f"{words}\n\nPLAN:\n{render_plan(plan)}".strip()
-
-
-def join_text_parts(parts: list[str]) -> str:
-    """A reply's text parts joined: with newlines when the flag is on, so a PLAN block that arrives as its own
-    part starts its own line; with a space, as before, when it is off."""
-    return ("\n" if get_settings().running_plan else " ").join(parts)
 
 
 def is_plan_only(text: str | None) -> bool:

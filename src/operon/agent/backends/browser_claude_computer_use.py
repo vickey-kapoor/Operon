@@ -25,7 +25,6 @@ from operon.agent.backends.base import (
 from operon.agent.batch_hint import batch_instruction
 from operon.agent.running_plan import (
     is_plan_only,
-    join_text_parts,
     plan_prompt_text,
     plan_reminder,
     visible_words,
@@ -38,6 +37,7 @@ from operon.clients.anthropic_computer_use import (
     AnthropicComputerUseHttpClient,
 )
 from operon.core.settings import get_settings
+from operon.core.text_parts import join_text_parts
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import PageHint, ScreenPerception

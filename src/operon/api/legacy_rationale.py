@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 
-from operon.agent.running_plan import visible_words
+from operon.agent.running_plan import saved_words
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +50,7 @@ def said_summary(summary: object) -> str:
     anything that is not text (None, a number, a list, a dict) is not the model's words and gives ""."""
     if not isinstance(summary, str):
         return ""
-    text = visible_words(summary)  # KAN-388: a saved summary may hold the model's PLAN block
+    text = saved_words(summary)  # KAN-388: a saved summary may hold the model's PLAN block, whatever the flag is now
     stripped = text.strip()
     if stripped.startswith(STAND_IN_SENTENCE):
         return stripped[len(STAND_IN_SENTENCE):].strip()

@@ -47,7 +47,6 @@ from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
 from operon.agent.running_plan import (
     is_plan_only,
-    join_text_parts,
     plan_prompt_text,
     plan_reminder,
     visible_words,
@@ -55,6 +54,7 @@ from operon.agent.running_plan import (
 from operon.agent.task_suffix import task_suffix
 from operon.core.held_keys import held_key_duplicate, held_key_refusal, holding_phrase
 from operon.core.settings import get_settings
+from operon.core.text_parts import join_text_parts
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import PageHint, ScreenPerception

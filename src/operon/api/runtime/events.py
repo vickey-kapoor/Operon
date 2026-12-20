@@ -17,7 +17,7 @@ from operon.agent.failure_cause import (
     note_failure,
 )
 from operon.agent.loop import AgentLoop, RunStartFailed
-from operon.agent.running_plan import visible_words
+from operon.agent.running_plan import saved_words
 from operon.api import ws_stream as _ws_stream
 from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
@@ -82,8 +82,9 @@ def _read_perception_summary(perception_path: Path) -> str | None:
 
 
 def _shown(rationale):
-    """A saved rationale without its PLAN block (flag on); anything that is not text (a stored None) as it was."""
-    return visible_words(rationale) if isinstance(rationale, str) else rationale
+    """A saved rationale without its PLAN block (whatever the flag is now: the run may have been saved with it on);
+    anything that is not text (a stored None) as it was."""
+    return saved_words(rationale) if isinstance(rationale, str) else rationale
 
 
 def _build_step_event(loop, response: RunResponse) -> dict:

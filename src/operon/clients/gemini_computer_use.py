@@ -11,9 +11,9 @@ from typing import Any
 
 import httpx
 
-from operon.agent.running_plan import join_text_parts
 from operon.clients.retry import RetrySchedule, google_retry_delay, pause
 from operon.core.settings import gemini_safety_settings, get_settings
+from operon.core.text_parts import join_text_parts
 from operon.models.usage import ModelUsage, estimate_usage_cost
 
 logger = logging.getLogger(__name__)

@@ -27,7 +27,6 @@ from operon.agent.backends.base import (
 from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
 from operon.agent.batch_hint import batch_instruction
 from operon.agent.running_plan import (
-    join_text_parts,
     plan_prompt_text,
     strip_plan_block,
     visible_words,
@@ -40,6 +39,7 @@ from operon.clients.gemini_computer_use import (
     GeminiPromptBlockedError,
 )
 from operon.core.settings import get_settings
+from operon.core.text_parts import join_text_parts
 from operon.models.capture import CaptureFrame
 from operon.models.execution import ToolOutput
 from operon.models.logs import ModelDebugArtifacts
@@ -762,7 +762,9 @@ class BrowserComputerUseBackend(AgentBackend):
 
         Only a clean finish counts: a reply cut off, malformed or stopped by a safety
         filter is not a "done". It stays a wait, and the model gets another turn on a
-        fresh screenshot. The reply's wording is never judged (thin harness, KAN-183)."""
+        fresh screenshot. The reply's wording is never judged (thin harness,
+        KAN-183), with one structural exception: with ``OPERON_RUNNING_PLAN`` on, a reply that is only the model's
+        PLAN block is not read as done (KAN-388)."""
         if not BrowserComputerUseBackend._is_clean_text_only(response_payload):
             return False
         if get_settings().running_plan:

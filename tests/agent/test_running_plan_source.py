@@ -91,7 +91,19 @@ def test_the_ws_step_event_rationale_has_no_plan_block(monkeypatch, tmp_path: Pa
     loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=tmp_path), executor=SimpleNamespace())
     response = SimpleNamespace(run_id="run-1", status=RunStatus.RUNNING, step_count=1)
     event = runtime_events._build_step_event(loop, response)
-    assert event["rationale"] == ("Click Save." if flag == "on" else f"Click Save.\n{PLAN}")
+    # a run saved with the flag on and read after it is turned off must not show the plan either (Fable on #540)
+    assert event["rationale"] == "Click Save."
+
+
+def test_a_ws_step_event_for_text_with_no_plan_is_the_same_flag_off(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", "off")
+    step = tmp_path / "run-1" / "step_1"
+    step.mkdir(parents=True)
+    saved = {"action": {"action_type": "click", "x": 1, "y": 2}, "confidence": 0.9, "rationale": "  Click Save.\n\nnote plan: go "}
+    (step / "policy_decision.json").write_text(json.dumps(saved), encoding="utf-8")
+    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=tmp_path), executor=SimpleNamespace())
+    response = SimpleNamespace(run_id="run-1", status=RunStatus.RUNNING, step_count=1)
+    assert runtime_events._build_step_event(loop, response)["rationale"] == saved["rationale"]
 
 
 @pytest.mark.parametrize("flag", ["on", "off"])
@@ -222,7 +234,8 @@ def test_the_observer_summary_helper_hides_a_saved_plan_block(monkeypatch, flag:
     from operon.api.legacy_rationale import said_summary
 
     monkeypatch.setenv("OPERON_RUNNING_PLAN", flag)
-    assert said_summary(f"A form.\n{PLAN}") == ("A form." if flag == "on" else f"A form.\n{PLAN}")
+    assert said_summary(f"A form.\n{PLAN}") == "A form."
+    assert said_summary("A  form.\n\nplan: go ") == "A  form.\n\nplan: go "
 
 
 @pytest.mark.parametrize("flag", ["on", "off"])
@@ -237,7 +250,7 @@ def test_the_action_intent_event_rationale_has_no_plan_block(monkeypatch, tmp_pa
     loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=tmp_path), executor=SimpleNamespace())
     runtime_events._build_step_event(loop, SimpleNamespace(run_id="run-1", status=RunStatus.RUNNING, step_count=1))
     [intent] = [e for e in published if e["type"] == "action_intent"]
-    assert intent["rationale"] == ("Click Save." if flag == "on" else f"Click Save.\n{PLAN}")
+    assert intent["rationale"] == "Click Save."  # saved with the flag on, read with it off: still no plan
 
 
 @pytest.mark.parametrize(("visible", "expected"), [("", "R-1042"), ("The refund is R-1042.", "The refund is R-1042.")])
@@ -387,7 +400,7 @@ def test_prose_with_plan_in_it_is_not_a_plan(text: str) -> None:
 
 @pytest.mark.parametrize("flag", ["on", "off"])
 async def test_a_joined_plan_never_reaches_the_rationale_the_loop_keeps(monkeypatch, tmp_path: Path, flag: str) -> None:
-    from operon.agent.running_plan import join_text_parts
+    from operon.core.text_parts import join_text_parts
 
     monkeypatch.setenv("OPERON_RUNNING_PLAN", flag)
     joined = join_text_parts(["Click Save.", "PLAN:\n[>] Save\n[ ] place order"])

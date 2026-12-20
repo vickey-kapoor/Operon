@@ -24,7 +24,8 @@ from operon.agent.backends.model_adapter.formats.base import (
     PromptContext,
     _text_of,
 )
-from operon.agent.running_plan import cut_keeping_plan, join_text_parts
+from operon.agent.running_plan import cut_keeping_plan
+from operon.core.text_parts import join_text_parts
 
 _PROMPT = """You are a GUI agent. You are given a task and a screenshot of the screen. You need to perform a series of pyautogui actions to complete the task.
 

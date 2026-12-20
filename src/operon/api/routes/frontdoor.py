@@ -6,9 +6,11 @@ benchmark runners and other clients start, follow and report runs through them.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Path, Query, status
+from fastapi.responses import FileResponse
 from pydantic import Field
 
 from operon.api import frontdoor, stream_tokens
@@ -77,6 +79,16 @@ async def get_report(run_id: str) -> dict[str, Any]:
         return await frontdoor.build_report(run_id)
     except frontdoor.FrontDoorError as exc:
         raise _http(exc) from exc
+
+
+@router.get("/runs/{run_id}/steps/{step}/screenshot")
+async def step_screenshot(run_id: str, step: int = Path(ge=1)) -> FileResponse:
+    """One step's screenshot for the Run room (KAN-390): 404 when there is none or the step is secret."""
+    validate_run_id(run_id)
+    image = await asyncio.to_thread(frontdoor.step_screenshot, run_id, step)
+    if image is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="no screenshot for that step")
+    return FileResponse(image)
 
 
 async def _call(fn, run_id: str, *args) -> dict[str, Any]:

@@ -22,6 +22,7 @@ from operon.agent import control as run_control
 from operon.agent.loop import AgentLoop, RunStartFailed
 from operon.agent.loop_flag import loop_flag_text
 from operon.agent.policy.trust_gate import resolve_permission_mode
+from operon.api import step_feed
 from operon.api import ws_stream as _ws_stream
 from operon.api.legacy_rationale import legacy_rationales as _legacy_rationales
 from operon.api.legacy_rationale import shown_rationale
@@ -238,6 +239,7 @@ def _steps(loop, run_id: str) -> list[dict[str, Any]]:
         entries = load_run_replay(run_id, root_dir=loop.run_store.root_dir)
     except (FileNotFoundError, OSError):
         return []
+    feed = step_feed.feed_context(run_id, loop.run_store.root_dir, _environment_of(run_id))
     steps = []
     for entry in entries:
         if not isinstance(entry, StepLog):
@@ -256,7 +258,9 @@ def _steps(loop, run_id: str) -> list[dict[str, Any]]:
                 "why": "",
                 "text": attempt.action.text,
                 "screenshot": entry.before_artifact_path,
+                **step_feed.attempt_fields(feed, attempt),
             })
+        why = shown_rationale(entry.policy_decision.rationale, placeholders)
         steps.append({
             "step": entry.step_index,
             "action": _action_summary(entry.executed_action.action),
@@ -265,12 +269,28 @@ def _steps(loop, run_id: str) -> list[dict[str, Any]]:
             "detail": entry.executed_action.detail,
             "verification": entry.verification_result.status.value,
             "checked_by": _checked_by(entry.verification_result),
-            "why": shown_rationale(entry.policy_decision.rationale, placeholders),
+            "why": why,
             # The full typed text: a STOP carries the task's answer here.
             "text": entry.executed_action.action.text,
             "screenshot": _screenshot(entry),
+            **step_feed.step_fields(feed, entry, why),
         })
     return steps
+
+
+def step_screenshot(run_id: str, step: int) -> Path | None:
+    """The image file for one step of a run, or None (KAN-390): the one rule that
+    ``step_feed.step_image`` also applies to the ``screenshot_url`` a step carries."""
+    root = _loop_of(run_id).run_store.root_dir
+    try:
+        entries = load_run_replay(run_id, root_dir=root)
+    except (FileNotFoundError, OSError):
+        return None
+    rows = [e for e in entries if isinstance(e, StepLog) and e.step_index == step]
+    if not rows:
+        return None
+    feed = step_feed.feed_context(run_id, root, None)
+    return step_feed.step_image(rows[-1], feed.run_dir, feed.secret_steps)
 
 
 def _waiting(loop, record) -> dict[str, Any] | None:

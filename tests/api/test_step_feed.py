@@ -1,0 +1,185 @@
+"""KAN-390: the data the Run room shows for each step: label, channel, thought, tool cards, screenshot."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from operon.api import frontdoor, step_feed
+from operon.api.runtime import loops
+from operon.api.server import app
+from operon.core import vault
+from operon.models.execution import ExecutedAction, ToolOutput
+from operon.models.logs import ModelDebugArtifacts, StepLog
+from operon.models.perception import ScreenPerception
+from operon.models.policy import ActionType, AgentAction, PolicyDecision
+from operon.models.recovery import RecoveryDecision, RecoveryStrategy
+from operon.models.verification import VerificationResult, VerificationStatus
+
+RUN_ID = "run-feed"
+SECRET = "hunter2-vault-value-XYZ"
+
+
+def _debug() -> ModelDebugArtifacts:
+    return ModelDebugArtifacts(prompt_artifact_path="p", raw_response_artifact_path="r", parsed_artifact_path="d")
+
+
+def _row(run_dir: Path, index: int, action: AgentAction, *, thought: str = "Because.", outputs: list[ToolOutput] | None = None,
+         detail: str = "ok", success: bool = True, channels: dict[str, int] | None = None) -> dict:
+    step = run_dir / f"step_{index}"
+    step.mkdir(parents=True, exist_ok=True)
+    (step / "before.png").write_bytes(b"before")
+    (step / "after.png").write_bytes(b"after")
+    entry = StepLog(
+        run_id=RUN_ID, step_id=f"step_{index}", step_index=index,
+        before_artifact_path=str(step / "before.png"), after_artifact_path=str(step / "after.png"),
+        perception_debug=_debug(), policy_debug=_debug(),
+        perception=ScreenPerception(summary="s", page_hint="unknown", capture_artifact_path=str(step / "before.png"), visible_elements=[]),
+        policy_decision=PolicyDecision(action=action, rationale=thought, confidence=0.5, active_subgoal="g"),
+        executed_action=ExecutedAction(action=action, success=success, detail=detail, tool_outputs=outputs),
+        verification_result=VerificationResult(status=VerificationStatus.SUCCESS, expected_outcome_met=True, stop_condition_met=False, reason="ok"),
+        recovery_decision=RecoveryDecision(strategy=RecoveryStrategy.ADVANCE, message="continue"),
+        action_channels=channels or {},
+    )
+    return json.loads(entry.model_dump_json())
+
+
+@pytest.fixture
+def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path / "runs"))
+    vault.set_secret("bank", SECRET)
+    run_dir = tmp_path / "runs" / RUN_ID
+    run_dir.mkdir(parents=True)
+    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=tmp_path / "runs"))
+    monkeypatch.setattr(loops, "loop_for_run", lambda run_id: loop)
+    return run_dir
+
+
+def _write(run_dir: Path, rows: list[dict]) -> None:
+    (run_dir / "run.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+
+def _steps(run_dir: Path) -> list[dict]:
+    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=run_dir.parent))
+    return frontdoor._steps(loop, RUN_ID)
+
+
+def _act(**kw) -> AgentAction:
+    return AgentAction(**kw)
+
+
+def test_labels_name_what_happened_and_never_the_typed_text(run: Path) -> None:
+    rows = [
+        _row(run, 1, _act(action_type=ActionType.CLICK, x=10, y=20)),
+        _row(run, 2, _act(action_type=ActionType.TYPE, text="my private words")),
+        _row(run, 3, _act(action_type=ActionType.NAVIGATE, url="https://example.com/a?b=1")),
+        _row(run, 4, _act(action_type=ActionType.STOP, text="done")),
+        _row(run, 5, _act(action_type=ActionType.WAIT_FOR_USER, text="approve?")),
+        _row(run, 6, _act(action_type=ActionType.SCROLL, x=5, y=5, scroll_amount=-300)),
+        _row(run, 7, _act(action_type=ActionType.PRESS_KEY, key="Enter")),
+    ]
+    _write(run, rows)
+    steps = _steps(run)
+    assert [s["label"] for s in steps] == [
+        "Clicked (10, 20)", "Typed text", "Visited example.com", "Stopped", "Waiting for you", "Scrolled down", "Pressed Enter",
+    ]
+    assert all("private" not in s["label"] for s in steps)
+
+
+def test_a_structure_click_names_its_control(run: Path) -> None:
+    read = _act(action_type=ActionType.TOOL, tool="read_controls", tool_args={})
+    act = _act(action_type=ActionType.TOOL, tool="act_on_controls",
+               tool_args={"actions": [{"id": "a2", "op": "click"}, {"id": "a1", "op": "type", "value": "secret words"}]})
+    listing = 'a1 textbox "Email" [focused]\na2 button "Submit" (1,2,3,4)'
+    _write(run, [
+        _row(run, 1, read, outputs=[ToolOutput(tool="read_controls", ok=True, output=listing)]),
+        _row(run, 2, act, outputs=[ToolOutput(tool="act_on_controls", ok=True, output="a2 click: ok\na1 type: ok")]),
+    ])
+    steps = _steps(run)
+    assert steps[1]["label"] == "Clicked the 'Submit' button and Typed into the 'Email' field"
+    assert "secret words" not in json.dumps(steps[1])
+    assert steps[1]["channel"] == "structure" and steps[1]["environment_block"] == "Using web browser"
+
+
+def test_channel_comes_from_the_kan_274_classifier(run: Path) -> None:
+    shell = _act(action_type=ActionType.TOOL, tool="run_shell", tool_args={"command": "ls"})
+    _write(run, [
+        _row(run, 1, _act(action_type=ActionType.CLICK, x=1, y=2)),
+        _row(run, 2, shell, outputs=[ToolOutput(tool="run_shell", ok=True, output="a")]),
+        _row(run, 3, _act(action_type=ActionType.WAIT, wait_ms=100)),
+    ])
+    steps = _steps(run)
+    assert [s["channel"] for s in steps] == ["pixels", "code", "other"]
+    assert [s["environment_block"] for s in steps] == ["Using web browser", None, None]
+
+
+def test_tool_cards_say_whether_the_step_needed_approval(run: Path) -> None:
+    fetch = _act(action_type=ActionType.TOOL, tool="http_get", tool_args={"url": "https://example.com/x"}, url="https://example.com/x")
+    shell = _act(action_type=ActionType.TOOL, tool="run_shell", tool_args={"command": "echo hi"})
+    _write(run, [
+        _row(run, 1, fetch, outputs=[ToolOutput(tool="http_get", ok=True, output="page " * 200)]),
+        _row(run, 2, shell, outputs=[ToolOutput(tool="run_shell", ok=False, output="denied")]),
+    ])
+    event = {"request_id": "r", "run_id": RUN_ID, "step_index": 2, "category": "shell", "outcome": "approved"}
+    (run / "approval_audit.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
+    steps = _steps(run)
+    first, second = steps[0]["tools"][0], steps[1]["tools"][0]
+    assert first["name"] == "http_get" and first["ran"] == "http_get: https://example.com/x"
+    assert first["approval"] == "not_needed" and first["ok"] is True and len(first["result"]) <= step_feed.RESULT_LIMIT
+    assert second["approval"] == "needed" and second["ok"] is False and second["ran"] == "run_shell: echo hi"
+
+
+def test_a_stored_secret_is_masked_in_thought_and_tool_result(run: Path) -> None:
+    read = _act(action_type=ActionType.TOOL, tool="read_file", tool_args={"path": "/tmp/a.txt"})
+    _write(run, [_row(run, 1, read, thought=f"The code is {SECRET}.", outputs=[ToolOutput(tool="read_file", ok=True, output=f"x {SECRET} y")])])
+    step = _steps(run)[0]
+    new = {key: step[key] for key in ("label", "thought", "tools", "screenshot_url")}  # `why` keeps its old, unmasked text
+    assert SECRET not in json.dumps(new)
+    assert "[secret]" in step["thought"] and "[secret]" in step["tools"][0]["result"]
+
+
+def test_existing_step_keys_are_unchanged(run: Path) -> None:
+    _write(run, [_row(run, 1, _act(action_type=ActionType.CLICK, x=1, y=2))])
+    step = _steps(run)[0]
+    old = {"step", "action", "action_type", "ok", "detail", "verification", "checked_by", "why", "text", "screenshot"}
+    new = {"label", "channel", "thought", "tools", "screenshot_url", "environment_block"}
+    assert set(step) == old | new
+    assert step["action"] == "click" and step["screenshot"].endswith("after.png")
+
+
+def _client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8080")
+
+
+async def test_the_screenshot_route_serves_the_image_and_refuses_the_rest(run: Path, monkeypatch) -> None:
+    monkeypatch.setenv("API_KEYS", "s3cret")
+    typed = _act(action_type=ActionType.TYPE, text="{{secret:bank}}")
+    _write(run, [_row(run, 1, _act(action_type=ActionType.CLICK, x=1, y=2)), _row(run, 2, typed)])
+    steps = _steps(run)
+    assert steps[0]["screenshot_url"] == f"/app/api/runs/{RUN_ID}/steps/1/screenshot"
+    assert steps[1]["screenshot_url"] is None  # a secret step shows no image
+    auth = {"X-API-Key": "s3cret"}
+    async with _client() as client:
+        assert (await client.get(steps[0]["screenshot_url"])).status_code == 401
+        ok = await client.get(steps[0]["screenshot_url"], headers=auth)
+        assert ok.status_code == 200 and ok.content == b"after"
+        for path in (f"/app/api/runs/{RUN_ID}/steps/2/screenshot", f"/app/api/runs/{RUN_ID}/steps/9/screenshot"):
+            assert (await client.get(path, headers=auth)).status_code == 404
+
+
+async def test_a_path_outside_the_run_folder_is_never_served(run: Path, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("API_KEYS", "s3cret")
+    outside = tmp_path / "elsewhere.png"
+    outside.write_bytes(b"not yours")
+    row = _row(run, 1, _act(action_type=ActionType.CLICK, x=1, y=2))
+    row["after_artifact_path"] = row["before_artifact_path"] = str(outside)
+    _write(run, [row])
+    assert _steps(run)[0]["screenshot_url"] is None
+    async with _client() as client:
+        response = await client.get(f"/app/api/runs/{RUN_ID}/steps/1/screenshot", headers={"X-API-Key": "s3cret"})
+    assert response.status_code == 404

@@ -687,3 +687,15 @@ async def test_the_front_door_stop_of_a_left_behind_run_reports_cancelled_with_t
     finally:
         await bg_writer.flush()
     assert answer["status"] == "cancelled" and provider.calls == []
+
+
+async def test_a_saved_desktop_runs_screenshot_never_starts_the_provider(monkeypatch, saved_desktop_run):
+    """KAN-390 (Codex on #535): viewing a stored thumbnail after a restart must not power on a billed machine."""
+    run_id, store = saved_desktop_run
+    await store.set_status(run_id, RunStatus.SUCCEEDED)
+    provider = BilledProvider()
+    _use(monkeypatch, provider)
+    assert await frontdoor.step_screenshot(run_id, 1) is None  # no steps saved: nothing to show
+    with pytest.raises(FrontDoorError):
+        await frontdoor.step_screenshot("nope", 1)
+    assert provider.calls == [] and current_runtime().desktop_provider is None

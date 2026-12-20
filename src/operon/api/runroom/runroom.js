@@ -260,6 +260,9 @@
   function showRun(id) {
     currentRunId = id;
     lastRun = null;
+    $("control-btn").hidden = true;
+    $("control-banner").hidden = true;
+    control.was = false;
     $("home").hidden = true;
     $("run").hidden = false;
     $("run").classList.remove("expanded");
@@ -320,6 +323,7 @@
     setComposer(run);
     renderSteps(run);
     updateLiveView(run);
+    updateControl(run);
   }
 
   // ---- step log (KAN-390) ----
@@ -829,6 +833,138 @@
     }
   }
 
+  // ---- take control and hand back (KAN-392) ----
+  // The server decides who has control (run.in_takeover); the page only mirrors it. On a browser run the
+  // person's clicks, keys and wheel on the live image go to /input, which the server refuses unless the run is
+  // in takeover. On a desktop run the person uses their own mouse and keyboard, so nothing is sent.
+  var NAMED_KEYS = /^(Enter|Tab|Backspace|Delete|Escape|Insert|Home|End|PageUp|PageDown|Arrow(Up|Down|Left|Right)|F([1-9]|1[0-2]))$/;
+  var control = { queue: Promise.resolve(), wheelDy: 0, wheelAt: null, wheelTimer: null, busy: false, was: false };
+
+  function inControl() { return !!(lastRun && lastRun.in_takeover && !lastRun.done); }
+  function drivesBrowser() { return inControl() && lastRun.environment !== "desktop"; }
+
+  function controlError(text) { $("control-error").textContent = text || ""; }
+
+  function updateControl(run) {
+    var btn = $("control-btn");
+    var on = !!run.in_takeover && !run.done;
+    btn.hidden = !!run.done;
+    btn.textContent = on ? "Hand back" : "Control";
+    btn.classList.toggle("on", on);
+    btn.disabled = control.busy;
+    $("control-banner").hidden = !on;
+    $("live-box").classList.toggle("in-control", on);
+    var img = $("live-img");
+    var drive = on && run.environment !== "desktop";
+    img.classList.toggle("drivable", drive);
+    img.tabIndex = drive ? 0 : -1;
+    img.setAttribute("aria-label", drive ? "Live view. You have control: clicks and keys go to the run's browser." : "");
+    $("control-hint").textContent = run.environment === "desktop"
+      ? "Use your own mouse and keyboard. Press Hand back when you are done."
+      : "Click and type in the live view. Press Hand back when you are done.";
+    if (on && !control.was && drive && !img.hidden) img.focus();
+    if (!on) controlError("");
+    control.was = on;
+  }
+
+  function toggleControl() {
+    if (!currentRunId || !lastRun || control.busy) return;
+    var path = "/app/api/runs/" + encodeURIComponent(currentRunId) + (inControl() ? "/handback" : "/takeover");
+    control.busy = true;
+    $("control-btn").disabled = true;
+    controlError("");
+    api(path, { method: "POST" }).then(function (run) {
+      if (run && run.run_id === currentRunId) lastRun = Object.assign({}, lastRun, { in_takeover: run.in_takeover });
+    }).catch(function (e) {
+      if (e && e.status === 401) return;
+      window.alert((e && e.detail) || "Could not change who has control.");
+    }).then(function () {
+      control.busy = false;
+      refreshNow();
+    });
+  }
+
+  function sendInput(body) {
+    var id = currentRunId;
+    // One at a time, in the order the person made them.
+    control.queue = control.queue.then(function () {
+      if (!drivesBrowser() || currentRunId !== id) return null;
+      return api("/app/api/runs/" + encodeURIComponent(id) + "/input", { method: "POST", body: body }).then(function () {
+        controlError("");
+      }).catch(function (e) {
+        if (e && e.status === 401) return;
+        controlError((e && e.detail) || "That input was not accepted.");
+      });
+    });
+  }
+
+  // Where a pointer event landed on the picture, as fractions of the screenshot (the image is letterboxed by
+  // object-fit: contain, so the picture is smaller than the element). Null outside the picture.
+  function imageRatio(ev) {
+    var img = $("live-img");
+    var rect = img.getBoundingClientRect();
+    var nw = img.naturalWidth, nh = img.naturalHeight;
+    if (!nw || !nh || !rect.width || !rect.height) return null;
+    var scale = Math.min(rect.width / nw, rect.height / nh);
+    var w = nw * scale, h = nh * scale;
+    var x = (ev.clientX - rect.left - (rect.width - w) / 2) / w;
+    var y = (ev.clientY - rect.top - (rect.height - h) / 2) / h;
+    if (x < 0 || x > 1 || y < 0 || y > 1) return null;
+    return { x_ratio: x, y_ratio: y };
+  }
+
+  function keyBody(ev) {
+    var k = ev.key;
+    if (k === "Control" || k === "Shift" || k === "Alt" || k === "Meta") return null;
+    var chord = ev.ctrlKey || ev.altKey || ev.metaKey;
+    if (!chord && k.length === 1) return { input_type: "type", text: k };
+    var name = k.length === 1 ? k.toLowerCase() : k;
+    if (k.length !== 1 && !NAMED_KEYS.test(k)) return null;
+    var parts = [];
+    if (ev.ctrlKey) parts.push("ctrl");
+    if (ev.altKey) parts.push("alt");
+    if (ev.metaKey) parts.push("meta");
+    if (ev.shiftKey && (k.length !== 1 || chord)) parts.push("shift");
+    parts.push(name);
+    return { input_type: "key", key: parts.join("+") };
+  }
+
+  function flushWheel() {
+    control.wheelTimer = null;
+    var dy = Math.max(-5000, Math.min(5000, Math.round(control.wheelDy)));
+    var at = control.wheelAt;
+    control.wheelDy = 0;
+    if (dy && at) sendInput({ input_type: "scroll", x_ratio: at.x_ratio, y_ratio: at.y_ratio, delta_y: dy });
+  }
+
+  function initControl() {
+    var img = $("live-img");
+    $("control-btn").addEventListener("click", toggleControl);
+    img.addEventListener("click", function (ev) {
+      if (!drivesBrowser()) return;
+      img.focus();
+      var at = imageRatio(ev);
+      if (at) sendInput({ input_type: "click", x_ratio: at.x_ratio, y_ratio: at.y_ratio });
+    });
+    img.addEventListener("keydown", function (ev) {
+      if (!drivesBrowser() || ev.isComposing) return;
+      var body = keyBody(ev);
+      if (!body) return;
+      ev.preventDefault();
+      sendInput(body);
+    });
+    img.addEventListener("wheel", function (ev) {
+      if (!drivesBrowser()) return;
+      var at = imageRatio(ev);
+      if (!at) return;
+      ev.preventDefault();
+      var px = ev.deltaMode === 1 ? ev.deltaY * 40 : ev.deltaY;
+      control.wheelDy += px;
+      control.wheelAt = at;
+      if (!control.wheelTimer) control.wheelTimer = setTimeout(flushWheel, 80);
+    }, { passive: false });
+  }
+
   // ---- wiring ----
   function init() {
     readFragmentKey();
@@ -870,6 +1006,7 @@
       setLiveButton();
       if (lastRun) updateLiveView(lastRun);
     });
+    initControl();
     $("expand").addEventListener("click", function () {
       var expanded = $("run").classList.toggle("expanded");
       $("expand").setAttribute("aria-pressed", expanded ? "true" : "false");

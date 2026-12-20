@@ -89,3 +89,13 @@ def test_the_page_builds_no_html_from_text() -> None:
     for name in ("index.html", "runroom.css", "runroom.js"):
         text = (runroom.ASSET_DIR / name).read_text(encoding="utf-8")
         assert "http://" not in text and "https://" not in text and "//cdn" not in text
+
+
+def test_the_control_button_and_banner_are_in_the_page(client: TestClient) -> None:
+    """KAN-392: the live view header carries Control, the banner says who drives, and no markup is inline."""
+    html = client.get("/app").text
+    for needle in ('id="control-btn"', 'id="control-banner"', 'id="control-hint"', 'tabindex="-1"'):
+        assert needle in html
+    js = client.get("/app/static/runroom.js").text
+    assert "/takeover" in js and "/handback" in js and "/input" in js
+    assert "style=" not in html and "onclick" not in html

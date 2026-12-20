@@ -17,10 +17,12 @@ from operon.api.dependencies import validate_run_id
 router = APIRouter()
 
 ASSET_DIR = Path(__file__).resolve().parent.parent / "runroom"
-_ASSETS: dict[str, str] = {
-    "index.html": "text/html; charset=utf-8",
-    "runroom.css": "text/css; charset=utf-8",
-    "runroom.js": "text/javascript; charset=utf-8",
+# Each name maps to a fixed file and type, so the name from the URL is only a lookup key: it never
+# becomes part of a path.
+_ASSETS: dict[str, tuple[Path, str]] = {
+    "index.html": (ASSET_DIR / "index.html", "text/html; charset=utf-8"),
+    "runroom.css": (ASSET_DIR / "runroom.css", "text/css; charset=utf-8"),
+    "runroom.js": (ASSET_DIR / "runroom.js", "text/javascript; charset=utf-8"),
 }
 
 # Same-origin only. The live view is a same-origin WebSocket and blob images; nothing is inline.
@@ -36,11 +38,12 @@ _HEADERS = {
 
 
 def _asset(name: str) -> Response:
-    media_type = _ASSETS.get(name)
-    if media_type is None:
+    asset = _ASSETS.get(name)
+    if asset is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    path, media_type = asset
     try:
-        body = (ASSET_DIR / name).read_bytes()
+        body = path.read_bytes()
     except OSError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found") from None
     return Response(content=body, media_type=media_type, headers=_HEADERS)

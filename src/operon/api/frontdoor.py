@@ -424,9 +424,6 @@ async def decline(run_id: str, hint: str | None = None) -> dict[str, Any]:
     text = "The user declined that action; do not do it."
     if hint and hint.strip():
         text += f" Instead: {hint.strip()}"
-    steering = run_control.peek_override_hint(run_id)  # a note sent while waiting is not lost by the decline
-    if steering:
-        text += f" Your earlier note from the user: {steering}"
     _check_environment(loop, record)  # before the hint: a refusal must leave nothing behind
     async with run_control.attempt_while_waiting(loop.run_store, run_id, record, text):
         await _resume(loop, record, approve=False)

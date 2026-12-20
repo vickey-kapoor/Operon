@@ -231,6 +231,7 @@ GET  /app/api/runs/{run_id}
 GET  /app/api/runs/{run_id}/report
 POST /app/api/runs/{run_id}/approve
 POST /app/api/runs/{run_id}/decline
+POST /app/api/runs/{run_id}/message
 POST /app/api/runs/{run_id}/pause
 POST /app/api/runs/{run_id}/takeover
 POST /app/api/runs/{run_id}/handback

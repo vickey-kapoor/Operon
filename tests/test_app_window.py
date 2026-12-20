@@ -107,13 +107,16 @@ class FakeWinreg(types.ModuleType):
         pass
 
 
-def test_start_with_windows_sets_and_removes_only_the_operon_run_value(monkeypatch, capsys) -> None:
+def test_start_with_windows_sets_and_removes_only_the_operon_run_value(monkeypatch, capsys, tmp_path) -> None:
+    python = tmp_path / "python.exe"  # a folder with no pythonw.exe, whatever the machine running the test has
+    python.write_text("")
+    monkeypatch.setattr(sys, "executable", str(python))
     fake = FakeWinreg()
     monkeypatch.setitem(sys.modules, "winreg", fake)
     monkeypatch.setattr(sys, "platform", "win32")
     run_key = r"Software\Microsoft\Windows\CurrentVersion\Run"
     assert cli.main(["app", "--start-with-windows", "on"]) == 0
-    assert fake.values == {(run_key, "Operon"): f'"{sys.executable}" -m operon.cli app'}  # no pythonw next to it
+    assert fake.values == {(run_key, "Operon"): f'"{python}" -m operon.cli app'}  # no pythonw next to it
     assert fake.opened == [("HKCU", run_key)]
     assert cli.main(["app", "--start-with-windows", "off"]) == 0
     assert fake.values == {}

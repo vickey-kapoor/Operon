@@ -47,6 +47,9 @@ class RunContext:
     finished_at: float | None = None
     # A correction typed during a pause, consumed once by the run's next step.
     override_hint: str | None = None
+    # What the person typed to steer the run without answering a pause (KAN-391): read on the next
+    # step as a message, never as a correction, so it cannot turn an approval into a decline.
+    person_note: str | None = None
     # The background task stepping the run (``api/runtime/tasks.py``).
     auto_run_task: asyncio.Task | None = None
     # This process started the run, so resume skips the environment check (KAN-194).

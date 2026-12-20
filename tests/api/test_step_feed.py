@@ -143,11 +143,24 @@ def test_a_stored_secret_is_masked_in_thought_and_tool_result(run: Path) -> None
     assert "[secret]" in step["thought"] and "[secret]" in step["tools"][0]["result"]
 
 
+def test_a_stop_step_carries_its_whole_answer_masked(run: Path) -> None:
+    long = "All done. " * 40 + f"The code was {SECRET}."
+    stop = _act(action_type=ActionType.STOP, text=long)
+    by_thought = _act(action_type=ActionType.STOP)
+    _write(run, [_row(run, 1, _act(action_type=ActionType.CLICK, x=1, y=2)), _row(run, 2, stop),
+                 _row(run, 3, by_thought, thought=f"Finished, {SECRET}.")])
+    steps = _steps(run)
+    assert steps[0]["answer"] == ""
+    assert SECRET not in steps[1]["answer"] and "[secret]" in steps[1]["answer"]
+    assert steps[1]["answer"].startswith("All done.") and len(steps[1]["answer"]) > 300  # not cut to 80
+    assert steps[2]["answer"] == "Finished, [secret]."
+
+
 def test_existing_step_keys_are_unchanged(run: Path) -> None:
     _write(run, [_row(run, 1, _act(action_type=ActionType.CLICK, x=1, y=2))])
     step = _steps(run)[0]
     old = {"step", "action", "action_type", "ok", "detail", "verification", "checked_by", "why", "text", "screenshot"}
-    new = {"label", "channel", "thought", "tools", "screenshot_url", "environment_block"}
+    new = {"label", "channel", "thought", "answer", "tools", "screenshot_url", "environment_block"}
     assert set(step) == old | new
     assert step["action"] == "click" and step["screenshot"].endswith("after.png")
 

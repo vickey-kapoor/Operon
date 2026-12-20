@@ -131,7 +131,7 @@ def test_no_user_env_file_is_fine(monkeypatch, tmp_path: Path) -> None:
 def test_run_path_accepts_a_plain_run_id_and_refuses_anything_else(tmp_path: Path) -> None:
     import pytest
 
-    assert paths.run_path(tmp_path, "run-1_A") == Path(tmp_path.resolve(), "run-1_A")
+    assert paths.safe_run_dir(tmp_path, "run-1_A") == Path(tmp_path.resolve(), "run-1_A")
     for bad in ("../x", "a/b", "", "a" * 65, "abc\n", "..", "a\\b", "/etc"):
         with pytest.raises(ValueError):
-            paths.run_path(tmp_path, bad)
+            paths.safe_run_dir(tmp_path, bad)

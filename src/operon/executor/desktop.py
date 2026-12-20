@@ -51,7 +51,7 @@ from operon.core.key_names import (
     unknown_keys,
 )
 from operon.core.launch_env import launch_env as _launch_env
-from operon.core.paths import desktop_artifacts_dir, run_path
+from operon.core.paths import desktop_artifacts_dir, safe_run_dir
 from operon.core.settings import get_settings
 from operon.core.vault import SecretError, redact, resolve_for_type
 from operon.executor import dpi, screen_grab, sendinput
@@ -1896,7 +1896,7 @@ class DesktopExecutor(Executor):
             return
         from operon.agent.artifacts.screen_recorder import ScreenRecorder
 
-        video_path = run_path(root_dir, run_id) / "run_recording.mp4"
+        video_path = safe_run_dir(root_dir, run_id) / "run_recording.mp4"
         recorder = ScreenRecorder(
             output_path=video_path,
             fps=8,

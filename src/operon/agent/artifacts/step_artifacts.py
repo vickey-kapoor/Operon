@@ -16,7 +16,7 @@ import json
 import shutil
 from pathlib import Path
 
-from operon.core.paths import run_path, runs_dir
+from operon.core.paths import runs_dir, safe_run_dir
 from operon.models.progress import ProgressTrace
 from operon.store.background_writer import bg_writer
 
@@ -28,17 +28,17 @@ class StepArtifactsManager:
     def before_path(self, run_id: str, step_index: int) -> str:
         if hasattr(self.run_store, "before_artifact_path"):
             return str(self.run_store.before_artifact_path(run_id, step_index))
-        return str(run_path(runs_dir(), run_id) / f"step_{step_index}" / "before.png")
+        return str(safe_run_dir(runs_dir(), run_id) / f"step_{step_index}" / "before.png")
 
     def after_path(self, run_id: str, step_index: int) -> str:
         if hasattr(self.run_store, "after_artifact_path"):
             return str(self.run_store.after_artifact_path(run_id, step_index))
-        return str(run_path(runs_dir(), run_id) / f"step_{step_index}" / "after.png")
+        return str(safe_run_dir(runs_dir(), run_id) / f"step_{step_index}" / "after.png")
 
     def run_log_path(self, run_id: str) -> str:
         if hasattr(self.run_store, "run_log_path"):
             return str(self.run_store.run_log_path(run_id))
-        return str(run_path(runs_dir(), run_id) / "run.jsonl")
+        return str(safe_run_dir(runs_dir(), run_id) / "run.jsonl")
 
     def prepare(self, run_id: str, step_index: int, before_path: str, after_path: str) -> None:
         Path(before_path).parent.mkdir(parents=True, exist_ok=True)

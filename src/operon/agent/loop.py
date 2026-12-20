@@ -93,7 +93,7 @@ from operon.clients.gemini import GeminiClient
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
 from operon.core.held_keys import held_key_refusal, held_keys_label
 from operon.core.logging_utils import url_origin_for_log
-from operon.core.paths import run_path
+from operon.core.paths import safe_run_dir
 from operon.core.run_logging import (
     run_dir_in,
     run_log_scope,
@@ -1868,7 +1868,7 @@ class AgentLoop:
         if callable(add_hints):
             add_hints([note], source="task_note", run_id=ctx.run_id)
         try:
-            step_dir = run_path(self.run_store.root_dir, ctx.run_id) / f"step_{ctx.step_index}"
+            step_dir = safe_run_dir(self.run_store.root_dir, ctx.run_id) / f"step_{ctx.step_index}"
             step_dir.mkdir(parents=True, exist_ok=True)
             (step_dir / "task_note.txt").write_text(note, encoding="utf-8")
         except OSError as exc:
@@ -1877,7 +1877,7 @@ class AgentLoop:
     def _saved_plan_steps(self, run_id: str) -> list[str]:
         """The planner's steps from ``plan.json`` (empty when no plan was written)."""
         try:
-            data = json.loads((run_path(self.run_store.root_dir, run_id) / "plan.json").read_text(encoding="utf-8"))
+            data = json.loads((safe_run_dir(self.run_store.root_dir, run_id) / "plan.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return []
         steps = data.get("steps") if isinstance(data, dict) else None
@@ -2550,10 +2550,10 @@ class AgentLoop:
             return
         try:
             await bg_writer.flush()  # the run log and step timings are written in the background
-            efficiency = await asyncio.to_thread(run_efficiency, run_path(root, state.run_id))
+            efficiency = await asyncio.to_thread(run_efficiency, safe_run_dir(root, state.run_id))
             if getattr(state, "loop_flag", None):
                 efficiency["loop_flag"] = dict(state.loop_flag)
-            (run_path(root, state.run_id) / "efficiency.json").write_text(
+            (safe_run_dir(root, state.run_id) / "efficiency.json").write_text(
                 json.dumps(efficiency, indent=2) + "\n", encoding="utf-8"
             )
             state.efficiency = efficiency
@@ -2665,7 +2665,7 @@ class AgentLoop:
         if root is None:
             return
         try:
-            with (run_path(root, run_id) / "trust_gate_urls.jsonl").open("a", encoding="utf-8") as fh:
+            with (safe_run_dir(root, run_id) / "trust_gate_urls.jsonl").open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps({"url": url_origin_for_log(url)}) + "\n")
         except OSError as exc:
             self._recovered(run_id, "trust_gate_url_log", exc, level=logging.DEBUG)
@@ -2813,7 +2813,7 @@ class AgentLoop:
             if leaf.action_type not in FILE_PATH_ACTIONS:
                 continue
             blocked_path = blocked_file_path(
-                leaf, intent=intent, run_dir=run_path(self.run_store.root_dir, run_id)
+                leaf, intent=intent, run_dir=safe_run_dir(self.run_store.root_dir, run_id)
             )
             if blocked_path is not None:
                 _trace("  3 POLICY -> FILE_GUARD", f"blocked path {blocked_path!r}")

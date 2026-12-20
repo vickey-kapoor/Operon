@@ -8,7 +8,7 @@ import shutil
 from abc import ABC, abstractmethod
 from pathlib import Path
 
-from operon.core.paths import run_path, runs_dir
+from operon.core.paths import runs_dir, safe_run_dir
 from operon.executor.browser import Executor
 from operon.models.capture import CaptureFrame
 from operon.models.state import AgentState
@@ -53,7 +53,7 @@ class ScreenCaptureService(CaptureService):
                 state.step_count + 1,
             )
         step_index = state.step_count + 1
-        planned_path = run_path(self.root_dir, state.run_id) / f"step_{step_index}" / "before.png"
+        planned_path = safe_run_dir(self.root_dir, state.run_id) / f"step_{step_index}" / "before.png"
         planned_path.parent.mkdir(parents=True, exist_ok=True)
         if Path(frame.artifact_path) != planned_path:
             shutil.move(frame.artifact_path, planned_path)

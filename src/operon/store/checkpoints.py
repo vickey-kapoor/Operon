@@ -15,7 +15,7 @@ import logging
 import time
 from pathlib import Path
 
-from operon.core.paths import run_path, runs_dir
+from operon.core.paths import runs_dir, safe_run_dir
 from operon.core.settings import get_settings
 from operon.models.common import RunStatus, StopReason
 from operon.models.state import AgentState
@@ -133,7 +133,7 @@ def recorded_provider(run_id: str, root: Path | None = None) -> str | None:
     file or the key is missing: a run saved before settings were recorded)."""
     base = Path(root) if root is not None else runs_dir()
     try:
-        value = json.loads((run_path(base, run_id) / "settings.json").read_text(encoding="utf-8")).get("OPERON_ENVIRONMENT")
+        value = json.loads((safe_run_dir(base, run_id) / "settings.json").read_text(encoding="utf-8")).get("OPERON_ENVIRONMENT")
     except (OSError, ValueError, AttributeError):
         return None
     return value.strip().lower() if isinstance(value, str) and value.strip() else None

@@ -10,7 +10,7 @@ from pathlib import Path
 RUN_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")  # the run ids Operon makes; one rule for the API and the stores
 
 
-def run_path(root: str | Path, run_id: str) -> Path:
+def safe_run_dir(root: str | Path, run_id: str) -> Path:
     """``root/run_id``, refusing any id that is not one plain name or that leaves ``root``.
 
     One shared check for every run folder built from an id that may come from a URL. It is

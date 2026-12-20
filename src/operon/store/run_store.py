@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Dict
 from uuid import uuid4
 
-from operon.core.paths import run_path, runs_dir
+from operon.core.paths import runs_dir, safe_run_dir
 from operon.core.settings import get_settings
 from operon.models.common import RunStatus
 from operon.models.perception import ScreenPerception
@@ -195,7 +195,7 @@ class FileBackedRunStore(RunStore):
         return str(self._step_dir(run_id, step_index) / "after.png")
 
     def _ensure_run_dir(self, run_id: str) -> Path:
-        path = run_path(self.root_dir, run_id)
+        path = safe_run_dir(self.root_dir, run_id)
         path.mkdir(parents=True, exist_ok=True)
         return path
 
@@ -270,7 +270,7 @@ def stored_environment(run_id: str, root_dir: str | Path | None = None) -> str |
     """The environment saved in a run's state.json, or None (unknown run, or a run
     saved before the field existed). Reads the file only; loads no loop."""
     try:
-        path = run_path(root_dir if root_dir is not None else runs_dir(), run_id) / "state.json"
+        path = safe_run_dir(root_dir if root_dir is not None else runs_dir(), run_id) / "state.json"
         value = json.loads(path.read_text(encoding="utf-8")).get("environment")
     except (OSError, ValueError, AttributeError):
         return None

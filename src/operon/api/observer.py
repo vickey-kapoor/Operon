@@ -22,8 +22,8 @@ from operon.api.run_usage import (
 from operon.core.paths import (
     browser_artifacts_dir,
     desktop_artifacts_dir,
-    run_path,
     runs_dir,
+    safe_run_dir,
 )
 from operon.models.common import RunFailureCause, RunStatus, StopReason
 from operon.models.logs import ModelDebugArtifacts, PreStepFailureLog, StepLog
@@ -83,7 +83,7 @@ def list_runs(limit: int = 20) -> list[dict[str, Any]]:
 def load_run_snapshot(run_id: str) -> dict[str, Any]:
     """Load one run plus current and historical step observer data."""
     root = runs_root()
-    state_path = run_path(root, run_id) / "state.json"
+    state_path = safe_run_dir(root, run_id) / "state.json"
     if not state_path.exists():
         raise FileNotFoundError(f"Run state not found: {state_path}")
 
@@ -92,7 +92,7 @@ def load_run_snapshot(run_id: str) -> dict[str, Any]:
         entries = load_run_replay(run_id, root_dir=root)
     except FileNotFoundError:
         entries = []
-    run_dir = run_path(root, run_id)
+    run_dir = safe_run_dir(root, run_id)
     completed_steps = [entry for entry in entries if isinstance(entry, StepLog)]
     pre_step_failures = [entry for entry in entries if isinstance(entry, PreStepFailureLog)]
     steps = [_step_payload(entry) for entry in completed_steps]
@@ -164,7 +164,7 @@ def build_run_bundle(run_id: str, *, raw: bool = False) -> bytes:
     The default is cleaned (KAN-103): secrets are masked, risky screenshots and recordings are
     dropped, and ``export_manifest.json`` lists what was dropped. ``raw=True`` zips everything.
     """
-    run_dir = run_path(runs_root(), run_id)
+    run_dir = safe_run_dir(runs_root(), run_id)
     if not run_dir.exists():
         raise FileNotFoundError(f"Run not found: {run_id}")
 
@@ -202,7 +202,7 @@ def build_run_bundle(run_id: str, *, raw: bool = False) -> bytes:
 
 def reconcile_orphaned_browser_run(run_id: str, *, has_live_session: bool) -> AgentState | None:
     """Mark stale running browser runs as failed when no live session remains."""
-    state_path = run_path(runs_root(), run_id) / "state.json"
+    state_path = safe_run_dir(runs_root(), run_id) / "state.json"
     if not state_path.exists():
         return None
     state = load_state_from_path(state_path)

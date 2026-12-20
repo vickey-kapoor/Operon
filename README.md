@@ -197,7 +197,7 @@ releases). They remain in the git history.
 | [Secrets](docs/secrets.md) | Model keys in Credential Manager and the secrets vault |
 | [Logging](docs/logging.md) | What each run records and where |
 | [HTTP API](docs/api.md) | Routes for browser and desktop runs, the live stream, auth |
-| [Evaluation](docs/evaluation.md) | Latest results, benchmark suites, `/bench grounding` and batch commands (paid runs are OSWorld and grounding only), cost caps, dashboard |
+| [Evaluation](docs/evaluation.md) | Latest results, benchmark suites, `/bench grounding` and batch commands (paid runs are OSWorld, Online-Mind2Web and grounding only), cost caps, dashboard |
 | [Architecture](docs/architecture.md) | The control loop, backends, policy, verification and recovery |
 | [Cost](docs/cost.md) | What a run costs and how to cut it |
 | [Real check](docs/real-check.md) | The "Real check:" line every pull request needs: a free, real run of the change |

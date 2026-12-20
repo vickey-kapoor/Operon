@@ -1,0 +1,1001 @@
+"""Online-Mind2Web subset (KAN-263): Operon on live websites, graded by Online-Mind2Web's own grader.
+
+    python -m evals.mind2web freeze --dataset Online_Mind2Web.json      # pick the fixed 25 tasks (free)
+    python -m evals.mind2web run [--limit 5] [--only <task id prefix>] [--max-cost-usd 4]
+    python -m evals.mind2web grade --report <report> --trajectories <dir> --fetch
+    python -m evals.mind2web check-grader --grader-dir <dir> --fetch
+
+Online-Mind2Web (OSU NLP Group, arXiv:2504.01382, CC-BY-4.0 data, MIT code) has 300 tasks on live sites. We run a
+FIXED list of 25 (``evals/mind2web_tasks.json``, 7 easy, 12 medium, 6 hard; none needing a login, payment or CAPTCHA),
+each in a fresh headless Chromium through Operon's real loop (``operon run --url``, thin harness, auto mode), then write
+the official "online-mind2web-v2" trajectory (``result.json`` plus one screenshot per step) and let the OFFICIAL grader
+(WebJudge, upstream code unchanged, pinned to one commit and checked by sha256) decide. Operon's own done is not the score.
+The grader is not vendored: ``--fetch`` downloads it at run time and any hash mismatch aborts before grading.
+Running costs real credits (agent model plus the grader model): it is started by hand and needs Vickey's OK.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+import uuid
+import zlib
+from collections.abc import Callable, Iterable
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from evals.failure_cause import bench_cause, by_cause
+from evals.osworld import (
+    DEFAULT_GEMINI_MODEL,
+    DONE_CHECK_MODEL,
+    GEMINI_LABELS,
+    GEMINI_MODELS,
+    MODEL_LABELS,
+    PLANNER_MODEL,
+    checkout_commit,
+    checkout_version,
+    find_run_since,
+    parse_run_id,
+    run_cost,
+    run_failure,
+    run_state,
+    run_usage_gaps,
+    write_task_log,
+)
+
+TASKS_FILE = Path(__file__).with_name("mind2web_tasks.json")
+BENCHMARK = "online-mind2web-subset"
+SUITE_SIZE = 25
+LEVEL_QUOTA = {"easy": 7, "medium": 12, "hard": 6}
+DATASET_REPO = "osunlp/Online-Mind2Web"
+DATASET_REVISION = "dad834da5ab5058193b9490371173cec7a41f53c"
+LICENSE = "CC-BY-4.0"
+ATTRIBUTION = ("Online-Mind2Web tasks (c) OSU NLP Group, CC-BY-4.0: Xue et al., 'An Illusion of Progress? "
+               "Assessing the Current State of Web Agents', arXiv:2504.01382")
+SELECTION_RULE = (
+    "Drop tasks whose text names a login, sign-up, account, checkout, payment, purchase, cart, subscription, booking, "
+    "reservation, order or a 'my ...' page; sort the rest by sha256(task_id); keep at most one task per website host; "
+    "take the first 7 easy, 12 medium and 6 hard."
+)
+# Tasks that need a login, an account, money or a person's own data are out (word-bounded, case-insensitive).
+EXCLUDE = re.compile(
+    r"\b(?:sign[\s-]?in|sign[\s-]?up|log[\s-]?in|register|account|check[\s-]?out|pay|payment|purchase|buy|cart|"
+    r"subscribe|book(?:\s+(?:a|an|the|tickets?))|reserve|reservation|order|"
+    r"my\s+(?:cart|order|account|profile|home\s+store|wish\s?list|favorites|list))\b",
+    re.IGNORECASE,
+)
+
+# The official grader, pinned (upstream OSU-NLP-Group/Online-Mind2Web, MIT). Paths are relative to the repo root.
+GRADER_REPO = "OSU-NLP-Group/Online-Mind2Web"
+GRADER_COMMIT = "1a8db93168d5d7870402b7f453160e1c557153c8"
+GRADER_SHA256 = {
+    "src/run.py": "c43776619c4a85a86f0c765f6b9d268bd9032324ac121f89e92d92281879fa99",
+    "src/utils.py": "57e9252170173f86583ccfbcb3077d76b779c9f8719826efb902242383e94af7",
+    "src/methods/agenttrek_eval.py": "2c0d519a8ae74e26727c00fbfa65f03ac12e474d8f3c687cad0f0e95f1fad5d4",
+    "src/methods/automomous_eval.py": "cc0d1da04fdbdb1820cfb41f938755a9711af2c8f9c3a6e5802b48dca8987321",
+    "src/methods/webjudge_general_eval.py": "9035e921766de7afa424a61377917138eb3e728f6686aaa64f7a31107dd66ec8",
+    "src/methods/webjudge_online_mind2web.py": "e3cd499b7c1fc92cbd51d3c4216c95ebab774c2c2cd998c5ad6dad94710780c4",
+    "src/methods/webvoyager_eval.py": "55b0dcd87c718674b0cb3393d5e6fda792e0a085885bfad6cab6d999ab209d6e",
+    "requirements.txt": "0f444cad578526e56cea4418d89501afaea7419c278f29bb83de2fa95ba6d52d",
+    "LICENSE": "93675f9d13697ae98889d703b8fae86a7200623e7ae8d844c9ee2200ad480583",
+}
+GRADER_MODE = "WebJudge_Online_Mind2Web_eval"
+# o4-mini is retired; the official README recommends GPT-6 Luna for WebJudge.
+GRADER_MODEL = "gpt-6-luna"
+SCORE_THRESHOLD = 3
+SCHEMA_VERSION = "online-mind2web-v2"
+TASK_TIMEOUT_S = 480.0
+GRADER_TIMEOUT_S = 3600.0
+GRADER_ATTEMPTS = 3  # the first call plus two more for tasks still without a label
+GRADE_BUDGET_S = 1200.0  # all attempts together, well inside the workflow grade job's 30 minutes
+FETCH_URL = "https://raw.githubusercontent.com/" + GRADER_REPO + "/{commit}/{path}"
+
+
+# -- freeze --------------------------------------------------------------------------------------
+
+
+def host_of(url: str) -> str:
+    return (urlparse(url).hostname or "").lower().removeprefix("www.")
+
+
+def freeze_tasks(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The fixed pick (see SELECTION_RULE): deterministic, no randomness, no model."""
+    kept = [r for r in rows if not EXCLUDE.search(str(r["confirmed_task"])) and r.get("level") in LEVEL_QUOTA]
+    kept.sort(key=lambda r: hashlib.sha256(str(r["task_id"]).encode("utf-8")).hexdigest())
+    left, hosts = dict(LEVEL_QUOTA), set()
+    chosen: list[dict[str, Any]] = []
+    for r in kept:
+        host = host_of(str(r["website"]))
+        if left[r["level"]] <= 0 or not host or host in hosts:
+            continue
+        left[r["level"]] -= 1
+        hosts.add(host)
+        chosen.append({"task_id": r["task_id"], "confirmed_task": r["confirmed_task"], "website": r["website"],
+                       "level": r["level"], "reference_length": r.get("reference_length")})
+    order = list(LEVEL_QUOTA)
+    chosen.sort(key=lambda t: order.index(t["level"]))  # stable: the hash order stays inside a level
+    return chosen
+
+
+def frozen_document(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    return {"source": DATASET_REPO, "revision": DATASET_REVISION, "license": LICENSE, "attribution": ATTRIBUTION,
+            "selection": SELECTION_RULE, "tasks": freeze_tasks(rows)}
+
+
+def load_tasks(path: Path = TASKS_FILE) -> list[dict[str, Any]]:
+    return json.loads(Path(path).read_text(encoding="utf-8"))["tasks"]
+
+
+# -- the run -------------------------------------------------------------------------------------
+
+
+def operon_command(task: dict[str, Any], max_steps: int, python: str | None = None) -> list[str]:
+    return [python or sys.executable, "-m", "operon.cli", "run", "--url", task["website"], "--mode", "auto",
+            "--headless", "--max-steps", str(max_steps), task["confirmed_task"]]
+
+
+def operon_env(runs_root: str | None = None, model: str = "", gemini_model: str = "") -> dict[str, str]:
+    """The environment of one ``operon run``. Every model setting is set, never inherited (KAN-361, KAN-373): a
+    Gemini run forces computer_use and an empty profile; a profile run selects the model backend."""
+    env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+    if runs_root:
+        env["OPERON_RUNS_ROOT"] = runs_root
+    chosen = gemini_model or DEFAULT_GEMINI_MODEL
+    env["OPERON_BROWSER_BACKEND"] = "model" if model else "computer_use"
+    env["OPERON_MODEL_PROFILE"] = model
+    # Which registry file and which endpoints the model keys go to are model settings too (Fable on #521).
+    env["OPERON_MODEL_REGISTRY"] = ""
+    env["ANTHROPIC_API_BASE_URL"] = "https://api.anthropic.com/v1/messages"
+    env["OPENAI_API_BASE_URL"] = ""
+    env["OPERON_BROWSER_MODEL"] = chosen
+    env["GEMINI_MODEL"] = chosen
+    env["OPERON_DONE_CHECK_MODEL"] = DONE_CHECK_MODEL
+    env["OPERON_PLANNER_MODEL"] = PLANNER_MODEL
+    env["OPERON_DONE_CHECK"] = "off"
+    env["OPERON_PLANNER"] = "off"
+    env["OPERON_TOOLS"] = "off"
+    env["OPERON_STRUCTURE"] = "off"
+    env["OPERON_AUTO_CONFIRM"] = "on"
+    env["OPERON_BENCHMARK"] = "on"
+    return env
+
+
+def _flatten(action: dict[str, Any], failed: int | None, inner: list[int] | None) -> list[dict[str, Any]]:
+    """The leaf actions of a (possibly failed) batch that ran: children before the failed index, nested ones inside out."""
+    if action.get("action_type") != "batch":
+        return [action]
+    children = action.get("actions") or []
+    out: list[dict[str, Any]] = []
+    for i, child in enumerate(children):
+        if failed is not None and i > failed:
+            break
+        if failed is not None and i == failed:
+            # The child that failed did not run; a nested batch that failed midway ran its earlier children.
+            if child.get("action_type") == "batch" and inner:
+                out.extend(_flatten(child, inner[-1], inner[:-1]))
+            break
+        out.extend(_flatten(child, None, None))
+    return out
+
+
+def describe(action: dict[str, Any]) -> str | None:
+    """One factual action string, or None for an action that changes nothing (wait, stop, look, hand-over)."""
+    kind = action.get("action_type")
+    x, y = action.get("x"), action.get("y")
+    at = f" ({x}, {y})" if x is not None and y is not None else ""
+    # A key held through a click, scroll or drag changes what it does (a ctrl-click opens a background tab, a
+    # ctrl-wheel zooms), so it is part of the evidence, worded as the executor's own detail (Codex on #521).
+    mods = action.get("modifiers")
+    hold = ""
+    if isinstance(mods, list) and mods and all(isinstance(k, str) for k in mods):
+        from operon.core.held_keys import holding_phrase
+
+        hold = holding_phrase(mods)
+    if kind in ("click", "double_click", "triple_click", "right_click", "hover"):
+        return f"{kind.replace('_', ' ')}{at}{hold}" if at else None
+    if kind == "type":
+        return f'type "{action.get("text") or ""}"' + (" and press Enter" if action.get("press_enter") else "")
+    if kind == "press_key":
+        return f"press_key {action.get('key')}" if action.get("key") else None
+    if kind == "hotkey":
+        return f"hotkey {action.get('key')}" if action.get("key") else None
+    if kind == "navigate":
+        return f"navigate {action.get('url')}" if action.get("url") else None
+    if kind == "scroll":
+        amount = action.get("scroll_amount") or 0
+        if action.get("horizontal"):
+            return f"scroll {'right' if amount > 0 else 'left'} {abs(amount)}{hold}"
+        return f"scroll {'up' if amount > 0 else 'down'} {abs(amount)}{hold}"
+    if kind == "drag":
+        return f"drag{at} to ({action.get('x_end')}, {action.get('y_end')}){hold}"
+    if kind == "select":
+        return f'select "{action.get("text") or ""}"'
+    return None
+
+
+def _flatten_stopped(batch: dict[str, Any], indexes: list[int], no_text: bool) -> list[dict[str, Any]]:
+    """The leaf actions of a batch a page dialog stopped: children through the stopping index (the stopping child
+    ran), the deeper levels of ``indexes`` (inside out, the outer child last) applied inside that child. A type that
+    stopped before typing keeps only its focus click."""
+    children = batch.get("actions") or []
+    if not indexes:
+        return _flatten(batch, None, None)
+    index = indexes[-1]
+    out: list[dict[str, Any]] = []
+    for child in children[:index]:
+        out.extend(_flatten(child, None, None))
+    if index >= len(children):
+        return out
+    last = children[index]
+    if last.get("action_type") == "batch" and indexes[:-1]:
+        out.extend(_flatten_stopped(last, indexes[:-1], no_text))
+    elif last.get("action_type") == "type" and no_text:
+        if last.get("x") is not None and last.get("y") is not None:
+            out.append({"action_type": "click", "x": last["x"], "y": last["y"]})
+    else:
+        out.extend(_flatten(last, None, None))
+    return out
+
+
+def _stop_indexes(executed: dict[str, Any]) -> list[int]:
+    """Dialog-stop indexes from the inside out, the outer batch's child last. The executor keeps that outer index in
+    ``batch_failed_index`` and only the deeper ones in ``inner_stopped_indexes`` (``executor/batch_detail.py``)."""
+    def plain(i: object) -> bool:
+        return isinstance(i, int) and not isinstance(i, bool) and i >= 0
+
+    index = executed.get("batch_failed_index")
+    if not plain(index):
+        return []
+    inner = executed.get("inner_stopped_indexes")
+    deeper = list(inner) if isinstance(inner, list) and all(plain(i) for i in inner) else []
+    return [*deeper, index]
+
+
+def step_actions(row: dict[str, Any]) -> list[str]:
+    """The action strings of one run.jsonl step row: only what ran (a failed action and the batch children after a
+    failure add nothing; a batch a dialog stopped keeps the children through the stopping one). A fresh-look skip
+    ran nothing either."""
+    executed = row.get("executed_action") or {}
+    action = executed.get("action") or {}
+    if not executed.get("success") and action.get("action_type") != "batch":
+        return []
+    if "stale_target_before_action" in str(executed.get("failure_category") or ""):
+        return []
+    no_text = executed.get("stopped_before_typing") is True
+    if executed.get("success"):
+        stops = _stop_indexes(executed)
+        if action.get("action_type") == "batch" and stops:
+            leaves = _flatten_stopped(action, stops, no_text)
+        elif action.get("action_type") == "type" and no_text:
+            leaves = _flatten_stopped({"actions": [action]}, [0], True)
+        else:
+            leaves = _flatten(action, None, None)
+    else:
+        failed = executed.get("batch_failed_index")
+        if failed is None:
+            return []
+        leaves = _flatten(action, failed, executed.get("inner_failed_indexes"))
+    texts = (describe(a) for a in leaves)
+    return [t for t in texts if t]
+
+
+def final_answer(row: dict[str, Any]) -> str | None:
+    """The model's answer on a STOP step: the action's text, else the model's own completion words. The Gemini browser
+    backend turns a text-only completion into a STOP without text and keeps the words as the decision's rationale; a
+    saved stand-in rationale is not the model's words (``shown_rationale``, KAN-346)."""
+    action = (row.get("executed_action") or {}).get("action") or {}
+    stack = [action]
+    while stack:
+        item = stack.pop()
+        if item.get("action_type") == "stop":
+            if item.get("text"):
+                return str(item["text"])
+            from operon.api.legacy_rationale import shown_rationale
+
+            rationale = (row.get("policy_decision") or {}).get("rationale")
+            return (shown_rationale(rationale).strip() or None) if isinstance(rationale, str) else None
+        stack.extend(item.get("actions") or [])
+    return None
+
+
+def read_steps(run_dir: Path) -> list[dict[str, Any]]:
+    """Step rows of a run.jsonl, skipping run_start, run_end and pre_step_failure rows by record_type."""
+    try:
+        lines = (run_dir / "run.jsonl").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    rows = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and not row.get("record_type") and row.get("executed_action"):
+            rows.append(row)
+    return rows
+
+
+def write_trajectory(task: dict[str, Any], run_dir: Path | None, dest: Path) -> dict[str, Any]:
+    """Write ``<dest>/result.json`` (schema v2) and ``<dest>/trajectory/<n>.png`` from a run's saved steps.
+
+    One entry per step that took a screenshot (``after.png``, else ``before.png``); a step that ran no action gets
+    the action ``(no action)`` so the screenshot keeps its place in the order. Returns counts for the report."""
+    (dest / "trajectory").mkdir(parents=True, exist_ok=True)
+    history: list[dict[str, str]] = []
+    answer = None
+    steps = read_steps(run_dir) if run_dir else []
+    for row in steps:
+        answer = final_answer(row) or answer
+        index = row.get("step_index")
+        shot = None
+        for name in ("after.png", "before.png"):
+            candidate = (run_dir / f"step_{index}" / name) if run_dir else None
+            if candidate and candidate.is_file():
+                shot = candidate
+                break
+        if shot is None:
+            continue
+        name = f"{len(history) + 1}.png"
+        shutil.copyfile(shot, dest / "trajectory" / name)
+        actions = step_actions(row)
+        history.append({"action": "; ".join(actions) if actions else "(no action)", "screenshot": name})
+    # Upstream: start from the task's website, not a search engine. The first screenshot already shows it.
+    result = {"schema_version": SCHEMA_VERSION, "task_id": task["task_id"], "task": task["confirmed_task"],
+              "website": task["website"], "level": task.get("level"), "reference_length": task.get("reference_length"),
+              "action_history": history, "agent_final_answer": answer}
+    (dest / "result.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
+    return {"steps": len(steps), "screenshots": len(history)}
+
+
+def _stderr_tail(text: str, limit: int = 300) -> str:
+    """The last lines of a process's output, trimmed, with secrets hidden by ``operon.core.secret_text`` before it is
+    cut. If the masker cannot be loaded, the output is withheld, never shown unmasked."""
+    try:
+        from operon.core.secret_text import build_needles, clean_text
+        from operon.core.settings import SECRET_VARIABLES
+
+        values = [os.environ[name] for name in sorted(SECRET_VARIABLES) if os.environ.get(name)]
+        text = clean_text(text, build_needles(values))
+    except Exception as exc:  # fail closed: no masker, no output
+        return f"output withheld ({type(exc).__name__})"
+    lines = [ln.strip() for ln in text.strip().splitlines() if ln.strip()]
+    return " | ".join(lines[-3:])[-limit:] or "no output"
+
+
+def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path, python: str | None = None,
+            model: str = "", gemini_model: str = "",
+            run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> dict[str, Any]:
+    """One task in a fresh headless Chromium. An exception is recorded as an error row; Ctrl+C still propagates."""
+    started, wall = time.monotonic(), time.time()
+    runs_root = str(out / "runs")
+    run_id, error, timed_out, out_text, err_text = None, None, False, "", ""
+    exit_code: int | None = None
+    try:
+        Path(runs_root).mkdir(parents=True, exist_ok=True)
+        done = run(operon_command(task, max_steps, python), env=operon_env(runs_root, model, gemini_model),
+                   capture_output=True, text=True, timeout=timeout_s, check=False)
+        out_text, err_text = done.stdout or "", done.stderr or ""
+        exit_code = done.returncode
+        run_id = parse_run_id(out_text + err_text)
+    except subprocess.TimeoutExpired as exc:
+        out_text, err_text = [(x.decode("utf-8", "replace") if isinstance(x, bytes) else x or "") for x in (exc.stdout, exc.stderr)]
+        run_id = parse_run_id(out_text + err_text)
+        timed_out = True
+    except Exception as exc:  # one task's failure must not stop the others
+        error = f"{type(exc).__name__}: {exc}"[:300]
+    write_task_log(str(out / "logs"), task["task_id"], f"timed_out={timed_out} error={error}", out_text, err_text)
+    run_id = run_id or find_run_since(runs_root, wall)
+    run_dir = Path(runs_root) / run_id if run_id else None
+    try:
+        counts = write_trajectory(task, run_dir, out / "trajectories" / task["task_id"])
+    except OSError as exc:
+        counts = {"steps": 0, "screenshots": 0}
+        error = error or f"trajectory: {type(exc).__name__}: {exc}"[:300]
+    run_status, stop_reason = run_state(run_id, runs_root)
+    state_cause, state_detail = run_failure(run_id, runs_root)
+    if exit_code and not error and not run_status:  # a non-zero exit that no saved run state explains
+        error = f"operon run exited {exit_code}: {_stderr_tail(err_text or out_text)}"
+    cause = bench_cause(passed=False, bench_error=bool(error) and not state_cause, run_status=run_status,
+                        stop_reason=stop_reason, state_cause=state_cause, timed_out=timed_out)
+    gaps = run_usage_gaps(run_id, runs_root)
+    return {"task_id": task["task_id"], "level": task.get("level"), "website": task["website"], "run_id": run_id,
+            "status": "error" if error else "timed_out" if timed_out else "ran", "stop_reason": stop_reason,
+            "run_status": run_status, "failure_cause": cause, "error": error or state_detail,
+            "cost_usd": round(run_cost(run_id, runs_root), 4), "seconds": round(time.monotonic() - started),
+            "steps": counts["steps"], "screenshots": counts["screenshots"], "passed": None, "score": None, **gaps}
+
+
+def save_task_videos(results: list[dict[str, Any]], out: Path, python: str, videos_dir: Path | None = None,
+                     run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> int:
+    """One captioned MP4 per finished task: ``<out>/videos/<id prefix>-ran.mp4`` ($0, no model call, never raises).
+
+    Rendered by ``python -m evals.run_video`` under ``python`` (the Operon venv, which has OpenCV). A Mind2Web run is
+    graded later, so the file name says only that the task ran, not whether it passed."""
+    runs_root = out / "runs"
+    repo_root = Path(__file__).resolve().parent.parent
+    made = 0
+    for r in results:
+        short = str(r.get("task_id", ""))[:8]
+        target = (videos_dir or out / "videos") / f"{short}-ran.mp4"
+        try:
+            run_dir = runs_root / str(r.get("run_id") or "")
+            if not r.get("run_id") or not run_dir.is_dir():
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            cmd = [python, "-m", "evals.run_video", "--run", str(run_dir.resolve()), "--out", str(target.resolve()),
+                   "--task", f"{r.get('level', '')}: {short}", "--verdict", str(r.get("status") or "ran")]
+            done = run(cmd, cwd=str(repo_root), capture_output=True, text=True, timeout=300)
+            if done.returncode == 0:
+                made += 1
+                continue
+            why = (done.stderr or done.stdout or "").strip()[-200:]
+        except Exception as exc:
+            why = str(exc)
+        try:
+            target.unlink(missing_ok=True)  # never leave a truncated MP4 to be uploaded
+        except OSError:
+            pass
+        print(f"::warning::no video for {short}: {why}", flush=True)
+    return made
+
+
+def _num(value: Any) -> float:
+    """A number from a result field the run wrote, or 0: a string or other odd value must not stop the summary."""
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+
+
+def summarize(results: list[dict[str, Any]], graded: bool = False) -> dict[str, Any]:
+    n = len(results)
+    summary: dict[str, Any] = {
+        "tasks": n, "errors": sum(r.get("status") == "error" for r in results),
+        "timed_out": sum(r.get("status") == "timed_out" for r in results),
+        "cost_usd": round(sum(_num(r.get("cost_usd")) for r in results), 4),
+        "mean_seconds": round(sum(_num(r.get("seconds")) for r in results) / n, 2) if n else 0.0,
+        "steps_without_usage": sum(_num(r.get("steps_without_usage")) for r in results),
+        "unreadable_usage_files": sum(_num(r.get("unreadable_usage_files")) for r in results)}
+    if graded:
+        passed = sum(bool(r.get("passed")) for r in results)
+        by_level = {lv: {"tasks": sum(r.get("level") == lv for r in results),
+                         "passed": sum(r.get("level") == lv and bool(r.get("passed")) for r in results)}
+                    for lv in LEVEL_QUOTA}
+        summary.update({"passed": passed, "success_rate": round(passed / n, 3) if n else 0.0, "by_level": by_level,
+                        "by_cause": by_cause(r.get("failure_cause") for r in results if not r.get("passed")),
+                        "ungraded": [r["task_id"] for r in results if r.get("ungraded")]})
+    return summary
+
+
+def select_tasks(tasks: list[dict[str, Any]], only: str, limit: int) -> list[dict[str, Any]]:
+    if only:
+        tasks = [t for t in tasks if t["task_id"].startswith(only)]
+    return tasks[:limit] if limit else tasks
+
+
+def model_label(model: str, gemini_model: str) -> str:
+    return MODEL_LABELS.get(model) or GEMINI_LABELS.get(gemini_model, "Gemini")
+
+
+def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
+            run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> int:
+    all_tasks = load_tasks(Path(args.tasks_file))
+    tasks = select_tasks(all_tasks, args.only, args.limit)
+    if args.list:
+        for t in tasks:
+            print(f"{t['level']:<7} {t['task_id'][:8]}  {host_of(t['website']):<28} {t['confirmed_task'][:70]}")
+        return 0
+    if args.model and args.model not in MODEL_LABELS:
+        parser.error(f"--model must be one of: {', '.join(MODEL_LABELS)} (or empty for Gemini). Nothing ran.")
+    if args.gemini_model and args.gemini_model not in GEMINI_MODELS:
+        parser.error(f"--gemini-model must be one of: {', '.join(GEMINI_MODELS)}. Nothing ran.")
+    if args.gemini_model and args.model:
+        parser.error(f"--gemini-model is for Gemini runs; --model {args.model} does not read it. Nothing ran.")
+    if not tasks:
+        parser.error("no task matches --only/--limit. Nothing ran.")
+    cap = args.max_cost_usd
+    if cap is None:
+        try:
+            cap = float(os.environ.get("MAX_RUN_COST_USD") or 0.0)
+        except ValueError:
+            parser.error("MAX_RUN_COST_USD is not a number. Nothing ran.")
+    model_id = None if args.model else (args.gemini_model or DEFAULT_GEMINI_MODEL)
+    git_sha = checkout_commit()
+    base = Path(args.out_dir)
+    base.mkdir(parents=True, exist_ok=True)
+    # Each run gets its own folder, so a second run into the same out dir cannot overwrite this one's trajectories.
+    stamp = time.strftime("%Y%m%dT%H%M%S")
+    name, n = f"mind2web-{stamp}", 1
+    while True:
+        try:
+            (base / name).mkdir()
+            break
+        except FileExistsError:
+            n += 1
+            name = f"mind2web-{stamp}-{n}"
+    out = base / name
+    target = out / f"{name}.json"
+    started_at = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    run_uid = uuid.uuid4().hex[:12]  # two runs that start in the same second (parallel batch cells) stay apart
+    results: list[dict[str, Any]] = []
+    state = {"stopped": False}
+
+    def save(complete: bool = False) -> None:
+        report = {"benchmark": BENCHMARK, "harness": "thin", "auto_confirm": True, "started_at": started_at,
+                  "dataset_revision": DATASET_REVISION, "git_sha": git_sha, "version": checkout_version(),
+                  "model": args.model, "model_id": model_id, "run_uid": run_uid,
+                  "label": f"{model_label(args.model, args.gemini_model)} · Mind2Web",
+                  "max_steps": args.steps, "cost_cap_usd": cap, "tasks_planned": len(tasks), "suite_size": SUITE_SIZE,
+                  "complete": complete, "budget_stop": state["stopped"], "graded": False, "grader": None,
+                  "trajectories": str(out / "trajectories"), "summary": summarize(results), "results": results}
+        target.write_text(json.dumps(report, indent=1), encoding="utf-8")
+
+    spent, finished = 0.0, False
+    try:
+        for task in tasks:
+            if cap and spent >= cap:
+                state["stopped"] = True
+                print(f"::warning::cost cap ${cap:.2f} reached after ${spent:.2f}; stopping before task {task['task_id'][:8]}")
+                break
+            result = run_one(task, max_steps=args.steps, timeout_s=args.task_timeout, out=out, python=args.operon_python,
+                             model=args.model, gemini_model=args.gemini_model, run=run)
+            spent += result["cost_usd"]
+            results.append(result)
+            save()  # after every task: a later failure or Ctrl+C must not lose finished work
+            print(f"{result['status'].upper()} {result['level']} {task['task_id'][:8]} ${result['cost_usd']:.3f} {result['seconds']}s")
+        finished = True
+    finally:
+        save(complete=finished)
+        if args.videos:
+            save_task_videos(results, out, args.operon_python, videos_dir=base / "videos")  # where the workflow uploads from
+    print(json.dumps(summarize(results), indent=1), f"\nreport: {target}")
+    return 0
+
+
+# -- the official grader -------------------------------------------------------------------------
+
+
+GRADER_COST_NOTE = "not measured: the official grader reports no usage (README estimate about $0.002 a task)"
+
+
+class GraderError(Exception):
+    """The grader files are missing, changed, or the grader gave no answer."""
+
+
+def sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def fetch_grader(grader_dir: Path, opener: Callable[[str], bytes] | None = None) -> None:
+    """Download the pinned grader files (raw.githubusercontent.com at one commit) into ``grader_dir``."""
+    def get(url: str) -> bytes:
+        with urllib.request.urlopen(url, timeout=60) as response:
+            return response.read()
+    fetch = opener or get
+    for rel in GRADER_SHA256:
+        dest = grader_dir / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(fetch(FETCH_URL.format(commit=GRADER_COMMIT, path=rel)))
+
+
+def verify_grader(grader_dir: Path) -> None:
+    """Refuse unless every pinned file is present with its pinned sha256."""
+    for rel, want in GRADER_SHA256.items():
+        path = grader_dir / rel
+        if not path.is_file():
+            raise GraderError(f"grader file missing: {rel} (use --fetch). Nothing was graded.")
+        if sha256_file(path) != want:
+            raise GraderError(f"grader file {rel} does not match its pinned sha256: the grader changed. Nothing was graded.")
+
+
+def prepare_grader(grader_dir: Path, fetch: bool) -> None:
+    if fetch:
+        fetch_grader(grader_dir)
+    verify_grader(grader_dir)
+
+
+def grader_output_path(output_dir: Path, model: str) -> Path:
+    return output_dir / f"{GRADER_MODE}_{model}_score_threshold_{SCORE_THRESHOLD}_auto_eval_results.json"
+
+
+# The grader's run.py requires ``--api_key`` and uses it as given: it reads OPENAI_API_KEY only when that argument is
+# None, which argparse never lets happen (upstream src/utils.py OpenaiEngine, src/run.py). So the key must reach
+# that argument, but not the OS command line, where other processes could read it. This launcher puts the
+# key from the environment into sys.argv inside the grader's own process and then runs run.py as __main__.
+# It also drops the working folder from sys.path, so the grader imports only from its own src/ and its packages.
+# The grader hands its OpenAI client to multiprocessing workers, which works only with the fork start method:
+# keep its venv on Python 3.12 (the workflows and the e2e test use `uv venv --python 3.12`; 3.14 uses forkserver).
+GRADER_LAUNCHER = (
+    "import os, runpy, sys\n"
+    "argv = sys.argv[1:]\n"
+    "argv[argv.index('--api_key') + 1] = os.environ['OPENAI_API_KEY']\n"
+    "sys.argv = argv\n"
+    "sys.path[:] = [os.path.dirname(os.path.abspath(argv[0]))] + [p for p in sys.path if p not in ('', os.getcwd())]\n"
+    "runpy.run_path(argv[0], run_name='__main__')\n"
+)
+KEY_PLACEHOLDER = "from-OPENAI_API_KEY"
+
+
+def run_in_own_group(cmd: list[str], *, timeout: float, **kwargs: Any) -> subprocess.CompletedProcess:
+    """``subprocess.run`` that, on a timeout, kills the grader and the workers it started, not only the grader:
+    upstream's multiprocessing worker would otherwise keep calling OpenAI until the job ends (Fable on #521).
+    POSIX only: on Windows it is plain ``subprocess.run``, which kills only the grader (the workflows run on Linux)."""
+    if sys.platform == "win32":
+        return subprocess.run(cmd, timeout=timeout, **kwargs)
+    kwargs.pop("check", None)
+    capture = kwargs.pop("capture_output", False)
+    if capture:
+        kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    with subprocess.Popen(cmd, start_new_session=True, **kwargs) as proc:
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except BaseException:
+            try:
+                os.killpg(proc.pid, 9)
+            except OSError:
+                pass
+            proc.communicate()
+            raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+def read_labels(output_dir: Path, model: str) -> dict[str, int]:
+    """The labels in the grader's output file so far: ``{task_id: predicted_label}``."""
+    labels: dict[str, int] = {}
+    path = grader_output_path(output_dir, model)
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                row = json.loads(line)
+                labels[str(row["task_id"])] = int(row["predicted_label"])
+            except (ValueError, KeyError, TypeError):
+                continue
+    return labels
+
+
+def run_grader(grader_dir: Path, trajectories: Path, output_dir: Path, *, model: str, python: str | None,
+               api_key: str, run: Callable[..., subprocess.CompletedProcess] = run_in_own_group,
+               notes: list[str] | None = None, timeout: float = GRADER_TIMEOUT_S) -> dict[str, int]:
+    """Run the official grader once over ``trajectories`` and return ``{task_id: predicted_label}``.
+
+    The key reaches the grader's ``--api_key`` only inside its own process (``GRADER_LAUNCHER``), never the OS
+    command line, and is never printed; the grader's own output is scrubbed of it. The scrubbed tail of that
+    output is appended to ``notes`` when given, so a run that gives no label can say why. On a timeout it returns
+    the labels the grader wrote before it was stopped, with a note."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    cmd = [python or sys.executable, "-c", GRADER_LAUNCHER, str(grader_dir / "src" / "run.py"), "--mode", GRADER_MODE,
+           "--model", model, "--trajectories_dir", str(trajectories), "--api_key", KEY_PLACEHOLDER,
+           "--output_path", str(output_dir), "--num_worker", "1", "--score_threshold", str(SCORE_THRESHOLD)]
+    try:
+        done = run(cmd, env={**os.environ, "OPENAI_API_KEY": api_key}, capture_output=True, text=True,
+                   timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        if notes is not None:
+            notes.append(f"the grader was stopped after {timeout:.0f} s; labels written before that are kept")
+        return read_labels(output_dir, model)
+    tail = ((done.stderr or "") + (done.stdout or "")).replace(api_key, "***")[-600:]
+    if done.returncode != 0:
+        raise GraderError(f"the grader exited {done.returncode}: {tail}")
+    if notes is not None and tail.strip():
+        notes.append(tail)
+    return read_labels(output_dir, model)
+
+
+_TASK_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")  # never a path: no dot, slash or backslash
+
+
+def frozen_tasks(path: Path = TASKS_FILE) -> dict[str, str]:
+    """``{task_id: confirmed_task}`` of the fixed subset in this checkout (the grade job runs main's copy)."""
+    return {str(t["task_id"]): str(t["confirmed_task"]) for t in load_tasks(path)}
+
+
+def frozen_task_ids(path: Path = TASKS_FILE) -> frozenset[str]:
+    """The ids of the fixed subset in this checkout (the grade job runs main's copy)."""
+    return frozenset(frozen_tasks(path))
+
+
+def stage_trajectory(source: Path, dest: Path, task_text: str) -> None:
+    """Copy one task's trajectory for the grader, with the frozen task text in its result.json: the run job wrote
+    that file, not the grader, and the grader judges against its ``task`` (Codex on #521)."""
+    shutil.copytree(source, dest, symlinks=True)
+    result = dest / "result.json"
+    if result.is_file():
+        data = json.loads(result.read_text(encoding="utf-8"))
+        data["task"] = task_text
+        result.write_text(json.dumps(data, indent=1), encoding="utf-8")
+
+
+def unsafe_trajectory(folder: Path) -> bool:
+    """True when a trajectory folder holds a link, or is one: the grade step copies it, so a link could pull a file
+    from outside the downloaded artifact into what the grader reads."""
+    if folder.is_symlink():
+        return True
+    return any(p.is_symlink() for p in folder.rglob("*")) if folder.is_dir() else False
+
+
+_SHOT_NAME = re.compile(r"[0-9]{1,4}\.png")
+
+
+def trajectory_names_are_plain(folder: Path, task_id: str) -> bool:
+    """The grader joins each ``action_history[].screenshot`` to the trajectory folder and opens it, and keys its label
+    by the file's ``task_id``: both must be what ``write_trajectory`` writes (``<n>.png`` files in ``trajectory/``, and
+    this folder's own id). A missing or unreadable file passes here; the screenshot check below fails it."""
+    path = folder / "result.json"
+    if not path.is_file():
+        return True
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict) or data.get("task_id") != task_id:
+        return False
+    history = data.get("action_history") or []
+    if not isinstance(history, list):
+        return False
+    for step in history:
+        name = step.get("screenshot") if isinstance(step, dict) else None
+        if not isinstance(name, str) or not _SHOT_NAME.fullmatch(name) or not (folder / "trajectory" / name).is_file():
+            return False
+    return True
+
+
+def ungradable_reason(result: dict[str, Any], trajectories: Path, known_ids: frozenset[str] | None = None) -> str | None:
+    """Why a task is failed without grading: its id is not one of the frozen subset's (the report comes from the run
+    artifact, which the grader did not write, so its id never becomes a path before this check), its folder
+    holds a link, it ran no step, or it took no screenshot."""
+    task_id = result.get("task_id")
+    if not isinstance(task_id, str) or not _TASK_ID.fullmatch(task_id) or task_id not in (known_ids or frozen_task_ids()):
+        return "its task id is not one of the frozen subset's"
+    if unsafe_trajectory(trajectories / task_id):
+        return "its trajectory folder holds a link"
+    if not trajectory_names_are_plain(trajectories / task_id, task_id):
+        return "its result.json names another task or a screenshot outside its own folder"
+    shots = list((trajectories / task_id / "trajectory").glob("*.png"))
+    if result.get("status") == "error" and not result.get("steps"):
+        return "the run errored before any step"
+    if not shots:
+        return "no screenshot was saved"
+    return None
+
+
+GRADE_KEYS = ("passed", "score", "ungraded", "grade_note")
+
+
+def drop_grades(report: dict[str, Any]) -> None:
+    """Make ``report`` ungraded: no ``graded`` flag, grader, grader cost or per-task pass, score or grading note."""
+    report["graded"] = False
+    report["grader"] = None
+    for key in ("grader_cost_usd", "grader_cost_note"):
+        report.pop(key, None)
+    results = report.get("results")
+    if not isinstance(results, list):
+        report["results"] = results = []
+    for r in results:
+        for key in GRADE_KEYS:
+            r.pop(key, None)
+    report["summary"] = summarize(results)
+
+
+def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
+              run: Callable[..., subprocess.CompletedProcess] = run_in_own_group) -> int:
+    report_path = Path(args.report)
+    # The run job wrote this report, not the grader, so any score in it is not the grader's. Clear
+    # it on disk before anything can fail: the workflow keeps the report after a failed grading, and the dashboard
+    # must import that as cost only (Codex on #521). A file that is not a Mind2Web report, or that the clearing
+    # cannot handle, is removed instead, so nothing the run wrote can pass as graded (Fable and the verifier).
+    try:
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        if not isinstance(report, dict) or report.get("benchmark") != BENCHMARK:
+            raise ValueError("it is not an Online-Mind2Web report")
+        drop_grades(report)
+        report_path.write_text(json.dumps(report, indent=1), encoding="utf-8")
+    except Exception as exc:
+        report_path.unlink(missing_ok=True)
+        print(f"error: the run's report cannot be graded ({exc}); it was removed so none of it passes as graded",
+              file=sys.stderr)
+        return 2
+    api_key = os.environ.get("OPENAI_API_KEY", "")
+    if not api_key:
+        parser.error("grade needs OPENAI_API_KEY in the environment (the grader model's key). Nothing was graded.")
+    trajectories = Path(args.trajectories)
+    grader_dir = Path(args.grader_dir)
+    try:
+        prepare_grader(grader_dir, args.fetch)
+    except (GraderError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    results = report.get("results", [])
+    todo = []
+    texts = frozen_tasks(Path(args.tasks_file))
+    known_ids = frozenset(texts)
+    for r in results:
+        reason = ungradable_reason(r, trajectories, known_ids)
+        if reason:
+            r.update(passed=False, score=0, grade_note=f"failed without grading: {reason}")
+        else:
+            todo.append(r)
+    labels: dict[str, int] = {}
+    if todo:
+        stage = Path(tempfile.mkdtemp(prefix="mind2web-grade-"))
+        try:
+            for r in todo:  # the grader reads every folder in its trajectories dir: give it only the gradable ones
+                stage_trajectory(trajectories / r["task_id"], stage / "trajectories" / r["task_id"], texts[r["task_id"]])
+            deadline = time.monotonic() + GRADE_BUDGET_S
+            first_error: GraderError | None = None
+            try:
+                labels = run_grader(grader_dir, stage / "trajectories", stage / "out", model=args.grader_model,
+                                    python=args.grader_python, api_key=api_key, run=run,
+                                    timeout=min(GRADER_TIMEOUT_S, deadline - time.monotonic()))
+            except GraderError as exc:  # keep what it labelled before it failed, and ask the rest again below
+                first_error = exc
+                print(f"warning: {str(exc).replace(api_key, '***')}", file=sys.stderr)
+                labels = read_labels(stage / "out", args.grader_model)
+            # One error in the grader's single sorted worker leaves every later task without a label (upstream
+            # run.py has no per-task error handling), so a task still missing is asked again on its own, in its own
+            # folder: a task that always crashes the grader cannot hold back the tasks after it. The output folder
+            # is shared, and the grader skips ids already in it (Fable on #521).
+            for attempt in range(1, GRADER_ATTEMPTS):
+                for r in [r for r in todo if r["task_id"] not in labels]:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        break
+                    alone = stage / f"retry{attempt}" / r["task_id"]
+                    stage_trajectory(trajectories / r["task_id"], alone / r["task_id"], texts[r["task_id"]])
+                    try:
+                        labels.update(run_grader(grader_dir, alone, stage / "out", model=args.grader_model,
+                                                 python=args.grader_python, api_key=api_key, run=run,
+                                                 timeout=min(GRADER_TIMEOUT_S, left)))
+                    except GraderError as exc:  # this task stays without a label; the others still get asked
+                        print(f"warning: {str(exc).replace(api_key, '***')}", file=sys.stderr)
+            if first_error is not None and not labels:  # the grader itself does not work: fail loudly
+                raise first_error
+        except (GraderError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            print(f"error: {str(exc).replace(api_key, '***')}", file=sys.stderr)
+            return 3
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
+    for r in todo:
+        label = labels.get(r["task_id"])
+        if label is None:
+            r.update(passed=False, score=0, ungraded=True, grade_note="the grader returned no label")
+        else:
+            r.pop("ungraded", None)  # a regrade that now has a label clears an earlier attempt's marker
+            r.pop("grade_note", None)
+            r.update(passed=label == 1, score=label)
+    report["graded"] = True
+    report["grader"] = {"name": GRADER_MODE, "model": args.grader_model, "commit": GRADER_COMMIT,
+                        "score_threshold": SCORE_THRESHOLD}
+    # The official grader returns no token usage, so its cost is a gap and never $0 (KAN-177).
+    report["grader_cost_usd"] = None
+    report["grader_cost_note"] = GRADER_COST_NOTE
+    report["summary"] = summarize(results, graded=True)
+    report_path.write_text(json.dumps(report, indent=1), encoding="utf-8")
+    s = report["summary"]
+    print(f"graded {s['tasks']} tasks: {s['passed']} passed ({s['success_rate']:.1%}), ungraded {len(s['ungraded'])}")
+    return 0
+
+
+def tiny_png(size: int = 64) -> bytes:
+    """A small valid grey PNG made in code (no Pillow needed here)."""
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        body = tag + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+
+    row = b"\x00" + b"\xc8" * size
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 0, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(row * size)) + chunk(b"IEND", b""))
+
+
+def cmd_check_grader(args: argparse.Namespace, parser: argparse.ArgumentParser,
+                     run: Callable[..., subprocess.CompletedProcess] = run_in_own_group) -> int:
+    """Run the official grader on one tiny bundled one-step trajectory: proves the grader model and key work
+    (about $0.002) before any agent spend. Non-zero when it gives no label."""
+    api_key = os.environ.get("OPENAI_API_KEY", "")
+    if not api_key:
+        parser.error("check-grader needs OPENAI_API_KEY in the environment. Nothing was graded.")
+    grader_dir = Path(args.grader_dir)
+    try:
+        prepare_grader(grader_dir, args.fetch)
+    except (GraderError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    stage = Path(tempfile.mkdtemp(prefix="mind2web-check-"))
+    try:
+        task = {"task_id": "check0001", "confirmed_task": "Open the example page.", "website": "https://example.com/"}
+        folder = stage / "trajectories" / task["task_id"]
+        (folder / "trajectory").mkdir(parents=True)
+        (folder / "trajectory" / "1.png").write_bytes(tiny_png())
+        (folder / "result.json").write_text(json.dumps({
+            "schema_version": SCHEMA_VERSION, "task_id": task["task_id"], "task": task["confirmed_task"],
+            "action_history": [{"action": "navigate https://example.com/", "screenshot": "1.png"}],
+            "agent_final_answer": None}), encoding="utf-8")
+        notes: list[str] = []
+        try:
+            labels = run_grader(grader_dir, stage / "trajectories", stage / "out", model=args.grader_model,
+                                python=args.grader_python, api_key=api_key, run=run, notes=notes)
+        except (GraderError, OSError, subprocess.SubprocessError) as exc:
+            print(f"error: {str(exc).replace(api_key, '***')}", file=sys.stderr)
+            return 3
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    if "check0001" not in labels:
+        said = f"; its output ends: {notes[-1].strip()}" if notes else ""
+        print(f"error: the grader gave no label for the check trajectory{said}", file=sys.stderr)
+        return 3
+    print(f"grader ok: model {args.grader_model} answered (label {labels['check0001']})")
+    return 0
+
+
+# -- command line --------------------------------------------------------------------------------
+
+
+def cmd_freeze(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    rows = json.loads(Path(args.dataset).read_text(encoding="utf-8"))
+    document = frozen_document(rows)
+    counts = {lv: sum(t["level"] == lv for t in document["tasks"]) for lv in LEVEL_QUOTA}
+    if counts != LEVEL_QUOTA:
+        parser.error(f"the dataset gave {counts}, not {LEVEL_QUOTA}. Nothing written.")
+    Path(args.out).write_text(json.dumps(document, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"wrote {len(document['tasks'])} tasks to {args.out}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="evals.mind2web", description=__doc__.split("\n")[0])
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    freeze = sub.add_parser("freeze", help="pick the fixed task list from the official dataset (free)")
+    freeze.add_argument("--dataset", required=True)
+    freeze.add_argument("--out", default=str(TASKS_FILE))
+    runp = sub.add_parser("run", help="run the tasks through Operon and write trajectories (paid: agent model)")
+    runp.add_argument("--tasks-file", default=str(TASKS_FILE))
+    runp.add_argument("--limit", type=int, default=0)
+    runp.add_argument("--only", default="", help="run only tasks whose id starts with this")
+    runp.add_argument("--steps", type=int, default=30)
+    runp.add_argument("--task-timeout", type=float, default=TASK_TIMEOUT_S, help="seconds per task")
+    runp.add_argument("--model", default="", help="registry model profile (" + ", ".join(MODEL_LABELS) + "); empty = Gemini")
+    runp.add_argument("--gemini-model", default="", help="Gemini model for a run without --model (" + ", ".join(GEMINI_MODELS) + ")")
+    runp.add_argument("--max-cost-usd", type=float, default=None, help="stop starting tasks past this spend (default $MAX_RUN_COST_USD; 0 = no cap)")
+    runp.add_argument("--operon-python", default=sys.executable)
+    runp.add_argument("--out-dir", default=".var/bench")
+    runp.add_argument("--videos", action="store_true", help="write one MP4 per task under <out>/videos")
+    runp.add_argument("--list", action="store_true", help="print the chosen tasks and exit (free)")
+    for name, helptext in (("grade", "grade a report with the official WebJudge grader (paid: grader model)"),
+                           ("check-grader", "prove the grader model and key work on one tiny trajectory")):
+        p = sub.add_parser(name, help=helptext)
+        p.add_argument("--grader-dir", default=".var/mind2web-grader")
+        p.add_argument("--grader-python", default=None, help="Python with openai==1.68.2, backoff and Pillow")
+        p.add_argument("--grader-model", default=GRADER_MODEL)
+        p.add_argument("--fetch", action="store_true", help="download the pinned grader files first")
+        if name == "grade":
+            p.add_argument("--report", required=True)
+            p.add_argument("--trajectories", required=True)
+            p.add_argument("--tasks-file", default=str(TASKS_FILE),
+                           help="the frozen task list; only its ids are graded (the report is the run's, not the grader's)")
+    return parser
+
+
+def main(argv: list[str] | None = None, *,
+         run: Callable[..., subprocess.CompletedProcess] | None = None) -> int:
+    """``run`` replaces the process runner in tests. By default the grader runs through ``run_in_own_group``, so a
+    timeout also stops the workers it started (Codex on #521), and Operon tasks through ``subprocess.run``."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.cmd == "freeze":
+        return cmd_freeze(args, parser)
+    if args.cmd == "run":
+        return cmd_run(args, parser, run or subprocess.run)
+    if args.cmd == "grade":
+        return cmd_grade(args, parser, run or run_in_own_group)
+    return cmd_check_grader(args, parser, run or run_in_own_group)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

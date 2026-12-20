@@ -8,7 +8,8 @@ never part of a label.
 
 Per-tool approval is not recorded: the loop's approval audit (``approval_audit.jsonl``) names a
 step, not a call, so a tool card says "needed" when its step was approved by a person and
-"not_needed" otherwise.
+"not_needed" otherwise. The audit's step is the one that paused (it wrote its own hand-over row);
+the approved action runs in the first step after it, so an approval at step N marks that next row.
 """
 
 from __future__ import annotations
@@ -87,9 +88,10 @@ class FeedContext:
     run_dir: Path
     environment: str
     needles: Needles | None  # the masker's own object (never list(): that drops its encoded patterns)
-    approved: set[int]
+    approved: set[int]  # the audit's steps: where a run paused and a person said yes
     secret_steps: set[int] | None
     controls: dict[str, tuple[str, str]] = field(default_factory=dict)
+    approved_steps: set[int] = field(default_factory=set)  # the steps that ran after an approval
 
 
 _PLAIN_RUN_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")  # the API's run id rule (validate_run_id)
@@ -127,11 +129,14 @@ def feed_context(run_id: str, root_dir: str | Path, environment: str | None) -> 
     return FeedContext(run_id, run_dir, environment or "browser", needles, approved, secret_steps)
 
 
-def _mask(ctx: FeedContext, text: str, limit: int) -> str:
-    """Mask the whole text, then shorten it (a secret cut in half would no longer match)."""
+def _mask(ctx: FeedContext, text: str, limit: int, *, keep_whitespace: bool = False) -> str:
+    """Mask the whole text, then shorten it (a secret cut in half would no longer match). A label
+    or summary collapses to one line; an answer or a tool result keeps its newlines and spaces."""
     if ctx.needles is None:
         return ""
-    text = " ".join(clean_text(text, ctx.needles).split())
+    text = clean_text(text, ctx.needles)
+    if not keep_whitespace:
+        text = " ".join(text.split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
@@ -317,11 +322,20 @@ def _remember_controls(ctx: FeedContext, executed: Any) -> None:
             ctx.controls = found
 
 
+def _note_approval(ctx: FeedContext, step_index: int) -> None:
+    """An approval recorded at step N belongs to the first logged step after N: the pause wrote its
+    own row at N, and the approved action runs in the next one (normally N + 1)."""
+    for mark in sorted(ctx.approved):
+        if mark < step_index:
+            ctx.approved_steps.add(step_index)
+            ctx.approved.discard(mark)
+
+
 def _tool_cards(ctx: FeedContext, entry: Any) -> list[dict[str, Any]]:
     executed = entry.executed_action
     outputs = getattr(executed, "tool_outputs", None) or []
     leaves = [leaf for leaf in _leaves(executed.action) if leaf.action_type is ActionType.TOOL]
-    approval = "needed" if entry.step_index in ctx.approved else "not_needed"
+    approval = "needed" if entry.step_index in ctx.approved_steps else "not_needed"
     cards = []
     for index, out in enumerate(outputs):
         leaf = leaves[index] if index < len(leaves) else None
@@ -333,7 +347,7 @@ def _tool_cards(ctx: FeedContext, entry: Any) -> list[dict[str, Any]]:
         cards.append({
             "name": out.tool,
             "ran": _mask(ctx, ran, RAN_LIMIT),
-            "result": _mask(ctx, out.output, RESULT_LIMIT),
+            "result": _mask(ctx, out.output, RESULT_LIMIT, keep_whitespace=True),
             "ok": out.ok,
             "approval": approval,
         })
@@ -374,13 +388,14 @@ def _stop_answer(ctx: FeedContext, entry: Any, thought: str) -> str:
     if executed.action.action_type is not ActionType.STOP:
         return ""
     raw = getattr(executed.action, "text", None) or thought or getattr(executed, "detail", None) or ""
-    return _mask(ctx, str(raw), ANSWER_LIMIT)
+    return _mask(ctx, str(raw), ANSWER_LIMIT, keep_whitespace=True)
 
 
 def step_fields(ctx: FeedContext, entry: Any, thought: str) -> dict[str, Any]:
     """The Run room's fields for one logged step. ``thought`` is the already-filtered rationale."""
     executed = entry.executed_action
     _remember_controls(ctx, executed)
+    _note_approval(ctx, entry.step_index)
     handed_over = getattr(executed, "handed_over", None) or str(getattr(executed, "detail", "")).startswith("Paused for user:")
     label = "Waiting for you" if handed_over else step_label(executed.action, ctx.controls, executed)
     channel = step_channel(entry)

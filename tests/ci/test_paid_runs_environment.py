@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -430,3 +431,33 @@ def test_grounding_checks_out_a_commit_pinned_before_the_approve() -> None:
     # A ref with "?", "#" or ".." is refused before it is put into the API path.
     run = pin["steps"][0]["run"]
     assert run.index("*..*") < run.index("gh api") and "^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$" in run
+
+
+_REF_CONDITION = re.compile(r'if (! \[\[ "\$REF" =~ .*?\]\] \|\| \[\[ "\$REF" == \*\.\.\* \]\]); then')
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
+@pytest.mark.parametrize(
+    ("ref", "accepted"),
+    [
+        ("main", True),
+        ("refs/pull/529/head", True),
+        ("04fe6c0", True),
+        ("a" * 40, True),
+        ("feature/x", True),
+        ("main?x=1", False),
+        ("a/../b", False),
+        ("#x", False),
+        ("-x", False),
+        ("a b", False),
+        ("a\nb", False),
+        ("", False),
+    ],
+)
+def test_the_grounding_ref_check_accepts_plain_refs_and_refuses_the_rest(ref: str, accepted: bool) -> None:
+    run = _workflows()["grounding.yml"]["jobs"]["pin-commit"]["steps"][0]["run"]
+    match = _REF_CONDITION.search(run)
+    assert match, "the ref check changed shape: update this test with it"
+    script = f'if {match.group(1)}; then exit 1; fi\nexit 0\n'
+    result = subprocess.run(["bash", "-c", script], env={**os.environ, "REF": ref}, capture_output=True, text=True, check=False)
+    assert (result.returncode == 0) is accepted, (ref, result.stderr)

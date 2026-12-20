@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 from operon.core import paths
+from tests.fixtures.links import link_dir_or_skip
 
 
 def test_default_runtime_paths_use_var_tree(monkeypatch) -> None:
@@ -144,10 +145,7 @@ def test_a_run_folder_that_is_a_symlink_out_of_the_root_is_refused(tmp_path: Pat
     root, outside = tmp_path / "runs", tmp_path / "outside"
     root.mkdir()
     outside.mkdir()
-    try:
-        (root / "linked-run").symlink_to(outside, target_is_directory=True)
-    except OSError:
-        pytest.skip("this system cannot make a directory symlink")
+    link_dir_or_skip(root / "linked-run", outside)
     with pytest.raises(ValueError):
         paths.safe_run_dir(root, "linked-run")
 

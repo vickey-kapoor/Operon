@@ -120,6 +120,8 @@ class FileBackedRunStore(RunStore):
             return None
 
         record = AgentState.model_validate_json(state_path.read_text(encoding="utf-8"))
+        if record.run_id != run_id:
+            return None  # a state copied or hand-edited under another folder name is no such run
         if self.environment is not None and record.environment not in (None, self.environment):
             # The other loop's run: loading it here would let this loop step it.
             return None

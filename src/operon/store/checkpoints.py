@@ -44,9 +44,14 @@ def _states(root: Path | None) -> list[tuple[Path, AgentState]]:
         return []
     found = []
     for state_path in sorted(base.glob("*/state.json")):
-        state = _load(state_path)
-        if state is not None:
-            found.append((state_path, state))
+        folder = state_path.parent.name
+        try:
+            checked = safe_run_dir(base, folder) / "state.json"
+        except ValueError:
+            continue  # not a plain name, or a folder linked out of the root: never read or written
+        state = _load(checked)
+        if state is not None and state.run_id == folder:
+            found.append((checked, state))
     return found
 
 

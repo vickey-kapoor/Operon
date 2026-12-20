@@ -52,17 +52,19 @@ def list_runs(limit: int = 20) -> list[dict[str, Any]]:
 
     runs: list[dict[str, Any]] = []
     for run_dir in sorted((path for path in root.iterdir() if path.is_dir()), key=lambda path: path.stat().st_mtime, reverse=True):
-        state_path = run_dir / "state.json"
+        try:
+            checked_dir = safe_run_dir(root, run_dir.name)
+        except ValueError:
+            continue  # not a plain name, or a folder linked out of the root: skip it, do not fail the whole list
+        state_path = checked_dir / "state.json"
         if not state_path.exists():
             continue
         try:
             state = load_state_from_path(state_path)
         except Exception:
             continue
-        try:
-            safe_run_dir(root, state.run_id)
-        except ValueError:
-            continue  # a hand-edited id or a folder linked out of the root: skip it, do not fail the whole list
+        if state.run_id != run_dir.name:
+            continue  # a state copied or hand-edited under another folder name
         runs.append(
             {
                 "run_id": state.run_id,

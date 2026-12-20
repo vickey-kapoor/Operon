@@ -814,7 +814,7 @@ class AgentLoop:
             except TimeoutError:
                 logger.warning("planner: no answer in %.0fs, running without a plan", PLANNER_DEADLINE_S)
                 return
-            run_dir = Path(self.run_store.root_dir) / record.run_id
+            run_dir = safe_run_dir(self.run_store.root_dir, record.run_id)
             if usage is not None:
                 # Where run-cost accounting looks (evals run_usage, observer summaries).
                 run_dir.mkdir(parents=True, exist_ok=True)

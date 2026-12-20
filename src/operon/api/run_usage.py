@@ -87,17 +87,19 @@ def usage_dashboard(limit: int = 50) -> dict[str, Any]:
         return {"summary": overall.model_dump(mode="json"), "runs": runs}
     candidates = sorted((path for path in root.iterdir() if path.is_dir()), key=lambda path: path.stat().st_mtime, reverse=True)
     for run_dir in candidates[:limit]:
-        state_path = run_dir / "state.json"
+        try:
+            checked_dir = safe_run_dir(root, run_dir.name)
+        except ValueError:
+            continue  # not a plain name, or a folder linked out of the root: skip it, do not fail the whole list
+        state_path = checked_dir / "state.json"
         if not state_path.exists():
             continue
         try:
             state = load_state_from_path(state_path)
         except Exception:
             continue
-        try:
-            safe_run_dir(root, state.run_id)
-        except ValueError:
-            continue  # a hand-edited id or a folder linked out of the root: skip it, do not fail the whole list
+        if state.run_id != run_dir.name:
+            continue  # a state copied or hand-edited under another folder name
         usage = summarize_run_usage(state.run_id)
         _merge_aggregate(overall, usage)
         runs.append(

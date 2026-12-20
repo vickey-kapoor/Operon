@@ -34,6 +34,7 @@ from operon.models.state import AgentState
 from operon.models.usage import ModelUsage
 from operon.models.verification import VerificationResult, VerificationStatus
 from operon.store.run_logger import append_step_log
+from tests.fixtures.links import link_dir_or_skip
 from tests.fixtures.paths import unique_artifact_dir
 
 
@@ -1041,13 +1042,7 @@ def test_an_artifact_request_for_a_root_itself_is_not_found(monkeypatch) -> None
     assert resp.status_code == 404
 
 
-def _link_or_skip(link: Path, target: Path) -> None:
-    import pytest
-
-    try:
-        link.symlink_to(target, target_is_directory=True)
-    except OSError:
-        pytest.skip("this system cannot make a directory symlink")
+_link_or_skip = link_dir_or_skip
 
 
 def test_a_run_folder_linked_out_of_the_root_is_skipped_in_lists_and_not_found_alone(monkeypatch) -> None:
@@ -1085,3 +1080,16 @@ def test_the_artifact_guard_refuses_a_look_alike_sibling_and_a_link_out(monkeypa
         assert client.get(f"/observer/api/artifact?path={root_dir / 'run-1' / 'ok.png'}").status_code == 200
         assert client.get(f"/observer/api/artifact?path={sibling / 'x.png'}").status_code == 400
         assert client.get(f"/observer/api/artifact?path={root_dir / 'run-1' / 'linked' / 'y.png'}").status_code == 400
+
+
+def test_a_folder_whose_state_names_another_run_is_skipped_in_the_lists(monkeypatch) -> None:
+    root_dir = _local_test_dir("test-observer-mismatched-state") / "runs"
+    _write_state(root_dir / "run-good", AgentState(run_id="run-good", intent="ok", status=RunStatus.RUNNING, step_count=0))
+    _write_state(root_dir / "run-copy", AgentState(run_id="run-good", intent="copy", status=RunStatus.RUNNING, step_count=0))
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(root_dir))
+
+    from operon.api.observer import list_runs
+    from operon.api.run_usage import usage_dashboard
+
+    assert [run["run_id"] for run in list_runs()] == ["run-good"]
+    assert [run["run_id"] for run in usage_dashboard()["runs"]] == ["run-good"]

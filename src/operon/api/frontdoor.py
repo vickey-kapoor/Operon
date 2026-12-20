@@ -596,15 +596,16 @@ def recent_runs(limit: int = 20) -> list[dict[str, Any]]:
     )
     runs: list[dict[str, Any]] = []
     for run_dir in dirs:
-        state_path = run_dir / "state.json"
+        try:
+            state_path = safe_run_dir(root, run_dir.name) / "state.json"
+        except ValueError:
+            continue  # not a plain name, or a folder linked out of the root: its own page answers 404, so skip it
         try:
             state = AgentState.model_validate_json(state_path.read_text(encoding="utf-8"))
         except Exception:  # one unreadable run must not hide the rest
             continue
-        try:
-            safe_run_dir(root, state.run_id)
-        except ValueError:
-            continue  # a hand-edited id or a folder linked out of the root: its own page answers 404, so skip it
+        if state.run_id != run_dir.name:
+            continue  # a state copied or hand-edited under another folder name
         runs.append({
             "run_id": state.run_id,
             "intent": state.intent,

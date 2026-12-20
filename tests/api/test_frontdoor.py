@@ -19,6 +19,7 @@ from operon.executor.live_view import LiveViewMixin
 from operon.models.common import RunStatus, StepRequest
 from operon.store.background_writer import bg_writer
 from tests.fixtures.frontdoor import CLICK_SAVE, PURCHASE, build_loop
+from tests.fixtures.links import link_dir_or_skip
 
 
 @pytest.fixture
@@ -552,10 +553,29 @@ def test_the_run_room_list_skips_a_run_folder_linked_out_of_the_root(monkeypatch
         (folder / "state.json").write_text(
             AgentState(run_id=run_id, intent="x", status=RunStatus.FAILED, step_count=0).model_dump_json(), encoding="utf-8"
         )
-    try:
-        (root / "run-old").symlink_to(archive, target_is_directory=True)
-    except OSError:
-        pytest.skip("this system cannot make a directory symlink")
+    link_dir_or_skip(root / "run-old", archive)
+    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=str(root)))
+    monkeypatch.setattr(frontdoor._loops, "get_agent_loop", lambda: loop)
+
+    assert [run["run_id"] for run in frontdoor.recent_runs()] == ["run-good"]
+
+
+def test_a_run_kept_only_in_memory_keeps_its_screenshot(tmp_path) -> None:
+    loop = SimpleNamespace(run_store=SimpleNamespace())  # no root_dir: nothing on disk to judge by
+    step = {"step": 1, "screenshot": str(tmp_path / "step_1" / "before.png")}
+
+    assert frontdoor._public_screenshot(loop, "run-1", step) == step["screenshot"]
+
+
+def test_the_run_room_list_skips_a_folder_whose_state_names_another_run(monkeypatch, tmp_path) -> None:
+    from operon.models.state import AgentState
+
+    root = tmp_path / "runs"
+    for folder, run_id in (("run-good", "run-good"), ("run-copy", "run-good")):
+        (root / folder).mkdir(parents=True)
+        (root / folder / "state.json").write_text(
+            AgentState(run_id=run_id, intent="x", status=RunStatus.FAILED, step_count=0).model_dump_json(), encoding="utf-8"
+        )
     loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=str(root)))
     monkeypatch.setattr(frontdoor._loops, "get_agent_loop", lambda: loop)
 

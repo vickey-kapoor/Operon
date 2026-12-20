@@ -692,3 +692,15 @@ def test_open_fails_cleanly_when_no_api_answers(monkeypatch, capsys) -> None:
     err = capsys.readouterr().err
     assert "operon serve" in err
     assert _OPEN_KEY not in err
+
+
+@pytest.mark.parametrize("url", ["http://example.com:8080", "http://127.0.0.1.evil.test", "ftp://127.0.0.1",
+                                 "http://localhost\\@evil.example/", "file:///etc/passwd"])
+def test_open_refuses_an_address_that_is_not_loopback(monkeypatch, capsys, url) -> None:
+    opened = _open_setup(monkeypatch)
+    asked: list[str] = []
+    monkeypatch.setattr(cli, "_api_answers", lambda base: asked.append(base) or True)
+    assert cli.main(["open", "--url", url]) == 1
+    assert opened == [] and asked == []
+    err = capsys.readouterr().err
+    assert "loopback" in err and _OPEN_KEY not in err

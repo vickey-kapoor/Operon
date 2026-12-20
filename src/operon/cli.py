@@ -574,6 +574,15 @@ def _open(args: argparse.Namespace) -> int:
     from operon.api.auth import client_api_key
 
     base = (args.url or get_settings().api_url or _DEFAULT_API).rstrip("/")
+    from operon.api.auth import _LOOPBACK_HOSTS
+    from operon.core.urls import transport_host
+
+    # The key goes in the address, so only a loopback http(s) address is ever opened: a foreign page
+    # there (or one that answers 401 like Operon) could read it. Checked before any request.
+    if transport_host(base) not in _LOOPBACK_HOSTS:
+        print("operon open: only a loopback address (localhost, 127.0.0.1 or ::1, over http or https) is opened, "
+              "because the page receives your API key.", file=sys.stderr)
+        return 1
     if not _api_answers(base):
         print(f"operon open: no API answers at {base}. Start it with `operon serve` first.", file=sys.stderr)
         return 1

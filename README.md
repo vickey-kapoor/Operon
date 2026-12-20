@@ -119,6 +119,11 @@ The page is served from loopback only. The command passes your API key to the pa
 never sent to the server), and the page keeps it in the browser and removes it from the address at once. Without it, the page asks you
 to paste the key (the `API_KEYS` setting, or the generated `.var/api-key` file).
 
+**Its own window (KAN-405):** `operon app` starts the API on loopback in the same process and shows the Run room in a small window
+(pywebview, which uses Edge WebView2 on Windows 11, so no second browser engine). Closing the window stops the server. Needs the
+optional extra: `pip install operon-agent[app]`. `--port N` picks the port; `--start-with-windows on|off` adds or removes the one
+"Operon" value under `HKCU\...\Run` (Windows only, off by default). A start with Windows runs outside the checkout, so its `.env` is not found: store the model key with `operon keys set`. `operon serve` and `operon run` are unchanged.
+
 To stay signed in between browser runs, set `OPERON_BROWSER_PROFILE=on` and sign in once with
 `operon browser-profile open`: Operon keeps a profile of its own, never your everyday Chrome
 profile ([configuration](docs/configuration.md)).

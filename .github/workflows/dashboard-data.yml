@@ -76,7 +76,7 @@ jobs:
           fi
 
       - name: Install the Postgres driver
-        run: python3 -m pip install --quiet "psycopg[binary]==3.2.9"
+        run: python3 -m pip install --quiet "psycopg[binary]==3.3.9"
 
       - name: Install the Vercel Blob client
         if: env.BLOB_READ_WRITE_TOKEN != ''
@@ -219,7 +219,7 @@ jobs:
           persist-credentials: false
 
       - name: Install the Postgres driver
-        run: python3 -m pip install --quiet "psycopg[binary]==3.2.9"
+        run: python3 -m pip install --quiet "psycopg[binary]==3.3.9"
 
       - name: Save the scorecard and the line
         env:

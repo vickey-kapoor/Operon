@@ -110,7 +110,7 @@ def test_start_with_windows_sets_and_removes_only_the_operon_run_value(monkeypat
     monkeypatch.setattr(sys, "platform", "win32")
     run_key = r"Software\Microsoft\Windows\CurrentVersion\Run"
     assert cli.main(["app", "--start-with-windows", "on"]) == 0
-    assert fake.values == {(run_key, "Operon"): f'"{sys.executable}" -m operon.cli app'}
+    assert fake.values == {(run_key, "Operon"): f'"{sys.executable}" -m operon.cli app'}  # no pythonw next to it
     assert fake.opened == [("HKCU", run_key)]
     assert cli.main(["app", "--start-with-windows", "off"]) == 0
     assert fake.values == {}
@@ -122,3 +122,32 @@ def test_start_with_windows_sets_and_removes_only_the_operon_run_value(monkeypat
 def test_start_with_windows_is_windows_only_elsewhere(capsys) -> None:
     assert cli.main(["app", "--start-with-windows", "on"]) == 2
     assert "Windows only" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("has_pythonw", [True, False])
+def test_the_autostart_command_uses_pythonw_only_when_it_exists(monkeypatch, tmp_path, has_pythonw) -> None:
+    python = tmp_path / "python.exe"
+    python.write_text("")
+    if has_pythonw:
+        (tmp_path / "pythonw.exe").write_text("")
+    monkeypatch.setattr(sys, "executable", str(python))
+    expected = tmp_path / ("pythonw.exe" if has_pythonw else "python.exe")
+    from operon import app_window
+
+    assert app_window._run_command() == f'"{expected}" -m operon.cli app'
+
+
+def test_the_taskbar_identity_is_set_on_windows_and_a_no_op_elsewhere(monkeypatch) -> None:
+    import ctypes
+
+    from operon import app_window
+
+    calls: list[str] = []
+    shell32 = types.SimpleNamespace(SetCurrentProcessExplicitAppUserModelID=calls.append)
+    monkeypatch.setattr(ctypes, "windll", types.SimpleNamespace(shell32=shell32), raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    app_window._set_taskbar_identity()
+    assert calls == []
+    monkeypatch.setattr(sys, "platform", "win32")
+    app_window._set_taskbar_identity()
+    assert calls == ["Operon.App"]

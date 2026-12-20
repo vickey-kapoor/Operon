@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from importlib import resources
+from pathlib import Path
 from typing import Any
 
 _HOST = "127.0.0.1"
@@ -26,7 +27,23 @@ def icon_path(name: str = "operon.ico") -> str:
 
 
 def _run_command() -> str:
-    return f'"{sys.executable}" -m operon.cli app'
+    """pythonw.exe next to this interpreter when it exists, so signing in opens no console window."""
+    exe = Path(sys.executable)
+    windowless = exe.with_name("pythonw.exe")
+    chosen = windowless if windowless.exists() else exe
+    return f'"{chosen}" -m operon.cli app'
+
+
+def _set_taskbar_identity() -> None:
+    """Windows: give the process its own AppUserModelID so the taskbar groups it as Operon, not Python.
+    pywebview's start(icon=) is not used by its Windows backends. A no-op elsewhere."""
+    if sys.platform == "win32":
+        import ctypes
+
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Operon.App")
+        except (AttributeError, OSError):
+            pass  # cosmetic only
 
 
 def set_start_with_windows(enabled: bool) -> int:
@@ -119,6 +136,7 @@ def run_app(port: int | None = None) -> int:
 
         key = client_api_key()
         url = f"http://{_HOST}:{chosen}/app" + (f"#key={quote(key, safe='')}" if key else "")
+        _set_taskbar_identity()
         webview.create_window("Operon", url, width=1200, height=800)
         start_args: dict[str, Any] = {"icon": icon_path("operon.png")}
         webview.start(**start_args)

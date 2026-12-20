@@ -28,7 +28,7 @@ def safe_run_dir(root: str | Path, run_id: str) -> Path:
     base = os.path.realpath(root)
     full = os.path.realpath(os.path.join(base, run_id))
     # Strip a trailing separator first, so a filesystem root ("/") still gives one separator. Keep the
-    # "... + os.sep" shape: CodeQL does not read startswith(os.path.join(base, "")) as a guard.
+    # "... + os.sep" shape: it is the form CodeQL read as a guard in every scan of this code.
     if not full.startswith(base.rstrip(os.sep) + os.sep):
         raise RunFolderRefused(f"run id {run_id!r} escapes the runs directory")
     return Path(full)

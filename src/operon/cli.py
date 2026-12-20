@@ -516,21 +516,37 @@ def _display_host(host: str) -> str:
     return f"[{host}]" if address.version == 6 else host
 
 
-def _serve(args: argparse.Namespace) -> int:
-    import logging
-
-    import uvicorn
+def _load_server_env() -> None:
+    """The server's create_app() reloads .env with override=True; do the same first, so the checks
+    that follow judge the configuration the server will actually run with (shared by `serve` and `app`)."""
     from dotenv import find_dotenv, load_dotenv
 
-    from operon.api.auth import api_key_file, auth_disabled, local_api_key
     from operon.core.paths import load_stored_keys, load_user_env, real_environment
 
-    # The server's create_app() reloads .env with override=True; do the same first, so the checks
-    # below judge the configuration the server will actually run with.
     real = real_environment()
     load_dotenv(find_dotenv(usecwd=True), override=True)
     load_user_env()  # as create_app() does next; never overrides
     load_stored_keys(real)  # KAN-186, as create_app() does
+
+
+def _configure_server_logging(log_level: str = "info") -> None:
+    """The operon logger level and format `operon serve` uses, so per-run operon.log files hold the same lines."""
+    import logging
+
+    level = log_level.upper()
+    from operon.core.run_logging import ensure_installed
+
+    ensure_installed()  # KAN-257: every record gets run_tag, which the format below shows
+    logging.basicConfig(level=level, format="%(levelname)s:%(name)s:%(run_tag)s%(message)s")
+    logging.getLogger("operon").setLevel(level)
+
+
+def _serve(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    from operon.api.auth import api_key_file, auth_disabled, local_api_key
+
+    _load_server_env()
     if not _is_loopback(args.host):
         if not args.allow_remote:
             print(
@@ -555,12 +571,7 @@ def _serve(args: argparse.Namespace) -> int:
         print(f"API key file: {api_key_file()}")
     else:
         print("Authentication is off")
-    level = args.log_level.upper()
-    from operon.core.run_logging import ensure_installed
-
-    ensure_installed()  # KAN-257: every record gets run_tag, which the format below shows
-    logging.basicConfig(level=level, format="%(levelname)s:%(name)s:%(run_tag)s%(message)s")
-    logging.getLogger("operon").setLevel(level)
+    _configure_server_logging(args.log_level)
     uvicorn.run("operon.api.server:app", host=args.host, port=args.port, log_level=args.log_level)
     return 0
 

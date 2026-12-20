@@ -122,7 +122,7 @@ to paste the key (the `API_KEYS` setting, or the generated `.var/api-key` file).
 **Its own window (KAN-405):** `operon app` starts the API on loopback in the same process and shows the Run room in a small window
 (pywebview, which uses Edge WebView2 on Windows 11, so no second browser engine). Closing the window stops the server. Needs the
 optional extra: `pip install operon-agent[app]`. `--port N` picks the port; `--start-with-windows on|off` adds or removes the one
-"Operon" value under `HKCU\...\Run` (Windows only, off by default). `operon serve` and `operon run` are unchanged.
+"Operon" value under `HKCU\...\Run` (Windows only, off by default). A start with Windows runs outside the checkout, so its `.env` is not found: store the model key with `operon keys set`. `operon serve` and `operon run` are unchanged.
 
 Or, with `operon serve` running, give it a task over HTTP:
 

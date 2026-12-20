@@ -59,6 +59,9 @@ def test_the_window_starts_the_server_and_stops_it_when_it_closes(monkeypatch, c
     assert fake.windows[0][0][0] == "Operon"
     assert fake.started[0]["icon"].endswith("operon.png")
     assert not _answers(seen["port"])  # the server is stopped
+    import logging
+
+    assert logging.getLogger("operon").level == logging.INFO  # as `operon serve`
     shown = capsys.readouterr()
     assert _KEY not in shown.out + shown.err
 
@@ -151,3 +154,70 @@ def test_the_taskbar_identity_is_set_on_windows_and_a_no_op_elsewhere(monkeypatc
     monkeypatch.setattr(sys, "platform", "win32")
     app_window._set_taskbar_identity()
     assert calls == ["Operon.App"]
+
+
+def test_shutdown_waits_for_a_slow_server_stop_with_no_time_limit(monkeypatch, capsys) -> None:
+    import threading
+    import time
+
+    import uvicorn
+
+    from operon import app_window
+
+    monkeypatch.setenv("API_KEYS", _KEY)
+    monkeypatch.setattr(app_window, "_STOP_NOTICE_AFTER_S", 0.2)
+    monkeypatch.setitem(sys.modules, "webview", FakeWebview())
+    finished = threading.Event()
+    real_run = uvicorn.Server.run
+
+    def slow_run(self, sockets=None):
+        real_run(self, sockets)
+        time.sleep(1.0)  # a provider.stop() that outlasts the notice (and any old fixed bound)
+        finished.set()
+
+    monkeypatch.setattr(uvicorn.Server, "run", slow_run)
+    joins: list[float | None] = []
+    real_join = threading.Thread.join
+
+    def spy_join(self, timeout=None):
+        joins.append(timeout)
+        return real_join(self, timeout)
+
+    monkeypatch.setattr(threading.Thread, "join", spy_join)
+    assert cli.main(["app"]) == 0
+    assert finished.is_set()  # main returned only after the stop finished
+    assert None in joins  # the last wait has no timeout
+    out = capsys.readouterr().out
+    assert "Stopping Operon" in out and _KEY not in out
+
+
+def test_headless_start_logs_to_an_owner_only_file_without_the_key(monkeypatch, tmp_path) -> None:
+    import stat
+
+    from operon import app_window
+
+    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path))
+    monkeypatch.setattr(sys, "stderr", None)
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setitem(sys.modules, "webview", None)  # fails fast with the hint
+    log_holder = {}
+    real_open = app_window._open_log_file_when_headless
+
+    def capture() -> None:
+        real_open()
+        log_holder["out"] = sys.stderr
+
+    monkeypatch.setattr(app_window, "_open_log_file_when_headless", capture)
+    import logging
+
+    saved = list(logging.getLogger().handlers)
+    try:
+        assert app_window.run_app() == 2
+    finally:
+        logging.getLogger().handlers[:] = saved
+    log_holder["out"].flush()
+    path = tmp_path / "operon-app.log"
+    assert "Install the app extra" in path.read_text(encoding="utf-8")
+    if sys.platform != "win32":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    log_holder["out"].close()

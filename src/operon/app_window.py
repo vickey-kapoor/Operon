@@ -13,10 +13,10 @@ import sys
 import threading
 import time
 from importlib import resources
-from pathlib import Path
 from typing import Any
 
 _HOST = "127.0.0.1"
+_STOP_NOTICE_AFTER_S = 5.0
 _RUN_VALUE = "Operon"
 _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 INSTALL_HINT = "Install the app extra: pip install operon-agent[app]"
@@ -28,10 +28,28 @@ def icon_path(name: str = "operon.ico") -> str:
 
 def _run_command() -> str:
     """pythonw.exe next to this interpreter when it exists, so signing in opens no console window."""
-    exe = Path(sys.executable)
-    windowless = exe.with_name("pythonw.exe")
-    chosen = windowless if windowless.exists() else exe
-    return f'"{chosen}" -m operon.cli app'
+    from operon.environments.windows_sandbox import guest_python
+
+    return f'"{guest_python()}" -m operon.cli app'
+
+
+def _open_log_file_when_headless() -> None:
+    """Under pythonw (autostart) stdout and stderr go nowhere, so a failed start would be silent: send
+    them to an owner-only file under the runtime folder. This module never prints the key."""
+    if sys.stderr is not None and sys.stdout is not None:
+        return
+    import logging
+    import os
+
+    from operon.core.paths import runtime_dir
+
+    path = runtime_dir() / "operon-app.log"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    os.chmod(path, 0o600)  # also tightens a file that already existed
+    log = os.fdopen(fd, "a", encoding="utf-8", buffering=1)  # lives as long as the process
+    sys.stdout = sys.stderr = log
+    logging.basicConfig(stream=log, level=logging.INFO, force=True)
 
 
 def _set_taskbar_identity() -> None:
@@ -84,6 +102,7 @@ def _wait_until_up(port: int, thread: threading.Thread, timeout: float = 30.0) -
 
 
 def run_app(port: int | None = None) -> int:
+    _open_log_file_when_headless()
     try:
         import webview
     except ImportError:
@@ -91,17 +110,13 @@ def run_app(port: int | None = None) -> int:
         return 2
 
     import uvicorn
-    from dotenv import find_dotenv, load_dotenv
 
     from operon.api.auth import auth_disabled, client_api_key, local_api_key
-    from operon.core.paths import load_stored_keys, load_user_env, real_environment
+    from operon.cli import _configure_server_logging, _load_server_env
     from operon.core.settings import get_settings
 
-    # As `operon serve`: judge the configuration the server will run with.
-    real = real_environment()
-    load_dotenv(find_dotenv(usecwd=True), override=True)
-    load_user_env()
-    load_stored_keys(real)
+    _load_server_env()
+    _configure_server_logging("info")
     if not get_settings().api_keys and not auth_disabled():
         local_api_key()  # creates the key file
 
@@ -142,7 +157,11 @@ def run_app(port: int | None = None) -> int:
         webview.start(**start_args)
     finally:
         server.should_exit = True
-        thread.join(timeout=15)
+        # No time limit: the server's shutdown stops a billed machine (KAN-80), which can take minutes.
+        thread.join(timeout=_STOP_NOTICE_AFTER_S)
+        if thread.is_alive():
+            print("Stopping Operon (a cloud machine may take a few minutes to stop). Please wait.", flush=True)
+            thread.join()
         sock.close()
     return 0
 

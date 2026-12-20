@@ -649,3 +649,58 @@ async def test_status_stop_and_report_keep_the_short_timeout(monkeypatch) -> Non
         lambda c: c.report("r1"),
     ])
     assert seen == {"r1": 30.0, "stop": 30.0, "report": 30.0}
+
+
+# -- `operon open` (KAN-389): the Run room in the browser, the key only in the URL fragment ----------
+
+
+_OPEN_KEY = "open-test-key-0123456789abcdef"
+
+
+def _open_setup(monkeypatch: pytest.MonkeyPatch, *, answers: bool = True) -> list[str]:
+    import webbrowser
+
+    opened: list[str] = []
+    monkeypatch.setenv("API_KEYS", _OPEN_KEY)
+    monkeypatch.delenv("OPERON_API_URL", raising=False)
+    monkeypatch.setattr(cli, "_api_answers", lambda base: answers)
+    monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url) or True)
+    return opened
+
+
+def test_open_puts_the_key_in_the_fragment_and_never_prints_it(monkeypatch, capsys) -> None:
+    opened = _open_setup(monkeypatch)
+    assert cli.main(["open"]) == 0
+    assert opened == [f"http://127.0.0.1:8080/app#key={_OPEN_KEY}"]
+    shown = capsys.readouterr()
+    assert shown.out.strip() == "Opening the Run room at http://127.0.0.1:8080/app"
+    assert _OPEN_KEY not in shown.out + shown.err
+    assert "#key" not in shown.out + shown.err
+
+
+def test_open_a_run_goes_to_its_page(monkeypatch, capsys) -> None:
+    opened = _open_setup(monkeypatch)
+    assert cli.main(["open", "--run", "run-1", "--url", "http://127.0.0.1:9000/"]) == 0
+    assert opened == [f"http://127.0.0.1:9000/app/runs/run-1#key={_OPEN_KEY}"]
+    assert _OPEN_KEY not in capsys.readouterr().out
+
+
+def test_open_fails_cleanly_when_no_api_answers(monkeypatch, capsys) -> None:
+    opened = _open_setup(monkeypatch, answers=False)
+    assert cli.main(["open"]) == 1
+    assert opened == []
+    err = capsys.readouterr().err
+    assert "operon serve" in err
+    assert _OPEN_KEY not in err
+
+
+@pytest.mark.parametrize("url", ["http://example.com:8080", "http://127.0.0.1.evil.test", "ftp://127.0.0.1",
+                                 "http://localhost\\@evil.example/", "file:///etc/passwd"])
+def test_open_refuses_an_address_that_is_not_loopback(monkeypatch, capsys, url) -> None:
+    opened = _open_setup(monkeypatch)
+    asked: list[str] = []
+    monkeypatch.setattr(cli, "_api_answers", lambda base: asked.append(base) or True)
+    assert cli.main(["open", "--url", url]) == 1
+    assert opened == [] and asked == []
+    err = capsys.readouterr().err
+    assert "loopback" in err and _OPEN_KEY not in err

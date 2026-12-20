@@ -3,8 +3,26 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
+
+RUN_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")  # the run ids Operon makes; one rule for the API and the stores
+
+
+def run_path(root: str | Path, run_id: str) -> Path:
+    """``root/run_id``, refusing any id that is not one plain name or that leaves ``root``.
+
+    One shared check for every run folder built from an id that may come from a URL. It is
+    written with ``os.path`` (realpath, normpath, startswith) because that is the shape CodeQL
+    recognises as a path-injection sanitizer; ``pathlib`` ``resolve`` checks are not."""
+    if not isinstance(run_id, str) or not RUN_ID_RE.fullmatch(run_id):
+        raise ValueError(f"invalid run id: {run_id!r}")
+    base = os.path.realpath(root)
+    full = os.path.normpath(os.path.join(base, run_id))
+    if not full.startswith(base + os.sep):
+        raise ValueError(f"run id {run_id!r} escapes the runs directory")
+    return Path(full)
 
 
 def _env_path(name: str, default: Path) -> Path:

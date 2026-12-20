@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from operon.api.run_outcome import done_fields
-from operon.core.paths import runs_dir
+from operon.core.paths import run_path, runs_dir
 from operon.models.logs import PreStepFailureLog, StepLog
 from operon.models.state import AgentState
 from operon.models.usage import ModelUsage, UsageAggregate, step_missing_usage
@@ -43,7 +43,7 @@ def latest_step_dir(run_dir: Path) -> Path | None:
 
 def summarize_run_usage(run_id: str) -> UsageAggregate:
     root = _runs_root()
-    run_dir = root / run_id
+    run_dir = run_path(root, run_id)
     aggregate = UsageAggregate()
     try:
         entries = load_run_replay(run_id, root_dir=root)

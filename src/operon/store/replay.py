@@ -8,7 +8,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from operon.core.paths import runs_dir
+from operon.core.paths import run_path, runs_dir
 from operon.models.logs import (
     PreStepFailureLog,
     RunEndLog,
@@ -20,7 +20,7 @@ from operon.models.logs import (
 
 def load_run_replay(run_id: str, root_dir: str | Path | None = None) -> list[RunLogEntry]:
     """Load all step logs for a run from the local JSONL file."""
-    log_path = (Path(root_dir) if root_dir is not None else runs_dir()) / run_id / "run.jsonl"
+    log_path = run_path(root_dir if root_dir is not None else runs_dir(), run_id) / "run.jsonl"
     if not log_path.exists():
         raise FileNotFoundError(f"Run log not found: {log_path}")
 

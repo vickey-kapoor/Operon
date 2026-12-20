@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,12 @@ from operon.api.run_usage import (
     load_state_from_path,
     summarize_run_usage,
 )
-from operon.core.paths import browser_artifacts_dir, desktop_artifacts_dir, runs_dir
+from operon.core.paths import (
+    browser_artifacts_dir,
+    desktop_artifacts_dir,
+    run_path,
+    runs_dir,
+)
 from operon.models.common import RunFailureCause, RunStatus, StopReason
 from operon.models.logs import ModelDebugArtifacts, PreStepFailureLog, StepLog
 from operon.models.state import AgentState
@@ -77,7 +83,7 @@ def list_runs(limit: int = 20) -> list[dict[str, Any]]:
 def load_run_snapshot(run_id: str) -> dict[str, Any]:
     """Load one run plus current and historical step observer data."""
     root = runs_root()
-    state_path = root / run_id / "state.json"
+    state_path = run_path(root, run_id) / "state.json"
     if not state_path.exists():
         raise FileNotFoundError(f"Run state not found: {state_path}")
 
@@ -86,7 +92,7 @@ def load_run_snapshot(run_id: str) -> dict[str, Any]:
         entries = load_run_replay(run_id, root_dir=root)
     except FileNotFoundError:
         entries = []
-    run_dir = root / run_id
+    run_dir = run_path(root, run_id)
     completed_steps = [entry for entry in entries if isinstance(entry, StepLog)]
     pre_step_failures = [entry for entry in entries if isinstance(entry, PreStepFailureLog)]
     steps = [_step_payload(entry) for entry in completed_steps]
@@ -137,16 +143,16 @@ def load_run_snapshot(run_id: str) -> dict[str, Any]:
 
 def artifact_path_for_request(path_value: str) -> Path:
     """Resolve and validate an artifact path for local observer access."""
-    allowed_roots = [runs_root(), browser_artifacts_root(), desktop_artifacts_dir().resolve()]
-    requested = Path(path_value)
-    candidate = requested if requested.is_absolute() else (Path.cwd() / requested)
-    resolved = candidate.resolve()
-    if not any(root == resolved or root in resolved.parents for root in allowed_roots):
+    allowed_roots = [
+        os.path.realpath(root) for root in (runs_root(), browser_artifacts_root(), desktop_artifacts_dir())
+    ]
+    resolved = os.path.realpath(os.path.join(os.getcwd(), path_value))  # an absolute value wins the join
+    if not any(resolved == root or resolved.startswith(root + os.sep) for root in allowed_roots):
         raise ValueError("Artifact path is outside the allowed artifact roots")
-    if not resolved.is_file():
+    if not os.path.isfile(resolved):
         # A directory (or nothing) is not an artifact to serve.
         raise FileNotFoundError(f"Artifact not found: {resolved}")
-    return resolved
+    return Path(resolved)
 
 
 def build_run_bundle(run_id: str, *, raw: bool = False) -> bytes:
@@ -155,7 +161,7 @@ def build_run_bundle(run_id: str, *, raw: bool = False) -> bytes:
     The default is cleaned (KAN-103): secrets are masked, risky screenshots and recordings are
     dropped, and ``export_manifest.json`` lists what was dropped. ``raw=True`` zips everything.
     """
-    run_dir = runs_root() / run_id
+    run_dir = run_path(runs_root(), run_id)
     if not run_dir.exists():
         raise FileNotFoundError(f"Run not found: {run_id}")
 
@@ -193,7 +199,7 @@ def build_run_bundle(run_id: str, *, raw: bool = False) -> bytes:
 
 def reconcile_orphaned_browser_run(run_id: str, *, has_live_session: bool) -> AgentState | None:
     """Mark stale running browser runs as failed when no live session remains."""
-    state_path = runs_root() / run_id / "state.json"
+    state_path = run_path(runs_root(), run_id) / "state.json"
     if not state_path.exists():
         return None
     state = load_state_from_path(state_path)

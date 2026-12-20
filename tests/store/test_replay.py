@@ -229,3 +229,19 @@ def test_replay_renderer_surfaces_pre_step_perception_failures() -> None:
     assert "failure_stage: perceive" in output
     assert "failure_category: pre_step_perception_failed" in output
     assert "failure_stop_reason: pre_step_perception_failed" in output
+
+
+def test_a_run_id_that_leaves_the_root_is_never_read(tmp_path: Path) -> None:
+    import pytest
+
+    from operon.store.replay import load_run_replay
+    from operon.store.run_store import stored_environment
+
+    root = tmp_path / "runs"
+    root.mkdir()
+    (tmp_path / "x").mkdir()
+    (tmp_path / "x" / "run.jsonl").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "x" / "state.json").write_text('{"environment": "browser"}', encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_run_replay("../x", root)
+    assert stored_environment("../x", root) is None

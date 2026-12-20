@@ -47,6 +47,16 @@ def set_override_hint(run_id: str, hint: str | None) -> None:
         context.override_hint = None
 
 
+def queue_note(run_id: str, note: str, *, limit: int = 4000) -> None:
+    """Add the person's ``note`` after any note still waiting for the next step (KAN-391).
+
+    Several notes sent before one step are read together, oldest first; past ``limit`` characters the
+    oldest words go. Only a note: no resume belongs to it, so a later approve or decline puts it back
+    through ``attempt_while_waiting`` if that resume is refused."""
+    pending = peek_override_hint(run_id)
+    set_override_hint(run_id, (f"{pending}\n{note}" if pending else note)[-limit:])
+
+
 def peek_override_hint(run_id: str) -> str | None:
     """Return the pending override hint for ``run_id`` without popping it (None: no run context)."""
     context = current_runtime().peek_run(run_id)

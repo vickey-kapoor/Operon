@@ -66,7 +66,15 @@
       <section id="run" class="run" hidden>
         <div class="run-left">
           <section id="steps" class="steps" aria-label="Steps"></section>
-          <div id="composer" class="composer"></div>
+          <form id="composer" class="composer" novalidate>
+            <p id="message-note" class="composer-note" role="status" aria-live="polite" hidden></p>
+            <div class="composer-row">
+              <label for="message-input" class="sr-only">Message to Operon</label>
+              <input id="message-input" class="composer-input" type="text" maxlength="1000" autocomplete="off" placeholder="Type a message, or press Stop">
+              <button id="message-send" class="btn-dark" type="submit">Send</button>
+              <button id="composer-stop" class="btn-stop" type="button">Stop</button>
+            </div>
+          </form>
         </div>
         <div class="run-right">
           <div class="live-row">

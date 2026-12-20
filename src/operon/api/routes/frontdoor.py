@@ -135,6 +135,16 @@ async def handback(run_id: str, body: NoteRequest | None = None) -> dict[str, An
     return await _call(frontdoor.hand_back, run_id, body.note if body else None)
 
 
+class MessageRequest(StrictModel):
+    note: str = Field(min_length=1, max_length=1000)
+
+
+@router.post("/runs/{run_id}/message")
+async def message(run_id: str, body: MessageRequest) -> dict[str, Any]:
+    """KAN-391: steer a running run; the note reaches the model on its next step."""
+    return await _call(frontdoor.send_message, run_id, body.note)
+
+
 @router.post("/runs/{run_id}/stop")
 async def stop(run_id: str) -> dict[str, Any]:
     return await _call(frontdoor.stop, run_id)

@@ -160,3 +160,18 @@ def test_the_step_event_reads_a_computer_use_perception(tmp_path: Path) -> None:
     )
 
     assert runtime_events._read_perception_summary(path) == "form . focus: Email"
+
+
+@pytest.mark.parametrize("run_id", ["../outside", "..", "a/../../outside", "/etc", "a/b", ""])
+def test_stored_environment_never_reads_outside_the_runs_root(tmp_path, run_id):
+    """CodeQL flagged the run id joined into a path (KAN-390, #535): a run id that leaves the
+    runs root, or names a nested folder, reads nothing."""
+    root = tmp_path / "runs"
+    root.mkdir()
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside" / "state.json").write_text('{"environment": "desktop"}', encoding="utf-8")
+    (tmp_path / "state.json").write_text('{"environment": "desktop"}', encoding="utf-8")
+    nested = root / "a" / "b"
+    nested.mkdir(parents=True)
+    (nested / "state.json").write_text('{"environment": "desktop"}', encoding="utf-8")
+    assert stored_environment(run_id, root) is None

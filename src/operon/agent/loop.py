@@ -85,7 +85,7 @@ from operon.agent.policy.trust_gate import (
 )
 from operon.agent.policy.verifier import VerifierService
 from operon.agent.resume_hint import RESUME_HINT_SOURCE, build_resume_hint
-from operon.agent.running_plan import parse_plan_block
+from operon.agent.running_plan import parse_plan_block, strip_plan_block
 from operon.agent.step_context import StepContext
 from operon.agent.structure import ACT_ON_CONTROLS, STRUCTURE_TOOL_NAMES
 from operon.agent.structure.runner import ControlAction, is_control_action
@@ -1596,6 +1596,14 @@ class AgentLoop:
             if plan is not None:
                 ctx.state.running_plan = plan
 
+    @staticmethod
+    def _step_reasoning(rationale: str | None) -> str:
+        """The model's words about this step for the gates and checks: with OPERON_RUNNING_PLAN on, without its
+        PLAN block (KAN-388); with it off, exactly as written."""
+        if get_settings().running_plan:
+            return strip_plan_block(rationale)
+        return rationale or ""
+
     async def _gate_stage(self, ctx: StepContext) -> RunResponse | None:
         """Stop if the run was cancelled; pause if the action needs a human."""
         if await self._run_cancelled(ctx.run_id):
@@ -1958,7 +1966,7 @@ class AgentLoop:
             counts = ctx.state.done_checks
             # Past the cap, or on the last allowed step, the done stands: the check still runs and is recorded.
             can_reject = counts.get("proof_notes", 0) < MAX_DONE_PROOF_NOTES and ctx.step_index < ctx.state.max_steps
-            closing = ctx.decision.rationale or ""
+            closing = self._step_reasoning(ctx.decision.rationale)
             text = ctx.decision.action.text
             if text and text not in closing:
                 closing = f"{closing} {text}".strip()
@@ -2046,7 +2054,7 @@ class AgentLoop:
                 None,
             )
             decision = ctx.decision
-            closing = decision.rationale or ""
+            closing = self._step_reasoning(decision.rationale)
             text = decision.action.text
             if text and text not in closing:
                 closing = f"{closing} {text}".strip()
@@ -2168,7 +2176,7 @@ class AgentLoop:
                 decision, "model_fields_set", ()
             )
             expectation = parse_expectation(
-                decision.rationale, decision.expected_change, field_is_reliable=reliable
+                self._step_reasoning(decision.rationale), decision.expected_change, field_is_reliable=reliable
             )
             if expectation is None:
                 # The model did not say what it expects: remind it now and then.
@@ -2735,7 +2743,7 @@ class AgentLoop:
                         self._trust_gate.evaluate(
                             leaf,
                             current_url=current_url,
-                            stated_reason=decision.rationale,
+                            stated_reason=self._step_reasoning(decision.rationale),
                             click_text=click_text if leaf is action else None,
                             intent=intent,
                         ),

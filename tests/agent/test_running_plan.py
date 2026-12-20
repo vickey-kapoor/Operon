@@ -15,7 +15,8 @@ from operon.agent.running_plan import (
     plan_prompt_text,
     plan_reminder,
 )
-from operon.api.frontdoor import _plan_field, format_report
+from operon.api.frontdoor import format_report
+from operon.api.plan_view import plan_field as _plan_field
 from operon.core.paths import prompts_dir
 from operon.models.common import StepRequest
 from tests.fixtures.frontdoor import CLICK_SAVE, build_loop

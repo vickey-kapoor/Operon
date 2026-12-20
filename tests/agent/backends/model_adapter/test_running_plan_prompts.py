@@ -40,3 +40,21 @@ async def test_claude_later_turns_carry_the_saved_plan_only_with_the_flag_on(
     await backend.perceive(claude_tests._frame(tmp_path, "b.png"), second)
     later = str(client.requests[1][-1]["content"])
     assert ("[>] b" in later) is (flag == "on")
+
+
+@pytest.mark.parametrize("flag", ["on", "off"])
+async def test_gpt_native_later_turns_carry_the_saved_plan_only_with_the_flag_on(
+    monkeypatch: pytest.MonkeyPatch, frame, flag: str
+) -> None:
+    from . import test_openai_native as openai_tests
+    from .conftest import sample, state
+
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", flag)
+    client = openai_tests.ScriptedResponses([sample("openai_computer_call"), sample("openai_computer_call")])
+    backend = openai_tests._backend(client)
+    st = state()
+    await openai_tests._step(backend, frame, st, "s1")
+    st.running_plan = PLAN
+    await openai_tests._step(backend, frame, st, "s2")
+    later = str(client.requests[1]["input_items"])
+    assert ("[>] b" in later) is (flag == "on")

@@ -25,12 +25,12 @@ from operon.agent.policy.trust_gate import resolve_permission_mode
 from operon.api import ws_stream as _ws_stream
 from operon.api.legacy_rationale import legacy_rationales as _legacy_rationales
 from operon.api.legacy_rationale import shown_rationale
+from operon.api.plan_view import plan_field
 from operon.api.runtime import loops as _loops
 from operon.api.runtime import tasks as _tasks
 from operon.api.runtime.events import fail_saved_run, fail_started_run
 from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
-from operon.core.secret_text import clean_text, default_masker
 from operon.core.settings import get_settings
 from operon.models.common import (
     MAX_INTENT_CHARS,
@@ -328,7 +328,7 @@ async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
         "waiting": _waiting(loop, record),
         "latest_screenshot": latest,
         "recent_steps": steps[-recent:],
-        "plan": _plan_field(record),
+        "plan": plan_field(record),
     }
 
 
@@ -677,20 +677,8 @@ async def build_report(run_id: str) -> dict[str, Any]:
         "cost_usd": _usage_cost(run_id),
         **_loop_flag_field(record),
         "run_dir": str(Path(loop.run_store.root_dir) / run_id),
-        "plan": _plan_field(record),
+        "plan": plan_field(record),
         "timeline": steps,
-    }
-
-
-def _plan_field(record) -> dict[str, Any] | None:
-    """The model's running plan (KAN-388) for a report or status: its own words, with secrets masked, or None."""
-    plan = getattr(record, "running_plan", None)
-    if plan is None:
-        return None
-    needles = default_masker().needles(strict=False)
-    return {
-        "steps": [{"text": clean_text(s.text, needles), "status": s.status} for s in plan.steps],
-        "answer": clean_text(plan.answer, needles) if plan.answer else None,
     }
 
 

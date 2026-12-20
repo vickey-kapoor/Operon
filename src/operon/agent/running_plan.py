@@ -77,6 +77,39 @@ def parse_plan_block(text: str | None) -> RunningPlan | None:
     return RunningPlan(steps=steps, answer=answer)
 
 
+def strip_plan_block(text: str | None) -> str:
+    """``text`` without its ``PLAN:`` block(s), for every check that reads the model's words about THIS step
+    (KAN-388): a future plan line such as "[ ] place the order" is a note, not a statement about the action.
+    Text with no block comes back unchanged."""
+    if not text:
+        return text or ""
+    lines = _split_inline(text.splitlines())
+    if not any(_HEADER.match(line) for line in lines):
+        return text
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        if not _HEADER.match(lines[i]):
+            out.append(lines[i])
+            i += 1
+            continue
+        i += 1
+        seen = False
+        while i < len(lines):
+            line = lines[i]
+            if not line.strip():
+                if seen:
+                    break
+                i += 1
+                continue
+            if _STEP.match(line) or _ANSWER.match(line):
+                seen = True
+                i += 1
+                continue
+            break
+    return "\n".join(out).strip()
+
+
 _MARKS = {"done": "[x]", "now": "[>]", "todo": "[ ]"}
 
 

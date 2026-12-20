@@ -45,7 +45,7 @@ from operon.agent.backends.model_adapter.formats.base import PromptContext
 from operon.agent.backends.model_adapter.images import SentImage, prepare_image
 from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
-from operon.agent.running_plan import plan_prompt_text
+from operon.agent.running_plan import plan_prompt_text, plan_reminder
 from operon.agent.task_suffix import task_suffix
 from operon.core.held_keys import held_key_duplicate, held_key_refusal, holding_phrase
 from operon.core.settings import get_settings
@@ -464,6 +464,9 @@ class OpenAIComputerUseBackend(AgentBackend):
     async def _input(self, conv: _Conversation, state: AgentState, image: SentImage) -> list[dict[str, Any]]:
         screenshot_part = {"type": "input_image", "image_url": image.data_url}
         notes = await self._notes(state.run_id)
+        if conv.previous_response_id is not None and get_settings().running_plan:
+            # KAN-388: later turns carry the last saved plan, as the Claude backend does.
+            notes = "\n\n".join(p for p in (notes, plan_reminder(state.running_plan).strip()) if p)
         if conv.previous_response_id is None:
             task = self._task_template.format(
                 intent=state.intent, environment_rules=PromptContext.environment_rules(self.environment)

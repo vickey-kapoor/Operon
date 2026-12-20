@@ -26,7 +26,7 @@ from operon.agent.backends.base import (
 )
 from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
 from operon.agent.batch_hint import batch_instruction
-from operon.agent.running_plan import plan_prompt_text
+from operon.agent.running_plan import plan_prompt_text, strip_plan_block
 from operon.agent.structure import STRUCTURE_TOOL_NAMES
 from operon.agent.task_suffix import task_suffix
 from operon.clients.gemini_computer_use import (
@@ -754,6 +754,11 @@ class BrowserComputerUseBackend(AgentBackend):
         fresh screenshot. The reply's wording is never judged (thin harness, KAN-183)."""
         if not BrowserComputerUseBackend._is_clean_text_only(response_payload):
             return False
+        if get_settings().running_plan:
+            # KAN-388: a reply that is only the model's PLAN block says nothing about being done.
+            words = BrowserComputerUseBackend._words_of(response_payload)
+            if words and not strip_plan_block(words):
+                return False
         return any(
             executed.success and executed.action.action_type not in {ActionType.WAIT, ActionType.STOP, ActionType.WAIT_FOR_USER}
             for executed in state.action_history

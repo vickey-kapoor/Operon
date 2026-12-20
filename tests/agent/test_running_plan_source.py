@@ -494,3 +494,39 @@ def test_gemini_text_part_boundaries_survive_before_the_plan_is_stripped(monkeyp
         assert strip_plan_block(rationale) == "Click Place order."
     else:
         assert rationale == "PLAN:\n[x] Open checkout\n[ ] Check receipt Click Place order."
+
+
+@pytest.mark.parametrize("flag", ["on", "off"])
+def test_a_gemini_done_in_its_own_part_after_a_plan_part_is_a_completion(monkeypatch, flag):
+    from operon.agent.backends.browser_computer_use import BrowserComputerUseBackend as Backend
+    from operon.models.policy import ActionType, AgentAction
+
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", flag)
+    parts = ["PLAN:\n[x] open form\n[x] submit", "The task is complete"]
+    payload = {
+        "action": {"action_type": "wait"},
+        "raw_candidate": {"finish_reason": "STOP", "text_parts": parts},
+        "rationale": " ".join(parts),
+    }
+    done = SimpleNamespace(success=True, action=AgentAction(action_type=ActionType.CLICK, x=1, y=1))
+    assert Backend._is_completion_text(payload, SimpleNamespace(action_history=[done])) is True
+    if flag == "on":
+        assert Backend._words_of(payload) == "The task is complete"
+    else:
+        assert Backend._all_words_of(payload) == "PLAN:\n[x] open form\n[x] submit The task is complete"
+
+
+@pytest.mark.parametrize("flag", ["on", "off"])
+def test_list_content_keeps_its_part_boundaries_before_the_plan_is_stripped(monkeypatch, flag):
+    from operon.agent.backends.model_adapter.formats.base import _text_of
+    from operon.agent.running_plan import parse_plan_block, strip_plan_block
+
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", flag)
+    message = {"content": [{"type": "text", "text": "Saved."}, {"type": "text", "text": "PLAN:\n[x] a\n[>] b"}]}
+    text = _text_of(message)
+    if flag == "on":
+        assert text == "Saved.\nPLAN:\n[x] a\n[>] b"
+        assert parse_plan_block(text) is not None
+        assert strip_plan_block(text).strip() == "Saved."
+    else:
+        assert text == "Saved.PLAN:\n[x] a\n[>] b"  # the plain join, as before

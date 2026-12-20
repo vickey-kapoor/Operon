@@ -46,6 +46,11 @@ def calls(*items: dict) -> dict:
     return {"function_calls": list(items)}
 
 
+def call_saying(plan_text: str, name: str, **args: Any) -> dict:
+    """One model turn that writes ``plan_text`` (its reasoning) and makes a function call."""
+    return {"function_call": {"name": name, "args": args}, "rationale": plan_text}
+
+
 def say(text: str) -> dict:
     return {"text": text}
 
@@ -111,7 +116,7 @@ class ScriptedClient:
             "perception": perception,
             "function_call": fc,
             "function_calls": [fc],
-            "rationale": fc["name"],
+            "rationale": reply.get("rationale", fc["name"]),
             "confidence": 0.7,
             "active_subgoal": fc["name"],
             "model_content": {"parts": [{"function_call": fc}]},

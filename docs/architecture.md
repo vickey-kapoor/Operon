@@ -57,7 +57,7 @@ src/
 
 ## Control Loop
 
-`AgentLoop.step_run()` (`agent/loop.py`, 3,747 lines) runs one step per call, so runs are
+`AgentLoop.step_run()` (`agent/loop.py`, 3,754 lines) runs one step per call, so runs are
 resumable and pausable between steps. It takes a per-run lock and the loop's `_executor_lock`
 (one executor serves one step at a time), then calls `_step_run_locked`, which chains stage
 methods over a `StepContext` (`agent/step_context.py`, KAN-155). Fields a stage sets are
@@ -501,7 +501,7 @@ world. `addopts` in `pyproject.toml` deselects `live_server`, `desktop_container
 - The focus guard is Windows only (`LinuxDesktopExecutor._focus_guard_platform = False`).
 - Secrets are not encrypted at rest outside Windows.
 - Replay covers only thin-harness runs (older recordings of removed Full runs are refused) and compares the action sequence, not screens.
-- `agent/loop.py` is still one file of 3,747 lines.
+- `agent/loop.py` is still one file of 3,754 lines.
 
 ## Not Present / Intentionally Removed
 

@@ -85,6 +85,7 @@ from operon.agent.policy.trust_gate import (
 )
 from operon.agent.policy.verifier import VerifierService
 from operon.agent.resume_hint import RESUME_HINT_SOURCE, build_resume_hint
+from operon.agent.running_plan import parse_plan_block
 from operon.agent.step_context import StepContext
 from operon.agent.structure import ACT_ON_CONTROLS, STRUCTURE_TOOL_NAMES
 from operon.agent.structure.runner import ControlAction, is_control_action
@@ -1589,6 +1590,11 @@ class AgentLoop:
         _trace("  3 POLICY OK", f"{ctx.record_stage('policy', _t0):.2f}s  action={decision.action.action_type.value!r}  target={decision.action.target_element_id!r}  rationale={decision.rationale[:80]!r}")
         ctx.policy_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, "policy", self.policy_service)
         ctx.state.current_subgoal = decision.active_subgoal
+        if get_settings().running_plan:
+            # KAN-388: save the model's own plan text, as it wrote it. Nothing here acts on it.
+            plan = parse_plan_block(decision.rationale)
+            if plan is not None:
+                ctx.state.running_plan = plan
 
     async def _gate_stage(self, ctx: StepContext) -> RunResponse | None:
         """Stop if the run was cancelled; pause if the action needs a human."""
@@ -2426,6 +2432,7 @@ class AgentLoop:
             visual_variance=executed_action.visual_variance,
             action_channels=channels,
             structure_problems=problems,
+            running_plan=state.running_plan if get_settings().running_plan else None,
             **ctx.timing_fields(),
         )
         append_step_log(self._run_log_path(ctx.run_id), step_log)

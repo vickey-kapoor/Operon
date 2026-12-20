@@ -17,6 +17,7 @@ from operon.models.common import (
 )
 from operon.models.execution import ExecutedAction
 from operon.models.perception import ScreenPerception
+from operon.models.plan import RunningPlan
 from operon.models.policy import PolicyDecision
 from operon.models.progress import ProgressState
 from operon.models.recovery import RecoveryDecision
@@ -84,6 +85,8 @@ class StepLog(StrictModel):
     # calls were refused or found no tree. Absent in older run.jsonl files.
     action_channels: dict[str, int] = Field(default_factory=dict)
     structure_problems: dict[str, int] = Field(default_factory=dict)
+    # KAN-388: the model's running plan as of this step (OPERON_RUNNING_PLAN); None when off. Absent in older files.
+    running_plan: RunningPlan | None = None
 
 
 class PreStepFailureLog(StrictModel):

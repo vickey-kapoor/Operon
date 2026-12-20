@@ -32,6 +32,7 @@ from operon.agent.backends.model_adapter.images import SentImage, prepare_image
 from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
 from operon.agent.done_proof import clean_proof_steps
+from operon.agent.running_plan import plan_prompt_text
 from operon.agent.task_suffix import task_suffix
 from operon.core.settings import get_settings
 from operon.models.capture import CaptureFrame
@@ -226,7 +227,9 @@ class ModelAdapterBackend(AgentBackend):
         )
         task_prompt = self._task_template.format(
             intent=state.intent, environment_rules=PromptContext.environment_rules(self.environment)
-        ) + task_suffix(get_settings(), proof_steps_field=self.format.done_has_proof_steps)
+        ) + task_suffix(get_settings(), proof_steps_field=self.format.done_has_proof_steps) + plan_prompt_text(
+            get_settings().running_plan, state
+        )
         return PromptContext(intent=state.intent, environment=self.environment, mapper=mapper, task_prompt=task_prompt)
 
     def _settle_last_turn(self, run: _Run, state: AgentState) -> None:

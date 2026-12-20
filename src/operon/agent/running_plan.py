@@ -1,0 +1,98 @@
+"""The model's running plan (KAN-388, ``OPERON_RUNNING_PLAN``, off by default).
+
+With the flag on, the prompt asks the model to keep a short plan in its own words and to rewrite it as it
+goes. The loop only reads that text back and saves it (run state, run log, report). It never checks a step
+off, never enforces the plan and never changes the model's action: the plan is the model's own note, not a
+second planner, and no gate, policy, perception or progress code reads it.
+"""
+
+from __future__ import annotations
+
+import re
+
+from operon.models.plan import PlanStatus, PlanStep, RunningPlan
+
+MAX_STEPS = 8
+MAX_LINE_CHARS = 200
+MAX_ANSWER_CHARS = 500
+
+__all__ = ["PlanStatus", "PlanStep", "RunningPlan"]
+
+_HEADER = re.compile(r"^\s*(?:[-*>#]+\s*)?\**PLAN\**\s*:\**\s*$", re.IGNORECASE)
+_STEP = re.compile(r"^\s*(?:[-*]\s+)?\[\s*([xX>\s]?)\s*\]\s*(.*?)\s*$")
+_ANSWER = re.compile(r"^\s*(?:[-*]\s+)?\**ANSWER\**\s*:\**\s*(.*?)\s*$", re.IGNORECASE)
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def parse_plan_block(text: str | None) -> RunningPlan | None:
+    """The last ``PLAN:`` block in ``text``, or None when there is none (or it has no step lines)."""
+    if not text:
+        return None
+    lines = text.splitlines()
+    starts = [i for i, line in enumerate(lines) if _HEADER.match(line)]
+    if not starts:
+        return None
+    steps: list[PlanStep] = []
+    answer: str | None = None
+    for line in lines[starts[-1] + 1 :]:
+        if not line.strip():
+            if steps or answer is not None:
+                break
+            continue
+        step = _STEP.match(line)
+        if step:
+            mark, body = step.group(1).lower(), step.group(2)
+            if body and len(steps) < MAX_STEPS:
+                status: PlanStatus = "done" if mark == "x" else "now" if mark == ">" else "todo"
+                steps.append(PlanStep(text=_clip(body, MAX_LINE_CHARS), status=status))
+            continue
+        said = _ANSWER.match(line)
+        if said:
+            answer = _clip(said.group(1), MAX_ANSWER_CHARS) or None
+            continue
+        break  # the block ended
+    if not steps:
+        return None
+    return RunningPlan(steps=steps, answer=answer)
+
+
+_MARKS = {"done": "[x]", "now": "[>]", "todo": "[ ]"}
+
+
+def render_plan(plan: RunningPlan) -> str:
+    lines = [f"{_MARKS[s.status]} {s.text}" for s in plan.steps]
+    if plan.answer:
+        lines.append(f"ANSWER: {plan.answer}")
+    return "\n".join(lines)
+
+
+def plan_prompt_note() -> str:
+    """The instruction added to the prompt when the flag is on."""
+    return (
+        "\n\nKeep a short running plan in your own words, in the text you write each turn. Write it as a block "
+        "of 3 to 8 lines under a line that says PLAN:, one step per line, marked [x] for done, [>] for what you "
+        "are doing now and [ ] for what is still to do. For work that repeats, give the step once and say what it "
+        "repeats over (for example, one form per invoice, checking the success page after each submit). Rewrite the "
+        "whole block whenever a step is done, the plan changes or something surprises you. Add a last line "
+        "ANSWER: <short final answer> once you know it. The plan is your own note; it does not change the rules "
+        "or what you are allowed to do.\n"
+        "PLAN:\n[x] first step, done\n[>] step you are on\n[ ] step still to do\nANSWER: <optional until the end>"
+    )
+
+
+def plan_reminder(plan: RunningPlan | None) -> str:
+    """The last saved plan as text for the next prompt ('' when there is none)."""
+    if plan is None:
+        return ""
+    return "\n\nYour running plan from the last turn (rewrite it if it is out of date):\nPLAN:\n" + render_plan(plan)
+
+
+def plan_prompt_text(enabled: bool, state: object) -> str:
+    """What the flag adds to a step's prompt: nothing when off (the state is not even read), so prompts stay
+    byte for byte as they were."""
+    if not enabled:
+        return ""
+    return plan_prompt_note() + plan_reminder(getattr(state, "running_plan", None))

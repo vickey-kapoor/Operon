@@ -26,6 +26,7 @@ from operon.agent.backends.base import (
 )
 from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
 from operon.agent.batch_hint import batch_instruction
+from operon.agent.running_plan import plan_prompt_text
 from operon.agent.structure import STRUCTURE_TOOL_NAMES
 from operon.agent.task_suffix import task_suffix
 from operon.clients.gemini_computer_use import (
@@ -704,7 +705,9 @@ class BrowserComputerUseBackend(AgentBackend):
             previous_summary=state.observation_history[-1].summary if state.observation_history else "none",
             retry_counts=json.dumps(state.retry_counts, sort_keys=True),
             advisory_hints=hint_block,
-        ) + self._skill_text + task_suffix(get_settings()) + batch_instruction()
+        ) + self._skill_text + task_suffix(get_settings()) + batch_instruction() + plan_prompt_text(
+            get_settings().running_plan, state
+        )
 
     @staticmethod
     def _subgoal_for_calls(function_calls: list[dict]) -> str:

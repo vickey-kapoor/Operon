@@ -122,7 +122,7 @@ One control loop serves both environments:
 capture -> perceive -> decide -> execute -> verify -> recover
 ```
 
-`AgentLoop` (`src/operon/agent/loop.py`, 3,747 lines) is the orchestrator. Each
+`AgentLoop` (`src/operon/agent/loop.py`, 3,754 lines) is the orchestrator. Each
 `step_run()` call is one iteration; the API drives it, so runs are resumable and
 pausable between steps. A step is a chain of stage methods (`_perceive_stage`,
 `_decide_stage`, `_gate_stage`, `_execute_and_verify_stage`, `_recover_stage`, ...)

@@ -23,6 +23,7 @@ from operon.agent.backends.base import (
     snapshot_hints,
 )
 from operon.agent.batch_hint import batch_instruction
+from operon.agent.running_plan import plan_prompt_text
 from operon.agent.screenshot_trim import claude_messages_for_model
 from operon.agent.task_suffix import task_suffix
 from operon.clients.anthropic import AnthropicClientError
@@ -376,7 +377,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 previous_summary=state.observation_history[-1].summary if state.observation_history else "none",
                 retry_counts=json.dumps(state.retry_counts, sort_keys=True),
                 advisory_hints="\n".join(f"- {h}" for h in hints) if hints else "none",
-            ) + task_suffix(get_settings())
+            ) + task_suffix(get_settings()) + plan_prompt_text(get_settings().running_plan, state)
             return {"role": "user", "content": [{"type": "text", "text": prompt}, image_block]}
 
         if not conversation.pending_calls:

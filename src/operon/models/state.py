@@ -10,6 +10,7 @@ from pydantic import Field
 from operon.models.common import RunFailureCause, RunStatus, StopReason, StrictModel
 from operon.models.execution import ExecutedAction
 from operon.models.perception import ScreenPerception
+from operon.models.plan import RunningPlan
 from operon.models.progress import ProgressState
 from operon.models.verification import VerificationResult
 
@@ -40,6 +41,8 @@ class AgentState(StrictModel):
     benchmark: str | None = Field(default=None, min_length=1)
     status: RunStatus
     current_subgoal: str | None = Field(default=None, min_length=1)
+    # KAN-388 (OPERON_RUNNING_PLAN): the model's own last plan, saved as it wrote it. Nothing acts on it.
+    running_plan: RunningPlan | None = None
     step_count: int = Field(default=0, ge=0)
     max_steps: int = Field(default=25, ge=1, le=200)
     observation_history: list[ScreenPerception] = Field(default_factory=list)

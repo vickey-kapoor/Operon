@@ -13,6 +13,7 @@ from operon.api import frontdoor, step_feed
 from operon.api.runtime import loops
 from operon.api.server import app
 from operon.core import vault
+from operon.core.secret_text import Needles
 from operon.models.execution import ExecutedAction, ToolOutput
 from operon.models.logs import ModelDebugArtifacts, StepLog
 from operon.models.perception import ScreenPerception
@@ -55,7 +56,10 @@ def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     vault.set_secret("bank", SECRET)
     run_dir = tmp_path / "runs" / RUN_ID
     run_dir.mkdir(parents=True)
-    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=tmp_path / "runs"))
+    async def get_run(run_id: str):
+        return SimpleNamespace(run_id=run_id)
+
+    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=tmp_path / "runs", get_run=get_run))
     monkeypatch.setattr(loops, "loop_for_run", lambda run_id: loop)
     return run_dir
 
@@ -121,17 +125,46 @@ def test_channel_comes_from_the_kan_274_classifier(run: Path) -> None:
 def test_tool_cards_say_whether_the_step_needed_approval(run: Path) -> None:
     fetch = _act(action_type=ActionType.TOOL, tool="http_get", tool_args={"url": "https://example.com/x"}, url="https://example.com/x")
     shell = _act(action_type=ActionType.TOOL, tool="run_shell", tool_args={"command": "echo hi"})
+    pause = _act(action_type=ActionType.WAIT_FOR_USER, text="approve?")
     _write(run, [
         _row(run, 1, fetch, outputs=[ToolOutput(tool="http_get", ok=True, output="page " * 200)]),
-        _row(run, 2, shell, outputs=[ToolOutput(tool="run_shell", ok=False, output="denied")]),
+        _row(run, 2, pause),  # the loop's pause writes its own row at the step that asked
+        _row(run, 3, shell, outputs=[ToolOutput(tool="run_shell", ok=False, output="denied")]),
+        _row(run, 4, shell, outputs=[ToolOutput(tool="run_shell", ok=True, output="hi")]),
     ])
+    # the audit names the pausing step (2); the approved call runs one step later (3)
     event = {"request_id": "r", "run_id": RUN_ID, "step_index": 2, "category": "shell", "outcome": "approved"}
     (run / "approval_audit.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
     steps = _steps(run)
-    first, second = steps[0]["tools"][0], steps[1]["tools"][0]
+    first, resumed, later = steps[0]["tools"][0], steps[2]["tools"][0], steps[3]["tools"][0]
     assert first["name"] == "http_get" and first["ran"] == "http_get: https://example.com/x"
     assert first["approval"] == "not_needed" and first["ok"] is True and len(first["result"]) <= step_feed.RESULT_LIMIT
-    assert second["approval"] == "needed" and second["ok"] is False and second["ran"] == "run_shell: echo hi"
+    assert resumed["approval"] == "needed" and resumed["ok"] is False and resumed["ran"] == "run_shell: echo hi"
+    assert later["approval"] == "not_needed"  # an unrelated later step is not covered by that approval
+
+
+def test_an_approval_marks_the_first_logged_step_after_it_even_with_no_pause_row(run: Path) -> None:
+    shell = _act(action_type=ActionType.TOOL, tool="run_shell", tool_args={"command": "echo hi"})
+    out = [ToolOutput(tool="run_shell", ok=True, output="hi")]
+    _write(run, [_row(run, 1, shell, outputs=out), _row(run, 2, shell, outputs=out), _row(run, 3, shell, outputs=out)])
+    event = {"request_id": "r", "run_id": RUN_ID, "step_index": 1, "category": "shell", "outcome": "approved"}
+    (run / "approval_audit.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
+    approvals = [s["tools"][0]["approval"] for s in _steps(run)]
+    assert approvals == ["not_needed", "needed", "not_needed"]
+
+
+def test_an_answer_and_a_tool_result_keep_their_whitespace_and_stay_masked(run: Path) -> None:
+    code = f"def f():\n    return 1  # two  spaces\n\nprint(f())  {SECRET}\n"
+    read = _act(action_type=ActionType.TOOL, tool="read_file", tool_args={"path": "/tmp/a.py"})
+    _write(run, [
+        _row(run, 1, read, outputs=[ToolOutput(tool="read_file", ok=True, output=code)]),
+        _row(run, 2, _act(action_type=ActionType.STOP, text=code)),
+    ])
+    steps = _steps(run)
+    expected = "def f():\n    return 1  # two  spaces\n\nprint(f())  [secret]\n"
+    assert steps[0]["tools"][0]["result"] == expected
+    assert steps[1]["answer"] == expected
+    assert "\n" not in steps[1]["label"] and "  " not in steps[0]["tools"][0]["ran"]
 
 
 def test_a_stored_secret_is_masked_in_thought_and_tool_result(run: Path) -> None:
@@ -208,3 +241,62 @@ def test_the_feed_never_reads_a_folder_outside_the_runs_root(tmp_path: Path, run
 def test_a_plain_run_id_reads_its_own_folder(tmp_path: Path) -> None:
     feed = step_feed.feed_context("run-1_a", tmp_path, None)
     assert feed.run_dir == tmp_path.resolve() / "run-1_a"
+
+
+def _batch_row(run: Path, index: int, children: list[AgentAction], **executed_fields) -> dict:
+    """A batch row whose executed action carries the executor's own stop and failure fields."""
+    action = _act(action_type=ActionType.BATCH, actions=children)
+    row = _row(run, index, action)
+    row["executed_action"].update(executed_fields)
+    return row
+
+
+_CLICK = dict(action_type=ActionType.CLICK, x=10, y=20)
+
+
+def test_a_batch_a_dialog_stopped_names_only_what_ran(run: Path) -> None:
+    kids = [_act(**_CLICK), _act(action_type=ActionType.TYPE, text="hello")]
+    _write(run, [_batch_row(run, 1, kids, batch_failed_index=0, inner_stopped_indexes=[0])])
+    assert _steps(run)[0]["label"] == "Clicked (10, 20); stopped before 1 more"
+
+
+def test_a_batch_whose_child_failed_does_not_claim_it(run: Path) -> None:
+    kids = [_act(**_CLICK), _act(action_type=ActionType.TYPE, text="x"), _act(action_type=ActionType.PRESS_KEY, key="Enter")]
+    row = _batch_row(run, 1, kids, batch_failed_index=1, success=False, detail="Batch failed on type: nope")
+    _write(run, [row])
+    assert _steps(run)[0]["label"] == "Clicked (10, 20); stopped before 2 more"
+
+
+def test_a_nested_batch_keeps_only_the_inner_children_that_ran(run: Path) -> None:
+    inner = _act(action_type=ActionType.BATCH, actions=[_act(**_CLICK), _act(action_type=ActionType.TYPE, text="x"),
+                                                         _act(action_type=ActionType.PRESS_KEY, key="Tab")])
+    kids = [_act(action_type=ActionType.PRESS_KEY, key="Escape"), inner, _act(action_type=ActionType.WAIT, wait_ms=10)]
+    # the inner batch failed on its second child (index 1), inside the outer batch's second child (index 1)
+    row = _batch_row(run, 1, kids, batch_failed_index=1, success=False, inner_failed_indexes=[1, 1], detail="Batch failed on batch: inner")
+    _write(run, [row])
+    assert _steps(run)[0]["label"] == "Pressed Escape, then Clicked (10, 20); stopped before 3 more"
+
+
+def test_a_batch_that_ran_whole_keeps_its_label(run: Path) -> None:
+    kids = [_act(**_CLICK), _act(action_type=ActionType.TYPE, text="hello")]
+    _write(run, [_batch_row(run, 1, kids)])
+    assert _steps(run)[0]["label"] == "Clicked (10, 20), then Typed text"
+
+
+def test_the_feed_keeps_the_maskers_needles_object(run: Path) -> None:
+    feed = step_feed.feed_context(RUN_ID, run.parent, None)
+    assert isinstance(feed.needles, Needles)  # never list(needles): that drops the encoded patterns
+
+
+def test_encoded_forms_of_a_stored_secret_are_masked_everywhere(run: Path, monkeypatch) -> None:
+    vault.set_secret("odd", "p@ss!word")
+    typed = ["x=p%40ss!word", "y=p&#64;ss!word"]
+    stop = _act(action_type=ActionType.STOP, text=f"answer {typed[0]} {typed[1]}")
+    out = [ToolOutput(tool="read_file", ok=True, output=f"got {typed[0]} and {typed[1]}")]
+    tool = _act(action_type=ActionType.TOOL, tool="read_file", tool_args={"path": f"/tmp/{typed[0]}"})
+    _write(run, [_row(run, 1, tool, thought=f"thinking {typed[0]} {typed[1]}", outputs=out), _row(run, 2, stop)])
+    # the feed's own fields (the older keys such as detail and text are not part of this change)
+    dumped = json.dumps([{k: s[k] for k in ("label", "thought", "answer", "tools")} for s in _steps(run)])
+    for leaked in ("p%40ss!word", "p&#64;ss!word", "p@ss!word"):
+        assert leaked not in dumped
+    assert "[secret]" in dumped

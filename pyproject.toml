@@ -54,6 +54,9 @@ dev = [
     "pytest-cov>=7.1.0,<8.0.0",
     "tzdata>=2025.2; sys_platform == 'win32'",
 ]
+app = [
+    "pywebview>=5",
+]
 notifications = [
     "win11toast>=0.36.0",
 ]
@@ -76,7 +79,7 @@ where = ["src"]
 include = ["operon*"]
 
 [tool.setuptools.package-data]
-operon = ["prompts/*.txt", "prompts/tools/*.md", "agent/backends/model_adapter/models.yaml", "api/runroom/*.html", "api/runroom/*.css", "api/runroom/*.js"]
+operon = ["prompts/*.txt", "prompts/tools/*.md", "agent/backends/model_adapter/models.yaml", "api/runroom/*.html", "api/runroom/*.css", "api/runroom/*.js", "app_assets/*.ico", "app_assets/*.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

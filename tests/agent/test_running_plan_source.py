@@ -465,3 +465,32 @@ async def test_an_opencua_action_after_a_plan_step_keeps_its_words(monkeypatch, 
         assert decision.rationale == 'Click "Place order".'
     else:
         assert 'Click "Place order".' in decision.rationale and "Check receipt Click" in decision.rationale
+
+
+@pytest.mark.parametrize("flag", ["on", "off"])
+def test_gemini_text_part_boundaries_survive_before_the_plan_is_stripped(monkeypatch, flag):
+    """A plan in one Gemini text part and the action words in the next must not be joined by a space, or the
+    words land on the last checkbox line and are stripped with the plan (the trust gate then loses them)."""
+    from operon.agent.running_plan import strip_plan_block
+    from operon.clients.gemini_computer_use import GeminiComputerUseHttpClient
+
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", flag)
+    payload = {
+        "candidates": [
+            {
+                "content": {
+                    "parts": [
+                        {"text": "PLAN:\n[x] Open checkout\n[ ] Check receipt"},
+                        {"text": "Click Place order."},
+                        {"function_call": {"name": "click_at", "args": {"x": 5, "y": 5}}},
+                    ]
+                }
+            }
+        ]
+    }
+    rationale = GeminiComputerUseHttpClient._normalize_response(payload)["rationale"]
+    if flag == "on":
+        assert rationale == "PLAN:\n[x] Open checkout\n[ ] Check receipt\nClick Place order."
+        assert strip_plan_block(rationale) == "Click Place order."
+    else:
+        assert rationale == "PLAN:\n[x] Open checkout\n[ ] Check receipt Click Place order."

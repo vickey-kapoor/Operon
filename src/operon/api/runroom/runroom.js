@@ -1,0 +1,536 @@
+/* Operon Run room (KAN-389): start a run and watch it from a local page.
+ * Plain JavaScript, no build step, no network but this server. Run intents and model text are
+ * untrusted: every piece of text goes in with textContent, never as HTML. */
+(function () {
+  "use strict";
+
+  var KEY_NAME = "operon.apiKey";
+  var SETTINGS_NAME = "operon.settings";
+  var SIDEBAR_NAME = "operon.sidebar";
+  var SAMPLES = [
+    "Search Wikipedia for the Eiffel Tower and tell me its height",
+    "Find the latest Python release on python.org",
+    "Open example.com and read me the page title",
+    "Search DuckDuckGo for the weather in Chicago"
+  ];
+  var WIDE = "(min-width: 901px)";
+
+  function $(id) { return document.getElementById(id); }
+  function el(tag, cls, text) {
+    var node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  // ---- the API key: arrives once in the URL fragment, lives in localStorage, never in a query ----
+  function readFragmentKey() {
+    var hash = window.location.hash.replace(/^#/, "");
+    if (!hash) return;
+    var key = new URLSearchParams(hash).get("key");
+    if (key) {
+      try { localStorage.setItem(KEY_NAME, key); } catch (e) { /* storage blocked: connect panel asks */ }
+    }
+    history.replaceState(null, "", window.location.pathname + window.location.search);
+  }
+  function getKey() {
+    try { return localStorage.getItem(KEY_NAME) || ""; } catch (e) { return ""; }
+  }
+
+  function showConnect(message) {
+    $("connect").hidden = false;
+    var err = $("connect-error");
+    err.hidden = !message;
+    err.textContent = message || "";
+    $("connect-key").focus();
+  }
+
+  function ApiError(status, detail) {
+    this.status = status;
+    this.detail = detail;
+  }
+
+  function detailText(body) {
+    if (!body) return "";
+    var d = body.detail;
+    if (typeof d === "string") return d;
+    if (Array.isArray(d)) {
+      return d.map(function (item) { return item && item.msg ? String(item.msg) : String(item); }).join("; ");
+    }
+    return "";
+  }
+
+  function api(path, opts) {
+    opts = opts || {};
+    var headers = { "X-API-Key": getKey() };
+    var init = { method: opts.method || "GET", headers: headers, cache: "no-store" };
+    if (opts.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(opts.body);
+    }
+    return fetch(path, init).then(function (res) {
+      if (res.status === 401) {
+        showConnect(getKey() ? "That key was not accepted." : "");
+        throw new ApiError(401, "Invalid or missing API key");
+      }
+      return res.json().catch(function () { return null; }).then(function (body) {
+        if (!res.ok) throw new ApiError(res.status, detailText(body) || ("Request failed (" + res.status + ")"));
+        return body;
+      });
+    });
+  }
+
+  // ---- settings kept on this computer ----
+  function loadSettings() {
+    var s = { mode: "", maxSteps: 25 };
+    try {
+      var saved = JSON.parse(localStorage.getItem(SETTINGS_NAME) || "{}");
+      if (typeof saved.mode === "string" && ["", "ask", "risky", "auto"].indexOf(saved.mode) >= 0) s.mode = saved.mode;
+      var n = parseInt(saved.maxSteps, 10);
+      if (n >= 1 && n <= 200) s.maxSteps = n;
+    } catch (e) { /* defaults */ }
+    return s;
+  }
+  function saveSettings(s) {
+    try { localStorage.setItem(SETTINGS_NAME, JSON.stringify(s)); } catch (e) { /* ignore */ }
+  }
+  var settings = loadSettings();
+
+  // ---- routing ----
+  var currentRunId = null;
+  var pollTimer = null;
+  var runPoll = null;
+
+  function runIdFromPath() {
+    var m = /^\/app\/runs\/([^/]+)\/?$/.exec(window.location.pathname);
+    return m ? decodeURIComponent(m[1]) : null;
+  }
+
+  function navigate(path, replace) {
+    if (replace) history.replaceState(null, "", path); else history.pushState(null, "", path);
+    route();
+  }
+
+  function route() {
+    var id = runIdFromPath();
+    stopRunWork();
+    if (id) showRun(id); else showHome();
+    renderSidebarCurrent();
+    if (!window.matchMedia(WIDE).matches) setSidebar(false);
+  }
+
+  // ---- header ----
+  function setPill(text, kind) {
+    var pill = $("status-pill");
+    pill.hidden = !text;
+    pill.textContent = text || "";
+    pill.className = "pill" + (kind ? " " + kind : "");
+  }
+
+  function setHeaderForHome() {
+    $("run-title").hidden = true;
+    $("step-counter").hidden = true;
+    $("stop-run").hidden = true;
+    setPill("");
+  }
+
+  // ---- sidebar and bell ----
+  var recentRuns = [];
+
+  function statusLine(run) {
+    if (run.done) {
+      var n = run.step_count;
+      return { text: (run.outcome || "Done") + " \u00b7 " + n + (n === 1 ? " step" : " steps"), cls: run.status === "succeeded" ? "ok" : "" };
+    }
+    if (run.status === "waiting_for_user") return { text: "Waiting for you", cls: "wait" };
+    return { text: "In progress \u00b7 step " + run.step_count, cls: "" };
+  }
+
+  function renderSidebar() {
+    var box = $("recent");
+    box.textContent = "";
+    var list = recentRuns.slice(0, 20);
+    if (!list.length) box.appendChild(el("p", "empty", "No runs yet."));
+    list.forEach(function (run) {
+      var a = el("a");
+      a.href = "/app/runs/" + encodeURIComponent(run.run_id);
+      a.dataset.runId = run.run_id;
+      a.appendChild(el("span", "r-intent", run.intent));
+      var line = statusLine(run);
+      a.appendChild(el("span", "r-status " + line.cls, line.text));
+      a.addEventListener("click", function (ev) {
+        if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button !== 0) return;
+        ev.preventDefault();
+        navigate(a.getAttribute("href"));
+      });
+      box.appendChild(a);
+    });
+    renderSidebarCurrent();
+    var waiting = recentRuns.filter(function (r) { return r.status === "waiting_for_user"; });
+    var badge = $("bell-count");
+    badge.hidden = waiting.length === 0;
+    badge.textContent = String(waiting.length);
+  }
+
+  function renderSidebarCurrent() {
+    var links = document.querySelectorAll("#recent a");
+    for (var i = 0; i < links.length; i++) {
+      links[i].classList.toggle("current", links[i].dataset.runId === currentRunId);
+    }
+  }
+
+  function refreshRuns() {
+    if (!getKey()) return Promise.resolve();
+    return api("/app/api/runs?limit=20").then(function (body) {
+      recentRuns = (body && body.runs) || [];
+      renderSidebar();
+    }).catch(function () { /* the next refresh tries again */ });
+  }
+
+  function setSidebar(open, remember) {
+    $("sidebar").hidden = !open;
+    $("sidebar-toggle").setAttribute("aria-expanded", open ? "true" : "false");
+    $("sidebar-toggle").setAttribute("aria-label", open ? "Hide past runs" : "Show past runs");
+    if (remember) {
+      try { localStorage.setItem(SIDEBAR_NAME, open ? "open" : "closed"); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function initialSidebar() {
+    var saved = null;
+    try { saved = localStorage.getItem(SIDEBAR_NAME); } catch (e) { /* ignore */ }
+    var wide = window.matchMedia(WIDE).matches;
+    setSidebar(wide && saved !== "closed");
+  }
+
+  // ---- home ----
+  function showHome() {
+    currentRunId = null;
+    setHeaderForHome();
+    document.title = "Operon Run room";
+    $("home").hidden = false;
+    $("run").hidden = true;
+    $("task-input").focus();
+  }
+
+  function sendTask(ev) {
+    ev.preventDefault();
+    var intent = $("task-input").value.trim();
+    var err = $("home-error");
+    err.hidden = true;
+    if (!intent) {
+      err.textContent = "Type a task first.";
+      err.hidden = false;
+      return;
+    }
+    var send = $("send");
+    send.disabled = true;
+    send.textContent = "Sending";
+    var env = document.querySelector('input[name="env"]:checked').value;
+    var body = { intent: intent, environment: env, max_steps: settings.maxSteps };
+    var mode = $("mode-select").value;
+    if (mode) body.permission_mode = mode;
+    api("/app/api/runs", { method: "POST", body: body }).then(function (run) {
+      $("task-input").value = "";
+      send.disabled = false;
+      send.textContent = "Send";
+      refreshRuns();
+      navigate("/app/runs/" + encodeURIComponent(run.run_id));
+    }).catch(function (e) {
+      send.disabled = false;
+      send.textContent = "Send";
+      if (e && e.status === 401) return;
+      err.textContent = (e && e.detail) || "Could not start the run.";
+      err.hidden = false;
+    });
+  }
+
+  // ---- run page ----
+  var live = { on: true, ws: null, retry: null, objectUrl: null, shotPath: null, shotToken: 0 };
+  var lastRun = null;
+
+  function stopRunWork() {
+    if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+    runPoll = null;
+    closeLive();
+    live.shotPath = null;
+  }
+
+  function showRun(id) {
+    currentRunId = id;
+    lastRun = null;
+    $("home").hidden = true;
+    $("run").hidden = false;
+    $("run").classList.remove("expanded");
+    $("expand").setAttribute("aria-pressed", "false");
+    $("steps").textContent = "";
+    $("run-title").hidden = true;
+    $("step-counter").hidden = true;
+    $("stop-run").hidden = true;
+    setPill("Starting run...");
+    setLiveButton();
+    showLiveNote("Starting run...");
+    var token = {};
+    runPoll = token;
+    poll(id, token);
+  }
+
+  function poll(id, token) {
+    api("/app/api/runs/" + encodeURIComponent(id)).then(function (run) {
+      if (runPoll !== token) return;
+      renderRun(run);
+      if (!run.done) pollTimer = setTimeout(function () { poll(id, token); }, 1500);
+    }).catch(function (e) {
+      if (runPoll !== token) return;
+      if (e && e.status === 404) {
+        setPill("Run not found", "bad");
+        showLiveNote("This run is not on this computer.");
+        return;
+      }
+      pollTimer = setTimeout(function () { poll(id, token); }, 3000);
+    });
+  }
+
+  function pillFor(run) {
+    if (run.done) return { text: run.outcome || "Done", kind: run.status === "succeeded" ? "progress" : "bad" };
+    if (run.in_takeover) return { text: "You have control", kind: "control" };
+    if (run.status === "waiting_for_user") return { text: "Waiting for you", kind: "waiting" };
+    if (run.status === "pending" && !run.step_count) return { text: "Starting run...", kind: "" };
+    return { text: "In progress", kind: "progress" };
+  }
+
+  function renderRun(run) {
+    lastRun = run;
+    var title = $("run-title");
+    title.hidden = false;
+    title.textContent = run.intent;
+    title.title = run.intent;
+    document.title = run.intent + " - Operon";
+    var p = pillFor(run);
+    setPill(p.text, p.kind);
+    var counter = $("step-counter");
+    counter.hidden = false;
+    counter.textContent = "Step " + run.step_count + " of " + run.max_steps;
+    $("stop-run").hidden = !!run.done;
+    renderSteps(run.recent_steps || []);
+    updateLiveView(run);
+  }
+
+  function renderSteps(steps) {
+    var box = $("steps");
+    box.textContent = "";
+    steps.forEach(function (s) {
+      box.appendChild(el("div", "step-line" + (s.ok === false ? " bad" : ""), "Step " + s.step + ": " + s.action));
+    });
+  }
+
+  // ---- live view ----
+  function setLiveButton() {
+    var btn = $("live-toggle");
+    btn.classList.toggle("on", live.on);
+    btn.setAttribute("aria-pressed", live.on ? "true" : "false");
+    $("live-text").textContent = "LIVE";
+  }
+
+  function showLiveNote(text) {
+    var note = $("live-note");
+    note.textContent = text || "";
+    note.hidden = !text;
+  }
+
+  function showFrameUrl(url) {
+    var img = $("live-img");
+    var old = live.objectUrl;
+    live.objectUrl = url;
+    img.src = url;
+    img.hidden = false;
+    showLiveNote("");
+    if (old) URL.revokeObjectURL(old);
+  }
+
+  function clearImage() {
+    $("live-img").hidden = true;
+    $("live-img").removeAttribute("src");
+    if (live.objectUrl) { URL.revokeObjectURL(live.objectUrl); live.objectUrl = null; }
+  }
+
+  function closeLive() {
+    if (live.retry) { clearTimeout(live.retry); live.retry = null; }
+    if (live.ws) {
+      var ws = live.ws;
+      live.ws = null;
+      ws.onclose = null;
+      ws.onmessage = null;
+      try { ws.close(); } catch (e) { /* already closed */ }
+    }
+  }
+
+  function openLive() {
+    if (live.ws || !live.on || !currentRunId) return;
+    var runId = currentRunId;
+    api("/app/api/stream-token", { method: "POST", body: { scope: "view" } }).then(function (t) {
+      if (live.ws || !live.on || currentRunId !== runId || (lastRun && lastRun.done)) return;
+      var scheme = window.location.protocol === "https:" ? "wss://" : "ws://";
+      var ws = new WebSocket(scheme + window.location.host + "/ws/stream", ["x-stream-token", t.token]);
+      ws.binaryType = "blob";
+      live.ws = ws;
+      ws.onmessage = function (ev) {
+        if (typeof ev.data === "string") return; // step events: the step log shows those
+        showFrameUrl(URL.createObjectURL(ev.data));
+      };
+      ws.onclose = function () {
+        if (live.ws !== ws) return;
+        live.ws = null;
+        if (live.on && currentRunId === runId && !(lastRun && lastRun.done)) {
+          live.retry = setTimeout(function () { live.retry = null; openLive(); }, 1500);
+        }
+      };
+    }).catch(function () {
+      if (live.on && currentRunId === runId) live.retry = setTimeout(function () { live.retry = null; openLive(); }, 3000);
+    });
+  }
+
+  function loadShot(run) {
+    var path = run.latest_screenshot;
+    if (!path || path === live.shotPath) return;
+    live.shotPath = path;
+    var mine = ++live.shotToken;
+    fetch("/observer/api/artifact?path=" + encodeURIComponent(path), { headers: { "X-API-Key": getKey() }, cache: "no-store" })
+      .then(function (res) { if (!res.ok) throw new Error("no image"); return res.blob(); })
+      .then(function (blob) {
+        if (mine !== live.shotToken || currentRunId !== run.run_id) return;
+        showFrameUrl(URL.createObjectURL(blob));
+      })
+      .catch(function () { live.shotPath = null; });
+  }
+
+  function updateLiveView(run) {
+    if (!live.on) {
+      closeLive();
+      clearImage();
+      showLiveNote("Live view is off. Turn LIVE on to watch.");
+      return;
+    }
+    if (run.done || !run.live_view) {
+      closeLive();
+      if (run.latest_screenshot) {
+        loadShot(run);
+      } else if (!run.done) {
+        showLiveNote("Live view is not available for this run");
+      } else {
+        showLiveNote("The run has finished.");
+      }
+      return;
+    }
+    if (!live.ws) {
+      if (!live.objectUrl) showLiveNote("Waiting for the first frame...");
+      openLive();
+    }
+  }
+
+  // ---- wiring ----
+  function init() {
+    readFragmentKey();
+    initialSidebar();
+
+    SAMPLES.forEach(function (text) {
+      var b = el("button", "sample", text);
+      b.type = "button";
+      b.addEventListener("click", function () {
+        $("task-input").value = text;
+        $("task-input").focus();
+      });
+      $("samples").appendChild(b);
+    });
+
+    $("mode-select").value = settings.mode;
+    $("set-mode").value = settings.mode;
+    $("set-max").value = String(settings.maxSteps);
+
+    $("task-form").addEventListener("submit", sendTask);
+    $("task-input").addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); $("task-form").requestSubmit(); }
+    });
+    $("new-run").addEventListener("click", function () { navigate("/app"); });
+    $("sidebar-new").addEventListener("click", function () { navigate("/app"); });
+    $("sidebar-toggle").addEventListener("click", function () { setSidebar($("sidebar").hidden, true); });
+
+    $("bell").addEventListener("click", function () {
+      var first = recentRuns.filter(function (r) { return r.status === "waiting_for_user"; })[0];
+      if (first) navigate("/app/runs/" + encodeURIComponent(first.run_id));
+    });
+
+    $("stop-run").addEventListener("click", function () {
+      if (!currentRunId || !window.confirm("Stop this run?")) return;
+      api("/app/api/runs/" + encodeURIComponent(currentRunId) + "/stop", { method: "POST" }).catch(function (e) {
+        if (e && e.status !== 401) window.alert((e && e.detail) || "Could not stop the run.");
+      });
+    });
+
+    $("live-toggle").addEventListener("click", function () {
+      live.on = !live.on;
+      setLiveButton();
+      if (lastRun) updateLiveView(lastRun);
+    });
+    $("expand").addEventListener("click", function () {
+      var expanded = $("run").classList.toggle("expanded");
+      $("expand").setAttribute("aria-pressed", expanded ? "true" : "false");
+    });
+
+    // settings
+    function toggleSettings(open) {
+      $("settings-panel").hidden = !open;
+      $("settings-btn").setAttribute("aria-expanded", open ? "true" : "false");
+    }
+    $("settings-btn").addEventListener("click", function () { toggleSettings($("settings-panel").hidden); });
+    $("settings-close").addEventListener("click", function () { toggleSettings(false); });
+    $("set-mode").addEventListener("change", function () {
+      settings.mode = $("set-mode").value;
+      $("mode-select").value = settings.mode;
+      saveSettings(settings);
+    });
+    $("mode-select").addEventListener("change", function () {
+      settings.mode = $("mode-select").value;
+      $("set-mode").value = settings.mode;
+      saveSettings(settings);
+    });
+    $("set-max").addEventListener("change", function () {
+      var n = parseInt($("set-max").value, 10);
+      if (!(n >= 1)) n = 1;
+      if (n > 200) n = 200;
+      settings.maxSteps = n;
+      $("set-max").value = String(n);
+      saveSettings(settings);
+    });
+    $("forget-key").addEventListener("click", function () {
+      try { localStorage.removeItem(KEY_NAME); } catch (e) { /* ignore */ }
+      toggleSettings(false);
+      showConnect("");
+    });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape" && !$("settings-panel").hidden) { toggleSettings(false); $("settings-btn").focus(); }
+    });
+
+    // connect panel
+    $("connect-form").addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var key = $("connect-key").value.trim();
+      if (!key) { showConnect("Paste the key first."); return; }
+      try { localStorage.setItem(KEY_NAME, key); } catch (e) { /* ignore */ }
+      $("connect-key").value = "";
+      $("connect").hidden = true;
+      refreshRuns();
+      route();
+    });
+
+    // the model line is display-only; the server does not report a model today
+    window.addEventListener("popstate", route);
+
+    if (!getKey()) showConnect("");
+    route();
+    refreshRuns();
+    setInterval(refreshRuns, 5000);
+  }
+
+  init();
+})();

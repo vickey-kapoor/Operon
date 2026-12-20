@@ -38,7 +38,7 @@ from operon.agent.perception.screen_diff import (
 from operon.agent.perception.settle import frame_signature
 from operon.agent.structure.backend import StructureBackend
 from operon.browser.keys import normalize_key
-from operon.browser.profile import ProfileLock, ensure_profile_dir
+from operon.browser.profile import ProfileError, ProfileLock, ensure_profile_dir
 from operon.core.held_keys import (
     held_key_playwright,
     held_key_refusal,
@@ -1552,25 +1552,31 @@ class NativeBrowserExecutor(Executor):
             if get_settings().browser_profile:
                 # One persistent Chromium can hold the profile at a time (KAN-406): a run that cannot
                 # take the lock (another run, or the sign-in window) gets a fresh browser, as before.
-                profile_lock = ProfileLock()
-                if profile_lock.try_acquire():
-                    try:
-                        context = await playwright.chromium.launch_persistent_context(
-                            user_data_dir=str(ensure_profile_dir()),
-                            headless=launch_headless,
-                            args=launch_args,
-                            **context_kwargs,
+                profile_dir: Path | None = None
+                try:
+                    profile_dir = ensure_profile_dir()
+                except ProfileError as exc:
+                    logger.warning("OPERON_BROWSER_PROFILE is on but %s: run %s uses a fresh, empty browser", exc, run_id)
+                if profile_dir is not None:
+                    profile_lock = ProfileLock()
+                    if profile_lock.try_acquire():
+                        try:
+                            context = await playwright.chromium.launch_persistent_context(
+                                user_data_dir=str(profile_dir),
+                                headless=launch_headless,
+                                args=launch_args,
+                                **context_kwargs,
+                            )
+                        except BaseException:
+                            profile_lock.release()
+                            raise
+                    else:
+                        profile_lock = None
+                        logger.warning(
+                            "OPERON_BROWSER_PROFILE is on but the profile is in use (another run or "
+                            "`operon browser-profile open`): run %s uses a fresh, empty browser",
+                            run_id,
                         )
-                    except BaseException:
-                        profile_lock.release()
-                        raise
-                else:
-                    profile_lock = None
-                    logger.warning(
-                        "OPERON_BROWSER_PROFILE is on but the profile is in use (another run or "
-                        "`operon browser-profile open`): run %s uses a fresh, empty browser",
-                        run_id,
-                    )
             if context is None:
                 browser = await playwright.chromium.launch(
                     headless=launch_headless,
@@ -1601,10 +1607,13 @@ class NativeBrowserExecutor(Executor):
                 ),
                 profile_lock=profile_lock,
             )
-        except Exception:
-            await self._close_started_parts(context=context, browser=browser, playwright=playwright)
-            if profile_lock is not None:
-                profile_lock.release()
+        except BaseException:
+            # Any exit, a cancelled start included, closes what this start opened and lets go of the profile.
+            try:
+                await self._close_started_parts(context=context, browser=browser, playwright=playwright)
+            finally:
+                if profile_lock is not None:
+                    profile_lock.release()
             raise
         self._sessions[run_id] = session
         self._fresh_session_run_id = run_id

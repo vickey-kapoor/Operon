@@ -28,8 +28,8 @@ async def _open(url: str | None) -> int:
     try:
         folder = ensure_profile_dir()
     except ProfileError as exc:
-        print(str(exc), file=sys.stderr)
-        return 2
+        print(f"Refused: {exc}", file=sys.stderr)
+        return 1
     lock = ProfileLock()
     if not lock.try_acquire():
         print("The profile is in use by a run or another window. Try again when it is closed.", file=sys.stderr)

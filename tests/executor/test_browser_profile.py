@@ -90,14 +90,75 @@ def test_the_lock_file_is_owner_only(runtime_root):
         lock.release()
 
 
-def test_a_folder_inside_a_system_browser_profile_is_refused(tmp_path, monkeypatch):
+_SYSTEM_FOLDERS = [
+    (".config", "google-chrome"),
+    (".config", "google-chrome-beta"),
+    (".config", "google-chrome-unstable"),
+    (".config", "vivaldi"),
+    (".config", "opera"),
+    (".var", "app", "com.google.Chrome"),
+    (".var", "app", "org.chromium.Chromium"),
+    (".var", "app", "com.brave.Browser"),
+    (".var", "app", "com.microsoft.Edge"),
+    ("Library", "Application Support", "Vivaldi"),
+    ("AppData", "Roaming", "Opera Software"),
+]
+
+
+@pytest.fixture()
+def refused_root(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    chrome = tmp_path / ".config" / "google-chrome"
-    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(chrome / "Default"))
+    root = tmp_path / ".config" / "google-chrome" / "Default"
+    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(root))
+    return root
+
+
+@pytest.mark.parametrize("parts", _SYSTEM_FOLDERS)
+def test_a_folder_inside_a_system_browser_profile_is_refused(tmp_path, monkeypatch, parts):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    root = tmp_path.joinpath(*parts) / "Default"
+    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(root))
     with pytest.raises(profile_mod.ProfileError):
         profile_mod.ensure_profile_dir()
-    assert not (chrome / "Default" / "browser-profile").exists()
+    assert not (root / "browser-profile").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_refused_folder_makes_the_run_use_a_fresh_browser(executor, monkeypatch, refused_root, caplog):
+    monkeypatch.setenv("OPERON_BROWSER_PROFILE", "on")
+    pw = _fake_pw()
+    with caplog.at_level("WARNING"):
+        session = await _start(executor, pw)
+    pw.chromium.launch.assert_awaited_once()
+    pw.chromium.launch_persistent_context.assert_not_called()
+    assert session.profile_lock is None
+    assert "fresh, empty browser" in caplog.text and "will not use it" in caplog.text
+
+
+def test_open_refuses_a_folder_inside_a_system_browser_profile(refused_root, capsys):
+    pw, _context, _page = _closing_pw()
+    assert _open_with(pw) == 1
+    pw.chromium.launch_persistent_context.assert_not_called()
+    assert "will not use it" in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_start_closes_everything_and_releases_the_profile(executor, monkeypatch):
+    monkeypatch.setenv("OPERON_BROWSER_PROFILE", "on")
+    pw = _fake_pw()
+    context = pw.chromium.launch_persistent_context.return_value
+    page = context.new_page.return_value
+    page.bring_to_front = AsyncMock(side_effect=asyncio.CancelledError())
+    a, b, c = _patches(executor, pw)
+    with a, b, c, pytest.raises(asyncio.CancelledError):
+        await executor._ensure_session_batch("r1", foreground=True)
+    context.close.assert_awaited()
+    pw.stop.assert_awaited()
+    again = profile_mod.ProfileLock()
+    assert again.try_acquire()
+    again.release()
 
 
 def test_a_second_holder_cannot_take_the_lock_until_the_first_lets_go(runtime_root):

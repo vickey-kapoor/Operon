@@ -2444,6 +2444,7 @@ class AgentLoop:
             action_channels=channels,
             structure_problems=problems,
             running_plan=state.running_plan if get_settings().running_plan else None,
+            plan_answer=ctx.plan_answer if get_settings().running_plan else None,
             **ctx.timing_fields(),
         )
         append_step_log(self._run_log_path(ctx.run_id), step_log)

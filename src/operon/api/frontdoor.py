@@ -31,6 +31,7 @@ from operon.api.runtime import tasks as _tasks
 from operon.api.runtime.events import fail_saved_run, fail_started_run
 from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
+from operon.core.secret_text import clean_text, default_masker
 from operon.core.settings import get_settings
 from operon.models.common import (
     MAX_INTENT_CHARS,
@@ -233,6 +234,14 @@ def _checked_by(result) -> str:
     return "none"
 
 
+def _own_plan_answer(entry: StepLog) -> str | None:
+    """The ANSWER line of the plan in this step's own reply, masked like the plan (KAN-388); none for old rows."""
+    answer = getattr(entry, "plan_answer", None)
+    if not answer or not get_settings().running_plan:
+        return None
+    return clean_text(answer, default_masker().needles(strict=False))
+
+
 def _steps(loop, run_id: str) -> list[dict[str, Any]]:
     placeholders = _legacy_rationales()
     try:
@@ -270,7 +279,7 @@ def _steps(loop, run_id: str) -> list[dict[str, Any]]:
             # The full typed text: a STOP carries the task's answer here.
             "text": entry.executed_action.action.text,
             # KAN-388: the stripped plan's ANSWER line, for a stop that has no typed answer.
-            "plan_answer": (plan_field(entry) or {}).get("answer") if get_settings().running_plan else None,
+            "plan_answer": _own_plan_answer(entry),
             "screenshot": _screenshot(entry),
         })
     return steps

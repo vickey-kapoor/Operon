@@ -87,6 +87,8 @@ class StepLog(StrictModel):
     structure_problems: dict[str, int] = Field(default_factory=dict)
     # KAN-388: the model's running plan as of this step (OPERON_RUNNING_PLAN); None when off. Absent in older files.
     running_plan: RunningPlan | None = None
+    # KAN-388: the ANSWER line of the plan in THIS step's own reply (not a carried one); None when off or absent.
+    plan_answer: str | None = None
 
 
 class PreStepFailureLog(StrictModel):

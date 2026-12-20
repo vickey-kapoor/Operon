@@ -27,7 +27,7 @@ from tests.agent.backends.model_adapter.conftest import (
     state,
     tool_call,
 )
-from tests.fixtures.frontdoor import build_loop
+from tests.fixtures.frontdoor import CLICK_SAVE, build_loop
 
 
 @pytest.fixture
@@ -270,3 +270,24 @@ def test_the_plan_answer_reaches_the_done_check(monkeypatch, tmp_path: Path) -> 
     _run(monkeypatch, tmp_path, scenario)
     assert checker.prompts and checker.prompts[0].count("R-1042") == 1
     assert "[>] report" not in checker.prompts[0]
+
+
+async def test_an_earlier_plan_answer_is_not_the_final_answer_when_the_last_reply_has_no_plan(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", "on")
+    loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE, STOP])
+    replies = iter(["Looking.\nPLAN:\n[>] look\nANSWER: 41", "All done."])
+    choose = loop.policy_service.choose_action
+
+    async def choose_action(*args, **kwargs):
+        decision = await choose(*args, **kwargs)
+        return decision.model_copy(update={"rationale": next(replies)})
+
+    loop.policy_service.choose_action = choose_action
+    run_id = loop.run_store.create_run("Find the number").run_id
+    await loop.step_run(StepRequest(run_id=run_id))
+    await loop.step_run(StepRequest(run_id=run_id))
+    record = await loop.run_store.get_run(run_id)
+    assert record.running_plan is not None and record.running_plan.answer == "41"  # the plan is carried on
+    assert frontdoor._final_message(frontdoor._steps(loop, run_id), record) == "All done."

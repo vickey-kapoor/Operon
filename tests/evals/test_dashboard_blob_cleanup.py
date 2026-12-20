@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import contextlib
+import sys
+import types
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 from PIL import Image
 
+import evals.dashboard as dashboard
 from evals.dashboard import (
     BLOB_CLEANUP_SCRIPT,
     BLOB_SCRIPT,
@@ -17,10 +20,12 @@ from evals.dashboard import (
     clean_up_after_import,
     clean_up_blobs,
     cleanup_plan,
+    keep_stored_links,
     main,
     prepare,
     run_key,
     task_blob_paths,
+    write_report,
 )
 
 NOW = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
@@ -341,3 +346,92 @@ def test_a_link_written_after_the_plan_stops_the_delete() -> None:
     with pytest.raises(RuntimeError, match="changed since the plan"):
         clean_up_blobs(conn, store, delete=True, expect_sha=sha, now=NOW)
     assert store.deleted == [] and conn.updates == []
+
+
+def test_a_re_import_without_new_links_keeps_the_stored_ones() -> None:
+    # Fable on #532: a re-import whose upload failed (or ran without --blob) wrote rows with no links, and the next
+    # cleanup then deleted the run's files, final screens included, as linked to nothing.
+    stored = [("go_back", 1, {"task": "go_back", "screenshot_url": "https://store.example/bench/r/go_back/final.jpg",
+                              "step_screenshots": [{"step": 1, "url": "https://store.example/bench/r/go_back/step_001.jpg"}],
+                              "trace_url": "https://store.example/bench/r/go_back/trace.zip"})]
+    no_links = [{"task": "go_back", "attempt": 1, "result": {"task": "go_back", "outcome": "failure"}}]
+    kept = keep_stored_links(no_links, stored)[0]["result"]
+    assert kept["screenshot_url"].endswith("final.jpg") and kept["trace_url"].endswith("trace.zip")
+    assert kept["step_screenshots"] == stored[0][2]["step_screenshots"] and kept["outcome"] == "failure"
+
+    fresh = [{"task": "go_back", "attempt": 1, "result": {"task": "go_back", "screenshot_url": "https://new/final.jpg"}}]
+    assert keep_stored_links(fresh, stored)[0]["result"]["screenshot_url"] == "https://new/final.jpg"
+    other_attempt = [{"task": "go_back", "attempt": 2, "result": {"task": "go_back"}}]
+    assert "screenshot_url" not in keep_stored_links(other_attempt, stored)[0]["result"]
+
+
+def test_write_report_carries_the_stored_links_into_the_new_rows(monkeypatch) -> None:
+    json_mod = types.ModuleType("psycopg.types.json")
+    setattr(json_mod, "Jsonb", lambda value: value)
+    for name, mod in (("psycopg", types.ModuleType("psycopg")), ("psycopg.types", types.ModuleType("psycopg.types")),
+                      ("psycopg.types.json", json_mod)):
+        monkeypatch.setitem(sys.modules, name, mod)
+    stored_link = "https://store.example/bench/r/go_back/final.jpg"
+    inserted: list = []
+
+    class _Cursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc) -> None:
+            pass
+
+        def executemany(self, sql: str, rows: list) -> None:
+            inserted.extend(rows)
+
+    class _Conn:
+        def execute(self, sql: str, params=()):
+            rows = [("go_back", 1, {"task": "go_back", "screenshot_url": stored_link})] if sql.startswith("SELECT") else []
+            return type("Cursor", (), {"fetchall": lambda _self: rows})()
+
+        def transaction(self):
+            return contextlib.nullcontext()
+
+        def cursor(self):
+            return _Cursor()
+
+    write_report(_Conn(), _report())
+    by_task = {row["task"]: row["result"] for row in inserted}
+    assert by_task["go_back"]["screenshot_url"] == stored_link
+    assert "screenshot_url" not in by_task["slow_task"]
+
+
+def test_the_automatic_delete_refuses_a_mostly_unlinked_store() -> None:
+    # Fable on #532: a partly restored database would let the import's own cleanup delete most of the store unseen.
+    blobs, tasks = _store_and_tasks()
+    blobs = blobs + [_blob(f"bench/gone/t{n}/final.png") for n in range(60)]
+    store, conn = _FakeStore(blobs), _FakeConn(tasks)
+    with pytest.raises(RuntimeError, match="more than an automatic delete may remove"):
+        clean_up_blobs(conn, store, delete=True, auto=True, now=NOW)
+    assert store.deleted == [] and conn.updates == []
+    sha = cleanup_plan(blobs, tasks, NOW)["sha"]  # a person who saw the list can still approve it
+    clean_up_blobs(conn, store, delete=True, expect_sha=sha, now=NOW)
+    assert len(store.deleted) == 63
+
+
+def test_the_command_never_deletes_without_the_approved_sha(monkeypatch) -> None:
+    calls: list[dict] = []
+    monkeypatch.setenv("BLOB_READ_WRITE_TOKEN", "vercel_blob_rw_fake_value")
+    monkeypatch.setattr(dashboard, "connect", lambda url: contextlib.nullcontext(object()))
+    monkeypatch.setattr(dashboard, "blob_store", lambda token: object())
+    monkeypatch.setattr(dashboard, "clean_up_blobs", lambda conn, store, **kw: calls.append(kw) or {})
+    main(["cleanup-blobs", "--database-url", "postgresql://unused", "--delete", "--expect-sha", "0123456789abcdef"])
+    assert calls and not calls[0].get("auto") and calls[0]["expect_sha"] == "0123456789abcdef"
+
+
+def test_the_cleanup_job_waits_for_the_import_and_keeps_its_secrets_on_one_step() -> None:
+    import yaml
+
+    workflow = yaml.safe_load(Path(".github/workflows/dashboard-data.yml").read_text(encoding="utf-8"))
+    job = workflow["jobs"]["blob-cleanup"]
+    assert job["needs"] == "import" and job["if"].startswith("always() && ")
+    assert "env" not in job
+    holders = [step for step in job["steps"] if "secrets." in str(step.get("env", {}))]
+    assert [step["name"] for step in holders] == ["List (and, only with an approved sha, delete) what nothing needs"]
+    assert job["steps"][0]["with"]["ref"] == "${{ github.event.repository.default_branch }}"
+    assert "--ignore-scripts" in job["steps"][1]["run"]

@@ -140,6 +140,10 @@ BLOB_RETENTION_DAYS = 60
 # A file uploaded this recently is never deleted, so an import that is still writing its rows keeps its files.
 BLOB_CLEANUP_GRACE_HOURS = 24
 BLOB_CLEANUP_SCRIPT = BLOB_SCRIPT.with_name("blob-cleanup.mjs")
+# The import's automatic delete refuses when more than this share of the store is linked from no row: a wrong or
+# partly restored database would otherwise delete most of the store without a person seeing the list (Fable on #532).
+AUTO_ORPHAN_SHARE = 0.10
+AUTO_ORPHAN_FLOOR = 50  # a small store may lose this many at once (a run's leftover copies), whatever the share
 # Takes (local file, blob pathname) pairs; returns each file's public URL, in order.
 Uploader = Callable[[list[tuple[Path, str]]], list[str]]
 
@@ -580,6 +584,26 @@ def connect(database_url: str):
     return psycopg.connect(database_url)
 
 
+# The blob links a task row holds (KAN-386). A re-import that uploads nothing new for a task keeps these.
+BLOB_LINK_KEYS = ("screenshot_url", "step_screenshots", "trace_url")
+
+
+def keep_stored_links(tasks: list[dict], stored: list[tuple]) -> list[dict]:
+    """``tasks`` with each link the new result lacks taken from the stored row of the same task and attempt.
+
+    A re-import replaces a run's task rows. When its upload failed, its screens folder is missing or it ran without
+    ``--blob``, the new rows would hold no links, and the next cleanup would delete the run's files as linked to
+    nothing (Fable on #532). Keeping the stored links means a file is only ever unlinked by a newer upload.
+    """
+    old = {(task, int(attempt or 1)): result for task, attempt, result in stored if isinstance(result, dict)}
+    kept = []
+    for row in tasks:
+        before = old.get((row["task"], int(row.get("attempt") or 1)))
+        missing = {k: before[k] for k in BLOB_LINK_KEYS if before and before.get(k) and not row["result"].get(k)}
+        kept.append({**row, "result": {**row["result"], **missing}} if missing else row)
+    return kept
+
+
 def write_report(conn, report: dict) -> str:
     """Insert or replace one prepared report; returns its key."""
     from psycopg.types.json import Jsonb
@@ -595,6 +619,10 @@ def write_report(conn, report: dict) -> str:
             f"ON CONFLICT (key) DO UPDATE SET {updates}, imported_at = now()",
             run_values,
         )
+        stored = conn.execute(
+            "SELECT task, attempt, result FROM bench_task_results WHERE run_key = %s", (run["key"],)
+        ).fetchall()
+        tasks = keep_stored_links(tasks, stored)
         conn.execute("DELETE FROM bench_task_results WHERE run_key = %s", (run["key"],))
         if tasks:
             task_columns = ["run_key", "position", *TASK_COLUMNS, "result"]
@@ -934,9 +962,11 @@ def clean_up_blobs(
     unlinked files, which the next cleanup finds. Right before a delete the store and the database are read again
     and planned again, and nothing is deleted unless that plan is the same list: an import that re-uploaded a
     fixed-name file (a new upload time puts it in the grace period) or linked a file in between changes the list
-    (Codex on #532). The workflow's ``dashboard-data`` concurrency group already keeps its imports and cleanups
-    apart; this second plan covers an import started anywhere else. ``auto`` deletes the plan without an approved
-    sha: only the import's own cleanup passes it, and only while OPERON_BLOB_AUTO_CLEANUP is on.
+    (Codex on #532). It narrows the window, it does not close it: an import that overwrites a listed fixed-name file
+    between the second listing and the delete still loses it. The workflow keeps its own imports and cleanups
+    apart (one ``dashboard-data`` concurrency group, and the cleanup job waits for the import job of the same run).
+    ``auto`` deletes the plan without an approved sha: only the import's own cleanup passes it, only while
+    OPERON_BLOB_AUTO_CLEANUP is on, and never when more than ``AUTO_ORPHAN_SHARE`` of the store (and over ``AUTO_ORPHAN_FLOOR`` files) is unlinked.
     """
     plan = cleanup_plan(store.files(), stored_tasks(conn), now or datetime.now(timezone.utc))
     conn.rollback()  # end the read
@@ -950,6 +980,11 @@ def clean_up_blobs(
         raise RuntimeError(
             f"the list has sha {plan['sha']}, not the approved {expect_sha or '(none)'}: nothing deleted; "
             "run a dry run again and approve that list"
+        )
+    if auto and len(plan["orphans"]) > max(AUTO_ORPHAN_FLOOR, AUTO_ORPHAN_SHARE * (plan["kept"] + len(plan["deletes"]))):
+        raise RuntimeError(
+            f"{len(plan['orphans'])} files are linked from no task row, more than an automatic delete may remove "
+            "(is the database partly restored?): nothing deleted; run a dry run and approve that list"
         )
     again = cleanup_plan(store.files(), stored_tasks(conn), now or datetime.now(timezone.utc))
     conn.rollback()  # end the read

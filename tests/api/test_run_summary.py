@@ -158,3 +158,13 @@ async def test_the_run_list_carries_steps_and_cost_and_a_gap_is_not_zero(monkeyp
         known = (await client.get("/app/api/runs?limit=1")).json()["runs"][0]
     assert gap["cost_usd"] is None  # a step without usage: the cost is unknown, not $0 (KAN-177)
     assert known["cost_usd"] == 0.5
+
+
+def test_format_report_says_cost_not_recorded_when_usage_has_a_gap() -> None:
+    base = {
+        "outcome": "Done", "intent": "x", "summary": "Done after 1 step.", "permission_mode": "risky",
+        "run_dir": "/x", "timeline": [], "cost_usd": None,
+    }
+    assert "cost not recorded" in frontdoor.format_report(base)
+    assert "about $0.0123" in frontdoor.format_report({**base, "cost_usd": 0.0123})
+    assert "cost not recorded" not in frontdoor.format_report({k: v for k, v in base.items() if k != "cost_usd"})

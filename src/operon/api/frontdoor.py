@@ -26,7 +26,7 @@ from operon.api import step_feed
 from operon.api import ws_stream as _ws_stream
 from operon.api.legacy_rationale import legacy_rationales as _legacy_rationales
 from operon.api.legacy_rationale import shown_rationale
-from operon.api.run_export import effective_secret_steps, screenshot_is_secret
+from operon.api.run_export import screenshot_is_secret
 from operon.api.runtime import loops as _loops
 from operon.api.runtime import tasks as _tasks
 from operon.api.runtime.events import fail_saved_run, fail_started_run
@@ -235,12 +235,19 @@ def _checked_by(result) -> str:
 
 
 def _steps(loop, run_id: str) -> list[dict[str, Any]]:
+    return _steps_and_feed(loop, run_id)[0]
+
+
+def _steps_and_feed(loop, run_id: str) -> tuple[list[dict[str, Any]], step_feed.FeedContext]:
+    """The run's steps and the feed context they were built with. It reads the run folder, so an API
+    route calls it through ``asyncio.to_thread`` (KAN-192); the context is reused for the secret steps
+    and the masker's needles instead of reading those files a second time."""
     placeholders = _legacy_rationales()
+    feed = step_feed.feed_context(run_id, loop.run_store.root_dir, _environment_of(run_id))
     try:
         entries = load_run_replay(run_id, root_dir=loop.run_store.root_dir)
     except (FileNotFoundError, OSError):
-        return []
-    feed = step_feed.feed_context(run_id, loop.run_store.root_dir, _environment_of(run_id))
+        return [], feed
     steps = []
     for entry in entries:
         if not isinstance(entry, StepLog):
@@ -276,7 +283,7 @@ def _steps(loop, run_id: str) -> list[dict[str, Any]]:
             "screenshot": _screenshot(entry),
             **step_feed.step_fields(feed, entry, why),
         })
-    return steps
+    return steps, feed
 
 
 def step_screenshot(run_id: str, step: int) -> Path | None:
@@ -323,26 +330,25 @@ def _mark_finished(run_id: str) -> float:
     return context.finished_at
 
 
-def _public_screenshot(loop, run_id: str, step: dict[str, Any]) -> str | None:
+def _public_screenshot(feed: step_feed.FeedContext, step: dict[str, Any]) -> str | None:
     """The step's screenshot, or None when it may show a typed secret (the same rule the exports use, KAN-103)."""
     path = step.get("screenshot")
     if not path:
         return None
-    try:
-        run_dir = Path(loop.run_store.root_dir) / run_id
-        secret = effective_secret_steps(run_dir)
-    except (AttributeError, OSError):
+    if not feed.run_dir.is_dir():
         return path  # no run folder to judge (a run kept only in memory)
+    if feed.secret_steps is None:
+        return None  # cannot tell which steps are secret
     is_before = Path(str(path)).name != "after.png"
-    return None if screenshot_is_secret(int(step["step"]), is_before, secret) else path
+    return None if screenshot_is_secret(int(step["step"]), is_before, feed.secret_steps) else path
 
 
 async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
     loop, record = await _require_run(run_id, drive=False)
-    steps = _steps(loop, run_id)
+    steps, feed = await asyncio.to_thread(_steps_and_feed, loop, run_id)  # KAN-192: reads the run folder
     if record.status in TERMINAL:
         _mark_finished(run_id)
-    latest = _public_screenshot(loop, run_id, steps[-1]) if steps else None
+    latest = _public_screenshot(feed, steps[-1]) if steps else None
     environment = _environment_of(run_id)
     return {
         "run_id": record.run_id,
@@ -700,7 +706,8 @@ async def build_report(run_id: str) -> dict[str, Any]:
     if record.status in TERMINAL:
         await settle_run(run_id)
         loop, record = await _require_run(run_id, drive=False)
-    steps = _steps(loop, run_id)
+    steps, feed = await asyncio.to_thread(_steps_and_feed, loop, run_id)  # KAN-192: reads the run folder
+    cost = await asyncio.to_thread(_usage_cost, run_id)
     status = record.status
     stop_reason = record.stop_reason.value if record.stop_reason is not None else None
     failure_cause = getattr(record, "failure_cause", None)  # KAN-175
@@ -730,7 +737,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
     card = None
     if status in TERMINAL:
         card = step_feed.finished_summary(
-            step_feed.feed_context(run_id, loop.run_store.root_dir, _environment_of(run_id)),
+            feed,
             steps,
             succeeded=status is RunStatus.SUCCEEDED,
             done_checked=done_checked(record),
@@ -760,7 +767,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
         "start_url": record.start_url,
         "max_steps": record.max_steps,
         "duration_s": duration,
-        "cost_usd": _usage_cost(run_id),
+        "cost_usd": cost,
         **_loop_flag_field(record),
         "run_dir": str(Path(loop.run_store.root_dir) / run_id),
         "timeline": steps,
@@ -791,6 +798,8 @@ def format_report(report: dict[str, Any]) -> str:
         facts.append(f"{report['duration_s']}s")
     if report.get("cost_usd") is not None:
         facts.append(f"about ${report['cost_usd']:.4f}")
+    elif "cost_usd" in report:
+        facts.append("cost not recorded")  # a gap is not $0 (KAN-177)
     if report.get("stop_reason"):
         facts.append(f"stop reason {report['stop_reason']}")
     if report.get("failure_cause"):

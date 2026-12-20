@@ -718,7 +718,7 @@
     var box = $("finish");
     box.textContent = "";
     box.hidden = true;
-    $("run").classList.remove("has-final");
+    $("run").removeAttribute("data-final");
     if (stepLog) stepLog.finishId = null;
   }
 
@@ -785,7 +785,7 @@
     listCard(sum, "What it couldn't do", withMore(card.could_not || [], card.could_not_more), "Nothing left over.");
     box.appendChild(sum);
     box.hidden = false;
-    $("run").classList.add("has-final"); // the card holds the answer, so the stop row does not repeat it
+    $("run").setAttribute("data-final", "1"); // the card holds the answer, so the stop row does not repeat it
     if (stepLog) stepLog.finishId = report.run_id;
   }
 

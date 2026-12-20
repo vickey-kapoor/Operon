@@ -1,0 +1,425 @@
+"""What the Run room shows for each step (KAN-390): a plain label, the way the model acted, its
+thought, tool cards and a screenshot link.
+
+Everything here reads the saved run log (``StepLog`` rows) and adds fields to the step dicts that
+``frontdoor._steps`` builds; no existing key changes. Every text field goes through the one masker
+(``operon.core.secret_text``) before it is shortened, as the run log does, and a typed value is
+never part of a label.
+
+Per-tool approval is not recorded: the loop's approval audit (``approval_audit.jsonl``) names a
+step, not a call, so a tool card says "needed" when its step was approved by a person and
+"not_needed" otherwise. The audit's step is the one that paused (it wrote its own hand-over row);
+the approved action runs in the first step after it, so an approval at step N marks that next row.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from operon.agent import channels
+from operon.agent.done_proof import _fail_indexes, _stop_indexes
+from operon.agent.structure import ACT_ON_CONTROLS, READ_CONTROLS
+from operon.agent.structure import summary as structure_summary
+from operon.agent.tools import HTTP_GET, LIST_DIR, READ_FILE, RUN_SHELL, WRITE_FILE
+from operon.agent.tools import summary as tool_summary
+from operon.api.run_export import effective_secret_steps, screenshot_is_secret
+from operon.core.secret_text import Needles, clean_text, default_masker
+from operon.core.urls import site_of
+from operon.core.vault import SecretError
+from operon.models.common import FailureCategory
+from operon.models.execution import ExecutedAction
+from operon.models.policy import ActionType, AgentAction
+from operon.store.approval_audit import read_events
+
+logger = logging.getLogger(__name__)
+
+RAN_LIMIT = 200
+RESULT_LIMIT = 300
+LABEL_LIMIT = 160
+ANSWER_LIMIT = 4000
+_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg"})
+_FIELD_ROLES = frozenset({
+    "textbox", "text", "entry", "edit", "input", "textarea", "searchbox", "password", "password_text", "combobox",
+    "text_field", "textfield",
+})
+# One line of read_controls: ``a3 button "Submit" [focused] value="x" (10,20,30,40) options: a | b``.
+_CONTROL_LINE = re.compile(r'^(a\d+) (\S+)(?: "(.+?)")?(?: \[[^\]]*\])?(?: value=".*?")?(?: \(\d+(?:,\d+)*\))?(?: options: .*)?$')
+
+_CLICKS = {
+    ActionType.CLICK: "Clicked",
+    ActionType.DOUBLE_CLICK: "Double-clicked",
+    ActionType.TRIPLE_CLICK: "Triple-clicked",
+    ActionType.RIGHT_CLICK: "Right-clicked",
+    ActionType.HOVER: "Hovered over",
+}
+_PLAIN = {
+    ActionType.SELECT: "Chose an option",
+    ActionType.WAIT: "Waited",
+    ActionType.WAIT_FOR_USER: "Waiting for you",
+    ActionType.STOP: "Stopped",
+    ActionType.LAUNCH_APP: "Opened an app",
+    ActionType.READ_CLIPBOARD: "Read the clipboard",
+    ActionType.WRITE_CLIPBOARD: "Copied text",
+    ActionType.SCREENSHOT_REGION: "Looked closer at the screen",
+    ActionType.UPLOAD_FILE: "Uploaded a file",
+    ActionType.UPLOAD_FILE_NATIVE: "Uploaded a file",
+    ActionType.READ_TEXT: "Read text on the screen",
+}
+_TOOL_LABELS = {
+    READ_CONTROLS: "Read the controls on screen",
+    READ_FILE: "Read a file",
+    LIST_DIR: "Listed a folder",
+    WRITE_FILE: "Wrote a file",
+    RUN_SHELL: "Ran a command",
+}
+
+
+@dataclass
+class FeedContext:
+    """What one ``_steps`` call needs once: the masker's needles, the approved steps, the secret
+    steps, and the controls the model last read (a control is named by an id such as ``a3``)."""
+
+    run_id: str
+    run_dir: Path
+    environment: str
+    needles: Needles | None  # the masker's own object (never list(): that drops its encoded patterns)
+    approved: set[int]  # the audit's steps: where a run paused and a person said yes
+    secret_steps: set[int] | None
+    controls: dict[str, tuple[str, str]] = field(default_factory=dict)
+    approved_steps: set[int] = field(default_factory=set)  # the steps that ran after an approval
+
+
+_PLAIN_RUN_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")  # the API's run id rule (validate_run_id)
+
+
+def _run_folder(root_dir: str | Path, run_id: str) -> Path:
+    """The run's folder inside the runs root. The routes already check the id; this
+    checks again here, so no caller can reach a folder outside the root."""
+    if _PLAIN_RUN_ID.fullmatch(run_id) is None:
+        raise ValueError("not a run id")
+    root = os.path.normpath(os.path.abspath(root_dir))
+    folder = os.path.normpath(os.path.join(root, run_id))
+    if not folder.startswith(root + os.sep):
+        raise ValueError("not a run id")
+    return Path(folder)
+
+
+def feed_context(run_id: str, root_dir: str | Path, environment: str | None) -> FeedContext:
+    run_dir = _run_folder(root_dir, run_id)
+    try:
+        needles: Needles | None = default_masker().needles()
+    except SecretError:
+        needles = None  # an unreadable secret: every text is withheld, as the run log does
+    secret_steps: set[int] | None = None
+    approved: set[int] = set()
+    if run_dir.is_dir():
+        try:
+            secret_steps = effective_secret_steps(run_dir)
+        except (OSError, SecretError):
+            secret_steps = None  # cannot tell: no screenshot is offered
+        for event in read_events(run_dir / "approval_audit.jsonl"):
+            index = event.get("step_index")
+            if event.get("outcome") == "approved" and isinstance(index, int):
+                approved.add(index)
+    return FeedContext(run_id, run_dir, environment or "browser", needles, approved, secret_steps)
+
+
+def _mask(ctx: FeedContext, text: str, limit: int, *, keep_whitespace: bool = False) -> str:
+    """Mask the whole text, then shorten it (a secret cut in half would no longer match). A label
+    or summary collapses to one line; an answer or a tool result keeps its newlines and spaces."""
+    if ctx.needles is None:
+        return ""
+    text = clean_text(text, ctx.needles)
+    if not keep_whitespace:
+        text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _spot(x: int | None, y: int | None) -> str:
+    return f" ({x}, {y})" if x is not None and y is not None else ""
+
+
+def _field_word(role: str) -> str:
+    return "field" if role.lower() in _FIELD_ROLES else role.lower()
+
+
+def _control_label(op: str, role: str, name: str) -> str:
+    word = _field_word(role)
+    target = f"the '{name}' {word}" if name else f"a {word}"
+    if op == "type":
+        return f"Typed into {target}"
+    if op == "select":
+        return f"Chose an option in {target}"
+    return f"Clicked {target}"
+
+
+def _act_on_controls_label(args: dict[str, Any], controls: dict[str, tuple[str, str]]) -> str:
+    items = args.get("actions")
+    parts: list[str] = []
+    for item in (items if isinstance(items, list) else []):
+        if not isinstance(item, dict):
+            continue
+        role, name = controls.get(str(item.get("id", "")).strip(), ("control", ""))
+        parts.append(_control_label(str(item.get("op", "click")), role, name))
+    if not parts:
+        return "Used the screen controls"
+    shown = " and ".join(parts[:3]) if len(parts) <= 2 else ", ".join(parts[:3])
+    return shown if len(parts) <= 3 else f"{shown} (+{len(parts) - 3} more)"
+
+
+def _tool_label(name: str | None, args: dict[str, Any], controls: dict[str, tuple[str, str]]) -> str:
+    if name == ACT_ON_CONTROLS:
+        return _act_on_controls_label(args, controls)
+    if name == HTTP_GET:
+        host = site_of(str(args.get("url") or ""))
+        return f"Fetched {host}" if host else "Fetched a web page"
+    return _TOOL_LABELS.get(name or "", f"Used the {name} tool" if name else "Used a tool")
+
+
+def step_label(action: Any, controls: dict[str, tuple[str, str]] | None = None, executed: Any = None) -> str:
+    """A plain sentence for one action. It never holds typed text. ``executed`` (what the executor
+    reported) lets a batch name only the children that ran."""
+    kind = ActionType(action.action_type.value)
+    x, y = getattr(action, "x", None), getattr(action, "y", None)
+    if kind in _CLICKS:
+        return f"{_CLICKS[kind]}{_spot(x, y)}"
+    if kind in _PLAIN:
+        return _PLAIN[kind]
+    if kind is ActionType.TYPE:
+        return "Typed text and pressed Enter" if getattr(action, "press_enter", None) else "Typed text"
+    if kind in (ActionType.PRESS_KEY, ActionType.HOTKEY):
+        key = getattr(action, "key", None)
+        return f"Pressed {key}" if key else "Pressed a key"
+    if kind is ActionType.NAVIGATE:
+        host = site_of(getattr(action, "url", None))
+        return f"Visited {host}" if host else "Visited a page"
+    if kind is ActionType.DRAG:
+        end = _spot(getattr(action, "x_end", None), getattr(action, "y_end", None))
+        return f"Dragged{_spot(x, y)} to{end}" if end else f"Dragged{_spot(x, y)}"
+    if kind is ActionType.SCROLL:
+        amount = getattr(action, "scroll_amount", None) or 0
+        if getattr(action, "horizontal", None):
+            return "Scrolled right" if amount > 0 else "Scrolled left"
+        return "Scrolled up" if amount > 0 else "Scrolled down"
+    if kind is ActionType.TOOL:
+        return _tool_label(getattr(action, "tool", None), getattr(action, "tool_args", None) or {}, controls or {})
+    if kind is ActionType.BATCH:
+        return _batch_label(action, controls, executed)
+    return str(kind.value).replace("_", " ").capitalize()
+
+
+def _leaves(action: Any) -> list[Any]:
+    if action.action_type is not ActionType.BATCH:
+        return [action]
+    found: list[Any] = []
+    for child in getattr(action, "actions", None) or []:
+        found.extend(_leaves(child))
+    return found
+
+
+def _leaf_count(action: Any) -> int:
+    return len(_leaves(action))
+
+
+def _ran_parts(
+    children: list[Any], indexes: list[int], success: bool, controls: dict[str, tuple[str, str]]
+) -> tuple[list[str], int]:
+    """Labels of the children of one batch level that ran, and how many leaf actions did not.
+
+    ``indexes`` runs from the inside out and its last entry is this level's child (KAN-344, as
+    ``done_proof`` reads it). A failed batch ran the children before that one; the child itself did
+    not finish (KAN-274 counts it the same way). A batch a dialog stopped (``success``) did run it.
+    The deeper indexes apply inside that child when it is a nested batch."""
+    if not indexes or indexes[-1] < 0 or indexes[-1] >= len(children):
+        return [step_label(child, controls) for child in children], 0
+    at = indexes[-1]
+    parts = [step_label(child, controls) for child in children[:at]]
+    stopping = children[at]
+    deeper = indexes[:-1]
+    skipped = sum(_leaf_count(child) for child in children[at + 1:])
+    if getattr(stopping, "action_type", None) is ActionType.BATCH and deeper:
+        inner, inner_skipped = _ran_parts(list(getattr(stopping, "actions", None) or []), deeper, success, controls)
+        return parts + inner, skipped + inner_skipped
+    if success:
+        parts.append(step_label(stopping, controls))
+    else:
+        skipped += _leaf_count(stopping)
+    return parts, skipped
+
+
+def _batch_label(action: Any, controls: dict[str, tuple[str, str]] | None, executed: Any) -> str:
+    """The batch's children that ran, then how many did not (a dialog stopped it, or a child failed)."""
+    children = list(getattr(action, "actions", None) or [])
+    if not children:
+        return "Did several actions"
+    ctl = controls or {}
+    parts = [step_label(child, ctl) for child in children]
+    unrun = 0
+    if executed is not None:
+        if getattr(executed, "failure_category", None) is FailureCategory.STALE_TARGET_BEFORE_ACTION:
+            parts, unrun = [], sum(_leaf_count(child) for child in children)  # the fresh look skipped it all
+        else:
+            success = bool(getattr(executed, "success", True))
+            dumped = {"inner_failed_indexes": getattr(executed, "inner_failed_indexes", None),
+                      "inner_stopped_indexes": getattr(executed, "inner_stopped_indexes", None),
+                      "detail": getattr(executed, "detail", None)}
+            indexes = _stop_indexes(dumped) if success else _fail_indexes(dumped)
+            failed_at = getattr(executed, "batch_failed_index", None)
+            if not indexes and isinstance(failed_at, int):
+                indexes = [failed_at]
+            if indexes:
+                parts, unrun = _ran_parts(children, indexes, success, ctl)
+    more = f" (+{len(parts) - 3} more)" if len(parts) > 3 else ""
+    text = ", then ".join(parts[:3]) + more
+    if unrun:
+        tail = f"stopped before {unrun} more" if parts else f"stopped before {unrun} action{'s' if unrun != 1 else ''}"
+        text = f"{text}; {tail}" if text else tail.capitalize()
+    return text
+
+
+def _classify(action: Any) -> str:
+    """``channels.classify_action``, also for a saved action object that only carries ``action_type.value``."""
+    if isinstance(action, AgentAction):
+        return channels.classify_action(action)
+    return channels.classify_action(AgentAction.model_construct(action_type=ActionType(action.action_type.value), tool=getattr(action, "tool", None)))
+
+
+def step_channel(entry: Any) -> str:
+    """pixels, structure or code (``other`` for waiting, a hand-over, stop): the KAN-274 classification."""
+    recorded = getattr(entry, "action_channels", None)
+    if not recorded:
+        executed = entry.executed_action
+        if isinstance(executed, ExecutedAction):
+            recorded = channels.count_channels(executed)
+        else:
+            recorded = {_classify(executed.action): 1}
+    counts = {key: n for key, n in recorded.items() if key != channels.OTHER and n > 0}
+    if not counts:
+        return channels.OTHER
+    best = max(counts.values())
+    for key in (channels.PIXELS, channels.STRUCTURE, channels.CODE):
+        if counts.get(key) == best:
+            return key
+    return channels.OTHER
+
+
+def _remember_controls(ctx: FeedContext, executed: Any) -> None:
+    """A read_controls answer names each control by id; keep the newest, as the runner does."""
+    for out in getattr(executed, "tool_outputs", None) or []:
+        if out.tool != READ_CONTROLS or not out.ok:
+            continue
+        found: dict[str, tuple[str, str]] = {}
+        for line in out.output.splitlines():
+            match = _CONTROL_LINE.match(line.strip())
+            if match:
+                found[match.group(1)] = (match.group(2), match.group(3) or "")
+        if found:
+            ctx.controls = found
+
+
+def _note_approval(ctx: FeedContext, step_index: int) -> None:
+    """An approval recorded at step N belongs to the first logged step after N: the pause wrote its
+    own row at N, and the approved action runs in the next one (normally N + 1)."""
+    for mark in sorted(ctx.approved):
+        if mark < step_index:
+            ctx.approved_steps.add(step_index)
+            ctx.approved.discard(mark)
+
+
+def _tool_cards(ctx: FeedContext, entry: Any) -> list[dict[str, Any]]:
+    executed = entry.executed_action
+    outputs = getattr(executed, "tool_outputs", None) or []
+    leaves = [leaf for leaf in _leaves(executed.action) if leaf.action_type is ActionType.TOOL]
+    approval = "needed" if entry.step_index in ctx.approved_steps else "not_needed"
+    cards = []
+    for index, out in enumerate(outputs):
+        leaf = leaves[index] if index < len(leaves) else None
+        args = (getattr(leaf, "tool_args", None) or {}) if leaf is not None else {}
+        if out.tool in (READ_CONTROLS, ACT_ON_CONTROLS):
+            ran = structure_summary(out.tool, args)
+        else:
+            ran = tool_summary(out.tool, args)
+        cards.append({
+            "name": out.tool,
+            "ran": _mask(ctx, ran, RAN_LIMIT),
+            "result": _mask(ctx, out.output, RESULT_LIMIT, keep_whitespace=True),
+            "ok": out.ok,
+            "approval": approval,
+        })
+    return cards
+
+
+def step_image(entry: Any, run_dir: Path, secret_steps: set[int] | None) -> Path | None:
+    """The file the Run room may show for a step: its after-image, else its before-image. Never a
+    secret step's image, never a file outside the run's own folder, and none when the secret steps
+    could not be worked out."""
+    if secret_steps is None:
+        return None
+    try:
+        root = run_dir.resolve()
+    except OSError:
+        return None
+    for raw, is_before in ((getattr(entry, "after_artifact_path", None), False), (getattr(entry, "before_artifact_path", None), True)):
+        if not raw or screenshot_is_secret(entry.step_index, is_before, secret_steps):
+            continue
+        try:
+            path = Path(raw).resolve()
+            if path.suffix.lower() in _IMAGE_SUFFIXES and path.is_file() and path.is_relative_to(root):
+                return path
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _block(ctx: FeedContext, channel: str) -> str | None:
+    if channel not in (channels.PIXELS, channels.STRUCTURE):
+        return None
+    return "Using desktop" if ctx.environment == "desktop" else "Using web browser"
+
+
+def _stop_answer(ctx: FeedContext, entry: Any, thought: str) -> str:
+    """A stop's final answer, masked and whole: the stop text, else the model's words, else the detail."""
+    executed = entry.executed_action
+    if executed.action.action_type is not ActionType.STOP:
+        return ""
+    raw = getattr(executed.action, "text", None) or thought or getattr(executed, "detail", None) or ""
+    return _mask(ctx, str(raw), ANSWER_LIMIT, keep_whitespace=True)
+
+
+def step_fields(ctx: FeedContext, entry: Any, thought: str) -> dict[str, Any]:
+    """The Run room's fields for one logged step. ``thought`` is the already-filtered rationale."""
+    executed = entry.executed_action
+    _remember_controls(ctx, executed)
+    _note_approval(ctx, entry.step_index)
+    handed_over = getattr(executed, "handed_over", None) or str(getattr(executed, "detail", "")).startswith("Paused for user:")
+    label = "Waiting for you" if handed_over else step_label(executed.action, ctx.controls, executed)
+    channel = step_channel(entry)
+    image = step_image(entry, ctx.run_dir, ctx.secret_steps)
+    return {
+        "label": _mask(ctx, label, LABEL_LIMIT),
+        "channel": channel,
+        "thought": _mask(ctx, thought, 4000),
+        "answer": _stop_answer(ctx, entry, thought),
+        "tools": _tool_cards(ctx, entry),
+        "screenshot_url": f"/app/api/runs/{ctx.run_id}/steps/{entry.step_index}/screenshot" if image else None,
+        "environment_block": _block(ctx, channel),
+    }
+
+
+def attempt_fields(ctx: FeedContext, attempt: Any) -> dict[str, Any]:
+    """The same fields for an action the full harness retried: no thought, tools or image."""
+    channel = _classify(attempt.action)
+    return {
+        "label": _mask(ctx, step_label(attempt.action, ctx.controls), LABEL_LIMIT),
+        "channel": channel,
+        "thought": "",
+        "answer": "",
+        "tools": [],
+        "screenshot_url": None,
+        "environment_block": _block(ctx, channel),
+    }

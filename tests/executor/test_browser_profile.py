@@ -236,3 +236,16 @@ def test_the_environment_flag_is_off_by_default():
 
     assert Settings.from_env({}).browser_profile is False
     assert Settings.from_env({"OPERON_BROWSER_PROFILE": "on"}).browser_profile is True
+
+
+@pytest.mark.asyncio
+async def test_replacing_a_profile_run_stops_its_playwright_driver(executor, monkeypatch):
+    """A profile session has no browser; with no observable browser either, it is still a batch close."""
+    monkeypatch.setenv("OPERON_BROWSER_PROFILE", "on")
+    pw = _fake_pw()
+    session = await _start(executor, pw, "old")
+    executor._sessions["old"] = session
+    assert executor._obs_browser is None and session.browser is None
+    await executor._close_other_sessions("new")
+    pw.stop.assert_awaited()
+    assert not session.profile_lock.held

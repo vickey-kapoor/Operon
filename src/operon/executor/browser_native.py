@@ -1964,7 +1964,7 @@ class NativeBrowserExecutor(Executor):
                 continue
             # Observable and CDP sessions must not close the shared browser —
             # only the context is owned by the session.
-            is_obs = stale_mode in {"observable", "cdp"} or session.browser is self._obs_browser
+            is_obs = stale_mode in {"observable", "cdp"} or (session.browser is not None and session.browser is self._obs_browser)
             try:
                 await self._close_session(session, observable=is_obs)
             except Exception:

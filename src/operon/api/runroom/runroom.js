@@ -248,7 +248,7 @@
   }
 
   // ---- run page ----
-  var live = { on: true, ws: null, retry: null, objectUrl: null, shotPath: null, shotToken: 0 };
+  var live = { on: true, ws: null, retry: null, objectUrl: null, shotPath: null, shotToken: 0, taken: null };
   var lastRun = null;
 
   function stopRunWork() {
@@ -637,7 +637,7 @@
   }
 
   function openLive() {
-    if (live.ws || !live.on || !currentRunId) return;
+    if (live.ws || !live.on || !currentRunId || live.taken === currentRunId) return;
     var runId = currentRunId;
     api("/app/api/stream-token", { method: "POST", body: { scope: "view" } }).then(function (t) {
       if (live.ws || !live.on || currentRunId !== runId || (lastRun && lastRun.done)) return;
@@ -646,7 +646,24 @@
       ws.binaryType = "blob";
       live.ws = ws;
       ws.onmessage = function (ev) {
-        if (typeof ev.data === "string") return; // step events: the step log shows those
+        if (typeof ev.data === "string") {
+          // The stream carries one run's frames at a time. Once another run starts, stop showing this
+          // socket and fall back to the selected run's own screenshots (the status poll sets that up).
+          var msg = null;
+          try { msg = JSON.parse(ev.data); } catch (e) { /* not JSON: a step event the log shows */ }
+          if (msg && msg.type === "run_started" && msg.run_id) {
+            if (msg.run_id === runId) {
+              live.taken = null;
+            } else {
+              live.taken = runId;
+              closeLive();
+              clearImage();
+              if (lastRun && currentRunId === runId) updateLiveView(Object.assign({}, lastRun, { live_view: false }));
+            }
+          }
+          return;
+        }
+        if (live.taken === runId) return; // another run owns the stream: never show its frames here
         showFrameUrl(URL.createObjectURL(ev.data));
       };
       ws.onclose = function () {

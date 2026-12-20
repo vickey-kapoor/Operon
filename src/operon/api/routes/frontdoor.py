@@ -112,7 +112,7 @@ async def decline(run_id: str, body: NoteRequest | None = None) -> dict[str, Any
 @router.get("/interrupted")
 async def interrupted() -> dict[str, Any]:
     """Runs a restart interrupted (OPERON_CHECKPOINTS); resume one with its resume-interrupted route."""
-    return {"runs": frontdoor.interrupted_runs()}
+    return {"runs": await asyncio.to_thread(frontdoor.interrupted_runs)}  # reads every state.json (KAN-192)
 
 
 @router.post("/runs/{run_id}/resume-interrupted")

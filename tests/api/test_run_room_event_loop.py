@@ -10,7 +10,7 @@ import pytest
 
 from operon.agent.policy.thin import OwnDoneVerifier
 from operon.api import frontdoor
-from operon.api.routes.frontdoor import get_report, get_status, list_runs
+from operon.api.routes.frontdoor import get_report, get_status, interrupted, list_runs
 from operon.api.runtime import tasks
 from operon.models.common import StepRequest
 from operon.models.policy import ActionType, AgentAction
@@ -75,3 +75,10 @@ async def test_a_runs_report_reads_off_the_event_loop_and_builds_its_feed_once(m
     assert result["summary_card"]["final_answer"] == "Saved."
     assert len(feeds) == 1  # the secret-step and approval files are read once per report
     assert feeds[0] != threading.get_ident()
+
+
+async def test_the_interrupted_list_reads_off_the_event_loop(monkeypatch) -> None:
+    held, calls, entered, release = _blocking(None)
+    monkeypatch.setattr(frontdoor, "interrupted_runs", _slow(lambda: [], held))
+    result = await _off_the_loop(calls, entered, release, interrupted)
+    assert result == {"runs": []}

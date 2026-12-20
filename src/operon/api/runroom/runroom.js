@@ -137,10 +137,17 @@
   // ---- sidebar and bell ----
   var recentRuns = [];
 
+  // A real cost under half a cent must not read "$0.00" (a paid run would look free).
+  function costText(cost) {
+    if (typeof cost !== "number") return "cost not recorded";
+    if (cost > 0 && cost < 0.005) return "<$0.01";
+    return "$" + cost.toFixed(2);
+  }
+
   function statusLine(run) {
     if (run.done) {
       var n = run.step_count;
-      var cost = typeof run.cost_usd === "number" ? "$" + run.cost_usd.toFixed(2) : "cost not recorded";
+      var cost = costText(run.cost_usd);
       return {
         text: (run.outcome || "Done") + " \u00b7 " + n + (n === 1 ? " step" : " steps") + " \u00b7 " + cost,
         cls: run.status === "succeeded" ? "ok" : (run.status === "failed" ? "bad" : "")

@@ -349,7 +349,7 @@ async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
     if record.status in TERMINAL:
         _mark_finished(run_id)
     latest = _public_screenshot(feed, steps[-1]) if steps else None
-    environment = _environment_of(run_id)
+    environment = feed.environment  # resolved in the thread already
     return {
         "run_id": record.run_id,
         "intent": record.intent,
@@ -747,7 +747,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
     return {
         "run_id": run_id,
         "intent": record.intent,
-        "environment": _environment_of(run_id),
+        "environment": feed.environment,
         "status": status.value,
         "outcome": outcome,
         "done_checked": done_checked(record),

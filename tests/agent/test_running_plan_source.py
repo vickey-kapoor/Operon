@@ -366,3 +366,39 @@ async def test_an_opencua_malformed_reply_keeps_its_words_and_the_plan_answer(mo
     else:  # as before: the first 500 characters of the raw text, plan block included
         assert decision.words_only is not None and decision.words_only == text[:500]
         assert decision.running_plan is None
+
+
+_SPACE_JOINED = "Click Save. PLAN: [>] Save [ ] place order ANSWER: R-1"
+_NEWLINES_KEPT = "Click Save. PLAN:\n[>] Save\n[ ] place order\nANSWER: R-1"
+
+
+@pytest.mark.parametrize("text", [_SPACE_JOINED, _NEWLINES_KEPT])
+def test_a_plan_header_after_words_is_parsed_and_stripped(text: str) -> None:
+    from operon.agent.running_plan import parse_plan_block, strip_plan_block
+
+    plan = parse_plan_block(text)
+    assert plan is not None and [s.text for s in plan.steps] == ["Save", "place order"] and plan.answer == "R-1"
+    assert strip_plan_block(text) == "Click Save."
+
+
+@pytest.mark.parametrize("text", ["My plan: go to the shop", "Here is my plan:\nwe go home"])
+def test_prose_with_plan_in_it_is_not_a_plan(text: str) -> None:
+    from operon.agent.running_plan import parse_plan_block, strip_plan_block
+
+    assert parse_plan_block(text) is None
+    assert strip_plan_block(text) == text
+
+
+@pytest.mark.parametrize("flag", ["on", "off"])
+async def test_a_joined_plan_never_reaches_the_rationale_the_loop_keeps(monkeypatch, tmp_path: Path, flag: str) -> None:
+    from operon.agent.running_plan import join_text_parts
+
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", flag)
+    joined = join_text_parts(["Click Save.", "PLAN:\n[>] Save\n[ ] place order"])
+    assert joined == ("Click Save.\nPLAN:\n[>] Save\n[ ] place order" if flag == "on" else "Click Save. PLAN:\n[>] Save\n[ ] place order")
+    loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
+    _with_rationale(loop, joined)
+    run_id = loop.run_store.create_run("Save the form").run_id
+    await loop.step_run(StepRequest(run_id=run_id))
+    why = frontdoor._steps(loop, run_id)[0]["why"]
+    assert ("place order" not in why and why == "Click Save.") is (flag == "on")

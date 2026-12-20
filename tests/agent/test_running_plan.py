@@ -162,8 +162,10 @@ def test_a_secret_in_the_plan_is_masked_in_the_report(monkeypatch) -> None:
 
 
 def test_a_block_joined_onto_one_line_is_read() -> None:
-    plan = parse_plan_block("Clicking now. PLAN: [x] a [>] b [ ] c ANSWER: d")
-    assert plan is None  # the header must start its own text line; a mid-sentence PLAN: is not a block
+    # Clients join text parts with a space (KAN-388), so a PLAN: after words followed by a checkbox is a block;
+    # a mid-sentence "plan:" with no checkbox after it is prose.
+    assert parse_plan_block("Clicking now. PLAN: [x] a [>] b [ ] c ANSWER: d") is not None
+    assert parse_plan_block("Clicking now. My plan: go to the shop") is None
     plan = parse_plan_block("Clicking now.\nPLAN: [x] a [>] b b2 [ ] c ANSWER: d")
     assert plan is not None
     assert [(s.text, s.status) for s in plan.steps] == [("a", "done"), ("b b2", "now"), ("c", "todo")]

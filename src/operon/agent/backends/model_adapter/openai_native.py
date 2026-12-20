@@ -47,6 +47,7 @@ from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
 from operon.agent.running_plan import (
     is_plan_only,
+    join_text_parts,
     plan_prompt_text,
     plan_reminder,
     visible_words,
@@ -323,12 +324,14 @@ class OpenAIComputerUseBackend(AgentBackend):
 
         output = response.get("output") or []
         calls = [item for item in output if item.get("type") in {"computer_call", "function_call"}]
-        text = " ".join(
-            part.get("text", "").strip()
-            for item in output
-            if item.get("type") == "message"
-            for part in item.get("content") or []
-            if part.get("type") in {"output_text", "text"} and part.get("text", "").strip()
+        text = join_text_parts(
+            [
+                part.get("text", "").strip()
+                for item in output
+                if item.get("type") == "message"
+                for part in item.get("content") or []
+                if part.get("type") in {"output_text", "text"} and part.get("text", "").strip()
+            ]
         )
         conv.pending, conv.invalid = calls, None
         actions: list[NeutralAction] = []

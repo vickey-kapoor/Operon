@@ -32,11 +32,31 @@ _INLINE_BREAK = re.compile(r"\s+(?=\[\s*[xX> ]?\s*\]\s)|\s+(?=ANSWER\s*:)", re.I
 _INLINE_HEADER = re.compile(r"^(\s*\**PLAN\**\s*:\**)\s+(?=\[)", re.IGNORECASE)
 
 
+_LATE_HEADER = re.compile(r"^(?P<words>.*\S)\s+(?P<head>\**PLAN\**\s*:\**)(?P<rest>\s+\[.*|\s*)$", re.IGNORECASE)
+
+
+def _split_late_headers(lines: list[str]) -> list[str]:
+    """Clients join a turn's text parts with a space, so a header can follow other words ("Click Save. PLAN:
+    [>] Save"). Break the line before such a header, but only when a checkbox follows it on the line, or the
+    line ends there and a step line comes next, so prose such as "my plan: go" is left alone."""
+    out: list[str] = []
+    for i, line in enumerate(lines):
+        late = _LATE_HEADER.match(line)
+        if late is not None and (
+            late.group("rest").strip() or (i + 1 < len(lines) and _STEP.match(lines[i + 1]) is not None)
+        ):
+            out.append(late.group("words"))
+            out.append(late.group("head") + late.group("rest"))
+        else:
+            out.append(line)
+    return out
+
+
 def _split_inline(lines: list[str]) -> list[str]:
     """Some clients join a turn's text parts with spaces, so a block can arrive on one line
     ("PLAN: [x] a [>] b ANSWER: c"): break such a line before its header's body, each checkbox and ANSWER."""
     out: list[str] = []
-    for line in lines:
+    for line in _split_late_headers(lines):
         head = _INLINE_HEADER.match(line)
         if head is None:
             out.append(line)
@@ -129,6 +149,12 @@ def cut_keeping_plan(text: str, limit: int) -> str:
     if plan is None:
         return words
     return f"{words}\n\nPLAN:\n{render_plan(plan)}".strip()
+
+
+def join_text_parts(parts: list[str]) -> str:
+    """A reply's text parts joined: with newlines when the flag is on, so a PLAN block that arrives as its own
+    part starts its own line; with a space, as before, when it is off."""
+    return ("\n" if get_settings().running_plan else " ").join(parts)
 
 
 def is_plan_only(text: str | None) -> bool:

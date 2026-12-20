@@ -25,6 +25,7 @@ from operon.agent.backends.base import (
 from operon.agent.batch_hint import batch_instruction
 from operon.agent.running_plan import (
     is_plan_only,
+    join_text_parts,
     plan_prompt_text,
     plan_reminder,
     visible_words,
@@ -249,8 +250,8 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         runnable = [call for call in calls if call.get("name") in CLAUDE_COMPUTER_CALLS]
         conversation.unknown_call_ids = frozenset(call["id"] for call in calls if call not in runnable)
         conversation.call_spans = {}
-        text = " ".join(
-            block["text"].strip() for block in content if block.get("type") == "text" and block.get("text", "").strip()
+        text = join_text_parts(
+            [block["text"].strip() for block in content if block.get("type") == "text" and block.get("text", "").strip()]
         )
 
         perception = ScreenPerception(

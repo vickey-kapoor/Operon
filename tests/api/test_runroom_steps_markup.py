@@ -34,3 +34,15 @@ def test_the_page_still_builds_no_html() -> None:
 def test_the_card_colours_are_the_specified_ones() -> None:
     for colour in ("#DCFCE7", "#166534", "#FFEDD5", "#9A3412", "#E3E6EB", "#FAFBFC", "#5B6270", "#EEF1F5"):
         assert colour in _CSS, colour
+
+
+def test_the_big_picture_uses_the_step_feed_not_the_artifact_route() -> None:
+    load = _JS[_JS.index("function loadShot"):_JS.index("function updateLiveView")]
+    assert "/observer/api/artifact" not in load
+    assert "latest_screenshot" not in _JS
+    assert "screenshot_url" in load or "lastShotUrl" in load
+
+
+def test_the_stop_row_shows_the_answer_field() -> None:
+    assert re.search(r"\bs\.answer\b", _JS)
+    assert "Final answer: " in _JS and "step-answer" in _JS

@@ -215,6 +215,8 @@
 
   function sendTask(ev) {
     ev.preventDefault();
+    // A start already in flight: a second Ctrl+Enter must not start the same task twice.
+    if ($("send").disabled) return;
     var intent = $("task-input").value.trim();
     var err = $("home-error");
     err.hidden = true;
@@ -246,14 +248,16 @@
   }
 
   // ---- run page ----
-  var live = { on: true, ws: null, retry: null, objectUrl: null, shotPath: null, shotToken: 0 };
+  var live = { on: true, ws: null, retry: null, objectUrl: null, shotPath: null, shotToken: 0, taken: null };
   var lastRun = null;
 
   function stopRunWork() {
     if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
     runPoll = null;
     closeLive();
-    live.shotPath = null;
+    // The next run must never show this run's screen as its own.
+    clearImage();
+    showLiveNote("");
     freeStepLog();
   }
 
@@ -323,7 +327,7 @@
   }
 
   // ---- step log (KAN-390) ----
-  // Only the server's masked fields are read here: label, channel, thought, tools, screenshot_url and
+  // Only the server's masked fields are read here: label, channel, thought, answer, tools, screenshot_url and
   // environment_block. The raw action, detail, why and text keys of a step are never shown.
   var CHANNEL_NAMES = { pixels: "Pixels", structure: "Screen structure", code: "Code" };
   var RESULT_SHORT = 160;
@@ -423,6 +427,7 @@
     if (chip) head.appendChild(el("span", "chip-tag " + s.channel, chip));
     node.appendChild(head);
     var body = el("div", "step-body");
+    if (s.answer) body.appendChild(el("p", "step-answer", "Final answer: " + s.answer));
     if (s.thought) {
       var d = el("details", "thought");
       d.appendChild(el("summary", "", "Thought"));
@@ -437,7 +442,7 @@
   }
 
   function rowSig(s) {
-    return JSON.stringify([s.label, s.channel, s.thought, s.tools, s.environment_block, s.ok]);
+    return JSON.stringify([s.label, s.channel, s.thought, s.answer, s.tools, s.environment_block, s.ok]);
   }
 
   function loadThumb(row, url) {
@@ -753,6 +758,9 @@
     $("live-img").hidden = true;
     $("live-img").removeAttribute("src");
     if (live.objectUrl) { URL.revokeObjectURL(live.objectUrl); live.objectUrl = null; }
+    // Forget the loaded screenshot and drop any fetch in flight, so it loads again when shown.
+    live.shotPath = null;
+    live.shotToken++;
   }
 
   function closeLive() {
@@ -767,7 +775,7 @@
   }
 
   function openLive() {
-    if (live.ws || !live.on || !currentRunId) return;
+    if (live.ws || !live.on || !currentRunId || live.taken === currentRunId) return;
     var runId = currentRunId;
     api("/app/api/stream-token", { method: "POST", body: { scope: "view" } }).then(function (t) {
       if (live.ws || !live.on || currentRunId !== runId || (lastRun && lastRun.done)) return;
@@ -776,7 +784,24 @@
       ws.binaryType = "blob";
       live.ws = ws;
       ws.onmessage = function (ev) {
-        if (typeof ev.data === "string") return; // step events: the step log shows those
+        if (typeof ev.data === "string") {
+          // The stream carries one run's frames at a time. Once another run starts, stop showing this
+          // socket and fall back to the selected run's own screenshots (the status poll sets that up).
+          var msg = null;
+          try { msg = JSON.parse(ev.data); } catch (e) { /* not JSON: a step event the log shows */ }
+          if (msg && msg.type === "run_started" && msg.run_id) {
+            if (msg.run_id === runId) {
+              live.taken = null;
+            } else {
+              live.taken = runId;
+              closeLive();
+              clearImage();
+              if (lastRun && currentRunId === runId) updateLiveView(Object.assign({}, lastRun, { live_view: false }));
+            }
+          }
+          return;
+        }
+        if (live.taken === runId) return; // another run owns the stream: never show its frames here
         showFrameUrl(URL.createObjectURL(ev.data));
       };
       ws.onclose = function () {
@@ -791,12 +816,20 @@
     });
   }
 
+  // The big picture is the last step's screenshot_url from the step feed, which already leaves out a
+  // secret step's image; a step with none (a secret step) shows no picture.
+  function lastShotUrl(run) {
+    var steps = run.recent_steps || [];
+    var last = steps.length ? steps[steps.length - 1] : null;
+    return (last && last.screenshot_url) || null;
+  }
+
   function loadShot(run) {
-    var path = run.latest_screenshot;
+    var path = lastShotUrl(run);
     if (!path || path === live.shotPath) return;
     live.shotPath = path;
     var mine = ++live.shotToken;
-    fetch("/observer/api/artifact?path=" + encodeURIComponent(path), { headers: { "X-API-Key": getKey() }, cache: "no-store" })
+    fetch(path, { headers: { "X-API-Key": getKey() }, cache: "no-store" })
       .then(function (res) { if (!res.ok) throw new Error("no image"); return res.blob(); })
       .then(function (blob) {
         if (mine !== live.shotToken || currentRunId !== run.run_id) return;
@@ -814,8 +847,11 @@
     }
     if (run.done || !run.live_view) {
       closeLive();
-      if (run.latest_screenshot) {
+      if (lastShotUrl(run)) {
         loadShot(run);
+      } else if (run.done && run.recent_steps && run.recent_steps.length) {
+        clearImage();
+        showLiveNote("No picture for this step.");
       } else if (!run.done) {
         showLiveNote("Live view is not available for this run");
       } else {

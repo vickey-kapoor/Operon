@@ -152,7 +152,7 @@ def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
             expect(page.locator("#live-img")).to_be_visible(timeout=15_000)
             expect(page.locator("#step-counter")).to_contain_text("Step 3 of 25")
             assert len(starts) == 1, "a repeated Ctrl+Enter started the task twice"
-            expect(page.locator("#steps")).to_contain_text(ANSWER)  # the whole answer, not 80 characters
+            expect(page.locator("#steps .step-row .step-answer")).to_have_text("Final answer: " + ANSWER)  # in the row, whole, not 80 characters
 
             # the step log (KAN-390): a labelled row per step, a browser group, a Thought block, a loaded thumbnail
             expect(page.locator("#steps .step-row .step-label", has_text="Clicked (").first).to_be_visible(timeout=15_000)

@@ -37,6 +37,7 @@ logger = logging.getLogger(__name__)
 RAN_LIMIT = 200
 RESULT_LIMIT = 300
 LABEL_LIMIT = 160
+ANSWER_LIMIT = 4000
 _IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg"})
 _FIELD_ROLES = frozenset({
     "textbox", "text", "entry", "edit", "input", "textarea", "searchbox", "password", "password_text", "combobox",
@@ -292,6 +293,15 @@ def _block(ctx: FeedContext, channel: str) -> str | None:
     return "Using desktop" if ctx.environment == "desktop" else "Using web browser"
 
 
+def _stop_answer(ctx: FeedContext, entry: Any, thought: str) -> str:
+    """A stop's final answer, masked and whole: the stop text, else the model's words, else the detail."""
+    executed = entry.executed_action
+    if executed.action.action_type is not ActionType.STOP:
+        return ""
+    raw = getattr(executed.action, "text", None) or thought or getattr(executed, "detail", None) or ""
+    return _mask(ctx, str(raw), ANSWER_LIMIT)
+
+
 def step_fields(ctx: FeedContext, entry: Any, thought: str) -> dict[str, Any]:
     """The Run room's fields for one logged step. ``thought`` is the already-filtered rationale."""
     executed = entry.executed_action
@@ -304,6 +314,7 @@ def step_fields(ctx: FeedContext, entry: Any, thought: str) -> dict[str, Any]:
         "label": _mask(ctx, label, LABEL_LIMIT),
         "channel": channel,
         "thought": _mask(ctx, thought, 4000),
+        "answer": _stop_answer(ctx, entry, thought),
         "tools": _tool_cards(ctx, entry),
         "screenshot_url": f"/app/api/runs/{ctx.run_id}/steps/{entry.step_index}/screenshot" if image else None,
         "environment_block": _block(ctx, channel),
@@ -317,6 +328,7 @@ def attempt_fields(ctx: FeedContext, attempt: Any) -> dict[str, Any]:
         "label": _mask(ctx, step_label(attempt.action, ctx.controls), LABEL_LIMIT),
         "channel": channel,
         "thought": "",
+        "answer": "",
         "tools": [],
         "screenshot_url": None,
         "environment_block": _block(ctx, channel),

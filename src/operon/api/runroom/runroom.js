@@ -323,7 +323,7 @@
   }
 
   // ---- step log (KAN-390) ----
-  // Only the server's masked fields are read here: label, channel, thought, tools, screenshot_url and
+  // Only the server's masked fields are read here: label, channel, thought, answer, tools, screenshot_url and
   // environment_block. The raw action, detail, why and text keys of a step are never shown.
   var CHANNEL_NAMES = { pixels: "Pixels", structure: "Screen structure", code: "Code" };
   var RESULT_SHORT = 160;
@@ -423,6 +423,7 @@
     if (chip) head.appendChild(el("span", "chip-tag " + s.channel, chip));
     node.appendChild(head);
     var body = el("div", "step-body");
+    if (s.answer) body.appendChild(el("p", "step-answer", "Final answer: " + s.answer));
     if (s.thought) {
       var d = el("details", "thought");
       d.appendChild(el("summary", "", "Thought"));
@@ -437,7 +438,7 @@
   }
 
   function rowSig(s) {
-    return JSON.stringify([s.label, s.channel, s.thought, s.tools, s.environment_block, s.ok]);
+    return JSON.stringify([s.label, s.channel, s.thought, s.answer, s.tools, s.environment_block, s.ok]);
   }
 
   function loadThumb(row, url) {
@@ -660,12 +661,20 @@
     });
   }
 
+  // The big picture is the last step's screenshot_url from the step feed, which already leaves out a
+  // secret step's image; a step with none (a secret step) shows no picture.
+  function lastShotUrl(run) {
+    var steps = run.recent_steps || [];
+    var last = steps.length ? steps[steps.length - 1] : null;
+    return (last && last.screenshot_url) || null;
+  }
+
   function loadShot(run) {
-    var path = run.latest_screenshot;
+    var path = lastShotUrl(run);
     if (!path || path === live.shotPath) return;
     live.shotPath = path;
     var mine = ++live.shotToken;
-    fetch("/observer/api/artifact?path=" + encodeURIComponent(path), { headers: { "X-API-Key": getKey() }, cache: "no-store" })
+    fetch(path, { headers: { "X-API-Key": getKey() }, cache: "no-store" })
       .then(function (res) { if (!res.ok) throw new Error("no image"); return res.blob(); })
       .then(function (blob) {
         if (mine !== live.shotToken || currentRunId !== run.run_id) return;
@@ -683,8 +692,11 @@
     }
     if (run.done || !run.live_view) {
       closeLive();
-      if (run.latest_screenshot) {
+      if (lastShotUrl(run)) {
         loadShot(run);
+      } else if (run.done && run.recent_steps && run.recent_steps.length) {
+        clearImage();
+        showLiveNote("No picture for this step.");
       } else if (!run.done) {
         showLiveNote("Live view is not available for this run");
       } else {

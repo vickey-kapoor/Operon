@@ -191,7 +191,7 @@ def test_the_token_pattern_catches_every_spelling() -> None:
     assert _token_readers_without_the_environment("x.yml", one) == ["x.yml:b"]
 
 
-@pytest.mark.parametrize("callee", ["grounding.yml", "osworld-bench.yml"])
+@pytest.mark.parametrize("callee", ["grounding.yml", "osworld-bench.yml", "mind2web.yml"])
 def test_every_caller_of_a_paid_workflow_passes_the_gemini_key(callee: str) -> None:
     # A dropped key reaches the called job as an empty string, so the run would fail late (or after the VM started).
     callers = [
@@ -341,7 +341,75 @@ def test_a_caller_passes_model_keys_by_name_to_a_callee_that_declares_them_and_g
         ("osworld-bench.yml", "bench"),
         ("grounding.yml", "grounding"),
         ("grounding.yml", "dry-run"),
+        ("mind2web.yml", "check-grader"),
+        ("mind2web.yml", "run"),
+        ("mind2web.yml", "grade"),
+        ("mind2web.yml", "dry-run"),
     ],
 )
 def test_the_paid_jobs_wait_for_approval(file: str, job: str) -> None:
     assert _environment_name(_workflows()[file]["jobs"][job]) == "paid-runs"
+
+
+def test_mind2web_jobs_each_hold_only_the_keys_they_need() -> None:
+    # KAN-263: the agent's run (driving live, untrusted sites) never gets the grader's OpenAI key unless its own model is
+    # a GPT one, and the grader jobs never get an agent key.
+    jobs = _workflows()["mind2web.yml"]["jobs"]
+    for job in ("check-grader", "grade"):
+        env = jobs[job]["env"]
+        assert env["OPENAI_API_KEY"] == "${{ secrets.OPENAI_API_KEY }}"
+        assert "GEMINI_API_KEY" not in env and "ANTHROPIC_API_KEY" not in env
+        assert "secrets.GEMINI_API_KEY" not in json.dumps(jobs[job]) and "secrets.ANTHROPIC_API_KEY" not in json.dumps(jobs[job])
+    env = jobs["run"]["env"]
+    assert env["GEMINI_API_KEY"] == "${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}"
+    assert env["ANTHROPIC_API_KEY"] == "${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}"
+    assert env["OPENAI_API_KEY"] == (
+        "${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}"
+    )
+
+
+def test_mind2web_grading_runs_main_code_and_never_runs_the_downloaded_artifact() -> None:
+    jobs = _workflows()["mind2web.yml"]["jobs"]
+    # Every job, the agent's run too, checks out the default branch: running a PR's code there could poison the
+    # default branch's Actions cache (CodeQL cache poisoning on #521), so the workflow takes no ref at all.
+    for job in ("check-grader", "run", "grade"):
+        checkout = next(s for s in jobs[job]["steps"] if str(s.get("uses", "")).startswith("actions/checkout@"))
+        assert checkout["with"]["ref"] == "${{ github.event.repository.default_branch }}"
+    workflow = _workflows()["mind2web.yml"]
+    on = workflow.get("on", workflow.get(True))
+    assert "ref" not in on["workflow_call"]["inputs"] and "ref" not in on["workflow_dispatch"]["inputs"]
+    assert "inputs.ref" not in json.dumps(jobs)
+    for job in jobs.values():
+        for step in job["steps"]:
+            if str(step.get("uses", "")).startswith("actions/checkout@"):
+                assert step["with"]["persist-credentials"] is False
+    assert jobs["grade"]["needs"] == "run" and jobs["run"]["needs"] == "check-grader"
+    assert jobs["grade"]["permissions"] == {"contents": "read", "actions": "read"}
+
+
+def test_mind2web_checks_the_run_settings_before_any_approve_or_spend() -> None:
+    # Fable on #521: a bad hand-started input was refused only in the run job, after an Approve and a paid grader call.
+    jobs = _workflows()["mind2web.yml"]["jobs"]
+    check = jobs["check-inputs"]
+    assert "environment" not in check and check["permissions"] == {}
+    assert "secrets." not in json.dumps(check)
+    script = check["steps"][0]["run"]
+    for name in ("$MODEL", "$GEMINI_MODEL_ID", "$LIMIT", "$ONLY", "$STEPS", "$MAX_RUN_COST_USD"):
+        assert name in script, name
+    assert jobs["check-grader"]["needs"] == "check-inputs" and jobs["run"]["needs"] == "check-grader"
+
+
+def test_the_grader_packages_are_installed_with_hashes() -> None:
+    # Fable on #521: the jobs holding OPENAI_API_KEY installed the grader's packages by version only.
+    jobs = _workflows()["mind2web.yml"]["jobs"]
+    for job in ("check-grader", "grade"):
+        script = next(s["run"] for s in jobs[job]["steps"] if s.get("name") == "Make the grader's Python environment")
+        install = [line for line in script.splitlines() if "pip install" in line]
+        assert install and all("--require-hashes -r evals/mind2web_grader_requirements.txt" in line for line in install)
+    text = (WORKFLOWS.parents[1] / "evals" / "mind2web_grader_requirements.txt").read_text(encoding="utf-8")
+    pins = [line.split(" ")[0] for line in text.splitlines() if line and not line.startswith((" ", "#"))]
+    assert {"backoff==2.2.1", "openai==1.68.2", "pillow==11.1.0"} <= set(pins)
+    blocks = [b for b in text.split("\n") if b and not b.startswith("#")]
+    for pin in pins:
+        start = blocks.index(next(b for b in blocks if b.startswith(pin)))
+        assert blocks[start + 1].strip().startswith("--hash=sha256:"), pin

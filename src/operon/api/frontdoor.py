@@ -573,6 +573,16 @@ def outcome_label(record) -> str:
     return _OUTCOME.get(record.status, record.status.value)
 
 
+def outcome_banner(record) -> dict[str, str]:
+    """The finished run's banner (KAN-394): its words come from ``outcome_label``, its tone from the status."""
+    outcome = outcome_label(record)
+    if record.status is RunStatus.SUCCEEDED:
+        return {"text": "Task completed" if outcome == _OUTCOME[RunStatus.SUCCEEDED] else outcome, "tone": "ok"}
+    if record.status is RunStatus.FAILED:
+        return {"text": "Task failed" if outcome == _OUTCOME[RunStatus.FAILED] else outcome, "tone": "bad"}
+    return {"text": outcome, "tone": "stopped" if record.status is RunStatus.CANCELLED else "info"}
+
+
 def recent_runs(limit: int = 20) -> list[dict[str, Any]]:
     """The newest runs on this computer, newest first, for listings.
 
@@ -602,6 +612,7 @@ def recent_runs(limit: int = 20) -> list[dict[str, Any]]:
             "done_checked": done_checked(state),
             "done": state.status in TERMINAL,
             "step_count": state.step_count,
+            "cost_usd": _usage_cost(state.run_id),  # None when usage is missing: a gap is not $0 (KAN-177)
             "updated_at": state_path.stat().st_mtime,
         })
         if len(runs) >= limit:
@@ -631,7 +642,10 @@ def _usage_cost(run_id: str) -> float | None:
     try:
         from operon.api.run_usage import summarize_run_usage
 
-        return round(summarize_run_usage(run_id).estimated_cost_usd, 4)
+        usage = summarize_run_usage(run_id)
+        if usage.steps_without_usage or usage.unreadable_usage_files:
+            return None  # a step's cost is missing: the total would read as less than it was (KAN-177)
+        return round(usage.estimated_cost_usd, 4)
     except Exception:  # a report without cost beats no report
         logger.debug("usage summary failed for %s", run_id, exc_info=True)
         return None
@@ -697,6 +711,17 @@ async def build_report(run_id: str) -> dict[str, Any]:
     if takeovers:
         summary += f", {takeovers} takeover{'s' if takeovers != 1 else ''}"
     summary += "."
+    final_message = _final_message(steps, record)
+    card = None
+    if status in TERMINAL:
+        card = step_feed.finished_summary(
+            step_feed.feed_context(run_id, loop.run_store.root_dir, _environment_of(run_id)),
+            steps,
+            succeeded=status is RunStatus.SUCCEEDED,
+            done_checked=done_checked(record),
+            final_message=final_message,
+            failure_detail=getattr(record, "failure_detail", None) or (stop_reason.replace("_", " ") if stop_reason and status is not RunStatus.SUCCEEDED else None),
+        )
     return {
         "run_id": run_id,
         "intent": record.intent,
@@ -708,7 +733,9 @@ async def build_report(run_id: str) -> dict[str, Any]:
         "stop_reason": stop_reason,
         "failure_cause": failure_cause.value if failure_cause is not None else None,
         "failure_detail": getattr(record, "failure_detail", None),
-        "final_message": _final_message(steps, record),
+        "final_message": final_message,
+        "banner": outcome_banner(record),
+        "summary_card": card,
         "steps": record.step_count,
         "retries": retries,
         "failed_steps": failed_steps,

@@ -140,7 +140,11 @@
   function statusLine(run) {
     if (run.done) {
       var n = run.step_count;
-      return { text: (run.outcome || "Done") + " \u00b7 " + n + (n === 1 ? " step" : " steps"), cls: run.status === "succeeded" ? "ok" : "" };
+      var cost = typeof run.cost_usd === "number" ? "$" + run.cost_usd.toFixed(2) : "cost not recorded";
+      return {
+        text: (run.outcome || "Done") + " \u00b7 " + n + (n === 1 ? " step" : " steps") + " \u00b7 " + cost,
+        cls: run.status === "succeeded" ? "ok" : (run.status === "failed" ? "bad" : "")
+      };
     }
     if (run.status === "waiting_for_user") return { text: "Waiting for you", cls: "wait" };
     return { text: "In progress \u00b7 step " + run.step_count, cls: "" };
@@ -269,6 +273,7 @@
     $("message-note").hidden = true;
     $("message-input").value = "";
     $("steps").textContent = "";
+    clearFinish();
     $("run-title").hidden = true;
     $("step-counter").hidden = true;
     $("stop-run").hidden = true;
@@ -703,6 +708,80 @@
     }).then(function () { if (lastRun && !lastRun.done) $("message-send").disabled = false; });
   }
 
+  // ---- finished run (KAN-394): banner, final answer, summary card, cleaned bundle ----
+  function clearFinish() {
+    var box = $("finish");
+    box.textContent = "";
+    box.hidden = true;
+    if (stepLog) stepLog.finishId = null;
+  }
+
+  function listCard(box, title, items, empty) {
+    box.appendChild(el("h3", null, title));
+    if (!items.length) { box.appendChild(el("p", "none", empty)); return; }
+    var ul = el("ul");
+    items.forEach(function (text) { ul.appendChild(el("li", null, text)); });
+    box.appendChild(ul);
+  }
+
+  function withMore(items, more) {
+    return more ? items.concat(["and " + more + " more"]) : items;
+  }
+
+  function downloadBundle(runId, button) {
+    button.disabled = true;
+    fetch("/observer/api/export/" + encodeURIComponent(runId), { headers: { "X-API-Key": getKey() }, cache: "no-store" })
+      .then(function (res) {
+        if (res.status === 401) { showConnect("That key was not accepted."); throw new ApiError(401, ""); }
+        if (!res.ok) throw new Error("export failed");
+        return res.blob();
+      })
+      .then(function (blob) {
+        var url = URL.createObjectURL(blob);
+        var a = el("a");
+        a.href = url;
+        a.download = runId + ".zip";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+      })
+      .catch(function (e) { if (!(e && e.status === 401)) window.alert("Could not download the bundle."); })
+      .then(function () { button.disabled = false; });
+  }
+
+  function renderFinish(report) {
+    var box = $("finish");
+    var card = report && report.summary_card;
+    if (!card || !report.banner || currentRunId !== report.run_id) return;
+    box.textContent = "";
+    var banner = el("div", "banner " + report.banner.tone);
+    banner.setAttribute("role", "status");
+    banner.appendChild(el("span", "banner-text", report.banner.text));
+    var dl = el("button", "btn-text", "Download cleaned bundle");
+    dl.type = "button";
+    dl.addEventListener("click", function () { downloadBundle(report.run_id, dl); });
+    banner.appendChild(dl);
+    if (card.why && report.banner.tone !== "ok") banner.appendChild(el("p", "banner-why", card.why));
+    box.appendChild(banner);
+
+    var final = el("section", "final-card");
+    final.appendChild(el("p", "section-label", "FINAL ANSWER"));
+    final.appendChild(el("p", "final-answer", card.final_answer || "Operon gave no final answer."));
+    box.appendChild(final);
+
+    var sum = el("section", "summary-card");
+    listCard(sum, "What it did", withMore(card.done || [], card.done_more), "Nothing was done.");
+    listCard(sum, "Values it used", withMore((card.values || []).map(function (v) {
+      return "Step " + v.step + ": " + v.value;
+    }), card.values_more), "No typed values.");
+    listCard(sum, "How I checked it was done", card.checked || [], "Nothing was checked.");
+    listCard(sum, "What it couldn't do", withMore(card.could_not || [], card.could_not_more), "Nothing left over.");
+    box.appendChild(sum);
+    box.hidden = false;
+    if (stepLog) stepLog.finishId = report.run_id;
+  }
+
   function loadReportOnce(run) {
     var log = stepLog;
     if (log.reportLoads >= 2 || (log.reportLoads === 1 && !run.done)) return;
@@ -710,6 +789,7 @@
     api("/app/api/runs/" + encodeURIComponent(run.run_id) + "/report").then(function (report) {
       if (stepLog !== log) return;
       mergeSteps((report && report.timeline) || []);
+      if (run.done) renderFinish(report);
     }).catch(function () { /* the status window still shows the newest steps */ });
   }
 
@@ -791,12 +871,26 @@
     });
   }
 
+  // The last picture of the run: the newest step image the server offers. That rule leaves out a
+  // secret step's image (KAN-103), which the raw latest_screenshot path would not.
+  function lastShotUrl(run) {
+    var steps = run.recent_steps || [];
+    for (var i = steps.length - 1; i >= 0; i--) {
+      if (steps[i].screenshot_url) return steps[i].screenshot_url;
+    }
+    return null;
+  }
+
   function loadShot(run) {
-    var path = run.latest_screenshot;
-    if (!path || path === live.shotPath) return;
-    live.shotPath = path;
+    var url = lastShotUrl(run);
+    if (!url) {
+      if (run.done && !live.objectUrl) showLiveNote("No picture of the last screen is kept for this run.");
+      return;
+    }
+    if (url === live.shotPath) return;
+    live.shotPath = url;
     var mine = ++live.shotToken;
-    fetch("/observer/api/artifact?path=" + encodeURIComponent(path), { headers: { "X-API-Key": getKey() }, cache: "no-store" })
+    fetch(url, { headers: { "X-API-Key": getKey() }, cache: "no-store" })
       .then(function (res) { if (!res.ok) throw new Error("no image"); return res.blob(); })
       .then(function (blob) {
         if (mine !== live.shotToken || currentRunId !== run.run_id) return;
@@ -814,13 +908,8 @@
     }
     if (run.done || !run.live_view) {
       closeLive();
-      if (run.latest_screenshot) {
-        loadShot(run);
-      } else if (!run.done) {
-        showLiveNote("Live view is not available for this run");
-      } else {
-        showLiveNote("The run has finished.");
-      }
+      if (lastShotUrl(run) || run.done) loadShot(run);
+      else showLiveNote("Live view is not available for this run");
       return;
     }
     if (!live.ws) {

@@ -60,7 +60,7 @@ async def start(task: frontdoor.FrontDoorTask) -> dict[str, Any]:
 @router.get("/runs")
 async def list_runs(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
     """The newest runs on this computer, for listings."""
-    return {"runs": frontdoor.recent_runs(limit)}
+    return {"runs": await asyncio.to_thread(frontdoor.recent_runs, limit)}
 
 
 @router.get("/runs/{run_id}")

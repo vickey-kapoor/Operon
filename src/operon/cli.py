@@ -619,12 +619,13 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--allow-remote", action="store_true", help="allow a non-loopback --host; this exposes the API beyond this machine")
     serve.set_defaults(func=_serve)
 
-    from operon import keys_command, secrets_command
+    from operon import browser_profile_command, keys_command, secrets_command
     from operon.environments import cli as environments_cli
     from operon.environments import guest
 
     secrets_command.add_parser(sub)
     keys_command.add_parser(sub)
+    browser_profile_command.add_parser(sub)
     environments_cli.add_parser(sub)
     guest.add_parser(sub)
     return parser

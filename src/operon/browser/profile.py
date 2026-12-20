@@ -1,0 +1,118 @@
+"""Operon's own persistent browser profile (KAN-406).
+
+One folder, ``<runtime root>/browser-profile``, kept between batch-mode browser runs when
+``OPERON_BROWSER_PROFILE`` is on, so a site the person signed in to stays signed in. It is owner-only
+and never a system browser's user-data folder. A profile can be open in one Chromium at a time, so
+the person's sign-in window and each run take :class:`ProfileLock` first: whoever cannot take it does
+not touch the profile.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+from operon.core.paths import browser_profile_dir, runtime_dir
+
+# Where everyday browsers keep the person's own profile, relative to the home folder. Operon refuses
+# to use a folder inside any of these, even if the runtime root is pointed at one.
+_SYSTEM_PROFILE_PARTS: tuple[tuple[str, ...], ...] = (
+    (".config", "google-chrome"),
+    (".config", "chromium"),
+    (".config", "microsoft-edge"),
+    (".config", "BraveSoftware"),
+    ("snap", "chromium"),
+    ("Library", "Application Support", "Google", "Chrome"),
+    ("Library", "Application Support", "Chromium"),
+    ("Library", "Application Support", "Microsoft Edge"),
+    ("Library", "Application Support", "BraveSoftware"),
+    ("AppData", "Local", "Google", "Chrome"),
+    ("AppData", "Local", "Chromium"),
+    ("AppData", "Local", "Microsoft", "Edge"),
+    ("AppData", "Local", "BraveSoftware"),
+)
+
+
+class ProfileError(RuntimeError):
+    """The profile folder cannot be used safely."""
+
+
+def is_system_browser_profile(path: Path) -> bool:
+    """True when ``path`` is, or is inside, a known everyday-browser user-data folder."""
+    resolved = path.expanduser().resolve()
+    home = Path.home().resolve()
+    return any(resolved.is_relative_to(home.joinpath(*parts)) for parts in _SYSTEM_PROFILE_PARTS)
+
+
+def ensure_profile_dir() -> Path:
+    """Create Operon's profile folder owner-only, tighten it if it already exists, and return it."""
+    path = browser_profile_dir()
+    if is_system_browser_profile(path):
+        raise ProfileError(f"{path} is inside a system browser's profile folder; Operon will not use it")
+    path.mkdir(parents=True, exist_ok=True)
+    if sys.platform != "win32":
+        os.chmod(path, 0o700)  # owner-only, also when an earlier version left it wider
+    return path
+
+
+def _lock_path() -> Path:
+    return runtime_dir() / "browser-profile.lock"
+
+
+class ProfileLock:
+    """A cross-process lock on the profile, held while one Chromium has it open.
+
+    ``try_acquire`` never waits: it returns False when another run or the sign-in window holds it.
+    The operating system drops the lock if the holder dies, so a crash never leaves the profile stuck.
+    """
+
+    def __init__(self) -> None:
+        self._handle: Any = None
+
+    @property
+    def held(self) -> bool:
+        return self._handle is not None
+
+    def try_acquire(self) -> bool:
+        if self._handle is not None:
+            return True
+        path = _lock_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        if sys.platform != "win32":
+            os.chmod(path, 0o600)
+        handle = os.fdopen(fd, "r+b", buffering=0)
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                if os.fstat(fd).st_size == 0:
+                    handle.write(b"x")
+                handle.seek(0)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            handle.close()
+            return False
+        self._handle = handle
+        return True
+
+    def release(self) -> None:
+        handle, self._handle = self._handle, None
+        if handle is None:
+            return
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        finally:
+            handle.close()

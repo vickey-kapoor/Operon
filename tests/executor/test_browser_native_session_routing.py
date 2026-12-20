@@ -239,6 +239,7 @@ def _session(page):
     session = _BrowserSession.__new__(_BrowserSession)
     session.page = page
     session.context = MagicMock(pages=[page])
+    session.profile_lock = None
     return session
 
 

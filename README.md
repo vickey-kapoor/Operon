@@ -112,6 +112,10 @@ desktop apps instead of the browser (it moves your real mouse and keyboard); `op
 machines a desktop run can use ([environments](docs/environments.md)). More in the
 [API guide](docs/api.md#operon-run-and-the-run-api).
 
+To stay signed in between browser runs, set `OPERON_BROWSER_PROFILE=on` and sign in once with
+`operon browser-profile open`: Operon keeps a profile of its own, never your everyday Chrome
+profile ([configuration](docs/configuration.md)).
+
 Or, with `operon serve` running, give it a task over HTTP:
 
 ```bash

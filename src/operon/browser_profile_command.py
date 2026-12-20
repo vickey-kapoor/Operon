@@ -1,0 +1,80 @@
+"""``operon browser-profile``: sign in once to the sites you choose (KAN-406).
+
+``open`` shows a window on Operon's own profile folder. Runs use that profile only when
+``OPERON_BROWSER_PROFILE=on``. It is never your everyday Chrome or Edge profile.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import sys
+from typing import Any
+
+from operon.browser.profile import ProfileError, ProfileLock, ensure_profile_dir
+from operon.core.urls import is_web_url, web_url_refusal
+
+
+async def _start_playwright() -> Any:
+    from playwright.async_api import async_playwright
+
+    return await async_playwright().start()
+
+
+async def _open(url: str | None) -> int:
+    if url is not None and not is_web_url(url):
+        print(web_url_refusal(url, "browser-profile open"), file=sys.stderr)
+        return 2
+    try:
+        folder = ensure_profile_dir()
+    except ProfileError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    lock = ProfileLock()
+    if not lock.try_acquire():
+        print("The profile is in use by a run or another window. Try again when it is closed.", file=sys.stderr)
+        return 1
+    playwright = None
+    try:
+        try:
+            playwright = await _start_playwright()
+            context = await playwright.chromium.launch_persistent_context(
+                user_data_dir=str(folder), headless=False, no_viewport=True,
+            )
+        except Exception as exc:
+            print(f"Could not open the browser: {exc}", file=sys.stderr)
+            return 1
+        closed = asyncio.Event()
+        context.on("close", lambda *_: closed.set())
+        page = context.pages[0] if context.pages else await context.new_page()
+        if url is not None:
+            await page.goto(url)
+        print("Sign in to the sites you want, then close the window. Runs use this profile only with OPERON_BROWSER_PROFILE=on.")
+        await closed.wait()
+        return 0
+    finally:
+        if playwright is not None:
+            try:
+                await playwright.stop()
+            except Exception:
+                pass
+        lock.release()
+
+
+def _open_entry(args: argparse.Namespace) -> int:
+    return asyncio.run(_open(args.url))
+
+
+def add_parser(sub) -> None:
+    parser = sub.add_parser(
+        "browser-profile",
+        help="manage Operon's own signed-in browser profile (runs use it only when OPERON_BROWSER_PROFILE=on)",
+    )
+    actions = parser.add_subparsers(dest="browser_profile_command", required=True)
+    open_parser = actions.add_parser(
+        "open",
+        help="open Operon's own browser profile in a window so you can sign in; exits when you close it. "
+        "Runs use this profile only when OPERON_BROWSER_PROFILE=on. Never your everyday Chrome profile.",
+    )
+    open_parser.add_argument("--url", default=None, help="page to open first (http or https)")
+    open_parser.set_defaults(func=_open_entry)

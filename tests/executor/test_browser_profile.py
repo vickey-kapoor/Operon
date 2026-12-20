@@ -1,0 +1,238 @@
+"""Operon's own persistent browser profile (KAN-406). Mocked Playwright: no browser, no network."""
+from __future__ import annotations
+
+import asyncio
+import stat
+import sys
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from operon import browser_profile_command
+from operon.browser import profile as profile_mod
+from operon.core.paths import browser_profile_dir
+
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+
+
+@pytest.fixture()
+def runtime_root(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path / "rt"))
+    return tmp_path / "rt"
+
+
+@pytest.fixture()
+def executor(tmp_path, runtime_root):
+    from operon.executor.browser_native import NativeBrowserExecutor
+
+    return NativeBrowserExecutor(artifact_dir=tmp_path / "art", headless=True, record_video=False)
+
+
+def _fake_pw():
+    page = AsyncMock()
+    context = AsyncMock()
+    context.new_page = AsyncMock(return_value=page)
+    context.pages = []
+    browser = AsyncMock()
+    browser.new_context = AsyncMock(return_value=context)
+    chromium = AsyncMock()
+    chromium.launch = AsyncMock(return_value=browser)
+    chromium.launch_persistent_context = AsyncMock(return_value=context)
+    pw = AsyncMock()
+    pw.chromium = chromium
+    pw.start = AsyncMock(return_value=pw)
+    pw.stop = AsyncMock()
+    return pw
+
+
+def _patches(executor, pw):
+    return (
+        patch("playwright.async_api.async_playwright", return_value=pw),
+        patch.object(executor, "_attach_page_listeners"),
+        patch.object(executor, "_close_other_sessions", new=AsyncMock()),
+    )
+
+
+async def _start(executor, pw, run_id="r1"):
+    a, b, c = _patches(executor, pw)
+    with a, b, c:
+        return await executor._ensure_session_batch(run_id, foreground=False)
+
+
+def test_the_profile_folder_is_under_the_runtime_root(runtime_root):
+    assert browser_profile_dir() == runtime_root / "browser-profile"
+
+
+@posix_only
+def test_the_profile_folder_is_created_owner_only(runtime_root):
+    path = profile_mod.ensure_profile_dir()
+    assert path == runtime_root / "browser-profile"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o700
+
+
+@posix_only
+def test_an_existing_wide_open_profile_folder_is_tightened(runtime_root):
+    path = runtime_root / "browser-profile"
+    path.mkdir(parents=True)
+    path.chmod(0o755)
+    profile_mod.ensure_profile_dir()
+    assert stat.S_IMODE(path.stat().st_mode) == 0o700
+
+
+@posix_only
+def test_the_lock_file_is_owner_only(runtime_root):
+    lock = profile_mod.ProfileLock()
+    assert lock.try_acquire()
+    try:
+        mode = stat.S_IMODE((runtime_root / "browser-profile.lock").stat().st_mode)
+        assert mode == 0o600
+    finally:
+        lock.release()
+
+
+def test_a_folder_inside_a_system_browser_profile_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    chrome = tmp_path / ".config" / "google-chrome"
+    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(chrome / "Default"))
+    with pytest.raises(profile_mod.ProfileError):
+        profile_mod.ensure_profile_dir()
+    assert not (chrome / "Default" / "browser-profile").exists()
+
+
+def test_a_second_holder_cannot_take_the_lock_until_the_first_lets_go(runtime_root):
+    first, second = profile_mod.ProfileLock(), profile_mod.ProfileLock()
+    assert first.try_acquire()
+    assert not second.try_acquire()
+    first.release()
+    assert second.try_acquire()
+    second.release()
+
+
+@pytest.mark.asyncio
+async def test_flag_off_launches_a_fresh_context_as_before(executor, monkeypatch):
+    monkeypatch.delenv("OPERON_BROWSER_PROFILE", raising=False)
+    pw = _fake_pw()
+    session = await _start(executor, pw)
+    pw.chromium.launch.assert_awaited_once()
+    pw.chromium.launch_persistent_context.assert_not_called()
+    assert session.profile_lock is None
+    assert not browser_profile_dir().exists()
+
+
+@pytest.mark.asyncio
+async def test_flag_on_uses_the_persistent_context_on_operons_own_folder(executor, monkeypatch, runtime_root):
+    monkeypatch.setenv("OPERON_BROWSER_PROFILE", "on")
+    pw = _fake_pw()
+    session = await _start(executor, pw)
+    pw.chromium.launch.assert_not_called()
+    pw.chromium.launch_persistent_context.assert_awaited_once()
+    kwargs = pw.chromium.launch_persistent_context.await_args.kwargs
+    assert kwargs["user_data_dir"] == str(runtime_root / "browser-profile")
+    assert kwargs["headless"] is True
+    assert "viewport" in kwargs
+    assert session.browser is None
+    assert session.profile_lock is not None and session.profile_lock.held
+    # Closing the session closes the context and lets go of the profile.
+    await executor.aclose_run("r1")
+    session.context.close.assert_awaited()
+    assert not session.profile_lock.held
+
+
+@pytest.mark.asyncio
+async def test_a_second_run_while_the_profile_is_held_gets_a_fresh_browser(executor, monkeypatch, caplog):
+    monkeypatch.setenv("OPERON_BROWSER_PROFILE", "on")
+    holder = profile_mod.ProfileLock()
+    assert holder.try_acquire()
+    try:
+        pw = _fake_pw()
+        with caplog.at_level("WARNING"):
+            session = await _start(executor, pw, "r2")
+        pw.chromium.launch.assert_awaited_once()
+        pw.chromium.launch_persistent_context.assert_not_called()
+        assert session.profile_lock is None
+        assert "fresh, empty browser" in caplog.text
+    finally:
+        holder.release()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_persistent_launch_lets_go_of_the_profile(executor, monkeypatch):
+    monkeypatch.setenv("OPERON_BROWSER_PROFILE", "on")
+    pw = _fake_pw()
+    pw.chromium.launch_persistent_context = AsyncMock(side_effect=RuntimeError("boom"))
+    with pytest.raises(RuntimeError):
+        await _start(executor, pw)
+    again = profile_mod.ProfileLock()
+    assert again.try_acquire()
+    again.release()
+
+
+# -- operon browser-profile open ---------------------------------------------------------
+
+
+def _open_with(pw, url=None):
+    async def start():
+        return pw
+
+    with patch.object(browser_profile_command, "_start_playwright", start):
+        return asyncio.run(browser_profile_command._open(url))
+
+
+def _closing_pw():
+    pw = _fake_pw()
+    context = pw.chromium.launch_persistent_context.return_value
+    page = AsyncMock()
+    context.pages = [page]
+    context.on = MagicMock(side_effect=lambda event, cb: cb())  # the person closes the window at once
+    return pw, context, page
+
+
+def test_open_launches_the_profile_headed_goes_to_the_url_and_exits_on_close(runtime_root):
+    pw, context, page = _closing_pw()
+    assert _open_with(pw, "https://example.com/login") == 0
+    kwargs = pw.chromium.launch_persistent_context.await_args.kwargs
+    assert kwargs["user_data_dir"] == str(runtime_root / "browser-profile")
+    assert kwargs["headless"] is False
+    page.goto.assert_awaited_once_with("https://example.com/login")
+    # The lock is free again once the window is closed.
+    again = profile_mod.ProfileLock()
+    assert again.try_acquire()
+    again.release()
+
+
+def test_open_refuses_a_url_that_is_not_http_or_https(runtime_root, capsys):
+    pw, _context, _page = _closing_pw()
+    assert _open_with(pw, "file:///etc/passwd") == 2
+    pw.chromium.launch_persistent_context.assert_not_called()
+    assert "only http and https" in capsys.readouterr().err
+
+
+def test_open_refuses_while_a_run_holds_the_profile(runtime_root, capsys):
+    pw, _context, _page = _closing_pw()
+    holder = profile_mod.ProfileLock()
+    assert holder.try_acquire()
+    try:
+        assert _open_with(pw) == 1
+    finally:
+        holder.release()
+    pw.chromium.launch_persistent_context.assert_not_called()
+    assert "in use" in capsys.readouterr().err
+
+
+def test_the_command_is_listed_and_its_help_says_runs_need_the_flag():
+    from operon.cli import build_parser
+
+    args = build_parser().parse_args(["browser-profile", "open", "--url", "https://example.com"])
+    assert args.url == "https://example.com"
+    parser = build_parser()
+    sub = next(a for a in parser._actions if getattr(a, "choices", None) and "browser-profile" in a.choices)
+    help_text = sub.choices["browser-profile"].format_help()
+    assert "OPERON_BROWSER_PROFILE=on" in help_text.replace("\n", " ") or "OPERON_BROWSER_PROFILE" in help_text
+
+
+def test_the_environment_flag_is_off_by_default():
+    from operon.core.settings import Settings
+
+    assert Settings.from_env({}).browser_profile is False
+    assert Settings.from_env({"OPERON_BROWSER_PROFILE": "on"}).browser_profile is True

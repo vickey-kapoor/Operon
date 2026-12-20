@@ -331,3 +331,41 @@ async def test_a_context_close_that_fails_still_stops_playwright_before_freeing_
         await executor._close_session(session)
     assert order == ["stop (lock held: True)"]
     assert not session.profile_lock.held
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("boom"), asyncio.CancelledError()])
+@pytest.mark.asyncio
+async def test_a_failed_persistent_launch_keeps_the_profile_locked_until_cleanup_ends(executor, monkeypatch, failure):
+    monkeypatch.setenv("OPERON_BROWSER_PROFILE", "on")
+    pw = _fake_pw()
+    pw.chromium.launch_persistent_context = AsyncMock(side_effect=failure)
+    holders: list[profile_mod.ProfileLock] = []
+    seen: list[bool] = []
+    real = profile_mod.ProfileLock
+    monkeypatch.setattr("operon.executor.browser_native.ProfileLock", lambda: holders.append(real()) or holders[-1])
+
+    async def stopped():
+        seen.append(holders[0].held)
+
+    pw.stop = AsyncMock(side_effect=stopped)
+    a, b, c = _patches(executor, pw)
+    with a, b, c, pytest.raises(type(failure)):
+        await executor._ensure_session_batch("r1", foreground=False)
+    assert seen == [True]
+    assert not holders[0].held
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_context_close_during_a_failed_start_still_stops_playwright(executor, monkeypatch):
+    monkeypatch.setenv("OPERON_BROWSER_PROFILE", "on")
+    pw = _fake_pw()
+    context = pw.chromium.launch_persistent_context.return_value
+    context.new_page.return_value.bring_to_front = AsyncMock(side_effect=RuntimeError("boom"))
+    context.close = AsyncMock(side_effect=asyncio.CancelledError())
+    a, b, c = _patches(executor, pw)
+    with a, b, c, pytest.raises(asyncio.CancelledError):
+        await executor._ensure_session_batch("r1", foreground=True)
+    pw.stop.assert_awaited()
+    again = profile_mod.ProfileLock()
+    assert again.try_acquire()
+    again.release()

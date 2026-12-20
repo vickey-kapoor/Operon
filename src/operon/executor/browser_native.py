@@ -364,6 +364,7 @@ class NativeBrowserExecutor(Executor):
 
         The caller's exception still propagates. Skip anything that was never created.
         """
+        cancelled: BaseException | None = None
         for name, part, method in (
             ("context", context, "close"),
             ("browser", browser, "close"),
@@ -375,6 +376,11 @@ class NativeBrowserExecutor(Executor):
                 await getattr(part, method)()
             except Exception:
                 logger.debug("a failed start could not close its %s", name, exc_info=True)
+            except BaseException as exc:
+                # A cancellation must not skip the later parts (the driver, and so the profile lock).
+                cancelled = cancelled or exc
+        if cancelled is not None:
+            raise cancelled
 
     async def capture(self) -> CaptureFrame:
         filename = f"browser_{uuid4().hex[:8]}.png"
@@ -1560,16 +1566,14 @@ class NativeBrowserExecutor(Executor):
                 if profile_dir is not None:
                     profile_lock = ProfileLock()
                     if profile_lock.try_acquire():
-                        try:
-                            context = await playwright.chromium.launch_persistent_context(
-                                user_data_dir=str(profile_dir),
-                                headless=launch_headless,
-                                args=launch_args,
-                                **context_kwargs,
-                            )
-                        except BaseException:
-                            profile_lock.release()
-                            raise
+                        # A failure here is cleaned up by the handler below, which frees the lock
+                        # only after Chromium and the driver are stopped.
+                        context = await playwright.chromium.launch_persistent_context(
+                            user_data_dir=str(profile_dir),
+                            headless=launch_headless,
+                            args=launch_args,
+                            **context_kwargs,
+                        )
                     else:
                         profile_lock = None
                         logger.warning(

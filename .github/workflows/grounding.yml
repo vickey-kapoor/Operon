@@ -52,8 +52,35 @@ permissions:
   contents: read
 
 jobs:
+  # Pins the ref to one commit before the paid job waits for Approve, so a push to that branch or PR after the
+  # Approve cannot change the code the key runs with (CodeQL actions/untrusted-checkout-toctou). No key, no checkout.
+  pin-commit:
+    name: Pin the evaluated code to one commit
+    if: ${{ inputs.dry_run != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.pin.outputs.sha }}
+    steps:
+      - name: Resolve the ref to a commit
+        id: pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.ref || github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          sha=$(gh api "repos/$REPO/commits/$REF" --jq .sha)
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Could not resolve the ref to a commit."; exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Evaluating commit $sha" >> "$GITHUB_STEP_SUMMARY"
+
   grounding:
     name: Run the click-accuracy test
+    needs: pin-commit
     runs-on: ubuntu-latest
     # A dry run (KAN-282 gate check) runs the separate dry-run job below instead.
     if: ${{ inputs.dry_run != 'true' }}
@@ -74,7 +101,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || '' }}
+          ref: ${{ needs.pin-commit.outputs.sha }}
           persist-credentials: false
 
       - name: Install uv

@@ -414,3 +414,16 @@ def test_the_grader_packages_are_installed_with_hashes() -> None:
     for pin in pins:
         start = blocks.index(next(b for b in blocks if b.startswith(pin)))
         assert blocks[start + 1].strip().startswith("--hash=sha256:"), pin
+
+
+def test_grounding_checks_out_a_commit_pinned_before_the_approve() -> None:
+    # CodeQL actions/untrusted-checkout-toctou on grounding.yml: the paid job checked out inputs.ref after the
+    # Approve, so a push to that branch or PR in between changed the code the key ran with.
+    jobs = _workflows()["grounding.yml"]["jobs"]
+    pin, paid = jobs["pin-commit"], jobs["grounding"]
+    assert "environment" not in pin and "secrets." not in json.dumps(pin)
+    assert pin["permissions"] == {"contents": "read"}
+    assert paid["needs"] == "pin-commit" and paid["environment"] == "paid-runs"
+    checkout = next(s for s in paid["steps"] if str(s.get("uses", "")).startswith("actions/checkout@"))
+    assert checkout["with"]["ref"] == "${{ needs.pin-commit.outputs.sha }}"
+    assert "^[0-9a-f]{40}$" in pin["steps"][0]["run"]

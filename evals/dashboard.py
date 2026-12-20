@@ -46,6 +46,7 @@ benchmark or import run that failed.)"""
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -55,7 +56,7 @@ import sys
 import tempfile
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -140,6 +141,24 @@ BLOB_RETENTION_DAYS = 60
 # A file uploaded this recently is never deleted, so an import that is still writing its rows keeps its files.
 BLOB_CLEANUP_GRACE_HOURS = 24
 BLOB_CLEANUP_SCRIPT = BLOB_SCRIPT.with_name("blob-cleanup.mjs")
+# A Postgres advisory lock every import and every cleanup holds, so a cleanup never plans or deletes while an
+# import is uploading fixed-name files and writing their links (Codex on #532). Any number unique to this database.
+BLOB_STORE_LOCK = 386_000_386
+
+
+@contextlib.contextmanager
+def blob_store_lock(conn) -> Iterator[None]:
+    """Hold the import-and-cleanup lock (a session lock, so it outlives the commits and rollbacks inside)."""
+    conn.execute("SELECT pg_advisory_lock(%s)", (BLOB_STORE_LOCK,))
+    conn.commit()
+    try:
+        yield
+    except BaseException:
+        conn.rollback()  # a failed statement would otherwise refuse the unlock
+        raise
+    finally:
+        conn.execute("SELECT pg_advisory_unlock(%s)", (BLOB_STORE_LOCK,))
+        conn.commit()  # on success this also keeps whatever the block wrote
 
 # Takes (local file, blob pathname) pairs; returns each file's public URL, in order.
 Uploader = Callable[[list[tuple[Path, str]]], list[str]]
@@ -927,38 +946,41 @@ def stored_tasks(conn) -> list[dict]:
 
 def clean_up_blobs(
     conn, store: BlobStore, *, delete: bool = False, expect_sha: str | None = None,
-    list_file: Path | None = None, now: datetime | None = None,
+    list_file: Path | None = None, now: datetime | None = None, auto: bool = False,
 ) -> dict:
     """Plan a cleanup and print it; with ``delete`` and the plan's own sha, clear the old links and delete the files.
 
     The links are cleared first and committed, then the files deleted: a delete that fails half-way only leaves
-    unlinked files, which the next cleanup finds.
+    unlinked files, which the next cleanup finds. The plan and the delete run under ``blob_store_lock``, so no
+    import can overwrite a file or write a link in between. ``auto`` deletes the plan without an approved sha:
+    only the import's own cleanup passes it, and only while OPERON_BLOB_AUTO_CLEANUP is on.
     """
-    plan = cleanup_plan(store.files(), stored_tasks(conn), now or datetime.now(timezone.utc))
-    conn.rollback()  # end the read
-    print(cleanup_summary(plan))
-    if list_file:
-        write_cleanup_list(plan, list_file)
-    if not delete:
-        print("dry run: nothing deleted")
+    with blob_store_lock(conn):
+        plan = cleanup_plan(store.files(), stored_tasks(conn), now or datetime.now(timezone.utc))
+        conn.rollback()  # end the read
+        print(cleanup_summary(plan))
+        if list_file:
+            write_cleanup_list(plan, list_file)
+        if not delete:
+            print("dry run: nothing deleted")
+            return plan
+        if not auto and (not expect_sha or expect_sha != plan["sha"]):
+            raise RuntimeError(
+                f"the list has sha {plan['sha']}, not the approved {expect_sha or '(none)'}: nothing deleted; "
+                "run a dry run again and approve that list"
+            )
+        if plan["clear"]:
+            with conn.transaction():
+                for run_key_, task, attempt in plan["clear"]:
+                    conn.execute(
+                        "UPDATE bench_task_results SET result = result - 'step_screenshots' - 'trace_url' "
+                        "WHERE run_key = %s AND task = %s AND attempt = %s",
+                        (run_key_, task, attempt),
+                    )
+            conn.commit()
+        deleted = store.delete([b["url"] for b in plan["deletes"]]) if plan["deletes"] else 0
+        print(f"deleted {deleted} files and cleared the step-screen and trace links of {len(plan['clear'])} task rows")
         return plan
-    if not expect_sha or expect_sha != plan["sha"]:
-        raise RuntimeError(
-            f"the list has sha {plan['sha']}, not the approved {expect_sha or '(none)'}: nothing deleted; "
-            "run a dry run again and approve that list"
-        )
-    if plan["clear"]:
-        with conn.transaction():
-            for run_key_, task, attempt in plan["clear"]:
-                conn.execute(
-                    "UPDATE bench_task_results SET result = result - 'step_screenshots' - 'trace_url' "
-                    "WHERE run_key = %s AND task = %s AND attempt = %s",
-                    (run_key_, task, attempt),
-                )
-        conn.commit()
-    deleted = store.delete([b["url"] for b in plan["deletes"]]) if plan["deletes"] else 0
-    print(f"deleted {deleted} files and cleared the step-screen and trace links of {len(plan['clear'])} task rows")
-    return plan
 
 
 def clean_up_after_import(conn, store: BlobStore, mode: str) -> None:
@@ -967,9 +989,7 @@ def clean_up_after_import(conn, store: BlobStore, mode: str) -> None:
     A cleanup that fails never fails the import, which is already committed."""
     try:
         if mode == "delete":
-            plan = cleanup_plan(store.files(), stored_tasks(conn), datetime.now(timezone.utc))
-            conn.rollback()
-            clean_up_blobs(conn, store, delete=True, expect_sha=plan["sha"])
+            clean_up_blobs(conn, store, delete=True, auto=True)
         else:
             clean_up_blobs(conn, store)
     except Exception as exc:  # the import is saved; a cleanup that fails waits for the next one
@@ -1195,7 +1215,7 @@ def import_reports(
     conn.execute(SCHEMA)
     conn.commit()
     keys = []
-    with tempfile.TemporaryDirectory() as work_dir:
+    with blob_store_lock(conn), tempfile.TemporaryDirectory() as work_dir:
         for path in find_reports(paths, include_partial):
             data = json.loads(path.read_text(encoding="utf-8"))
             if path.name.startswith("partial-") and isinstance(data, dict):

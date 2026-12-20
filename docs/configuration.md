@@ -5,7 +5,7 @@ Operon reads its settings from environment variables, usually through a `.env` f
 it to `.env` to start.
 
 Inside Operon, every setting is parsed in one place, `operon.core.settings` (KAN-157): code
-reads `get_settings().<field>` instead of calling `os.getenv`. Startup (`operon serve`, the
+reads `get_settings().<field>` instead of calling `os.getenv`. Startup (`operon serve`, `operon app`, the
 API, and `operon run`) checks the settings once. A value Operon cannot use at all, such as
 `BROWSER_WIDTH=wide` or `OPERON_BROWSER_BACKEND=conputer_use`, stops startup with every
 problem listed. A value that falls back to its default, such as `OPERON_ZOOM=maybe`, is logged
@@ -41,7 +41,7 @@ saying json was removed.
 
 ## All settings
 
-`operon serve --log-level` sets console verbosity for Operon and Uvicorn.
+`operon serve --log-level` sets console verbosity for Operon and Uvicorn (`operon app` uses `info`).
 The default is `info`. Supported levels are `debug`, `info`, `warning`,
 `error`, and `critical`.
 

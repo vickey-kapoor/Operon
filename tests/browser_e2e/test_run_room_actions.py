@@ -138,3 +138,74 @@ def test_a_late_poll_does_not_draw_the_answered_card_again(tmp_path: Path, site,
             expect(page.locator(".approve-card")).to_be_visible(timeout=30_000)  # the real next pause
         finally:
             browser.close()
+
+
+def wait_until(check, seconds: float = 30.0) -> None:  # the page's CSP forbids wait_for_function
+    deadline = time.monotonic() + seconds
+    while not check():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.05)
+
+
+_REORDER_POLLS = """
+(() => {
+  const realFetch = window.fetch.bind(window);
+  const st = window.__reorder = { armed: false, last: null, held: null, release: null, stubbed: 0 };
+  const json = (body) => new Response(JSON.stringify(body), { status: 200 });
+  window.fetch = async (path, init) => {
+    const isStatus = /\\/app\\/api\\/runs\\/[^/?]+$/.test(String(path)) && (!init || !init.method || init.method === "GET");
+    if (!isStatus) return realFetch(path, init);
+    if (!st.armed) {
+      const res = await realFetch(path, init);
+      const body = await res.json();
+      if (body.status === "waiting_for_user") st.last = body;
+      return json(body);
+    }
+    if (!st.held) {
+      st.held = st.last;  // the first read after the answer: a slow one that still says "waiting", delivered late
+      await new Promise((resolve) => { st.release = resolve; });
+      return json(st.held);
+    }
+    st.stubbed += 1;  // every newer read says the run moved on, until the late one has landed
+    return json({ ...st.held, status: "running", waiting: null, step_count: st.held.step_count + 1 });
+  };
+})();
+"""
+
+
+def test_a_slow_read_landing_after_a_newer_one_does_not_bring_the_answered_card_back(
+    tmp_path: Path, site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two status reads can overlap (the timer's, and the one an answer asks for), and a slow one can land after
+    a newer one. Once the newer one showed the run moving on, the late "waiting" read drew the card the person
+    had already answered; a click on it then hit a run that was not waiting yet, and the real next pause was
+    never approved (the flaky failure of test_approve_a_risky_step_steer_the_run_and_stop_it, KAN-391)."""
+    from playwright.sync_api import expect, sync_playwright
+
+    script = [call("navigate", url=site.url("/t/buttons")), call("click_at", **grid_point("btn_bravo")),
+              call("click_at", **grid_point("btn_charlie")), say("The task is complete.")]
+    with serve_run_room(tmp_path, monkeypatch, script) as (url, model), sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_context(viewport={"width": 1280, "height": 800}).new_page()
+            page.add_init_script(_REORDER_POLLS)
+            page.goto(f"{url}/app#key={KEY}")
+            page.fill("#task-input", "Click the button labelled B")
+            page.select_option("#mode-select", "ask")
+            page.get_by_role("button", name="Send").click()
+            page.wait_for_url("**/app/runs/*")
+            card = page.locator(".approve-card")
+            expect(card).to_be_visible(timeout=30_000)
+            page.evaluate("window.__reorder.armed = true")
+            card.get_by_role("button", name="Approve").click()
+            expect(page.locator(".answered-line")).to_have_text("You approved. Continuing\u2026")
+            wait_until(lambda: page.evaluate("window.__reorder.held !== null && window.__reorder.stubbed > 0"))
+            # A newer read (the one the answer asks for) says the run moved on: the answered line goes.
+            expect(page.locator(".answered-line")).to_have_count(0)
+            page.evaluate("window.__reorder.release()")  # now the old "waiting" read lands
+            page.wait_for_timeout(500)
+            expect(page.locator(".approve-card")).to_have_count(0)
+            page.evaluate("window.__reorder.armed = false")
+            expect(page.locator(".approve-card")).to_be_visible(timeout=30_000)  # the real next pause
+        finally:
+            browser.close()

@@ -279,23 +279,30 @@
     setPill("Starting run...");
     setLiveButton();
     showLiveNote("Starting run...");
-    var token = {};
+    var token = { sent: 0, applied: 0 };
     runPoll = token;
     poll(id, token);
   }
 
+  // Reads can overlap (the timer's and the one an answer asks for) and a slow one may land after a newer one. A
+  // late answer from the past would draw a pause the person already answered, as a card the page then waits on
+  // (KAN-391): only a read newer than the last one applied is shown, and only it sets the next timer.
   function poll(id, token) {
+    var seq = ++token.sent;
     api("/app/api/runs/" + encodeURIComponent(id)).then(function (run) {
-      if (runPoll !== token) return;
+      if (runPoll !== token || seq < token.applied) return;
+      token.applied = seq;
       renderRun(run);
+      if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
       if (!run.done) pollTimer = setTimeout(function () { poll(id, token); }, 1500);
     }).catch(function (e) {
-      if (runPoll !== token) return;
+      if (runPoll !== token || seq < token.applied) return;
       if (e && e.status === 404) {
         setPill("Run not found", "bad");
         showLiveNote("This run is not on this computer.");
         return;
       }
+      if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
       pollTimer = setTimeout(function () { poll(id, token); }, 3000);
     });
   }

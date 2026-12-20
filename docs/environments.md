@@ -87,7 +87,7 @@ Setup:
 
 With `OPERON_W365_POWER=true` Operon powers the Cloud PC on, which can bill: the API then starts it on the first desktop run, not at
 boot, and `operon envs --try windows365` needs `--yes`. With power off it never starts or stops anything billed. A Cloud PC that Graph
-already reports as running is left on at stop (Operon powers off only what it powered on). Under `operon serve` a powered Cloud PC stays on
+already reports as running is left on at stop (Operon powers off only what it powered on). Under `operon serve` (or `operon app`, where closing the window stops the machine; let it finish) a powered Cloud PC stays on
 until the API shuts down; there is no idle stop.
 
 `start()` reads the Cloud PC from Graph (proves the id and the token), powers it on only when `OPERON_W365_POWER=true`,
@@ -249,7 +249,7 @@ adopts it as somebody else's: it is not deallocated by Operon. Only the `az vm a
 
 **A billed machine stays on until the API shuts down.** Under `operon serve` the VM (or powered Cloud PC) starts on the first desktop run
 and Operon stops it only when the API shuts down cleanly. There is no idle stop: a server left running keeps the machine, and its bill,
-running. Stop the API when you are done.
+running. Stop the API when you are done. With `operon app`, closing the window stops the API and then the machine, which can take a few minutes: let it finish.
 
 As a backstop in case `stop()` never runs (a killed process, a lost PC), set `az vm auto-shutdown` on the VM (see
 `docs/azure-desktop-runner.md`), for example `az vm auto-shutdown -g <group> -n <vm> --time 0200`: a forgotten VM then stops billing

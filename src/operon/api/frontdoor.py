@@ -22,9 +22,11 @@ from operon.agent import control as run_control
 from operon.agent.loop import AgentLoop, RunStartFailed
 from operon.agent.loop_flag import loop_flag_text
 from operon.agent.policy.trust_gate import resolve_permission_mode
+from operon.api import step_feed
 from operon.api import ws_stream as _ws_stream
 from operon.api.legacy_rationale import legacy_rationales as _legacy_rationales
 from operon.api.legacy_rationale import shown_rationale
+from operon.api.run_export import effective_secret_steps, screenshot_is_secret
 from operon.api.runtime import loops as _loops
 from operon.api.runtime import tasks as _tasks
 from operon.api.runtime.events import fail_saved_run, fail_started_run
@@ -238,6 +240,7 @@ def _steps(loop, run_id: str) -> list[dict[str, Any]]:
         entries = load_run_replay(run_id, root_dir=loop.run_store.root_dir)
     except (FileNotFoundError, OSError):
         return []
+    feed = step_feed.feed_context(run_id, loop.run_store.root_dir, _environment_of(run_id))
     steps = []
     for entry in entries:
         if not isinstance(entry, StepLog):
@@ -256,7 +259,9 @@ def _steps(loop, run_id: str) -> list[dict[str, Any]]:
                 "why": "",
                 "text": attempt.action.text,
                 "screenshot": entry.before_artifact_path,
+                **step_feed.attempt_fields(feed, attempt),
             })
+        why = shown_rationale(entry.policy_decision.rationale, placeholders)
         steps.append({
             "step": entry.step_index,
             "action": _action_summary(entry.executed_action.action),
@@ -265,12 +270,35 @@ def _steps(loop, run_id: str) -> list[dict[str, Any]]:
             "detail": entry.executed_action.detail,
             "verification": entry.verification_result.status.value,
             "checked_by": _checked_by(entry.verification_result),
-            "why": shown_rationale(entry.policy_decision.rationale, placeholders),
+            "why": why,
             # The full typed text: a STOP carries the task's answer here.
             "text": entry.executed_action.action.text,
             "screenshot": _screenshot(entry),
+            **step_feed.step_fields(feed, entry, why),
         })
     return steps
+
+
+async def step_screenshot(run_id: str, step: int) -> Path | None:
+    """The image file for one step of a run, or None (KAN-390): the one rule that
+    ``step_feed.step_image`` also applies to the ``screenshot_url`` a step carries.
+
+    A read: the run is found the way status and report find it (``drive=False``), so a desktop run
+    after a restart never starts its (possibly billed) machine to show a stored thumbnail."""
+    loop, _record = await _require_run(run_id, drive=False)  # FrontDoorError 404 for an unknown run
+    return await asyncio.to_thread(_step_image_file, run_id, step, loop.run_store.root_dir)
+
+
+def _step_image_file(run_id: str, step: int, root: Any) -> Path | None:
+    try:
+        entries = load_run_replay(run_id, root_dir=root)
+    except (FileNotFoundError, OSError):
+        return None
+    rows = [e for e in entries if isinstance(e, StepLog) and e.step_index == step]
+    if not rows:
+        return None
+    feed = step_feed.feed_context(run_id, root, None)
+    return step_feed.step_image(rows[-1], feed.run_dir, feed.secret_steps)
 
 
 def _waiting(loop, record) -> dict[str, Any] | None:
@@ -302,12 +330,26 @@ def _mark_finished(run_id: str) -> float:
     return context.finished_at
 
 
+def _public_screenshot(loop, run_id: str, step: dict[str, Any]) -> str | None:
+    """The step's screenshot, or None when it may show a typed secret (the same rule the exports use, KAN-103)."""
+    path = step.get("screenshot")
+    if not path:
+        return None
+    try:
+        run_dir = Path(loop.run_store.root_dir) / run_id
+        secret = effective_secret_steps(run_dir)
+    except (AttributeError, OSError):
+        return path  # no run folder to judge (a run kept only in memory)
+    is_before = Path(str(path)).name != "after.png"
+    return None if screenshot_is_secret(int(step["step"]), is_before, secret) else path
+
+
 async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
     loop, record = await _require_run(run_id, drive=False)
     steps = _steps(loop, run_id)
     if record.status in TERMINAL:
         _mark_finished(run_id)
-    latest = steps[-1]["screenshot"] if steps else None
+    latest = _public_screenshot(loop, run_id, steps[-1]) if steps else None
     environment = _environment_of(run_id)
     return {
         "run_id": record.run_id,
@@ -315,7 +357,10 @@ async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
         "environment": environment,
         # A desktop the API streams and drives during a takeover (the Linux desktop
         # executor); a local Windows desktop shows step screenshots instead.
-        "live_view": environment == "browser" or hasattr(getattr(loop, "executor", None), "live_frame_png"),
+        # /ws/stream carries one run's frames at a time (the active one): a run that no longer owns it
+        # reports no live view, so the page shows that run's own screenshots instead of another run's screen.
+        "live_view": (environment == "browser" or hasattr(getattr(loop, "executor", None), "live_frame_png"))
+        and _ws_stream.active_run_id() == run_id,
         "status": record.status.value,
         "outcome": outcome_label(record),
         "done_checked": done_checked(record),

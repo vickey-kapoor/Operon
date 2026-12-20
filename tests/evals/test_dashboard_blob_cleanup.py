@@ -188,10 +188,14 @@ def test_an_old_run_re_imported_in_the_grace_period_keeps_its_links_and_files() 
 
 
 def test_the_list_sha_covers_the_links_it_clears() -> None:
-    blobs, tasks = _store_and_tasks()
-    with_clear = cleanup_plan(blobs, tasks, NOW)
-    without = cleanup_plan(blobs, [{**t, "started_at": NOW} for t in tasks], NOW)
-    assert with_clear["clear"] and not without["clear"] and with_clear["sha"] != without["sha"]
+    # The verifier on #532: same files to delete (none), only the cleared links differ, so the sha must differ too.
+    blobs = [_blob("bench/old/t/final.jpg")]
+    old = _task("old", OLD_RUN, "bench/old/t/final.jpg", ["bench/old/t/step_001.jpg"], "bench/old/t/trace.zip")
+    with_clear = cleanup_plan(blobs, [old], NOW)
+    without = cleanup_plan(blobs, [{**old, "started_at": NEW_RUN}], NOW)
+    assert with_clear["deletes"] == without["deletes"] == []
+    assert with_clear["clear"] == [("old", "t", 1)] and without["clear"] == []
+    assert with_clear["sha"] != without["sha"]
 
 
 def test_a_percent_encoded_link_matches_its_listed_pathname() -> None:

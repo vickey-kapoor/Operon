@@ -26,7 +26,7 @@ from operon.api import step_feed
 from operon.api import ws_stream as _ws_stream
 from operon.api.legacy_rationale import legacy_rationales as _legacy_rationales
 from operon.api.legacy_rationale import shown_rationale
-from operon.api.plan_view import plan_field
+from operon.api.plan_view import plan_field, with_plan_answer
 from operon.api.run_export import effective_secret_steps, screenshot_is_secret
 from operon.api.runtime import loops as _loops
 from operon.api.runtime import tasks as _tasks
@@ -627,9 +627,9 @@ def _final_message(steps: list[dict[str, Any]], record) -> str | None:
         if step["action_type"] == "stop":
             # The answer of an information task is the STOP text, not the rationale.
             said = step.get("text") or step["why"]
-            answer = step.get("plan_answer")  # KAN-388: the stripped plan's ANSWER line, once
-            if answer and answer not in (said or ""):
-                return f"{said} {answer}" if said else answer
+            joined = with_plan_answer(said, step.get("plan_answer"))  # KAN-388: the plan's ANSWER line, once
+            if joined:
+                return joined
             return said or step["detail"]
     pause = getattr(record, "pause_reason", None) or record.hitl_message
     if steps:

@@ -4,8 +4,6 @@ and in the backend checks that run before the loop sees the decision."""
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,7 +15,6 @@ from operon.agent.backends.browser_computer_use import (
     _give_up_reason,
 )
 from operon.api import frontdoor
-from operon.api.routes import runroom
 from operon.api.runtime import events as runtime_events
 from operon.models.common import RunStatus, StepRequest
 from operon.models.policy import ActionType, AgentAction
@@ -327,29 +324,28 @@ async def test_a_saved_plan_answer_is_still_shown_when_the_flag_is_off_later(mon
     assert frontdoor._final_message(frontdoor._steps(loop, run_id), record) == "Finished. R-1042"
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="no node")
 @pytest.mark.parametrize(
-    ("step", "shown"),
+    ("text", "why", "plan_answer", "shown"),
     [
-        ({"text": "", "why": "Finished.", "plan_answer": "R-1042"}, "Finished. R-1042"),
-        ({"text": "", "why": "", "plan_answer": "R-1042", "detail": "ok"}, "R-1042"),
-        ({"text": "R-1042", "why": "", "plan_answer": "R-1042"}, "R-1042"),
-        ({"text": "", "why": "Finished.", "detail": "ok"}, "Finished."),
+        ("", "Finished.", "R-1042", "Finished. R-1042"),
+        ("", "", "R-1042", "R-1042"),
+        ("R-1042", "", "R-1042", "R-1042"),
+        ("", "Finished.", None, "Finished."),
     ],
 )
-def test_the_run_room_shows_the_plan_answer_once_like_the_report(step: dict, shown: str) -> None:
-    source = (Path(runroom.ASSET_DIR) / "runroom.js").read_text(encoding="utf-8")
-    start = source.index("function renderSteps")
-    body = source[start : source.index("// ---- live view", start)]
-    script = (
-        "var lines=[];var box={textContent:'',appendChild:function(n){lines.push(n.text)}};"
-        "function $(){return box}function el(t,c,text){return {text:text}}"
-        + body
-        + f"renderSteps([Object.assign({{step:1,action_type:'stop',action:'stop'}},{json.dumps(step)})]);"
-        "console.log(JSON.stringify(lines))"
+def test_the_run_room_shows_the_plan_answer_once_like_the_report(
+    monkeypatch, tmp_path: Path, text: str, why: str, plan_answer: str | None, shown: str
+) -> None:
+    """KAN-388 through KAN-390's step feed: a stop step's `answer` is built on the server with the report's rule."""
+    from operon.api import step_feed
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    action = AgentAction(action_type=ActionType.STOP, text=text or None)
+    entry = SimpleNamespace(
+        executed_action=SimpleNamespace(action=action, detail="ok"), plan_answer=plan_answer
     )
-    out = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True, timeout=60)
-    assert json.loads(out.stdout) == [f"Step 1: {shown}"]
+    ctx = step_feed.feed_context("run1", tmp_path, "browser")
+    assert step_feed._stop_answer(ctx, entry, why) == shown
 
 
 @pytest.mark.parametrize("flag", ["on", "off"])

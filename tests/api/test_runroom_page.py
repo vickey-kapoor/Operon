@@ -1,0 +1,91 @@
+"""The Run room page (KAN-389): served without a key, carries no key, the API behind it still needs one."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from operon.api.routes import runroom
+from operon.api.server import create_app
+
+_KEY = "runroom-test-key-0123456789abcdef"
+
+
+@pytest.fixture
+def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    monkeypatch.setenv("API_KEYS", _KEY)
+    monkeypatch.delenv("OPERON_ALLOW_UNAUTHENTICATED", raising=False)
+    return TestClient(create_app())
+
+
+def _assert_page_headers(resp) -> None:
+    csp = resp.headers["content-security-policy"]
+    for part in ("default-src 'self'", "script-src 'self'", "style-src 'self'", "frame-ancestors 'none'",
+                 "base-uri 'none'", "form-action 'self'"):
+        assert part in csp
+    assert resp.headers["x-content-type-options"] == "nosniff"
+    assert resp.headers["referrer-policy"] == "no-referrer"
+    assert resp.headers["cache-control"] == "no-store"
+
+
+def test_the_page_is_served_without_a_key(client: TestClient) -> None:
+    for path in ("/app", "/app/runs/run-123"):
+        resp = client.get(path)
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("text/html")
+        assert "Type a task, or try a sample task" in resp.text
+        assert 'id="steps"' in resp.text and 'id="composer"' in resp.text
+        assert "Operon can make mistakes. Watch it and step in if needed." in resp.text
+        _assert_page_headers(resp)
+
+
+def test_a_bad_run_id_is_refused(client: TestClient) -> None:
+    assert client.get("/app/runs/..%2Fetc").status_code == 404
+    assert client.get("/app/runs/" + "a" * 300).status_code == 404
+    assert client.get("/app/runs/has space").status_code == 404
+
+
+def test_only_the_listed_assets_are_served(client: TestClient) -> None:
+    for name, kind in (("runroom.css", "text/css"), ("runroom.js", "text/javascript")):
+        resp = client.get(f"/app/static/{name}")
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith(kind)
+        _assert_page_headers(resp)
+    for bad in ("nope.js", "..%2Fserver.py", "%2e%2e/server.py", "index.html", "runroom.js/x"):
+        assert client.get(f"/app/static/{bad}").status_code == 404
+
+
+def test_no_served_file_holds_the_api_key(client: TestClient) -> None:
+    for path in ("/app", "/app/runs/run-1", "/app/static/runroom.css", "/app/static/runroom.js"):
+        assert _KEY not in client.get(path).text
+    for name in runroom._ASSETS:
+        assert _KEY not in (runroom.ASSET_DIR / name).read_text(encoding="utf-8")
+
+
+def test_the_run_api_still_needs_the_key(client: TestClient) -> None:
+    assert client.get("/app/api/runs").status_code == 401
+    assert client.post("/app/api/runs", json={"intent": "x"}).status_code == 401
+    assert client.get("/app/api/runs", headers={"X-API-Key": _KEY}).status_code == 200
+
+
+def test_the_assets_ship_as_package_data() -> None:
+    import tomllib
+
+    root = Path(__file__).resolve().parents[2]
+    config = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    globs = config["tool"]["setuptools"]["package-data"]["operon"]
+    for name in runroom._ASSETS:
+        assert (runroom.ASSET_DIR / name).is_file()
+        relative = (runroom.ASSET_DIR / name).relative_to(root / "src" / "operon").as_posix()
+        assert any(Path(relative).match(pattern) for pattern in globs), relative
+
+
+def test_the_page_builds_no_html_from_text() -> None:
+    script = (runroom.ASSET_DIR / "runroom.js").read_text(encoding="utf-8")
+    for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):
+        assert banned not in script
+    for name in ("index.html", "runroom.css", "runroom.js"):
+        text = (runroom.ASSET_DIR / name).read_text(encoding="utf-8")
+        assert "http://" not in text and "https://" not in text and "//cdn" not in text

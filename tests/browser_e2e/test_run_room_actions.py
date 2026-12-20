@@ -89,3 +89,52 @@ def test_approve_a_risky_step_steer_the_run_and_stop_it(tmp_path: Path, site, mo
             assert problems == []
         finally:
             browser.close()
+
+
+def test_a_late_poll_does_not_draw_the_answered_card_again(tmp_path: Path, site, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A status read already in flight when Approve is clicked still says "waiting". The page must keep
+    "You approved" and not bring the old card back (it did, and a second click then hit a card that was
+    already answered, so the real next card never got its approval)."""
+    from playwright.sync_api import expect, sync_playwright
+
+    script = [call("navigate", url=site.url("/t/buttons")), call("click_at", **grid_point("btn_bravo")),
+              call("click_at", **grid_point("btn_charlie")), say("The task is complete.")]
+    with serve_run_room(tmp_path, monkeypatch, script) as (url, model), sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_context(viewport={"width": 1280, "height": 800}).new_page()
+            last_waiting: list[str] = []
+            replay: list[bool] = []
+
+            def status_read(route):
+                if route.request.method != "GET":
+                    route.continue_()
+                    return
+                if replay and last_waiting:
+                    replay.clear()
+                    route.fulfill(status=200, content_type="application/json", body=last_waiting[0])
+                    return
+                response = route.fetch()
+                body = response.text()
+                if '"waiting_for_user"' in body:
+                    last_waiting[:] = [body]
+                route.fulfill(response=response, body=body)
+
+            page.route("**/app/api/runs/*", status_read)
+            page.goto(f"{url}/app#key={KEY}")
+            page.fill("#task-input", "Click the button labelled B")
+            page.select_option("#mode-select", "ask")
+            page.get_by_role("button", name="Send").click()
+            page.wait_for_url("**/app/runs/*")
+            card = page.locator(".approve-card")
+            expect(card).to_be_visible(timeout=30_000)
+            replay.append(True)  # the first status read after the click is the old "waiting" one
+            card.get_by_role("button", name="Approve").click()
+            expect(page.locator(".answered-line")).to_have_text("You approved. Continuing\u2026")
+            assert not replay  # the stale read was served
+            page.wait_for_timeout(300)
+            expect(page.locator(".approve-card")).to_have_count(0)
+            expect(page.locator(".answered-line")).to_have_count(1)
+            expect(page.locator(".approve-card")).to_be_visible(timeout=30_000)  # the real next pause
+        finally:
+            browser.close()

@@ -654,7 +654,10 @@
     var w = run.waiting;
     var asks = !run.done && run.status === "waiting_for_user" && w && (w.kind === "approval" || w.kind === "needs_you");
     var sig = asks ? [run.run_id, w.kind, w.gate, w.category, w.verdict, w.reason].join("|") : "";
-    if (asks) {
+    // A poll that was already in flight when the person answered still reports the old pause. Until the run
+    // moves past that step, that is the card they just answered, not a new one: never draw it again.
+    var stale = asks && answered && answered.runId === run.run_id && run.step_count <= answered.step;
+    if (asks && !stale) {
       answered = null;
       if (stepLog.approvalSig !== sig) {
         tail.textContent = "";

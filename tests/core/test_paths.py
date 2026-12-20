@@ -155,3 +155,11 @@ def test_a_run_folder_that_is_a_symlink_out_of_the_root_is_refused(tmp_path: Pat
 def test_a_filesystem_root_as_the_runs_root_still_accepts_a_plain_id() -> None:
     root = os.path.abspath(os.sep)
     assert str(paths.safe_run_dir(root, "run-1")) == os.path.join(os.path.realpath(root), "run-1")
+
+
+def test_a_refused_run_folder_is_both_a_bad_value_and_not_found(tmp_path: Path) -> None:
+    import pytest
+
+    with pytest.raises(paths.RunFolderRefused) as caught:
+        paths.safe_run_dir(tmp_path, "../x")
+    assert isinstance(caught.value, ValueError) and isinstance(caught.value, FileNotFoundError)

@@ -10,6 +10,12 @@ from pathlib import Path
 RUN_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")  # the run ids Operon makes; one rule for the API and the stores
 
 
+class RunFolderRefused(ValueError, FileNotFoundError):
+    """A run folder ``safe_run_dir`` will not hand out. It is a ``ValueError`` (a bad id) and also a
+    ``FileNotFoundError``, so every reader that answers a missing run with "not found" (a 404, an empty
+    list) does the same for a refused one instead of failing with a 500."""
+
+
 def safe_run_dir(root: str | Path, run_id: str) -> Path:
     """``root/run_id``, refusing any id that is not one plain name or that leaves ``root``.
 
@@ -18,13 +24,13 @@ def safe_run_dir(root: str | Path, run_id: str) -> Path:
     recognises as a path-injection sanitizer; ``pathlib`` ``resolve`` checks are not. The joined
     path is resolved too, so a run folder that is a symlink out of ``root`` is refused."""
     if not isinstance(run_id, str) or not RUN_ID_RE.fullmatch(run_id):
-        raise ValueError(f"invalid run id: {run_id!r}")
+        raise RunFolderRefused(f"invalid run id: {run_id!r}")
     base = os.path.realpath(root)
     full = os.path.realpath(os.path.join(base, run_id))
     # Strip a trailing separator first, so a filesystem root ("/") still gives one separator. Keep the
     # "... + os.sep" shape: CodeQL does not read startswith(os.path.join(base, "")) as a guard.
     if not full.startswith(base.rstrip(os.sep) + os.sep):
-        raise ValueError(f"run id {run_id!r} escapes the runs directory")
+        raise RunFolderRefused(f"run id {run_id!r} escapes the runs directory")
     return Path(full)
 
 

@@ -71,6 +71,11 @@ jobs:
           REF: ${{ inputs.ref || github.sha }}
           REPO: ${{ github.repository }}
         run: |
+          # Only a plain ref name goes into the API path (the batch parser's rule in evals/bench_batch.py), so a
+          # "?", "#" or ".." cannot change which commit the API answers for.
+          if ! [[ "$REF" =~ ^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$ ]] || [[ "$REF" == *..* ]]; then
+            echo "::error::The ref is not a plain branch, tag or commit name."; exit 1
+          fi
           sha=$(gh api "repos/$REPO/commits/$REF" --jq .sha)
           if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::Could not resolve the ref to a commit."; exit 1

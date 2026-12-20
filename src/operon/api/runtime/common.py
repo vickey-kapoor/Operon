@@ -7,12 +7,10 @@ from fastapi import HTTPException, status
 from operon.core.paths import RUN_ID_RE
 from operon.core.settings import get_settings
 
-_MAX_RUN_ID_LENGTH = 64
-
 
 def validate_run_id(run_id: str) -> None:
     """Reject run IDs that would cause filesystem issues or path traversal."""
-    if len(run_id) > _MAX_RUN_ID_LENGTH or not RUN_ID_RE.fullmatch(run_id):
+    if not RUN_ID_RE.fullmatch(run_id):  # at most 64 characters, one plain name
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
 
 

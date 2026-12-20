@@ -112,7 +112,10 @@ class FileBackedRunStore(RunStore):
         if cached is not None:
             return cached
 
-        state_path = self._state_path(run_id)
+        try:
+            state_path = self._state_path(run_id)
+        except FileNotFoundError:
+            return None  # a refused run folder (RunFolderRefused) is no run, as a missing one is
         if not state_path.exists():
             return None
 

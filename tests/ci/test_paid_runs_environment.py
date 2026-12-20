@@ -427,3 +427,6 @@ def test_grounding_checks_out_a_commit_pinned_before_the_approve() -> None:
     checkout = next(s for s in paid["steps"] if str(s.get("uses", "")).startswith("actions/checkout@"))
     assert checkout["with"]["ref"] == "${{ needs.pin-commit.outputs.sha }}"
     assert "^[0-9a-f]{40}$" in pin["steps"][0]["run"]
+    # A ref with "?", "#" or ".." is refused before it is put into the API path.
+    run = pin["steps"][0]["run"]
+    assert run.index("*..*") < run.index("gh api") and "^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$" in run

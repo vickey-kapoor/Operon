@@ -20,7 +20,6 @@ from operon.api.run_usage import (
     summarize_run_usage,
 )
 from operon.core.paths import (
-    RUN_ID_RE,
     browser_artifacts_dir,
     desktop_artifacts_dir,
     runs_dir,
@@ -60,8 +59,10 @@ def list_runs(limit: int = 20) -> list[dict[str, Any]]:
             state = load_state_from_path(state_path)
         except Exception:
             continue
-        if not RUN_ID_RE.fullmatch(state.run_id):
-            continue  # a hand-edited state.json with an unusable id: skip it, do not fail the whole list
+        try:
+            safe_run_dir(root, state.run_id)
+        except ValueError:
+            continue  # a hand-edited id or a folder linked out of the root: skip it, do not fail the whole list
         runs.append(
             {
                 "run_id": state.run_id,
@@ -208,7 +209,10 @@ def build_run_bundle(run_id: str, *, raw: bool = False) -> bytes:
 
 def reconcile_orphaned_browser_run(run_id: str, *, has_live_session: bool) -> AgentState | None:
     """Mark stale running browser runs as failed when no live session remains."""
-    state_path = safe_run_dir(runs_root(), run_id) / "state.json"
+    try:
+        state_path = safe_run_dir(runs_root(), run_id) / "state.json"
+    except FileNotFoundError:
+        return None  # a refused run folder: nothing to reconcile, the snapshot then answers 404
     if not state_path.exists():
         return None
     state = load_state_from_path(state_path)

@@ -310,11 +310,16 @@ def _public_screenshot(loop, run_id: str, step: dict[str, Any]) -> str | None:
     if not path:
         return None
     try:
-        run_dir = safe_run_dir(loop.run_store.root_dir, run_id)
-        secret = effective_secret_steps(run_dir)
+        root_dir = loop.run_store.root_dir
+    except AttributeError:
+        return path  # no run folder to judge (a run kept only in memory)
+    try:
+        run_dir = safe_run_dir(root_dir, run_id)
     except ValueError:
-        return None  # an id that is not a plain run folder name: show no screenshot rather than guess
-    except (AttributeError, OSError):
+        return None  # a refused run folder (not a plain name, or linked out of the root): show no screenshot
+    try:
+        secret = effective_secret_steps(run_dir)
+    except OSError:
         return path  # no run folder to judge (a run kept only in memory)
     is_before = Path(str(path)).name != "after.png"
     return None if screenshot_is_secret(int(step["step"]), is_before, secret) else path

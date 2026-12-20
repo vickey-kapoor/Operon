@@ -1039,3 +1039,49 @@ def test_an_artifact_request_for_a_root_itself_is_not_found(monkeypatch) -> None
     with TestClient(app) as client:
         resp = client.get(f"/observer/api/artifact?path={root_dir}")
     assert resp.status_code == 404
+
+
+def _link_or_skip(link: Path, target: Path) -> None:
+    import pytest
+
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("this system cannot make a directory symlink")
+
+
+def test_a_run_folder_linked_out_of_the_root_is_skipped_in_lists_and_not_found_alone(monkeypatch) -> None:
+    base = _local_test_dir("test-observer-linked-run")
+    root_dir, archive = base / "runs", base / "archive" / "run-old"
+    _write_state(root_dir / "run-good", AgentState(run_id="run-good", intent="ok", status=RunStatus.RUNNING, step_count=0))
+    _write_state(archive, AgentState(run_id="run-old", intent="archived", status=RunStatus.FAILED, step_count=0))
+    _link_or_skip(root_dir / "run-old", archive)
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(root_dir))
+
+    from operon.api.observer import list_runs
+
+    assert [run["run_id"] for run in list_runs()] == ["run-good"]
+    with TestClient(app) as client:
+        usage = client.get("/observer/api/usage")
+        one = client.get("/observer/api/run/run-old")
+        export = client.get("/observer/api/export/run-old")
+        status = client.get("/run/run-old")
+    assert usage.status_code == 200 and [run["run_id"] for run in usage.json()["runs"]] == ["run-good"]
+    assert (one.status_code, export.status_code, status.status_code) == (404, 404, 404)
+
+
+def test_the_artifact_guard_refuses_a_look_alike_sibling_and_a_link_out(monkeypatch) -> None:
+    base = _local_test_dir("test-observer-artifact-siblings")
+    root_dir, sibling, outside = base / "runs", base / "runs2", base / "outside"
+    for folder in (root_dir / "run-1", sibling, outside):
+        folder.mkdir(parents=True, exist_ok=True)
+    (sibling / "x.png").write_bytes(b"fakepng")
+    (outside / "y.png").write_bytes(b"fakepng")
+    (root_dir / "run-1" / "ok.png").write_bytes(b"fakepng")
+    _link_or_skip(root_dir / "run-1" / "linked", outside)
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(root_dir))
+
+    with TestClient(app) as client:
+        assert client.get(f"/observer/api/artifact?path={root_dir / 'run-1' / 'ok.png'}").status_code == 200
+        assert client.get(f"/observer/api/artifact?path={sibling / 'x.png'}").status_code == 400
+        assert client.get(f"/observer/api/artifact?path={root_dir / 'run-1' / 'linked' / 'y.png'}").status_code == 400

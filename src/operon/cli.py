@@ -596,6 +596,12 @@ def _open(args: argparse.Namespace) -> int:
     return 0
 
 
+def _app(args: argparse.Namespace) -> int:
+    from operon import app_window
+
+    return app_window.command(args)
+
+
 def _resolve_api_key(args: argparse.Namespace) -> str | None:
     """--api-key wins; else the contents of --api-key-file; raises ValueError when that file is unusable."""
     if args.api_key or not getattr(args, "api_key_file", None):
@@ -654,6 +660,12 @@ def build_parser() -> argparse.ArgumentParser:
     open_cmd.add_argument("--run", default=None, help="open this run's page")
     open_cmd.add_argument("--url", default=None, help=f"API address (default $OPERON_API_URL or {_DEFAULT_API})")
     open_cmd.set_defaults(func=_open)
+
+    app_cmd = sub.add_parser("app", help="open the Run room in its own window (needs the app extra; KAN-405)")
+    app_cmd.add_argument("--port", type=int, default=None, help="loopback port for the server (default: a free one)")
+    app_cmd.add_argument("--start-with-windows", choices=("on", "off"), default=None,
+                         help="start Operon's window when you sign in to Windows (Windows only); changes only that setting and exits")
+    app_cmd.set_defaults(func=_app)
 
     from operon import keys_command, secrets_command
     from operon.environments import cli as environments_cli

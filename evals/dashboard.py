@@ -46,7 +46,6 @@ benchmark or import run that failed.)"""
 from __future__ import annotations
 
 import argparse
-import contextlib
 import hashlib
 import json
 import os
@@ -56,7 +55,7 @@ import sys
 import tempfile
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -141,25 +140,6 @@ BLOB_RETENTION_DAYS = 60
 # A file uploaded this recently is never deleted, so an import that is still writing its rows keeps its files.
 BLOB_CLEANUP_GRACE_HOURS = 24
 BLOB_CLEANUP_SCRIPT = BLOB_SCRIPT.with_name("blob-cleanup.mjs")
-# A Postgres advisory lock every import and every cleanup holds, so a cleanup never plans or deletes while an
-# import is uploading fixed-name files and writing their links (Codex on #532). Any number unique to this database.
-BLOB_STORE_LOCK = 386_000_386
-
-
-@contextlib.contextmanager
-def blob_store_lock(conn) -> Iterator[None]:
-    """Hold the import-and-cleanup lock (a session lock, so it outlives the commits and rollbacks inside)."""
-    conn.execute("SELECT pg_advisory_lock(%s)", (BLOB_STORE_LOCK,))
-    conn.commit()
-    try:
-        yield
-    except BaseException:
-        conn.rollback()  # a failed statement would otherwise refuse the unlock
-        raise
-    finally:
-        conn.execute("SELECT pg_advisory_unlock(%s)", (BLOB_STORE_LOCK,))
-        conn.commit()  # on success this also keeps whatever the block wrote
-
 # Takes (local file, blob pathname) pairs; returns each file's public URL, in order.
 Uploader = Callable[[list[tuple[Path, str]]], list[str]]
 
@@ -951,36 +931,45 @@ def clean_up_blobs(
     """Plan a cleanup and print it; with ``delete`` and the plan's own sha, clear the old links and delete the files.
 
     The links are cleared first and committed, then the files deleted: a delete that fails half-way only leaves
-    unlinked files, which the next cleanup finds. The plan and the delete run under ``blob_store_lock``, so no
-    import can overwrite a file or write a link in between. ``auto`` deletes the plan without an approved sha:
-    only the import's own cleanup passes it, and only while OPERON_BLOB_AUTO_CLEANUP is on.
+    unlinked files, which the next cleanup finds. Right before a delete the store and the database are read again
+    and planned again, and nothing is deleted unless that plan is the same list: an import that re-uploaded a
+    fixed-name file (a new upload time puts it in the grace period) or linked a file in between changes the list
+    (Codex on #532). The workflow's ``dashboard-data`` concurrency group already keeps its imports and cleanups
+    apart; this second plan covers an import started anywhere else. ``auto`` deletes the plan without an approved
+    sha: only the import's own cleanup passes it, and only while OPERON_BLOB_AUTO_CLEANUP is on.
     """
-    with blob_store_lock(conn):
-        plan = cleanup_plan(store.files(), stored_tasks(conn), now or datetime.now(timezone.utc))
-        conn.rollback()  # end the read
-        print(cleanup_summary(plan))
-        if list_file:
-            write_cleanup_list(plan, list_file)
-        if not delete:
-            print("dry run: nothing deleted")
-            return plan
-        if not auto and (not expect_sha or expect_sha != plan["sha"]):
-            raise RuntimeError(
-                f"the list has sha {plan['sha']}, not the approved {expect_sha or '(none)'}: nothing deleted; "
-                "run a dry run again and approve that list"
-            )
-        if plan["clear"]:
-            with conn.transaction():
-                for run_key_, task, attempt in plan["clear"]:
-                    conn.execute(
-                        "UPDATE bench_task_results SET result = result - 'step_screenshots' - 'trace_url' "
-                        "WHERE run_key = %s AND task = %s AND attempt = %s",
-                        (run_key_, task, attempt),
-                    )
-            conn.commit()
-        deleted = store.delete([b["url"] for b in plan["deletes"]]) if plan["deletes"] else 0
-        print(f"deleted {deleted} files and cleared the step-screen and trace links of {len(plan['clear'])} task rows")
+    plan = cleanup_plan(store.files(), stored_tasks(conn), now or datetime.now(timezone.utc))
+    conn.rollback()  # end the read
+    print(cleanup_summary(plan))
+    if list_file:
+        write_cleanup_list(plan, list_file)
+    if not delete:
+        print("dry run: nothing deleted")
         return plan
+    if not auto and (not expect_sha or expect_sha != plan["sha"]):
+        raise RuntimeError(
+            f"the list has sha {plan['sha']}, not the approved {expect_sha or '(none)'}: nothing deleted; "
+            "run a dry run again and approve that list"
+        )
+    again = cleanup_plan(store.files(), stored_tasks(conn), now or datetime.now(timezone.utc))
+    conn.rollback()  # end the read
+    if again["sha"] != plan["sha"]:
+        raise RuntimeError(
+            f"the store or the database changed since the plan (list sha {plan['sha']} is now {again['sha']}): "
+            "nothing deleted; run a dry run again"
+        )
+    if plan["clear"]:
+        with conn.transaction():
+            for run_key_, task, attempt in plan["clear"]:
+                conn.execute(
+                    "UPDATE bench_task_results SET result = result - 'step_screenshots' - 'trace_url' "
+                    "WHERE run_key = %s AND task = %s AND attempt = %s",
+                    (run_key_, task, attempt),
+                )
+        conn.commit()
+    deleted = store.delete([b["url"] for b in plan["deletes"]]) if plan["deletes"] else 0
+    print(f"deleted {deleted} files and cleared the step-screen and trace links of {len(plan['clear'])} task rows")
+    return plan
 
 
 def clean_up_after_import(conn, store: BlobStore, mode: str) -> None:
@@ -1215,7 +1204,7 @@ def import_reports(
     conn.execute(SCHEMA)
     conn.commit()
     keys = []
-    with blob_store_lock(conn), tempfile.TemporaryDirectory() as work_dir:
+    with tempfile.TemporaryDirectory() as work_dir:
         for path in find_reports(paths, include_partial):
             data = json.loads(path.read_text(encoding="utf-8"))
             if path.name.startswith("partial-") and isinstance(data, dict):

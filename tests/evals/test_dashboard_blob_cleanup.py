@@ -17,7 +17,6 @@ from evals.dashboard import (
     clean_up_after_import,
     clean_up_blobs,
     cleanup_plan,
-    import_reports,
     main,
     prepare,
     run_key,
@@ -301,27 +300,44 @@ def test_the_import_cleanup_delete_mode_deletes_its_own_plan() -> None:
     assert len(store.deleted) == 3 and conn.updates == [("old", "t", 1)]
 
 
-def test_a_cleanup_lists_and_deletes_only_while_holding_the_import_lock() -> None:
+def test_a_file_re_uploaded_after_the_plan_stops_the_delete() -> None:
     # Codex on #532: an import that overwrote a fixed-name file between the listing and the delete lost it.
     blobs, tasks = _store_and_tasks()
-    conn = _FakeConn(tasks)
-
-    class _Logged(_FakeStore):
-        def files(self) -> list[dict]:
-            conn.log.append("files")
-            return super().files()
-
-        def delete(self, urls: list[str]) -> int:
-            conn.log.append("delete")
-            return super().delete(urls)
-
     sha = cleanup_plan(blobs, tasks, NOW)["sha"]
-    clean_up_blobs(conn, _Logged(blobs), delete=True, expect_sha=sha, now=NOW)
-    order = [e for e in conn.log if e in ("SELECT pg_advisory_lock", "files", "delete", "SELECT pg_advisory_unlock")]
-    assert order == ["SELECT pg_advisory_lock", "files", "delete", "SELECT pg_advisory_unlock"]
+
+    class _ReUploaded(_FakeStore):
+        listings = 0
+
+        def files(self) -> list[dict]:
+            self.listings += 1
+            if self.listings == 1:
+                return super().files()
+            # An import re-uploads the unlinked copy under its fixed name right after the first listing.
+            just_now = (NOW - timedelta(minutes=1)).isoformat()
+            return [_blob(b["pathname"], uploaded=just_now) if b["pathname"].endswith("ZzZ999.png") else b
+                    for b in self.blobs]
+
+    store, conn = _ReUploaded(blobs), _FakeConn(tasks)
+    with pytest.raises(RuntimeError, match="changed since the plan"):
+        clean_up_blobs(conn, store, delete=True, expect_sha=sha, now=NOW)
+    assert store.deleted == [] and conn.updates == []
 
 
-def test_an_import_holds_the_same_lock_while_it_uploads_and_writes(tmp_path) -> None:
-    conn = _FakeConn([])
-    import_reports([tmp_path], conn, {})  # no reports: still takes and releases the lock
-    assert conn.log.count("SELECT pg_advisory_lock") == 1 and conn.log.count("SELECT pg_advisory_unlock") == 1
+def test_a_link_written_after_the_plan_stops_the_delete() -> None:
+    blobs, tasks = _store_and_tasks()
+    sha = cleanup_plan(blobs, tasks, NOW)["sha"]
+    linked = tasks + [_task("again", NEW_RUN, "bench/old/t/final-ZzZ999.png", [])]
+
+    class _Linking(_FakeConn):
+        reads = 0
+
+        def execute(self, sql: str, params: tuple = ()):
+            if sql.startswith("SELECT"):
+                self.reads += 1
+                self.tasks = tasks if self.reads == 1 else linked
+            return super().execute(sql, params)
+
+    store, conn = _FakeStore(blobs), _Linking(tasks)
+    with pytest.raises(RuntimeError, match="changed since the plan"):
+        clean_up_blobs(conn, store, delete=True, expect_sha=sha, now=NOW)
+    assert store.deleted == [] and conn.updates == []

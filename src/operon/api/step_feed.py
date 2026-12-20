@@ -14,6 +14,7 @@ step, not a call, so a tool card says "needed" when its step was approved by a p
 from __future__ import annotations
 
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -89,8 +90,23 @@ class FeedContext:
     controls: dict[str, tuple[str, str]] = field(default_factory=dict)
 
 
+_PLAIN_RUN_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")  # the API's run id rule (validate_run_id)
+
+
+def _run_folder(root_dir: str | Path, run_id: str) -> Path:
+    """The run's folder inside the runs root. The routes already check the id; this
+    checks again here, so no caller can reach a folder outside the root."""
+    if _PLAIN_RUN_ID.fullmatch(run_id) is None:
+        raise ValueError("not a run id")
+    root = os.path.normpath(os.path.abspath(root_dir))
+    folder = os.path.normpath(os.path.join(root, run_id))
+    if not folder.startswith(root + os.sep):
+        raise ValueError("not a run id")
+    return Path(folder)
+
+
 def feed_context(run_id: str, root_dir: str | Path, environment: str | None) -> FeedContext:
-    run_dir = Path(root_dir) / run_id
+    run_dir = _run_folder(root_dir, run_id)
     try:
         needles: list[str] | None = list(default_masker().needles())
     except SecretError:

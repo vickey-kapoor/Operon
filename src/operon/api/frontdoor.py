@@ -26,6 +26,7 @@ from operon.api import ws_stream as _ws_stream
 from operon.api.legacy_rationale import legacy_rationales as _legacy_rationales
 from operon.api.legacy_rationale import shown_rationale
 from operon.api.plan_view import plan_field
+from operon.api.run_export import effective_secret_steps, screenshot_is_secret
 from operon.api.runtime import loops as _loops
 from operon.api.runtime import tasks as _tasks
 from operon.api.runtime.events import fail_saved_run, fail_started_run
@@ -314,12 +315,26 @@ def _mark_finished(run_id: str) -> float:
     return context.finished_at
 
 
+def _public_screenshot(loop, run_id: str, step: dict[str, Any]) -> str | None:
+    """The step's screenshot, or None when it may show a typed secret (the same rule the exports use, KAN-103)."""
+    path = step.get("screenshot")
+    if not path:
+        return None
+    try:
+        run_dir = Path(loop.run_store.root_dir) / run_id
+        secret = effective_secret_steps(run_dir)
+    except (AttributeError, OSError):
+        return path  # no run folder to judge (a run kept only in memory)
+    is_before = Path(str(path)).name != "after.png"
+    return None if screenshot_is_secret(int(step["step"]), is_before, secret) else path
+
+
 async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
     loop, record = await _require_run(run_id, drive=False)
     steps = _steps(loop, run_id)
     if record.status in TERMINAL:
         _mark_finished(run_id)
-    latest = steps[-1]["screenshot"] if steps else None
+    latest = _public_screenshot(loop, run_id, steps[-1]) if steps else None
     environment = _environment_of(run_id)
     return {
         "run_id": record.run_id,
@@ -327,7 +342,10 @@ async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
         "environment": environment,
         # A desktop the API streams and drives during a takeover (the Linux desktop
         # executor); a local Windows desktop shows step screenshots instead.
-        "live_view": environment == "browser" or hasattr(getattr(loop, "executor", None), "live_frame_png"),
+        # /ws/stream carries one run's frames at a time (the active one): a run that no longer owns it
+        # reports no live view, so the page shows that run's own screenshots instead of another run's screen.
+        "live_view": (environment == "browser" or hasattr(getattr(loop, "executor", None), "live_frame_png"))
+        and _ws_stream.active_run_id() == run_id,
         "status": record.status.value,
         "outcome": outcome_label(record),
         "done_checked": done_checked(record),

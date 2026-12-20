@@ -76,7 +76,7 @@ where = ["src"]
 include = ["operon*"]
 
 [tool.setuptools.package-data]
-operon = ["prompts/*.txt", "prompts/tools/*.md", "agent/backends/model_adapter/models.yaml"]
+operon = ["prompts/*.txt", "prompts/tools/*.md", "agent/backends/model_adapter/models.yaml", "api/runroom/*.html", "api/runroom/*.css", "api/runroom/*.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -196,3 +196,15 @@ async def test_a_path_outside_the_run_folder_is_never_served(run: Path, tmp_path
     async with _client() as client:
         response = await client.get(f"/app/api/runs/{RUN_ID}/steps/1/screenshot", headers={"X-API-Key": "s3cret"})
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize("run_id", ["../outside", "a/b", "..", "", "x" * 65, "run\\..\\x"])
+def test_the_feed_never_reads_a_folder_outside_the_runs_root(tmp_path: Path, run_id: str) -> None:
+    (tmp_path / "outside").mkdir()
+    with pytest.raises(ValueError):
+        step_feed.feed_context(run_id, tmp_path / "runs", None)
+
+
+def test_a_plain_run_id_reads_its_own_folder(tmp_path: Path) -> None:
+    feed = step_feed.feed_context("run-1_a", tmp_path, None)
+    assert feed.run_dir == tmp_path.resolve() / "run-1_a"

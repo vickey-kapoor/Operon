@@ -481,8 +481,9 @@ Windows-specific tooling regressions may first surface on the next full run.
 Both jobs print the ten slowest pytest durations. Windows real input still runs separately.
 Pushes to main, nightly runs and full manual dispatches run both full suites and all five deferred jobs,
 including the dashboard Node tests in Scripted evals. The merge gate's fallback dispatch after
-update-branch passes `pr_job_set` and uses the pull-request job set. Dispatch CI on the PR branch
-without that input for pre-merge E2E evidence.
+update-branch passes `pr_job_set` and uses the pull-request job set. A `pr_job_set` dispatch on
+main does not run the nightly report, because skipped jobs must neither open nor close the
+nightly-failure issue. Dispatch CI on the PR branch without that input for pre-merge E2E evidence.
 
 The backends take an injected client, so tests script the model: `evals/harness.py` builds a
 real `AgentLoop` with `FakeComputerUseClient` (same `generate_turn` and `run_step` shape as the

@@ -3504,6 +3504,7 @@ def test_an_updated_branch_dispatches_the_free_checks() -> None:
     assert 'gh workflow run red-test.yml --repo "$REPO" --ref "$branch" -f "pr=$n"' in run
     assert "event=pull_request" in run and "head_sha=" in run
     assert '.status == "queued"' in run and '.status == "in_progress"' in run
+    assert '.status == "requested"' in run
     assert '.conclusion == "success"' in run
     assert '.status == "waiting"' not in run
     assert "per_page=20" in run
@@ -3715,15 +3716,37 @@ def test_an_updated_branch_dispatches_a_waiting_pull_request_run(tmp_path: Path)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
-@pytest.mark.parametrize("status", ["requested"])
-def test_an_updated_branch_skips_a_requested_pull_request_run(tmp_path: Path, status: str) -> None:
+def test_an_updated_branch_skips_a_requested_pull_request_run(tmp_path: Path) -> None:
     done, calls = _run_updated_checks(
         tmp_path, ci=1, security=1, red_test=1,
         ci_conclusion="", security_conclusion="", red_test_conclusion="",
-        ci_status=status, security_status=status, red_test_status=status,
+        ci_status="requested", security_status="requested", red_test_status="requested",
     )
     assert done.returncode == 0, done.stderr
     assert "workflow run" not in calls
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
+def test_an_updated_branch_handles_two_tokens_in_one_run(tmp_path: Path) -> None:
+    token = (
+        _UPDATED_TOKEN
+        + " 539:"
+        + ("e" * 40)
+        + ":"
+        + ("f" * 40)
+        + ":cursor/other-branch"
+    )
+    done, calls = _run_updated_checks(tmp_path, token=token)
+    assert done.returncode == 0, done.stderr
+    dispatched = [line for line in calls.splitlines() if line.startswith("workflow run ")]
+    assert dispatched == [
+        "workflow run ci.yml --repo o/r --ref cursor/behind-branch -f pr_job_set=true",
+        'workflow run security.yml --repo o/r --ref cursor/behind-branch -f base=' + ("d" * 40) + " -f head=" + ("c" * 40),
+        "workflow run red-test.yml --repo o/r --ref cursor/behind-branch -f pr=538",
+        "workflow run ci.yml --repo o/r --ref cursor/other-branch -f pr_job_set=true",
+        'workflow run security.yml --repo o/r --ref cursor/other-branch -f base=' + ("f" * 40) + " -f head=" + ("e" * 40),
+        "workflow run red-test.yml --repo o/r --ref cursor/other-branch -f pr=539",
+    ]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
@@ -3793,7 +3816,9 @@ def test_a_gate_fallback_ci_dispatch_does_not_run_the_five_deferred_suites() -> 
             deferred.remove(job["name"])
             assert job.get("if") == expected_if, job["name"]
     assert not deferred
-    windows = next(s["run"] for s in ci["jobs"]["test-windows"]["steps"] if s.get("name") == "Run tests")
+    windows_step = next(s for s in ci["jobs"]["test-windows"]["steps"] if s.get("name") == "Run tests")
+    windows = windows_step["run"]
+    assert windows_step["env"]["PR_JOB_SET"] == "${{ inputs.pr_job_set }}"
     assert "$env:PR_JOB_SET -eq 'true'" in windows
     assert "--ignore=tests/ci" in windows and "--ignore=tests/evals" in windows
     start_main = next(s["run"] for s in _wf()["jobs"]["start-main-ci"]["steps"] if "run" in s)

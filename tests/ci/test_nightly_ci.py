@@ -35,19 +35,34 @@ def test_report_job_needs_every_other_job() -> None:
     assert "pull_request" not in REPORT["if"]
 
 
-def _report_runs(event: str, ref: str = "refs/heads/main", cancelled: bool = False) -> bool:
+def _report_runs(
+    event: str,
+    ref: str = "refs/heads/main",
+    cancelled: bool = False,
+    pr_job_set: bool = False,
+) -> bool:
     """Evaluate the report job's `if:` for one run (the few operators it uses, nothing else)."""
     cond = " ".join(REPORT["if"].split())
     expr = (
         cond.replace("!cancelled()", "(not CANCELLED)")
+        .replace("inputs.pr_job_set", "PR_JOB_SET")
+        .replace("!=", " != ")
         .replace("&&", " and ")
         .replace("||", " or ")
         .replace("github.event_name", "EVENT")
         .replace("github.ref", "REF")
+        .replace(" true", " True")
+        .replace(" false", " False")
     )
-    # Fails closed: anything else (!=, contains(), github.ref_name, ...) needs this helper extended first.
-    assert re.fullmatch(r"[\sA-Za-z_()'=/.-]+", expr), f"if: uses something _report_runs does not model: {expr}"
-    return bool(eval(expr, {"__builtins__": {}}, {"EVENT": event, "REF": ref, "CANCELLED": cancelled}))
+    # Fails closed: anything else (contains(), github.ref_name, ...) needs this helper extended first.
+    assert re.fullmatch(r"[\sA-Za-z_()'=/!.-]+", expr), f"if: uses something _report_runs does not model: {expr}"
+    return bool(
+        eval(
+            expr,
+            {"__builtins__": {}},
+            {"EVENT": event, "REF": ref, "CANCELLED": cancelled, "PR_JOB_SET": pr_job_set},
+        )
+    )
 
 
 def test_every_run_on_main_reports_not_only_the_nightly() -> None:
@@ -63,6 +78,14 @@ def test_no_report_off_main_on_a_pull_request_or_when_cancelled() -> None:
     # A run on main cancelled by a newer one (same concurrency group) must not open an issue.
     assert not _report_runs("workflow_dispatch", cancelled=True)
     assert "always()" not in REPORT["if"]
+
+
+def test_a_pr_job_set_dispatch_on_main_does_not_report() -> None:
+    """A pull-request job set skips jobs, so that run must neither open nor close the nightly-failure issue."""
+    assert not _report_runs("workflow_dispatch", pr_job_set=True)
+    assert _report_runs("workflow_dispatch", pr_job_set=False)
+    assert _report_runs("schedule")
+    assert _report_runs("push")
 
 
 def test_reports_run_one_at_a_time_so_two_cannot_open_two_issues() -> None:
@@ -121,7 +144,9 @@ def test_manual_run_on_another_branch_cannot_cancel_mains_post_merge_run() -> No
 
 def test_a_gate_fallback_dispatch_does_not_share_the_full_dispatch_group() -> None:
     group = CI["concurrency"]["group"]
-    assert "format(inputs.pr_job_set && 'pr-job-set-{0}' || 'nightly-dispatch-{0}', github.ref)" in group
+    assert "inputs.pr_job_set && 'pr-job-set-{0}'" in group
+    assert "'nightly-dispatch-{0}'" in group
+    assert group.index("'pr-job-set-{0}'") < group.index("'nightly-dispatch-{0}'")
 
 
 def test_issue_close_is_one_loud_call() -> None:

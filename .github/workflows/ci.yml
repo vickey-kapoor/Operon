@@ -581,6 +581,7 @@ jobs:
     if: >-
       !cancelled() && github.ref == 'refs/heads/main'
       && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push')
+      && inputs.pr_job_set != true
     runs-on: ubuntu-latest
     timeout-minutes: 20  # job total: the issue step's own 5 (set on that step) plus the free-score steps below (at most 13)
     concurrency:

@@ -46,6 +46,7 @@ from operon.models.common import (
     StrictModel,
 )
 from operon.models.logs import StepLog
+from operon.models.policy import ActionType
 from operon.store.background_writer import bg_writer
 from operon.store.replay import load_run_replay
 from operon.store.run_store import stored_environment
@@ -247,12 +248,19 @@ def _own_plan_answer(entry: StepLog) -> str | None:
 
 
 def _steps(loop, run_id: str) -> list[dict[str, Any]]:
+    return _steps_and_feed(loop, run_id)[0]
+
+
+def _steps_and_feed(loop, run_id: str) -> tuple[list[dict[str, Any]], step_feed.FeedContext]:
+    """The run's steps and the feed context they were built with. It reads the run folder, so an API
+    route calls it through ``asyncio.to_thread`` (KAN-192); the context is reused for the secret steps
+    and the masker's needles instead of reading those files a second time."""
     placeholders = _legacy_rationales()
+    feed = step_feed.feed_context(run_id, loop.run_store.root_dir, _environment_of(run_id))
     try:
         entries = load_run_replay(run_id, root_dir=loop.run_store.root_dir)
     except (FileNotFoundError, OSError):
-        return []
-    feed = step_feed.feed_context(run_id, loop.run_store.root_dir, _environment_of(run_id))
+        return [], feed
     steps = []
     for entry in entries:
         if not isinstance(entry, StepLog):
@@ -274,6 +282,8 @@ def _steps(loop, run_id: str) -> list[dict[str, Any]]:
                 **step_feed.attempt_fields(feed, attempt),
             })
         why = shown_rationale(entry.policy_decision.rationale, placeholders)
+        if entry.executed_action.action.action_type is ActionType.BATCH:
+            feed.batch_typed[entry.step_index] = step_feed.batch_typed_values(entry.executed_action)
         steps.append({
             "step": entry.step_index,
             "action": _action_summary(entry.executed_action.action),
@@ -290,7 +300,7 @@ def _steps(loop, run_id: str) -> list[dict[str, Any]]:
             "screenshot": _screenshot(entry),
             **step_feed.step_fields(feed, entry, why),
         })
-    return steps
+    return steps, feed
 
 
 async def step_screenshot(run_id: str, step: int) -> Path | None:
@@ -367,11 +377,11 @@ def _public_screenshot(loop, run_id: str, step: dict[str, Any]) -> str | None:
 
 async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
     loop, record = await _require_run(run_id, drive=False)
-    steps = _steps(loop, run_id)
+    steps, feed = await asyncio.to_thread(_steps_and_feed, loop, run_id)  # KAN-192: reads the run folder
     if record.status in TERMINAL:
         _mark_finished(run_id)
     latest = _public_screenshot(loop, run_id, steps[-1]) if steps else None
-    environment = _environment_of(run_id)
+    environment = feed.environment  # resolved in the thread already
     return {
         "run_id": record.run_id,
         "intent": record.intent,
@@ -442,13 +452,22 @@ async def resume_interrupted(run_id: str) -> dict[str, Any]:
     return await run_status(run_id)
 
 
-def interrupted_runs() -> list[dict[str, Any]]:
+def runs_root() -> Path:
+    """The runs folder the browser loop stores.
+
+    Call this on the API event loop. Building that loop from a worker can race a run start
+    and leave the run on a loop the later routes no longer use.
+    """
+    return Path(_loops.get_agent_loop().run_store.root_dir)
+
+
+def interrupted_runs(root: Path | None = None) -> list[dict[str, Any]]:
     """Runs a restart interrupted, newest first; empty with OPERON_CHECKPOINTS off."""
     if not get_settings().checkpoints:
         return []
     from operon.store.checkpoints import list_interrupted
 
-    root = Path(_loops.get_agent_loop().run_store.root_dir)
+    root = Path(root) if root is not None else runs_root()
     return [
         {
             "run_id": s.run_id,
@@ -617,13 +636,25 @@ def outcome_label(record) -> str:
     return _OUTCOME.get(record.status, record.status.value)
 
 
-def recent_runs(limit: int = 20) -> list[dict[str, Any]]:
+def outcome_banner(record) -> dict[str, str]:
+    """The finished run's banner (KAN-394): its words come from ``outcome_label``, its tone from the status."""
+    outcome = outcome_label(record)
+    if record.status is RunStatus.SUCCEEDED:
+        return {"text": "Task completed" if outcome == _OUTCOME[RunStatus.SUCCEEDED] else outcome, "tone": "ok"}
+    if record.status is RunStatus.FAILED:
+        return {"text": "Task failed" if outcome == _OUTCOME[RunStatus.FAILED] else outcome, "tone": "bad"}
+    return {"text": outcome, "tone": "stopped" if record.status is RunStatus.CANCELLED else "info"}
+
+
+def recent_runs(limit: int = 20, root: Path | None = None) -> list[dict[str, Any]]:
     """The newest runs on this computer, newest first, for listings.
 
-    Reads each run's ``state.json`` under the runs directory, which both loops share."""
+    Reads each run's ``state.json`` under the runs directory, which both loops share.
+    ``root`` is resolved on the event loop by the route, so this disk read can run in a worker
+    without building the browser loop there."""
     from operon.models.state import AgentState
 
-    root = Path(_loops.get_agent_loop().run_store.root_dir)
+    root = Path(root) if root is not None else runs_root()
     if not root.exists():
         return []
     dirs = sorted(
@@ -651,6 +682,7 @@ def recent_runs(limit: int = 20) -> list[dict[str, Any]]:
             "done_checked": done_checked(state),
             "done": state.status in TERMINAL,
             "step_count": state.step_count,
+            "cost_usd": _usage_cost(state.run_id),  # None when usage is missing: a gap is not $0 (KAN-177)
             "updated_at": state_path.stat().st_mtime,
         })
         if len(runs) >= limit:
@@ -684,7 +716,10 @@ def _usage_cost(run_id: str) -> float | None:
     try:
         from operon.api.run_usage import summarize_run_usage
 
-        return round(summarize_run_usage(run_id).estimated_cost_usd, 4)
+        usage = summarize_run_usage(run_id)
+        if usage.steps_without_usage or usage.unreadable_usage_files:
+            return None  # a step's cost is missing: the total would read as less than it was (KAN-177)
+        return round(usage.estimated_cost_usd, 4)
     except Exception:  # a report without cost beats no report
         logger.debug("usage summary failed for %s", run_id, exc_info=True)
         return None
@@ -724,7 +759,8 @@ async def build_report(run_id: str) -> dict[str, Any]:
     if record.status in TERMINAL:
         await settle_run(run_id)
         loop, record = await _require_run(run_id, drive=False)
-    steps = _steps(loop, run_id)
+    steps, feed = await asyncio.to_thread(_steps_and_feed, loop, run_id)  # KAN-192: reads the run folder
+    cost = await asyncio.to_thread(_usage_cost, run_id)
     status = record.status
     stop_reason = record.stop_reason.value if record.stop_reason is not None else None
     failure_cause = getattr(record, "failure_cause", None)  # KAN-175
@@ -750,10 +786,21 @@ async def build_report(run_id: str) -> dict[str, Any]:
     if takeovers:
         summary += f", {takeovers} takeover{'s' if takeovers != 1 else ''}"
     summary += "."
+    final_message = _final_message(steps, record)
+    card = None
+    if status in TERMINAL:
+        card = step_feed.finished_summary(
+            feed,
+            steps,
+            succeeded=status is RunStatus.SUCCEEDED,
+            done_checked=done_checked(record),
+            final_message=final_message,
+            failure_detail=getattr(record, "failure_detail", None) or (stop_reason.replace("_", " ") if stop_reason and status is not RunStatus.SUCCEEDED else None),
+        )
     return {
         "run_id": run_id,
         "intent": record.intent,
-        "environment": _environment_of(run_id),
+        "environment": feed.environment,
         "status": status.value,
         "outcome": outcome,
         "done_checked": done_checked(record),
@@ -761,7 +808,9 @@ async def build_report(run_id: str) -> dict[str, Any]:
         "stop_reason": stop_reason,
         "failure_cause": failure_cause.value if failure_cause is not None else None,
         "failure_detail": getattr(record, "failure_detail", None),
-        "final_message": _final_message(steps, record),
+        "final_message": final_message,
+        "banner": outcome_banner(record),
+        "summary_card": card,
         "steps": record.step_count,
         "retries": retries,
         "failed_steps": failed_steps,
@@ -771,7 +820,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
         "start_url": record.start_url,
         "max_steps": record.max_steps,
         "duration_s": duration,
-        "cost_usd": _usage_cost(run_id),
+        "cost_usd": cost,
         **_loop_flag_field(record),
         "run_dir": str(Path(loop.run_store.root_dir) / run_id),
         "plan": plan_field(record),
@@ -803,6 +852,8 @@ def format_report(report: dict[str, Any]) -> str:
         facts.append(f"{report['duration_s']}s")
     if report.get("cost_usd") is not None:
         facts.append(f"about ${report['cost_usd']:.4f}")
+    elif "cost_usd" in report:
+        facts.append("cost not recorded")  # a gap is not $0 (KAN-177)
     if report.get("stop_reason"):
         facts.append(f"stop reason {report['stop_reason']}")
     if report.get("failure_cause"):

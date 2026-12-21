@@ -94,6 +94,8 @@ class FeedContext:
     secret_steps: set[int] | None
     controls: dict[str, tuple[str, str]] = field(default_factory=dict)
     approved_steps: set[int] = field(default_factory=set)  # the steps that ran after an approval
+    # Raw texts a batch typed, by step. Kept off the step dict so status and the timeline never return them.
+    batch_typed: dict[int, list[str]] = field(default_factory=dict)
 
 
 def feed_context(run_id: str, root_dir: str | Path, environment: str | None) -> FeedContext:
@@ -417,4 +419,105 @@ def attempt_fields(ctx: FeedContext, attempt: Any) -> dict[str, Any]:
         "tools": [],
         "screenshot_url": None,
         "environment_block": _block(ctx, channel),
+    }
+
+
+SUMMARY_ITEMS = 8
+VALUE_LIMIT = 120
+_NOT_AN_ACTION = frozenset({"stop", "wait", "wait_for_user", "screenshot_region", "hover"})
+
+
+def _mask_lines(ctx: FeedContext, text: str, limit: int) -> str:
+    """Mask the whole text, then shorten it; line breaks stay (an answer can be a list)."""
+    if ctx.needles is None:
+        return ""
+    text = clean_text(text, ctx.needles).strip()
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def batch_typed_values(executed: Any) -> list[str]:
+    """Texts a batch actually typed, including a type that finished before a later child failed.
+
+    The saved row is the batch, whose own text is empty. The done check already knows which
+    children ran and which type sent no text, so the summary uses that same reading.
+    """
+    from operon.agent import done_proof
+
+    found: list[done_proof.LoggedAction] = []
+    payload = executed.model_dump(mode="json") if hasattr(executed, "model_dump") else executed
+    done_proof._collect_executed(payload, found)
+    return [item.text for item in found if item.action_type == "type" and item.text]
+
+
+def finished_summary(
+    ctx: FeedContext,
+    steps: list[dict[str, Any]],
+    *,
+    succeeded: bool,
+    done_checked: bool | None,
+    final_message: str | None,
+    failure_detail: str | None,
+) -> dict[str, Any]:
+    """The Run room's summary card for a finished run (KAN-394), from the saved steps alone: no
+    model call. Every text goes through the one masker, as the step feed does; a typed value is
+    shown only from a step that is not a secret step, and none when the secret steps are unknown."""
+    rows = [s for s in steps if s.get("checked_by") != "retried"]
+    done: list[str] = []
+    for step in rows:
+        label = step.get("label") or ""
+        if not step.get("ok") or step.get("action_type") in _NOT_AN_ACTION or not label:
+            continue
+        if not done or done[-1] != label:
+            done.append(label)
+    values: list[dict[str, Any]] = []
+    for step in rows:
+        if ctx.secret_steps is None or step.get("step") in ctx.secret_steps:
+            continue
+        texts: list[str] = []
+        if step.get("action_type") == "batch":
+            # A batch row's own text is empty. The TYPE children that ran stay on the feed context.
+            step_no = step.get("step")
+            texts = [text for text in ctx.batch_typed.get(step_no, []) if text] if isinstance(step_no, int) else []
+        else:
+            text = step.get("text")
+            if step.get("action_type") != "type" or not step.get("ok") or not text:
+                continue
+            if str(step.get("detail") or "").startswith("Stopped before typing"):
+                continue  # the focus click opened a dialog; no text was sent
+            texts = [text]
+        for text in texts:
+            shown = _mask(ctx, text, VALUE_LIMIT)
+            if shown:
+                values.append({"step": step.get("step"), "value": shown})
+    ran_fine = sum(1 for s in rows if s.get("ok"))
+    checked: list[str] = []
+    if succeeded:
+        if done_checked is True:
+            checked.append("A separate check agreed the task was done.")
+        elif done_checked is False:
+            checked.append("Nothing checked it: the model said the task was done.")
+        else:
+            checked.append("No check was saved for this run.")
+    else:
+        checked.append("Not checked: the run did not finish the task.")
+    if rows:
+        checked.append(f"{ran_fine} of {len(rows)} steps ran without an error.")
+    problems: list[str] = []
+    for step in rows:
+        if step.get("ok") or step.get("action_type") in _NOT_AN_ACTION:
+            continue
+        reason = _mask(ctx, str(step.get("detail") or ""), VALUE_LIMIT)
+        problems.append(f"Step {step.get('step')}: {step.get('label') or 'an action'}" + (f" ({reason})" if reason else " failed"))
+    answer = _mask_lines(ctx, final_message or "", ANSWER_LIMIT)
+    why = _mask(ctx, failure_detail or "", 400)
+    return {
+        "done": done[:SUMMARY_ITEMS],
+        "done_more": max(0, len(done) - SUMMARY_ITEMS),
+        "values": values[:SUMMARY_ITEMS],
+        "values_more": max(0, len(values) - SUMMARY_ITEMS),
+        "checked": checked,
+        "could_not": problems[:SUMMARY_ITEMS],
+        "could_not_more": max(0, len(problems) - SUMMARY_ITEMS),
+        "final_answer": answer,
+        "why": why,
     }

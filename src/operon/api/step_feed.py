@@ -132,6 +132,22 @@ def _mask(ctx: FeedContext, text: str, limit: int, *, keep_whitespace: bool = Fa
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def public_text(ctx: FeedContext, text: str | None) -> str | None:
+    """A saved text as a step dict may carry it (KAN-409): through the one masker, whole (no shortening, no
+    change to spaces), and withheld when a stored secret cannot be read. None stays None."""
+    if text is None:
+        return None
+    return "" if ctx.needles is None else clean_text(text, ctx.needles)
+
+
+def public_screenshot(ctx: FeedContext, step_index: int, path: str | None) -> str | None:
+    """A step's screenshot path, or None when it may show a typed secret (``screenshot_is_secret``, as the
+    export does) or the secret steps could not be worked out."""
+    if not path or ctx.secret_steps is None:
+        return None
+    return None if screenshot_is_secret(step_index, Path(str(path)).name != "after.png", ctx.secret_steps) else path
+
+
 def _spot(x: int | None, y: int | None) -> str:
     return f" ({x}, {y})" if x is not None and y is not None else ""
 

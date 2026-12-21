@@ -39,6 +39,12 @@ def _local_test_dir(name: str) -> Path:
     return unique_artifact_dir(name)
 
 
+def _set_artifact_paths(run_store: Mock | SimpleNamespace, run_root: Path) -> None:
+    run_store.before_artifact_path = lambda run_id, step_index: str(run_root / run_id / f"step_{step_index}" / "before.png")
+    run_store.after_artifact_path = lambda run_id, step_index: str(run_root / run_id / f"step_{step_index}" / "after.png")
+    run_store.run_log_path = lambda run_id: str(run_root / run_id / "run.jsonl")
+
+
 def _loop() -> AgentLoop:
     return AgentLoop(
         capture_service=Mock(),
@@ -111,9 +117,7 @@ async def test_agent_loop_calls_stages_in_required_order() -> None:
         )
     )
     run_root = _local_test_dir("test-runs-order")
-    run_store.before_artifact_path = lambda run_id, step_index: str(run_root / run_id / f"step_{step_index}" / "before.png")
-    run_store.after_artifact_path = lambda run_id, step_index: str(run_root / run_id / f"step_{step_index}" / "after.png")
-    run_store.run_log_path = lambda run_id: str(run_root / run_id / "run.jsonl")
+    _set_artifact_paths(run_store, run_root)
 
     loop = AgentLoop(
         capture_service=capture_service,
@@ -208,9 +212,7 @@ async def test_agent_loop_delegates_stage_inputs_and_outputs() -> None:
     recovery_manager = Mock()
     recovery_manager.recover = AsyncMock(return_value=recovery)
     run_root = _local_test_dir("test-runs-delegate")
-    run_store.before_artifact_path = lambda run_id, step_index: str(run_root / run_id / f"step_{step_index}" / "before.png")
-    run_store.after_artifact_path = lambda run_id, step_index: str(run_root / run_id / f"step_{step_index}" / "after.png")
-    run_store.run_log_path = lambda run_id: str(run_root / run_id / "run.jsonl")
+    _set_artifact_paths(run_store, run_root)
 
     loop = AgentLoop(
         capture_service=capture_service,
@@ -305,9 +307,7 @@ async def test_agent_loop_does_not_cleanup_non_terminal_runs() -> None:
     recovery_manager = Mock()
     recovery_manager.recover = AsyncMock(return_value=recovery)
     run_root = _local_test_dir("test-runs-running-no-cleanup")
-    run_store.before_artifact_path = lambda run_id, step_index: str(run_root / run_id / f"step_{step_index}" / "before.png")
-    run_store.after_artifact_path = lambda run_id, step_index: str(run_root / run_id / f"step_{step_index}" / "after.png")
-    run_store.run_log_path = lambda run_id: str(run_root / run_id / "run.jsonl")
+    _set_artifact_paths(run_store, run_root)
 
     loop = AgentLoop(
         capture_service=capture_service,
@@ -326,9 +326,7 @@ async def test_agent_loop_does_not_cleanup_non_terminal_runs() -> None:
     assert response.status is RunStatus.RUNNING
 
 
-@pytest.mark.asyncio
-async def test_agent_loop_start_run_delegates_to_store_only() -> None:
-    created = AgentState(run_id="run-3", intent="Create draft", headless=True, status=RunStatus.PENDING)
+def _start_loop(created: AgentState, **options) -> AgentLoop:
     run_store = Mock()
     run_store.root_dir = None
     run_store.create_run = Mock(return_value=created)
@@ -338,7 +336,7 @@ async def test_agent_loop_start_run_delegates_to_store_only() -> None:
     executor.configure_run = Mock()
     executor.start_run_recording = AsyncMock()
 
-    loop = AgentLoop(
+    return AgentLoop(
         capture_service=Mock(),
         perception_service=Mock(),
         run_store=run_store,
@@ -346,13 +344,20 @@ async def test_agent_loop_start_run_delegates_to_store_only() -> None:
         executor=executor,
         verifier_service=Mock(),
         recovery_manager=Mock(),
+        **options,
     )
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_start_run_delegates_to_store_only() -> None:
+    created = AgentState(run_id="run-3", intent="Create draft", headless=True, status=RunStatus.PENDING)
+    loop = _start_loop(created)
 
     response = await loop.start_run(
         RunTaskRequest(intent="Complete the auth-free form and submit it successfully.", headless=True)
     )
 
-    run_store.create_run.assert_called_once_with(
+    loop.run_store.create_run.assert_called_once_with(
         intent="Complete the auth-free form and submit it successfully.",
         start_url=None,
         headless=True,
@@ -360,7 +365,7 @@ async def test_agent_loop_start_run_delegates_to_store_only() -> None:
         mode="batch",
         max_steps=25,
     )
-    executor.configure_run.assert_called_once_with("run-3", headless=True, mode="batch")
+    loop.executor.configure_run.assert_called_once_with("run-3", headless=True, mode="batch")
     assert response.run_id == "run-3"
     assert response.status is RunStatus.PENDING
 
@@ -370,29 +375,12 @@ async def test_agent_loop_start_run_skips_reset_desktop_in_test_safe_mode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     created = AgentState(run_id="run-safe", intent="Create draft", status=RunStatus.PENDING)
-    run_store = Mock()
-    run_store.root_dir = None
-    run_store.create_run = Mock(return_value=created)
-
-    executor = Mock()
-    executor.reset_desktop = AsyncMock()
-    executor.configure_run = Mock()
-    executor.start_run_recording = AsyncMock()
-
-    loop = AgentLoop(
-        capture_service=Mock(),
-        perception_service=Mock(),
-        run_store=run_store,
-        policy_service=Mock(),
-        executor=executor,
-        verifier_service=Mock(),
-        recovery_manager=Mock(),
-    )
+    loop = _start_loop(created)
 
     monkeypatch.setenv("OPERON_TEST_SAFE_MODE", "true")
     response = await loop.start_run(RunTaskRequest(intent="Navigate and click a button."))
 
-    executor.reset_desktop.assert_not_awaited()
+    loop.executor.reset_desktop.assert_not_awaited()
     assert response.run_id == "run-safe"
 
 
@@ -405,29 +393,11 @@ async def test_agent_loop_start_run_skips_reset_desktop_in_browser_mode() -> Non
     from operon.core.contracts.perception import Environment as UnifiedEnvironment
 
     created = AgentState(run_id="run-browser", intent="Browser task", status=RunStatus.PENDING)
-    run_store = Mock()
-    run_store.root_dir = None
-    run_store.create_run = Mock(return_value=created)
-
-    executor = Mock()
-    executor.reset_desktop = AsyncMock()
-    executor.configure_run = Mock()
-    executor.start_run_recording = AsyncMock()
-
-    loop = AgentLoop(
-        capture_service=Mock(),
-        perception_service=Mock(),
-        run_store=run_store,
-        policy_service=Mock(),
-        executor=executor,
-        verifier_service=Mock(),
-        recovery_manager=Mock(),
-        environment=UnifiedEnvironment.BROWSER,
-    )
+    loop = _start_loop(created, environment=UnifiedEnvironment.BROWSER)
 
     await loop.start_run(RunTaskRequest(intent="Navigate to a site."))
 
-    executor.reset_desktop.assert_not_awaited()
+    loop.executor.reset_desktop.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -460,31 +430,13 @@ async def test_agent_loop_start_run_hides_windows_only_when_wanted(
     monkeypatch.setattr(current_runtime(), "desktop_provider", SimpleNamespace(name=provider))
 
     created = AgentState(run_id="run-desktop", intent="Desktop task", status=RunStatus.PENDING)
-    run_store = Mock()
-    run_store.root_dir = None
-    run_store.create_run = Mock(return_value=created)
-
-    executor = Mock()
-    executor.reset_desktop = AsyncMock()
-    executor.configure_run = Mock()
-    executor.start_run_recording = AsyncMock()
-
-    loop = AgentLoop(
-        capture_service=Mock(),
-        perception_service=Mock(),
-        run_store=run_store,
-        policy_service=Mock(),
-        executor=executor,
-        verifier_service=Mock(),
-        recovery_manager=Mock(),
-        environment=UnifiedEnvironment.DESKTOP,
-    )
+    loop = _start_loop(created, environment=UnifiedEnvironment.DESKTOP)
 
     await loop.start_run(
         RunTaskRequest(intent="Open Notepad.", clear_desktop=clear_desktop, benchmark=benchmark)
     )
 
-    assert executor.reset_desktop.await_count == (1 if expected else 0)
+    assert loop.executor.reset_desktop.await_count == (1 if expected else 0)
 
 
 @pytest.mark.asyncio
@@ -499,29 +451,12 @@ async def test_agent_loop_start_run_uses_settings_environment_without_a_provider
     monkeypatch.setattr(current_runtime(), "desktop_provider", None)
     monkeypatch.delenv("OPERON_ENVIRONMENT", raising=False)
 
-    run_store = Mock()
-    run_store.root_dir = None
-    run_store.create_run = Mock(
-        return_value=AgentState(run_id="run-desktop", intent="Desktop task", status=RunStatus.PENDING)
-    )
-    executor = Mock()
-    executor.reset_desktop = AsyncMock()
-    executor.configure_run = Mock()
-    executor.start_run_recording = AsyncMock()
-    loop = AgentLoop(
-        capture_service=Mock(),
-        perception_service=Mock(),
-        run_store=run_store,
-        policy_service=Mock(),
-        executor=executor,
-        verifier_service=Mock(),
-        recovery_manager=Mock(),
-        environment=UnifiedEnvironment.DESKTOP,
-    )
+    created = AgentState(run_id="run-desktop", intent="Desktop task", status=RunStatus.PENDING)
+    loop = _start_loop(created, environment=UnifiedEnvironment.DESKTOP)
 
     await loop.start_run(RunTaskRequest(intent="Open Notepad."))
 
-    executor.reset_desktop.assert_not_awaited()
+    loop.executor.reset_desktop.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -601,9 +536,7 @@ async def test_agent_loop_marks_benchmark_precondition_stop_as_failed() -> None:
     recovery_manager = Mock()
     recovery_manager.recover = AsyncMock(return_value=recovery)
     run_root = _local_test_dir("test-runs-precondition-stop")
-    run_store.before_artifact_path = lambda run_id, step_index: str(run_root / run_id / f"step_{step_index}" / "before.png")
-    run_store.after_artifact_path = lambda run_id, step_index: str(run_root / run_id / f"step_{step_index}" / "after.png")
-    run_store.run_log_path = lambda run_id: str(run_root / run_id / "run.jsonl")
+    _set_artifact_paths(run_store, run_root)
 
     loop = AgentLoop(
         capture_service=capture_service,

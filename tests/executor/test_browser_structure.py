@@ -184,7 +184,11 @@ async def test_a_dialog_the_click_raises_stops_the_sequence(backend):
 
 
 async def test_a_reload_with_the_same_url_and_title_invalidates_old_handles(backend):
-    page_url = "data:text/html,<title>r</title><button>Delete</button>"
+    # Serve both navigations locally even on browsers that block data URLs.
+    page_url = "https://example.test/reload"
+    await backend.page.route(
+        page_url, lambda route: route.fulfill(content_type="text/html", body="<title>r</title><button>Delete</button>")
+    )
     await backend.page.goto(page_url)
     before = await backend.read()
     await backend.page.goto(page_url)  # a fresh load of the same page: same address, same title

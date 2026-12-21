@@ -24,7 +24,11 @@ def _make_executor(artifact_dir: Path | None = None):
     with patch("operon.executor.desktop._set_dpi_awareness"):
         from operon.executor.desktop import DesktopExecutor
 
-        return DesktopExecutor(artifact_dir=artifact_dir or _local_test_dir("desktop"))
+        return DesktopExecutor(artifact_dir=artifact_dir or _local_test_dir("desktop"), post_action_delay=0, post_launch_delay=0)
+
+
+def _mock_capture_after(executor):
+    return patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png")
 
 
 # ── capture tests ────────────────────────────────────────────────
@@ -78,7 +82,7 @@ async def test_click_success() -> None:
 
     with (
         patch("operon.executor.desktop.pyautogui.click") as mock_click,
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
         patch.object(executor, "_region_has_content", return_value=True),
     ):
         result = await executor.execute(action)
@@ -113,7 +117,7 @@ async def test_type_with_coords() -> None:
         patch("operon.executor.desktop.pyautogui.click") as mock_click,
         patch("operon.executor.desktop.pyautogui.hotkey") as mock_hotkey,
         patch("operon.executor.desktop.pyperclip.copy") as mock_copy,
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
         # Return different bytes pre/post click to simulate focus change (no retry needed)
         patch.object(executor, "_sample_region", side_effect=[b"\x00" * 100, b"\xff" * 100]),
     ):
@@ -136,7 +140,7 @@ async def test_type_with_coords_retries_click_when_focus_not_detected() -> None:
         patch("operon.executor.desktop.pyautogui.hotkey"),
         patch("operon.executor.desktop.pyperclip.copy"),
         patch("operon.executor.desktop._double_click_interval_s", return_value=0.0),
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
         # Return identical bytes to simulate no visual change (focus stolen → retry)
         patch.object(executor, "_sample_region", return_value=b"\x00" * 100),
     ):
@@ -170,7 +174,7 @@ async def test_type_retry_click_waits_past_the_double_click_window() -> None:
         patch("operon.executor.desktop.time.monotonic", side_effect=lambda: clock[0]),
         patch("operon.executor.desktop._double_click_interval_s", return_value=0.5),
         patch.object(executor, "settle_now", new_callable=AsyncMock),
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
         patch.object(executor, "_sample_region", return_value=b"\x00" * 100),
     ):
         result = await executor.execute(action)
@@ -192,7 +196,7 @@ async def test_type_no_retry_click_when_focus_shows_on_recheck() -> None:
         patch("operon.executor.desktop.pyautogui.hotkey"),
         patch("operon.executor.desktop.pyperclip.copy") as mock_copy,
         patch("operon.executor.desktop._double_click_interval_s", return_value=0.0),
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
         # pre, post (unchanged), re-check (focus now visible)
         patch.object(executor, "_sample_region", side_effect=[b"\x00" * 100, b"\x00" * 100, b"\xff" * 100]),
     ):
@@ -242,7 +246,7 @@ async def test_type_into_a_blank_field_is_not_blocked() -> None:
         patch("operon.executor.desktop.pyautogui.click"),
         patch("operon.executor.desktop.pyautogui.hotkey"),
         patch("operon.executor.desktop.pyperclip.copy") as mock_copy,
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
         patch.object(executor, "_coord_in_monitor_bounds", return_value=(True, [])),
         patch.object(executor, "_region_has_content", side_effect=AssertionError("servo must not gate TYPE")),
         patch.object(executor, "_sample_region", return_value=b"\xff" * 100),
@@ -264,7 +268,7 @@ async def test_press_key() -> None:
 
     with (
         patch("operon.executor.desktop.pyautogui.press") as mock_press,
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
     ):
         result = await executor.execute(action)
 
@@ -283,7 +287,7 @@ async def test_hotkey_splits_keys() -> None:
 
     with (
         patch("operon.executor.desktop.pyautogui.hotkey") as mock_hotkey,
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
     ):
         result = await executor.execute(action)
 
@@ -303,7 +307,7 @@ async def test_hotkey_maps_claude_key_names_to_pyautogui(key: str, expected: tup
 
     with (
         patch("operon.executor.desktop.pyautogui.hotkey") as mock_hotkey,
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
     ):
         result = await executor.execute(action)
 
@@ -322,7 +326,7 @@ async def test_launch_app_known_alias() -> None:
 
     with (
         patch("operon.executor.desktop.subprocess.Popen") as mock_popen,
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
     ):
         result = await executor.execute(action)
 
@@ -343,7 +347,7 @@ async def test_launch_app_gives_console_apps_a_visible_window(app: str, console:
         patch("operon.executor.desktop._NEW_CONSOLE", 0x10),
         patch("operon.executor.desktop._NO_CONSOLE", 0x08000000),
         patch("operon.executor.desktop.subprocess.Popen") as mock_popen,
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
     ):
         result = await executor.execute(action)
 
@@ -370,7 +374,7 @@ async def test_launch_app_does_not_pass_secrets_to_the_app(app: str, monkeypatch
 
     with (
         patch("operon.executor.desktop.subprocess.Popen") as mock_popen,
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
     ):
         result = await executor.execute(action)
 
@@ -394,7 +398,7 @@ async def test_launch_app_unknown_denied() -> None:
 
     with (
         patch("operon.executor.desktop.subprocess.Popen") as mock_popen,
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
     ):
         result = await executor.execute(action)
 
@@ -439,7 +443,7 @@ async def test_wait_action() -> None:
     executor = _make_executor()
     action = AgentAction(action_type=ActionType.WAIT, wait_ms=100)
 
-    with patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"):
+    with _mock_capture_after(executor):
         result = await executor.execute(action)
 
     assert result.success is True
@@ -510,7 +514,7 @@ async def test_launch_app_ms_settings() -> None:
 
     with (
         patch("operon.executor.desktop._startfile") as mock_startfile,
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
     ):
         result = await executor.execute(action)
 
@@ -528,7 +532,7 @@ async def test_triple_click_clicks_three_times_at_the_point() -> None:
 
     with (
         patch("operon.executor.desktop.pyautogui.click") as mock_click,
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
         patch.object(executor, "_region_has_content", return_value=(True, 100.0)),
     ):
         result = await executor.execute(action)
@@ -540,13 +544,15 @@ async def test_triple_click_clicks_three_times_at_the_point() -> None:
 # ── keys held during a click, scroll or drag (KAN-292) ────────────────
 
 
-def _held_key_mocks():
+@pytest.fixture
+def recorder():
     """pyautogui mocks that record keyDown, click and keyUp in one call order."""
     recorder = MagicMock()
-    return recorder, (
+    with (
         patch("operon.executor.desktop.pyautogui.keyDown", recorder.keyDown, create=True),
         patch("operon.executor.desktop.pyautogui.keyUp", recorder.keyUp, create=True),
-    )
+    ):
+        yield recorder
 
 
 @pytest.mark.asyncio
@@ -559,17 +565,14 @@ def _held_key_mocks():
         (ActionType.RIGHT_CLICK, "rightClick"),
     ],
 )
-async def test_a_click_holds_its_keys_and_releases_them_in_reverse(action_type: ActionType, pyautogui_call: str) -> None:
+async def test_a_click_holds_its_keys_and_releases_them_in_reverse(recorder, action_type: ActionType, pyautogui_call: str) -> None:
     executor = _make_executor()
     action = AgentAction(action_type=action_type, x=500, y=300, modifiers=["Control", "Shift"])
-    recorder, (down, up) = _held_key_mocks()
 
     with (
-        down,
-        up,
         patch("operon.executor.desktop._is_windows", return_value=True),
         patch(f"operon.executor.desktop.pyautogui.{pyautogui_call}", getattr(recorder, pyautogui_call)),
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
         patch.object(executor, "_region_has_content", return_value=(True, 100.0)) as servo,
     ):
         result = await executor.execute(action)
@@ -587,15 +590,12 @@ async def test_a_click_holds_its_keys_and_releases_them_in_reverse(action_type: 
 
 
 @pytest.mark.asyncio
-async def test_held_keys_are_released_when_the_click_raises() -> None:
+async def test_held_keys_are_released_when_the_click_raises(recorder) -> None:
     executor = _make_executor()
     action = AgentAction(action_type=ActionType.CLICK, x=500, y=300, modifiers=["Shift"])
-    recorder, (down, up) = _held_key_mocks()
     recorder.click.side_effect = RuntimeError("display gone")
 
     with (
-        down,
-        up,
         patch("operon.executor.desktop.pyautogui.click", recorder.click),
         patch.object(executor, "_region_has_content", return_value=(True, 100.0)),
         patch("operon.executor.desktop._is_windows", return_value=False),
@@ -607,14 +607,11 @@ async def test_held_keys_are_released_when_the_click_raises() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_held_key_that_is_no_modifier_fails_without_clicking() -> None:
+async def test_a_held_key_that_is_no_modifier_fails_without_clicking(recorder) -> None:
     executor = _make_executor()
     action = AgentAction(action_type=ActionType.CLICK, x=500, y=300, modifiers=["hyper"])
-    recorder, (down, up) = _held_key_mocks()
 
     with (
-        down,
-        up,
         patch("operon.executor.desktop.pyautogui.click", recorder.click),
         patch.object(executor, "_region_has_content", return_value=(True, 100.0)),
     ):
@@ -634,14 +631,11 @@ async def test_a_held_key_that_is_no_modifier_fails_without_clicking() -> None:
         ["ctrl-l"], ["ctrl l"], ["alt-l"], ["shift-r"], ["win-r"], ["win r"],
     ],
 )
-async def test_a_held_key_that_is_not_a_modifier_is_refused_before_anything_is_pressed(modifiers: list[str]) -> None:
+async def test_a_held_key_that_is_not_a_modifier_is_refused_before_anything_is_pressed(recorder, modifiers: list[str]) -> None:
     executor = _make_executor()
     action = AgentAction(action_type=ActionType.CLICK, x=500, y=300, modifiers=modifiers)
-    recorder, (down, up) = _held_key_mocks()
 
     with (
-        down,
-        up,
         patch("operon.executor.desktop.pyautogui.click", recorder.click),
         patch.object(executor, "_region_has_content", return_value=(True, 100.0)),
     ):
@@ -654,17 +648,14 @@ async def test_a_held_key_that_is_not_a_modifier_is_refused_before_anything_is_p
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", ["shift", "ctrl", "Control", "alt", "win", "Meta", "cmd", "super"])
-async def test_every_real_modifier_can_still_be_held(name: str) -> None:
+async def test_every_real_modifier_can_still_be_held(recorder, name: str) -> None:
     executor = _make_executor()
     action = AgentAction(action_type=ActionType.CLICK, x=500, y=300, modifiers=[name])
-    recorder, (down, up) = _held_key_mocks()
 
     with (
-        down,
-        up,
         patch("operon.executor.desktop._is_windows", return_value=False),
         patch("operon.executor.desktop.pyautogui.click", recorder.click),
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
         patch.object(executor, "_region_has_content", return_value=(True, 100.0)),
     ):
         result = await executor.execute(action)
@@ -778,14 +769,11 @@ def test_a_failed_drag_releases_the_mouse_button_with_the_fail_safe_check_skippe
 
 
 @pytest.mark.asyncio
-async def test_a_blank_region_still_stops_a_shift_click_before_any_key_is_held() -> None:
+async def test_a_blank_region_still_stops_a_shift_click_before_any_key_is_held(recorder) -> None:
     executor = _make_executor()
     action = AgentAction(action_type=ActionType.CLICK, x=500, y=300, modifiers=["Shift"])
-    recorder, (down, up) = _held_key_mocks()
 
     with (
-        down,
-        up,
         patch("operon.executor.desktop.pyautogui.click", recorder.click),
         patch.object(executor, "_region_has_content", return_value=(False, 5.0)),
     ):
@@ -796,17 +784,14 @@ async def test_a_blank_region_still_stops_a_shift_click_before_any_key_is_held()
 
 
 @pytest.mark.asyncio
-async def test_a_scroll_holds_its_keys_around_the_wheel() -> None:
+async def test_a_scroll_holds_its_keys_around_the_wheel(recorder) -> None:
     executor = _make_executor()
     action = AgentAction(action_type=ActionType.SCROLL, x=1, y=2, scroll_amount=300, modifiers=["Control"])
-    recorder, (down, up) = _held_key_mocks()
 
     with (
-        down,
-        up,
         patch("operon.executor.desktop.sys.platform", "linux"),
         patch("operon.executor.desktop.pyautogui.scroll", recorder.scroll),
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
     ):
         result = await executor.execute(action)
 
@@ -826,7 +811,7 @@ async def test_double_click_success() -> None:
 
     with (
         patch("operon.executor.desktop.pyautogui.doubleClick") as mock_dclick,
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
         patch.object(executor, "_region_has_content", return_value=(True, 100.0)),
     ):
         result = await executor.execute(action)
@@ -859,7 +844,7 @@ async def test_right_click_success() -> None:
 
     with (
         patch("operon.executor.desktop.pyautogui.rightClick") as mock_rclick,
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
         patch.object(executor, "_region_has_content", return_value=(True, 100.0)),
     ):
         result = await executor.execute(action)
@@ -906,7 +891,7 @@ async def test_visual_servo_aborts_uniform_region(action_type, pyautogui_attr) -
 
     with (
         patch(f"operon.executor.desktop.pyautogui.{pyautogui_attr}") as mock_prim,
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
         patch.object(executor, "_region_has_content", return_value=(False, 5.0)),
     ):
         result = await executor.execute(action)
@@ -927,7 +912,7 @@ async def test_visual_servo_resilient_to_mss_failure() -> None:
 
     with (
         patch("operon.executor.desktop.pyautogui.click") as mock_click,
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
         patch.object(executor, "_region_has_content", side_effect=RuntimeError("mss unavailable")),
     ):
         result = await executor.execute(action)
@@ -1013,7 +998,7 @@ async def test_drag_success() -> None:
         patch("operon.executor.desktop.pyautogui.moveTo") as mock_move,
         patch("operon.executor.desktop.pyautogui.mouseDown") as mock_down,
         patch("operon.executor.desktop.pyautogui.mouseUp") as mock_up,
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
     ):
         result = await executor.execute(action)
 
@@ -1081,7 +1066,7 @@ async def test_scroll_success() -> None:
     with (
         patch("operon.executor.desktop.sys.platform", "linux"),
         patch("operon.executor.desktop.pyautogui.scroll") as mock_scroll,
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
     ):
         result = await executor.execute(action)
 
@@ -1106,7 +1091,7 @@ async def test_gemini_scroll_document_pixels_become_wheel_clicks(platform: str, 
     with (
         patch("operon.executor.desktop.sys.platform", platform),
         patch("operon.executor.desktop.pyautogui.scroll") as mock_scroll,
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
     ):
         result = await executor.execute(action)
 
@@ -1121,7 +1106,7 @@ async def test_small_scroll_is_one_click_not_zero() -> None:
     with (
         patch("operon.executor.desktop.sys.platform", "linux"),
         patch("operon.executor.desktop.pyautogui.scroll") as mock_scroll,
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
     ):
         await executor.execute(action)
     mock_scroll.assert_called_once_with(-1, x=1, y=2)
@@ -1155,7 +1140,7 @@ async def test_hover_success() -> None:
 
     with (
         patch("operon.executor.desktop.pyautogui.moveTo") as mock_move,
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
     ):
         result = await executor.execute(action)
 
@@ -1325,7 +1310,7 @@ async def test_hotkey_allows_other_hotkeys() -> None:
 
     with (
         patch("operon.executor.desktop.pyautogui.hotkey"),
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
     ):
         result = await executor.execute(action)
 
@@ -1347,7 +1332,7 @@ async def test_launch_app_tracks_process() -> None:
 
     with (
         patch("operon.executor.desktop.subprocess.Popen", return_value=mock_proc),
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
     ):
         result = await executor.execute(action)
 
@@ -1431,7 +1416,6 @@ async def test_launch_app_denies_shell_injection_payload() -> None:
 async def test_launch_app_runs_only_the_catalog_command() -> None:
     """A recognized alias launches its trusted catalog command, not the raw input."""
     executor = _make_executor()
-    executor._post_launch_delay = 0
     executor._capture_after = AsyncMock(return_value="/tmp/after.png")
     action = AgentAction(action_type=ActionType.LAUNCH_APP, text="Notepad")  # alias, mixed case
 
@@ -1524,21 +1508,18 @@ async def test_settle_now_forwards_min_s_to_the_change_note_buffer() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_drag_holds_its_keys_from_before_the_press_to_after_the_release() -> None:
+async def test_a_drag_holds_its_keys_from_before_the_press_to_after_the_release(recorder) -> None:
     executor = _make_executor()
     action = AgentAction(
         action_type=ActionType.DRAG, x=100, y=100, x_end=300, y_end=200, modifiers=["Control", "Shift"]
     )
-    recorder, (down, up) = _held_key_mocks()
 
     with (
-        down,
-        up,
         patch("operon.executor.desktop._is_windows", return_value=True),
         patch("operon.executor.desktop.pyautogui.moveTo", recorder.moveTo),
         patch("operon.executor.desktop.pyautogui.mouseDown", recorder.mouseDown),
         patch("operon.executor.desktop.pyautogui.mouseUp", recorder.mouseUp),
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
         patch.object(executor, "_region_has_content") as servo,
     ):
         servo.side_effect = lambda *a, **k: (recorder.servo(), (True, 100.0))[1]
@@ -1556,15 +1537,12 @@ async def test_a_drag_holds_its_keys_from_before_the_press_to_after_the_release(
 
 
 @pytest.mark.asyncio
-async def test_a_failed_drag_still_releases_its_keys() -> None:
+async def test_a_failed_drag_still_releases_its_keys(recorder) -> None:
     executor = _make_executor()
     action = AgentAction(action_type=ActionType.DRAG, x=100, y=100, x_end=300, y_end=200, modifiers=["Shift"])
-    recorder, (down, up) = _held_key_mocks()
     recorder.mouseDown.side_effect = RuntimeError("display gone")
 
     with (
-        down,
-        up,
         patch("operon.executor.desktop.pyautogui.moveTo", recorder.moveTo),
         patch("operon.executor.desktop.pyautogui.mouseDown", recorder.mouseDown),
         patch("operon.executor.desktop.pyautogui.mouseUp", recorder.mouseUp),
@@ -1578,14 +1556,11 @@ async def test_a_failed_drag_still_releases_its_keys() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_blank_drag_start_stops_before_any_key_goes_down() -> None:
+async def test_a_blank_drag_start_stops_before_any_key_goes_down(recorder) -> None:
     executor = _make_executor()
     action = AgentAction(action_type=ActionType.DRAG, x=100, y=100, x_end=300, y_end=200, modifiers=["Shift"])
-    recorder, (down, up) = _held_key_mocks()
 
     with (
-        down,
-        up,
         patch("operon.executor.desktop.pyautogui.moveTo", recorder.moveTo),
         patch.object(executor, "_region_has_content", return_value=(False, 0.0)),
     ):
@@ -1596,16 +1571,13 @@ async def test_a_blank_drag_start_stops_before_any_key_goes_down() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_hover_with_held_keys_is_refused_before_anything_moves() -> None:
+async def test_a_hover_with_held_keys_is_refused_before_anything_moves(recorder) -> None:
     executor = _make_executor()
     action = AgentAction(action_type=ActionType.HOVER, x=100, y=100, modifiers=["Alt"])
-    recorder, (down, up) = _held_key_mocks()
 
     with (
-        down,
-        up,
         patch("operon.executor.desktop.pyautogui.moveTo", recorder.moveTo),
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png") as shot,
+        _mock_capture_after(executor) as shot,
     ):
         result = await executor.execute(action)
 
@@ -1624,15 +1596,13 @@ async def test_a_hover_with_held_keys_is_refused_before_anything_moves() -> None
     ],
 )
 async def test_a_drag_hover_or_scroll_refuses_a_non_modifier_and_names_the_action(
+    recorder,
     action_type: ActionType, extra: dict, word: str
 ) -> None:
     executor = _make_executor()
     action = AgentAction(action_type=action_type, x=100, y=100, modifiers=["alt", "F4"], **extra)
-    recorder, (down, up) = _held_key_mocks()
 
     with (
-        down,
-        up,
         patch("operon.executor.desktop.pyautogui.moveTo", recorder.moveTo),
         patch("operon.executor.desktop.pyautogui.mouseDown", recorder.mouseDown),
         patch.object(executor, "_region_has_content", return_value=(True, 100.0)),
@@ -1659,7 +1629,7 @@ async def test_hotkey_uses_shared_key_translation(key: str, expected: tuple[str,
     with (
         patch("operon.executor.desktop.pyautogui.KEYBOARD_KEYS", list(expected), create=True),
         patch("operon.executor.desktop.pyautogui.hotkey") as mock_hotkey,
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
     ):
         result = await executor.execute(action)
     assert result.success
@@ -1704,7 +1674,7 @@ async def test_press_key_preserves_native_key_names(key: str, expected: str) -> 
     with (
         patch("operon.executor.desktop.pyautogui.KEYBOARD_KEYS", [expected], create=True),
         patch("operon.executor.desktop.pyautogui.press") as mock_press,
-        patch.object(executor, "_capture_after", new_callable=AsyncMock, return_value="after.png"),
+        _mock_capture_after(executor),
     ):
         result = await executor.execute(action)
     assert result.success

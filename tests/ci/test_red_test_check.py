@@ -38,10 +38,9 @@ def _write(repo: Path, files: dict[str, str]) -> None:
         p.write_text(text, encoding="utf-8")
 
 
-@pytest.fixture
-def repo(tmp_path: Path) -> Path:
-    r = tmp_path / "repo"
-    r.mkdir()
+@pytest.fixture(scope="module")
+def base_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    r = tmp_path_factory.mktemp("base")
     _git(r, "init", "-b", "main")
     _write(
         r,
@@ -55,6 +54,12 @@ def repo(tmp_path: Path) -> Path:
     _git(r, "add", "-A")
     _git(r, "commit", "-m", "base")
     return r
+
+
+@pytest.fixture
+def repo(tmp_path: Path, base_repo: Path) -> Path:
+    # Give every test its own working tree, index and refs.
+    return shutil.copytree(base_repo, tmp_path / "repo")
 
 
 def _pr(repo: Path, files: dict[str, str]) -> str:

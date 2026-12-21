@@ -1,6 +1,6 @@
-"""The two full offline suites run in parallel (pytest-xdist), and the desktop image is cached between runs.
+"""The two offline suites run in parallel (pytest-xdist), and the desktop image is cached between runs.
 
-Both changes keep every test: each job still runs all of `tests/`, and the e2e jobs stay serial.
+Linux runs the full offline suite. Windows defers CI and evaluation tooling on PRs.
 """
 
 from __future__ import annotations
@@ -44,13 +44,20 @@ def test_the_linux_suite_runs_all_of_tests_in_parallel_by_file_with_no_ignore() 
     assert " -m " not in line and "--deselect" not in line and "--ignore" not in line and " -k " not in line
 
 
-def test_the_windows_suite_runs_tests_in_parallel_and_ignores_only_the_held_keys_module() -> None:
+def test_windows_defers_only_ci_and_eval_tooling_on_prs_and_isolates_real_input() -> None:
     assert JOBS["test-windows"]["name"] == "Test (Windows, Python 3.14)"
     line = _pytest_line("test-windows")
     assert " -n auto " in line
     assert " --dist loadfile " in line
     assert " -m " not in line and "--deselect" not in line and " -k " not in line
-    assert line.count("--ignore") == 1
+    assert line.count("--ignore") == 3
+    assert line.startswith(
+        "$selection = @()\n"
+        "if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {\n"
+        "  $selection = @('--ignore=tests/ci', '--ignore=tests/evals')\n"
+        "}\nuv run pytest tests/ "
+    )
+    assert line.rstrip().endswith(" @selection")
     assert f"--ignore={HELD_KEYS}" in line
 
 

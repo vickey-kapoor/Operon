@@ -82,7 +82,7 @@ jobs:
         # (the total was 85% when the floor was set). The floor lives here, not in
         # pyproject.toml, so local partial runs with --cov do not fail. The table goes to
         # the job summary; coverage.xml is uploaded.
-        run: uv run pytest tests/ -n auto --dist loadfile -v --tb=short --junitxml=test-results.xml --cov --cov-fail-under=80 --cov-report=xml --cov-report=term:skip-covered
+        run: uv run pytest tests/ -n auto --dist loadfile -q --tb=short --durations=10 --junitxml=test-results.xml --cov --cov-fail-under=80 --cov-report=xml --cov-report=term:skip-covered
 
       - name: Coverage summary
         if: always() && hashFiles('coverage.xml') != ''
@@ -116,7 +116,7 @@ jobs:
           retention-days: 7
 
   test-windows:
-    # KAN-160: the same offline suite on Windows, where the desktop executor and path
+    # KAN-160: repeat offline coverage on Windows, where the desktop executor and path
     # handling differ. No Postgres service here: the dashboard importer tests skip when
     # OPERON_TEST_DATABASE_URL is unset. Coverage gating stays on the Linux job.
     name: Test (Windows, Python 3.14)
@@ -143,7 +143,13 @@ jobs:
         env:
           GEMINI_API_KEY: fake-test-key
           OPERON_TEST_SAFE_MODE: "true"
-        run: uv run pytest tests/ -n auto --dist loadfile -v --tb=short --junitxml=test-results.xml --ignore=tests/executor/test_held_keys_on_windows_runner.py
+        # Ubuntu covers CI and eval tooling on every PR. Keep all runtime tests on Windows.
+        run: |
+          $selection = @()
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            $selection = @('--ignore=tests/ci', '--ignore=tests/evals')
+          }
+          uv run pytest tests/ -n auto --dist loadfile -q --tb=short --durations=10 --junitxml=test-results.xml --ignore=tests/executor/test_held_keys_on_windows_runner.py @selection
 
       # KAN-349: this module drives the real mouse and keyboard, so it runs alone, never beside xdist workers.
       - name: Run the real-input tests serially
@@ -170,6 +176,8 @@ jobs:
     # Graded from the machine's own state; tests/desktop_e2e. Every run uploads its evidence
     # (screenshots, run.jsonl, state.json) as the desktop-e2e-evidence artifact, pass or fail.
     name: Desktop (Linux container)
+    # Run desktop E2E after merge, nightly or by dispatch.
+    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -233,6 +241,7 @@ jobs:
     # state (a file the typed command wrote); tests/desktop_e2e_windows_runner. Every run uploads
     # its evidence (screenshots, run.jsonl, state.json) as the desktop-windows-e2e-evidence artifact.
     name: Desktop (Windows runner)
+    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 20
     env:
@@ -388,6 +397,7 @@ jobs:
     # Every run uploads its evidence (screenshots, run.jsonl, state.json) as the
     # browser-e2e-evidence artifact, pass or fail.
     name: Browser end to end (Chromium)
+    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -437,6 +447,7 @@ jobs:
     # CI starts the API itself on 127.0.0.1:8080 with a fake key, then runs the live_server tests in
     # tests/integration/test_e2e_quick_tasks.py and test_bug_fixes_verification.py.
     name: Live server tests
+    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -493,6 +504,7 @@ jobs:
     # on a false success, a crash, or a miss that is not a labelled known issue (today one:
     # cu_relaunch_runaway, RFC 0003), and 0 otherwise.
     name: Scripted evals
+    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:

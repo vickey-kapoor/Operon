@@ -5,7 +5,6 @@ Safe to run in CI — no network, no subprocesses, no display required.
 """
 from __future__ import annotations
 
-import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -17,33 +16,12 @@ from operon.models.policy import ActionType, AgentAction
 # ---------------------------------------------------------------------------
 
 @pytest.fixture()
-def executor():
-    os.environ["OPERON_TEST_SAFE_MODE"] = "true"
+def executor(monkeypatch):
+    monkeypatch.setenv("OPERON_TEST_SAFE_MODE", "true")
     from operon.executor.browser_native import NativeBrowserExecutor
     ex = NativeBrowserExecutor(headless=True)
     ex._sessions = {}
     return ex
-
-
-def _fake_pw():
-    """Minimal Playwright mock: playwright → chromium → browser → context → page."""
-    page = AsyncMock()
-    page.bring_to_front = AsyncMock()
-
-    context = AsyncMock()
-    context.new_page = AsyncMock(return_value=page)
-
-    browser = AsyncMock()
-    browser.new_context = AsyncMock(return_value=context)
-
-    chromium = AsyncMock()
-    chromium.launch = AsyncMock(return_value=browser)
-
-    pw = AsyncMock()
-    pw.chromium = chromium
-    pw.start = AsyncMock(return_value=pw)
-    pw.stop = AsyncMock()
-    return pw
 
 
 # ---------------------------------------------------------------------------
@@ -85,20 +63,18 @@ async def test_ensure_session_routes_batch_no_bm(executor):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_observable_launch_args_include_headless_new(executor):
+async def test_observable_launch_args_include_headless_new(executor, fake_playwright):
     """observable mode must pass headless=False + --headless=new to chromium.launch."""
     executor._run_mode["obs"] = "observable"
 
-    pw = _fake_pw()
-
-    with patch("playwright.async_api.async_playwright", return_value=pw), \
+    with patch("playwright.async_api.async_playwright", return_value=fake_playwright), \
          patch.object(executor, "_attach_page_listeners"), \
          patch.object(executor, "_close_other_sessions", new=AsyncMock()), \
          patch.object(executor, "_attach_live_view", new=AsyncMock()):
         await executor._ensure_session_observable("obs", foreground=False)
 
-    pw.chromium.launch.assert_awaited_once()
-    kwargs = pw.chromium.launch.call_args.kwargs
+    fake_playwright.chromium.launch.assert_awaited_once()
+    kwargs = fake_playwright.chromium.launch.call_args.kwargs
     assert kwargs.get("headless") is False, (
         "headless kwarg must be False to prevent Playwright injecting its own --headless flag"
     )
@@ -112,21 +88,19 @@ async def test_observable_launch_args_include_headless_new(executor):
 
 
 @pytest.mark.asyncio
-async def test_observable_reuses_browser_on_second_run(executor):
+async def test_observable_reuses_browser_on_second_run(executor, fake_playwright):
     """Second observable run reuses _obs_browser without launching again."""
     executor._run_mode["obs1"] = "observable"
     executor._run_mode["obs2"] = "observable"
 
-    pw = _fake_pw()
-
-    with patch("playwright.async_api.async_playwright", return_value=pw), \
+    with patch("playwright.async_api.async_playwright", return_value=fake_playwright), \
          patch.object(executor, "_attach_page_listeners"), \
          patch.object(executor, "_close_other_sessions", new=AsyncMock()), \
          patch.object(executor, "_attach_live_view", new=AsyncMock()):
         await executor._ensure_session_observable("obs1", foreground=False)
         await executor._ensure_session_observable("obs2", foreground=False)
 
-    assert pw.chromium.launch.await_count == 1, (
+    assert fake_playwright.chromium.launch.await_count == 1, (
         "chromium.launch must be called only once; second run reuses _obs_browser"
     )
 
@@ -136,13 +110,11 @@ async def test_observable_reuses_browser_on_second_run(executor):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_batch_launch_args_exclude_headless_new(executor):
+async def test_batch_launch_args_exclude_headless_new(executor, fake_playwright):
     """batch mode must not inject --headless=new into Chromium launch args."""
     executor._run_mode["batch"] = "batch"
 
-    pw = _fake_pw()
-
-    with patch("playwright.async_api.async_playwright", return_value=pw), \
+    with patch("playwright.async_api.async_playwright", return_value=fake_playwright), \
          patch.object(executor, "_attach_page_listeners"), \
          patch.object(executor, "_close_other_sessions", new=AsyncMock()), \
          patch.object(executor, "_video_dir_for_run", return_value=None), \
@@ -150,8 +122,8 @@ async def test_batch_launch_args_exclude_headless_new(executor):
          patch.object(executor, "_bring_browser_to_foreground", new=AsyncMock()):
         await executor._ensure_session_batch("batch", foreground=False)
 
-    pw.chromium.launch.assert_awaited_once()
-    args = pw.chromium.launch.call_args.kwargs.get("args", [])
+    fake_playwright.chromium.launch.assert_awaited_once()
+    args = fake_playwright.chromium.launch.call_args.kwargs.get("args", [])
     assert not any("--headless=new" in a for a in args), (
         f"--headless=new must not appear in batch launch args: {args}"
     )
@@ -191,16 +163,15 @@ async def test_ensure_cdp_ready_launches_no_browser_in_observable_mode():
 
 
 @pytest.mark.asyncio
-async def test_each_observable_run_points_the_live_view_at_its_own_page(executor):
+async def test_each_observable_run_points_the_live_view_at_its_own_page(executor, fake_playwright):
     executor._run_mode["obs1"] = "observable"
     executor._run_mode["obs2"] = "observable"
-    pw = _fake_pw()
     attached = []
 
     async def attach(page, port):
         attached.append((page, port))
 
-    with patch("playwright.async_api.async_playwright", return_value=pw), \
+    with patch("playwright.async_api.async_playwright", return_value=fake_playwright), \
          patch.object(executor, "_attach_page_listeners"), \
          patch.object(executor, "_close_other_sessions", new=AsyncMock()), \
          patch.object(executor, "_attach_live_view", new=attach):
@@ -325,19 +296,18 @@ async def test_two_quick_popups_leave_the_live_view_on_the_newest_tab(executor):
 
 
 @pytest.mark.asyncio
-async def test_an_observable_run_records_its_session_video(executor, tmp_path):
+async def test_an_observable_run_records_its_session_video(executor, tmp_path, fake_playwright):
     """Streaming the browser must not cost the run its post-run recording."""
     executor._run_mode["obs"] = "observable"
     executor._artifact_dir = tmp_path
-    pw = _fake_pw()
 
-    with patch("playwright.async_api.async_playwright", return_value=pw), \
+    with patch("playwright.async_api.async_playwright", return_value=fake_playwright), \
          patch.object(executor, "_attach_page_listeners"), \
          patch.object(executor, "_close_other_sessions", new=AsyncMock()), \
          patch.object(executor, "_attach_live_view", new=AsyncMock()):
         session = await executor._ensure_session_observable("obs", foreground=False)
 
-    browser = pw.chromium.launch.return_value
+    browser = fake_playwright.chromium.launch.return_value
     kwargs = browser.new_context.call_args.kwargs
     assert kwargs["record_video_dir"] == str(tmp_path / "obs" / "session_video")
     assert session.video_dir == tmp_path / "obs" / "session_video"

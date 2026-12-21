@@ -35,35 +35,51 @@ def test_the_allow_list_names_real_registry_profiles() -> None:
     assert set(osworld.MODEL_LABELS) <= set(load_registry())
 
 
-def test_main_passes_the_model_and_records_it(tmp_path, monkeypatch) -> None:
-    seen = {}
+class _FakeEnv:
+    vm_ip, server_port = "1.2.3.4", 5000
 
-    class FakeEnv:
-        vm_ip, server_port = "1.2.3.4", 5000
+    def reset(self, task_config): ...
 
-        def reset(self, task_config): ...
+    def evaluate(self):
+        return 1.0
 
-        def evaluate(self):
-            return 1.0
 
-    def fake_run(cmd, env, **kw):
-        seen["env"] = env
+class _Done:
+    def __init__(self, returncode=0, stdout=""):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, ""
 
-        class Done:
-            returncode, stdout, stderr = 0, "", ""
 
-        return Done()
-
+def _stub_task(monkeypatch) -> None:
     task = {"domain": "chrome", "id": "abcd1234", "instruction": "x"}
     monkeypatch.setattr(osworld, "load_subset", lambda *a: [task])
     monkeypatch.setattr(osworld, "task_config", lambda repo, t: {})
     monkeypatch.setattr(osworld, "wait_for_desktop", lambda url: True)
     monkeypatch.setattr(osworld.time, "sleep", lambda s: None)
-    code = osworld.main(["--osworld-repo", str(tmp_path), "--model", "claude-sonnet-5-5", "--out", str(tmp_path / "out")],
-                        env_factory=lambda repo: FakeEnv(), run=fake_run)
+
+
+def _read_report(tmp_path: Path) -> dict:
+    return json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
+
+
+def _run_with_option(tmp_path, monkeypatch, option, value):
+    _stub_task(monkeypatch)
+    seen = {}
+
+    def fake_run(cmd, env, **kw):
+        seen["env"] = env
+        return _Done()
+
+    code = osworld.main(
+        ["--osworld-repo", str(tmp_path), option, value, "--out", str(tmp_path / "out")],
+        env_factory=lambda repo: _FakeEnv(), run=fake_run,
+    )
     assert code == 0
-    assert seen["env"]["OPERON_MODEL_PROFILE"] == "claude-sonnet-5-5"
-    report = json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
+    return seen["env"], _read_report(tmp_path)
+
+
+def test_main_passes_the_model_and_records_it(tmp_path, monkeypatch) -> None:
+    env, report = _run_with_option(tmp_path, monkeypatch, "--model", "claude-sonnet-5-5")
+    assert env["OPERON_MODEL_PROFILE"] == "claude-sonnet-5-5"
     assert report["model"] == "claude-sonnet-5-5" and report["label"] == "Claude Sonnet 5.5 · OSWorld"
     assert report["model_id"] is None  # KAN-306: the profile is already in "model"; the Operon interpreter is not asked
     # KAN-287: the dashboard keys the run on this stamp (live_bench format).
@@ -85,33 +101,8 @@ def test_the_done_check_is_off_unless_asked_even_if_the_runner_has_it_on(monkeyp
 
 
 def test_main_passes_the_done_check_and_records_it(tmp_path, monkeypatch) -> None:
-    seen = {}
-
-    class FakeEnv:
-        vm_ip, server_port = "1.2.3.4", 5000
-
-        def reset(self, task_config): ...
-
-        def evaluate(self):
-            return 1.0
-
-    def fake_run(cmd, env, **kw):
-        seen["env"] = env
-
-        class Done:
-            returncode, stdout, stderr = 0, "", ""
-
-        return Done()
-
-    task = {"domain": "chrome", "id": "abcd1234", "instruction": "x"}
-    monkeypatch.setattr(osworld, "load_subset", lambda *a: [task])
-    monkeypatch.setattr(osworld, "task_config", lambda repo, t: {})
-    monkeypatch.setattr(osworld, "wait_for_desktop", lambda url: True)
-    monkeypatch.setattr(osworld.time, "sleep", lambda s: None)
-    code = osworld.main(["--osworld-repo", str(tmp_path), "--done-check", "on", "--out", str(tmp_path / "out")],
-                        env_factory=lambda repo: FakeEnv(), run=fake_run)
-    assert code == 0 and seen["env"]["OPERON_DONE_CHECK"] == "on"
-    report = json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
+    env, report = _run_with_option(tmp_path, monkeypatch, "--done-check", "on")
+    assert env["OPERON_DONE_CHECK"] == "on"
     assert report["done_check"] is True and report["label"] == "Gemini · OSWorld · done check"
     assert report["results"][0]["done_checks"] == {}
 
@@ -166,45 +157,27 @@ def test_a_vision_only_run_allows_no_extra_file_roots_even_if_the_runner_has_som
     assert osworld.operon_env("http://vm:5000", "/runs")["OPERON_ALLOWED_FILE_ROOTS"] == ""
 
 
-class _HybridFakeEnv:
-    vm_ip, server_port = "1.2.3.4", 5000
-
-    def reset(self, task_config): ...
-
-    def evaluate(self):
-        return 1.0
-
-
 def _hybrid_main(tmp_path, monkeypatch, argv, *, import_ok=True, import_raises=False, seen=None):
     """Run main with a fake ``run``: the guard's import check answers ``import_ok``; a task run records its env."""
     seen = {} if seen is None else seen
     seen.update({"guard": [], "envs": [], "factory": 0})
 
     def fake_run(cmd, env=None, **kw):
-        class Done:
-            returncode, stdout, stderr = 0, "", ""
-
         if cmd[1:2] == ["-c"] and "get_settings" in cmd[2]:
-            Done.stdout = "gemini-x\n"  # the model id question (KAN-306), not the guard
-            return Done()
+            return _Done(stdout="gemini-x\n")  # the model id question (KAN-306), not the guard
         if cmd[1:2] == ["-c"]:
             seen["guard"].append(cmd)
             if import_raises:
                 raise FileNotFoundError(cmd[0])
-            Done.returncode = 0 if import_ok else 1
-            return Done()
+            return _Done(returncode=0 if import_ok else 1)
         seen["envs"].append(env)
-        return Done()
+        return _Done()
 
     def factory(repo):
         seen["factory"] += 1
-        return _HybridFakeEnv()
+        return _FakeEnv()
 
-    task = {"domain": "chrome", "id": "abcd1234", "instruction": "x"}
-    monkeypatch.setattr(osworld, "load_subset", lambda *a: [task])
-    monkeypatch.setattr(osworld, "task_config", lambda repo, t: {})
-    monkeypatch.setattr(osworld, "wait_for_desktop", lambda url: True)
-    monkeypatch.setattr(osworld.time, "sleep", lambda s: None)
+    _stub_task(monkeypatch)
     code = osworld.main(["--osworld-repo", str(tmp_path), "--operon-python", "/opt/operon/python",
                          "--out", str(tmp_path / "out"), *argv], env_factory=factory, run=fake_run)
     return code, seen
@@ -216,7 +189,7 @@ def test_main_passes_hybrid_and_records_it(tmp_path, monkeypatch) -> None:
     assert seen["guard"] == [["/opt/operon/python", "-c",
                               "import operon.environments.osworld_tools, operon.environments.osworld_structure"]]
     assert (seen["envs"][0]["OPERON_TOOLS"], seen["envs"][0]["OPERON_STRUCTURE"]) == ("all", "on")
-    report = json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
+    report = _read_report(tmp_path)
     assert report["hybrid"] is True and report["label"] == "Gemini · OSWorld · hybrid · done check"
 
 
@@ -224,7 +197,7 @@ def test_main_without_hybrid_records_it_off_and_skips_the_check(tmp_path, monkey
     code, seen = _hybrid_main(tmp_path, monkeypatch, [])
     assert code == 0 and seen["guard"] == []
     assert (seen["envs"][0]["OPERON_TOOLS"], seen["envs"][0]["OPERON_STRUCTURE"]) == ("off", "off")
-    report = json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
+    report = _read_report(tmp_path)
     assert report["hybrid"] is False and report["label"] == "Gemini · OSWorld"
 
 
@@ -282,14 +255,6 @@ def test_a_task_result_carries_the_runs_done_check_counts(tmp_path) -> None:
 
 
 def test_a_cost_cap_stop_is_recorded_as_budget_stop(tmp_path, monkeypatch) -> None:
-    class FakeEnv:
-        vm_ip, server_port = "1.2.3.4", 5000
-
-        def reset(self, task_config): ...
-
-        def evaluate(self):
-            return 1.0
-
     tasks = [{"domain": "chrome", "id": f"id{i}", "instruction": "x"} for i in range(3)]
     monkeypatch.setattr(osworld, "load_subset", lambda *a: tasks)
     monkeypatch.setattr(osworld, "task_config", lambda repo, t: {})
@@ -297,23 +262,15 @@ def test_a_cost_cap_stop_is_recorded_as_budget_stop(tmp_path, monkeypatch) -> No
     monkeypatch.setattr(osworld.time, "sleep", lambda s: None)
     monkeypatch.setattr(osworld, "run_cost", lambda *a: 2.0)
 
-    class Done:
-        returncode, stdout, stderr = 0, "", ""
-
     osworld.main(["--osworld-repo", str(tmp_path), "--max-cost-usd", "3", "--out", str(tmp_path / "out")],
-                 env_factory=lambda repo: FakeEnv(), run=lambda *a, **k: Done())
-    report = json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
+                 env_factory=lambda repo: _FakeEnv(), run=lambda *a, **k: _Done())
+    report = _read_report(tmp_path)
     assert report["tasks_planned"] == 3 and len(report["results"]) == 2
     assert report["budget_stop"]["tasks_run"] == 2 and report["budget_stop"]["limit_usd"] == 3
     assert report["complete"] is True
 
 
 def test_a_crash_in_the_task_loop_leaves_the_report_incomplete(tmp_path, monkeypatch) -> None:
-    class FakeEnv:
-        vm_ip, server_port = "1.2.3.4", 5000
-
-        def reset(self, task_config): ...
-
     tasks = [{"domain": "chrome", "id": f"id{i}", "instruction": "x"} for i in range(2)]
     monkeypatch.setattr(osworld, "load_subset", lambda *a: tasks)
     monkeypatch.setattr(osworld, "task_config", lambda repo, t: {})
@@ -323,36 +280,18 @@ def test_a_crash_in_the_task_loop_leaves_the_report_incomplete(tmp_path, monkeyp
 
     monkeypatch.setattr(osworld, "run_one", interrupted)
     with pytest.raises(KeyboardInterrupt):
-        osworld.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "out")], env_factory=lambda repo: FakeEnv())
-    report = json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
+        osworld.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "out")], env_factory=lambda repo: _FakeEnv())
+    report = _read_report(tmp_path)
     assert report["complete"] is False and report["tasks_planned"] == 2 and report["suite_size"] == 2
 
 
-class _FakeEnv:
-    vm_ip, server_port = "1.2.3.4", 5000
-
-    def reset(self, task_config): ...
-
-    def evaluate(self):
-        return 1.0
-
-
-class _Done:
-    def __init__(self, returncode=0, stdout=""):
-        self.returncode, self.stdout, self.stderr = returncode, stdout, ""
-
-
 def _drive(tmp_path, monkeypatch, run):
-    task = {"domain": "chrome", "id": "abcd1234", "instruction": "x"}
     monkeypatch.setattr(osworld, "checkout_commit", lambda: "f" * 40)
-    monkeypatch.setattr(osworld, "load_subset", lambda *a: [task])
-    monkeypatch.setattr(osworld, "task_config", lambda repo, t: {})
-    monkeypatch.setattr(osworld, "wait_for_desktop", lambda url: True)
-    monkeypatch.setattr(osworld.time, "sleep", lambda s: None)
+    _stub_task(monkeypatch)
     code = osworld.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "out"),
                          "--operon-python", "operon-py"], env_factory=lambda repo: _FakeEnv(), run=run)
     assert code == 0
-    return json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
+    return _read_report(tmp_path)
 
 
 def test_main_without_a_model_asks_the_operon_interpreter_for_the_model_id(tmp_path, monkeypatch) -> None:
@@ -538,17 +477,13 @@ def test_main_passes_the_gemini_model_asks_for_its_id_and_labels_the_report(tmp_
         tasks_ran_with.append(env["OPERON_DESKTOP_MODEL"])  # the task's own `operon run` (Codex on #504)
         return _Done()
 
-    task = {"domain": "chrome", "id": "abcd1234", "instruction": "x"}
     monkeypatch.setattr(osworld, "checkout_commit", lambda: "f" * 40)
-    monkeypatch.setattr(osworld, "load_subset", lambda *a: [task])
-    monkeypatch.setattr(osworld, "task_config", lambda repo, t: {})
-    monkeypatch.setattr(osworld, "wait_for_desktop", lambda url: True)
-    monkeypatch.setattr(osworld.time, "sleep", lambda s: None)
+    _stub_task(monkeypatch)
     code = osworld.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "out"), "--operon-python", "operon-py",
                          "--gemini-model", "gemini-3.8-flash"], env_factory=lambda repo: _FakeEnv(), run=fake_run)
     assert code == 0 and asked == ["gemini-3.8-flash"]
     assert tasks_ran_with == ["gemini-3.8-flash"]
-    report = json.loads(next((tmp_path / "out").glob("osworld-*.json")).read_text("utf-8"))
+    report = _read_report(tmp_path)
     assert report["model_id"] == "gemini-3.8-flash" and report["label"] == "Gemini 3.8 Flash · OSWorld"
 
 
@@ -572,12 +507,8 @@ def test_main_refuses_a_wrong_gemini_model_before_anything_runs(tmp_path, capsys
 def test_recordings_are_saved_only_for_the_default_gemini_model(tmp_path, monkeypatch, extra, saved) -> None:
     # The free replay's expected_score baseline is the default Gemini model (KAN-361), so another model saves none.
     calls = []
-    task = {"domain": "chrome", "id": "abcd1234", "instruction": "x"}
     monkeypatch.setattr(osworld, "checkout_commit", lambda: "f" * 40)
-    monkeypatch.setattr(osworld, "load_subset", lambda *a: [task])
-    monkeypatch.setattr(osworld, "task_config", lambda repo, t: {})
-    monkeypatch.setattr(osworld, "wait_for_desktop", lambda url: True)
-    monkeypatch.setattr(osworld.time, "sleep", lambda s: None)
+    _stub_task(monkeypatch)
     monkeypatch.setattr(osworld, "save_recordings", lambda *a, **kw: calls.append(kw) or 0)
     monkeypatch.setenv("OPERON_DESKTOP_MODEL", "runner-own-model")
     code = osworld.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "out"), "--operon-python", "operon-py", *extra],

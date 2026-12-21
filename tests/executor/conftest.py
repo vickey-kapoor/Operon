@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -25,3 +25,19 @@ def _no_real_mask_tap():
     record through their fake pyautogui. Tests of the 0xE8 tap patch ``_keybd_event`` themselves."""
     with patch("operon.executor.desktop._keybd_event", side_effect=OSError("no keybd_event in tests")):
         yield
+
+
+@pytest.fixture
+def fake_playwright():
+    """Fresh Playwright chain for tests that patch launch and teardown failures."""
+    page = AsyncMock()
+    page.bring_to_front = AsyncMock()
+    context = AsyncMock()
+    context.new_page = AsyncMock(return_value=page)
+    browser = AsyncMock()
+    browser.new_context = AsyncMock(return_value=context)
+    pw = AsyncMock()
+    pw.chromium.launch = AsyncMock(return_value=browser)
+    pw.start = AsyncMock(return_value=pw)
+    pw.stop = AsyncMock()
+    return pw

@@ -37,10 +37,13 @@ from urllib.parse import urlparse
 
 from evals.failure_cause import bench_cause, by_cause
 from evals.osworld import (
+    ANTHROPIC_API_BASE_URL,
     DEFAULT_GEMINI_MODEL,
     DONE_CHECK_MODEL,
+    GEMINI_API_BASE_URL,
     GEMINI_LABELS,
     GEMINI_MODELS,
+    INTENT_CHECK_MODEL,
     MODEL_LABELS,
     PLANNER_MODEL,
     checkout_commit,
@@ -53,6 +56,7 @@ from evals.osworld import (
     run_usage_gaps,
     write_task_log,
 )
+from operon.core.urls import transport_host
 
 TASKS_FILE = Path(__file__).with_name("mind2web_tasks.json")
 BENCHMARK = "online-mind2web-subset"
@@ -145,9 +149,11 @@ def operon_command(task: dict[str, Any], max_steps: int, python: str | None = No
             "--headless", "--max-steps", str(max_steps), task["confirmed_task"]]
 
 
-def operon_env(runs_root: str | None = None, model: str = "", gemini_model: str = "") -> dict[str, str]:
+def operon_env(runs_root: str | None = None, model: str = "", gemini_model: str = "",
+               gemini_base_url: str = "") -> dict[str, str]:
     """The environment of one ``operon run``. Every model setting is set, never inherited (KAN-361, KAN-373): a
-    Gemini run forces computer_use and an empty profile; a profile run selects the model backend."""
+    Gemini run forces computer_use and an empty profile; a profile run selects the model backend. The Gemini
+    endpoint is passed in as ``gemini_base_url`` (empty = Google's), never taken from the shell (KAN-401)."""
     env = {**os.environ, "PYTHONUNBUFFERED": "1"}
     if runs_root:
         env["OPERON_RUNS_ROOT"] = runs_root
@@ -156,12 +162,16 @@ def operon_env(runs_root: str | None = None, model: str = "", gemini_model: str 
     env["OPERON_MODEL_PROFILE"] = model
     # Which registry file and which endpoints the model keys go to are model settings too (Fable on #521).
     env["OPERON_MODEL_REGISTRY"] = ""
-    env["ANTHROPIC_API_BASE_URL"] = "https://api.anthropic.com/v1/messages"
+    # The Gemini endpoint is an explicit runner setting (--gemini-base-url), empty = Google, never the shell's.
+    env["GEMINI_API_BASE_URL"] = gemini_base_url or GEMINI_API_BASE_URL
+    env["ANTHROPIC_API_BASE_URL"] = ANTHROPIC_API_BASE_URL
     env["OPENAI_API_BASE_URL"] = ""
     env["OPERON_BROWSER_MODEL"] = chosen
     env["GEMINI_MODEL"] = chosen
     env["OPERON_DONE_CHECK_MODEL"] = DONE_CHECK_MODEL
     env["OPERON_PLANNER_MODEL"] = PLANNER_MODEL
+    env["OPERON_INTENT_CHECK"] = "off"  # KAN-407: set either way, never inherited
+    env["OPERON_INTENT_CHECK_MODEL"] = INTENT_CHECK_MODEL
     env["OPERON_DONE_CHECK"] = "off"
     env["OPERON_PLANNER"] = "off"
     env["OPERON_TOOLS"] = "off"
@@ -374,7 +384,7 @@ def _stderr_tail(text: str, limit: int = 300) -> str:
 
 
 def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path, python: str | None = None,
-            model: str = "", gemini_model: str = "",
+            model: str = "", gemini_model: str = "", gemini_base_url: str = "",
             run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> dict[str, Any]:
     """One task in a fresh headless Chromium. An exception is recorded as an error row; Ctrl+C still propagates."""
     started, wall = time.monotonic(), time.time()
@@ -383,7 +393,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
     exit_code: int | None = None
     try:
         Path(runs_root).mkdir(parents=True, exist_ok=True)
-        done = run(operon_command(task, max_steps, python), env=operon_env(runs_root, model, gemini_model),
+        done = run(operon_command(task, max_steps, python), env=operon_env(runs_root, model, gemini_model, gemini_base_url),
                    capture_output=True, text=True, timeout=timeout_s, check=False)
         out_text, err_text = done.stdout or "", done.stderr or ""
         exit_code = done.returncode
@@ -534,6 +544,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
                   "model": args.model, "model_id": model_id, "run_uid": run_uid,
                   "label": f"{model_label(args.model, args.gemini_model)} · Mind2Web",
                   "max_steps": args.steps, "cost_cap_usd": cap, "tasks_planned": len(tasks), "suite_size": SUITE_SIZE,
+                  "gemini_base_url": args.gemini_base_url or None, "grader_base_url": None,
                   "complete": complete, "budget_stop": state["stopped"], "graded": False, "grader": None,
                   "trajectories": str(out / "trajectories"), "summary": summarize(results), "results": results}
         target.write_text(json.dumps(report, indent=1), encoding="utf-8")
@@ -546,7 +557,8 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
                 print(f"::warning::cost cap ${cap:.2f} reached after ${spent:.2f}; stopping before task {task['task_id'][:8]}")
                 break
             result = run_one(task, max_steps=args.steps, timeout_s=args.task_timeout, out=out, python=args.operon_python,
-                             model=args.model, gemini_model=args.gemini_model, run=run)
+                             model=args.model, gemini_model=args.gemini_model,
+                             gemini_base_url=args.gemini_base_url, run=run)
             spent += result["cost_usd"]
             results.append(result)
             save()  # after every task: a later failure or Ctrl+C must not lose finished work
@@ -624,6 +636,49 @@ GRADER_LAUNCHER = (
 KEY_PLACEHOLDER = "from-OPENAI_API_KEY"
 
 
+# OpenAI settings dropped from the grader's environment. The pinned client (openai 1.68.2, ``OpenAI()``) reads
+# OPENAI_BASE_URL, OPENAI_ORG_ID, OPENAI_PROJECT_ID and OPENAI_LOG; the other names are older or Azure spellings,
+# dropped too so no version of the client can pick them up. None is taken from the runner's shell; the endpoint
+# comes only from ``--grader-base-url`` (KAN-401).
+GRADER_OPENAI_NAMES = ("OPENAI_BASE_URL", "OPENAI_API_BASE", "OPENAI_API_BASE_URL", "OPENAI_API_VERSION", "OPENAI_ORG_ID",
+                       "OPENAI_ORGANIZATION", "OPENAI_PROJECT_ID", "OPENAI_LOG")
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+def checked_base_url(text: str) -> str:
+    """An endpoint option (``--gemini-base-url``, ``--grader-base-url``): empty means the provider's own. A key
+    must not go in clear to another machine, so a plain ``http://`` URL is accepted only for a loopback host, and
+    a URL whose host cannot be read the same way by two parsers is refused (KAN-401)."""
+    if not text:
+        return ""
+    if any(c.isspace() for c in text):
+        raise argparse.ArgumentTypeError(f"{text!r} has whitespace in it")
+    host = transport_host(text)
+    scheme = text.split(":", 1)[0].lower()
+    if host is None or scheme not in ("http", "https"):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a clear http(s) URL")
+    if "@" in text:
+        # An endpoint needs no login in its URL, and the URL is saved in the report as given.
+        raise argparse.ArgumentTypeError("an endpoint URL must not carry a user name or password ('@')")
+    if "?" in text or "#" in text or ";" in text or re.search(r"%(3f|23)", text, re.IGNORECASE):
+        # A query, fragment or path parameter (also percent-encoded) could carry a token, and the URL is saved in
+        # the report as given.
+        raise argparse.ArgumentTypeError("an endpoint URL must not carry a query, fragment or parameter ('?', '#', ';')")
+    if scheme == "http" and host not in LOOPBACK_HOSTS and host.strip("[]") not in LOOPBACK_HOSTS:
+        raise argparse.ArgumentTypeError(f"{text!r} would send the key in clear text; use https, or a loopback host")
+    return text
+
+
+def grader_env(api_key: str, base_url: str = "") -> dict[str, str]:
+    """The grader process's environment: the shell's, minus every OpenAI setting that picks an endpoint or an
+    account, plus the key and the endpoint the runner was told (KAN-401)."""
+    env = {k: v for k, v in os.environ.items() if k not in GRADER_OPENAI_NAMES}
+    env["OPENAI_API_KEY"] = api_key
+    if base_url:
+        env["OPENAI_BASE_URL"] = base_url
+    return env
+
+
 def run_in_own_group(cmd: list[str], *, timeout: float, **kwargs: Any) -> subprocess.CompletedProcess:
     """``subprocess.run`` that, on a timeout, kills the grader and the workers it started, not only the grader:
     upstream's multiprocessing worker would otherwise keep calling OpenAI until the job ends (Fable on #521).
@@ -663,7 +718,8 @@ def read_labels(output_dir: Path, model: str) -> dict[str, int]:
 
 def run_grader(grader_dir: Path, trajectories: Path, output_dir: Path, *, model: str, python: str | None,
                api_key: str, run: Callable[..., subprocess.CompletedProcess] = run_in_own_group,
-               notes: list[str] | None = None, timeout: float = GRADER_TIMEOUT_S) -> dict[str, int]:
+               notes: list[str] | None = None, timeout: float = GRADER_TIMEOUT_S,
+               base_url: str = "") -> dict[str, int]:
     """Run the official grader once over ``trajectories`` and return ``{task_id: predicted_label}``.
 
     The key reaches the grader's ``--api_key`` only inside its own process (``GRADER_LAUNCHER``), never the OS
@@ -675,7 +731,7 @@ def run_grader(grader_dir: Path, trajectories: Path, output_dir: Path, *, model:
            "--model", model, "--trajectories_dir", str(trajectories), "--api_key", KEY_PLACEHOLDER,
            "--output_path", str(output_dir), "--num_worker", "1", "--score_threshold", str(SCORE_THRESHOLD)]
     try:
-        done = run(cmd, env={**os.environ, "OPENAI_API_KEY": api_key}, capture_output=True, text=True,
+        done = run(cmd, env=grader_env(api_key, base_url), capture_output=True, text=True,
                    timeout=timeout, check=False)
     except subprocess.TimeoutExpired:
         if notes is not None:
@@ -773,6 +829,7 @@ def drop_grades(report: dict[str, Any]) -> None:
     """Make ``report`` ungraded: no ``graded`` flag, grader, grader cost or per-task pass, score or grading note."""
     report["graded"] = False
     report["grader"] = None
+    report["grader_base_url"] = None
     for key in ("grader_cost_usd", "grader_cost_note"):
         report.pop(key, None)
     results = report.get("results")
@@ -833,6 +890,7 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
             try:
                 labels = run_grader(grader_dir, stage / "trajectories", stage / "out", model=args.grader_model,
                                     python=args.grader_python, api_key=api_key, run=run,
+                                    base_url=args.grader_base_url,
                                     timeout=min(GRADER_TIMEOUT_S, deadline - time.monotonic()))
             except GraderError as exc:  # keep what it labelled before it failed, and ask the rest again below
                 first_error = exc
@@ -852,6 +910,7 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
                     try:
                         labels.update(run_grader(grader_dir, alone, stage / "out", model=args.grader_model,
                                                  python=args.grader_python, api_key=api_key, run=run,
+                                                 base_url=args.grader_base_url,
                                                  timeout=min(GRADER_TIMEOUT_S, left)))
                     except GraderError as exc:  # this task stays without a label; the others still get asked
                         print(f"warning: {str(exc).replace(api_key, '***')}", file=sys.stderr)
@@ -871,6 +930,7 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
             r.pop("grade_note", None)
             r.update(passed=label == 1, score=label)
     report["graded"] = True
+    report["grader_base_url"] = args.grader_base_url or None
     report["grader"] = {"name": GRADER_MODE, "model": args.grader_model, "commit": GRADER_COMMIT,
                         "score_threshold": SCORE_THRESHOLD}
     # The official grader returns no token usage, so its cost is a gap and never $0 (KAN-177).
@@ -920,7 +980,8 @@ def cmd_check_grader(args: argparse.Namespace, parser: argparse.ArgumentParser,
         notes: list[str] = []
         try:
             labels = run_grader(grader_dir, stage / "trajectories", stage / "out", model=args.grader_model,
-                                python=args.grader_python, api_key=api_key, run=run, notes=notes)
+                                python=args.grader_python, api_key=api_key, run=run, notes=notes,
+                                base_url=args.grader_base_url)
         except (GraderError, OSError, subprocess.SubprocessError) as exc:
             print(f"error: {str(exc).replace(api_key, '***')}", file=sys.stderr)
             return 3
@@ -962,6 +1023,7 @@ def build_parser() -> argparse.ArgumentParser:
     runp.add_argument("--task-timeout", type=float, default=TASK_TIMEOUT_S, help="seconds per task")
     runp.add_argument("--model", default="", help="registry model profile (" + ", ".join(MODEL_LABELS) + "); empty = Gemini")
     runp.add_argument("--gemini-model", default="", help="Gemini model for a run without --model (" + ", ".join(GEMINI_MODELS) + ")")
+    runp.add_argument("--gemini-base-url", default="", type=checked_base_url, help="Gemini endpoint for the task runs; empty = Google's. Set explicitly, never read from the shell; plain http only for loopback; recorded in the report (KAN-401)")
     runp.add_argument("--max-cost-usd", type=float, default=None, help="stop starting tasks past this spend (default $MAX_RUN_COST_USD; 0 = no cap)")
     runp.add_argument("--operon-python", default=sys.executable)
     runp.add_argument("--out-dir", default=".var/bench")
@@ -973,6 +1035,11 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--grader-dir", default=".var/mind2web-grader")
         p.add_argument("--grader-python", default=None, help="Python with openai==1.68.2, backoff and Pillow")
         p.add_argument("--grader-model", default=GRADER_MODEL)
+        grader_help = ("OpenAI endpoint for the grader; empty = OpenAI's. Set explicitly, never read from the shell; "
+                       "plain http only for loopback")
+        p.add_argument("--grader-base-url", default="", type=checked_base_url,
+                       help=grader_help + ("; recorded in the report (KAN-401)" if name == "grade"
+                                           else "; this check writes no report (KAN-401)"))
         p.add_argument("--fetch", action="store_true", help="download the pinned grader files first")
         if name == "grade":
             p.add_argument("--report", required=True)

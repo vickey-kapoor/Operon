@@ -3,7 +3,7 @@
 ``evals.mind2web run`` starts ``python -m operon.cli run`` as the benchmark does. The model is a local fake of the Gemini
 ``generateContent`` endpoint (``GEMINI_API_BASE_URL``): a click, then "done". The page is the local fixture site. Then
 ``grade --fetch`` downloads the pinned official grader (sha256 checked) and runs it in its own venv with its pinned
-requirements; its OpenAI client talks to a local fake chat-completions server (``OPENAI_BASE_URL``). No real model is called.
+requirements; its OpenAI client talks to a local fake chat-completions server (``--grader-base-url``). No real model is called.
 Needs network for the grader download and its pip install (CI has it), ``uv``, and Playwright's Chromium.
 """
 
@@ -95,10 +95,9 @@ def test_a_scripted_run_is_graded_by_the_official_grader(tmp_path: Path, site, m
 
     gemini, judge = FakeServer(gemini_reply), FakeServer(openai_reply, bearer="fake-grader-credential")
     try:
-        monkeypatch.setenv("GEMINI_API_BASE_URL", gemini.url)
         monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
         assert m.main(["run", "--tasks-file", str(tasks), "--only", "e2e0", "--steps", "6", "--out-dir", str(out),
-                       "--max-cost-usd", "0"]) == 0
+                       "--max-cost-usd", "0", "--gemini-base-url", gemini.url]) == 0
         report_path = next(out.rglob("mind2web-*.json"))  # inside the run's own folder
         report = json.loads(report_path.read_text(encoding="utf-8"))
         row = report["results"][0]
@@ -119,11 +118,10 @@ def test_a_scripted_run_is_graded_by_the_official_grader(tmp_path: Path, site, m
         requirements = Path(__file__).resolve().parents[2] / "evals" / "mind2web_grader_requirements.txt"
         subprocess.run(["uv", "pip", "install", "--python", str(python), "--require-hashes", "-r", str(requirements)],
                        check=True, capture_output=True)
-        monkeypatch.setenv("OPENAI_BASE_URL", judge.url + "/v1")
         monkeypatch.setenv("OPENAI_API_KEY", "fake-grader-credential")
         assert m.main(["grade", "--report", str(report_path), "--trajectories", str(report_path.parent / "trajectories"),
                        "--grader-dir", str(grader), "--grader-python", str(python), "--grader-model", "gpt-fake",
-                       "--tasks-file", str(tasks),
+                       "--tasks-file", str(tasks), "--grader-base-url", judge.url + "/v1",
                        "--fetch"]) == 0
     finally:
         gemini.stop()

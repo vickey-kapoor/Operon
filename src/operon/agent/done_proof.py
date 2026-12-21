@@ -839,12 +839,6 @@ def _observes_no_problems(visible: str, verb: str, verb_end: int) -> bool:
     return any(word in _PROBLEM_WORDS for word in window[1:4])
 
 
-def _quotes(clause: str) -> list[str]:
-    found = [quote for quote in _DOUBLE_QUOTED.findall(clause) if quote.strip()]
-    found.extend(quote for quote in _SINGLE_QUOTED.findall(clause) if quote.strip())
-    return found
-
-
 def _is_first_person(word: str) -> bool:
     """``I``, ``we``, and the contractions ``I've`` and ``We've``."""
     lowered = word.lower().replace("\u2019", "'")

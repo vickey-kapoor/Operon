@@ -3503,7 +3503,9 @@ def test_an_updated_branch_dispatches_the_free_checks() -> None:
     assert 'gh workflow run security.yml --repo "$REPO" --ref "$branch" -f "base=$base" -f "head=$sha"' in run
     assert 'gh workflow run red-test.yml --repo "$REPO" --ref "$branch" -f "pr=$n"' in run
     assert "event=pull_request" in run and "head_sha=" in run
-    assert "action_required" in run or ".conclusion ==" in run
+    assert '.status == "queued"' in run and '.status == "in_progress"' in run
+    assert '.conclusion == "success"' in run
+    assert '.status == "waiting"' not in run
     assert "per_page=20" in run
     for banned in ("benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml"):
         assert banned not in run, banned
@@ -3526,6 +3528,10 @@ _UPDATED_TOKEN = "538:" + ("c" * 40) + ":" + ("d" * 40) + ":cursor/behind-branch
 _FAKE_UPDATED_GH = r"""#!/bin/sh
 echo "$@" >> "$FAKE_GH_LOG"
 if [ "$1" = "api" ]; then
+  if [ "${FAKE_GH_API_FAIL:-}" = "1" ]; then
+    echo "api failed" >&2
+    exit 1
+  fi
   wf=""
   case "$*" in
     *"/workflows/ci.yml/"*) wf=ci ;;
@@ -3537,19 +3543,27 @@ if [ "$1" = "api" ]; then
     *) echo '{"total_count":0,"workflow_runs":[]}'; exit 0 ;;
   esac
   eval "count=\${FAKE_PR_RUNS_$wf:-0}"
-  eval "conclusion=\${FAKE_PR_CONCLUSION_$wf:-success}"
+  eval "conclusion=\${FAKE_PR_CONCLUSION_$wf-success}"
   eval "status=\${FAKE_PR_STATUS_$wf:-completed}"
   runs=""
   i=0
   while [ "$i" -lt "$count" ]; do
     if [ -n "$runs" ]; then runs="$runs,"; fi
-    runs="$runs{\"status\":\"$status\",\"conclusion\":\"$conclusion\"}"
+    if [ -z "$conclusion" ]; then
+      runs="$runs{\"status\":\"$status\",\"conclusion\":null}"
+    else
+      runs="$runs{\"status\":\"$status\",\"conclusion\":\"$conclusion\"}"
+    fi
     i=$((i + 1))
   done
   printf '{"total_count":%s,"workflow_runs":[%s]}\n' "$count" "$runs"
   exit 0
 fi
 if [ "$1" = "workflow" ] && [ "$2" = "run" ]; then
+  if [ -n "${FAKE_GH_DISPATCH_FAIL:-}" ] && [ "$3" = "$FAKE_GH_DISPATCH_FAIL" ]; then
+    echo "dispatch refused" >&2
+    exit 1
+  fi
   exit 0
 fi
 echo "unexpected gh $*" >&2
@@ -3566,14 +3580,19 @@ def _run_updated_checks(
     ci_conclusion: str = "success",
     security_conclusion: str = "success",
     red_test_conclusion: str = "success",
+    ci_status: str = "completed",
+    security_status: str = "completed",
+    red_test_status: str = "completed",
+    api_fail: bool = False,
+    dispatch_fail: str = "",
     token: str = _UPDATED_TOKEN,
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     import os
     import shutil
 
-    bash = shutil.which("bash")
-    if not bash:
-        pytest.skip("needs bash")
+    bash, jq = shutil.which("bash"), shutil.which("jq")
+    if not bash or not jq:
+        pytest.skip("needs bash and jq")
     fakebin = tmp_path / "bin"
     fakebin.mkdir()
     fake = fakebin / "gh"
@@ -3581,9 +3600,9 @@ def _run_updated_checks(
     fake.chmod(0o755)
     log = tmp_path / "gh.log"
     script = tmp_path / "updated.sh"
-    script.write_text("set -euo pipefail\n" + _updated_checks_run(), encoding="utf-8")
+    script.write_text(_updated_checks_run(), encoding="utf-8")
     env = {
-        "PATH": os.pathsep.join([str(fakebin), "/usr/bin", "/bin"]),
+        "PATH": os.pathsep.join([str(fakebin), str(Path(jq).parent), "/usr/bin", "/bin"]),
         "REPO": "o/r",
         "UPDATED": token,
         "FAKE_GH_LOG": str(log),
@@ -3593,6 +3612,11 @@ def _run_updated_checks(
         "FAKE_PR_CONCLUSION_ci": ci_conclusion,
         "FAKE_PR_CONCLUSION_security": security_conclusion,
         "FAKE_PR_CONCLUSION_red_test": red_test_conclusion,
+        "FAKE_PR_STATUS_ci": ci_status,
+        "FAKE_PR_STATUS_security": security_status,
+        "FAKE_PR_STATUS_red_test": red_test_status,
+        "FAKE_GH_API_FAIL": "1" if api_fail else "",
+        "FAKE_GH_DISPATCH_FAIL": dispatch_fail,
     }
     done = subprocess.run([bash, str(script)], env=env, capture_output=True, text=True, check=False)
     calls = log.read_text(encoding="utf-8") if log.exists() else ""
@@ -3609,6 +3633,18 @@ def test_an_updated_branch_skips_a_workflow_whose_pull_request_run_exists(tmp_pa
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
+def test_an_updated_branch_skips_a_workflow_whose_pull_request_run_is_in_progress(tmp_path: Path) -> None:
+    done, calls = _run_updated_checks(
+        tmp_path, ci=1, security=1, red_test=1,
+        ci_conclusion="", security_conclusion="", red_test_conclusion="",
+        ci_status="in_progress", security_status="queued", red_test_status="pending",
+    )
+    assert done.returncode == 0, done.stderr
+    assert "workflow run" not in calls
+    assert "event=pull_request" in calls
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
 def test_an_updated_branch_dispatches_only_the_missing_workflow(tmp_path: Path) -> None:
     done, calls = _run_updated_checks(tmp_path, ci=1, security=0, red_test=1)
     assert done.returncode == 0, done.stderr
@@ -3620,12 +3656,14 @@ def test_an_updated_branch_dispatches_only_the_missing_workflow(tmp_path: Path) 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
 def test_an_updated_branch_dispatches_when_the_pull_request_run_never_started(tmp_path: Path) -> None:
-    """#538 heads 7842d5d and 6e066ad had action_required pull-request runs that never executed."""
+    """#538 heads 7842d5d and 6e066ad had action_required pull-request runs that did not execute."""
     done, calls = _run_updated_checks(
         tmp_path, ci=1, security=1, red_test=1,
         ci_conclusion="success",
         security_conclusion="action_required",
         red_test_conclusion="cancelled",
+        security_status="completed",
+        red_test_status="completed",
     )
     assert done.returncode == 0, done.stderr
     dispatched = [line for line in calls.splitlines() if line.startswith("workflow run ")]
@@ -3648,6 +3686,43 @@ def test_an_updated_branch_fallback_dispatches_missing_workflows_with_the_pr_job
     ]
     for banned in ("benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml"):
         assert banned not in calls, banned
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
+def test_an_updated_branch_dispatches_when_the_run_lookup_fails(tmp_path: Path) -> None:
+    done, calls = _run_updated_checks(tmp_path, ci=1, security=1, red_test=1, api_fail=True)
+    assert done.returncode == 0, done.stderr
+    dispatched = [line for line in calls.splitlines() if line.startswith("workflow run ")]
+    assert dispatched == [
+        "workflow run ci.yml --repo o/r --ref cursor/behind-branch -f pr_job_set=true",
+        'workflow run security.yml --repo o/r --ref cursor/behind-branch -f base=' + ("d" * 40) + " -f head=" + ("c" * 40),
+        "workflow run red-test.yml --repo o/r --ref cursor/behind-branch -f pr=538",
+    ]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
+def test_an_updated_branch_dispatches_a_waiting_pull_request_run(tmp_path: Path) -> None:
+    done, calls = _run_updated_checks(
+        tmp_path, ci=1, security=1, red_test=1,
+        ci_conclusion="", security_conclusion="success", red_test_conclusion="success",
+        ci_status="waiting",
+    )
+    assert done.returncode == 0, done.stderr
+    dispatched = [line for line in calls.splitlines() if line.startswith("workflow run ")]
+    assert dispatched == ["workflow run ci.yml --repo o/r --ref cursor/behind-branch -f pr_job_set=true"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
+def test_an_updated_branch_still_dispatches_the_other_workflows_when_one_dispatch_fails(tmp_path: Path) -> None:
+    done, calls = _run_updated_checks(tmp_path, dispatch_fail="ci.yml")
+    assert done.returncode == 0, done.stderr
+    dispatched = [line for line in calls.splitlines() if line.startswith("workflow run ")]
+    assert dispatched == [
+        "workflow run ci.yml --repo o/r --ref cursor/behind-branch -f pr_job_set=true",
+        'workflow run security.yml --repo o/r --ref cursor/behind-branch -f base=' + ("d" * 40) + " -f head=" + ("c" * 40),
+        "workflow run red-test.yml --repo o/r --ref cursor/behind-branch -f pr=538",
+    ]
+    assert "could not dispatch ci.yml" in done.stdout
 
 
 def test_a_gate_fallback_ci_dispatch_does_not_run_the_five_deferred_suites() -> None:

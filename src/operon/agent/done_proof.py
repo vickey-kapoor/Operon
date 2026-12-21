@@ -1093,6 +1093,9 @@ def _stop_outcome(row: dict[str, Any]) -> tuple[str, str]:
     text = action_text if isinstance(action_text, str) else ""
     if text and text not in closing:
         closing = f"{closing} {text}".strip()
+    plan_answer = row.get("plan_answer")  # KAN-388: the stripped plan's ANSWER line, as in the live check
+    if isinstance(plan_answer, str) and plan_answer and plan_answer not in closing:
+        closing = f"{closing} {plan_answer}".strip()
     message = closing.strip()
     if message.startswith(_DONE_WRAPPER):
         message = message[len(_DONE_WRAPPER) :].strip()

@@ -153,6 +153,8 @@ NOT_ENDING = {
     "hitl_message", "pending_approval",
     # Saved when a run ends and overwritten by its next ending, never read while it runs.
     "efficiency", "loop_flag",
+    # The model's own last plan (KAN-388): kept across a resume, so the model sees it again.
+    "running_plan",
 }
 
 

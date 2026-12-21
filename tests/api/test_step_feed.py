@@ -193,7 +193,7 @@ def test_a_stop_step_carries_its_whole_answer_masked(run: Path) -> None:
 def test_existing_step_keys_are_unchanged(run: Path) -> None:
     _write(run, [_row(run, 1, _act(action_type=ActionType.CLICK, x=1, y=2))])
     step = _steps(run)[0]
-    old = {"step", "action", "action_type", "ok", "detail", "verification", "checked_by", "why", "text", "screenshot"}
+    old = {"step", "action", "action_type", "ok", "detail", "verification", "checked_by", "why", "text", "screenshot", "plan_answer"}
     new = {"label", "channel", "thought", "answer", "tools", "screenshot_url", "environment_block"}
     assert set(step) == old | new
     assert step["action"] == "click" and step["screenshot"].endswith("after.png")
@@ -301,6 +301,15 @@ def test_encoded_forms_of_a_stored_secret_are_masked_everywhere(run: Path, monke
     for leaked in ("p%40ss!word", "p&#64;ss!word", "p@ss!word"):
         assert leaked not in dumped
     assert "[secret]" in dumped
+
+
+def test_a_stop_answer_adds_the_steps_plan_answer_once(run: Path) -> None:
+    """KAN-388: the saved plan ANSWER line joins the model's words in the feed, as in the report."""
+    stop = _act(action_type=ActionType.STOP)
+    row = _row(run, 1, stop, thought="Finished.")
+    row["plan_answer"] = "R-1042"
+    _write(run, [row])
+    assert _steps(run)[0]["answer"] == "Finished. R-1042"
 
 
 def test_the_feed_refuses_a_run_folder_linked_out_of_the_root(tmp_path: Path) -> None:

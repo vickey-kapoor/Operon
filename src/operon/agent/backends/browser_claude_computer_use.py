@@ -23,6 +23,12 @@ from operon.agent.backends.base import (
     snapshot_hints,
 )
 from operon.agent.batch_hint import batch_instruction
+from operon.agent.running_plan import (
+    is_plan_only,
+    plan_prompt_text,
+    plan_reminder,
+    visible_words,
+)
 from operon.agent.screenshot_trim import claude_messages_for_model
 from operon.agent.task_suffix import task_suffix
 from operon.clients.anthropic import AnthropicClientError
@@ -31,6 +37,7 @@ from operon.clients.anthropic_computer_use import (
     AnthropicComputerUseHttpClient,
 )
 from operon.core.settings import get_settings
+from operon.core.text_parts import join_text_parts
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import PageHint, ScreenPerception
@@ -243,12 +250,12 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         runnable = [call for call in calls if call.get("name") in CLAUDE_COMPUTER_CALLS]
         conversation.unknown_call_ids = frozenset(call["id"] for call in calls if call not in runnable)
         conversation.call_spans = {}
-        text = " ".join(
-            block["text"].strip() for block in content if block.get("type") == "text" and block.get("text", "").strip()
+        text = join_text_parts(
+            [block["text"].strip() for block in content if block.get("type") == "text" and block.get("text", "").strip()]
         )
 
         perception = ScreenPerception(
-            summary=text or self._describe(calls) or f"{self.screen_name} screen observed",
+            summary=visible_words(text) or self._describe(calls) or f"{self.screen_name} screen observed",
             page_hint=PageHint.UNKNOWN,
             visible_elements=[],
             capture_artifact_path=screenshot.artifact_path,
@@ -277,7 +284,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 "confidence": 0.7,
                 "active_subgoal": self._describe(calls),
             }
-        elif not calls and self._has_acted(state):
+        elif not calls and self._has_acted(state) and not is_plan_only(text):
             # A reply without tool calls after acting is Claude saying the task is
             # done. Surface it as STOP so the verifier judges the claim.
             decision_payload = {
@@ -295,7 +302,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             }
             if not calls and response.get("stop_reason") in (None, "end_turn", "stop_sequence"):
                 # Words only, before acting: the loop counts these (KAN-204).
-                decision_payload["words_only"] = text
+                decision_payload["words_only"] = visible_words(text)
         self._cached_decision = build_policy_decision(decision_payload)
         proposed = self._cached_decision.action
         conversation.proposed_action_types = (
@@ -376,12 +383,12 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 previous_summary=state.observation_history[-1].summary if state.observation_history else "none",
                 retry_counts=json.dumps(state.retry_counts, sort_keys=True),
                 advisory_hints="\n".join(f"- {h}" for h in hints) if hints else "none",
-            ) + task_suffix(get_settings())
+            ) + task_suffix(get_settings()) + plan_prompt_text(get_settings().running_plan, state)
             return {"role": "user", "content": [{"type": "text", "text": prompt}, image_block]}
 
         if not conversation.pending_calls:
             # The last turn had no tool call: show the current screen and nudge on.
-            text = _CONTINUE + _hint_text(hints)
+            text = _CONTINUE + _hint_text(hints) + self._plan_reminder(state)
             return {"role": "user", "content": [{"type": "text", "text": text}, image_block]}
 
         # Answer every open call. A mid-step re-look (an execution or adaptation
@@ -472,10 +479,17 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             else:
                 extra.append(image_block)
         current_url = await self._current_url()
-        note = (f"Current URL: {current_url}" if current_url else "") + _hint_text(hints)
+        note = (f"Current URL: {current_url}" if current_url else "") + _hint_text(hints) + self._plan_reminder(state)
         if note.strip():
             extra.append({"type": "text", "text": note.strip()})
         return {"role": "user", "content": [*results, *extra]}
+
+    @staticmethod
+    def _plan_reminder(state: AgentState) -> str:
+        """The last saved running plan (KAN-388) for a later turn; empty with the flag off."""
+        if not get_settings().running_plan:
+            return ""
+        return plan_reminder(getattr(state, "running_plan", None))
 
     async def _current_url(self) -> str | None:
         if self.browser_runtime is not None and hasattr(self.browser_runtime, "get_current_url"):

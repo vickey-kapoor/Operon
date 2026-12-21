@@ -319,49 +319,49 @@ def test_workflow_contract() -> None:
 
 
 @needs_bash
-def test_unset_token_posts_nothing(tmp_path: Path) -> None:
-    proc, calls = _run(tmp_path, token=_UNSET)
+@pytest.mark.parametrize(
+    "token",
+    [
+        pytest.param(_UNSET, id="test_unset_token_posts_nothing"),
+        pytest.param("", id="test_empty_token_posts_nothing"),
+    ],
+)
+def test_a_missing_token_posts_nothing(tmp_path: Path, token: object) -> None:
+    proc, calls = _run(tmp_path, token=token)
     assert proc.returncode == 0
     assert "::notice::" in proc.stdout
     assert calls == []
 
 
 @needs_bash
-def test_empty_token_posts_nothing(tmp_path: Path) -> None:
-    proc, calls = _run(tmp_path, token="")
-    assert proc.returncode == 0
-    assert "::notice::" in proc.stdout
-    assert calls == []
-
-
-@needs_bash
-def test_an_existing_review_request_after_the_push_is_not_repeated(tmp_path: Path) -> None:
-    fixtures = _fixtures(
-        issue_comments={
-            "status": 200,
-            "body": [{"body": "@codex review", "created_at": AFTER}],
-        }
-    )
+@pytest.mark.parametrize(
+    ("body", "created_at", "posts"),
+    [
+        pytest.param("@codex review", AFTER, False, id="test_an_existing_review_request_after_the_push_is_not_repeated"),
+        pytest.param("@codex review", BEFORE, True, id="test_a_review_request_from_before_the_push_posts_again"),
+        # grep -q used to SIGPIPE on a long match, and pipefail treated that as no match.
+        pytest.param(
+            "@codex review\n" + ("y" * 65000), AFTER, False,
+            id="test_a_long_review_request_after_the_push_suppresses_the_post",
+        ),
+        pytest.param("@codex reviewer", AFTER, True, id="test_a_codex_reviewer_mention_does_not_suppress_the_post"),
+        pytest.param("@codex review", PUSHED, True, id="test_a_comment_in_the_same_second_as_the_push_still_posts"),
+    ],
+)
+def test_an_issue_comment_suppresses_the_post_only_when_it_is_a_request_after_the_push(
+    tmp_path: Path, body: str, created_at: str, posts: bool
+) -> None:
+    fixtures = _fixtures(issue_comments={"status": 200, "body": [{"body": body, "created_at": created_at}]})
     proc, calls = _run(tmp_path, fixtures=fixtures)
     assert proc.returncode == 0
-    assert _comment_posts(calls) == []
-    assert any(
-        call["method"] == "GET" and call["url"].split("?", 1)[0] == COMMENT_URL for call in calls
-    )
-
-
-@needs_bash
-def test_a_review_request_from_before_the_push_posts_again(tmp_path: Path) -> None:
-    fixtures = _fixtures(
-        issue_comments={
-            "status": 200,
-            "body": [{"body": "@codex review", "created_at": BEFORE}],
-        }
-    )
-    proc, calls = _run(tmp_path, fixtures=fixtures)
-    assert proc.returncode == 0
-    _assert_one_review_post(calls)
-    assert "https://github.com/acme/widgets/pull/42#issuecomment-1" in proc.stdout
+    if posts:
+        _assert_one_review_post(calls)
+        assert "https://github.com/acme/widgets/pull/42#issuecomment-1" in proc.stdout
+    else:
+        assert _comment_posts(calls) == []
+        assert any(
+            call["method"] == "GET" and call["url"].split("?", 1)[0] == COMMENT_URL for call in calls
+        )
 
 
 @needs_bash
@@ -378,59 +378,26 @@ def test_no_comments_and_empty_reviews_posts_once(tmp_path: Path) -> None:
 
 
 @needs_bash
-def test_a_long_review_request_after_the_push_suppresses_the_post(tmp_path: Path) -> None:
-    """grep -q used to SIGPIPE on a long match, and pipefail treated that as no match."""
-    fixtures = _fixtures(
-        issue_comments={
-            "status": 200,
-            "body": [{"body": "@codex review\n" + ("y" * 65000), "created_at": AFTER}],
-        }
-    )
-    proc, calls = _run(tmp_path, fixtures=fixtures)
-    assert proc.returncode == 0
-    assert _comment_posts(calls) == []
-
-
-@needs_bash
-def test_a_codex_reviewer_mention_does_not_suppress_the_post(tmp_path: Path) -> None:
-    fixtures = _fixtures(
-        issue_comments={
-            "status": 200,
-            "body": [{"body": "@codex reviewer", "created_at": AFTER}],
-        }
-    )
-    proc, calls = _run(tmp_path, fixtures=fixtures)
-    assert proc.returncode == 0
-    _assert_one_review_post(calls)
-
-
-@needs_bash
-def test_a_pull_request_review_after_the_push_suppresses_the_post(tmp_path: Path) -> None:
-    fixtures = _fixtures(
-        reviews={
-            "status": 200,
-            "body": [{"body": "@codex review", "submitted_at": AFTER}],
-        }
-    )
-    proc, calls = _run(tmp_path, fixtures=fixtures)
-    assert proc.returncode == 0
-    assert _comment_posts(calls) == []
-    assert any("/pulls/" in call["url"] and call["url"].split("?", 1)[0].endswith("/reviews") for call in calls)
-
-
-@needs_bash
-def test_a_review_comment_after_the_push_suppresses_the_post(tmp_path: Path) -> None:
-    fixtures = _fixtures(
-        review_comments={
-            "status": 200,
-            "body": [{"body": "@codex review", "created_at": AFTER}],
-        }
-    )
+@pytest.mark.parametrize(
+    ("kind", "time_field", "path"),
+    [
+        pytest.param(
+            "reviews", "submitted_at", "reviews", id="test_a_pull_request_review_after_the_push_suppresses_the_post"
+        ),
+        pytest.param(
+            "review_comments", "created_at", "comments", id="test_a_review_comment_after_the_push_suppresses_the_post"
+        ),
+    ],
+)
+def test_a_pull_request_review_item_after_the_push_suppresses_the_post(
+    tmp_path: Path, kind: str, time_field: str, path: str
+) -> None:
+    fixtures = _fixtures(**{kind: {"status": 200, "body": [{"body": "@codex review", time_field: AFTER}]}})
     proc, calls = _run(tmp_path, fixtures=fixtures)
     assert proc.returncode == 0
     assert _comment_posts(calls) == []
     assert any(
-        call["method"] == "GET" and call["url"].split("?", 1)[0] == f"https://api.github.com/repos/{REPO}/pulls/{PR}/comments"
+        call["method"] == "GET" and call["url"].split("?", 1)[0] == f"https://api.github.com/repos/{REPO}/pulls/{PR}/{path}"
         for call in calls
     )
 
@@ -462,31 +429,29 @@ def test_a_missing_push_time_does_not_treat_an_older_request_as_this_head(tmp_pa
 
 
 @needs_bash
-def test_a_request_that_names_this_head_is_not_repeated(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("body", "created_at", "posts"),
+    [
+        pytest.param(_review_body(), BEFORE, False, id="test_a_request_that_names_this_head_is_not_repeated"),
+        pytest.param(
+            f"@codex review\n<!-- operon-codex-head: {OTHER} -->", AFTER, True,
+            id="test_a_request_for_another_head_does_not_cover_this_one",
+        ),
+    ],
+)
+def test_a_request_is_judged_by_the_head_it_names_when_the_push_time_is_missing(
+    tmp_path: Path, body: str, created_at: str, posts: bool
+) -> None:
     fixtures = _fixtures(
         graphql={"status": 200, "body": _graphql(pushed=None)},
-        issue_comments={
-            "status": 200,
-            "body": [{"body": _review_body(), "created_at": BEFORE}],
-        },
+        issue_comments={"status": 200, "body": [{"body": body, "created_at": created_at}]},
     )
     proc, calls = _run(tmp_path, fixtures=fixtures)
     assert proc.returncode == 0
-    assert _comment_posts(calls) == []
-
-
-@needs_bash
-def test_a_request_for_another_head_does_not_cover_this_one(tmp_path: Path) -> None:
-    fixtures = _fixtures(
-        graphql={"status": 200, "body": _graphql(pushed=None)},
-        issue_comments={
-            "status": 200,
-            "body": [{"body": f"@codex review\n<!-- operon-codex-head: {OTHER} -->", "created_at": AFTER}],
-        },
-    )
-    proc, calls = _run(tmp_path, fixtures=fixtures)
-    assert proc.returncode == 0
-    _assert_one_review_post(calls)
+    if posts:
+        _assert_one_review_post(calls)
+    else:
+        assert _comment_posts(calls) == []
 
 
 @needs_bash
@@ -503,16 +468,3 @@ def test_a_moved_head_posts_nothing(tmp_path: Path) -> None:
     assert _comment_posts(calls) == []
     assert not any("/commits" in call["url"] for call in calls)
     assert "moved" in proc.stdout
-
-
-@needs_bash
-def test_a_comment_in_the_same_second_as_the_push_still_posts(tmp_path: Path) -> None:
-    fixtures = _fixtures(
-        issue_comments={
-            "status": 200,
-            "body": [{"body": "@codex review", "created_at": PUSHED}],
-        }
-    )
-    proc, calls = _run(tmp_path, fixtures=fixtures)
-    assert proc.returncode == 0
-    _assert_one_review_post(calls)

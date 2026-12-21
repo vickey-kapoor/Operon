@@ -110,7 +110,7 @@ def test_control_drives_on_live_view_hands_back_with_a_note_and_types_altgr(clie
     assert "AltGraph" in js
     # Codex on #538: Hand back waits for queued /input, otherwise those clicks and keys are dropped.
     hand = js[js.index("function toggleControl"):js.index("function sendInput")]
-    assert "control.queue" in hand and "flushWheel" in hand and "flushClick" in hand
+    assert "control.queue" in hand and "flushPointer()" in hand
     # Codex on #538: a later draft stays, a double-click is one dblclick, and Ctrl+Escape leaves the live view.
     assert "input.value.trim() === text" in hand and "currentRunId === runId" in hand
     assert 'waiting ? "dblclick" : "click"' in js and "ev.detail >= 2" in js

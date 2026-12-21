@@ -1045,8 +1045,7 @@
     // Hand back only after queued clicks and keys have been sent: /input is refused once the person is no longer in control.
     var ready = Promise.resolve();
     if (handing) {
-      flushClick();
-      if (control.wheelTimer) { clearTimeout(control.wheelTimer); flushWheel(); }
+      flushPointer();
       ready = control.queue;
     }
     ready.then(function () {

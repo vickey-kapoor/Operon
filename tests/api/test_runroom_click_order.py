@@ -1,5 +1,5 @@
 """KAN-392: a delayed live-view click stays on its run, keeps a second click, and lands before later keys,
-and a waiting scroll is sent before a key or committed text that follows it.
+and a waiting scroll is sent before a key, committed text or a hand back that follows it.
 
 A slow double-click sends two clicks, not click and dblclick, and an input method's committed text is typed.
 Runs the page's own click, key, composition and input functions in Node with a fake image, a fake capture
@@ -55,6 +55,7 @@ const ctx = {
   $: (id) => (id === "live-img" ? img : id === "live-keys" ? keys : id === "control-error" ? err : btn),
   api(url, opts) { sent.push({ url, body: opts.body }); return Promise.resolve(); },
   encodeURIComponent,
+  refreshNow() {},
   setTimeout(fn, ms) { const id = nextTimer++; timers.push({ id, fn, ms, cleared: false }); return id; },
   clearTimeout(id) { const t = timers.find((x) => x.id === id); if (t) t.cleared = true; },
 };
@@ -169,6 +170,14 @@ function key(name) {
   fire(80); fire(250);
   await tick(); await tick();
   out.wheelClickKey = sent.map((s) => s.body.input_type);
+  // Hand back with a scroll and then a click both still waiting: the scroll is sent first, then the hand back.
+  sent.length = 0;
+  timers.length = 0;
+  wheel(300);
+  click(70, 70, 1);
+  ctx.toggleControl("");
+  for (let i = 0; i < 6; i++) await tick();
+  out.wheelClickHandback = sent.map((s) => (s.body && s.body.input_type) || s.url.split("/").pop());
   console.log(JSON.stringify(out));
 })();
 """
@@ -203,3 +212,5 @@ def test_a_delayed_click_keeps_order_and_stays_on_its_run(tmp_path: Path) -> Non
     assert got["wheelThenKey"] == ["scroll", "key"]
     assert got["wheelThenIme"] == ["scroll", "type"]
     assert got["wheelClickKey"] == ["scroll", "click", "type"]
+    # Codex on #538 (60bd127): Hand back sends a waiting scroll before a waiting click, as a key does.
+    assert got["wheelClickHandback"] == ["scroll", "click", "handback"]

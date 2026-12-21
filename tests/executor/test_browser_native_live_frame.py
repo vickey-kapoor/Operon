@@ -7,7 +7,6 @@ the Run room test watched the page (20 s, `step_latency_ms` 20069, model time un
 from __future__ import annotations
 
 import asyncio
-import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -20,8 +19,8 @@ RUN = "live-frame"
 
 
 @pytest.fixture()
-def executor(tmp_path):
-    os.environ["OPERON_TEST_SAFE_MODE"] = "true"
+def executor(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPERON_TEST_SAFE_MODE", "true")
     ex = browser_native.NativeBrowserExecutor(artifact_dir=tmp_path, headless=True, post_action_delay=0)
     ex._capture_after = AsyncMock(return_value=None)
     ex.settle_now = AsyncMock()

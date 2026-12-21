@@ -627,30 +627,38 @@ def test_a_held_key_that_is_not_a_modifier_is_kept_as_written():
 # ── KAN-250: how far a replay matches, and what the model sees ──────────────
 
 
-def test_a_match_says_how_many_steps_it_matches(tmp_path):
-    result = asyncio.run(rp.replay(real_run(tmp_path)))
+@pytest.fixture(scope="module")
+def recorded_json(tmp_path_factory):
+    return json.dumps(real_run(tmp_path_factory.mktemp("notepad")))
+
+
+@pytest.fixture
+def recording(recorded_json):
+    """Each replay gets its own mutable copy of the same real run."""
+    return json.loads(recorded_json)
+
+
+def test_a_match_says_how_many_steps_it_matches(recording):
+    result = asyncio.run(rp.replay(recording))
     assert (result.matched_steps, result.total_steps) == (4, 4)
     assert result.message.endswith("matches all 4 steps")
 
 
-def test_an_early_change_matches_up_to_the_step_before(tmp_path):
-    recording = real_run(tmp_path)
+def test_an_early_change_matches_up_to_the_step_before(recording):
     recording["steps"][0]["action"]["text"] = "word"
     result = asyncio.run(rp.replay(recording))
     assert (result.matched_steps, result.total_steps) == (0, 4)
     assert "matches up to step 0 of 4" in result.message
 
 
-def test_a_late_change_matches_up_to_the_step_before(tmp_path):
-    recording = real_run(tmp_path)
+def test_a_late_change_matches_up_to_the_step_before(recording):
     recording["steps"][2]["action"]["key"] = "ctrl+p"
     result = asyncio.run(rp.replay(recording))
     assert (result.matched_steps, result.total_steps) == (2, 4)
     assert "matches up to step 2 of 4" in result.message
 
 
-def test_a_run_that_ends_early_matches_the_steps_it_ran(tmp_path):
-    recording = real_run(tmp_path)
+def test_a_run_that_ends_early_matches_the_steps_it_ran(recording):
     result = asyncio.run(rp.replay({**recording, "steps": recording["steps"][:2]}))
     assert not result.ok and (result.matched_steps, result.total_steps) == (2, 2)
     longer = {**recording, "steps": [*recording["steps"], {"step": 5, "action": {"action_type": "wait"}}]}
@@ -658,28 +666,26 @@ def test_a_run_that_ends_early_matches_the_steps_it_ran(tmp_path):
     assert not result.ok and (result.matched_steps, result.total_steps) == (4, 5)
 
 
-def test_a_recording_stores_its_model_view(tmp_path):
-    view = real_run(tmp_path)["model_view"]
+def test_a_recording_stores_its_model_view(recording):
+    view = recording["model_view"]
     assert view["screen"] == [1280, 800] and view["sent"] == [1280, 800]
     assert view["prompt"]["file"] == "desktop_computer_use_prompt.txt" and len(view["prompt"]["sha256"]) == 64
     assert view["tools"]["names"][0] == "launch_app"
     assert set(view) == {"screen", "sent", "prompt", "tools", "keep_screenshots", "computed_at"}
 
 
-def test_an_unchanged_model_view_says_nothing(tmp_path):
-    result = asyncio.run(rp.replay(real_run(tmp_path)))
+def test_an_unchanged_model_view_says_nothing(recording):
+    result = asyncio.run(rp.replay(recording))
     assert result.model_view_changes == []
 
 
-def test_a_recording_without_a_model_view_says_not_recorded(tmp_path):
-    recording = real_run(tmp_path)
+def test_a_recording_without_a_model_view_says_not_recorded(recording):
     del recording["model_view"]
     result = asyncio.run(rp.replay(recording))
     assert result.ok and result.model_view_changes is None
 
 
-def test_a_changed_prompt_or_tool_list_is_a_note_not_a_failure(tmp_path):
-    recording = real_run(tmp_path)
+def test_a_changed_prompt_or_tool_list_is_a_note_not_a_failure(recording):
     recording["model_view"]["prompt"]["sha256"] = "0" * 64
     recording["model_view"]["tools"]["names"] = ["launch_app", "gone_tool"]
     recording["model_view"]["tools"]["sha256"] = "1" * 64
@@ -858,11 +864,6 @@ def test_replay_refuses_a_recording_that_would_make_a_paid_call_before_any_clien
     assert built == []
 
 
-def _gemini_view_and_recording(tmp_path):
-    recording = real_run(tmp_path)
-    return recording, recording["model_view"]
-
-
 def test_the_gemini_tool_fingerprint_is_the_list_the_backend_sends():
     """Codex round 3: give_up is appended by the backend, so a change to it must show up.
 
@@ -920,18 +921,16 @@ def test_keep_screenshots_is_recorded_and_a_change_is_a_note():
     assert rp.model_view_changes(old, on)
 
 
-def test_a_change_to_the_give_up_schema_shows_up(tmp_path, monkeypatch):
+def test_a_change_to_the_give_up_schema_shows_up(recording, monkeypatch):
     from operon.agent.backends import browser_computer_use as bcu
 
-    recording, _view = _gemini_view_and_recording(tmp_path)
     assert asyncio.run(rp.replay(json.loads(json.dumps(recording)))).model_view_changes == []
     monkeypatch.setattr(bcu, "GIVE_UP_FUNCTION", {**bcu.GIVE_UP_FUNCTION, "description": "changed"})
     changes = asyncio.run(rp.replay(json.loads(json.dumps(recording)))).model_view_changes
     assert changes and "different tools" in changes[0]
 
 
-def test_turning_structure_on_shows_up(tmp_path):
-    recording, _view = _gemini_view_and_recording(tmp_path)
+def test_turning_structure_on_shows_up(recording):
     recording["settings"] = {**recording["settings"], "OPERON_STRUCTURE": "on"}
     result = asyncio.run(rp.replay(json.loads(json.dumps(recording))))
     texts = " | ".join(result.model_view_changes)
@@ -939,9 +938,8 @@ def test_turning_structure_on_shows_up(tmp_path):
     assert "different tool notes" in texts  # the structure note joins the prompt too
 
 
-def test_a_change_to_the_extra_prompt_text_shows_up(tmp_path):
+def test_a_change_to_the_extra_prompt_text_shows_up(recording):
     """Turning on the file tools adds their notes to the real prompt text, so the replay must say so."""
-    recording, _view = _gemini_view_and_recording(tmp_path)
     recording["settings"] = {**recording["settings"], "OPERON_TOOLS": "all"}
     changes = asyncio.run(rp.replay(json.loads(json.dumps(recording)))).model_view_changes
     assert any("different tool notes" in c for c in changes)

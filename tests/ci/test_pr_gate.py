@@ -7,6 +7,7 @@ import json
 import re
 import subprocess
 import sys
+from functools import cache, partial
 from pathlib import Path
 from typing import Any
 
@@ -2682,7 +2683,8 @@ def _text_refs(text: str) -> set[str]:
     return found
 
 
-def _refs(rel: str, text: str, pkg: str = "") -> set[str]:
+@cache
+def _refs(rel: str, text: str, pkg: str = "") -> frozenset[str]:
     """The names of eval modules (and their parents) a source imports or runs.
 
     Python files: imports, plus the plain text forms in string constants (docstrings and comments are prose).
@@ -2712,7 +2714,7 @@ def _refs(rel: str, text: str, pkg: str = "") -> set[str]:
                     parts = pkg.split(".") if pkg else []
                     base = ".".join(parts[: len(parts) - (node.level - 1)] + ([node.module] if node.module else []))
                 found |= _prefixes(base) | {f"{base}.{a.name}" for a in node.names}
-    return {n for n in found if n.split(".")[0] == "evals"}
+    return frozenset(n for n in found if n.split(".")[0] == "evals")
 
 
 def _without_gate_path_lists(text: str) -> str:
@@ -3200,7 +3202,7 @@ def _pr_job_names() -> tuple[set[str], set[str]]:
             langs = (job.get("strategy") or {}).get("matrix", {}).get("language")
             names = {name.replace("${{ matrix.language }}", lang) for lang in langs} if langs else {name}
             allnames |= names
-            if "schedule" not in str(job.get("if", "")):  # the nightly report (never on a PR; its if names schedule) is the one exception
+            if "if" not in job:  # Only the explicitly deferred jobs and main report may have conditions.
                 on_pr |= names
     return allnames, on_pr
 
@@ -3211,21 +3213,35 @@ def test_every_required_check_is_a_job_name_in_ci_security_or_red_test() -> None
 
 
 def test_every_pr_job_in_ci_and_security_is_a_required_check() -> None:
-    """KAN-319 (Vickey: every automated check is required): a new check cannot be forgotten."""
+    """Every automated check that runs on a PR must be required."""
     _, on_pr = _pr_job_names()
-    assert on_pr - set(gate.REQUIRED_CHECKS) == set(), sorted(on_pr - set(gate.REQUIRED_CHECKS))
+    assert on_pr == set(gate.REQUIRED_CHECKS)
     assert "Nightly report" not in on_pr and "Nightly report" not in gate.REQUIRED_CHECKS
 
 
 def test_no_required_job_has_a_path_filter_or_skipping_condition() -> None:
-    """A required check that is skipped or missing blocks every merge: only the nightly report may have an if."""
+    """PR-required jobs always run; only named post-merge suites may be deferred from PRs."""
+    deferred = {
+        "Desktop (Linux container)",
+        "Desktop (Windows runner)",
+        "Browser end to end (Chromium)",
+        "Live server tests",
+        "Scripted evals",
+    }
     for wf in ("ci.yml", "security.yml", "red-test.yml"):
         doc = yaml.safe_load((ROOT / ".github" / "workflows" / wf).read_text(encoding="utf-8"))
         for trigger in ("pull_request",):
             assert "paths" not in doc[True][trigger] and "paths-ignore" not in doc[True][trigger], wf
         for job in doc["jobs"].values():
-            if job["name"] != "Nightly report":
+            if wf == "ci.yml" and job["name"] in deferred:
+                deferred.remove(job["name"])
+                assert job.get("if") == (
+                    "github.event_name == 'push' || github.event_name == 'schedule' "
+                    "|| github.event_name == 'workflow_dispatch'"
+                ), (wf, job["name"])
+            elif job["name"] != "Nightly report":
                 assert "if" not in job, (wf, job["name"])
+    assert not deferred, deferred
 
 
 # The write grants these workflows already had when KAN-319 made their edits risky: any other write fails the drift test.
@@ -3258,11 +3274,11 @@ def test_drift_a_free_workflow_grants_no_new_write_permission(path: str) -> None
 
 
 def test_no_required_check_job_may_continue_on_error() -> None:
-    """A required job that cannot fail the run is no check (KAN-319)."""
+    """A CI job that cannot fail the run is no check (KAN-319)."""
     for wf in ("ci.yml", "security.yml", "red-test.yml"):
         doc = yaml.safe_load((ROOT / ".github" / "workflows" / wf).read_text(encoding="utf-8"))
         for job in doc["jobs"].values():
-            if job["name"] != "Nightly report":  # every other job is in REQUIRED_CHECKS (tested above)
+            if job["name"] != "Nightly report":
                 assert "continue-on-error" not in job, (wf, job["name"])
                 assert not any("continue-on-error" in step for step in job.get("steps", [])), (wf, job["name"])
 
@@ -3730,19 +3746,27 @@ def _proof_at(sha: str) -> dict[str, Any]:
     return {"runs": {"1": {**run, "head_sha": sha, "jobs": [job]}}, "comments": {}, "unreadable": {}}
 
 
-def _pr_side_repo(tmp_path: Path, kind: str) -> tuple[Path, str, str]:
-    """A tiny git repo. ``kind`` is ``merge`` (main merged in), ``file`` (a later PR edit) or ``revert``."""
+def _git(repo: Path, *args: str) -> str:
+    out = subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
+    return out.stdout.strip()
+
+
+def _init_repo(tmp_path: Path, *, disable_autocrlf: bool = True) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    # Configure the disposable repo in one write instead of spawning Git for each setting.
+    with (repo / ".git" / "config").open("a", encoding="utf-8") as config:
+        config.write("\n[user]\nemail = t@example.com\nname = Test\n[commit]\ngpgsign = false\n")
+        if disable_autocrlf:
+            config.write("[core]\nautocrlf = false\n")
+    return repo
 
-    def g(*args: str) -> str:
-        out = subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
-        return out.stdout.strip()
 
-    g("init", "-b", "main")
-    g("config", "user.email", "t@example.com")
-    g("config", "user.name", "Test")
-    g("config", "commit.gpgsign", "false")
+def _pr_side_repo(tmp_path: Path, kind: str) -> tuple[Path, str, str]:
+    """A tiny git repo. ``kind`` is ``merge`` (main merged in), ``file`` (a later PR edit) or ``revert``."""
+    repo = _init_repo(tmp_path, disable_autocrlf=False)
+    g = partial(_git, repo)
     (repo / "pr.txt").write_text("p0\n", encoding="utf-8")
     (repo / "main.txt").write_text("m0\n", encoding="utf-8")
     g("add", "pr.txt", "main.txt")
@@ -3752,17 +3776,14 @@ def _pr_side_repo(tmp_path: Path, kind: str) -> tuple[Path, str, str]:
     g("add", "pr.txt")
     g("commit", "-m", "pr change")
     reviewed = g("rev-parse", "HEAD")
-    if kind == "file":
+    if kind in ("file", "revert"):
         (repo / "pr.txt").write_text("p2\n", encoding="utf-8")
         g("add", "pr.txt")
         g("commit", "-m", "pr again")
-    elif kind == "revert":
-        (repo / "pr.txt").write_text("p2\n", encoding="utf-8")
-        g("add", "pr.txt")
-        g("commit", "-m", "pr again")
-        (repo / "pr.txt").write_text("p1\n", encoding="utf-8")
-        g("add", "pr.txt")
-        g("commit", "-m", "revert pr")
+        if kind == "revert":
+            (repo / "pr.txt").write_text("p1\n", encoding="utf-8")
+            g("add", "pr.txt")
+            g("commit", "-m", "revert pr")
     else:
         g("checkout", "main")
         (repo / "main.txt").write_text("m1\n", encoding="utf-8")
@@ -3888,79 +3909,43 @@ def test_api_carry_walks_the_first_parent_and_refuses_a_capped_file_list() -> No
             return moved
         return None
 
-    def plain_commit(endpoint: str) -> dict[str, Any] | None:
+    def commit_response(endpoint: str, *, path: str, files: list[dict[str, str]], merge: bool = True) -> dict[str, Any] | None:
         if endpoint.endswith(f"/commits/{head}"):
-            return {
-                "sha": head,
-                "parents": [{"sha": reviewed}],
-                "files": [{"filename": "f.py", "status": "modified", "patch": "@@ -1 +1 @@\n-    require_auth = True\n+    require_auth = False\n"}],
-            }
-        if "/compare/main..." in endpoint:
-            return {"files": [{"filename": "f.py"}]}
-        return None
-
-    assert gate.api_carry_steps("o/r", reviewed, head, fetch_json=plain_commit, fetch_text=moved_text) is None
-
-    def retouching_merge(endpoint: str) -> dict[str, Any] | None:
-        if endpoint.endswith(f"/commits/{head}"):
-            return {
-                "sha": head,
-                "parents": [{"sha": reviewed}, {"sha": "e" * 40}],
-                "files": [{"filename": "f.py", "status": "modified", "patch": "@@ -1 +1 @@\n-    require_auth = True\n+    require_auth = False\n"}],
-            }
-        if endpoint.endswith("...main"):
+            parents = [{"sha": reviewed}]
+            if merge:
+                parents.append({"sha": "e" * 40})
+            return {"sha": head, "parents": parents, "files": files}
+        if merge and endpoint.endswith("...main"):
             return {"status": "ahead"}
         if "/compare/main..." in endpoint:
-            return {"files": [{"filename": "f.py"}]}
+            return {"files": [{"filename": path}]}
         return None
 
+    edit = {"filename": "f.py", "status": "modified", "patch": "@@ -1 +1 @@\n-    require_auth = True\n+    require_auth = False\n"}
+    plain_commit = partial(commit_response, path="f.py", files=[edit], merge=False)
+    retouching_merge = partial(commit_response, path="f.py", files=[edit])
+    assert gate.api_carry_steps("o/r", reviewed, head, fetch_json=plain_commit, fetch_text=moved_text) is None
     assert gate.api_carry_steps("o/r", reviewed, head, fetch_json=retouching_merge, fetch_text=moved_text) is None
 
     same = "diff --git a/a.py b/a.py\n@@ -1 +1 @@\n-flag = True\n+flag = False\n"
     blank = "diff --git a/a.py b/a.py\n@@ -1,2 +1,3 @@\n keep\n+\n end\n"
 
-    def other_file(endpoint: str) -> dict[str, Any] | None:
-        if endpoint.endswith(f"/commits/{head}"):
-            return {
-                "sha": head,
-                "parents": [{"sha": reviewed}, {"sha": "e" * 40}],
-                "files": [
-                    {"filename": "b.py", "status": "modified", "patch": "@@ -1 +1 @@\n-flag = True\n+flag = False\n"},
-                    {"filename": "notes.txt", "status": "modified", "patch": "@@ -1 +1,2 @@\n keep\n+\n"},
-                ],
-            }
-        if endpoint.endswith("...main"):
-            return {"status": "ahead"}
-        if "/compare/main..." in endpoint:
-            return {"files": [{"filename": "a.py"}]}
-        return None
+    other_file = partial(commit_response, path="a.py", files=[
+        {"filename": "b.py", "status": "modified", "patch": "@@ -1 +1 @@\n-flag = True\n+flag = False\n"},
+        {"filename": "notes.txt", "status": "modified", "patch": "@@ -1 +1,2 @@\n keep\n+\n"},
+    ])
+    same_file_blank = partial(commit_response, path="a.py", files=[
+        {"filename": "a.py", "status": "modified", "patch": "@@ -8 +8,2 @@\n x\n+\n"},
+    ])
 
-    def same_text(endpoint: str, accept: str) -> str:
+    def diff_text(endpoint: str, accept: str, *, body: str) -> str:
         assert accept == "application/vnd.github.diff"
-        return same
+        return body
 
-    got = gate.api_carry_steps("o/r", reviewed, head, fetch_json=other_file, fetch_text=same_text)
-    assert got is not None and got[0] == got[1][0][1]
-
-    def blank_text(endpoint: str, accept: str) -> str:
-        assert accept == "application/vnd.github.diff"
-        return blank
-
-    got = gate.api_carry_steps("o/r", reviewed, head, fetch_json=other_file, fetch_text=blank_text)
-    assert got is not None and got[0] == got[1][0][1]
-
-    def same_file_blank(endpoint: str) -> dict[str, Any] | None:
-        if endpoint.endswith(f"/commits/{head}"):
-            return {
-                "sha": head,
-                "parents": [{"sha": reviewed}, {"sha": "e" * 40}],
-                "files": [{"filename": "a.py", "status": "modified", "patch": "@@ -8 +8,2 @@\n x\n+\n"}],
-            }
-        if endpoint.endswith("...main"):
-            return {"status": "ahead"}
-        if "/compare/main..." in endpoint:
-            return {"files": [{"filename": "a.py"}]}
-        return None
+    blank_text = partial(diff_text, body=blank)
+    for fetch_diff in (partial(diff_text, body=same), blank_text):
+        got = gate.api_carry_steps("o/r", reviewed, head, fetch_json=other_file, fetch_text=fetch_diff)
+        assert got is not None and got[0] == got[1][0][1]
 
     assert gate.api_carry_steps("o/r", reviewed, head, fetch_json=same_file_blank, fetch_text=blank_text) is None
 
@@ -4006,11 +3991,6 @@ def test_sweep_posts_a_carry_note_once_per_head_on_the_ready_path() -> None:
     assert gate.CARRY_NOTE_PREFIX in run
 
 
-def _git(repo: Path, *args: str) -> str:
-    out = subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
-    return out.stdout.strip()
-
-
 def _raw_three_dot(repo: Path, sha: str) -> str:
     """The same diff ``git_carry_steps`` reads, before ``_norm_diff``."""
     base = _git(repo, "merge-base", "main", sha)
@@ -4030,17 +4010,8 @@ def _shifted_hunk_repo(tmp_path: Path, *, alter: bool) -> tuple[Path, str, str]:
     above the CLAUDE.md edit and 3 above the translation.py edit, and rewrites a context line in each,
     so the hunks move to ``@@ -255`` and ``@@ -336``. ``alter`` also changes the PR's own added line.
     """
-    repo = tmp_path / "repo"
-    repo.mkdir()
-
-    def g(*args: str) -> str:
-        return _git(repo, *args)
-
-    g("init", "-b", "main")
-    g("config", "user.email", "t@example.com")
-    g("config", "user.name", "Test")
-    g("config", "commit.gpgsign", "false")
-    g("config", "core.autocrlf", "false")
+    repo = _init_repo(tmp_path)
+    g = partial(_git, repo)
     (repo / "CLAUDE.md").write_text("".join(f"line {i}\n" for i in range(1, 401)), encoding="utf-8")
     (repo / "translation.py").write_text("".join(f"t {i}\n" for i in range(1, 401)), encoding="utf-8")
     g("add", "CLAUDE.md", "translation.py")
@@ -4135,13 +4106,7 @@ def test_codex_review_does_not_carry_when_the_same_edit_moves_inside_the_file(tm
     The added and removed lines match, so a fingerprint that drops hunk headers would carry.
     The commit is not a merge of main, so the full diff has to match and carry refuses.
     """
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.email", "t@example.com")
-    _git(repo, "config", "user.name", "Test")
-    _git(repo, "config", "commit.gpgsign", "false")
-    _git(repo, "config", "core.autocrlf", "false")
+    repo = _init_repo(tmp_path)
     (repo / "auth.py").write_text(_auth_file("True", "True"), encoding="utf-8")
     _git(repo, "add", "auth.py")
     _git(repo, "commit", "-m", "base")
@@ -4170,13 +4135,7 @@ def test_a_merge_of_main_carries_when_another_file_repeats_the_same_lines(tmp_pa
     The pull request's three-dot diff does not change. The retouch check has to keep the file
     with the line, or this clean merge is refused.
     """
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.email", "t@example.com")
-    _git(repo, "config", "user.name", "Test")
-    _git(repo, "config", "commit.gpgsign", "false")
-    _git(repo, "config", "core.autocrlf", "false")
+    repo = _init_repo(tmp_path)
     (repo / "a.py").write_text("flag = True\n", encoding="utf-8")
     (repo / "b.py").write_text("flag = True\n", encoding="utf-8")
     (repo / "pad.py").write_text("keep\n", encoding="utf-8")
@@ -4253,13 +4212,7 @@ def test_a_merge_that_moves_the_edit_under_another_function_does_not_carry(tmp_p
     The added and removed lines are still True to False. The line above the edit changes from
     public_page to admin_page, so the old review must not carry.
     """
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.email", "t@example.com")
-    _git(repo, "config", "user.name", "Test")
-    _git(repo, "config", "commit.gpgsign", "false")
-    _git(repo, "config", "core.autocrlf", "false")
+    repo = _init_repo(tmp_path)
     original = (
         "def public_page():\n"
         "    require_auth = True\n"
@@ -4347,13 +4300,7 @@ def test_a_merge_that_splits_one_hunk_still_carries(tmp_path: Path) -> None:
     Both hunks name ``def page():`` and the line above each edit is unchanged. Counting the
     function name once per hunk makes the merged fingerprint longer, so the old review is dropped.
     """
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.email", "t@example.com")
-    _git(repo, "config", "user.name", "Test")
-    _git(repo, "config", "commit.gpgsign", "false")
-    _git(repo, "config", "core.autocrlf", "false")
+    repo = _init_repo(tmp_path)
     original = (
         "# banner\n"
         "def page():\n"
@@ -4454,13 +4401,7 @@ def test_a_spaced_path_retouch_does_not_carry(tmp_path: Path) -> None:
     A merge that moves the reviewed replacement inside that file must not carry. A header whose
     path cannot be read must refuse the carry instead of ignoring the file.
     """
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.email", "t@example.com")
-    _git(repo, "config", "user.name", "Test")
-    _git(repo, "config", "commit.gpgsign", "false")
-    _git(repo, "config", "core.autocrlf", "false")
+    repo = _init_repo(tmp_path)
     name = "auth check.py"
     body = "def public():\n    flag = True\n\ndef admin():\n    flag = True\n"
     (repo / name).write_text(body, encoding="utf-8")

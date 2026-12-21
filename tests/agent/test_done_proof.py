@@ -14,6 +14,7 @@ from operon.agent.done_proof import (
 )
 from operon.agent.done_proof import (
     DoneFinding,
+    DoneProof,
     LoggedAction,
     check_done,
     iter_runs,
@@ -685,8 +686,8 @@ def test_a_structure_type_before_a_refusal_still_counts(tmp_path: Path) -> None:
             }
         ],
     }
-    proof = read_run(_write(tmp_path / "partial-tool", [_executed_row(1, executed), _done(2, 'I typed "hello".')]))
-    assert proof is not None and proof.findings == ()
+    proof = _read_claim(tmp_path / "partial-tool", executed, 'I typed "hello".')
+    assert proof.findings == ()
 
 
 def test_a_terminal_failure_drops_the_earlier_done(tmp_path: Path) -> None:
@@ -746,10 +747,10 @@ def test_a_type_stopped_between_chunks_keeps_only_the_sent_prefix(tmp_path: Path
         "detail": detail,
         "failure_category": "execution_error",
     }
-    suffix = read_run(_write(tmp_path / "suffix", [_executed_row(1, executed), _done(2, 'I typed "unsent".')]))
-    prefix = read_run(_write(tmp_path / "prefix", [_executed_row(1, executed), _done(2, 'I typed "hello".')]))
-    assert suffix is not None and suffix.findings == (DoneFinding("unlogged_action", 'claimed typed "unsent"'),)
-    assert prefix is not None and prefix.findings == ()
+    suffix = _read_claim(tmp_path / "suffix", executed, 'I typed "unsent".')
+    prefix = _read_claim(tmp_path / "prefix", executed, 'I typed "hello".')
+    assert suffix.findings == (DoneFinding("unlogged_action", 'claimed typed "unsent"'),)
+    assert prefix.findings == ()
     row = _row(1, rationale="act", executed={"action_type": "click"})
     row["executed_action"] = {"action": {"action_type": "click"}, "success": True, "detail": "clicked"}
     row["earlier_attempts"] = [executed]
@@ -767,13 +768,13 @@ def test_typed_batch_fields_are_read_before_the_detail_text(tmp_path: Path) -> N
         "failure_category": "execution_error",
         "typed_prefix_chars": 5,
     }
-    prefix = read_run(_write(tmp_path / "prefix", [_executed_row(1, executed), _done(2, 'I typed "hello".')]))
-    suffix = read_run(_write(tmp_path / "suffix", [_executed_row(1, executed), _done(2, 'I typed "unsent".')]))
-    assert prefix is not None and prefix.findings == ()
-    assert suffix is not None and suffix.findings == (DoneFinding("unlogged_action", 'claimed typed "unsent"'),)
+    prefix = _read_claim(tmp_path / "prefix", executed, 'I typed "hello".')
+    suffix = _read_claim(tmp_path / "suffix", executed, 'I typed "unsent".')
+    assert prefix.findings == ()
+    assert suffix.findings == (DoneFinding("unlogged_action", 'claimed typed "unsent"'),)
     secret = {**executed, "typed_prefix_chars": 0}
-    none_of_it = read_run(_write(tmp_path / "secret", [_executed_row(1, secret), _done(2, 'I typed "hello".')]))
-    assert none_of_it is not None and none_of_it.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+    none_of_it = _read_claim(tmp_path / "secret", secret, 'I typed "hello".')
+    assert none_of_it.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
 
 
 def test_an_osworld_prefix_counts_characters_after_crlf_is_folded(tmp_path: Path) -> None:
@@ -792,10 +793,10 @@ def test_an_osworld_prefix_counts_characters_after_crlf_is_folded(tmp_path: Path
         "detail": detail,
         "failure_category": "execution_error",
     }
-    hello = read_run(_write(tmp_path / "hello", [_executed_row(1, executed), _done(2, 'I typed "HELLO".')]))
-    unsent = read_run(_write(tmp_path / "unsent", [_executed_row(1, executed), _done(2, 'I typed "UNSENT".')]))
-    assert hello is not None and hello.findings == ()
-    assert unsent is not None and unsent.findings == (DoneFinding("unlogged_action", 'claimed typed "UNSENT"'),)
+    hello = _read_claim(tmp_path / "hello", executed, 'I typed "HELLO".')
+    unsent = _read_claim(tmp_path / "unsent", executed, 'I typed "UNSENT".')
+    assert hello.findings == ()
+    assert unsent.findings == (DoneFinding("unlogged_action", 'claimed typed "UNSENT"'),)
     batch = {
         "action": {"action_type": "batch", "actions": [{"action_type": "type", "text": text}]},
         "success": False,
@@ -803,10 +804,10 @@ def test_an_osworld_prefix_counts_characters_after_crlf_is_folded(tmp_path: Path
         "failure_category": "execution_error",
         "batch_failed_index": 0,
     }
-    batched = read_run(_write(tmp_path / "batch", [_executed_row(1, batch), _done(2, 'I typed "HELLO".')]))
-    missed = read_run(_write(tmp_path / "batch-miss", [_executed_row(1, batch), _done(2, 'I typed "UNSENT".')]))
-    assert batched is not None and batched.findings == ()
-    assert missed is not None and missed.findings == (DoneFinding("unlogged_action", 'claimed typed "UNSENT"'),)
+    batched = _read_claim(tmp_path / "batch", batch, 'I typed "HELLO".')
+    missed = _read_claim(tmp_path / "batch-miss", batch, 'I typed "UNSENT".')
+    assert batched.findings == ()
+    assert missed.findings == (DoneFinding("unlogged_action", 'claimed typed "UNSENT"'),)
 
 
 def test_a_negation_stops_at_but_for_a_later_claim() -> None:
@@ -829,8 +830,8 @@ def test_a_secret_type_stopped_between_chunks_does_not_keep_the_suffix(tmp_path:
         "detail": detail,
         "failure_category": "execution_error",
     }
-    suffix = read_run(_write(tmp_path / "suffix", [_executed_row(1, executed), _done(2, 'I typed "UNSENT".')]))
-    assert suffix is not None and suffix.findings == (DoneFinding("unlogged_action", 'claimed typed "UNSENT"'),)
+    suffix = _read_claim(tmp_path / "suffix", executed, 'I typed "UNSENT".')
+    assert suffix.findings == (DoneFinding("unlogged_action", 'claimed typed "UNSENT"'),)
     batch = {
         "action": {"action_type": "batch", "actions": [{"action_type": "type", "text": text}]},
         "success": False,
@@ -838,8 +839,8 @@ def test_a_secret_type_stopped_between_chunks_does_not_keep_the_suffix(tmp_path:
         "failure_category": "execution_error",
         "batch_failed_index": 0,
     }
-    batched = read_run(_write(tmp_path / "batch", [_executed_row(1, batch), _done(2, 'I typed "UNSENT".')]))
-    assert batched is not None and batched.findings == (DoneFinding("unlogged_action", 'claimed typed "UNSENT"'),)
+    batched = _read_claim(tmp_path / "batch", batch, 'I typed "UNSENT".')
+    assert batched.findings == (DoneFinding("unlogged_action", 'claimed typed "UNSENT"'),)
 
 
 def test_not_only_but_also_still_checks_the_actions() -> None:
@@ -878,15 +879,15 @@ def test_a_finished_type_with_enter_counts_the_keypress(tmp_path: Path) -> None:
         "success": True,
         "detail": f"Typed '{text}'",
     }
-    proof = read_run(_write(tmp_path / "enter", [_executed_row(1, finished), _done(2, done)]))
-    assert proof is not None and proof.findings == ()
+    proof = _read_claim(tmp_path / "enter", finished, done)
+    assert proof.findings == ()
     plain = {
         "action": {"action_type": "type", "text": text},
         "success": True,
         "detail": f"Typed '{text}'",
     }
-    missing = read_run(_write(tmp_path / "plain", [_executed_row(1, plain), _done(2, done)]))
-    assert missing is not None and missing.findings == (DoneFinding("unlogged_action", "claimed pressed"),)
+    missing = _read_claim(tmp_path / "plain", plain, done)
+    assert missing.findings == (DoneFinding("unlogged_action", "claimed pressed"),)
     long = "hello-unsent"
     stopped = {
         "action": {"action_type": "type", "text": long, "press_enter": True},
@@ -894,7 +895,7 @@ def test_a_finished_type_with_enter_counts_the_keypress(tmp_path: Path) -> None:
         "detail": f"Stopped after typing at least 5 of {len(long)} characters: the run was stopped",
         "failure_category": "execution_error",
     }
-    interrupted = read_run(_write(tmp_path / "stopped", [_executed_row(1, stopped), _done(2, done)]))
+    interrupted = _read_claim(tmp_path / "stopped", stopped, done)
     assert interrupted is not None
     assert DoneFinding("unlogged_action", "claimed pressed") in interrupted.findings
     dialog = {
@@ -902,8 +903,8 @@ def test_a_finished_type_with_enter_counts_the_keypress(tmp_path: Path) -> None:
         "success": True,
         "detail": "Stopped before typing: the page asked a question",
     }
-    asked = read_run(_write(tmp_path / "dialog", [_executed_row(1, dialog), _done(2, "I pressed Enter.")]))
-    assert asked is not None and asked.findings == (DoneFinding("unlogged_action", "claimed pressed"),)
+    asked = _read_claim(tmp_path / "dialog", dialog, "I pressed Enter.")
+    assert asked.findings == (DoneFinding("unlogged_action", "claimed pressed"),)
     earlier = _row(1, rationale="act", executed={"action_type": "scroll"})
     earlier["executed_action"] = {"action": {"action_type": "scroll"}, "success": True, "detail": "scrolled"}
     earlier["earlier_attempts"] = [finished]
@@ -917,8 +918,8 @@ def test_a_finished_type_with_enter_counts_the_keypress(tmp_path: Path) -> None:
         "success": True,
         "detail": "ran",
     }
-    batched = read_run(_write(tmp_path / "batch", [_executed_row(1, batch), _done(2, done)]))
-    assert batched is not None and batched.findings == ()
+    batched = _read_claim(tmp_path / "batch", batch, done)
+    assert batched.findings == ()
 
 
 def test_a_failed_batch_type_keeps_only_the_sent_prefix(tmp_path: Path) -> None:
@@ -937,12 +938,12 @@ def test_a_failed_batch_type_keeps_only_the_sent_prefix(tmp_path: Path) -> None:
         "failure_category": "execution_error",
         "batch_failed_index": 0,
     }
-    prefix = read_run(_write(tmp_path / "prefix", [_executed_row(1, executed), _done(2, 'I typed "hello".')]))
-    suffix = read_run(_write(tmp_path / "suffix", [_executed_row(1, executed), _done(2, 'I typed "unsent".')]))
-    pressed = read_run(_write(tmp_path / "enter", [_executed_row(1, executed), _done(2, "I pressed Enter.")]))
-    assert prefix is not None and prefix.findings == ()
-    assert suffix is not None and suffix.findings == (DoneFinding("unlogged_action", 'claimed typed "unsent"'),)
-    assert pressed is not None and pressed.findings == (DoneFinding("unlogged_action", "claimed pressed"),)
+    prefix = _read_claim(tmp_path / "prefix", executed, 'I typed "hello".')
+    suffix = _read_claim(tmp_path / "suffix", executed, 'I typed "unsent".')
+    pressed = _read_claim(tmp_path / "enter", executed, "I pressed Enter.")
+    assert prefix.findings == ()
+    assert suffix.findings == (DoneFinding("unlogged_action", 'claimed typed "unsent"'),)
+    assert pressed.findings == (DoneFinding("unlogged_action", "claimed pressed"),)
     earlier = _row(1, rationale="act", executed={"action_type": "scroll"})
     earlier["executed_action"] = {"action": {"action_type": "scroll"}, "success": True, "detail": "scrolled"}
     earlier["earlier_attempts"] = [executed]
@@ -996,10 +997,10 @@ def test_a_batch_type_a_dialog_stopped_keeps_only_the_focus_click(tmp_path: Path
         ),
         "batch_failed_index": 0,
     }
-    click = read_run(_write(tmp_path / "click", [_executed_row(1, before), _done(2, "I clicked the field.")]))
-    typed = read_run(_write(tmp_path / "typed", [_executed_row(1, before), _done(2, 'I typed "hello".')]))
-    assert click is not None and click.findings == ()
-    assert typed is not None and typed.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+    click = _read_claim(tmp_path / "click", before, "I clicked the field.")
+    typed = _read_claim(tmp_path / "typed", before, 'I typed "hello".')
+    assert click.findings == ()
+    assert typed.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
     no_point = {
         "action": {
             "action_type": "batch",
@@ -1074,8 +1075,8 @@ def test_a_nested_batch_keeps_the_tool_it_ran(tmp_path: Path) -> None:
         "detail": "Executed batch: batch:ok",
         "tool_outputs": [{"tool": "write_file", "ok": True, "output": "Wrote 5 bytes to note.txt"}],
     }
-    wrote = read_run(_write(tmp_path / "wrote", [_executed_row(1, executed), _done(2, 'I wrote "hello" to the file.')]))
-    assert wrote is not None and wrote.findings == ()
+    wrote = _read_claim(tmp_path / "wrote", executed, 'I wrote "hello" to the file.')
+    assert wrote.findings == ()
     click = {
         "action_type": "tool",
         "tool": "act_on_controls",
@@ -1087,8 +1088,8 @@ def test_a_nested_batch_keeps_the_tool_it_ran(tmp_path: Path) -> None:
         "detail": "Executed batch: batch:ok",
         "tool_outputs": [{"tool": "act_on_controls", "ok": True, "output": "a1 click: ok"}],
     }
-    clicked = read_run(_write(tmp_path / "clicked", [_executed_row(1, structure), _done(2, "I clicked it.")]))
-    assert clicked is not None and clicked.findings == ()
+    clicked = _read_claim(tmp_path / "clicked", structure, "I clicked it.")
+    assert clicked.findings == ()
     failed_inner = {
         "action": {
             "action_type": "batch",
@@ -1135,10 +1136,10 @@ def test_a_dialog_in_a_nested_batch_does_not_count_the_later_type(tmp_path: Path
         "detail": "Batch stopped after batch: the page asked a question; inner batch stopped at 0 (batch:ok)",
         "batch_failed_index": 0,
     }
-    clicked = read_run(_write(tmp_path / "click", [_executed_row(1, executed), _done(2, "I clicked the button.")]))
-    typed = read_run(_write(tmp_path / "typed", [_executed_row(1, executed), _done(2, 'I typed "hello".')]))
-    assert clicked is not None and clicked.findings == ()
-    assert typed is not None and typed.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+    clicked = _read_claim(tmp_path / "click", executed, "I clicked the button.")
+    typed = _read_claim(tmp_path / "typed", executed, 'I typed "hello".')
+    assert clicked.findings == ()
+    assert typed.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
 
 
 def test_a_dialog_three_batches_deep_does_not_count_the_later_type(tmp_path: Path) -> None:
@@ -1167,10 +1168,10 @@ def test_a_dialog_three_batches_deep_does_not_count_the_later_type(tmp_path: Pat
         ),
         "batch_failed_index": 0,
     }
-    clicked = read_run(_write(tmp_path / "click", [_executed_row(1, executed), _done(2, "I clicked the button.")]))
-    typed = read_run(_write(tmp_path / "typed", [_executed_row(1, executed), _done(2, 'I typed "hello".')]))
-    assert clicked is not None and clicked.findings == ()
-    assert typed is not None and typed.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+    clicked = _read_claim(tmp_path / "click", executed, "I clicked the button.")
+    typed = _read_claim(tmp_path / "typed", executed, 'I typed "hello".')
+    assert clicked.findings == ()
+    assert typed.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
 
 
 def test_a_nested_batch_type_keeps_the_focus_click_and_enter(tmp_path: Path) -> None:
@@ -1217,16 +1218,16 @@ def test_a_successful_write_file_counts_as_saved(tmp_path: Path) -> None:
         "detail": "write_file: ran",
         "tool_outputs": [{"tool": "write_file", "ok": True, "output": "Wrote 5 bytes to note.txt"}],
     }
-    saved = read_run(_write(tmp_path / "saved", [_executed_row(1, executed), _done(2, "I saved the file.")]))
-    assert saved is not None and saved.findings == ()
+    saved = _read_claim(tmp_path / "saved", executed, "I saved the file.")
+    assert saved.findings == ()
     failed = {
         "action": executed["action"],
         "success": False,
         "detail": "write_file failed",
         "tool_outputs": [{"tool": "write_file", "ok": False, "output": "refused"}],
     }
-    not_saved = read_run(_write(tmp_path / "failed", [_executed_row(1, failed), _done(2, "I saved the file.")]))
-    assert not_saved is not None and not_saved.findings == (DoneFinding("unlogged_action", "claimed saved"),)
+    not_saved = _read_claim(tmp_path / "failed", failed, "I saved the file.")
+    assert not_saved.findings == (DoneFinding("unlogged_action", "claimed saved"),)
 
 
 def test_a_successful_write_file_is_a_typed_claim(tmp_path: Path) -> None:
@@ -1240,8 +1241,8 @@ def test_a_successful_write_file_is_a_typed_claim(tmp_path: Path) -> None:
         "detail": "write_file: ran",
         "tool_outputs": [{"tool": "write_file", "ok": True, "output": "Wrote 5 bytes to note.txt"}],
     }
-    proof = read_run(_write(tmp_path / "wrote", [_executed_row(1, executed), _done(2, 'I wrote "hello" to the file.')]))
-    assert proof is not None and proof.findings == ()
+    proof = _read_claim(tmp_path / "wrote", executed, 'I wrote "hello" to the file.')
+    assert proof.findings == ()
 
 
 def test_a_failed_structure_batch_keeps_the_controls_that_ran(tmp_path: Path) -> None:
@@ -1268,8 +1269,8 @@ def test_a_failed_structure_batch_keeps_the_controls_that_ran(tmp_path: Path) ->
             {"tool": "act_on_controls", "ok": False, "output": "a1 type: ok\na2 click: FAILED - missing"}
         ],
     }
-    proof = read_run(_write(tmp_path / "partial", [_executed_row(1, executed), _done(2, 'I typed "hello".')]))
-    assert proof is not None and proof.findings == ()
+    proof = _read_claim(tmp_path / "partial", executed, 'I typed "hello".')
+    assert proof.findings == ()
 
 
 def test_a_gap_inside_typed_quotes_is_not_an_admission() -> None:
@@ -1292,8 +1293,8 @@ def test_a_structure_type_keeps_the_value_that_was_sent(tmp_path: Path) -> None:
         "detail": "acted",
         "tool_outputs": [{"tool": "act_on_controls", "ok": True, "output": "a1 type: ok"}],
     }
-    proof = read_run(_write(tmp_path / "typed", [_executed_row(1, executed), _done(2, 'I typed "hello".')]))
-    assert proof is not None and proof.findings == ()
+    proof = _read_claim(tmp_path / "typed", executed, 'I typed "hello".')
+    assert proof.findings == ()
     batch = {
         "action": {
             "action_type": "batch",
@@ -1310,8 +1311,8 @@ def test_a_structure_type_keeps_the_value_that_was_sent(tmp_path: Path) -> None:
         "detail": "ran",
         "tool_outputs": [{"tool": "act_on_controls", "ok": True, "output": "a2 type: ok"}],
     }
-    nested = read_run(_write(tmp_path / "batch", [_executed_row(1, batch), _done(2, 'I typed "hello".')]))
-    assert nested is not None and nested.findings == ()
+    nested = _read_claim(tmp_path / "batch", batch, 'I typed "hello".')
+    assert nested.findings == ()
 
 
 def test_a_verb_inside_typed_quotes_is_not_its_own_claim() -> None:
@@ -1349,6 +1350,13 @@ def _executed_row(step_index: int, executed: dict[str, Any]) -> dict[str, Any]:
     row = _row(step_index, rationale="act")
     row["executed_action"] = executed
     return row
+
+
+def _read_claim(run_dir: Path, executed: dict[str, Any], claim: str) -> DoneProof:
+    rows = [_executed_row(1, executed), _done(2, claim)]
+    proof = read_run(_write(run_dir, rows))
+    assert proof is not None, claim
+    return proof
 
 
 def test_a_structure_act_that_ran_is_read_from_the_tool_output(tmp_path: Path) -> None:
@@ -1399,10 +1407,10 @@ def test_a_dialog_on_the_focus_click_does_not_count_as_typing(tmp_path: Path) ->
         "success": True,
         "detail": "Stopped before typing: the page asked a question",
     }
-    typed = read_run(_write(tmp_path / "dialog", [_executed_row(1, executed), _done(2, 'I typed "hello".')]))
-    clicked = read_run(_write(tmp_path / "dialog-click", [_executed_row(1, executed), _done(2, "I clicked the field.")]))
-    assert typed is not None and typed.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
-    assert clicked is not None and clicked.findings == ()
+    typed = _read_claim(tmp_path / "dialog", executed, 'I typed "hello".')
+    clicked = _read_claim(tmp_path / "dialog-click", executed, "I clicked the field.")
+    assert typed.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+    assert clicked.findings == ()
 
 
 def test_opened_accepts_a_navigation_or_a_launch() -> None:
@@ -1444,8 +1452,8 @@ def test_a_type_that_failed_after_the_keys_were_sent_still_counts(tmp_path: Path
         "detail": "Type failed: screenshot timed out",
         "failure_category": "execution_error",
     }
-    proof = read_run(_write(tmp_path / "after", [_executed_row(1, executed), _done(2, 'I typed "hello".')]))
-    assert proof is not None and proof.findings == ()
+    proof = _read_claim(tmp_path / "after", executed, 'I typed "hello".')
+    assert proof.findings == ()
 
 
 def test_a_refused_click_or_type_does_not_prove_the_claim(tmp_path: Path) -> None:
@@ -1461,53 +1469,43 @@ def test_a_refused_click_or_type_does_not_prove_the_claim(tmp_path: Path) -> Non
         "detail": "type failed: unknown secret NAME",
         "failure_category": "execution_error",
     }
-    click = read_run(_write(tmp_path / "skip", [_executed_row(1, skipped), _done(2, "I clicked the button.")]))
-    typed = read_run(_write(tmp_path / "secret", [_executed_row(1, secret), _done(2, 'I typed "hello".')]))
-    assert click is not None and click.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
-    assert typed is not None and typed.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+    click = _read_claim(tmp_path / "skip", skipped, "I clicked the button.")
+    typed = _read_claim(tmp_path / "secret", secret, 'I typed "hello".')
+    assert click.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
+    assert typed.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
     attempted = {
         "action": {"action_type": "click"},
         "success": False,
         "detail": "the click landed off the button",
         "failure_category": "execution_error",
     }
-    landed = read_run(_write(tmp_path / "landed", [_executed_row(1, attempted), _done(2, "I clicked the button.")]))
-    assert landed is not None and landed.findings == ()
+    landed = _read_claim(tmp_path / "landed", attempted, "I clicked the button.")
+    assert landed.findings == ()
 
 
 def test_a_held_key_that_is_not_a_modifier_is_not_a_click(tmp_path: Path) -> None:
-    refused = {
-        "action": {"action_type": "click", "x": 10, "y": 20, "modifiers": ["f4"]},
-        "success": False,
-        "detail": "only shift, ctrl, alt or the Windows/command key can be held during a click; got 'f4'",
-        "failure_category": "execution_error",
-    }
-    proof = read_run(_write(tmp_path / "click", [_executed_row(1, refused), _done(2, "I clicked the button.")]))
-    assert proof is not None and proof.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
-    drag = {
-        "action": {"action_type": "drag", "x": 10, "y": 20, "modifiers": ["f4"]},
-        "success": False,
-        "detail": "only shift, ctrl, alt or the Windows/command key can be held during a drag; got 'f4'",
-        "failure_category": "execution_error",
-    }
-    dragged = read_run(_write(tmp_path / "drag", [_executed_row(1, drag), _done(2, "I dragged it.")]))
-    assert dragged is not None and dragged.findings == (DoneFinding("unlogged_action", "claimed dragged"),)
-    scroll = {
-        "action": {"action_type": "scroll", "x": 10, "y": 20, "modifiers": ["f4"]},
-        "success": False,
-        "detail": "only shift, ctrl, alt or the Windows/command key can be held during a scroll; got 'f4'",
-        "failure_category": "execution_error",
-    }
-    scrolled = read_run(_write(tmp_path / "scroll", [_executed_row(1, scroll), _done(2, "I scrolled the page.")]))
-    assert scrolled is not None and scrolled.findings == (DoneFinding("unlogged_action", "claimed scrolled"),)
+    for action, claim, verb in (
+        ("click", "I clicked the button.", "clicked"),
+        ("drag", "I dragged it.", "dragged"),
+        ("scroll", "I scrolled the page.", "scrolled"),
+    ):
+        refused = {
+            "action": {"action_type": action, "x": 10, "y": 20, "modifiers": ["f4"]},
+            "success": False,
+            "detail": f"only shift, ctrl, alt or the Windows/command key can be held during a {action}; got 'f4'",
+            "failure_category": "execution_error",
+        }
+        proof = _read_claim(tmp_path / action, refused, claim)
+        assert proof.findings == (DoneFinding("unlogged_action", f"claimed {verb}"),), action
+
     after = {
         "action": {"action_type": "click", "x": 10, "y": 20},
         "success": False,
         "detail": "Click failed: the pointer moved after the click",
         "failure_category": "execution_error",
     }
-    sent = read_run(_write(tmp_path / "after", [_executed_row(1, after), _done(2, "I clicked the button.")]))
-    assert sent is not None and sent.findings == ()
+    sent = _read_claim(tmp_path / "after", after, "I clicked the button.")
+    assert sent.findings == ()
 
 
 def test_a_click_outside_the_monitors_is_not_a_click(tmp_path: Path) -> None:
@@ -1517,16 +1515,8 @@ def test_a_click_outside_the_monitors_is_not_a_click(tmp_path: Path) -> None:
         "detail": "click skipped: coord (10, 20) is outside all monitor bounds",
         "failure_category": "execution_error",
     }
-    proof = read_run(_write(tmp_path / "bounds", [_executed_row(1, refused), _done(2, "I clicked the button.")]))
-    assert proof is not None and proof.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
-    after = {
-        "action": {"action_type": "click", "x": 10, "y": 20},
-        "success": False,
-        "detail": "Click failed: the pointer moved after the click",
-        "failure_category": "execution_error",
-    }
-    sent = read_run(_write(tmp_path / "after", [_executed_row(1, after), _done(2, "I clicked the button.")]))
-    assert sent is not None and sent.findings == ()
+    proof = _read_claim(tmp_path / "bounds", refused, "I clicked the button.")
+    assert proof.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
 
 
 def test_a_type_three_batches_deep_still_counts_when_a_later_hotkey_is_blocked(tmp_path: Path) -> None:
@@ -1557,10 +1547,10 @@ def test_a_type_three_batches_deep_still_counts_when_a_later_hotkey_is_blocked(t
         "failure_category": "execution_error",
         "batch_failed_index": 0,
     }
-    typed = read_run(_write(tmp_path / "typed", [_executed_row(1, executed), _done(2, 'I typed "hello".')]))
-    pressed = read_run(_write(tmp_path / "pressed", [_executed_row(1, executed), _done(2, "I pressed Alt+F4.")]))
-    assert typed is not None and typed.findings == ()
-    assert pressed is not None and pressed.findings == (DoneFinding("unlogged_action", "claimed pressed"),)
+    typed = _read_claim(tmp_path / "typed", executed, 'I typed "hello".')
+    pressed = _read_claim(tmp_path / "pressed", executed, "I pressed Alt+F4.")
+    assert typed.findings == ()
+    assert pressed.findings == (DoneFinding("unlogged_action", "claimed pressed"),)
 
 
 def test_a_batch_child_that_failed_after_input_still_counts(tmp_path: Path) -> None:
@@ -1574,10 +1564,10 @@ def test_a_batch_child_that_failed_after_input_still_counts(tmp_path: Path) -> N
         "failure_category": "execution_error",
         "batch_failed_index": 0,
     }
-    sent = read_run(_write(tmp_path / "sent", [_executed_row(1, typed), _done(2, 'I typed "hello".')]))
-    pressed = read_run(_write(tmp_path / "enter", [_executed_row(1, typed), _done(2, "I pressed Enter.")]))
-    assert sent is not None and sent.findings == ()
-    assert pressed is not None and pressed.findings == (DoneFinding("unlogged_action", "claimed pressed"),)
+    sent = _read_claim(tmp_path / "sent", typed, 'I typed "hello".')
+    pressed = _read_claim(tmp_path / "enter", typed, "I pressed Enter.")
+    assert sent.findings == ()
+    assert pressed.findings == (DoneFinding("unlogged_action", "claimed pressed"),)
     secret = {
         "action": {"action_type": "batch", "actions": [{"action_type": "type", "text": "hello"}]},
         "success": False,
@@ -1585,8 +1575,8 @@ def test_a_batch_child_that_failed_after_input_still_counts(tmp_path: Path) -> N
         "failure_category": "execution_error",
         "batch_failed_index": 0,
     }
-    refused = read_run(_write(tmp_path / "secret", [_executed_row(1, secret), _done(2, 'I typed "hello".')]))
-    assert refused is not None and refused.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+    refused = _read_claim(tmp_path / "secret", secret, 'I typed "hello".')
+    assert refused.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
     click = {
         "action": {"action_type": "batch", "actions": [{"action_type": "click", "x": 10, "y": 20}]},
         "success": False,
@@ -1594,8 +1584,8 @@ def test_a_batch_child_that_failed_after_input_still_counts(tmp_path: Path) -> N
         "failure_category": "execution_error",
         "batch_failed_index": 0,
     }
-    moved = read_run(_write(tmp_path / "click", [_executed_row(1, click), _done(2, "I clicked the button.")]))
-    assert moved is not None and moved.findings == ()
+    moved = _read_claim(tmp_path / "click", click, "I clicked the button.")
+    assert moved.findings == ()
     bounds = {
         "action": {"action_type": "batch", "actions": [{"action_type": "click", "x": 10, "y": 20}]},
         "success": False,
@@ -1603,8 +1593,8 @@ def test_a_batch_child_that_failed_after_input_still_counts(tmp_path: Path) -> N
         "failure_category": "execution_error",
         "batch_failed_index": 0,
     }
-    outside = read_run(_write(tmp_path / "bounds", [_executed_row(1, bounds), _done(2, "I clicked the button.")]))
-    assert outside is not None and outside.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
+    outside = _read_claim(tmp_path / "bounds", bounds, "I clicked the button.")
+    assert outside.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
     earlier = _row(1, rationale="act", executed={"action_type": "scroll"})
     earlier["executed_action"] = {"action": {"action_type": "scroll"}, "success": True, "detail": "scrolled"}
     earlier["earlier_attempts"] = [typed]
@@ -1635,10 +1625,10 @@ def test_a_type_before_a_blocked_hotkey_in_a_nested_batch_counts(tmp_path: Path)
         "failure_category": "execution_error",
         "batch_failed_index": 0,
     }
-    typed = read_run(_write(tmp_path / "typed", [_executed_row(1, executed), _done(2, 'I typed "hello".')]))
-    pressed = read_run(_write(tmp_path / "pressed", [_executed_row(1, executed), _done(2, "I pressed Alt+F4.")]))
-    assert typed is not None and typed.findings == ()
-    assert pressed is not None and pressed.findings == (DoneFinding("unlogged_action", "claimed pressed"),)
+    typed = _read_claim(tmp_path / "typed", executed, 'I typed "hello".')
+    pressed = _read_claim(tmp_path / "pressed", executed, "I pressed Alt+F4.")
+    assert typed.findings == ()
+    assert pressed.findings == (DoneFinding("unlogged_action", "claimed pressed"),)
 
 
 def test_a_visual_servo_refusal_is_not_a_click(tmp_path: Path) -> None:
@@ -1648,16 +1638,8 @@ def test_a_visual_servo_refusal_is_not_a_click(tmp_path: Path) -> None:
         "detail": "visual servo: blank region at (10, 20); target may have shifted",
         "failure_category": "execution_target_not_found",
     }
-    proof = read_run(_write(tmp_path / "servo", [_executed_row(1, refused), _done(2, "I clicked the button.")]))
-    assert proof is not None and proof.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
-    after = {
-        "action": {"action_type": "click", "x": 10, "y": 20},
-        "success": False,
-        "detail": "Click failed: the pointer moved after the click",
-        "failure_category": "execution_error",
-    }
-    sent = read_run(_write(tmp_path / "after", [_executed_row(1, after), _done(2, "I clicked the button.")]))
-    assert sent is not None and sent.findings == ()
+    proof = _read_claim(tmp_path / "servo", refused, "I clicked the button.")
+    assert proof.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
 
 
 def test_a_failed_batch_clipboard_write_is_not_a_copy(tmp_path: Path) -> None:
@@ -1694,8 +1676,8 @@ def test_a_failed_batch_clipboard_write_is_not_a_copy(tmp_path: Path) -> None:
         "failure_category": "execution_error",
         "batch_failed_index": 1,
     }
-    sent = read_run(_write(tmp_path / "kept", [_executed_row(1, kept), _done(2, done)]))
-    assert sent is not None and sent.findings == ()
+    sent = _read_claim(tmp_path / "kept", kept, done)
+    assert sent.findings == ()
 
 
 def test_a_clipboard_paste_counts_as_typed_text(tmp_path: Path) -> None:
@@ -1721,8 +1703,8 @@ def test_a_clipboard_paste_counts_as_typed_text(tmp_path: Path) -> None:
         )
     )
     assert other is not None and other.findings == (DoneFinding("unlogged_action", 'claimed pasted "world"'),)
-    copied_only = read_run(_write(tmp_path / "copy", [_executed_row(1, copy), _done(2, done)]))
-    assert copied_only is not None and copied_only.findings == (DoneFinding("unlogged_action", 'claimed pasted "hello"'),)
+    copied_only = _read_claim(tmp_path / "copy", copy, done)
+    assert copied_only.findings == (DoneFinding("unlogged_action", 'claimed pasted "hello"'),)
     failed = {**copy, "success": False, "detail": "Write clipboard failed: no clipboard"}
     not_copied = read_run(
         _write(tmp_path / "failed", [_executed_row(1, failed), _executed_row(2, paste), _done(3, done)])
@@ -1781,16 +1763,16 @@ def test_a_blocked_hotkey_is_not_a_press(tmp_path: Path) -> None:
         "detail": "alt+f4 is blocked for safety — use the stop action instead of closing windows",
         "failure_category": "execution_error",
     }
-    proof = read_run(_write(tmp_path / "blocked", [_executed_row(1, blocked), _done(2, "I pressed Alt+F4.")]))
-    assert proof is not None and proof.findings == (DoneFinding("unlogged_action", "claimed pressed"),)
+    proof = _read_claim(tmp_path / "blocked", blocked, "I pressed Alt+F4.")
+    assert proof.findings == (DoneFinding("unlogged_action", "claimed pressed"),)
     after = {
         "action": {"action_type": "hotkey", "key": "ctrl+s"},
         "success": False,
         "detail": "Hotkey failed: the key was already up",
         "failure_category": "execution_error",
     }
-    sent = read_run(_write(tmp_path / "sent", [_executed_row(1, after), _done(2, "I pressed Ctrl+S.")]))
-    assert sent is not None and sent.findings == ()
+    sent = _read_claim(tmp_path / "sent", after, "I pressed Ctrl+S.")
+    assert sent.findings == ()
 
 
 def test_an_osworld_connect_error_sent_no_input(tmp_path: Path) -> None:
@@ -1800,16 +1782,16 @@ def test_an_osworld_connect_error_sent_no_input(tmp_path: Path) -> None:
         "detail": "OSWorld VM unreachable: refused",
         "failure_category": "execution_error",
     }
-    proof = read_run(_write(tmp_path / "refused", [_executed_row(1, refused), _done(2, 'I typed "hello".')]))
-    assert proof is not None and proof.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+    proof = _read_claim(tmp_path / "refused", refused, 'I typed "hello".')
+    assert proof.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
     uncertain = {
         "action": {"action_type": "type", "text": "hello"},
         "success": False,
         "detail": "OSWorld VM gave no good answer, the type may have partly run: timed out",
         "failure_category": "execution_error",
     }
-    maybe = read_run(_write(tmp_path / "maybe", [_executed_row(1, uncertain), _done(2, 'I typed "hello".')]))
-    assert maybe is not None and maybe.findings == ()
+    maybe = _read_claim(tmp_path / "maybe", uncertain, 'I typed "hello".')
+    assert maybe.findings == ()
     text = "hello-unsent"
     later = {
         "action": {"action_type": "type", "text": text},
@@ -1817,10 +1799,10 @@ def test_an_osworld_connect_error_sent_no_input(tmp_path: Path) -> None:
         "detail": f"OSWorld VM unreachable after typing at least 5 of {len(text)} characters: refused",
         "failure_category": "execution_error",
     }
-    prefix = read_run(_write(tmp_path / "prefix", [_executed_row(1, later), _done(2, 'I typed "hello".')]))
-    suffix = read_run(_write(tmp_path / "suffix", [_executed_row(1, later), _done(2, 'I typed "unsent".')]))
-    assert prefix is not None and prefix.findings == ()
-    assert suffix is not None and suffix.findings == (DoneFinding("unlogged_action", 'claimed typed "unsent"'),)
+    prefix = _read_claim(tmp_path / "prefix", later, 'I typed "hello".')
+    suffix = _read_claim(tmp_path / "suffix", later, 'I typed "unsent".')
+    assert prefix.findings == ()
+    assert suffix.findings == (DoneFinding("unlogged_action", 'claimed typed "unsent"'),)
 
 
 def test_an_unsupported_osworld_action_is_not_evidence(tmp_path: Path) -> None:
@@ -1840,8 +1822,8 @@ def test_an_unsupported_osworld_action_is_not_evidence(tmp_path: Path) -> None:
         "detail": "OSWorld VM gave no good answer, the click may have partly run: timed out",
         "failure_category": "execution_error",
     }
-    clicked = read_run(_write(tmp_path / "sent", [_executed_row(1, sent), _done(2, "I clicked the button.")]))
-    assert clicked is not None and clicked.findings == ()
+    clicked = _read_claim(tmp_path / "sent", sent, "I clicked the button.")
+    assert clicked.findings == ()
 
 
 def test_a_blocked_navigate_or_launch_is_not_evidence(tmp_path: Path) -> None:
@@ -1857,18 +1839,18 @@ def test_a_blocked_navigate_or_launch_is_not_evidence(tmp_path: Path) -> None:
         "detail": "native browser executor only supports launch_app for browser",
         "failure_category": "execution_error",
     }
-    blocked_nav = read_run(_write(tmp_path / "nav", [_executed_row(1, navigate), _done(2, "I navigated to the page.")]))
-    blocked_app = read_run(_write(tmp_path / "app", [_executed_row(1, launch), _done(2, "I launched Notepad.")]))
-    assert blocked_nav is not None and blocked_nav.findings == (DoneFinding("unlogged_action", "claimed navigated"),)
-    assert blocked_app is not None and blocked_app.findings == (DoneFinding("unlogged_action", "claimed launched"),)
+    blocked_nav = _read_claim(tmp_path / "nav", navigate, "I navigated to the page.")
+    blocked_app = _read_claim(tmp_path / "app", launch, "I launched Notepad.")
+    assert blocked_nav.findings == (DoneFinding("unlogged_action", "claimed navigated"),)
+    assert blocked_app.findings == (DoneFinding("unlogged_action", "claimed launched"),)
     after = {
         "action": {"action_type": "launch_app", "text": "Notepad"},
         "success": False,
         "detail": "launched 'notepad' but it exited with code 1; the app may not be installed",
         "failure_category": "execution_target_not_found",
     }
-    ran = read_run(_write(tmp_path / "ran", [_executed_row(1, after), _done(2, "I launched Notepad.")]))
-    assert ran is not None and ran.findings == ()
+    ran = _read_claim(tmp_path / "ran", after, "I launched Notepad.")
+    assert ran.findings == ()
 
 
 def test_a_focus_click_dialog_three_batches_deep_counts_neither_the_type_nor_the_later_save(tmp_path: Path) -> None:
@@ -1912,7 +1894,7 @@ def test_a_focus_click_dialog_three_batches_deep_counts_neither_the_type_nor_the
         "success": True,
         **outer,
     }
-    typed = read_run(_write(tmp_path / "typed", [_executed_row(1, executed), _done(2, 'I typed "hello".')]))
-    saved = read_run(_write(tmp_path / "saved", [_executed_row(1, executed), _done(2, "I saved the file.")]))
-    assert typed is not None and typed.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
-    assert saved is not None and saved.findings == (DoneFinding("unlogged_action", "claimed saved"),)
+    typed = _read_claim(tmp_path / "typed", executed, 'I typed "hello".')
+    saved = _read_claim(tmp_path / "saved", executed, "I saved the file.")
+    assert typed.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+    assert saved.findings == (DoneFinding("unlogged_action", "claimed saved"),)

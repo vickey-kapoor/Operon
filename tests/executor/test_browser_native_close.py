@@ -6,39 +6,17 @@ from __future__ import annotations
 
 import asyncio
 import gc
-import os
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
 
 @pytest.fixture()
-def executor(tmp_path):
-    os.environ["OPERON_TEST_SAFE_MODE"] = "true"
+def executor(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPERON_TEST_SAFE_MODE", "true")
     from operon.executor.browser_native import NativeBrowserExecutor
 
     return NativeBrowserExecutor(artifact_dir=tmp_path, headless=True, record_video=False)
-
-
-def _fake_pw():
-    """Minimal Playwright mock: playwright → chromium → browser → context → page."""
-    page = AsyncMock()
-    page.bring_to_front = AsyncMock()
-
-    context = AsyncMock()
-    context.new_page = AsyncMock(return_value=page)
-
-    browser = AsyncMock()
-    browser.new_context = AsyncMock(return_value=context)
-
-    chromium = AsyncMock()
-    chromium.launch = AsyncMock(return_value=browser)
-
-    pw = AsyncMock()
-    pw.chromium = chromium
-    pw.start = AsyncMock(return_value=pw)
-    pw.stop = AsyncMock()
-    return pw
 
 
 def _playwright_patches(executor, pw, *, observable: bool = False):
@@ -109,73 +87,69 @@ def test_cleanup_run_outside_a_running_loop_lets_a_runtime_error_propagate(execu
 
 
 @pytest.mark.asyncio
-async def test_batch_start_closes_the_browser_when_new_context_fails(executor):
+async def test_batch_start_closes_the_browser_when_new_context_fails(executor, fake_playwright):
     """A context that never opens still closes the browser the launch already started."""
     executor._run_mode["batch"] = "batch"
-    pw = _fake_pw()
-    browser = pw.chromium.launch.return_value
+    browser = fake_playwright.chromium.launch.return_value
     browser.new_context = AsyncMock(side_effect=RuntimeError("context failed"))
 
-    with _Patched(_playwright_patches(executor, pw)), pytest.raises(RuntimeError, match="context failed"):
+    with _Patched(_playwright_patches(executor, fake_playwright)), pytest.raises(RuntimeError, match="context failed"):
         await executor._ensure_session_batch("batch", foreground=False)
 
     browser.close.assert_awaited()
-    pw.stop.assert_awaited()
+    fake_playwright.stop.assert_awaited()
     assert "batch" not in executor._sessions
 
 
 @pytest.mark.asyncio
-async def test_batch_start_closes_what_it_opened_when_new_page_fails(executor):
+async def test_batch_start_closes_what_it_opened_when_new_page_fails(executor, fake_playwright):
     """A page that never opens closes the context, the browser, and Playwright."""
     executor._run_mode["batch"] = "batch"
-    pw = _fake_pw()
-    browser = pw.chromium.launch.return_value
+    browser = fake_playwright.chromium.launch.return_value
     context = browser.new_context.return_value
     context.new_page = AsyncMock(side_effect=RuntimeError("page failed"))
 
-    with _Patched(_playwright_patches(executor, pw)), pytest.raises(RuntimeError, match="page failed"):
+    with _Patched(_playwright_patches(executor, fake_playwright)), pytest.raises(RuntimeError, match="page failed"):
         await executor._ensure_session_batch("batch", foreground=False)
 
     context.close.assert_awaited()
     browser.close.assert_awaited()
-    pw.stop.assert_awaited()
+    fake_playwright.stop.assert_awaited()
     assert "batch" not in executor._sessions
 
 
 @pytest.mark.asyncio
-async def test_batch_start_closes_what_it_opened_when_bring_to_front_fails(executor):
+async def test_batch_start_closes_what_it_opened_when_bring_to_front_fails(executor, fake_playwright):
     """A failure before the session is stored closes the context, the browser, and Playwright."""
     executor._run_mode["batch"] = "batch"
-    pw = _fake_pw()
-    browser = pw.chromium.launch.return_value
+    browser = fake_playwright.chromium.launch.return_value
     context = browser.new_context.return_value
     page = context.new_page.return_value
     page.bring_to_front = AsyncMock(side_effect=RuntimeError("front failed"))
 
-    with _Patched(_playwright_patches(executor, pw)), pytest.raises(RuntimeError, match="front failed"):
+    with _Patched(_playwright_patches(executor, fake_playwright)), pytest.raises(RuntimeError, match="front failed"):
         await executor._ensure_session_batch("batch", foreground=True)
 
     context.close.assert_awaited()
     browser.close.assert_awaited()
-    pw.stop.assert_awaited()
+    fake_playwright.stop.assert_awaited()
     assert "batch" not in executor._sessions
 
 
 @pytest.mark.asyncio
-async def test_observable_start_closes_only_the_new_context_when_new_page_fails(executor):
+async def test_observable_start_closes_only_the_new_context_when_new_page_fails(executor, fake_playwright):
     """An observable start closes the new context and leaves the persistent browser running."""
     executor._run_mode["obs"] = "observable"
-    pw = _fake_pw()
-    browser = pw.chromium.launch.return_value
+    browser = fake_playwright.chromium.launch.return_value
     context = browser.new_context.return_value
     context.new_page = AsyncMock(side_effect=RuntimeError("page failed"))
 
-    with _Patched(_playwright_patches(executor, pw, observable=True)), pytest.raises(RuntimeError, match="page failed"):
+    with _Patched(_playwright_patches(executor, fake_playwright, observable=True)), pytest.raises(RuntimeError, match="page failed"):
         await executor._ensure_session_observable("obs", foreground=False)
 
     context.close.assert_awaited()
     browser.close.assert_not_awaited()
-    pw.stop.assert_not_awaited()
+    fake_playwright.stop.assert_not_awaited()
     assert executor._obs_browser is browser
     assert "obs" not in executor._sessions
 

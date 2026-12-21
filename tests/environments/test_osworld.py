@@ -260,7 +260,7 @@ def test_execute_posts_python_to_vm(tmp_path):
     assert seen["command"][:2] == ["python3", "-c"] and "pyautogui.click(7, 8)" in seen["command"][2]
 
 
-def test_drag_command_matches_windows_gesture(tmp_path):
+def _execute_pointer_action(tmp_path, action):
     seen = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -269,11 +269,15 @@ def test_drag_command_matches_windows_gesture(tmp_path):
         seen.update(json.loads(request.content))
         return httpx.Response(200, json={"status": "success", "returncode": 0})
 
-    result = asyncio.run(_executor(handler, tmp_path).execute(
-        AgentAction(action_type=ActionType.DRAG, x=10, y=20, x_end=30, y_end=40)))
+    result = asyncio.run(_executor(handler, tmp_path).execute(action))
+    return result, seen["command"][2]
 
+
+def test_drag_command_matches_windows_gesture(tmp_path):
+    action = AgentAction(action_type=ActionType.DRAG, x=10, y=20, x_end=30, y_end=40)
+    result, code = _execute_pointer_action(tmp_path, action)
     assert result.success
-    assert seen["command"][2].splitlines()[1:] == [
+    assert code.splitlines()[1:] == [
         "import time",
         "pyautogui.moveTo(10, 20)",
         "time.sleep(0.15)",
@@ -703,7 +707,7 @@ def test_kan_301_executor_sends_one_command_per_piece(tmp_path):
     assert result.success and len(scripts) == len(type_pieces(LONG_CHINESE)) > 1
 
 
-def test_kan_301_a_later_piece_failing_says_how_much_was_typed(tmp_path):
+def _fail_second_post():
     posts = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -714,6 +718,11 @@ def test_kan_301_a_later_piece_failing_says_how_much_was_typed(tmp_path):
             return httpx.Response(200, json={"status": "error", "returncode": 1})
         return httpx.Response(200, json={"status": "success", "returncode": 0})
 
+    return handler, posts
+
+
+def test_kan_301_a_later_piece_failing_says_how_much_was_typed(tmp_path):
+    handler, posts = _fail_second_post()
     result = asyncio.run(_executor(handler, tmp_path).execute(
         AgentAction(action_type=ActionType.TYPE, text=LONG_CHINESE)))
     first = len(type_pieces(LONG_CHINESE)[0])
@@ -849,16 +858,7 @@ def test_kan_301_a_secret_with_quote_and_backslash_is_masked_in_a_refusal(tmp_pa
 def test_kan_301_with_a_secret_the_progress_phrase_has_no_counts(tmp_path, monkeypatch):
     secret = "k" * 30
     head = len(type_pieces("a" * 5000)[0])
-    posts = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.method != "POST":
-            return httpx.Response(200, content=b"")
-        posts.append(1)
-        if len(posts) == 2:
-            return httpx.Response(200, json={"status": "error", "returncode": 1})
-        return httpx.Response(200, json={"status": "success", "returncode": 0})
-
+    handler, posts = _fail_second_post()
     executor = _secret_executor(tmp_path, monkeypatch, secret, handler)
     result = asyncio.run(executor.execute(AgentAction(
         action_type=ActionType.TYPE, text="a" * (head + 100) + "{{secret:pw}}" + "b" * 3000)))
@@ -1632,37 +1632,18 @@ def test_a_non_modifier_held_key_is_refused_on_the_host_before_the_vm_is_called(
     ("name", "pressed"), [("shift", "shift"), ("Control", "ctrl"), ("alt", "alt"), ("win", "win"), ("Meta", "win")]
 )
 def test_a_real_modifier_is_still_held_on_the_vm(tmp_path, name, pressed):
-    seen = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/screenshot":
-            return httpx.Response(404)
-        seen.update(json.loads(request.content))
-        return httpx.Response(200, json={"status": "success", "returncode": 0})
-
-    result = asyncio.run(_executor(handler, tmp_path).execute(
-        AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=[name])))
-
+    action = AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=[name])
+    result, code = _execute_pointer_action(tmp_path, action)
     assert result.success
     # The finally's ctrl mask tap also says keyDown, so look for the held key's own call.
-    assert f"_held.append({pressed!r}); pyautogui.keyDown({pressed!r})" in seen["command"][2]
+    assert f"_held.append({pressed!r}); pyautogui.keyDown({pressed!r})" in code
     assert result.detail == f"Executed click holding {pressed} on the OSWorld VM"
 
 
 def test_a_drag_holds_its_keys_around_the_pointer_move(tmp_path):
-    seen = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/screenshot":
-            return httpx.Response(404)
-        seen.update(json.loads(request.content))
-        return httpx.Response(200, json={"status": "success", "returncode": 0})
-
-    result = asyncio.run(_executor(handler, tmp_path).execute(
-        AgentAction(action_type=ActionType.DRAG, x=10, y=20, x_end=30, y_end=40, modifiers=["shift"])))
-
+    action = AgentAction(action_type=ActionType.DRAG, x=10, y=20, x_end=30, y_end=40, modifiers=["shift"])
+    result, code = _execute_pointer_action(tmp_path, action)
     assert result.success
-    code = seen["command"][2]
     assert code.index("pyautogui.keyDown('shift')") < code.index("pyautogui.moveTo(10, 20)")
     assert code.index("pyautogui.moveTo(10, 20)") < code.index("finally:")
 
@@ -2063,6 +2044,19 @@ def test_kan_324_hotkey_retains_punctuation(name, expected):
     assert calls == [expected]
 
 
+async def _refused_on_host(tmp_path, action):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+    result, did_input = await _executor(handler, tmp_path)._execute_one(action)
+    assert not result.success and not did_input and calls == []
+    assert result.failure_category is FailureCategory.EXECUTION_ERROR
+    return result
+
+
 @pytest.mark.parametrize("kind", [ActionType.PRESS_KEY, ActionType.HOTKEY])
 @pytest.mark.parametrize("key", [
     "altleft+f4", "Alt_L+F4", "ALTRIGHT + F4", "option+f4", "f4+alt",
@@ -2070,19 +2064,11 @@ def test_kan_324_hotkey_retains_punctuation(name, expected):
 ])
 @pytest.mark.parametrize("in_batch", [False, True])
 async def test_kan_324_blocked_chord_never_reaches_vm(tmp_path, kind, key, in_batch):
-    calls = []
-
-    def handler(request):
-        calls.append(request)
-        return httpx.Response(200, json={"status": "success", "returncode": 0})
-
     action = AgentAction(action_type=kind, key=key)
     if in_batch:
         action = AgentAction(action_type=ActionType.BATCH, actions=[
             AgentAction(action_type=ActionType.WAIT, wait_ms=1), action])
-    result, did_input = await _executor(handler, tmp_path)._execute_one(action)
-    assert not result.success and not did_input and calls == []
-    assert result.failure_category is FailureCategory.EXECUTION_ERROR
+    result = await _refused_on_host(tmp_path, action)
     assert "alt+f4 is blocked for safety — use the stop action instead of closing windows" in result.detail
     assert result.batch_failed_index == (1 if in_batch else None)
 
@@ -2092,15 +2078,7 @@ async def test_kan_324_blocked_chord_never_reaches_vm(tmp_path, kind, key, in_ba
     (ActionType.PRESS_KEY, "bogus", ["bogus"]), (ActionType.HOTKEY, "ctrl+bogus+weird", ["bogus", "weird"]),
 ])
 async def test_kan_324_unknown_key_refused_on_host(tmp_path, kind, key, unknown):
-    calls = []
-
-    def handler(request):
-        calls.append(request)
-        return httpx.Response(200, json={"status": "success", "returncode": 0})
-
-    result, did_input = await _executor(handler, tmp_path)._execute_one(AgentAction(action_type=kind, key=key))
-    assert not result.success and not did_input and calls == []
-    assert result.failure_category is FailureCategory.EXECUTION_ERROR
+    result = await _refused_on_host(tmp_path, AgentAction(action_type=kind, key=key))
     assert result.detail == unknown_key_message(unknown, key)
 
 
@@ -2132,17 +2110,9 @@ async def test_kan_324_vm_key_list_refuses_before_press_and_reports_error(tmp_pa
     (ActionType.HOTKEY, ""), (ActionType.PRESS_KEY, ""),
 ])
 async def test_kan_324_empty_key_refused_on_host(tmp_path, kind, key):
-    calls = []
-
-    def handler(request):
-        calls.append(request)
-        return httpx.Response(200, json={"status": "success", "returncode": 0})
-
     # Empty strings are normally rejected by the schema; exercise the executor too.
     action = AgentAction(action_type=kind, key="a").model_copy(update={"key": key})
-    result, did_input = await _executor(handler, tmp_path)._execute_one(action)
-    assert not result.success and not did_input and calls == []
-    assert result.failure_category is FailureCategory.EXECUTION_ERROR
+    result = await _refused_on_host(tmp_path, action)
     assert result.detail == f"Empty key name in '{key}'; nothing was pressed"
 
 

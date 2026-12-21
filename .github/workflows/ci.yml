@@ -143,14 +143,24 @@ jobs:
         env:
           GEMINI_API_KEY: fake-test-key
           OPERON_TEST_SAFE_MODE: "true"
-        run: uv run pytest tests/ -n auto --dist loadfile -v --tb=short --junitxml=test-results.xml
+        run: uv run pytest tests/ -n auto --dist loadfile -v --tb=short --junitxml=test-results.xml --ignore=tests/executor/test_held_keys_on_windows_runner.py
+
+      # KAN-349: this module drives the real mouse and keyboard, so it runs alone, never beside xdist workers.
+      - name: Run the real-input tests serially
+        if: ${{ !cancelled() }}
+        env:
+          GEMINI_API_KEY: fake-test-key
+          OPERON_TEST_SAFE_MODE: "true"
+        run: uv run pytest tests/executor/test_held_keys_on_windows_runner.py -v --tb=short --junitxml=test-results-serial.xml
 
       - name: Upload test results on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: test-results-windows
-          path: test-results.xml
+          path: |
+            test-results.xml
+            test-results-serial.xml
           if-no-files-found: ignore
           retention-days: 7
 

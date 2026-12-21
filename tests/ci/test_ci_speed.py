@@ -29,14 +29,40 @@ def _pytest_line(job: str, needle: str = "pytest tests/ ") -> str:
     return lines[0]
 
 
-def test_the_linux_and_windows_suites_run_all_of_tests_in_parallel_by_file() -> None:
+HELD_KEYS = "tests/executor/test_held_keys_on_windows_runner.py"
+
+
+def _windows_lines() -> list[str]:
+    return [line for line in _run_lines("test-windows") if "pytest" in line]
+
+
+def test_the_linux_suite_runs_all_of_tests_in_parallel_by_file_with_no_ignore() -> None:
     assert JOBS["test"]["name"] == "Test (Python 3.14)"
+    line = _pytest_line("test")
+    assert " -n auto " in line
+    assert " --dist loadfile " in line
+    assert " -m " not in line and "--deselect" not in line and "--ignore" not in line and " -k " not in line
+
+
+def test_the_windows_suite_runs_tests_in_parallel_and_ignores_only_the_held_keys_module() -> None:
     assert JOBS["test-windows"]["name"] == "Test (Windows, Python 3.14)"
-    for job in ("test", "test-windows"):
-        line = _pytest_line(job)
-        assert " -n auto " in line, job
-        assert " --dist loadfile " in line, job
-        assert " -m " not in line and "--deselect" not in line and "--ignore" not in line and " -k " not in line, job
+    line = _pytest_line("test-windows")
+    assert " -n auto " in line
+    assert " --dist loadfile " in line
+    assert " -m " not in line and "--deselect" not in line and " -k " not in line
+    assert line.count("--ignore") == 1
+    assert f"--ignore={HELD_KEYS}" in line
+
+
+def test_the_windows_held_keys_module_runs_serially_after_the_parallel_step() -> None:
+    steps = [step for step in JOBS["test-windows"]["steps"] if "pytest" in step.get("run", "")]
+    assert len(steps) == 2
+    parallel, serial = steps
+    assert "pytest tests/ " in parallel["run"]
+    line = serial["run"]
+    assert f"pytest {HELD_KEYS} " in line
+    assert " -n " not in line and "xdist" not in line and "--ignore" not in line
+    assert len(_windows_lines()) == 2
 
 
 def test_the_linux_suite_keeps_its_coverage_gate() -> None:

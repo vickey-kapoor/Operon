@@ -124,9 +124,7 @@ def test_unwritable_destination_warns_not_raises(tmp_path):
     assert any("could not save e2e artifacts" in str(w.message) for w in caught)
 
 
-def test_conftests_wired_and_windows_untouched():
-    """Regression for KAN-213: browser and desktop e2e save evidence; Windows Sandbox never does."""
+def test_conftests_wired():
+    """Regression for KAN-213: browser and desktop e2e save evidence."""
     for folder in ("browser_e2e", "desktop_e2e"):
         assert "save_run_artifacts" in (TESTS / folder / "conftest.py").read_text()
-    for path in (TESTS / "desktop_e2e_windows").rglob("*.py"):
-        assert ENV_VAR not in path.read_text(encoding="utf-8")

@@ -189,8 +189,10 @@ def _double_click_interval_s() -> float:
 
 def _vscroll(pixels: int, x: int, y: int) -> None:
     """Scroll vertically at (x, y) by a pixel amount (100 a notch); positive = up.
-    Windows takes 120 a notch, X11 and macOS whole clicks."""
+    Windows takes 120 a notch, X11 and macOS whole clicks. The pointer moves to (x, y) first: Windows ignores the
+    x and y of a wheel event sent without the move flag, so the wheel would turn wherever the pointer already is."""
     clicks = wheel_clicks(pixels)
+    pyautogui.moveTo(x, y)
     pyautogui.scroll(clicks * WIN_WHEEL_DELTA if sys.platform == "win32" else clicks, x=x, y=y)
 
 

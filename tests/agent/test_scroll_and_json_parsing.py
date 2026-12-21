@@ -156,3 +156,22 @@ def test_desktop_horizontal_scroll_uses_clicks_off_windows(monkeypatch: pytest.M
     desktop._hscroll(800, 10, 20)
 
     fake.hscroll.assert_called_once_with(8, x=10, y=20)
+
+
+@pytest.mark.parametrize("platform, units", [("win32", 240), ("linux", 2)])
+def test_desktop_vertical_scroll_moves_the_pointer_to_the_spot_first(
+    monkeypatch: pytest.MonkeyPatch, platform: str, units: int
+) -> None:
+    """KAN-399: Windows ignores the x and y of a wheel event sent without the move flag, so the wheel turned
+    wherever the pointer already was. The pointer goes to the model's spot before the wheel turns."""
+    from unittest.mock import MagicMock, call
+
+    from operon.executor import desktop
+
+    fake = MagicMock()
+    monkeypatch.setattr(desktop, "pyautogui", fake)
+    monkeypatch.setattr(desktop.sys, "platform", platform)
+
+    desktop._vscroll(200, 10, 20)  # 200 px = 2 notches
+
+    assert fake.mock_calls == [call.moveTo(10, 20), call.scroll(units, x=10, y=20)]

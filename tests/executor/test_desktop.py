@@ -790,13 +790,15 @@ async def test_a_scroll_holds_its_keys_around_the_wheel(recorder) -> None:
 
     with (
         patch("operon.executor.desktop.sys.platform", "linux"),
+        patch("operon.executor.desktop.pyautogui.moveTo", recorder.moveTo),
         patch("operon.executor.desktop.pyautogui.scroll", recorder.scroll),
         _mock_capture_after(executor),
     ):
         result = await executor.execute(action)
 
     assert result.success is True
-    assert [c[0] for c in recorder.mock_calls] == ["keyDown", "scroll", "keyUp"]
+    # KAN-399: the pointer goes to the spot before the wheel turns, inside the held keys.
+    assert [c[0] for c in recorder.mock_calls] == ["keyDown", "moveTo", "scroll", "keyUp"]
     recorder.scroll.assert_called_once_with(3, x=1, y=2)  # still wheel clicks
 
 
@@ -1065,6 +1067,7 @@ async def test_scroll_success() -> None:
 
     with (
         patch("operon.executor.desktop.sys.platform", "linux"),
+        patch("operon.executor.desktop.pyautogui.moveTo"),
         patch("operon.executor.desktop.pyautogui.scroll") as mock_scroll,
         _mock_capture_after(executor),
     ):
@@ -1090,6 +1093,7 @@ async def test_gemini_scroll_document_pixels_become_wheel_clicks(platform: str, 
     executor = _make_executor()
     with (
         patch("operon.executor.desktop.sys.platform", platform),
+        patch("operon.executor.desktop.pyautogui.moveTo"),
         patch("operon.executor.desktop.pyautogui.scroll") as mock_scroll,
         _mock_capture_after(executor),
     ):
@@ -1105,6 +1109,7 @@ async def test_small_scroll_is_one_click_not_zero() -> None:
     action = AgentAction(action_type=ActionType.SCROLL, scroll_amount=-30, x=1, y=2)
     with (
         patch("operon.executor.desktop.sys.platform", "linux"),
+        patch("operon.executor.desktop.pyautogui.moveTo"),
         patch("operon.executor.desktop.pyautogui.scroll") as mock_scroll,
         _mock_capture_after(executor),
     ):

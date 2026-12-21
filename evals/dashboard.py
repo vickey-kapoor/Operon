@@ -521,6 +521,15 @@ def _secret_text() -> Any:
     return secret_text
 
 
+def _secret_errors() -> tuple[type[Exception], ...]:
+    """``SecretError`` when Operon is installed; empty without it (no vault there, so nothing raises it)."""
+    try:
+        from operon.core.vault import SecretError
+    except ImportError:
+        return ()
+    return (SecretError,)
+
+
 def clean_result_text(results: list[dict]) -> list[dict]:
     """``results`` with the free-text fields (``FREE_TEXT_RESULT_FIELDS``) masked like a cleaned run export (KAN-103).
 
@@ -534,9 +543,15 @@ def clean_result_text(results: list[dict]) -> list[dict]:
         )
         return [{k: v for k, v in r.items() if k not in FREE_TEXT_RESULT_FIELDS} for r in results]
     try:
-        needles = module.secret_needles()
+        needles = module.secret_needles(strict=True)
     except ImportError:  # no Operon install, so no vault or settings: the shape rules alone
         needles = []
+    except _secret_errors():  # KAN-415: an unreadable stored secret could show in clear, so leave the text out
+        print(
+            "dashboard: " + ", ".join(FREE_TEXT_RESULT_FIELDS) + " are left out of the results because a stored secret could not be read",
+            file=sys.stderr,
+        )
+        return [{k: v for k, v in r.items() if k not in FREE_TEXT_RESULT_FIELDS} for r in results]
     return [
         {k: module.clean_text(v, needles) if k in FREE_TEXT_RESULT_FIELDS and isinstance(v, str) else v for k, v in r.items()}
         for r in results
@@ -698,7 +713,13 @@ def trace_files(screens: Path, task: str) -> tuple[Path | None, list[tuple[int, 
         run_dir_ok = False
     else:
         # KAN-103: these shots go to a public store, so leave out what a cleaned run export drops.
-        secret = export.effective_secret_steps(run_dir)
+        try:
+            from operon.core.vault import SecretError, stored_secret_values
+
+            secret = export.effective_secret_steps(run_dir, stored=stored_secret_values(strict=True))
+        except SecretError:  # KAN-415: with an unreadable stored secret a crashed step cannot be shown to be clean
+            print("dashboard: the screens of a run were left out because a stored secret could not be read", file=sys.stderr)
+            return None, [], None
         steps = sorted(
             (
                 (_step_number(p), p)
@@ -762,9 +783,16 @@ def attach_traces(report: dict, screens: Path, uploader: Uploader, work_dir: Pat
             slots.append((result, "step_screenshots", number))
         if run_dir:
             archive = work_dir / f"{key}-{safe}.zip"
-            _run_export().write_clean_zip(run_dir, archive)  # KAN-103: masked text, no secret-step shots, no recordings
-            uploads.append((archive, f"bench/{key}/{safe}/trace.zip"))
-            slots.append((result, "trace_url", None))
+            try:
+                _run_export().write_clean_zip(run_dir, archive)  # KAN-103: masked text, no secret-step shots, no recordings
+            except _secret_errors():
+                # KAN-414: a stored secret cannot be read, so this run's zip cannot be cleaned: upload none for it.
+                # trace_files already gives no run folder when the read fails, so this only catches a vault that
+                # became unreadable after trace_files; it stays as defence in depth.
+                print(f"dashboard: no trace zip for {task}: a stored secret could not be read.", file=sys.stderr)
+            else:
+                uploads.append((archive, f"bench/{key}/{safe}/trace.zip"))
+                slots.append((result, "trace_url", None))
     if not uploads:
         return 0
     urls = uploader(uploads)

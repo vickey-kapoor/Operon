@@ -1456,67 +1456,53 @@ def test_a_type_that_failed_after_the_keys_were_sent_still_counts(tmp_path: Path
     assert proof.findings == ()
 
 
-def test_a_refused_click_or_type_does_not_prove_the_claim(tmp_path: Path) -> None:
-    skipped = {
-        "action": {"action_type": "click"},
-        "success": False,
-        "detail": "screen_changed: nothing was clicked",
-        "failure_category": "stale_target_before_action",
-    }
-    secret = {
-        "action": {"action_type": "type", "text": "hello"},
-        "success": False,
-        "detail": "type failed: unknown secret NAME",
-        "failure_category": "execution_error",
-    }
-    click = _read_claim(tmp_path / "skip", skipped, "I clicked the button.")
-    typed = _read_claim(tmp_path / "secret", secret, 'I typed "hello".')
-    assert click.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
-    assert typed.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
-    attempted = {
-        "action": {"action_type": "click"},
-        "success": False,
-        "detail": "the click landed off the button",
-        "failure_category": "execution_error",
-    }
-    landed = _read_claim(tmp_path / "landed", attempted, "I clicked the button.")
-    assert landed.findings == ()
+# One row per case of the old refusal tests. Each row id starts with the old test name
+# (CLAUDE.md Lessons names them); "-after_..." rows are that test's "still counts" case.
+def _act(kind: str, detail: str, cat: str = "execution_error", **fields: Any) -> dict[str, Any]:
+    return {"action": {"action_type": kind, **fields}, "success": False, "detail": detail, "failure_category": cat}
 
 
-def test_a_held_key_that_is_not_a_modifier_is_not_a_click(tmp_path: Path) -> None:
-    for action, claim, verb in (
-        ("click", "I clicked the button.", "clicked"),
-        ("drag", "I dragged it.", "dragged"),
-        ("scroll", "I scrolled the page.", "scrolled"),
-    ):
-        refused = {
-            "action": {"action_type": action, "x": 10, "y": 20, "modifiers": ["f4"]},
-            "success": False,
-            "detail": f"only shift, ctrl, alt or the Windows/command key can be held during a {action}; got 'f4'",
-            "failure_category": "execution_error",
-        }
-        proof = _read_claim(tmp_path / action, refused, claim)
-        assert proof.findings == (DoneFinding("unlogged_action", f"claimed {verb}"),), action
-
-    after = {
-        "action": {"action_type": "click", "x": 10, "y": 20},
-        "success": False,
-        "detail": "Click failed: the pointer moved after the click",
-        "failure_category": "execution_error",
-    }
-    sent = _read_claim(tmp_path / "after", after, "I clicked the button.")
-    assert sent.findings == ()
+def _unlogged(what: str) -> tuple[DoneFinding, ...]:
+    return (DoneFinding("unlogged_action", what),)
 
 
-def test_a_click_outside_the_monitors_is_not_a_click(tmp_path: Path) -> None:
-    refused = {
-        "action": {"action_type": "click", "x": 10, "y": 20},
-        "success": False,
-        "detail": "click skipped: coord (10, 20) is outside all monitor bounds",
-        "failure_category": "execution_error",
-    }
-    proof = _read_claim(tmp_path / "bounds", refused, "I clicked the button.")
-    assert proof.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
+_HELD = "only shift, ctrl, alt or the Windows/command key can be held during a {}; got 'f4'"
+_NOGOOD = "OSWorld VM gave no good answer, the {} may have partly run: timed out"
+_TYPED, _CLICK = 'I typed "hello".', "I clicked the button."
+_PREFIX = "OSWorld VM unreachable after typing at least 5 of 12 characters: refused"
+_P = pytest.param
+_REFUSED = "test_a_refused_click_or_type_does_not_prove_the_claim"
+_HELDKEY = "test_a_held_key_that_is_not_a_modifier_is_not_a_click"
+_BLOCKED = "test_a_blocked_navigate_or_launch_is_not_evidence"
+
+
+@pytest.mark.parametrize(
+    ("executed", "claim", "expected"),
+    [
+        _P(_act("click", "screen_changed: nothing was clicked", "stale_target_before_action"), _CLICK, _unlogged("claimed clicked"), id=f"{_REFUSED}-skipped_click"),
+        _P(_act("type", "type failed: unknown secret NAME", text="hello"), _TYPED, _unlogged('claimed typed "hello"'), id=f"{_REFUSED}-secret_type"),
+        _P(_act("click", "the click landed off the button"), _CLICK, (), id=f"{_REFUSED}-landed_click_counts"),
+        _P(_act("click", _HELD.format("click"), x=10, y=20, modifiers=["f4"]), _CLICK, _unlogged("claimed clicked"), id=_HELDKEY),
+        _P(_act("drag", _HELD.format("drag"), x=10, y=20, modifiers=["f4"]), "I dragged it.", _unlogged("claimed dragged"), id=f"{_HELDKEY}-drag"),
+        _P(_act("scroll", _HELD.format("scroll"), x=10, y=20, modifiers=["f4"]), "I scrolled the page.", _unlogged("claimed scrolled"), id=f"{_HELDKEY}-scroll"),
+        _P(_act("click", "Click failed: the pointer moved after the click", x=10, y=20), _CLICK, (), id=f"{_HELDKEY}-after_click_counts"),
+        _P(_act("click", "click skipped: coord (10, 20) is outside all monitor bounds", x=10, y=20), _CLICK, _unlogged("claimed clicked"), id="test_a_click_outside_the_monitors_is_not_a_click"),
+        _P(_act("click", "visual servo: blank region at (10, 20); target may have shifted", "execution_target_not_found", x=10, y=20), _CLICK, _unlogged("claimed clicked"), id="test_a_visual_servo_refusal_is_not_a_click"),
+        _P(_act("hotkey", "alt+f4 is blocked for safety \u2014 use the stop action instead of closing windows", key="alt+f4"), "I pressed Alt+F4.", _unlogged("claimed pressed"), id="test_a_blocked_hotkey_is_not_a_press"),
+        _P(_act("hotkey", "Hotkey failed: the key was already up", key="ctrl+s"), "I pressed Ctrl+S.", (), id="test_a_blocked_hotkey_is_not_a_press-after_press_counts"),
+        _P(_act("type", "OSWorld VM unreachable: refused", text="hello"), _TYPED, _unlogged('claimed typed "hello"'), id="test_an_osworld_connect_error_sent_no_input"),
+        _P(_act("type", _NOGOOD.format("type"), text="hello"), _TYPED, (), id="test_an_osworld_connect_error_sent_no_input-no_good_answer_counts"),
+        _P(_act("type", _PREFIX, text="hello-unsent"), _TYPED, (), id="test_an_osworld_connect_error_sent_no_input-sent_prefix_counts"),
+        _P(_act("type", _PREFIX, text="hello-unsent"), 'I typed "unsent".', _unlogged('claimed typed "unsent"'), id="test_an_osworld_connect_error_sent_no_input-unsent_suffix_is_not_typed"),
+        _P(_act("navigate", "navigate is not supported on an OSWorld machine", url="https://example.com"), "I navigated to the website.", _unlogged("claimed navigated"), id="test_an_unsupported_osworld_action_is_not_evidence"),
+        _P(_act("click", _NOGOOD.format("click"), x=1, y=2), _CLICK, (), id="test_an_unsupported_osworld_action_is_not_evidence-no_good_answer_counts"),
+        _P(_act("navigate", "navigate blocked: only http and https links can be opened (got 'file:')", url="file:///tmp/x"), "I navigated to the page.", _unlogged("claimed navigated"), id=_BLOCKED),
+        _P(_act("launch_app", "native browser executor only supports launch_app for browser", text="Notepad"), "I launched Notepad.", _unlogged("claimed launched"), id=f"{_BLOCKED}-launch"),
+        _P(_act("launch_app", "launched 'notepad' but it exited with code 1; the app may not be installed", "execution_target_not_found", text="Notepad"), "I launched Notepad.", (), id=f"{_BLOCKED}-ran_counts"),
+    ],
+)
+def test_a_refusal_before_input_is_not_evidence(tmp_path: Path, executed: dict[str, Any], claim: str, expected: tuple[DoneFinding, ...]) -> None:
+    assert _read_claim(tmp_path / "run", executed, claim).findings == expected
 
 
 def test_a_type_three_batches_deep_still_counts_when_a_later_hotkey_is_blocked(tmp_path: Path) -> None:
@@ -1631,17 +1617,6 @@ def test_a_type_before_a_blocked_hotkey_in_a_nested_batch_counts(tmp_path: Path)
     assert pressed.findings == (DoneFinding("unlogged_action", "claimed pressed"),)
 
 
-def test_a_visual_servo_refusal_is_not_a_click(tmp_path: Path) -> None:
-    refused = {
-        "action": {"action_type": "click", "x": 10, "y": 20},
-        "success": False,
-        "detail": "visual servo: blank region at (10, 20); target may have shifted",
-        "failure_category": "execution_target_not_found",
-    }
-    proof = _read_claim(tmp_path / "servo", refused, "I clicked the button.")
-    assert proof.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
-
-
 def test_a_failed_batch_clipboard_write_is_not_a_copy(tmp_path: Path) -> None:
     failed = {
         "action": {
@@ -1754,103 +1729,6 @@ def test_a_clipboard_paste_counts_as_typed_text(tmp_path: Path) -> None:
         assert replaced is not None and replaced.findings == (
             DoneFinding("unlogged_action", 'claimed pasted "hello"'),
         )
-
-
-def test_a_blocked_hotkey_is_not_a_press(tmp_path: Path) -> None:
-    blocked = {
-        "action": {"action_type": "hotkey", "key": "alt+f4"},
-        "success": False,
-        "detail": "alt+f4 is blocked for safety — use the stop action instead of closing windows",
-        "failure_category": "execution_error",
-    }
-    proof = _read_claim(tmp_path / "blocked", blocked, "I pressed Alt+F4.")
-    assert proof.findings == (DoneFinding("unlogged_action", "claimed pressed"),)
-    after = {
-        "action": {"action_type": "hotkey", "key": "ctrl+s"},
-        "success": False,
-        "detail": "Hotkey failed: the key was already up",
-        "failure_category": "execution_error",
-    }
-    sent = _read_claim(tmp_path / "sent", after, "I pressed Ctrl+S.")
-    assert sent.findings == ()
-
-
-def test_an_osworld_connect_error_sent_no_input(tmp_path: Path) -> None:
-    refused = {
-        "action": {"action_type": "type", "text": "hello"},
-        "success": False,
-        "detail": "OSWorld VM unreachable: refused",
-        "failure_category": "execution_error",
-    }
-    proof = _read_claim(tmp_path / "refused", refused, 'I typed "hello".')
-    assert proof.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
-    uncertain = {
-        "action": {"action_type": "type", "text": "hello"},
-        "success": False,
-        "detail": "OSWorld VM gave no good answer, the type may have partly run: timed out",
-        "failure_category": "execution_error",
-    }
-    maybe = _read_claim(tmp_path / "maybe", uncertain, 'I typed "hello".')
-    assert maybe.findings == ()
-    text = "hello-unsent"
-    later = {
-        "action": {"action_type": "type", "text": text},
-        "success": False,
-        "detail": f"OSWorld VM unreachable after typing at least 5 of {len(text)} characters: refused",
-        "failure_category": "execution_error",
-    }
-    prefix = _read_claim(tmp_path / "prefix", later, 'I typed "hello".')
-    suffix = _read_claim(tmp_path / "suffix", later, 'I typed "unsent".')
-    assert prefix.findings == ()
-    assert suffix.findings == (DoneFinding("unlogged_action", 'claimed typed "unsent"'),)
-
-
-def test_an_unsupported_osworld_action_is_not_evidence(tmp_path: Path) -> None:
-    refused = {
-        "action": {"action_type": "navigate", "url": "https://example.com"},
-        "success": False,
-        "detail": "navigate is not supported on an OSWorld machine",
-        "failure_category": "execution_error",
-    }
-    proof = read_run(
-        _write(tmp_path / "nav", [_executed_row(1, refused), _done(2, "I navigated to the website.")])
-    )
-    assert proof is not None and proof.findings == (DoneFinding("unlogged_action", "claimed navigated"),)
-    sent = {
-        "action": {"action_type": "click", "x": 1, "y": 2},
-        "success": False,
-        "detail": "OSWorld VM gave no good answer, the click may have partly run: timed out",
-        "failure_category": "execution_error",
-    }
-    clicked = _read_claim(tmp_path / "sent", sent, "I clicked the button.")
-    assert clicked.findings == ()
-
-
-def test_a_blocked_navigate_or_launch_is_not_evidence(tmp_path: Path) -> None:
-    navigate = {
-        "action": {"action_type": "navigate", "url": "file:///tmp/x"},
-        "success": False,
-        "detail": "navigate blocked: only http and https links can be opened (got 'file:')",
-        "failure_category": "execution_error",
-    }
-    launch = {
-        "action": {"action_type": "launch_app", "text": "Notepad"},
-        "success": False,
-        "detail": "native browser executor only supports launch_app for browser",
-        "failure_category": "execution_error",
-    }
-    blocked_nav = _read_claim(tmp_path / "nav", navigate, "I navigated to the page.")
-    blocked_app = _read_claim(tmp_path / "app", launch, "I launched Notepad.")
-    assert blocked_nav.findings == (DoneFinding("unlogged_action", "claimed navigated"),)
-    assert blocked_app.findings == (DoneFinding("unlogged_action", "claimed launched"),)
-    after = {
-        "action": {"action_type": "launch_app", "text": "Notepad"},
-        "success": False,
-        "detail": "launched 'notepad' but it exited with code 1; the app may not be installed",
-        "failure_category": "execution_target_not_found",
-    }
-    ran = _read_claim(tmp_path / "ran", after, "I launched Notepad.")
-    assert ran.findings == ()
 
 
 def test_a_focus_click_dialog_three_batches_deep_counts_neither_the_type_nor_the_later_save(tmp_path: Path) -> None:

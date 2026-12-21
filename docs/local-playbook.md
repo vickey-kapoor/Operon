@@ -54,12 +54,14 @@ every session. It adds what used to live only in the cloud project's memory and 
    `Refactor:`, `Test:`, one line, with the Jira key when there is one.
 6. **Codex.** `codex-review-trigger.yml` asks for a review when the PR is ready. Request another with a comment
    `@codex review` after each new head. Reply on every finding (fixed and how, or not fixed and why), optional and
-   cosmetic ones too. At most 3 rounds, then ask Vickey. The Codex review after a Fable fix commit does not count.
+   cosmetic ones too. At most 3 rounds, then park the PR (`CLAUDE.md` "Merging"). The Codex review after a Fable fix commit does not count.
 7. **Needs-vickey PRs only** (workflows except the four non-paid ones, paid-run machinery, merge check, the code owners file, `infra/`,
    model and cost settings, every `.claude/` file): run the `verifier` subagent, then the `reviewer` subagent (Fable 5.2)
    once on the final commit. Post the verdict verbatim in its own comment with
    `<!-- operon-top-review: PASS <full head sha> -->`. The auto-merge gate trusts Codex's clean review of the head, not that comment and not the operon-verifier app's check runs (`docs/verifier-app.md`). The story thread does not post those checks; only the PC verifier, a separate Windows account on this PC, holds the app key (KAN-379). Fix every note, then re-verify, ask Codex again and run one more review
-   on the new head; if problems remain, ask Vickey. Then wait for her word "merge" on that PR (once code owner review is on in main's ruleset, KAN-343, her "merge" is her approving review on the head in GitHub). Before you merge it by hand, post a one-line comment on the PR quoting Vickey's "merge" for that PR (its number, where and when she said it) (KAN-336).
+   on the new head; if problems remain, park the PR. Once all of it passes on the head, merge it yourself, without
+   asking Vickey (2026-12-21: "needs-vickey can be merged too without me"), under the hand-merge conditions in `CLAUDE.md` "Merging". Right before that,
+   post a one-line comment on the PR that quotes Vickey's standing OK ("needs-vickey can be merged too without me", 2026-12-21) and links the verifier PASS, the Fable PASS and the green run for that head (KAN-336). A PR that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap, still waits for her "merge".
 8. **Merge.** The gate merges `low-risk` and `risky` PRs by itself. Do not enable GitHub auto-merge and do not merge by
    hand, except as `CLAUDE.md` "Merging" allows. When everything is green and answered, start the gate yourself because its
    schedule fires late: `gh workflow run pr-gate.yml --ref main`. It is the gate, not a paid run.
@@ -67,14 +69,17 @@ every session. It adds what used to live only in the cloud project's memory and 
    must act.
 
 ## Do not pile up PRs
-At most 3 of your PRs wait on Vickey (her "merge" or a decision) at once. At the cap, finish or unblock those before starting
+At most 3 of your PRs wait on Vickey (a decision, or a paid-run PR's "merge") at once. At the cap, finish or unblock those before starting
 another story, and say so. The daily 7 AM list flags it when she is over.
 
 ## Gate gotchas (learned the hard way)
 - Any new head commit, including "Update branch", resets CI, the Codex review, the verifier and the top-review marker for the new sha. Merge main in
   before the final reviews.
 - A branch behind main is not ready: the sweep updates it and leaves a note. Branch rules need an up-to-date branch.
-- Right before telling Vickey a needs-vickey PR is ready, re-check `gh api repos/vickey-kapoor/Operon/pulls/<n> --jq .mergeable_state`. Conflicts in the CLAUDE.md Lessons list are common: keep both lines.
+- If the sweep's own update is the head, its pull-request runs stop at `action_required` and GitHub can refuse the merge
+  ("the base branch policy prohibits the merge") although every check is green (#573, gate run 50908546371). Merge main into
+  the branch yourself before the sweep does; if the bot's update is already the head, your next real commit clears it.
+- Right before merging a needs-vickey PR, re-check `gh api repos/vickey-kapoor/Operon/pulls/<n> --jq .mergeable_state`. Conflicts in the CLAUDE.md Lessons list are common: keep both lines.
 - A check can stay "in progress" with a success result (gitleaks did); re-run that free workflow.
 - A `Real check:` link must be a successful run or job of the head sha. A commit link, an older run or a comment
   with no run link does not count.
@@ -92,7 +97,7 @@ Open a `main-broken` issue only if one is not open already.
 ## Dependabot
 Handled without asking Vickey. Minor or patch bumps with green CI and no breaking notes that touch Operon go through the
 normal pipeline (light is fine); a major bump or a breaking note is held and she is told in one line. Split bumps that must move together
-(CodeQL `init` and `analyze`) become one PR of ours. Action bumps are one grouped PR a month and wait for her "merge".
+(CodeQL `init` and `analyze`) become one PR of ours. Action bumps are one grouped PR a month and follow the needs-vickey steps (step 7).
 
 ## Jira rules for code work (project KAN, plain words)
 - Only approved stories: label `tech-debt` (small free bug fixes), label `spec-approved` (its spec page has her own

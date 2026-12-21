@@ -94,12 +94,13 @@ class RecordingError(ValueError):
 
 
 # Settings that make the loop call a model outside the backend's own turn (the planner at the start,
-# the done checker at each done). A recording holds only the backend's answers, so a replay with one on
+# the done checker at each done, the intent check before a risky auto-approved action). A recording holds only the backend's answers, so a replay with one on
 # would build a real Gemini client and make paid calls (Codex on #498). Found by grepping ``GeminiHttpClient``
 # in ``src/operon/agent/loop.py``; the other HTTP calls in the loop (hitl webhook, http_get) are not model calls.
 _UNRECORDED_MODEL_CALLS = {
     "OPERON_DONE_CHECK": "the done check",
     "OPERON_PLANNER": "the planner",
+    "OPERON_INTENT_CHECK": "the intent check",
 }
 _ON = frozenset({"1", "true", "on", "yes"})
 
@@ -211,21 +212,35 @@ def compact_action(action: dict | None) -> dict | None:
     return out
 
 
+def _inside(candidate: Path, run_dir: Path) -> Path | None:
+    """``candidate`` when it is a file whose real path lies inside ``run_dir``, else None.
+
+    A path read from run.jsonl is data: a copied or edited run folder can name any file, and
+    a symlink inside the folder can point out of it (KAN-410). Real paths on both sides, a
+    plain startswith with a trailing separator, like ``safe_run_dir``."""
+    base = os.path.realpath(run_dir)
+    full = os.path.realpath(candidate)
+    if not full.startswith(base.rstrip(os.sep) + os.sep):
+        return None
+    return Path(full) if os.path.isfile(full) else None
+
+
 def _local(path: str | None, run_dir: Path) -> Path | None:
-    """An artifact path from run.jsonl, found again inside ``run_dir`` (the folder may
-    have been copied out of the runs root, e.g. into a benchmark artifact, and a
-    Windows run's paths may be read on Linux)."""
+    """An artifact path from run.jsonl, kept only inside ``run_dir`` (KAN-410). The folder may
+    have been copied out of the runs root, e.g. into a benchmark artifact, and a Windows
+    run's paths may be read on Linux, so the ``step_*`` part is looked up again inside it."""
     if not path:
         return None
     original = Path(path)
-    if original.is_file():
-        return original
+    found = _inside(original, run_dir)
+    if found is not None:
+        return found
     parts = PureWindowsPath(path).parts if "\\" in path else original.parts
     for i, part in enumerate(parts):
         if part.startswith("step_"):
-            candidate = run_dir.joinpath(*parts[i:])
-            if candidate.is_file():
-                return candidate
+            found = _inside(run_dir.joinpath(*parts[i:]), run_dir)
+            if found is not None:
+                return found
     return None
 
 
@@ -346,8 +361,8 @@ def record_run(run_dir: Path, *, task: str, mode: str, intent: str | None = None
             if not prompt.read_text(encoding="utf-8").startswith(_NO_MODEL_CALL):
                 # Every answer of the step (retries and zoom included) when the client
                 # listed them; otherwise the step's one answer.
-                answers = raw.parent / "computer_use_answers.json"
-                turns.extend(_read_json(answers) if answers.is_file() else [_read_json(raw)])
+                answers = _inside(raw.parent / "computer_use_answers.json", run_dir)
+                turns.extend(_read_json(answers) if answers is not None else [_read_json(raw)])
         elif frame is None:
             raise RecordingError(f"step {step['step_index']}: no screenshot to find the step's folder from")
         else:

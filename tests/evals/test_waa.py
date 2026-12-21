@@ -133,12 +133,13 @@ def test_waa_env_overrides_everything_the_parent_holds(monkeypatch) -> None:
                         "OPERON_PLANNER_MODEL": "x4", "OPERON_TOOLS": "all", "OPERON_ENVIRONMENT": "osworld",
                         "OPERON_STRUCTURE": "on", "OPERON_ALLOWED_FILE_ROOTS": "/etc", "OPERON_DONE_CHECK": "on",
                         "OPERON_DESKTOP_BACKEND": "model", "OPERON_MODEL_PROFILE": "gpt-6.2-sol",
-                        "OPERON_DESKTOP_PLATFORM": "linux"}.items():
+                        "OPERON_DESKTOP_PLATFORM": "linux", "OPERON_INTENT_CHECK": "on"}.items():
         monkeypatch.setenv(name, value)
     env = waa.waa_env("http://1.2.3.4:5000", "/runs")
     assert env["OPERON_DESKTOP_MODEL"] == env["GEMINI_MODEL"] == waa.DEFAULT_GEMINI_MODEL
     assert env["OPERON_DONE_CHECK_MODEL"] == waa.DONE_CHECK_MODEL
     assert env["OPERON_PLANNER_MODEL"] == waa.PLANNER_MODEL
+    assert env["OPERON_INTENT_CHECK"] == "off"
     assert (env["OPERON_TOOLS"], env["OPERON_STRUCTURE"], env["OPERON_ALLOWED_FILE_ROOTS"]) == ("off", "off", "")
     assert (env["OPERON_DONE_CHECK"], env["OPERON_DESKTOP_BACKEND"], env["OPERON_MODEL_PROFILE"]) == (
         "off", "computer_use", "")
@@ -149,6 +150,34 @@ def test_waa_env_overrides_everything_the_parent_holds(monkeypatch) -> None:
     assert other["OPERON_DESKTOP_MODEL"] == other["GEMINI_MODEL"] == "gemini-4-carbon"
     assert other["OPERON_DONE_CHECK"] == "on"
     assert waa.waa_env("u", None, "claude-sonnet-5-5")["OPERON_DESKTOP_BACKEND"] == "model"
+
+
+def test_kan_401_the_registry_and_model_endpoints_are_set_not_inherited(monkeypatch) -> None:
+    from operon.core.settings import Settings
+
+    for name in ("OPERON_MODEL_REGISTRY", "GEMINI_API_BASE_URL", "ANTHROPIC_API_BASE_URL", "OPENAI_API_BASE_URL"):
+        monkeypatch.setenv(name, "https://inherited-from-the-runner.example/v1")
+    clean = Settings.from_env({})
+    for args in (("http://h:5000", None), ("http://h:5000", None, "claude-sonnet-5-5"), ("http://h:5000", None, "", False, "gemini-4-carbon")):
+        env = waa.waa_env(*args)
+        assert env["OPERON_MODEL_REGISTRY"] == clean.model_registry == ""
+        assert env["GEMINI_API_BASE_URL"] == clean.gemini_api_base_url
+        assert env["ANTHROPIC_API_BASE_URL"] == clean.anthropic_api_base_url
+        assert env["OPENAI_API_BASE_URL"] == clean.openai_api_base_url == ""
+
+
+def test_kan_401_the_task_subprocess_env_ignores_the_shells_model_endpoints(repo, tmp_path, monkeypatch) -> None:
+    google = "https://generativelanguage.googleapis.com/v1beta/models"
+    for argv, backend in (([], "computer_use"), (["--model", "claude-sonnet-5-5"], "model")):
+        for name in ("OPERON_MODEL_REGISTRY", "GEMINI_API_BASE_URL", "ANTHROPIC_API_BASE_URL", "OPENAI_API_BASE_URL"):
+            monkeypatch.setenv(name, "https://inherited-from-the-runner.example/v1")
+        code, calls, _ = go(["--limit", "1", *argv], repo, tmp_path / backend)
+        assert code == 0
+        (_cmd, env, _kw), = calls["run"]
+        assert env["OPERON_DESKTOP_BACKEND"] == backend
+        assert env["OPERON_MODEL_REGISTRY"] == "" and env["OPENAI_API_BASE_URL"] == ""
+        assert env["GEMINI_API_BASE_URL"] == google
+        assert env["ANTHROPIC_API_BASE_URL"] == "https://api.anthropic.com/v1/messages"
 
 
 def test_the_task_subprocess_gets_the_waa_argv_and_env(repo, tmp_path, monkeypatch) -> None:

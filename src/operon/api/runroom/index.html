@@ -53,7 +53,7 @@
               <option value="">Server default</option>
               <option value="ask">Ask before every action</option>
               <option value="risky">Ask only before risky steps</option>
-              <option value="auto">Do not ask (blocked actions still stop)</option>
+              <option value="auto">Do not ask (blocked actions still stop; the intent check, if on, can ask)</option>
             </select>
             <button id="send" class="btn-send" type="submit">Send</button>
           </div>
@@ -80,13 +80,20 @@
         <div class="run-right">
           <div class="live-row">
             <button id="live-toggle" class="live-toggle on" type="button" aria-pressed="true"><span class="dot"></span><span id="live-text">LIVE</span></button>
+            <button id="control-btn" class="btn-control" type="button" hidden>Control</button>
             <span class="spacer"></span>
             <button id="expand" class="icon-btn" type="button" aria-label="Expand live view" aria-pressed="false">
               <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
           </div>
+          <div id="control-banner" class="control-banner" role="status" aria-live="polite" hidden>
+            <strong>You have control</strong>
+            <span id="control-hint"></span>
+            <span id="control-error" class="control-error"></span>
+          </div>
           <div id="live-box" class="live-box">
-            <img id="live-img" class="live-img" alt="Live view of the run" hidden>
+            <img id="live-img" class="live-img" alt="Live view of the run" tabindex="-1" hidden>
+            <textarea id="live-keys" class="live-keys" tabindex="-1" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Type into the live view"></textarea>
             <p id="live-note" class="live-note"></p>
           </div>
         </div>
@@ -105,7 +112,7 @@
       <option value="">Server default</option>
       <option value="ask">Ask before every action</option>
       <option value="risky">Ask only before risky steps</option>
-      <option value="auto">Do not ask (blocked actions still stop)</option>
+      <option value="auto">Do not ask (blocked actions still stop; the intent check, if on, can ask)</option>
     </select>
     <label for="set-max" class="field-label">Max steps (1 to 200)</label>
     <input id="set-max" class="text-input" type="number" min="1" max="200" value="25">

@@ -45,11 +45,17 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from operon.core.paths import safe_run_dir
+from operon.core.paths import (
+    browser_artifacts_dir,
+    desktop_artifacts_dir,
+    runs_dir,
+    safe_run_dir,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -204,15 +210,32 @@ def _change_ratio(a: Any, b: Any) -> float:
     return sum(histogram[_PIXEL_DIFF + 1 :]) / (a.width * a.height)
 
 
+def _recorded_in_artifact_roots(recorded: str) -> str | None:
+    """The recorded path when it is a regular file inside an artifact root (KAN-410), else None.
+
+    A path read from a run file is data: a copied or edited run folder can name any file, so it is opened
+    only when its real path lies inside the runs, browser or desktop artifact roots (the roots the observer
+    serves from). Desktop runs record their screenshots under the desktop root, outside the run folder.
+    """
+    resolved = os.path.realpath(recorded)
+    for root in (runs_dir(), browser_artifacts_dir(), desktop_artifacts_dir()):
+        prefix = os.path.realpath(root).rstrip(os.sep) + os.sep
+        if resolved.startswith(prefix):
+            return resolved if os.path.isfile(resolved) else None
+    return None
+
+
 def _resolve_after(run_dir: Path, entry: Mapping[str, Any], recorded: Any) -> str | None:
-    """The after-screenshot path: the recorded one, else (the run was moved) the step's
-    ``after.png`` inside ``run_dir``."""
-    if isinstance(recorded, str) and recorded and Path(recorded).exists():
-        return recorded
+    """The after-screenshot path: the recorded one when it is a regular file inside an artifact root, else
+    (the run was moved) the step's ``after.png`` inside ``run_dir``, which must be a regular file too."""
+    if isinstance(recorded, str) and recorded:
+        inside = _recorded_in_artifact_roots(recorded)
+        if inside is not None:
+            return inside
     index = entry.get("step_index")
     if isinstance(index, int):
         candidate = run_dir / f"step_{index}" / "after.png"
-        if candidate.exists():
+        if candidate.is_file():
             return str(candidate)
     return None
 

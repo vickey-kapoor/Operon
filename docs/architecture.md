@@ -173,7 +173,7 @@ it and records it; after the action the loop gives the model an advisory hint an
 (`WAITING_FOR_USER`, the text names the dialog's message) the way a trust-gate confirmation does.
 A batch stops at the child that raised it, and an atomic type does not type after a cancelled focus click, so the replay is exact. Resuming accepts that very dialog once (a different dialog is cancelled and asked about again) and replays the held action, from the call that raised the dialog on (the backend's held calls, the same
 path a gate approval takes); a correction declines it and tells the model so. In `auto`
-permission mode (or with the trust gate off, unless the mode is `ask`) the dialog is accepted and the run never pauses. A
+permission mode (or with the trust gate off, unless the mode is `ask`) the dialog is accepted and the run never pauses, except that with `OPERON_INTENT_CHECK` on and the trust gate on, `auto` mode pauses on a dialog like `ask` mode. A
 Dialogs the person raises while driving (takeover, or input sent through the live view) are accepted: they answer them. A resume during a takeover is refused (HTTP 409, a WebSocket error); only hand-back ends it, and the agent never acts with that rule on. When a batch stopped at action i, the backend tells the model that the first i actions ran (per call for Claude, with a count elsewhere), so it does not redo them. Known limit: a `type` whose dialog fires after the text was typed (for example on Enter) is replayed whole and types the text again; the focus-click case is exact. A popup that closes itself hands the session back to its opener, or the newest open page.
 
 ### Observable Browser Mode
@@ -366,6 +366,8 @@ installed with pip (`OPERON_RUNTIME_ROOT`, `OPERON_RUNS_ROOT`):
     policy_decision.json  verification_result.json  perception_parsed.json
     execution_trace.json  progress_trace.json  step_timing.json
     task_note.txt   (when that feature is on)
+    intent_check.json, intent_check_prompt.txt, intent_check_raw.txt, intent_check_usage.json
+                     (when OPERON_INTENT_CHECK checked a risky action auto mode let through)
     done_check.json  (when OPERON_DONE_CHECK asked for an independent check of a done)
     done_proof.json  (when OPERON_DONE_PROOF checked a done against the run log)
                      cited_by says where the cited steps came from: "field" (a typed proof_steps list on a model adapter
@@ -437,6 +439,7 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_STRUCTURE` | off | `read_controls` and `act_on_controls` on the Gemini computer-use backends (KAN-270) |
 | `OPERON_PLANNER` / `OPERON_PLANNER_MODEL` | off / `gemini-3.5-flash-lite` | One text-only plan at task start |
 | `OPERON_DONE_PROOF` | off | A free check of the model's done against the run log (claimed actions, cited steps): an unproven done is a note, at most 2 per run; cited steps are read from a typed `proof_steps` list when the done call has one (model adapter), else parsed from the text |
+| `OPERON_INTENT_CHECK` / `OPERON_INTENT_CHECK_MODEL` | off / `gemini-3.5-flash` | One check of a risky action that auto mode let through, against the task text; a "no" or an error pauses and asks the person |
 | `OPERON_DONE_CHECK` / `OPERON_DONE_CHECK_MODEL` | off / `gemini-3.5-flash` | One independent check of the model's done: a rejection is a hint, at most 2 checks per run |
 | `OPERON_TASK_NOTE` / `OPERON_TASK_NOTE_MAX_ITEMS` | off / 8 | A running task-state note with each step, no model call |
 | `OPERON_CHECKPOINTS` | off | Mark interrupted runs at startup; resume on request |

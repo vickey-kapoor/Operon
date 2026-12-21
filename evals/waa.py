@@ -28,10 +28,13 @@ from pathlib import Path
 from typing import Any
 
 from evals.osworld import (
+    ANTHROPIC_API_BASE_URL,
     DEFAULT_GEMINI_MODEL,
     DONE_CHECK_MODEL,
+    GEMINI_API_BASE_URL,
     GEMINI_LABELS,
     GEMINI_MODELS,
+    INTENT_CHECK_MODEL,
     MODEL_LABELS,
     PLANNER_MODEL,
     checkout_commit,
@@ -97,8 +100,15 @@ def waa_env(url: str, runs_root: str | None = None, model: str = "", done_check:
     env["GEMINI_MODEL"] = gemini_model or DEFAULT_GEMINI_MODEL
     env["OPERON_DONE_CHECK_MODEL"] = DONE_CHECK_MODEL
     env["OPERON_PLANNER_MODEL"] = PLANNER_MODEL
+    env["OPERON_INTENT_CHECK"] = "off"  # KAN-407: set either way, never inherited
+    env["OPERON_INTENT_CHECK_MODEL"] = INTENT_CHECK_MODEL
     env["OPERON_DESKTOP_BACKEND"] = "model" if model else "computer_use"
     env["OPERON_MODEL_PROFILE"] = model
+    # The registry file and the endpoints the model keys go to are model settings too (KAN-401).
+    env["OPERON_MODEL_REGISTRY"] = ""
+    env["GEMINI_API_BASE_URL"] = GEMINI_API_BASE_URL
+    env["ANTHROPIC_API_BASE_URL"] = ANTHROPIC_API_BASE_URL
+    env["OPENAI_API_BASE_URL"] = ""
     env["OPERON_DONE_CHECK"] = "on" if done_check else "off"
     env["OPERON_TOOLS"] = "off"
     env["OPERON_STRUCTURE"] = "off"

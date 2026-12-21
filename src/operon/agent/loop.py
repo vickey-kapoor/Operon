@@ -6,6 +6,7 @@ import hashlib
 import inspect
 import json
 import logging
+import re
 import time
 import weakref
 from collections.abc import Awaitable, Callable
@@ -13,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple, TypeVar, cast
+from uuid import uuid4
 
 from operon.agent import control as run_control
 from operon.agent.artifacts.step_artifacts import StepArtifactsManager
@@ -41,6 +43,13 @@ from operon.agent.failure_cause import (
     cause_of_error,
     error_text,
     note_failure,
+)
+from operon.agent.intent_check import (
+    INTENT_CHECK_DEADLINE_S,
+    INTENT_CHECK_USAGE_FILE,
+    MAX_REASON_CHARS,
+    IntentCheckResult,
+    check_intent,
 )
 from operon.agent.loop_flag import loop_note, record_loop_flag
 from operon.agent.perception import PerceptionLowQualityError, PerceptionService
@@ -88,9 +97,9 @@ from operon.agent.resume_hint import RESUME_HINT_SOURCE, build_resume_hint
 from operon.agent.running_plan import parse_plan_block, strip_plan_block
 from operon.agent.step_context import StepContext
 from operon.agent.structure import ACT_ON_CONTROLS, STRUCTURE_TOOL_NAMES
-from operon.agent.structure.runner import ControlAction, is_control_action
+from operon.agent.structure.runner import MAX_ITEMS, ControlAction, is_control_action
 from operon.agent.task_note import build_task_note
-from operon.clients.gemini import GeminiClient
+from operon.clients.gemini import GeminiClient, sent_image_size
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
 from operon.core.held_keys import held_key_refusal, held_keys_label
 from operon.core.logging_utils import url_origin_for_log
@@ -232,14 +241,17 @@ def _shorten(text: str, limit: int = 80) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def _control_summary(control: AgentAction) -> str:
-    """One structure control for a person to approve: op, id, role, label (and option); never a typed value."""
+def _control_summary(control: AgentAction, *, full: bool = False) -> str:
+    """One structure control for a person to approve: op, id, role, label (and option); never a typed value.
+
+    ``full`` keeps the whole label and option (the intent check judges the same text the trust gate did)."""
     args = control.tool_args or {}
     name = " ".join(str(args.get("name") or "").split())
-    label = f'{args.get("role", "control")} "{_shorten(name)}"' if name else str(args.get("role", "control"))
+    cut = (lambda text: text) if full else _shorten
+    label = f'{args.get("role", "control")} "{cut(name)}"' if name else str(args.get("role", "control"))
     summary = f"{args.get('op')} {args.get('control')} {label}"
     if args.get("option"):
-        summary += f' option "{_shorten(str(args["option"]))}"'
+        summary += f' option "{cut(str(args["option"]))}"'
     phrase = control.typed_phrase if isinstance(control, ControlAction) else None
     return summary + (f' [typed text matches "{phrase}"]' if phrase else "")
 
@@ -251,12 +263,29 @@ def _acts_on_controls(action: AgentAction) -> bool:
     return any(_acts_on_controls(child) for child in (action.actions or []))
 
 
-def _approval_text(leaf: AgentAction, leaves: list[AgentAction], matched: dict[int, str] | None = None) -> str:
+def _masked_or_withheld(text: str) -> str:
+    """``text`` as it may be saved: secrets masked, or the fixed withheld line when they cannot be read."""
+    masked = AgentLoop._masked_checker_text(text)
+    return _INTENT_WITHHELD if masked is None else masked
+
+
+def _masked_fields(action: AgentAction) -> AgentAction:
+    """A copy of ``action`` with its typed text and URL masked, for a description only. Masked field by
+    field and before the description cuts them, so a mask never swallows the next thing named (KAN-407)."""
+    updates = {
+        name: _masked_or_withheld(value) for name in ("text", "url") if (value := getattr(action, name))
+    }
+    return action.model_copy(update=updates) if updates else action
+
+
+def _approval_text(
+    leaf: AgentAction, leaves: list[AgentAction], matched: dict[int, str] | None = None, *, hide: bool = False
+) -> str:
     """What a person approves for ``leaf``: a plain description, but any ``act_on_controls`` call also
     names each control it acts on (the controls follow their call in ``leaves``). Showing a control
     shows every control of its call, and the controls of every other ``act_on_controls`` leaf of the
     action are listed too, so nothing that runs after the approval is unseen. ``matched`` maps a
-    control's ``id()`` to the rule phrase that flagged it."""
+    control's ``id()`` to the rule phrase that flagged it. ``hide`` masks the typed text and URL."""
     groups: list[tuple[AgentAction, list[AgentAction]]] = []
     for item in leaves:
         if is_control_action(item):
@@ -277,13 +306,37 @@ def _approval_text(leaf: AgentAction, leaves: list[AgentAction], matched: dict[i
         base = show(own[1]) if own else _control_summary(leaf)
     else:
         own = next((g for g in groups if g[0] is leaf), None)
-        base = _describe_for_approval(leaf)
+        base = _describe_for_approval(_masked_fields(leaf) if hide else leaf)
         if own and own[1]:
             base = f"{base} on {show(own[1])}"
     others = [c for g in groups if g is not own for c in g[1]]
     if others:
         base = f"{base}; the call also acts on {show(others)}"
     return base
+
+
+def _whole_action_text(
+    leaf: AgentAction,
+    action: AgentAction,
+    leaves: list[AgentAction],
+    matched: dict[int, str] | None = None,
+    *,
+    hide: bool = False,
+) -> str:
+    """``_approval_text(leaf, ...)`` and, for a batch, every other child that runs after the approval, so a
+    person never approves a call or batch that runs more than the pause names (KAN-407, Fable on #554).
+    The controls of an ``act_on_controls`` child are already named by ``_approval_text``."""
+    base = _approval_text(leaf, leaves, matched, hide=hide)
+    if action.action_type is not ActionType.BATCH:
+        return base
+    rest = [
+        _describe_for_approval(_masked_fields(item))
+        for item in _leaf_actions(action)
+        if item is not leaf
+        and not is_control_action(item)
+        and not (item.action_type is ActionType.TOOL and item.tool == ACT_ON_CONTROLS)
+    ]
+    return f"{base}; the batch also runs {'; '.join(rest)}" if rest else base
 
 
 def _shows_phrase(leaf: AgentAction, leaves: list[AgentAction], matched: dict[int, str]) -> bool:
@@ -306,8 +359,10 @@ def _shows_phrase(leaf: AgentAction, leaves: list[AgentAction], matched: dict[in
     return False
 
 
-def _describe_for_approval(action: AgentAction) -> str:
-    """One line a person can approve: the action type, its target and what it types."""
+def _describe_for_approval(action: AgentAction, *, full: bool = False) -> str:
+    """One line a person can approve: the action type, its target and what it types.
+
+    ``full`` keeps the whole typed text (the intent check's line)."""
     if is_control_action(action):
         return _control_summary(action)
     parts = [action.action_type.value]
@@ -318,7 +373,7 @@ def _describe_for_approval(action: AgentAction) -> str:
     if action.url:
         parts.append(action.url)
     if action.text:
-        parts.append(f"text '{action.text[:80]}'")
+        parts.append(f"text '{action.text if full else action.text[:80]}'")
     if action.key:
         parts.append(f"key {action.key}")
     if action.x is not None and action.y is not None and not name:
@@ -327,6 +382,214 @@ def _describe_for_approval(action: AgentAction) -> str:
         # A shift-click is not the click a person approves without it (KAN-292).
         parts.append("holding " + held_keys_label(action.modifiers))
     return " ".join(parts)
+
+
+def _in_checker_image_frame(action: AgentAction, frame: CaptureFrame | None) -> AgentAction:
+    """A copy of ``action`` whose points are in the frame of the image the intent checker receives.
+
+    ``_decide_stage`` added the captured monitor's virtual-desktop origin; the checker's screenshot is that
+    one monitor, and the Gemini client shrinks one wider than its limit, so take the origin back off and
+    apply the same shrink. For display to the checker only: the action that runs is never touched (KAN-407).
+    """
+    if frame is None or action.action_type is ActionType.BATCH:
+        return action
+    left, top = int(frame.monitor_left or 0), int(frame.monitor_top or 0)
+    sent_w, sent_h = sent_image_size(frame.width, frame.height) if frame.width and frame.height else (0, 0)
+    sx = sent_w / frame.width if sent_w and frame.width else 1.0
+    sy = sent_h / frame.height if sent_h and frame.height else 1.0
+    if (left, top, sx, sy) == (0, 0, 1.0, 1.0):
+        return action
+    updates: dict = {}
+    for name, origin, scale in (("x", left, sx), ("y", top, sy), ("x_end", left, sx), ("y_end", top, sy)):
+        value = getattr(action, name)
+        if value is not None:
+            updates[name] = round((value - origin) * scale)
+    return action.model_copy(update=updates)
+
+
+_LINE_BREAKS = re.compile("[\r\n\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+
+
+def _one_line(text: str) -> str:
+    """``text`` with every line break written as an escape (a backslash and n, and so on), so a model- or
+    page-derived string shown to the intent checker can never start a line of its own: a forged "Rules:" or
+    "The person's later instructions" header stays inside the line it was shown on (KAN-407)."""
+    return _LINE_BREAKS.sub(lambda m: m.group().encode("unicode_escape").decode("ascii"), text)
+
+
+_INTENT_ARG_CAP = 8000
+_INTENT_WITHHELD = "(withheld: the secrets could not be read to mask this text)"
+_PERSON_INSTRUCTIONS_KEPT = 10
+_PERSON_INSTRUCTION_CHARS = 1000
+
+
+def _intent_args_cut(leaf: AgentAction) -> bool:
+    """Whether ``_intent_tool_arguments`` has to cut an argument, so the checker could not see it whole."""
+    return any(isinstance(v, str) and len(v) > _INTENT_ARG_CAP for v in (leaf.tool_args or {}).values())
+
+
+def _intent_tool_arguments(leaf: AgentAction) -> str:
+    """The exact arguments a plain tool call (shell, file or http tool) will run, as one JSON object.
+
+    ``action.text`` holds ``tools.summary()``, which joins all whitespace, so a later line of a multi-line
+    command can look like part of an earlier comment. JSON escapes each line break as a backslash and n, so
+    lines stay separate and visible. A ``{{secret:NAME}}`` placeholder stays a placeholder: nothing is
+    resolved here. A very long string is cut with a note saying how much, for display only: the tool runs the
+    whole string, so ``_intent_check_pause`` never lets a cut call reach the checker (KAN-407).
+    """
+    args: dict[str, Any] = {}
+    for key, value in (leaf.tool_args or {}).items():
+        if isinstance(value, str) and len(value) > _INTENT_ARG_CAP:
+            value = value[:_INTENT_ARG_CAP] + f"... [{len(value) - _INTENT_ARG_CAP} more characters not shown]"
+        args[key] = value
+    return json.dumps(args, ensure_ascii=True, default=str)
+
+
+def _intent_structure_line(call: AgentAction, controls: list[AgentAction], flagged_texts: frozenset[str]) -> str:
+    """A structure call for the checker: its operations in the order they run, a typed value never shown.
+
+    The model's raw arguments carry the typed text (maybe a password), so they are not used. Each item of
+    ``actions`` is shown as the trust gate's approval shows it (op, id, role, label, a select's option);
+    a type adds only a placeholder. An item the model's last view cannot resolve is shown by op and id
+    alone. A control whose text is in ``flagged_texts`` is marked, as a flagged batch child is (KAN-407).
+    """
+    if call.tool != ACT_ON_CONTROLS:
+        return f"- tool {call.tool} (reads the screen's controls; acts on nothing)"
+    by_key: dict[tuple[str, str], list[AgentAction]] = {}
+    for control in controls:
+        args = control.tool_args or {}
+        by_key.setdefault((str(args.get("control")), str(args.get("op"))), []).append(control)
+    items = (call.tool_args or {}).get("actions")
+    rows: list[str] = []
+    for item in (items if isinstance(items, list) else [])[:MAX_ITEMS]:
+        if not isinstance(item, dict):
+            continue
+        cid = _shorten(" ".join(str(item.get("id", "?")).split()), 20)
+        op = _shorten(" ".join(str(item.get("op", "?")).split()), 20)
+        queue = by_key.get((cid, op))
+        found = queue.pop(0) if queue else None
+        text = (
+            _one_line(_control_summary(found, full=True)) if found is not None else f"{op} {cid} (control not in the last list)"
+        )
+        if op == "type":
+            text += " <typed text withheld>"
+        mark = "[RISKY: check this] " if found is not None and (found.text or "") in flagged_texts else ""
+        rows.append(f"  {len(rows) + 1}. {mark}{text}")
+    head = f"- tool {call.tool}, its operations in the order they run (typed text is withheld):"
+    return "\n".join([head, *rows]) if rows else head + " (none could be listed)"
+
+
+def _intent_batch_lines(
+    action: AgentAction,
+    flagged: list[AgentAction],
+    frame: CaptureFrame | None,
+    call_controls: dict[int, list[AgentAction]] | None = None,
+) -> tuple[list[str], list[AgentAction]]:
+    """The whole batch (or lone structure call) for the checker, in the order it runs, and the leaves
+    those lines cover.
+
+    Only ``flagged`` leaves decide whether a check is needed, but an earlier child (a type that replaces an
+    amount) changes what a later risky one commits, so every child is shown, each flagged one marked. Each
+    line comes from ``_intent_check_line``, so masking, framing and Enter wording are the same. An
+    ``act_on_controls`` call is shown as all its operations (``call_controls``, by call ``id()``), the
+    flagged ones marked; a flagged control no call lists is shown at the end (KAN-407).
+    """
+    call_controls = call_controls or {}
+    tree = _leaf_actions(action)
+    flagged_ids = {id(leaf) for leaf in flagged}
+    flagged_texts = frozenset(leaf.text or "" for leaf in flagged if is_control_action(leaf))
+    covered = {c.text or "" for controls in call_controls.values() for c in controls}
+    tail = [leaf for leaf in flagged if is_control_action(leaf) and (leaf.text or "") not in covered]
+    shown: list[AgentAction] = []
+    what = "batch" if action.action_type is ActionType.BATCH else "call"
+    lines = [f"The whole {what}, in the order it runs; [RISKY: check this] marks the actions the check is about:"]
+    for leaf in [*tree, *tail]:
+        mark = "[RISKY: check this] " if id(leaf) in flagged_ids else ""
+        lines.append(f"- {mark}{_intent_check_line(leaf, frame, call_controls.get(id(leaf)), flagged_texts)[2:]}")
+        shown.append(leaf)
+    return lines, shown
+
+
+def _cut_instruction(text: str) -> str:
+    """``text`` kept to its last ``_PERSON_INSTRUCTION_CHARS`` characters, the cut marked with "\u2026"."""
+    if len(text) <= _PERSON_INSTRUCTION_CHARS:
+        return text
+    start = len(text) - (_PERSON_INSTRUCTION_CHARS - 1)
+    tail = text[start:]
+    if not text[start - 1].isspace():
+        # Drop the word the cut broke: it could be part of a secret the masker does not know.
+        words = tail.split(maxsplit=1)
+        tail = words[1] if len(words) == 2 else tail
+    return "\u2026" + tail.strip()
+
+
+def _remember_person_instruction(state: AgentState, said: str) -> None:
+    """Keep what the person said during the run, for the intent check (KAN-407): ordered, bounded, and only
+    text that came through the person's own channels (hint, correction, hand back, message).
+
+    Two copies: the person's own words in memory, which the checker reads, and on ``state`` (saved in
+    ``state.json``) the same with secrets masked before the cut, or the withheld line."""
+    # Several queued messages arrive joined, newest last: keep the tail, so the newest words survive the cap.
+    text = said.strip()
+    if not text:
+        return
+    masked = _masked_or_withheld(text)
+    # Text holding a secret is not cut in memory: a part of it would slip past the mask on the saved prompt.
+    own = _cut_instruction(text) if masked == text else text
+    entry_id = uuid4().hex
+    run_control.keep_instruction(state.run_id, entry_id, own, limit=_PERSON_INSTRUCTIONS_KEPT)
+    saved, ids = _saved_instructions(state)
+    state.person_instructions = [*saved, _cut_instruction(masked)][-_PERSON_INSTRUCTIONS_KEPT:]
+    state.person_instruction_ids = [*ids, entry_id][-_PERSON_INSTRUCTIONS_KEPT:]
+
+
+def _saved_instructions(state: AgentState) -> tuple[list[str], list[str]]:
+    """The saved copies and one id each; "" for an entry saved without one."""
+    saved = list(getattr(state, "person_instructions", None) or [])
+    ids = list(getattr(state, "person_instruction_ids", None) or [])
+    return saved, ([""] * len(saved) + ids)[len(ids):]
+
+
+def _instructions_for_checker(state: AgentState) -> list[str] | None:
+    """The person's later instructions, oldest first. Everything in memory was said in this process, so it
+    is newer than any saved copy with no match there (lost in a restart): those come first, then the
+    person's own words. Paired by entry id, never by count, so an entry only one side holds cannot shift
+    the others. None when a saved copy that would be used was withheld, so it cannot be judged."""
+    own = run_control.kept_instructions(state.run_id)
+    in_memory = {entry_id for entry_id, _ in own}
+    older = [text for text, entry_id in zip(*_saved_instructions(state)) if entry_id not in in_memory]
+    listed = [*((False, text) for text in older), *((True, text) for _, text in own)]
+    listed = listed[-_PERSON_INSTRUCTIONS_KEPT:]
+    if (False, _INTENT_WITHHELD) in listed:
+        return None
+    return [text for _, text in listed]
+
+
+def _intent_check_line(
+    leaf: AgentAction,
+    frame: CaptureFrame | None,
+    controls: list[AgentAction] | None = None,
+    flagged_texts: frozenset[str] = frozenset(),
+) -> str:
+    """One action line for the intent checker: points in its screenshot's frame, and a drag's end point."""
+    if is_control_action(leaf):
+        return f"- {_one_line(_control_summary(leaf, full=True))}"
+    if leaf.action_type is ActionType.TOOL and leaf.tool in STRUCTURE_TOOL_NAMES:
+        # Never the raw arguments: a type's value may be a password (KAN-407).
+        return _intent_structure_line(leaf, controls or [], flagged_texts)
+    if leaf.action_type is ActionType.TOOL and leaf.tool and leaf.tool_args:
+        return f"- tool {_one_line(str(leaf.tool))}, exact arguments as JSON (\\n is a line break): {_intent_tool_arguments(leaf)}"
+    local = _in_checker_image_frame(leaf, frame)
+    # The whole text, never a cut: a secret cut in two would not be recognised when the files are masked.
+    line = f"- {_one_line(_describe_for_approval(local, full=True))}"
+    if local.action_type is ActionType.TYPE:
+        # Filling a field and committing it are different acts; the person's approval text is unchanged.
+        line += " (then presses Enter, which submits)" if local.press_enter else " (without pressing Enter)"
+        if local.clear_before_typing:
+            line += " after clearing the field first"
+    if local.x_end is not None and local.y_end is not None:
+        line += f" to ({local.x_end}, {local.y_end})"
+    return line
 
 
 class StartUrlBlockedError(ValueError):
@@ -489,6 +752,7 @@ class AgentLoop:
         gemini_client: GeminiClient | None = None,
         planner_client: Any = None,
         done_check_client: Any = None,
+        intent_check_client: Any = None,
         environment: UnifiedEnvironment = UnifiedEnvironment.BROWSER,
     ) -> None:
         self.capture_service = capture_service
@@ -502,6 +766,7 @@ class AgentLoop:
         self.gemini_client = gemini_client
         self.planner_client = planner_client
         self.done_check_client = done_check_client
+        self.intent_check_client = intent_check_client
         self.environment = environment
         self._artifacts = StepArtifactsManager(run_store)
         self._progress = ProgressTracker()
@@ -1001,12 +1266,9 @@ class AgentLoop:
         self.check_resume_environment(record)  # before the hint and in_takeover change
         if record.status is not RunStatus.WAITING_FOR_USER:  # e.g. a stop ended the run during the takeover
             raise ValueError(f"Run {run_id!r} is {record.status.value}, not waiting_for_user")
-        hint = (
-            "The user took control of the screen and has now handed it back. The screen "
-            "may have changed: look at it again before acting."
-        )
+        hint = run_control.HAND_BACK_HINT
         if note and note.strip():
-            hint += f" The user says: {note.strip()}"
+            hint += f"{run_control.HAND_BACK_SAYS}{note.strip()}"
         async with run_control.attempt_while_waiting(
             self.run_store,
             run_id,
@@ -1536,6 +1798,7 @@ class AgentLoop:
         Runs before perceive(): combined backends (Gemini) choose the action inside
         perceive(), so a hint added after it would only reach the model a step late.
         """
+        arrived = run_control.pending_in_arrival_order(ctx.run_id)  # read before both are consumed
         override_hint = run_control.consume_override_hint(ctx.run_id)
         note = run_control.consume_person_note(ctx.run_id)
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)
@@ -1561,6 +1824,9 @@ class AgentLoop:
                     run_id=ctx.run_id,
                 )
             logger.info("Consumed user message for step %d (%d characters)", ctx.step_index, len(note))
+        if get_settings().intent_check:  # nothing is kept (or saved in state.json) with the check off
+            for said in arrived:  # oldest first: the checker treats the newest as the one that wins
+                _remember_person_instruction(ctx.record, run_control.person_words(said))
         if override_hint or note:
             # A person answered the model: its words-only streak starts over (KAN-204).
             ctx.record.words_only_streak = 0
@@ -1640,13 +1906,15 @@ class AgentLoop:
         if get_settings().fresh_look:
             ctx.approved_gates = self._approved_gates(ctx.run_id, ctx.decision.action, drop=False)
         pause_decision = await self._gate_pause_decision(
-            ctx.record, ctx.state, ctx.decision, frame=ctx.frame, plan_now=ctx.plan_now
+            ctx.record, ctx.state, ctx.decision, frame=ctx.frame, step_index=ctx.step_index, plan_now=ctx.plan_now
         )
         if pause_decision is None:
             # Reading the click text (KAN-163) waits on OCR: a stop that came in
             # meanwhile must still keep this action from running.
-            if getattr(self, "_click_reader", None) is not None and await self._run_cancelled(ctx.run_id):
-                _trace("  3 POLICY -> CANCELLED", "run was stopped while the gate read the click text")
+            if (
+                getattr(self, "_click_reader", None) is not None or get_settings().intent_check
+            ) and await self._run_cancelled(ctx.run_id):
+                _trace("  3 POLICY -> CANCELLED", "run was stopped while the gate read the click text or checked the intent")
                 await self._save_efficiency(ctx.record)
                 return self._cancelled_response(ctx.record)
             # The fresh look (KAN-207) takes a screenshot, so a stop that came in meanwhile
@@ -2240,7 +2508,9 @@ class AgentLoop:
         """Tell the executor how to answer the page's confirm/prompt/beforeunload dialogs (KAN-172).
 
         Mirrors the trust gate's confirmations: ``auto`` permission mode (or the gate
-        turned off) accepts them, anything else cancels them and asks the person."""
+        turned off) accepts them, anything else cancels them and asks the person.
+        With ``OPERON_INTENT_CHECK`` and the trust gate on, ``auto`` mode also
+        cancels them and asks, like ``ask`` mode."""
         # The agent acts now: nothing it does runs with the person's "I am driving" rule on.
         self._set_person_driving(ctx.run_id, False)
         set_policy = getattr(self.executor, "set_dialog_policy", None)
@@ -2248,9 +2518,13 @@ class AgentLoop:
             return
         mode = resolve_permission_mode(getattr(ctx.state, "permission_mode", None))
         # With the gate off only ``ask`` still asks (apply_permission_mode, docs/api.md).
+        # With the intent check on (KAN-407) auto mode does not pre-accept: a dialog is cancelled and the
+        # person is asked, as in ask and risky mode, since a steered "Delete all?" must not be pressed OK
+        # unchecked (the approval then binds to that one dialog, KAN-172).
+        auto_accepts = mode is PermissionMode.AUTO and not (get_settings().intent_check and self._trust_gate.enabled)
         set_policy(
             ctx.run_id,
-            accept=mode is PermissionMode.AUTO or (not self._trust_gate.enabled and mode is not PermissionMode.ASK),
+            accept=auto_accepts or (not self._trust_gate.enabled and mode is not PermissionMode.ASK),
         )
         # The person approved a dialog: accept that one (type and message), once, in this step only.
         approved = self._peek(ctx.run_id).dialog_approved
@@ -2616,7 +2890,7 @@ class AgentLoop:
         Only for a pointer action the trust gate judges (click, drag start, press_key, hotkey; KAN-235) at a point with no element name, with the gate on and
         ``OPERON_CLICK_TEXT`` set: that is the case where the gate otherwise cannot tell
         what is pressed. Skipped when its answer can't matter: the action was already
-        approved, or the run's ``auto`` mode skips confirmations. A click inside a batch
+        approved, or the run's ``auto`` mode skips confirmations (and ``OPERON_INTENT_CHECK`` is off). A click inside a batch
         is not read (the batch's own point is None). OCR runs in a worker thread so the
         event loop keeps serving.
         """
@@ -2630,7 +2904,9 @@ class AgentLoop:
             or action.action_type not in _CLICK_TEXT_ACTIONS
             or not names_no_target(action)
             or "trust" in self._approved_gates(run_id, action)
-            or resolve_permission_mode(permission_mode) is PermissionMode.AUTO
+            # Auto mode skips confirmations, so the label cannot matter, unless the intent check (KAN-407)
+            # needs a flagged click to be seen to be checked.
+            or (resolve_permission_mode(permission_mode) is PermissionMode.AUTO and not get_settings().intent_check)
         ):
             return None
         # The action is already in virtual-desktop coordinates (_apply_monitor_origin);
@@ -2721,9 +2997,14 @@ class AgentLoop:
         current_url: str | None = None,
         permission_mode: str | None = None,
         click_text: str | None = None,
+        auto_confirmed: list[AgentAction] | None = None,
         plan_now: str | None = None,
     ) -> str | None:
         """Why ``decision`` must pause for a human before executing, or None to proceed.
+
+        ``auto_confirmed``, when given, receives the leaves the trust gate flagged as CONFIRM and the
+        permission mode let through (auto mode), for the intent check (KAN-407); it is filled only
+        when this returns None.
 
         Gates run in order and the first block wins:
         1. Confidence: the operator's threshold (UI slider) is above the decision's
@@ -2767,22 +3048,18 @@ class AgentLoop:
         if "trust" not in approved:
             # A host approved earlier must not authorise this action's secret (KAN-103).
             self._peek(run_id).secret_site_approved = None
-            verdicts = [
-                (
+            raw_results = [
+                self._trust_gate.evaluate(
                     leaf,
-                    apply_permission_mode(
-                        self._trust_gate.evaluate(
-                            leaf,
-                            current_url=current_url,
-                            stated_reason=stated_reason,
-                            click_text=click_text if leaf is action else None,
-                            intent=intent,
-                        ),
-                        leaf,
-                        permission_mode,
-                    ),
+                    current_url=current_url,
+                    stated_reason=stated_reason,
+                    click_text=click_text if leaf is action else None,
+                    intent=intent,
                 )
                 for leaf in leaves
+            ]
+            verdicts = [
+                (leaf, apply_permission_mode(raw, leaf, permission_mode)) for leaf, raw in zip(leaves, raw_results)
             ]
             blocked = [pair for pair in verdicts if pair[1].verdict is not TrustVerdict.ALLOW]
             matched_phrases = {
@@ -2811,7 +3088,7 @@ class AgentLoop:
                 if trust.verdict is TrustVerdict.DENY:
                     secret_leaf = next((item for item in leaves if action_uses_secret(item)), None)
                     secret_note = (
-                        f" It also types {_describe_for_approval(secret_leaf)}"
+                        f" It also types {_describe_for_approval(_masked_fields(secret_leaf))}"
                         f"{self._secret_site_suffix(secret_leaf, current_url, action)}."
                         if secret_leaf is not None
                         else ""
@@ -2819,26 +3096,32 @@ class AgentLoop:
                     # A phrase shown on its control is not repeated after the reason.
                     why = trust.reason if _shows_phrase(leaf, leaves, matched_phrases) else f"{trust.reason}: '{trust.matched}'"
                     return (
-                        f"Blocked by policy: {_approval_text(leaf, leaves, matched_phrases)} "
+                        f"Blocked by policy: {_whole_action_text(leaf, action, leaves, matched_phrases, hide=True)} "
                         f"({why}).{secret_note} It will not run autonomously — "
                         "review and resume to override, or stop the run."
                     )
                 site = self._secret_site_suffix(leaf, current_url, action)
                 if resolve_permission_mode(permission_mode).value == "ask" and trust.reason.startswith("ask mode"):
                     return (
-                        f"Approval needed (ask mode): {_approval_text(leaf, leaves, matched_phrases)}{site}. "
+                        f"Approval needed (ask mode): {_whole_action_text(leaf, action, leaves, matched_phrases, hide=True)}{site}. "
                         "Approve to run it, or correct/stop."
                     )
                 # Per-control phrases are already in the approval text; don't repeat one overall.
                 overall = "" if _shows_phrase(leaf, leaves, matched_phrases) else f" (matched '{trust.matched}')."
                 if trust.category:
                     return (
-                        f"{_CATEGORY_LABELS.get(trust.category, trust.category.capitalize())}: approve {_approval_text(leaf, leaves, matched_phrases)}"
+                        f"{_CATEGORY_LABELS.get(trust.category, trust.category.capitalize())}: approve {_whole_action_text(leaf, action, leaves, matched_phrases, hide=True)}"
                         f"{site}?{overall} Resume to approve, or correct/stop."
                     )
                 return (
-                    f"High-risk action needs approval: {_approval_text(leaf, leaves, matched_phrases)}"
+                    f"High-risk action needs approval: {_whole_action_text(leaf, action, leaves, matched_phrases, hide=True)}"
                     f"{overall or '.'} Resume to approve, or correct/stop."
+                )
+            if auto_confirmed is not None:
+                auto_confirmed.extend(
+                    leaf
+                    for (leaf, adjusted), raw in zip(verdicts, raw_results)
+                    if raw.verdict is TrustVerdict.CONFIRM and adjusted.verdict is TrustVerdict.ALLOW
                 )
 
         elif leaves and self._secret_host_changed(run_id, leaves[0], current_url):
@@ -2867,7 +3150,10 @@ class AgentLoop:
                     "named in the task and is outside the run directory and OPERON_ALLOWED_FILE_ROOTS. "
                     "Restart with the path in the task, allow its folder, or stop the run."
                 )
-        self._peek(run_id).approved_gate_action = None  # approval used: the action runs now
+        if not (auto_confirmed and get_settings().intent_check):
+            # Approval used: the action runs now. With the intent check on, the caller clears it once that
+            # check has let the action through; a pause keeps it so the next resume merges it (KAN-407).
+            self._peek(run_id).approved_gate_action = None
         return None
 
     def _approved_gates(self, run_id: str, action: AgentAction, *, drop: bool = True) -> frozenset[str]:
@@ -2928,6 +3214,7 @@ class AgentLoop:
         decision: PolicyDecision,
         *,
         frame: CaptureFrame | None = None,
+        step_index: int | None = None,
         plan_now: str | None = None,
     ) -> PolicyDecision | None:
         """The WAIT_FOR_USER decision to pause on before ``decision`` runs, or None
@@ -2964,6 +3251,7 @@ class AgentLoop:
         current_url = await self._current_url_for_trust_gate(
             record.run_id, log=True, secret=action_uses_secret(decision.action)
         )
+        auto_confirmed: list[AgentAction] = []
         gate_text = self._pre_execution_gate_text(
             decision,
             intent=state.intent,
@@ -2974,13 +3262,221 @@ class AgentLoop:
             click_text=await self._click_text_for_gate(
                 decision.action, frame, run_id=record.run_id, permission_mode=getattr(state, "permission_mode", None)
             ),
+            auto_confirmed=auto_confirmed,
         )
+        if gate_text is None and auto_confirmed and get_settings().intent_check:
+            gate_text = await self._intent_check_pause(
+                record.run_id,
+                state,
+                decision,
+                auto_confirmed,
+                frame=frame,
+                step_index=step_index,
+                current_url=current_url,
+                plan_now=plan_now,
+            )
         if gate_text is None:
+            self._peek(record.run_id).approved_gate_action = None  # approval used: the action runs now
             return None
         self._note_not_executed(record.run_id, gate_text)
         return decision.model_copy(update={
             "action": AgentAction(action_type=ActionType.WAIT_FOR_USER, text=gate_text)
         })
+
+    async def _intent_check_pause(
+        self,
+        run_id: str,
+        state,
+        decision: PolicyDecision,
+        leaves: list[AgentAction],
+        *,
+        frame: CaptureFrame | None,
+        step_index: int | None,
+        current_url: str | None,
+        plan_now: str | None = None,
+    ) -> str | None:
+        """Check the actions the trust gate flagged and auto mode let through against the person's request
+        (KAN-407). The pause text when the check says they do not fit or could not run, else None.
+
+        One call per decision. It never replaces or retries the action: a pause is approved through the
+        existing single-use "trust" approval, which skips this check on the re-run. Fails closed: any error
+        pauses. A stop that came in meanwhile wins, and nothing is paused then (KAN-207).
+        """
+        action = decision.action
+        screenshot = frame.artifact_path if frame is not None and frame.artifact_path else None
+        if screenshot is not None and not Path(screenshot).exists():
+            screenshot = None
+        # The full label of each leaf (a typed text is cut at 80 characters for display, not here), and the
+        # words the model gave for it: for a click that names no element they are what the gate judged too.
+        if action.action_type is ActionType.BATCH or _acts_on_controls(action):
+            call_controls = {
+                id(leaf): self._structure_call_controls(run_id, leaf)
+                for leaf in _leaf_actions(action)
+                if leaf.action_type is ActionType.TOOL and leaf.tool == ACT_ON_CONTROLS
+            }
+            lines, shown = _intent_batch_lines(action, leaves, frame, call_controls)
+        else:
+            lines, shown = [_intent_check_line(leaf, frame) for leaf in leaves], leaves
+        if any(_intent_args_cut(leaf) for leaf in shown):
+            # The tool runs the whole string but the checker would see a cut of it: a "fits" would cover text
+            # it never read. Do not ask; the person decides (KAN-407).
+            counts = state.intent_checks
+            counts["too_long"] = counts.get("too_long", 0) + 1
+            if await self._run_cancelled(run_id):
+                return None
+            _trace("  3 POLICY -> INTENT_CHECK", "an argument is too long to check")
+            return self._intent_pause_text(
+                run_id, action, leaves, current_url, "A tool argument is too long to check against your request."
+            )
+        if frame is not None and frame.width and frame.height:
+            width, height = sent_image_size(frame.width, frame.height)
+            lines.append(f"Coordinates above are pixels in the screenshot, {width}x{height}, origin at its top left.")
+        # The agent's words, as the trust gate judged them (rationale plus the plan's doing-now line, KAN-413).
+        # Each is shown as one JSON string on one line, so it cannot forge a header (KAN-407, Fable on #554).
+        own_words = " | ".join(
+            _one_line(json.dumps(part, ensure_ascii=False)) for part in (decision.rationale, plan_now) if part
+        )
+        if own_words:
+            lines.append(
+                "The agent's own words for it, not the person's (screen content may have steered them; "
+                f"each is one quoted line): {own_words}"
+            )
+        action_text = "\n".join(lines)
+        result: IntentCheckResult
+        try:
+            later = _instructions_for_checker(state)
+            if later is None:
+                # Judging without it could answer "fits" against the person's words: ask them (KAN-407).
+                result = IntentCheckResult("error", error="a later instruction from the person was withheld")
+            else:
+                result = await self._run_intent_check(state.intent, action_text, screenshot, later)
+        except Exception as exc:  # fail closed: ask the person
+            self._recovered(run_id, "intent_check", exc)
+            result = IntentCheckResult("error", error=f"{type(exc).__name__}: {exc}")
+        # Record the check first (a model call, or a pause where none could be made), so a billed call's usage is
+        # kept even when a stop came in meanwhile.
+        counts = state.intent_checks
+        counts["checked"] = counts.get("checked", 0) + 1
+        counts[result.verdict] = counts.get(result.verdict, 0) + 1
+        try:
+            if step_index is not None:
+                self._save_intent_check(run_id, step_index, result, action_text, screenshot)
+        except Exception as exc:  # artifacts are a record only; the pause does not depend on them
+            self._recovered(run_id, "intent_check_save", exc)
+        if await self._run_cancelled(run_id):
+            return None  # the caller's cancel recheck ends the step; no pause, no approval used
+        if result.verdict == "fits":
+            return None
+        said = self._masked_checker_text(result.reason or result.error or "")
+        _trace("  3 POLICY -> INTENT_CHECK", f"{result.verdict}: {_INTENT_WITHHELD if said is None else _shorten(said, 300)}")
+        if result.verdict == "does_not_fit":
+            why = self._masked_reason(result.reason)
+            detail = f" ({why})" if why else ""
+            what = f"It may not be what you asked{detail}."
+        else:
+            what = "The check of whether it is what you asked could not run."
+        return self._intent_pause_text(run_id, action, leaves, current_url, what)
+
+    def _intent_pause_text(
+        self, run_id: str, action: AgentAction, leaves: list[AgentAction], current_url: str | None, what: str
+    ) -> str:
+        """Arm the trust gate's single-use approval for ``action`` and return the intent check's pause text."""
+        self._scratch(run_id).pending_gate = (self._gate_fingerprint(action), "trust", "intent", TrustVerdict.CONFIRM.value)
+        if action_uses_secret(action):
+            self._scratch(run_id).secret_site_approved = site_of(current_url)
+        # Every control and every child the approval covers, not only the flagged one: the fingerprint above
+        # covers the whole action, so a yes lets all of it run (KAN-407, Fable on #554).
+        every_leaf: list[AgentAction] = []
+        for leaf in _leaf_actions(action):
+            every_leaf.append(leaf)
+            every_leaf.extend(self._structure_call_controls(run_id, leaf))
+        # This pause is saved in state.json: its typed text and URL are masked.
+        described = _whole_action_text(leaves[0], action, every_leaf, hide=True)
+        return f"Check against your request: approve {described}? {what} Resume to approve, or correct/stop."
+
+    async def _run_intent_check(
+        self, intent: str, action_text: str, screenshot: str | None, later_instructions: list[str] | None = None
+    ) -> IntentCheckResult:
+        client = self.intent_check_client
+        if client is None:
+            from operon.clients.gemini import GeminiHttpClient
+
+            try:
+                # Just under the check's overall deadline, so the HTTP call ends first.
+                client = GeminiHttpClient(
+                    model=get_settings().intent_check_model,
+                    timeout_seconds=INTENT_CHECK_DEADLINE_S - 2,
+                    max_retries=0,
+                )
+            except Exception as exc:  # e.g. Vertex on without a project
+                return IntentCheckResult("error", error=f"could not build the checker: {exc}")
+        return await check_intent(client, intent, action_text, screenshot, later_instructions)
+
+    @staticmethod
+    def _masked_checker_text(text: str) -> str | None:
+        """``text`` with every stored secret and secret shape masked; None when the secrets cannot be read,
+        so the caller writes nothing of it (fail closed, KAN-376)."""
+        from operon.core import vault
+        from operon.core.secret_text import default_masker
+
+        try:
+            return default_masker().mask(text)
+        except (vault.SecretError, OSError):
+            return None
+
+    def _masked_reason(self, reason: str) -> str:
+        """The checker's reason, short and with secrets masked (before the cut); left out when masking
+        cannot be done."""
+        if not reason:
+            return ""
+        return _shorten(self._masked_checker_text(reason) or "", 120).rstrip(". ")
+
+    def _save_intent_check(
+        self, run_id: str, step_index: int, result: IntentCheckResult, action_text: str, screenshot: str | None
+    ) -> None:
+        """Write ``intent_check.json`` (and the call's prompt, raw answer and cost when one came back).
+
+        Every text is masked here, on the way to disk only (the checker got it unmasked), and cut only
+        after the mask. When the secrets cannot be read, a fixed text stands in for each (KAN-407)."""
+        step_dir = Path(self._artifacts.before_path(run_id, step_index)).resolve().parent
+        step_dir.mkdir(parents=True, exist_ok=True)
+
+        def kept(text: str | None, limit: int | None = None) -> str | None:
+            if text is None:
+                return None
+            masked = self._masked_checker_text(text)
+            if masked is None:
+                return _INTENT_WITHHELD
+            return masked if limit is None else _shorten(masked, limit)
+
+        error = kept(result.error, 300)
+        (step_dir / "intent_check.json").write_text(
+            json.dumps(
+                {
+                    "step_index": step_index,
+                    "model": get_settings().intent_check_model,
+                    "verdict": result.verdict,
+                    "fits": None if result.verdict == "error" else result.verdict == "fits",
+                    "reason": kept(result.reason, MAX_REASON_CHARS),
+                    "error": error,
+                    "action": kept(action_text),
+                    "screenshot": screenshot,
+                    "usage": result.usage.model_dump(mode="json") if result.usage is not None else None,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        if result.prompt is not None:
+            (step_dir / "intent_check_prompt.txt").write_text(kept(result.prompt) or "", encoding="utf-8")
+        if result.raw is not None:
+            (step_dir / "intent_check_raw.txt").write_text(kept(result.raw) or "", encoding="utf-8")
+        elif result.prompt is not None and result.usage is None:
+            # The call went out and nothing came back that says what it cost (a timeout, an error): a raw
+            # file with no usage file makes ``step_missing_usage`` report the gap, not a $0 step (KAN-177).
+            (step_dir / "intent_check_raw.txt").write_text(f"(no answer: {error})", encoding="utf-8")
+        if result.usage is not None:
+            (step_dir / INTENT_CHECK_USAGE_FILE).write_text(result.usage.model_dump_json(indent=2), encoding="utf-8")
 
     def _with_structure_controls(self, run_id: str, leaves: list[AgentAction]) -> list[AgentAction]:
         """``leaves`` plus, after each ``act_on_controls`` call, one synthetic action per control it
@@ -3003,6 +3499,15 @@ class AgentLoop:
         else:
             self._peek(run_id).structure_controls_judged = set()
         return out
+
+    def _structure_call_controls(self, run_id: str, call: AgentAction) -> list[AgentAction]:
+        """The controls of one ``act_on_controls`` call as the gate stage built them, for display only:
+        unlike ``_with_structure_controls`` it records nothing as judged (KAN-407)."""
+        from operon.executor.tools import ToolExecutor
+
+        if not isinstance(self.executor, ToolExecutor):
+            return []
+        return [self._with_typed_marker(c) for c in self.executor.structure_control_actions(call, run_id)]
 
     def _with_typed_marker(self, control: AgentAction) -> AgentAction:
         """``control`` with the operator's deny or confirm phrase its typed text contains (if any) added
@@ -3029,8 +3534,19 @@ class AgentLoop:
         # Last, with nothing awaited after it: a stop during the URL read above still wins (KAN-207).
         if await self._run_cancelled(run_id):
             return "the run was stopped"
-        result = apply_permission_mode(self._trust_gate.evaluate(control, current_url=current_url), control, permission_mode)
+        raw = self._trust_gate.evaluate(control, current_url=current_url)
+        result = apply_permission_mode(raw, control, permission_mode)
         if result.verdict is TrustVerdict.ALLOW:
+            if (
+                raw.verdict is TrustVerdict.CONFIRM
+                and get_settings().intent_check
+                and (control.text or "") not in self._peek(run_id).structure_controls_judged
+            ):
+                # Auto mode let it through, but its label changed since the intent check saw the call (KAN-407).
+                return (
+                    f"needs a check against the request ({raw.reason}: '{raw.matched}') and the control was not "
+                    "what was checked, so it was not run"
+                )
             return None
         # A deny or confirm match (in ask mode, every action) paused the gate stage for a person; once they
         # approved, the control they saw runs (as an approved deny override does on the normal path). A

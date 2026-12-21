@@ -194,3 +194,12 @@ def test_samples_whose_model_has_no_price_are_counted() -> None:
 
     summary = summarize([sample("new-model"), sample(None), sample("new-model")])
     assert summary["unpriced_calls"] == 2 and summary["unpriced_models"] == ["new-model"]
+
+
+def test_kan_401_grounding_pins_the_gemini_endpoint(monkeypatch) -> None:
+    from evals.osworld import GEMINI_API_BASE_URL
+
+    monkeypatch.setenv("GEMINI_API_BASE_URL", "http://127.0.0.1:9/from-the-shell")
+    factory = grounding.BackendFactory("some-model", None)
+    factory(_sample(1))
+    assert factory._client.api_base_url == GEMINI_API_BASE_URL

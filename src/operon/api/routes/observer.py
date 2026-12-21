@@ -14,6 +14,7 @@ from operon.api.dependencies import (
     validate_run_id,
 )
 from operon.api.observer import (
+    artifact_is_secret,
     artifact_path_for_request,
     build_run_bundle,
     list_runs,
@@ -22,6 +23,7 @@ from operon.api.observer import (
 )
 from operon.api.run_usage import usage_dashboard
 from operon.api.runtime import loops as _loops
+from operon.core.secret_text import mask_for_api
 from operon.models.common import RunStatus
 
 router = APIRouter()
@@ -66,7 +68,7 @@ async def observer_run(run_id: str) -> dict:
         snapshot = await asyncio.to_thread(load_run_snapshot, run_id)
     except (FileNotFoundError, OSError):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from None
-    snapshot["run"]["current_url"] = current_url
+    snapshot["run"]["current_url"] = mask_for_api(current_url)
     return snapshot
 
 
@@ -96,6 +98,9 @@ async def observer_artifact(path: str = Query(..., min_length=1)) -> FileRespons
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Artifact not found") from None
     except ValueError:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid artifact path") from None
+    if await asyncio.to_thread(artifact_is_secret, artifact_path):
+        # KAN-409: a file the export drops for a secret step is "not found", so it does not confirm it exists.
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Artifact not found")
     return FileResponse(artifact_path)
 
 

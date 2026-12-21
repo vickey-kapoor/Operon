@@ -1017,6 +1017,34 @@ def test_current_phase_is_never_none_for_a_step_without_a_phase() -> None:
     assert _current_phase(state, None, None) == "capture"
 
 
+def test_observer_shows_the_running_plan_masked_in_the_list_and_the_run_view(monkeypatch) -> None:
+    """KAN-388: every view of a run shows the model's plan the same way, as run-level ``running_plan``."""
+    from operon.api.plan_view import plan_field
+    from operon.core import secret_text
+    from operon.models.plan import RunningPlan
+
+    secret = "supersecretvalue1234567890"
+    monkeypatch.setattr(secret_text, "_env_secret_values", lambda: [secret])
+    root_dir = _local_test_dir("test-observer-running-plan") / "runs"
+    planned = _finished_state("run-planned", unchecked=False)
+    planned.running_plan = RunningPlan.model_validate(
+        {"steps": [{"text": f"type {secret}", "status": "now"}, {"text": "check", "status": "todo"}], "answer": None}
+    )
+    _write_state(root_dir / "run-planned", planned)
+    _write_state(root_dir / "run-plain", _finished_state("run-plain", unchecked=False))
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(root_dir))
+    client = TestClient(app)
+
+    expected = plan_field(planned)
+    assert expected is not None and secret not in json.dumps(expected)
+    runs = {run["run_id"]: run for run in client.get("/observer/api/runs?limit=10").json()["runs"]}
+    assert runs["run-planned"]["running_plan"] == expected
+    assert "running_plan" not in runs["run-plain"]
+    snapshot = client.get("/observer/api/run/run-planned").json()
+    assert snapshot["run"]["running_plan"] == expected
+    assert "running_plan" not in client.get("/observer/api/run/run-plain").json()["run"]
+
+
 def test_a_hand_edited_run_id_is_skipped_not_fatal_to_the_lists(monkeypatch) -> None:
     root_dir = _local_test_dir("test-observer-bad-id") / "runs"
     _write_state(root_dir / "run-good", AgentState(run_id="run-good", intent="ok", status=RunStatus.RUNNING, step_count=0))

@@ -192,6 +192,7 @@ _EXPERIMENTAL_OFF = [
     ("browser_profile", False),
     ("fresh_look", False),
     ("change_note", False),
+    ("running_plan", False),
     ("loop_flag", False),
     ("structure", False),
     ("focus_guard", False),

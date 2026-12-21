@@ -786,7 +786,9 @@ def attach_traces(report: dict, screens: Path, uploader: Uploader, work_dir: Pat
             try:
                 _run_export().write_clean_zip(run_dir, archive)  # KAN-103: masked text, no secret-step shots, no recordings
             except _secret_errors():
-                # KAN-414: a stored secret cannot be read, so this run's zip cannot be cleaned: upload none for it
+                # KAN-414: a stored secret cannot be read, so this run's zip cannot be cleaned: upload none for it.
+                # trace_files already gives no run folder when the read fails, so this only catches a vault that
+                # became unreadable after trace_files; it stays as defence in depth.
                 print(f"dashboard: no trace zip for {task}: a stored secret could not be read.", file=sys.stderr)
             else:
                 uploads.append((archive, f"bench/{key}/{safe}/trace.zip"))

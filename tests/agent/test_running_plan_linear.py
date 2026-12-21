@@ -20,7 +20,7 @@ _CODE = (
     "import sys, time\n"
     "from operon.agent import running_plan as rp\n"
     "unit = sys.argv[1].replace('N', chr(10))\n"
-    "pad = unit * (200_000 // len(unit))\n"
+    "pad = unit * (int(sys.argv[2]) // len(unit))\n"
     "forms = [\n"
     "    pad,\n"
     "    'PLAN: [x] a' + pad + 'b',\n"
@@ -57,12 +57,29 @@ def test_every_reader_runs_in_linear_time_on_a_long_repeated_unit(unit: str, fla
     arg = unit.replace("\n", "N")
     try:
         done = subprocess.run(
-            [sys.executable, "-c", _CODE, arg], capture_output=True, text=True, timeout=60, env=env, encoding="utf-8"
+            [sys.executable, "-c", _CODE, arg, "200000"], capture_output=True, text=True, timeout=60, env=env, encoding="utf-8"
         )
     except subprocess.TimeoutExpired:
         pytest.fail(f"readers on 200 KB of {unit!r} (flag {flag}) took over 60 s")
     assert done.returncode == 0, done.stderr
     assert float(done.stdout.strip()) < 1.0, (unit, flag, done.stdout)  # the slowest single call
+
+
+@pytest.mark.parametrize("unit", ["PLAN:\n", "PLAN:\n\n", "Plan:\nwords\n"], ids=repr)
+def test_many_bare_headers_stay_linear_for_parse_and_strip(unit: str) -> None:
+    """KAN-413 (Codex on #551): 240 KB of "PLAN:\\n" took 3.2 s CPU and 480 KB 14.5 s when each candidate header copied
+    the rest of the lines. Now each reads by index; measured here about 0.1 s for 480 KB, so the 1 s bar is
+    several times the worst sample."""
+    env = {**os.environ, "OPERON_RUNNING_PLAN": "on", "GEMINI_API_KEY": "fake-test-key", "PYTHONIOENCODING": "utf-8"}
+    try:
+        done = subprocess.run(
+            [sys.executable, "-c", _CODE, unit.replace("\n", "N"), "480000"],
+            capture_output=True, text=True, timeout=60, env=env, encoding="utf-8",
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"readers on 480 KB of {unit!r} took over 60 s")
+    assert done.returncode == 0, done.stderr
+    assert float(done.stdout.strip()) < 1.0, (unit, done.stdout)
 
 
 def test_empty_lines_keep_their_place_without_inline_header_scans(monkeypatch) -> None:

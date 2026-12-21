@@ -172,16 +172,19 @@ def parse_plan_block(text: str | None) -> RunningPlan | None:
     starts = [i for i, line in enumerate(lines) if line and _HEADER.match(line)]
     # The last header with a step or ANSWER line after it: the block strip_plan_block cuts (KAN-413).
     for start in reversed(starts):
-        plan = _read_block(lines[start + 1 :])
+        plan = _read_block(lines, start + 1)
         if plan is not None:
             return plan
     return None
 
 
-def _read_block(lines: list[str]) -> RunningPlan | None:
+def _read_block(lines: list[str], first: int) -> RunningPlan | None:
+    """The block whose lines start at ``lines[first]``. Read by index: a copy per candidate header would make many
+    bare headers quadratic (KAN-413)."""
     steps: list[PlanStep] = []
     answer: str | None = None
-    for line in lines:
+    for i in range(first, len(lines)):
+        line = lines[i]
         if not line.strip():
             if steps or answer is not None:
                 break

@@ -1720,7 +1720,7 @@ def test_sweep_checks_the_pause_before_it_merges_or_notes() -> None:
     assert _wf()["jobs"]["sweep"]["permissions"]["issues"] == "read"
     # Reading a workflow run needs actions: read. Write stays on start-main-ci, which is what starts ci.yml (KAN-283).
     assert _wf()["jobs"]["sweep"]["permissions"]["actions"] == "read"
-    assert _wf()["jobs"]["start-main-ci"]["permissions"] == {"actions": "write"}
+    assert _wf()["jobs"]["start-main-ci"]["permissions"] == {"actions": "write", "contents": "read"}
 
 
 def test_sweep_starts_from_events_and_keeps_the_timers() -> None:
@@ -1905,11 +1905,11 @@ def test_sweep_reports_a_merge_and_a_separate_job_starts_ci_on_main() -> None:
     assert run.count("merged=0") == 1
     assert run.index("gh pr merge") < run.index("merged=1") < run.index('done < "$work/prs"')
     assert "${{" not in run
-    assert start["permissions"] == {"actions": "write"}
+    assert start["permissions"] == {"actions": "write", "contents": "read"}
     assert start["needs"] == "sweep"
     assert "needs.sweep.outputs.merged == '1'" in start["if"]
     assert start["runs-on"] == "ubuntu-latest" and start["timeout-minutes"] == 5
-    assert len(start["steps"]) == 1 and start["steps"][0]["run"] == START_CI
+    assert len(start["steps"]) == 1 and start["steps"][0]["run"].count(START_CI) == 1
     assert not any("uses" in x for x in start["steps"])
     assert "${{" not in start["steps"][0]["run"]
 
@@ -3487,7 +3487,7 @@ def test_an_updated_branch_dispatches_the_free_checks() -> None:
     assert sweep["outputs"]["updated"] == "${{ steps.%s.outputs.updated }}" % step["id"]
     job = jobs["start-updated-checks"]
     assert job["name"] == "Start checks on the updated head"
-    assert job["permissions"] == {"actions": "write"}
+    assert job["permissions"] == {"actions": "write", "contents": "read"}
     assert job["needs"] == "sweep"
     assert job["timeout-minutes"] == 5
     assert job["if"] == "always() && needs.sweep.outputs.updated != ''"
@@ -5037,3 +5037,41 @@ def test_no_root_or_docs_codeowners_file_is_tracked() -> None:
     tracked = set(_git_tracked_paths())
     assert ".github/CODEOWNERS" in tracked
     assert not tracked & {"CODEOWNERS", "docs/CODEOWNERS"}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the gate's bash steps")
+@pytest.mark.parametrize("job", ["start-main-ci", "start-updated-checks"])
+def test_gate_dispatches_only_missing_full_runs(job: str) -> None:
+    import os
+    import shutil
+
+    if not shutil.which("jq") or not shutil.which("bash"):
+        pytest.skip("needs bash and jq")
+    branch = "main" if job == "start-main-ci" else "feature/test"
+    script = _wf()["jobs"][job]["steps"][0]["run"]
+    fake = """
+    gh() {
+      case "$*" in
+        "api "*"/actions/"*) echo "$RUNS" ;;
+        "api "*) echo "$TIP" ;;
+        "workflow run "*) echo "$3" ;;
+        *) exit 2 ;;
+      esac
+    }
+    """
+
+    def dispatch(event="workflow_dispatch", status="success", sha=HEAD, ref=branch, tip=HEAD):
+        run = dict(head_sha=sha, head_branch=ref, event=event, status="completed", conclusion=status)
+        env = dict(os.environ, REPO="o/r", UPDATED=f"5:{HEAD}:{OLD}:{branch}", TIP=tip, RUNS=json.dumps({"workflow_runs": [run]}))
+        return subprocess.check_output(["bash", "-ec", fake + script], env=env, text=True).splitlines()
+
+    assert "ci.yml" not in dispatch()
+    assert "ci.yml" in dispatch(status="failure")
+    assert "ci.yml" in dispatch(sha=OLD)
+    assert "ci.yml" in dispatch(ref="another")
+    assert "ci.yml" in dispatch(event="pull_request")
+    if branch == "main":
+        assert "ci.yml" not in dispatch(event="push")
+    else:
+        assert dispatch() == ["security.yml", "red-test.yml"]
+        assert dispatch(tip=OLD) == [f"Skipping superseded head {HEAD}"]

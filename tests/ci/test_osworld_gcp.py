@@ -97,7 +97,7 @@ def test_ci_validates_the_terraform_with_pinned_versions() -> None:
     job = yaml.safe_load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))["jobs"]["terraform"]
     checkout = job["steps"][0]
     assert checkout["uses"].startswith("actions/checkout@") and checkout["with"]["persist-credentials"] is False
-    setup = job["steps"][1]
+    setup = next(s for s in job["steps"] if s.get("uses", "").startswith("hashicorp/setup-terraform@"))
     assert setup["uses"] == "hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e"
     assert setup["with"]["terraform_version"] == "1.17.2"
     runs = _runs(job)

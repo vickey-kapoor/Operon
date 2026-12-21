@@ -17,9 +17,9 @@ permissions:
   contents: read
 
 # A newer push to the same PR or branch cancels the run it replaces.
-# A hand-started run is grouped by its branch, so one on another branch cannot cancel main's post-merge run (KAN-304).
+# Push and dispatch on main both run every suite. Keep nightly and other branches isolated (KAN-304).
 concurrency:
-  group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && format('nightly-dispatch-{0}', github.ref) || github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && format('nightly-dispatch-{0}', github.ref) || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -313,21 +313,37 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+
+      # Compare the tested merge tree to its base. Missing history or diff errors run the check.
+      - name: Check inputs
+        id: inputs
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet --no-renames "$BASE" HEAD -- infra .gitattributes; then
+            echo "unchanged=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        if: steps.inputs.outputs.unchanged != 'true'
         with:
           terraform_version: 1.17.2
           terraform_wrapper: false
 
       - name: Check formatting
+        if: steps.inputs.outputs.unchanged != 'true'
         run: terraform fmt -check -recursive infra
 
       - name: Validate the state bucket bootstrap
+        if: steps.inputs.outputs.unchanged != 'true'
         run: |
           terraform -chdir=infra/gcp/bootstrap init -backend=false -input=false -lockfile=readonly
           terraform -chdir=infra/gcp/bootstrap validate
 
       - name: Validate the runner VM setup
+        if: steps.inputs.outputs.unchanged != 'true'
         run: |
           terraform -chdir=infra/gcp init -backend=false -input=false -lockfile=readonly
           terraform -chdir=infra/gcp validate

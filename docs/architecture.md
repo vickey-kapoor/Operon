@@ -482,6 +482,15 @@ Both jobs print the ten slowest pytest durations. Windows real input still runs 
 Pushes to main, nightly runs and manual dispatches run both full suites and all five deferred jobs,
 including the dashboard Node tests in Scripted evals. Dispatch CI on the PR branch for pre-merge E2E evidence.
 
+Terraform and npm audit still report a required check on every PR. They skip the expensive steps
+only when the merge tree matches the base for infrastructure or dashboard inputs respectively.
+An unavailable diff runs the check. Pushes, scheduled checks and dispatches always run both checks
+in their respective workflows, including the weekly npm advisory scan.
+
+The gate reuses queued, active or successful full CI for the same branch and commit. A PR-only run
+cannot supply full E2E evidence. Main pushes and dispatches supersede one another, while nightly
+runs stay independent. An explicit manual run remains available for retesting.
+
 The backends take an injected client, so tests script the model: `evals/harness.py` builds a
 real `AgentLoop` with `FakeComputerUseClient` (same `generate_turn` and `run_step` shape as the
 Gemini client) and a `FakeExecutor` over a scripted

@@ -4,11 +4,16 @@ executor's frames for the run on it, and the run status says a client can drive 
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 import pytest
 
-from operon.api import frontdoor, ws_stream
+from operon.api import frontdoor, step_feed, ws_stream
 from operon.core.runtime import current_runtime
+
+
+def _feed(run_id: str) -> step_feed.FeedContext:
+    return step_feed.FeedContext(run_id, Path("no-such-run-folder"), "desktop", [], set(), set())
 
 
 class _Desktop:
@@ -65,7 +70,7 @@ async def test_status_marks_a_streamable_desktop_as_live(monkeypatch) -> None:
         return SimpleNamespace(executor=_Desktop()), record
 
     monkeypatch.setattr(frontdoor, "_require_run", require)
-    monkeypatch.setattr(frontdoor, "_steps", lambda loop, run_id: [])
+    monkeypatch.setattr(frontdoor, "_steps_and_feed", lambda loop, run_id: ([], _feed(run_id)))
     monkeypatch.setattr(frontdoor, "_waiting", lambda loop, record: None)
     monkeypatch.setattr(frontdoor, "_environment_of", lambda run_id: "desktop")
     monkeypatch.setattr(current_runtime().stream, "active_run_id", "desk-1")
@@ -93,7 +98,7 @@ async def test_only_the_run_that_owns_the_stream_reports_a_live_view(monkeypatch
         return SimpleNamespace(executor=_Desktop()), record(run_id)
 
     monkeypatch.setattr(frontdoor, "_require_run", require)
-    monkeypatch.setattr(frontdoor, "_steps", lambda loop, run_id: [])
+    monkeypatch.setattr(frontdoor, "_steps_and_feed", lambda loop, run_id: ([], _feed(run_id)))
     monkeypatch.setattr(frontdoor, "_waiting", lambda loop, record: None)
     monkeypatch.setattr(frontdoor, "_environment_of", lambda run_id: "desktop")
     monkeypatch.setattr(current_runtime().stream, "active_run_id", "old-run")
@@ -122,7 +127,10 @@ async def test_the_run_room_never_gets_a_secret_steps_screenshot(monkeypatch, tm
         return loop, record
 
     monkeypatch.setattr(frontdoor, "_require_run", require)
-    monkeypatch.setattr(frontdoor, "_steps", lambda loop, run_id: [{"step": 1, "screenshot": shot}])
+    monkeypatch.setattr(
+        frontdoor, "_steps_and_feed",
+        lambda loop, run_id: ([{"step": 1, "screenshot": shot}], step_feed.feed_context(run_id, tmp_path, "browser")),
+    )
     monkeypatch.setattr(frontdoor, "_waiting", lambda loop, record: None)
     monkeypatch.setattr(frontdoor, "_environment_of", lambda run_id: "browser")
     assert (await frontdoor.run_status("r1"))["latest_screenshot"] == shot

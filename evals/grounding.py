@@ -48,7 +48,7 @@ from typing import Any, Protocol
 
 import httpx
 
-from evals.osworld import GEMINI_API_BASE_URL, checkout_version
+from evals.bench_runner import GEMINI_API_BASE_URL, checkout_version
 from operon.agent.actions.zoom import zoom_settings
 from operon.models.capture import CaptureFrame
 from operon.models.common import RunStatus

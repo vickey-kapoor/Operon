@@ -190,6 +190,7 @@ Mistakes caught in review, by Codex, or by a failed run, one line each. A PR tha
 its lesson here, or, if code can check it, a guard in `tests/test_invariants.py`. Lines marked [guarded: ...] name that
 guard; [drift check: ...] names a test that only catches honest drift.
 
+- Keep Linux desktop CI at two isolated workers. With three simultaneous XFCE starts, the scroll fixture received only two of three wheel events (run 50731677110).
 - Repeated line separators can produce hundreds of thousands of empty lines. Preserve the boundaries and skip plan pattern matching on those lines.
 - Managed Chromium can block data URLs. Use Playwright route fulfillment for offline tests that need a real navigation.
 - Browser session tests need hashable page fakes that support weak references because the executor tracks listener registration in a `WeakSet`.

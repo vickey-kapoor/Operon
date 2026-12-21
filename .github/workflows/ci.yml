@@ -226,7 +226,7 @@ jobs:
           GEMINI_API_KEY: fake-test-key
           OPERON_E2E_REQUIRE_DESKTOP: "true"
           OPERON_E2E_ARTIFACTS_DIR: ${{ runner.temp }}/e2e-artifacts
-        run: uv run pytest tests/desktop_e2e -m desktop_container -o addopts="" -n 3 --dist loadfile -v --tb=short
+        run: uv run pytest tests/desktop_e2e -m desktop_container -o addopts="" -n 2 --dist loadfile -v --tb=short
 
       - name: Upload the run evidence (screenshots, run.jsonl, state.json)
         if: always()

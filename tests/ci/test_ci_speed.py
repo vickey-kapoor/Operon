@@ -94,9 +94,9 @@ def _desktop_steps() -> list[dict[str, Any]]:
     return JOBS["desktop"]["steps"]
 
 
-def test_linux_desktop_runs_the_full_suite_on_three_isolated_workers() -> None:
+def test_linux_desktop_runs_the_full_suite_on_two_isolated_workers() -> None:
     line = _pytest_line("desktop", "pytest tests/desktop_e2e")
-    assert line == 'uv run pytest tests/desktop_e2e -m desktop_container -o addopts="" -n 3 --dist loadfile -v --tb=short'
+    assert line == 'uv run pytest tests/desktop_e2e -m desktop_container -o addopts="" -n 2 --dist loadfile -v --tb=short'
 
 
 def test_the_desktop_job_prebuilds_the_image_from_the_actions_cache_before_pytest() -> None:

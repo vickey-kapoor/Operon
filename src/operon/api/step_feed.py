@@ -430,6 +430,20 @@ def _mask_lines(ctx: FeedContext, text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def batch_typed_values(executed: Any) -> list[str]:
+    """Texts a batch actually typed, including a type that finished before a later child failed.
+
+    The saved row is the batch, whose own text is empty. The done check already knows which
+    children ran and which type sent no text, so the summary uses that same reading.
+    """
+    from operon.agent import done_proof
+
+    found: list[done_proof.LoggedAction] = []
+    payload = executed.model_dump(mode="json") if hasattr(executed, "model_dump") else executed
+    done_proof._collect_executed(payload, found)
+    return [item.text for item in found if item.action_type == "type" and item.text]
+
+
 def finished_summary(
     ctx: FeedContext,
     steps: list[dict[str, Any]],
@@ -452,16 +466,23 @@ def finished_summary(
             done.append(label)
     values: list[dict[str, Any]] = []
     for step in rows:
-        text = step.get("text")
-        if step.get("action_type") != "type" or not step.get("ok") or not text:
-            continue
-        if str(step.get("detail") or "").startswith("Stopped before typing"):
-            continue  # the focus click opened a dialog; no text was sent
         if ctx.secret_steps is None or step.get("step") in ctx.secret_steps:
             continue
-        shown = _mask(ctx, text, VALUE_LIMIT)
-        if shown:
-            values.append({"step": step.get("step"), "value": shown})
+        texts: list[str] = []
+        if step.get("action_type") == "batch":
+            # A batch row's own text is empty. typed_values are the TYPE children that ran.
+            texts = [text for text in (step.get("typed_values") or []) if text]
+        else:
+            text = step.get("text")
+            if step.get("action_type") != "type" or not step.get("ok") or not text:
+                continue
+            if str(step.get("detail") or "").startswith("Stopped before typing"):
+                continue  # the focus click opened a dialog; no text was sent
+            texts = [text]
+        for text in texts:
+            shown = _mask(ctx, text, VALUE_LIMIT)
+            if shown:
+                values.append({"step": step.get("step"), "value": shown})
     ran_fine = sum(1 for s in rows if s.get("ok"))
     checked: list[str] = []
     if succeeded:

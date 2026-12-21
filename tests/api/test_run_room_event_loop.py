@@ -77,8 +77,24 @@ async def test_a_runs_report_reads_off_the_event_loop_and_builds_its_feed_once(m
     assert feeds[0] != threading.get_ident()
 
 
+async def test_listing_runs_builds_the_browser_loop_on_the_event_loop(monkeypatch, tmp_path, scheduled) -> None:
+    await _finished_run(monkeypatch, tmp_path, scheduled)
+    loop_thread = threading.get_ident()
+    built_on: list[int] = []
+    real = frontdoor._loops.get_agent_loop
+
+    def tracked():
+        built_on.append(threading.get_ident())
+        return real()
+
+    monkeypatch.setattr(frontdoor._loops, "get_agent_loop", tracked)
+    await list_runs(limit=5)
+    await interrupted()
+    assert built_on and all(thread == loop_thread for thread in built_on)
+
+
 async def test_the_interrupted_list_reads_off_the_event_loop(monkeypatch) -> None:
     held, calls, entered, release = _blocking(None)
-    monkeypatch.setattr(frontdoor, "interrupted_runs", _slow(lambda: [], held))
+    monkeypatch.setattr(frontdoor, "interrupted_runs", _slow(lambda root=None: [], held))
     result = await _off_the_loop(calls, entered, release, interrupted)
     assert result == {"runs": []}

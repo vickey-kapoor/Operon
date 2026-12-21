@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
+from operon.agent.policy.thin import OwnDoneVerifier
 from operon.api import frontdoor, step_feed, ws_stream
 from operon.api.runtime import loops, tasks
 from operon.api.server import app
@@ -102,10 +103,71 @@ def test_a_secret_step_shows_no_value_and_unknown_secret_steps_show_none() -> No
     assert _card(steps, ctx=unreadable)["final_answer"] == ""  # an unreadable secret: every text is withheld
 
 
+def test_a_batch_shows_the_text_its_type_children_sent() -> None:
+    from operon.models.execution import ExecutedAction
+
+    batch = AgentAction(
+        action_type=ActionType.BATCH,
+        actions=[
+            AgentAction(action_type=ActionType.CLICK, x=1, y=2),
+            AgentAction(action_type=ActionType.TYPE, text="Bright Smile"),
+        ],
+    )
+    executed = ExecutedAction(action=batch, success=True, detail="ok")
+    step = _step(1, "batch", "Clicked, then typed", text=None)
+    step["typed_values"] = step_feed.batch_typed_values(executed)
+    assert _card([step])["values"] == [{"step": 1, "value": "Bright Smile"}]
+
+    stopped = ExecutedAction(
+        action=batch, success=True, detail="Stopped after type: Stopped before typing: the page asked a question",
+        batch_failed_index=1, stopped_before_typing=True,
+    )
+    step["typed_values"] = step_feed.batch_typed_values(stopped)
+    assert _card([step])["values"] == []
+
+    failed = ExecutedAction(
+        action=batch, success=False, detail="Batch failed on click: miss", batch_failed_index=0,
+    )
+    # The click failed first, so the type after it never ran.
+    assert step_feed.batch_typed_values(failed) == []
+    ran = AgentAction(
+        action_type=ActionType.BATCH,
+        actions=[
+            AgentAction(action_type=ActionType.TYPE, text="Ada"),
+            AgentAction(action_type=ActionType.CLICK, x=1, y=2),
+        ],
+    )
+    kept = ExecutedAction(action=ran, success=False, detail="Batch failed on click: miss", batch_failed_index=1)
+    step["ok"] = False
+    step["typed_values"] = step_feed.batch_typed_values(kept)
+    assert _card([step])["values"] == [{"step": 1, "value": "Ada"}]
+    assert _card([step], ctx=_ctx({1}))["values"] == []
+
+
 def test_the_card_caps_its_lists_and_says_how_many_more() -> None:
     steps = [_step(n, "click", f"Clicked ({n}, 0)") for n in range(1, 13)]
     card = _card(steps)
     assert len(card["done"]) == step_feed.SUMMARY_ITEMS and card["done_more"] == 12 - step_feed.SUMMARY_ITEMS
+
+
+async def test_the_report_lists_a_value_typed_inside_a_batch(monkeypatch, tmp_path, scheduled) -> None:
+    batch = AgentAction(
+        action_type=ActionType.BATCH,
+        actions=[
+            AgentAction(action_type=ActionType.CLICK, x=4, y=5),
+            AgentAction(action_type=ActionType.TYPE, text="Bright Smile"),
+        ],
+    )
+    loop, _ = build_loop(monkeypatch, tmp_path, [batch, AgentAction(action_type=ActionType.STOP, text="Saved.")])
+    loop.verifier_service = OwnDoneVerifier()
+    _use(monkeypatch, loop)
+    async with _client() as client:
+        run_id = (await _start(client, permission_mode="auto"))["run_id"]
+        await loop.step_run(StepRequest(run_id=run_id))
+        await loop.step_run(StepRequest(run_id=run_id))
+        await bg_writer.flush()
+        report = (await client.get(f"/app/api/runs/{run_id}/report")).json()
+    assert report["summary_card"]["values"] == [{"step": 1, "value": "Bright Smile"}]
 
 
 async def test_the_report_of_a_checked_run_carries_the_banner_and_the_card(monkeypatch, tmp_path, scheduled) -> None:

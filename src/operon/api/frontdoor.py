@@ -43,6 +43,7 @@ from operon.models.common import (
     StrictModel,
 )
 from operon.models.logs import StepLog
+from operon.models.policy import ActionType
 from operon.store.background_writer import bg_writer
 from operon.store.replay import load_run_replay
 from operon.store.run_store import stored_environment
@@ -281,6 +282,11 @@ def _steps_and_feed(loop, run_id: str) -> tuple[list[dict[str, Any]], step_feed.
             "why": why,
             # The full typed text: a STOP carries the task's answer here.
             "text": entry.executed_action.action.text,
+            "typed_values": (
+                step_feed.batch_typed_values(entry.executed_action)
+                if entry.executed_action.action.action_type is ActionType.BATCH
+                else []
+            ),
             "screenshot": _screenshot(entry),
             **step_feed.step_fields(feed, entry, why),
         })
@@ -435,13 +441,22 @@ async def resume_interrupted(run_id: str) -> dict[str, Any]:
     return await run_status(run_id)
 
 
-def interrupted_runs() -> list[dict[str, Any]]:
+def runs_root() -> Path:
+    """The runs folder the browser loop stores.
+
+    Call this on the API event loop. Building that loop from a worker can race a run start
+    and leave the run on a loop the later routes no longer use.
+    """
+    return Path(_loops.get_agent_loop().run_store.root_dir)
+
+
+def interrupted_runs(root: Path | None = None) -> list[dict[str, Any]]:
     """Runs a restart interrupted, newest first; empty with OPERON_CHECKPOINTS off."""
     if not get_settings().checkpoints:
         return []
     from operon.store.checkpoints import list_interrupted
 
-    root = Path(_loops.get_agent_loop().run_store.root_dir)
+    root = Path(root) if root is not None else runs_root()
     return [
         {
             "run_id": s.run_id,
@@ -620,13 +635,15 @@ def outcome_banner(record) -> dict[str, str]:
     return {"text": outcome, "tone": "stopped" if record.status is RunStatus.CANCELLED else "info"}
 
 
-def recent_runs(limit: int = 20) -> list[dict[str, Any]]:
+def recent_runs(limit: int = 20, root: Path | None = None) -> list[dict[str, Any]]:
     """The newest runs on this computer, newest first, for listings.
 
-    Reads each run's ``state.json`` under the runs directory, which both loops share."""
+    Reads each run's ``state.json`` under the runs directory, which both loops share.
+    ``root`` is resolved on the event loop by the route, so this disk read can run in a worker
+    without building the browser loop there."""
     from operon.models.state import AgentState
 
-    root = Path(_loops.get_agent_loop().run_store.root_dir)
+    root = Path(root) if root is not None else runs_root()
     if not root.exists():
         return []
     dirs = sorted(

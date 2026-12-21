@@ -22,6 +22,7 @@ from operon.agent import control as run_control
 from operon.agent.loop import AgentLoop, RunStartFailed
 from operon.agent.loop_flag import loop_flag_text
 from operon.agent.policy.trust_gate import resolve_permission_mode
+from operon.agent.running_plan import MAX_ANSWER_CHARS, clip_plan_text
 from operon.api import step_feed
 from operon.api import ws_stream as _ws_stream
 from operon.api.legacy_rationale import legacy_rationales as _legacy_rationales
@@ -242,7 +243,7 @@ def _own_plan_answer(entry: StepLog) -> str | None:
     answer = getattr(entry, "plan_answer", None)  # saved only with the flag on, shown whatever the flag says now
     if not answer:
         return None
-    return clean_text(answer, default_masker().needles(strict=False))
+    return clip_plan_text(clean_text(answer, default_masker().needles(strict=False)), MAX_ANSWER_CHARS)
 
 
 def _steps(loop, run_id: str) -> list[dict[str, Any]]:

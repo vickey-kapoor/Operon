@@ -28,7 +28,8 @@ _STEP = re.compile(r"^\s*(?:[-*]\s+)?\[\s*(?:([xX>])\s*)?\]\s*(.*)$")
 _ANSWER = re.compile(r"^\s*(?:[-*]\s+)?\**ANSWER\**\s*:\**\s*(.*)$", re.IGNORECASE)
 
 
-def _clip(text: str, limit: int) -> str:
+def clip_plan_text(text: str, limit: int) -> str:
+    """Shorten a plan line for a view. Call this only after secrets have been masked."""
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
@@ -176,11 +177,13 @@ def parse_plan_block(text: str | None) -> RunningPlan | None:
             mark, body = (step.group(1) or "").lower(), step.group(2).strip()
             if body and len(steps) < MAX_STEPS:
                 status: PlanStatus = "done" if mark == "x" else "now" if mark == ">" else "todo"
-                steps.append(PlanStep(text=_clip(body, MAX_LINE_CHARS), status=status))
+                # Keep the full line: a view masks secrets, then clips. Clipping first
+                # would leave a fragment the masker can no longer match (KAN-103).
+                steps.append(PlanStep(text=body, status=status))
             continue
         said = _ANSWER.match(line)
         if said:
-            answer = _clip(said.group(1).strip(), MAX_ANSWER_CHARS) or None
+            answer = said.group(1).strip() or None
             continue
         break  # the block ended
     if not steps:

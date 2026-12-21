@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
+from operon.agent.running_plan import MAX_ANSWER_CHARS, MAX_LINE_CHARS, clip_plan_text
 from operon.core.secret_text import clean_text, default_masker
+
+
+def _shown(text: str, needles: Any, limit: int) -> str:
+    """Mask the whole plan line, then shorten it for the view."""
+    return clip_plan_text(clean_text(text, needles), limit)
 
 
 def plan_field(record) -> dict[str, Any] | None:
@@ -14,8 +20,8 @@ def plan_field(record) -> dict[str, Any] | None:
         return None
     needles = default_masker().needles(strict=False)
     return {
-        "steps": [{"text": clean_text(s.text, needles), "status": s.status} for s in plan.steps],
-        "answer": clean_text(plan.answer, needles) if plan.answer else None,
+        "steps": [{"text": _shown(s.text, needles, MAX_LINE_CHARS), "status": s.status} for s in plan.steps],
+        "answer": _shown(plan.answer, needles, MAX_ANSWER_CHARS) if plan.answer else None,
     }
 
 

@@ -58,7 +58,9 @@ def test_steps_are_capped_at_eight_and_long_lines_are_cut() -> None:
     plan = parse_plan_block("PLAN:\n" + lines + "\n[ ] " + "x" * 500)
     assert plan is not None and len(plan.steps) == 8
     long = parse_plan_block("PLAN:\n[ ] " + "x" * 500)
-    assert long is not None and len(long.steps[0].text) <= 200
+    assert long is not None and long.steps[0].text == "x" * 500
+    field = _plan_field(SimpleNamespace(running_plan=long))
+    assert field is not None and len(field["steps"][0]["text"]) <= 200
 
 
 @pytest.mark.parametrize("text", [None, "", "no plan here", "PLAN:", "PLAN:\njust words", "[x] no header"])
@@ -159,6 +161,25 @@ def test_a_secret_in_the_plan_is_masked_in_the_report(monkeypatch) -> None:
     }))
     field = _plan_field(state)
     assert field is not None and secret not in json.dumps(field)
+
+
+def test_a_secret_across_the_plan_cut_is_masked_before_the_view_clips(monkeypatch) -> None:
+    """A stored secret that crosses the 200-character step cut must still be masked (Codex on #540)."""
+    from operon.agent.running_plan import MAX_ANSWER_CHARS, MAX_LINE_CHARS
+    from operon.core import secret_text
+    from operon.core.secret_text import clean_jsonl_text, secret_needles
+
+    secret = "supersecretvalue1234567890"
+    monkeypatch.setattr(secret_text, "_env_secret_values", lambda: [secret])
+    step = "x" * (MAX_LINE_CHARS - 8) + secret
+    answer = "y" * (MAX_ANSWER_CHARS - 8) + secret
+    plan = parse_plan_block(f"PLAN:\n[>] {step}\nANSWER: {answer}")
+    assert plan is not None and secret in plan.steps[0].text and secret in (plan.answer or "")
+    field = _plan_field(SimpleNamespace(running_plan=plan))
+    shown = json.dumps(field)
+    assert field is not None and secret not in shown and secret[:8] not in shown
+    cleaned = clean_jsonl_text(json.dumps({"running_plan": plan.model_dump()}), secret_needles([secret]))
+    assert secret not in cleaned and secret[:8] not in cleaned
 
 
 def test_a_block_joined_onto_one_line_is_read() -> None:

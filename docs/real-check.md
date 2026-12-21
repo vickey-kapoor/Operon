@@ -19,8 +19,9 @@ still opens the link and checks that the run really shows the change. A branch t
 (`mergeable_state` dirty) is not merged either. A branch that is behind main (`mergeable_state` behind)
 is not merged either; the sweep asks GitHub to update it with the expected head SHA and leaves one note
 per head. After that update the gate looks up CI, Security and Red test pull-request runs on the new
-head and dispatches only a workflow whose pull-request run is missing. A fallback CI dispatch uses the
-pull-request job set. The updated head is a new commit and needs its own Real check.
+head and dispatches a workflow whose pull-request run is missing or never started (`action_required`,
+cancelled, skipped, startup_failure). A fallback CI dispatch uses the pull-request job set. The updated
+head is a new commit and needs its own Real check.
 
 ## Where to put it
 

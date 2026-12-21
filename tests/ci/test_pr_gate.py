@@ -3503,6 +3503,8 @@ def test_an_updated_branch_dispatches_the_free_checks() -> None:
     assert 'gh workflow run security.yml --repo "$REPO" --ref "$branch" -f "base=$base" -f "head=$sha"' in run
     assert 'gh workflow run red-test.yml --repo "$REPO" --ref "$branch" -f "pr=$n"' in run
     assert "event=pull_request" in run and "head_sha=" in run
+    assert "action_required" in run or ".conclusion ==" in run
+    assert "per_page=20" in run
     for banned in ("benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml"):
         assert banned not in run, banned
     assert run.index("^[0-9]+:[0-9a-f]{40}:[0-9a-f]{40}:[A-Za-z0-9._/-]+$") < run.index("gh workflow run")
@@ -3532,13 +3534,19 @@ if [ "$1" = "api" ]; then
   esac
   case "$*" in
     *"event=pull_request"*) ;;
-    *) echo '{"total_count":0}'; exit 0 ;;
+    *) echo '{"total_count":0,"workflow_runs":[]}'; exit 0 ;;
   esac
   eval "count=\${FAKE_PR_RUNS_$wf:-0}"
-  case "$*" in
-    *"--jq"*) printf '%s\n' "$count" ;;
-    *) printf '{"total_count":%s}\n' "$count" ;;
-  esac
+  eval "conclusion=\${FAKE_PR_CONCLUSION_$wf:-success}"
+  eval "status=\${FAKE_PR_STATUS_$wf:-completed}"
+  runs=""
+  i=0
+  while [ "$i" -lt "$count" ]; do
+    if [ -n "$runs" ]; then runs="$runs,"; fi
+    runs="$runs{\"status\":\"$status\",\"conclusion\":\"$conclusion\"}"
+    i=$((i + 1))
+  done
+  printf '{"total_count":%s,"workflow_runs":[%s]}\n' "$count" "$runs"
   exit 0
 fi
 if [ "$1" = "workflow" ] && [ "$2" = "run" ]; then
@@ -3555,6 +3563,9 @@ def _run_updated_checks(
     ci: int = 0,
     security: int = 0,
     red_test: int = 0,
+    ci_conclusion: str = "success",
+    security_conclusion: str = "success",
+    red_test_conclusion: str = "success",
     token: str = _UPDATED_TOKEN,
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     import os
@@ -3579,6 +3590,9 @@ def _run_updated_checks(
         "FAKE_PR_RUNS_ci": str(ci),
         "FAKE_PR_RUNS_security": str(security),
         "FAKE_PR_RUNS_red_test": str(red_test),
+        "FAKE_PR_CONCLUSION_ci": ci_conclusion,
+        "FAKE_PR_CONCLUSION_security": security_conclusion,
+        "FAKE_PR_CONCLUSION_red_test": red_test_conclusion,
     }
     done = subprocess.run([bash, str(script)], env=env, capture_output=True, text=True, check=False)
     calls = log.read_text(encoding="utf-8") if log.exists() else ""
@@ -3605,6 +3619,24 @@ def test_an_updated_branch_dispatches_only_the_missing_workflow(tmp_path: Path) 
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
+def test_an_updated_branch_dispatches_when_the_pull_request_run_never_started(tmp_path: Path) -> None:
+    """#538 heads 7842d5d and 6e066ad had action_required pull-request runs that never executed."""
+    done, calls = _run_updated_checks(
+        tmp_path, ci=1, security=1, red_test=1,
+        ci_conclusion="success",
+        security_conclusion="action_required",
+        red_test_conclusion="cancelled",
+    )
+    assert done.returncode == 0, done.stderr
+    dispatched = [line for line in calls.splitlines() if line.startswith("workflow run ")]
+    assert dispatched == [
+        'workflow run security.yml --repo o/r --ref cursor/behind-branch -f base=' + ("d" * 40) + " -f head=" + ("c" * 40),
+        "workflow run red-test.yml --repo o/r --ref cursor/behind-branch -f pr=538",
+    ]
+    assert "ci.yml" not in "\n".join(dispatched)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
 def test_an_updated_branch_fallback_dispatches_missing_workflows_with_the_pr_job_set(tmp_path: Path) -> None:
     done, calls = _run_updated_checks(tmp_path)
     assert done.returncode == 0, done.stderr
@@ -3616,10 +3648,6 @@ def test_an_updated_branch_fallback_dispatches_missing_workflows_with_the_pr_job
     ]
     for banned in ("benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml"):
         assert banned not in calls, banned
-
-
-def _deferred_job_runs(event: str, pr_job_set: bool = False) -> bool:
-    return event in ("push", "schedule") or (event == "workflow_dispatch" and not pr_job_set)
 
 
 def test_a_gate_fallback_ci_dispatch_does_not_run_the_five_deferred_suites() -> None:
@@ -3644,10 +3672,6 @@ def test_a_gate_fallback_ci_dispatch_does_not_run_the_five_deferred_suites() -> 
             deferred.remove(job["name"])
             assert job.get("if") == expected_if, job["name"]
     assert not deferred
-    assert not _deferred_job_runs("pull_request")
-    assert not _deferred_job_runs("workflow_dispatch", pr_job_set=True)
-    assert _deferred_job_runs("workflow_dispatch", pr_job_set=False)
-    assert _deferred_job_runs("push")
     windows = next(s["run"] for s in ci["jobs"]["test-windows"]["steps"] if s.get("name") == "Run tests")
     assert "$env:PR_JOB_SET -eq 'true'" in windows
     assert "--ignore=tests/ci" in windows and "--ignore=tests/evals" in windows

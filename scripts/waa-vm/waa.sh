@@ -116,7 +116,12 @@ build_image() {
     -c './entry.sh --prepare-image true --start-client false' || status=$?
   echo "image build container ended with status $status; golden.new holds:"
   ls -la "$DATA/golden.new"
-  [ "$status" -eq 0 ] || die "the image build did not finish (status $status); the old golden image, if any, is untouched"
+  # Upstream entry.sh ends with `wait -n` after entry_setup.sh has returned. The VM is a child of
+  # entry_setup.sh, not of entry.sh, so a finished build exits 127. Timeout is 124; any other status fails.
+  # 127 is not proof of success: a failed shutdown still reaches `wait -n`, so windows.boot is the completion check.
+  if [ "$status" -ne 0 ] && [ "$status" -ne 127 ]; then
+    die "the image build did not finish (status $status); the old golden image, if any, is untouched"
+  fi
   # entry.sh does not fail when the shutdown request fails, so check what it leaves: upstream names windows.boot.
   [ -f "$DATA/golden.new/windows.boot" ] || die "the build left no windows.boot: not a finished WAA image"
   as_root "-v $DATA:/data" bash -c 'rm -rf /data/golden.old; if [ -d /data/golden ]; then mv /data/golden /data/golden.old; fi; mv /data/golden.new /data/golden; rm -rf /data/golden.old'

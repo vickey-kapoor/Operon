@@ -141,6 +141,14 @@ def test_no_port_is_published_and_keys_pass_by_name_only() -> None:
         assert f"-e {key} " in text and f"{key}=" not in text and f"${key}" not in text
 
 
+def test_a_finished_image_build_accepts_entry_sh_wait_n_status() -> None:
+    """Codex on #541: pinned entry.sh ends in wait -n with no children, so a finished build exits 127."""
+    text = _script()
+    assert '[ "$status" -ne 0 ] && [ "$status" -ne 127 ]' in text
+    assert '[ "$status" -eq 0 ]' not in text
+    assert "windows.boot" in text
+
+
 def test_the_script_passes_shellcheck() -> None:
     shellcheck = shutil.which("shellcheck")
     if not shellcheck:

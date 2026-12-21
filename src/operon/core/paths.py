@@ -207,3 +207,12 @@ def desktop_artifacts_dir() -> Path:
 def test_artifacts_dir() -> Path:
     """Return the test artifact directory."""
     return _env_path("OPERON_TEST_ARTIFACTS_ROOT", runtime_dir() / "test-artifacts")
+
+
+def browser_profile_dir() -> Path:
+    """Return Operon's own persistent browser profile folder (KAN-406).
+
+    Always ``<runtime root>/browser-profile``: there is no setting to point it elsewhere, so it
+    can never be an everyday Chrome or Edge profile.
+    """
+    return runtime_dir() / "browser-profile"

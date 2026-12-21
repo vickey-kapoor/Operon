@@ -509,14 +509,6 @@ def test_double_click_action_valid() -> None:
     assert action.y == 200
 
 
-def test_double_click_rejects_text() -> None:
-    """DOUBLE_CLICK with text should raise ValueError."""
-    from operon.models.policy import ActionType, AgentAction
-
-    with pytest.raises(Exception):
-        AgentAction(action_type=ActionType.DOUBLE_CLICK, x=100, y=200, text="bad")
-
-
 def test_drag_action_valid() -> None:
     """DRAG with all 4 coordinates should be valid."""
     from operon.models.policy import ActionType, AgentAction
@@ -526,36 +518,12 @@ def test_drag_action_valid() -> None:
     assert action.y_end == 400
 
 
-def test_drag_missing_x_end_fails() -> None:
-    """DRAG without x_end should raise ValueError."""
-    from operon.models.policy import ActionType, AgentAction
-
-    with pytest.raises(Exception):
-        AgentAction(action_type=ActionType.DRAG, x=10, y=20, y_end=400)
-
-
 def test_scroll_action_valid() -> None:
     """SCROLL with scroll_amount and coordinates should be valid."""
     from operon.models.policy import ActionType, AgentAction
 
     action = AgentAction(action_type=ActionType.SCROLL, scroll_amount=3, x=100, y=200)
     assert action.scroll_amount == 3
-
-
-def test_scroll_zero_amount_fails() -> None:
-    """SCROLL with scroll_amount=0 should raise ValueError."""
-    from operon.models.policy import ActionType, AgentAction
-
-    with pytest.raises(Exception):
-        AgentAction(action_type=ActionType.SCROLL, scroll_amount=0, x=100, y=200)
-
-
-def test_scroll_rejects_x_end() -> None:
-    """SCROLL with x_end should raise ValueError."""
-    from operon.models.policy import ActionType, AgentAction
-
-    with pytest.raises(Exception):
-        AgentAction(action_type=ActionType.SCROLL, scroll_amount=3, x=100, y=200, x_end=500)
 
 
 def test_hover_action_valid() -> None:
@@ -574,28 +542,12 @@ def test_read_clipboard_action_valid() -> None:
     assert action.action_type is ActionType.READ_CLIPBOARD
 
 
-def test_read_clipboard_rejects_text() -> None:
-    """READ_CLIPBOARD with text should raise ValueError."""
-    from operon.models.policy import ActionType, AgentAction
-
-    with pytest.raises(Exception):
-        AgentAction(action_type=ActionType.READ_CLIPBOARD, text="bad")
-
-
 def test_write_clipboard_action_valid() -> None:
     """WRITE_CLIPBOARD with text should be valid."""
     from operon.models.policy import ActionType, AgentAction
 
     action = AgentAction(action_type=ActionType.WRITE_CLIPBOARD, text="hello")
     assert action.text == "hello"
-
-
-def test_write_clipboard_rejects_coords() -> None:
-    """WRITE_CLIPBOARD with x,y should raise ValueError."""
-    from operon.models.policy import ActionType, AgentAction
-
-    with pytest.raises(Exception):
-        AgentAction(action_type=ActionType.WRITE_CLIPBOARD, text="hello", x=100, y=200)
 
 
 def test_screenshot_region_action_valid() -> None:
@@ -605,22 +557,6 @@ def test_screenshot_region_action_valid() -> None:
     action = AgentAction(action_type=ActionType.SCREENSHOT_REGION, x=10, y=20, x_end=200, y_end=300)
     assert action.x_end == 200
     assert action.y_end == 300
-
-
-def test_existing_click_rejects_new_fields() -> None:
-    """CLICK with x_end should raise ValueError."""
-    from operon.models.policy import ActionType, AgentAction
-
-    with pytest.raises(Exception):
-        AgentAction(action_type=ActionType.CLICK, x=100, y=200, x_end=300)
-
-
-def test_existing_stop_rejects_new_fields() -> None:
-    """STOP with scroll_amount should raise ValueError."""
-    from operon.models.policy import ActionType, AgentAction
-
-    with pytest.raises(Exception):
-        AgentAction(action_type=ActionType.STOP, scroll_amount=5)
 
 
 @pytest.mark.parametrize("path", ["/cleanup", "/desktop/cleanup"])

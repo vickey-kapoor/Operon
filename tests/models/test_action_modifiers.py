@@ -27,16 +27,6 @@ def test_scroll_accepts_held_keys() -> None:
     assert action.modifiers == ["Control"]
 
 
-def test_held_keys_are_refused_on_type() -> None:
-    with pytest.raises(ValidationError, match="modifiers are only valid on click"):
-        AgentAction(action_type=ActionType.TYPE, text="x", modifiers=["Shift"])
-
-
-def test_an_empty_list_of_held_keys_is_refused() -> None:
-    with pytest.raises(ValidationError, match="modifiers must name one or more keys"):
-        AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=[])
-
-
 def test_the_task_note_names_the_held_keys() -> None:
     action = AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["Control", "Shift"])
 

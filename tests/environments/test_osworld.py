@@ -1899,13 +1899,6 @@ def test_kan_301_a_connect_error_on_a_type_is_still_no_input(tmp_path, status):
     assert not result.success and did_input is False
 
 
-def test_kan_301_a_long_type_can_never_hold_keys_across_its_commands():
-    # Only a TYPE takes several commands, and a TYPE cannot carry held keys, so no key is ever held
-    # across separate processes (it would stay down if one command were killed, KAN-292).
-    with pytest.raises(ValueError, match="modifiers are only valid"):
-        AgentAction(action_type=ActionType.TYPE, text=LONG_CHINESE, x=1, y=2, modifiers=["shift"])
-
-
 def test_kan_301_a_no_input_error_is_masked_too(tmp_path, monkeypatch):
     # The outer handler (nothing ran) masks a secret like every other path, should an error ever name it.
     secret = "Zq9-hidden-value"

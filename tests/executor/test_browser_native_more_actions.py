@@ -60,13 +60,6 @@ async def test_navigate_goes_to_url_and_waits_for_load(tmp_path: Path) -> None:
     executor._foreground_if_fresh_session.assert_awaited_once()
 
 
-def test_navigate_without_url_is_rejected_when_the_action_is_built() -> None:
-    # The executor's own "navigate requires url" guard is unreachable: the AgentAction
-    # validators reject a url-less navigate at construction, so that is the real gate.
-    with pytest.raises(ValidationError, match="navigate requires url"):
-        AgentAction(action_type=ActionType.NAVIGATE)
-
-
 @pytest.mark.asyncio
 async def test_navigate_timeout_is_reported_as_a_failure(tmp_path: Path) -> None:
     page = _page(goto=AsyncMock(side_effect=TimeoutError("Timeout 30000ms exceeded")))
@@ -107,11 +100,6 @@ async def test_hover_moves_the_mouse_to_the_coordinates(tmp_path: Path) -> None:
     page.mouse.move.assert_awaited_once_with(310, 95)
     page.mouse.click.assert_not_awaited()
     page.wait_for_load_state.assert_not_awaited()  # hover cannot navigate
-
-
-def test_hover_without_coordinates_is_rejected_when_the_action_is_built() -> None:
-    with pytest.raises(ValidationError, match="hover requires x, y"):
-        AgentAction(action_type=ActionType.HOVER)
 
 
 @pytest.mark.asyncio

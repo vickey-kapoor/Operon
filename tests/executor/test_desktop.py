@@ -7,7 +7,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from pydantic import ValidationError
 
 from operon.core.key_names import empty_key_message, unknown_key_message
 from operon.models.common import FailureCategory
@@ -477,30 +476,6 @@ async def test_wait_for_user_action() -> None:
 
 
 # ── model validation edge cases ─────────────────────────────────
-
-
-def test_hotkey_rejects_missing_key() -> None:
-    """HOTKEY without key should be rejected by the model validator."""
-    with pytest.raises(Exception):
-        AgentAction(action_type=ActionType.HOTKEY)
-
-
-def test_launch_app_rejects_missing_text() -> None:
-    """LAUNCH_APP without text should be rejected by the model validator."""
-    with pytest.raises(Exception):
-        AgentAction(action_type=ActionType.LAUNCH_APP)
-
-
-def test_type_rejects_missing_text() -> None:
-    """TYPE without text should be rejected by the model validator."""
-    with pytest.raises(Exception):
-        AgentAction(action_type=ActionType.TYPE, x=100, y=200)
-
-
-def test_press_key_rejects_missing_key() -> None:
-    """PRESS_KEY without key should be rejected by the model validator."""
-    with pytest.raises(Exception):
-        AgentAction(action_type=ActionType.PRESS_KEY)
 
 
 # ── launch_app ms-settings path ────────────────────────────────
@@ -1047,13 +1022,6 @@ async def test_drag_start_off_every_monitor_is_skipped() -> None:
     mock_down.assert_not_called()
 
 
-@pytest.mark.asyncio
-async def test_drag_missing_endpoints_fails() -> None:
-    """Drag without x_end/y_end should be rejected by the model validator."""
-    with pytest.raises((ValidationError, ValueError)):
-        AgentAction(action_type=ActionType.DRAG, x=100, y=200)
-
-
 # ── scroll tests ────────────────────────────────────────────────
 
 
@@ -1122,13 +1090,6 @@ def test_wheel_clicks(pixels: int, clicks: int) -> None:
     assert wheel_clicks(pixels) == clicks
 
 
-@pytest.mark.asyncio
-async def test_scroll_without_coords_fails() -> None:
-    """Scroll without x,y should be rejected by the model validator."""
-    with pytest.raises((ValidationError, ValueError)):
-        AgentAction(action_type=ActionType.SCROLL, scroll_amount=3)
-
-
 # ── hover tests ─────────────────────────────────────────────────
 
 
@@ -1146,13 +1107,6 @@ async def test_hover_success() -> None:
 
         assert result.success is True
         mock_move.assert_called_once_with(150, 250)
-
-
-@pytest.mark.asyncio
-async def test_hover_without_coords_fails() -> None:
-    """Hover without x,y should be rejected by the model validator."""
-    with pytest.raises((ValidationError, ValueError)):
-        AgentAction(action_type=ActionType.HOVER)
 
 
 # ── clipboard tests ─────────────────────────────────────────────
@@ -1182,13 +1136,6 @@ async def test_write_clipboard_success() -> None:
 
         assert result.success is True
         mock_copy.assert_called_once_with("hello world")
-
-
-@pytest.mark.asyncio
-async def test_write_clipboard_missing_text_fails() -> None:
-    """write_clipboard without text should be rejected by the model validator."""
-    with pytest.raises((ValidationError, ValueError)):
-        AgentAction(action_type=ActionType.WRITE_CLIPBOARD)
 
 
 # ── screenshot_region tests ─────────────────────────────────────

@@ -43,12 +43,13 @@ def test_only_bench_runner_sets_the_shared_model_settings() -> None:
     copies = {name: names for name, names in found.items() if names and name != "bench_runner.py"}
     assert not copies, f"set these in evals/bench_runner.py instead: {copies}"
     assert set(found.get("bench_runner.py", [])) == MODEL_SETTINGS
-    # The offline scenarios switch the intent check on themselves, so only the paid runners are held to this one.
-    for runner in ("osworld.py", "waa.py", "mind2web.py", "grounding.py"):
-        assert not _settings_set_in(trees[runner], {"OPERON_INTENT_CHECK"}), runner
+    # The offline evals switch the intent check themselves (free, scripted); every other module leaves it to this one.
+    offline = {"harness.py", "scenarios.py", "replay.py"}
+    setters = {name for name, tree in trees.items() if _settings_set_in(tree, {"OPERON_INTENT_CHECK"})}
+    assert setters - offline == {"bench_runner.py"}
 
 
-def test_the_settings_guard_sees_every_way_to_write_one() -> None:
+def test_the_settings_guard_sees_the_usual_ways_to_write_one() -> None:
     for code in ('env = {"GEMINI_MODEL": "x"}', 'env["GEMINI_MODEL"] = "x"', 'env.update(GEMINI_MODEL="x")',
                  'env.setdefault("GEMINI_MODEL", "x")'):
         assert _settings_set_in(ast.parse(code), MODEL_SETTINGS) == {"GEMINI_MODEL"}, code
@@ -83,17 +84,19 @@ def test_no_shared_setting_is_taken_from_the_shell(monkeypatch: pytest.MonkeyPat
         assert {name for name in names if env.get(name, junk) == junk} == set(), runner
 
 
-@pytest.mark.parametrize("runner, floor", [("osworld", 200_000), ("waa", 30_000)])
-def test_each_runner_waits_for_its_own_smallest_drawn_desktop(
-        monkeypatch: pytest.MonkeyPatch, runner: str, floor: int) -> None:
+@pytest.mark.parametrize("runner, floor, settle", [("osworld", 200_000, 20.0), ("waa", 30_000, 5.0)])
+def test_each_runner_keeps_its_own_desktop_size_and_settle_wait(
+        monkeypatch: pytest.MonkeyPatch, runner: str, floor: int, settle: float) -> None:
     from evals import bench_runner
 
     floors: list[int] = []
+    waits: list[float] = []
+    monkeypatch.setattr(bench_runner.time, "sleep", waits.append)
     monkeypatch.setattr(bench_runner, "wait_for_desktop", lambda url, *, min_bytes: floors.append(min_bytes) or True)
     monkeypatch.setattr(bench_runner, "run_cost", lambda run_id, runs_root=None: 0.0)
     env = SimpleNamespace(vm_ip="10.1.1.1", server_port=5000, reset=lambda task_config: {}, evaluate=lambda: 1.0)
     where = {"url": "http://10.1.1.1:5000"} if runner == "waa" else {}
     importlib.import_module(f"evals.{runner}").run_one(
-        env, {"domain": "os", "id": "abc", "instruction": "x"}, {}, **where, max_steps=5, timeout_s=9, settle_s=0,
+        env, {"domain": "os", "id": "abc", "instruction": "x"}, {}, **where, max_steps=5, timeout_s=9,
         run=lambda *a, **k: SimpleNamespace(stdout="", stderr="", returncode=0))
-    assert floors == [floor]
+    assert (floors, waits) == ([floor], [settle])

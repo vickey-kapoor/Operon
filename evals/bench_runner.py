@@ -104,7 +104,6 @@ class BenchSpec:
     url_var: str  # the setting that holds the task VM's address
     platform: str  # OPERON_DESKTOP_PLATFORM
     desktop_min_bytes: int  # the smallest screenshot that counts as a drawn desktop
-    settle_s: float  # wait before the benchmark's evaluator runs
     hybrid: bool  # has --hybrid, and "hybrid" in its report
     none_reset_is_error: bool  # reset returning None means it failed
 

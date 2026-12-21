@@ -43,7 +43,7 @@ SUBSET_FILE = Path(__file__).with_name("osworld_subset.json")
 EVALUATE_SETTLE_S = 20.0
 SPEC = BenchSpec(prog="osworld", benchmark="osworld-verified-subset", title="OSWorld", environment="osworld",
                  url_var="OPERON_OSWORLD_URL", platform="linux", desktop_min_bytes=200_000,
-                 settle_s=EVALUATE_SETTLE_S, hybrid=True, none_reset_is_error=False)
+                 hybrid=True, none_reset_is_error=False)
 # KAN-276: the file guard judges a file tool's path on the runner and, for a path the task does not name, waits for a
 # person, which auto mode never answers, so the first file call would end the task. The files are the task VM's, so a
 # hybrid run allows the home folders and /tmp as the VM spells them, and "~", which the guard reads a relative path

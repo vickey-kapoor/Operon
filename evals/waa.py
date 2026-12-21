@@ -49,7 +49,7 @@ EVALUATE_SETTLE_S = 5.0
 DESKTOP_MIN_BYTES = 30_000
 SPEC = BenchSpec(prog="waa", benchmark="windows-agent-arena-subset", title="Windows Agent Arena", environment="waa",
                  url_var="OPERON_WAA_URL", platform="windows", desktop_min_bytes=DESKTOP_MIN_BYTES,
-                 settle_s=EVALUATE_SETTLE_S, hybrid=False, none_reset_is_error=True)
+                 hybrid=False, none_reset_is_error=True)
 
 
 def load_subset(path: Path = SUBSET_FILE) -> list[dict[str, str]]:

@@ -118,6 +118,8 @@ browser or desktop and a permission mode, press Send, and watch the run with a l
 The page is served from loopback only. The command passes your API key to the page in the address fragment (never printed,
 never sent to the server), and the page keeps it in the browser and removes it from the address at once. Without it, the page asks you
 to paste the key (the `API_KEYS` setting, or the generated `.var/api-key` file).
+The **Control** button above the live view takes over the run (KAN-392): on a browser run your clicks, keys and scroll on the
+live image go to the run's browser; on a desktop run you use your own mouse and keyboard. **Hand back** resumes the run.
 
 **Its own window (KAN-405):** `operon app` starts the API on loopback in the same process and shows the Run room in a small window
 (pywebview, which uses Edge WebView2 on Windows 11, so no second browser engine). Closing the window stops the server. Needs the
@@ -231,7 +233,7 @@ flowchart LR
 Also run `mypy` before a PR. Every code change follows the pipeline: Claude (Opus) plans, a Sonnet coder writes the
 code, Codex's clean review of the head is the independent review for an ordinary PR, and a real $0 run of the change is linked in the PR
 (a one-file bug fix may use the light pipeline, where Claude writes the fix itself; the real $0
-check still runs). A needs-vickey PR also gets a verifier of any model and a Fable review before Vickey's decision.
+check still runs). A needs-vickey PR also gets a verifier of any model and a Fable review before it is merged.
 The step list is in [CLAUDE.md](CLAUDE.md#dev-workflow-claude-plans-haiku-scans-sonnet-codes).
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for conventions and how to report agent failures.
 

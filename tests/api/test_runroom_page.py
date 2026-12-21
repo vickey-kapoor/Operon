@@ -95,3 +95,49 @@ def test_the_page_builds_no_html_from_text() -> None:
 def test_the_intent_check_pause_has_its_own_words() -> None:
     script = (runroom.ASSET_DIR / "runroom.js").read_text(encoding="utf-8")
     assert re.search(r"CATEGORY_WORDS\s*=\s*\{[^}]*\bintent:", script)
+
+
+def test_the_control_button_and_banner_are_in_the_page(client: TestClient) -> None:
+    """KAN-392: the live view header carries Control, the banner says who drives, and no markup is inline."""
+    html = client.get("/app").text
+    for needle in ('id="control-btn"', 'id="control-banner"', 'id="control-hint"', 'tabindex="-1"'):
+        assert needle in html
+    js = client.get("/app/static/runroom.js").text
+    assert "/takeover" in js and "/handback" in js and "/input" in js
+    assert "style=" not in html and "onclick" not in html
+
+
+def test_control_drives_on_live_view_hands_back_with_a_note_and_types_altgr(client: TestClient) -> None:
+    """KAN-392 look-alike fixes, as far as the script text shows them (the browser e2e runs the behaviour)."""
+    js = client.get("/app/static/runroom.js").text
+    assert 'environment !== "desktop"' not in js
+    assert "lastRun.live_view" in js
+    assert 'body = { note: text }' in js
+    assert "AltGraph" in js
+    # Codex on #538: Hand back waits for queued /input, otherwise those clicks and keys are dropped.
+    hand = js[js.index("function toggleControl"):js.index("function sendInput")]
+    assert "control.queue" in hand and "flushPointer()" in hand
+    # Codex on #538: a later draft stays, a double-click is one dblclick, and Ctrl+Escape leaves the live view.
+    assert "input.value.trim() === text" in hand and "currentRunId === runId" in hand
+    assert 'waiting ? "dblclick" : "click"' in js and "ev.detail >= 2" in js
+    assert 'ev.key === "Escape" && ev.ctrlKey' in js and "Ctrl+Escape" in js
+    # Codex on #538: a delayed click stays on its run, a second click is kept, and a key waits for the click.
+    assert "control.clickRunId = currentRunId" in js and "currentRunId === runId" in js
+    keys = js[js.index('keys.addEventListener("keydown"'):js.index('img.addEventListener("wheel"')]
+    assert "flushPointer()" in keys
+
+
+def test_the_live_view_has_an_editable_capture_field_that_types_committed_ime_text(client: TestClient) -> None:
+    """KAN-392: an image cannot take composition, so keys and IME text go through an editable field in the live box."""
+    html = client.get("/app").text
+    box = html[html.index('id="live-box"'):]
+    assert 'id="live-keys"' in box[:box.index('id="live-note"')]
+    assert "<textarea" in html and 'tabindex="-1"' in html
+    css = client.get("/app/static/runroom.css").text
+    live_keys = css[css.index(".live-keys {"):].split("}")[0]
+    assert "opacity: 0" in live_keys and "pointer-events: none" in live_keys and "resize: none" in live_keys
+    js = client.get("/app/static/runroom.js").text
+    assert 'img.addEventListener("keydown"' not in js[js.index("function initControl"):]
+    comp = js[js.index('keys.addEventListener("compositionend"'):js.index('img.addEventListener("wheel"')]
+    assert 'input_type: "type"' in comp and "flushPointer()" in comp and "ev.data" in comp
+    assert 'keys.addEventListener("input"' not in js

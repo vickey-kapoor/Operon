@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,12 @@ from operon.api.run_usage import (
     load_state_from_path,
     summarize_run_usage,
 )
-from operon.core.paths import browser_artifacts_dir, desktop_artifacts_dir, runs_dir
+from operon.core.paths import (
+    browser_artifacts_dir,
+    desktop_artifacts_dir,
+    runs_dir,
+    safe_run_dir,
+)
 from operon.models.common import RunFailureCause, RunStatus, StopReason
 from operon.models.logs import ModelDebugArtifacts, PreStepFailureLog, StepLog
 from operon.models.state import AgentState
@@ -46,13 +52,19 @@ def list_runs(limit: int = 20) -> list[dict[str, Any]]:
 
     runs: list[dict[str, Any]] = []
     for run_dir in sorted((path for path in root.iterdir() if path.is_dir()), key=lambda path: path.stat().st_mtime, reverse=True):
-        state_path = run_dir / "state.json"
+        try:
+            checked_dir = safe_run_dir(root, run_dir.name)
+        except ValueError:
+            continue  # not a plain name, or a folder linked out of the root: skip it, do not fail the whole list
+        state_path = checked_dir / "state.json"
         if not state_path.exists():
             continue
         try:
             state = load_state_from_path(state_path)
         except Exception:
             continue
+        if state.run_id != run_dir.name:
+            continue  # a state copied or hand-edited under another folder name
         runs.append(
             {
                 "run_id": state.run_id,
@@ -77,16 +89,19 @@ def list_runs(limit: int = 20) -> list[dict[str, Any]]:
 def load_run_snapshot(run_id: str) -> dict[str, Any]:
     """Load one run plus current and historical step observer data."""
     root = runs_root()
-    state_path = root / run_id / "state.json"
+    state_path = safe_run_dir(root, run_id) / "state.json"
     if not state_path.exists():
         raise FileNotFoundError(f"Run state not found: {state_path}")
 
     state = load_state_from_path(state_path)
+    if state.run_id != run_id:
+        # A state copied or hand-edited under another folder name is no run, as in the lists and get_run.
+        raise FileNotFoundError(f"Run state not found: {state_path}")
     try:
         entries = load_run_replay(run_id, root_dir=root)
     except FileNotFoundError:
         entries = []
-    run_dir = root / run_id
+    run_dir = safe_run_dir(root, run_id)
     completed_steps = [entry for entry in entries if isinstance(entry, StepLog)]
     pre_step_failures = [entry for entry in entries if isinstance(entry, PreStepFailureLog)]
     steps = [_step_payload(entry) for entry in completed_steps]
@@ -137,16 +152,22 @@ def load_run_snapshot(run_id: str) -> dict[str, Any]:
 
 def artifact_path_for_request(path_value: str) -> Path:
     """Resolve and validate an artifact path for local observer access."""
-    allowed_roots = [runs_root(), browser_artifacts_root(), desktop_artifacts_dir().resolve()]
-    requested = Path(path_value)
-    candidate = requested if requested.is_absolute() else (Path.cwd() / requested)
-    resolved = candidate.resolve()
-    if not any(root == resolved or root in resolved.parents for root in allowed_roots):
+    allowed_roots = [
+        os.path.realpath(root) for root in (runs_root(), browser_artifacts_root(), desktop_artifacts_dir())
+    ]
+    resolved = os.path.realpath(os.path.join(os.getcwd(), path_value))  # an absolute value wins the join
+    if resolved in allowed_roots:
+        # A root itself is a folder, never an artifact: not found, as before.
+        raise FileNotFoundError(f"Artifact not found: {resolved}")
+    # A plain startswith check in an if, not inside any(): the form CodeQL reads as a path guard. The trailing
+    # separator is stripped first, so a filesystem root still gives one separator.
+    prefix = next((r.rstrip(os.sep) + os.sep for r in allowed_roots if resolved.startswith(r.rstrip(os.sep) + os.sep)), "")
+    if not prefix or not resolved.startswith(prefix):
         raise ValueError("Artifact path is outside the allowed artifact roots")
-    if not resolved.is_file():
+    if not os.path.isfile(resolved):
         # A directory (or nothing) is not an artifact to serve.
         raise FileNotFoundError(f"Artifact not found: {resolved}")
-    return resolved
+    return Path(resolved)
 
 
 def build_run_bundle(run_id: str, *, raw: bool = False) -> bytes:
@@ -155,8 +176,12 @@ def build_run_bundle(run_id: str, *, raw: bool = False) -> bytes:
     The default is cleaned (KAN-103): secrets are masked, risky screenshots and recordings are
     dropped, and ``export_manifest.json`` lists what was dropped. ``raw=True`` zips everything.
     """
-    run_dir = runs_root() / run_id
+    run_dir = safe_run_dir(runs_root(), run_id)
     if not run_dir.exists():
+        raise FileNotFoundError(f"Run not found: {run_id}")
+    state = load_state_from_path(run_dir / "state.json")  # a missing state is a FileNotFoundError, as before
+    if state.run_id != run_id:
+        # A state copied or hand-edited under another folder name is no run, as in the lists and get_run.
         raise FileNotFoundError(f"Run not found: {run_id}")
 
     # (name in the zip, file, path inside the run folder or None for a file from elsewhere). Names use "/" on every
@@ -167,7 +192,6 @@ def build_run_bundle(run_id: str, *, raw: bool = False) -> bytes:
             relative = path.relative_to(run_dir)
             entries.append(((Path("runs") / run_id / relative).as_posix(), path, relative))
 
-    state = load_state_from_path(run_dir / "state.json")
     session_video = _session_video_path(state)
     if session_video:
         try:
@@ -193,10 +217,15 @@ def build_run_bundle(run_id: str, *, raw: bool = False) -> bytes:
 
 def reconcile_orphaned_browser_run(run_id: str, *, has_live_session: bool) -> AgentState | None:
     """Mark stale running browser runs as failed when no live session remains."""
-    state_path = runs_root() / run_id / "state.json"
+    try:
+        state_path = safe_run_dir(runs_root(), run_id) / "state.json"
+    except FileNotFoundError:
+        return None  # a refused run folder: nothing to reconcile, the snapshot then answers 404
     if not state_path.exists():
         return None
     state = load_state_from_path(state_path)
+    if state.run_id != run_id:
+        return None  # a state copied under another folder name is no run: never rewrite it (the snapshot answers 404)
     if state.status is not RunStatus.RUNNING:
         return state
     if has_live_session or not _looks_like_browser_run(state):

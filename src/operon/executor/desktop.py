@@ -1876,7 +1876,8 @@ class DesktopExecutor(Executor):
                     failure_category=result.failure_category,
                     failure_stage=result.failure_stage,
                 )
-            last_artifact_path = result.artifact_path or last_artifact_path
+            # KAN-416: a child that ran with no screenshot leaves none, not an earlier child's older screen.
+            last_artifact_path = result.artifact_path
         return self._ok(action, f"Executed batch: {', '.join(completed)}", last_artifact_path)
 
     async def _exec_noop(self, action: AgentAction) -> ExecutedAction:

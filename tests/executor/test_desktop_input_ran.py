@@ -7,7 +7,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from operon.agent.done_proof import LoggedAction, _collect_executed
+from operon.agent.done_proof import (
+    DoneFinding,
+    LoggedAction,
+    _collect_executed,
+    check_done,
+)
 from operon.executor import desktop as _desktop
 from operon.executor import linux_desktop
 from operon.executor.desktop import DesktopExecutor
@@ -193,3 +198,70 @@ async def test_done_check_counts_input_that_ran_with_a_failing_screenshot(execut
     if expected == "type":
         # A success also counts the Enter: that is what a type that ran must show.
         assert any(a.action_type == "press_key" and a.key == "enter" for a in found)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "last",
+    [
+        AgentAction(action_type=ActionType.CLICK, **_AT),
+        AgentAction(action_type=ActionType.WRITE_CLIPBOARD, text="copied"),
+    ],
+    ids=["ran_without_screenshot", "clipboard"],
+)
+async def test_batch_keeps_no_older_screenshot_than_its_last_child(executor, monkeypatch, last) -> None:
+    monkeypatch.setattr(
+        executor, "_capture_after", AsyncMock(side_effect=["first.png", RuntimeError("screenshot exploded")])
+    )
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[AgentAction(action_type=ActionType.CLICK, **_AT), last])
+
+    result = await executor.execute(batch)
+
+    assert result.success is True, result.detail
+    assert result.artifact_path is None
+
+
+def _launch_claim(result) -> tuple[DoneFinding, ...]:
+    found: list[LoggedAction] = []
+    _collect_executed(result.model_dump(mode="json"), found)
+    return check_done("I launched Notepad.", found)
+
+
+_UNPROVEN = (DoneFinding("unlogged_action", "claimed launched"),)
+
+
+@pytest.mark.asyncio
+async def test_a_desktop_launch_that_failed_is_not_proof_and_one_that_ran_is(executor, monkeypatch) -> None:
+    monkeypatch.setattr(_desktop, "_executable_missing", lambda command: False)
+    monkeypatch.setattr(_desktop, "_resolve_launch_command", lambda command: command)
+    monkeypatch.setattr(_desktop, "_image_pids", lambda exe: frozenset())
+    monkeypatch.setattr(_desktop, "_visible_windows", lambda: None)
+    action = AgentAction(action_type=ActionType.LAUNCH_APP, text="notepad")
+
+    monkeypatch.setattr(_desktop.subprocess, "Popen", MagicMock(side_effect=OSError("access denied")))
+    failed = await executor.execute(action)
+    monkeypatch.setattr(
+        _desktop.subprocess, "Popen", MagicMock(return_value=SimpleNamespace(pid=1, poll=lambda: None))
+    )
+    ran = await executor.execute(action)
+
+    assert failed.detail == "Launch failed: access denied"
+    assert _launch_claim(failed) == _UNPROVEN
+    _assert_ran(ran, "launch_app")
+    assert _launch_claim(ran) == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "prefix"),
+    [(FileNotFoundError("libreoffice"), "launch failed: "), (OSError("access denied"), "Launch failed: ")],
+    ids=["not_installed", "start_error"],
+)
+async def test_a_linux_launch_that_failed_is_not_proof(linux_executor, monkeypatch, error, prefix) -> None:
+    monkeypatch.setattr(linux_desktop.subprocess, "Popen", MagicMock(side_effect=error))
+
+    result = await linux_executor.execute(AgentAction(action_type=ActionType.LAUNCH_APP, text="Spreadsheet"))
+
+    assert result.success is False
+    assert result.detail.startswith(prefix), result.detail
+    assert _launch_claim(result) == _UNPROVEN

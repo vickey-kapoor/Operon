@@ -102,56 +102,69 @@ prepare() {
 read -r -d '' QMP_SHOT <<'PY' || true
 import json, socket, sys
 base = sys.argv[1]
-s = socket.create_connection(("127.0.0.1", 7200), 20)
-s.settimeout(20)
-f = s.makefile("rw")
 log = open("/shots/qmp.log", "a")
 def note(line):
     log.write(line if line else "(no reply)\n")
     log.flush()
-note(f.readline())
-def ask(cmd):
-    f.write(json.dumps(cmd) + "\n")
-    f.flush()
-    while True:
-        line = f.readline()
-        note(line)
-        if not line or '"return"' in line or '"error"' in line:
-            return line
-ask({"execute": "qmp_capabilities"})
-reply = ask({"execute": "screendump", "arguments": {"filename": base + ".png", "format": "png"}})
-if '"error"' in reply:
-    ask({"execute": "screendump", "arguments": {"filename": base + ".ppm"}})
+try:
+    s = socket.create_connection(("127.0.0.1", 7200), 20)
+    s.settimeout(20)
+    f = s.makefile("rw")
+    note(f.readline())
+    def ask(cmd):
+        f.write(json.dumps(cmd) + "\n")
+        f.flush()
+        while True:
+            line = f.readline()
+            note(line)
+            if not line or '"return"' in line or '"error"' in line:
+                return line
+    ask({"execute": "qmp_capabilities"})
+    reply = ask({"execute": "screendump", "arguments": {"filename": base + ".png", "format": "png"}})
+    if '"error"' in reply:
+        ask({"execute": "screendump", "arguments": {"filename": base + ".ppm"}})
+except Exception as exc:
+    note("error: " + repr(exc) + "\n")
 PY
 
-qmp_shot() {  # qmp_shot CONTAINER  (writes /shots/<UTC time>.png in it; never fails)
-  docker exec "$1" python3 -c "$QMP_SHOT" "/shots/$(date -u +%H%M%S)" || true
+# qmp_shot CONTAINER LOGFILE: one screenshot (/shots/<UTC time>.png in the container). Never fails. The docker exec's own
+# output and a dated line with its exit status are appended to LOGFILE (on the host), so a shot that never got as far
+# as QMP (container gone, python3 missing) still leaves a trace.
+qmp_shot() {
+  local status=0
+  docker exec "$1" python3 -c "$QMP_SHOT" "/shots/$(date -u +%H%M%S)" >>"$2" 2>&1 || status=$?
+  echo "$(date -u +%FT%TZ) screenshot in $1: exit $status" >>"$2" 2>&1 || true
 }
 
 # Empty one screenshot folder under $DATA (its files are root-owned), so an upload never holds an earlier run's shots.
-# The image may not be on the VM yet (prepare pulls it); then no earlier run could have written there.
+# Without the image the root delete cannot run; then the runner user tries (it fails on root-owned files, silently), so
+# old shots can survive when the image was removed while ~/waa-data was kept.
 fresh_shots() {  # fresh_shots NAME
   # Made first by the runner user: a missing $DATA would otherwise be created root-owned by docker's -v.
   mkdir -p "$DATA"
-  if docker image inspect "$WAA_IMAGE" >/dev/null 2>&1; then as_root "$DATA:/data" rm -rf "/data/$1"; fi
+  if docker image inspect "$WAA_IMAGE" >/dev/null 2>&1; then
+    as_root "$DATA:/data" rm -rf "/data/$1"
+  else
+    rm -rf "${DATA:?}/$1" 2>/dev/null || true
+  fi
   mkdir -p "$DATA/$1"
 }
 
 # Background loop of build_image: a screenshot of the Windows VM every SHOT_EVERY seconds, at most 30. A failed shot
-# never stops the build or the loop. It runs with its output dropped (see the call), so a sleep left behind never
-# holds the step's output open.
+# never stops the build or the loop. Its own output is dropped (see the call), so a sleep left behind never holds the
+# step's output open; qmp_shot writes to shots.log itself.
 take_shots() {
   local n=0
   while [ "$n" -lt 30 ]; do
     sleep "$SHOT_EVERY"
-    qmp_shot "$BUILD_CONTAINER"
+    qmp_shot "$BUILD_CONTAINER" "$DATA/build-shots/shots.log"
     n=$((n + 1))
   done
 }
 
 # start(): one last screenshot before giving up, only if the container is still up, readable for the upload step.
 keep_start_shot() {
-  if docker ps -q --filter "name=^$CONTAINER\$" | grep -q .; then qmp_shot "$CONTAINER"; fi
+  if docker ps -q --filter "name=^$CONTAINER\$" | grep -q .; then qmp_shot "$CONTAINER" "$DATA/run-shots/shots.log"; fi
   as_root "$DATA:/data" chmod -R a+rX /data/run-shots || true
 }
 
@@ -311,7 +324,7 @@ start() {
     if [ "$SECONDS" -ge "$deadline" ]; then
       docker logs --tail 80 "$CONTAINER" || true
       keep_start_shot
-      die "WAA's server did not answer within 20 minutes"
+      die "WAA's server did not answer within $((START_WAIT / 60)) minutes"
     fi
     sleep "$START_POLL"
   done

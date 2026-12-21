@@ -209,7 +209,8 @@ a file of its own.
 - A failed or stopped build leaves nothing behind: `waa.sh cleanup` deletes `golden.new`, the ISO and the run copy.
 - During the build, `waa.sh` takes a screenshot of the Windows VM every 10 minutes (QEMU's `screendump`); a failed build
   uploads them as the artifact `waa-build-screens` (14 days; also when the job's time limit cancels it), with
-  `qmp.log` holding QEMU's replies. WAA's pinned LibreOffice links all return 404 (checked 2026-12-21), so the build
+  `qmp.log` (QEMU's replies, or the error if QMP could not be reached) and `shots.log` (each `docker exec`'s own output and
+  exit status). WAA's pinned LibreOffice links all return 404 (checked 2026-12-21), so the build
   mounts a `tools_config.json` that points LibreOffice 24.8.2 at The Document Foundation's archive.
 - WAA's setup skips a failed download without saying so, so before the ISO is downloaded `waa.sh build-image` checks
   every mirror of every tool in that `tools_config.json` from the VM (one line per mirror, ok or dead) and stops, naming

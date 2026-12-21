@@ -473,7 +473,7 @@ def test_a_failed_build_uploads_its_screenshots_before_cleanup() -> None:
     keep = steps[names.index("Keep the build screenshots")]
     assert names.index("Keep the build screenshots") < names.index("Stop WAA's containers and tidy up")
     assert keep["if"] == "failure() || cancelled()"
-    assert keep["uses"] == "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7".split(" #")[0]
+    assert keep["uses"] == "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
     assert keep["with"]["name"] == "waa-build-screens" and keep["with"]["path"] == "${{ env.WAA_SHOTS || 'waa-build-shots-missing' }}"
     assert keep["with"]["if-no-files-found"] == "warn" and keep["with"]["retention-days"] == 14
     named = next(s for s in steps if s.get("name") == "Name the screenshot folder")
@@ -495,6 +495,19 @@ def test_cleanup_deletes_the_tools_config_but_keeps_the_screenshots(tmp_path: Pa
     assert "/data/oem-tools_config.json" in rm and "build-shots" not in rm
 
 
+QMP_PORT = 7200  # the port waa.sh's snippet connects to inside the container
+
+
+def _qmp_code(tmp: Path, port: int) -> str:
+    """The real python snippet of waa.sh, with its log in a temp folder and its QMP port swapped for a test port."""
+    snippet = re.search(r"read -r -d '' QMP_SHOT <<'PY' \|\| true\n(.*?)\nPY\n", _script(), re.S)
+    assert snippet
+    (tmp / "shots").mkdir(exist_ok=True)
+    code = snippet.group(1).replace("/shots/qmp.log", (tmp / "shots" / "qmp.log").as_posix())
+    assert f'("127.0.0.1", {QMP_PORT})' in code
+    return code.replace(f'("127.0.0.1", {QMP_PORT})', f'("127.0.0.1", {port})')
+
+
 def test_a_failed_shot_leaves_a_trace_and_retries_without_a_format() -> None:
     """Item 4: every QMP reply goes to /shots/qmp.log, and an error on the png screendump is tried again as .ppm."""
     snippet = re.search(r"read -r -d '' QMP_SHOT <<'PY' \|\| true\n(.*?)\nPY\n", _script(), re.S)
@@ -507,14 +520,10 @@ def test_a_failed_shot_leaves_a_trace_and_retries_without_a_format() -> None:
 def test_the_qmp_snippet_logs_replies_and_retries_as_ppm_against_a_fake_qemu(tmp_path: Path) -> None:
     import socket
     import threading
-    snippet = re.search(r"read -r -d '' QMP_SHOT <<'PY' \|\| true\n(.*?)\nPY\n", _script(), re.S)
-    assert snippet
-    (tmp_path / "shots").mkdir()
-    code = snippet.group(1).replace("/shots/qmp.log", (tmp_path / "shots" / "qmp.log").as_posix())
-    code = code.replace('("127.0.0.1", 7200)', f'("127.0.0.1", {PORT_PLACEHOLDER})')
     server = socket.socket()
     server.bind(("127.0.0.1", 0))
     server.listen(1)
+    code = _qmp_code(tmp_path, server.getsockname()[1])
     seen: list[dict] = []
 
     def serve() -> None:
@@ -531,7 +540,6 @@ def test_the_qmp_snippet_logs_replies_and_retries_as_ppm_against_a_fake_qemu(tmp
 
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
-    code = code.replace(str(PORT_PLACEHOLDER), str(server.getsockname()[1]))
     done = subprocess.run([sys.executable, "-c", code, "/shots/1234"], capture_output=True, text=True, timeout=30, check=False)
     thread.join(10)
     assert done.returncode == 0, done.stderr
@@ -542,7 +550,46 @@ def test_the_qmp_snippet_logs_replies_and_retries_as_ppm_against_a_fake_qemu(tmp
     assert "QMP" in log and "png not supported" in log
 
 
-PORT_PLACEHOLDER = 7200
+def test_a_snippet_that_cannot_reach_qmp_logs_the_error_and_exits_zero(tmp_path: Path) -> None:
+    import socket
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()  # nothing listens on it now
+    done = subprocess.run([sys.executable, "-c", _qmp_code(tmp_path, port), "/shots/1234"], capture_output=True,
+                          text=True, timeout=30, check=False)
+    assert done.returncode == 0, done.stderr
+    log = (tmp_path / "shots" / "qmp.log").read_text(encoding="utf-8")
+    assert log.startswith("error: ") and "ConnectionRefusedError" in log
+
+
+def test_a_docker_exec_that_fails_leaves_a_line_in_shots_log_and_the_build_goes_on(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="127", FAKE_BUILD_BOOT="1", FAKE_BUILD_SLEEP="2.5",
+                   SHOT_EVERY="1", FAKE_EXEC_FAIL="1")
+    assert done.returncode == 0, done.stdout + done.stderr
+    lines = (data / "build-shots" / "shots.log").read_text(encoding="utf-8").splitlines()
+    assert lines and all("screenshot in operon-waa-build: exit 1" in line for line in lines)
+
+
+def test_a_start_shot_that_fails_leaves_a_line_in_the_start_shots_log(tmp_path: Path) -> None:
+    data = _start_setup(tmp_path)
+    done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", FAKE_EXEC_FAIL="1", START_WAIT="2", START_POLL="1")
+    assert done.returncode != 0 and "did not answer within 0 minutes" in done.stdout + done.stderr
+    assert "screenshot in operon-waa: exit 1" in (data / "run-shots" / "shots.log").read_text(encoding="utf-8")
+
+
+def test_without_the_image_the_runner_user_still_empties_the_screenshot_folder(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    (data / "build-shots").mkdir()
+    (data / "build-shots" / "0000.png").write_bytes(b"old")
+    bin_dir = _fake_bin(tmp_path)
+    docker = bin_dir / "docker"
+    docker.write_text(docker.read_text(encoding="utf-8").replace(
+        'if args[:1] != ["run"]:', 'if args[:2] == ["image", "inspect"]:\n    sys.exit(1)\nif args[:1] != ["run"]:', 1), encoding="utf-8")
+    (bin_dir / "sha256sum").write_text("#!/bin/sh\necho '0000  '\"$1\"\n", encoding="utf-8")
+    _waa_sh(tmp_path, "build-image")
+    assert list((data / "build-shots").iterdir()) == []
 
 
 def test_a_build_failing_early_leaves_the_screenshot_folder_empty(tmp_path: Path) -> None:
@@ -600,7 +647,7 @@ def _start_setup(tmp: Path) -> Path:
 def test_a_start_whose_server_never_answers_keeps_a_screenshot_before_it_gives_up(tmp_path: Path) -> None:
     data = _start_setup(tmp_path)
     done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", START_WAIT="2", START_POLL="1")
-    assert done.returncode != 0 and "did not answer within 20 minutes" in done.stdout + done.stderr
+    assert done.returncode != 0 and "did not answer within 0 minutes" in done.stdout + done.stderr
     log = (tmp_path / "docker.log").read_text(encoding="utf-8")
     boot = next(line for line in log.splitlines() if line.startswith("run -d"))
     assert f"-v {data}/run-shots:/shots" in boot
@@ -642,5 +689,6 @@ def test_the_mirror_check_runs_before_the_iso_download_and_cleanup_keeps_run_sho
     build = text[text.index("build_image() {"):text.index("\nstart() {")]
     assert build.index("check_mirrors\n") < build.index("Downloading the Windows 11 evaluation ISO")
     assert build.index("fresh_shots build-shots") < build.index("  prepare\n")
+    assert "within $((START_WAIT / 60)) minutes" in text  # the message follows the wait, not a fixed 20
     cleanup = text[text.index("cleanup() {"):text.index("case \"${1:-}\"")]
     assert "run-shots" not in cleanup and "build-shots" not in cleanup

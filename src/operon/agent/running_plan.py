@@ -19,16 +19,22 @@ MAX_ANSWER_CHARS = 500
 
 __all__ = ["PlanStatus", "PlanStep", "RunningPlan"]
 
-_HEADER = re.compile(r"^\s*(?:[-*>#]+\s*)?\**PLAN\**\s*:\**\s*$", re.IGNORECASE)
-_STEP = re.compile(r"^\s*(?:[-*]\s+)?\[\s*([xX>\s]?)\s*\]\s*(.*?)\s*$")
-_ANSWER = re.compile(r"^\s*(?:[-*]\s+)?\**ANSWER\**\s*:\**\s*(.*?)\s*$", re.IGNORECASE)
+# No pattern below has two neighbouring quantifiers that can match the same character (a star run after a bullet
+# run, a space run on both sides of an optional mark), so none backtracks over its own input: every pattern runs
+# in time linear in the line. The marks "x", ">" and the bullet stars are never whitespace; the optional pieces
+# start with a character the piece before them cannot match.
+_HEADER = re.compile(r"^\s*(?:[-*>#]+(?:\s+\**)?)?PLAN\**\s*:\**\s*$", re.IGNORECASE)
+_STEP = re.compile(r"^\s*(?:[-*]\s+)?\[\s*(?:([xX>])\s*)?\]\s*(.*)$")
+_ANSWER = re.compile(r"^\s*(?:[-*]\s+)?\**ANSWER\**\s*:\**\s*(.*)$", re.IGNORECASE)
 
 
 def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-_INLINE_BREAK = re.compile(r"\s+(?=\[\s*[xX> ]?\s*\]\s)|\s+(?=ANSWER\s*:)", re.IGNORECASE)
+# Where a checkbox or ANSWER starts inside a one-line block. Found by a search from each hit onward, and the
+# whitespace before it is trimmed with a string loop, so no pattern has to match a whitespace run.
+_MARK = re.compile(r"\[\s*(?:[xX>]\s*)?\]\s|ANSWER\s*:", re.IGNORECASE)
 _INLINE_HEADER = re.compile(r"^(\s*\**PLAN\**\s*:\**)\s+(?=\[)", re.IGNORECASE)
 
 
@@ -54,16 +60,68 @@ def _split_late_headers(lines: list[str]) -> list[str]:
 
 # Where the last item of a one-line block ends and the model's other words begin: a sentence end before a
 # capital letter, or a "Tool call:" trailer (the Gemini perception summary adds one).
-_TRAILER = re.compile(r"\s+(?=Tool call:)")
-_INLINE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z])|\s+(?=Tool call:)")
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")
 
 
-# A run of whitespace longer than this inside one line is cut to this length before parsing. The patterns above
-# scan a whitespace run once per position in it, so an unbounded run (a model that pads with 200 KB of spaces)
-# took quadratic time (Fable on #540, as in the #507 secret-shape lesson). A real plan line never has a gap this
-# wide, and the cut only touches the model's own padding; the patterns then cost at most this much per character.
+def _trim_end(s: str, end: int, floor: int = 0) -> int:
+    while end > floor and s[end - 1].isspace():
+        end -= 1
+    return end
+
+
+def _tool_call_cut(s: str) -> tuple[int, int] | None:
+    """(start of the whitespace before the first " Tool call:", where that trailer starts), or None."""
+    at = s.find("Tool call:")
+    while at != -1:
+        if at > 0 and s[at - 1].isspace():
+            return _trim_end(s, at), at
+        at = s.find("Tool call:", at + 1)
+    return None
+
+
+def _split_trailer(s: str) -> list[str]:
+    cut = _tool_call_cut(s)
+    return [s] if cut is None else [s[: cut[0]], s[cut[1]:]]
+
+
+def _split_end(s: str) -> list[str]:
+    """Split once where the block's last item ends: the earlier of a sentence end and a "Tool call:" trailer."""
+    cuts: list[tuple[int, int]] = []
+    sentence = _SENTENCE_END.search(s)
+    if sentence is not None:
+        cuts.append((sentence.start(), sentence.end()))
+    trailer = _tool_call_cut(s)
+    if trailer is not None:
+        cuts.append(trailer)
+    if not cuts:
+        return [s]
+    start, end = min(cuts)
+    return [s[:start], s[end:]]
+
+
+def _split_marks(s: str) -> list[str]:
+    """``s`` cut before each checkbox and ANSWER that follows whitespace (the whitespace goes)."""
+    cuts: list[int] = []
+    pos = 0
+    while (hit := _MARK.search(s, pos)) is not None:
+        if hit.start() > 0 and s[hit.start() - 1].isspace():
+            cuts.append(hit.start())
+        pos = hit.start() + 1
+    pieces: list[str] = []
+    prev = 0
+    for cut in cuts:
+        pieces.append(s[prev : _trim_end(s, cut, prev)])
+        prev = cut
+    pieces.append(s[prev:])
+    return pieces
+
+
+# A run of whitespace longer than this inside one line is cut to this length before parsing, so no pattern ever
+# scans a long run (a model that pads with 200 KB of spaces). A real plan line never has a gap this wide, and the
+# cut only touches the model's own padding. The lookbehind makes the pattern start only at the start of a run,
+# so it reads each run once.
 _MAX_GAP = 64
-_LONG_GAP = re.compile(r"\s{%d,}" % (_MAX_GAP + 1))
+_LONG_GAP = re.compile(r"(?<!\s)\s{%d,}" % (_MAX_GAP + 1))
 
 
 def _bound_gaps(line: str) -> str:
@@ -82,20 +140,25 @@ def _split_inline(lines: list[str]) -> list[str]:
         head = _INLINE_HEADER.match(line)
         if head is None:
             if _STEP.match(line) or _ANSWER.match(line):
-                out.extend(_TRAILER.split(line, maxsplit=1))  # a joined "Tool call:" trailer is not part of the step
+                out.extend(_split_trailer(line))  # a joined "Tool call:" trailer is not part of the step
             else:
                 out.append(line)
             continue
         out.append(head.group(1))
-        pieces = _INLINE_BREAK.split(line[head.end():])
-        tail = _INLINE_END.split(pieces[-1], maxsplit=1)
+        pieces = _split_marks(line[head.end():])
+        tail = _split_end(pieces[-1])
         out.extend(pieces[:-1] + tail)
     return out
 
 
+def _may_hold_plan(text: str) -> bool:
+    """A block needs a PLAN header, so text without the word never pays for the patterns."""
+    return "plan" in text.lower()
+
+
 def parse_plan_block(text: str | None) -> RunningPlan | None:
     """The last ``PLAN:`` block in ``text``, or None when there is none (or it has no step lines)."""
-    if not text:
+    if not text or not _may_hold_plan(text):
         return None
     lines = _split_inline(_lines(text))
     starts = [i for i, line in enumerate(lines) if _HEADER.match(line)]
@@ -110,14 +173,14 @@ def parse_plan_block(text: str | None) -> RunningPlan | None:
             continue
         step = _STEP.match(line)
         if step:
-            mark, body = step.group(1).lower(), step.group(2)
+            mark, body = (step.group(1) or "").lower(), step.group(2).strip()
             if body and len(steps) < MAX_STEPS:
                 status: PlanStatus = "done" if mark == "x" else "now" if mark == ">" else "todo"
                 steps.append(PlanStep(text=_clip(body, MAX_LINE_CHARS), status=status))
             continue
         said = _ANSWER.match(line)
         if said:
-            answer = _clip(said.group(1), MAX_ANSWER_CHARS) or None
+            answer = _clip(said.group(1).strip(), MAX_ANSWER_CHARS) or None
             continue
         break  # the block ended
     if not steps:
@@ -129,7 +192,7 @@ def strip_plan_block(text: str | None) -> str:
     """``text`` without its ``PLAN:`` block(s), for every check that reads the model's words about THIS step
     (KAN-388): a future plan line such as "[ ] place the order" is a note, not a statement about the action.
     Text with no block comes back unchanged."""
-    if not text:
+    if not text or not _may_hold_plan(text):
         return text or ""
     lines = _split_inline(_lines(text))
     if not any(_HEADER.match(line) for line in lines):

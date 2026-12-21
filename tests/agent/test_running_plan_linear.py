@@ -1,4 +1,9 @@
-"""KAN-388: the plan parser takes linear time on long whitespace runs (Fable on #540)."""
+"""KAN-388: every plan pattern takes linear time on adversarial text (Fable on #540, the verifier on e3045be).
+
+Each shape is 200 KB of one repeated unit, put in the places a plan reads: a bare line, inside a step, after the
+header, before a late header, after ANSWER. Every public reader runs on it in a child process with a hard
+timeout, with the flag off and on. The bar is one second for the slowest single call: the old patterns took 1.5 s on 20 KB of "*" and 37 s on
+100 KB with the flag off, and the slowest call here takes about 0.4 s."""
 
 from __future__ import annotations
 
@@ -10,34 +15,51 @@ import pytest
 
 _CODE = (
     "import sys, time\n"
-    "from operon.agent.running_plan import parse_plan_block, strip_plan_block\n"
-    "pad = sys.argv[1].replace('N', chr(10)) * (200_000 // len(sys.argv[1]))\n"
+    "from operon.agent import running_plan as rp\n"
+    "unit = sys.argv[1].replace('N', chr(10))\n"
+    "pad = unit * (200_000 // len(unit))\n"
     "forms = [\n"
+    "    pad,\n"
     "    'PLAN: [x] a' + pad + 'b',\n"
-    "    'PLAN:' + chr(10) + '[x] a' + pad + 'b',\n"
+    "    'PLAN:' + chr(10) + '[x] a' + chr(10) + pad + 'ANSWER',\n"
     "    'PLAN: [x] a [>]' + pad + 'b ANSWER:' + pad + 'c',\n"
-    "    'words' + pad + 'PLAN: [>] b' + pad,\n"
+    "    'words' + pad + ' PLAN: [>] b' + pad,\n"
     "    'ANSWER:' + pad + 'x',\n"
+    "    pad + 'PLAN:' + chr(10) + '[x] a',\n"
     "]\n"
-    "start = time.perf_counter()\n"
+    "worst = 0.0\n"
     "for text in forms:\n"
-    "    strip_plan_block(text)\n"
-    "    parse_plan_block(text)\n"
-    "print(time.perf_counter() - start)\n"
+    "    for call in (\n"
+    "        rp.parse_plan_block, rp.strip_plan_block, rp.visible_words, rp.saved_words, rp.is_plan_only,\n"
+    "        lambda t: rp.cut_keeping_plan(t, 1000),\n"
+    "    ):\n"
+    "        start = time.perf_counter()\n"
+    "        call(text)\n"
+    "        worst = max(worst, time.perf_counter() - start)\n"
+    "print(worst)\n"
 )
 
+# One unit per way a quantifier could share characters with its neighbour.
+_SHAPES = [
+    "*", "-", "#", ">", "[", "]", ":", "x", " ", "\t", "\u00a0",
+    "*-#>[]:", "** ", "- * ", "[ ]", "[x] ", "ANSWER:", "PLAN:", ". ", ".  A", " Tool call:", "\x0b\x0c",
+    " " * 60 + "[", " " * 64 + "[ ]", " " * 63 + "x", " " * 65 + "[",
+]
 
-@pytest.mark.parametrize("pad", [" ", "\t", " \tN ", "\u00a0 ", "\x0b\x0c "])
-def test_plan_parsing_runs_in_linear_time_on_a_long_whitespace_run(pad: str) -> None:
-    env = {**os.environ, "OPERON_RUNNING_PLAN": "on", "GEMINI_API_KEY": "fake-test-key", "PYTHONIOENCODING": "utf-8"}
+
+@pytest.mark.parametrize("flag", ["off", "on"])
+@pytest.mark.parametrize("unit", _SHAPES, ids=[repr(u) for u in _SHAPES])
+def test_every_reader_runs_in_linear_time_on_a_long_repeated_unit(unit: str, flag: str) -> None:
+    env = {**os.environ, "OPERON_RUNNING_PLAN": flag, "GEMINI_API_KEY": "fake-test-key", "PYTHONIOENCODING": "utf-8"}
+    arg = unit.replace("\n", "N")
     try:
         done = subprocess.run(
-            [sys.executable, "-c", _CODE, pad], capture_output=True, text=True, timeout=30, env=env, encoding="utf-8"
+            [sys.executable, "-c", _CODE, arg], capture_output=True, text=True, timeout=60, env=env, encoding="utf-8"
         )
     except subprocess.TimeoutExpired:
-        pytest.fail(f"parsing a plan line padded with 200 KB of {pad!r} took over 30 s")
+        pytest.fail(f"readers on 200 KB of {unit!r} (flag {flag}) took over 60 s")
     assert done.returncode == 0, done.stderr
-    assert float(done.stdout.strip()) < 3.0, (pad, done.stdout)
+    assert float(done.stdout.strip()) < 1.0, (unit, flag, done.stdout)  # the slowest single call
 
 
 def test_a_normal_plan_is_unchanged_by_the_gap_bound(monkeypatch) -> None:
@@ -48,3 +70,10 @@ def test_a_normal_plan_is_unchanged_by_the_gap_bound(monkeypatch) -> None:
     plan = parse_plan_block(text)
     assert plan is not None and [s.text for s in plan.steps] == ["a  b", "c"]
     assert strip_plan_block(text) == "Click.  Save"
+
+
+def test_text_without_the_word_plan_is_returned_as_it_was() -> None:
+    from operon.agent.running_plan import saved_words
+
+    text = "  [x] a\n\nANSWER: b  "
+    assert saved_words(text) == text

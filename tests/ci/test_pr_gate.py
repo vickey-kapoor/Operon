@@ -385,7 +385,7 @@ def test_a_backup_review_does_not_merge_a_needs_vickey_pr(labels: list[str], ris
         backup_runs=[_backup_run()],
     )
     assert not ok
-    assert any("needs Vickey" in w for w in why), why
+    assert any("needs-vickey, not merged by the gate" in w for w in why), why
 
 
 def test_a_lookalike_backup_comment_is_rejected() -> None:
@@ -648,7 +648,7 @@ def test_a_verifier_or_top_review_marker_does_not_block_a_risky_pr() -> None:
 def test_needs_vickey_is_never_ready_even_with_every_check(labels: list[dict[str, str]], risk: str) -> None:
     ok, why = _ready(pr=_pr(labels=labels), risk=risk, checks=TOP_CHECKS, comments=[_codex(), _marker(), _top()])
     assert not ok
-    assert any("needs Vickey" in w for w in why), why
+    assert any("needs-vickey, not merged by the gate" in w for w in why), why
 
 
 def _risky(checks: list[dict[str, Any]]) -> tuple[bool, list[str]]:
@@ -853,7 +853,7 @@ def test_cli_low_risk_label_with_a_workflow_file_is_not_ready(tmp_path: Path, ca
     assert gate.main(args) == 0
     out = capsys.readouterr()
     assert out.out.strip() == "not-ready"
-    assert "needs Vickey" in out.err
+    assert "needs-vickey, not merged by the gate" in out.err
 
 
 def test_cli_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1139,7 +1139,7 @@ def test_every_risky_pattern_matches_something(pattern: str) -> None:
     assert any(gate._matches(pattern, p) for p in _tracked_paths()), pattern
 
 
-# No composite action is committed yet; the folder still waits for Vickey (a new action file is needs-vickey).
+# No composite action is committed yet; a new action file in the folder is still needs-vickey.
 # KAN-343: GitHub reads .github/CODEOWNERS first, so no CODEOWNERS or docs/CODEOWNERS is committed; adding one waits.
 PAID_RUN_MAY_BE_EMPTY: tuple[str, ...] = (".github/actions/**", "CODEOWNERS", "docs/CODEOWNERS")
 
@@ -1192,8 +1192,8 @@ def test_kan_230_paths_are_paid_run(path: str) -> None:
     ],
 )
 def test_kan_279_terraform_infra_waits_for_vickey(path: str) -> None:
-    # A change to the cloud infrastructure (VM size, permissions, auto-stop) decides cost and access: it waits for
-    # Vickey's merge, whether the file is edited, added, removed, or renamed or copied in or out of infra/.
+    # A change to the cloud infrastructure (VM size, permissions, auto-stop) decides cost and access: it is
+    # needs-vickey, whether the file is edited, added, removed, or renamed or copied in or out of infra/.
     assert gate.is_paid_run_path(path), path
     for status in ("modified", "added", "removed"):
         risk, _ = gate.classify([CF(path, status)], is_fork=False)
@@ -1658,7 +1658,7 @@ def test_label_step_drops_a_stale_paid_run_label() -> None:
 @pytest.mark.parametrize("risk", ["low-risk", "risky"])
 def test_a_stale_paid_run_label_still_blocks_a_merge(risk: str) -> None:
     ok, why = _ready(pr=_pr(labels=[{"name": risk}, {"name": "paid-run"}]), risk=risk, comments=[_codex(), _marker(), _top()])
-    assert not ok and any("needs Vickey" in w for w in why), why
+    assert not ok and any("needs-vickey, not merged by the gate" in w for w in why), why
 
 
 def test_no_pr_controlled_text_in_run_scripts() -> None:
@@ -2412,11 +2412,11 @@ def test_classify_names_the_kind_of_each_needs_vickey_file() -> None:
     for name, kind in cases.items():
         risk, why = gate.classify([CF(name, "modified")], False)
         assert risk == "needs-vickey", name
-        assert why == [f"needs Vickey's merge ({kind}): {name}"], name
+        assert why == [f"needs-vickey, not merged by the gate ({kind}): {name}"], name
 
 
 def test_a_needs_vickey_pr_also_shows_a_pending_who_did_what_line() -> None:
-    waits = f"needs Vickey's merge: {gate.NEEDS_VICKEY_SUMMARY}"
+    waits = f"needs-vickey, not merged by the gate: {gate.NEEDS_VICKEY_SUMMARY}"
     pending = _pr(body=f"{_RC}\n{_WDW_389}", labels=[{"name": "needs-vickey"}])
     assert _ready(pr=pending, risk="needs-vickey") == (False, [waits, gate.PENDING_STEP_REASON])
     clean = _pr(body=f"{_RC}\nWho did what: Plan: Opus · Review: Fable 5.2 (PASS)\n", labels=[{"name": "needs-vickey"}])
@@ -2645,7 +2645,7 @@ def _free_modules() -> set[str]:
     return {Path(p).with_suffix("").as_posix().replace("/", ".") for p in gate.EVALS_FREE}
 
 
-# Eval modules that still wait for Vickey: judge_check calls the paid judge model, and live_desktop_bench is run by
+# Eval modules that are still needs-vickey: judge_check calls the paid judge model, and live_desktop_bench is run by
 # hand by scripts/azure-desktop-runner/setup-runner.ps1 (its comment names it; the drift check reads that).
 # evals.waa (KAN-184) left this set when osworld-bench.yml started running it (benchmark=waa).
 _UNREACHED_BUT_WAITING = {"evals.judge_check", "evals.live_desktop_bench"}
@@ -3006,7 +3006,7 @@ def _job_level_uses(text: str) -> list[str]:
 
 
 # Drift check, not a security check: the secrets each free workflow reads today. A risky edit that reaches a new one
-# (dashboard-data gaining RUNNER_ADMIN_TOKEN, say) fails here and so needs this test changed, which waits for Vickey.
+# (dashboard-data gaining RUNNER_ADMIN_TOKEN, say) fails here and so needs this test changed, which is needs-vickey.
 _FREE_WORKFLOW_SECRETS = {
     ".github/workflows/ci.yml": set(),
     ".github/workflows/security.yml": set(),
@@ -3153,7 +3153,7 @@ def test_workflow_lint_is_a_required_check_and_runs_on_every_pr() -> None:
     assert "if" not in job and "paths" not in ci[True]["pull_request"]
     assert "permissions" not in job and ci["permissions"] == {"contents": "read"}
     steps = job["steps"]
-    # The whole job, pinned: any change to a step is a change to this test, which waits for Vickey (KAN-319).
+    # The whole job, pinned: any change to a step is a change to this test, which is needs-vickey (KAN-319).
     # shellcheck is pinned and passed explicitly, so a runner without it fails the job instead of skipping the check.
     assert [(s.get("uses"), s.get("run"), s.get("with"), s.get("env")) for s in steps] == [
         (
@@ -3264,7 +3264,7 @@ def _writes(level: object, where: str) -> set[tuple[str, str]]:
 def test_drift_a_free_workflow_grants_no_new_write_permission(path: str) -> None:
     """KAN-319: a workflow edit that merges after review must not widen a token to write (workflow or job level).
 
-    Only the grants in _FREE_WORKFLOW_WRITES exist; a new one changes this test, which waits for Vickey.
+    Only the grants in _FREE_WORKFLOW_WRITES exist; a new one changes this test, which is needs-vickey.
     """
     doc = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
     found = _writes(doc.get("permissions"), "<workflow>")
@@ -4980,7 +4980,7 @@ def test_codeowners_owns_a_new_file_under_every_needs_vickey_rule() -> None:
         rules = _codeowners_rules(reference=reference)
         for path in everything:
             assert _is_owned(path, rules), (
-                f"{path} waits for Vickey in the gate but .github/CODEOWNERS does not own it (reference reading: {reference})"
+                f"{path} is needs-vickey in the gate but .github/CODEOWNERS does not own it (reference reading: {reference})"
             )
 
 

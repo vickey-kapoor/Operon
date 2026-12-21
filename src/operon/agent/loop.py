@@ -1603,6 +1603,7 @@ class AgentLoop:
             decision = decision.model_copy(update={"action": _enriched})
         plan = None
         ctx.plan_answer = None
+        ctx.plan_now = None
         if get_settings().running_plan:
             # KAN-388: take the model's own plan text once, here, and keep it out of everything else: the gates,
             # the done checks, the step log, events and reports all read the stripped words. Nothing acts on it.
@@ -1619,6 +1620,10 @@ class AgentLoop:
         if plan is not None:
             ctx.state.running_plan = plan
             ctx.plan_answer = plan.answer
+            # KAN-413: the step the plan says is under way is part of what the trust gate reads (it can only ask
+            # for approval from it, never allow); done and future lines are notes and stay out.
+            now = [s.text for s in plan.steps if s.status == "now"]
+            ctx.plan_now = "\n".join(now) if now else None
 
     async def _gate_stage(self, ctx: StepContext) -> RunResponse | None:
         """Stop if the run was cancelled; pause if the action needs a human."""
@@ -1634,7 +1639,9 @@ class AgentLoop:
         # Read only with OPERON_FRESH_LOOK on, and without dropping: the gate pause decision does that.
         if get_settings().fresh_look:
             ctx.approved_gates = self._approved_gates(ctx.run_id, ctx.decision.action, drop=False)
-        pause_decision = await self._gate_pause_decision(ctx.record, ctx.state, ctx.decision, frame=ctx.frame)
+        pause_decision = await self._gate_pause_decision(
+            ctx.record, ctx.state, ctx.decision, frame=ctx.frame, plan_now=ctx.plan_now
+        )
         if pause_decision is None:
             # Reading the click text (KAN-163) waits on OCR: a stop that came in
             # meanwhile must still keep this action from running.
@@ -2714,6 +2721,7 @@ class AgentLoop:
         current_url: str | None = None,
         permission_mode: str | None = None,
         click_text: str | None = None,
+        plan_now: str | None = None,
     ) -> str | None:
         """Why ``decision`` must pause for a human before executing, or None to proceed.
 
@@ -2732,6 +2740,8 @@ class AgentLoop:
         naming the path in the task or allowing its folder.
         """
         action = decision.action
+        # KAN-413: the plan's "doing now" line joins the stated reason for the trust gate only.
+        stated_reason = "\n".join(part for part in (decision.rationale, plan_now) if part)
         fingerprint = self._gate_fingerprint(action)
         approved = self._approved_gates(run_id, action)
         self._trust_approved[run_id] = "trust" in approved
@@ -2764,7 +2774,7 @@ class AgentLoop:
                         self._trust_gate.evaluate(
                             leaf,
                             current_url=current_url,
-                            stated_reason=decision.rationale or "",
+                            stated_reason=stated_reason,
                             click_text=click_text if leaf is action else None,
                             intent=intent,
                         ),
@@ -2912,7 +2922,13 @@ class AgentLoop:
         return fingerprint
 
     async def _gate_pause_decision(
-        self, record, state, decision: PolicyDecision, *, frame: CaptureFrame | None = None
+        self,
+        record,
+        state,
+        decision: PolicyDecision,
+        *,
+        frame: CaptureFrame | None = None,
+        plan_now: str | None = None,
     ) -> PolicyDecision | None:
         """The WAIT_FOR_USER decision to pause on before ``decision`` runs, or None
         when it may run: the policy asked for a human, the target thrashed, or a
@@ -2954,6 +2970,7 @@ class AgentLoop:
             run_id=record.run_id,
             current_url=current_url,
             permission_mode=getattr(state, "permission_mode", None),
+            plan_now=plan_now,
             click_text=await self._click_text_for_gate(
                 decision.action, frame, run_id=record.run_id, permission_mode=getattr(state, "permission_mode", None)
             ),

@@ -1,5 +1,5 @@
 """KAN-392: a delayed live-view click stays on its run, keeps a second click, and lands before later keys,
-and a waiting scroll is sent before a key, committed text or a hand back that follows it.
+and a waiting scroll is sent before a click, double-click, key, committed text or hand back that follows it.
 
 A slow double-click sends two clicks, not click and dblclick, and an input method's committed text is typed.
 Runs the page's own click, key, composition and input functions in Node with a fake image, a fake capture
@@ -170,6 +170,24 @@ function key(name) {
   fire(80); fire(250);
   await tick(); await tick();
   out.wheelClickKey = sent.map((s) => s.body.input_type);
+  // A scroll still waiting, then a double-click or two clicks: the scroll is sent before any of them.
+  sent.length = 0;
+  timers.length = 0;
+  wheel(300);
+  click(70, 70, 1);
+  click(70, 70, 2);
+  listeners.dblclick({ clientX: 70, clientY: 70, preventDefault() {} });
+  fire(80); fire(250);
+  await tick(); await tick();
+  out.wheelDoubleClick = sent.map((s) => s.body.input_type);
+  sent.length = 0;
+  timers.length = 0;
+  wheel(300);
+  click(70, 70, 1);
+  click(20, 20, 1);
+  fire(80); fire(250);
+  await tick(); await tick();
+  out.wheelTwoClicks = sent.map((s) => s.body.input_type);
   // Hand back with a scroll and then a click both still waiting: the scroll is sent first, then the hand back.
   sent.length = 0;
   timers.length = 0;
@@ -214,3 +232,6 @@ def test_a_delayed_click_keeps_order_and_stays_on_its_run(tmp_path: Path) -> Non
     assert got["wheelClickKey"] == ["scroll", "click", "type"]
     # Codex on #538 (60bd127): Hand back sends a waiting scroll before a waiting click, as a key does.
     assert got["wheelClickHandback"] == ["scroll", "click", "handback"]
+    # Codex on #538 (bd1fd10): a click or double-click never overtakes a scroll that is still waiting.
+    assert got["wheelDoubleClick"] == ["scroll", "dblclick"]
+    assert got["wheelTwoClicks"] == ["scroll", "click", "click"]

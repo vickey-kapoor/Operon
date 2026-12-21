@@ -1137,10 +1137,15 @@
     if (at && runId && currentRunId === runId) sendInput({ input_type: "click", x_ratio: at.x_ratio, y_ratio: at.y_ratio });
   }
 
-  // Send any waiting scroll and click before the input that follows them. A waiting click always came after a
-  // waiting scroll (the wheel handler sends a waiting click before it buffers), so the scroll goes first.
-  function flushPointer() {
+  // Send a scroll that is still waiting, so a click or key made after it cannot reach the run first.
+  function flushWaitingWheel() {
     if (control.wheelTimer) { clearTimeout(control.wheelTimer); flushWheel(); }
+  }
+
+  // Send any waiting scroll and click before the input that follows them. A waiting click always came after a
+  // waiting scroll (the wheel and click handlers each send what the other left waiting), so the scroll goes first.
+  function flushPointer() {
+    flushWaitingWheel();
     flushClick();
   }
 
@@ -1153,6 +1158,8 @@
       keys.focus();
       var at = imageRatio(ev);
       if (!at) return;
+      // The scroll came first, so it lands first, whether this press turns out a click or a double-click.
+      flushWaitingWheel();
       if (ev.detail >= 2) return;
       // A second single click is its own click. Send the one still waiting, then wait on this one.
       if (control.clickTimer) flushClick();
@@ -1163,6 +1170,7 @@
     img.addEventListener("dblclick", function (ev) {
       if (!drivesLive()) return;
       ev.preventDefault();
+      flushWaitingWheel();
       var waiting = !!control.clickTimer;
       if (waiting) { clearTimeout(control.clickTimer); control.clickTimer = null; }
       control.clickAt = null;

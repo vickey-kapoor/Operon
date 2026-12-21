@@ -208,8 +208,15 @@ a file of its own.
   rebuild with `benchmark=waa-image` before then (not checked how WAA's tasks behave near the end of the trial).
 - A failed or stopped build leaves nothing behind: `waa.sh cleanup` deletes `golden.new`, the ISO and the run copy.
 - During the build, `waa.sh` takes a screenshot of the Windows VM every 10 minutes (QEMU's `screendump`); a failed build
-  uploads them as the artifact `waa-build-screens` (14 days). WAA's pinned LibreOffice links all return 404 (checked
-  2026-12-21), so the build mounts a `tools_config.json` that points LibreOffice 24.8.2 at The Document Foundation's archive.
+  uploads them as the artifact `waa-build-screens` (14 days; also when the job's time limit cancels it), with
+  `qmp.log` holding QEMU's replies. WAA's pinned LibreOffice links all return 404 (checked 2026-12-21), so the build
+  mounts a `tools_config.json` that points LibreOffice 24.8.2 at The Document Foundation's archive.
+- WAA's setup skips a failed download without saying so, so before the ISO is downloaded `waa.sh build-image` checks
+  every mirror of every tool in that `tools_config.json` from the VM (one line per mirror, ok or dead) and stops, naming
+  the tool, if one has no working mirror.
+- `waa.sh start` does the same for a Windows VM that never answers: it mounts `~/waa-data/run-shots`, takes one
+  screenshot right before it gives up (container still running) and the `waa` job uploads them as `waa-start-screens`.
+  `cleanup` keeps both screenshot folders; the next build or start empties its own at the very beginning.
 - No port of WAA's container is published; its server is reached from inside the container only.
 - Disk: the WAA image is 17 GB to download and the golden image about 30 GB (upstream figure), next to OSWorld's
   files on the 150 GB disk. The script checks free space before each step (estimates, not measured).

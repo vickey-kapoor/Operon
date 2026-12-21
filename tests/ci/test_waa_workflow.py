@@ -186,6 +186,9 @@ with open(log, "a", encoding="utf-8") as f:
     f.write(" ".join(args) + "\n")
 if args[:1] == ["exec"] and os.environ.get("FAKE_EXEC_FAIL"):
     sys.exit(1)
+if args[:1] == ["ps"] and os.environ.get("FAKE_CONTAINER_UP"):
+    print("abc123")  # the start container is up
+    sys.exit(0)
 if args[:1] != ["run"]:
     sys.exit(0)  # image inspect, pull, rm -f, exec
 mounts, name, entry, i = [], "", "", 1
@@ -209,6 +212,8 @@ while i < len(args):
     else:
         break
 rest = args[i + 1:]
+if name == "operon-waa":
+    sys.exit(0)  # `docker run -d`: started, and nothing more to play
 if name == "operon-waa-build":
     storage = dict(mounts)["/storage"]
     if os.environ.get("FAKE_BUILD_SLEEP"):
@@ -237,6 +242,9 @@ def _fake_bin(tmp: Path) -> Path:
         "git": f"#!/bin/sh\necho {_const('WAA_COMMIT')}\n",
         "stat": f"#!/bin/sh\necho {_const('ISO_SIZE')}\n",
         "sha256sum": f"#!/bin/sh\necho '{_const('ISO_SHA256')}  '\"$1\"\n",
+        # Fake curl: logs its arguments; a URL holding any word of FAKE_CURL_DEAD fails, every other call succeeds.
+        "curl": "#!/bin/sh\necho \"$*\" >> \"$FAKE_CURL_LOG\"\nfor a in \"$@\"; do url=\"$a\"; done\n"
+                "for w in $FAKE_CURL_DEAD; do case \"$url\" in (*\"$w\"*) exit 22;; esac; done\nexit 0\n",
         "df": "#!/bin/sh\nprintf 'Avail\\n500\\n'\n",
     }
     for name, body in tools.items():
@@ -268,7 +276,7 @@ def _waa_sh(tmp: Path, command: str, **env: str) -> subprocess.CompletedProcess[
     path = f"{_fake_bin(tmp) if not (tmp / 'bin').exists() else tmp / 'bin'}:/usr/bin:/bin"
     return subprocess.run(["bash", str(SCRIPT), command], cwd=tmp, capture_output=True, text=True, timeout=60,
                           check=False, env={"PATH": path, "HOME": str(home), "GITHUB_WORKSPACE": str(tmp / "ws"),
-                                            "WAA_KVM_DEVICE": str(kvm), "FAKE_OEM_DIR": str(oem), "FAKE_DOCKER_LOG": str(tmp / "docker.log"),
+                                            "WAA_KVM_DEVICE": str(kvm), "FAKE_OEM_DIR": str(oem), "FAKE_CURL_LOG": str(tmp / "curl.log"), "FAKE_DOCKER_LOG": str(tmp / "docker.log"),
                                             **env})
 
 
@@ -454,7 +462,7 @@ def test_screenshots_are_taken_during_the_build_and_never_change_its_outcome(tmp
     # The call's python script spans lines in the log; its words show it is the QMP screendump to /shots.
     text = (tmp_path / "docker.log").read_text(encoding="utf-8")
     assert first and "7200" in text and '"screendump"' in text and '"format": "png"' in text
-    assert re.search(r"^/shots/\d{4}\.png$", text, re.M) or re.search(r"/shots/\d{4}\.png", text)
+    assert re.search(r" /shots/\d{6}$", text, re.M)  # the script adds .png (and .ppm on a retry)
     time.sleep(2.5)  # the loop is gone: no further shots after the build returned
     assert shots() == first
 
@@ -464,9 +472,9 @@ def test_a_failed_build_uploads_its_screenshots_before_cleanup() -> None:
     names = [s.get("name") for s in steps]
     keep = steps[names.index("Keep the build screenshots")]
     assert names.index("Keep the build screenshots") < names.index("Stop WAA's containers and tidy up")
-    assert keep["if"] == "failure()"
+    assert keep["if"] == "failure() || cancelled()"
     assert keep["uses"] == "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7".split(" #")[0]
-    assert keep["with"]["name"] == "waa-build-screens" and keep["with"]["path"] == "${{ env.WAA_SHOTS }}"
+    assert keep["with"]["name"] == "waa-build-screens" and keep["with"]["path"] == "${{ env.WAA_SHOTS || 'waa-build-shots-missing' }}"
     assert keep["with"]["if-no-files-found"] == "warn" and keep["with"]["retention-days"] == 14
     named = next(s for s in steps if s.get("name") == "Name the screenshot folder")
     assert "$HOME/waa-data/build-shots" in named["run"] and "GITHUB_ENV" in named["run"]
@@ -485,3 +493,154 @@ def test_cleanup_deletes_the_tools_config_but_keeps_the_screenshots(tmp_path: Pa
     assert (data / "build-shots" / "1200.png").exists()
     rm = next(line for line in (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines() if "-rf /data/run" in line)
     assert "/data/oem-tools_config.json" in rm and "build-shots" not in rm
+
+
+def test_a_failed_shot_leaves_a_trace_and_retries_without_a_format() -> None:
+    """Item 4: every QMP reply goes to /shots/qmp.log, and an error on the png screendump is tried again as .ppm."""
+    snippet = re.search(r"read -r -d '' QMP_SHOT <<'PY' \|\| true\n(.*?)\nPY\n", _script(), re.S)
+    assert snippet
+    code = snippet.group(1)
+    assert "/shots/qmp.log" in code and 'base + ".ppm"' in code and '"error"' in code
+    compile(code, "qmp_shot", "exec")
+
+
+def test_the_qmp_snippet_logs_replies_and_retries_as_ppm_against_a_fake_qemu(tmp_path: Path) -> None:
+    import socket
+    import threading
+    snippet = re.search(r"read -r -d '' QMP_SHOT <<'PY' \|\| true\n(.*?)\nPY\n", _script(), re.S)
+    assert snippet
+    (tmp_path / "shots").mkdir()
+    code = snippet.group(1).replace("/shots/qmp.log", str(tmp_path / "shots" / "qmp.log"))
+    code = code.replace('("127.0.0.1", 7200)', f'("127.0.0.1", {PORT_PLACEHOLDER})')
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    seen: list[dict] = []
+
+    def serve() -> None:
+        conn, _ = server.accept()
+        f = conn.makefile("rw")
+        f.write('{"QMP": {"version": {}}}\n')
+        f.flush()
+        while len(seen) < 3:
+            cmd = json.loads(f.readline())
+            seen.append(cmd)
+            error = cmd["execute"] == "screendump" and cmd["arguments"].get("format") == "png"
+            f.write('{"error": {"desc": "png not supported"}}\n' if error else '{"return": {}}\n')
+            f.flush()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    code = code.replace(str(PORT_PLACEHOLDER), str(server.getsockname()[1]))
+    done = subprocess.run([sys.executable, "-c", code, "/shots/1234"], capture_output=True, text=True, timeout=30, check=False)
+    thread.join(10)
+    assert done.returncode == 0, done.stderr
+    assert [c["execute"] for c in seen] == ["qmp_capabilities", "screendump", "screendump"]
+    assert seen[1]["arguments"] == {"filename": "/shots/1234.png", "format": "png"}
+    assert seen[2]["arguments"] == {"filename": "/shots/1234.ppm"}
+    log = (tmp_path / "shots" / "qmp.log").read_text(encoding="utf-8")
+    assert "QMP" in log and "png not supported" in log
+
+
+PORT_PLACEHOLDER = 7200
+
+
+def test_a_build_failing_early_leaves_the_screenshot_folder_empty(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    (data / "build-shots").mkdir()
+    (data / "build-shots" / "0000.png").write_bytes(b"old")  # an earlier run's shot (cleanup keeps them)
+    bin_dir = _fake_bin(tmp_path)
+    (bin_dir / "sha256sum").write_text("#!/bin/sh\necho '0000  '\"$1\"\n", encoding="utf-8")
+    done = _waa_sh(tmp_path, "build-image")
+    assert done.returncode != 0 and "not the pinned one" in done.stdout + done.stderr
+    assert (data / "build-shots").is_dir() and list((data / "build-shots").iterdir()) == []
+
+
+def _tools(tmp: Path, tools: dict) -> None:
+    (tmp / "oem").mkdir(exist_ok=True)
+    (tmp / "oem" / "tools_config.json").write_text(json.dumps(tools), encoding="utf-8")
+
+
+def test_a_tool_whose_mirrors_are_all_dead_stops_before_the_iso_and_the_build(tmp_path: Path) -> None:
+    (tmp_path / "home" / "waa-data").mkdir(parents=True)  # no ISO on the VM: the ISO curl would run
+    _tools(tmp_path, {**TOOLS_CONFIG, "Google Chrome": {"mirrors": ["https://dead1.example/c", "https://dead2.example/c"]}})
+    done = _waa_sh(tmp_path, "build-image", FAKE_CURL_DEAD="dead1 dead2")
+    out = done.stdout + done.stderr
+    assert done.returncode != 0 and "no working download link for: [Google Chrome]" in out
+    assert "download link dead: Google Chrome: https://dead1.example/c" in out
+    assert "download link ok: VLC: https://vlc.example/vlc.exe" in out
+    curl = (tmp_path / "curl.log").read_text(encoding="utf-8")
+    assert _const("ISO_URL") not in curl
+    assert "-fsSLI" in curl  # a dead mirror is tried again with a HEAD request before it counts as dead
+    assert "operon-waa-build" not in (tmp_path / "docker.log").read_text(encoding="utf-8")
+
+
+def test_a_tool_with_one_dead_and_one_live_mirror_passes(tmp_path: Path) -> None:
+    _with_iso(tmp_path)
+    _tools(tmp_path, {**TOOLS_CONFIG, "Google Chrome": {"mirrors": ["https://dead1.example/c", "https://live.example/c"]}})
+    done = _waa_sh(tmp_path, "build-image", FAKE_CURL_DEAD="dead1", FAKE_BUILD_STATUS="127", FAKE_BUILD_BOOT="1")
+    out = done.stdout + done.stderr
+    assert done.returncode == 0, out
+    assert "download link dead: Google Chrome: https://dead1.example/c" in out
+    assert "download link ok: Google Chrome: https://live.example/c" in out
+    assert "download link ok: LibreOffice: " + ARCHIVE_URL in out  # the patched list is what is checked
+
+
+def _start_setup(tmp: Path) -> Path:
+    import datetime
+    data = tmp / "home" / "waa-data"
+    (data / "golden").mkdir(parents=True)
+    built = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    (data / "golden" / ".operon-golden").write_text(f"waa_commit=x\nbuilt={built}\n", encoding="utf-8")
+    (data / "run-shots").mkdir()
+    (data / "run-shots" / "0000.png").write_bytes(b"old")
+    return data
+
+
+def test_a_start_whose_server_never_answers_keeps_a_screenshot_before_it_gives_up(tmp_path: Path) -> None:
+    data = _start_setup(tmp_path)
+    done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", START_WAIT="2", START_POLL="1")
+    assert done.returncode != 0 and "did not answer within 20 minutes" in done.stdout + done.stderr
+    log = (tmp_path / "docker.log").read_text(encoding="utf-8")
+    boot = next(line for line in log.splitlines() if line.startswith("run -d"))
+    assert f"-v {data}/run-shots:/shots" in boot
+    shot = log.index("exec operon-waa python3 -c")
+    assert '"screendump"' in log[shot:] and "/shots/" in log[shot:]
+    assert "--entrypoint chmod" in log[shot:] and "-R a+rX /data/run-shots" in log[shot:]
+    assert not (data / "run-shots" / "0000.png").exists()  # the earlier run's shot was emptied at the top
+
+
+def test_a_start_whose_container_stopped_takes_no_screenshot(tmp_path: Path) -> None:
+    _start_setup(tmp_path)
+    done = _waa_sh(tmp_path, "start", START_WAIT="30", START_POLL="1")  # docker ps shows nothing: not running
+    assert done.returncode != 0 and "container stopped" in done.stdout + done.stderr
+    assert "exec operon-waa python3" not in (tmp_path / "docker.log").read_text(encoding="utf-8")
+
+
+def test_a_failed_start_uploads_its_screenshots_before_cleanup() -> None:
+    steps = _wf()["jobs"]["waa"]["steps"]
+    names = [s.get("name") for s in steps]
+    keep = steps[names.index("Keep the start screenshots")]
+    assert names.index("Name the screenshot folder") < names.index("Boot WAA's Windows VM from a copy of the golden image")
+    assert names.index("Boot WAA's Windows VM from a copy of the golden image") < names.index("Keep the start screenshots")
+    assert names.index("Keep the start screenshots") < names.index("Stop WAA's containers and tidy up")
+    assert keep["if"] == "failure() || cancelled()"
+    assert keep["uses"].startswith("actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9")
+    assert keep["with"]["name"] == "waa-start-screens" and keep["with"]["retention-days"] == 14
+    assert keep["with"]["path"].startswith("${{ env.WAA_START_SHOTS ||") and keep["with"]["if-no-files-found"] == "warn"
+    assert "$HOME/waa-data/run-shots" in next(s for s in steps if s.get("name") == "Name the screenshot folder")["run"]
+
+
+def test_the_build_upload_also_runs_when_the_job_is_cancelled_and_survives_a_missing_folder_name() -> None:
+    keep = next(s for s in _wf()["jobs"]["waa_image"]["steps"] if s.get("name") == "Keep the build screenshots")
+    assert keep["if"] == "failure() || cancelled()"
+    assert keep["with"]["path"].startswith("${{ env.WAA_SHOTS ||")
+
+
+def test_the_mirror_check_runs_before_the_iso_download_and_cleanup_keeps_run_shots() -> None:
+    text = _script()
+    build = text[text.index("build_image() {"):text.index("\nstart() {")]
+    assert build.index("check_mirrors\n") < build.index("Downloading the Windows 11 evaluation ISO")
+    assert build.index("fresh_shots build-shots") < build.index("  prepare\n")
+    cleanup = text[text.index("cleanup() {"):text.index("case \"${1:-}\"")]
+    assert "run-shots" not in cleanup and "build-shots" not in cleanup

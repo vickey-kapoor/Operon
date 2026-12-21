@@ -383,12 +383,14 @@ jobs:
       - name: Build the golden image (download and check the ISO, install Windows and WAA's apps)
         run: bash scripts/waa-vm/waa.sh build-image
       # Screenshots of the Windows VM taken during the build, so a build that hangs shows where (cleanup keeps them).
+      # cancelled() too: the job's timeout cancels it, which is exactly the hung-build case. The fallback path keeps the
+      # step from erroring when the naming step never ran (nothing matches it, so only the warning shows).
       - name: Keep the build screenshots
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: waa-build-screens
-          path: ${{ env.WAA_SHOTS }}
+          path: ${{ env.WAA_SHOTS || 'waa-build-shots-missing' }}
           if-no-files-found: warn
           retention-days: 14
       - name: Stop WAA's containers and tidy up
@@ -437,6 +439,8 @@ jobs:
           case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra"; exit 1;; esac
           case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.5-flash | gemini-3.8-flash | gemini-4-carbon) ;; (*) echo "::error::gemini_model must be gemini-3.5-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
           if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
+      - name: Name the screenshot folder
+        run: echo "WAA_START_SHOTS=$HOME/waa-data/run-shots" >> "$GITHUB_ENV"
       - name: Boot WAA's Windows VM from a copy of the golden image
         run: bash scripts/waa-vm/waa.sh start
       - name: Run the tasks
@@ -447,6 +451,15 @@ jobs:
           if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); elif [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
           set -o pipefail
           bash scripts/waa-vm/waa.sh run "${args[@]}" 2>&1 | tee waa.log
+      # Screenshots of the Windows VM when its server never answered (waa.sh start keeps one before it gives up).
+      - name: Keep the start screenshots
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: waa-start-screens
+          path: ${{ env.WAA_START_SHOTS || 'waa-start-shots-missing' }}
+          if-no-files-found: warn
+          retention-days: 14
       - name: Stop WAA's containers and tidy up
         if: always()
         run: bash scripts/waa-vm/waa.sh cleanup

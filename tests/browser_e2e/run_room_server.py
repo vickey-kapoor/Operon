@@ -1,0 +1,106 @@
+"""The real API in a thread, over a scripted browser loop, for the Run room page tests ($0).
+
+Shared by ``test_run_room_page.py`` (KAN-389) and ``test_run_room_actions.py`` (KAN-391). The browser
+loop the API starts runs is the production-wired loop of ``harness.py`` over a ``ScriptedClient``, so no
+model call is made, and the front door starts the run in batch mode, which does not need the CDP port
+9222 that an observable run owns.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+import uvicorn
+
+from operon.agent.backends.browser_computer_use import BrowserComputerUseBackend
+from operon.agent.loop import AgentLoop
+from operon.agent.perception.capture import ScreenCaptureService
+from operon.api import frontdoor, ws_stream
+from operon.api.runtime.loops import _loop_layers
+from operon.api.runtime.services import RuntimeServices
+from operon.api.server import create_app
+from operon.core.contracts.perception import Environment
+from operon.core.paths import prompts_dir
+from operon.core.runtime import current_runtime
+from operon.executor.browser_native import NativeBrowserExecutor
+from operon.store.memory import FileBackedMemoryStore
+from operon.store.run_store import FileBackedRunStore
+
+from .harness import ScriptedClient
+from .site import VIEWPORT
+
+KEY = "run-room-e2e-key-0123456789abcdef"
+
+
+class RecordingClient(ScriptedClient):
+    """A ScriptedClient that keeps every request the model was sent, to see what reached it."""
+
+    def __init__(self, script: list[dict]) -> None:
+        super().__init__(script)
+        self.requests: list[str] = []
+
+    async def generate_turn(self, *, contents: list[dict]) -> dict:
+        self.requests.append(repr(contents))
+        return await super().generate_turn(contents=contents)
+
+
+def scripted_loop(tmp_path: Path, client: ScriptedClient) -> tuple[AgentLoop, NativeBrowserExecutor]:
+    executor = NativeBrowserExecutor(
+        artifact_dir=tmp_path / "artifacts", viewport_width=VIEWPORT[0], viewport_height=VIEWPORT[1],
+        headless=True, record_video=False,
+    )
+    backend = BrowserComputerUseBackend(
+        client=client, prompt_path=prompts_dir() / "browser_computer_use_prompt.txt",
+        browser_runtime=executor, tools=(),
+    )
+    run_store = FileBackedRunStore(tmp_path / "runs")
+    layers = _loop_layers(services=RuntimeServices(perception_service=backend, policy_delegate=backend))
+    loop = AgentLoop(
+        capture_service=ScreenCaptureService(executor=executor, root_dir=run_store.root_dir),
+        perception_service=backend, run_store=run_store, executor=executor,
+        memory_store=FileBackedMemoryStore(tmp_path / "memory"), environment=Environment.BROWSER, **layers,
+    )
+    return loop, executor
+
+
+@contextmanager
+def serve_run_room(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: list[dict]
+) -> Iterator[tuple[str, RecordingClient]]:
+    """Serve the API on a free loopback port; yield its URL and the scripted model client."""
+    monkeypatch.setenv("API_KEYS", KEY)
+    monkeypatch.delenv("OPERON_ALLOW_UNAUTHENTICATED", raising=False)
+    monkeypatch.setenv("OPERON_TEST_SAFE_MODE", "false")  # the run is stepped in the background
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path / "runs"))
+    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path / "runtime"))
+    client = RecordingClient(script)
+    loop, executor = scripted_loop(tmp_path, client)
+    runtime = current_runtime()
+    previous = runtime.browser_loop
+    runtime.browser_loop = loop
+    ws_stream.set_executor(executor)
+    ws_stream.set_agent_loop(loop)
+    monkeypatch.setattr(frontdoor, "start_task", functools.partial(frontdoor.start_task, live_view=False))
+
+    config = uvicorn.Config(create_app(), host="127.0.0.1", port=0, log_level="warning", lifespan="on")
+    uv = uvicorn.Server(config)
+    thread = threading.Thread(target=lambda: asyncio.run(uv.serve()), name="run-room-api", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not uv.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert uv.started, "the API did not start"
+    port = uv.servers[0].sockets[0].getsockname()[1]
+    try:
+        yield f"http://127.0.0.1:{port}", client
+    finally:
+        uv.should_exit = True  # the lifespan closes the executors the run built
+        thread.join(timeout=30)
+        runtime.browser_loop = previous

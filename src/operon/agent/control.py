@@ -23,6 +23,28 @@ from typing import Any
 from operon.core.runtime import current_runtime
 from operon.models.common import RunStatus
 
+# The fixed words Operon puts in front of what the person typed in a decline and a hand back. The intent
+# check keeps only the person's own words (KAN-407), so the loop strips these; the front door and the
+# loop build their hints from the same constants.
+DECLINE_HINT = "The user declined that action; do not do it."
+DECLINE_INSTEAD = " Instead: "
+HAND_BACK_HINT = (
+    "The user took control of the screen and has now handed it back. The screen "
+    "may have changed: look at it again before acting."
+)
+HAND_BACK_SAYS = " The user says: "
+
+
+def person_words(hint: str) -> str:
+    """What the person wrote in ``hint``: a decline's or a hand back's fixed wording is Operon's, not
+    theirs, so it is dropped (a decline with no words names no action, and would read as a ban on any
+    later one). Any other hint is the person's own text."""
+    for fixed, joiner in ((DECLINE_HINT, DECLINE_INSTEAD), (HAND_BACK_HINT, HAND_BACK_SAYS)):
+        if hint.startswith(fixed):
+            rest = hint[len(fixed):]
+            return rest[len(joiner):].strip() if rest.startswith(joiner) else ""
+    return hint
+
 
 def get_confidence_threshold() -> float:
     return current_runtime().control.confidence_threshold

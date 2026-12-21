@@ -492,9 +492,9 @@ async def decline(run_id: str, hint: str | None = None) -> dict[str, Any]:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to decline")
     if getattr(record, "in_takeover", False):
         raise FrontDoorError("You are in control; hand back instead")
-    text = "The user declined that action; do not do it."
+    text = run_control.DECLINE_HINT
     if hint and hint.strip():
-        text += f" Instead: {hint.strip()}"
+        text += f"{run_control.DECLINE_INSTEAD}{hint.strip()}"
     _check_environment(loop, record)  # before the hint: a refusal must leave nothing behind
     async with run_control.attempt_while_waiting(loop.run_store, run_id, record, text):
         await _resume(loop, record, approve=False)

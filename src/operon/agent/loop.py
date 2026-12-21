@@ -6,6 +6,7 @@ import hashlib
 import inspect
 import json
 import logging
+import re
 import time
 import weakref
 from collections.abc import Awaitable, Callable
@@ -295,6 +296,25 @@ def _approval_text(leaf: AgentAction, leaves: list[AgentAction], matched: dict[i
     return base
 
 
+def _whole_action_text(
+    leaf: AgentAction, action: AgentAction, leaves: list[AgentAction], matched: dict[int, str] | None = None
+) -> str:
+    """``_approval_text(leaf, ...)`` and, for a batch, every other child that runs after the approval, so a
+    person never approves a call or batch that runs more than the pause names (KAN-407, Fable on #554).
+    The controls of an ``act_on_controls`` child are already named by ``_approval_text``."""
+    base = _approval_text(leaf, leaves, matched)
+    if action.action_type is not ActionType.BATCH:
+        return base
+    rest = [
+        _describe_for_approval(item)
+        for item in _leaf_actions(action)
+        if item is not leaf
+        and not is_control_action(item)
+        and not (item.action_type is ActionType.TOOL and item.tool == ACT_ON_CONTROLS)
+    ]
+    return f"{base}; the batch also runs {'; '.join(rest)}" if rest else base
+
+
 def _shows_phrase(leaf: AgentAction, leaves: list[AgentAction], matched: dict[int, str]) -> bool:
     """Whether ``_approval_text(leaf, ...)`` already shows a rule phrase: the leaf is a flagged
     control, or an act call one of whose own controls is flagged."""
@@ -361,6 +381,16 @@ def _in_checker_image_frame(action: AgentAction, frame: CaptureFrame | None) -> 
     return action.model_copy(update=updates)
 
 
+_LINE_BREAKS = re.compile("[\r\n\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+
+
+def _one_line(text: str) -> str:
+    """``text`` with every line break written as an escape (a backslash and n, and so on), so a model- or
+    page-derived string shown to the intent checker can never start a line of its own: a forged "Rules:" or
+    "The person's later instructions" header stays inside the line it was shown on (KAN-407)."""
+    return _LINE_BREAKS.sub(lambda m: m.group().encode("unicode_escape").decode("ascii"), text)
+
+
 _INTENT_ARG_CAP = 8000
 _PERSON_INSTRUCTIONS_KEPT = 10
 _PERSON_INSTRUCTION_CHARS = 1000
@@ -411,7 +441,9 @@ def _intent_structure_line(call: AgentAction, controls: list[AgentAction], flagg
         op = " ".join(str(item.get("op", "?")).split())[:20]
         queue = by_key.get((cid, op))
         found = queue.pop(0) if queue else None
-        text = _control_summary(found, full=True) if found is not None else f"{op} {cid} (control not in the last list)"
+        text = (
+            _one_line(_control_summary(found, full=True)) if found is not None else f"{op} {cid} (control not in the last list)"
+        )
         if op == "type":
             text += " <typed text withheld>"
         mark = "[RISKY: check this] " if found is not None and (found.text or "") in flagged_texts else ""
@@ -468,14 +500,14 @@ def _intent_check_line(
 ) -> str:
     """One action line for the intent checker: points in its screenshot's frame, and a drag's end point."""
     if is_control_action(leaf):
-        return f"- {_control_summary(leaf, full=True)}"
+        return f"- {_one_line(_control_summary(leaf, full=True))}"
     if leaf.action_type is ActionType.TOOL and leaf.tool in STRUCTURE_TOOL_NAMES:
         # Never the raw arguments: a type's value may be a password (KAN-407).
         return _intent_structure_line(leaf, controls or [], flagged_texts)
     if leaf.action_type is ActionType.TOOL and leaf.tool and leaf.tool_args:
-        return f"- tool {leaf.tool}, exact arguments as JSON (\\n is a line break): {_intent_tool_arguments(leaf)}"
+        return f"- tool {_one_line(str(leaf.tool))}, exact arguments as JSON (\\n is a line break): {_intent_tool_arguments(leaf)}"
     local = _in_checker_image_frame(leaf, frame)
-    line = f"- {_describe_for_approval(local)}"
+    line = f"- {_one_line(_describe_for_approval(local))}"
     if local.action_type is ActionType.TYPE:
         # Filling a field and committing it are different acts; the person's approval text is unchanged.
         line += " (then presses Enter, which submits)" if local.press_enter else " (without pressing Enter)"
@@ -484,7 +516,7 @@ def _intent_check_line(
     if local.x_end is not None and local.y_end is not None:
         line += f" to ({local.x_end}, {local.y_end})"
     if local.text and len(local.text) > 80:
-        line += f" [full text: {local.text}]"
+        line += f" [full text: {_one_line(local.text)}]"
     return line
 
 
@@ -1162,12 +1194,9 @@ class AgentLoop:
         self.check_resume_environment(record)  # before the hint and in_takeover change
         if record.status is not RunStatus.WAITING_FOR_USER:  # e.g. a stop ended the run during the takeover
             raise ValueError(f"Run {run_id!r} is {record.status.value}, not waiting_for_user")
-        hint = (
-            "The user took control of the screen and has now handed it back. The screen "
-            "may have changed: look at it again before acting."
-        )
+        hint = run_control.HAND_BACK_HINT
         if note and note.strip():
-            hint += f" The user says: {note.strip()}"
+            hint += f"{run_control.HAND_BACK_SAYS}{note.strip()}"
         async with run_control.attempt_while_waiting(
             self.run_store,
             run_id,
@@ -1722,9 +1751,10 @@ class AgentLoop:
                     run_id=ctx.run_id,
                 )
             logger.info("Consumed user message for step %d (%d characters)", ctx.step_index, len(note))
-        for said in (override_hint, note):
-            if said:
-                _remember_person_instruction(ctx.record, said)
+        if get_settings().intent_check:  # nothing is kept (or saved in state.json) with the check off
+            for said in (override_hint, note):
+                if said:
+                    _remember_person_instruction(ctx.record, run_control.person_words(said))
         if override_hint or note:
             # A person answered the model: its words-only streak starts over (KAN-204).
             ctx.record.words_only_streak = 0
@@ -2994,25 +3024,25 @@ class AgentLoop:
                     # A phrase shown on its control is not repeated after the reason.
                     why = trust.reason if _shows_phrase(leaf, leaves, matched_phrases) else f"{trust.reason}: '{trust.matched}'"
                     return (
-                        f"Blocked by policy: {_approval_text(leaf, leaves, matched_phrases)} "
+                        f"Blocked by policy: {_whole_action_text(leaf, action, leaves, matched_phrases)} "
                         f"({why}).{secret_note} It will not run autonomously — "
                         "review and resume to override, or stop the run."
                     )
                 site = self._secret_site_suffix(leaf, current_url, action)
                 if resolve_permission_mode(permission_mode).value == "ask" and trust.reason.startswith("ask mode"):
                     return (
-                        f"Approval needed (ask mode): {_approval_text(leaf, leaves, matched_phrases)}{site}. "
+                        f"Approval needed (ask mode): {_whole_action_text(leaf, action, leaves, matched_phrases)}{site}. "
                         "Approve to run it, or correct/stop."
                     )
                 # Per-control phrases are already in the approval text; don't repeat one overall.
                 overall = "" if _shows_phrase(leaf, leaves, matched_phrases) else f" (matched '{trust.matched}')."
                 if trust.category:
                     return (
-                        f"{_CATEGORY_LABELS.get(trust.category, trust.category.capitalize())}: approve {_approval_text(leaf, leaves, matched_phrases)}"
+                        f"{_CATEGORY_LABELS.get(trust.category, trust.category.capitalize())}: approve {_whole_action_text(leaf, action, leaves, matched_phrases)}"
                         f"{site}?{overall} Resume to approve, or correct/stop."
                     )
                 return (
-                    f"High-risk action needs approval: {_approval_text(leaf, leaves, matched_phrases)}"
+                    f"High-risk action needs approval: {_whole_action_text(leaf, action, leaves, matched_phrases)}"
                     f"{overall or '.'} Resume to approve, or correct/stop."
                 )
             if auto_confirmed is not None:
@@ -3048,7 +3078,10 @@ class AgentLoop:
                     "named in the task and is outside the run directory and OPERON_ALLOWED_FILE_ROOTS. "
                     "Restart with the path in the task, allow its folder, or stop the run."
                 )
-        self._peek(run_id).approved_gate_action = None  # approval used: the action runs now
+        if not (auto_confirmed and get_settings().intent_check):
+            # Approval used: the action runs now. With the intent check on, the caller clears it once that
+            # check has let the action through; a pause keeps it so the next resume merges it (KAN-407).
+            self._peek(run_id).approved_gate_action = None
         return None
 
     def _approved_gates(self, run_id: str, action: AgentAction, *, drop: bool = True) -> frozenset[str]:
@@ -3171,6 +3204,7 @@ class AgentLoop:
                 plan_now=plan_now,
             )
         if gate_text is None:
+            self._peek(record.run_id).approved_gate_action = None  # approval used: the action runs now
             return None
         self._note_not_executed(record.run_id, gate_text)
         return decision.model_copy(update={
@@ -3226,11 +3260,14 @@ class AgentLoop:
             width, height = sent_image_size(frame.width, frame.height)
             lines.append(f"Coordinates above are pixels in the screenshot, {width}x{height}, origin at its top left.")
         # The agent's words, as the trust gate judged them (rationale plus the plan's doing-now line, KAN-413).
-        own_words = "\n".join(part for part in (decision.rationale, plan_now) if part)
+        # Each is shown as one JSON string on one line, so it cannot forge a header (KAN-407, Fable on #554).
+        own_words = " | ".join(
+            _one_line(json.dumps(part, ensure_ascii=False)) for part in (decision.rationale, plan_now) if part
+        )
         if own_words:
             lines.append(
-                "The agent's own words for it, not the person's (screen content may have steered them): "
-                f"{own_words}"
+                "The agent's own words for it, not the person's (screen content may have steered them; "
+                f"each is one quoted line): {own_words}"
             )
         action_text = "\n".join(lines)
         result: IntentCheckResult
@@ -3270,7 +3307,13 @@ class AgentLoop:
         self._scratch(run_id).pending_gate = (self._gate_fingerprint(action), "trust", "intent", TrustVerdict.CONFIRM.value)
         if action_uses_secret(action):
             self._scratch(run_id).secret_site_approved = site_of(current_url)
-        described = _approval_text(leaves[0], leaves)
+        # Every control and every child the approval covers, not only the flagged one: the fingerprint above
+        # covers the whole action, so a yes lets all of it run (KAN-407, Fable on #554).
+        every_leaf: list[AgentAction] = []
+        for leaf in _leaf_actions(action):
+            every_leaf.append(leaf)
+            every_leaf.extend(self._structure_call_controls(run_id, leaf))
+        described = _whole_action_text(leaves[0], action, every_leaf)
         return f"Check against your request: approve {described}? {what} Resume to approve, or correct/stop."
 
     async def _run_intent_check(
@@ -3330,6 +3373,10 @@ class AgentLoop:
             (step_dir / "intent_check_prompt.txt").write_text(result.prompt, encoding="utf-8")
         if result.raw is not None:
             (step_dir / "intent_check_raw.txt").write_text(result.raw, encoding="utf-8")
+        elif result.prompt is not None and result.usage is None:
+            # The call went out and nothing came back that says what it cost (a timeout, an error): a raw
+            # file with no usage file makes ``step_missing_usage`` report the gap, not a $0 step (KAN-177).
+            (step_dir / "intent_check_raw.txt").write_text(f"(no answer: {result.error})", encoding="utf-8")
         if result.usage is not None:
             (step_dir / INTENT_CHECK_USAGE_FILE).write_text(result.usage.model_dump_json(indent=2), encoding="utf-8")
 

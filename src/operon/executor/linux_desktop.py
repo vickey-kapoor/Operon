@@ -156,6 +156,7 @@ class LinuxDesktopExecutor(LiveViewMixin, _desktop.DesktopExecutor):
                 "only catalog apps can be launched.",
                 FailureCategory.EXECUTION_ERROR,
             )
+        input_sent = False
         try:
             proc = await asyncio.to_thread(
                 subprocess.Popen,
@@ -166,6 +167,7 @@ class LinuxDesktopExecutor(LiveViewMixin, _desktop.DesktopExecutor):
                 start_new_session=True,
                 env=_desktop._launch_env(),
             )
+            input_sent = True
             if self._current_run_id is not None:
                 self._launched_processes.setdefault(self._current_run_id, []).append(proc)
             await asyncio.sleep(self._post_launch_delay)
@@ -180,13 +182,17 @@ class LinuxDesktopExecutor(LiveViewMixin, _desktop.DesktopExecutor):
                 )
             after_path = await self._capture_after()
             return self._ok(action, f"Launched '{command}'", after_path)
-        except FileNotFoundError:
+        except FileNotFoundError as exc:
+            if input_sent:  # raised after the app started, so it is not "not installed"
+                return self._ran(action, exc)
             return self._fail(
                 action,
                 f"launch failed: '{command.split()[0]}' is not installed",
                 FailureCategory.EXECUTION_TARGET_NOT_FOUND,
             )
         except Exception as exc:
+            if input_sent:
+                return self._ran(action, exc)
             return self._fail(action, f"Launch failed: {exc}", FailureCategory.EXECUTION_ERROR)
 
     def cleanup_run(self, run_id: str) -> int:

@@ -20,8 +20,8 @@
 # Codex review receipt. The timer is a backup.
 # After a merge the start-main-ci job starts ci.yml on main (a merge made with GITHUB_TOKEN starts no push CI).
 # After update-branch, start-updated-checks looks up CI, Security and Red test pull-request runs on the new
-# head and dispatches only a workflow whose pull-request run is missing or did not finish (action_required,
-# cancelled, skipped, startup_failure, waiting). A fallback CI dispatch passes pr_job_set so it runs the
+# head and dispatches only a workflow whose pull-request run is missing, never started (action_required),
+# or did not finish (cancelled, skipped, startup_failure, waiting). A fallback CI dispatch passes pr_job_set so it runs the
 # pull-request job set. A commit SHA is not a workflow dispatch ref.
 name: Label and merge PRs
 
@@ -373,8 +373,9 @@ jobs:
 
   start-updated-checks:
     name: Start checks on the updated head
-    # After update-branch, skip a free workflow whose pull-request run on the new head started or
-    # finished. Dispatch when that run is missing or did not finish. A fallback CI dispatch uses the
+    # After update-branch, skip a free workflow whose pull-request run on the new head is queued,
+    # in progress, or finished with success, failure, timed_out or neutral. Dispatch when that run
+    # is missing, never started (action_required), or did not finish. A fallback CI dispatch uses the
     # pull-request job set (pr_job_set).
     # Its own job so the sweep never holds actions: write. Only the free required workflows.
     needs: sweep
@@ -393,8 +394,10 @@ jobs:
           set -euo pipefail
           # Each token is <pull number>:<40 hex head>:<40 hex base>:<branch>. The branch is everything
           # after the third colon, so a slash in it stays. Skip anything else; never dispatch another workflow.
-          # A pull-request run that started or finished is the check GitHub ran. An action_required,
-          # cancelled, skipped, startup_failure or waiting run did not finish, so it does not count.
+          # A pull-request run that is queued, in progress, pending or requested, or that ended
+          # success, failure, timed_out or neutral, already covers the check. An action_required
+          # run never started. A cancelled, skipped, startup_failure or waiting run did not finish.
+          # Those do not count.
           # A failed lookup dispatches, so a required check is not left unstarted.
           pull_request_run_exists() {
             wf=$1
@@ -446,19 +449,19 @@ jobs:
                 ;;
             esac
             if pull_request_run_exists ci.yml; then
-              echo "PR $n: ci.yml already has a started pull-request run on $sha; skip dispatch"
+              echo "PR $n: ci.yml already has a usable pull-request run on $sha; skip dispatch"
             elif ! gh workflow run ci.yml --repo "$REPO" --ref "$branch" -f pr_job_set=true; then
               echo "::warning::PR $n: could not dispatch ci.yml on $branch"
               failed=1
             fi
             if pull_request_run_exists security.yml; then
-              echo "PR $n: security.yml already has a started pull-request run on $sha; skip dispatch"
+              echo "PR $n: security.yml already has a usable pull-request run on $sha; skip dispatch"
             elif ! gh workflow run security.yml --repo "$REPO" --ref "$branch" -f "base=$base" -f "head=$sha"; then
               echo "::warning::PR $n: could not dispatch security.yml on $branch"
               failed=1
             fi
             if pull_request_run_exists red-test.yml; then
-              echo "PR $n: red-test.yml already has a started pull-request run on $sha; skip dispatch"
+              echo "PR $n: red-test.yml already has a usable pull-request run on $sha; skip dispatch"
             elif ! gh workflow run red-test.yml --repo "$REPO" --ref "$branch" -f "pr=$n"; then
               echo "::warning::PR $n: could not dispatch red-test.yml on $branch"
               failed=1

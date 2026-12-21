@@ -3802,8 +3802,11 @@ def test_an_updated_branch_dispatches_a_pull_request_run_that_did_not_finish(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
-def test_an_updated_branch_still_dispatches_the_other_workflows_when_one_dispatch_fails(tmp_path: Path) -> None:
-    done, calls = _run_updated_checks(tmp_path, dispatch_fail="ci.yml")
+@pytest.mark.parametrize("failed_wf", ["ci.yml", "security.yml", "red-test.yml"])
+def test_an_updated_branch_still_dispatches_the_other_workflows_when_one_dispatch_fails(
+    tmp_path: Path, failed_wf: str
+) -> None:
+    done, calls = _run_updated_checks(tmp_path, dispatch_fail=failed_wf)
     assert done.returncode != 0, done.stdout
     dispatched = [line for line in calls.splitlines() if line.startswith("workflow run ")]
     assert dispatched == [
@@ -3811,7 +3814,7 @@ def test_an_updated_branch_still_dispatches_the_other_workflows_when_one_dispatc
         'workflow run security.yml --repo o/r --ref cursor/behind-branch -f base=' + ("d" * 40) + " -f head=" + ("c" * 40),
         "workflow run red-test.yml --repo o/r --ref cursor/behind-branch -f pr=538",
     ]
-    assert "could not dispatch ci.yml" in done.stdout
+    assert f"could not dispatch {failed_wf}" in done.stdout
 
 
 def test_a_gate_fallback_ci_dispatch_does_not_run_the_five_deferred_suites() -> None:

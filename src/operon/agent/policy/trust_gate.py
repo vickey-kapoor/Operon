@@ -401,7 +401,8 @@ class TrustGate:
                 return found
         if is_tool and getattr(action, "tool", None) == "run_shell":
             # No path or domain rule can judge what a command does: a person approves
-            # it (``auto`` mode skips this, deny rules above still block).
+            # it (``auto`` mode skips this, deny rules above still block; with
+            # ``OPERON_INTENT_CHECK`` on, ``auto`` mode sends it to the intent check).
             return TrustResult(TrustVerdict.CONFIRM, "shell commands need approval", "run_shell")
         if is_tool and intent is not None and getattr(action, "tool", None) == "http_get":
             host = site_of(getattr(action, "url", None)) or ""

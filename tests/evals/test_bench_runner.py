@@ -10,8 +10,9 @@ import pytest
 EVALS = Path(__file__).resolve().parents[2] / "evals"
 
 # The model settings every runner passes to "operon run". One module sets them, so a runner cannot drift.
-MODEL_SETTINGS = {"OPERON_DONE_CHECK_MODEL", "OPERON_PLANNER_MODEL", "OPERON_MODEL_REGISTRY", "GEMINI_API_BASE_URL",
-                  "ANTHROPIC_API_BASE_URL", "OPENAI_API_BASE_URL", "OPERON_MODEL_PROFILE", "GEMINI_MODEL"}
+MODEL_SETTINGS = {"OPERON_DONE_CHECK_MODEL", "OPERON_PLANNER_MODEL", "OPERON_INTENT_CHECK_MODEL",
+                  "OPERON_MODEL_REGISTRY", "GEMINI_API_BASE_URL", "ANTHROPIC_API_BASE_URL",
+                  "OPENAI_API_BASE_URL", "OPERON_MODEL_PROFILE", "GEMINI_MODEL"}
 
 
 def _settings_set_in(tree: ast.AST) -> set[str]:

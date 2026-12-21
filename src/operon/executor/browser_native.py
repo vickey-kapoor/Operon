@@ -275,8 +275,8 @@ class NativeBrowserExecutor(Executor):
         self._last_dialog_message: dict[str, str] = {}
         # JavaScript dialogs that ask the person something (confirm, prompt, beforeunload)
         # are cancelled unless the loop says to accept them (KAN-172). Per run_id, cleared
-        # when the run's session closes: the loop's dialog policy for the run (True in auto
-        # permission mode), a one-shot "accept the next dialog" the loop arms after the
+        # when the run's session closes: the loop's dialog policy for the run (what the loop decides: True in auto
+        # permission mode unless the intent check is on with the trust gate), a one-shot "accept the next dialog" the loop arms after the
         # person approved, the cancelled dialog waiting for the loop, and the secret values
         # typed in the run (a page can echo one back in a dialog message).
         self._dialog_accept_all: dict[str, bool] = {}
@@ -1197,7 +1197,8 @@ class NativeBrowserExecutor(Executor):
     def set_dialog_policy(self, run_id: str, *, accept: bool) -> None:
         """The loop's rule for the run's confirm/prompt/beforeunload dialogs (KAN-172).
 
-        ``accept`` is True in auto permission mode (or with the trust gate off, unless the mode is ask); otherwise
+        ``accept`` is what the loop decides: True in auto permission mode (or with the trust gate off, unless
+        the mode is ask), but not in auto mode when the intent check is on with the trust gate; otherwise
         such a dialog is cancelled and left for the person (see ``pop_pending_dialog``)."""
         self._dialog_accept_all[run_id] = accept
 

@@ -31,9 +31,10 @@ _MODELS = json.loads(Path(__file__).with_name("osworld_models.json").read_text(e
 MODEL_LABELS: dict[str, str] = dict(_MODELS["profiles"])
 # The Gemini models a run without --model may use (KAN-361), set through OPERON_DESKTOP_MODEL. Default first.
 DEFAULT_GEMINI_MODEL: str = _MODELS["default_gemini"]
-# Operon's own defaults for the done check and the planner (KAN-373); tests/evals pins them to Settings.
+# Operon's own defaults for the done check, the planner (KAN-373) and the intent check (KAN-407); tests/evals pins them to Settings.
 DONE_CHECK_MODEL = "gemini-3.5-flash"
 PLANNER_MODEL = "gemini-3.5-flash-lite"
+INTENT_CHECK_MODEL = "gemini-3.5-flash"  # KAN-407: Operon's own default, never the runner's
 GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 ANTHROPIC_API_BASE_URL = "https://api.anthropic.com/v1/messages"
 GEMINI_MODELS: dict[str, str] = dict(_MODELS["gemini"])
@@ -48,12 +49,15 @@ NO_MODEL_CALL = "No model call"
 # Settings every benchmark runner sets for its ``operon run``, whatever the shell holds: a new runner setting is
 # one entry here. KAN-373: the done check and the planner keep Operon's own model defaults. KAN-401: the registry
 # file and the model endpoints too, so a hand-started run never sends a key to an endpoint or reads a registry its
-# label does not name. KAN-276: tools and structure are off unless a runner's hybrid switch turns them on.
+# label does not name. KAN-407: a paid benchmark never makes the intent check's extra call, and never inherits the
+# shell's setting of it. KAN-276: tools and structure are off unless a runner's hybrid switch turns them on.
 SHARED_SETTINGS: dict[str, str] = {
     "PYTHONUNBUFFERED": "1",
     "OPERON_AUTO_CONFIRM": "on",
     "OPERON_DONE_CHECK_MODEL": DONE_CHECK_MODEL,
     "OPERON_PLANNER_MODEL": PLANNER_MODEL,
+    "OPERON_INTENT_CHECK": "off",
+    "OPERON_INTENT_CHECK_MODEL": INTENT_CHECK_MODEL,
     "OPERON_MODEL_REGISTRY": "",
     "GEMINI_API_BASE_URL": GEMINI_API_BASE_URL,
     "ANTHROPIC_API_BASE_URL": ANTHROPIC_API_BASE_URL,

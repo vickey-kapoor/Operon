@@ -122,10 +122,12 @@ def test_the_waa_job_accepts_waa_task_ids_and_nothing_else(only: str, ok: bool) 
     assert (done.returncode == 0) is ok, done.stdout + done.stderr
 
 
-def test_the_waa_job_refuses_hybrid() -> None:
+@pytest.mark.parametrize(("hybrid", "message"), [("on", "vision only"), ("bogus", "hybrid must be on or off"),
+                                                 ("", "hybrid must be on or off")])
+def test_the_waa_job_refuses_hybrid(hybrid: str, message: str) -> None:
     done = _step("waa", "Check the inputs", LIMIT="5", ONLY="", MAX_COST="2", MAX_STEPS="50", DONE_CHECK="off",
-                 HYBRID="on", MODEL="", OSWORLD_GEMINI_MODEL="gemini-3.5-flash")
-    assert done.returncode != 0 and "vision only" in done.stdout
+                 HYBRID=hybrid, MODEL="", OSWORLD_GEMINI_MODEL="gemini-3.5-flash")
+    assert done.returncode != 0 and message in done.stdout
 
 
 def test_the_script_pins_waas_commit_image_and_iso() -> None:
@@ -214,7 +216,9 @@ def host(s):
     for ctr, h in sorted(mounts, key=lambda m: -len(m[0])):
         s = s.replace(ctr, h)
     return s
-sys.exit(subprocess.run([entry, *[host(a) for a in rest]]).returncode)
+# Without -i, docker gives the command no stdin, as the real one does.
+stdin = None if "-i" in args[:args.index(entry)] else subprocess.DEVNULL
+sys.exit(subprocess.run([entry, *[host(a) for a in rest]], stdin=stdin).returncode)
 '''
 
 
@@ -268,6 +272,9 @@ def test_a_good_build_is_installed_even_though_wait_n_makes_entry_sh_exit_127(tm
                  and line.startswith("run"))
     assert "--sig-proxy=false" in build and "CPU_CORES=4" in build and "target=/custom.iso" in build
     assert _build_removed_after_run(tmp_path)
+    log = (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines()
+    assert any(line.startswith(f"run --rm -v {data}:/data --entrypoint rm ") and line.endswith(" -rf /data/golden.new")
+               for line in log)
 
 
 def _build_removed_after_run(tmp: Path) -> bool:
@@ -316,6 +323,7 @@ def test_cleanup_deletes_a_failed_build_the_iso_and_the_run_copy_but_keeps_the_g
     assert [p.name for p in data.iterdir()] == ["golden"]
     log = (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines()
     assert "rm -f operon-waa operon-waa-build" in log
+    assert any(line.startswith(f"run --rm -v {tmp_path / 'ws'}:/operon --entrypoint chown ") for line in log)
 
 
 @pytest.mark.parametrize(("days", "ok"), [(10, True), (86, False)])

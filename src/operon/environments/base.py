@@ -7,6 +7,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 
+class EnvironmentUnavailableError(RuntimeError):
+    """The environment's own server (a VM or guest agent) failed or did not answer (KAN-369).
+
+    Raised ``from`` the underlying httpx error, so a run that ends on it is labelled
+    ``environment_error`` and not ``api_error`` (a model API failure)."""
+
+
 @dataclass(frozen=True)
 class ProviderCheck:
     """Whether a provider can run here, and if not, what is missing (plain sentences)."""

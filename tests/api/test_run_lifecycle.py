@@ -101,37 +101,41 @@ async def test_auto_run_marks_run_failed_when_step_crashes(tmp_path, events) -> 
     assert events[-1] == {"type": "run_completed", "run_id": "run-1", "status": "failed"}
 
 
-@pytest.mark.parametrize("message", [{"type": "resume"}, {"type": "override", "hint": "click Next"}])
-async def test_ws_resume_and_override_reschedule_auto_run(
-    tmp_path, events, monkeypatch: pytest.MonkeyPatch, message: dict
-) -> None:
-    store = _FakeStore(tmp_path, status=RunStatus.WAITING_FOR_USER, max_steps=7)
-    loop = _FakeLoop(store, [])
-    scheduled: list[tuple[str, int]] = []
-    monkeypatch.setattr(tasks, "schedule_auto_run", lambda _loop, run_id, max_steps: scheduled.append((run_id, max_steps)))
+@pytest.fixture
+def paused_loop(tmp_path, monkeypatch: pytest.MonkeyPatch) -> _FakeLoop:
+    loop = _FakeLoop(_FakeStore(tmp_path, status=RunStatus.WAITING_FOR_USER, max_steps=7), [])
     monkeypatch.setattr(current_runtime(), "browser_loop", loop)
     monkeypatch.setattr(current_runtime().stream, "active_run_id", "run-1")
     monkeypatch.setattr(current_runtime(), "runs", OrderedDict())
+    return loop
 
+
+@pytest.fixture
+def scheduled(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int]]:
+    calls: list[tuple[str, int]] = []
+    monkeypatch.setattr(tasks, "schedule_auto_run", lambda _loop, run_id, max_steps: calls.append((run_id, max_steps)))
+    return calls
+
+
+@pytest.mark.parametrize("message", [{"type": "resume"}, {"type": "override", "hint": "click Next"}])
+async def test_ws_resume_and_override_reschedule_auto_run(paused_loop, events, scheduled, message: dict) -> None:
     await ws_stream._handle_control(message)
 
-    assert loop.resumed == ["run-1"]
+    assert paused_loop.resumed == ["run-1"]
     # Resume approves the paused action; an override is a correction, not an approval.
-    assert loop.approvals == [message["type"] == "resume"]
+    assert paused_loop.approvals == [message["type"] == "resume"]
     assert scheduled == [("run-1", 7)]  # the run's own limit, not a hardcoded 200
     assert "error" not in events[-1]
 
 
-def test_http_resume_reschedules_with_run_max_steps(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_http_resume_reschedules_with_run_max_steps(tmp_path, monkeypatch: pytest.MonkeyPatch, scheduled) -> None:
     from fastapi.testclient import TestClient
 
     from operon.api.routes import browser
     from operon.api.server import app
 
     loop = _FakeLoop(_FakeStore(tmp_path, status=RunStatus.WAITING_FOR_USER, max_steps=12), [])
-    scheduled: list[tuple[str, int]] = []
     monkeypatch.setattr(browser, "get_agent_loop", lambda: loop)
-    monkeypatch.setattr(tasks, "schedule_auto_run", lambda _loop, run_id, max_steps: scheduled.append((run_id, max_steps)))
 
     resp = TestClient(app).post("/resume", json={"run_id": "run-1"})
 
@@ -184,23 +188,13 @@ def test_action_intent_reports_the_executor_viewport(tmp_path, events) -> None:
 
 
 @pytest.mark.parametrize("message", [{"type": "resume"}, {"type": "override", "hint": "click Next"}])
-async def test_ws_resume_and_override_during_takeover_return_an_error(
-    tmp_path, events, monkeypatch: pytest.MonkeyPatch, message: dict
-) -> None:
+async def test_ws_resume_and_override_during_takeover_return_an_error(paused_loop, events, scheduled, message: dict) -> None:
     from operon.agent.loop import TakeoverActiveError
-
-    store = _FakeStore(tmp_path, status=RunStatus.WAITING_FOR_USER, max_steps=7)
-    loop = _FakeLoop(store, [])
 
     async def refuse(run_id: str, *, approve_gated_action: bool = True):
         raise TakeoverActiveError("Run is under the user's control; hand it back instead")
 
-    loop.resume_run = refuse
-    scheduled: list[tuple[str, int]] = []
-    monkeypatch.setattr(tasks, "schedule_auto_run", lambda _loop, run_id, max_steps: scheduled.append((run_id, max_steps)))
-    monkeypatch.setattr(current_runtime(), "browser_loop", loop)
-    monkeypatch.setattr(current_runtime().stream, "active_run_id", "run-1")
-    monkeypatch.setattr(current_runtime(), "runs", OrderedDict())
+    paused_loop.resume_run = refuse
 
     await ws_stream._handle_control(message)
 
@@ -209,19 +203,11 @@ async def test_ws_resume_and_override_during_takeover_return_an_error(
     assert queued_hint("run-1") is None  # a refused correction leaves no note
 
 
-async def test_a_refused_empty_override_puts_back_the_earlier_note(
-    tmp_path, events, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    store = _FakeStore(tmp_path, status=RunStatus.WAITING_FOR_USER)
-    loop = _FakeLoop(store, [])
-
+async def test_a_refused_empty_override_puts_back_the_earlier_note(paused_loop, events) -> None:
     async def refuse(run_id: str, *, approve_gated_action: bool = True):
         raise ValueError("Run is not paused")
 
-    loop.resume_run = refuse
-    monkeypatch.setattr(current_runtime(), "browser_loop", loop)
-    monkeypatch.setattr(current_runtime().stream, "active_run_id", "run-1")
-    monkeypatch.setattr(current_runtime(), "runs", OrderedDict())
+    paused_loop.resume_run = refuse
     control.set_override_hint("run-1", "earlier note")
 
     await ws_stream._handle_control({"type": "override", "hint": "  "})
@@ -230,40 +216,24 @@ async def test_a_refused_empty_override_puts_back_the_earlier_note(
     assert queued_hint("run-1") == "earlier note"  # the empty message cleared it, the refusal put it back
 
 
-async def test_a_failure_after_the_resume_was_accepted_keeps_the_correction(
-    tmp_path, events, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    store = _FakeStore(tmp_path, status=RunStatus.WAITING_FOR_USER)
-    loop = _FakeLoop(store, [])
-
+async def test_a_failure_after_the_resume_was_accepted_keeps_the_correction(paused_loop, events, monkeypatch: pytest.MonkeyPatch) -> None:
     def fail_to_schedule(_loop, run_id: str, max_steps: int) -> None:
         raise RuntimeError("could not schedule")
 
     monkeypatch.setattr(tasks, "schedule_auto_run", fail_to_schedule)
-    monkeypatch.setattr(current_runtime(), "browser_loop", loop)
-    monkeypatch.setattr(current_runtime().stream, "active_run_id", "run-1")
-    monkeypatch.setattr(current_runtime(), "runs", OrderedDict())
 
     await ws_stream._handle_control({"type": "override", "hint": "click Next"})
 
-    assert loop.resumed == ["run-1"]  # the resume itself was accepted
+    assert paused_loop.resumed == ["run-1"]  # the resume itself was accepted
     assert "could not schedule" in events[-1]["error"]
     assert queued_hint("run-1") == "click Next"
 
 
-async def test_any_error_before_the_resume_was_accepted_puts_back_the_earlier_note(
-    tmp_path, events, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    store = _FakeStore(tmp_path, status=RunStatus.WAITING_FOR_USER)
-    loop = _FakeLoop(store, [])
-
+async def test_any_error_before_the_resume_was_accepted_puts_back_the_earlier_note(paused_loop, events) -> None:
     async def explode(run_id: str, *, approve_gated_action: bool = True):
         raise RuntimeError("failed before acceptance")  # the run is still waiting
 
-    loop.resume_run = explode
-    monkeypatch.setattr(current_runtime(), "browser_loop", loop)
-    monkeypatch.setattr(current_runtime().stream, "active_run_id", "run-1")
-    monkeypatch.setattr(current_runtime(), "runs", OrderedDict())
+    paused_loop.resume_run = explode
     control.set_override_hint("run-1", "earlier note")
 
     await ws_stream._handle_control({"type": "override", "hint": "click Next"})
@@ -273,20 +243,12 @@ async def test_any_error_before_the_resume_was_accepted_puts_back_the_earlier_no
     control.set_override_hint("run-1", None)
 
 
-async def test_a_loop_gone_during_the_resume_still_puts_back_the_earlier_note(
-    tmp_path, events, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    store = _FakeStore(tmp_path, status=RunStatus.WAITING_FOR_USER)
-    loop = _FakeLoop(store, [])
-
+async def test_a_loop_gone_during_the_resume_still_puts_back_the_earlier_note(paused_loop, events) -> None:
     async def explode(run_id: str, *, approve_gated_action: bool = True):
         current_runtime().browser_loop = None  # the control loop went away while resuming
         raise RuntimeError("failed before acceptance")
 
-    loop.resume_run = explode
-    monkeypatch.setattr(current_runtime(), "browser_loop", loop)
-    monkeypatch.setattr(current_runtime().stream, "active_run_id", "run-1")
-    monkeypatch.setattr(current_runtime(), "runs", OrderedDict())
+    paused_loop.resume_run = explode
     control.set_override_hint("run-1", "earlier note")
 
     await ws_stream._handle_control({"type": "override", "hint": "click Next"})
@@ -296,21 +258,13 @@ async def test_a_loop_gone_during_the_resume_still_puts_back_the_earlier_note(
     control.set_override_hint("run-1", None)
 
 
-async def test_a_cancelled_override_before_acceptance_puts_back_the_earlier_note_and_sends_no_ack(
-    tmp_path, events, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_a_cancelled_override_before_acceptance_puts_back_the_earlier_note_and_sends_no_ack(paused_loop, events) -> None:
     import asyncio
-
-    store = _FakeStore(tmp_path, status=RunStatus.WAITING_FOR_USER)
-    loop = _FakeLoop(store, [])
 
     async def cancelled(run_id: str, *, approve_gated_action: bool = True):
         raise asyncio.CancelledError  # the run is still waiting
 
-    loop.resume_run = cancelled
-    monkeypatch.setattr(current_runtime(), "browser_loop", loop)
-    monkeypatch.setattr(current_runtime().stream, "active_run_id", "run-1")
-    monkeypatch.setattr(current_runtime(), "runs", OrderedDict())
+    paused_loop.resume_run = cancelled
     control.set_override_hint("run-1", "earlier note")
     try:
         with pytest.raises(asyncio.CancelledError):

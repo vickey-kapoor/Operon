@@ -23,6 +23,7 @@ MAX_CONTROLS = 150
 # label); only a runaway label is cut, far past anything a person reads. Display shortening is the runner's.
 NAME_LIMIT = 2000
 _ACT_TIMEOUT_MS = 5000
+_LOAD_TIMEOUT_MS = 5000  # with the scroll and the click before it, still inside the runner's ACT_TIMEOUT_S
 
 # One enumeration, shared by read and act so a handle means the same control in both.
 _ENUMERATE_JS = """
@@ -248,10 +249,18 @@ class BrowserStructureBackend:
             return ActResult(False, f"{done}, then the page asked a question; the person is asked before anything else runs")
         return ActResult(True, done)
 
+    async def _wait_for_load(self, page: Any) -> None:
+        """A click can open a page: wait for it to load, with the same limit as a pixel click (KAN-418)."""
+        try:
+            await page.wait_for_load_state(timeout=_LOAD_TIMEOUT_MS)
+        except Exception as exc:  # the click already ran: a slow page, or one that closed itself, is not a failed click
+            logger.debug("wait_for_load_state after a structure click did not finish: %s", exc)
+
     async def _do(self, page: Any, element: Any, control: RawControl, op: str, value: str | None) -> ActResult:
         if op == "click":
             await element.scroll_into_view_if_needed(timeout=_ACT_TIMEOUT_MS)
             await element.click(timeout=_ACT_TIMEOUT_MS)
+            await self._wait_for_load(page)
             return self._after_dialog_check("clicked")
         if op == "type":
             if value is None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 
 import pytest
@@ -282,3 +283,44 @@ async def test_a_settle_that_fails_after_the_click_keeps_the_ok_result(backend):
     assert result.ok, result.note
     assert "wait after it failed" in result.note and "settle exploded" in result.note
     assert await backend.page.title() == "first"
+
+
+async def _open_page_with_a_held_script(backend, held: asyncio.Event):
+    """A page whose link opens /next, which stays half-loaded until ``held`` is set."""
+
+    async def serve(route):
+        path = route.request.url.removeprefix("http://operon.test")
+        if path == "/slow.js":
+            await held.wait()
+            await route.fulfill(content_type="text/javascript", body="document.title = 'loaded'")
+        elif path == "/next":
+            await route.fulfill(content_type="text/html", body="<title>half</title><script src=/slow.js></script><button>Buy</button>")
+        else:
+            await route.fulfill(content_type="text/html", body="<title>start</title><a href=/next>Go</a>")
+
+    await backend.page.route("http://operon.test/**", serve)
+    await backend.page.goto("http://operon.test/")
+    return _find(await backend.read(), "link", "Go")
+
+
+async def test_a_click_that_opens_a_page_waits_for_it_to_load(backend):
+    # KAN-418: the next look must not see the old or half-loaded page.
+    held = asyncio.Event()
+    link = await _open_page_with_a_held_script(backend, held)
+    asyncio.get_running_loop().call_later(1.0, held.set)
+    result = await backend.act(link, "click", None)
+    assert result.ok and result.note == "clicked"
+    snap = await backend.read()
+    assert "|loaded|" in snap.window and _find(snap, "button", "Buy")
+
+
+async def test_a_page_slower_than_the_load_limit_is_not_a_failed_click(backend, monkeypatch):
+    monkeypatch.setattr("operon.executor.browser_structure._LOAD_TIMEOUT_MS", 200)
+    held = asyncio.Event()
+    link = await _open_page_with_a_held_script(backend, held)
+    try:
+        result = await backend.act(link, "click", None)
+        assert not held.is_set()  # the click came back while the page was still loading
+        assert result.ok and result.note == "clicked"
+    finally:
+        held.set()

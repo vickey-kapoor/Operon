@@ -219,7 +219,8 @@ a file of its own.
   after 15 minutes) and types one PowerShell command into Windows' Run box through QMP. The command posts WAA's setup
   log `C:\oem\ps_script_log.txt`, `netstat -ano` and WAA's logon task, which land in the `waa-build-screens` artifact as
   `diag-log.txt`, `diag-net.txt` and `diag-task.txt`, next to a last screenshot and a `shots.log` line listing which of
-  them arrived. It never fails or changes the build (not checked on a real build yet).
+  them arrived. It never fails or changes the build (not checked on a real build yet). `waa.sh start` does the same when
+  its wait runs out with the container still up, so `waa-start-screens` also holds the `diag-*.txt` files.
 - WAA's setup skips a failed download without saying so, so before the ISO is downloaded `waa.sh build-image` checks
   every mirror of every tool in that `tools_config.json` from the VM (one line per mirror, ok or dead) and stops, naming
   the tool, if one has no working mirror.

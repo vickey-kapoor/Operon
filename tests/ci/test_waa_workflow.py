@@ -179,7 +179,7 @@ def test_the_script_passes_shellcheck() -> None:
 FAKE_DOCKER = r'''#!/usr/bin/env python3
 """Fake docker for waa.sh: `run` of the build container plays WAA's entry.sh; any other `run` is waa.sh's as_root
 helper and runs its command on the host with the container paths mapped to the mounted host folders."""
-import os, re, subprocess, sys, time
+import json, os, re, subprocess, sys, time
 args = sys.argv[1:]
 log = os.environ["FAKE_DOCKER_LOG"]
 with open(log, "a", encoding="utf-8") as f:
@@ -219,8 +219,19 @@ if name == "operon-waa":
     sys.exit(0)  # `docker run -d`: started, and nothing more to play
 if name == "operon-waa-build":
     storage = dict(mounts)["/storage"]
-    if os.environ.get("FAKE_BUILD_SLEEP"):
-        time.sleep(float(os.environ["FAKE_BUILD_SLEEP"]))
+    # Ends when waa.sh's shots.log holds what the test expects ([[text, count], ...]), not after a fixed time: a loaded
+    # machine then still sees every line. After 60 s it ends anyway, so a missing line fails the test, not hangs it.
+    until = json.loads(os.environ.get("FAKE_BUILD_UNTIL", "[]"))
+    shots_log = os.path.join(dict(mounts)["/shots"], "shots.log")
+    deadline = time.time() + 60
+    while until and time.time() < deadline:
+        try:
+            text = open(shots_log, encoding="utf-8").read()
+        except OSError:
+            text = ""
+        if all(text.count(word) >= count for word, count in until):
+            break
+        time.sleep(0.05)
     if os.environ.get("FAKE_BUILD_BOOT") == "1":
         open(os.path.join(storage, "windows.boot"), "w").close()
     print("Windows VM is shutting down...")
@@ -450,7 +461,7 @@ def test_a_tools_config_without_libreoffice_stops_before_the_build(tmp_path: Pat
 @pytest.mark.parametrize("exec_fails", [False, True])
 def test_screenshots_are_taken_during_the_build_and_never_change_its_outcome(tmp_path: Path, exec_fails: bool) -> None:
     data = _with_iso(tmp_path)
-    env = {"FAKE_BUILD_STATUS": "127", "FAKE_BUILD_BOOT": "1", "FAKE_BUILD_SLEEP": "3.5", "SHOT_EVERY": "1"}
+    env = {"FAKE_BUILD_STATUS": "127", "FAKE_BUILD_BOOT": "1", "FAKE_BUILD_UNTIL": '[["screenshot in operon-waa-build", 1]]', "SHOT_EVERY": "1"}
     if exec_fails:
         env["FAKE_EXEC_FAIL"] = "1"
     done = _waa_sh(tmp_path, "build-image", **env)
@@ -568,7 +579,7 @@ def test_a_snippet_that_cannot_reach_qmp_logs_the_error_and_exits_zero(tmp_path:
 
 def test_a_docker_exec_that_fails_leaves_a_line_in_shots_log_and_the_build_goes_on(tmp_path: Path) -> None:
     data = _with_iso(tmp_path)
-    done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="127", FAKE_BUILD_BOOT="1", FAKE_BUILD_SLEEP="2.5",
+    done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="127", FAKE_BUILD_BOOT="1", FAKE_BUILD_UNTIL='[["screenshot in operon-waa-build", 2]]',
                    SHOT_EVERY="1", FAKE_EXEC_FAIL="1")
     assert done.returncode == 0, done.stdout + done.stderr
     lines = [line for line in (data / "build-shots" / "shots.log").read_text(encoding="utf-8").splitlines()
@@ -578,7 +589,7 @@ def test_a_docker_exec_that_fails_leaves_a_line_in_shots_log_and_the_build_goes_
 
 def test_a_start_shot_that_fails_leaves_a_line_in_the_start_shots_log(tmp_path: Path) -> None:
     data = _start_setup(tmp_path)
-    done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", FAKE_EXEC_FAIL="1", START_WAIT="2", START_POLL="1")
+    done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", FAKE_EXEC_FAIL="1", START_WAIT="2", START_POLL="1", DIAG_SETTLE="0", DIAG_REPLY_WAIT="0")
     assert done.returncode != 0 and "did not answer within 1 minutes" in done.stdout + done.stderr
     assert "screenshot in operon-waa: exit 1" in (data / "run-shots" / "shots.log").read_text(encoding="utf-8")
 
@@ -650,7 +661,7 @@ def _start_setup(tmp: Path) -> Path:
 
 def test_a_start_whose_server_never_answers_keeps_a_screenshot_before_it_gives_up(tmp_path: Path) -> None:
     data = _start_setup(tmp_path)
-    done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", START_WAIT="2", START_POLL="1")
+    done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", START_WAIT="2", START_POLL="1", DIAG_SETTLE="0", DIAG_REPLY_WAIT="0")
     assert done.returncode != 0 and "did not answer within 1 minutes" in done.stdout + done.stderr
     log = (tmp_path / "docker.log").read_text(encoding="utf-8")
     boot = next(line for line in log.splitlines() if line.startswith("run -d"))
@@ -881,8 +892,8 @@ def test_the_diag_receiver_stops_by_itself(tmp_path: Path) -> None:
         proc.kill()
 
 
-def _diag_env(**extra: str) -> dict[str, str]:
-    return {"FAKE_BUILD_STATUS": "127", "FAKE_BUILD_BOOT": "1", "FAKE_BUILD_SLEEP": "2.6", "SHOT_EVERY": "1",
+def _diag_env(until: list, **extra: str) -> dict[str, str]:
+    return {"FAKE_BUILD_STATUS": "127", "FAKE_BUILD_BOOT": "1", "FAKE_BUILD_UNTIL": json.dumps(until), "SHOT_EVERY": "1",
             "DIAG_AFTER": "1", "DIAG_SETTLE": "0", "DIAG_REPLY_WAIT": "0", "FAKE_PROBE_CODE": "000", "FAKE_PROBE_EXIT": "7",
             **extra}
 
@@ -894,7 +905,7 @@ def _diag_runs(tmp: Path) -> list[str]:
 
 def test_every_shot_logs_a_probe_line_and_the_wiring_is_logged_once(tmp_path: Path) -> None:
     data = _with_iso(tmp_path)
-    done = _waa_sh(tmp_path, "build-image", **_diag_env(DIAG_AFTER="9999"))
+    done = _waa_sh(tmp_path, "build-image", **_diag_env([["probe 20.20.20.21:5000", 2]], DIAG_AFTER="9999"))
     assert done.returncode == 0, done.stdout + done.stderr
     log = (data / "build-shots" / "shots.log").read_text(encoding="utf-8")
     probes = re.findall(r"^\S+ probe 20\.20\.20\.21:5000 from operon-waa-build: curl exit 7, http 000$", log, re.M)
@@ -908,7 +919,7 @@ def test_every_shot_logs_a_probe_line_and_the_wiring_is_logged_once(tmp_path: Pa
 
 def test_windows_diag_runs_once_after_diag_after_when_the_server_does_not_answer(tmp_path: Path) -> None:
     data = _with_iso(tmp_path)
-    done = _waa_sh(tmp_path, "build-image", **_diag_env())
+    done = _waa_sh(tmp_path, "build-image", **_diag_env([["probe 20.20.20.21:5000", 2], ["diag files in operon-waa-build", 1]]))
     assert done.returncode == 0, done.stdout + done.stderr  # the build is not touched
     assert (data / "golden" / "windows.boot").exists()
     assert len(_diag_runs(tmp_path)) == 1  # at least two shots ran, the diagnostics only once
@@ -922,7 +933,7 @@ def test_windows_diag_runs_once_after_diag_after_when_the_server_does_not_answer
 
 def test_windows_diag_never_runs_when_the_server_answers(tmp_path: Path) -> None:
     data = _with_iso(tmp_path)
-    done = _waa_sh(tmp_path, "build-image", **_diag_env(FAKE_PROBE_CODE="200", FAKE_PROBE_EXIT="0"))
+    done = _waa_sh(tmp_path, "build-image", **_diag_env([["probe 20.20.20.21:5000", 2]], FAKE_PROBE_CODE="200", FAKE_PROBE_EXIT="0"))
     assert done.returncode == 0, done.stdout + done.stderr
     assert _diag_runs(tmp_path) == []
     log = (data / "build-shots" / "shots.log").read_text(encoding="utf-8")
@@ -931,7 +942,7 @@ def test_windows_diag_never_runs_when_the_server_answers(tmp_path: Path) -> None
 
 def test_failing_docker_exec_calls_never_stop_the_shot_loop_or_the_build(tmp_path: Path) -> None:
     data = _with_iso(tmp_path)
-    done = _waa_sh(tmp_path, "build-image", **_diag_env(FAKE_EXEC_FAIL="1"))
+    done = _waa_sh(tmp_path, "build-image", **_diag_env([["screenshot in operon-waa-build", 2], ["diag files in operon-waa-build", 1]], FAKE_EXEC_FAIL="1"))
     assert done.returncode == 0, done.stdout + done.stderr
     assert (data / "golden" / "windows.boot").exists()
     log = (data / "build-shots" / "shots.log").read_text(encoding="utf-8")
@@ -942,6 +953,36 @@ def test_failing_docker_exec_calls_never_stop_the_shot_loop_or_the_build(tmp_pat
 
 def test_a_failed_start_probes_the_server_next_to_its_last_screenshot(tmp_path: Path) -> None:
     data = _start_setup(tmp_path)
-    done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", START_WAIT="2", START_POLL="1")
+    done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", START_WAIT="2", START_POLL="1", DIAG_SETTLE="0", DIAG_REPLY_WAIT="0")
     assert done.returncode != 0
     assert "probe 20.20.20.21:5000 from operon-waa: curl exit 0, http none" in (data / "run-shots" / "shots.log").read_text(encoding="utf-8")
+
+
+def test_a_start_that_never_answers_runs_windows_diag_once_before_its_last_screenshot(tmp_path: Path) -> None:
+    data = _start_setup(tmp_path)
+    done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", START_WAIT="2", START_POLL="1", DIAG_SETTLE="0",
+                   DIAG_REPLY_WAIT="0")
+    assert done.returncode != 0 and "did not answer within 1 minutes" in done.stdout + done.stderr  # same message
+    docker = (tmp_path / "docker.log").read_text(encoding="utf-8")
+    receivers = [m.start() for m in re.finditer(r"^exec -d operon-waa python3 ", docker, re.M)]
+    assert len(receivers) == 1
+    typed = docker.index(_diag_command())
+    assert receivers[0] < typed < docker.rindex('"screendump"')  # the receiver, the typing, then the last screenshot
+    log = (data / "run-shots" / "shots.log").read_text(encoding="utf-8")
+    assert log.count("windows diagnostics") == 1
+    assert log.index("windows diagnostics") < log.rindex("screenshot in operon-waa")
+
+
+def test_a_start_whose_server_answers_never_runs_windows_diag(tmp_path: Path) -> None:
+    _start_setup(tmp_path)
+    done = _waa_sh(tmp_path, "start", FAKE_PROBE_CODE="200", FAKE_PROBE_EXIT="0", START_WAIT="5", START_POLL="1")
+    assert done.returncode == 0, done.stdout + done.stderr
+    docker = (tmp_path / "docker.log").read_text(encoding="utf-8")
+    assert "exec -d" not in docker and _diag_command() not in docker
+
+
+def test_a_start_whose_container_stopped_runs_no_windows_diag(tmp_path: Path) -> None:
+    _start_setup(tmp_path)
+    done = _waa_sh(tmp_path, "start", START_WAIT="5", START_POLL="1")
+    assert done.returncode != 0 and "stopped before its server answered" in done.stdout + done.stderr
+    assert "exec -d" not in (tmp_path / "docker.log").read_text(encoding="utf-8")

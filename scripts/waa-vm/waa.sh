@@ -472,6 +472,8 @@ start() {
     fi
     if [ "$SECONDS" -ge "$deadline" ]; then
       docker logs --tail 80 "$CONTAINER" || true
+      # Past the wait with the container still up: the guest's own setup log, before the last screenshot (never fails).
+      if docker ps -q --filter "name=^$CONTAINER\$" | grep -q .; then windows_diag "$CONTAINER" "$DATA/run-shots" || true; fi
       keep_start_shot
       die "WAA's server did not answer within $(( (START_WAIT + 59) / 60 )) minutes"
     fi

@@ -264,6 +264,14 @@ def test_a_good_build_is_installed_even_though_wait_n_makes_entry_sh_exit_127(tm
     build = next(line for line in (tmp_path / "docker.log").read_text().splitlines() if "operon-waa-build" in line
                  and line.startswith("run"))
     assert "--sig-proxy=false" in build and "CPU_CORES=4" in build and "target=/custom.iso,readonly" in build
+    assert _build_removed_after_run(tmp_path)
+
+
+def _build_removed_after_run(tmp: Path) -> bool:
+    """The build container is removed after its run, so a time-limit stop cannot leave Windows running."""
+    lines = (tmp / "docker.log").read_text(encoding="utf-8").splitlines()
+    run = next(i for i, line in enumerate(lines) if line.startswith("run") and "operon-waa-build" in line)
+    return any(line.startswith("rm -f") and "operon-waa-build" in line for line in lines[run + 1:])
 
 
 @pytest.mark.parametrize("status", ["0", "127"])
@@ -281,6 +289,7 @@ def test_a_build_stopped_by_its_time_limit_never_counts(tmp_path: Path) -> None:
     done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="124", FAKE_BUILD_BOOT="1")
     assert done.returncode != 0 and "170-minute limit" in done.stdout + done.stderr
     assert not (data / "golden").exists()
+    assert _build_removed_after_run(tmp_path)
 
 
 def test_a_wrong_iso_is_deleted_and_nothing_is_built(tmp_path: Path) -> None:
@@ -302,6 +311,32 @@ def test_cleanup_deletes_a_failed_build_the_iso_and_the_run_copy_but_keeps_the_g
     done = _waa_sh(tmp_path, "cleanup")
     assert done.returncode == 0, done.stdout + done.stderr
     assert [p.name for p in data.iterdir()] == ["golden"]
+    log = (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines()
+    assert "rm -f operon-waa operon-waa-build" in log
+
+
+@pytest.mark.parametrize(("days", "ok"), [(10, True), (86, False)])
+def test_start_refuses_a_golden_image_near_the_end_of_its_90_day_evaluation(tmp_path: Path, days: int,
+                                                                              ok: bool) -> None:
+    import datetime
+    data = tmp_path / "home" / "waa-data"
+    (data / "golden").mkdir(parents=True)
+    built = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    (data / "golden" / ".operon-golden").write_text(f"waa_commit=x\nbuilt={built}\n", encoding="utf-8")
+    done = _waa_sh(tmp_path, "start")
+    refused = "rebuild it with benchmark=waa-image" in done.stdout + done.stderr
+    assert refused is not ok, done.stdout + done.stderr
+    booted = any(line.startswith("run -d") for line in (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines()) \
+        if (tmp_path / "docker.log").exists() else False
+    assert booted is ok
+
+
+def test_start_refuses_a_golden_image_with_no_build_date(tmp_path: Path) -> None:
+    data = tmp_path / "home" / "waa-data"
+    (data / "golden").mkdir(parents=True)
+    (data / "golden" / ".operon-golden").write_text("waa_commit=x\n", encoding="utf-8")
+    done = _waa_sh(tmp_path, "start")
+    assert done.returncode != 0 and "no readable build date" in done.stdout + done.stderr
 
 
 @pytest.mark.parametrize(("benchmark", "only", "ok"), [

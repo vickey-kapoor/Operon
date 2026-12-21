@@ -142,6 +142,14 @@ start() {
   prepare
   [ -f "$DATA/golden/.operon-golden" ] || die "no golden WAA image on the VM: run the workflow once with benchmark=waa-image"
   cat "$DATA/golden/.operon-golden"
+  # The image is Windows' 90-day evaluation: past that, Windows shuts itself down every hour and every task would fail
+  # after the model calls were paid for. Refuse it a few days early, before anything else starts.
+  local built built_s age_days
+  built="$(sed -n 's/^built=//p' "$DATA/golden/.operon-golden")"
+  [ -n "$built" ] || die "the golden image has no readable build date: rebuild it with benchmark=waa-image"
+  built_s="$(date -u -d "$built" +%s 2>/dev/null)" || die "the golden image has no readable build date: rebuild it with benchmark=waa-image"
+  age_days=$(( ($(date -u +%s) - built_s) / 86400 ))
+  [ "$age_days" -le 85 ] || die "the golden image is $age_days days old and Windows' 90-day evaluation ends soon: rebuild it with benchmark=waa-image"
   need_space "$NEED_GB_RUN" "this run's copy of the golden image"
   as_root "-v $DATA:/data" bash -c 'rm -rf /data/run && cp -a --sparse=always /data/golden /data/run'
   docker rm -f "$CONTAINER" >/dev/null 2>&1 || true

@@ -204,8 +204,8 @@ a file of its own.
   `~/waa-operon` inside the container and runs `python -m evals.waa` there with the workflow's limit, only, cost cap,
   step cap and model inputs. The report is the `waa-report` artifact. Vision only: hybrid is refused.
 - The ISO is Microsoft's 90-day evaluation: about 90 days after the build, Windows in the golden image (and every copy)
-  starts shutting itself down. Rebuild with `benchmark=waa-image` before then (not checked how WAA's tasks behave near
-  the end of the trial).
+  starts shutting itself down. `waa.sh start` refuses an image built more than 85 days ago, before any model call, so
+  rebuild with `benchmark=waa-image` before then (not checked how WAA's tasks behave near the end of the trial).
 - A failed or stopped build leaves nothing behind: `waa.sh cleanup` deletes `golden.new`, the ISO and the run copy.
 - No port of WAA's container is published; its server is reached from inside the container only.
 - Disk: the WAA image is 17 GB to download and the golden image about 30 GB (upstream figure), next to OSWorld's

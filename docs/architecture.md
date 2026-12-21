@@ -468,19 +468,18 @@ Defaults that are **on**: `OPERON_TRUST_GATE`, `OPERON_TOOLS=on` (no `run_shell`
 | Static invariants | `tests/test_invariants.py`, `tests/test_env_example_contract.py` | Free; part of the suite |
 | Scripted evals | `python -m evals` (`evals/harness.py`, `evals/scenarios.py`): the real loop with a scripted model and world | Free |
 | Replay recordings | `evals/replay.py`, `evals/recordings/*.json`, `tests/evals/test_replay.py` | Free; thin-harness runs only; checks the action sequence |
-| Real Chromium | `tests/browser/test_real_browser*.py` | Free; opt in with `OPERON_RUN_BROWSER_TESTS=true` |
+| Real Chromium | `tests/browser/test_real_browser*.py`, marker `browser_e2e` | Free; needs Playwright's Chromium; CI job "Browser end to end (Chromium)" |
 | Browser end to end | `tests/browser_e2e/`, marker `browser_e2e` | Free; needs Playwright's Chromium; CI job "Browser end to end (Chromium)" |
 | Linux desktop container e2e | `tests/desktop_e2e/`, marker `desktop_container` | Free; needs Docker; CI job "Desktop (Linux container)" |
-| Windows Sandbox e2e | `tests/desktop_e2e_windows/`, marker `windows_sandbox` | Free; needs Windows Sandbox; not in CI |
 | Windows runner e2e | `tests/desktop_e2e_windows_runner/`, marker `windows_runner` | Free; needs a real Windows desktop; CI job "Desktop (Windows runner)" (KAN-285) |
-| Live server tests | marker `live_server`: `tests/integration/test_e2e_quick_tasks.py`, `test_bug_fixes_verification.py` | Free; need only a local API on :8080, no model call; CI job "Live server tests" starts it (KAN-286). `test_live_execution.py` needs a real key and desktop and is run by hand; deselected by `addopts` |
+| Live server tests | marker `live_server`: `tests/integration/test_e2e_quick_tasks.py`, `test_bug_fixes_verification.py` | Free; need only a local API on :8080, no model call; CI job "Live server tests" starts it (KAN-286); deselected by `addopts` |
 | Paid benchmarks | `evals/osworld.py`, `mind2web.py`, `grounding.py`; workflows `benchmark.yml`, `osworld-bench.yml`, `mind2web.yml`, `grounding.yml` (KAN-184: public benchmarks only; `live_bench.py`, `live_desktop_bench.py`, `live_hybrid_bench.py` are local only until the cleanup PR) | Real model credits; run only on request |
 
 The backends take an injected client, so tests script the model: `evals/harness.py` builds a
 real `AgentLoop` with `FakeComputerUseClient` (same `generate_turn` and `run_step` shape as the
 Gemini client) and a `FakeExecutor` over a scripted
 world. `addopts` in `pyproject.toml` deselects `live_server`, `desktop_container`,
-`windows_sandbox`, `windows_runner` and `browser_e2e`.
+`windows_runner` and `browser_e2e`.
 
 ## Known Limitations
 

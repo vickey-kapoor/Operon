@@ -1,4 +1,4 @@
-"""Shared fixtures for the opt-in real-browser tests."""
+"""Shared fixtures for the real-browser tests (marker browser_e2e, run in CI's browser end-to-end job)."""
 
 from __future__ import annotations
 

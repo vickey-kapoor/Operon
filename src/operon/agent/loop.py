@@ -3353,7 +3353,8 @@ class AgentLoop:
         except Exception as exc:  # fail closed: ask the person
             self._recovered(run_id, "intent_check", exc)
             result = IntentCheckResult("error", error=f"{type(exc).__name__}: {exc}")
-        # Record the call first, so a billed call's usage is kept even when a stop came in meanwhile.
+        # Record the check first (a model call, or a pause where none could be made), so a billed call's usage is
+        # kept even when a stop came in meanwhile.
         counts = state.intent_checks
         counts["checked"] = counts.get("checked", 0) + 1
         counts[result.verdict] = counts.get(result.verdict, 0) + 1

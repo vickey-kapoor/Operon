@@ -34,6 +34,20 @@ NEW_RUN = NOW - timedelta(days=5)
 LONG_AGO = (NOW - timedelta(days=80)).isoformat()
 
 
+@pytest.fixture
+def frozen_clock(monkeypatch):
+    """``clean_up_after_import`` passes no time, so ``clean_up_blobs`` reads the real clock, but the store's files are dated from NOW, so after a day a
+    "just uploaded" file read as old enough to delete and these tests failed on every branch (2026-12-21)."""
+
+    real = dashboard.clean_up_blobs
+
+    def at_now(*args, **kwargs):
+        kwargs.setdefault("now", NOW)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(dashboard, "clean_up_blobs", at_now)
+
+
 def _report() -> dict:
     return prepare({
         "suite": "full", "mode": "browser", "started_at": "20261024T012945Z", "backend": "computer_use",
@@ -284,7 +298,7 @@ def test_the_command_refuses_a_delete_without_a_sha(monkeypatch, capsys) -> None
     assert "--expect-sha" in capsys.readouterr().err
 
 
-def test_the_import_cleanup_dry_run_deletes_nothing_and_a_failure_never_raises(capsys) -> None:
+def test_the_import_cleanup_dry_run_deletes_nothing_and_a_failure_never_raises(capsys, frozen_clock) -> None:
     blobs, tasks = _store_and_tasks()
     store, conn = _FakeStore(blobs), _FakeConn(tasks)
     clean_up_after_import(conn, store, "dry-run")
@@ -298,7 +312,7 @@ def test_the_import_cleanup_dry_run_deletes_nothing_and_a_failure_never_raises(c
     assert "Could not clean up the blob store: store unreachable" in capsys.readouterr().err
 
 
-def test_the_import_cleanup_delete_mode_deletes_its_own_plan() -> None:
+def test_the_import_cleanup_delete_mode_deletes_its_own_plan(frozen_clock) -> None:
     blobs, tasks = _store_and_tasks()
     store, conn = _FakeStore(blobs), _FakeConn(tasks)
     clean_up_after_import(conn, store, "delete")
@@ -444,7 +458,7 @@ def test_the_cleanup_job_waits_for_the_import_and_keeps_its_secrets_on_one_step(
     assert "--ignore-scripts" in job["steps"][1]["run"]
 
 
-def test_the_import_cleanup_spares_the_runs_it_just_wrote(capsys) -> None:
+def test_the_import_cleanup_spares_the_runs_it_just_wrote(capsys, frozen_clock) -> None:
     # Fable on #532: a re-import under the same run key with other task names dropped the old rows, and the
     # automatic delete then removed those tasks' files at once, final screens included, with no list shown.
     blobs, tasks = _store_and_tasks()

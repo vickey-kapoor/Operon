@@ -240,3 +240,21 @@ async def test_the_guest_executor_answers_not_available_for_the_structure_tools(
     for action in (_call("read_controls"), _call("act_on_controls", actions=[{"id": "a1", "op": "click"}])):
         result = await executor.execute(action)
         assert not result.success and "not available on this screen" in result.tool_outputs[0].output
+
+
+async def test_a_batch_keeps_no_older_screenshot_than_its_last_child(on: None) -> None:
+    """KAN-416: a last child that ran with no screenshot leaves the batch with none."""
+
+    class Shots(Inner):
+        async def execute(self, action: AgentAction) -> ExecutedAction:
+            result = await super().execute(action)
+            return result.model_copy(update={"artifact_path": "first.png"})
+
+    executor = ToolExecutor(Shots(FakeStructureBackend([SAVE])), (), structure_tools=True)
+    executor.batch_child_check = _allow
+    batch = AgentAction(
+        action_type=ActionType.BATCH,
+        actions=[AgentAction(action_type=ActionType.CLICK, x=1, y=1), _call("read_controls")],
+    )
+    result = await executor.execute(batch)
+    assert result.success and result.artifact_path is None

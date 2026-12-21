@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -103,12 +104,13 @@ def test_the_command_is_a_headless_auto_run_from_the_website() -> None:
 def test_a_gemini_run_sets_every_model_setting_whatever_the_parent_has(monkeypatch) -> None:
     for name, value in (("OPERON_BROWSER_BACKEND", "model"), ("OPERON_MODEL_PROFILE", "claude-opus-5-5"),
                         ("OPERON_BROWSER_MODEL", "other"), ("GEMINI_MODEL", "other"), ("OPERON_DONE_CHECK", "on"),
-                        ("OPERON_TOOLS", "all"), ("OPERON_STRUCTURE", "on"), ("OPERON_PLANNER", "on")):
+                        ("OPERON_TOOLS", "all"), ("OPERON_STRUCTURE", "on"), ("OPERON_PLANNER", "on"), ("OPERON_INTENT_CHECK", "on")):
         monkeypatch.setenv(name, value)
     env = m.operon_env("/runs", "", "gemini-3.8-flash")
     assert env["OPERON_BROWSER_BACKEND"] == "computer_use" and env["OPERON_MODEL_PROFILE"] == ""
     assert env["OPERON_BROWSER_MODEL"] == env["GEMINI_MODEL"] == "gemini-3.8-flash"
     assert (env["OPERON_DONE_CHECK"], env["OPERON_PLANNER"], env["OPERON_TOOLS"], env["OPERON_STRUCTURE"]) == ("off",) * 4
+    assert env["OPERON_INTENT_CHECK"] == "off"
     assert env["OPERON_AUTO_CONFIRM"] == "on" and env["OPERON_RUNS_ROOT"] == "/runs"
     assert env["OPERON_BENCHMARK"] == "on"
     assert m.operon_env()["OPERON_BROWSER_MODEL"] == m.DEFAULT_GEMINI_MODEL
@@ -909,16 +911,119 @@ def test_check_grader_says_why_it_got_no_label(tmp_path: Path, monkeypatch, caps
     assert "Error code: 401" in err and KEY not in err
 
 
-def test_the_registry_and_model_endpoints_are_set_not_inherited(monkeypatch) -> None:
-    """Fable on #521: the registry file and the Anthropic/OpenAI endpoints decide which model runs and where its
-    key is sent, so a value in the caller's shell must not reach a task."""
-    monkeypatch.setenv("OPERON_MODEL_REGISTRY", "/elsewhere/models.yaml")
-    monkeypatch.setenv("ANTHROPIC_API_BASE_URL", "https://proxy.example/v1/messages")
-    monkeypatch.setenv("OPENAI_API_BASE_URL", "https://proxy.example/v1")
-    env = m.operon_env("/runs", "claude-sonnet-5-5")
-    assert env["OPERON_MODEL_REGISTRY"] == ""
-    assert env["ANTHROPIC_API_BASE_URL"] == "https://api.anthropic.com/v1/messages"
-    assert env["OPENAI_API_BASE_URL"] == ""
+def test_kan_401_the_registry_and_model_endpoints_are_set_not_inherited(monkeypatch) -> None:
+    from operon.core.settings import Settings
+
+    for name in ("OPERON_MODEL_REGISTRY", "GEMINI_API_BASE_URL", "ANTHROPIC_API_BASE_URL", "OPENAI_API_BASE_URL"):
+        monkeypatch.setenv(name, "https://inherited-from-the-runner.example/v1")
+    clean = Settings.from_env({})
+    for args in ((), ("/runs", "claude-sonnet-5-5"), ("/runs", "", "gemini-4-carbon")):
+        env = m.operon_env(*args)
+        assert env["OPERON_MODEL_REGISTRY"] == clean.model_registry == ""
+        assert env["GEMINI_API_BASE_URL"] == clean.gemini_api_base_url
+        assert env["ANTHROPIC_API_BASE_URL"] == clean.anthropic_api_base_url
+        assert env["OPENAI_API_BASE_URL"] == clean.openai_api_base_url == ""
+
+
+def test_kan_401_gemini_endpoint_is_an_explicit_option_and_the_shell_is_ignored(tmp_path: Path, monkeypatch) -> None:
+    google = "https://generativelanguage.googleapis.com/v1beta/models"
+    fake_url = "http://127.0.0.1:9/fake"
+    monkeypatch.setenv("GEMINI_API_BASE_URL", "https://inherited-from-the-runner.example/v1")
+    assert m.operon_env()["GEMINI_API_BASE_URL"] == google
+    assert m.operon_env(gemini_base_url=fake_url)["GEMINI_API_BASE_URL"] == fake_url
+    seen: list = []
+    m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 1)), "--out-dir", str(tmp_path / "o"), "--gemini-base-url", fake_url],
+           run=fake_operon(tmp_path, seen))
+    assert [env["GEMINI_API_BASE_URL"] for _, env in seen] == [fake_url]
+    seen.clear()
+    m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 1)), "--out-dir", str(tmp_path / "o2")], run=fake_operon(tmp_path, seen))
+    assert [env["GEMINI_API_BASE_URL"] for _, env in seen] == [google]
+
+
+def grader_envs(tmp_path: Path, monkeypatch, argv: list[str]) -> list[dict]:
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path / str(len(argv)), monkeypatch)
+    seen: list[dict] = []
+
+    def fake(cmd, env, **kw):
+        seen.append(env)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    m.main(["check-grader", "--grader-dir", str(grader), "--grader-python", sys.executable, *argv], run=fake)
+    return seen
+
+
+def test_kan_401_a_shell_openai_endpoint_never_reaches_the_grader(tmp_path: Path, monkeypatch) -> None:
+    for name in m.GRADER_OPENAI_NAMES:
+        monkeypatch.setenv(name, "https://inherited-from-the-runner.example/v1")
+    (env,) = grader_envs(tmp_path, monkeypatch, [])
+    assert env["OPENAI_API_KEY"] == KEY
+    assert not [n for n in m.GRADER_OPENAI_NAMES if n in env]
+    (env,) = grader_envs(tmp_path, monkeypatch, ["--grader-base-url", "http://127.0.0.1:9/v1"])
+    assert env["OPENAI_BASE_URL"] == "http://127.0.0.1:9/v1"
+    assert not [n for n in m.GRADER_OPENAI_NAMES if n != "OPENAI_BASE_URL" and n in env]
+
+
+@pytest.mark.parametrize("flag", ["--gemini-base-url", "--grader-base-url"])
+def test_kan_401_a_plain_http_endpoint_off_this_machine_is_refused(flag: str, tmp_path: Path, capsys, monkeypatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    bad = ["http://proxy.example/v1", "http://192.168.0.5:8080", "ftp://127.0.0.1/", "http://localhost\\@evil.example/", "proxy.example",
+           "https://proxy.example/v1?token=abc", "http://127.0.0.1:9/x#frag", "https://proxy.example/v1 ", " https://proxy.example/v1",
+           "https://a.example/v 1", "https://a.example/v%3Ftoken=1", "https://a.example/v%3ftoken=1", "https://a.example/v%23x",
+           "https://a.example/v%23X", "https://a.example/v;jsessionid=1", "https://a.example/v\t1"]
+    sub = "run" if flag == "--gemini-base-url" else "check-grader"
+    for url in bad:
+        seen: list = []
+        with pytest.raises(SystemExit) as exc:
+            m.main([sub, flag, url], run=fake_operon(tmp_path, seen))
+        # Exit code 2 alone is not enough: check-grader also exits for a missing key or grader dir, so the
+        # refusal must be argparse's own error for this option's URL.
+        assert exc.value.code == 2 and seen == [], url
+        assert f"argument {flag}: " in capsys.readouterr().err, url
+    for url in ("", "https://proxy.example/v1", "http://127.0.0.1:9/x", "http://localhost:9/x", "http://[::1]:9/x"):
+        assert m.checked_base_url(url) == url, url
+
+
+@pytest.mark.parametrize("url", ["http://user:pw@127.0.0.1:9/x", "https://user@proxy.example/v1", "https://:secret@proxy.example"])
+def test_kan_401_an_endpoint_with_a_login_is_refused_so_the_report_never_saves_it(url: str) -> None:
+    with pytest.raises(argparse.ArgumentTypeError):
+        m.checked_base_url(url)
+
+
+def test_kan_401_the_grade_command_gives_every_grader_call_the_clean_env(tmp_path: Path, monkeypatch) -> None:
+    for name in ("OPENAI_BASE_URL", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID", "OPENAI_LOG"):
+        monkeypatch.setenv(name, "inherited-from-the-runner")
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1"])
+    for extra, expected in (([], None), (["--grader-base-url", "http://127.0.0.1:9/v1"], "http://127.0.0.1:9/v1")):
+        seen: list[dict] = []
+
+        def fake(cmd, env, **kw):  # labels nothing, so the one-task retry runs too
+            seen.append(env)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        m.main(["grade", "--report", str(report), "--trajectories", str(traj), "--grader-dir", str(grader),
+                "--grader-python", sys.executable, *extra], run=fake)
+        assert len(seen) == m.GRADER_ATTEMPTS and len(seen) >= 2
+        for env in seen:
+            assert env["OPENAI_API_KEY"] == KEY and env.get("OPENAI_BASE_URL") == expected
+            assert not [n for n in m.GRADER_OPENAI_NAMES if n != "OPENAI_BASE_URL" and n in env]
+
+
+def test_kan_401_the_report_names_a_non_default_endpoint(tmp_path: Path, monkeypatch) -> None:
+    fake_url = "http://127.0.0.1:9/fake"
+    for extra, expected in (([], None), (["--gemini-base-url", fake_url], fake_url)):
+        out = tmp_path / ("o" + str(bool(extra)))
+        m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 1)), "--out-dir", str(out), *extra],
+               run=fake_operon(tmp_path, []))
+        (path,) = out.rglob("mind2web-*.json")
+        report = json.loads(path.read_text(encoding="utf-8"))
+        assert report["gemini_base_url"] == expected and report["grader_base_url"] is None
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    rep, traj = report_for(tmp_path, ["pass1"])
+    assert m.main(["grade", "--report", str(rep), "--trajectories", str(traj), "--grader-dir", str(grader),
+                   "--grader-python", sys.executable, "--grader-base-url", fake_url]) == 0
+    assert json.loads(rep.read_text(encoding="utf-8"))["grader_base_url"] == fake_url
 
 
 def test_held_keys_are_part_of_a_click_scroll_or_drag_description() -> None:

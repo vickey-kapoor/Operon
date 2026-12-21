@@ -141,9 +141,9 @@ WebJudge grader, not by Operon. The grader is not vendored: `--fetch` downloads 
 Default grader model `gpt-6-luna` (`--grader-model`); it costs OpenAI credits, as does the agent model. Both are paid: only with Vickey's OK.
 
 ```
-python -m evals.mind2web run [--limit N] [--only <task id prefix>] [--steps 30] [--model <profile>|--gemini-model <id>] [--max-cost-usd X] [--list]
-python -m evals.mind2web grade --report .var/bench/mind2web-<stamp>/mind2web-<stamp>.json --trajectories .var/bench/mind2web-<stamp>/trajectories --grader-dir G --grader-python PY --fetch
-python -m evals.mind2web check-grader --grader-dir G --grader-python PY --fetch   # one tiny trajectory, about $0.002: proves the grader model and key work first
+python -m evals.mind2web run [--limit N] [--only <task id prefix>] [--steps 30] [--model <profile>|--gemini-model <id>] [--gemini-base-url URL] [--max-cost-usd X] [--list]
+python -m evals.mind2web grade --report .var/bench/mind2web-<stamp>/mind2web-<stamp>.json --trajectories .var/bench/mind2web-<stamp>/trajectories --grader-dir G --grader-python PY [--grader-base-url URL] --fetch
+python -m evals.mind2web check-grader --grader-dir G --grader-python PY [--grader-base-url URL] --fetch   # one tiny trajectory, about $0.002: proves the grader model and key work first
 python -m evals.mind2web freeze --dataset Online_Mind2Web.json                    # free; only to remake the list
 ```
 
@@ -152,6 +152,7 @@ python -m evals.mind2web freeze --dataset Online_Mind2Web.json                  
 screenshot per step; actions only from what ran). `grade` needs `OPENAI_API_KEY` (the launcher puts it into the grader's `--api_key` inside the grader's own process, never on its
 command line), clears any score in the report first, grades each task against the frozen task text (not the run's own), asks a task
 with no label again on its own, marks a task with no screenshot or no label as failed, and rewrites the report with `graded: true`.
+`--gemini-base-url` and `--grader-base-url` (empty = the provider's own) are the only way to point the task runs or the grader at another endpoint; the shell's `GEMINI_API_BASE_URL`, `OPENAI_BASE_URL` and friends are ignored. A plain `http://` URL is refused unless its host is loopback, and a non-default endpoint is written to the report (`gemini_base_url`, `grader_base_url`; null = default).
 Free tests: `tests/evals/test_mind2web.py`; end to end with the real grader and fakes for both models:
 `tests/browser_e2e/test_mind2web_e2e.py` (`-m browser_e2e`).
 

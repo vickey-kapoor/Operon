@@ -38,7 +38,8 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   took over.
 - **Permission modes.** `ask` approves every action that does something. `risky` (the
   default, or `OPERON_PERMISSION_MODE`) asks only before the trust gate's confirm list.
-  `auto` asks for nothing. Deny rules and the domain allowlist block in every mode, and so
+  `auto` asks for nothing (except that, with `OPERON_INTENT_CHECK` on, it pauses on a flagged action the
+  intent check does not accept, KAN-407). Deny rules and the domain allowlist block in every mode, and so
   does a vendor safety confirmation. `ask` asks even when `OPERON_TRUST_GATE=off`.
 - **Report.** `GET /app/api/runs/{run_id}/report` gives the outcome, steps, approvals and
   takeovers once the run ends. A finished run whose "done" nothing checked (the default thin

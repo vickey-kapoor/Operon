@@ -124,6 +124,7 @@ async def test_takeover_input_maps_page_ratios_to_screen_pixels(executor, gui, m
     gui.click.assert_called_once_with(640, 799)
 
     assert await executor.user_input("run-1", input_type="scroll", x_ratio=0.0, y_ratio=0.0, delta_y=300)
+    gui.moveTo.assert_called_once_with(0, 0)
     gui.scroll.assert_called_once_with(-3, x=0, y=0)
 
     assert await executor.user_input("run-1", input_type="key", key="ctrl+a")

@@ -24,6 +24,7 @@ from operon.api.observer import (
 from operon.api.run_usage import usage_dashboard
 from operon.api.runtime import loops as _loops
 from operon.core.secret_text import mask_for_api
+from operon.core.vault import SecretError
 from operon.models.common import RunStatus
 
 router = APIRouter()
@@ -113,6 +114,12 @@ async def observer_export_run(run_id: str, raw: bool = Query(default=False)) -> 
         bundle = await asyncio.to_thread(build_run_bundle, run_id, raw=raw is True)
     except FileNotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from None
+    except SecretError:
+        # KAN-414: a stored secret that cannot be read means the cleaned export cannot be made safe, so no zip
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Export withheld: a stored secret could not be read, so the run cannot be cleaned. Fix or remove it and try again.",
+        ) from None
     headers = {"Content-Disposition": f'attachment; filename="{run_id}.zip"'}
     return Response(content=bundle, media_type="application/zip", headers=headers)
 

@@ -248,10 +248,11 @@ def test_tokens_are_secret_settings_stored_in_the_credential_store(env):
     assert effective["W365_GRAPH_TOKEN"] == "<set>" and effective["W365_GUEST_TOKEN"] == "<set>"
 
 
-def test_registered_and_listed_as_experimental(env, capsys):
+def test_registered_and_listed_as_experimental(env, capsys, monkeypatch):
     assert "windows365" in provider_names()
     provider_ = get_provider("windows365")
     assert provider_.experimental and provider_.platform() == "windows" and not provider_.runs_on_host
+    monkeypatch.setattr("operon.environments.cli.provider_names", lambda: [name for name in provider_names() if name in ("live", "windows365")])
     assert list_environments() == 0
     out = capsys.readouterr().out
     assert "windows365" in out and "(experimental)" in out

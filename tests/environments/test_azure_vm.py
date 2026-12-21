@@ -167,6 +167,7 @@ def test_check_refuses_a_name_that_could_be_an_option(cfg, monkeypatch):
 
 def test_envs_listing_shows_azure_vm(cfg, capsys, monkeypatch):
     monkeypatch.setattr(av.shutil, "which", lambda name: None)
+    monkeypatch.setattr("operon.environments.cli.provider_names", lambda: [name for name in provider_names() if name in ("live", "azure-vm")])
     list_environments()
     out = capsys.readouterr().out
     assert "azure-vm" in out and "not ready" in out

@@ -57,7 +57,9 @@ def base_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture
-def repo(tmp_path: Path, base_repo: Path) -> Path:
+def repo(tmp_path: Path, base_repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    # The toy projects use only built-in pytest features. Avoid loading Operon's plugins in every child.
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     # Give every test its own working tree, index and refs.
     return shutil.copytree(base_repo, tmp_path / "repo")
 
@@ -77,6 +79,16 @@ def _run(repo: Path, base: str, *extra: str) -> int:
 
 def _worktrees(repo: Path) -> int:
     return len(_git(repo, "worktree", "list").splitlines())
+
+
+@needs_git
+def test_changed_files_keeps_literal_paths_and_identifies_deletions(repo: Path) -> None:
+    path = "tests/test_[new] case.py"
+    (repo / "tests/test_toy.py").unlink()
+    base = _pr(repo, {path: TEST_ADD})
+    files, deleted = rtc.changed_files(repo, base, "HEAD")
+    assert set(files) == {path, "tests/test_toy.py"}
+    assert deleted == {"tests/test_toy.py"}
 
 
 @needs_git

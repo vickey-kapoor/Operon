@@ -420,12 +420,13 @@ jobs:
       - name: Install Chromium and its system libraries
         run: uv run playwright install --with-deps chromium
 
+      # Each worker owns its fixture server and browser. Repetitions within a scenario stay sequential.
       - name: Run the browser end-to-end tests
         env:
           GEMINI_API_KEY: fake-test-key
           OPERON_E2E_REQUIRE_BROWSER: "true"
           OPERON_E2E_ARTIFACTS_DIR: ${{ runner.temp }}/e2e-artifacts
-        run: uv run pytest tests/browser_e2e tests/browser -m browser_e2e -o addopts="" -v --tb=short
+        run: uv run pytest tests/browser_e2e tests/browser -m browser_e2e -o addopts="" -n 2 -v --tb=short
 
       - name: Run the browser structure tests (they skip without Chromium; here a missing one fails)
         env:

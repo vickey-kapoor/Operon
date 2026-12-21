@@ -16,7 +16,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 CI: dict[str, Any] = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
 JOBS: dict[str, Any] = CI["jobs"]
-SERIAL_JOBS = ("desktop", "desktop-windows", "browser-e2e", "live-server")
+SERIAL_JOBS = ("desktop", "desktop-windows", "live-server")
 
 
 def _run_lines(job: str) -> list[str]:
@@ -75,6 +75,13 @@ def test_the_windows_held_keys_module_runs_serially_after_the_parallel_step() ->
 def test_the_linux_suite_keeps_its_coverage_gate() -> None:
     line = _pytest_line("test")
     assert "--cov " in line and "--cov-fail-under=80" in line and "--cov-report=xml" in line
+
+
+def test_browser_scenarios_run_in_pairs_with_the_full_marker_selection() -> None:
+    line = _pytest_line("browser-e2e", "pytest tests/browser_e2e")
+    assert 'pytest tests/browser_e2e tests/browser -m browser_e2e -o addopts="" -n 2 ' in line
+    assert all(flag not in line for flag in ("--ignore", "--deselect", " -k "))
+    assert " -n " not in _pytest_line("browser-e2e", "pytest tests/executor/test_browser_structure.py")
 
 
 def test_the_serial_jobs_do_not_use_xdist() -> None:

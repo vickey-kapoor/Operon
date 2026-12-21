@@ -109,7 +109,7 @@ prepare() {
 read -r -d '' QMP_SHOT <<'PY' || true
 import json, socket, sys
 base = sys.argv[1]
-log = open("/shots/qmp.log", "a")
+log = open("/shots/qmp.log", "a", encoding="utf-8")
 def note(line):
     log.write(line if line else "(no reply)\n")
     log.flush()
@@ -143,7 +143,7 @@ import json, socket, sys, time
 command = sys.argv[1]
 key_delay = float(sys.argv[2]) if len(sys.argv) > 2 else 0.05
 run_wait = float(sys.argv[3]) if len(sys.argv) > 3 else 8.0
-log = open("/shots/qmp.log", "a")
+log = open("/shots/qmp.log", "a", encoding="utf-8")
 def note(line):
     log.write(line if line else "(no reply)\n")
     log.flush()

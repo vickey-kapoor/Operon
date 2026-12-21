@@ -678,12 +678,13 @@ def build_parser() -> argparse.ArgumentParser:
                          help="start Operon's window when you sign in to Windows (Windows only); changes only that setting and exits")
     app_cmd.set_defaults(func=_app)
 
-    from operon import keys_command, secrets_command
+    from operon import browser_profile_command, keys_command, secrets_command
     from operon.environments import cli as environments_cli
     from operon.environments import guest
 
     secrets_command.add_parser(sub)
     keys_command.add_parser(sub)
+    browser_profile_command.add_parser(sub)
     environments_cli.add_parser(sub)
     guest.add_parser(sub)
     return parser

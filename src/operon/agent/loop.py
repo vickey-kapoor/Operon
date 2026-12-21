@@ -366,13 +366,19 @@ _PERSON_INSTRUCTIONS_KEPT = 10
 _PERSON_INSTRUCTION_CHARS = 1000
 
 
+def _intent_args_cut(leaf: AgentAction) -> bool:
+    """Whether ``_intent_tool_arguments`` has to cut an argument, so the checker could not see it whole."""
+    return any(isinstance(v, str) and len(v) > _INTENT_ARG_CAP for v in (leaf.tool_args or {}).values())
+
+
 def _intent_tool_arguments(leaf: AgentAction) -> str:
     """The exact arguments a plain tool call (shell, file or http tool) will run, as one JSON object.
 
     ``action.text`` holds ``tools.summary()``, which joins all whitespace, so a later line of a multi-line
     command can look like part of an earlier comment. JSON escapes each line break as a backslash and n, so
     lines stay separate and visible. A ``{{secret:NAME}}`` placeholder stays a placeholder: nothing is
-    resolved here. A very long string is cut with a note saying how much (KAN-407).
+    resolved here. A very long string is cut with a note saying how much, for display only: the tool runs the
+    whole string, so ``_intent_check_pause`` never lets a cut call reach the checker (KAN-407).
     """
     args: dict[str, Any] = {}
     for key, value in (leaf.tool_args or {}).items():
@@ -380,6 +386,43 @@ def _intent_tool_arguments(leaf: AgentAction) -> str:
             value = value[:_INTENT_ARG_CAP] + f"... [{len(value) - _INTENT_ARG_CAP} more characters not shown]"
         args[key] = value
     return json.dumps(args, ensure_ascii=True, default=str)
+
+
+def _intent_batch_lines(
+    action: AgentAction, flagged: list[AgentAction], frame: CaptureFrame | None
+) -> tuple[list[str], list[AgentAction]]:
+    """The whole batch for the checker, in the order it runs, and the leaves those lines cover.
+
+    Only ``flagged`` leaves decide whether a check is needed, but an earlier child (a type that replaces an
+    amount) changes what a later risky one commits, so every child is shown, each flagged one marked. Each
+    line comes from ``_intent_check_line``, so masking, framing and Enter wording are the same. A flagged
+    structure control is not a batch child: it is shown after the last flagged call before it, else after the
+    last ``act_on_controls`` call, else at the end (KAN-407).
+    """
+    tree = _leaf_actions(action)
+    in_tree = {id(leaf) for leaf in tree}
+
+    def is_call(item: AgentAction) -> bool:
+        return item.action_type is ActionType.TOOL and item.tool == ACT_ON_CONTROLS
+
+    after: dict[int, list[AgentAction]] = {}
+    tail: list[AgentAction] = []
+    anchor: AgentAction | None = None
+    for leaf in flagged:
+        if id(leaf) in in_tree:
+            anchor = leaf
+            continue
+        home = anchor if anchor is not None and is_call(anchor) else next((t for t in reversed(tree) if is_call(t)), None)
+        (after.setdefault(id(home), []) if home is not None else tail).append(leaf)
+    flagged_ids = {id(leaf) for leaf in flagged}
+    shown: list[AgentAction] = []
+    lines = ["The whole batch, in the order it runs; [RISKY: check this] marks the actions the check is about:"]
+    for leaf in [*tree, *tail]:
+        for item in [leaf, *after.get(id(leaf), [])]:
+            mark = "[RISKY: check this] " if id(item) in flagged_ids else ""
+            lines.append(f"- {mark}{_intent_check_line(item, frame)[2:]}")
+            shown.append(item)
+    return lines, shown
 
 
 def _remember_person_instruction(state: AgentState, said: str) -> None:
@@ -3125,7 +3168,21 @@ class AgentLoop:
             screenshot = None
         # The full label of each leaf (a typed text is cut at 80 characters for display, not here), and the
         # words the model gave for it: for a click that names no element they are what the gate judged too.
-        lines = [_intent_check_line(leaf, frame) for leaf in leaves]
+        if action.action_type is ActionType.BATCH:
+            lines, shown = _intent_batch_lines(action, leaves, frame)
+        else:
+            lines, shown = [_intent_check_line(leaf, frame) for leaf in leaves], leaves
+        if any(_intent_args_cut(leaf) for leaf in shown):
+            # The tool runs the whole string but the checker would see a cut of it: a "fits" would cover text
+            # it never read. Do not ask; the person decides (KAN-407).
+            counts = state.intent_checks
+            counts["too_long"] = counts.get("too_long", 0) + 1
+            if await self._run_cancelled(run_id):
+                return None
+            _trace("  3 POLICY -> INTENT_CHECK", "an argument is too long to check")
+            return self._intent_pause_text(
+                run_id, action, leaves, current_url, "A tool argument is too long to check against your request."
+            )
         if frame is not None and frame.width and frame.height:
             width, height = sent_image_size(frame.width, frame.height)
             lines.append(f"Coordinates above are pixels in the screenshot, {width}x{height}, origin at its top left.")
@@ -3159,21 +3216,23 @@ class AgentLoop:
         if result.verdict == "fits":
             return None
         _trace("  3 POLICY -> INTENT_CHECK", f"{result.verdict}: {result.reason or result.error}")
+        if result.verdict == "does_not_fit":
+            why = self._masked_reason(result.reason)
+            detail = f" ({why})" if why else ""
+            what = f"It may not be what you asked{detail}."
+        else:
+            what = "The check of whether it is what you asked could not run."
+        return self._intent_pause_text(run_id, action, leaves, current_url, what)
+
+    def _intent_pause_text(
+        self, run_id: str, action: AgentAction, leaves: list[AgentAction], current_url: str | None, what: str
+    ) -> str:
+        """Arm the trust gate's single-use approval for ``action`` and return the intent check's pause text."""
         self._scratch(run_id).pending_gate = (self._gate_fingerprint(action), "trust", "intent", TrustVerdict.CONFIRM.value)
         if action_uses_secret(action):
             self._scratch(run_id).secret_site_approved = site_of(current_url)
         described = _approval_text(leaves[0], leaves)
-        if result.verdict == "does_not_fit":
-            why = self._masked_reason(result.reason)
-            detail = f" ({why})" if why else ""
-            return (
-                f"Check against your request: approve {described}? It may not be what you asked{detail}. "
-                "Resume to approve, or correct/stop."
-            )
-        return (
-            f"Check against your request: approve {described}? The check of whether it is what you asked "
-            "could not run. Resume to approve, or correct/stop."
-        )
+        return f"Check against your request: approve {described}? {what} Resume to approve, or correct/stop."
 
     async def _run_intent_check(
         self, intent: str, action_text: str, screenshot: str | None, later_instructions: list[str] | None = None

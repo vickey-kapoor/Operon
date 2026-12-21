@@ -572,3 +572,75 @@ async def test_the_plan_doing_now_line_reaches_the_checker_as_the_agents_words(m
     assert "the cart is ready" in seen[0] and "Doing now: pay for the order" in seen[0]
     assert "not the person's" in seen[0]
     assert "pay for the order" not in build_prompt("t", "- a", state.person_instructions)
+
+
+# ── a cut argument is never judged; a batch is judged whole (KAN-407, Codex on #554) ──
+
+
+async def test_a_tool_argument_too_long_for_the_checker_pauses_and_never_runs(monkeypatch, tmp_path: Path) -> None:
+    from operon.agent.tools import RUN_SHELL
+
+    # A harmless prefix longer than the checker's limit, then the part the tool also runs.
+    command = "echo " + "a" * 9000 + "; rm -rf /tmp/x"
+    shell = AgentAction(
+        action_type=ActionType.TOOL, tool=RUN_SHELL, tool_args={"command": command},
+        text=f"{RUN_SHELL}: purchase now",
+    )
+    checker = FakeChecker(FITS)
+    loop, execute, state = _setup(monkeypatch, tmp_path, [shell], checker)
+
+    response = await loop.step_run(StepRequest(run_id="run-1"))
+
+    assert response.status is RunStatus.WAITING_FOR_USER
+    assert checker.calls == []  # a "fits" on a cut of the command would cover text it never read
+    assert execute.call_count == 0
+    assert "too long to check" in (state.pause_reason or "")
+    assert (state.pause_reason or "").startswith("Check against your request: approve")
+    assert state.intent_checks == {"too_long": 1}
+    assert shell.tool_args == {"command": command}  # the action is untouched
+
+
+async def test_an_argument_within_the_limit_is_still_checked(monkeypatch, tmp_path: Path) -> None:
+    from operon.agent.tools import RUN_SHELL
+
+    shell = AgentAction(
+        action_type=ActionType.TOOL, tool=RUN_SHELL, tool_args={"command": "echo " + "a" * 7000},
+        text=f"{RUN_SHELL}: purchase now",
+    )
+    checker = FakeChecker(FITS)
+    loop, _, _ = _setup(monkeypatch, tmp_path, [shell], checker)
+
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    assert len(checker.calls) == 1
+
+
+async def test_a_batch_reaches_the_checker_whole_with_the_risky_child_marked(monkeypatch, tmp_path: Path) -> None:
+    amount = AgentAction(action_type=ActionType.TYPE, text="1000", x=50, y=60, clear_before_typing=True)
+    password = AgentAction(action_type=ActionType.TYPE, text="{{secret:BANK_PW}}", x=70, y=80, press_enter=False)
+    click = AgentAction(action_type=ActionType.CLICK, x=2020, y=200)
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[amount, password, click])
+    seen: list[str] = []
+
+    async def capture(_intent, action_text, _shot, *_later):
+        seen.append(action_text)
+        return intent_check.IntentCheckResult("fits")
+
+    loop, _, state = _setup(monkeypatch, tmp_path, [PURCHASE], FakeChecker(FITS))
+    monkeypatch.setattr(loop, "_run_intent_check", capture)
+    from types import SimpleNamespace
+
+    await loop._intent_check_pause(
+        "run-1", state, SimpleNamespace(action=batch, rationale=None), [click],
+        frame=_frame(tmp_path, left=1920), step_index=None, current_url=None,
+    )
+
+    text = seen[0]
+    typed_at = text.index("text '1000'")
+    secret_at = text.index("{{secret:BANK_PW}}")
+    click_at = text.index("[RISKY: check this] click")
+    assert typed_at < secret_at < click_at
+    assert "after clearing the field first" in text
+    assert "[RISKY: check this] type" not in text  # only the flagged child is marked
+    assert "at (100, 200)" in text  # the same frame as a lone click
+    assert (amount.text, click.x) == ("1000", 2020)

@@ -1108,3 +1108,17 @@ def test_a_folder_whose_state_names_another_run_is_not_found_alone(monkeypatch) 
         good_export = client.get("/observer/api/export/run-good")
     assert (copy_view.status_code, copy_export.status_code) == (404, 404)
     assert (good_view.status_code, good_export.status_code) == (200, 200)
+
+
+def test_a_404_for_a_copied_folder_never_rewrites_that_folder(monkeypatch) -> None:
+    root_dir = _local_test_dir("test-observer-mismatched-state-untouched") / "runs"
+    copy = AgentState(run_id="run-good", intent="copy", status=RunStatus.RUNNING, step_count=0, start_url="https://example.com")
+    _write_state(root_dir / "run-copy", copy)
+    before = (root_dir / "run-copy" / "state.json").read_bytes()
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(root_dir))
+
+    with TestClient(app) as client:
+        response = client.get("/observer/api/run/run-copy")
+    assert response.status_code == 404
+    assert (root_dir / "run-copy" / "state.json").read_bytes() == before
+    assert sorted(path.name for path in (root_dir / "run-copy").iterdir()) == ["state.json"]

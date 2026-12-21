@@ -225,6 +225,8 @@ def reconcile_orphaned_browser_run(run_id: str, *, has_live_session: bool) -> Ag
     if not state_path.exists():
         return None
     state = load_state_from_path(state_path)
+    if state.run_id != run_id:
+        return None  # a state copied under another folder name is no run: never rewrite it (the snapshot answers 404)
     if state.status is not RunStatus.RUNNING:
         return state
     if has_live_session or not _looks_like_browser_run(state):

@@ -9,6 +9,7 @@ from typing import Any, Literal
 from operon.agent.app_catalog import LINUX, desktop_platform, launch_targets
 from operon.agent.backends.model_adapter.actions import CoordinateMapper, NeutralAction
 from operon.agent.backends.model_adapter.images import SentImage
+from operon.core.settings import get_settings
 
 _BROWSER_RULES = (
     "You are driving a web browser. Each screenshot shows only the current web page: there is no "
@@ -102,5 +103,8 @@ def _text_of(message: dict[str, Any]) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        return "".join(part.get("text", "") for part in content if isinstance(part, dict))
+        # KAN-388: with the plan flag on, keep each text part on its own line so a PLAN block that is its own
+        # part cannot run into the words before it; flag off stays the plain join.
+        glue = "\n" if get_settings().running_plan else ""
+        return glue.join(part.get("text", "") for part in content if isinstance(part, dict))
     return ""

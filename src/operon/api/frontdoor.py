@@ -22,10 +22,12 @@ from operon.agent import control as run_control
 from operon.agent.loop import AgentLoop, RunStartFailed
 from operon.agent.loop_flag import loop_flag_text
 from operon.agent.policy.trust_gate import resolve_permission_mode
+from operon.agent.running_plan import MAX_ANSWER_CHARS, clip_plan_text
 from operon.api import step_feed
 from operon.api import ws_stream as _ws_stream
 from operon.api.legacy_rationale import legacy_rationales as _legacy_rationales
 from operon.api.legacy_rationale import shown_rationale
+from operon.api.plan_view import plan_field, with_plan_answer
 from operon.api.run_export import effective_secret_steps, screenshot_is_secret
 from operon.api.runtime import loops as _loops
 from operon.api.runtime import tasks as _tasks
@@ -33,6 +35,7 @@ from operon.api.runtime.events import fail_saved_run, fail_started_run
 from operon.core.paths import safe_run_dir
 from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
+from operon.core.secret_text import clean_text, default_masker
 from operon.core.settings import get_settings
 from operon.models.common import (
     MAX_INTENT_CHARS,
@@ -236,6 +239,14 @@ def _checked_by(result) -> str:
     return "none"
 
 
+def _own_plan_answer(entry: StepLog) -> str | None:
+    """The ANSWER line of the plan in this step's own reply, masked like the plan (KAN-388); none for old rows."""
+    answer = getattr(entry, "plan_answer", None)  # saved only with the flag on, shown whatever the flag says now
+    if not answer:
+        return None
+    return clip_plan_text(clean_text(answer, default_masker().needles(strict=False)), MAX_ANSWER_CHARS)
+
+
 def _steps(loop, run_id: str) -> list[dict[str, Any]]:
     return _steps_and_feed(loop, run_id)[0]
 
@@ -284,6 +295,8 @@ def _steps_and_feed(loop, run_id: str) -> tuple[list[dict[str, Any]], step_feed.
             "why": why,
             # The full typed text: a STOP carries the task's answer here.
             "text": entry.executed_action.action.text,
+            # KAN-388: the stripped plan's ANSWER line, for a stop that has no typed answer.
+            "plan_answer": _own_plan_answer(entry),
             "screenshot": _screenshot(entry),
             **step_feed.step_fields(feed, entry, why),
         })
@@ -390,6 +403,7 @@ async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
         "waiting": _waiting(loop, record),
         "latest_screenshot": latest,
         "recent_steps": steps[-recent:],
+        "plan": plan_field(record),
     }
 
 
@@ -681,7 +695,11 @@ def _final_message(steps: list[dict[str, Any]], record) -> str | None:
     for step in reversed(steps):
         if step["action_type"] == "stop":
             # The answer of an information task is the STOP text, not the rationale.
-            return step.get("text") or step["why"] or step["detail"]
+            said = step.get("text") or step["why"]
+            joined = with_plan_answer(said, step.get("plan_answer"))  # KAN-388: the plan's ANSWER line, once
+            if joined:
+                return joined
+            return said or step["detail"]
     pause = getattr(record, "pause_reason", None) or record.hitl_message
     if steps:
         last = steps[-1]
@@ -805,6 +823,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
         "cost_usd": cost,
         **_loop_flag_field(record),
         "run_dir": str(Path(loop.run_store.root_dir) / run_id),
+        "plan": plan_field(record),
         "timeline": steps,
     }
 
@@ -844,5 +863,12 @@ def format_report(report: dict[str, Any]) -> str:
         lines.append(f"Why: {report['failure_detail']}")
     if report.get("loop_flag"):
         lines.append(str(report["loop_flag"]))
+    plan = report.get("plan")
+    if plan and plan.get("steps"):
+        marks = {"done": "[x]", "now": "[>]", "todo": "[ ]"}
+        lines.append("Plan:")
+        lines.extend(f"  {marks.get(s['status'], '[ ]')} {s['text']}" for s in plan["steps"])
+        if plan.get("answer"):
+            lines.append(f"  Answer: {plan['answer']}")
     lines.append(f"Artifacts: {report['run_dir']}")
     return "\n".join(lines)

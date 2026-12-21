@@ -85,6 +85,7 @@ from operon.agent.policy.trust_gate import (
 )
 from operon.agent.policy.verifier import VerifierService
 from operon.agent.resume_hint import RESUME_HINT_SOURCE, build_resume_hint
+from operon.agent.running_plan import parse_plan_block, strip_plan_block
 from operon.agent.step_context import StepContext
 from operon.agent.structure import ACT_ON_CONTROLS, STRUCTURE_TOOL_NAMES
 from operon.agent.structure.runner import ControlAction, is_control_action
@@ -1600,12 +1601,24 @@ class AgentLoop:
         _enriched = self._apply_monitor_origin(decision.action, ctx.perception)
         if _enriched is not decision.action:
             decision = decision.model_copy(update={"action": _enriched})
+        plan = None
+        ctx.plan_answer = None
+        if get_settings().running_plan:
+            # KAN-388: take the model's own plan text once, here, and keep it out of everything else: the gates,
+            # the done checks, the step log, events and reports all read the stripped words. Nothing acts on it.
+            plan = decision.running_plan or parse_plan_block(decision.rationale)
+            decision = decision.model_copy(
+                update={"rationale": strip_plan_block(decision.rationale), "running_plan": None}
+            )
         ctx.decision = decision
         words = getattr(decision, "words_only", None)
         ctx.state.words_only_streak = ctx.state.words_only_streak + 1 if isinstance(words, str) else 0
         _trace("  3 POLICY OK", f"{ctx.record_stage('policy', _t0):.2f}s  action={decision.action.action_type.value!r}  target={decision.action.target_element_id!r}  rationale={decision.rationale[:80]!r}")
         ctx.policy_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, "policy", self.policy_service)
         ctx.state.current_subgoal = decision.active_subgoal
+        if plan is not None:
+            ctx.state.running_plan = plan
+            ctx.plan_answer = plan.answer
 
     async def _gate_stage(self, ctx: StepContext) -> RunResponse | None:
         """Stop if the run was cancelled; pause if the action needs a human."""
@@ -1973,6 +1986,8 @@ class AgentLoop:
             text = ctx.decision.action.text
             if text and text not in closing:
                 closing = f"{closing} {text}".strip()
+            if ctx.plan_answer and ctx.plan_answer not in closing:
+                closing = f"{closing} {ctx.plan_answer}".strip()  # KAN-388: the stripped plan's ANSWER line
             # From memory, not run.jsonl: the log is written by a background queue that may lag a step.
             rows = self._peek(ctx.run_id).proof_rows
             held = {row.get("step_index") for row in rows}
@@ -2061,6 +2076,8 @@ class AgentLoop:
             text = decision.action.text
             if text and text not in closing:
                 closing = f"{closing} {text}".strip()
+            if ctx.plan_answer and ctx.plan_answer not in closing:
+                closing = f"{closing} {ctx.plan_answer}".strip()  # KAN-388: the stripped plan's ANSWER line
             t0 = time.perf_counter()
             counts["checked"] = counts.get("checked", 0) + 1
             result: DoneCheckResult | None
@@ -2179,7 +2196,7 @@ class AgentLoop:
                 decision, "model_fields_set", ()
             )
             expectation = parse_expectation(
-                decision.rationale, decision.expected_change, field_is_reliable=reliable
+                decision.rationale or "", decision.expected_change, field_is_reliable=reliable
             )
             if expectation is None:
                 # The model did not say what it expects: remind it now and then.
@@ -2443,6 +2460,8 @@ class AgentLoop:
             visual_variance=executed_action.visual_variance,
             action_channels=channels,
             structure_problems=problems,
+            running_plan=state.running_plan if get_settings().running_plan else None,
+            plan_answer=ctx.plan_answer if get_settings().running_plan else None,
             **ctx.timing_fields(),
         )
         append_step_log(self._run_log_path(ctx.run_id), step_log)
@@ -2745,7 +2764,7 @@ class AgentLoop:
                         self._trust_gate.evaluate(
                             leaf,
                             current_url=current_url,
-                            stated_reason=decision.rationale,
+                            stated_reason=decision.rationale or "",
                             click_text=click_text if leaf is action else None,
                             intent=intent,
                         ),
@@ -3168,6 +3187,7 @@ class AgentLoop:
                 recovery_decision=recovery,
                 decision_source=self._decision_source(decision, policy_debug, perception_debug),
                 action_channels=handover,
+                running_plan=state.running_plan if get_settings().running_plan else None,
                 **timing_kwargs,
             )
             append_step_log(self._run_log_path(record.run_id), handover_log)

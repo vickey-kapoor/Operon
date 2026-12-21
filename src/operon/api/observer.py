@@ -12,6 +12,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from operon.agent.failure_cause import note_failure
 from operon.agent.loop_flag import loop_flag_text
 from operon.api.legacy_rationale import said_summary, shown_rationale
+from operon.api.plan_view import plan_field
 from operon.api.run_export import MANIFEST_NAME, clean_entries, manifest_bytes
 from operon.api.run_outcome import done_fields
 from operon.api.run_usage import (
@@ -74,6 +75,7 @@ def list_runs(limit: int = 20) -> list[dict[str, Any]]:
                 "action_channels": dict(state.action_channels),
                 "structure_problems": dict(state.structure_problems),
                 **({"loop_flag": text} if (text := loop_flag_text(state.loop_flag)) else {}),
+                **({"running_plan": plan} if (plan := plan_field(state)) else {}),
                 "step_count": state.step_count,
                 "stop_reason": state.stop_reason.value if state.stop_reason is not None else None,
                 "failure_cause": state.failure_cause.value if state.failure_cause is not None else None,
@@ -130,6 +132,7 @@ def load_run_snapshot(run_id: str) -> dict[str, Any]:
             "action_channels": dict(state.action_channels),
             "structure_problems": dict(state.structure_problems),
             **({"loop_flag": text} if (text := loop_flag_text(state.loop_flag)) else {}),
+            **({"running_plan": plan} if (plan := plan_field(state)) else {}),
             "step_count": state.step_count,
             "headless": state.headless,
             "stop_reason": state.stop_reason.value if state.stop_reason is not None else None,

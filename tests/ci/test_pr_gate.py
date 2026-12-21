@@ -3237,7 +3237,7 @@ def test_no_required_job_has_a_path_filter_or_skipping_condition() -> None:
                 deferred.remove(job["name"])
                 assert job.get("if") == (
                     "github.event_name == 'push' || github.event_name == 'schedule' "
-                    "|| github.event_name == 'workflow_dispatch'"
+                    "|| (github.event_name == 'workflow_dispatch' && inputs.pr_job_set != true)"
                 ), (wf, job["name"])
             elif job["name"] != "Nightly report":
                 assert "if" not in job, (wf, job["name"])
@@ -3478,8 +3478,13 @@ def test_sweep_records_a_new_head_sha_before_the_behind_note() -> None:
     assert '^[A-Za-z0-9._/-]+$' in behind
 
 
+def _updated_checks_run() -> str:
+    job = _wf()["jobs"]["start-updated-checks"]
+    return next(s["run"] for s in job["steps"] if "run" in s)
+
+
 def test_an_updated_branch_dispatches_the_free_checks() -> None:
-    """actions: write stays off the sweep. Only ci, security and red-test run, and the ref is the branch."""
+    """actions: write stays off the sweep. Only ci, security and red-test may run, and the ref is the branch."""
     jobs = _wf()["jobs"]
     sweep = jobs["sweep"]
     assert sweep["permissions"]["actions"] == "read"
@@ -3492,11 +3497,12 @@ def test_an_updated_branch_dispatches_the_free_checks() -> None:
     assert job["timeout-minutes"] == 5
     assert job["if"] == "always() && needs.sweep.outputs.updated != ''"
     assert not any("uses" in s for s in job["steps"])
-    run = next(s["run"] for s in job["steps"] if "run" in s)
+    run = _updated_checks_run()
     assert '--ref "$sha"' not in run
-    assert 'gh workflow run ci.yml --repo "$REPO" --ref "$branch"' in run
+    assert 'gh workflow run ci.yml --repo "$REPO" --ref "$branch" -f pr_job_set=true' in run
     assert 'gh workflow run security.yml --repo "$REPO" --ref "$branch" -f "base=$base" -f "head=$sha"' in run
     assert 'gh workflow run red-test.yml --repo "$REPO" --ref "$branch" -f "pr=$n"' in run
+    assert "event=pull_request" in run and "head_sha=" in run
     for banned in ("benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml"):
         assert banned not in run, banned
     assert run.index("^[0-9]+:[0-9a-f]{40}:[0-9a-f]{40}:[A-Za-z0-9._/-]+$") < run.index("gh workflow run")
@@ -3512,6 +3518,142 @@ def test_an_updated_branch_dispatches_the_free_checks() -> None:
     assert 'schedule|workflow_dispatch) opts="--all"' in scan
     assert scan.index("^[0-9a-f]{40}$") < scan.index("--no-merges $INPUT_BASE..$INPUT_HEAD")
     assert "git fetch" in scan
+
+
+_UPDATED_TOKEN = "538:" + ("c" * 40) + ":" + ("d" * 40) + ":cursor/behind-branch"
+_FAKE_UPDATED_GH = r"""#!/bin/sh
+echo "$@" >> "$FAKE_GH_LOG"
+if [ "$1" = "api" ]; then
+  wf=""
+  case "$*" in
+    *"/workflows/ci.yml/"*) wf=ci ;;
+    *"/workflows/security.yml/"*) wf=security ;;
+    *"/workflows/red-test.yml/"*) wf=red_test ;;
+  esac
+  case "$*" in
+    *"event=pull_request"*) ;;
+    *) echo '{"total_count":0}'; exit 0 ;;
+  esac
+  eval "count=\${FAKE_PR_RUNS_$wf:-0}"
+  case "$*" in
+    *"--jq"*) printf '%s\n' "$count" ;;
+    *) printf '{"total_count":%s}\n' "$count" ;;
+  esac
+  exit 0
+fi
+if [ "$1" = "workflow" ] && [ "$2" = "run" ]; then
+  exit 0
+fi
+echo "unexpected gh $*" >&2
+exit 1
+"""
+
+
+def _run_updated_checks(
+    tmp_path: Path,
+    *,
+    ci: int = 0,
+    security: int = 0,
+    red_test: int = 0,
+    token: str = _UPDATED_TOKEN,
+) -> tuple[subprocess.CompletedProcess[str], str]:
+    import os
+    import shutil
+
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("needs bash")
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    fake = fakebin / "gh"
+    fake.write_text(_FAKE_UPDATED_GH, encoding="utf-8")
+    fake.chmod(0o755)
+    log = tmp_path / "gh.log"
+    script = tmp_path / "updated.sh"
+    script.write_text("set -euo pipefail\n" + _updated_checks_run(), encoding="utf-8")
+    env = {
+        "PATH": os.pathsep.join([str(fakebin), "/usr/bin", "/bin"]),
+        "REPO": "o/r",
+        "UPDATED": token,
+        "FAKE_GH_LOG": str(log),
+        "FAKE_PR_RUNS_ci": str(ci),
+        "FAKE_PR_RUNS_security": str(security),
+        "FAKE_PR_RUNS_red_test": str(red_test),
+    }
+    done = subprocess.run([bash, str(script)], env=env, capture_output=True, text=True, check=False)
+    calls = log.read_text(encoding="utf-8") if log.exists() else ""
+    return done, calls
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
+def test_an_updated_branch_skips_a_workflow_whose_pull_request_run_exists(tmp_path: Path) -> None:
+    done, calls = _run_updated_checks(tmp_path, ci=1, security=1, red_test=1)
+    assert done.returncode == 0, done.stderr
+    assert "workflow run" not in calls
+    assert "event=pull_request" in calls
+    assert "head_sha=" + ("c" * 40) in calls
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
+def test_an_updated_branch_dispatches_only_the_missing_workflow(tmp_path: Path) -> None:
+    done, calls = _run_updated_checks(tmp_path, ci=1, security=0, red_test=1)
+    assert done.returncode == 0, done.stderr
+    dispatched = [line for line in calls.splitlines() if line.startswith("workflow run ")]
+    assert dispatched == ['workflow run security.yml --repo o/r --ref cursor/behind-branch -f base=' + ("d" * 40) + " -f head=" + ("c" * 40)]
+    assert "ci.yml" not in "\n".join(dispatched)
+    assert "red-test.yml" not in "\n".join(dispatched)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
+def test_an_updated_branch_fallback_dispatches_missing_workflows_with_the_pr_job_set(tmp_path: Path) -> None:
+    done, calls = _run_updated_checks(tmp_path)
+    assert done.returncode == 0, done.stderr
+    dispatched = [line for line in calls.splitlines() if line.startswith("workflow run ")]
+    assert dispatched == [
+        "workflow run ci.yml --repo o/r --ref cursor/behind-branch -f pr_job_set=true",
+        'workflow run security.yml --repo o/r --ref cursor/behind-branch -f base=' + ("d" * 40) + " -f head=" + ("c" * 40),
+        "workflow run red-test.yml --repo o/r --ref cursor/behind-branch -f pr=538",
+    ]
+    for banned in ("benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml"):
+        assert banned not in calls, banned
+
+
+def _deferred_job_runs(event: str, pr_job_set: bool = False) -> bool:
+    return event in ("push", "schedule") or (event == "workflow_dispatch" and not pr_job_set)
+
+
+def test_a_gate_fallback_ci_dispatch_does_not_run_the_five_deferred_suites() -> None:
+    """A gate fallback uses the pull-request job set; a full dispatch and a main dispatch stay full."""
+    ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    inputs = ci[True]["workflow_dispatch"]["inputs"]
+    assert inputs["pr_job_set"]["type"] == "boolean"
+    assert inputs["pr_job_set"]["default"] is False
+    deferred = {
+        "Desktop (Linux container)",
+        "Desktop (Windows runner)",
+        "Browser end to end (Chromium)",
+        "Live server tests",
+        "Scripted evals",
+    }
+    expected_if = (
+        "github.event_name == 'push' || github.event_name == 'schedule' "
+        "|| (github.event_name == 'workflow_dispatch' && inputs.pr_job_set != true)"
+    )
+    for job in ci["jobs"].values():
+        if job["name"] in deferred:
+            deferred.remove(job["name"])
+            assert job.get("if") == expected_if, job["name"]
+    assert not deferred
+    assert not _deferred_job_runs("pull_request")
+    assert not _deferred_job_runs("workflow_dispatch", pr_job_set=True)
+    assert _deferred_job_runs("workflow_dispatch", pr_job_set=False)
+    assert _deferred_job_runs("push")
+    windows = next(s["run"] for s in ci["jobs"]["test-windows"]["steps"] if s.get("name") == "Run tests")
+    assert "$env:PR_JOB_SET -eq 'true'" in windows
+    assert "--ignore=tests/ci" in windows and "--ignore=tests/evals" in windows
+    start_main = next(s["run"] for s in _wf()["jobs"]["start-main-ci"]["steps"] if "run" in s)
+    assert start_main.strip() == 'gh workflow run ci.yml --repo "$REPO" --ref main'
+    assert "pr_job_set" not in start_main
 
 
 def test_red_test_workflow_dispatch_keeps_the_job_unconditional() -> None:

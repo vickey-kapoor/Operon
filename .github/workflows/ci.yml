@@ -11,6 +11,11 @@ on:
   schedule:
     - cron: "23 2 * * *"
   workflow_dispatch:
+    inputs:
+      pr_job_set:
+        description: "Run the pull-request job set (the merge gate's fallback after update-branch). Leave false for a full run."
+        type: boolean
+        default: false
 
 # Least privilege: every job only reads the repo (artifact uploads need no extra scope).
 permissions:
@@ -140,13 +145,15 @@ jobs:
         run: uv sync --locked --extra dev --extra dashboard
 
       - name: Run tests
+        # Ubuntu covers CI and eval tooling on every PR. Keep all runtime tests on Windows.
+        # The gate fallback dispatch uses the same skip: it is standing in for a pull-request run.
         env:
           GEMINI_API_KEY: fake-test-key
           OPERON_TEST_SAFE_MODE: "true"
-        # Ubuntu covers CI and eval tooling on every PR. Keep all runtime tests on Windows.
+          PR_JOB_SET: ${{ inputs.pr_job_set }}
         run: |
           $selection = @()
-          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request' -or $env:PR_JOB_SET -eq 'true') {
             $selection = @('--ignore=tests/ci', '--ignore=tests/evals')
           }
           uv run pytest tests/ -n auto --dist loadfile -q --tb=short --durations=10 --junitxml=test-results.xml --ignore=tests/executor/test_held_keys_on_windows_runner.py @selection
@@ -176,8 +183,8 @@ jobs:
     # Graded from the machine's own state; tests/desktop_e2e. Every run uploads its evidence
     # (screenshots, run.jsonl, state.json) as the desktop-e2e-evidence artifact, pass or fail.
     name: Desktop (Linux container)
-    # Run desktop E2E after merge, nightly or by dispatch.
-    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # Run desktop E2E after merge, nightly or by a full dispatch. A pull request and the gate fallback skip it.
+    if: github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.pr_job_set != true)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -241,7 +248,7 @@ jobs:
     # state (a file the typed command wrote); tests/desktop_e2e_windows_runner. Every run uploads
     # its evidence (screenshots, run.jsonl, state.json) as the desktop-windows-e2e-evidence artifact.
     name: Desktop (Windows runner)
-    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.pr_job_set != true)
     runs-on: windows-latest
     timeout-minutes: 20
     env:
@@ -397,7 +404,7 @@ jobs:
     # Every run uploads its evidence (screenshots, run.jsonl, state.json) as the
     # browser-e2e-evidence artifact, pass or fail.
     name: Browser end to end (Chromium)
-    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.pr_job_set != true)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -447,7 +454,7 @@ jobs:
     # CI starts the API itself on 127.0.0.1:8080 with a fake key, then runs the live_server tests in
     # tests/integration/test_e2e_quick_tasks.py and test_bug_fixes_verification.py.
     name: Live server tests
-    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.pr_job_set != true)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -504,7 +511,7 @@ jobs:
     # on a false success, a crash, or a miss that is not a labelled known issue (today one:
     # cu_relaunch_runaway, RFC 0003), and 0 otherwise.
     name: Scripted evals
-    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.pr_job_set != true)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:

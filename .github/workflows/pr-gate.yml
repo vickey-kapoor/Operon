@@ -19,8 +19,9 @@
 # finished CI, Security or Red test run on a PR, a verifier or top-review PASS, a trusted Real check comment, or a
 # Codex review receipt. The timer is a backup.
 # After a merge the start-main-ci job starts ci.yml on main (a merge made with GITHUB_TOKEN starts no push CI).
-# After update-branch, start-updated-checks starts the free required workflows on the branch: that same token
-# starts no pull_request workflow, and a commit SHA is not a workflow dispatch ref.
+# After update-branch, start-updated-checks looks up CI, Security and Red test pull-request runs on the new
+# head and dispatches only a workflow whose pull-request run is missing. A fallback CI dispatch passes
+# pr_job_set so it runs the pull-request job set. A commit SHA is not a workflow dispatch ref.
 name: Label and merge PRs
 
 on:
@@ -268,8 +269,8 @@ jobs:
                   || ! printf '%s' "$base_sha" | grep -Eq '^[0-9a-f]{40}$'; then
                   echo "::warning::PR $n: the branch name or base sha cannot be dispatched; no behind note"
                 else
-                  # The note is for this head, and only after a different 40-hex sha is recorded. The token that
-                  # updates the branch does not start pull_request workflows; start-updated-checks dispatches them.
+                  # The note is for this head, and only after a different 40-hex sha is recorded.
+                  # start-updated-checks then starts any free required workflow whose pull-request run is missing.
                   new_sha=""
                   if gh api --method PUT "repos/$REPO/pulls/$n/update-branch" -f expected_head_sha="$sha"; then
                     # 24 tries, 5s apart: up to 120s for the new head. No note if it never appears.
@@ -371,7 +372,8 @@ jobs:
 
   start-updated-checks:
     name: Start checks on the updated head
-    # update-branch uses the workflow token, which does not start pull_request workflows.
+    # After update-branch, skip a free workflow that already has a pull-request run on the new head.
+    # Dispatch only a missing one. A fallback CI dispatch uses the pull-request job set (pr_job_set).
     # Its own job so the sweep never holds actions: write. Only the free required workflows.
     needs: sweep
     if: always() && needs.sweep.outputs.updated != ''
@@ -412,9 +414,38 @@ jobs:
                 continue
                 ;;
             esac
-            gh workflow run ci.yml --repo "$REPO" --ref "$branch"
-            gh workflow run security.yml --repo "$REPO" --ref "$branch" -f "base=$base" -f "head=$sha"
-            gh workflow run red-test.yml --repo "$REPO" --ref "$branch" -f "pr=$n"
+            # A pull-request run already on this head is the check GitHub started. Dispatch only when that
+            # run is missing. A failed lookup dispatches, so a required check is not left unstarted.
+            pull_request_run_exists() {
+              wf=$1
+              count=""
+              if ! count=$(gh api --method GET "repos/$REPO/actions/workflows/${wf}/runs?head_sha=${sha}&event=pull_request&per_page=1" --jq '.total_count'); then
+                echo "::warning::PR $n: could not list $wf pull-request runs for $sha; dispatching"
+                return 1
+              fi
+              case "$count" in
+                ''|*[!0-9]*)
+                  echo "::warning::PR $n: $wf run count was not a number; dispatching"
+                  return 1
+                  ;;
+              esac
+              [ "$count" -gt 0 ]
+            }
+            if pull_request_run_exists ci.yml; then
+              echo "PR $n: ci.yml already has a pull-request run on $sha; skip dispatch"
+            else
+              gh workflow run ci.yml --repo "$REPO" --ref "$branch" -f pr_job_set=true
+            fi
+            if pull_request_run_exists security.yml; then
+              echo "PR $n: security.yml already has a pull-request run on $sha; skip dispatch"
+            else
+              gh workflow run security.yml --repo "$REPO" --ref "$branch" -f "base=$base" -f "head=$sha"
+            fi
+            if pull_request_run_exists red-test.yml; then
+              echo "PR $n: red-test.yml already has a pull-request run on $sha; skip dispatch"
+            else
+              gh workflow run red-test.yml --repo "$REPO" --ref "$branch" -f "pr=$n"
+            fi
           done
 
   daily:

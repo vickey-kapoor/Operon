@@ -53,7 +53,7 @@ def test_windows_defers_only_ci_and_eval_tooling_on_prs_and_isolates_real_input(
     assert line.count("--ignore") == 3
     assert line.startswith(
         "$selection = @()\n"
-        "if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {\n"
+        "if ($env:GITHUB_EVENT_NAME -eq 'pull_request' -or $env:PR_JOB_SET -eq 'true') {\n"
         "  $selection = @('--ignore=tests/ci', '--ignore=tests/evals')\n"
         "}\nuv run pytest tests/ "
     )

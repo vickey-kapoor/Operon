@@ -116,23 +116,22 @@ def consume_person_note(run_id: str) -> str | None:
     return _joined(notes)
 
 
-def pending_in_arrival_order(run_id: str) -> list[str]:
-    """What the next step will consume, oldest first: the override hint in its place among the messages,
-    with messages that arrived together joined (KAN-407). Reads only; nothing is popped."""
+def pending_in_arrival_order(run_id: str) -> list[tuple[bool, str]]:
+    """What the next step will consume, oldest first, as (is_correction, text): the override hint in its
+    place among the messages, with messages that arrived together joined (KAN-407, KAN-427).
+    Reads only; nothing is popped."""
     context = current_runtime().peek_run(run_id)
     if context is None:
         return []
     items = [(seq, False, text) for seq, text in context.person_notes]
     if context.override_hint:
         items.append((context.override_hint_seq, True, context.override_hint))
-    said: list[str] = []
-    joinable = False
-    for _seq, is_hint, text in sorted(items):
-        if joinable and not is_hint:
-            said[-1] += "\n" + text
+    said: list[tuple[bool, str]] = []
+    for _seq, is_correction, text in sorted(items):
+        if said and not is_correction and not said[-1][0]:
+            said[-1] = (False, said[-1][1] + "\n" + text)
         else:
-            said.append(text)
-        joinable = not is_hint
+            said.append((is_correction, text))
     return said
 
 

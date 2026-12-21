@@ -269,3 +269,16 @@ async def test_a_shadow_root_button_is_listed_and_clickable_unless_an_overlay_co
     assert [c.name for c in snap.controls] == ["Shadow free"]
     assert (await backend.act(snap.controls[0], "click", None)).ok
     assert await backend.page.evaluate("window.log") == ["free"]
+
+
+async def test_a_settle_that_fails_after_the_click_keeps_the_ok_result(backend):
+    # KAN-400: the click ran; only the wait after it failed, so the control is not reported as failed.
+    async def boom(delay):
+        raise RuntimeError("settle exploded")
+
+    backend._executor.settle_now = boom
+    snap = await backend.read()
+    result = await backend.act(_find(snap, "button", "Save", 0), "click", None)
+    assert result.ok, result.note
+    assert "wait after it failed" in result.note and "settle exploded" in result.note
+    assert await backend.page.title() == "first"

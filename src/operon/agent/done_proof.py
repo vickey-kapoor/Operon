@@ -1145,7 +1145,8 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
 
     A fresh-look skip says nothing was clicked. A secret the vault refuses fails the type
     before any key is sent (lowercase ``type failed:``). Desktop's later ``Type failed:``
-    can be a screenshot error after the text was entered, so that one still counts.
+    is a failure before or during typing (some input may have been sent), so it still counts.
+    Desktop's ``Launch failed:`` and Linux's ``launch failed:`` mean no app was started.
     The visual servo refuses a blank click target before the pointer moves.
     ``OSWorld VM unreachable:`` is a connect error or a 4xx: the first command never ran.
     ``unreachable after typing`` and ``gave no good answer`` may already have sent input.
@@ -1161,8 +1162,8 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
     detail = executed.get("detail")
     text = detail if isinstance(detail, str) else ""
     lowered = text.lower()
-    # Desktop's catch-all is "Type failed:" and can fire after the keys were sent
-    # (a settle or screenshot error). The secret check, before any input, is lowercase.
+    # Desktop's catch-all is "Type failed:": the focus click or part of the text may have been sent
+    # (in runs saved before KAN-416, all of it). The secret check, before any input, is lowercase.
     if "outside all monitor bounds" in lowered:
         return True
     if "nothing was" in lowered or lowered.startswith((
@@ -1176,7 +1177,7 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
         "only shift, ctrl, alt or the windows/command key can be held" in lowered
     ) or "is not supported on an osworld machine" in lowered:
         return True
-    return text.startswith(("type failed:", "type skipped:", "type requires text"))
+    return text.startswith(("type failed:", "type skipped:", "type requires text", "Launch failed:", "launch failed:"))
 
 
 def _planned_controls(action: dict[str, Any]) -> list[dict[str, Any]]:

@@ -74,12 +74,12 @@ def test_take_control_click_and_hand_back(tmp_path: Path, site, app, monkeypatch
             img.click(position={"x": 20, "y": 20})
             assert inputs == []
 
-            # Control: the banner says so, and the picture takes the focus.
+            # Control: the banner says so, and the capture field takes the focus.
             control.click()
             expect(control).to_have_text("Hand back", timeout=15_000)
             expect(page.locator("#control-banner")).to_contain_text("You have control")
             expect(page.locator("#status-pill")).to_have_text("You have control", timeout=15_000)
-            expect(img).to_be_focused()
+            expect(page.locator("#live-keys")).to_be_focused()
 
             # A click on the picture reaches the run's own browser: the fixture site saw button C.
             x, y = _box_center_on_image(page, "btn_charlie")
@@ -90,7 +90,7 @@ def test_take_control_click_and_hand_back(tmp_path: Path, site, app, monkeypatch
             assert app.state()["picks"] == ["C"]
 
             # Keys and the wheel go through the same path; the server's answer is shown, never hidden.
-            img.focus()
+            page.locator("#live-keys").focus()
             page.keyboard.type("hi")
             page.keyboard.press("Enter")
             page.keyboard.press("Control+a")
@@ -258,7 +258,7 @@ def test_the_hand_back_button_sends_the_composer_text_as_its_note(
 def test_an_altgr_character_is_typed_not_sent_as_a_chord(tmp_path: Path, site, monkeypatch: pytest.MonkeyPatch) -> None:
     def body(page, url, model, inputs):
         page.evaluate(
-            """() => { const i = document.getElementById('live-img'); i.focus();
+            """() => { const i = document.getElementById('live-keys'); i.focus();
             i.dispatchEvent(new KeyboardEvent('keydown', {key: '@', ctrlKey: true, altKey: true, bubbles: true, cancelable: true})); }"""
         )
         deadline = time.monotonic() + 15

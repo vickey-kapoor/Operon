@@ -923,16 +923,19 @@
     $("control-banner").hidden = !on;
     $("live-box").classList.toggle("in-control", on);
     var img = $("live-img");
+    var keys = $("live-keys");
     var drive = on && !!run.live_view;
     img.classList.toggle("drivable", drive);
-    img.tabIndex = drive ? 0 : -1;
-    img.setAttribute("aria-label", drive ? "Live view. You have control: clicks and keys go to the run's browser. Press Ctrl+Escape to leave the live view." : "");
+    $("live-box").classList.toggle("drivable", drive);
+    keys.tabIndex = drive ? 0 : -1;
+    keys.setAttribute("aria-label", drive ? "Live view. You have control: clicks and keys go to the run's browser. Press Ctrl+Escape to leave the live view." : "Type into the live view");
     $("control-hint").textContent = run.live_view
       ? "Click and type in the live view. Press Ctrl+Escape to leave the live view, then Hand back when you are done."
       : run.environment === "desktop"
         ? "Use your own mouse and keyboard. Press Hand back when you are done."
         : "Input cannot be sent from here: the live view is not showing this run. Press Hand back when you are done.";
-    if (on && !control.was && drive && !img.hidden) img.focus();
+    if (on && !control.was && drive && !img.hidden) keys.focus();
+    if (!drive) { keys.blur(); keys.value = ""; }
     if (!on) controlError("");
     control.was = on;
   }
@@ -1048,10 +1051,11 @@
 
   function initControl() {
     var img = $("live-img");
+    var keys = $("live-keys");
     $("control-btn").addEventListener("click", function () { toggleControl(); });
     img.addEventListener("click", function (ev) {
       if (!drivesLive()) return;
-      img.focus();
+      keys.focus();
       var at = imageRatio(ev);
       if (!at) return;
       if (ev.detail >= 2) return;
@@ -1064,20 +1068,25 @@
     img.addEventListener("dblclick", function (ev) {
       if (!drivesLive()) return;
       ev.preventDefault();
-      if (control.clickTimer) { clearTimeout(control.clickTimer); control.clickTimer = null; }
+      var waiting = !!control.clickTimer;
+      if (waiting) { clearTimeout(control.clickTimer); control.clickTimer = null; }
       control.clickAt = null;
       control.clickRunId = null;
       var at = imageRatio(ev);
-      if (at) sendInput({ input_type: "dblclick", x_ratio: at.x_ratio, y_ratio: at.y_ratio });
+      if (!at) return;
+      // A slow double-click: the 250 ms timer already sent the first click, so only the second press is left.
+      // dblclick would make the run's browser click twice more.
+      sendInput({ input_type: waiting ? "dblclick" : "click", x_ratio: at.x_ratio, y_ratio: at.y_ratio });
     });
-    img.addEventListener("keydown", function (ev) {
+    // The capture field is editable, so an input method can compose in it; the image cannot take composition.
+    keys.addEventListener("keydown", function (ev) {
       if (!drivesLive() || ev.isComposing) return;
       // The click that focused the field has to land before the key that follows it.
       flushClick();
       // Tab and Escape go to the run, so this is the local way out of the live view.
       if (ev.key === "Escape" && ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey) {
         ev.preventDefault();
-        img.blur();
+        keys.blur();
         $("control-btn").focus();
         return;
       }
@@ -1085,6 +1094,13 @@
       if (!body) return;
       ev.preventDefault();
       sendInput(body);
+    });
+    keys.addEventListener("compositionend", function (ev) {
+      var text = ev.data;
+      keys.value = "";
+      if (!drivesLive() || !text) return;
+      flushClick();
+      sendInput({ input_type: "type", text: text });
     });
     img.addEventListener("wheel", function (ev) {
       if (!drivesLive()) return;

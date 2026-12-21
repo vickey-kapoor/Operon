@@ -1,6 +1,8 @@
 """KAN-392: a delayed live-view click stays on its run, keeps a second click, and lands before later keys.
 
-Runs the page's own click, key and input functions in Node with a fake image and controlled timers.
+A slow double-click sends two clicks, not click and dblclick, and an input method's committed text is typed.
+Runs the page's own click, key, composition and input functions in Node with a fake image, a fake capture
+field and controlled timers.
 """
 
 import json
@@ -23,6 +25,7 @@ function between(a, b) {
 }
 const code = between("  var NAMED_KEYS", "  // ---- wiring ----");
 const listeners = {};
+const keyListeners = {};
 const sent = [];
 const img = {
   naturalWidth: 100,
@@ -36,6 +39,11 @@ const img = {
   getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 100 }; },
   addEventListener(name, fn) { listeners[name] = fn; },
 };
+const keys = {
+  value: "", tabIndex: -1, focused: 0,
+  setAttribute() {}, blur() {}, focus() { this.focused++; },
+  addEventListener(name, fn) { keyListeners[name] = fn; },
+};
 const btn = { addEventListener() {}, focus() {} };
 const err = { textContent: "" };
 const timers = [];
@@ -43,7 +51,7 @@ let nextTimer = 1;
 const ctx = {
   currentRunId: "run-a",
   lastRun: { run_id: "run-a", in_takeover: true, done: false, live_view: true },
-  $: (id) => (id === "live-img" ? img : id === "control-error" ? err : btn),
+  $: (id) => (id === "live-img" ? img : id === "live-keys" ? keys : id === "control-error" ? err : btn),
   api(url, opts) { sent.push({ url, body: opts.body }); return Promise.resolve(); },
   encodeURIComponent,
   setTimeout(fn, ms) { const id = nextTimer++; timers.push({ id, fn, ms, cleared: false }); return id; },
@@ -62,7 +70,7 @@ function click(x, y, detail) {
   listeners.click({ detail, clientX: x, clientY: y, preventDefault() {} });
 }
 function key(name) {
-  listeners.keydown({
+  (keyListeners.keydown || listeners.keydown)({
     key: name, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false,
     isComposing: false, preventDefault() {},
   });
@@ -102,6 +110,35 @@ function key(name) {
   fire(250);
   await tick(); await tick();
   out.doubleClick = sent.map((s) => s.body.input_type);
+
+  // A slow double-click: the 250 ms timer already sent the first click, so dblclick must send only one more.
+  sent.length = 0;
+  timers.length = 0;
+  click(50, 50, 1);
+  fire(250);
+  await tick(); await tick();
+  click(50, 50, 2);
+  listeners.dblclick({ clientX: 50, clientY: 50, preventDefault() {} });
+  await tick(); await tick();
+  out.slowDoubleClick = sent.map((s) => s.body.input_type);
+
+  // IME: composing keys send nothing, and the committed text is typed once, after a waiting click.
+  sent.length = 0;
+  timers.length = 0;
+  click(60, 60, 1);
+  (keyListeners.keydown || listeners.keydown)({
+    key: "Process", ctrlKey: false, altKey: false, metaKey: false, shiftKey: false,
+    isComposing: true, preventDefault() { out.composingPrevented = true; },
+  });
+  (keyListeners.compositionend || (() => {}))({ data: "" });
+  await tick(); await tick();
+  out.composingOnly = sent.map((s) => s.body);
+  (keyListeners.compositionend || (() => {}))({ data: "你好" });
+  await tick(); await tick();
+  out.committed = sent.map((s) => s.body);
+  out.keysValue = keys.value;
+  out.inputListener = typeof keyListeners.input;
+  out.imgKeydown = typeof listeners.keydown;
   console.log(JSON.stringify(out));
 })();
 """
@@ -123,3 +160,13 @@ def test_a_delayed_click_keeps_order_and_stays_on_its_run(tmp_path: Path) -> Non
     assert got["clickThenKey"][1]["text"] == "a"
     assert got["afterSwitch"] == []
     assert got["doubleClick"] == ["dblclick"]
+    assert got["slowDoubleClick"] == ["click", "click"]
+    assert "composingPrevented" not in got
+    assert got["composingOnly"] == []
+    assert got["committed"] == [
+        {"input_type": "click", "x_ratio": 0.6, "y_ratio": 0.6},
+        {"input_type": "type", "text": "你好"},
+    ]
+    assert got["keysValue"] == ""
+    assert got["inputListener"] == "undefined"
+    assert got["imgKeydown"] == "undefined"

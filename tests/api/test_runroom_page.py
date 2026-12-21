@@ -113,9 +113,25 @@ def test_control_drives_on_live_view_hands_back_with_a_note_and_types_altgr(clie
     assert "control.queue" in hand and "flushWheel" in hand and "flushClick" in hand
     # Codex on #538: a later draft stays, a double-click is one dblclick, and Ctrl+Escape leaves the live view.
     assert "input.value.trim() === text" in hand and "currentRunId === runId" in hand
-    assert 'input_type: "dblclick"' in js and "ev.detail >= 2" in js
+    assert 'waiting ? "dblclick" : "click"' in js and "ev.detail >= 2" in js
     assert 'ev.key === "Escape" && ev.ctrlKey' in js and "Ctrl+Escape" in js
     # Codex on #538: a delayed click stays on its run, a second click is kept, and a key waits for the click.
     assert "control.clickRunId = currentRunId" in js and "currentRunId === runId" in js
-    keys = js[js.index('img.addEventListener("keydown"'):js.index('img.addEventListener("wheel"')]
+    keys = js[js.index('keys.addEventListener("keydown"'):js.index('img.addEventListener("wheel"')]
     assert "flushClick()" in keys
+
+
+def test_the_live_view_has_an_editable_capture_field_that_types_committed_ime_text(client: TestClient) -> None:
+    """KAN-392: an image cannot take composition, so keys and IME text go through an editable field in the live box."""
+    html = client.get("/app").text
+    box = html[html.index('id="live-box"'):]
+    assert 'id="live-keys"' in box[:box.index('id="live-note"')]
+    assert "<textarea" in html and 'tabindex="-1"' in html
+    css = client.get("/app/static/runroom.css").text
+    live_keys = css[css.index(".live-keys {"):].split("}")[0]
+    assert "opacity: 0" in live_keys and "pointer-events: none" in live_keys and "resize: none" in live_keys
+    js = client.get("/app/static/runroom.js").text
+    assert 'img.addEventListener("keydown"' not in js[js.index("function initControl"):]
+    comp = js[js.index('keys.addEventListener("compositionend"'):js.index('img.addEventListener("wheel"')]
+    assert 'input_type: "type"' in comp and "flushClick()" in comp and "ev.data" in comp
+    assert 'keys.addEventListener("input"' not in js

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from operon.api.run_outcome import done_fields
-from operon.core.paths import runs_dir
+from operon.core.paths import runs_dir, safe_run_dir
 from operon.models.logs import PreStepFailureLog, StepLog
 from operon.models.state import AgentState
 from operon.models.usage import ModelUsage, UsageAggregate, step_missing_usage
@@ -43,7 +43,7 @@ def latest_step_dir(run_dir: Path) -> Path | None:
 
 def summarize_run_usage(run_id: str) -> UsageAggregate:
     root = _runs_root()
-    run_dir = root / run_id
+    run_dir = safe_run_dir(root, run_id)
     aggregate = UsageAggregate()
     try:
         entries = load_run_replay(run_id, root_dir=root)
@@ -87,13 +87,19 @@ def usage_dashboard(limit: int = 50) -> dict[str, Any]:
         return {"summary": overall.model_dump(mode="json"), "runs": runs}
     candidates = sorted((path for path in root.iterdir() if path.is_dir()), key=lambda path: path.stat().st_mtime, reverse=True)
     for run_dir in candidates[:limit]:
-        state_path = run_dir / "state.json"
+        try:
+            checked_dir = safe_run_dir(root, run_dir.name)
+        except ValueError:
+            continue  # not a plain name, or a folder linked out of the root: skip it, do not fail the whole list
+        state_path = checked_dir / "state.json"
         if not state_path.exists():
             continue
         try:
             state = load_state_from_path(state_path)
         except Exception:
             continue
+        if state.run_id != run_dir.name:
+            continue  # a state copied or hand-edited under another folder name
         usage = summarize_run_usage(state.run_id)
         _merge_aggregate(overall, usage)
         runs.append(

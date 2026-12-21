@@ -108,3 +108,6 @@ def test_control_drives_on_live_view_hands_back_with_a_note_and_types_altgr(clie
     assert "lastRun.live_view" in js
     assert 'body = { note: text }' in js
     assert "AltGraph" in js
+    # Codex on #538: Hand back waits for queued /input, otherwise those clicks and keys are dropped.
+    hand = js[js.index("function toggleControl"):js.index("function sendInput")]
+    assert "control.queue" in hand and "flushWheel" in hand

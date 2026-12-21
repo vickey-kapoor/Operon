@@ -229,3 +229,41 @@ def test_replay_renderer_surfaces_pre_step_perception_failures() -> None:
     assert "failure_stage: perceive" in output
     assert "failure_category: pre_step_perception_failed" in output
     assert "failure_stop_reason: pre_step_perception_failed" in output
+
+
+def test_a_run_id_that_leaves_the_root_is_never_read(tmp_path: Path) -> None:
+    import pytest
+
+    from operon.store.replay import load_run_replay
+    from operon.store.run_store import stored_environment
+
+    root = tmp_path / "runs"
+    root.mkdir()
+    outside = tmp_path / "x"
+    step_dir = outside / "step_1"
+    step_dir.mkdir(parents=True)
+    # A valid row, so a reader with no folder check would load it rather than fail on the row.
+    append_step_log(
+        outside / "run.jsonl",
+        PreStepFailureLog(
+            run_id="x",
+            step_id="step_1",
+            step_index=1,
+            before_artifact_path=str(step_dir / "before.png"),
+            perception_debug=_debug("perception", step_dir),
+            failure=FailureRecord(
+                category=FailureCategory.PRE_STEP_PERCEPTION_FAILED,
+                stage=LoopStage.PERCEIVE,
+                retry_count=0,
+                terminal=True,
+                recoverable=False,
+                reason="outside the runs root",
+                stop_reason=StopReason.PRE_STEP_PERCEPTION_FAILED,
+            ),
+            error_message="outside the runs root",
+        ),
+    )
+    (outside / "state.json").write_text('{"environment": "browser"}', encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_run_replay("../x", root)
+    assert stored_environment("../x", root) is None

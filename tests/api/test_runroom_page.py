@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -89,6 +90,11 @@ def test_the_page_builds_no_html_from_text() -> None:
     for name in ("index.html", "runroom.css", "runroom.js"):
         text = (runroom.ASSET_DIR / name).read_text(encoding="utf-8")
         assert "http://" not in text and "https://" not in text and "//cdn" not in text
+
+
+def test_the_intent_check_pause_has_its_own_words() -> None:
+    script = (runroom.ASSET_DIR / "runroom.js").read_text(encoding="utf-8")
+    assert re.search(r"CATEGORY_WORDS\s*=\s*\{[^}]*\bintent:", script)
 
 
 def test_the_control_button_and_banner_are_in_the_page(client: TestClient) -> None:

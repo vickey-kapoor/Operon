@@ -34,6 +34,7 @@ from evals.osworld import (
     GEMINI_API_BASE_URL,
     GEMINI_LABELS,
     GEMINI_MODELS,
+    INTENT_CHECK_MODEL,
     MODEL_LABELS,
     PLANNER_MODEL,
     checkout_commit,
@@ -99,6 +100,8 @@ def waa_env(url: str, runs_root: str | None = None, model: str = "", done_check:
     env["GEMINI_MODEL"] = gemini_model or DEFAULT_GEMINI_MODEL
     env["OPERON_DONE_CHECK_MODEL"] = DONE_CHECK_MODEL
     env["OPERON_PLANNER_MODEL"] = PLANNER_MODEL
+    env["OPERON_INTENT_CHECK"] = "off"  # KAN-407: set either way, never inherited
+    env["OPERON_INTENT_CHECK_MODEL"] = INTENT_CHECK_MODEL
     env["OPERON_DESKTOP_BACKEND"] = "model" if model else "computer_use"
     env["OPERON_MODEL_PROFILE"] = model
     # The registry file and the endpoints the model keys go to are model settings too (KAN-401).

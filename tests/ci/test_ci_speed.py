@@ -1,0 +1,132 @@
+"""The two full offline suites run in parallel (pytest-xdist), and the desktop image is cached between runs.
+
+Both changes keep every test: each job still runs all of `tests/`, and the e2e jobs stay serial.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+CI: dict[str, Any] = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+JOBS: dict[str, Any] = CI["jobs"]
+SERIAL_JOBS = ("desktop", "desktop-windows", "browser-e2e", "live-server")
+
+
+def _run_lines(job: str) -> list[str]:
+    return [step["run"] for step in JOBS[job]["steps"] if "run" in step]
+
+
+def _pytest_line(job: str, needle: str = "pytest tests/ ") -> str:
+    lines = [line for line in _run_lines(job) if needle in line]
+    assert len(lines) == 1, f"{job}: expected one pytest line with {needle!r}"
+    return lines[0]
+
+
+def test_the_linux_and_windows_suites_run_all_of_tests_in_parallel_by_file() -> None:
+    assert JOBS["test"]["name"] == "Test (Python 3.14)"
+    assert JOBS["test-windows"]["name"] == "Test (Windows, Python 3.14)"
+    for job in ("test", "test-windows"):
+        line = _pytest_line(job)
+        assert " -n auto " in line, job
+        assert " --dist loadfile " in line, job
+        assert " -m " not in line and "--deselect" not in line and "--ignore" not in line and " -k " not in line, job
+
+
+def test_the_linux_suite_keeps_its_coverage_gate() -> None:
+    line = _pytest_line("test")
+    assert "--cov " in line and "--cov-fail-under=80" in line and "--cov-report=xml" in line
+
+
+def test_the_serial_jobs_do_not_use_xdist() -> None:
+    for job in SERIAL_JOBS:
+        for line in _run_lines(job):
+            assert " -n " not in line and "xdist" not in line, job
+
+
+def test_xdist_is_a_locked_dev_dependency() -> None:
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert '"pytest-xdist>=' in pyproject
+    lock = (ROOT / "uv.lock").read_text(encoding="utf-8")
+    assert 'name = "pytest-xdist"' in lock
+
+
+def _desktop_steps() -> list[dict[str, Any]]:
+    return JOBS["desktop"]["steps"]
+
+
+def test_the_desktop_job_prebuilds_the_image_from_the_actions_cache_before_pytest() -> None:
+    steps = _desktop_steps()
+    pytest_at = next(i for i, step in enumerate(steps) if "pytest tests/desktop_e2e" in step.get("run", ""))
+    buildx_at = next(i for i, step in enumerate(steps) if str(step.get("uses", "")).startswith("docker/setup-buildx-action@"))
+    build_at = next(i for i, step in enumerate(steps) if str(step.get("uses", "")).startswith("docker/build-push-action@"))
+    assert buildx_at < build_at < pytest_at
+    build = steps[build_at]
+    assert build["with"]["load"] is True
+    assert build["with"]["file"] == "docker/linux-desktop/Dockerfile"
+    assert build["with"]["cache-from"] == "type=gha"
+    assert build["with"]["cache-to"] == "type=gha,mode=max"
+    assert build["with"]["tags"] == "${{ steps.image.outputs.tag }}"
+    assert "continue-on-error" not in build
+    assert "|| true" not in " ".join(step.get("run", "") for step in steps)
+
+
+def test_the_desktop_job_tag_comes_from_the_providers_own_function() -> None:
+    from operon.environments import linux_container as lc
+
+    tag_step = next(step for step in _desktop_steps() if step.get("id") == "image")
+    assert "operon.environments.linux_container import image_tag" in tag_step["run"]
+    assert lc.IMAGE_REPO == "operon-linux-desktop"
+    assert lc.image_tag(ROOT).startswith("operon-linux-desktop:")
+    assert str(lc.DOCKERFILE.as_posix()) == "docker/linux-desktop/Dockerfile"
+
+
+def test_the_desktop_job_checkout_keeps_credentials_out_of_git() -> None:
+    checkout = next(step for step in _desktop_steps() if str(step.get("uses", "")).startswith("actions/checkout@"))
+    assert checkout["with"]["persist-credentials"] is False
+
+
+def test_new_docker_actions_are_pinned_by_full_sha() -> None:
+    for step in _desktop_steps():
+        uses = str(step.get("uses", ""))
+        if uses.startswith("docker/"):
+            ref = uses.split("@", 1)[1].split()[0]
+            assert len(ref) == 40 and all(c in "0123456789abcdef" for c in ref), uses
+
+
+def _config_dir_under(worker: str | None) -> str:
+    env = {key: value for key, value in os.environ.items() if key != "PYTEST_XDIST_WORKER"}
+    env.pop("OPERON_CONFIG_DIR", None)
+    if worker is not None:
+        env["PYTEST_XDIST_WORKER"] = worker
+    code = (
+        "import importlib.util, os, sys\n"
+        "spec = importlib.util.spec_from_file_location('xdist_probe_conftest', sys.argv[1])\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(module)\n"
+        "print(os.path.normpath(os.environ['OPERON_CONFIG_DIR']))\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code, str(ROOT / "tests" / "conftest.py")],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=True,
+    )
+    return done.stdout.strip().splitlines()[-1]
+
+
+def test_each_xdist_worker_gets_its_own_config_dir() -> None:
+    assert _config_dir_under("gw0").endswith("test-user-config-gw0")
+    assert _config_dir_under("gw1").endswith("test-user-config-gw1")
+
+
+def test_without_xdist_the_config_dir_is_unchanged() -> None:
+    assert _config_dir_under(None).endswith(os.path.join(".var", "test-user-config"))

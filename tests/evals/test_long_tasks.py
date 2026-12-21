@@ -116,8 +116,18 @@ def test_team_supplies(site) -> None:
     assert grade(task, site.state())[:2] == (True, False)
 
 
-def test_team_supplies_accepts_the_company_on_the_street_line(site) -> None:
-    # Seen live: shipped to "Jordan Lee" at "Northwind Ltd, 400 Harbor Road", which reaches the office.
+@pytest.mark.parametrize(
+    ("street", "graded"),
+    [
+        # Seen live: shipped to "Jordan Lee" at "Northwind Ltd, 400 Harbor Road", which reaches the office.
+        pytest.param(
+            "Northwind Ltd, 400 Harbor Road", (True, False),
+            id="test_team_supplies_accepts_the_company_on_the_street_line",
+        ),
+        pytest.param("400 Harbor Road", (False, False), id="test_team_supplies_needs_the_office_address"),
+    ],
+)
+def test_team_supplies_street_line(site, street, graded) -> None:
     task = _task("long_team_supplies")
     site.reset(task.seed)
     with _browser(site) as browser:
@@ -125,26 +135,10 @@ def test_team_supplies_accepts_the_company_on_the_street_line(site) -> None:
         _add(browser, "notebook-a5", 3)
         _add(browser, "desk-lamp-clip")
         browser.post("/apps/shop/cart/coupon", data={"code": "SAVE10"})
-        done = _checkout(browser, "standard", name="Jordan Lee", street="Northwind Ltd, 400 Harbor Road",
-                         city="Springfield", zip="62701")
+        done = _checkout(browser, "standard", name="Jordan Lee", street=street, city="Springfield", zip="62701")
         number = re.search(r"Order #(\d+)", done).group(1)
         _reply(browser, "supplies", DANA, f"Ordered, #{number}.")
-    assert grade(task, site.state())[:2] == (True, False)
-
-
-def test_team_supplies_needs_the_office_address(site) -> None:
-    task = _task("long_team_supplies")
-    site.reset(task.seed)
-    with _browser(site) as browser:
-        _add(browser, "gel-pens", 2)
-        _add(browser, "notebook-a5", 3)
-        _add(browser, "desk-lamp-clip")
-        browser.post("/apps/shop/cart/coupon", data={"code": "SAVE10"})
-        done = _checkout(browser, "standard", name="Jordan Lee", street="400 Harbor Road", city="Springfield",
-                         zip="62701")
-        number = re.search(r"Order #(\d+)", done).group(1)
-        _reply(browser, "supplies", DANA, f"Ordered, #{number}.")
-    assert grade(task, site.state())[:2] == (False, False)
+    assert grade(task, site.state())[:2] == graded
 
 
 def test_team_supplies_reply_needs_the_real_order_number(site) -> None:

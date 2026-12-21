@@ -156,3 +156,54 @@ def test_desktop_horizontal_scroll_uses_clicks_off_windows(monkeypatch: pytest.M
     desktop._hscroll(800, 10, 20)
 
     fake.hscroll.assert_called_once_with(8, x=10, y=20)
+
+
+@pytest.mark.parametrize("platform, units", [("win32", 240), ("linux", 2)])
+def test_desktop_vertical_scroll_moves_the_pointer_to_the_spot_first(
+    monkeypatch: pytest.MonkeyPatch, platform: str, units: int
+) -> None:
+    """KAN-399: Windows ignores the x and y of a wheel event sent without the move flag, so the wheel turned
+    wherever the pointer already was. The pointer goes to the model's spot before the wheel turns."""
+    from unittest.mock import MagicMock, call
+
+    from operon.executor import desktop
+
+    fake = MagicMock()
+    monkeypatch.setattr(desktop, "pyautogui", fake)
+    monkeypatch.setattr(desktop.sys, "platform", platform)
+
+    desktop._vscroll(200, 10, 20)  # 200 px = 2 notches
+
+    moved = [call.moveTo(10, 20)] if platform == "win32" else []  # X11 presses each wheel button at the spot
+    assert fake.mock_calls == [*moved, call.scroll(units, x=10, y=20)]
+
+
+@pytest.mark.parametrize(
+    "platform, delta_y, units",
+    [("win32", 300, -360), ("win32", -300, 360), ("win32", 20, -120), ("linux", 300, -3), ("linux", -20, 1)],
+)
+async def test_takeover_scroll_moves_the_pointer_and_sends_wheel_units(
+    monkeypatch: pytest.MonkeyPatch, platform: str, delta_y: int, units: int
+) -> None:
+    """KAN-399: the live view's takeover scroll never moved the pointer, and on Windows sent raw clicks (3 of 120
+    for a 300 px scroll). It goes through the agent's scroll rule: pointer first, then wheel units, down positive."""
+    from unittest.mock import MagicMock, call
+
+    from operon.executor import desktop
+    from operon.executor.live_view import LiveViewMixin
+
+    fake = MagicMock()
+    monkeypatch.setattr(desktop, "pyautogui", fake)
+    monkeypatch.setattr(desktop.sys, "platform", platform)
+
+    class Viewer(LiveViewMixin):
+        _current_run_id = "run-1"
+        _live_frame = None
+
+        def _screen(self) -> dict[str, int]:
+            return {"left": 0, "top": 0, "width": 1001, "height": 501}
+
+    assert await Viewer().user_input("run-1", input_type="scroll", x_ratio=0.5, y_ratio=0.5, delta_y=delta_y)
+
+    moved = [call.moveTo(500, 250)] if platform == "win32" else []  # X11 presses each wheel button at the spot
+    assert fake.mock_calls == [*moved, call.scroll(units, x=500, y=250)]

@@ -6,6 +6,8 @@ import os
 from types import SimpleNamespace
 from unittest import mock
 
+import pytest
+
 from evals.__main__ import exit_code
 
 
@@ -16,24 +18,29 @@ def _pair(outcome: str, expected: str = "success", known_issue: str | None = Non
     return scenario, SimpleNamespace(outcome=outcome)
 
 
-def test_all_correct_passes() -> None:
-    assert exit_code([_pair("success")]) == 0
+@pytest.mark.parametrize(
+    "pairs",
+    [
+        pytest.param([_pair("success")], id="test_all_correct_passes"),
+        pytest.param(
+            [_pair("success"), _pair("failure", known_issue="RFC 0003")], id="test_labelled_known_miss_passes"
+        ),
+    ],
+)
+def test_a_run_with_no_unlabelled_problem_passes(pairs) -> None:
+    assert exit_code(pairs) == 0
 
 
-def test_labelled_known_miss_passes() -> None:
-    assert exit_code([_pair("success"), _pair("failure", known_issue="RFC 0003")]) == 0
-
-
-def test_unlabelled_miss_fails() -> None:
-    assert exit_code([_pair("failure")]) == 1
-
-
-def test_false_success_fails_even_if_labelled() -> None:
-    assert exit_code([_pair("false_success", known_issue="RFC")]) == 1
-
-
-def test_crash_fails() -> None:
-    assert exit_code([_pair("crash", known_issue="RFC")]) == 1
+@pytest.mark.parametrize(
+    "pairs",
+    [
+        pytest.param([_pair("failure")], id="test_unlabelled_miss_fails"),
+        pytest.param([_pair("false_success", known_issue="RFC")], id="test_false_success_fails_even_if_labelled"),
+        pytest.param([_pair("crash", known_issue="RFC")], id="test_crash_fails"),
+    ],
+)
+def test_a_run_with_an_unlabelled_miss_or_a_worse_outcome_fails(pairs) -> None:
+    assert exit_code(pairs) == 1
 
 
 def test_scorecard_flag_writes_the_free_scorecard_and_keeps_the_exit_code(tmp_path, monkeypatch) -> None:

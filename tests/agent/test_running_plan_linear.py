@@ -74,8 +74,10 @@ def test_every_reader_runs_in_linear_time_on_a_long_repeated_unit(unit: str, fla
 @pytest.mark.parametrize("unit", ["PLAN:\n", "PLAN:\n\n", "Plan:\nwords\n"], ids=repr)
 def test_many_bare_headers_stay_linear_for_parse_and_strip(unit: str) -> None:
     """KAN-413 (Codex on #551): 240 KB of "PLAN:\\n" took 3.2 s CPU and 480 KB 14.5 s when each candidate header copied
-    the rest of the lines. Now each reads by index; measured here about 0.1 s for 480 KB, so the 1 s bar is
-    several times the worst sample."""
+    the rest of the lines; on 55b3153 parse_plan_block took 5.4 s to 11.2 s of CPU per shape. Now each reads by index.
+    The slowest single call here (cut_keeping_plan on the form with the padding twice) took 0.37 s on Linux and
+    1.11 s on Windows CI (run 50736387114), so the 3 s bar is about three times the worst sample and still well
+    under the old code's time."""
     env = {**os.environ, "OPERON_RUNNING_PLAN": "on", "GEMINI_API_KEY": "fake-test-key", "PYTHONIOENCODING": "utf-8"}
     try:
         done = subprocess.run(
@@ -85,7 +87,7 @@ def test_many_bare_headers_stay_linear_for_parse_and_strip(unit: str) -> None:
     except subprocess.TimeoutExpired:
         pytest.fail(f"readers on 480 KB of {unit!r} took over 60 s")
     assert done.returncode == 0, done.stderr
-    assert float(done.stdout.strip()) < 1.0, (unit, done.stdout)
+    assert float(done.stdout.strip()) < 3.0, (unit, done.stdout)
 
 
 def test_empty_lines_keep_their_place_without_inline_header_scans(monkeypatch) -> None:

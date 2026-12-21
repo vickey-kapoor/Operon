@@ -875,6 +875,19 @@ def test_result_text_is_cleaned_not_dropped_when_operon_is_not_importable(monkey
     assert "log" not in rows[0]
 
 
+def test_result_text_is_cleaned_with_shape_rules_when_no_operon_module_is_importable(monkeypatch) -> None:
+    import sys
+
+    from evals import dashboard
+
+    for name in ("operon", "operon.core", "operon.core.secret_text", "operon.core.vault", "operon.api.run_export"):
+        monkeypatch.setitem(sys.modules, name, None)  # every import of Operon now fails, as in the import job
+    assert dashboard._secret_errors() == ()
+    secret = "SSWS 00abcdef" + "ghijkl"
+    rows = dashboard.clean_result_text([{"task": "t", "error": f"Authorization: {secret}", "note": "n"}])
+    assert rows[0]["error"] == "Authorization: [secret]" and rows[0]["note"] == "n"
+
+
 def test_result_text_is_left_out_when_a_stored_secret_cannot_be_read(tmp_path, monkeypatch, capsys) -> None:
     from evals.dashboard import clean_result_text
     from operon.core import vault
@@ -896,7 +909,6 @@ def test_result_text_is_left_out_when_a_stored_secret_cannot_be_read(tmp_path, m
     assert rows[0]["steps"] == 3
     err = capsys.readouterr().err
     assert "stored secret could not be read" in err and secret not in err
-
 
 
 # ---------- KAN-258: compare each benchmark run with the last good one and flag a drop ----------

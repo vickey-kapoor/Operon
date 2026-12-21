@@ -108,10 +108,10 @@ class LiveViewMixin:
                 raise ValueError(unknown_key_message(unknown, key))
             await asyncio.to_thread(gui.hotkey, *keys)
         elif input_type == "scroll":
-            # pyautogui scrolls in wheel clicks, up is positive; the page sends pixels, down positive.
-            clicks = -round(delta_y / 100) or (-1 if delta_y > 0 else 1 if delta_y < 0 else 0)
-            if clicks:
-                await asyncio.to_thread(gui.scroll, clicks, x=x, y=y)
+            # The page sends pixels, down positive; the agent's scroll takes up positive. It moves the pointer to
+            # the spot first and converts pixels to this platform's wheel units (KAN-399).
+            if delta_y:
+                await asyncio.to_thread(_desktop._vscroll, -round(delta_y), x, y)
         else:
             raise ValueError(f"unsupported input_type {input_type!r}")
         self._live_frame = None  # show the result on the next frame, not a stale one

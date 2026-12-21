@@ -1,0 +1,370 @@
+#!/usr/bin/env bash
+# Windows Agent Arena on the OSWorld VM, operon-osworld on Google Cloud (KAN-184). The "Run OSWorld test tasks
+# (own VM)" workflow calls it on the VM's one-job runner, as the runner user, with benchmark=waa-image or waa.
+#
+#   waa.sh build-image   one-time: download Microsoft's Windows 11 Enterprise evaluation ISO (pinned URL, size and
+#                        sha256), then let WAA's own container install Windows and WAA's apps into a golden image
+#                        (upstream says about 20 minutes; not measured on this VM)
+#   waa.sh start         copy the golden image (tasks change the disk, and WAA's reset does not revert it), boot it
+#                        in WAA's container and wait for WAA's server inside the Windows VM
+#   waa.sh run ARGS...   install Operon in the container and run `python -m evals.waa ARGS...` there; ARGS are the
+#                        workflow's checked inputs. The model keys pass by name (docker exec -e NAME), never by value.
+#   waa.sh cleanup       stop the container, give the workspace back to the runner user, delete the run's disk copy
+#
+# Layout under $HOME:
+#   WindowsAgentArena/   WAA checkout at WAA_COMMIT (task files, desktop_env, evaluators), mounted read-only at /waa
+#   waa-data/golden/     the golden Windows image (/storage of WAA's container); .operon-golden marks a finished build
+#   waa-data/run/        this run's copy of it, deleted by cleanup
+#   waa-data/iso/        the ISO while the image is built, deleted after a good build
+#   waa-operon/          uv, Python 3.14 and Operon's venv for the container, mounted at /opt/operon (kept between runs)
+# The workspace (this Operon checkout) is mounted at /operon; reports go to its .var/bench.
+#
+# Everything WAA runs as root in its container, so files it writes are copied and deleted through that container.
+# No port is published: WAA's server (20.20.20.21:5000) is reached from inside the container only.
+set -euo pipefail
+
+# WAA commit the 25-task subset (evals/waa_subset.json) was chosen from.
+WAA_COMMIT=eb220c4dcf64babefc1bfc287edda91ab04132ed
+# windowsarena/winarena 0.0.5 (= latest on 2026-12-21), built from WAA's last container change (2024-11-18).
+WAA_IMAGE=windowsarena/winarena@sha256:869afffe384f0e0356dbfcdf78486611e31d62e692544cbfd9a6c08606f07440
+# Windows 11 Enterprise evaluation, 26H2, en-US, x64: where Microsoft's Evaluation Center link (LinkId=2382600)
+# pointed on 2026-12-21. Size and sha256 measured on that day by streaming the file once.
+ISO_URL=https://software-static.download.prss.microsoft.com/dbazure/26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso
+ISO_SIZE=8225329152
+ISO_SHA256=bc3f24086ebadc94489066b5ad78089e2cf5c3491e90e790bb81a2b199c10e38
+UV_VERSION=0.11.32
+# WAA's setup downloads LibreOffice 24.8.2 from mirrors listed in its /oem/tools_config.json. Every one of them
+# returned 404 on 2026-12-21 (the stable/24.8.2 links), and setup.ps1 skips a failed download, so LibreOffice would
+# be missing. Same version, from The Document Foundation's archive (HTTP 200 on that day).
+LIBREOFFICE_URL=https://downloadarchive.documentfoundation.org/libreoffice/old/24.8.2.1/win/x86_64/LibreOffice_24.8.2.1_Win_x86-64.msi
+# While the image builds, a screenshot of the Windows VM every SHOT_EVERY seconds (at most 30), so a build that
+# hangs shows where. Tests set SHOT_EVERY small.
+SHOT_EVERY="${SHOT_EVERY:-600}"
+# start(): how long WAA's server gets to answer, and how often it is asked (tests set both small).
+START_WAIT="${START_WAIT:-1200}"
+START_POLL="${START_POLL:-10}"
+# The Windows VM inside WAA's container: 4 cores (operon-osworld is an n2-standard-4) and 8 GB of its 16 GB.
+CPU_CORES=4
+RAM_SIZE=8G
+CONTAINER=operon-waa
+BUILD_CONTAINER=operon-waa-build
+SERVER=20.20.20.21:5000
+# Free space (GB) each step needs. Estimates, not measured: the image is 17 GB to download and larger unpacked,
+# upstream calls the golden image 30 GB, the ISO is 8 GB.
+NEED_GB_PULL=60
+NEED_GB_BUILD=45
+NEED_GB_RUN=35
+
+WORKSPACE="${GITHUB_WORKSPACE:-$PWD}"
+DATA="$HOME/waa-data"
+REPO="$HOME/WindowsAgentArena"
+TOOLS="$HOME/waa-operon"
+
+die() { echo "::error::$*" >&2; exit 1; }
+
+need_space() {  # need_space GB WHAT
+  local free
+  free="$(df --output=avail -B1G "$HOME" | tail -n 1 | tr -d ' ')"
+  echo "free disk: ${free} GB (needs $1 GB for $2)"
+  [ "$free" -ge "$1" ] || die "only ${free} GB free on the VM, $2 needs about $1 GB: nothing was started"
+}
+
+# Run a command as root inside WAA's image with these host folders mounted (used for root-owned files).
+as_root() {  # as_root [-i] HOST:CONTAINER cmd args...
+  local opts=(--rm)
+  if [ "$1" = -i ]; then opts+=(-i); shift; fi
+  opts+=(-v "$1"); shift
+  docker run "${opts[@]}" --entrypoint "$1" "$WAA_IMAGE" "${@:2}"
+}
+
+prepare() {
+  command -v docker >/dev/null || die "Docker is missing on the VM (infra/gcp/startup.sh installs it)"
+  # WAA_KVM_DEVICE only changes which path is checked (the offline test has no KVM); docker always gets /dev/kvm.
+  [ -e "${WAA_KVM_DEVICE:-/dev/kvm}" ] || die "/dev/kvm is missing: WAA's Windows VM needs nested virtualization"
+  if [ ! -d "$REPO/.git" ]; then
+    git clone --filter=blob:none --no-checkout https://github.com/microsoft/WindowsAgentArena "$REPO"
+  fi
+  if [ "$(git -C "$REPO" rev-parse HEAD 2>/dev/null || true)" != "$WAA_COMMIT" ]; then
+    git -C "$REPO" fetch --quiet origin "$WAA_COMMIT"
+    git -C "$REPO" checkout --quiet --detach "$WAA_COMMIT"
+  fi
+  echo "WAA commit: $(git -C "$REPO" rev-parse HEAD)"
+  if ! docker image inspect "$WAA_IMAGE" >/dev/null 2>&1; then
+    need_space "$NEED_GB_PULL" "pulling WAA's container image"
+    docker pull --quiet "$WAA_IMAGE"
+  fi
+  mkdir -p "$DATA" "$TOOLS"
+}
+
+# The python run inside WAA's container to take one screenshot of the Windows VM through QEMU's QMP (tcp 7200).
+# Every QMP line is appended to /shots/qmp.log, so a failed shot leaves a trace. If the png screendump errors, it
+# tries once more with QEMU's default format (PPM, file name .ppm). Python 3.9 compatible (the image's python3).
+read -r -d '' QMP_SHOT <<'PY' || true
+import json, socket, sys
+base = sys.argv[1]
+log = open("/shots/qmp.log", "a")
+def note(line):
+    log.write(line if line else "(no reply)\n")
+    log.flush()
+try:
+    s = socket.create_connection(("127.0.0.1", 7200), 20)
+    s.settimeout(20)
+    f = s.makefile("rw")
+    note(f.readline())
+    def ask(cmd):
+        f.write(json.dumps(cmd) + "\n")
+        f.flush()
+        while True:
+            line = f.readline()
+            note(line)
+            if not line or '"return"' in line or '"error"' in line:
+                return line
+    ask({"execute": "qmp_capabilities"})
+    reply = ask({"execute": "screendump", "arguments": {"filename": base + ".png", "format": "png"}})
+    if '"error"' in reply:
+        ask({"execute": "screendump", "arguments": {"filename": base + ".ppm"}})
+except Exception as exc:
+    note("error: " + repr(exc) + "\n")
+PY
+
+# qmp_shot CONTAINER LOGFILE: one screenshot (/shots/<UTC time>.png in the container). Never fails. The docker exec's own
+# output and a dated line with its exit status are appended to LOGFILE (on the host), so a shot that never got as far
+# as QMP (container gone, python3 missing) still leaves a trace.
+qmp_shot() {
+  local status=0
+  docker exec "$1" python3 -c "$QMP_SHOT" "/shots/$(date -u +%H%M%S)" >>"$2" 2>&1 || status=$?
+  echo "$(date -u +%FT%TZ) screenshot in $1: exit $status" >>"$2" 2>&1 || true
+}
+
+# Empty one screenshot folder under $DATA (its files are root-owned), so an upload never holds an earlier run's shots.
+# Without the image the root delete cannot run; then the runner user tries. That fails, silently, only when root
+# created the folder itself (runs before the runner user made it), so old shots can then survive.
+fresh_shots() {  # fresh_shots NAME
+  local name="${1:?fresh_shots needs a folder name}"
+  # Made first by the runner user: a missing $DATA would otherwise be created root-owned by docker's -v.
+  mkdir -p "$DATA"
+  if docker image inspect "$WAA_IMAGE" >/dev/null 2>&1; then
+    as_root "$DATA:/data" rm -rf "/data/$name"
+  else
+    rm -rf "${DATA:?}/$name" 2>/dev/null || true
+  fi
+  mkdir -p "$DATA/$name"
+}
+
+# Background loop of build_image: a screenshot of the Windows VM every SHOT_EVERY seconds, at most 30. A failed shot
+# never stops the build or the loop. Its own output is dropped (see the call), so a sleep left behind never holds the
+# step's output open; qmp_shot writes to shots.log itself.
+take_shots() {
+  local n=0
+  while [ "$n" -lt 30 ]; do
+    sleep "$SHOT_EVERY"
+    qmp_shot "$BUILD_CONTAINER" "$DATA/build-shots/shots.log"
+    n=$((n + 1))
+  done
+}
+
+# start(): one last screenshot before giving up, only if the container is still up, readable for the upload step.
+keep_start_shot() {
+  if docker ps -q --filter "name=^$CONTAINER\$" | grep -q .; then qmp_shot "$CONTAINER" "$DATA/run-shots/shots.log"; fi
+  as_root "$DATA:/data" chmod -R a+rX /data/run-shots || true
+}
+
+# WAA's setup.ps1 skips a download that fails and carries on, so a dead link would only show as a missing app after
+# hours of build. Every mirror of every tool in the patched list is checked from here, before the ISO is fetched;
+# a tool with no working mirror stops the build.
+check_mirrors() {
+  local list name url tool dead=""
+  declare -A seen=() alive=()
+  list="$(as_root -i "$DATA:/data" python3 - /data/oem-tools_config.json <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    cfg = json.load(f)
+for name, tool in cfg.items():
+    if isinstance(tool, dict) and "mirrors" in tool:
+        urls = [u for u in tool["mirrors"] if isinstance(u, str)]
+        for url in urls or [""]:
+            print(name + "\t" + url)
+PY
+)" || die "could not list the download links of WAA's tools: nothing was built"
+  while IFS=$'\t' read -r name url; do
+    [ -n "$name" ] || continue
+    seen[$name]=1
+    if [ -n "$url" ] && { curl --proto '=https' -fsSL -r 0-0 -o /dev/null --max-time 60 "$url" \
+        || curl --proto '=https' -fsSLI -o /dev/null --max-time 20 "$url"; } 2>/dev/null; then
+      echo "download link ok: $name: $url"
+      alive[$name]=1
+    else
+      echo "download link dead: $name: ${url:-(none listed)}"
+    fi
+  done <<< "$list"
+  for tool in "${!seen[@]}"; do
+    [ -n "${alive[$tool]:-}" ] || dead="$dead [$tool]"
+  done
+  [ -n "$dead" ] || return 0
+  die "no working download link for:$dead (WAA's setup would skip them): the ISO was not downloaded and nothing was built"
+}
+
+build_image() {
+  fresh_shots build-shots   # first: whatever fails below, an upload never holds an earlier run's shots
+  prepare
+  fresh_shots build-shots   # again: the image may only have been pulled just now
+  need_space "$NEED_GB_BUILD" "the ISO and the golden image"
+  # WAA's pinned setup list with LibreOffice pointed at the working link. Built from the image's own file, so every
+  # other tool in it stays as upstream has it.
+  as_root "$DATA:/data" rm -f /data/oem-tools_config.json
+  as_root -i "$DATA:/data" python3 - /oem/tools_config.json /data/oem-tools_config.json "$LIBREOFFICE_URL" <<'PY' \
+    || die "could not make the tools_config.json with the LibreOffice link: nothing was built"
+import json, sys
+src, dst, url = sys.argv[1:4]
+with open(src, encoding="utf-8") as f:
+    cfg = json.load(f)
+office = cfg.get("LibreOffice") if isinstance(cfg, dict) else None
+if not isinstance(office, dict) or not isinstance(office.get("mirrors"), list):
+    raise SystemExit("WAA's tools_config.json has no LibreOffice entry with a mirrors list")
+office["mirrors"] = [url]
+with open(dst, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, indent=2)
+PY
+  check_mirrors
+  local iso="$DATA/iso/setup.iso"
+  mkdir -p "$DATA/iso"
+  if [ ! -f "$iso" ]; then
+    echo "Downloading the Windows 11 evaluation ISO (about 8 GB)"
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$iso.part" "$ISO_URL"
+    mv -f "$iso.part" "$iso"
+  fi
+  local size sum
+  size="$(stat -c %s "$iso")"
+  sum="$(sha256sum "$iso" | cut -d' ' -f1)"
+  if [ "$size" != "$ISO_SIZE" ] || [ "$sum" != "$ISO_SHA256" ]; then
+    rm -f "$iso"
+    die "the ISO is not the pinned one (size $size, sha256 $sum): deleted, nothing was built"
+  fi
+  echo "ISO checked: $ISO_SIZE bytes, sha256 $ISO_SHA256"
+  # Build into golden.new and swap it in only once it is done, so a failed build never touches a good image.
+  as_root "$DATA:/data" rm -rf /data/golden.new
+  mkdir -p "$DATA/golden.new"
+  docker rm -f "$BUILD_CONTAINER" >/dev/null 2>&1 || true
+  # WAA's scripts/run.sh --prepare-image true, with five differences: no published ports, no /shared or /client
+  # mounts from the repo (those are run.sh's dev-mode mounts; this pinned image is an azure-mode build that carries
+  # WAA's setup in /oem and the client in /client, Dockerfile-WinArena at the pinned commit), /shots for screenshots
+  # of the Windows VM, and our tools_config.json over /oem/tools_config.json (working LibreOffice link). The ISO is mounted
+  # read-write as upstream does; it was checked above and is deleted after the build. entry.sh installs Windows from
+  # the ISO, waits for WAA's server, shuts Windows down and waits 180 s for it to save.
+  # --sig-proxy=false: the time limit stops the docker client (a signal sent on to the container's bash, its PID 1,
+  # would be ignored), and the container is then removed below.
+  local status=0 shots_pid
+  take_shots >/dev/null 2>&1 </dev/null &
+  shots_pid=$!
+  timeout -k 2m 170m docker run --rm --sig-proxy=false --name "$BUILD_CONTAINER" --platform linux/amd64 --device=/dev/kvm \
+    -e RAM_SIZE="$RAM_SIZE" -e CPU_CORES="$CPU_CORES" \
+    --mount "type=bind,source=$iso,target=/custom.iso" -v "$DATA/golden.new:/storage" \
+    -v "$DATA/build-shots:/shots" \
+    --mount "type=bind,source=$DATA/oem-tools_config.json,target=/oem/tools_config.json,readonly" \
+    --cap-add NET_ADMIN --stop-timeout 120 --entrypoint /bin/bash "$WAA_IMAGE" \
+    -c './entry.sh --prepare-image true --start-client false' || status=$?
+  kill "$shots_pid" 2>/dev/null || true
+  wait "$shots_pid" 2>/dev/null || true
+  docker rm -f "$BUILD_CONTAINER" >/dev/null 2>&1 || true
+  # QEMU wrote the screenshots as root; make them readable for the workflow's upload step.
+  as_root "$DATA:/data" chmod -R a+rX /data/build-shots || true
+  echo "image build container ended with status $status; golden.new holds:"
+  ls -la "$DATA/golden.new"
+  echo "build screenshots:"
+  ls -la "$DATA/build-shots"
+  # Upstream entry.sh ends with `wait -n` while it has no child of its own (the VM is a child of entry_setup.sh), so
+  # even a good build exits 127, and it also carries on when the shutdown request fails. So 0 and 127 are allowed,
+  # a time-limit stop (124 or 137) and every other status fail, and what the build leaves decides: windows.boot,
+  # which upstream names as the sign that the install was saved.
+  if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+    die "the image build hit its 170-minute limit; the old golden image, if any, is untouched"
+  fi
+  if [ "$status" -ne 0 ] && [ "$status" -ne 127 ]; then
+    die "the image build did not finish (status $status); the old golden image, if any, is untouched"
+  fi
+  [ -f "$DATA/golden.new/windows.boot" ] || die "the build (status $status) left no windows.boot: not a finished WAA image; the old golden image, if any, is untouched"
+  as_root "$DATA:/data" bash -c 'rm -rf /data/golden.old; if [ -d /data/golden ]; then mv /data/golden /data/golden.old; fi; mv /data/golden.new /data/golden; rm -rf /data/golden.old'
+  printf 'waa_commit=%s\niso_sha256=%s\nbuilt=%s\n' "$WAA_COMMIT" "$ISO_SHA256" "$(date -u +%FT%TZ)" \
+    | as_root -i "$DATA:/data" tee /data/golden/.operon-golden >/dev/null
+  rm -f "$iso"
+  echo "Golden image ready in $DATA/golden"
+}
+
+start() {
+  fresh_shots run-shots
+  prepare
+  fresh_shots run-shots
+  [ -f "$DATA/golden/.operon-golden" ] || die "no golden WAA image on the VM: run the workflow once with benchmark=waa-image"
+  cat "$DATA/golden/.operon-golden"
+  # The image is Windows' 90-day evaluation: past that, Windows shuts itself down every hour and every task would fail
+  # after the model calls were paid for. Refuse it a few days early, before anything else starts.
+  local built built_s age_days
+  built="$(sed -n 's/^built=//p' "$DATA/golden/.operon-golden")"
+  [ -n "$built" ] || die "the golden image has no readable build date: rebuild it with benchmark=waa-image"
+  built_s="$(date -u -d "$built" +%s 2>/dev/null)" || die "the golden image has no readable build date: rebuild it with benchmark=waa-image"
+  age_days=$(( ($(date -u +%s) - built_s) / 86400 ))
+  [ "$age_days" -le 85 ] || die "the golden image is $age_days days old and Windows' 90-day evaluation ends soon: rebuild it with benchmark=waa-image"
+  need_space "$NEED_GB_RUN" "this run's copy of the golden image"
+  as_root "$DATA:/data" bash -c 'rm -rf /data/run && cp -a --sparse=always /data/golden /data/run'
+  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  # As WAA's scripts/run.sh --start-client false: boot Windows, wait for the server, then keep the container up.
+  docker run -d --name "$CONTAINER" --platform linux/amd64 --device=/dev/kvm \
+    -e RAM_SIZE="$RAM_SIZE" -e CPU_CORES="$CPU_CORES" -v "$DATA/run:/storage" -v "$DATA/run-shots:/shots" \
+    -v "$REPO:/waa:ro" -v "$WORKSPACE:/operon" -v "$TOOLS:/opt/operon" \
+    --cap-add NET_ADMIN --stop-timeout 120 --entrypoint /bin/bash "$WAA_IMAGE" \
+    -c './entry.sh --prepare-image false --start-client false' >/dev/null
+  local deadline=$((SECONDS + START_WAIT)) code
+  while :; do
+    code="$(docker exec "$CONTAINER" curl -s -o /dev/null -m 10 -w '%{http_code}' "$SERVER/probe" || true)"
+    [ "$code" = 200 ] && break
+    if ! docker ps -q --filter "name=^$CONTAINER\$" | grep -q .; then
+      docker logs --tail 80 "$CONTAINER" || true
+      keep_start_shot
+      die "WAA's container stopped before its server answered"
+    fi
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      docker logs --tail 80 "$CONTAINER" || true
+      keep_start_shot
+      die "WAA's server did not answer within $(( (START_WAIT + 59) / 60 )) minutes"
+    fi
+    sleep "$START_POLL"
+  done
+  echo "WAA's Windows VM is up and its server answers"
+}
+
+run() {
+  docker ps -q --filter "name=^$CONTAINER\$" | grep -q . || die "WAA's container is not running (start failed?)"
+  # Operon needs Python 3.14; WAA's client is Python 3.9. uv installs both Python and Operon into /opt/operon,
+  # which the VM keeps between runs.
+  docker exec -e UV_VERSION="$UV_VERSION" "$CONTAINER" bash -euc '
+    if [ ! -x /opt/operon/uv/bin/uv ] || [ "$(/opt/operon/uv/bin/uv --version | cut -d" " -f2)" != "$UV_VERSION" ]; then
+      rm -rf /opt/operon/uv && python -m pip install -q --target /opt/operon/uv "uv==$UV_VERSION"
+    fi
+    export UV_PYTHON_INSTALL_DIR=/opt/operon/python UV_CACHE_DIR=/opt/operon/cache
+    PYTHONPATH=/opt/operon/uv /opt/operon/uv/bin/uv venv -q --allow-existing --python 3.14 /opt/operon/venv
+    PYTHONPATH=/opt/operon/uv /opt/operon/uv/bin/uv pip install -q --python /opt/operon/venv/bin/python -e /operon
+    /opt/operon/venv/bin/python -c "import operon"'
+  # The checkout belongs to the runner user and the container runs as root, so git needs safe.directory to tell
+  # evals.waa the commit (the report's git_sha).
+  docker exec -w /operon -e GEMINI_API_KEY -e ANTHROPIC_API_KEY -e OPENAI_API_KEY -e OPERON_TEST_SAFE_MODE=false \
+    -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/operon \
+    "$CONTAINER" python -m evals.waa --waa-repo /waa --operon-python /opt/operon/venv/bin/python \
+    --out /operon/.var/bench "$@"
+}
+
+cleanup() {
+  docker rm -f "$CONTAINER" "$BUILD_CONTAINER" >/dev/null 2>&1 || true
+  if docker image inspect "$WAA_IMAGE" >/dev/null 2>&1; then
+    as_root "$WORKSPACE:/operon" chown -R "$(id -u):$(id -g)" /operon || true
+    # This run's disk copy, and what a failed or stopped image build leaves (about 38 GB together).
+    if [ -d "$DATA" ]; then as_root "$DATA:/data" rm -rf /data/run /data/golden.new /data/iso /data/oem-tools_config.json || true; fi
+  fi
+}
+
+case "${1:-}" in
+  build-image) build_image ;;
+  start) start ;;
+  run) shift; run "$@" ;;
+  cleanup) cleanup ;;
+  *) die "usage: waa.sh build-image|start|run ARGS...|cleanup" ;;
+esac

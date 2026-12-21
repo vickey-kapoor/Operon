@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import signal
+import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -12,6 +13,7 @@ from operon.core.key_names import unknown_key_message
 from operon.executor import desktop as _desktop
 from operon.executor import linux_desktop
 from operon.executor.linux_desktop import LinuxDesktopExecutor
+from operon.executor.scroll_units import WIN_WHEEL_DELTA
 from operon.models.policy import ActionType, AgentAction
 from tests.fixtures.fake_x import FakeX
 from tests.fixtures.paths import unique_artifact_dir
@@ -124,7 +126,12 @@ async def test_takeover_input_maps_page_ratios_to_screen_pixels(executor, gui, m
     gui.click.assert_called_once_with(640, 799)
 
     assert await executor.user_input("run-1", input_type="scroll", x_ratio=0.0, y_ratio=0.0, delta_y=300)
-    gui.scroll.assert_called_once_with(-3, x=0, y=0)
+    if sys.platform == "win32":
+        gui.moveTo.assert_called_once_with(0, 0)
+    else:
+        gui.moveTo.assert_not_called()  # X11 presses each wheel button at the spot
+    # Three notches: Windows (where CI also runs this file) takes 120 a notch, X11 whole clicks.
+    gui.scroll.assert_called_once_with(-3 * WIN_WHEEL_DELTA if sys.platform == "win32" else -3, x=0, y=0)
 
     assert await executor.user_input("run-1", input_type="key", key="ctrl+a")
     gui.hotkey.assert_called_with("ctrl", "a")

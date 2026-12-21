@@ -6,6 +6,7 @@ from typing import Any
 
 from operon.agent.running_plan import MAX_ANSWER_CHARS, MAX_LINE_CHARS, clip_plan_text
 from operon.core.secret_text import clean_text, default_masker
+from operon.core.vault import SecretError
 
 
 def _shown(text: str, needles: Any, limit: int) -> str:
@@ -18,7 +19,11 @@ def plan_field(record) -> dict[str, Any] | None:
     plan = getattr(record, "running_plan", None)
     if plan is None:
         return None
-    needles = default_masker().needles(strict=False)
+    try:
+        needles = default_masker().needles()
+    except SecretError:
+        # An unreadable stored secret: withhold every text, as the run log and the step feed do (KAN-376).
+        return {"steps": [{"text": "", "status": s.status} for s in plan.steps], "answer": None}
     return {
         "steps": [{"text": _shown(s.text, needles, MAX_LINE_CHARS), "status": s.status} for s in plan.steps],
         "answer": _shown(plan.answer, needles, MAX_ANSWER_CHARS) if plan.answer else None,

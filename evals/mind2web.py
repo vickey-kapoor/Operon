@@ -145,7 +145,8 @@ def operon_command(task: dict[str, Any], max_steps: int, python: str | None = No
             "--headless", "--max-steps", str(max_steps), task["confirmed_task"]]
 
 
-def operon_env(runs_root: str | None = None, model: str = "", gemini_model: str = "") -> dict[str, str]:
+def operon_env(runs_root: str | None = None, model: str = "", gemini_model: str = "",
+               gemini_base_url: str = "") -> dict[str, str]:
     """The environment of one ``operon run``. Every model setting is set, never inherited (KAN-361, KAN-373): a
     Gemini run forces computer_use and an empty profile; a profile run selects the model backend."""
     env = {**os.environ, "PYTHONUNBUFFERED": "1"}
@@ -156,7 +157,8 @@ def operon_env(runs_root: str | None = None, model: str = "", gemini_model: str 
     env["OPERON_MODEL_PROFILE"] = model
     # Which registry file and which endpoints the model keys go to are model settings too (Fable on #521).
     env["OPERON_MODEL_REGISTRY"] = ""
-    env["GEMINI_API_BASE_URL"] = "https://generativelanguage.googleapis.com/v1beta/models"
+    # The Gemini endpoint is an explicit runner setting (--gemini-base-url), empty = Google, never the shell's.
+    env["GEMINI_API_BASE_URL"] = gemini_base_url or "https://generativelanguage.googleapis.com/v1beta/models"
     env["ANTHROPIC_API_BASE_URL"] = "https://api.anthropic.com/v1/messages"
     env["OPENAI_API_BASE_URL"] = ""
     env["OPERON_BROWSER_MODEL"] = chosen
@@ -375,7 +377,7 @@ def _stderr_tail(text: str, limit: int = 300) -> str:
 
 
 def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path, python: str | None = None,
-            model: str = "", gemini_model: str = "",
+            model: str = "", gemini_model: str = "", gemini_base_url: str = "",
             run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> dict[str, Any]:
     """One task in a fresh headless Chromium. An exception is recorded as an error row; Ctrl+C still propagates."""
     started, wall = time.monotonic(), time.time()
@@ -384,7 +386,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
     exit_code: int | None = None
     try:
         Path(runs_root).mkdir(parents=True, exist_ok=True)
-        done = run(operon_command(task, max_steps, python), env=operon_env(runs_root, model, gemini_model),
+        done = run(operon_command(task, max_steps, python), env=operon_env(runs_root, model, gemini_model, gemini_base_url),
                    capture_output=True, text=True, timeout=timeout_s, check=False)
         out_text, err_text = done.stdout or "", done.stderr or ""
         exit_code = done.returncode
@@ -547,7 +549,8 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
                 print(f"::warning::cost cap ${cap:.2f} reached after ${spent:.2f}; stopping before task {task['task_id'][:8]}")
                 break
             result = run_one(task, max_steps=args.steps, timeout_s=args.task_timeout, out=out, python=args.operon_python,
-                             model=args.model, gemini_model=args.gemini_model, run=run)
+                             model=args.model, gemini_model=args.gemini_model,
+                             gemini_base_url=args.gemini_base_url, run=run)
             spent += result["cost_usd"]
             results.append(result)
             save()  # after every task: a later failure or Ctrl+C must not lose finished work
@@ -963,6 +966,7 @@ def build_parser() -> argparse.ArgumentParser:
     runp.add_argument("--task-timeout", type=float, default=TASK_TIMEOUT_S, help="seconds per task")
     runp.add_argument("--model", default="", help="registry model profile (" + ", ".join(MODEL_LABELS) + "); empty = Gemini")
     runp.add_argument("--gemini-model", default="", help="Gemini model for a run without --model (" + ", ".join(GEMINI_MODELS) + ")")
+    runp.add_argument("--gemini-base-url", default="", help="Gemini endpoint for the task runs; empty = Google's. Set explicitly, never read from the shell (KAN-401)")
     runp.add_argument("--max-cost-usd", type=float, default=None, help="stop starting tasks past this spend (default $MAX_RUN_COST_USD; 0 = no cap)")
     runp.add_argument("--operon-python", default=sys.executable)
     runp.add_argument("--out-dir", default=".var/bench")

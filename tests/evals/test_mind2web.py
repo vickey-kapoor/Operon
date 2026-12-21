@@ -935,6 +935,21 @@ def test_kan_401_the_registry_and_model_endpoints_are_set_not_inherited(monkeypa
         assert env["OPENAI_API_BASE_URL"] == clean.openai_api_base_url == ""
 
 
+def test_kan_401_gemini_endpoint_is_an_explicit_option_and_the_shell_is_ignored(tmp_path: Path, monkeypatch) -> None:
+    google = "https://generativelanguage.googleapis.com/v1beta/models"
+    fake_url = "http://127.0.0.1:9/fake"
+    monkeypatch.setenv("GEMINI_API_BASE_URL", "https://inherited-from-the-runner.example/v1")
+    assert m.operon_env()["GEMINI_API_BASE_URL"] == google
+    assert m.operon_env(gemini_base_url=fake_url)["GEMINI_API_BASE_URL"] == fake_url
+    seen: list = []
+    m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 1)), "--out-dir", str(tmp_path / "o"), "--gemini-base-url", fake_url],
+           run=fake_operon(tmp_path, seen))
+    assert [env["GEMINI_API_BASE_URL"] for _, env in seen] == [fake_url]
+    seen.clear()
+    m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 1)), "--out-dir", str(tmp_path / "o2")], run=fake_operon(tmp_path, seen))
+    assert [env["GEMINI_API_BASE_URL"] for _, env in seen] == [google]
+
+
 def test_held_keys_are_part_of_a_click_scroll_or_drag_description() -> None:
     """Codex on #521: a ctrl-click and a plain click must not read the same to the grader."""
     assert m.describe({"action_type": "click", "x": 4, "y": 5, "modifiers": ["ctrl"]}) == "click (4, 5) holding ctrl"

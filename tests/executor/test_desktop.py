@@ -75,21 +75,42 @@ async def test_capture_returns_valid_frame() -> None:
 
 
 @pytest.mark.asyncio
-async def test_click_success() -> None:
-    """Click at coordinates should succeed."""
+@pytest.mark.parametrize(
+    ("action_type", "x", "y", "pyautogui_call", "servo", "call_args"),
+    [
+        pytest.param(ActionType.CLICK, 500, 300, "click", True, None, id="test_click_success"),
+        pytest.param(
+            ActionType.DOUBLE_CLICK, 500, 300, "doubleClick", (True, 100.0), None, id="test_double_click_success"
+        ),
+        pytest.param(
+            ActionType.RIGHT_CLICK, 400, 250, "rightClick", (True, 100.0), None, id="test_right_click_success"
+        ),
+        pytest.param(
+            ActionType.TRIPLE_CLICK, 500, 300, "click", (True, 100.0), ((500, 300), {"clicks": 3, "interval": 0.05}),
+            id="test_triple_click_clicks_three_times_at_the_point",
+        ),
+    ],
+)
+async def test_a_pointer_action_at_coordinates_succeeds(
+    action_type: ActionType, x: int, y: int, pyautogui_call: str, servo, call_args
+) -> None:
+    """A click, double click, right click or triple click at coordinates succeeds (visual servo gate satisfied)."""
     executor = _make_executor()
-    action = AgentAction(action_type=ActionType.CLICK, x=500, y=300)
+    action = AgentAction(action_type=action_type, x=x, y=y)
 
     with (
-        patch("operon.executor.desktop.pyautogui.click") as mock_click,
+        patch(f"operon.executor.desktop.pyautogui.{pyautogui_call}") as mock_call,
         _mock_capture_after(executor),
-        patch.object(executor, "_region_has_content", return_value=True),
+        patch.object(executor, "_region_has_content", return_value=servo),
     ):
         result = await executor.execute(action)
 
-        assert result.success is True
-        mock_click.assert_called_once()
-        assert "500" in result.detail and "300" in result.detail
+    assert result.success is True
+    if call_args is None:
+        mock_call.assert_called_once()
+        assert str(x) in result.detail and str(y) in result.detail
+    else:
+        mock_call.assert_called_once_with(*call_args[0], **call_args[1])
 
 
 @pytest.mark.asyncio
@@ -525,22 +546,6 @@ async def test_launch_app_ms_settings() -> None:
 # ── triple_click tests ──────────────────────────────────────────
 
 
-@pytest.mark.asyncio
-async def test_triple_click_clicks_three_times_at_the_point() -> None:
-    executor = _make_executor()
-    action = AgentAction(action_type=ActionType.TRIPLE_CLICK, x=500, y=300)
-
-    with (
-        patch("operon.executor.desktop.pyautogui.click") as mock_click,
-        _mock_capture_after(executor),
-        patch.object(executor, "_region_has_content", return_value=(True, 100.0)),
-    ):
-        result = await executor.execute(action)
-
-    assert result.success is True
-    mock_click.assert_called_once_with(500, 300, clicks=3, interval=0.05)
-
-
 # ── keys held during a click, scroll or drag (KAN-292) ────────────────
 
 
@@ -804,24 +809,6 @@ async def test_a_scroll_holds_its_keys_around_the_wheel(recorder) -> None:
 
 
 @pytest.mark.asyncio
-async def test_double_click_success() -> None:
-    """Double-click at coordinates should succeed (visual servo gate satisfied)."""
-    executor = _make_executor()
-    action = AgentAction(action_type=ActionType.DOUBLE_CLICK, x=500, y=300)
-
-    with (
-        patch("operon.executor.desktop.pyautogui.doubleClick") as mock_dclick,
-        _mock_capture_after(executor),
-        patch.object(executor, "_region_has_content", return_value=(True, 100.0)),
-    ):
-        result = await executor.execute(action)
-
-        assert result.success is True
-        mock_dclick.assert_called_once()
-        assert "500" in result.detail and "300" in result.detail
-
-
-@pytest.mark.asyncio
 async def test_double_click_without_coords_fails() -> None:
     """Double-click without x,y should fail on desktop."""
     executor = _make_executor()
@@ -834,24 +821,6 @@ async def test_double_click_without_coords_fails() -> None:
 
 
 # ── right_click tests ───────────────────────────────────────────
-
-
-@pytest.mark.asyncio
-async def test_right_click_success() -> None:
-    """Right-click at coordinates should succeed (visual servo gate satisfied)."""
-    executor = _make_executor()
-    action = AgentAction(action_type=ActionType.RIGHT_CLICK, x=400, y=250)
-
-    with (
-        patch("operon.executor.desktop.pyautogui.rightClick") as mock_rclick,
-        _mock_capture_after(executor),
-        patch.object(executor, "_region_has_content", return_value=(True, 100.0)),
-    ):
-        result = await executor.execute(action)
-
-        assert result.success is True
-        mock_rclick.assert_called_once()
-        assert "400" in result.detail and "250" in result.detail
 
 
 @pytest.mark.asyncio
@@ -1242,33 +1211,13 @@ async def test_screenshot_region_invalid_bounds_fails() -> None:
 
 
 @pytest.mark.asyncio
-async def test_hotkey_blocks_alt_f4() -> None:
-    """alt+f4 hotkey should be blocked for safety."""
-    executor = _make_executor()
-    action = AgentAction(action_type=ActionType.HOTKEY, key="alt+f4")
-
-    result = await executor.execute(action)
-
-    assert result.success is False
-    assert "blocked" in result.detail.lower()
-
-
-@pytest.mark.asyncio
-async def test_hotkey_blocks_alt_f4_uppercase() -> None:
-    """Alt+F4 (any case) should be blocked."""
-    executor = _make_executor()
-    action = AgentAction(action_type=ActionType.HOTKEY, key="Alt+F4")
-
-    result = await executor.execute(action)
-
-    assert result.success is False
-    assert "blocked" in result.detail.lower()
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "key",
-    ["altleft+f4", "Alt_L+F4", "ALTRIGHT + F4", "option+f4", "f4+alt", "ctrl+alt+f4", "alt+fn+F4", "shift+alt_r+f4"],
+    [
+        pytest.param("alt+f4", id="test_hotkey_blocks_alt_f4"),
+        pytest.param("Alt+F4", id="test_hotkey_blocks_alt_f4_uppercase"),
+        "altleft+f4", "Alt_L+F4", "ALTRIGHT + F4", "option+f4", "f4+alt", "ctrl+alt+f4", "alt+fn+F4", "shift+alt_r+f4",
+    ],
 )
 async def test_hotkey_blocks_alt_f4_however_alt_is_spelled(key: str) -> None:
     """KAN-315: the block compares the keys, not the text, so another spelling of alt, another

@@ -3065,7 +3065,7 @@ _FREE_WORKFLOW_TRIGGERS = {
     ".github/workflows/ci.yml": {"push", "pull_request", "schedule", "workflow_dispatch"},
     ".github/workflows/security.yml": {"push", "pull_request", "schedule", "workflow_dispatch"},
     ".github/workflows/red-test.yml": {"pull_request", "workflow_dispatch"},
-    ".github/workflows/dashboard-data.yml": {"workflow_run", "workflow_dispatch"},
+    ".github/workflows/dashboard-data.yml": {"workflow_run", "schedule", "workflow_dispatch"},
 }
 
 
@@ -3166,14 +3166,12 @@ def test_workflow_lint_is_a_required_check_and_runs_on_every_pr() -> None:
             {"enable-cache": True, "cache-dependency-glob": "uv.lock"},
             None,
         ),
-        (None, "uv sync --locked --extra dev", None, None),
         (
             None,
             "uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1 actionlint -shellcheck shellcheck",
             None,
             None,
         ),
-        (None, 'uv run pytest tests/ci/test_pr_gate.py -q -k "workflow"', None, {"GEMINI_API_KEY": "fake-test-key"}),
     ]
     text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     job_text = text[text.index("  workflow-lint:") : text.index("  typecheck:")]

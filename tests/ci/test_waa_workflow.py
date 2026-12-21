@@ -575,7 +575,7 @@ def test_a_docker_exec_that_fails_leaves_a_line_in_shots_log_and_the_build_goes_
 def test_a_start_shot_that_fails_leaves_a_line_in_the_start_shots_log(tmp_path: Path) -> None:
     data = _start_setup(tmp_path)
     done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", FAKE_EXEC_FAIL="1", START_WAIT="2", START_POLL="1")
-    assert done.returncode != 0 and "did not answer within 0 minutes" in done.stdout + done.stderr
+    assert done.returncode != 0 and "did not answer within 1 minutes" in done.stdout + done.stderr
     assert "screenshot in operon-waa: exit 1" in (data / "run-shots" / "shots.log").read_text(encoding="utf-8")
 
 
@@ -647,7 +647,7 @@ def _start_setup(tmp: Path) -> Path:
 def test_a_start_whose_server_never_answers_keeps_a_screenshot_before_it_gives_up(tmp_path: Path) -> None:
     data = _start_setup(tmp_path)
     done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", START_WAIT="2", START_POLL="1")
-    assert done.returncode != 0 and "did not answer within 0 minutes" in done.stdout + done.stderr
+    assert done.returncode != 0 and "did not answer within 1 minutes" in done.stdout + done.stderr
     log = (tmp_path / "docker.log").read_text(encoding="utf-8")
     boot = next(line for line in log.splitlines() if line.startswith("run -d"))
     assert f"-v {data}/run-shots:/shots" in boot
@@ -689,6 +689,6 @@ def test_the_mirror_check_runs_before_the_iso_download_and_cleanup_keeps_run_sho
     build = text[text.index("build_image() {"):text.index("\nstart() {")]
     assert build.index("check_mirrors\n") < build.index("Downloading the Windows 11 evaluation ISO")
     assert build.index("fresh_shots build-shots") < build.index("  prepare\n")
-    assert "within $((START_WAIT / 60)) minutes" in text  # the message follows the wait, not a fixed 20
+    assert "within $(( (START_WAIT + 59) / 60 )) minutes" in text  # the message follows the wait, not a fixed 20
     cleanup = text[text.index("cleanup() {"):text.index("case \"${1:-}\"")]
     assert "run-shots" not in cleanup and "build-shots" not in cleanup

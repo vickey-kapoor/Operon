@@ -137,17 +137,18 @@ qmp_shot() {
 }
 
 # Empty one screenshot folder under $DATA (its files are root-owned), so an upload never holds an earlier run's shots.
-# Without the image the root delete cannot run; then the runner user tries (it fails on root-owned files, silently), so
-# old shots can survive when the image was removed while ~/waa-data was kept.
+# Without the image the root delete cannot run; then the runner user tries. That fails, silently, only when root
+# created the folder itself (runs before the runner user made it), so old shots can then survive.
 fresh_shots() {  # fresh_shots NAME
+  local name="${1:?fresh_shots needs a folder name}"
   # Made first by the runner user: a missing $DATA would otherwise be created root-owned by docker's -v.
   mkdir -p "$DATA"
   if docker image inspect "$WAA_IMAGE" >/dev/null 2>&1; then
-    as_root "$DATA:/data" rm -rf "/data/$1"
+    as_root "$DATA:/data" rm -rf "/data/$name"
   else
-    rm -rf "${DATA:?}/$1" 2>/dev/null || true
+    rm -rf "${DATA:?}/$name" 2>/dev/null || true
   fi
-  mkdir -p "$DATA/$1"
+  mkdir -p "$DATA/$name"
 }
 
 # Background loop of build_image: a screenshot of the Windows VM every SHOT_EVERY seconds, at most 30. A failed shot
@@ -324,7 +325,7 @@ start() {
     if [ "$SECONDS" -ge "$deadline" ]; then
       docker logs --tail 80 "$CONTAINER" || true
       keep_start_shot
-      die "WAA's server did not answer within $((START_WAIT / 60)) minutes"
+      die "WAA's server did not answer within $(( (START_WAIT + 59) / 60 )) minutes"
     fi
     sleep "$START_POLL"
   done

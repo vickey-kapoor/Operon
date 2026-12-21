@@ -558,3 +558,15 @@ def mask_for_api(text: str | None) -> str | None:
         return _MASKER.mask(text)
     except vault.SecretError:
         return ""
+
+
+# What a run answer shows for a task text that cannot be shown: a stored secret could not be read, so the
+# whole text is withheld. ``RunResponse.intent`` must not be empty, and this holds none of the task's text.
+INTENT_WITHHELD = "(task text withheld: a stored secret could not be read)"
+
+
+def intent_for_api(intent: str) -> str:
+    """The task text a ``RunResponse`` may show (KAN-424): ``mask_for_api`` of the saved intent, and a fixed
+    non-empty placeholder when that is empty (a stored secret could not be read). Only the answer is masked: the
+    saved ``state.intent`` the model reads is unchanged."""
+    return mask_for_api(intent) or INTENT_WITHHELD

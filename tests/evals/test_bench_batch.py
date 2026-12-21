@@ -433,10 +433,17 @@ def test_donecheck_is_not_for_grounding_and_is_not_an_own_suite_word() -> None:
     assert "donecheck" not in OWN_SUITE_WORDS
 
 
-def test_a_done_check_cell_is_not_a_repeat_of_the_same_cell_without_it() -> None:
-    assert len(parse_batch("osworld limit=5\nosworld limit=5 donecheck", 0)) == 2
+@pytest.mark.parametrize(
+    "word",
+    [
+        pytest.param("donecheck", id="test_a_done_check_cell_is_not_a_repeat_of_the_same_cell_without_it"),
+        pytest.param("hybrid", id="test_a_hybrid_cell_is_not_a_repeat_of_the_same_cell_without_it"),
+    ],
+)
+def test_a_switched_cell_is_not_a_repeat_of_the_same_cell_without_it(word) -> None:
+    assert len(parse_batch(f"osworld limit=5\nosworld limit=5 {word}", 0)) == 2
     with pytest.raises(BatchError, match="twice"):
-        parse_batch("osworld limit=5 donecheck\nosworld limit=5 donecheck cap=1", 0)
+        parse_batch(f"osworld limit=5 {word}\nosworld limit=5 {word} cap=1", 0)
 
 
 def test_the_osworld_workflow_takes_and_checks_the_done_check_input() -> None:
@@ -462,12 +469,6 @@ def test_the_hybrid_word_turns_hybrid_on_for_an_osworld_cell() -> None:
     assert parse_line("osworld limit=5", 1).hybrid is False
     assert matrices([cell])["osworld"]["include"][0]["hybrid"] == "on"
     assert matrices([parse_line("osworld", 1)])["osworld"]["include"][0]["hybrid"] == "off"
-
-
-def test_a_hybrid_cell_is_not_a_repeat_of_the_same_cell_without_it() -> None:
-    assert len(parse_batch("osworld limit=5\nosworld limit=5 hybrid", 0)) == 2
-    with pytest.raises(BatchError, match="twice"):
-        parse_batch("osworld limit=5 hybrid\nosworld limit=5 hybrid cap=1", 0)
 
 
 @pytest.mark.parametrize("model", ["claude-sonnet-5-5", "openai-computer-use"])

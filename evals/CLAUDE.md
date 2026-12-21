@@ -90,8 +90,10 @@ cd dashboard; npm install; npm run dev   # page + API on :3000, reads $env:DATAB
 # links to and old runs' step screens and trace zips (older than 60 days; final screens stay), with a list sha
 python -m evals.dashboard cleanup-blobs --list-file blob-cleanup-list.tsv              # needs $DATABASE_URL and $BLOB_READ_WRITE_TOKEN
 python -m evals.dashboard cleanup-blobs --delete --expect-sha <sha Vickey approved>     # deletes only if the list still has that sha
-# In CI: "Save run results to dashboard" by hand with blob_cleanup=dry-run|delete. Each import runs the dry run at its end, and
-# deletes only while the repository variable OPERON_BLOB_AUTO_CLEANUP is "on" (then never when over 10% and 50 files are unlinked).
+# In CI: "Save run results to dashboard" by hand with blob_cleanup=dry-run|delete. Each import of a workflow run's artifacts (with
+# --blob) runs the dry run at its end, leaving the runs it just wrote alone; the committed-reports backfill and a local import without
+# --blob-cleanup run none. It deletes only while the repository variable OPERON_BLOB_AUTO_CLEANUP is "on" (then never when over 10%
+# and 50 files are unlinked). A re-import that uploads nothing for a task keeps that task's stored links.
 ```
 
 ## Run videos (KAN-185)

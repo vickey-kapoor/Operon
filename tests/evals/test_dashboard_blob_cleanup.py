@@ -360,7 +360,13 @@ def test_a_re_import_without_new_links_keeps_the_stored_ones() -> None:
     assert kept["step_screenshots"] == stored[0][2]["step_screenshots"] and kept["outcome"] == "failure"
 
     fresh = [{"task": "go_back", "attempt": 1, "result": {"task": "go_back", "screenshot_url": "https://new/final.jpg"}}]
-    assert keep_stored_links(fresh, stored)[0]["result"]["screenshot_url"] == "https://new/final.jpg"
+    fresh_result = keep_stored_links(fresh, stored)[0]["result"]
+    assert fresh_result["screenshot_url"] == "https://new/final.jpg"
+    # Fable on #532: a row that got any new link keeps only its own, so an upload that left a screen out on
+    # purpose (a secret step) never gets an older link mixed back in.
+    assert "trace_url" not in fresh_result and "step_screenshots" not in fresh_result
+    steps_only = [{"task": "go_back", "attempt": 1, "result": {"task": "go_back", "step_screenshots": []}}]
+    assert "screenshot_url" not in keep_stored_links(steps_only, stored)[0]["result"]
     other_attempt = [{"task": "go_back", "attempt": 2, "result": {"task": "go_back"}}]
     assert "screenshot_url" not in keep_stored_links(other_attempt, stored)[0]["result"]
 
@@ -427,7 +433,8 @@ def test_the_command_never_deletes_without_the_approved_sha(monkeypatch) -> None
 def test_the_cleanup_job_waits_for_the_import_and_keeps_its_secrets_on_one_step() -> None:
     import yaml
 
-    workflow = yaml.safe_load(Path(".github/workflows/dashboard-data.yml").read_text(encoding="utf-8"))
+    root = Path(__file__).resolve().parents[2]
+    workflow = yaml.safe_load((root / ".github/workflows/dashboard-data.yml").read_text(encoding="utf-8"))
     job = workflow["jobs"]["blob-cleanup"]
     assert job["needs"] == "import" and job["if"].startswith("always() && ")
     assert "env" not in job
@@ -435,3 +442,17 @@ def test_the_cleanup_job_waits_for_the_import_and_keeps_its_secrets_on_one_step(
     assert [step["name"] for step in holders] == ["List (and, only with an approved sha, delete) what nothing needs"]
     assert job["steps"][0]["with"]["ref"] == "${{ github.event.repository.default_branch }}"
     assert "--ignore-scripts" in job["steps"][1]["run"]
+
+
+def test_the_import_cleanup_spares_the_runs_it_just_wrote(capsys) -> None:
+    # Fable on #532: a re-import under the same run key with other task names dropped the old rows, and the
+    # automatic delete then removed those tasks' files at once, final screens included, with no list shown.
+    blobs, tasks = _store_and_tasks()
+    store, conn = _FakeStore(blobs), _FakeConn(tasks)
+    clean_up_after_import(conn, store, "delete", ["old"])
+    assert store.deleted == [] and conn.updates == []  # every delete in this store is under bench/old/
+    assert "would delete 0 files" in capsys.readouterr().out
+
+    sha = cleanup_plan(blobs, tasks, NOW)["sha"]  # a manual cleanup later still lists them
+    clean_up_blobs(conn, store, delete=True, expect_sha=sha, now=NOW)
+    assert len(store.deleted) == 3 and conn.updates == [("old", "t", 1)]

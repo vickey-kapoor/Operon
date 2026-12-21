@@ -55,7 +55,7 @@ import sys
 import tempfile
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -593,13 +593,16 @@ def keep_stored_links(tasks: list[dict], stored: list[tuple]) -> list[dict]:
 
     A re-import replaces a run's task rows. When its upload failed, its screens folder is missing or it ran without
     ``--blob``, the new rows would hold no links, and the next cleanup would delete the run's files as linked to
-    nothing (Fable on #532). Keeping the stored links means a file is only ever unlinked by a newer upload.
+    nothing (Fable on #532). Keeping the stored links means a file is only ever unlinked by a newer upload. A row
+    that got any new link keeps only its own: that upload chose what to show (a final screen of a secret step is
+    left out on purpose), so nothing older is mixed back in.
     """
     old = {(task, int(attempt or 1)): result for task, attempt, result in stored if isinstance(result, dict)}
     kept = []
     for row in tasks:
         before = old.get((row["task"], int(row.get("attempt") or 1)))
-        missing = {k: before[k] for k in BLOB_LINK_KEYS if before and before.get(k) and not row["result"].get(k)}
+        uploaded_now = any(k in row["result"] for k in BLOB_LINK_KEYS)  # attach_traces sets a key only on upload
+        missing = {} if uploaded_now or not before else {k: before[k] for k in BLOB_LINK_KEYS if before.get(k)}
         kept.append({**row, "result": {**row["result"], **missing}} if missing else row)
     return kept
 
@@ -861,14 +864,16 @@ def _as_utc(value: object) -> datetime | None:
     return None
 
 
-def cleanup_plan(blobs: list[dict], tasks: list[dict], now: datetime) -> dict:
+def cleanup_plan(blobs: list[dict], tasks: list[dict], now: datetime, spare_runs: Collection[str] = ()) -> dict:
     """What a cleanup deletes: files no task row links to, and old runs' step screens and trace zips.
 
     ``tasks`` are stored task rows (``run_key``, ``task``, ``attempt``, ``result``, ``started_at``). A file
     uploaded in the last ``BLOB_CLEANUP_GRACE_HOURS`` is never deleted. ``clear`` names the old task rows whose
     step-screen and trace links go, so the dashboard shows no broken link. With files in the store but not
     one link in the database the plan refuses: an empty or unreadable table would otherwise delete everything.
+    Files of the runs in ``spare_runs`` (the ones an import just wrote) and those runs' links are left alone.
     """
+    spared = tuple(f"bench/{key}/" for key in spare_runs)
     grace = now - timedelta(hours=BLOB_CLEANUP_GRACE_HOURS)
     # A file is fresh when it was uploaded inside the grace period, or its upload time cannot be read.
     fresh = {
@@ -884,6 +889,8 @@ def cleanup_plan(blobs: list[dict], tasks: list[dict], now: datetime) -> dict:
         paths, old_only = task_blob_paths(result)
         referenced |= paths
         started = _as_utc(row.get("started_at"))
+        if row["run_key"] in spare_runs:
+            continue
         if started is not None and started < cutoff and (result.get("step_screenshots") or result.get("trace_url")):
             if old_only & fresh:  # re-imported in the grace period: its files stay, so its links stay too
                 continue
@@ -895,7 +902,7 @@ def cleanup_plan(blobs: list[dict], tasks: list[dict], now: datetime) -> dict:
     for blob in blobs:
         pathname = str(blob.get("pathname") or "")
         uploaded = _as_utc(blob.get("uploadedAt"))
-        if not pathname.startswith("bench/") or uploaded is None or uploaded > grace:
+        if not pathname.startswith("bench/") or pathname.startswith(spared) or uploaded is None or uploaded > grace:
             continue
         if pathname not in referenced:
             orphans.append(blob)
@@ -955,6 +962,7 @@ def stored_tasks(conn) -> list[dict]:
 def clean_up_blobs(
     conn, store: BlobStore, *, delete: bool = False, expect_sha: str | None = None,
     list_file: Path | None = None, now: datetime | None = None, auto: bool = False,
+    spare_runs: Collection[str] = (),
 ) -> dict:
     """Plan a cleanup and print it; with ``delete`` and the plan's own sha, clear the old links and delete the files.
 
@@ -968,7 +976,7 @@ def clean_up_blobs(
     ``auto`` deletes the plan without an approved sha: only the import's own cleanup passes it, only while
     OPERON_BLOB_AUTO_CLEANUP is on, and never when more than ``AUTO_ORPHAN_SHARE`` of the store (and over ``AUTO_ORPHAN_FLOOR`` files) is unlinked.
     """
-    plan = cleanup_plan(store.files(), stored_tasks(conn), now or datetime.now(timezone.utc))
+    plan = cleanup_plan(store.files(), stored_tasks(conn), now or datetime.now(timezone.utc), spare_runs)
     conn.rollback()  # end the read
     print(cleanup_summary(plan))
     if list_file:
@@ -986,7 +994,7 @@ def clean_up_blobs(
             f"{len(plan['orphans'])} files are linked from no task row, more than an automatic delete may remove "
             "(is the database partly restored?): nothing deleted; run a dry run and approve that list"
         )
-    again = cleanup_plan(store.files(), stored_tasks(conn), now or datetime.now(timezone.utc))
+    again = cleanup_plan(store.files(), stored_tasks(conn), now or datetime.now(timezone.utc), spare_runs)
     conn.rollback()  # end the read
     if again["sha"] != plan["sha"]:
         raise RuntimeError(
@@ -1007,15 +1015,17 @@ def clean_up_blobs(
     return plan
 
 
-def clean_up_after_import(conn, store: BlobStore, mode: str) -> None:
+def clean_up_after_import(conn, store: BlobStore, mode: str, imported: Collection[str] = ()) -> None:
     """The cleanup at the end of an import: a dry run, or with ``delete`` (only while the repository variable
     OPERON_BLOB_AUTO_CLEANUP is on, after the first list was approved) a delete of the plan it just made.
-    A cleanup that fails never fails the import, which is already committed."""
+    The runs this import wrote (``imported``) are spared: a re-import that renamed or dropped tasks would
+    otherwise lose those tasks' files at once, with no list shown (Fable on #532); a later manual cleanup still
+    lists them. A cleanup that fails never fails the import, which is already committed."""
     try:
         if mode == "delete":
-            clean_up_blobs(conn, store, delete=True, auto=True)
+            clean_up_blobs(conn, store, delete=True, auto=True, spare_runs=imported)
         else:
-            clean_up_blobs(conn, store)
+            clean_up_blobs(conn, store, spare_runs=imported)
     except Exception as exc:  # the import is saved; a cleanup that fails waits for the next one
         conn.rollback()
         print(f"::warning::Could not clean up the blob store: {exc}", file=sys.stderr)
@@ -1485,7 +1495,7 @@ def main(argv: list[str]) -> int:
             drop_threshold=drop_threshold,
         )
         if uploader and args.blob_cleanup != "off":
-            clean_up_after_import(conn, blob_store(os.environ["BLOB_READ_WRITE_TOKEN"]), args.blob_cleanup)
+            clean_up_after_import(conn, blob_store(os.environ["BLOB_READ_WRITE_TOKEN"]), args.blob_cleanup, keys)
     if args.comment_file and rows:
         args.comment_file.write_text(change_markdown(rows, DASHBOARD_URL), encoding="utf-8")
     for key in keys:

@@ -963,3 +963,97 @@ def test_the_running_plan_note_is_part_of_the_prompt_fingerprint():
     changes = rp.model_view_changes(off, on)
     assert changes and "running-plan" in changes[0]
     assert rp.model_view_changes(on, on) == []
+
+
+MARKER = "KAN410-OUTSIDE-MARKER"
+
+
+def _point_step_one_at(run_dir: Path, **moves: Path) -> None:
+    """Rewrite run.jsonl so step 1's before/prompt/raw paths name ``moves`` (a crafted or edited log)."""
+    key = {"before": "before_artifact_path", "prompt": "prompt_artifact_path", "raw": "raw_response_artifact_path"}
+    lines = []
+    for line in (run_dir / "run.jsonl").read_text(encoding="utf-8").splitlines():
+        row = json.loads(line) if line.strip() else {}
+        if row.get("step_index") == 1 and "executed_action" in row:
+            for name, target in moves.items():
+                if name == "before":
+                    row["before_artifact_path"] = str(target)
+                else:
+                    row["perception_debug"][key[name]] = str(target)
+        lines.append(json.dumps(row) if row else line)
+    (run_dir / "run.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _fresh_run(tmp_path: Path) -> Path:
+    real_run(tmp_path)
+    return next((tmp_path / "runs").iterdir())
+
+
+def test_a_run_log_path_outside_the_run_folder_never_reaches_the_recording(tmp_path):
+    run_dir = _fresh_run(tmp_path)
+    clean = rp.record_run(run_dir, task="t", mode="desktop")
+    outside = tmp_path / "elsewhere" / "step_1"
+    outside.mkdir(parents=True)
+    (outside / "computer_use_prompt.txt").write_text(f"{MARKER} prompt", encoding="utf-8")
+    (outside / "computer_use_raw.json").write_text(json.dumps({"marker": MARKER}), encoding="utf-8")
+    (outside / "computer_use_answers.json").write_text(json.dumps([{"marker": MARKER}]), encoding="utf-8")
+    (outside / "before.png").write_bytes((run_dir / "step_1" / "before.png").read_bytes())
+    _point_step_one_at(run_dir, before=outside / "before.png", prompt=outside / "computer_use_prompt.txt",
+                       raw=outside / "computer_use_raw.json")
+    recording = rp.record_run(run_dir, task="t", mode="desktop")  # falls back to the run's own step_1
+    assert MARKER not in json.dumps(recording)
+    assert recording["turns"] == clean["turns"]
+
+
+def test_a_run_log_path_outside_with_no_copy_inside_is_not_read_at_all(tmp_path):
+    run_dir = _fresh_run(tmp_path)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "prompt.txt").write_text(f"{MARKER} prompt", encoding="utf-8")
+    (outside / "raw.json").write_text(json.dumps({"marker": MARKER}), encoding="utf-8")
+    _point_step_one_at(run_dir, prompt=outside / "prompt.txt", raw=outside / "raw.json")
+    with pytest.raises(rp.RecordingError, match="not saved"):
+        rp.record_run(run_dir, task="t", mode="desktop")
+
+
+def test_a_symlink_in_the_run_folder_that_points_out_is_refused(tmp_path):
+    run_dir = _fresh_run(tmp_path)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "answers.json").write_text(json.dumps([{"marker": MARKER}]), encoding="utf-8")
+    answers = run_dir / "step_1" / "computer_use_answers.json"
+    answers.unlink()
+    try:
+        answers.symlink_to(outside / "answers.json")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    recording = rp.record_run(run_dir, task="t", mode="desktop")  # the step's one raw answer instead
+    assert MARKER not in json.dumps(recording)
+    raw = run_dir / "step_1" / "computer_use_raw.json"
+    (outside / "raw.json").write_text(json.dumps({"marker": MARKER}), encoding="utf-8")
+    raw.unlink()
+    raw.symlink_to(outside / "raw.json")
+    with pytest.raises(rp.RecordingError, match="not saved"):
+        rp.record_run(run_dir, task="t", mode="desktop")
+
+
+def test_a_path_inside_the_run_folder_is_still_found(tmp_path):
+    step = tmp_path / "run" / "step_1"
+    step.mkdir(parents=True)
+    target = step / "computer_use_raw.json"
+    target.write_text("{}")
+    link = step / "link.json"
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError):
+        link = None
+    run_dir = tmp_path / "run"
+    assert rp._local(str(target), run_dir) == target.resolve()
+    if link is not None:
+        assert rp._local(str(link), run_dir) == target.resolve()  # a link that stays inside is fine
+    assert rp._local(str(tmp_path / "elsewhere" / "x.json"), run_dir) is None
+
+
+def test_a_normal_run_still_records_with_its_own_absolute_paths(tmp_path):
+    run_dir = _fresh_run(tmp_path)
+    assert len(rp.record_run(run_dir, task="t", mode="desktop")["turns"]) == 4

@@ -56,6 +56,10 @@ class AgentState(StrictModel):
     # KAN-407: the intent checks of risky auto-approved actions (OPERON_INTENT_CHECK): how many ran
     # ("checked") and how they came out ("fits", "does_not_fit", "error").
     intent_checks: dict[str, int] = Field(default_factory=dict)
+    # KAN-407: what the person said after the start (a correction, a decline's words, a hand-back note, a
+    # message), oldest first and bounded. Only text the person sent; the intent check reads it as their later
+    # instructions. Empty on runs saved before the field existed.
+    person_instructions: list[str] = Field(default_factory=list)
     # KAN-158: errors the loop caught and carried on from, by site (see
     # AgentLoop._recovered); reported per task by the live benchmarks.
     recovered_errors: dict[str, int] = Field(default_factory=dict)

@@ -140,6 +140,7 @@ NOT_ENDING = {
     # What the run is and how it was started.
     "run_id", "intent", "start_url", "headless", "benchmark", "mode", "environment", "permission_mode",
     "max_steps", "started_at",
+    "person_instructions",
     # Progress and history that a resumed run carries on from.
     "status", "current_subgoal", "step_count", "observation_history", "action_history",
     "verification_history", "retry_counts", "progress_state", "artifact_paths", "target_failure_counts",

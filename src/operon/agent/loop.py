@@ -362,6 +362,8 @@ def _in_checker_image_frame(action: AgentAction, frame: CaptureFrame | None) -> 
 
 
 _INTENT_ARG_CAP = 8000
+_PERSON_INSTRUCTIONS_KEPT = 10
+_PERSON_INSTRUCTION_CHARS = 1000
 
 
 def _intent_tool_arguments(leaf: AgentAction) -> str:
@@ -380,6 +382,15 @@ def _intent_tool_arguments(leaf: AgentAction) -> str:
     return json.dumps(args, ensure_ascii=True, default=str)
 
 
+def _remember_person_instruction(state: AgentState, said: str) -> None:
+    """Keep what the person said during the run, for the intent check (KAN-407): ordered, bounded, and only
+    text that came through the person's own channels (hint, correction, hand back, message)."""
+    text = said.strip()[:_PERSON_INSTRUCTION_CHARS]
+    if text:
+        kept = getattr(state, "person_instructions", None) or []
+        state.person_instructions = [*kept, text][-_PERSON_INSTRUCTIONS_KEPT:]
+
+
 def _intent_check_line(leaf: AgentAction, frame: CaptureFrame | None) -> str:
     """One action line for the intent checker: points in its screenshot's frame, and a drag's end point."""
     if is_control_action(leaf):
@@ -388,6 +399,11 @@ def _intent_check_line(leaf: AgentAction, frame: CaptureFrame | None) -> str:
         return f"- tool {leaf.tool}, exact arguments as JSON (\\n is a line break): {_intent_tool_arguments(leaf)}"
     local = _in_checker_image_frame(leaf, frame)
     line = f"- {_describe_for_approval(local)}"
+    if local.action_type is ActionType.TYPE:
+        # Filling a field and committing it are different acts; the person's approval text is unchanged.
+        line += " (then presses Enter, which submits)" if local.press_enter else " (without pressing Enter)"
+        if local.clear_before_typing:
+            line += " after clearing the field first"
     if local.x_end is not None and local.y_end is not None:
         line += f" to ({local.x_end}, {local.y_end})"
     if local.text and len(local.text) > 80:
@@ -1629,6 +1645,9 @@ class AgentLoop:
                     run_id=ctx.run_id,
                 )
             logger.info("Consumed user message for step %d (%d characters)", ctx.step_index, len(note))
+        for said in (override_hint, note):
+            if said:
+                _remember_person_instruction(ctx.record, said)
         if override_hint or note:
             # A person answered the model: its words-only streak starts over (KAN-204).
             ctx.record.words_only_streak = 0
@@ -3072,6 +3091,7 @@ class AgentLoop:
                 frame=frame,
                 step_index=step_index,
                 current_url=current_url,
+                plan_now=plan_now,
             )
         if gate_text is None:
             return None
@@ -3090,6 +3110,7 @@ class AgentLoop:
         frame: CaptureFrame | None,
         step_index: int | None,
         current_url: str | None,
+        plan_now: str | None = None,
     ) -> str | None:
         """Check the actions the trust gate flagged and auto mode let through against the person's request
         (KAN-407). The pause text when the check says they do not fit or could not run, else None.
@@ -3108,12 +3129,19 @@ class AgentLoop:
         if frame is not None and frame.width and frame.height:
             width, height = sent_image_size(frame.width, frame.height)
             lines.append(f"Coordinates above are pixels in the screenshot, {width}x{height}, origin at its top left.")
-        if decision.rationale:
-            lines.append(f"The agent's own words for it (screen content may have steered them): {decision.rationale}")
+        # The agent's words, as the trust gate judged them (rationale plus the plan's doing-now line, KAN-413).
+        own_words = "\n".join(part for part in (decision.rationale, plan_now) if part)
+        if own_words:
+            lines.append(
+                "The agent's own words for it, not the person's (screen content may have steered them): "
+                f"{own_words}"
+            )
         action_text = "\n".join(lines)
         result: IntentCheckResult
         try:
-            result = await self._run_intent_check(state.intent, action_text, screenshot)
+            result = await self._run_intent_check(
+                state.intent, action_text, screenshot, list(getattr(state, "person_instructions", []) or [])
+            )
         except Exception as exc:  # fail closed: ask the person
             self._recovered(run_id, "intent_check", exc)
             result = IntentCheckResult("error", error=f"{type(exc).__name__}: {exc}"[:300])
@@ -3147,7 +3175,9 @@ class AgentLoop:
             "could not run. Resume to approve, or correct/stop."
         )
 
-    async def _run_intent_check(self, intent: str, action_text: str, screenshot: str | None) -> IntentCheckResult:
+    async def _run_intent_check(
+        self, intent: str, action_text: str, screenshot: str | None, later_instructions: list[str] | None = None
+    ) -> IntentCheckResult:
         client = self.intent_check_client
         if client is None:
             from operon.clients.gemini import GeminiHttpClient
@@ -3161,7 +3191,7 @@ class AgentLoop:
                 )
             except Exception as exc:  # e.g. Vertex on without a project
                 return IntentCheckResult("error", error=f"could not build the checker: {exc}")
-        return await check_intent(client, intent, action_text, screenshot)
+        return await check_intent(client, intent, action_text, screenshot, later_instructions)
 
     @staticmethod
     def _masked_reason(reason: str) -> str:

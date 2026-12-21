@@ -262,6 +262,49 @@ def test_an_empty_verdict_list_does_not_create_the_artifact(tmp_path: Path, monk
     assert written["verdicts"][0]["commit_sha"] == HEAD
 
 
+def _run_with_collects(
+    monkeypatch: pytest.MonkeyPatch, event: str, answers: list[tuple[list[dict[str, Any]], list[int]]]
+) -> tuple[list[float], list[list[dict[str, Any]]]]:
+    slept: list[float] = []
+    written: list[list[dict[str, Any]]] = []
+    calls = iter(answers)
+    monkeypatch.setattr(br.time, "sleep", lambda seconds: slept.append(seconds))
+    monkeypatch.setenv("REPO", "o/r")
+    monkeypatch.setenv("GH_TOKEN", "t")
+    monkeypatch.setenv("EVENT_NAME", event)
+    monkeypatch.delenv("GITHUB_REF", raising=False)
+    monkeypatch.setattr(br, "_collect", lambda repo, now: next(calls))
+    monkeypatch.setattr(br, "_write_verdicts", written.append)
+    assert br.cmd_run() == 0
+    return slept, written
+
+
+def test_a_workflow_run_waits_for_the_smallest_pending_review_then_collects_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A silent Codex must not delay the review by a throttled schedule: the run waits the hour out itself."""
+    slept, written = _run_with_collects(monkeypatch, "workflow_run", [([], [900, 30, 0]), ([], [])])
+    assert slept == [30]
+    assert written == [[]]
+
+
+def test_a_workflow_run_does_not_wait_when_a_review_is_already_due(monkeypatch: pytest.MonkeyPatch) -> None:
+    slept, _written = _run_with_collects(monkeypatch, "workflow_run", [([], [])])
+    assert slept == []
+
+
+def test_a_workflow_run_does_not_wait_longer_than_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    slept, _written = _run_with_collects(monkeypatch, "workflow_run", [([], [br._SLEEP_CAP_S + 1])])
+    assert slept == []
+    assert br._SLEEP_CAP_S == 4200
+
+
+def test_a_schedule_or_dispatch_run_never_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    for event in ("schedule", "workflow_dispatch"):
+        slept, _written = _run_with_collects(monkeypatch, event, [([], [30])])
+        assert slept == [], event
+
+
 def _pull(number: int, *, draft: bool = False, full: str = "o/r", base: str = "main") -> dict[str, Any]:
     return {
         "number": number,
@@ -371,6 +414,7 @@ def test_backup_review_workflow_shape() -> None:
     assert [item["cron"] for item in on["schedule"]] == ["*/30 * * * *"]
     assert doc["permissions"] == {}
     job = doc["jobs"]["review"]
+    assert job["timeout-minutes"] == 75  # the one-hour wait of a workflow_run plus the review itself
     assert str(job["if"]).startswith("github.ref == 'refs/heads/main'")
     assert job["permissions"] == {"contents": "read", "pull-requests": "write", "actions": "read"}
     checkout = next(step for step in job["steps"] if "checkout" in step.get("uses", ""))
@@ -382,3 +426,4 @@ def test_backup_review_workflow_shape() -> None:
     assert upload["with"]["name"] == "backup-review"
     run = next(step for step in job["steps"] if step.get("run"))
     assert run["run"] == "python3 scripts/backup_review.py run"
+    assert run["env"]["EVENT_NAME"] == "${{ github.event_name }}"

@@ -315,3 +315,64 @@ async def test_the_reason_is_masked_and_kept_short(monkeypatch, tmp_path: Path) 
     text = state.pause_reason or ""
     assert "abcdefghijklmnop12345" not in text
     assert len(text) < 600
+
+
+async def test_a_failed_reply_that_was_billed_still_keeps_its_usage(monkeypatch, tmp_path: Path) -> None:
+    """HTTP 200 with usage but no usable text: the client records usage, then raises (KAN-407, Codex)."""
+
+    class BilledThenRaises(FakeChecker):
+        def __init__(self):
+            super().__init__(RuntimeError("no text in the reply"))
+            self._usage = None
+
+        async def generate_perception(self, prompt: str, screenshot_path: str) -> str:
+            self._usage = _usage()  # recorded before extract_text() raises
+            return await super().generate_perception(prompt, screenshot_path)
+
+    loop, _, state = _setup(monkeypatch, tmp_path, [PURCHASE], BilledThenRaises())
+
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    root = Path(loop.run_store.root_dir)
+    (usage_path,) = list(root.glob("run-1/step_*/intent_check_usage.json"))
+    assert json.loads(usage_path.read_text(encoding="utf-8"))["total_tokens"] == 110
+    assert state.intent_checks == {"checked": 1, "error": 1}
+
+
+async def test_a_usage_left_by_an_earlier_call_is_not_counted_again_on_a_failure() -> None:
+    stale = FakeChecker(RuntimeError("down"), usage=_usage())
+
+    result = await check_intent(stale, "task", "click", "shot.png")
+
+    assert result.verdict == "error" and result.usage is None
+
+
+async def test_the_checker_sees_the_whole_control_label_not_the_display_cut(monkeypatch, tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from operon.agent.structure.runner import ControlRef, control_action
+
+    label = "Settings " + "x" * 90 + " permanently delete all messages"
+    option = "Keep " + "y" * 90 + " and erase everything"
+    leaves = [
+        control_action(ControlRef(id="c1", op="click", role="button", name=label)),
+        control_action(ControlRef(id="c2", op="select", role="combobox", name="Mode", value=option)),
+        control_action(ControlRef(id="c3", op="type", role="textbox", name="Note", value="hunter2-secret")),
+    ]
+    loop, _, state = _setup(monkeypatch, tmp_path, [PURCHASE], FakeChecker(FITS))
+    seen: list[str] = []
+
+    async def capture(_intent, action_text, _shot):
+        seen.append(action_text)
+        return intent_check.IntentCheckResult("fits")
+
+    monkeypatch.setattr(loop, "_run_intent_check", capture)
+    decision = SimpleNamespace(action=leaves[0], rationale=None)
+
+    await loop._intent_check_pause(
+        "run-1", state, decision, leaves, frame=None, step_index=None, current_url=None
+    )
+
+    assert "permanently delete all messages" in seen[0]
+    assert option in seen[0]
+    assert "hunter2-secret" not in seen[0]

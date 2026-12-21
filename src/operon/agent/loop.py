@@ -238,14 +238,17 @@ def _shorten(text: str, limit: int = 80) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def _control_summary(control: AgentAction) -> str:
-    """One structure control for a person to approve: op, id, role, label (and option); never a typed value."""
+def _control_summary(control: AgentAction, *, full: bool = False) -> str:
+    """One structure control for a person to approve: op, id, role, label (and option); never a typed value.
+
+    ``full`` keeps the whole label and option (the intent check judges the same text the trust gate did)."""
     args = control.tool_args or {}
     name = " ".join(str(args.get("name") or "").split())
-    label = f'{args.get("role", "control")} "{_shorten(name)}"' if name else str(args.get("role", "control"))
+    cut = (lambda text: text) if full else _shorten
+    label = f'{args.get("role", "control")} "{cut(name)}"' if name else str(args.get("role", "control"))
     summary = f"{args.get('op')} {args.get('control')} {label}"
     if args.get("option"):
-        summary += f' option "{_shorten(str(args["option"]))}"'
+        summary += f' option "{cut(str(args["option"]))}"'
     phrase = control.typed_phrase if isinstance(control, ControlAction) else None
     return summary + (f' [typed text matches "{phrase}"]' if phrase else "")
 
@@ -3035,7 +3038,7 @@ class AgentLoop:
         # The full label of each leaf (a typed text is cut at 80 characters for display, not here), and the
         # words the model gave for it: for a click that names no element they are what the gate judged too.
         lines = [
-            f"- {_describe_for_approval(leaf)}"
+            f"- {_control_summary(leaf, full=True) if is_control_action(leaf) else _describe_for_approval(leaf)}"
             + (f" [full text: {leaf.text}]" if leaf.text and len(leaf.text) > 80 and not is_control_action(leaf) else "")
             for leaf in leaves
         ]
@@ -3129,10 +3132,10 @@ class AgentLoop:
             ),
             encoding="utf-8",
         )
-        if result.raw is None or result.prompt is None:
-            return  # no reply arrived: nothing for the run's cost accounting to count
-        (step_dir / "intent_check_prompt.txt").write_text(result.prompt, encoding="utf-8")
-        (step_dir / "intent_check_raw.txt").write_text(result.raw, encoding="utf-8")
+        if result.prompt is not None:
+            (step_dir / "intent_check_prompt.txt").write_text(result.prompt, encoding="utf-8")
+        if result.raw is not None:
+            (step_dir / "intent_check_raw.txt").write_text(result.raw, encoding="utf-8")
         if result.usage is not None:
             (step_dir / INTENT_CHECK_USAGE_FILE).write_text(result.usage.model_dump_json(indent=2), encoding="utf-8")
 

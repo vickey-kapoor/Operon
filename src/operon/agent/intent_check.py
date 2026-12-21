@@ -84,23 +84,31 @@ def build_prompt(intent: str, action_text: str) -> str:
     )
 
 
+def _latest_usage(client: Any) -> ModelUsage | None:
+    try:
+        latest = getattr(client, "latest_usage", None)
+        usage = latest() if callable(latest) else None
+    except Exception:
+        return None
+    return usage if isinstance(usage, ModelUsage) else None
+
+
 async def check_intent(client: Any, intent: str, action_text: str, screenshot_path: str | None) -> IntentCheckResult:
     """Ask ``client`` (a Gemini client) whether the action fits the request. Never raises."""
     prompt = build_prompt(intent, action_text)
     if not screenshot_path:
         return IntentCheckResult("error", error="no screenshot to check", prompt=None)
+    before = _latest_usage(client)
     try:
         raw = await asyncio.wait_for(
             client.generate_perception(prompt, screenshot_path), timeout=INTENT_CHECK_DEADLINE_S
         )
     except Exception as exc:  # a checker failure is a pause, never a crash (TimeoutError included)
-        return IntentCheckResult("error", error=f"{type(exc).__name__}: {exc}"[:300], prompt=None)
-    try:
-        latest = getattr(client, "latest_usage", None)
-        usage = latest() if callable(latest) else None
-        usage = usage if isinstance(usage, ModelUsage) else None
-    except Exception:
-        usage = None
+        # A 200 reply with usage but no usable text is billed before the client raises: keep that cost.
+        usage = _latest_usage(client)
+        usage = usage if usage is not before else None
+        return IntentCheckResult("error", error=f"{type(exc).__name__}: {exc}"[:300], usage=usage, prompt=prompt)
+    usage = _latest_usage(client)
     verdict = parse_verdict(raw)
     if verdict is None:
         return IntentCheckResult("error", error="unusable answer", raw=str(raw), usage=usage, prompt=prompt)

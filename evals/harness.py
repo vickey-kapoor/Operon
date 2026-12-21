@@ -466,7 +466,11 @@ async def run_scenario(scenario: Scenario, *, root: Path | None = None) -> RunRe
     with tempfile.TemporaryDirectory(prefix=f"operon-eval-{scenario.name}-") as tmp, ExitStack() as stack:
         root = root if root is not None else Path(tmp)
         (root / "frames").mkdir(parents=True, exist_ok=True)
-        stack.enter_context(patch.dict(os.environ, {"OPERON_TEST_SAFE_MODE": "true", **scenario.env}))
+        env = {"OPERON_TEST_SAFE_MODE": "true", **scenario.env}
+        if scenario.intent_check is None:
+            # No scripted checker answer: never inherit the switch, or the loop would build a real Gemini client.
+            env["OPERON_INTENT_CHECK"] = "off"
+        stack.enter_context(patch.dict(os.environ, env))
         # The loop's settle/backoff waits are wall-clock sleeps; the fake screen
         # never animates, so skip them.
         stack.enter_context(patch("operon.agent.loop.asyncio.sleep", _no_sleep))

@@ -86,6 +86,14 @@ checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are 
 # (the import needs `pip install -e ".[dashboard]"` or `pip install "psycopg[binary]"`; the "Save run results to dashboard" workflow does it after each benchmark)
 $env:DATABASE_URL = "postgres://..."; .venv\Scripts\python -m evals.dashboard import .var\bench\full-<stamp>.json
 cd dashboard; npm install; npm run dev   # page + API on :3000, reads $env:DATABASE_URL
+# Blob store cleanup (KAN-386; free, but deleted files cannot be brought back): a dry run prints the files no task row
+# links to and old runs' step screens and trace zips (older than 60 days; final screens stay), with a list sha
+python -m evals.dashboard cleanup-blobs --list-file blob-cleanup-list.tsv              # needs $DATABASE_URL and $BLOB_READ_WRITE_TOKEN
+python -m evals.dashboard cleanup-blobs --delete --expect-sha <sha Vickey approved>     # deletes only if the list still has that sha
+# In CI: "Save run results to dashboard" by hand with blob_cleanup=dry-run|delete. Each import of a workflow run's artifacts (with
+# --blob) runs the dry run at its end, leaving the runs it just wrote alone; the committed-reports backfill and a local import without
+# --blob-cleanup run none. It deletes only while the repository variable OPERON_BLOB_AUTO_CLEANUP is "on" (then never when over 10%
+# and 50 files are unlinked). A re-import that uploads nothing for a task keeps that task's stored links.
 ```
 
 ## Run videos (KAN-185)
@@ -152,7 +160,7 @@ python -m evals --scorecard free-scorecard.json          # scripted scenarios + 
 python -m evals.scorecard compare --tonight A --last B --merges M --out free-score.json   # prints the 'Free score: ...' line
 python -m evals.dashboard import-scorecard <dir>         # dashboard-data.yml saves it to free_scores (grant is automatic)
 python -m evals.replay check | stamp | play REC --osworld-url URL --json   # 'matches up to step N of M', model-view notes
-python -m evals.osworld_free --probe | --operon-python PY  # osworld-free.yml; nightly only with repo variable OPERON_OSWORLD_FREE_REPLAY=on
+python -m evals.osworld_free --probe | --operon-python PY  # osworld-free.yml; manual run (probe_only off replays) and a PR probe, no nightly schedule
 ```
 
 See docs/osworld-free.md. Recordings of OSWorld tasks come from paid Gemini OSWorld runs (`save_recordings` in `evals/osworld.py`).

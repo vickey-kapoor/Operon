@@ -145,6 +145,18 @@ async def test_peek_error_is_counted_and_the_action_runs(tmp_path, monkeypatch) 
     assert loop._recovered_errors["r1"]
 
 
+async def test_a_peek_that_fails_with_the_vm_error_still_runs_the_action(tmp_path, monkeypatch) -> None:
+    """KAN-369: the OSWorld VM's screenshot failure is the new environment type; the look still fails open."""
+    from operon.environments.base import EnvironmentUnavailableError
+
+    peek = AsyncMock(side_effect=EnvironmentUnavailableError("OSWorld VM screenshot failed: HTTP 500"))
+    loop, ctx, execute, _ = _setup(tmp_path, monkeypatch, flag=True, action=CLICK, peek=peek)
+    await _run(loop, ctx)
+    execute.assert_awaited_once()
+    assert ctx.executed_action.success
+    assert loop._recovered_errors["r1"]
+
+
 async def test_an_approved_action_runs_without_a_peek(tmp_path, monkeypatch) -> None:
     """Real flow: a person's approval (as resume_run leaves it) is used up by the gate stage; the
     fresh look must still honor it, or an animated target could never be clicked."""

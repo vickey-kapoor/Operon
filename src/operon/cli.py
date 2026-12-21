@@ -516,21 +516,37 @@ def _display_host(host: str) -> str:
     return f"[{host}]" if address.version == 6 else host
 
 
-def _serve(args: argparse.Namespace) -> int:
-    import logging
-
-    import uvicorn
+def _load_server_env() -> None:
+    """The server's create_app() reloads .env with override=True; do the same first, so the checks
+    that follow judge the configuration the server will actually run with (shared by `serve` and `app`)."""
     from dotenv import find_dotenv, load_dotenv
 
-    from operon.api.auth import api_key_file, auth_disabled, local_api_key
     from operon.core.paths import load_stored_keys, load_user_env, real_environment
 
-    # The server's create_app() reloads .env with override=True; do the same first, so the checks
-    # below judge the configuration the server will actually run with.
     real = real_environment()
     load_dotenv(find_dotenv(usecwd=True), override=True)
     load_user_env()  # as create_app() does next; never overrides
     load_stored_keys(real)  # KAN-186, as create_app() does
+
+
+def _configure_server_logging(log_level: str = "info") -> None:
+    """The operon logger level and format `operon serve` uses, so per-run operon.log files hold the same lines."""
+    import logging
+
+    level = log_level.upper()
+    from operon.core.run_logging import ensure_installed
+
+    ensure_installed()  # KAN-257: every record gets run_tag, which the format below shows
+    logging.basicConfig(level=level, format="%(levelname)s:%(name)s:%(run_tag)s%(message)s")
+    logging.getLogger("operon").setLevel(level)
+
+
+def _serve(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    from operon.api.auth import api_key_file, auth_disabled, local_api_key
+
+    _load_server_env()
     if not _is_loopback(args.host):
         if not args.allow_remote:
             print(
@@ -555,14 +571,46 @@ def _serve(args: argparse.Namespace) -> int:
         print(f"API key file: {api_key_file()}")
     else:
         print("Authentication is off")
-    level = args.log_level.upper()
-    from operon.core.run_logging import ensure_installed
-
-    ensure_installed()  # KAN-257: every record gets run_tag, which the format below shows
-    logging.basicConfig(level=level, format="%(levelname)s:%(name)s:%(run_tag)s%(message)s")
-    logging.getLogger("operon").setLevel(level)
+    _configure_server_logging(args.log_level)
     uvicorn.run("operon.api.server:app", host=args.host, port=args.port, log_level=args.log_level)
     return 0
+
+
+def _open(args: argparse.Namespace) -> int:
+    """Open the Run room in the default browser (KAN-389). The key goes in the URL fragment, which the
+    page removes at once; this command never prints the key or the full address."""
+    import webbrowser
+    from urllib.parse import quote
+
+    from operon.api.auth import client_api_key
+
+    base = (args.url or get_settings().api_url or _DEFAULT_API).rstrip("/")
+    from operon.api.auth import _LOOPBACK_HOSTS
+    from operon.core.urls import transport_host
+
+    # The key goes in the address, so only a loopback http(s) address is ever opened: a foreign page
+    # there (or one that answers 401 like Operon) could read it. Checked before any request.
+    if transport_host(base) not in _LOOPBACK_HOSTS:
+        print("operon open: only a loopback address (localhost, 127.0.0.1 or ::1, over http or https) is opened, "
+              "because the page receives your API key.", file=sys.stderr)
+        return 1
+    if not _api_answers(base):
+        print(f"operon open: no API answers at {base}. Start it with `operon serve` first.", file=sys.stderr)
+        return 1
+    path = f"/app/runs/{quote(args.run, safe='')}" if args.run else "/app"
+    key = client_api_key()
+    target = f"{base}{path}" + (f"#key={quote(key, safe='')}" if key else "")
+    if not webbrowser.open(target):
+        print(f"operon open: could not start a browser. Open {base}{path} yourself.", file=sys.stderr)
+        return 1
+    print(f"Opening the Run room at {base}/app")
+    return 0
+
+
+def _app(args: argparse.Namespace) -> int:
+    from operon import app_window
+
+    return app_window.command(args)
 
 
 def _resolve_api_key(args: argparse.Namespace) -> str | None:
@@ -619,12 +667,24 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--allow-remote", action="store_true", help="allow a non-loopback --host; this exposes the API beyond this machine")
     serve.set_defaults(func=_serve)
 
-    from operon import keys_command, secrets_command
+    open_cmd = sub.add_parser("open", help="open the Run room (start and watch a run) in your browser")
+    open_cmd.add_argument("--run", default=None, help="open this run's page")
+    open_cmd.add_argument("--url", default=None, help=f"API address (default $OPERON_API_URL or {_DEFAULT_API})")
+    open_cmd.set_defaults(func=_open)
+
+    app_cmd = sub.add_parser("app", help="open the Run room in its own window (needs the app extra; KAN-405)")
+    app_cmd.add_argument("--port", type=int, default=None, help="loopback port for the server (default: 8766, or a free one when that is taken)")
+    app_cmd.add_argument("--start-with-windows", choices=("on", "off"), default=None,
+                         help="start Operon's window when you sign in to Windows (Windows only); changes only that setting and exits")
+    app_cmd.set_defaults(func=_app)
+
+    from operon import browser_profile_command, keys_command, secrets_command
     from operon.environments import cli as environments_cli
     from operon.environments import guest
 
     secrets_command.add_parser(sub)
     keys_command.add_parser(sub)
+    browser_profile_command.add_parser(sub)
     environments_cli.add_parser(sub)
     guest.add_parser(sub)
     return parser

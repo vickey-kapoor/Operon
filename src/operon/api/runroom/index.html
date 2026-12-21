@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Operon Run room</title>
+<link rel="stylesheet" href="/app/static/runroom.css">
+<script src="/app/static/runroom.js" defer></script>
+</head>
+<body>
+<div id="app" class="app">
+  <header class="bar">
+    <button id="sidebar-toggle" class="icon-btn" type="button" aria-label="Show past runs" aria-controls="sidebar" aria-expanded="false">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    </button>
+    <button id="new-run" class="btn-text" type="button">New run</button>
+    <h1 id="run-title" class="run-title" hidden></h1>
+    <span id="status-pill" class="pill" aria-live="polite" hidden></span>
+    <span id="step-counter" class="step-counter" hidden></span>
+    <span class="spacer"></span>
+    <button id="stop-run" class="btn-stop" type="button" hidden>Stop</button>
+    <button id="bell" class="icon-btn" type="button" aria-label="Runs waiting for you">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 17h12l-1.5-2V11a4.5 4.5 0 0 0-9 0v4L6 17zm4 2a2 2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span id="bell-count" class="badge" hidden>0</span>
+    </button>
+    <button id="settings-btn" class="icon-btn" type="button" aria-label="Settings" aria-controls="settings-panel" aria-expanded="false">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    </button>
+  </header>
+
+  <div class="shell">
+    <aside id="sidebar" class="sidebar" aria-label="Past runs" hidden>
+      <button id="sidebar-new" class="btn-primary side-new" type="button">New run</button>
+      <p class="side-label">Recent</p>
+      <nav id="recent" class="recent" aria-label="Recent runs"></nav>
+    </aside>
+
+    <main id="main" class="main">
+      <section id="home" class="home" hidden>
+        <h2 class="headline">What should Operon do?</h2>
+        <p class="subline">It asks before anything risky, and you can take over any time.</p>
+        <form id="task-form" class="card" novalidate>
+          <label for="task-input" class="sr-only">Task</label>
+          <textarea id="task-input" rows="4" maxlength="4000" placeholder="Type a task, or try a sample task"></textarea>
+          <div class="card-row">
+            <div class="chips" role="radiogroup" aria-label="Where to run">
+              <label class="chip"><input type="radio" name="env" value="browser" checked><span>In the browser</span></label>
+              <label class="chip"><input type="radio" name="env" value="desktop"><span>On the desktop</span></label>
+            </div>
+            <label for="mode-select" class="sr-only">Permission mode</label>
+            <select id="mode-select" class="mode-select">
+              <option value="">Server default</option>
+              <option value="ask">Ask before every action</option>
+              <option value="risky">Ask only before risky steps</option>
+              <option value="auto">Do not ask (blocked actions still stop)</option>
+            </select>
+            <button id="send" class="btn-send" type="submit">Send</button>
+          </div>
+          <p id="home-error" class="error-line" role="alert" hidden></p>
+        </form>
+        <h3 class="try-label">Try one</h3>
+        <div id="samples" class="samples"></div>
+      </section>
+
+      <section id="run" class="run" hidden>
+        <div class="run-left">
+          <section id="steps" class="steps" aria-label="Steps"></section>
+          <form id="composer" class="composer" novalidate>
+            <p id="message-note" class="composer-note" role="status" aria-live="polite" hidden></p>
+            <div class="composer-row">
+              <label for="message-input" class="sr-only">Message to Operon</label>
+              <input id="message-input" class="composer-input" type="text" maxlength="1000" autocomplete="off" placeholder="Type a message, or press Stop">
+              <button id="message-send" class="btn-dark" type="submit">Send</button>
+              <button id="composer-stop" class="btn-stop" type="button">Stop</button>
+            </div>
+          </form>
+        </div>
+        <div class="run-right">
+          <div class="live-row">
+            <button id="live-toggle" class="live-toggle on" type="button" aria-pressed="true"><span class="dot"></span><span id="live-text">LIVE</span></button>
+            <span class="spacer"></span>
+            <button id="expand" class="icon-btn" type="button" aria-label="Expand live view" aria-pressed="false">
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+          </div>
+          <div id="live-box" class="live-box">
+            <img id="live-img" class="live-img" alt="Live view of the run" hidden>
+            <p id="live-note" class="live-note"></p>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <footer class="footer">Operon can make mistakes. Watch it and step in if needed.</footer>
+
+  <div id="settings-panel" class="panel" role="dialog" aria-label="Settings" hidden>
+    <h2 class="panel-title">Settings</h2>
+    <p class="field-label">Model</p>
+    <p id="model-line" class="field-value">Set on the server</p>
+    <label for="set-mode" class="field-label">Permission mode for new runs</label>
+    <select id="set-mode" class="mode-select wide">
+      <option value="">Server default</option>
+      <option value="ask">Ask before every action</option>
+      <option value="risky">Ask only before risky steps</option>
+      <option value="auto">Do not ask (blocked actions still stop)</option>
+    </select>
+    <label for="set-max" class="field-label">Max steps (1 to 200)</label>
+    <input id="set-max" class="text-input" type="number" min="1" max="200" value="25">
+    <div class="panel-actions">
+      <button id="settings-close" class="btn-text" type="button">Done</button>
+      <button id="forget-key" class="btn-text" type="button">Forget API key</button>
+    </div>
+  </div>
+
+  <div id="connect" class="overlay" role="dialog" aria-modal="true" aria-labelledby="connect-title" hidden>
+    <form id="connect-form" class="connect-card">
+      <h2 id="connect-title" class="panel-title">Connect</h2>
+      <p class="field-value">Paste your Operon API key. It is the API_KEYS setting, or the generated key file .var/api-key. Running <code>operon open</code> or <code>operon app</code> connects for you.</p>
+      <label for="connect-key" class="field-label">API key</label>
+      <input id="connect-key" class="text-input" type="password" autocomplete="off" spellcheck="false">
+      <p id="connect-error" class="error-line" role="alert" hidden></p>
+      <button class="btn-send" type="submit">Connect</button>
+    </form>
+  </div>
+</div>
+</body>
+</html>

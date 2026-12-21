@@ -17,10 +17,11 @@ score differs from the recording is run once more; the second attempt is the row
 `osworld-free-<stamp>.json`, uploaded as the `osworld-free-report` artifact. With no recordings it writes "no OSWorld
 recordings yet" and exits 0.
 
-## Turning the nightly run on
+## Running it
 
-The workflow "Replay OSWorld tasks on a free desktop" (`.github/workflows/osworld-free.yml`) runs at 03:41 UTC, but only
-when the repo variable `OPERON_OSWORLD_FREE_REPLAY` is `on` (Settings, Secrets and variables, Actions, Variables).
+The workflow "Replay OSWorld tasks on a free desktop" (`.github/workflows/osworld-free.yml`) has no nightly schedule
+(removed to save runner time; it used to run at 03:41 UTC when the repo variable `OPERON_OSWORLD_FREE_REPLAY` was `on`,
+and that variable is no longer read). Start a replay by hand with `probe_only` off.
 A pull request that touches the workflow or `evals/osworld_free.py`, and a manual run with `probe_only` on, only boot the
 desktop and report. A manual run with `probe_only` off replays. The job has no secrets and no `environment:`, so it
 never waits for an Approve. Its cap is 240 minutes: about 30 minutes of setup, plus the replay's 135-minute budget (it stops starting

@@ -780,7 +780,7 @@ def test_a_real_executor_keeps_real_time(tmp_path):
         assert aio.sleep is not original
 
 
-def test_play_prints_the_json_the_nightly_replay_reads(tmp_path, monkeypatch, capsys):
+def test_play_prints_the_json_the_free_replay_reads(tmp_path, monkeypatch, capsys):
     recording = real_run(tmp_path / "loop")
     path = tmp_path / "rec.json"
     path.write_text(json.dumps(recording), encoding="utf-8")
@@ -945,3 +945,15 @@ def test_a_change_to_the_extra_prompt_text_shows_up(tmp_path):
     recording["settings"] = {**recording["settings"], "OPERON_TOOLS": "all"}
     changes = asyncio.run(rp.replay(json.loads(json.dumps(recording)))).model_view_changes
     assert any("different tool notes" in c for c in changes)
+
+
+def test_the_running_plan_note_is_part_of_the_prompt_fingerprint():
+    settings = {"OPERON_DESKTOP_BACKEND": "computer_use"}
+    with rp.loop_environment(settings):
+        off = rp.model_view("desktop", settings, (1280, 720))
+    with rp.loop_environment({**settings, "OPERON_RUNNING_PLAN": "on"}):
+        on = rp.model_view("desktop", {**settings, "OPERON_RUNNING_PLAN": "on"}, (1280, 720))
+    assert "plan_sha256" not in off["prompt"] and "plan_sha256" in on["prompt"]
+    changes = rp.model_view_changes(off, on)
+    assert changes and "running-plan" in changes[0]
+    assert rp.model_view_changes(on, on) == []

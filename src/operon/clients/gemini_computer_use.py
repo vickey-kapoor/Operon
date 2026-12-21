@@ -13,6 +13,7 @@ import httpx
 
 from operon.clients.retry import RetrySchedule, google_retry_delay, pause
 from operon.core.settings import gemini_safety_settings, get_settings
+from operon.core.text_parts import join_text_parts
 from operon.models.usage import ModelUsage, estimate_usage_cost
 
 logger = logging.getLogger(__name__)
@@ -304,7 +305,7 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
             call = part.get("function_call") or part.get("functionCall")
             if isinstance(call, dict):
                 function_calls.append(call)
-        summary = " ".join(text for text in texts if text).strip()
+        summary = join_text_parts([text for text in texts if text]).strip()
         if not function_calls:
             return {
                 "perception": {

@@ -22,14 +22,20 @@ from operon.agent import control as run_control
 from operon.agent.loop import AgentLoop, RunStartFailed
 from operon.agent.loop_flag import loop_flag_text
 from operon.agent.policy.trust_gate import resolve_permission_mode
+from operon.agent.running_plan import MAX_ANSWER_CHARS, clip_plan_text
+from operon.api import step_feed
 from operon.api import ws_stream as _ws_stream
 from operon.api.legacy_rationale import legacy_rationales as _legacy_rationales
 from operon.api.legacy_rationale import shown_rationale
+from operon.api.plan_view import plan_field, with_plan_answer
+from operon.api.run_export import effective_secret_steps, screenshot_is_secret
 from operon.api.runtime import loops as _loops
 from operon.api.runtime import tasks as _tasks
 from operon.api.runtime.events import fail_saved_run, fail_started_run
+from operon.core.paths import safe_run_dir
 from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
+from operon.core.secret_text import clean_text, default_masker
 from operon.core.settings import get_settings
 from operon.models.common import (
     MAX_INTENT_CHARS,
@@ -232,12 +238,21 @@ def _checked_by(result) -> str:
     return "none"
 
 
+def _own_plan_answer(entry: StepLog) -> str | None:
+    """The ANSWER line of the plan in this step's own reply, masked like the plan (KAN-388); none for old rows."""
+    answer = getattr(entry, "plan_answer", None)  # saved only with the flag on, shown whatever the flag says now
+    if not answer:
+        return None
+    return clip_plan_text(clean_text(answer, default_masker().needles(strict=False)), MAX_ANSWER_CHARS)
+
+
 def _steps(loop, run_id: str) -> list[dict[str, Any]]:
     placeholders = _legacy_rationales()
     try:
         entries = load_run_replay(run_id, root_dir=loop.run_store.root_dir)
     except (FileNotFoundError, OSError):
         return []
+    feed = step_feed.feed_context(run_id, loop.run_store.root_dir, _environment_of(run_id))
     steps = []
     for entry in entries:
         if not isinstance(entry, StepLog):
@@ -256,7 +271,9 @@ def _steps(loop, run_id: str) -> list[dict[str, Any]]:
                 "why": "",
                 "text": attempt.action.text,
                 "screenshot": entry.before_artifact_path,
+                **step_feed.attempt_fields(feed, attempt),
             })
+        why = shown_rationale(entry.policy_decision.rationale, placeholders)
         steps.append({
             "step": entry.step_index,
             "action": _action_summary(entry.executed_action.action),
@@ -265,12 +282,37 @@ def _steps(loop, run_id: str) -> list[dict[str, Any]]:
             "detail": entry.executed_action.detail,
             "verification": entry.verification_result.status.value,
             "checked_by": _checked_by(entry.verification_result),
-            "why": shown_rationale(entry.policy_decision.rationale, placeholders),
+            "why": why,
             # The full typed text: a STOP carries the task's answer here.
             "text": entry.executed_action.action.text,
+            # KAN-388: the stripped plan's ANSWER line, for a stop that has no typed answer.
+            "plan_answer": _own_plan_answer(entry),
             "screenshot": _screenshot(entry),
+            **step_feed.step_fields(feed, entry, why),
         })
     return steps
+
+
+async def step_screenshot(run_id: str, step: int) -> Path | None:
+    """The image file for one step of a run, or None (KAN-390): the one rule that
+    ``step_feed.step_image`` also applies to the ``screenshot_url`` a step carries.
+
+    A read: the run is found the way status and report find it (``drive=False``), so a desktop run
+    after a restart never starts its (possibly billed) machine to show a stored thumbnail."""
+    loop, _record = await _require_run(run_id, drive=False)  # FrontDoorError 404 for an unknown run
+    return await asyncio.to_thread(_step_image_file, run_id, step, loop.run_store.root_dir)
+
+
+def _step_image_file(run_id: str, step: int, root: Any) -> Path | None:
+    try:
+        entries = load_run_replay(run_id, root_dir=root)
+    except (FileNotFoundError, OSError):
+        return None
+    rows = [e for e in entries if isinstance(e, StepLog) and e.step_index == step]
+    if not rows:
+        return None
+    feed = step_feed.feed_context(run_id, root, None)
+    return step_feed.step_image(rows[-1], feed.run_dir, feed.secret_steps)
 
 
 def _waiting(loop, record) -> dict[str, Any] | None:
@@ -302,12 +344,33 @@ def _mark_finished(run_id: str) -> float:
     return context.finished_at
 
 
+def _public_screenshot(loop, run_id: str, step: dict[str, Any]) -> str | None:
+    """The step's screenshot, or None when it may show a typed secret (the same rule the exports use, KAN-103)."""
+    path = step.get("screenshot")
+    if not path:
+        return None
+    try:
+        root_dir = loop.run_store.root_dir
+    except AttributeError:
+        return path  # no run folder to judge (a run kept only in memory)
+    try:
+        run_dir = safe_run_dir(root_dir, run_id)
+    except ValueError:
+        return None  # a refused run folder (not a plain name, or linked out of the root): show no screenshot
+    try:
+        secret = effective_secret_steps(run_dir)
+    except (AttributeError, OSError):
+        return path  # no run folder to judge (a run kept only in memory), as before
+    is_before = Path(str(path)).name != "after.png"
+    return None if screenshot_is_secret(int(step["step"]), is_before, secret) else path
+
+
 async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
     loop, record = await _require_run(run_id, drive=False)
     steps = _steps(loop, run_id)
     if record.status in TERMINAL:
         _mark_finished(run_id)
-    latest = steps[-1]["screenshot"] if steps else None
+    latest = _public_screenshot(loop, run_id, steps[-1]) if steps else None
     environment = _environment_of(run_id)
     return {
         "run_id": record.run_id,
@@ -315,7 +378,10 @@ async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
         "environment": environment,
         # A desktop the API streams and drives during a takeover (the Linux desktop
         # executor); a local Windows desktop shows step screenshots instead.
-        "live_view": environment == "browser" or hasattr(getattr(loop, "executor", None), "live_frame_png"),
+        # /ws/stream carries one run's frames at a time (the active one): a run that no longer owns it
+        # reports no live view, so the page shows that run's own screenshots instead of another run's screen.
+        "live_view": (environment == "browser" or hasattr(getattr(loop, "executor", None), "live_frame_png"))
+        and _ws_stream.active_run_id() == run_id,
         "status": record.status.value,
         "outcome": outcome_label(record),
         "done_checked": done_checked(record),
@@ -327,6 +393,7 @@ async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
         "waiting": _waiting(loop, record),
         "latest_screenshot": latest,
         "recent_steps": steps[-recent:],
+        "plan": plan_field(record),
     }
 
 
@@ -409,6 +476,29 @@ async def decline(run_id: str, hint: str | None = None) -> dict[str, Any]:
         await _resume(loop, record, approve=False)
     _ws_stream.publish_event({"type": "control_ack", "action": "decline", "run_id": run_id})
     return await run_status(run_id)
+
+
+# KAN-391: the person's own words, queued as a note for the model's next step. Kept as the person
+# typed them (nothing is masked), capped, and never printed or logged here.
+MESSAGE_MAX = 1000
+
+
+async def send_message(run_id: str, note: str) -> dict[str, Any]:
+    """Steer a live run: the model reads ``note`` on its next step. Nothing is paused, taken over
+    or replaced; the action the model chooses stays its own. Reaches the model through the same
+    one-shot hint the live view and a decline use."""
+    text = (note or "").strip()
+    if not text:
+        raise FrontDoorError("Type a message first", 422)
+    if len(text) > MESSAGE_MAX:
+        raise FrontDoorError(f"The message is over {MESSAGE_MAX} characters", 422)
+    loop, record = await _require_run(run_id, drive=False)
+    if record.status in TERMINAL:
+        raise FrontDoorError(f"Run is {record.status.value}; nothing to steer")
+    if getattr(record, "in_takeover", False):
+        raise FrontDoorError("You are in control; hand back with a note instead")
+    run_control.queue_note(run_id, text)
+    return {"ok": True}
 
 
 async def pause(run_id: str) -> dict[str, Any]:
@@ -543,11 +633,16 @@ def recent_runs(limit: int = 20) -> list[dict[str, Any]]:
     )
     runs: list[dict[str, Any]] = []
     for run_dir in dirs:
-        state_path = run_dir / "state.json"
+        try:
+            state_path = safe_run_dir(root, run_dir.name) / "state.json"
+        except ValueError:
+            continue  # not a plain name, or a folder linked out of the root: its own page answers 404, so skip it
         try:
             state = AgentState.model_validate_json(state_path.read_text(encoding="utf-8"))
         except Exception:  # one unreadable run must not hide the rest
             continue
+        if state.run_id != run_dir.name:
+            continue  # a state copied or hand-edited under another folder name
         runs.append({
             "run_id": state.run_id,
             "intent": state.intent,
@@ -568,7 +663,11 @@ def _final_message(steps: list[dict[str, Any]], record) -> str | None:
     for step in reversed(steps):
         if step["action_type"] == "stop":
             # The answer of an information task is the STOP text, not the rationale.
-            return step.get("text") or step["why"] or step["detail"]
+            said = step.get("text") or step["why"]
+            joined = with_plan_answer(said, step.get("plan_answer"))  # KAN-388: the plan's ANSWER line, once
+            if joined:
+                return joined
+            return said or step["detail"]
     pause = getattr(record, "pause_reason", None) or record.hitl_message
     if steps:
         last = steps[-1]
@@ -675,6 +774,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
         "cost_usd": _usage_cost(run_id),
         **_loop_flag_field(record),
         "run_dir": str(Path(loop.run_store.root_dir) / run_id),
+        "plan": plan_field(record),
         "timeline": steps,
     }
 
@@ -712,5 +812,12 @@ def format_report(report: dict[str, Any]) -> str:
         lines.append(f"Why: {report['failure_detail']}")
     if report.get("loop_flag"):
         lines.append(str(report["loop_flag"]))
+    plan = report.get("plan")
+    if plan and plan.get("steps"):
+        marks = {"done": "[x]", "now": "[>]", "todo": "[ ]"}
+        lines.append("Plan:")
+        lines.extend(f"  {marks.get(s['status'], '[ ]')} {s['text']}" for s in plan["steps"])
+        if plan.get("answer"):
+            lines.append(f"  Answer: {plan['answer']}")
     lines.append(f"Artifacts: {report['run_dir']}")
     return "\n".join(lines)

@@ -8,11 +8,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Path, Query, status
+from fastapi.responses import FileResponse
 from pydantic import Field
 
 from operon.api import frontdoor, stream_tokens
-from operon.api.dependencies import test_safe_mode_enabled, validate_run_id
+from operon.api.dependencies import checked_run_id, test_safe_mode_enabled
 from operon.models.common import StrictModel
 
 router = APIRouter(prefix="/app/api")
@@ -63,7 +64,7 @@ async def list_runs(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, A
 
 @router.get("/runs/{run_id}")
 async def get_status(run_id: str) -> dict[str, Any]:
-    validate_run_id(run_id)
+    run_id = checked_run_id(run_id)
     try:
         return await frontdoor.run_status(run_id)
     except frontdoor.FrontDoorError as exc:
@@ -72,15 +73,28 @@ async def get_status(run_id: str) -> dict[str, Any]:
 
 @router.get("/runs/{run_id}/report")
 async def get_report(run_id: str) -> dict[str, Any]:
-    validate_run_id(run_id)
+    run_id = checked_run_id(run_id)
     try:
         return await frontdoor.build_report(run_id)
     except frontdoor.FrontDoorError as exc:
         raise _http(exc) from exc
 
 
+@router.get("/runs/{run_id}/steps/{step}/screenshot")
+async def step_screenshot(run_id: str, step: int = Path(ge=1)) -> FileResponse:
+    """One step's screenshot for the Run room (KAN-390): 404 when there is none or the step is secret."""
+    run_id = checked_run_id(run_id)
+    try:
+        image = await frontdoor.step_screenshot(run_id, step)
+    except frontdoor.FrontDoorError as exc:
+        raise _http(exc) from exc
+    if image is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="no screenshot for that step")
+    return FileResponse(image)
+
+
 async def _call(fn, run_id: str, *args) -> dict[str, Any]:
-    validate_run_id(run_id)
+    run_id = checked_run_id(run_id)
     try:
         return await fn(run_id, *args)
     except frontdoor.FrontDoorError as exc:
@@ -121,6 +135,16 @@ async def takeover(run_id: str) -> dict[str, Any]:
 @router.post("/runs/{run_id}/handback")
 async def handback(run_id: str, body: NoteRequest | None = None) -> dict[str, Any]:
     return await _call(frontdoor.hand_back, run_id, body.note if body else None)
+
+
+class MessageRequest(StrictModel):
+    note: str = Field(min_length=1, max_length=1000)
+
+
+@router.post("/runs/{run_id}/message")
+async def message(run_id: str, body: MessageRequest) -> dict[str, Any]:
+    """KAN-391: steer a running run; the note reaches the model on its next step."""
+    return await _call(frontdoor.send_message, run_id, body.note)
 
 
 @router.post("/runs/{run_id}/stop")

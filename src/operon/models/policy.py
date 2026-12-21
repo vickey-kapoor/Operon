@@ -9,6 +9,7 @@ from pydantic import Field, model_validator
 
 from operon.core.held_keys import held_key_duplicate
 from operon.models.common import StrictModel
+from operon.models.plan import RunningPlan
 from operon.models.selector import TargetSelectionContext
 
 
@@ -408,6 +409,9 @@ class PolicyDecision(StrictModel):
     # Set only by a backend when the model's reply had no action at all: what it said
     # ("" when it wrote nothing). The loop counts these replies in a row (KAN-204).
     words_only: str | None = None
+    # KAN-388, OPERON_RUNNING_PLAN: set only by a backend that cut the model's PLAN block out of the rationale
+    # before shortening it. The loop saves it as the run's plan and clears it; it is never written to a log.
+    running_plan: RunningPlan | None = Field(default=None, exclude=True)
 
 
 AgentAction.model_rebuild()

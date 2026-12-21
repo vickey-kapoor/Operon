@@ -126,6 +126,7 @@ def create_app() -> FastAPI:
         require_api_key,
     )
     from operon.api.routes import router
+    from operon.api.routes.runroom import router as runroom_router
     from operon.api.ws_stream import router as ws_router
 
     app = FastAPI(
@@ -153,6 +154,8 @@ def create_app() -> FastAPI:
     elif not get_settings().api_keys:
         logger.info("API_KEYS not set: clients must send the key in %s as X-API-Key", api_key_file())
     app.include_router(router, dependencies=[Depends(require_api_key)])
+    # The Run room page carries no secret: it reads the key from its URL fragment (KAN-389).
+    app.include_router(runroom_router)
     app.include_router(ws_router)
 
     return app

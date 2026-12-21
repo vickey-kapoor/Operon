@@ -49,6 +49,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from operon.core.paths import safe_run_dir
+
 logger = logging.getLogger(__name__)
 
 REDUNDANT_CATEGORIES = frozenset({
@@ -140,7 +142,7 @@ async def efficiency_for_response(run: Any, run_store: Any) -> dict[str, Any] | 
     if status not in {"succeeded", "failed", "cancelled"} or root is None:
         return None
     try:
-        return await asyncio.to_thread(run_efficiency, Path(root) / run.run_id)
+        return await asyncio.to_thread(run_efficiency, safe_run_dir(root, run.run_id))
     except Exception:
         logger.debug("efficiency for run %s could not be computed", getattr(run, "run_id", "?"), exc_info=True)
         return None

@@ -26,6 +26,11 @@ from operon.agent.backends.base import (
 )
 from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
 from operon.agent.batch_hint import batch_instruction
+from operon.agent.running_plan import (
+    plan_prompt_text,
+    strip_plan_block,
+    visible_words,
+)
 from operon.agent.structure import STRUCTURE_TOOL_NAMES
 from operon.agent.task_suffix import task_suffix
 from operon.clients.gemini_computer_use import (
@@ -34,6 +39,7 @@ from operon.clients.gemini_computer_use import (
     GeminiPromptBlockedError,
 )
 from operon.core.settings import get_settings
+from operon.core.text_parts import join_text_parts
 from operon.models.capture import CaptureFrame
 from operon.models.execution import ToolOutput
 from operon.models.logs import ModelDebugArtifacts
@@ -133,7 +139,7 @@ def _give_up_call(function_calls: list[dict]) -> dict | None:
 def _give_up_reason(call: dict, rationale: object) -> str:
     reason = str((call.get("args") or {}).get("reason") or "").strip()
     if not reason:
-        text = str(rationale or "").strip()
+        text = visible_words(str(rationale or "")).strip()
         reason = text or "no reason given"
     return reason
 
@@ -455,7 +461,7 @@ class BrowserComputerUseBackend(AgentBackend):
             width=screenshot.width,
             height=screenshot.height,
             intent=state.intent,
-            rationale=str(response_payload.get("rationale") or ""),
+            rationale=visible_words(str(response_payload.get("rationale") or "")),
         )
         if result.detail:
             logger.info("%s", result.detail)
@@ -704,7 +710,9 @@ class BrowserComputerUseBackend(AgentBackend):
             previous_summary=state.observation_history[-1].summary if state.observation_history else "none",
             retry_counts=json.dumps(state.retry_counts, sort_keys=True),
             advisory_hints=hint_block,
-        ) + self._skill_text + task_suffix(get_settings()) + batch_instruction()
+        ) + self._skill_text + task_suffix(get_settings()) + batch_instruction() + plan_prompt_text(
+            get_settings().running_plan, state
+        )
 
     @staticmethod
     def _subgoal_for_calls(function_calls: list[dict]) -> str:
@@ -735,12 +743,18 @@ class BrowserComputerUseBackend(AgentBackend):
     @staticmethod
     def _words_of(response_payload: dict) -> str:
         """What the model said in a word-only reply: its text parts, "" when it wrote none."""
+        # KAN-388: strip the PLAN block first, so a long plan cannot push the words past the cut.
+        return visible_words(BrowserComputerUseBackend._all_words_of(response_payload))[:2000]
+
+    @staticmethod
+    def _all_words_of(response_payload: dict) -> str:
+        """The text parts of a reply, whole."""
         parts = (response_payload.get("raw_candidate") or {}).get("text_parts")
         if isinstance(parts, list) and parts:
-            words = " ".join(str(part) for part in parts if part).strip()
+            words = join_text_parts([str(part) for part in parts if part]).strip()
         else:
             words = str(response_payload.get("rationale") or "").strip()
-        return words[:2000]
+        return words
 
     @staticmethod
     def _is_completion_text(response_payload: dict, state: AgentState) -> bool:
@@ -748,9 +762,16 @@ class BrowserComputerUseBackend(AgentBackend):
 
         Only a clean finish counts: a reply cut off, malformed or stopped by a safety
         filter is not a "done". It stays a wait, and the model gets another turn on a
-        fresh screenshot. The reply's wording is never judged (thin harness, KAN-183)."""
+        fresh screenshot. The reply's wording is never judged (thin harness,
+        KAN-183), with one structural exception: with ``OPERON_RUNNING_PLAN`` on, a reply that is only the model's
+        PLAN block is not read as done (KAN-388)."""
         if not BrowserComputerUseBackend._is_clean_text_only(response_payload):
             return False
+        if get_settings().running_plan:
+            # KAN-388: a reply that is only the model's PLAN block says nothing about being done.
+            words = BrowserComputerUseBackend._all_words_of(response_payload)
+            if words and not strip_plan_block(words):
+                return False
         return any(
             executed.success and executed.action.action_type not in {ActionType.WAIT, ActionType.STOP, ActionType.WAIT_FOR_USER}
             for executed in state.action_history
@@ -771,8 +792,9 @@ class BrowserComputerUseBackend(AgentBackend):
 
     @staticmethod
     def _build_perception(*, payload: dict, screenshot_path: str) -> ScreenPerception:
+        summary = payload.get("summary", "Browser screen observed")
         return ScreenPerception(
-            summary=payload.get("summary", "Browser screen observed"),
+            summary=visible_words(summary) if isinstance(summary, str) else summary,
             page_hint=payload.get("page_hint", PageHint.UNKNOWN),
             visible_elements=payload.get("visible_elements", []),
             focused_element_id=payload.get("focused_element_id"),

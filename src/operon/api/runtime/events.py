@@ -17,6 +17,7 @@ from operon.agent.failure_cause import (
     note_failure,
 )
 from operon.agent.loop import AgentLoop, RunStartFailed
+from operon.agent.running_plan import saved_words
 from operon.api import ws_stream as _ws_stream
 from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
@@ -80,6 +81,12 @@ def _read_perception_summary(perception_path: Path) -> str | None:
     return " . ".join(parts) if parts else None
 
 
+def _shown(rationale):
+    """A saved rationale without its PLAN block (whatever the flag is now: the run may have been saved with it on);
+    anything that is not text (a stored None) as it was."""
+    return saved_words(rationale) if isinstance(rationale, str) else rationale
+
+
 def _build_step_event(loop, response: RunResponse) -> dict:
     event: dict = {
         "type": "step",
@@ -107,7 +114,9 @@ def _build_step_event(loop, response: RunResponse) -> dict:
         "subgoal": policy_decision.get("active_subgoal"),
         "action_type": action.get("action_type"),
         "rule_name": policy_decision.get("rule_name"),
-        "rationale": policy_decision.get("rationale"),
+        # KAN-388: the file is the backend's own saved reply; with the running plan on, the PLAN block stays off the
+        # ws step, action_intent and hitl_required events (the plan itself is shown by the observer).
+        "rationale": _shown(policy_decision.get("rationale")),
         "action_expected_change": policy_decision.get("expected_change"),
         "action_target": target,
     })
@@ -140,7 +149,7 @@ def _build_step_event(loop, response: RunResponse) -> dict:
             "confidence": policy_decision.get("confidence", 0.0),
             "rule_name": policy_decision.get("rule_name"),
             "subgoal": policy_decision.get("active_subgoal"),
-            "rationale": policy_decision.get("rationale", ""),
+            "rationale": _shown(policy_decision.get("rationale", "")),
         })
     return event
 
@@ -179,7 +188,8 @@ async def publish_step_outcome(loop: AgentLoop, response: RunResponse) -> None:
 async def mark_run_failed(loop: AgentLoop, run_id: str, error: BaseException | None = None) -> RunResponse | None:
     """Mark a run FAILED after an unhandled step error; None if it is already terminal or gone.
 
-    KAN-175: records the cause (``api_error`` for a model API error, else ``run_crashed``),
+    KAN-175: records the cause (``api_error`` for a model API error, ``environment_error`` when the environment's own server failed,
+    ``model_blocked`` for a provider block, else ``run_crashed``),
     the error text, and a ``run_end`` row in run.jsonl.
     """
     try:

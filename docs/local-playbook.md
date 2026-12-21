@@ -23,7 +23,7 @@ every session. It adds what used to live only in the cloud project's memory and 
   if it runs out of memory or disk, run it one folder at a time (`tests/agent`, `tests/api`, ...), which covers the
   same tests. Or let GitHub do it for free: `gh workflow run ci.yml --ref <branch>` runs every free job (Linux and
   Windows tests, lint, types, browser and desktop e2e) on the pushed branch.
-- Never run Docker (the desktop container test), Windows Sandbox tests, the browser e2e suite, `live_server` tests or
+- Never run Docker (the desktop container test), the browser e2e suite, `live_server` tests or
   any benchmark in the session. CI runs them for $0. The first push is fine before a PR exists: "never open a PR with failing
   tests" means open the PR only after the dispatch run above is green.
 - Any run that uses a real `GEMINI_API_KEY` is a paid run. Keep `GEMINI_API_KEY=fake-test-key` in every test command.
@@ -38,7 +38,7 @@ every session. It adds what used to live only in the cloud project's memory and 
    `coder` subagents (Sonnet) write code in worktrees, and a one-file bug fix may use the light pipeline. Codex
    reviews; it does not code. The `lookalike` agent (Opus, read-only) lists other places that do the same kind of thing as the change; send each hit it says should be covered to a coder. The coder worktree has no `.venv`: use the main checkout's
    `.venv/bin/python` by absolute path with `PYTHONPATH=src`.
-3. **Integrate.** Run lint, types and the tests, and run the `lookalike` agent. If the story fixes a failure found in a paid run, add its free check: a scripted scenario in `evals/scenarios.py` that fails without the fix (the default; required when the fix changes what the model sees or how the loop acts), or, for an executor fix, keeps the failing task's recording `evals/recordings/osw_*.json` with `expected_score` so the nightly real-desktop replay tracks it. Name it on a "Free guard:" line of the PR body (KAN-252); a PR that fixes no paid-run failure needs no such line ("n/a" is also fine). Run the red-test check (`.venv/bin/python scripts/red_test_check.py --base origin/main`):
+3. **Integrate.** Run lint, types and the tests, and run the `lookalike` agent. If the story fixes a failure found in a paid run, add its free check: a scripted scenario in `evals/scenarios.py` that fails without the fix (the default; required when the fix changes what the model sees or how the loop acts), or, for an executor fix, keeps the failing task's recording `evals/recordings/osw_*.json` with `expected_score` so the free OSWorld replay tracks it. Name it on a "Free guard:" line of the PR body (KAN-252); a PR that fixes no paid-run failure needs no such line ("n/a" is also fine). Run the red-test check (`.venv/bin/python scripts/red_test_check.py --base origin/main`):
    every changed test must fail on main's code. Put the lesson in `CLAUDE.md` "Lessons" (or a guard in `tests/test_invariants.py`) if the fix is for a mistake found in review or by a failed run. Put a gitleaks-looking test string such as `key="..."` in a variable before the first push, because the scan reads every commit.
 4. **Real $0 check.** Push the branch and dispatch the free CI on it: `gh workflow run ci.yml --ref <branch>`, then
    `gh run list --workflow ci.yml --branch <branch>`. A green run (or job, e.g. "Browser end to end" or

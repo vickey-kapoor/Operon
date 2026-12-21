@@ -191,6 +191,62 @@ def _executor(handler, tmp_path):
                            post_action_wait_s=0)
 
 
+def _tiny_png() -> bytes:
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), (1, 2, 3)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_a_500_from_the_vm_screenshot_is_an_environment_error(tmp_path, monkeypatch):
+    """KAN-369: the VM's own server failing is EnvironmentUnavailableError, labelled environment_error.
+    capture() retries first (KAN-370), so its pauses are skipped here."""
+    import operon.environments.osworld as osworld_module
+    from operon.agent.failure_cause import cause_of_error
+    from operon.environments.base import EnvironmentUnavailableError
+    from operon.models.common import RunFailureCause
+
+    async def no_sleep(seconds):
+        return None
+
+    monkeypatch.setattr(osworld_module.asyncio, "sleep", no_sleep)
+
+    def handler(request):
+        return httpx.Response(500, text="boom")
+
+    executor = _executor(handler, tmp_path)
+    for call in (executor.capture, executor.peek_frame):
+        with pytest.raises(EnvironmentUnavailableError, match="OSWorld VM screenshot failed: HTTP 500") as info:
+            asyncio.run(call())
+        assert isinstance(info.value.__cause__, httpx.HTTPStatusError)
+        assert cause_of_error(info.value) is RunFailureCause.ENVIRONMENT_ERROR
+
+
+def test_a_connect_error_on_the_vm_screenshot_is_an_environment_error(tmp_path, monkeypatch):
+    import operon.environments.osworld as osworld_module
+    from operon.environments.base import EnvironmentUnavailableError
+
+    async def no_sleep(seconds):
+        return None
+
+    monkeypatch.setattr(osworld_module.asyncio, "sleep", no_sleep)
+
+    def handler(request):
+        raise httpx.ConnectError("refused", request=request)
+
+    with pytest.raises(EnvironmentUnavailableError, match="ConnectError"):
+        asyncio.run(_executor(handler, tmp_path).capture())
+
+
+def test_a_good_vm_screenshot_still_captures(tmp_path):
+    png = _tiny_png()
+    frame = asyncio.run(_executor(lambda request: httpx.Response(200, content=png), tmp_path).capture())
+    assert (frame.width, frame.height) == (8, 8)
+
+
 def test_execute_posts_python_to_vm(tmp_path):
     seen = {}
 
@@ -2213,18 +2269,25 @@ def test_a_dropped_connection_is_tried_again(tmp_path, monkeypatch):
 
 
 def test_a_screenshot_that_keeps_failing_still_ends_the_step_after_three_tries(tmp_path, monkeypatch):
+    """After the last try the VM's failure is labelled an environment error (KAN-369), with the 503 as its cause."""
+    from operon.environments.base import EnvironmentUnavailableError
+
     executor, calls, pauses = _flaky_screenshot(tmp_path, [503], monkeypatch)
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(EnvironmentUnavailableError, match="HTTP 503") as info:
         asyncio.run(executor.capture())
+    assert isinstance(info.value.__cause__, httpx.HTTPStatusError)
     assert len(calls) == 3 and pauses == [1.0, 2.0]
 
 
 @pytest.mark.parametrize("answer", [404, httpx.ReadTimeout])
 def test_a_4xx_or_a_timeout_is_not_tried_again(tmp_path, monkeypatch, answer):
     """A 4xx is a real refusal; a timeout already waited the client's full limit."""
+    from operon.environments.base import EnvironmentUnavailableError
+
     executor, calls, pauses = _flaky_screenshot(tmp_path, [answer, "ok"], monkeypatch)
-    with pytest.raises((httpx.HTTPStatusError, httpx.ReadTimeout)):
+    with pytest.raises(EnvironmentUnavailableError) as info:
         asyncio.run(executor.capture())
+    assert isinstance(info.value.__cause__, (httpx.HTTPStatusError, httpx.ReadTimeout))
     assert len(calls) == 1 and pauses == []
 
 
@@ -2262,9 +2325,12 @@ def test_a_retry_that_trickles_is_cut_at_the_budget_not_per_read(tmp_path, monke
         await asyncio.Event().wait()  # a request whose answer never finishes, whatever its per-read limit
 
     monkeypatch.setattr(executor, "_grab", grab)
+    from operon.environments.base import EnvironmentUnavailableError
+
     started = real_time.monotonic()
-    with pytest.raises(httpx.TimeoutException):
+    with pytest.raises(EnvironmentUnavailableError) as info:
         asyncio.run(executor.capture())
+    assert isinstance(info.value.__cause__, httpx.TimeoutException)
     assert len(calls) == 1 and len(hung) == 1 and pauses == [1.0]
     # Cut at the ~4 s left (the pause is not slept here); without the bound it would wait forever, so the
     # limit has a wide margin for a slow CI machine.
@@ -2274,17 +2340,22 @@ def test_a_retry_that_trickles_is_cut_at_the_budget_not_per_read(tmp_path, monke
 def test_no_retry_once_the_budget_is_spent(tmp_path, monkeypatch):
     """A retry that would not fit in the time left (pause plus at least a second for the request) is not made."""
     import operon.environments.osworld as osworld_module
+    from operon.environments.base import EnvironmentUnavailableError
 
     monkeypatch.setattr(osworld_module, "_CAPTURE_RETRY_BUDGET_S", 1.5)  # 1 s pause leaves under a second
     executor, calls, pauses = _flaky_screenshot(tmp_path, [500, "ok"], monkeypatch)
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(EnvironmentUnavailableError) as info:
         asyncio.run(executor.capture())
+    assert isinstance(info.value.__cause__, httpx.HTTPStatusError)
     assert len(calls) == 1 and pauses == []
 
 
 def test_the_fresh_look_peek_is_not_retried(tmp_path, monkeypatch):
     """The peek keeps its own short bound (KAN-266): it is not wrapped in the step screenshot's retries."""
+    from operon.environments.base import EnvironmentUnavailableError
+
     executor, calls, pauses = _flaky_screenshot(tmp_path, [500, "ok"], monkeypatch)
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(EnvironmentUnavailableError) as info:
         asyncio.run(executor.peek_frame())
+    assert isinstance(info.value.__cause__, httpx.HTTPStatusError)
     assert len(calls) == 1 and pauses == []

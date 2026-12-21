@@ -3,8 +3,35 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
+
+RUN_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")  # the run ids Operon makes; one rule for the API and the stores
+
+
+class RunFolderRefused(ValueError, FileNotFoundError):
+    """A run folder ``safe_run_dir`` will not hand out. It is a ``ValueError`` (a bad id) and also a
+    ``FileNotFoundError``, so every reader that answers a missing run with "not found" (a 404, an empty
+    list) does the same for a refused one instead of failing with a 500."""
+
+
+def safe_run_dir(root: str | Path, run_id: str) -> Path:
+    """``root/run_id``, refusing any id that is not one plain name or that leaves ``root``.
+
+    One shared check for every run folder built from an id that may come from a URL. It is
+    written with ``os.path`` (realpath, startswith) because that is the shape CodeQL
+    recognises as a path-injection sanitizer; ``pathlib`` ``resolve`` checks are not. The joined
+    path is resolved too, so a run folder that is a symlink out of ``root`` is refused."""
+    if not isinstance(run_id, str) or not RUN_ID_RE.fullmatch(run_id):
+        raise RunFolderRefused(f"invalid run id: {run_id!r}")
+    base = os.path.realpath(root)
+    full = os.path.realpath(os.path.join(base, run_id))
+    # Strip a trailing separator first, so a filesystem root ("/") still gives one separator. Keep the
+    # "... + os.sep" shape: it is the form CodeQL read as a guard in every scan of this code.
+    if not full.startswith(base.rstrip(os.sep) + os.sep):
+        raise RunFolderRefused(f"run id {run_id!r} escapes the runs directory")
+    return Path(full)
 
 
 def _env_path(name: str, default: Path) -> Path:
@@ -180,3 +207,12 @@ def desktop_artifacts_dir() -> Path:
 def test_artifacts_dir() -> Path:
     """Return the test artifact directory."""
     return _env_path("OPERON_TEST_ARTIFACTS_ROOT", runtime_dir() / "test-artifacts")
+
+
+def browser_profile_dir() -> Path:
+    """Return Operon's own persistent browser profile folder (KAN-406).
+
+    Always ``<runtime root>/browser-profile``: there is no setting to point it elsewhere, so it
+    can never be an everyday Chrome or Edge profile.
+    """
+    return runtime_dir() / "browser-profile"

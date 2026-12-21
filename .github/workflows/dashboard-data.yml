@@ -1,5 +1,5 @@
 name: Save run results to dashboard
-run-name: Save run results to dashboard (${{ github.event.workflow_run.name || 'manual import' }})
+run-name: Save run results to dashboard (${{ github.event.workflow_run.name || (github.event_name == 'schedule' && 'nightly free score') || 'manual import' }})
 
 # After a live benchmark finishes, write its reports to the eval dashboard's
 # Postgres database (Neon, connected to the operon-evals Vercel project); the
@@ -11,19 +11,30 @@ run-name: Save run results to dashboard (${{ github.event.workflow_run.name || '
 # Each run's summary gets its score with a 95% range and the change against the
 # previous run of the same grid cell (KAN-60); for a /bench run the same table is
 # posted as a comment on the pull request.
-# The nightly free score (KAN-248): when the nightly "Check code (tests, lint, types)" run on main finishes,
-# the "free-score" job saves its scorecard and better-or-worse line to the free_scores table.
+# The nightly free score (KAN-248): a schedule (04:23 and 05:23 UTC, after the 02:23 nightly "Check code (tests, lint, types)"
+# run on main, which takes about 12-17 minutes) makes the "free-score" job look up the newest completed scheduled run of
+# ci.yml on main and save its scorecard and better-or-worse line to the free_scores table. The second cron catches a slow
+# night; saving twice is harmless (the import keeps one row per run_id). Ordinary CI runs no longer start this workflow.
 # Both secrets are optional: without them the results are imported on their own.
 #
 # Run it by hand to import an older workflow run (run_ids, while its artifacts
 # last, 14 days) or reports committed at a git ref (backfill_ref; the default is
 # the last commit that kept them in dashboard/data/reports).
+# blob_cleanup (KAN-386) checks the blob store for files no task links to and for old
+# runs' step screens and trace zips: dry-run prints the list and saves it as the
+# blob-cleanup-list artifact; delete removes exactly that list, only with the sha of
+# the list a person approved (deleted files cannot be brought back). Each import also
+# runs the dry run at its end, and deletes only while the repository variable
+# OPERON_BLOB_AUTO_CLEANUP is "on" (set once the first list was approved).
 
 on:
   # guarded: the import job skips runs from forks (head repository check) and skipped runs
   workflow_run: # zizmor: ignore[dangerous-triggers]
-    workflows: ["Run Operon on test tasks (paid)", "Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Check code (tests, lint, types)"]
+    workflows: ["Run Operon on test tasks (paid)", "Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)"]
     types: [completed]
+  schedule:
+    - cron: "23 4 * * *"
+    - cron: "23 5 * * *"
   workflow_dispatch:
     inputs:
       run_ids:
@@ -34,14 +45,23 @@ on:
         description: "Also import dashboard/data/reports from this git ref (empty to skip)"
         required: false
         default: ""
+      blob_cleanup:
+        description: "Check the blob store for files nothing needs (KAN-386): none, dry-run, or delete (needs the approved list sha)"
+        type: choice
+        options: [none, dry-run, delete]
+        default: none
+      blob_cleanup_sha:
+        description: "For delete: the list sha a dry run printed and Vickey approved"
+        required: false
+        default: ""
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  # A pull request's CI run must not cancel a benchmark import that is waiting, so CI runs get their own groups.
-  group: ${{ github.event.workflow_run.name == 'Check code (tests, lint, types)' && format('dashboard-free-{0}', github.event.workflow_run.id) || 'dashboard-data' }}
+  # The nightly free score has its own group, so it never cancels or waits behind a benchmark import.
+  group: ${{ github.event_name == 'schedule' && 'dashboard-free-score' || 'dashboard-data' }}
   cancel-in-progress: false
 
 jobs:
@@ -49,7 +69,8 @@ jobs:
     name: Import the reports and post the results
     # A /bench check on an ordinary PR comment ends as "skipped": nothing ran, so nothing to import.
     # Runs from fork PRs are not imported: they could feed forged reports into the database and Blob.
-    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.name != 'Check code (tests, lint, types)' && github.event.workflow_run.head_repository.full_name == github.repository)
+    # A schedule is only for the free-score job.
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.head_repository.full_name == github.repository)
     # Cancelled runs are imported too: the tasks they ran still cost money, and live_bench
     # saves its report after every task (marked incomplete until the run finishes).
     runs-on: ubuntu-latest
@@ -62,6 +83,8 @@ jobs:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+      # KAN-386: deletes at the end of an import only once Vickey turned this on after approving the first list.
+      BLOB_CLEANUP: ${{ vars.OPERON_BLOB_AUTO_CLEANUP == 'on' && 'delete' || 'dry-run' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,8 +98,9 @@ jobs:
             exit 1
           fi
 
-      - name: Install the Postgres driver
-        run: python3 -m pip install --quiet "psycopg[binary]==3.3.9"
+      - name: Install the Postgres driver and Pillow
+        # Pillow turns the screenshots into smaller JPEGs before upload (KAN-386); the project's own pin.
+        run: python3 -m pip install --quiet "psycopg[binary]==3.3.9" "Pillow==13.0.0"
 
       - name: Install the Vercel Blob client
         if: env.BLOB_READ_WRITE_TOKEN != ''
@@ -114,7 +138,7 @@ jobs:
             find "$RUNNER_TEMP/m2w-$RID/$name" -type f -name 'mind2web-*.json' -exec cp {} "$dir/$name/" \;
           done
           if [ ! -d "$dir" ]; then echo "No benchmark artifacts in this run."; exit 0; fi
-          python3 -m evals.dashboard import "$dir" --run-url "$RUN_URL" --git-sha "$GIT_SHA" --blob --alert --alerts-file alerts.txt --comment-file results.md
+          python3 -m evals.dashboard import "$dir" --run-url "$RUN_URL" --git-sha "$GIT_SHA" --blob --blob-cleanup "$BLOB_CLEANUP" --alert --alerts-file alerts.txt --comment-file results.md
 
       - name: Alert Slack that the test run failed
         # Critical: the run crashed or timed out. A cancelled run was stopped by a person, so no alert.
@@ -178,7 +202,7 @@ jobs:
               find "$RUNNER_TEMP/m2w-$RID/$name" -type f -name 'mind2web-*.json' -exec cp {} "$dir/$name/" \;
             done
             if [ ! -d "$dir" ]; then echo "No benchmark artifacts in run $run_id."; continue; fi
-            python3 -m evals.dashboard import "$RUNNER_TEMP/artifacts/$run_id" --run-url "$run_url" --git-sha "$head_sha" --blob
+            python3 -m evals.dashboard import "$RUNNER_TEMP/artifacts/$run_id" --run-url "$run_url" --git-sha "$head_sha" --blob --blob-cleanup "$BLOB_CLEANUP"
           done
 
       - name: Import committed reports
@@ -203,8 +227,9 @@ jobs:
 
   free-score:
     name: Save the nightly free score
-    # Only the scheduled run on main of this repository: a pull request's CI run has no nightly scorecard to keep.
-    if: github.event_name == 'workflow_run' && github.event.workflow_run.name == 'Check code (tests, lint, types)' && github.event.workflow_run.event == 'schedule' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository
+    # Only the schedule, which GitHub runs on the default branch of this repository. The scorecard comes from the newest
+    # completed scheduled ci.yml run on main, never from a pull request's run.
+    if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -224,15 +249,62 @@ jobs:
       - name: Save the scorecard and the line
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
-          RUN_URL: ${{ github.event.workflow_run.html_url }}
         run: |
           if [ -z "$DATABASE_URL" ]; then
             echo "::error::Add the dashboard database's connection string as the DATABASE_URL repository secret."
             exit 1
           fi
+          latest=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event schedule --status completed --limit 1 --json databaseId,url --jq '.[] | "\(.databaseId) \(.url)"')
+          if [ -z "$latest" ]; then echo "No completed nightly CI run on main yet."; exit 0; fi
+          read -r RUN_ID RUN_URL <<< "$latest"
           # Outside the workspace, so nothing in the artifacts can shadow the checked-out code.
           dir="$RUNNER_TEMP/free-score/$RUN_ID"
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name free-scorecard --dir "$dir" || { echo "No scorecard in this run."; exit 0; }
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name free-score --dir "$dir" || echo "No better-or-worse line in this run."
           python3 -m evals.dashboard import-scorecard "$dir" --run-url "$RUN_URL"
+
+  blob-cleanup:
+    name: Clean up the blob store
+    # KAN-386: started by hand only, on the default branch's code like the import. It waits for the import job of
+    # the same run (a dispatch can ask for both), so a cleanup never plans while that import uploads.
+    needs: import
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.blob_cleanup != 'none'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read  # the checkout
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Install the Postgres driver and the Vercel Blob client
+        run: |
+          python3 -m pip install --quiet "psycopg[binary]==3.3.9"
+          npm ci --prefix dashboard --ignore-scripts --no-audit --no-fund
+
+      - name: List (and, only with an approved sha, delete) what nothing needs
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
+          MODE: ${{ inputs.blob_cleanup }}
+          EXPECT_SHA: ${{ inputs.blob_cleanup_sha }}
+        run: |
+          if [ "$MODE" = "delete" ]; then
+            if ! printf '%s' "$EXPECT_SHA" | grep -Eq '^[0-9a-f]{16}$'; then
+              echo "::error::delete needs blob_cleanup_sha: the 16-character list sha of the approved dry run."
+              exit 1
+            fi
+            python3 -m evals.dashboard cleanup-blobs --list-file blob-cleanup-list.tsv --delete --expect-sha "$EXPECT_SHA"
+          else
+            python3 -m evals.dashboard cleanup-blobs --list-file blob-cleanup-list.tsv
+          fi
+
+      - name: Save the list
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: blob-cleanup-list
+          path: blob-cleanup-list.tsv
+          if-no-files-found: ignore

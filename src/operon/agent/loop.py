@@ -85,6 +85,7 @@ from operon.agent.policy.trust_gate import (
 )
 from operon.agent.policy.verifier import VerifierService
 from operon.agent.resume_hint import RESUME_HINT_SOURCE, build_resume_hint
+from operon.agent.running_plan import parse_plan_block, strip_plan_block
 from operon.agent.step_context import StepContext
 from operon.agent.structure import ACT_ON_CONTROLS, STRUCTURE_TOOL_NAMES
 from operon.agent.structure.runner import ControlAction, is_control_action
@@ -93,6 +94,7 @@ from operon.clients.gemini import GeminiClient
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
 from operon.core.held_keys import held_key_refusal, held_keys_label
 from operon.core.logging_utils import url_origin_for_log
+from operon.core.paths import safe_run_dir
 from operon.core.run_logging import (
     run_dir_in,
     run_log_scope,
@@ -167,6 +169,8 @@ _CLICK_TEXT_ACTIONS = frozenset(
 # (KAN-264: a new window may not have started drawing) and at most
 # max(OPERON_SETTLE_MAX_S, 2.5 s); if no frame can be grabbed it is this fixed wait (KAN-203).
 # OPERON_CHANGE_NOTE alone keeps the fixed wait.
+# How a risk category reads at the head of an approval question; any other is capitalised as it is.
+_CATEGORY_LABELS = {"login": "Login", "irreversible_submit": "Irreversible submit"}
 _WARMUP_DELAY_S = 2.5
 
 # KAN-158: exception types that mean a bug in Operon, not a flaky screen, model or
@@ -813,7 +817,7 @@ class AgentLoop:
             except TimeoutError:
                 logger.warning("planner: no answer in %.0fs, running without a plan", PLANNER_DEADLINE_S)
                 return
-            run_dir = Path(self.run_store.root_dir) / record.run_id
+            run_dir = safe_run_dir(self.run_store.root_dir, record.run_id)
             if usage is not None:
                 # Where run-cost accounting looks (evals run_usage, observer summaries).
                 run_dir.mkdir(parents=True, exist_ok=True)
@@ -1533,19 +1537,33 @@ class AgentLoop:
         perceive(), so a hint added after it would only reach the model a step late.
         """
         override_hint = run_control.consume_override_hint(ctx.run_id)
-        if not override_hint:
-            return
-        ctx.override_text = (
-            f"[USER OVERRIDE HINT] The user provided this correction at step {ctx.step_index}: "
-            f"'{override_hint}'. Incorporate it into your next action decision."
-        )
+        note = run_control.consume_person_note(ctx.run_id)
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)
-        if callable(add_hints):
-            add_hints([ctx.override_text], source="user_override", run_id=ctx.run_id)
-            ctx.override_sent = True
-        # A person answered the model: its words-only streak starts over (KAN-204).
-        ctx.record.words_only_streak = 0
-        logger.info("Consumed user override hint for step %d: %r", ctx.step_index, override_hint)
+        if override_hint:
+            ctx.override_text = (
+                f"[USER OVERRIDE HINT] The user provided this correction at step {ctx.step_index}: "
+                f"'{override_hint}'. Incorporate it into your next action decision."
+            )
+            if callable(add_hints):
+                add_hints([ctx.override_text], source="user_override", run_id=ctx.run_id)
+                ctx.override_sent = True
+            # Lengths only: the person's words stay out of the log.
+            logger.info("Consumed user override hint for step %d (%d characters)", ctx.step_index, len(override_hint))
+        if note:
+            # Its own source: a message steers, it never marks the run corrected (KAN-391).
+            if callable(add_hints):
+                add_hints(
+                    [
+                        f"[USER MESSAGE] The user sent you this message at step {ctx.step_index}: "
+                        f"'{note}'. Take it into account in your next action decision."
+                    ],
+                    source="user_note",
+                    run_id=ctx.run_id,
+                )
+            logger.info("Consumed user message for step %d (%d characters)", ctx.step_index, len(note))
+        if override_hint or note:
+            # A person answered the model: its words-only streak starts over (KAN-204).
+            ctx.record.words_only_streak = 0
 
     async def _perceive_stage(self, ctx: StepContext) -> RunResponse | None:
         """Hints, then perceive the captured frame and store the observation."""
@@ -1583,12 +1601,24 @@ class AgentLoop:
         _enriched = self._apply_monitor_origin(decision.action, ctx.perception)
         if _enriched is not decision.action:
             decision = decision.model_copy(update={"action": _enriched})
+        plan = None
+        ctx.plan_answer = None
+        if get_settings().running_plan:
+            # KAN-388: take the model's own plan text once, here, and keep it out of everything else: the gates,
+            # the done checks, the step log, events and reports all read the stripped words. Nothing acts on it.
+            plan = decision.running_plan or parse_plan_block(decision.rationale)
+            decision = decision.model_copy(
+                update={"rationale": strip_plan_block(decision.rationale), "running_plan": None}
+            )
         ctx.decision = decision
         words = getattr(decision, "words_only", None)
         ctx.state.words_only_streak = ctx.state.words_only_streak + 1 if isinstance(words, str) else 0
         _trace("  3 POLICY OK", f"{ctx.record_stage('policy', _t0):.2f}s  action={decision.action.action_type.value!r}  target={decision.action.target_element_id!r}  rationale={decision.rationale[:80]!r}")
         ctx.policy_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, "policy", self.policy_service)
         ctx.state.current_subgoal = decision.active_subgoal
+        if plan is not None:
+            ctx.state.running_plan = plan
+            ctx.plan_answer = plan.answer
 
     async def _gate_stage(self, ctx: StepContext) -> RunResponse | None:
         """Stop if the run was cancelled; pause if the action needs a human."""
@@ -1867,7 +1897,7 @@ class AgentLoop:
         if callable(add_hints):
             add_hints([note], source="task_note", run_id=ctx.run_id)
         try:
-            step_dir = Path(self.run_store.root_dir) / ctx.run_id / f"step_{ctx.step_index}"
+            step_dir = safe_run_dir(self.run_store.root_dir, ctx.run_id) / f"step_{ctx.step_index}"
             step_dir.mkdir(parents=True, exist_ok=True)
             (step_dir / "task_note.txt").write_text(note, encoding="utf-8")
         except OSError as exc:
@@ -1876,7 +1906,7 @@ class AgentLoop:
     def _saved_plan_steps(self, run_id: str) -> list[str]:
         """The planner's steps from ``plan.json`` (empty when no plan was written)."""
         try:
-            data = json.loads((Path(self.run_store.root_dir) / run_id / "plan.json").read_text(encoding="utf-8"))
+            data = json.loads((safe_run_dir(self.run_store.root_dir, run_id) / "plan.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return []
         steps = data.get("steps") if isinstance(data, dict) else None
@@ -1956,6 +1986,8 @@ class AgentLoop:
             text = ctx.decision.action.text
             if text and text not in closing:
                 closing = f"{closing} {text}".strip()
+            if ctx.plan_answer and ctx.plan_answer not in closing:
+                closing = f"{closing} {ctx.plan_answer}".strip()  # KAN-388: the stripped plan's ANSWER line
             # From memory, not run.jsonl: the log is written by a background queue that may lag a step.
             rows = self._peek(ctx.run_id).proof_rows
             held = {row.get("step_index") for row in rows}
@@ -2044,6 +2076,8 @@ class AgentLoop:
             text = decision.action.text
             if text and text not in closing:
                 closing = f"{closing} {text}".strip()
+            if ctx.plan_answer and ctx.plan_answer not in closing:
+                closing = f"{closing} {ctx.plan_answer}".strip()  # KAN-388: the stripped plan's ANSWER line
             t0 = time.perf_counter()
             counts["checked"] = counts.get("checked", 0) + 1
             result: DoneCheckResult | None
@@ -2162,7 +2196,7 @@ class AgentLoop:
                 decision, "model_fields_set", ()
             )
             expectation = parse_expectation(
-                decision.rationale, decision.expected_change, field_is_reliable=reliable
+                decision.rationale or "", decision.expected_change, field_is_reliable=reliable
             )
             if expectation is None:
                 # The model did not say what it expects: remind it now and then.
@@ -2426,6 +2460,8 @@ class AgentLoop:
             visual_variance=executed_action.visual_variance,
             action_channels=channels,
             structure_problems=problems,
+            running_plan=state.running_plan if get_settings().running_plan else None,
+            plan_answer=ctx.plan_answer if get_settings().running_plan else None,
             **ctx.timing_fields(),
         )
         append_step_log(self._run_log_path(ctx.run_id), step_log)
@@ -2549,10 +2585,10 @@ class AgentLoop:
             return
         try:
             await bg_writer.flush()  # the run log and step timings are written in the background
-            efficiency = await asyncio.to_thread(run_efficiency, Path(root) / state.run_id)
+            efficiency = await asyncio.to_thread(run_efficiency, safe_run_dir(root, state.run_id))
             if getattr(state, "loop_flag", None):
                 efficiency["loop_flag"] = dict(state.loop_flag)
-            (Path(root) / state.run_id / "efficiency.json").write_text(
+            (safe_run_dir(root, state.run_id) / "efficiency.json").write_text(
                 json.dumps(efficiency, indent=2) + "\n", encoding="utf-8"
             )
             state.efficiency = efficiency
@@ -2664,7 +2700,7 @@ class AgentLoop:
         if root is None:
             return
         try:
-            with (Path(root) / run_id / "trust_gate_urls.jsonl").open("a", encoding="utf-8") as fh:
+            with (safe_run_dir(root, run_id) / "trust_gate_urls.jsonl").open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps({"url": url_origin_for_log(url)}) + "\n")
         except OSError as exc:
             self._recovered(run_id, "trust_gate_url_log", exc, level=logging.DEBUG)
@@ -2728,7 +2764,7 @@ class AgentLoop:
                         self._trust_gate.evaluate(
                             leaf,
                             current_url=current_url,
-                            stated_reason=decision.rationale,
+                            stated_reason=decision.rationale or "",
                             click_text=click_text if leaf is action else None,
                             intent=intent,
                         ),
@@ -2787,7 +2823,7 @@ class AgentLoop:
                 overall = "" if _shows_phrase(leaf, leaves, matched_phrases) else f" (matched '{trust.matched}')."
                 if trust.category:
                     return (
-                        f"{trust.category.capitalize()}: approve {_approval_text(leaf, leaves, matched_phrases)}"
+                        f"{_CATEGORY_LABELS.get(trust.category, trust.category.capitalize())}: approve {_approval_text(leaf, leaves, matched_phrases)}"
                         f"{site}?{overall} Resume to approve, or correct/stop."
                     )
                 return (
@@ -2812,7 +2848,7 @@ class AgentLoop:
             if leaf.action_type not in FILE_PATH_ACTIONS:
                 continue
             blocked_path = blocked_file_path(
-                leaf, intent=intent, run_dir=Path(self.run_store.root_dir) / run_id
+                leaf, intent=intent, run_dir=safe_run_dir(self.run_store.root_dir, run_id)
             )
             if blocked_path is not None:
                 _trace("  3 POLICY -> FILE_GUARD", f"blocked path {blocked_path!r}")
@@ -3151,6 +3187,7 @@ class AgentLoop:
                 recovery_decision=recovery,
                 decision_source=self._decision_source(decision, policy_debug, perception_debug),
                 action_channels=handover,
+                running_plan=state.running_plan if get_settings().running_plan else None,
                 **timing_kwargs,
             )
             append_step_log(self._run_log_path(record.run_id), handover_log)
@@ -3302,7 +3339,7 @@ class AgentLoop:
         record.artifact_paths.extend(await self._pre_step_failure_files(before_artifact_path, perception_debug))
         record.stop_reason = stop_reason
         # KAN-175: an error in the perceive stage is a perception failure unless it is a
-        # model API error or a provider block; the error text goes to state.json.
+        # model API error, a provider block or an environment server failure (environment_error); the error text goes to state.json.
         cause = cause_of_error(error)
         note_failure(
             record,

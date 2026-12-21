@@ -59,6 +59,8 @@ BOX: dict[str, tuple[int, int, int, int]] = {
     "add_widget": (100, 200, 300, 70),
     "go_cart": (100, 320, 300, 70),
     "place_order": (100, 200, 300, 80),
+    # sign-in page (KAN-406): one button that sets a cookie
+    "signin_btn": (100, 200, 300, 70),
 }
 
 
@@ -130,11 +132,13 @@ class TestSite:
         self.logged_in: str | None = None
         self.cart: list[str] = []
         self.orders: list[dict] = []
+        self.whoami: list[str] = []  # what each /whoami visit saw: "signed in" or "signed out"
 
     def state(self) -> dict:
         return {
             "form": self.form, "picks": list(self.picks), "events": list(self.events),
             "logged_in": self.logged_in, "cart": list(self.cart), "orders": list(self.orders),
+            "whoami": list(self.whoami),
         }
 
     # -- routing ------------------------------------------------------------
@@ -151,6 +155,15 @@ class TestSite:
         if path == "/home":
             return _page("Home", _link("link_products", "/t/products", "Products")
                          + _link("link_about", "/t/about", "About us"))
+        if path == "/signin":
+            return _page("Sign in", _link("signin_btn", "/t/signin_do", "Sign in"))
+        if path == "/signin_do":
+            # A cookie that lasts (Max-Age), as a real site's "keep me signed in" does.
+            return redirect("/t/whoami", ("Set-Cookie", "operon_e2e_session=ada; Path=/; Max-Age=3600"))
+        if path == "/whoami":
+            seen = "signed in" if request.cookies.get("operon_e2e_session") == "ada" else "signed out"
+            self.whoami.append(seen)
+            return _page("Signed in" if seen == "signed in" else "Signed out", "")
         if path == "/products":
             return _page("Products", _link("link_widget", "/t/widget", "Widget"))
         if path == "/about":

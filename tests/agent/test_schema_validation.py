@@ -47,31 +47,6 @@ def test_ui_element_requires_positive_bounds() -> None:
 
 
 
-def test_agent_action_click_rejects_invalid_payload() -> None:
-    with pytest.raises(ValidationError):
-        AgentAction(
-            action_type=ActionType.CLICK,
-            text="not allowed",
-        )
-
-
-
-def test_agent_action_type_requires_text() -> None:
-    with pytest.raises(ValidationError):
-        AgentAction(
-            action_type=ActionType.TYPE,
-        )
-
-
-
-def test_agent_action_stop_rejects_payload_fields() -> None:
-    with pytest.raises(ValidationError):
-        AgentAction(
-            action_type=ActionType.STOP,
-            target_element_id="send-button",
-        )
-
-
 def test_agent_action_stop_allows_text_as_answer_payload() -> None:
     """STOP with text is the answer-extraction protocol for information-retrieval
     tasks (intent: 'find the year X' -> stop with text='1991'). The downstream

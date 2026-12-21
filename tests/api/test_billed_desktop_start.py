@@ -15,6 +15,7 @@ from operon.api.runtime import loops
 from operon.core.runtime import current_runtime
 from operon.environments.base import EnvironmentProvider, ProviderCheck
 from operon.models.common import RunStatus, RunTaskRequest
+from operon.store.background_writer import bg_writer
 from operon.store.run_store import FileBackedRunStore
 
 
@@ -699,3 +700,446 @@ async def test_a_saved_desktop_runs_screenshot_never_starts_the_provider(monkeyp
     with pytest.raises(FrontDoorError):
         await frontdoor.step_screenshot("nope", 1)
     assert provider.calls == [] and current_runtime().desktop_provider is None
+
+
+# ── a stop decides from any start in flight, and a control checks the provider before it starts one ──
+
+
+def _stub_driving_loop(monkeypatch, store):
+    """A driving loop that records its cleanup, and the front door's cancel hooks stubbed out."""
+    from unittest.mock import AsyncMock
+
+    cleaned = AsyncMock()
+    loop = SimpleNamespace(run_store=store, _cleanup_completed_run=cleaned, executor=None)
+    monkeypatch.setattr(routes, "get_desktop_agent_loop", lambda: loop)
+    monkeypatch.setattr(loops, "get_desktop_agent_loop", lambda: loop)
+    cancel_auto, cleanup = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(frontdoor._tasks, "cancel_auto_run", cancel_auto)
+    monkeypatch.setattr(frontdoor._tasks, "cleanup_cancelled_run", cleanup)
+    monkeypatch.setattr(frontdoor._ws_stream, "publish_event", lambda e: None)
+    return cleaned, cleanup
+
+
+def _stop_by(kind: str, run_id: str):
+    from operon.models.common import StopRunRequest
+
+    if kind == "route":
+        return routes.desktop_stop_run(StopRunRequest(run_id=run_id))
+    return frontdoor.stop(run_id)
+
+
+def _status_of(answer) -> str:
+    status = answer["status"] if isinstance(answer, dict) else answer.status
+    return getattr(status, "value", status)
+
+
+@pytest.mark.parametrize("kind", ["route", "front_door"])
+async def test_a_stop_during_a_slow_billed_start_waits_for_it_then_cancels_through_the_loop(
+    monkeypatch, saved_desktop_run, kind
+):
+    """desktop_provider is set only after start() returns: a stop in that window used to see an idle process,
+    cancel the run from its saved state and answer while the billed start was still running."""
+    run_id, store = saved_desktop_run
+    await store.set_status(run_id, RunStatus.RUNNING)
+    provider = BilledProvider(slow=True)
+    _use(monkeypatch, provider)
+    cleaned, cleanup = _stub_driving_loop(monkeypatch, store)
+
+    starting = asyncio.ensure_future(loops.ensure_desktop_provider())
+    await asyncio.to_thread(provider.entered.wait, 5)
+    stopping = asyncio.ensure_future(_stop_by(kind, run_id))
+    await asyncio.sleep(0.3)
+    assert not stopping.done()  # it waits for the start instead of answering from the saved run
+    assert (await loops.desktop_read_view().run_store.get_run(run_id)).status is RunStatus.RUNNING
+
+    provider.release.set()
+    answer = await asyncio.wait_for(stopping, 5)
+    await starting
+    assert _status_of(answer) == "cancelled"
+    assert (await loops.desktop_read_view().run_store.get_run(run_id)).status is RunStatus.CANCELLED
+    assert provider.calls == ["check", "start"]  # shutdown, not a stop, owns stopping the machine
+    if kind == "route":
+        cleaned.assert_awaited_once_with(run_id)  # cancelled through the driving loop
+    else:
+        cleanup.assert_awaited_once()
+
+
+async def test_desktop_cleanup_during_a_slow_billed_start_answers_without_waiting_or_building_the_loop(
+    monkeypatch, saved_desktop_run
+):
+    """Before the provider is up this process has launched no apps: cleanup says so at once, and it never
+    builds the loop (which would block on the start). Once the provider is up it closes apps as before."""
+    from operon.models.common import CleanupRequest
+
+    provider = BilledProvider(slow=True)
+    _use(monkeypatch, provider)
+    executor = SimpleNamespace(cleanup_run=lambda rid: 2)
+    built: list[int] = []
+
+    def build_loop():
+        built.append(1)
+        return SimpleNamespace(executor=executor)
+
+    monkeypatch.setattr(routes, "get_desktop_agent_loop", build_loop)
+    starting = asyncio.ensure_future(loops.ensure_desktop_provider())
+    await asyncio.to_thread(provider.entered.wait, 5)
+    result = await asyncio.wait_for(routes.desktop_cleanup(CleanupRequest(run_id="run-1")), 2)
+    assert result.closed_count == 0 and built == []
+    assert not provider.release.is_set() and not starting.done()  # answered while the start was still running
+
+    provider.release.set()
+    await starting
+    assert (await routes.desktop_cleanup(CleanupRequest(run_id="run-1"))).closed_count == 2  # provider up: closes apps
+
+
+async def test_a_browser_stop_during_a_slow_billed_desktop_start_cancels_without_waiting(monkeypatch, tmp_path):
+    """Stop serves browser runs too (POST /runs/{id}/stop, operon run): it must not wait for a desktop start."""
+    from unittest.mock import AsyncMock
+
+    store = FileBackedRunStore(tmp_path / "browser-runs", environment="browser")
+    record = store.create_run("Open a page")
+    await store.set_status(record.run_id, RunStatus.RUNNING)
+    monkeypatch.setattr(frontdoor, "stored_environment", lambda run_id: "browser")  # not the desktop stub
+    monkeypatch.setattr(loops, "desktop_loop_holds_run", lambda run_id: False)
+    monkeypatch.setattr(loops, "get_agent_loop", lambda: SimpleNamespace(run_store=store, executor=None))
+    monkeypatch.setattr(loops, "get_desktop_agent_loop", lambda: pytest.fail("a browser stop builds no desktop loop"))
+    monkeypatch.setattr(frontdoor._tasks, "cancel_auto_run", AsyncMock())
+    monkeypatch.setattr(frontdoor._tasks, "cleanup_cancelled_run", AsyncMock())
+    monkeypatch.setattr(frontdoor._ws_stream, "publish_event", lambda e: None)
+    provider = BilledProvider(slow=True)
+    _use(monkeypatch, provider)
+
+    starting = asyncio.ensure_future(loops.ensure_desktop_provider())
+    await asyncio.to_thread(provider.entered.wait, 5)
+    try:
+        answer = await asyncio.wait_for(frontdoor.stop(record.run_id), 2)
+        assert answer["status"] == "cancelled"
+        assert (await store.get_run(record.run_id)).status is RunStatus.CANCELLED
+        assert not provider.release.is_set() and not starting.done()  # cancelled before the provider was released
+    finally:
+        provider.release.set()
+        await starting
+    assert provider.calls == ["check", "start"]
+
+
+@pytest.mark.parametrize("final", TERMINAL_STATUSES)
+@pytest.mark.parametrize("kind", ["route", "front_door"])
+async def test_stopping_a_finished_or_unknown_desktop_run_during_a_slow_start_does_not_wait(
+    monkeypatch, saved_desktop_run, final, kind
+):
+    from fastapi import HTTPException
+
+    run_id, store = saved_desktop_run
+    await store.set_status(run_id, final)
+    provider = BilledProvider(slow=True)
+    _use(monkeypatch, provider)
+    _stub_driving_loop(monkeypatch, store)
+    starting = asyncio.ensure_future(loops.ensure_desktop_provider())
+    await asyncio.to_thread(provider.entered.wait, 5)
+    try:
+        assert _status_of(await asyncio.wait_for(_stop_by(kind, run_id), 2)) == final.value
+        with pytest.raises((FrontDoorError, HTTPException)):  # an unknown run is a 404 at once
+            await asyncio.wait_for(_stop_by(kind, "nope"), 2)
+        assert not provider.release.is_set() and not starting.done()
+    finally:
+        provider.release.set()
+        await starting
+    assert provider.calls == ["check", "start"]
+
+
+@pytest.mark.parametrize("kind", ["route", "front_door"])
+async def test_a_stop_after_a_failed_start_stops_the_saved_run_and_starts_no_replacement(
+    monkeypatch, saved_desktop_run, kind
+):
+    """A failed start leaves desktop_starting set for shutdown. That is not "something started": a stop that went
+    through ensure_desktop_provider() would stop it and build a replacement billed machine."""
+    from operon.models.common import CleanupRequest
+
+    run_id, store = saved_desktop_run
+    await store.set_status(run_id, RunStatus.RUNNING)
+    provider = BilledProvider(fail=True)
+    _use(monkeypatch, provider)
+    with pytest.raises(RuntimeError, match="az vm start failed"):
+        await loops.ensure_desktop_provider()
+    runtime = current_runtime()
+    assert runtime.desktop_starting is provider and runtime.desktop_provider is None
+    assert runtime.desktop_start_task is not None and runtime.desktop_start_task.done()
+    monkeypatch.setattr(loops, "get_provider", lambda: pytest.fail("a stop must never build a replacement"))
+    monkeypatch.setattr(frontdoor._ws_stream, "publish_event", lambda e: None)
+
+    assert loops.nothing_started_here()
+    assert _status_of(await _stop_by(kind, run_id)) == "cancelled"
+    assert (await routes.desktop_cleanup(CleanupRequest(run_id=run_id))).closed_count == 0
+    assert provider.calls == ["check", "start"]  # no stop (shutdown owns it), no second check or start
+    assert runtime.desktop_starting is provider and runtime.desktop_provider is None
+
+
+async def test_nothing_started_here_is_false_for_live_and_for_a_start_in_flight(monkeypatch):
+    runtime = current_runtime()
+    assert loops.nothing_started_here()  # fake-billed, nothing built, no start task
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "live")
+    assert not loops.nothing_started_here()
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "fake-billed")
+    pending = asyncio.get_running_loop().create_future()
+    monkeypatch.setattr(runtime, "desktop_start_task", pending)
+    assert not loops.nothing_started_here()
+    pending.set_result(None)
+    assert loops.nothing_started_here()
+
+
+def _record_provider(store, run_id: str, provider: str) -> None:
+    import json
+
+    path = store.root_dir / run_id / "settings.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["OPERON_ENVIRONMENT"] = provider
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+async def _saved_as(store, run_id, *, status, takeover=False, interrupted=False) -> None:
+    from operon.models.common import StopReason
+
+    record = await store.get_run(run_id)
+    record.status, record.in_takeover = status, takeover
+    record.stop_reason = StopReason.INTERRUPTED if interrupted else None
+    await store.save_state(record)
+
+
+def _step_request(run_id):
+    from operon.models.common import StepRequest
+
+    return StepRequest(run_id=run_id)
+
+
+def _resume_request(run_id):
+    from operon.models.common import ResumeRequest
+
+    return ResumeRequest(run_id=run_id)
+
+
+_WAITING = {"status": RunStatus.WAITING_FOR_USER}
+_RUNNING = {"status": RunStatus.RUNNING}
+_TAKEN_OVER = {"status": RunStatus.RUNNING, "takeover": True}
+_INTERRUPTED = {"status": RunStatus.FAILED, "interrupted": True}
+
+
+@pytest.mark.parametrize(("call", "saved"), [
+    (lambda r: frontdoor.approve(r), _WAITING),
+    (lambda r: frontdoor.decline(r, "no"), _WAITING),
+    (lambda r: frontdoor.pause(r), _RUNNING),
+    (lambda r: frontdoor.take_over(r), _RUNNING),
+    (lambda r: frontdoor.hand_back(r), _TAKEN_OVER),
+    (lambda r: frontdoor.user_input(r, {"input_type": "click"}), _TAKEN_OVER),
+    (lambda r: frontdoor.resume_interrupted(r), _INTERRUPTED),
+    (lambda r: routes.desktop_resume_run(_resume_request(r)), _WAITING),
+    (lambda r: routes.desktop_resume_interrupted(r), _INTERRUPTED),
+    (lambda r: routes.desktop_step_run(_step_request(r)), _RUNNING),
+], ids=["approve", "decline", "pause", "take_over", "hand_back", "user_input", "resume_interrupted",
+        "desktop_resume", "desktop_resume_interrupted", "desktop_step"])
+async def test_a_run_of_another_provider_is_refused_before_this_machine_starts(
+    monkeypatch, saved_desktop_run, call, saved
+):
+    """check_resume_environment ran on the loop, after ensure_desktop_provider(): an azure-vm process that
+    approved a windows-sandbox run booted the Azure VM and then refused."""
+    from fastapi import HTTPException
+
+    run_id, store = saved_desktop_run
+    await _saved_as(store, run_id, **saved)
+    _record_provider(store, run_id, "windows-sandbox")
+    provider = BilledProvider()
+    _use(monkeypatch, provider)
+    monkeypatch.setattr(frontdoor, "get_settings", lambda: SimpleNamespace(checkpoints=True))
+    monkeypatch.setattr(routes, "require_checkpoints", lambda: None)
+    monkeypatch.setattr(loops, "get_desktop_agent_loop", lambda: pytest.fail("no loop may be built"))
+    monkeypatch.setattr(routes, "get_desktop_agent_loop", lambda: pytest.fail("no loop may be built"))
+
+    with pytest.raises((FrontDoorError, HTTPException), match="windows-sandbox"):
+        await call(run_id)
+    assert provider.calls == [] and current_runtime().desktop_provider is None
+    assert current_runtime().desktop_starting is None
+
+
+async def test_a_desktop_run_with_no_recorded_provider_is_refused_before_the_machine_starts(
+    monkeypatch, saved_desktop_run
+):
+    run_id, store = saved_desktop_run
+    await _saved_as(store, run_id, status=RunStatus.WAITING_FOR_USER)
+    (store.root_dir / run_id / "settings.json").unlink()
+    provider = BilledProvider()
+    _use(monkeypatch, provider)
+    with pytest.raises(FrontDoorError, match="no recorded environment provider"):
+        await frontdoor.approve(run_id)
+    assert provider.calls == []
+
+
+async def test_the_check_compares_with_the_provider_this_process_built_not_the_setting(
+    monkeypatch, saved_desktop_run
+):
+    run_id, store = saved_desktop_run
+    await _saved_as(store, run_id, status=RunStatus.WAITING_FOR_USER)
+    _record_provider(store, run_id, "fake-billed")
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "windows-sandbox")  # settings changed after the provider was built
+    monkeypatch.setattr(current_runtime(), "desktop_provider", BilledProvider())
+    loops.check_saved_run_environment(await store.get_run(run_id))  # the built provider is fake-billed: fine
+    _record_provider(store, run_id, "windows-sandbox")
+    with pytest.raises(ValueError, match="started in windows-sandbox"):
+        loops.check_saved_run_environment(await store.get_run(run_id))
+
+
+async def test_stopping_a_run_of_another_provider_still_cancels_it_without_starting_a_machine(
+    monkeypatch, saved_desktop_run
+):
+    run_id, store = saved_desktop_run
+    await _saved_as(store, run_id, status=RunStatus.RUNNING)
+    _record_provider(store, run_id, "windows-sandbox")
+    provider = BilledProvider()
+    _use(monkeypatch, provider)
+    monkeypatch.setattr(frontdoor._ws_stream, "publish_event", lambda e: None)
+    assert _status_of(await _stop_by("route", run_id)) == "cancelled"
+    other = store.create_run("another")
+    await store.set_status(other.run_id, RunStatus.RUNNING)
+    _record_provider(store, other.run_id, "windows-sandbox")
+    assert _status_of(await _stop_by("front_door", other.run_id)) == "cancelled"
+    assert provider.calls == []
+
+
+def _run_end_rows(store, run_id: str) -> int:
+    import json
+
+    lines = (store.root_dir / run_id / "run.jsonl").read_text(encoding="utf-8").splitlines()
+    return sum(1 for line in lines if line.strip() and json.loads(line).get("record_type") == "run_end")
+
+
+async def test_a_front_door_stop_rereads_the_run_from_a_fresh_view_after_waiting_for_a_failing_start(
+    monkeypatch, saved_desktop_run
+):
+    """The waiting stop held one view, whose store caches the run, so after the wait it still saw RUNNING for a
+    run another path had cancelled on disk, cancelled it again and wrote a second run_end row."""
+    run_id, store = saved_desktop_run
+    await store.set_status(run_id, RunStatus.RUNNING)
+    provider = BilledProvider(slow=True, fail=True)
+    _use(monkeypatch, provider)
+    monkeypatch.setattr(frontdoor._ws_stream, "publish_event", lambda e: None)
+    monkeypatch.setattr(loops, "get_desktop_agent_loop", lambda: pytest.fail("a stop must not build the loop"))
+
+    async def requester():
+        with pytest.raises(RuntimeError, match="az vm start failed"):
+            await loops.ensure_desktop_provider()
+
+    starting = asyncio.ensure_future(requester())
+    await asyncio.to_thread(provider.entered.wait, 5)
+    stopping = asyncio.ensure_future(frontdoor.stop(run_id))
+    await asyncio.sleep(0.3)
+    assert not stopping.done()  # waiting on the start; it has read the run as RUNNING into its own view
+
+    other = loops.FileBackedRunStore("desktop")  # a fresh store: another path cancels the run on disk meanwhile
+    assert (await other.get_run(run_id)).status is RunStatus.RUNNING  # loads it from disk into the fresh store
+    await other.set_status(run_id, RunStatus.CANCELLED)
+    await bg_writer.flush()  # the cancel is written through the background writer
+    assert _run_end_rows(store, run_id) == 1
+
+    provider.release.set()
+    answer = await asyncio.wait_for(stopping, 5)
+    await starting
+    assert answer["status"] == "cancelled"
+    assert (await loops.desktop_read_view().run_store.get_run(run_id)).status is RunStatus.CANCELLED
+    assert _run_end_rows(store, run_id) == 1  # the stop did not cancel it again
+    assert provider.calls == ["check", "start"]
+
+
+class _TwoStartsProvider(BilledProvider):
+    """Every start waits for its own release and then fails; ``entered`` is set once per start."""
+
+    def __init__(self) -> None:
+        super().__init__(fail=True)
+        self.gates = [threading.Event(), threading.Event()]
+        self.entries = [threading.Event(), threading.Event()]
+        self.starts = 0
+
+    def start(self) -> None:
+        index = self.starts
+        self.starts += 1
+        self.calls.append("start")
+        self.entries[index].set()
+        assert self.gates[index].wait(10)
+        raise RuntimeError("az vm start failed")
+
+
+@pytest.mark.parametrize("kind", ["route", "front_door"])
+async def test_a_stop_waits_for_a_retry_that_began_after_its_first_wait_and_starts_no_machine(
+    monkeypatch, saved_desktop_run, kind
+):
+    """The first start fails and its requester retries in the same turn, before the waiting stop wakes. The stop
+    used to see the second start in flight, join it through ensure_desktop_provider(), and raise its error with
+    the run still running. It now waits for the second start too, and cancels from the saved run when that fails."""
+    run_id, store = saved_desktop_run
+    await store.set_status(run_id, RunStatus.RUNNING)
+    provider = _TwoStartsProvider()
+    _use(monkeypatch, provider)
+    monkeypatch.setattr(frontdoor._ws_stream, "publish_event", lambda e: None)
+    monkeypatch.setattr(loops, "get_desktop_agent_loop", lambda: pytest.fail("a stop must not build the loop"))
+    monkeypatch.setattr(routes, "get_desktop_agent_loop", lambda: pytest.fail("a stop must not build the loop"))
+    real_ensure = loops.ensure_desktop_provider
+    ensure_calls: list[str] = []
+
+    async def counted_ensure():
+        ensure_calls.append("ensure")
+        await real_ensure()
+
+    async def requester():
+        failures = 0
+        for _ in range(2):  # the retry is the existing behavior: the next request replaces a failed start
+            try:
+                await real_ensure()
+            except RuntimeError:
+                failures += 1
+        return failures
+
+    requesting = asyncio.ensure_future(requester())
+    await asyncio.to_thread(provider.entries[0].wait, 5)
+    monkeypatch.setattr(loops, "ensure_desktop_provider", counted_ensure)
+    stopping = asyncio.ensure_future(_stop_by(kind, run_id))
+    await asyncio.sleep(0.2)
+    assert not stopping.done()  # waiting on the first start
+
+    provider.gates[0].set()
+    await asyncio.to_thread(provider.entries[1].wait, 5)
+    await asyncio.sleep(0.2)
+    assert not stopping.done()  # the second start is in flight: still waiting, not joined through ensure
+    assert ensure_calls == []
+
+    provider.gates[1].set()
+    answer = await asyncio.wait_for(stopping, 5)
+    assert await requesting == 2
+    assert _status_of(answer) == "cancelled"
+    assert (await loops.desktop_read_view().run_store.get_run(run_id)).status is RunStatus.CANCELLED
+    assert provider.starts == 2  # the requester's two; the stop started no third machine
+    assert provider.calls == ["check", "start", "stop", "check", "start"]  # the one stop is the requester's replacement
+    assert ensure_calls == []
+
+
+@pytest.mark.parametrize("kind", ["route", "front_door"])
+async def test_stopping_a_run_of_another_provider_during_a_slow_start_waits_then_cancels_not_refuses(
+    monkeypatch, saved_desktop_run, kind
+):
+    """A stop never checks the environment provider, also on the path that waits for a start and drives the loop:
+    a leftover run of another provider is cancelled, not refused with a 409."""
+    run_id, store = saved_desktop_run
+    await _saved_as(store, run_id, status=RunStatus.RUNNING)
+    _record_provider(store, run_id, "windows-sandbox")
+    provider = BilledProvider(slow=True)
+    _use(monkeypatch, provider)
+    cleaned, cleanup = _stub_driving_loop(monkeypatch, store)
+
+    starting = asyncio.ensure_future(loops.ensure_desktop_provider())
+    await asyncio.to_thread(provider.entered.wait, 5)
+    stopping = asyncio.ensure_future(_stop_by(kind, run_id))
+    await asyncio.sleep(0.2)
+    assert not stopping.done()  # waits for the start, does not refuse
+
+    provider.release.set()
+    answer = await asyncio.wait_for(stopping, 5)
+    await starting
+    assert _status_of(answer) == "cancelled"
+    assert (await store.get_run(run_id)).status is RunStatus.CANCELLED
+    assert provider.calls == ["check", "start"]

@@ -24,19 +24,29 @@ from PIL import Image, ImageDraw, ImageFont
 
 from operon.api.run_export import effective_secret_steps, screenshot_is_secret
 from operon.core.secret_text import clean_text, secret_needles
+from operon.core.vault import SecretError, stored_secret_values
 
 _STEP = re.compile(r"^step_(\d+)$")
 _CAPTION_H = 44
 
 
+class FramesWithheld(FileNotFoundError):
+    """The screenshots were left out because a stored secret could not be read (KAN-415); not "there are none"."""
+
+
 def frames_of(run_dir: Path) -> list[Path]:
-    """The run's screenshots in order: each step's before.png, then the last after.png."""
+    """The run's screenshots in order: each step's before.png, then the last after.png.
+
+    Raises ``FramesWithheld`` when a stored secret cannot be read, so no frame of the run is used."""
     steps = sorted(
         (int(m.group(1)), p) for p in run_dir.iterdir() if p.is_dir() and (m := _STEP.match(p.name))
     )
     # KAN-103: a GIF or video is public, so leave out what a cleaned run export drops: the shots of a
     # step that typed a secret and the screen right after it.
-    secret = effective_secret_steps(run_dir)
+    try:
+        secret = effective_secret_steps(run_dir, stored=stored_secret_values(strict=True))
+    except SecretError:  # KAN-415: with an unreadable stored secret a crashed step cannot be shown to be clean
+        raise FramesWithheld("the screenshots were left out because a stored secret could not be read") from None
     shots = [
         p / "before.png"
         for n, p in steps
@@ -56,7 +66,12 @@ def task_of(run_dir: Path) -> str:
         intent = str(json.loads((run_dir / "state.json").read_text(encoding="utf-8")).get("intent") or "")
     except (OSError, ValueError):
         return ""
-    return clean_text(intent, secret_needles())
+    try:
+        needles = secret_needles(strict=True)
+    except SecretError:  # KAN-415: an unreadable stored secret could show in clear, so no caption
+        print("demo_gif: the caption was left out because a stored secret could not be read", file=sys.stderr)
+        return ""
+    return clean_text(intent, needles)
 
 
 def latest_run(root: Path) -> Path:

@@ -108,19 +108,42 @@ def _under_the_persons_control(record) -> bool:
     return record.status not in TERMINAL and bool(getattr(record, "in_takeover", False))
 
 
-async def _require_run(run_id: str, *, drive: bool = True, drive_if=None):
+async def _require_run(
+    run_id: str, *, drive: bool = True, drive_if=None, check_environment: bool = True,
+    wait_for_start: bool = False,
+):
     """The run's loop and record. A desktop run is read from its saved files first; the (possibly
     billed) machine starts only when the run needs it: ``drive`` is False for a read (status, report), and
     for a driving call ``drive_if(record)`` decides (default: the run has not finished), so stopping or
-    refusing a finished run never starts a machine that nothing would then stop."""
+    refusing a finished run never starts a machine that nothing would then stop. Before a machine
+    starts for the run, a run saved under another environment provider is refused (409), so the wrong
+    machine never boots; a stop passes ``check_environment=False``, since it must cancel any leftover run.
+    ``wait_for_start`` (a stop) waits for a billed start in flight, but only for a saved desktop run that has
+    not finished: a browser run, a finished run and an unknown run never wait for a machine."""
     if _loops.loop_for_run(run_id) is None and _environment_of(run_id) == "desktop":
         view = _loops.desktop_read_view()
         saved = await view.run_store.get_run(run_id)
         if saved is None:
             raise FrontDoorError("Run not found", 404)
+        # A failed start's requester may begin another at once, so look again after each wait and each read:
+        # the decision below follows the last check with no await, so a stop never joins a start it did not see.
+        while wait_for_start and saved.status not in TERMINAL and _loops.start_in_flight():
+            await _loops.wait_for_pending_start()
+            # Read again from a fresh view, as /desktop/stop does: a view's run store caches the record, so the
+            # first view would still show RUNNING for a run that ended on disk while the start ran, and the
+            # stop would cancel it again (a second run_end row). The rest of the stop uses this view and record.
+            view = _loops.desktop_read_view()
+            saved = await view.run_store.get_run(run_id)
+            if saved is None:
+                raise FrontDoorError("Run not found", 404)
         needs_machine = drive_if(saved) if drive_if is not None else saved.status not in TERMINAL
         if not (drive and needs_machine):
             return view, saved
+        if check_environment:
+            try:
+                _loops.check_saved_run_environment(saved)
+            except ValueError as exc:  # the run started in another environment provider
+                raise FrontDoorError(str(exc)) from exc
         await _loops.ensure_desktop_provider()  # a billed machine starts off the event loop
     loop = _loop_of(run_id)
     record = await loop.run_store.get_run(run_id)
@@ -600,7 +623,13 @@ async def hand_back(run_id: str, note: str | None = None) -> dict[str, Any]:
 
 
 async def stop(run_id: str) -> dict[str, Any]:
-    loop, record = await _require_run(run_id, drive_if=lambda r: not _loops.nothing_started_here())
+    # A live desktop run waits while a billed start is in flight in this process (something this process launched,
+    # including a retry that begins after the first wait), then is re-read from a fresh view and, if it has not
+    # finished, cancelled through the driving loop. A browser run, a finished run and an unknown run never wait. A failed
+    # start leaves nothing to drive: the saved-run path stops it. A stop never starts a machine.
+    loop, record = await _require_run(
+        run_id, drive_if=lambda r: r.status not in TERMINAL and not _loops.nothing_started_here(),
+        check_environment=False, wait_for_start=True)
     was_live = record.status not in TERMINAL
     if was_live and isinstance(loop, _loops._StoredDesktopRuns):
         # Left behind by an earlier process and nothing started here: stop it from the saved run alone.

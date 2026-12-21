@@ -667,9 +667,19 @@ class NativeBrowserExecutor(Executor):
                     await page.keyboard.press("Control+A")
                     await page.keyboard.press("Backspace")
                 await page.keyboard.type(text)
-                input_sent = True  # a failure between the focus click and here stays a failed type
                 if action.press_enter:
-                    await page.keyboard.press("Enter")
+                    try:
+                        await page.keyboard.press("Enter")
+                    except Exception as exc:
+                        # KAN-400: the text was typed and Enter was not. Not "type failed:" (the done
+                        # check reads that as a refusal before any key) and not success (Enter did not run).
+                        return self._fail(
+                            action,
+                            redact(f"type ran but Enter failed: {exc}", secret_values),
+                            FailureCategory.EXECUTION_ERROR,
+                        )
+                # A failure between the focus click and here stays a failed type; after Enter it is a step after.
+                input_sent = True
             elif at is ActionType.PRESS_KEY:
                 page = await self._current_page()
                 if action.key is None:

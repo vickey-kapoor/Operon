@@ -96,3 +96,35 @@ async def test_a_secret_that_cannot_be_resolved_still_says_type_failed(tmp_path:
     assert result.success is False
     assert result.detail.startswith("type failed:")
     page.keyboard.type.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_type_whose_enter_fails_is_a_failure_that_says_the_text_was_typed(tmp_path: Path) -> None:
+    page = _page()
+    page.keyboard.press = AsyncMock(side_effect=RuntimeError("enter exploded"))
+    executor = _executor(tmp_path, page)
+
+    result = await executor.execute(AgentAction(action_type=ActionType.TYPE, text="hello", press_enter=True))
+
+    page.keyboard.type.assert_awaited_once_with("hello")
+    assert result.success is False
+    assert result.artifact_path is None
+    assert result.detail.startswith("type ran but Enter failed:")
+    assert not result.detail.startswith("type failed:")  # the done check reads that one as a refusal before any key
+
+
+@pytest.mark.asyncio
+async def test_done_check_counts_the_text_but_not_the_enter_of_a_type_whose_enter_failed() -> None:
+    from operon.agent.done_proof import LoggedAction, _collect_executed
+
+    executed = {
+        "action": {"action_type": "type", "text": "hello", "press_enter": True},
+        "success": False,
+        "detail": "type ran but Enter failed: enter exploded",
+        "failure_category": "execution_error",
+    }
+    found: list[LoggedAction] = []
+    _collect_executed(executed, found)
+
+    assert any(a.action_type == "type" and a.text == "hello" for a in found)
+    assert not any(a.action_type == "press_key" for a in found)

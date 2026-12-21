@@ -487,6 +487,27 @@ def test_main_passes_the_gemini_model_asks_for_its_id_and_labels_the_report(tmp_
     assert report["model_id"] == "gemini-3.8-flash" and report["label"] == "Gemini 3.8 Flash · OSWorld"
 
 
+@pytest.mark.parametrize("extra", [[], ["--gemini-model", "gemini-4-carbon"]])
+def test_kan_401_main_gives_the_task_and_the_probe_the_default_endpoints_not_the_shells(tmp_path, monkeypatch, extra) -> None:
+    seen = []
+    for name in ("OPERON_MODEL_REGISTRY", "GEMINI_API_BASE_URL", "ANTHROPIC_API_BASE_URL", "OPENAI_API_BASE_URL"):
+        monkeypatch.setenv(name, "https://inherited-from-the-runner.example/v1")
+
+    def fake_run(cmd, env=None, **kw):
+        seen.append(("probe" if "-c" in cmd else "task", env))
+        return _Done(stdout="a-model-id\n")
+
+    monkeypatch.setattr(osworld, "checkout_commit", lambda: "f" * 40)
+    _stub_task(monkeypatch)
+    code = osworld.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "out"), "--operon-python", "operon-py", *extra],
+                        env_factory=lambda repo: _FakeEnv(), run=fake_run)
+    assert code == 0 and {kind for kind, _ in seen} == {"probe", "task"}
+    for _kind, env in seen:
+        assert env["OPERON_MODEL_REGISTRY"] == "" and env["OPENAI_API_BASE_URL"] == ""
+        assert env["GEMINI_API_BASE_URL"] == osworld.GEMINI_API_BASE_URL
+        assert env["ANTHROPIC_API_BASE_URL"] == osworld.ANTHROPIC_API_BASE_URL
+
+
 @pytest.mark.parametrize(("argv", "message"), [
     (["--gemini-model", "gemini-9"], "--gemini-model must be one of"),
     (["--gemini-model", "gemini-3.8-flash", "--model", "claude-sonnet-5-5"], "--gemini-model is for Gemini runs"),
@@ -537,7 +558,7 @@ def test_kan_401_the_registry_and_model_endpoints_are_set_not_inherited(monkeypa
     for name in ("OPERON_MODEL_REGISTRY", "GEMINI_API_BASE_URL", "ANTHROPIC_API_BASE_URL", "OPENAI_API_BASE_URL"):
         monkeypatch.setenv(name, "https://inherited-from-the-runner.example/v1")
     clean = Settings.from_env({})
-    for kwargs in ({}, {"model": "claude-sonnet"}, {"gemini_model": "gemini-4-carbon"}):
+    for kwargs in ({}, {"model": "claude-sonnet-5-5"}, {"gemini_model": "gemini-4-carbon"}):
         env = osworld.operon_env("http://vm:5000", "/runs", **kwargs)
         assert env["OPERON_MODEL_REGISTRY"] == clean.model_registry == ""
         assert env["GEMINI_API_BASE_URL"] == clean.gemini_api_base_url

@@ -165,6 +165,20 @@ def test_kan_401_the_registry_and_model_endpoints_are_set_not_inherited(monkeypa
         assert env["OPENAI_API_BASE_URL"] == clean.openai_api_base_url == ""
 
 
+def test_kan_401_the_task_subprocess_env_ignores_the_shells_model_endpoints(repo, tmp_path, monkeypatch) -> None:
+    google = "https://generativelanguage.googleapis.com/v1beta/models"
+    for argv, backend in (([], "computer_use"), (["--model", "claude-sonnet-5-5"], "model")):
+        for name in ("OPERON_MODEL_REGISTRY", "GEMINI_API_BASE_URL", "ANTHROPIC_API_BASE_URL", "OPENAI_API_BASE_URL"):
+            monkeypatch.setenv(name, "https://inherited-from-the-runner.example/v1")
+        code, calls, _ = go(["--limit", "1", *argv], repo, tmp_path / backend)
+        assert code == 0
+        (_cmd, env, _kw), = calls["run"]
+        assert env["OPERON_DESKTOP_BACKEND"] == backend
+        assert env["OPERON_MODEL_REGISTRY"] == "" and env["OPENAI_API_BASE_URL"] == ""
+        assert env["GEMINI_API_BASE_URL"] == google
+        assert env["ANTHROPIC_API_BASE_URL"] == "https://api.anthropic.com/v1/messages"
+
+
 def test_the_task_subprocess_gets_the_waa_argv_and_env(repo, tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
     monkeypatch.setenv("OPERON_TOOLS", "all")

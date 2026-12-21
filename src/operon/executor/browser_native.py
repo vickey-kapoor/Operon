@@ -818,14 +818,15 @@ class NativeBrowserExecutor(Executor):
                         FailureCategory.EXECUTION_TARGET_NOT_FOUND,
                     )
                 await page.mouse.click(*point)
-                input_sent = True
 
                 # Wait for OS picker to appear, then run deterministic macro.
                 await asyncio.sleep(1.0)
                 macro_result = await asyncio.to_thread(run_os_picker_macro, file_path)
 
-                after_path = await self._capture_after()
                 if macro_result.outcome is PickerOutcome.SUCCESS:
+                    # KAN-400: only a successful macro means the file was chosen; the click alone is not input.
+                    input_sent = True
+                    after_path = await self._capture_after()
                     return self._ok(action, macro_result.detail, after_path)
 
                 category_map = {
@@ -836,6 +837,11 @@ class NativeBrowserExecutor(Executor):
                 failed = self._fail(
                     action, macro_result.detail, category_map[macro_result.outcome]
                 )
+                try:
+                    after_path = await self._capture_after()
+                except Exception as exc:  # keep the macro's own failure; no screenshot to name
+                    logger.debug("screenshot after failed upload_file_native failed: %s", exc)
+                    return failed
                 return ExecutedAction(
                     action=failed.action,
                     success=False,

@@ -128,3 +128,64 @@ async def test_done_check_counts_the_text_but_not_the_enter_of_a_type_whose_ente
 
     assert any(a.action_type == "type" and a.text == "hello" for a in found)
     assert not any(a.action_type == "press_key" for a in found)
+
+
+def _upload_executor(tmp_path: Path):
+    page = _page()
+    executor = _executor(tmp_path, page)
+    executor._run_headless[executor._current_run_id or ""] = False
+    executor._headless = False
+    return executor
+
+
+def _upload_action() -> AgentAction:
+    return AgentAction(action_type=ActionType.UPLOAD_FILE_NATIVE, x=10, y=20, text="/tmp/f.txt")
+
+
+@pytest.mark.asyncio
+async def test_native_upload_macro_failure_survives_a_failing_capture(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    from operon.executor.os_picker_macro import PickerMacroResult, PickerOutcome
+    from operon.models.common import FailureCategory
+
+    executor = _upload_executor(tmp_path)
+    _boom(executor)
+    macro = PickerMacroResult(outcome=PickerOutcome.FILE_NOT_REFLECTED, detail="file not reflected")
+    with patch("operon.executor.browser_native.run_os_picker_macro", return_value=macro):
+        result = await executor.execute(_upload_action())
+
+    assert result.success is False
+    assert result.failure_category is FailureCategory.FILE_NOT_REFLECTED
+    assert result.artifact_path is None
+    assert "file not reflected" in result.detail
+
+
+@pytest.mark.asyncio
+async def test_native_upload_macro_exception_is_a_failure(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    executor = _upload_executor(tmp_path)
+    with patch("operon.executor.browser_native.run_os_picker_macro", side_effect=RuntimeError("macro exploded")):
+        result = await executor.execute(_upload_action())
+
+    assert result.success is False
+    assert result.detail.startswith("upload_file_native failed:")
+    assert "macro exploded" in result.detail
+
+
+@pytest.mark.asyncio
+async def test_native_upload_success_with_a_failing_capture_is_reported_as_run(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    from operon.executor.os_picker_macro import PickerMacroResult, PickerOutcome
+
+    executor = _upload_executor(tmp_path)
+    _boom(executor)
+    macro = PickerMacroResult(outcome=PickerOutcome.SUCCESS, detail="picked")
+    with patch("operon.executor.browser_native.run_os_picker_macro", return_value=macro):
+        result = await executor.execute(_upload_action())
+
+    assert result.success is True
+    assert result.artifact_path is None
+    assert "upload_file_native ran" in result.detail

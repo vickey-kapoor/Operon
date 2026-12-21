@@ -48,7 +48,7 @@ def _split_late_headers(lines: list[str]) -> list[str]:
     line ends there and a step line comes next, so prose such as "my plan: go" is left alone."""
     out: list[str] = []
     for i, line in enumerate(lines):
-        late = _LATE_HEADER.match(line)
+        late = _LATE_HEADER.match(line) if line else None
         if late is not None and (
             late.group("rest").strip() or (i + 1 < len(lines) and _STEP.match(lines[i + 1]) is not None)
         ):
@@ -138,6 +138,11 @@ def _split_inline(lines: list[str]) -> list[str]:
     ("PLAN: [x] a [>] b ANSWER: c"): break such a line before its header's body, each checkbox and ANSWER."""
     out: list[str] = []
     for line in _split_late_headers(lines):
+        # splitlines() can produce one empty line per character. Keep the block
+        # boundaries without running the header, step and answer patterns.
+        if not line:
+            out.append(line)
+            continue
         head = _INLINE_HEADER.match(line)
         if head is None:
             if _STEP.match(line) or _ANSWER.match(line):
@@ -162,7 +167,7 @@ def parse_plan_block(text: str | None) -> RunningPlan | None:
     if not text or not _may_hold_plan(text):
         return None
     lines = _split_inline(_lines(text))
-    starts = [i for i, line in enumerate(lines) if _HEADER.match(line)]
+    starts = [i for i, line in enumerate(lines) if line and _HEADER.match(line)]
     if not starts:
         return None
     steps: list[PlanStep] = []
@@ -198,12 +203,12 @@ def strip_plan_block(text: str | None) -> str:
     if not text or not _may_hold_plan(text):
         return text or ""
     lines = _split_inline(_lines(text))
-    if not any(_HEADER.match(line) for line in lines):
+    if not any(line and _HEADER.match(line) for line in lines):
         return text
     out: list[str] = []
     i = 0
     while i < len(lines):
-        if not _HEADER.match(lines[i]):
+        if not lines[i] or not _HEADER.match(lines[i]):
             out.append(lines[i])
             i += 1
             continue

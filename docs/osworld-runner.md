@@ -216,7 +216,7 @@ a file of its own.
   exit N, http CODE`; curl exit 7 is refused, 28 timed out), and the first shot adds the container's `ip -br addr` and
   `ip route`. Once the build is past `DIAG_AFTER` seconds (default 7200) and the probe still is not http 200, `waa.sh`
   runs `windows_diag` one time: it starts a small receiver in the container (port 8099, three paths, 5 MB limit, stops
-  after 15 minutes) and types one PowerShell command into Windows' Run box through QMP (after waiting `DIAG_RUN_WAIT`, 8 s, for the box). The command posts WAA's setup
+  after 15 minutes) and types one PowerShell command into Windows' Run box through QMP (Esc first, to close a box or dialog an earlier try left open, then Win+R and a wait of `DIAG_RUN_WAIT`, 8 s, for the box). The command posts WAA's setup
   log `C:\oem\ps_script_log.txt` (read with `Get-Content`, because install.bat still has it open for writing), `netstat -ano`
   and the state of WAA's `WindowsArena_OnLogon` task (last run time and result), which land in the `waa-build-screens` artifact as
   `diag-log.txt`, `diag-net.txt` and `diag-task.txt` (plus `diag-receiver.log`, the receiver's own output: a listening line, then one line per request), next to a last screenshot and a `shots.log` line listing which of

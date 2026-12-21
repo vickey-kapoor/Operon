@@ -793,8 +793,8 @@ def test_the_diag_command_fits_the_run_box_and_every_character_has_a_key() -> No
 def test_qmp_type_opens_run_with_win_r_types_each_character_and_presses_enter(tmp_path: Path) -> None:
     command = _diag_command()
     sent = _run_type(tmp_path, command)
-    assert sent[0] == ["meta_l", "r"] and sent[-1] == ["ret"]
-    typed = sent[1:-1]
+    assert sent[0] == ["esc"] and sent[1] == ["meta_l", "r"] and sent[-1] == ["ret"]
+    typed = sent[2:-1]
     assert len(typed) == len(command)
     for ch, keys in zip(command, typed, strict=True):
         if ch == " ":
@@ -812,7 +812,7 @@ def test_qmp_type_opens_run_with_win_r_types_each_character_and_presses_enter(tm
             if typed_ch == ch:
                 assert typed_keys == keys
     # characters the table has that the command does not use
-    assert _run_type(tmp_path, "a{*}b")[1:-1] == [["a"], ["shift", "bracket_left"], ["shift", "8"], ["shift", "bracket_right"], ["b"]]
+    assert _run_type(tmp_path, "a{*}b")[2:-1] == [["a"], ["shift", "bracket_left"], ["shift", "8"], ["shift", "bracket_right"], ["b"]]
 
 
 def test_qmp_type_sends_no_key_at_all_when_one_character_has_no_key(tmp_path: Path) -> None:
@@ -955,13 +955,13 @@ def test_windows_diag_never_runs_when_the_server_answers(tmp_path: Path) -> None
 
 def test_failing_docker_exec_calls_never_stop_the_shot_loop_or_the_build(tmp_path: Path) -> None:
     data = _with_iso(tmp_path)
-    done = _waa_sh(tmp_path, "build-image", **_diag_env([["screenshot in operon-waa-build", 2], ["diag files in operon-waa-build", 1]], FAKE_EXEC_FAIL="1"))
+    done = _waa_sh(tmp_path, "build-image", **_diag_env([["screenshot in operon-waa-build", 4], ["diag files in operon-waa-build", 2]], FAKE_EXEC_FAIL="1"))
     assert done.returncode == 0, done.stdout + done.stderr
     assert (data / "golden" / "windows.boot").exists()
     log = (data / "build-shots" / "shots.log").read_text(encoding="utf-8")
-    assert len(re.findall(r"screenshot in operon-waa-build: exit 1", log)) >= 2  # the loop went on after the diagnostics
+    assert len(re.findall(r"screenshot in operon-waa-build: exit 1", log)) >= 4  # the loop went on after the diagnostics
     assert "curl exit 1, http none" in log
-    assert 1 <= len(_diag_runs(tmp_path)) <= 2  # the task file never arrives, so the one retry may also have run
+    assert len(_diag_runs(tmp_path)) == 2  # the task file never arrives: the first try and the one retry, loop still going
 
 
 def test_a_failed_start_probes_the_server_next_to_its_last_screenshot(tmp_path: Path) -> None:
@@ -1013,10 +1013,10 @@ def test_qmp_type_leaves_qemu_time_to_play_each_key_so_its_queue_never_fills(tmp
     """QEMU holds each press and release 30 ms and drops events past 1024 queued: pause at least 2 x 30 ms per key."""
     sent = _run_type(tmp_path, "aB:", key_delay="0.05")
     sleeps = _sleeps(tmp_path)
-    assert sleeps[0] == 7.0  # the wait for the Run box
-    per_key = sleeps[1:]
-    assert len(per_key) == 3  # one pause after each typed key (not after Win+R or Enter)
-    for keys, pause in zip(sent[1:-1], per_key, strict=True):
+    assert sleeps[0] == 1.0 and sleeps[1] == 7.0  # after Esc, then the wait for the Run box
+    per_key = sleeps[2:]
+    assert len(per_key) == 3  # one pause after each typed key (not after Esc, Win+R or Enter)
+    for keys, pause in zip(sent[2:-1], per_key, strict=True):
         assert pause >= len(keys) * 2 * 0.03 + 0.05 - 1e-9
     assert per_key[1] > per_key[0]  # a shifted key is two keys and waits longer
 
@@ -1036,13 +1036,9 @@ def test_the_receiver_logs_one_line_per_request(tmp_path: Path) -> None:
     assert "POST '/nope' content-length=1 -> 404" in lines
 
 
-def _retry_env(until: list, **extra: str) -> dict[str, str]:
-    return _diag_env(until, **extra)
-
-
 def test_the_command_is_typed_once_more_when_the_task_file_never_arrived(tmp_path: Path) -> None:
     data = _with_iso(tmp_path)
-    done = _waa_sh(tmp_path, "build-image", **_retry_env([["probe 20.20.20.21:5000", 4], ["diag files in operon-waa-build", 2]]))
+    done = _waa_sh(tmp_path, "build-image", **_diag_env([["probe 20.20.20.21:5000", 4], ["diag files in operon-waa-build", 2]]))
     assert done.returncode == 0, done.stdout + done.stderr
     assert len(_diag_runs(tmp_path)) == 2  # the first try and exactly one retry, though more shots followed
     log = (data / "build-shots" / "shots.log").read_text(encoding="utf-8")
@@ -1051,7 +1047,7 @@ def test_the_command_is_typed_once_more_when_the_task_file_never_arrived(tmp_pat
 
 def test_the_command_is_not_typed_again_when_the_task_file_arrived(tmp_path: Path) -> None:
     data = _with_iso(tmp_path)
-    done = _waa_sh(tmp_path, "build-image", **_retry_env([["probe 20.20.20.21:5000", 3], ["diag files in operon-waa-build", 1]],
+    done = _waa_sh(tmp_path, "build-image", **_diag_env([["probe 20.20.20.21:5000", 3], ["diag files in operon-waa-build", 1]],
                                                           FAKE_DIAG_FILE=str(tmp_path / "home" / "waa-data" / "build-shots" / "diag-task.txt")))
     assert done.returncode == 0, done.stdout + done.stderr
     assert len(_diag_runs(tmp_path)) == 1

@@ -137,7 +137,7 @@ except Exception as exc:
     note("error: " + repr(exc) + "\n")
 PY
 
-# The python run inside WAA's container to type one command into Windows' Run box (Win+R) through QMP send-key, one
+# The python run inside WAA's container to type one command into Windows' Run box (Esc, then Win+R) through QMP send-key, one
 # key at a time on a US layout. argv: the command, then the pause between keys and the wait for the Run box (seconds).
 # A character with no key in the table stops it before any key is sent. Every QMP reply goes to /shots/qmp.log.
 # Python 3.9 compatible.
@@ -185,6 +185,8 @@ try:
     def press(keys):
         ask({"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": k} for k in keys], "hold-time": 30}})
     ask({"execute": "qmp_capabilities"})
+    press(["esc"])  # closes a Run box or an error dialog an earlier try left open, which would swallow the text
+    time.sleep(1.0)
     press(["meta_l", "r"])
     time.sleep(run_wait)
     for keys in plan:

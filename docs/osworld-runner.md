@@ -7,8 +7,8 @@ Claude Sonnet 5.5 per token, prices in `models.yaml`, the one model catalog, KAN
 pick how many tasks and the cost cap each time. Those two tiers cost about 4.4x to 5.3x gemini-3.5-flash per token ($8/$40 against $1.50/$9 per million in/out; claude-opus-5-5 and gemini-4-carbon, $4/$20, about 2.2x to 2.7x), so set the cap from the price (estimated from per-token prices, not measured). OpenAI bills cache writes at 1.25x the input price (gpt-6.3-astra $10, gpt-6.2-sol $2.50 per million, per OpenAI's model pages) and the cost cap counts that input at the plain rate, so it can under-count by up to 25% of cache-written input. The done check (when `donecheck` is on) still uses `OPERON_DONE_CHECK_MODEL` (`src/operon/core/settings.py:144`, read at `src/operon/agent/loop.py:1900`), gemini-3.5-flash by default, whatever `gemini_model` the run uses.
 
 It runs on the Google Cloud VM `operon-osworld` (KAN-224; project `propane-cubist-479515-c5`, zone
-`us-central1-a`), made with Terraform in `infra/gcp` (see `infra/gcp/README.md`; a change there waits for Vickey's
-"merge", KAN-279). It used to run on the Azure VM `operon-linux`, which was deleted.
+`us-central1-a`), made with Terraform in `infra/gcp` (see `infra/gcp/README.md`; a change there is
+`needs-vickey`, KAN-279). It used to run on the Azure VM `operon-linux`, which was deleted.
 
 ```
 start-vm   check keys, prove the token and remove leftover runners (jit-runner.sh cleanup), start the VM

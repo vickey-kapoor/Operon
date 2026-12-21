@@ -16,7 +16,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 CI: dict[str, Any] = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
 JOBS: dict[str, Any] = CI["jobs"]
-SERIAL_JOBS = ("desktop", "desktop-windows", "browser-e2e", "live-server")
+SERIAL_JOBS = ("desktop-windows", "browser-e2e", "live-server")
 
 
 def _run_lines(job: str) -> list[str]:
@@ -92,6 +92,11 @@ def test_xdist_is_a_locked_dev_dependency() -> None:
 
 def _desktop_steps() -> list[dict[str, Any]]:
     return JOBS["desktop"]["steps"]
+
+
+def test_linux_desktop_runs_the_full_suite_on_three_isolated_workers() -> None:
+    line = _pytest_line("desktop", "pytest tests/desktop_e2e")
+    assert line == 'uv run pytest tests/desktop_e2e -m desktop_container -o addopts="" -n 3 --dist loadfile -v --tb=short'
 
 
 def test_the_desktop_job_prebuilds_the_image_from_the_actions_cache_before_pytest() -> None:

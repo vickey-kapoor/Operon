@@ -219,12 +219,14 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # Each xdist worker starts its own XFCE container from the prebuilt image.
+      # Keep module fixtures together and drive only one test at a time per display.
       - name: Run the desktop tests (the image is already built)
         env:
           GEMINI_API_KEY: fake-test-key
           OPERON_E2E_REQUIRE_DESKTOP: "true"
           OPERON_E2E_ARTIFACTS_DIR: ${{ runner.temp }}/e2e-artifacts
-        run: uv run pytest tests/desktop_e2e -m desktop_container -o addopts="" -v --tb=short
+        run: uv run pytest tests/desktop_e2e -m desktop_container -o addopts="" -n 3 --dist loadfile -v --tb=short
 
       - name: Upload the run evidence (screenshots, run.jsonl, state.json)
         if: always()

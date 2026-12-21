@@ -131,6 +131,8 @@ qmp_shot() {  # qmp_shot CONTAINER  (writes /shots/<UTC time>.png in it; never f
 # Empty one screenshot folder under $DATA (its files are root-owned), so an upload never holds an earlier run's shots.
 # The image may not be on the VM yet (prepare pulls it); then no earlier run could have written there.
 fresh_shots() {  # fresh_shots NAME
+  # Made first by the runner user: a missing $DATA would otherwise be created root-owned by docker's -v.
+  mkdir -p "$DATA"
   if docker image inspect "$WAA_IMAGE" >/dev/null 2>&1; then as_root "$DATA:/data" rm -rf "/data/$1"; fi
   mkdir -p "$DATA/$1"
 }
@@ -174,7 +176,7 @@ PY
     [ -n "$name" ] || continue
     seen[$name]=1
     if [ -n "$url" ] && { curl --proto '=https' -fsSL -r 0-0 -o /dev/null --max-time 60 "$url" \
-        || curl --proto '=https' -fsSLI -o /dev/null --max-time 60 "$url"; } 2>/dev/null; then
+        || curl --proto '=https' -fsSLI -o /dev/null --max-time 20 "$url"; } 2>/dev/null; then
       echo "download link ok: $name: $url"
       alive[$name]=1
     else
@@ -185,7 +187,7 @@ PY
     [ -n "${alive[$tool]:-}" ] || dead="$dead [$tool]"
   done
   [ -n "$dead" ] || return 0
-  die "no working download link for:$dead (WAA's setup would skip them): nothing was downloaded or built"
+  die "no working download link for:$dead (WAA's setup would skip them): the ISO was not downloaded and nothing was built"
 }
 
 build_image() {

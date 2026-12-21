@@ -875,6 +875,30 @@ def test_result_text_is_cleaned_not_dropped_when_operon_is_not_importable(monkey
     assert "log" not in rows[0]
 
 
+def test_result_text_is_left_out_when_a_stored_secret_cannot_be_read(tmp_path, monkeypatch, capsys) -> None:
+    from evals.dashboard import clean_result_text
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    secret = "hunter2-vault-" + "value"
+    vault.set_secret("readable", "other-vault-" + "value")
+    vault.set_secret("bank", secret)
+    real = vault.get_secret
+
+    def flaky(name: str):  # a real vault entry that cannot be read: only a strict read notices
+        if name == "bank":
+            raise vault.SecretError("could not read secret")
+        return real(name)
+
+    monkeypatch.setattr(vault, "get_secret", flaky)
+    rows = clean_result_text([{"task": "t", "log": f"typed {secret}", "error": "boom", "note": "n", "steps": 3}])
+    assert "log" not in rows[0] and "error" not in rows[0] and secret not in json.dumps(rows)
+    assert rows[0]["steps"] == 3
+    err = capsys.readouterr().err
+    assert "stored secret could not be read" in err and secret not in err
+
+
+
 # ---------- KAN-258: compare each benchmark run with the last good one and flag a drop ----------
 
 

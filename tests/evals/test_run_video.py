@@ -201,3 +201,26 @@ def test_osworld_videos_run_under_the_operon_python(tmp_path) -> None:
         raise OSError("no python")
 
     assert osworld.save_task_videos(results, out, "/nope", run=raising) == 0
+
+
+def test_an_unreadable_stored_secret_leaves_the_action_captions_out(tmp_path, monkeypatch, capsys) -> None:
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    secret = "hunter2-vault-" + "value"
+    vault.set_secret("readable", "other-vault-" + "value")
+    vault.set_secret("bank", secret)
+    real = vault.get_secret
+
+    def flaky(name: str):  # a real vault entry that cannot be read: only a strict read notices
+        if name == "bank":
+            raise vault.SecretError("could not read secret")
+        return real(name)
+
+    monkeypatch.setattr(vault, "get_secret", flaky)
+    run = _run(tmp_path)
+    row = {"step_index": 1, "executed_action": {"action": {"action_type": "type", "text": secret}}}
+    (run / "run.jsonl").write_text(json.dumps(row), encoding="utf-8")
+    assert run_video.actions_of(run) == {}
+    err = capsys.readouterr().err
+    assert "stored secret could not be read" in err and secret not in err

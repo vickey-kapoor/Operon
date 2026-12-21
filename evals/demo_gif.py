@@ -24,6 +24,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from operon.api.run_export import effective_secret_steps, screenshot_is_secret
 from operon.core.secret_text import clean_text, secret_needles
+from operon.core.vault import SecretError
 
 _STEP = re.compile(r"^step_(\d+)$")
 _CAPTION_H = 44
@@ -56,7 +57,12 @@ def task_of(run_dir: Path) -> str:
         intent = str(json.loads((run_dir / "state.json").read_text(encoding="utf-8")).get("intent") or "")
     except (OSError, ValueError):
         return ""
-    return clean_text(intent, secret_needles())
+    try:
+        needles = secret_needles(strict=True)
+    except SecretError:  # KAN-415: an unreadable stored secret could show in clear, so no caption
+        print("demo_gif: the caption was left out because a stored secret could not be read", file=sys.stderr)
+        return ""
+    return clean_text(intent, needles)
 
 
 def latest_run(root: Path) -> Path:

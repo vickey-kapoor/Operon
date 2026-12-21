@@ -521,6 +521,15 @@ def _secret_text() -> Any:
     return secret_text
 
 
+def _secret_errors() -> tuple[type[Exception], ...]:
+    """``SecretError`` when Operon is installed; empty without it (no vault there, so nothing raises it)."""
+    try:
+        from operon.core.vault import SecretError
+    except ImportError:
+        return ()
+    return (SecretError,)
+
+
 def clean_result_text(results: list[dict]) -> list[dict]:
     """``results`` with the free-text fields (``FREE_TEXT_RESULT_FIELDS``) masked like a cleaned run export (KAN-103).
 
@@ -534,9 +543,15 @@ def clean_result_text(results: list[dict]) -> list[dict]:
         )
         return [{k: v for k, v in r.items() if k not in FREE_TEXT_RESULT_FIELDS} for r in results]
     try:
-        needles = module.secret_needles()
+        needles = module.secret_needles(strict=True)
     except ImportError:  # no Operon install, so no vault or settings: the shape rules alone
         needles = []
+    except _secret_errors():  # KAN-415: an unreadable stored secret could show in clear, so leave the text out
+        print(
+            "dashboard: " + ", ".join(FREE_TEXT_RESULT_FIELDS) + " are left out of the results because a stored secret could not be read",
+            file=sys.stderr,
+        )
+        return [{k: v for k, v in r.items() if k not in FREE_TEXT_RESULT_FIELDS} for r in results]
     return [
         {k: module.clean_text(v, needles) if k in FREE_TEXT_RESULT_FIELDS and isinstance(v, str) else v for k, v in r.items()}
         for r in results

@@ -30,6 +30,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from evals.demo_gif import frames_of, task_of
 from operon.core.secret_text import clean_text, secret_needles
+from operon.core.vault import SecretError
 
 FPS = 2
 _CAPTION_H = 72
@@ -69,7 +70,11 @@ def _describe(action: dict[str, Any]) -> str:
 def actions_of(run_dir: Path) -> dict[int, str]:
     """Step number to a short action summary, read from ``run.jsonl``. Empty if unreadable."""
     out: dict[int, str] = {}
-    needles = secret_needles()
+    try:
+        needles = secret_needles(strict=True)
+    except SecretError:  # KAN-415: an unreadable stored secret could show in clear, so no action captions
+        print("run_video: the action captions were left out because a stored secret could not be read", file=sys.stderr)
+        return out
     try:
         lines = (run_dir / "run.jsonl").read_text(encoding="utf-8").splitlines()
     except OSError:

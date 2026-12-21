@@ -124,7 +124,7 @@ async def test_ctrl_c_takes_over_and_enter_hands_back(monkeypatch, tmp_path) -> 
     real_hand_back = loop.hand_back
     loop.hand_back = finish_after_hand_back
     code, report = await cli.drive(
-        cli.LocalClient(), {"intent": "x", "permission_mode": "auto"}, ask=ask, out=lambda _: None,
+        cli.LocalClient(), {"intent": "x", "permission_mode": "ask"}, ask=ask, out=lambda _: None,
         poll_s=0.01, interrupts=interrupts,
     )
 

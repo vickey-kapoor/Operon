@@ -46,3 +46,20 @@ def test_the_big_picture_uses_the_step_feed_not_the_artifact_route() -> None:
 def test_the_stop_row_shows_the_answer_field() -> None:
     assert re.search(r"\bs\.answer\b", _JS)
     assert "Final answer: " in _JS and "step-answer" in _JS
+
+
+def test_a_cost_under_half_a_cent_is_never_shown_as_zero() -> None:
+    import json
+    import shutil
+    import subprocess
+
+    import pytest
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    start = _JS.index("function costText")
+    body = _JS[start:_JS.index("function statusLine")]
+    script = body + "console.log(JSON.stringify([0.001, 0.0049, 0.005, 0, 0.5, null].map(costText)));"
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=60, check=True, encoding="utf-8")
+    assert json.loads(out.stdout) == ["<$0.01", "<$0.01", "$0.01", "$0.00", "$0.50", "cost not recorded"]

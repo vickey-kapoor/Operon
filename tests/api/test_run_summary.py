@@ -1,0 +1,248 @@
+"""KAN-394: what the Run room shows when a run ends: banner, final answer, summary card, and the
+past-run list with steps and cost. Offline: a real front door over a scripted loop, no model."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+from operon.agent.policy.thin import OwnDoneVerifier
+from operon.api import frontdoor, step_feed, ws_stream
+from operon.api.runtime import loops, tasks
+from operon.api.server import app
+from operon.core import vault
+from operon.models.common import StepRequest, StopReason
+from operon.models.policy import ActionType, AgentAction
+from operon.models.verification import VerificationResult, VerificationStatus
+from operon.store.background_writer import bg_writer
+from tests.fixtures.frontdoor import CLICK_SAVE, build_loop
+
+SECRET = "hunter2-vault-value-XYZ"
+
+
+@pytest.fixture
+def scheduled(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    calls: list[str] = []
+    monkeypatch.setattr(tasks, "schedule_auto_run", lambda loop, run_id, max_steps: calls.append(run_id))
+    return calls
+
+
+def _use(monkeypatch: pytest.MonkeyPatch, loop) -> None:
+    monkeypatch.setattr(loops, "get_agent_loop", lambda: loop)
+    monkeypatch.setattr(loops, "desktop_loop_holds_run", lambda run_id: False)
+    monkeypatch.setattr(ws_stream, "publish_event", lambda event: None)
+
+
+def _client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8080")
+
+
+async def _start(client: httpx.AsyncClient, **body) -> dict:
+    response = await client.post("/app/api/runs", json={"intent": "Save the form", **body})
+    assert response.status_code == 202, response.text
+    return response.json()
+
+
+def _step(n: int, action_type: str, label: str, *, ok: bool = True, text: str | None = None, detail: str = "ok") -> dict:
+    return {"step": n, "action_type": action_type, "label": label, "ok": ok, "text": text, "detail": detail, "checked_by": "none"}
+
+
+def _ctx(secret_steps: set[int] | None, needles: list[str] | None = None) -> step_feed.FeedContext:
+    return step_feed.FeedContext("run-x", Path("."), "browser", needles if needles is not None else [], set(), secret_steps)
+
+
+def _card(steps: list[dict], *, ctx: step_feed.FeedContext | None = None, **kw) -> dict:
+    args = {"succeeded": True, "done_checked": True, "final_message": "Done.", "failure_detail": None, **kw}
+    return step_feed.finished_summary(ctx or _ctx(set()), steps, **args)
+
+
+def test_the_card_lists_what_was_done_the_values_and_how_it_was_checked() -> None:
+    steps = [
+        _step(1, "navigate", "Visited example.com"),
+        _step(2, "type", "Typed text", text="Bright Smile"),
+        _step(3, "click", "Clicked (1, 2)", ok=False, detail="no element there"),
+        _step(4, "stop", "Stopped", text="All booked."),
+    ]
+    card = _card(steps, final_message="All booked.")
+    assert card["done"] == ["Visited example.com", "Typed text"]  # a stop and a failed action are not "done"
+    assert card["values"] == [{"step": 2, "value": "Bright Smile"}]
+    assert card["could_not"] == ["Step 3: Clicked (1, 2) (no element there)"]
+    assert card["checked"][0] == "A separate check agreed the task was done."
+    assert "3 of 4 steps" in card["checked"][1]
+    assert card["final_answer"] == "All booked."
+    assert _card(steps, done_checked=False)["checked"][0].startswith("Nothing checked it")
+    assert _card(steps, succeeded=False, done_checked=None)["checked"][0].startswith("Not checked")
+
+
+def test_a_stored_secret_is_masked_in_the_answer_the_values_and_the_reason(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    vault.set_secret("bank", SECRET)
+    needles = list(step_feed.default_masker().needles())
+    steps = [_step(1, "type", "Typed text", text=f"pin {SECRET}"), _step(2, "click", "Clicked", ok=False, detail=f"bad {SECRET}")]
+    card = _card(steps, ctx=_ctx(set(), needles), final_message=f"The code is {SECRET}", failure_detail=f"stuck on {SECRET}")
+    assert SECRET not in repr(card)
+    assert "[secret]" in card["final_answer"] and "[secret]" in card["values"][0]["value"] and "[secret]" in card["why"]
+
+
+def test_a_type_that_stopped_before_typing_is_not_shown_as_a_value() -> None:
+    steps = [_step(1, "type", "Typed text", text="hello", detail="Stopped before typing: the page asked a question")]
+    assert _card(steps)["values"] == []
+    steps[0]["detail"] = "ok"
+    assert _card(steps)["values"] == [{"step": 1, "value": "hello"}]
+
+
+def test_a_secret_step_shows_no_value_and_unknown_secret_steps_show_none() -> None:
+    steps = [_step(1, "type", "Typed text", text="visible"), _step(2, "type", "Typed text", text="hidden")]
+    assert [v["step"] for v in _card(steps, ctx=_ctx({2}))["values"]] == [1]
+    assert _card(steps, ctx=_ctx(None))["values"] == []  # cannot tell which steps are secret: show no value
+    unreadable = step_feed.FeedContext("r", Path("."), "browser", None, set(), set())
+    assert _card(steps, ctx=unreadable)["final_answer"] == ""  # an unreadable secret: every text is withheld
+
+
+def test_a_batch_shows_the_text_its_type_children_sent() -> None:
+    from operon.models.execution import ExecutedAction
+
+    batch = AgentAction(
+        action_type=ActionType.BATCH,
+        actions=[
+            AgentAction(action_type=ActionType.CLICK, x=1, y=2),
+            AgentAction(action_type=ActionType.TYPE, text="Bright Smile"),
+        ],
+    )
+    executed = ExecutedAction(action=batch, success=True, detail="ok")
+    step = _step(1, "batch", "Clicked, then typed", text=None)
+    ctx = _ctx(set())
+    ctx.batch_typed[1] = step_feed.batch_typed_values(executed)
+    assert _card([step], ctx=ctx)["values"] == [{"step": 1, "value": "Bright Smile"}]
+
+    stopped = ExecutedAction(
+        action=batch, success=True, detail="Stopped after type: Stopped before typing: the page asked a question",
+        batch_failed_index=1, stopped_before_typing=True,
+    )
+    ctx.batch_typed[1] = step_feed.batch_typed_values(stopped)
+    assert _card([step], ctx=ctx)["values"] == []
+
+    failed = ExecutedAction(
+        action=batch, success=False, detail="Batch failed on click: miss", batch_failed_index=0,
+    )
+    # The click failed first, so the type after it never ran.
+    assert step_feed.batch_typed_values(failed) == []
+    ran = AgentAction(
+        action_type=ActionType.BATCH,
+        actions=[
+            AgentAction(action_type=ActionType.TYPE, text="Ada"),
+            AgentAction(action_type=ActionType.CLICK, x=1, y=2),
+        ],
+    )
+    kept = ExecutedAction(action=ran, success=False, detail="Batch failed on click: miss", batch_failed_index=1)
+    step["ok"] = False
+    ctx.batch_typed[1] = step_feed.batch_typed_values(kept)
+    assert _card([step], ctx=ctx)["values"] == [{"step": 1, "value": "Ada"}]
+    secret = _ctx({1})
+    secret.batch_typed[1] = ctx.batch_typed[1]
+    assert _card([step], ctx=secret)["values"] == []
+
+
+def test_the_card_caps_its_lists_and_says_how_many_more() -> None:
+    steps = [_step(n, "click", f"Clicked ({n}, 0)") for n in range(1, 13)]
+    card = _card(steps)
+    assert len(card["done"]) == step_feed.SUMMARY_ITEMS and card["done_more"] == 12 - step_feed.SUMMARY_ITEMS
+
+
+async def test_the_report_lists_a_value_typed_inside_a_batch(monkeypatch, tmp_path, scheduled) -> None:
+    batch = AgentAction(
+        action_type=ActionType.BATCH,
+        actions=[
+            AgentAction(action_type=ActionType.CLICK, x=4, y=5),
+            AgentAction(action_type=ActionType.TYPE, text="Bright Smile"),
+        ],
+    )
+    loop, _ = build_loop(monkeypatch, tmp_path, [batch, AgentAction(action_type=ActionType.STOP, text="Saved.")])
+    loop.verifier_service = OwnDoneVerifier()
+    _use(monkeypatch, loop)
+    async with _client() as client:
+        run_id = (await _start(client, permission_mode="auto"))["run_id"]
+        await loop.step_run(StepRequest(run_id=run_id))
+        await loop.step_run(StepRequest(run_id=run_id))
+        await bg_writer.flush()
+        report = (await client.get(f"/app/api/runs/{run_id}/report")).json()
+        status = (await client.get(f"/app/api/runs/{run_id}")).json()
+    assert report["summary_card"]["values"] == [{"step": 1, "value": "Bright Smile"}]
+    # The raw batch text stays off the step feed. The summary is the only place that shows it.
+    assert all("typed_values" not in step for step in report["timeline"])
+    assert all("typed_values" not in step for step in status["recent_steps"])
+    assert "Bright Smile" not in repr(report["timeline"])
+    assert "Bright Smile" not in repr(status["recent_steps"])
+
+
+async def test_the_report_of_a_checked_run_carries_the_banner_and_the_card(monkeypatch, tmp_path, scheduled) -> None:
+    checked = VerificationResult(
+        status=VerificationStatus.SUCCESS, expected_outcome_met=True, stop_condition_met=True,
+        reason="agrees", stop_reason=StopReason.TASK_COMPLETED, critic_model_used=True,
+    )
+    loop, _ = build_loop(monkeypatch, tmp_path, [AgentAction(action_type=ActionType.STOP, text="Saved the form.")])
+    loop.verifier_service = SimpleNamespace(verify=AsyncMock(return_value=checked))
+    _use(monkeypatch, loop)
+    async with _client() as client:
+        run_id = (await _start(client, permission_mode="auto"))["run_id"]
+        mid = (await client.get(f"/app/api/runs/{run_id}/report")).json()
+        await loop.step_run(StepRequest(run_id=run_id))
+        await bg_writer.flush()
+        report = (await client.get(f"/app/api/runs/{run_id}/report")).json()
+
+    assert mid["summary_card"] is None  # a run that has not ended has no summary yet
+    assert report["outcome"] == "Done" and report["banner"] == {"text": "Task completed", "tone": "ok"}
+    card = report["summary_card"]
+    assert card["final_answer"] == "Saved the form."
+    assert card["done"] == [] and card["could_not"] == []  # the stop is the answer, not a thing it did
+    assert card["checked"][0] == "A separate check agreed the task was done."
+
+
+async def test_banner_words_follow_outcome_label_and_a_failed_run_says_why(monkeypatch, tmp_path, scheduled) -> None:
+    loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
+    _use(monkeypatch, loop)
+    async with _client() as client:
+        run_id = (await _start(client))["run_id"]
+        await client.post(f"/app/api/runs/{run_id}/stop")
+        await bg_writer.flush()
+        stopped = (await client.get(f"/app/api/runs/{run_id}/report")).json()
+    assert stopped["banner"] == {"text": "Stopped", "tone": "stopped"}  # the words are outcome_label's
+
+    record = SimpleNamespace(status=frontdoor.RunStatus.FAILED, verification_history=[])
+    assert frontdoor.outcome_banner(record) == {"text": "Task failed", "tone": "bad"}
+    unchecked = SimpleNamespace(status=frontdoor.RunStatus.SUCCEEDED, verification_history=[SimpleNamespace(unchecked=True)])
+    assert frontdoor.outcome_banner(unchecked) == {"text": "Model says done", "tone": "ok"}
+
+
+async def test_the_run_list_carries_steps_and_cost_and_a_gap_is_not_zero(monkeypatch, tmp_path, scheduled) -> None:
+    loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
+    _use(monkeypatch, loop)
+    async with _client() as client:
+        run_id = (await _start(client))["run_id"]
+        await loop.step_run(StepRequest(run_id=run_id))
+        await bg_writer.flush()
+        listed = (await client.get("/app/api/runs?limit=1")).json()["runs"][0]
+        assert listed["step_count"] == 1 and "cost_usd" in listed
+
+        from operon.models.usage import UsageAggregate
+
+        monkeypatch.setattr("operon.api.run_usage.summarize_run_usage", lambda rid: UsageAggregate(steps_without_usage=1, estimated_cost_usd=0.5))
+        gap = (await client.get("/app/api/runs?limit=1")).json()["runs"][0]
+        monkeypatch.setattr("operon.api.run_usage.summarize_run_usage", lambda rid: UsageAggregate(estimated_cost_usd=0.5))
+        known = (await client.get("/app/api/runs?limit=1")).json()["runs"][0]
+    assert gap["cost_usd"] is None  # a step without usage: the cost is unknown, not $0 (KAN-177)
+    assert known["cost_usd"] == 0.5
+
+
+def test_format_report_says_cost_not_recorded_when_usage_has_a_gap() -> None:
+    base = {
+        "outcome": "Done", "intent": "x", "summary": "Done after 1 step.", "permission_mode": "risky",
+        "run_dir": "/x", "timeline": [], "cost_usd": None,
+    }
+    assert "cost not recorded" in frontdoor.format_report(base)
+    assert "about $0.0123" in frontdoor.format_report({**base, "cost_usd": 0.0123})
+    assert "cost not recorded" not in frontdoor.format_report({k: v for k, v in base.items() if k != "cost_usd"})

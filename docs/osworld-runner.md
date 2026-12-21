@@ -14,6 +14,8 @@ It runs on the Google Cloud VM `operon-osworld` (KAN-224; project `propane-cubis
 start-vm   check keys, prove the token and remove leftover runners (jit-runner.sh cleanup), start the VM
            (gcloud compute instances start operon-osworld, ubuntu-latest, Google Cloud OIDC sign-in), mint the one-job runner
 bench      one-job runner on operon-osworld                 scripts/osworld-vm/setup.sh, then python -m evals.osworld
+waa_image  (benchmark=waa-image) one-job runner on operon-osworld  scripts/waa-vm/waa.sh build-image (once)
+waa        (benchmark=waa) one-job runner on operon-osworld        scripts/waa-vm/waa.sh start, then run (evals.waa)
 stop-vm    gcloud compute instances stop operon-osworld    (always, even when the run fails); the next run's start-vm tries to remove a leftover runner
 ```
 
@@ -201,6 +203,10 @@ a file of its own.
   it in WAA's container and waits for WAA's server; `waa.sh run` installs Operon (Python 3.14, by uv) into
   `~/waa-operon` inside the container and runs `python -m evals.waa` there with the workflow's limit, only, cost cap,
   step cap and model inputs. The report is the `waa-report` artifact. Vision only: hybrid is refused.
+- The ISO is Microsoft's 90-day evaluation: about 90 days after the build, Windows in the golden image (and every copy)
+  starts shutting itself down. Rebuild with `benchmark=waa-image` before then (not checked how WAA's tasks behave near
+  the end of the trial).
+- A failed or stopped build leaves nothing behind: `waa.sh cleanup` deletes `golden.new`, the ISO and the run copy.
 - No port of WAA's container is published; its server is reached from inside the container only.
 - Disk: the WAA image is 17 GB to download and the golden image about 30 GB (upstream figure), next to OSWorld's
   files on the 150 GB disk. The script checks free space before each step (estimates, not measured).
@@ -210,7 +216,7 @@ a file of its own.
 ## When a run fails
 
 - `stop-vm` prints the last 60 lines of the VM's memory log (`free -m` and the five biggest processes, every
-  30 s) on the run's summary page when the `bench` job did not succeed: a run that froze or was killed for memory
+  30 s) on the run's summary page when no job on the VM (`bench`, `waa_image` or `waa`) succeeded: a run that froze or was killed for memory
   shows it there. The same log is on the serial console:
   `gcloud compute instances get-serial-port-output operon-osworld --zone us-central1-a | grep operon-memlog`.
 - If a run never reaches `stop-vm`, the VM still stops: it powers itself off after 20 minutes with no runner, and

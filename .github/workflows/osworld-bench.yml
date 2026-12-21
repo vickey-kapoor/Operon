@@ -194,7 +194,10 @@ jobs:
         id: minutes
         run: |
           case "$LIMIT" in (*[!0-9]*) echo "::error::limit must be a whole number"; exit 1;; esac
-          case "$ONLY" in (*[!0-9a-zA-Z-]*) echo "::error::only must be the start of a task id"; exit 1;; esac
+          # OSWorld ids are hex; WAA ids also have upper case and a -WOS end.
+          if [ "$BENCHMARK" = waa ]; then pattern='*[!0-9a-zA-Z-]*'; else pattern='*[!0-9a-fA-F-]*'; fi
+          # shellcheck disable=SC2254
+          case "$ONLY" in ($pattern) echo "::error::only must be the start of a task id"; exit 1;; esac
           if [ "$BENCHMARK" = waa-image ]; then
             # Image download, the Windows install (upstream: about 20 minutes, not measured here) and its 170-minute limit.
             echo "minutes=200" >> "$GITHUB_OUTPUT"; exit 0
@@ -266,7 +269,7 @@ jobs:
   bench:
     name: Run the OSWorld tasks
     needs: start-vm
-    if: ${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' && inputs.benchmark == 'osworld' }}
+    if: ${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' && (inputs.benchmark == 'osworld' || inputs.benchmark == '') }}
     # The one-job runner start-vm put on operon-osworld (docs/osworld-runner.md), under this run's own label.
     runs-on: ${{ needs.start-vm.outputs.runner_label }}
     # 30 min setup + 35 min a task (start-vm sizes it); the fallback is the 25-task worst case.
@@ -447,7 +450,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: waa-report
+          name: waa-report${{ inputs.artifact_suffix }}
           path: |
             waa.log
             .var/bench/waa-*.json

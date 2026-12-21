@@ -68,7 +68,8 @@ as_root() {  # as_root "-v a:b ..." cmd...
 
 prepare() {
   command -v docker >/dev/null || die "Docker is missing on the VM (infra/gcp/startup.sh installs it)"
-  [ -e /dev/kvm ] || die "/dev/kvm is missing: WAA's Windows VM needs nested virtualization"
+  # WAA_KVM_DEVICE only changes which path is checked (the offline test has no KVM); docker always gets /dev/kvm.
+  [ -e "${WAA_KVM_DEVICE:-/dev/kvm}" ] || die "/dev/kvm is missing: WAA's Windows VM needs nested virtualization"
   if [ ! -d "$REPO/.git" ]; then
     git clone --filter=blob:none --no-checkout https://github.com/microsoft/WindowsAgentArena "$REPO"
   fi
@@ -108,22 +109,28 @@ build_image() {
   docker rm -f "$BUILD_CONTAINER" >/dev/null 2>&1 || true
   # The same docker run as WAA's scripts/run.sh --prepare-image true, minus the published ports. entry.sh installs
   # Windows from the ISO, waits for WAA's server, shuts Windows down and waits 180 s for it to save.
+  # --sig-proxy=false: the time limit stops the docker client (a signal sent on to the container's bash, its PID 1,
+  # would be ignored), and the container is then removed below.
   local status=0
-  timeout 170m docker run --rm --name "$BUILD_CONTAINER" --platform linux/amd64 --device=/dev/kvm \
+  timeout -k 2m 170m docker run --rm --sig-proxy=false --name "$BUILD_CONTAINER" --platform linux/amd64 --device=/dev/kvm \
     -e RAM_SIZE="$RAM_SIZE" -e CPU_CORES="$CPU_CORES" \
     --mount "type=bind,source=$iso,target=/custom.iso,readonly" -v "$DATA/golden.new:/storage" \
     --cap-add NET_ADMIN --stop-timeout 120 --entrypoint /bin/bash "$WAA_IMAGE" \
     -c './entry.sh --prepare-image true --start-client false' || status=$?
+  docker rm -f "$BUILD_CONTAINER" >/dev/null 2>&1 || true
   echo "image build container ended with status $status; golden.new holds:"
   ls -la "$DATA/golden.new"
-  # Upstream entry.sh ends with `wait -n` after entry_setup.sh has returned. The VM is a child of
-  # entry_setup.sh, not of entry.sh, so a finished build exits 127. Timeout is 124; any other status fails.
-  # 127 is not proof of success: a failed shutdown still reaches `wait -n`, so windows.boot is the completion check.
+  # Upstream entry.sh ends with `wait -n` while it has no child of its own (the VM is a child of entry_setup.sh), so
+  # even a good build exits 127, and it also carries on when the shutdown request fails. So 0 and 127 are allowed,
+  # a time-limit stop (124 or 137) and every other status fail, and what the build leaves decides: windows.boot,
+  # which upstream names as the sign that the install was saved.
+  if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+    die "the image build hit its 170-minute limit; the old golden image, if any, is untouched"
+  fi
   if [ "$status" -ne 0 ] && [ "$status" -ne 127 ]; then
     die "the image build did not finish (status $status); the old golden image, if any, is untouched"
   fi
-  # entry.sh does not fail when the shutdown request fails, so check what it leaves: upstream names windows.boot.
-  [ -f "$DATA/golden.new/windows.boot" ] || die "the build left no windows.boot: not a finished WAA image"
+  [ -f "$DATA/golden.new/windows.boot" ] || die "the build (status $status) left no windows.boot: not a finished WAA image; the old golden image, if any, is untouched"
   as_root "-v $DATA:/data" bash -c 'rm -rf /data/golden.old; if [ -d /data/golden ]; then mv /data/golden /data/golden.old; fi; mv /data/golden.new /data/golden; rm -rf /data/golden.old'
   printf 'waa_commit=%s\niso_sha256=%s\nbuilt=%s\n' "$WAA_COMMIT" "$ISO_SHA256" "$(date -u +%FT%TZ)" \
     | as_root "-i -v $DATA:/data" tee /data/golden/.operon-golden >/dev/null
@@ -173,7 +180,10 @@ run() {
     PYTHONPATH=/opt/operon/uv /opt/operon/uv/bin/uv venv -q --allow-existing --python 3.14 /opt/operon/venv
     PYTHONPATH=/opt/operon/uv /opt/operon/uv/bin/uv pip install -q --python /opt/operon/venv/bin/python -e /operon
     /opt/operon/venv/bin/python -c "import operon"'
+  # The checkout belongs to the runner user and the container runs as root, so git needs safe.directory to tell
+  # evals.waa the commit (the report's git_sha).
   docker exec -w /operon -e GEMINI_API_KEY -e ANTHROPIC_API_KEY -e OPENAI_API_KEY -e OPERON_TEST_SAFE_MODE=false \
+    -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/operon \
     "$CONTAINER" python -m evals.waa --waa-repo /waa --operon-python /opt/operon/venv/bin/python \
     --out /operon/.var/bench "$@"
 }
@@ -182,7 +192,8 @@ cleanup() {
   docker rm -f "$CONTAINER" "$BUILD_CONTAINER" >/dev/null 2>&1 || true
   if docker image inspect "$WAA_IMAGE" >/dev/null 2>&1; then
     as_root "-v $WORKSPACE:/operon" chown -R "$(id -u):$(id -g)" /operon || true
-    if [ -d "$DATA/run" ]; then as_root "-v $DATA:/data" rm -rf /data/run || true; fi
+    # This run's disk copy, and what a failed or stopped image build leaves (about 38 GB together).
+    if [ -d "$DATA" ]; then as_root "-v $DATA:/data" rm -rf /data/run /data/golden.new /data/iso || true; fi
   fi
 }
 

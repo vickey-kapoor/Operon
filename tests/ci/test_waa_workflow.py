@@ -53,7 +53,8 @@ def test_benchmark_is_a_dispatch_choice_and_batch_calls_stay_on_osworld() -> Non
     assert choice["options"] == ["osworld", "waa", "waa-image"]
     assert on["workflow_call"]["inputs"]["benchmark"] == {"type": "string", "default": "osworld"}
     jobs = _wf()["jobs"]
-    assert "inputs.benchmark == 'osworld'" in jobs["bench"]["if"]
+    # An empty benchmark (a caller that passes "") runs OSWorld too, so start-vm never starts the VM for nothing.
+    assert "(inputs.benchmark == 'osworld' || inputs.benchmark == '')" in jobs["bench"]["if"]
     assert "inputs.benchmark == 'waa'" in jobs["waa"]["if"]
     assert "inputs.benchmark == 'waa-image'" in jobs["waa_image"]["if"]
 
@@ -71,6 +72,16 @@ def test_every_waa_job_runs_on_this_runs_runner_waits_for_approve_and_runs_main(
     assert checkout["with"] == {"ref": "${{ github.event.repository.default_branch }}", "persist-credentials": False}
     cleanup = next(s for s in spec["steps"] if s.get("run") == "bash scripts/waa-vm/waa.sh cleanup")
     assert cleanup["if"] == "always()"
+
+
+def test_the_waa_job_takes_the_same_models_and_gates_the_keys_like_bench() -> None:
+    """The waa job keeps its own copy of the model allow-list and key gating; it must not drift from bench's (KAN-377)."""
+    jobs = _wf()["jobs"]
+    check = {name: next(s["run"] for s in jobs[name]["steps"] if s.get("name") == "Check the inputs") for name in ("bench", "waa")}
+    allowed = re.search(r'case "\$MODEL" in \(([^)]*)\)', check["bench"])
+    assert allowed and f'case "$MODEL" in ({allowed.group(1)})' in check["waa"]
+    for key in ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        assert jobs["waa"]["env"][key] == jobs["bench"]["env"][key]
 
 
 def test_the_image_build_gets_no_model_key() -> None:
@@ -155,3 +166,150 @@ def test_the_script_passes_shellcheck() -> None:
         pytest.skip("shellcheck is not installed")
     done = subprocess.run([shellcheck, str(SCRIPT)], capture_output=True, text=True, timeout=60, check=False)
     assert done.returncode == 0, done.stdout
+
+
+# --- waa.sh build-image and cleanup, run for real with fake docker, git, stat and sha256sum (no Docker, no VM) ---
+
+FAKE_DOCKER = r'''#!/usr/bin/env python3
+"""Fake docker for waa.sh: `run` of the build container plays WAA's entry.sh; any other `run` is waa.sh's as_root
+helper and runs its command on the host with the container paths mapped to the mounted host folders."""
+import os, subprocess, sys
+args = sys.argv[1:]
+log = os.environ["FAKE_DOCKER_LOG"]
+with open(log, "a", encoding="utf-8") as f:
+    f.write(" ".join(args) + "\n")
+if args[:1] != ["run"]:
+    sys.exit(0)  # image inspect, pull, rm -f
+mounts, name, entry, i = [], "", "", 1
+while i < len(args):
+    a = args[i]
+    if a in ("-v", "--mount", "--name", "--entrypoint", "-e", "--platform", "--device", "--cap-add", "--stop-timeout"):
+        value = args[i + 1]
+        if a == "-v":
+            host, ctr = value.split(":")[:2]
+            mounts.append((ctr, host))
+        elif a == "--mount":
+            parts = dict(p.split("=", 1) for p in value.split(",") if "=" in p)
+            mounts.append((parts["target"], parts["source"]))
+        elif a == "--name":
+            name = value
+        elif a == "--entrypoint":
+            entry = value
+        i += 2
+    elif a.startswith("-"):
+        i += 1
+    else:
+        break
+rest = args[i + 1:]
+if name == "operon-waa-build":
+    storage = dict(mounts)["/storage"]
+    if os.environ.get("FAKE_BUILD_BOOT") == "1":
+        open(os.path.join(storage, "windows.boot"), "w").close()
+    print("Windows VM is shutting down...")
+    sys.exit(int(os.environ.get("FAKE_BUILD_STATUS", "127")))
+def host(s):
+    for ctr, h in sorted(mounts, key=lambda m: -len(m[0])):
+        s = s.replace(ctr, h)
+    return s
+sys.exit(subprocess.run([entry, *[host(a) for a in rest]]).returncode)
+'''
+
+
+def _fake_bin(tmp: Path) -> Path:
+    bin_dir = tmp / "bin"
+    bin_dir.mkdir()
+    tools = {
+        "docker": FAKE_DOCKER,
+        "git": f"#!/bin/sh\necho {_const('WAA_COMMIT')}\n",
+        "stat": f"#!/bin/sh\necho {_const('ISO_SIZE')}\n",
+        "sha256sum": f"#!/bin/sh\necho '{_const('ISO_SHA256')}  '\"$1\"\n",
+        "df": "#!/bin/sh\nprintf 'Avail\\n500\\n'\n",
+    }
+    for name, body in tools.items():
+        path = bin_dir / name
+        path.write_text(body, encoding="utf-8")
+        path.chmod(0o755)
+    return bin_dir
+
+
+def _waa_sh(tmp: Path, command: str, **env: str) -> subprocess.CompletedProcess[str]:
+    if sys.platform == "win32" or not shutil.which("bash"):
+        pytest.skip("needs bash")
+    home = tmp / "home"
+    (home / "WindowsAgentArena" / ".git").mkdir(parents=True, exist_ok=True)
+    kvm = tmp / "kvm"
+    kvm.touch()
+    path = f"{_fake_bin(tmp) if not (tmp / 'bin').exists() else tmp / 'bin'}:/usr/bin:/bin"
+    return subprocess.run(["bash", str(SCRIPT), command], cwd=tmp, capture_output=True, text=True, timeout=60,
+                          check=False, env={"PATH": path, "HOME": str(home), "GITHUB_WORKSPACE": str(tmp / "ws"),
+                                            "WAA_KVM_DEVICE": str(kvm), "FAKE_DOCKER_LOG": str(tmp / "docker.log"),
+                                            **env})
+
+
+def _with_iso(tmp: Path) -> Path:
+    data = tmp / "home" / "waa-data"
+    (data / "iso").mkdir(parents=True)
+    (data / "iso" / "setup.iso").write_bytes(b"iso")
+    return data
+
+
+def test_a_good_build_is_installed_even_though_wait_n_makes_entry_sh_exit_127(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="127", FAKE_BUILD_BOOT="1")
+    assert done.returncode == 0, done.stdout + done.stderr
+    marker = (data / "golden" / ".operon-golden").read_text(encoding="utf-8")
+    assert f"waa_commit={_const('WAA_COMMIT')}" in marker and f"iso_sha256={_const('ISO_SHA256')}" in marker
+    assert (data / "golden" / "windows.boot").exists()
+    assert not (data / "golden.new").exists() and not (data / "iso" / "setup.iso").exists()
+    build = next(line for line in (tmp_path / "docker.log").read_text().splitlines() if "operon-waa-build" in line
+                 and line.startswith("run"))
+    assert "--sig-proxy=false" in build and "CPU_CORES=4" in build and "target=/custom.iso,readonly" in build
+
+
+@pytest.mark.parametrize("status", ["0", "127"])
+def test_a_build_that_left_no_windows_boot_fails_and_keeps_the_old_image(tmp_path: Path, status: str) -> None:
+    data = _with_iso(tmp_path)
+    (data / "golden").mkdir()
+    (data / "golden" / ".operon-golden").write_text("old", encoding="utf-8")
+    done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS=status, FAKE_BUILD_BOOT="0")
+    assert done.returncode != 0 and "left no windows.boot" in done.stdout + done.stderr
+    assert (data / "golden" / ".operon-golden").read_text(encoding="utf-8") == "old"
+
+
+def test_a_build_stopped_by_its_time_limit_never_counts(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="124", FAKE_BUILD_BOOT="1")
+    assert done.returncode != 0 and "170-minute limit" in done.stdout + done.stderr
+    assert not (data / "golden").exists()
+
+
+def test_a_wrong_iso_is_deleted_and_nothing_is_built(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    bin_dir = _fake_bin(tmp_path)
+    (bin_dir / "sha256sum").write_text("#!/bin/sh\necho '0000  '\"$1\"\n", encoding="utf-8")
+    done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_BOOT="1")
+    assert done.returncode != 0 and "not the pinned one" in done.stdout + done.stderr
+    assert not (data / "iso" / "setup.iso").exists()
+    assert "operon-waa-build" not in (tmp_path / "docker.log").read_text()
+
+
+def test_cleanup_deletes_a_failed_build_the_iso_and_the_run_copy_but_keeps_the_golden_image(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    for folder in ("golden", "golden.new", "run"):
+        (data / folder).mkdir()
+        (data / folder / "data.img").write_bytes(b"x")
+    (tmp_path / "ws").mkdir()
+    done = _waa_sh(tmp_path, "cleanup")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert [p.name for p in data.iterdir()] == ["golden"]
+
+
+@pytest.mark.parametrize(("benchmark", "only", "ok"), [
+    ("osworld", "030eeff7", True), ("osworld", "91A30BE9-0E11", True), ("osworld", "abc-WOS", False),
+    ("waa", "91A30BE9-0E11-4374-8D43-41D4D097080A-WOS", True), ("waa", "a;b", False),
+])
+def test_start_vm_keeps_osworld_ids_hex_and_lets_waa_ids_through(benchmark: str, only: str, ok: bool,
+                                                                   tmp_path: Path) -> None:
+    done = _step("start-vm", "Size the bench job's timeout", BENCHMARK=benchmark, LIMIT="5", ONLY=only,
+                 GITHUB_OUTPUT=str(tmp_path / "out"))
+    assert (done.returncode == 0) is ok, done.stdout + done.stderr

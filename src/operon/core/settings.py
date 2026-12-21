@@ -167,6 +167,11 @@ class Settings(BaseModel):
     # the run back to work, at most twice per run (KAN-208).
     done_check: bool = _env_field("OPERON_DONE_CHECK", False)
     done_check_model: str = _env_field("OPERON_DONE_CHECK_MODEL", "gemini-3.5-flash")
+    # One short check of a risky action the trust gate flagged but auto mode let through: a cheap model
+    # that sees the task, the action and the screen says whether it fits the request. A "no" or an
+    # error pauses the run and asks the person (KAN-407).
+    intent_check: bool = _env_field("OPERON_INTENT_CHECK", False)
+    intent_check_model: str = _env_field("OPERON_INTENT_CHECK_MODEL", "gemini-3.5-flash")
     # Proof-backed done (KAN-332, KAN-333): the model names the step behind each part of its done, and a
     # free check against the run log sends an unproven done back as a note, at most twice per run.
     done_proof: bool = _env_field("OPERON_DONE_PROOF", False)
@@ -510,6 +515,8 @@ class _Parser:
             planner_model=self.or_default("OPERON_PLANNER_MODEL", "gemini-3.5-flash-lite"),
             done_check=self.flag("OPERON_DONE_CHECK", "off"),
             done_check_model=self.or_default("OPERON_DONE_CHECK_MODEL", "gemini-3.5-flash"),
+            intent_check=self.flag("OPERON_INTENT_CHECK", "off"),
+            intent_check_model=self.or_default("OPERON_INTENT_CHECK_MODEL", "gemini-3.5-flash"),
             done_proof=self.flag("OPERON_DONE_PROOF", "off"),
             batch_hint=self.flag("OPERON_BATCH_HINT", "off"),
             keep_screenshots=max(0, self.number("OPERON_KEEP_SCREENSHOTS", "0", int, fatal=False)),

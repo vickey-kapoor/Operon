@@ -47,9 +47,16 @@ class RunContext:
     finished_at: float | None = None
     # A correction typed during a pause, consumed once by the run's next step.
     override_hint: str | None = None
+    # When the hint arrived, on the same count as ``person_notes``, so the two keep their order (KAN-407).
+    override_hint_seq: int = 0
+    arrivals: int = 0
     # What the person typed to steer the run without answering a pause (KAN-391): read on the next
     # step as a message, never as a correction, so it cannot turn an approval into a decline.
-    person_note: str | None = None
+    # One (arrival number, text) pair per message, oldest first.
+    person_notes: list[tuple[int, str]] = field(default_factory=list)
+    # The person's later instructions in their own words, for the intent check (KAN-407). Memory only:
+    # ``state.json`` gets the masked copy. (entry id, words) pairs, oldest first.
+    person_instructions: list[tuple[str, str]] = field(default_factory=list)
     # The background task stepping the run (``api/runtime/tasks.py``).
     auto_run_task: asyncio.Task | None = None
     # This process started the run, so resume skips the environment check (KAN-194).

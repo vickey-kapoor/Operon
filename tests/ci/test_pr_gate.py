@@ -1140,7 +1140,7 @@ def test_every_risky_pattern_matches_something(pattern: str) -> None:
 
 
 # No composite action is committed yet; a new action file in the folder is still needs-vickey.
-# KAN-343: GitHub reads .github/CODEOWNERS first, so no CODEOWNERS or docs/CODEOWNERS is committed; adding one waits.
+# KAN-343: GitHub reads .github/CODEOWNERS first, so no CODEOWNERS or docs/CODEOWNERS is committed; adding one is needs-vickey.
 PAID_RUN_MAY_BE_EMPTY: tuple[str, ...] = (".github/actions/**", "CODEOWNERS", "docs/CODEOWNERS")
 
 

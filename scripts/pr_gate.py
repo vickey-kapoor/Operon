@@ -408,7 +408,7 @@ def is_claude_gated(normalized: str) -> bool:
     """Any ``.claude`` path part or ``.mcp.json`` file, at any depth, with no exception (KAN-343).
 
     ``.github/CODEOWNERS`` owns the whole ``.claude/`` folder, so the gate treats every file in it as needs-vickey,
-    plain agent definitions and skill files too: a risky label there would only send the gate to a merge GitHub refuses.
+    plain agent definitions and skill files too, and the two lists stay in step.
     """
     parts = normalized.split("/")
     return parts[-1] == ".mcp.json" or ".claude" in parts

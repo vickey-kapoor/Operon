@@ -562,8 +562,8 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
     (`infra/**`, the Terraform and VM startup script: merging creates nothing, but it sets what the paid machines cost
     and may reach, KAN-279); a package with the same name as any listed `.py` file (`usage/` next to `usage.py`); any
     PR with 3000 or more changed files (the file list may be cut short).
-  - No `.claude/` file is read or judged by its text: every one waits for Vickey since KAN-343, because CODEOWNERS owns the folder
-    and GitHub would refuse a merge the gate allowed.
+  - No `.claude/` file is read or judged by its text: every one is `needs-vickey` since KAN-343, because CODEOWNERS owns the
+    folder and the gate stays in step with it.
   - Risky, not Vickey: other GitHub settings files (`dependabot.yml`, issue and PR
     templates), the rules files (`CLAUDE.md`, `AGENTS.md`, `docs/CLAUDE-CODE-REFERENCE.md`, any `CLAUDE.md` or
     `AGENTS.md` in a subfolder), and the free

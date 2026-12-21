@@ -186,3 +186,42 @@ def test_the_run_route_and_the_observer_current_url_are_masked(run: Path, monkey
     with patch("operon.api.routes.observer._executor_of_run", return_value=_Executor()):
         shown = client.get(f"/observer/api/run/{RUN_ID}").json()
     assert SECRET not in json.dumps(shown) and "[secret]" in shown["run"]["current_url"]
+
+
+def _unreadable_secret(tmp_path: Path, monkeypatch) -> None:
+    """A real stored secret that cannot be read: its file is not valid UTF-8 (no mock of the vault reader)."""
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "broken-config"))  # a vault with only this entry
+    folder = vault.vault_dir()
+    folder.mkdir(parents=True)
+    (folder / "broken.secret").write_bytes(b"\xff\xfe\x80")
+    assert vault.stored_secret_values() == []  # the default read skips it
+    with pytest.raises(vault.SecretError):
+        vault.stored_secret_values(strict=True)
+
+
+def test_a_run_with_no_secret_step_is_withheld_when_a_stored_secret_is_unreadable(run: Path, tmp_path: Path, monkeypatch) -> None:
+    _write(run, [_row(run, 1, _act(action_type=ActionType.CLICK, x=1, y=2))])
+    video = _video(tmp_path)
+    state = AgentState(run_id=RUN_ID, intent="x", status=RunStatus.SUCCEEDED, step_count=1, artifact_paths=[str(video)])
+    (run / "state.json").write_text(state.model_dump_json(), encoding="utf-8")
+    _unreadable_secret(tmp_path, monkeypatch)
+    assert observer.artifact_is_secret(video) is True
+    assert observer.artifact_is_secret(run / "step_1" / "after.png") is True
+    assert observer.load_run_snapshot(RUN_ID)["run"]["session_video_path"] is None
+
+
+def test_a_snapshot_with_an_unreadable_secret_holds_no_free_text(run: Path, tmp_path: Path, monkeypatch) -> None:
+    leak = "leak-me-7731"
+    _write(run, [_row(run, 1, _act(action_type=ActionType.CLICK, x=1, y=2))])
+    state = AgentState(
+        run_id=RUN_ID, intent=f"use {leak}", status=RunStatus.FAILED, step_count=1,
+        failure_detail=f"page said {leak}", current_subgoal=f"enter {leak}", benchmark=f"bench {leak}",
+        hitl_message=f"type {leak}", progress_state={"recent_failures": [f"bad {leak}"], "completed_subgoals": [leak]},
+    )
+    (run / "state.json").write_text(state.model_dump_json(), encoding="utf-8")
+    _unreadable_secret(tmp_path, monkeypatch)
+    snapshot = observer.load_run_snapshot(RUN_ID)
+    assert leak not in json.dumps(snapshot)
+    assert snapshot["run"]["status"] == "failed" and snapshot["run"]["run_id"] == RUN_ID
+    assert snapshot["steps"] == [] and snapshot["current_step"] is None
+    assert snapshot["progress_state"]["recent_failures"] == []

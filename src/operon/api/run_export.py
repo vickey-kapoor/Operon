@@ -111,7 +111,7 @@ def run_holds_secret(run_dir: Path) -> bool:
     """True when the export would treat this run as holding a secret (a secret step or any stored secret).
     Fails closed: a run that cannot be judged counts as holding one (KAN-409)."""
     try:
-        stored = vault.stored_secret_values()
+        stored = vault.stored_secret_values(strict=True)
         return bool(effective_secret_steps(run_dir, None, stored)) or bool(stored)
     except (OSError, vault.SecretError):
         return True
@@ -125,7 +125,7 @@ def artifact_is_withheld(run_dir: Path, relative: Path) -> bool:
     if suffix not in _IMAGE_SUFFIXES and suffix not in _MEDIA_SUFFIXES:
         return False
     try:
-        stored = vault.stored_secret_values()
+        stored = vault.stored_secret_values(strict=True)
         secret_steps = effective_secret_steps(run_dir, None, stored)
     except (OSError, vault.SecretError):
         return True

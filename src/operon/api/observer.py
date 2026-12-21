@@ -38,6 +38,7 @@ from operon.core.secret_text import clean_json_text, default_masker
 from operon.core.vault import SecretError
 from operon.models.common import RunFailureCause, RunStatus, StopReason
 from operon.models.logs import ModelDebugArtifacts, PreStepFailureLog, StepLog
+from operon.models.progress import ProgressState
 from operon.models.state import AgentState
 from operon.models.usage import ModelUsage
 from operon.store.approval_audit import read_events
@@ -167,6 +168,27 @@ def load_run_snapshot(run_id: str) -> dict[str, Any]:
 _STEP_PARTS = ("steps", "pre_step_failures", "event_log", "approval_audit")
 
 
+# The run fields that hold no free text: ids, enums, counters and flags. An allow-list, so a field added to the
+# snapshot later is withheld here until someone decides it is safe (KAN-409).
+_SAFE_RUN_KEYS = (
+    "run_id", "status", "outcome", "done_checked", "action_channels", "structure_problems", "step_count",
+    "headless", "stop_reason", "failure_cause", "current_phase",
+)
+
+
+def _withheld_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """The snapshot when a stored secret cannot be read, so no text can be checked: only the structural run
+    fields and the usage numbers stay, every free text, step part and recording path is left out."""
+    run = snapshot["run"]
+    return {
+        "run": {**{key: run.get(key) for key in _SAFE_RUN_KEYS}, "session_video_path": None},
+        "usage": snapshot["usage"],
+        "progress_state": ProgressState().model_dump(mode="json"),
+        "current_step": None,
+        **{key: [] for key in _STEP_PARTS},
+    }
+
+
 def _public_snapshot(snapshot: dict[str, Any], run_dir: Path) -> dict[str, Any]:
     """The snapshot as the export would share it (KAN-409): every text through the one masker, and the
     image paths of a secret step left out (``run_export``'s rule). Fails closed: an unreadable stored
@@ -198,10 +220,7 @@ def _public_snapshot(snapshot: dict[str, Any], run_dir: Path) -> dict[str, Any]:
     try:
         needles = default_masker().needles()
     except SecretError:
-        for key in _STEP_PARTS:
-            snapshot[key] = []
-        snapshot["current_step"] = None
-        return snapshot
+        return _withheld_snapshot(snapshot)
     # Mask after parsing the JSON, so a secret with quotes or non-ASCII characters is found however it is escaped.
     cleaned: dict[str, Any] = json.loads(clean_json_text(json.dumps(snapshot, default=str), needles))
     return cleaned

@@ -21,6 +21,7 @@ import httpx
 from operon.agent.perception.fresh_look import PEEK_REQUEST_TIMEOUT_S
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.vault import SecretError, redact, resolve_text, secret_endpoint_ok
+from operon.environments.base import EnvironmentUnavailableError
 from operon.environments.guest import FILE_FIELDS
 from operon.executor.batch_detail import batch_blocked_fields, batch_failure_fields
 from operon.models.capture import CaptureFrame
@@ -50,8 +51,24 @@ def _capture_pause(attempt: int) -> float:
     return _CAPTURE_BACKOFF_S[min(attempt, len(_CAPTURE_BACKOFF_S) - 1)]
 
 
-class GuestUnavailableError(RuntimeError):
+class GuestUnavailableError(EnvironmentUnavailableError):
     """The guest agent did not answer."""
+
+
+def _raise_for_guest_status(response: httpx.Response, base_url: str, path: str, *, action_path: bool = False) -> None:
+    """``raise_for_status`` with a guest's own failure as GuestUnavailableError (KAN-369), so a run
+    it ends is labelled environment_error, not api_error. Off the execute path (capture, reset,
+    close, live frame, user input) every status but 400 is the guest's: a 5xx, or a 401/403 from a
+    wrong or expired token. 400 stays an httpx.HTTPStatusError (``user_input`` turns it into a
+    ValueError). On the execute path (``action_path``, which carries the model's action) a 4xx can be
+    the action's own fault, so only a 5xx is wrapped."""
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code
+        if code >= 500 or (not action_path and code != 400):
+            raise GuestUnavailableError(f"guest agent at {base_url} failed on {path}: {exc}") from exc
+        raise
 
 
 class RemoteDesktopExecutor:
@@ -103,7 +120,7 @@ class RemoteDesktopExecutor:
             response = await self._http().post(path, json=payload or {})
         except httpx.HTTPError as exc:
             raise GuestUnavailableError(f"guest agent at {self.base_url} did not answer {path}: {exc}") from exc
-        response.raise_for_status()
+        _raise_for_guest_status(response, self.base_url, path, action_path=path == "/execute")
         return response
 
     async def _call(self, method: str, **kwargs: Any) -> Any:
@@ -165,8 +182,11 @@ class RemoteDesktopExecutor:
 
     async def capture(self) -> CaptureFrame:
         try:
+            # The retry reads the raw httpx error (KAN-371): only after it gives up is a guest status
+            # labelled GuestUnavailableError (KAN-369), so a 5xx is still retried first.
             response = await self._capture_with_retry()
-        except httpx.HTTPStatusError:
+        except httpx.HTTPStatusError as exc:
+            _raise_for_guest_status(exc.response, self.base_url, "/capture")
             raise
         except httpx.HTTPError as exc:
             raise GuestUnavailableError(f"guest agent at {self.base_url} did not answer /capture: {exc}") from exc

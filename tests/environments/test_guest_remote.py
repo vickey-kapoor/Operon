@@ -426,6 +426,96 @@ def test_peek_timeout_raises_guest_unavailable(tmp_path):
         asyncio.run(remote.peek_frame())
 
 
+def _server_error_remote(tmp_path):
+    transport = httpx.MockTransport(lambda request: httpx.Response(500, text="boom"))
+    return RemoteDesktopExecutor("http://guest", TOKEN, artifact_dir=tmp_path, transport=transport)
+
+
+def test_a_guest_500_on_capture_is_an_environment_error(tmp_path, monkeypatch):
+    import operon.environments.remote as remote_module
+    from operon.agent.failure_cause import cause_of_error
+    from operon.environments.base import EnvironmentUnavailableError
+    from operon.models.common import RunFailureCause
+
+    async def no_pause(seconds):
+        return None
+
+    monkeypatch.setattr(remote_module.asyncio, "sleep", no_pause)  # a 5xx is retried first (KAN-371)
+    with pytest.raises(EnvironmentUnavailableError) as info:
+        asyncio.run(_server_error_remote(tmp_path).capture())
+    assert isinstance(info.value.__cause__, httpx.HTTPStatusError)
+    assert cause_of_error(info.value) is RunFailureCause.ENVIRONMENT_ERROR
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda r: r.session_reset(),
+        lambda r: r.context_reset(),
+        lambda r: r.reset_desktop(),
+        lambda r: r.aclose_run("run-1"),
+    ],
+)
+def test_a_guest_500_on_a_reset_or_close_call_is_an_environment_error(tmp_path, call):
+    from operon.agent.failure_cause import cause_of_error
+    from operon.models.common import RunFailureCause
+
+    with pytest.raises(GuestUnavailableError) as info:
+        asyncio.run(call(_server_error_remote(tmp_path)))
+    assert cause_of_error(info.value) is RunFailureCause.ENVIRONMENT_ERROR
+
+
+def test_a_guest_500_on_execute_is_still_a_failed_action(tmp_path):
+    result = asyncio.run(_server_error_remote(tmp_path).execute(AgentAction(action_type=ActionType.WAIT, wait_ms=100)))
+    assert not result.success
+    assert result.failure_category is FailureCategory.EXECUTION_ERROR
+    assert "unreachable" in result.detail
+
+
+def test_a_guest_500_on_the_live_frame_is_none(tmp_path):
+    remote = _server_error_remote(tmp_path)
+    remote._current_run_id = "run-1"
+    assert asyncio.run(remote.live_frame_png("run-1")) is None
+
+
+def _status_remote(tmp_path, status):
+    transport = httpx.MockTransport(lambda request: httpx.Response(status))
+    return RemoteDesktopExecutor("http://guest", TOKEN, artifact_dir=tmp_path, transport=transport)
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_guest_401_or_403_on_capture_is_an_environment_error(tmp_path, status):
+    from operon.agent.failure_cause import cause_of_error
+    from operon.models.common import RunFailureCause
+
+    with pytest.raises(GuestUnavailableError) as info:
+        asyncio.run(_status_remote(tmp_path, status).capture())
+    assert isinstance(info.value.__cause__, httpx.HTTPStatusError)
+    assert cause_of_error(info.value) is RunFailureCause.ENVIRONMENT_ERROR
+
+
+@pytest.mark.parametrize(
+    "call",
+    [lambda r: r.session_reset(), lambda r: r.context_reset(), lambda r: r.reset_desktop(), lambda r: r.aclose_run("run-1")],
+)
+def test_a_guest_401_on_a_reset_or_close_call_is_an_environment_error(tmp_path, call):
+    with pytest.raises(GuestUnavailableError):
+        asyncio.run(call(_status_remote(tmp_path, 401)))
+
+
+def test_a_guest_400_on_user_input_is_still_a_value_error(tmp_path):
+    transport = httpx.MockTransport(lambda request: httpx.Response(400, json={"detail": "bad"}))
+    remote = RemoteDesktopExecutor("http://guest", TOKEN, artifact_dir=tmp_path, transport=transport)
+    with pytest.raises(ValueError, match="bad"):
+        asyncio.run(remote.user_input("run-1", input_type="click"))
+
+
+def test_a_guest_4xx_on_execute_is_a_failed_action_not_an_environment_error(tmp_path):
+    result = asyncio.run(_status_remote(tmp_path, 403).execute(AgentAction(action_type=ActionType.WAIT, wait_ms=100)))
+    assert not result.success
+    assert result.failure_category is FailureCategory.EXECUTION_ERROR
+
+
 # --- KAN-371: the step's /capture is tried again on a 5xx or a dropped connection ---------------------------------
 
 
@@ -490,8 +580,10 @@ def test_the_retry_warning_says_what_failed(tmp_path, monkeypatch, caplog):
 
 def test_a_capture_that_keeps_failing_ends_after_three_tries(tmp_path, monkeypatch):
     remote, calls, pauses = _flaky_guest(tmp_path, [503], monkeypatch)
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(GuestUnavailableError) as info:  # labelled only after the retries (KAN-369)
         asyncio.run(remote.capture())
+    assert isinstance(info.value.__cause__, httpx.HTTPStatusError)
+    assert info.value.__cause__.response.status_code == 503
     assert len(calls) == 3 and pauses == [1.0, 2.0]
 
 
@@ -504,8 +596,9 @@ def test_a_dropped_connection_that_never_returns_is_a_guest_unavailable_error(tm
 
 def test_a_4xx_capture_is_not_tried_again(tmp_path, monkeypatch):
     remote, calls, pauses = _flaky_guest(tmp_path, [401, "ok"], monkeypatch)
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(GuestUnavailableError) as info:  # a 401 is the guest's own (KAN-369)
         asyncio.run(remote.capture())
+    assert isinstance(info.value.__cause__, httpx.HTTPStatusError)
     assert len(calls) == 1 and pauses == []
 
 
@@ -532,8 +625,9 @@ def test_no_capture_retry_once_the_budget_is_spent(tmp_path, monkeypatch):
 
     monkeypatch.setattr(remote_module, "_CAPTURE_RETRY_BUDGET_S", 1.5)  # a 1 s pause leaves under a second
     remote, calls, pauses = _flaky_guest(tmp_path, [500, "ok"], monkeypatch)
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(GuestUnavailableError) as info:
         asyncio.run(remote.capture())
+    assert isinstance(info.value.__cause__, httpx.HTTPStatusError)
     assert len(calls) == 1 and pauses == []
 
 
@@ -578,7 +672,7 @@ def test_the_peek_is_not_tried_again(tmp_path, monkeypatch):
 
 def test_execute_is_not_tried_again(tmp_path, monkeypatch):
     remote, calls, pauses = _flaky_guest(tmp_path, [500], monkeypatch)
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(GuestUnavailableError):  # a 5xx on /execute is the guest's own (KAN-369)
         asyncio.run(remote._post("/execute", {}))
     assert len(calls) == 1 and pauses == []
     result = asyncio.run(remote.execute(AgentAction(action_type=ActionType.WAIT, wait_ms=100)))

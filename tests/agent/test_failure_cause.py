@@ -27,6 +27,8 @@ from operon.agent.loop import AgentLoop
 from operon.agent.perception import PerceptionLowQualityError
 from operon.agent.policy.thin import OwnDoneVerifier, ThinPolicy, ThinRecovery
 from operon.core.paths import prompts_dir
+from operon.environments.base import EnvironmentUnavailableError
+from operon.environments.remote import GuestUnavailableError
 from operon.models.capture import CaptureFrame
 from operon.models.common import (
     FailureCategory,
@@ -93,6 +95,14 @@ def _chained(outer: Exception, inner: Exception) -> Exception:
         (ModelBlockedError("SAFETY"), RunFailureCause.MODEL_BLOCKED),
         (_chained(BackendCompatibilityError("HTTP 503"), ModelTransportError("HTTP 503")), RunFailureCause.API_ERROR),
         (httpx.ConnectError("refused"), RunFailureCause.API_ERROR),
+        # KAN-369: a plain httpx status error from a model client stays an API error.
+        (httpx.HTTPStatusError("500", request=httpx.Request("POST", "http://model"),
+                               response=httpx.Response(500)), RunFailureCause.API_ERROR),
+        # KAN-369: the environment's own server failing is not the model's API, even with an httpx cause.
+        (_chained(EnvironmentUnavailableError("OSWorld VM screenshot failed: HTTP 500"),
+                  httpx.ConnectError("refused")), RunFailureCause.ENVIRONMENT_ERROR),
+        (_chained(GuestUnavailableError("guest agent did not answer /screenshot"),
+                  httpx.ReadTimeout("slow")), RunFailureCause.ENVIRONMENT_ERROR),
         (PerceptionLowQualityError("blank"), RunFailureCause.PERCEPTION_FAILED),
         # A plain BackendCompatibilityError with no transport error is still a perception failure.
         # A Claude refusal is a ModelBlockedError, covered by the loop test.
@@ -339,6 +349,24 @@ async def test_a_crashed_step_records_the_cause_and_a_run_end_row(tmp_path, monk
     assert state.failure_detail == "RuntimeError: boom"
     last = _all_rows(run_store, run.run_id)[-1]
     assert last["record_type"] == "run_end" and last["failure"]["category"] == FailureCategory.EXECUTION_ERROR.value
+
+
+async def test_a_vm_server_crash_mid_step_is_an_environment_error(tmp_path, monkeypatch) -> None:
+    """KAN-369: an OSWorld VM screenshot 500 that ends a run is environment_error, not api_error."""
+    from operon.api.runtime import events
+
+    monkeypatch.setattr(events, "publish_run_completed", lambda *_: None)
+    loop, run_store = _model_loop(tmp_path, [chat_reply(tool_calls=[tool_call("wait", seconds=1)])])
+    run = await loop.start_run(RunTaskRequest(intent="Open the Products page", max_steps=5))
+    crash = _chained(EnvironmentUnavailableError("OSWorld VM screenshot failed: HTTP 500"),
+                     httpx.HTTPStatusError("500", request=httpx.Request("GET", "http://vm/screenshot"),
+                                           response=httpx.Response(500)))
+
+    await events.mark_run_failed(loop, run.run_id, crash)
+
+    state = await run_store.get_run(run.run_id)
+    assert state is not None and state.failure_cause is RunFailureCause.ENVIRONMENT_ERROR
+    assert "HTTP 500" in (state.failure_detail or "")
 
 
 async def test_a_model_api_crash_mid_step_is_an_api_error(tmp_path, monkeypatch) -> None:

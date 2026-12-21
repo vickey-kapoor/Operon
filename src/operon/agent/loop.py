@@ -3339,7 +3339,7 @@ class AgentLoop:
         record.artifact_paths.extend(await self._pre_step_failure_files(before_artifact_path, perception_debug))
         record.stop_reason = stop_reason
         # KAN-175: an error in the perceive stage is a perception failure unless it is a
-        # model API error or a provider block; the error text goes to state.json.
+        # model API error, a provider block or an environment server failure (environment_error); the error text goes to state.json.
         cause = cause_of_error(error)
         note_failure(
             record,

@@ -134,17 +134,21 @@ class StopReason(StrEnum):
 class RunFailureCause(StrEnum):
     """KAN-175: the one cause a failed run ended with, from a fixed list a bench can group by.
 
-    The loop and API store the first ten in ``AgentState.failure_cause``, except ``needs_user``
+    The loop and API store the first eleven in ``AgentState.failure_cause``, except ``needs_user``
     and ``cancelled``, which ``cause_from_state`` derives from the run's status. The last four are
     for benchmark reports only: the bench could not finish the task (``timeout``,
     ``bench_error``), the run said done but the grader disagreed (``wrong_result``), or no
     known cause fits (``other``).
+
+    ``environment_error`` (KAN-369): the machine the agent drives (its VM or guest server) failed,
+    not the model.
     """
 
     MAX_STEPS = "max_steps"
     MODEL_GAVE_UP = "model_gave_up"
     MODEL_ONLY_TALKED = "model_only_talked"
     API_ERROR = "api_error"
+    ENVIRONMENT_ERROR = "environment_error"
     MODEL_BLOCKED = "model_blocked"
     PERCEPTION_FAILED = "perception_failed"
     RUN_CRASHED = "run_crashed"

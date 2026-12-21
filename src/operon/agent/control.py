@@ -136,6 +136,17 @@ def pending_in_arrival_order(run_id: str) -> list[str]:
     return said
 
 
+def keep_instruction(run_id: str, said: str, *, limit: int) -> None:
+    """Keep the person's unmasked words for the intent check, in memory only (KAN-407)."""
+    context = current_runtime().run(run_id)
+    context.person_instructions = [*context.person_instructions, said][-limit:]
+
+
+def kept_instructions(run_id: str) -> list[str]:
+    context = current_runtime().peek_run(run_id)
+    return [] if context is None else list(context.person_instructions)
+
+
 def peek_override_hint(run_id: str) -> str | None:
     """Return the pending override hint for ``run_id`` without popping it (None: no run context)."""
     context = current_runtime().peek_run(run_id)
@@ -155,7 +166,7 @@ def _put_back_hint(run_id: str, hint: str | None, seq: int) -> None:
 
 
 async def restore_override_hint_if_still_waiting(
-    run_store: Any, run_id: str, ours: str | None, previous: str | None, previous_seq: int = 0
+    run_store: Any, run_id: str, ours: str | None, previous: str | None, *, previous_seq: int
 ) -> None:
     """Put ``previous`` back when a refused or failed resume left the run still waiting (KAN-308).
 

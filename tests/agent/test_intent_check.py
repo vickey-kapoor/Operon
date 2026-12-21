@@ -15,6 +15,7 @@ from operon.agent.intent_check import (
     check_intent,
     parse_verdict,
 )
+from operon.core.runtime import current_runtime
 from operon.models.capture import CaptureFrame
 from operon.models.common import RunStatus, StepRequest
 from operon.models.policy import ActionType, AgentAction
@@ -62,6 +63,14 @@ def _setup(monkeypatch, tmp_path: Path, actions, checker, *, mode="auto", flag="
     )
     loop.intent_check_client = checker
     return loop, execute, state
+
+
+@pytest.fixture(autouse=True)
+def _fresh_run_context():
+    """The tests share the run id "run-1": each starts with nothing kept in memory, as a new process does."""
+    current_runtime().runs.clear()
+    yield
+    current_runtime().runs.clear()
 
 
 # ── the prompt and the parser ─────────────────────────────────────────────
@@ -827,8 +836,6 @@ async def test_a_trust_gate_batch_pause_names_every_child_that_runs(monkeypatch,
 
 
 async def test_a_confidence_approval_is_kept_through_the_intent_pause(monkeypatch, tmp_path: Path) -> None:
-    from operon.core.runtime import current_runtime
-
     checker = FakeChecker(NO_FIT)
     loop, execute, state = _setup(monkeypatch, tmp_path, [PURCHASE] * 3, checker)
     monkeypatch.setattr(current_runtime().control, "confidence_threshold", 0.95)
@@ -1216,3 +1223,99 @@ def test_the_batch_part_a_trust_pause_gained_is_masked(monkeypatch, tmp_path: Pa
     text = _whole_action_text(PURCHASE, batch, [typed, PURCHASE])
 
     assert value[:5] not in text and "the batch also runs type" in text
+
+
+# ── the checker reads the person's words; only the saved copy is masked (KAN-407, verifier on #554) ──
+
+
+def _unreadable_secrets(monkeypatch) -> None:
+    from operon.core import secret_text, vault
+
+    def unreadable(self, *args, **kwargs):
+        raise vault.SecretError("unreadable")
+
+    monkeypatch.setattr(secret_text.Masker, "needles", unreadable)
+
+
+async def test_the_checker_reads_the_persons_words_while_the_saved_copy_is_withheld(monkeypatch, tmp_path: Path) -> None:
+    from operon.agent import control as run_control
+
+    _unreadable_secrets(monkeypatch)
+    checker = FakeChecker(FITS)
+    loop, _, state = _setup(monkeypatch, tmp_path, [PURCHASE], checker)
+    run_control.queue_note("run-1", "do not buy")
+
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    assert "do not buy" in checker.calls[0][0]
+    (kept,) = state.person_instructions
+    assert "withheld" in kept and "do not buy" not in state.model_dump_json()
+
+
+@pytest.mark.parametrize("newer", [False, True])
+async def test_after_a_restart_a_withheld_instruction_pauses_instead_of_being_judged(
+    monkeypatch, tmp_path: Path, newer
+) -> None:
+    from operon.agent import control as run_control
+    from operon.agent.loop import _INTENT_WITHHELD
+
+    checker = FakeChecker(FITS)
+    loop, execute, state = _setup(monkeypatch, tmp_path, [PURCHASE], checker)
+    state.person_instructions = [_INTENT_WITHHELD]  # saved before the restart; nothing is in memory
+    if newer:
+        run_control.queue_note("run-1", "be quick")
+
+    response = await loop.step_run(StepRequest(run_id="run-1"))
+
+    assert response.status is RunStatus.WAITING_FOR_USER and checker.calls == []
+    assert _executed_types(execute) == []
+    assert "could not run" in (state.pause_reason or "")
+    assert state.intent_checks == {"checked": 1, "error": 1}
+
+
+async def test_after_a_restart_the_saved_copies_come_before_the_new_words(monkeypatch, tmp_path: Path) -> None:
+    from operon.agent import control as run_control
+
+    checker = FakeChecker(FITS)
+    loop, _, state = _setup(monkeypatch, tmp_path, [PURCHASE], checker)
+    state.person_instructions = ["saved before the restart"]
+    run_control.queue_note("run-1", "said after it")
+
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    prompt = checker.calls[0][0]
+    assert prompt.index("saved before the restart") < prompt.index("said after it")
+
+
+async def test_a_long_instruction_holding_a_secret_is_never_saved_in_part(monkeypatch, tmp_path: Path) -> None:
+    from operon.agent import control as run_control
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    value = "correct horse " + _secret_value() + " battery"
+    vault.set_secret("pw", value)
+    checker = FakeChecker(FITS)
+    loop, _, state = _setup(monkeypatch, tmp_path, [PURCHASE], checker)
+    run_control.queue_note("run-1", "x " + value + " " + "word " * 196)  # the cap would fall inside the value
+
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    root = Path(loop.run_store.root_dir)
+    saved = _everything_the_intent_check_wrote(root) + state.model_dump_json()
+    assert _secret_value() not in saved and "battery" not in saved
+
+
+@pytest.mark.parametrize("mode", ["risky", "ask"])
+async def test_a_trust_pause_never_saves_a_typed_secret(monkeypatch, tmp_path: Path, mode) -> None:
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    value = _secret_value()
+    vault.set_secret("pw", value)
+    typed = PURCHASE.model_copy(update={"action_type": ActionType.TYPE, "text": f"purchase now {value}"})
+    loop, execute, state = _setup(monkeypatch, tmp_path, [typed], FakeChecker(FITS), mode=mode)
+
+    response = await loop.step_run(StepRequest(run_id="run-1"))
+
+    assert response.status is RunStatus.WAITING_FOR_USER and _executed_types(execute) == []
+    assert value not in (state.pause_reason or "")

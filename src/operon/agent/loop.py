@@ -509,25 +509,45 @@ def _intent_batch_lines(
     return lines, shown
 
 
+def _cut_instruction(text: str) -> str:
+    """``text`` kept to its last ``_PERSON_INSTRUCTION_CHARS`` characters, the cut marked with "\u2026"."""
+    if len(text) <= _PERSON_INSTRUCTION_CHARS:
+        return text
+    start = len(text) - (_PERSON_INSTRUCTION_CHARS - 1)
+    tail = text[start:]
+    if not text[start - 1].isspace():
+        # Drop the word the cut broke: it could be part of a secret the masker does not know.
+        words = tail.split(maxsplit=1)
+        tail = words[1] if len(words) == 2 else tail
+    return "\u2026" + tail.strip()
+
+
 def _remember_person_instruction(state: AgentState, said: str) -> None:
     """Keep what the person said during the run, for the intent check (KAN-407): ordered, bounded, and only
-    text that came through the person's own channels (hint, correction, hand back, message). Saved in
-    ``state.json``, so secrets are masked first, before the cut."""
+    text that came through the person's own channels (hint, correction, hand back, message).
+
+    Two copies: the person's own words in memory, which the checker reads, and on ``state`` (saved in
+    ``state.json``) the same with secrets masked before the cut, or the withheld line."""
     # Several queued messages arrive joined, newest last: keep the tail, so the newest words survive the cap.
     text = said.strip()
-    if text:
-        text = _masked_or_withheld(text)
-    if len(text) > _PERSON_INSTRUCTION_CHARS:
-        start = len(text) - (_PERSON_INSTRUCTION_CHARS - 1)
-        tail = text[start:]
-        if not text[start - 1].isspace():
-            # Drop the word the cut broke: it could be part of a secret the masker does not know.
-            words = tail.split(maxsplit=1)
-            tail = words[1] if len(words) == 2 else tail
-        text = "\u2026" + tail.strip()
-    if text:
-        kept = getattr(state, "person_instructions", None) or []
-        state.person_instructions = [*kept, text][-_PERSON_INSTRUCTIONS_KEPT:]
+    if not text:
+        return
+    masked = _masked_or_withheld(text)
+    # Text holding a secret is not cut in memory: a part of it would slip past the mask on the saved prompt.
+    own = _cut_instruction(text) if masked == text else text
+    run_control.keep_instruction(state.run_id, own, limit=_PERSON_INSTRUCTIONS_KEPT)
+    kept = getattr(state, "person_instructions", None) or []
+    state.person_instructions = [*kept, _cut_instruction(masked)][-_PERSON_INSTRUCTIONS_KEPT:]
+
+
+def _instructions_for_checker(state: AgentState) -> list[str] | None:
+    """The person's later instructions, oldest first: their own words from memory, and for the older ones a
+    restart lost, the saved masked copies. None when one of those was withheld, so it cannot be judged."""
+    saved = list(getattr(state, "person_instructions", None) or [])
+    own = run_control.kept_instructions(state.run_id) if saved else []
+    own = own[-len(saved):]  # both lists grow together, so memory holds the newest of the saved ones
+    older = saved[: len(saved) - len(own)]
+    return None if _INTENT_WITHHELD in older else [*older, *own]
 
 
 def _intent_check_line(
@@ -3053,7 +3073,7 @@ class AgentLoop:
                 if trust.verdict is TrustVerdict.DENY:
                     secret_leaf = next((item for item in leaves if action_uses_secret(item)), None)
                     secret_note = (
-                        f" It also types {_describe_for_approval(secret_leaf)}"
+                        f" It also types {_describe_for_approval(_masked_fields(secret_leaf))}"
                         f"{self._secret_site_suffix(secret_leaf, current_url, action)}."
                         if secret_leaf is not None
                         else ""
@@ -3061,25 +3081,25 @@ class AgentLoop:
                     # A phrase shown on its control is not repeated after the reason.
                     why = trust.reason if _shows_phrase(leaf, leaves, matched_phrases) else f"{trust.reason}: '{trust.matched}'"
                     return (
-                        f"Blocked by policy: {_whole_action_text(leaf, action, leaves, matched_phrases)} "
+                        f"Blocked by policy: {_whole_action_text(leaf, action, leaves, matched_phrases, hide=True)} "
                         f"({why}).{secret_note} It will not run autonomously — "
                         "review and resume to override, or stop the run."
                     )
                 site = self._secret_site_suffix(leaf, current_url, action)
                 if resolve_permission_mode(permission_mode).value == "ask" and trust.reason.startswith("ask mode"):
                     return (
-                        f"Approval needed (ask mode): {_whole_action_text(leaf, action, leaves, matched_phrases)}{site}. "
+                        f"Approval needed (ask mode): {_whole_action_text(leaf, action, leaves, matched_phrases, hide=True)}{site}. "
                         "Approve to run it, or correct/stop."
                     )
                 # Per-control phrases are already in the approval text; don't repeat one overall.
                 overall = "" if _shows_phrase(leaf, leaves, matched_phrases) else f" (matched '{trust.matched}')."
                 if trust.category:
                     return (
-                        f"{_CATEGORY_LABELS.get(trust.category, trust.category.capitalize())}: approve {_whole_action_text(leaf, action, leaves, matched_phrases)}"
+                        f"{_CATEGORY_LABELS.get(trust.category, trust.category.capitalize())}: approve {_whole_action_text(leaf, action, leaves, matched_phrases, hide=True)}"
                         f"{site}?{overall} Resume to approve, or correct/stop."
                     )
                 return (
-                    f"High-risk action needs approval: {_whole_action_text(leaf, action, leaves, matched_phrases)}"
+                    f"High-risk action needs approval: {_whole_action_text(leaf, action, leaves, matched_phrases, hide=True)}"
                     f"{overall or '.'} Resume to approve, or correct/stop."
                 )
             if auto_confirmed is not None:
@@ -3309,9 +3329,12 @@ class AgentLoop:
         action_text = "\n".join(lines)
         result: IntentCheckResult
         try:
-            result = await self._run_intent_check(
-                state.intent, action_text, screenshot, list(getattr(state, "person_instructions", []) or [])
-            )
+            later = _instructions_for_checker(state)
+            if later is None:
+                # Judging without it could answer "fits" against the person's words: ask them (KAN-407).
+                result = IntentCheckResult("error", error="a later instruction from the person was withheld")
+            else:
+                result = await self._run_intent_check(state.intent, action_text, screenshot, later)
         except Exception as exc:  # fail closed: ask the person
             self._recovered(run_id, "intent_check", exc)
             result = IntentCheckResult("error", error=f"{type(exc).__name__}: {exc}")
@@ -3351,7 +3374,7 @@ class AgentLoop:
         for leaf in _leaf_actions(action):
             every_leaf.append(leaf)
             every_leaf.extend(self._structure_call_controls(run_id, leaf))
-        # This pause is saved in state.json, and it is new with this check: its typed text and URL are masked.
+        # This pause is saved in state.json: its typed text and URL are masked.
         described = _whole_action_text(leaves[0], action, every_leaf, hide=True)
         return f"Check against your request: approve {described}? {what} Resume to approve, or correct/stop."
 

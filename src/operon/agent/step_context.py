@@ -72,6 +72,8 @@ class StepContext:
     policy_debug: ModelDebugArtifacts = field(init=False)
     # KAN-388: the ANSWER line of this step's plan (flag on), which the visible words no longer hold.
     plan_answer: str | None = None
+    # KAN-413: the plan's [>] step text, read by the trust gate only (it can ask for approval from it).
+    plan_now: str | None = None
 
     # Gates a person approved for this action, captured before the gate stage uses the approval up (KAN-207).
     approved_gates: frozenset[str] = frozenset()

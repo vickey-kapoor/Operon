@@ -1137,7 +1137,7 @@ async def test_a_refused_resume_puts_the_earlier_note_back_in_its_old_place() ->
         async with run_control.attempt_while_waiting(store, run_id, SimpleNamespace(), "refused"):
             raise RuntimeError("refused")
 
-    assert run_control.pending_in_arrival_order(run_id) == ["earlier correction", "a later message"]
+    assert run_control.pending_in_arrival_order(run_id) == [(True, "earlier correction"), (False, "a later message")]
 
 
 def test_a_cut_instruction_is_marked_and_holds_no_part_of_a_broken_word() -> None:

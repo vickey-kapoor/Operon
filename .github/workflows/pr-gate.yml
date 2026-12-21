@@ -363,11 +363,24 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: write
+      contents: read
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
     steps:
-      - run: gh workflow run ci.yml --repo "$REPO" --ref main
+      - run: |
+          set -euo pipefail
+          # An owner push may have started full CI while the sweep was finishing.
+          if sha=$(gh api "repos/$REPO/commits/main" --jq .sha) && [[ "$sha" =~ ^[0-9a-f]{40}$ ]] &&
+             gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&head_sha=$sha" |
+               jq -e --arg sha "$sha" 'any(.workflow_runs[];
+                 .head_sha == $sha and .head_branch == "main" and
+                 (.event == "push" or .event == "workflow_dispatch") and
+                 (.status == "in_progress" or .status == "queued" or .conclusion == "success"))' >/dev/null; then
+            echo "Full CI already covers $sha"
+          else
+            gh workflow run ci.yml --repo "$REPO" --ref main
+          fi
 
   start-updated-checks:
     name: Start checks on the updated head
@@ -379,6 +392,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: write
+      contents: read
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
@@ -412,7 +426,19 @@ jobs:
                 continue
                 ;;
             esac
-            gh workflow run ci.yml --repo "$REPO" --ref "$branch"
+            # A later push owns its own checks. Do not dispatch an old security range on its ref.
+            if tip=$(gh api "repos/$REPO/git/ref/heads/$branch" --jq .object.sha) &&
+               [[ "$tip" =~ ^[0-9a-f]{40}$ && "$tip" != "$sha" ]]; then
+              echo "Skipping superseded head $sha"
+              continue
+            fi
+            # Only a full dispatch covers E2E on a branch. Never reuse a PR-only run.
+            if ! gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=workflow_dispatch&head_sha=$sha" |
+                jq -e --arg sha "$sha" --arg branch "$branch" 'any(.workflow_runs[];
+                  .head_sha == $sha and .head_branch == $branch and .event == "workflow_dispatch" and
+                  (.status == "in_progress" or .status == "queued" or .conclusion == "success"))' >/dev/null; then
+              gh workflow run ci.yml --repo "$REPO" --ref "$branch"
+            fi
             gh workflow run security.yml --repo "$REPO" --ref "$branch" -f "base=$base" -f "head=$sha"
             gh workflow run red-test.yml --repo "$REPO" --ref "$branch" -f "pr=$n"
           done

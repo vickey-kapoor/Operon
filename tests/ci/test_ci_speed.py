@@ -16,7 +16,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 CI: dict[str, Any] = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
 JOBS: dict[str, Any] = CI["jobs"]
-SERIAL_JOBS = ("desktop", "desktop-windows", "browser-e2e", "live-server")
+SERIAL_JOBS = ("desktop-windows", "live-server")
 
 
 def _run_lines(job: str) -> list[str]:
@@ -77,6 +77,13 @@ def test_the_linux_suite_keeps_its_coverage_gate() -> None:
     assert "--cov " in line and "--cov-fail-under=80" in line and "--cov-report=xml" in line
 
 
+def test_browser_scenarios_run_in_pairs_with_the_full_marker_selection() -> None:
+    line = _pytest_line("browser-e2e", "pytest tests/browser_e2e")
+    assert 'pytest tests/browser_e2e tests/browser -m browser_e2e -o addopts="" -n 2 ' in line
+    assert all(flag not in line for flag in ("--ignore", "--deselect", " -k "))
+    assert " -n " not in _pytest_line("browser-e2e", "pytest tests/executor/test_browser_structure.py")
+
+
 def test_the_serial_jobs_do_not_use_xdist() -> None:
     for job in SERIAL_JOBS:
         for line in _run_lines(job):
@@ -92,6 +99,11 @@ def test_xdist_is_a_locked_dev_dependency() -> None:
 
 def _desktop_steps() -> list[dict[str, Any]]:
     return JOBS["desktop"]["steps"]
+
+
+def test_linux_desktop_runs_the_full_suite_on_two_isolated_workers() -> None:
+    line = _pytest_line("desktop", "pytest tests/desktop_e2e")
+    assert line == 'uv run pytest tests/desktop_e2e -m desktop_container -o addopts="" -n 2 --dist loadfile -v --tb=short'
 
 
 def test_the_desktop_job_prebuilds_the_image_from_the_actions_cache_before_pytest() -> None:
@@ -163,3 +175,21 @@ def test_each_xdist_worker_gets_its_own_config_dir() -> None:
 
 def test_without_xdist_the_config_dir_is_unchanged() -> None:
     assert _config_dir_under(None).endswith(os.path.join(".var", "test-user-config"))
+
+
+def test_only_unchanged_pr_inputs_can_skip_terraform_or_npm_audit() -> None:
+    security = yaml.safe_load((ROOT / ".github/workflows/security.yml").read_text(encoding="utf-8"))
+    for job, paths in (
+        (JOBS["terraform"], "infra .gitattributes"),
+        (security["jobs"]["npm-audit"], "dashboard .npmrc package.json package-lock.json npm-shrinkwrap.json .gitattributes"),
+    ):
+        checkout, probe, *checks = job["steps"]
+        assert checkout["with"]["fetch-depth"] >= 2
+        assert probe["if"] == "github.event_name == 'pull_request'"
+        assert probe["env"]["BASE"] == "${{ github.event.pull_request.base.sha }}"
+        assert probe["run"].splitlines() == [
+            f'if git diff --quiet --no-renames "$BASE" HEAD -- {paths}; then',
+            '  echo "unchanged=true" >> "$GITHUB_OUTPUT"',
+            "fi",
+        ]
+        assert checks and all(step["if"] == "steps.inputs.outputs.unchanged != 'true'" for step in checks)

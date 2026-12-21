@@ -102,8 +102,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+
+      # Compare the tested merge tree to its base. Missing history or diff errors run the check.
+      - name: Check inputs
+        id: inputs
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet --no-renames "$BASE" HEAD -- dashboard .npmrc package.json package-lock.json npm-shrinkwrap.json .gitattributes; then
+            echo "unchanged=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Audit
+        if: steps.inputs.outputs.unchanged != 'true'
         working-directory: dashboard
         run: npm audit --package-lock-only --audit-level=high
 

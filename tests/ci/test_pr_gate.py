@@ -2646,8 +2646,8 @@ def _free_modules() -> set[str]:
 
 # Eval modules that still wait for Vickey: judge_check calls the paid judge model, and live_desktop_bench is run by
 # hand by scripts/azure-desktop-runner/setup-runner.ps1 (its comment names it; the drift check reads that).
-# evals.waa (KAN-184): the Windows Agent Arena runner has no paid workflow yet; it is paid code, never free.
-_UNREACHED_BUT_WAITING = {"evals.judge_check", "evals.live_desktop_bench", "evals.waa"}
+# evals.waa (KAN-184) left this set when osworld-bench.yml started running it (benchmark=waa).
+_UNREACHED_BUT_WAITING = {"evals.judge_check", "evals.live_desktop_bench"}
 
 
 def _helper_modules() -> set[str]:
@@ -2944,7 +2944,7 @@ def test_every_eval_report_helper_is_a_real_file_under_a_paid_pattern() -> None:
 
 
 def test_the_closure_seeds_only_from_entry_points() -> None:
-    assert _paid_eval_closure() == set(_evals_modules()) - _free_modules() - (_UNREACHED_BUT_WAITING & {"evals.judge_check", "evals.waa"})
+    assert _paid_eval_closure() == set(_evals_modules()) - _free_modules() - (_UNREACHED_BUT_WAITING & {"evals.judge_check"})
     assert "evals.live_bench" in _paid_eval_closure({"scripts/x.sh": "python -m evals.live_bench"})
 
 

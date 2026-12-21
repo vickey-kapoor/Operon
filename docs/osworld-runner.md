@@ -185,6 +185,28 @@ A hand start of `grounding.yml`, `benchmark.yml`, `mind2web.yml` or `osworld-ben
 a batch cell `grounding ref=<branch>` or `/bench grounding` on the PR. A batch needs two Approve clicks per OSWorld cell,
 and its cells run one after another.
 
+## Windows Agent Arena on the same VM (KAN-184)
+
+The same workflow runs Windows Agent Arena (WAA) on `operon-osworld`, started by hand only (input `benchmark`). It reuses
+everything above: start-vm, the one-job runner, stop-vm and the `paid-runs` Approve on every job on the VM. The Google
+Cloud sign-in trusts only this workflow file (`infra/gcp`, `github_workflow_ref`), which is why WAA lives here and not in
+a file of its own.
+
+- `benchmark=waa-image`, once: `scripts/waa-vm/waa.sh build-image` downloads Microsoft's Windows 11 Enterprise
+  evaluation ISO (URL, size and sha256 pinned in the script; a mismatch deletes it and stops), then runs WAA's own
+  container (`windowsarena/winarena`, pinned by digest) with `--prepare-image true` to install Windows and WAA's apps
+  into `~/waa-data/golden` (4 cores, 8 GB; upstream says about 20 minutes, not measured here). No model key reaches this
+  job. A failed build leaves an earlier golden image as it was.
+- `benchmark=waa`: `waa.sh start` copies the golden image (WAA's reset closes apps but does not revert the disk), boots
+  it in WAA's container and waits for WAA's server; `waa.sh run` installs Operon (Python 3.14, by uv) into
+  `~/waa-operon` inside the container and runs `python -m evals.waa` there with the workflow's limit, only, cost cap,
+  step cap and model inputs. The report is the `waa-report` artifact. Vision only: hybrid is refused.
+- No port of WAA's container is published; its server is reached from inside the container only.
+- Disk: the WAA image is 17 GB to download and the golden image about 30 GB (upstream figure), next to OSWorld's
+  files on the 150 GB disk. The script checks free space before each step (estimates, not measured).
+- When the ISO link moves: the Evaluation Center page (`https://www.microsoft.com/en-us/evalcenter/download-windows-11-enterprise`,
+  "64-bit edition (en-US)") gives the new file; update `ISO_URL`, `ISO_SIZE` and `ISO_SHA256` together in a PR.
+
 ## When a run fails
 
 - `stop-vm` prints the last 60 lines of the VM's memory log (`free -m` and the five biggest processes, every

@@ -22,11 +22,22 @@
 # 3.5 Flash $1.50/$9, 3.8 Flash $0.75/$3.75 until 2026-12-31 (intro price) then $1.50/$7.50, 4 Carbon $4/$20.
 # The VM (n2-standard-4 and its address) is about $0.20 an hour while a run is going; its 150 GB disk about $15 a month.
 # The cap is checked between tasks, so a run can overshoot by one task.
+#
+# Windows Agent Arena (KAN-184, started by hand only): benchmark=waa-image builds WAA's Windows golden image on the
+# same VM once (Microsoft's free evaluation ISO, pinned in scripts/waa-vm/waa.sh; machine time only, no model call),
+# and benchmark=waa runs `python -m evals.waa` (25 fixed WAA tasks, scored by WAA's own evaluator) inside WAA's container
+# there, with the same limit, only, cost cap, step cap and model inputs. Both use the VM's one-job runner, start-vm and
+# stop-vm as above, and each job waits in paid-runs. WAA is vision only (hybrid is refused) and has no videos yet.
 name: Run OSWorld test tasks (own VM)
 
 on:
   workflow_dispatch:
     inputs:
+      benchmark:
+        description: "osworld (default), waa (Windows Agent Arena tasks; needs the image), or waa-image (one-time build of WAA's Windows image: VM time only, about $0.10, no model call; the task inputs below are ignored)"
+        type: choice
+        default: osworld
+        options: [osworld, waa, waa-image]
       limit:
         description: "Run the first N of the 25 tasks (5 = the pilot, 25 = all). 0 = all"
         default: "5"
@@ -67,6 +78,8 @@ on:
   # Called by benchmark.yml for an osworld batch cell (KAN-184).
   workflow_call:
     inputs:
+      # Batch cells run OSWorld only; WAA is started by hand (KAN-184).
+      benchmark: {type: string, default: "osworld"}
       limit: {type: string, default: "25"}
       only: {type: string, default: ""}
       max_cost_usd: {type: string, default: "3"}
@@ -123,6 +136,7 @@ jobs:
       LIMIT: ${{ inputs.limit }}
       ONLY: ${{ inputs.only }}
       HYBRID: ${{ inputs.hybrid }}
+      BENCHMARK: ${{ inputs.benchmark }}
     outputs:
       bench_minutes: ${{ steps.minutes.outputs.minutes }}
       runner_label: ${{ steps.label.outputs.label }}
@@ -151,6 +165,9 @@ jobs:
           if [ "$DRY_RUN" != "true" ] && [ "$RUNNER_ADMIN_TOKEN_SET" != "true" ]; then missing="$missing RUNNER_ADMIN_TOKEN"; fi
           # KAN-276: refused here too, so a wrong pair never starts the VM (the bench job checks it again).
           if [ "$HYBRID" = on ] && [ -n "$MODEL" ]; then echo "::error::hybrid is Gemini only for now (KAN-276): leave model empty or hybrid off"; exit 1; fi
+          # KAN-184: Windows Agent Arena is vision only for now; refused before the VM starts.
+          case "$BENCHMARK" in ("" | osworld | waa | waa-image) ;; (*) echo "::error::benchmark must be osworld, waa or waa-image"; exit 1;; esac
+          if [ "$BENCHMARK" = waa ] && [ "$HYBRID" = on ]; then echo "::error::Windows Agent Arena is vision only for now: set hybrid off"; exit 1; fi
           # KAN-361: an unknown Gemini model is refused here, before the VM starts (the bench job checks it again).
           case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.5-flash | gemini-3.8-flash | gemini-4-carbon) ;; (*) echo "::error::gemini_model must be gemini-3.5-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
           # KAN-361: a Gemini model next to a registry model would be read by nothing; refused before the VM starts.
@@ -177,10 +194,19 @@ jobs:
         id: minutes
         run: |
           case "$LIMIT" in (*[!0-9]*) echo "::error::limit must be a whole number"; exit 1;; esac
-          case "$ONLY" in (*[!0-9a-fA-F-]*) echo "::error::only must be the start of a task id"; exit 1;; esac
+          case "$ONLY" in (*[!0-9a-zA-Z-]*) echo "::error::only must be the start of a task id"; exit 1;; esac
+          if [ "$BENCHMARK" = waa-image ]; then
+            # Image download, the Windows install (upstream: about 20 minutes, not measured here) and its 170-minute limit.
+            echo "minutes=200" >> "$GITHUB_OUTPUT"; exit 0
+          fi
           args=(--job-minutes)
           if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); elif [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
-          minutes="$(python3 -m evals.osworld "${args[@]}")"
+          if [ "$BENCHMARK" = waa ]; then
+            # evals.waa: 30 min + 35 min a task, plus 30 for the image copy, the Windows boot and Operon's install.
+            minutes="$(( $(python3 -m evals.waa "${args[@]}") + 30 ))"
+          else
+            minutes="$(python3 -m evals.osworld "${args[@]}")"
+          fi
           echo "bench job timeout: $minutes minutes"
           echo "minutes=$minutes" >> "$GITHUB_OUTPUT"
       # A label only this run's one-job runner has. run_id and run_attempt belong to the caller when this is a
@@ -240,7 +266,7 @@ jobs:
   bench:
     name: Run the OSWorld tasks
     needs: start-vm
-    if: ${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' }}
+    if: ${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' && inputs.benchmark == 'osworld' }}
     # The one-job runner start-vm put on operon-osworld (docs/osworld-runner.md), under this run's own label.
     runs-on: ${{ needs.start-vm.outputs.runner_label }}
     # 30 min setup + 35 min a task (start-vm sizes it); the fallback is the 25-task worst case.
@@ -331,9 +357,108 @@ jobs:
         if: always()
         run: docker ps -q --filter "ancestor=happysixd/osworld-docker" | xargs -r docker rm -f
 
+  # Windows Agent Arena (KAN-184): the one-time golden image. Machine time only: no model key reaches this job.
+  waa_image:
+    name: Build the Windows Agent Arena image
+    needs: start-vm
+    if: ${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' && inputs.benchmark == 'waa-image' }}
+    runs-on: ${{ needs.start-vm.outputs.runner_label }}
+    timeout-minutes: ${{ fromJSON(needs.start-vm.outputs.bench_minutes || '200') }}
+    permissions:
+      contents: read
+    # Waits for Vickey's Approve (KAN-282), like every job on the VM.
+    environment: paid-runs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Build the golden image (download and check the ISO, install Windows and WAA's apps)
+        run: bash scripts/waa-vm/waa.sh build-image
+      - name: Stop WAA's containers and tidy up
+        if: always()
+        run: bash scripts/waa-vm/waa.sh cleanup
+
+  # Windows Agent Arena (KAN-184): Operon on the 25 fixed WAA tasks, scored by WAA's own evaluator.
+  waa:
+    name: Run the Windows Agent Arena tasks
+    needs: start-vm
+    if: ${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' && inputs.benchmark == 'waa' }}
+    runs-on: ${{ needs.start-vm.outputs.runner_label }}
+    # evals.waa's 30 min + 35 min a task, plus 30 (start-vm sizes it); the fallback is the 25-task worst case.
+    timeout-minutes: ${{ fromJSON(needs.start-vm.outputs.bench_minutes || '935') }}
+    permissions:
+      contents: read
+    # Waits for Vickey's Approve (KAN-282). The model keys are secrets of this environment, not of the repo.
+    environment: paid-runs
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      MODEL: ${{ inputs.model }}
+      OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
+      DONE_CHECK: ${{ inputs.done_check }}
+      HYBRID: ${{ inputs.hybrid }}
+      # Another provider's key reaches a run only when that run uses that provider's model.
+      ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
+      OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
+      LIMIT: ${{ inputs.limit }}
+      ONLY: ${{ inputs.only }}
+      MAX_COST: ${{ inputs.max_cost_usd }}
+      MAX_STEPS: ${{ inputs.max_steps }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # WAA always runs the default branch, like OSWorld (KAN-184).
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Check the inputs
+        run: |
+          case "$LIMIT$MAX_STEPS" in (*[!0-9]*) echo "::error::limit and max_steps must be whole numbers"; exit 1;; esac
+          case "$MAX_COST" in (*[!0-9.]*|"") echo "::error::max_cost_usd must be a number"; exit 1;; esac
+          case "$ONLY" in (*[!0-9a-zA-Z-]*) echo "::error::only must be the start of a task id"; exit 1;; esac
+          case "$DONE_CHECK" in (on | off) ;; (*) echo "::error::done_check must be on or off"; exit 1;; esac
+          if [ "$HYBRID" = on ]; then echo "::error::Windows Agent Arena is vision only for now: set hybrid off"; exit 1; fi
+          case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra"; exit 1;; esac
+          case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.5-flash | gemini-3.8-flash | gemini-4-carbon) ;; (*) echo "::error::gemini_model must be gemini-3.5-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
+          if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
+      - name: Boot WAA's Windows VM from a copy of the golden image
+        run: bash scripts/waa-vm/waa.sh start
+      - name: Run the tasks
+        run: |
+          args=(--max-cost-usd "$MAX_COST" --max-steps "$MAX_STEPS" --done-check "$DONE_CHECK")
+          if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
+          if [ -n "$OSWORLD_GEMINI_MODEL" ] && [ -z "$MODEL" ]; then args+=(--gemini-model "$OSWORLD_GEMINI_MODEL"); fi
+          if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); elif [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
+          set -o pipefail
+          bash scripts/waa-vm/waa.sh run "${args[@]}" 2>&1 | tee waa.log
+      - name: Stop WAA's containers and tidy up
+        if: always()
+        run: bash scripts/waa-vm/waa.sh cleanup
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Windows Agent Arena subset"
+            echo
+            echo '```'
+            tail -n 25 waa.log 2>/dev/null || echo "no log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: waa-report
+          path: |
+            waa.log
+            .var/bench/waa-*.json
+            .var/bench/waa-runs/
+            .var/bench/waa-logs/
+          if-no-files-found: ignore
+          retention-days: 14
+
   stop-vm:
     name: Stop the Google Cloud VM
-    needs: [start-vm, bench]
+    needs: [start-vm, bench, waa_image, waa]
     # Also after a failed start-vm: it can fail once the VM is already up (the runner step) and the VM must not keep billing.
     if: ${{ always() && needs.start-vm.result != 'skipped' && inputs.dry_run != 'true' }}
     runs-on: ubuntu-latest
@@ -345,7 +470,7 @@ jobs:
       VM_NAME: ${{ vars.OSWORLD_VM_NAME || 'operon-osworld' }}
       GCP_ZONE: ${{ vars.OSWORLD_GCP_ZONE || 'us-central1-a' }}
       GCP_PROJECT: ${{ vars.GCP_PROJECT_ID || 'propane-cubist-479515-c5' }}
-      BENCH_RESULT: ${{ needs.bench.result }}
+      BENCH_RESULT: ${{ needs.bench.result }} ${{ needs.waa_image.result }} ${{ needs.waa.result }}
     steps:
       # OIDC sign-in to Google Cloud (workload identity federation, infra/gcp): no key exists. The identity may only
       # start, stop and hand a runner script to this one VM, and only jobs of this file on main get it.
@@ -356,11 +481,11 @@ jobs:
       # When the bench job did not succeed, the VM's memory log (infra/gcp/startup.sh writes it to the serial console
       # every 30 s) shows whether it ran out of memory. Read before the stop, while the console still holds it. Best effort.
       - name: Show the VM's memory log
-        if: ${{ needs.bench.result != 'success' }}
+        if: ${{ needs.bench.result != 'success' && needs.waa_image.result != 'success' && needs.waa.result != 'success' }}
         continue-on-error: true
         run: |
           {
-            echo "### OSWorld VM memory log (bench: $BENCH_RESULT)"
+            echo "### OSWorld VM memory log (osworld, waa image, waa: $BENCH_RESULT)"
             echo
             echo '```'
             timeout 90 gcloud compute instances get-serial-port-output "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT" 2>/dev/null \

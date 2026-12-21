@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# Windows Agent Arena on the OSWorld VM, operon-osworld on Google Cloud (KAN-184). The "Run OSWorld test tasks
+# (own VM)" workflow calls it on the VM's one-job runner, as the runner user, with benchmark=waa-image or waa.
+#
+#   waa.sh build-image   one-time: download Microsoft's Windows 11 Enterprise evaluation ISO (pinned URL, size and
+#                        sha256), then let WAA's own container install Windows and WAA's apps into a golden image
+#                        (upstream says about 20 minutes; not measured on this VM)
+#   waa.sh start         copy the golden image (tasks change the disk, and WAA's reset does not revert it), boot it
+#                        in WAA's container and wait for WAA's server inside the Windows VM
+#   waa.sh run ARGS...   install Operon in the container and run `python -m evals.waa ARGS...` there; ARGS are the
+#                        workflow's checked inputs. The model keys pass by name (docker exec -e NAME), never by value.
+#   waa.sh cleanup       stop the container, give the workspace back to the runner user, delete the run's disk copy
+#
+# Layout under $HOME:
+#   WindowsAgentArena/   WAA checkout at WAA_COMMIT (task files, desktop_env, evaluators), mounted read-only at /waa
+#   waa-data/golden/     the golden Windows image (/storage of WAA's container); .operon-golden marks a finished build
+#   waa-data/run/        this run's copy of it, deleted by cleanup
+#   waa-data/iso/        the ISO while the image is built, deleted after a good build
+#   waa-operon/          uv, Python 3.14 and Operon's venv for the container, mounted at /opt/operon (kept between runs)
+# The workspace (this Operon checkout) is mounted at /operon; reports go to its .var/bench.
+#
+# Everything WAA runs as root in its container, so files it writes are copied and deleted through that container.
+# No port is published: WAA's server (20.20.20.21:5000) is reached from inside the container only.
+set -euo pipefail
+
+# WAA commit the 25-task subset (evals/waa_subset.json) was chosen from.
+WAA_COMMIT=eb220c4dcf64babefc1bfc287edda91ab04132ed
+# windowsarena/winarena 0.0.5 (= latest on 2026-12-21), built from WAA's last container change (2024-11-18).
+WAA_IMAGE=windowsarena/winarena@sha256:869afffe384f0e0356dbfcdf78486611e31d62e692544cbfd9a6c08606f07440
+# Windows 11 Enterprise evaluation, 26H2, en-US, x64: where Microsoft's Evaluation Center link (LinkId=2382600)
+# pointed on 2026-12-21. Size and sha256 measured on that day by streaming the file once.
+ISO_URL=https://software-static.download.prss.microsoft.com/dbazure/26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso
+ISO_SIZE=8225329152
+ISO_SHA256=bc3f24086ebadc94489066b5ad78089e2cf5c3491e90e790bb81a2b199c10e38
+UV_VERSION=0.11.32
+# The Windows VM inside WAA's container: 4 cores (operon-osworld is an n2-standard-4) and 8 GB of its 16 GB.
+CPU_CORES=4
+RAM_SIZE=8G
+CONTAINER=operon-waa
+BUILD_CONTAINER=operon-waa-build
+SERVER=20.20.20.21:5000
+# Free space (GB) each step needs. Estimates, not measured: the image is 17 GB to download and larger unpacked,
+# upstream calls the golden image 30 GB, the ISO is 8 GB.
+NEED_GB_PULL=60
+NEED_GB_BUILD=45
+NEED_GB_RUN=35
+
+WORKSPACE="${GITHUB_WORKSPACE:-$PWD}"
+DATA="$HOME/waa-data"
+REPO="$HOME/WindowsAgentArena"
+TOOLS="$HOME/waa-operon"
+
+die() { echo "::error::$*" >&2; exit 1; }
+
+need_space() {  # need_space GB WHAT
+  local free
+  free="$(df --output=avail -B1G "$HOME" | tail -n 1 | tr -d ' ')"
+  echo "free disk: ${free} GB (needs $1 GB for $2)"
+  [ "$free" -ge "$1" ] || die "only ${free} GB free on the VM, $2 needs about $1 GB: nothing was started"
+}
+
+# Run a command as root inside WAA's image with these host folders mounted (used for root-owned files).
+as_root() {  # as_root "-v a:b ..." cmd...
+  local mounts="$1"; shift
+  # shellcheck disable=SC2086
+  docker run --rm $mounts --entrypoint "$1" "$WAA_IMAGE" "${@:2}"
+}
+
+prepare() {
+  command -v docker >/dev/null || die "Docker is missing on the VM (infra/gcp/startup.sh installs it)"
+  [ -e /dev/kvm ] || die "/dev/kvm is missing: WAA's Windows VM needs nested virtualization"
+  if [ ! -d "$REPO/.git" ]; then
+    git clone --filter=blob:none --no-checkout https://github.com/microsoft/WindowsAgentArena "$REPO"
+  fi
+  if [ "$(git -C "$REPO" rev-parse HEAD 2>/dev/null || true)" != "$WAA_COMMIT" ]; then
+    git -C "$REPO" fetch --quiet origin "$WAA_COMMIT"
+    git -C "$REPO" checkout --quiet --detach "$WAA_COMMIT"
+  fi
+  echo "WAA commit: $(git -C "$REPO" rev-parse HEAD)"
+  if ! docker image inspect "$WAA_IMAGE" >/dev/null 2>&1; then
+    need_space "$NEED_GB_PULL" "pulling WAA's container image"
+    docker pull --quiet "$WAA_IMAGE"
+  fi
+  mkdir -p "$DATA" "$TOOLS"
+}
+
+build_image() {
+  prepare
+  need_space "$NEED_GB_BUILD" "the ISO and the golden image"
+  local iso="$DATA/iso/setup.iso"
+  mkdir -p "$DATA/iso"
+  if [ ! -f "$iso" ]; then
+    echo "Downloading the Windows 11 evaluation ISO (about 8 GB)"
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$iso.part" "$ISO_URL"
+    mv -f "$iso.part" "$iso"
+  fi
+  local size sum
+  size="$(stat -c %s "$iso")"
+  sum="$(sha256sum "$iso" | cut -d' ' -f1)"
+  if [ "$size" != "$ISO_SIZE" ] || [ "$sum" != "$ISO_SHA256" ]; then
+    rm -f "$iso"
+    die "the ISO is not the pinned one (size $size, sha256 $sum): deleted, nothing was built"
+  fi
+  echo "ISO checked: $ISO_SIZE bytes, sha256 $ISO_SHA256"
+  # Build into golden.new and swap it in only once it is done, so a failed build never touches a good image.
+  as_root "-v $DATA:/data" rm -rf /data/golden.new
+  mkdir -p "$DATA/golden.new"
+  docker rm -f "$BUILD_CONTAINER" >/dev/null 2>&1 || true
+  # The same docker run as WAA's scripts/run.sh --prepare-image true, minus the published ports. entry.sh installs
+  # Windows from the ISO, waits for WAA's server, shuts Windows down and waits 180 s for it to save.
+  local status=0
+  timeout 170m docker run --rm --name "$BUILD_CONTAINER" --platform linux/amd64 --device=/dev/kvm \
+    -e RAM_SIZE="$RAM_SIZE" -e CPU_CORES="$CPU_CORES" \
+    --mount "type=bind,source=$iso,target=/custom.iso,readonly" -v "$DATA/golden.new:/storage" \
+    --cap-add NET_ADMIN --stop-timeout 120 --entrypoint /bin/bash "$WAA_IMAGE" \
+    -c './entry.sh --prepare-image true --start-client false' || status=$?
+  echo "image build container ended with status $status; golden.new holds:"
+  ls -la "$DATA/golden.new"
+  [ "$status" -eq 0 ] || die "the image build did not finish (status $status); the old golden image, if any, is untouched"
+  # entry.sh does not fail when the shutdown request fails, so check what it leaves: upstream names windows.boot.
+  [ -f "$DATA/golden.new/windows.boot" ] || die "the build left no windows.boot: not a finished WAA image"
+  as_root "-v $DATA:/data" bash -c 'rm -rf /data/golden.old; if [ -d /data/golden ]; then mv /data/golden /data/golden.old; fi; mv /data/golden.new /data/golden; rm -rf /data/golden.old'
+  printf 'waa_commit=%s\niso_sha256=%s\nbuilt=%s\n' "$WAA_COMMIT" "$ISO_SHA256" "$(date -u +%FT%TZ)" \
+    | as_root "-i -v $DATA:/data" tee /data/golden/.operon-golden >/dev/null
+  rm -f "$iso"
+  echo "Golden image ready in $DATA/golden"
+}
+
+start() {
+  prepare
+  [ -f "$DATA/golden/.operon-golden" ] || die "no golden WAA image on the VM: run the workflow once with benchmark=waa-image"
+  cat "$DATA/golden/.operon-golden"
+  need_space "$NEED_GB_RUN" "this run's copy of the golden image"
+  as_root "-v $DATA:/data" bash -c 'rm -rf /data/run && cp -a --sparse=always /data/golden /data/run'
+  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  # As WAA's scripts/run.sh --start-client false: boot Windows, wait for the server, then keep the container up.
+  docker run -d --name "$CONTAINER" --platform linux/amd64 --device=/dev/kvm \
+    -e RAM_SIZE="$RAM_SIZE" -e CPU_CORES="$CPU_CORES" -v "$DATA/run:/storage" \
+    -v "$REPO:/waa:ro" -v "$WORKSPACE:/operon" -v "$TOOLS:/opt/operon" \
+    --cap-add NET_ADMIN --stop-timeout 120 --entrypoint /bin/bash "$WAA_IMAGE" \
+    -c './entry.sh --prepare-image false --start-client false' >/dev/null
+  local deadline=$((SECONDS + 1200)) code
+  while :; do
+    code="$(docker exec "$CONTAINER" curl -s -o /dev/null -m 10 -w '%{http_code}' "$SERVER/probe" || true)"
+    [ "$code" = 200 ] && break
+    if ! docker ps -q --filter "name=^$CONTAINER\$" | grep -q .; then
+      docker logs --tail 80 "$CONTAINER" || true
+      die "WAA's container stopped before its server answered"
+    fi
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      docker logs --tail 80 "$CONTAINER" || true
+      die "WAA's server did not answer within 20 minutes"
+    fi
+    sleep 10
+  done
+  echo "WAA's Windows VM is up and its server answers"
+}
+
+run() {
+  docker ps -q --filter "name=^$CONTAINER\$" | grep -q . || die "WAA's container is not running (start failed?)"
+  # Operon needs Python 3.14; WAA's client is Python 3.9. uv installs both Python and Operon into /opt/operon,
+  # which the VM keeps between runs.
+  docker exec -e UV_VERSION="$UV_VERSION" "$CONTAINER" bash -euc '
+    if [ ! -x /opt/operon/uv/bin/uv ] || [ "$(/opt/operon/uv/bin/uv --version | cut -d" " -f2)" != "$UV_VERSION" ]; then
+      rm -rf /opt/operon/uv && python -m pip install -q --target /opt/operon/uv "uv==$UV_VERSION"
+    fi
+    export UV_PYTHON_INSTALL_DIR=/opt/operon/python UV_CACHE_DIR=/opt/operon/cache
+    PYTHONPATH=/opt/operon/uv /opt/operon/uv/bin/uv venv -q --allow-existing --python 3.14 /opt/operon/venv
+    PYTHONPATH=/opt/operon/uv /opt/operon/uv/bin/uv pip install -q --python /opt/operon/venv/bin/python -e /operon
+    /opt/operon/venv/bin/python -c "import operon"'
+  docker exec -w /operon -e GEMINI_API_KEY -e ANTHROPIC_API_KEY -e OPENAI_API_KEY -e OPERON_TEST_SAFE_MODE=false \
+    "$CONTAINER" python -m evals.waa --waa-repo /waa --operon-python /opt/operon/venv/bin/python \
+    --out /operon/.var/bench "$@"
+}
+
+cleanup() {
+  docker rm -f "$CONTAINER" "$BUILD_CONTAINER" >/dev/null 2>&1 || true
+  if docker image inspect "$WAA_IMAGE" >/dev/null 2>&1; then
+    as_root "-v $WORKSPACE:/operon" chown -R "$(id -u):$(id -g)" /operon || true
+    if [ -d "$DATA/run" ]; then as_root "-v $DATA:/data" rm -rf /data/run || true; fi
+  fi
+}
+
+case "${1:-}" in
+  build-image) build_image ;;
+  start) start ;;
+  run) shift; run "$@" ;;
+  cleanup) cleanup ;;
+  *) die "usage: waa.sh build-image|start|run ARGS...|cleanup" ;;
+esac

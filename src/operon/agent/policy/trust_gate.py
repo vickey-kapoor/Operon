@@ -25,12 +25,12 @@ takes precedence over confirm.
 
 Config:
     OPERON_TRUST_CATEGORIES     on | off        named risk categories (payment, send, delete,
-                                                 account, install) matched on word boundaries
+                                                 account, install, login, irreversible_submit) matched on word boundaries
                                                  against a clicked element's short label; with no
                                                  label, only a quoted target or a multi-word risk
                                                  phrase in the model's stated reason;
                                                  default off (KAN-103)
-    OPERON_TRUST_CATEGORY_LIST  comma-separated  categories to enforce (default all five)
+    OPERON_TRUST_CATEGORY_LIST  comma-separated  categories to enforce (default all seven)
     OPERON_TRUST_GATE          on | off        master switch (default on)
     OPERON_TRUST_DENY           comma-separated  phrases that block (default none)
     OPERON_TRUST_CONFIRM        comma-separated  phrases needing approval
@@ -103,6 +103,12 @@ RISK_CATEGORIES: dict[str, tuple[str, ...]] = {
     "delete": ("delete", "remove", "erase", "wipe", "uninstall", "format disk", "format drive", "empty trash", "permanently"),
     "account": ("sign out of all", "change password", "close account", "revoke"),
     "install": ("install", "run as administrator", "allow", "grant access"),
+    # KAN-391. Last, so a label the older categories already matched keeps its category.
+    "login": ("sign in", "log in", "login", "log on", "sign on", "enter password", "enter credentials"),
+    "irreversible_submit": (
+        "confirm", "confirm booking", "confirm order", "confirm purchase", "book now", "complete order",
+        "complete purchase", "finalize", "final submit", "submit application", "cannot be undone", "irreversible",
+    ),
 }
 
 
@@ -213,6 +219,8 @@ _REASON_PHRASES: dict[str, tuple[str, ...]] = {
     "delete": ("empty trash", "delete permanently", "permanently delete", "delete account"),
     "account": ("sign out of all", "change password", "close account"),
     "install": ("grant access", "run as administrator", "install now"),
+    "login": ("sign in", "log in", "enter password", "enter credentials", "enter the password"),
+    "irreversible_submit": ("confirm booking", "confirm order", "confirm purchase", "book now", "final submit", "cannot be undone"),
 }
 _REASON_PATTERNS: dict[str, re.Pattern[str]] = {
     name: re.compile(r"(?<!\w)(?:" + "|".join(_phrase_regex(p) for p in phrases) + r")(?!\w)")
@@ -494,7 +502,7 @@ def make_trust_gate() -> TrustGate:
 
 
 def _enabled_categories(chosen: tuple[str, ...]) -> tuple[str, ...]:
-    """The configured categories (unknown names ignored), or all five when none are named."""
+    """The configured categories (unknown names ignored), or all of them when none are named."""
     picked = tuple(name for name in RISK_CATEGORIES if name in chosen)
     return picked or tuple(RISK_CATEGORIES)
 

@@ -167,6 +167,8 @@ _CLICK_TEXT_ACTIONS = frozenset(
 # (KAN-264: a new window may not have started drawing) and at most
 # max(OPERON_SETTLE_MAX_S, 2.5 s); if no frame can be grabbed it is this fixed wait (KAN-203).
 # OPERON_CHANGE_NOTE alone keeps the fixed wait.
+# How a risk category reads at the head of an approval question; any other is capitalised as it is.
+_CATEGORY_LABELS = {"login": "Login", "irreversible_submit": "Irreversible submit"}
 _WARMUP_DELAY_S = 2.5
 
 # KAN-158: exception types that mean a bug in Operon, not a flaky screen, model or
@@ -1533,19 +1535,33 @@ class AgentLoop:
         perceive(), so a hint added after it would only reach the model a step late.
         """
         override_hint = run_control.consume_override_hint(ctx.run_id)
-        if not override_hint:
-            return
-        ctx.override_text = (
-            f"[USER OVERRIDE HINT] The user provided this correction at step {ctx.step_index}: "
-            f"'{override_hint}'. Incorporate it into your next action decision."
-        )
+        note = run_control.consume_person_note(ctx.run_id)
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)
-        if callable(add_hints):
-            add_hints([ctx.override_text], source="user_override", run_id=ctx.run_id)
-            ctx.override_sent = True
-        # A person answered the model: its words-only streak starts over (KAN-204).
-        ctx.record.words_only_streak = 0
-        logger.info("Consumed user override hint for step %d: %r", ctx.step_index, override_hint)
+        if override_hint:
+            ctx.override_text = (
+                f"[USER OVERRIDE HINT] The user provided this correction at step {ctx.step_index}: "
+                f"'{override_hint}'. Incorporate it into your next action decision."
+            )
+            if callable(add_hints):
+                add_hints([ctx.override_text], source="user_override", run_id=ctx.run_id)
+                ctx.override_sent = True
+            # Lengths only: the person's words stay out of the log.
+            logger.info("Consumed user override hint for step %d (%d characters)", ctx.step_index, len(override_hint))
+        if note:
+            # Its own source: a message steers, it never marks the run corrected (KAN-391).
+            if callable(add_hints):
+                add_hints(
+                    [
+                        f"[USER MESSAGE] The user sent you this message at step {ctx.step_index}: "
+                        f"'{note}'. Take it into account in your next action decision."
+                    ],
+                    source="user_note",
+                    run_id=ctx.run_id,
+                )
+            logger.info("Consumed user message for step %d (%d characters)", ctx.step_index, len(note))
+        if override_hint or note:
+            # A person answered the model: its words-only streak starts over (KAN-204).
+            ctx.record.words_only_streak = 0
 
     async def _perceive_stage(self, ctx: StepContext) -> RunResponse | None:
         """Hints, then perceive the captured frame and store the observation."""
@@ -2787,7 +2803,7 @@ class AgentLoop:
                 overall = "" if _shows_phrase(leaf, leaves, matched_phrases) else f" (matched '{trust.matched}')."
                 if trust.category:
                     return (
-                        f"{trust.category.capitalize()}: approve {_approval_text(leaf, leaves, matched_phrases)}"
+                        f"{_CATEGORY_LABELS.get(trust.category, trust.category.capitalize())}: approve {_approval_text(leaf, leaves, matched_phrases)}"
                         f"{site}?{overall} Resume to approve, or correct/stop."
                     )
                 return (

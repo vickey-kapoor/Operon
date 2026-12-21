@@ -10,91 +10,29 @@ press Send, watch the run, reload, find the run in the sidebar.
 
 from __future__ import annotations
 
-import asyncio
-import functools
-import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-import uvicorn
 
-from operon.agent.backends.browser_computer_use import BrowserComputerUseBackend
-from operon.agent.loop import AgentLoop
-from operon.agent.perception.capture import ScreenCaptureService
-from operon.api import frontdoor, ws_stream
-from operon.api.runtime.loops import _loop_layers
-from operon.api.runtime.services import RuntimeServices
-from operon.api.server import create_app
-from operon.core.contracts.perception import Environment
-from operon.core.paths import prompts_dir
-from operon.core.runtime import current_runtime
-from operon.executor.browser_native import NativeBrowserExecutor
-from operon.store.memory import FileBackedMemoryStore
-from operon.store.run_store import FileBackedRunStore
+from .harness import call, say
+from .run_room_server import KEY as _KEY
+from .run_room_server import serve_run_room
+from .site import grid_point
 
-from .harness import ScriptedClient, call, say
-from .site import VIEWPORT, grid_point
-
-_KEY = "run-room-e2e-key-0123456789abcdef"
 INTENT = "Click the button labelled B"
 # Longer than the 80-character action summary, so the step log has to show the whole answer.
 ANSWER = ("The task is complete. I clicked the button labelled B, and the page now shows that "
           "button as pressed, so nothing else is left to do.")
 
 
-def _scripted_loop(tmp_path: Path, script: list[dict]) -> tuple[AgentLoop, NativeBrowserExecutor]:
-    executor = NativeBrowserExecutor(
-        artifact_dir=tmp_path / "artifacts", viewport_width=VIEWPORT[0], viewport_height=VIEWPORT[1],
-        headless=True, record_video=False,
-    )
-    backend = BrowserComputerUseBackend(
-        client=ScriptedClient(script), prompt_path=prompts_dir() / "browser_computer_use_prompt.txt",
-        browser_runtime=executor, tools=(),
-    )
-    run_store = FileBackedRunStore(tmp_path / "runs")
-    layers = _loop_layers(services=RuntimeServices(perception_service=backend, policy_delegate=backend))
-    loop = AgentLoop(
-        capture_service=ScreenCaptureService(executor=executor, root_dir=run_store.root_dir),
-        perception_service=backend, run_store=run_store, executor=executor,
-        memory_store=FileBackedMemoryStore(tmp_path / "memory"), environment=Environment.BROWSER, **layers,
-    )
-    return loop, executor
-
-
 @pytest.fixture
 def server(tmp_path: Path, site, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
-    monkeypatch.setenv("API_KEYS", _KEY)
-    monkeypatch.delenv("OPERON_ALLOW_UNAUTHENTICATED", raising=False)
-    monkeypatch.setenv("OPERON_TEST_SAFE_MODE", "false")  # the run is stepped in the background
-    monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path / "runs"))
-    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path / "runtime"))
     script = [call("navigate", url=site.url("/t/buttons")), call("click_at", **grid_point("btn_bravo")),
               say(ANSWER)]
-    loop, executor = _scripted_loop(tmp_path, script)
-    runtime = current_runtime()
-    previous = runtime.browser_loop
-    runtime.browser_loop = loop
-    ws_stream.set_executor(executor)
-    ws_stream.set_agent_loop(loop)
-    monkeypatch.setattr(frontdoor, "start_task", functools.partial(frontdoor.start_task, live_view=False))
-
-    config = uvicorn.Config(create_app(), host="127.0.0.1", port=0, log_level="warning", lifespan="on")
-    uv = uvicorn.Server(config)
-    thread = threading.Thread(target=lambda: asyncio.run(uv.serve()), name="run-room-api", daemon=True)
-    thread.start()
-    deadline = time.monotonic() + 20
-    while not uv.started and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert uv.started, "the API did not start"
-    port = uv.servers[0].sockets[0].getsockname()[1]
-    try:
-        yield f"http://127.0.0.1:{port}"
-    finally:
-        uv.should_exit = True  # the lifespan closes the executors the run built
-        thread.join(timeout=30)
-        runtime.browser_loop = previous
+    with serve_run_room(tmp_path, monkeypatch, script) as (url, _client):
+        yield url
 
 
 def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:

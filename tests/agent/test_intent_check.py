@@ -644,3 +644,83 @@ async def test_a_batch_reaches_the_checker_whole_with_the_risky_child_marked(mon
     assert "[RISKY: check this] type" not in text  # only the flagged child is marked
     assert "at (100, 200)" in text  # the same frame as a lone click
     assert (amount.text, click.x) == ("1000", 2020)
+
+
+# ── a structure call reaches the checker as its operations, typed text withheld (KAN-407, Codex round 7) ──
+
+_PASSWORD = "hunter2-Correct-Horse"
+
+
+def _structure_loop(monkeypatch, tmp_path: Path, actions, checker):
+    from operon.agent.policy.trust_gate import TrustGate
+    from operon.agent.structure.backend import RawControl
+    from operon.agent.structure.fake import FakeStructureBackend
+    from tests.agent.test_structure_loop import _loop as structure_loop
+
+    monkeypatch.setenv("OPERON_INTENT_CHECK", "on")
+    backend = FakeStructureBackend(
+        [
+            RawControl("h-pw", "textbox", "Password"),
+            RawControl("h-acct", "combobox", "From account"),
+            RawControl("h-go", "button", "Transfer funds"),
+        ]
+    )
+    loop, state, run_root = structure_loop(monkeypatch, actions, backend, mode="auto")
+    loop._trust_gate = TrustGate(enabled=True, confirm=("transfer funds",))
+    shot = tmp_path / "screen.png"
+    shot.write_bytes(b"png")
+    loop.capture_service.capture = AsyncMock(
+        return_value=CaptureFrame(artifact_path=str(shot), width=10, height=10, mime_type="image/png")
+    )
+    loop.intent_check_client = checker
+    return loop, state, run_root, backend
+
+
+def _everything_the_intent_check_wrote(run_root: Path) -> str:
+    return "".join(p.read_text(encoding="utf-8") for p in run_root.rglob("intent_check*") if p.is_file())
+
+
+async def test_a_batch_with_a_typed_password_never_shows_it_to_the_checker_or_saves_it(monkeypatch, tmp_path: Path) -> None:
+    from tests.agent.test_structure_loop import _act, _batch, _call
+
+    monkeypatch.setenv("OPERON_STRUCTURE", "on")
+    typed = _act({"id": "a1", "op": "type", "value": _PASSWORD})
+    click = _act({"id": "a3", "op": "click"})
+    checker = FakeChecker(FITS, usage=_usage())
+    loop, state, run_root, _ = _structure_loop(
+        monkeypatch, tmp_path, [_call("read_controls"), _batch(typed, click)], checker
+    )
+    await loop.step_run(StepRequest(run_id="run-1"))
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    assert len(checker.calls) == 1
+    prompt = checker.calls[0][0]
+    assert _PASSWORD not in prompt
+    assert "<typed text withheld>" in prompt and "Transfer funds" in prompt
+    saved = _everything_the_intent_check_wrote(run_root)
+    assert "intent_check.json" in {p.name for p in run_root.rglob("intent_check*")}
+    assert _PASSWORD not in saved
+
+
+async def test_one_structure_call_reaches_the_checker_with_every_operation_in_order(monkeypatch, tmp_path: Path) -> None:
+    from tests.agent.test_structure_loop import _act, _call
+
+    monkeypatch.setenv("OPERON_STRUCTURE", "on")
+    call = _act(
+        {"id": "a2", "op": "select", "value": "Savings 1000"},
+        {"id": "a1", "op": "type", "value": _PASSWORD},
+        {"id": "a3", "op": "click"},
+    )
+    checker = FakeChecker(FITS, usage=_usage())
+    loop, state, run_root, _ = _structure_loop(monkeypatch, tmp_path, [_call("read_controls"), call], checker)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    prompt = checker.calls[0][0]
+    select_at = prompt.index('select a2 combobox "From account" option "Savings 1000"')
+    type_at = prompt.index('type a1 textbox "Password" <typed text withheld>')
+    click_at = prompt.index('[RISKY: check this] click a3 button "Transfer funds"')
+    assert select_at < type_at < click_at
+    assert "[RISKY: check this] select" not in prompt and "[RISKY: check this] type" not in prompt  # only the flagged one
+    assert _PASSWORD not in prompt and _PASSWORD not in _everything_the_intent_check_wrote(run_root)
+    assert call.tool_args["actions"][1]["value"] == _PASSWORD  # the action that runs is untouched

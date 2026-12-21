@@ -94,7 +94,7 @@ from operon.agent.resume_hint import RESUME_HINT_SOURCE, build_resume_hint
 from operon.agent.running_plan import parse_plan_block, strip_plan_block
 from operon.agent.step_context import StepContext
 from operon.agent.structure import ACT_ON_CONTROLS, STRUCTURE_TOOL_NAMES
-from operon.agent.structure.runner import ControlAction, is_control_action
+from operon.agent.structure.runner import MAX_ITEMS, ControlAction, is_control_action
 from operon.agent.task_note import build_task_note
 from operon.clients.gemini import GeminiClient, sent_image_size
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
@@ -388,40 +388,66 @@ def _intent_tool_arguments(leaf: AgentAction) -> str:
     return json.dumps(args, ensure_ascii=True, default=str)
 
 
+def _intent_structure_line(call: AgentAction, controls: list[AgentAction], flagged_texts: frozenset[str]) -> str:
+    """A structure call for the checker: its operations in the order they run, a typed value never shown.
+
+    The model's raw arguments carry the typed text (maybe a password), so they are not used. Each item of
+    ``actions`` is shown as the trust gate's approval shows it (op, id, role, label, a select's option);
+    a type adds only a placeholder. An item the model's last view cannot resolve is shown by op and id
+    alone. A control whose text is in ``flagged_texts`` is marked, as a flagged batch child is (KAN-407).
+    """
+    if call.tool != ACT_ON_CONTROLS:
+        return f"- tool {call.tool} (reads the screen's controls; acts on nothing)"
+    by_key: dict[tuple[str, str], list[AgentAction]] = {}
+    for control in controls:
+        args = control.tool_args or {}
+        by_key.setdefault((str(args.get("control")), str(args.get("op"))), []).append(control)
+    items = (call.tool_args or {}).get("actions")
+    rows: list[str] = []
+    for item in (items if isinstance(items, list) else [])[:MAX_ITEMS]:
+        if not isinstance(item, dict):
+            continue
+        cid = " ".join(str(item.get("id", "?")).split())[:20]
+        op = " ".join(str(item.get("op", "?")).split())[:20]
+        queue = by_key.get((cid, op))
+        found = queue.pop(0) if queue else None
+        text = _control_summary(found, full=True) if found is not None else f"{op} {cid} (control not in the last list)"
+        if op == "type":
+            text += " <typed text withheld>"
+        mark = "[RISKY: check this] " if found is not None and (found.text or "") in flagged_texts else ""
+        rows.append(f"  {len(rows) + 1}. {mark}{text}")
+    head = f"- tool {call.tool}, its operations in the order they run (typed text is withheld):"
+    return "\n".join([head, *rows]) if rows else head + " (none could be listed)"
+
+
 def _intent_batch_lines(
-    action: AgentAction, flagged: list[AgentAction], frame: CaptureFrame | None
+    action: AgentAction,
+    flagged: list[AgentAction],
+    frame: CaptureFrame | None,
+    call_controls: dict[int, list[AgentAction]] | None = None,
 ) -> tuple[list[str], list[AgentAction]]:
-    """The whole batch for the checker, in the order it runs, and the leaves those lines cover.
+    """The whole batch (or lone structure call) for the checker, in the order it runs, and the leaves
+    those lines cover.
 
     Only ``flagged`` leaves decide whether a check is needed, but an earlier child (a type that replaces an
     amount) changes what a later risky one commits, so every child is shown, each flagged one marked. Each
-    line comes from ``_intent_check_line``, so masking, framing and Enter wording are the same. A flagged
-    structure control is not a batch child: it is shown after the last flagged call before it, else after the
-    last ``act_on_controls`` call, else at the end (KAN-407).
+    line comes from ``_intent_check_line``, so masking, framing and Enter wording are the same. An
+    ``act_on_controls`` call is shown as all its operations (``call_controls``, by call ``id()``), the
+    flagged ones marked; a flagged control no call lists is shown at the end (KAN-407).
     """
+    call_controls = call_controls or {}
     tree = _leaf_actions(action)
-    in_tree = {id(leaf) for leaf in tree}
-
-    def is_call(item: AgentAction) -> bool:
-        return item.action_type is ActionType.TOOL and item.tool == ACT_ON_CONTROLS
-
-    after: dict[int, list[AgentAction]] = {}
-    tail: list[AgentAction] = []
-    anchor: AgentAction | None = None
-    for leaf in flagged:
-        if id(leaf) in in_tree:
-            anchor = leaf
-            continue
-        home = anchor if anchor is not None and is_call(anchor) else next((t for t in reversed(tree) if is_call(t)), None)
-        (after.setdefault(id(home), []) if home is not None else tail).append(leaf)
     flagged_ids = {id(leaf) for leaf in flagged}
+    flagged_texts = frozenset(leaf.text or "" for leaf in flagged if is_control_action(leaf))
+    covered = {c.text or "" for controls in call_controls.values() for c in controls}
+    tail = [leaf for leaf in flagged if is_control_action(leaf) and (leaf.text or "") not in covered]
     shown: list[AgentAction] = []
-    lines = ["The whole batch, in the order it runs; [RISKY: check this] marks the actions the check is about:"]
+    what = "batch" if action.action_type is ActionType.BATCH else "call"
+    lines = [f"The whole {what}, in the order it runs; [RISKY: check this] marks the actions the check is about:"]
     for leaf in [*tree, *tail]:
-        for item in [leaf, *after.get(id(leaf), [])]:
-            mark = "[RISKY: check this] " if id(item) in flagged_ids else ""
-            lines.append(f"- {mark}{_intent_check_line(item, frame)[2:]}")
-            shown.append(item)
+        mark = "[RISKY: check this] " if id(leaf) in flagged_ids else ""
+        lines.append(f"- {mark}{_intent_check_line(leaf, frame, call_controls.get(id(leaf)), flagged_texts)[2:]}")
+        shown.append(leaf)
     return lines, shown
 
 
@@ -434,10 +460,18 @@ def _remember_person_instruction(state: AgentState, said: str) -> None:
         state.person_instructions = [*kept, text][-_PERSON_INSTRUCTIONS_KEPT:]
 
 
-def _intent_check_line(leaf: AgentAction, frame: CaptureFrame | None) -> str:
+def _intent_check_line(
+    leaf: AgentAction,
+    frame: CaptureFrame | None,
+    controls: list[AgentAction] | None = None,
+    flagged_texts: frozenset[str] = frozenset(),
+) -> str:
     """One action line for the intent checker: points in its screenshot's frame, and a drag's end point."""
     if is_control_action(leaf):
         return f"- {_control_summary(leaf, full=True)}"
+    if leaf.action_type is ActionType.TOOL and leaf.tool in STRUCTURE_TOOL_NAMES:
+        # Never the raw arguments: a type's value may be a password (KAN-407).
+        return _intent_structure_line(leaf, controls or [], flagged_texts)
     if leaf.action_type is ActionType.TOOL and leaf.tool and leaf.tool_args:
         return f"- tool {leaf.tool}, exact arguments as JSON (\\n is a line break): {_intent_tool_arguments(leaf)}"
     local = _in_checker_image_frame(leaf, frame)
@@ -3168,8 +3202,13 @@ class AgentLoop:
             screenshot = None
         # The full label of each leaf (a typed text is cut at 80 characters for display, not here), and the
         # words the model gave for it: for a click that names no element they are what the gate judged too.
-        if action.action_type is ActionType.BATCH:
-            lines, shown = _intent_batch_lines(action, leaves, frame)
+        if action.action_type is ActionType.BATCH or _acts_on_controls(action):
+            call_controls = {
+                id(leaf): self._structure_call_controls(run_id, leaf)
+                for leaf in _leaf_actions(action)
+                if leaf.action_type is ActionType.TOOL and leaf.tool == ACT_ON_CONTROLS
+            }
+            lines, shown = _intent_batch_lines(action, leaves, frame, call_controls)
         else:
             lines, shown = [_intent_check_line(leaf, frame) for leaf in leaves], leaves
         if any(_intent_args_cut(leaf) for leaf in shown):
@@ -3315,6 +3354,15 @@ class AgentLoop:
         else:
             self._peek(run_id).structure_controls_judged = set()
         return out
+
+    def _structure_call_controls(self, run_id: str, call: AgentAction) -> list[AgentAction]:
+        """The controls of one ``act_on_controls`` call as the gate stage built them, for display only:
+        unlike ``_with_structure_controls`` it records nothing as judged (KAN-407)."""
+        from operon.executor.tools import ToolExecutor
+
+        if not isinstance(self.executor, ToolExecutor):
+            return []
+        return [self._with_typed_marker(c) for c in self.executor.structure_control_actions(call, run_id)]
 
     def _with_typed_marker(self, control: AgentAction) -> AgentAction:
         """``control`` with the operator's deny or confirm phrase its typed text contains (if any) added

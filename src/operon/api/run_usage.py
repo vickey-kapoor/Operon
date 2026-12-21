@@ -12,6 +12,7 @@ from typing import Any
 
 from operon.api.run_outcome import done_fields
 from operon.core.paths import runs_dir, safe_run_dir
+from operon.core.secret_text import mask_for_api
 from operon.models.logs import PreStepFailureLog, StepLog
 from operon.models.state import AgentState
 from operon.models.usage import ModelUsage, UsageAggregate, step_missing_usage
@@ -110,7 +111,7 @@ def usage_dashboard(limit: int = 50) -> dict[str, Any]:
         runs.append(
             {
                 "run_id": state.run_id,
-                "intent": state.intent,
+                "intent": mask_for_api(state.intent),
                 "status": state.status.value,
                 **done_fields(state),
                 "step_count": state.step_count,

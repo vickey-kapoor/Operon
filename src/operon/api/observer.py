@@ -16,6 +16,7 @@ from operon.api.plan_view import plan_field
 from operon.api.run_export import (
     MANIFEST_NAME,
     artifact_is_withheld,
+    clean_artifact_bytes,
     clean_entries,
     effective_secret_steps,
     manifest_bytes,
@@ -34,7 +35,7 @@ from operon.core.paths import (
     runs_dir,
     safe_run_dir,
 )
-from operon.core.secret_text import clean_json_text, default_masker
+from operon.core.secret_text import clean_json_text, default_masker, mask_for_api
 from operon.core.vault import SecretError
 from operon.models.common import RunFailureCause, RunStatus, StopReason
 from operon.models.logs import ModelDebugArtifacts, PreStepFailureLog, StepLog
@@ -80,7 +81,7 @@ def list_runs(limit: int = 20) -> list[dict[str, Any]]:
         runs.append(
             {
                 "run_id": state.run_id,
-                "intent": state.intent,
+                "intent": mask_for_api(state.intent),
                 "status": state.status.value,
                 **done_fields(state),
                 "action_channels": dict(state.action_channels),
@@ -226,8 +227,8 @@ def _public_snapshot(snapshot: dict[str, Any], run_dir: Path) -> dict[str, Any]:
     return cleaned
 
 
-def artifact_is_secret(artifact_path: Path) -> bool:
-    """True when ``artifact_path`` is a file of a run that the cleaned export would drop for a secret (KAN-409)."""
+def _run_judging(artifact_path: Path) -> tuple[Path, Path] | None:
+    """``(run folder, path inside it)`` of the run whose rules judge ``artifact_path``, or None when no run does."""
     root = os.path.realpath(runs_root())
     resolved = os.path.realpath(artifact_path)
     prefix = root.rstrip(os.sep) + os.sep
@@ -235,16 +236,28 @@ def artifact_is_secret(artifact_path: Path) -> bool:
         # The browser artifact folder holds ``<run_id>/session_video/...``: judge it by that run's own folder.
         browser_prefix = os.path.realpath(browser_artifacts_root()).rstrip(os.sep) + os.sep
         if not resolved.startswith(browser_prefix):
-            return False  # the desktop artifact folder holds no run.jsonl to judge by
+            return None  # the desktop artifact folder holds no run.jsonl to judge by
         parts = Path(resolved[len(browser_prefix):]).parts
         if len(parts) < 2:
-            return False
-        return artifact_is_withheld(Path(prefix) / parts[0], Path(*parts[1:]))
+            return None
+        return Path(prefix) / parts[0], Path(*parts[1:])
     relative = Path(resolved[len(prefix):])
     if len(relative.parts) < 2:
-        return False
-    return artifact_is_withheld(Path(prefix) / relative.parts[0], Path(*relative.parts[1:]))
+        return None
+    return Path(prefix) / relative.parts[0], Path(*relative.parts[1:])
 
+
+def artifact_is_secret(artifact_path: Path) -> bool:
+    """True when ``artifact_path`` is a file of a run that the cleaned export would drop for a secret (KAN-409)."""
+    judged = _run_judging(artifact_path)
+    return judged is not None and artifact_is_withheld(*judged)
+
+
+def cleaned_artifact(artifact_path: Path) -> bytes | None:
+    """The bytes of a text or other non-image, non-media artifact as the cleaned export would hold it (KAN-422):
+    masked, or None to refuse it (a binary the export drops in a run with a secret, or a secret that cannot be read)."""
+    judged = _run_judging(artifact_path)
+    return clean_artifact_bytes(None if judged is None else judged[0], artifact_path)
 
 def artifact_path_for_request(path_value: str) -> Path:
     """Resolve and validate an artifact path for local observer access."""

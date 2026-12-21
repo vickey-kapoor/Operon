@@ -37,6 +37,7 @@ from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
 from operon.core.secret_text import clean_text, default_masker
 from operon.core.settings import get_settings
+from operon.core.vault import SecretError
 from operon.models.common import (
     MAX_INTENT_CHARS,
     RunResponse,
@@ -244,7 +245,11 @@ def _own_plan_answer(entry: StepLog) -> str | None:
     answer = getattr(entry, "plan_answer", None)  # saved only with the flag on, shown whatever the flag says now
     if not answer:
         return None
-    return clip_plan_text(clean_text(answer, default_masker().needles(strict=False)), MAX_ANSWER_CHARS)
+    try:
+        needles = default_masker().needles()
+    except SecretError:
+        return None  # an unreadable stored secret: withhold the text (KAN-376)
+    return clip_plan_text(clean_text(answer, needles), MAX_ANSWER_CHARS)
 
 
 def _steps(loop, run_id: str) -> list[dict[str, Any]]:

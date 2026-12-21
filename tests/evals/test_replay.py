@@ -418,14 +418,21 @@ def test_file_roots_are_kept():
     assert kept == {"OPERON_ALLOWED_FILE_ROOTS": "C:/Users/runner/Documents"}
 
 
-def test_the_resolved_profile_is_not_a_recordable_setting():
-    kept = rp.recordable_settings({"OPERON_HARNESS_PROFILE": "thin", "harness_profile_resolved": "thin"})
-    assert kept == {"OPERON_HARNESS_PROFILE": "thin"}
-
-
-def test_the_operon_version_is_not_a_recordable_setting():
-    kept = rp.recordable_settings({"operon_version": "0.2.0", "OPERON_HARNESS_PROFILE": "thin"})
-    assert kept == {"OPERON_HARNESS_PROFILE": "thin"}
+@pytest.mark.parametrize(
+    "settings",
+    [
+        pytest.param(
+            {"OPERON_HARNESS_PROFILE": "thin", "harness_profile_resolved": "thin"},
+            id="test_the_resolved_profile_is_not_a_recordable_setting",
+        ),
+        pytest.param(
+            {"operon_version": "0.2.0", "OPERON_HARNESS_PROFILE": "thin"},
+            id="test_the_operon_version_is_not_a_recordable_setting",
+        ),
+    ],
+)
+def test_a_derived_value_is_not_a_recordable_setting(settings):
+    assert rp.recordable_settings(settings) == {"OPERON_HARNESS_PROFILE": "thin"}
 
 
 def test_a_secondary_monitor_origin_replays(tmp_path):
@@ -644,18 +651,18 @@ def test_a_match_says_how_many_steps_it_matches(recording):
     assert result.message.endswith("matches all 4 steps")
 
 
-def test_an_early_change_matches_up_to_the_step_before(recording):
-    recording["steps"][0]["action"]["text"] = "word"
+@pytest.mark.parametrize(
+    ("index", "field", "value", "matched"),
+    [
+        pytest.param(0, "text", "word", 0, id="test_an_early_change_matches_up_to_the_step_before"),
+        pytest.param(2, "key", "ctrl+p", 2, id="test_a_late_change_matches_up_to_the_step_before"),
+    ],
+)
+def test_a_change_matches_up_to_the_step_before(recording, index, field, value, matched):
+    recording["steps"][index]["action"][field] = value
     result = asyncio.run(rp.replay(recording))
-    assert (result.matched_steps, result.total_steps) == (0, 4)
-    assert "matches up to step 0 of 4" in result.message
-
-
-def test_a_late_change_matches_up_to_the_step_before(recording):
-    recording["steps"][2]["action"]["key"] = "ctrl+p"
-    result = asyncio.run(rp.replay(recording))
-    assert (result.matched_steps, result.total_steps) == (2, 4)
-    assert "matches up to step 2 of 4" in result.message
+    assert (result.matched_steps, result.total_steps) == (matched, 4)
+    assert f"matches up to step {matched} of 4" in result.message
 
 
 def test_a_run_that_ends_early_matches_the_steps_it_ran(recording):
@@ -885,27 +892,28 @@ def test_the_gemini_tool_fingerprint_is_the_list_the_backend_sends():
     assert view["prompt"]["extra_sha256"] == rp._sha(backend._skill_text.encode("utf-8"))
 
 
-def test_the_done_proof_line_is_part_of_the_prompt_fingerprint(tmp_path):
+@pytest.mark.parametrize(
+    ("flag", "sha_key", "label"),
+    [
+        pytest.param(
+            "OPERON_DONE_PROOF", "proof_sha256", "done-proof",
+            id="test_the_done_proof_line_is_part_of_the_prompt_fingerprint",
+        ),
+        pytest.param(
+            "OPERON_BATCH_HINT", "batch_sha256", "batch hint",
+            id="test_the_batch_hint_is_part_of_the_prompt_fingerprint",
+        ),
+    ],
+)
+def test_a_prompt_line_is_part_of_the_prompt_fingerprint(flag, sha_key, label):
     settings = {"OPERON_DESKTOP_BACKEND": "computer_use"}
     with rp.loop_environment(settings):
         off = rp.model_view("desktop", settings, (1280, 720))
-    with rp.loop_environment({**settings, "OPERON_DONE_PROOF": "on"}):
-        on = rp.model_view("desktop", {**settings, "OPERON_DONE_PROOF": "on"}, (1280, 720))
-    assert "proof_sha256" not in off["prompt"] and "proof_sha256" in on["prompt"]
+    with rp.loop_environment({**settings, flag: "on"}):
+        on = rp.model_view("desktop", {**settings, flag: "on"}, (1280, 720))
+    assert sha_key not in off["prompt"] and sha_key in on["prompt"]
     changes = rp.model_view_changes(off, on)
-    assert changes and "done-proof" in changes[0]
-    assert rp.model_view_changes(on, on) == []
-
-
-def test_the_batch_hint_is_part_of_the_prompt_fingerprint():
-    settings = {"OPERON_DESKTOP_BACKEND": "computer_use"}
-    with rp.loop_environment(settings):
-        off = rp.model_view("desktop", settings, (1280, 720))
-    with rp.loop_environment({**settings, "OPERON_BATCH_HINT": "on"}):
-        on = rp.model_view("desktop", {**settings, "OPERON_BATCH_HINT": "on"}, (1280, 720))
-    assert "batch_sha256" not in off["prompt"] and "batch_sha256" in on["prompt"]
-    changes = rp.model_view_changes(off, on)
-    assert changes and "batch hint" in changes[0]
+    assert changes and label in changes[0]
     assert rp.model_view_changes(on, on) == []
 
 

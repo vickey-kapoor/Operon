@@ -1144,3 +1144,75 @@ def test_a_cut_instruction_is_marked_and_holds_no_part_of_a_broken_word() -> Non
 
     (kept,) = state.person_instructions
     assert kept.startswith("…word") and len(kept) <= 1000
+
+
+# ── what is new in state.json is masked too (KAN-407) ──
+
+
+async def test_a_secret_in_a_persons_message_is_not_saved_on_the_state(monkeypatch, tmp_path: Path) -> None:
+    from operon.agent import control as run_control
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    value = _secret_value()
+    vault.set_secret("pw", value)
+    checker = FakeChecker(FITS)
+    loop, _, state = _setup(monkeypatch, tmp_path, [PURCHASE], checker)
+    run_control.queue_note("run-1", f"the password is {value}, do not buy")
+
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    (kept,) = state.person_instructions
+    assert value not in json.dumps(json.loads(state.model_dump_json())["person_instructions"])
+    assert "do not buy" in kept and "do not buy" in checker.calls[0][0]
+
+
+def test_an_instruction_is_withheld_when_the_secrets_cannot_be_read(monkeypatch) -> None:
+    from operon.agent.loop import _remember_person_instruction
+    from operon.core import secret_text, vault
+    from operon.models.state import AgentState
+
+    def unreadable(self, *args, **kwargs):
+        raise vault.SecretError("unreadable")
+
+    monkeypatch.setattr(secret_text.Masker, "needles", unreadable)
+    state = AgentState(run_id="r", intent="t", status=RunStatus.RUNNING)
+
+    _remember_person_instruction(state, f"the password is {_secret_value()}")
+
+    (kept,) = state.person_instructions
+    assert _secret_value() not in kept and "withheld" in kept
+
+
+@pytest.mark.parametrize("flagged_is_the_secret", [True, False])
+async def test_a_new_pause_never_saves_a_typed_secret(monkeypatch, tmp_path: Path, flagged_is_the_secret) -> None:
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    value = _secret_value()
+    vault.set_secret("pw", value)
+    # Past the 80-character display cut, so a cut before the mask would save part of it.
+    typed = AgentAction(action_type=ActionType.TYPE, text="a" * 74 + " " + value, x=5, y=6)
+    click = AgentAction(action_type=ActionType.CLICK, x=2, y=3)
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[typed, click])
+    loop, _, _ = _setup(monkeypatch, tmp_path, [PURCHASE], FakeChecker(NO_FIT))
+
+    text = loop._intent_pause_text("run-1", batch, [typed if flagged_is_the_secret else click], None, "x")
+
+    assert value[:5] not in text
+    assert "type" in text and "click" in text  # both are still named
+
+
+def test_the_batch_part_a_trust_pause_gained_is_masked(monkeypatch, tmp_path: Path) -> None:
+    from operon.agent.loop import _whole_action_text
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    value = _secret_value()
+    vault.set_secret("pw", value)
+    typed = AgentAction(action_type=ActionType.TYPE, text="a" * 74 + " " + value, x=5, y=6)
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[typed, PURCHASE])
+
+    text = _whole_action_text(PURCHASE, batch, [typed, PURCHASE])
+
+    assert value[:5] not in text and "the batch also runs type" in text

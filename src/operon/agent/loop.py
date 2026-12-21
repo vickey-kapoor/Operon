@@ -262,12 +262,29 @@ def _acts_on_controls(action: AgentAction) -> bool:
     return any(_acts_on_controls(child) for child in (action.actions or []))
 
 
-def _approval_text(leaf: AgentAction, leaves: list[AgentAction], matched: dict[int, str] | None = None) -> str:
+def _masked_or_withheld(text: str) -> str:
+    """``text`` as it may be saved: secrets masked, or the fixed withheld line when they cannot be read."""
+    masked = AgentLoop._masked_checker_text(text)
+    return _INTENT_WITHHELD if masked is None else masked
+
+
+def _masked_fields(action: AgentAction) -> AgentAction:
+    """A copy of ``action`` with its typed text and URL masked, for a description only. Masked field by
+    field and before the description cuts them, so a mask never swallows the next thing named (KAN-407)."""
+    updates = {
+        name: _masked_or_withheld(value) for name in ("text", "url") if (value := getattr(action, name))
+    }
+    return action.model_copy(update=updates) if updates else action
+
+
+def _approval_text(
+    leaf: AgentAction, leaves: list[AgentAction], matched: dict[int, str] | None = None, *, hide: bool = False
+) -> str:
     """What a person approves for ``leaf``: a plain description, but any ``act_on_controls`` call also
     names each control it acts on (the controls follow their call in ``leaves``). Showing a control
     shows every control of its call, and the controls of every other ``act_on_controls`` leaf of the
     action are listed too, so nothing that runs after the approval is unseen. ``matched`` maps a
-    control's ``id()`` to the rule phrase that flagged it."""
+    control's ``id()`` to the rule phrase that flagged it. ``hide`` masks the typed text and URL."""
     groups: list[tuple[AgentAction, list[AgentAction]]] = []
     for item in leaves:
         if is_control_action(item):
@@ -288,7 +305,7 @@ def _approval_text(leaf: AgentAction, leaves: list[AgentAction], matched: dict[i
         base = show(own[1]) if own else _control_summary(leaf)
     else:
         own = next((g for g in groups if g[0] is leaf), None)
-        base = _describe_for_approval(leaf)
+        base = _describe_for_approval(_masked_fields(leaf) if hide else leaf)
         if own and own[1]:
             base = f"{base} on {show(own[1])}"
     others = [c for g in groups if g is not own for c in g[1]]
@@ -298,16 +315,21 @@ def _approval_text(leaf: AgentAction, leaves: list[AgentAction], matched: dict[i
 
 
 def _whole_action_text(
-    leaf: AgentAction, action: AgentAction, leaves: list[AgentAction], matched: dict[int, str] | None = None
+    leaf: AgentAction,
+    action: AgentAction,
+    leaves: list[AgentAction],
+    matched: dict[int, str] | None = None,
+    *,
+    hide: bool = False,
 ) -> str:
     """``_approval_text(leaf, ...)`` and, for a batch, every other child that runs after the approval, so a
     person never approves a call or batch that runs more than the pause names (KAN-407, Fable on #554).
     The controls of an ``act_on_controls`` child are already named by ``_approval_text``."""
-    base = _approval_text(leaf, leaves, matched)
+    base = _approval_text(leaf, leaves, matched, hide=hide)
     if action.action_type is not ActionType.BATCH:
         return base
     rest = [
-        _describe_for_approval(item)
+        _describe_for_approval(_masked_fields(item))
         for item in _leaf_actions(action)
         if item is not leaf
         and not is_control_action(item)
@@ -489,14 +511,17 @@ def _intent_batch_lines(
 
 def _remember_person_instruction(state: AgentState, said: str) -> None:
     """Keep what the person said during the run, for the intent check (KAN-407): ordered, bounded, and only
-    text that came through the person's own channels (hint, correction, hand back, message)."""
+    text that came through the person's own channels (hint, correction, hand back, message). Saved in
+    ``state.json``, so secrets are masked first, before the cut."""
     # Several queued messages arrive joined, newest last: keep the tail, so the newest words survive the cap.
     text = said.strip()
+    if text:
+        text = _masked_or_withheld(text)
     if len(text) > _PERSON_INSTRUCTION_CHARS:
         start = len(text) - (_PERSON_INSTRUCTION_CHARS - 1)
         tail = text[start:]
         if not text[start - 1].isspace():
-            # Drop the word the cut broke: part of a secret would not be recognised when the files are masked.
+            # Drop the word the cut broke: it could be part of a secret the masker does not know.
             words = tail.split(maxsplit=1)
             tail = words[1] if len(words) == 2 else tail
         text = "\u2026" + tail.strip()
@@ -3326,7 +3351,8 @@ class AgentLoop:
         for leaf in _leaf_actions(action):
             every_leaf.append(leaf)
             every_leaf.extend(self._structure_call_controls(run_id, leaf))
-        described = _whole_action_text(leaves[0], action, every_leaf)
+        # This pause is saved in state.json, and it is new with this check: its typed text and URL are masked.
+        described = _whole_action_text(leaves[0], action, every_leaf, hide=True)
         return f"Check against your request: approve {described}? {what} Resume to approve, or correct/stop."
 
     async def _run_intent_check(

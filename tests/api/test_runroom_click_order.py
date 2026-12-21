@@ -196,6 +196,29 @@ function key(name) {
   ctx.toggleControl("");
   for (let i = 0; i < 6; i++) await tick();
   out.wheelClickHandback = sent.map((s) => (s.body && s.body.input_type) || s.url.split("/").pop());
+  // KAN-431: a new live frame reports size 0 until it loads, with the last frame still on screen.
+  sent.length = 0;
+  timers.length = 0;
+  (listeners.load || (() => {}))();
+  img.naturalWidth = 0;
+  img.naturalHeight = 0;
+  click(20, 60, 1);
+  fire(250);
+  wheel(300);
+  fire(80);
+  click(20, 60, 1);
+  click(20, 60, 2);
+  listeners.dblclick({ clientX: 20, clientY: 60, preventDefault() {} });
+  await tick(); await tick(); await tick();
+  out.whileFrameLoads = sent.map((s) => s.body);
+  // With no picture on screen (another run was opened), there is nothing to point at.
+  sent.length = 0;
+  timers.length = 0;
+  vm.runInContext("control.picture = null", ctx);
+  click(20, 60, 1);
+  fire(250);
+  await tick(); await tick();
+  out.noPicture = sent.map((s) => s.body);
   console.log(JSON.stringify(out));
 })();
 """
@@ -235,3 +258,10 @@ def test_a_delayed_click_keeps_order_and_stays_on_its_run(tmp_path: Path) -> Non
     # Codex on #538 (bd1fd10): a click or double-click never overtakes a scroll that is still waiting.
     assert got["wheelDoubleClick"] == ["scroll", "dblclick"]
     assert got["wheelTwoClicks"] == ["scroll", "click", "click"]
+    # KAN-431: input made while the next frame loads is sent, placed on the frame the person sees.
+    assert got["whileFrameLoads"] == [
+        {"input_type": "click", "x_ratio": 0.2, "y_ratio": 0.6},
+        {"input_type": "scroll", "x_ratio": 0.7, "y_ratio": 0.7, "delta_y": 300},
+        {"input_type": "dblclick", "x_ratio": 0.2, "y_ratio": 0.6},
+    ]
+    assert got["noPicture"] == []

@@ -567,8 +567,8 @@ MESSAGE_MAX = 1000
 
 async def send_message(run_id: str, note: str) -> dict[str, Any]:
     """Steer a live run: the model reads ``note`` on its next step. Nothing is paused, taken over
-    or replaced; the action the model chooses stays its own. Reaches the model through the same
-    one-shot hint the live view and a decline use."""
+    or replaced; the action the model chooses stays its own. It has its own slot, apart from the
+    correction a decline or the live view queues, and the model reads both in arrival order."""
     text = (note or "").strip()
     if not text:
         raise FrontDoorError("Type a message first", 422)

@@ -339,15 +339,14 @@ def _runs_for(repo: str, comments: list[Any], sha: str) -> dict[int, dict[str, A
     return found
 
 
-def _collect(repo: str, now: datetime) -> tuple[list[dict[str, Any]], list[int]]:
+def _collect(repo: str, now: datetime) -> list[dict[str, Any]]:
     # Every page. `gh pr list --limit` stops at a maximum, so a 21st open pull request was never reviewed.
     listed_text = gate_common.gh_text(["api", "--paginate", f"repos/{repo}/pulls?state=open&per_page=100"])
     listed = open_pulls(listed_text, repo) if listed_text is not None else None
     if listed is None:
         print("backup review: could not list open pull requests", file=sys.stderr)
-        return [], []
+        return []
     verdicts: list[dict[str, Any]] = []
-    waits: list[int] = []
     for item in listed:
         number = str(item["number"])
         sha = item["sha"]
@@ -382,11 +381,7 @@ def _collect(repo: str, now: datetime) -> tuple[list[dict[str, Any]], list[int]]
                     "number": number,
                 }
             )
-        else:
-            wait = wait_seconds(now, first)
-            if wait is not None and wait > 0:
-                waits.append(wait)
-    return verdicts, waits
+    return verdicts
 
 
 def _write_verdicts(items: list[dict[str, Any]]) -> None:
@@ -444,7 +439,7 @@ def cmd_run() -> int:
         return 0
     if "GITHUB_REF" in os.environ and os.environ["GITHUB_REF"] != "refs/heads/main":
         return 0
-    verdicts, _waits = _collect(repo, datetime.now(timezone.utc))
+    verdicts = _collect(repo, datetime.now(timezone.utc))
     _write_verdicts(verdicts)
     if not verdicts:
         return 0

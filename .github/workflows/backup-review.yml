@@ -37,7 +37,6 @@ jobs:
         env:
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
           RUN_ID: ${{ github.run_id }}
           GITHUB_REF: ${{ github.ref }}
           BACKUP_OUT: backup-review-out/verdicts.json

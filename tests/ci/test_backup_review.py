@@ -270,7 +270,7 @@ def test_run_never_sleeps_on_a_workflow_run_event(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("GH_TOKEN", "t")
     monkeypatch.setenv("EVENT_NAME", "workflow_run")
     monkeypatch.delenv("GITHUB_REF", raising=False)
-    monkeypatch.setattr(br, "_collect", lambda repo, now: ([], [600]))
+    monkeypatch.setattr(br, "_collect", lambda repo, now: [])
     monkeypatch.setattr(br, "_write_verdicts", lambda verdicts: None)
     assert br.cmd_run() == 0
     assert slept == []

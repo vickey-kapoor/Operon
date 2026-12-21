@@ -40,7 +40,7 @@ async def backend():
 
         class _Ex:
             async def _current_page(self):
-                return page
+                return be.page
 
             async def settle_now(self, delay):
                 return None
@@ -285,7 +285,7 @@ async def test_a_settle_that_fails_after_the_click_keeps_the_ok_result(backend):
     assert await backend.page.title() == "first"
 
 
-async def _open_page_with_a_held_script(backend, held: asyncio.Event):
+async def _open_page_with_a_held_script(backend, held: asyncio.Event, target: str = "_self"):
     """A page whose link opens /next, which stays half-loaded until ``held`` is set."""
 
     async def serve(route):
@@ -296,9 +296,9 @@ async def _open_page_with_a_held_script(backend, held: asyncio.Event):
         elif path == "/next":
             await route.fulfill(content_type="text/html", body="<title>half</title><script src=/slow.js></script><button>Buy</button>")
         else:
-            await route.fulfill(content_type="text/html", body="<title>start</title><a href=/next>Go</a>")
+            await route.fulfill(content_type="text/html", body=f"<title>start</title><a href=/next target={target}>Go</a>")
 
-    await backend.page.route("http://operon.test/**", serve)
+    await backend.page.context.route("http://operon.test/**", serve)
     await backend.page.goto("http://operon.test/")
     return _find(await backend.read(), "link", "Go")
 
@@ -308,6 +308,19 @@ async def test_a_click_that_opens_a_page_waits_for_it_to_load(backend):
     held = asyncio.Event()
     link = await _open_page_with_a_held_script(backend, held)
     asyncio.get_running_loop().call_later(1.0, held.set)
+    result = await backend.act(link, "click", None)
+    assert result.ok and result.note == "clicked"
+    snap = await backend.read()
+    assert "|loaded|" in snap.window and _find(snap, "button", "Buy")
+
+
+async def test_a_click_that_opens_a_new_tab_waits_for_that_tab(backend):
+    held = asyncio.Event()
+    link = await _open_page_with_a_held_script(backend, held, target="_blank")
+    # The executor's popup listener moves the run to the new tab the same way.
+    backend.page.on("popup", lambda popup: setattr(backend, "page", popup))
+    backend.ex.settle_now = asyncio.sleep  # the real pause, in which the new tab reaches the run
+    asyncio.get_running_loop().call_later(1.5, held.set)
     result = await backend.act(link, "click", None)
     assert result.ok and result.note == "clicked"
     snap = await backend.read()

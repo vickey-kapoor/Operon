@@ -9,6 +9,7 @@ only, never ``page.locator``. The model still decides from pixels; the list is e
 from __future__ import annotations
 
 import logging
+import time
 from typing import TYPE_CHECKING, Any
 
 from operon.agent.structure.backend import ActResult, RawControl, StructureSnapshot
@@ -235,11 +236,22 @@ class BrowserStructureBackend:
         except Exception as exc:  # Playwright errors become a short failed note
             return ActResult(False, f"{op} failed: {str(exc).splitlines()[0][:120] if str(exc) else type(exc).__name__}")
         if note.ok:
+            clicked = op == "click"
+            deadline = time.monotonic() + _LOAD_TIMEOUT_MS / 1000
+            if clicked:
+                await self._wait_for_load(page, deadline)
             try:
                 await self._executor.settle_now(0.3)
+                if clicked:
+                    # A new tab reaches the run just after the click returns, so look for it here.
+                    opened = await self._executor._current_page()
+                    if opened is not page:
+                        await self._wait_for_load(opened, deadline)
             except Exception as exc:  # KAN-400: the control was acted on; only the wait after it failed
                 first = str(exc).splitlines()[0][:120] if str(exc) else type(exc).__name__
                 return ActResult(True, f"{note.note}; the wait after it failed: {first}")
+            if clicked:
+                return self._after_dialog_check(note.note)  # the page it opened may ask a question while loading
         return note
 
     def _after_dialog_check(self, done: str) -> ActResult:
@@ -249,10 +261,11 @@ class BrowserStructureBackend:
             return ActResult(False, f"{done}, then the page asked a question; the person is asked before anything else runs")
         return ActResult(True, done)
 
-    async def _wait_for_load(self, page: Any) -> None:
+    async def _wait_for_load(self, page: Any, deadline: float) -> None:
         """A click can open a page: wait for it to load, with the same limit as a pixel click (KAN-418)."""
         try:
-            await page.wait_for_load_state(timeout=_LOAD_TIMEOUT_MS)
+            left_ms = (deadline - time.monotonic()) * 1000
+            await page.wait_for_load_state(timeout=max(1, left_ms))  # Playwright reads 0 as no limit
         except Exception as exc:  # the click already ran: a slow page, or one that closed itself, is not a failed click
             logger.debug("wait_for_load_state after a structure click did not finish: %s", exc)
 
@@ -260,7 +273,6 @@ class BrowserStructureBackend:
         if op == "click":
             await element.scroll_into_view_if_needed(timeout=_ACT_TIMEOUT_MS)
             await element.click(timeout=_ACT_TIMEOUT_MS)
-            await self._wait_for_load(page)
             return self._after_dialog_check("clicked")
         if op == "type":
             if value is None:

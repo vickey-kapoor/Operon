@@ -1138,6 +1138,13 @@
     if (at && runId && currentRunId === runId) sendInput({ input_type: "click", x_ratio: at.x_ratio, y_ratio: at.y_ratio });
   }
 
+  // Send any waiting scroll and click before the input that follows them. A waiting click always came after a
+  // waiting scroll (the wheel handler sends a waiting click before it buffers), so the scroll goes first.
+  function flushPointer() {
+    if (control.wheelTimer) { clearTimeout(control.wheelTimer); flushWheel(); }
+    flushClick();
+  }
+
   function initControl() {
     var img = $("live-img");
     var keys = $("live-keys");
@@ -1170,8 +1177,8 @@
     // The capture field is editable, so an input method can compose in it; the image cannot take composition.
     keys.addEventListener("keydown", function (ev) {
       if (!drivesLive() || ev.isComposing) return;
-      // The click that focused the field has to land before the key that follows it.
-      flushClick();
+      // The click that focused the field, and a scroll still waiting, have to land before the key that follows them.
+      flushPointer();
       // Tab and Escape go to the run, so this is the local way out of the live view.
       if (ev.key === "Escape" && ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey) {
         ev.preventDefault();
@@ -1188,7 +1195,7 @@
       var text = ev.data;
       keys.value = "";
       if (!drivesLive() || !text) return;
-      flushClick();
+      flushPointer();
       sendInput({ input_type: "type", text: text });
     });
     img.addEventListener("wheel", function (ev) {

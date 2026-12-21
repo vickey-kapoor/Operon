@@ -118,7 +118,7 @@ def test_control_drives_on_live_view_hands_back_with_a_note_and_types_altgr(clie
     # Codex on #538: a delayed click stays on its run, a second click is kept, and a key waits for the click.
     assert "control.clickRunId = currentRunId" in js and "currentRunId === runId" in js
     keys = js[js.index('keys.addEventListener("keydown"'):js.index('img.addEventListener("wheel"')]
-    assert "flushClick()" in keys
+    assert "flushPointer()" in keys
 
 
 def test_the_live_view_has_an_editable_capture_field_that_types_committed_ime_text(client: TestClient) -> None:
@@ -133,5 +133,5 @@ def test_the_live_view_has_an_editable_capture_field_that_types_committed_ime_te
     js = client.get("/app/static/runroom.js").text
     assert 'img.addEventListener("keydown"' not in js[js.index("function initControl"):]
     comp = js[js.index('keys.addEventListener("compositionend"'):js.index('img.addEventListener("wheel"')]
-    assert 'input_type: "type"' in comp and "flushClick()" in comp and "ev.data" in comp
+    assert 'input_type: "type"' in comp and "flushPointer()" in comp and "ev.data" in comp
     assert 'keys.addEventListener("input"' not in js

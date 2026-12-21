@@ -1,4 +1,5 @@
-"""KAN-392: a delayed live-view click stays on its run, keeps a second click, and lands before later keys.
+"""KAN-392: a delayed live-view click stays on its run, keeps a second click, and lands before later keys,
+and a waiting scroll is sent before a key or committed text that follows it.
 
 A slow double-click sends two clicks, not click and dblclick, and an input method's committed text is typed.
 Runs the page's own click, key, composition and input functions in Node with a fake image, a fake capture
@@ -139,6 +140,35 @@ function key(name) {
   out.keysValue = keys.value;
   out.inputListener = typeof keyListeners.input;
   out.imgKeydown = typeof listeners.keydown;
+
+  // A wheel waits 80 ms; a key or committed text right after it must not reach the run before the scroll.
+  function wheel(dy) { listeners.wheel({ deltaY: dy, deltaMode: 0, clientX: 70, clientY: 70, preventDefault() {} }); }
+  sent.length = 0;
+  timers.length = 0;
+  wheel(300);
+  (keyListeners.keydown || listeners.keydown)({
+    key: "Home", ctrlKey: true, altKey: false, metaKey: false, shiftKey: false,
+    isComposing: false, preventDefault() {},
+  });
+  fire(80);
+  await tick(); await tick();
+  out.wheelThenKey = sent.map((s) => s.body.input_type);
+  sent.length = 0;
+  timers.length = 0;
+  wheel(300);
+  (keyListeners.compositionend || (() => {}))({ data: "你好" });
+  fire(80);
+  await tick(); await tick();
+  out.wheelThenIme = sent.map((s) => s.body.input_type);
+  // A wheel and then a click both still waiting: the scroll came first, so it is sent first.
+  sent.length = 0;
+  timers.length = 0;
+  wheel(300);
+  click(70, 70, 1);
+  key("b");
+  fire(80); fire(250);
+  await tick(); await tick();
+  out.wheelClickKey = sent.map((s) => s.body.input_type);
   console.log(JSON.stringify(out));
 })();
 """
@@ -170,3 +200,6 @@ def test_a_delayed_click_keeps_order_and_stays_on_its_run(tmp_path: Path) -> Non
     assert got["keysValue"] == ""
     assert got["inputListener"] == "undefined"
     assert got["imgKeydown"] == "undefined"
+    assert got["wheelThenKey"] == ["scroll", "key"]
+    assert got["wheelThenIme"] == ["scroll", "type"]
+    assert got["wheelClickKey"] == ["scroll", "click", "type"]

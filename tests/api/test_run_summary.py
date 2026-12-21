@@ -115,15 +115,16 @@ def test_a_batch_shows_the_text_its_type_children_sent() -> None:
     )
     executed = ExecutedAction(action=batch, success=True, detail="ok")
     step = _step(1, "batch", "Clicked, then typed", text=None)
-    step["typed_values"] = step_feed.batch_typed_values(executed)
-    assert _card([step])["values"] == [{"step": 1, "value": "Bright Smile"}]
+    ctx = _ctx(set())
+    ctx.batch_typed[1] = step_feed.batch_typed_values(executed)
+    assert _card([step], ctx=ctx)["values"] == [{"step": 1, "value": "Bright Smile"}]
 
     stopped = ExecutedAction(
         action=batch, success=True, detail="Stopped after type: Stopped before typing: the page asked a question",
         batch_failed_index=1, stopped_before_typing=True,
     )
-    step["typed_values"] = step_feed.batch_typed_values(stopped)
-    assert _card([step])["values"] == []
+    ctx.batch_typed[1] = step_feed.batch_typed_values(stopped)
+    assert _card([step], ctx=ctx)["values"] == []
 
     failed = ExecutedAction(
         action=batch, success=False, detail="Batch failed on click: miss", batch_failed_index=0,
@@ -139,9 +140,11 @@ def test_a_batch_shows_the_text_its_type_children_sent() -> None:
     )
     kept = ExecutedAction(action=ran, success=False, detail="Batch failed on click: miss", batch_failed_index=1)
     step["ok"] = False
-    step["typed_values"] = step_feed.batch_typed_values(kept)
-    assert _card([step])["values"] == [{"step": 1, "value": "Ada"}]
-    assert _card([step], ctx=_ctx({1}))["values"] == []
+    ctx.batch_typed[1] = step_feed.batch_typed_values(kept)
+    assert _card([step], ctx=ctx)["values"] == [{"step": 1, "value": "Ada"}]
+    secret = _ctx({1})
+    secret.batch_typed[1] = ctx.batch_typed[1]
+    assert _card([step], ctx=secret)["values"] == []
 
 
 def test_the_card_caps_its_lists_and_says_how_many_more() -> None:
@@ -167,7 +170,13 @@ async def test_the_report_lists_a_value_typed_inside_a_batch(monkeypatch, tmp_pa
         await loop.step_run(StepRequest(run_id=run_id))
         await bg_writer.flush()
         report = (await client.get(f"/app/api/runs/{run_id}/report")).json()
+        status = (await client.get(f"/app/api/runs/{run_id}")).json()
     assert report["summary_card"]["values"] == [{"step": 1, "value": "Bright Smile"}]
+    # The raw batch text stays off the step feed. The summary is the only place that shows it.
+    assert all("typed_values" not in step for step in report["timeline"])
+    assert all("typed_values" not in step for step in status["recent_steps"])
+    assert "Bright Smile" not in repr(report["timeline"])
+    assert "Bright Smile" not in repr(status["recent_steps"])
 
 
 async def test_the_report_of_a_checked_run_carries_the_banner_and_the_card(monkeypatch, tmp_path, scheduled) -> None:

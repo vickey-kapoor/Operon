@@ -93,6 +93,8 @@ class FeedContext:
     secret_steps: set[int] | None
     controls: dict[str, tuple[str, str]] = field(default_factory=dict)
     approved_steps: set[int] = field(default_factory=set)  # the steps that ran after an approval
+    # Raw texts a batch typed, by step. Kept off the step dict so status and the timeline never return them.
+    batch_typed: dict[int, list[str]] = field(default_factory=dict)
 
 
 def feed_context(run_id: str, root_dir: str | Path, environment: str | None) -> FeedContext:
@@ -470,8 +472,9 @@ def finished_summary(
             continue
         texts: list[str] = []
         if step.get("action_type") == "batch":
-            # A batch row's own text is empty. typed_values are the TYPE children that ran.
-            texts = [text for text in (step.get("typed_values") or []) if text]
+            # A batch row's own text is empty. The TYPE children that ran stay on the feed context.
+            step_no = step.get("step")
+            texts = [text for text in ctx.batch_typed.get(step_no, []) if text] if isinstance(step_no, int) else []
         else:
             text = step.get("text")
             if step.get("action_type") != "type" or not step.get("ok") or not text:

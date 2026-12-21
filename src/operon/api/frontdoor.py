@@ -271,6 +271,8 @@ def _steps_and_feed(loop, run_id: str) -> tuple[list[dict[str, Any]], step_feed.
                 **step_feed.attempt_fields(feed, attempt),
             })
         why = shown_rationale(entry.policy_decision.rationale, placeholders)
+        if entry.executed_action.action.action_type is ActionType.BATCH:
+            feed.batch_typed[entry.step_index] = step_feed.batch_typed_values(entry.executed_action)
         steps.append({
             "step": entry.step_index,
             "action": _action_summary(entry.executed_action.action),
@@ -282,11 +284,6 @@ def _steps_and_feed(loop, run_id: str) -> tuple[list[dict[str, Any]], step_feed.
             "why": why,
             # The full typed text: a STOP carries the task's answer here.
             "text": entry.executed_action.action.text,
-            "typed_values": (
-                step_feed.batch_typed_values(entry.executed_action)
-                if entry.executed_action.action.action_type is ActionType.BATCH
-                else []
-            ),
             "screenshot": _screenshot(entry),
             **step_feed.step_fields(feed, entry, why),
         })

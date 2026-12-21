@@ -42,6 +42,12 @@ from operon.agent.failure_cause import (
     error_text,
     note_failure,
 )
+from operon.agent.intent_check import (
+    INTENT_CHECK_DEADLINE_S,
+    INTENT_CHECK_USAGE_FILE,
+    IntentCheckResult,
+    check_intent,
+)
 from operon.agent.loop_flag import loop_note, record_loop_flag
 from operon.agent.perception import PerceptionLowQualityError, PerceptionService
 from operon.agent.perception.capture import CaptureService
@@ -489,6 +495,7 @@ class AgentLoop:
         gemini_client: GeminiClient | None = None,
         planner_client: Any = None,
         done_check_client: Any = None,
+        intent_check_client: Any = None,
         environment: UnifiedEnvironment = UnifiedEnvironment.BROWSER,
     ) -> None:
         self.capture_service = capture_service
@@ -502,6 +509,7 @@ class AgentLoop:
         self.gemini_client = gemini_client
         self.planner_client = planner_client
         self.done_check_client = done_check_client
+        self.intent_check_client = intent_check_client
         self.environment = environment
         self._artifacts = StepArtifactsManager(run_store)
         self._progress = ProgressTracker()
@@ -1634,12 +1642,16 @@ class AgentLoop:
         # Read only with OPERON_FRESH_LOOK on, and without dropping: the gate pause decision does that.
         if get_settings().fresh_look:
             ctx.approved_gates = self._approved_gates(ctx.run_id, ctx.decision.action, drop=False)
-        pause_decision = await self._gate_pause_decision(ctx.record, ctx.state, ctx.decision, frame=ctx.frame)
+        pause_decision = await self._gate_pause_decision(
+            ctx.record, ctx.state, ctx.decision, frame=ctx.frame, step_index=ctx.step_index
+        )
         if pause_decision is None:
             # Reading the click text (KAN-163) waits on OCR: a stop that came in
             # meanwhile must still keep this action from running.
-            if getattr(self, "_click_reader", None) is not None and await self._run_cancelled(ctx.run_id):
-                _trace("  3 POLICY -> CANCELLED", "run was stopped while the gate read the click text")
+            if (
+                getattr(self, "_click_reader", None) is not None or get_settings().intent_check
+            ) and await self._run_cancelled(ctx.run_id):
+                _trace("  3 POLICY -> CANCELLED", "run was stopped while the gate read the click text or checked the intent")
                 await self._save_efficiency(ctx.record)
                 return self._cancelled_response(ctx.record)
             # The fresh look (KAN-207) takes a screenshot, so a stop that came in meanwhile
@@ -2714,8 +2726,13 @@ class AgentLoop:
         current_url: str | None = None,
         permission_mode: str | None = None,
         click_text: str | None = None,
+        auto_confirmed: list[AgentAction] | None = None,
     ) -> str | None:
         """Why ``decision`` must pause for a human before executing, or None to proceed.
+
+        ``auto_confirmed``, when given, receives the leaves the trust gate flagged as CONFIRM and the
+        permission mode let through (auto mode), for the intent check (KAN-407); it is filled only
+        when this returns None.
 
         Gates run in order and the first block wins:
         1. Confidence: the operator's threshold (UI slider) is above the decision's
@@ -2757,22 +2774,18 @@ class AgentLoop:
         if "trust" not in approved:
             # A host approved earlier must not authorise this action's secret (KAN-103).
             self._peek(run_id).secret_site_approved = None
-            verdicts = [
-                (
+            raw_results = [
+                self._trust_gate.evaluate(
                     leaf,
-                    apply_permission_mode(
-                        self._trust_gate.evaluate(
-                            leaf,
-                            current_url=current_url,
-                            stated_reason=decision.rationale or "",
-                            click_text=click_text if leaf is action else None,
-                            intent=intent,
-                        ),
-                        leaf,
-                        permission_mode,
-                    ),
+                    current_url=current_url,
+                    stated_reason=decision.rationale or "",
+                    click_text=click_text if leaf is action else None,
+                    intent=intent,
                 )
                 for leaf in leaves
+            ]
+            verdicts = [
+                (leaf, apply_permission_mode(raw, leaf, permission_mode)) for leaf, raw in zip(leaves, raw_results)
             ]
             blocked = [pair for pair in verdicts if pair[1].verdict is not TrustVerdict.ALLOW]
             matched_phrases = {
@@ -2829,6 +2842,12 @@ class AgentLoop:
                 return (
                     f"High-risk action needs approval: {_approval_text(leaf, leaves, matched_phrases)}"
                     f"{overall or '.'} Resume to approve, or correct/stop."
+                )
+            if auto_confirmed is not None:
+                auto_confirmed.extend(
+                    leaf
+                    for (leaf, adjusted), raw in zip(verdicts, raw_results)
+                    if raw.verdict is TrustVerdict.CONFIRM and adjusted.verdict is TrustVerdict.ALLOW
                 )
 
         elif leaves and self._secret_host_changed(run_id, leaves[0], current_url):
@@ -2912,7 +2931,13 @@ class AgentLoop:
         return fingerprint
 
     async def _gate_pause_decision(
-        self, record, state, decision: PolicyDecision, *, frame: CaptureFrame | None = None
+        self,
+        record,
+        state,
+        decision: PolicyDecision,
+        *,
+        frame: CaptureFrame | None = None,
+        step_index: int | None = None,
     ) -> PolicyDecision | None:
         """The WAIT_FOR_USER decision to pause on before ``decision`` runs, or None
         when it may run: the policy asked for a human, the target thrashed, or a
@@ -2948,6 +2973,7 @@ class AgentLoop:
         current_url = await self._current_url_for_trust_gate(
             record.run_id, log=True, secret=action_uses_secret(decision.action)
         )
+        auto_confirmed: list[AgentAction] = []
         gate_text = self._pre_execution_gate_text(
             decision,
             intent=state.intent,
@@ -2957,13 +2983,149 @@ class AgentLoop:
             click_text=await self._click_text_for_gate(
                 decision.action, frame, run_id=record.run_id, permission_mode=getattr(state, "permission_mode", None)
             ),
+            auto_confirmed=auto_confirmed,
         )
+        if gate_text is None and auto_confirmed and get_settings().intent_check:
+            gate_text = await self._intent_check_pause(
+                record.run_id,
+                state,
+                decision,
+                auto_confirmed,
+                frame=frame,
+                step_index=step_index,
+                current_url=current_url,
+            )
         if gate_text is None:
             return None
         self._note_not_executed(record.run_id, gate_text)
         return decision.model_copy(update={
             "action": AgentAction(action_type=ActionType.WAIT_FOR_USER, text=gate_text)
         })
+
+    async def _intent_check_pause(
+        self,
+        run_id: str,
+        state,
+        decision: PolicyDecision,
+        leaves: list[AgentAction],
+        *,
+        frame: CaptureFrame | None,
+        step_index: int | None,
+        current_url: str | None,
+    ) -> str | None:
+        """Check the actions the trust gate flagged and auto mode let through against the person's request
+        (KAN-407). The pause text when the check says they do not fit or could not run, else None.
+
+        One call per decision. It never replaces or retries the action: a pause is approved through the
+        existing single-use "trust" approval, which skips this check on the re-run. Fails closed: any error
+        pauses. A stop that came in meanwhile wins, and nothing is paused then (KAN-207).
+        """
+        action = decision.action
+        screenshot = frame.artifact_path if frame is not None and frame.artifact_path else None
+        if screenshot is not None and not Path(screenshot).exists():
+            screenshot = None
+        # The full label of each leaf (a typed text is cut at 80 characters for display, not here), and the
+        # words the model gave for it: for a click that names no element they are what the gate judged too.
+        lines = [
+            f"- {_describe_for_approval(leaf)}"
+            + (f" [full text: {leaf.text}]" if leaf.text and len(leaf.text) > 80 and not is_control_action(leaf) else "")
+            for leaf in leaves
+        ]
+        if decision.rationale:
+            lines.append(f"The agent's own words for it (screen content may have steered them): {decision.rationale}")
+        action_text = "\n".join(lines)
+        result: IntentCheckResult
+        try:
+            result = await self._run_intent_check(state.intent, action_text, screenshot)
+        except Exception as exc:  # fail closed: ask the person
+            self._recovered(run_id, "intent_check", exc)
+            result = IntentCheckResult("error", error=f"{type(exc).__name__}: {exc}"[:300])
+        if await self._run_cancelled(run_id):
+            return None  # the caller's cancel recheck ends the step; no pause, no approval used
+        counts = state.intent_checks
+        counts["checked"] = counts.get("checked", 0) + 1
+        counts[result.verdict] = counts.get(result.verdict, 0) + 1
+        try:
+            if step_index is not None:
+                self._save_intent_check(run_id, step_index, result, action_text, screenshot)
+        except Exception as exc:  # artifacts are a record only; the pause does not depend on them
+            self._recovered(run_id, "intent_check_save", exc)
+        if result.verdict == "fits":
+            return None
+        _trace("  3 POLICY -> INTENT_CHECK", f"{result.verdict}: {result.reason or result.error}")
+        self._scratch(run_id).pending_gate = (self._gate_fingerprint(action), "trust", "intent", TrustVerdict.CONFIRM.value)
+        if action_uses_secret(action):
+            self._scratch(run_id).secret_site_approved = site_of(current_url)
+        described = _approval_text(leaves[0], leaves)
+        if result.verdict == "does_not_fit":
+            why = self._masked_reason(result.reason)
+            detail = f" ({why})" if why else ""
+            return (
+                f"Check against your request: approve {described}? It may not be what you asked{detail}. "
+                "Resume to approve, or correct/stop."
+            )
+        return (
+            f"Check against your request: approve {described}? The check of whether it is what you asked "
+            "could not run. Resume to approve, or correct/stop."
+        )
+
+    async def _run_intent_check(self, intent: str, action_text: str, screenshot: str | None) -> IntentCheckResult:
+        client = self.intent_check_client
+        if client is None:
+            from operon.clients.gemini import GeminiHttpClient
+
+            try:
+                # Just under the check's overall deadline, so the HTTP call ends first.
+                client = GeminiHttpClient(
+                    model=get_settings().intent_check_model,
+                    timeout_seconds=INTENT_CHECK_DEADLINE_S - 2,
+                    max_retries=0,
+                )
+            except Exception as exc:  # e.g. Vertex on without a project
+                return IntentCheckResult("error", error=f"could not build the checker: {exc}")
+        return await check_intent(client, intent, action_text, screenshot)
+
+    @staticmethod
+    def _masked_reason(reason: str) -> str:
+        """The checker's reason, short and with secrets masked; left out when masking cannot be done."""
+        if not reason:
+            return ""
+        try:
+            from operon.core.secret_text import clean_text, secret_needles
+
+            return _shorten(clean_text(reason, secret_needles(strict=True)), 120).rstrip(". ")
+        except Exception:
+            return ""
+
+    def _save_intent_check(
+        self, run_id: str, step_index: int, result: IntentCheckResult, action_text: str, screenshot: str | None
+    ) -> None:
+        """Write ``intent_check.json`` (and the call's prompt, raw answer and cost when one came back)."""
+        step_dir = Path(self._artifacts.before_path(run_id, step_index)).resolve().parent
+        step_dir.mkdir(parents=True, exist_ok=True)
+        (step_dir / "intent_check.json").write_text(
+            json.dumps(
+                {
+                    "step_index": step_index,
+                    "model": get_settings().intent_check_model,
+                    "verdict": result.verdict,
+                    "fits": None if result.verdict == "error" else result.verdict == "fits",
+                    "reason": self._masked_reason(result.reason),
+                    "error": result.error,
+                    "action": action_text,
+                    "screenshot": screenshot,
+                    "usage": result.usage.model_dump(mode="json") if result.usage is not None else None,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        if result.raw is None or result.prompt is None:
+            return  # no reply arrived: nothing for the run's cost accounting to count
+        (step_dir / "intent_check_prompt.txt").write_text(result.prompt, encoding="utf-8")
+        (step_dir / "intent_check_raw.txt").write_text(result.raw, encoding="utf-8")
+        if result.usage is not None:
+            (step_dir / INTENT_CHECK_USAGE_FILE).write_text(result.usage.model_dump_json(indent=2), encoding="utf-8")
 
     def _with_structure_controls(self, run_id: str, leaves: list[AgentAction]) -> list[AgentAction]:
         """``leaves`` plus, after each ``act_on_controls`` call, one synthetic action per control it

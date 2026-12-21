@@ -437,6 +437,7 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_STRUCTURE` | off | `read_controls` and `act_on_controls` on the Gemini computer-use backends (KAN-270) |
 | `OPERON_PLANNER` / `OPERON_PLANNER_MODEL` | off / `gemini-3.5-flash-lite` | One text-only plan at task start |
 | `OPERON_DONE_PROOF` | off | A free check of the model's done against the run log (claimed actions, cited steps): an unproven done is a note, at most 2 per run; cited steps are read from a typed `proof_steps` list when the done call has one (model adapter), else parsed from the text |
+| `OPERON_INTENT_CHECK` / `OPERON_INTENT_CHECK_MODEL` | off / `gemini-3.5-flash` | One check of a risky action that auto mode let through, against the task text; a "no" or an error pauses and asks the person |
 | `OPERON_DONE_CHECK` / `OPERON_DONE_CHECK_MODEL` | off / `gemini-3.5-flash` | One independent check of the model's done: a rejection is a hint, at most 2 checks per run |
 | `OPERON_TASK_NOTE` / `OPERON_TASK_NOTE_MAX_ITEMS` | off / 8 | A running task-state note with each step, no model call |
 | `OPERON_CHECKPOINTS` | off | Mark interrupted runs at startup; resume on request |

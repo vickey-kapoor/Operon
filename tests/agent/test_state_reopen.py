@@ -145,7 +145,7 @@ NOT_ENDING = {
     "verification_history", "retry_counts", "progress_state", "artifact_paths", "target_failure_counts",
     "force_fresh_perception", "last_rule_trace",
     # Run totals: they only grow, and a resume must keep them.
-    "done_checks", "recovered_errors", "action_channels", "structure_problems", "approval_count",
+    "done_checks", "intent_checks", "recovered_errors", "action_channels", "structure_problems", "approval_count",
     "takeover_count",
     # The person's control of the run, handled by hand-back and takeover, not by a resume.
     "in_takeover",

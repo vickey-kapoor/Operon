@@ -45,6 +45,7 @@ DEFAULT_GEMINI_MODEL: str = _MODELS["default_gemini"]
 # Operon's own defaults for the done check and the planner (KAN-373); tests/evals pins them to Settings.
 DONE_CHECK_MODEL = "gemini-3.5-flash"
 PLANNER_MODEL = "gemini-3.5-flash-lite"
+INTENT_CHECK_MODEL = "gemini-3.5-flash"  # KAN-407: Operon's own default, never the runner's
 GEMINI_MODELS: dict[str, str] = dict(_MODELS["gemini"])
 # A non-default Gemini model names the run; the default stays plain "Gemini" like earlier reports.
 GEMINI_LABELS = {k: v for k, v in GEMINI_MODELS.items() if k != DEFAULT_GEMINI_MODEL}
@@ -89,6 +90,9 @@ def operon_env(server_url: str, runs_root: str | None = None, model: str = "", d
     env["GEMINI_MODEL"] = gemini_model or DEFAULT_GEMINI_MODEL
     env["OPERON_DONE_CHECK_MODEL"] = DONE_CHECK_MODEL
     env["OPERON_PLANNER_MODEL"] = PLANNER_MODEL
+    # KAN-407: a paid benchmark never makes the intent check's extra call, and never inherits the runner's setting.
+    env["OPERON_INTENT_CHECK"] = "off"
+    env["OPERON_INTENT_CHECK_MODEL"] = INTENT_CHECK_MODEL
     env["OPERON_DESKTOP_BACKEND"] = "model" if model else "computer_use"
     env["OPERON_MODEL_PROFILE"] = model
     # KAN-208: set either way, so a run never inherits the runner's own setting of the done check.

@@ -41,6 +41,7 @@ from evals.osworld import (
     DONE_CHECK_MODEL,
     GEMINI_LABELS,
     GEMINI_MODELS,
+    INTENT_CHECK_MODEL,
     MODEL_LABELS,
     PLANNER_MODEL,
     checkout_commit,
@@ -162,6 +163,8 @@ def operon_env(runs_root: str | None = None, model: str = "", gemini_model: str 
     env["GEMINI_MODEL"] = chosen
     env["OPERON_DONE_CHECK_MODEL"] = DONE_CHECK_MODEL
     env["OPERON_PLANNER_MODEL"] = PLANNER_MODEL
+    env["OPERON_INTENT_CHECK"] = "off"  # KAN-407: set either way, never inherited
+    env["OPERON_INTENT_CHECK_MODEL"] = INTENT_CHECK_MODEL
     env["OPERON_DONE_CHECK"] = "off"
     env["OPERON_PLANNER"] = "off"
     env["OPERON_TOOLS"] = "off"

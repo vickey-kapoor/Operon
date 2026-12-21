@@ -67,6 +67,11 @@ def summarize_run_usage(run_id: str) -> UsageAggregate:
         for path in run_dir.glob("step_*/*_usage.json"):
             if _usage_from_path(path) is None:
                 aggregate.unreadable_usage_files += 1
+        # The intent check's call (KAN-407) sits in the gate stage, in no step log's debug fields.
+        for path in run_dir.glob("step_*/intent_check_usage.json"):
+            check_usage = _usage_from_path(path)
+            if check_usage is not None:
+                _merge_usage(aggregate, check_usage)
     step_dir = latest_step_dir(run_dir) if run_dir.exists() else None
     if step_dir is not None:
         step_index = int(step_dir.name.split("_", 1)[1])

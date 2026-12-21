@@ -843,9 +843,12 @@ def test_record_refuses_a_run_with_the_done_check_on(tmp_path):
     run_dir = _edit_settings(tmp_path, OPERON_DONE_CHECK=False, OPERON_PLANNER=True)
     with pytest.raises(rp.RecordingError, match="OPERON_PLANNER"):
         rp.record_run(run_dir, task="t", mode="desktop")
+    run_dir = _edit_settings(tmp_path, OPERON_PLANNER=False, OPERON_INTENT_CHECK=True)
+    with pytest.raises(rp.RecordingError, match="OPERON_INTENT_CHECK"):
+        rp.record_run(run_dir, task="t", mode="desktop")
 
 
-@pytest.mark.parametrize("name", ["OPERON_DONE_CHECK", "OPERON_PLANNER"])
+@pytest.mark.parametrize("name", ["OPERON_DONE_CHECK", "OPERON_PLANNER", "OPERON_INTENT_CHECK"])
 def test_replay_refuses_a_recording_that_would_make_a_paid_call_before_any_client_is_built(
         tmp_path, monkeypatch, name):
     from operon.clients.gemini import GeminiHttpClient

@@ -519,13 +519,16 @@ def test_recordings_are_saved_only_for_the_default_gemini_model(tmp_path, monkey
 def test_kan_373_every_model_setting_is_set_not_inherited(monkeypatch) -> None:
     from operon.core.settings import Settings
 
-    for name in ("OPERON_DESKTOP_MODEL", "GEMINI_MODEL", "OPERON_DONE_CHECK_MODEL", "OPERON_PLANNER_MODEL"):
+    for name in ("OPERON_DESKTOP_MODEL", "GEMINI_MODEL", "OPERON_DONE_CHECK_MODEL", "OPERON_PLANNER_MODEL",
+                 "OPERON_INTENT_CHECK", "OPERON_INTENT_CHECK_MODEL"):
         monkeypatch.setenv(name, "inherited-from-the-runner")
     env = osworld.operon_env("http://vm:5000", "/runs")
     assert env["OPERON_DESKTOP_MODEL"] == env["GEMINI_MODEL"] == osworld.DEFAULT_GEMINI_MODEL
     assert env["OPERON_DONE_CHECK_MODEL"] == "gemini-3.5-flash" == osworld.DONE_CHECK_MODEL
     assert env["OPERON_PLANNER_MODEL"] == "gemini-3.5-flash-lite" == osworld.PLANNER_MODEL
+    assert env["OPERON_INTENT_CHECK"] == "off" and env["OPERON_INTENT_CHECK_MODEL"] == osworld.INTENT_CHECK_MODEL
     clean = Settings.from_env({})
     assert (clean.done_check_model, clean.planner_model) == (env["OPERON_DONE_CHECK_MODEL"], env["OPERON_PLANNER_MODEL"])
+    assert clean.intent_check_model == env["OPERON_INTENT_CHECK_MODEL"]
     chosen = osworld.operon_env("http://vm:5000", "/runs", gemini_model="gemini-4-carbon")
     assert chosen["GEMINI_MODEL"] == chosen["OPERON_DESKTOP_MODEL"] == "gemini-4-carbon"

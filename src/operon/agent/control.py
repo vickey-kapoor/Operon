@@ -6,7 +6,6 @@ dependency pointing api -> agent, so agent code never imports the API.
 
 - confidence threshold: pause for approval when a decision's confidence is below
   it (0.0 = off). A session-wide setting.
-- disabled rules: rule-engine primitives the operator switched off. Session-wide.
 - override hints: a correction typed during a HITL pause, consumed once by the
   next step of the run it was sent for.
 

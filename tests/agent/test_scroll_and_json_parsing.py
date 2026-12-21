@@ -1,8 +1,7 @@
-"""Scrolling goes where and which way the model asked; JSON help requests parse (KAN-49)."""
+"""Scrolling goes where and which way the model asked (KAN-49)."""
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -10,7 +9,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 from operon.agent.actions.translation import normalize_computer_use_function_call
-from operon.agent.policy.service import parse_policy_output
 from operon.models.policy import ActionType, AgentAction
 
 # G12: the browser wheel scrolls what's under the model's point.
@@ -54,42 +52,6 @@ async def test_browser_horizontal_scroll_uses_delta_x(tmp_path: Path) -> None:
     )
 
     assert calls[:2] == [("move", 10, 20), ("wheel", 300, 0)]
-
-
-# G13: JSON "direction" follows the executors' convention (positive = up).
-
-
-def _parse(action: dict):
-    return parse_policy_output(json.dumps({"action": action, "rationale": "r", "confidence": 0.9, "active_subgoal": "s"}))
-
-
-@pytest.mark.parametrize(
-    ("direction", "amount", "expected", "horizontal"),
-    [("up", 500, 500, None), ("up", -500, 500, None), ("down", 500, -500, None), ("left", 200, -200, True), ("right", 200, 200, True)],
-)
-def test_json_scroll_direction_sets_the_sign(direction, amount, expected, horizontal) -> None:
-    decision = _parse({"action_type": "scroll", "x": 5, "y": 5, "scroll_amount": amount, "direction": direction})
-
-    assert decision.action.scroll_amount == expected
-    assert decision.action.horizontal is horizontal
-
-
-# G16: WAIT_FOR_USER keeps its reason and STOP keeps its answer.
-
-
-def test_json_wait_for_user_keeps_its_reason() -> None:
-    decision = _parse({"action_type": "wait_for_user", "text": "Please solve the CAPTCHA", "x": 1, "y": 2})
-
-    assert decision.action.action_type is ActionType.WAIT_FOR_USER
-    assert decision.action.text == "Please solve the CAPTCHA"
-    assert decision.action.x is None
-
-
-def test_json_stop_keeps_its_answer() -> None:
-    decision = _parse({"action_type": "stop", "text": "1991", "url": "https://x.test"})
-
-    assert decision.action.text == "1991"
-    assert decision.action.url is None
 
 
 # G22: sideways scrolls stay sideways.

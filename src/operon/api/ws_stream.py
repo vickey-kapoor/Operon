@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 # What the stream serves from (subscriber queues, executors, the active run, the
 # CDP browser manager) lives on the process runtime (KAN-156): ``_stream()``.
-# Confidence threshold, disabled rules and override hints live in
+# Confidence threshold and override hints live in
 # operon.agent.control, which the loop reads; this module only writes them.
 
 

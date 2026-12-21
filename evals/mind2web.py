@@ -632,9 +632,10 @@ GRADER_LAUNCHER = (
 KEY_PLACEHOLDER = "from-OPENAI_API_KEY"
 
 
-# Names the grader's OpenAI client (openai 1.x) reads from the environment besides the key: where the key goes
-# (base URL, API version), whose account bills (organization, project) and its log level. None of them is taken from
-# the runner's shell; the endpoint comes only from ``--grader-base-url`` (KAN-401).
+# OpenAI settings dropped from the grader's environment. The pinned client (openai 1.68.2, ``OpenAI()``) reads
+# OPENAI_BASE_URL, OPENAI_ORG_ID, OPENAI_PROJECT_ID and OPENAI_LOG; the other names are older or Azure spellings,
+# dropped too so no version of the client can pick them up. None is taken from the runner's shell; the endpoint
+# comes only from ``--grader-base-url`` (KAN-401).
 GRADER_OPENAI_NAMES = ("OPENAI_BASE_URL", "OPENAI_API_BASE", "OPENAI_API_BASE_URL", "OPENAI_API_VERSION", "OPENAI_ORG_ID",
                        "OPENAI_ORGANIZATION", "OPENAI_PROJECT_ID", "OPENAI_LOG")
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
@@ -650,6 +651,9 @@ def checked_base_url(text: str) -> str:
     scheme = text.split(":", 1)[0].lower()
     if host is None or scheme not in ("http", "https"):
         raise argparse.ArgumentTypeError(f"{text!r} is not a clear http(s) URL")
+    if "@" in text:
+        # An endpoint needs no login in its URL, and the URL is saved in the report as given.
+        raise argparse.ArgumentTypeError("an endpoint URL must not carry a user name or password ('@')")
     if scheme == "http" and host not in LOOPBACK_HOSTS and host.strip("[]") not in LOOPBACK_HOSTS:
         raise argparse.ArgumentTypeError(f"{text!r} would send the key in clear text; use https, or a loopback host")
     return text

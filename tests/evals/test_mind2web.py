@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -972,6 +973,12 @@ def test_kan_401_a_plain_http_endpoint_off_this_machine_is_refused(flag: str, tm
         assert exc.value.code == 2 and seen == [], url
     for url in ("", "https://proxy.example/v1", "http://127.0.0.1:9/x", "http://localhost:9/x", "http://[::1]:9/x"):
         assert m.checked_base_url(url) == url, url
+
+
+@pytest.mark.parametrize("url", ["http://user:pw@127.0.0.1:9/x", "https://user@proxy.example/v1", "https://:secret@proxy.example"])
+def test_kan_401_an_endpoint_with_a_login_is_refused_so_the_report_never_saves_it(url: str) -> None:
+    with pytest.raises(argparse.ArgumentTypeError):
+        m.checked_base_url(url)
 
 
 def test_kan_401_the_report_names_a_non_default_endpoint(tmp_path: Path, monkeypatch) -> None:

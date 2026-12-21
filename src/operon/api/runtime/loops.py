@@ -7,6 +7,7 @@ import importlib
 import logging
 import sys
 import threading
+from pathlib import Path
 from typing import Any
 
 from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
@@ -183,6 +184,51 @@ async def ensure_desktop_provider() -> None:
     await asyncio.shield(task)
 
 
+def check_saved_run_environment(record: Any) -> None:
+    """Refuse, before any machine starts, a desktop run saved under another environment provider.
+
+    The same rule as ``AgentLoop.check_resume_environment`` (``store.checkpoints.check_resume_environment``),
+    read from the saved run so it holds without a built loop: ``ensure_desktop_provider()`` would
+    otherwise boot this process's (billed) machine and only then have the loop refuse. The live desktop
+    starts nothing, so it is left to the loop's own check. Raises ValueError. Never used for a stop."""
+    from operon.environments import DEFAULT_ENVIRONMENT, environment_name
+    from operon.store.checkpoints import check_resume_environment
+
+    if environment_name() == DEFAULT_ENVIRONMENT:
+        return
+    root = getattr(desktop_read_view().run_store, "root_dir", None)
+    provider = current_runtime().desktop_provider
+    check_resume_environment(record, Path(root) if root is not None else None, getattr(provider, "name", None))
+
+
+async def ensure_desktop_provider_for_run(record: Any) -> None:
+    """Start the machine for an existing run, after refusing a provider mismatch (ValueError)."""
+    check_saved_run_environment(record)
+    await ensure_desktop_provider()
+
+
+def start_in_flight() -> bool:
+    """True while a desktop start (``desktop_start_task``) is still running in this process."""
+    task = current_runtime().desktop_start_task
+    return task is not None and not task.done()
+
+
+async def wait_for_pending_start() -> None:
+    """Wait for the desktop start running now, without starting or cancelling anything.
+
+    A stop calls this before it decides whether the process is idle: a start in flight is
+    something this process launched. A start that failed is its requester's error, not the
+    stop's, so it is marked seen here and left for shutdown to clean up (``desktop_starting``).
+    A requester may begin another start the moment this one fails, so the caller loops
+    ``while start_in_flight()`` and decides only when that is false, with no await in between."""
+    task = current_runtime().desktop_start_task
+    if task is None or task.done():
+        return
+    await asyncio.wait({task})  # never cancels the task, even if this wait is cancelled
+    if not task.cancelled():
+        task.exception()
+
+
 class _StoredDesktopRuns:
     """What a read of a saved desktop run needs (its run store, no executor), without building the
     desktop loop or starting the environment."""
@@ -222,14 +268,21 @@ class _StoredDesktopRuns:
 
 
 def nothing_started_here() -> bool:
-    """True when a non-live environment was never started in this process (no loop, no provider):
-    no run of this process launched anything, so a run saved by an earlier process owns nothing here."""
+    """True when a non-live environment was never started in this process: no loop, no provider and no
+    start still running. No run of this process launched anything, so a run saved by an earlier process
+    owns nothing here, and stopping it from its saved state starts nothing.
+
+    A start in flight (``desktop_start_task`` not done) is not idle: ``desktop_provider`` is set only
+    after ``start()`` returns. A start that already ended without a provider (failed) is idle: its
+    leftover ``desktop_starting`` is only for shutdown to stop, and a stop must not touch it, since
+    ``ensure_desktop_provider()`` would stop it and start a replacement billed machine. Never True for live."""
     from operon.environments import DEFAULT_ENVIRONMENT, environment_name
 
     runtime = current_runtime()
     return (
         runtime.desktop_loop is None
         and runtime.desktop_provider is None
+        and not start_in_flight()
         and environment_name() != DEFAULT_ENVIRONMENT
     )
 

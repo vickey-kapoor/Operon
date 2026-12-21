@@ -186,6 +186,9 @@ with open(log, "a", encoding="utf-8") as f:
     f.write(" ".join(args) + "\n")
 if args[:1] == ["exec"] and os.environ.get("FAKE_EXEC_FAIL"):
     sys.exit(1)
+if args[:1] == ["exec"] and "curl" in args and os.environ.get("FAKE_PROBE_CODE"):
+    print(os.environ["FAKE_PROBE_CODE"], end="")  # WAA's server answering the probe with this http code
+    sys.exit(int(os.environ.get("FAKE_PROBE_EXIT", "0")))
 if args[:1] == ["ps"] and os.environ.get("FAKE_CONTAINER_UP"):
     print("abc123")  # the start container is up
     sys.exit(0)
@@ -568,7 +571,8 @@ def test_a_docker_exec_that_fails_leaves_a_line_in_shots_log_and_the_build_goes_
     done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="127", FAKE_BUILD_BOOT="1", FAKE_BUILD_SLEEP="2.5",
                    SHOT_EVERY="1", FAKE_EXEC_FAIL="1")
     assert done.returncode == 0, done.stdout + done.stderr
-    lines = (data / "build-shots" / "shots.log").read_text(encoding="utf-8").splitlines()
+    lines = [line for line in (data / "build-shots" / "shots.log").read_text(encoding="utf-8").splitlines()
+             if "screenshot in" in line]
     assert lines and all("screenshot in operon-waa-build: exit 1" in line for line in lines)
 
 
@@ -692,3 +696,252 @@ def test_the_mirror_check_runs_before_the_iso_download_and_cleanup_keeps_run_sho
     assert "within $(( (START_WAIT + 59) / 60 )) minutes" in text  # the message follows the wait, not a fixed 20
     cleanup = text[text.index("cleanup() {"):text.index("case \"${1:-}\"")]
     assert "run-shots" not in cleanup and "build-shots" not in cleanup
+
+
+# --- KAN-184: a stuck build pulls the Windows setup log out of the guest (probe lines, then windows_diag) ---
+
+
+def _snippet(name: str) -> str:
+    match = re.search(rf"read -r -d '' {name} <<'(\w+)' \|\| true\n(.*?)\n\1\n", _script(), re.S)
+    assert match, name
+    return match.group(2)
+
+
+def _diag_command() -> str:
+    return _snippet("DIAG_COMMAND")
+
+
+def _qmp_type_code(tmp: Path, port: int) -> str:
+    (tmp / "shots").mkdir(exist_ok=True)
+    code = _snippet("QMP_TYPE").replace("/shots/qmp.log", (tmp / "shots" / "qmp.log").as_posix())
+    assert f'("127.0.0.1", {QMP_PORT})' in code
+    return code.replace(f'("127.0.0.1", {QMP_PORT})', f'("127.0.0.1", {port})')
+
+
+def _run_type(tmp: Path, command: str) -> list[list[str]]:
+    """Run the real QMP_TYPE snippet against a fake QEMU; returns each send-key call's qcodes, in order."""
+    import socket
+    import threading
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    server.settimeout(0.5)
+    seen: list[dict] = []
+
+    def serve() -> None:
+        try:
+            conn, _ = server.accept()
+        except OSError:
+            return
+        f = conn.makefile("rw")
+        f.write('{"QMP": {"version": {}}}\n')
+        f.flush()
+        while True:
+            line = f.readline()
+            if not line:
+                return
+            seen.append(json.loads(line))
+            f.write('{"return": {}}\n')
+            f.flush()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    done = subprocess.run([sys.executable, "-c", _qmp_type_code(tmp, server.getsockname()[1]), command, "0", "0"],
+                          capture_output=True, text=True, timeout=30, check=False)
+    assert done.returncode == 0, done.stderr
+    thread.join(5)
+    server.close()
+    sent = [c for c in seen if c["execute"] == "send-key"]
+    assert all(c["arguments"]["hold-time"] == 30 for c in sent)
+    return [[k["data"] for k in c["arguments"]["keys"]] for c in sent]
+
+
+def test_the_diag_command_fits_the_run_box_and_every_character_has_a_key() -> None:
+    command = _diag_command()
+    assert 0 < len(command) < 259
+    code = _snippet("QMP_TYPE")
+    namespace: dict = {}
+    # keys_for and its tables, without the part that reads argv and connects
+    exec(code[code.index("PLAIN = "):code.index("plan = ")], namespace)
+    assert [ch for ch in command if namespace["keys_for"](ch) is None] == []
+    assert command.startswith("powershell -c ") and "C:\\oem\\ps_script_log.txt" in command
+    assert "8099" in command and "20.20.20.1" in command
+
+
+def test_qmp_type_opens_run_with_win_r_types_each_character_and_presses_enter(tmp_path: Path) -> None:
+    command = _diag_command()
+    sent = _run_type(tmp_path, command)
+    assert sent[0] == ["meta_l", "r"] and sent[-1] == ["ret"]
+    typed = sent[1:-1]
+    assert len(typed) == len(command)
+    for ch, keys in zip(command, typed, strict=True):
+        if ch == " ":
+            assert keys == ["spc"]
+        elif ch.isupper():
+            assert keys == ["shift", ch.lower()]
+        elif ch.isalnum():
+            assert keys == [ch]
+    expected = {'"': ["shift", "apostrophe"], "$": ["shift", "4"], "|": ["shift", "backslash"], "{": ["shift", "bracket_left"],
+                ":": ["shift", "semicolon"], "*": ["shift", "8"], "(": ["shift", "9"], ")": ["shift", "0"],
+                "'": ["apostrophe"], "\\": ["backslash"], "/": ["slash"], "-": ["minus"], "=": ["equal"],
+                ";": ["semicolon"], ".": ["dot"], "_": ["shift", "minus"]}
+    for ch, keys in expected.items():
+        assert ch in command or ch == "{"
+        for typed_ch, typed_keys in zip(command, typed, strict=True):
+            if typed_ch == ch:
+                assert typed_keys == keys
+    # a character the table lacks is checked for in the snippet itself (the diag command has no "{")
+    assert _run_type(tmp_path, "a{b")[1:-1] == [["a"], ["shift", "bracket_left"], ["b"]]
+
+
+def test_qmp_type_sends_no_key_at_all_when_one_character_has_no_key(tmp_path: Path) -> None:
+    assert _run_type(tmp_path, "abc\u00e9def") == []
+    assert _run_type(tmp_path, "abc`def") == []
+    log = (tmp_path / "shots" / "qmp.log").read_text(encoding="utf-8")
+    assert "no key for" in log and "nothing was typed" in log
+
+
+def _start_receiver(tmp: Path, folder: Path, lifetime: str = "30"):
+    import socket
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    proc = subprocess.Popen([sys.executable, "-c", _snippet("DIAG_RECEIVER"), str(port), str(folder), lifetime],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        try:
+            socket.create_connection(("127.0.0.1", port), 1).close()
+            return proc, port
+        except OSError:
+            time.sleep(0.05)
+    proc.kill()
+    raise AssertionError("the receiver never started")
+
+
+def _post(port: int, path: str, body: bytes = b"", length: str | None = None) -> int:
+    import http.client
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        conn.putrequest("POST", path)
+        if length is not None:
+            conn.putheader("Content-Length", length)
+        conn.endheaders()
+        if body:
+            conn.send(body)
+        return conn.getresponse().status
+    finally:
+        conn.close()
+
+
+def test_the_diag_receiver_writes_three_known_paths_and_nothing_else(tmp_path: Path) -> None:
+    import http.client
+    folder = tmp_path / "shots"
+    folder.mkdir()
+    proc, port = _start_receiver(tmp_path, folder)
+    try:
+        assert _post(port, "/log", b"setup log", "9") == 200
+        assert (folder / "diag-log.txt").read_bytes() == b"setup log"
+        assert _post(port, "/net", b"ports", "5") == 200 and _post(port, "/task", b"task", "4") == 200
+        assert (folder / "diag-net.txt").read_bytes() == b"ports" and (folder / "diag-task.txt").read_bytes() == b"task"
+        assert _post(port, "/etc/passwd", b"x", "1") == 404
+        assert _post(port, "/log/../x", b"x", "1") == 404
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request("GET", "/log")
+        assert conn.getresponse().status == 404
+        conn.close()
+        assert sorted(p.name for p in folder.iterdir()) == ["diag-log.txt", "diag-net.txt", "diag-task.txt"]
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_the_diag_receiver_refuses_an_oversized_or_unsized_body_and_writes_nothing(tmp_path: Path) -> None:
+    folder = tmp_path / "shots"
+    folder.mkdir()
+    proc, port = _start_receiver(tmp_path, folder)
+    try:
+        assert _post(port, "/log", b"", str(5 * 1024 * 1024 + 1)) == 413
+        assert _post(port, "/log", b"", None) == 411
+        assert list(folder.iterdir()) == []
+        assert _post(port, "/log", b"", str(5 * 1024 * 1024 + 1)) == 413  # still serving after a refusal
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_the_diag_receiver_stops_by_itself(tmp_path: Path) -> None:
+    folder = tmp_path / "shots"
+    folder.mkdir()
+    proc, _ = _start_receiver(tmp_path, folder, lifetime="0.5")
+    try:
+        assert proc.wait(timeout=10) == 0
+    finally:
+        proc.kill()
+
+
+def _diag_env(**extra: str) -> dict[str, str]:
+    return {"FAKE_BUILD_STATUS": "127", "FAKE_BUILD_BOOT": "1", "FAKE_BUILD_SLEEP": "2.6", "SHOT_EVERY": "1",
+            "DIAG_AFTER": "1", "DIAG_SETTLE": "0", "DIAG_REPLY_WAIT": "0", "FAKE_PROBE_CODE": "000", "FAKE_PROBE_EXIT": "7",
+            **extra}
+
+
+def _diag_runs(tmp: Path) -> list[str]:
+    return [line for line in (tmp / "docker.log").read_text(encoding="utf-8").splitlines()
+            if line.startswith("exec -d operon-waa-build python3 ")]
+
+
+def test_every_shot_logs_a_probe_line_and_the_wiring_is_logged_once(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    done = _waa_sh(tmp_path, "build-image", **_diag_env(DIAG_AFTER="9999"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    log = (data / "build-shots" / "shots.log").read_text(encoding="utf-8")
+    probes = re.findall(r"^\S+ probe 20\.20\.20\.21:5000 from operon-waa-build: curl exit 7, http 000$", log, re.M)
+    shots = re.findall(r"screenshot in operon-waa-build: exit 0", log)
+    assert len(probes) >= 2 and len(probes) == len(shots)
+    docker = (tmp_path / "docker.log").read_text(encoding="utf-8")
+    assert "exec operon-waa-build curl -s -m 10 -o /dev/null -w %{http_code} http://20.20.20.21:5000/probe" in docker
+    assert docker.count("exec operon-waa-build ip -br addr") == 1 and docker.count("exec operon-waa-build ip route") == 1
+    assert _diag_runs(tmp_path) == []  # DIAG_AFTER not reached
+
+
+def test_windows_diag_runs_once_after_diag_after_when_the_server_does_not_answer(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    done = _waa_sh(tmp_path, "build-image", **_diag_env())
+    assert done.returncode == 0, done.stdout + done.stderr  # the build is not touched
+    assert (data / "golden" / "windows.boot").exists()
+    assert len(_diag_runs(tmp_path)) == 1  # at least two shots ran, the diagnostics only once
+    docker = (tmp_path / "docker.log").read_text(encoding="utf-8")
+    assert _diag_command() in docker  # the command was handed to the typing snippet
+    assert len(re.findall(r"^exec operon-waa-build python3 -c .*", docker, re.M)) >= 3  # shots, plus the typing call
+    log = (data / "build-shots" / "shots.log").read_text(encoding="utf-8")
+    assert "windows diagnostics" in log and "diag files in operon-waa-build" in log
+    assert len(re.findall(r"probe 20\.20\.20\.21:5000", log)) >= 2
+
+
+def test_windows_diag_never_runs_when_the_server_answers(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    done = _waa_sh(tmp_path, "build-image", **_diag_env(FAKE_PROBE_CODE="200", FAKE_PROBE_EXIT="0"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _diag_runs(tmp_path) == []
+    log = (data / "build-shots" / "shots.log").read_text(encoding="utf-8")
+    assert "curl exit 0, http 200" in log and "windows diagnostics" not in log
+
+
+def test_failing_docker_exec_calls_never_stop_the_shot_loop_or_the_build(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    done = _waa_sh(tmp_path, "build-image", **_diag_env(FAKE_EXEC_FAIL="1"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (data / "golden" / "windows.boot").exists()
+    log = (data / "build-shots" / "shots.log").read_text(encoding="utf-8")
+    assert len(re.findall(r"screenshot in operon-waa-build: exit 1", log)) >= 2  # the loop went on after the diagnostics
+    assert "curl exit 1, http none" in log
+    assert len(_diag_runs(tmp_path)) == 1
+
+
+def test_a_failed_start_probes_the_server_next_to_its_last_screenshot(tmp_path: Path) -> None:
+    data = _start_setup(tmp_path)
+    done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", START_WAIT="2", START_POLL="1")
+    assert done.returncode != 0
+    assert "probe 20.20.20.21:5000 from operon-waa: curl exit 0, http none" in (data / "run-shots" / "shots.log").read_text(encoding="utf-8")

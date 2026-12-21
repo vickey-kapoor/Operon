@@ -637,11 +637,23 @@ def _current_phase(state, current_step: dict[str, Any] | None, pre_step_failure:
 
 
 
-def _read_text(path_value: str | None) -> str | None:
+def _artifact_file(path_value: str | None) -> Path | None:
+    """A file a run's log names, only if it sits inside the artifact roots (KAN-410).
+
+    run.jsonl is data: a copied, shared or edited run folder can name any path, and the observer turns what it reads
+    into a page. So a path outside the roots the observer serves files from is treated as missing.
+    """
     if not path_value:
         return None
-    path = Path(path_value)
-    if not path.exists():
+    try:
+        return artifact_path_for_request(path_value)
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def _read_text(path_value: str | None) -> str | None:
+    path = _artifact_file(path_value)
+    if path is None:
         return None
     return path.read_text(encoding="utf-8")
 
@@ -661,10 +673,8 @@ def _perception_debug(entry: StepLog | PreStepFailureLog) -> ModelDebugArtifacts
 
 
 def _load_json(path_value: str | None) -> Any:
-    if not path_value:
-        return None
-    path = Path(path_value)
-    if not path.exists():
+    path = _artifact_file(path_value)
+    if path is None:
         return None
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -725,10 +735,8 @@ def _partial_step_events(step: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _image_dimensions(path_value: str | None) -> dict[str, int] | None:
-    if not path_value:
-        return None
-    path = Path(path_value)
-    if not path.exists():
+    path = _artifact_file(path_value)
+    if path is None:
         return None
     try:
         from PIL import Image

@@ -966,7 +966,9 @@ def test_kan_401_a_shell_openai_endpoint_never_reaches_the_grader(tmp_path: Path
 def test_kan_401_a_plain_http_endpoint_off_this_machine_is_refused(flag: str, tmp_path: Path, capsys, monkeypatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", KEY)
     bad = ["http://proxy.example/v1", "http://192.168.0.5:8080", "ftp://127.0.0.1/", "http://localhost\\@evil.example/", "proxy.example",
-           "https://proxy.example/v1?token=abc", "http://127.0.0.1:9/x#frag", "https://proxy.example/v1 ", " https://proxy.example/v1"]
+           "https://proxy.example/v1?token=abc", "http://127.0.0.1:9/x#frag", "https://proxy.example/v1 ", " https://proxy.example/v1",
+           "https://a.example/v 1", "https://a.example/v%3Ftoken=1", "https://a.example/v%3ftoken=1", "https://a.example/v%23x",
+           "https://a.example/v%23X", "https://a.example/v;jsessionid=1", "https://a.example/v\t1"]
     sub = "run" if flag == "--gemini-base-url" else "check-grader"
     for url in bad:
         seen: list = []

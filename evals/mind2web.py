@@ -648,8 +648,8 @@ def checked_base_url(text: str) -> str:
     a URL whose host cannot be read the same way by two parsers is refused (KAN-401)."""
     if not text:
         return ""
-    if text != text.strip():
-        raise argparse.ArgumentTypeError(f"{text!r} has leading or trailing whitespace")
+    if any(c.isspace() for c in text):
+        raise argparse.ArgumentTypeError(f"{text!r} has whitespace in it")
     host = transport_host(text)
     scheme = text.split(":", 1)[0].lower()
     if host is None or scheme not in ("http", "https"):
@@ -657,9 +657,10 @@ def checked_base_url(text: str) -> str:
     if "@" in text:
         # An endpoint needs no login in its URL, and the URL is saved in the report as given.
         raise argparse.ArgumentTypeError("an endpoint URL must not carry a user name or password ('@')")
-    if "?" in text or "#" in text:
-        # A query or fragment could carry a token, and the URL is saved in the report as given.
-        raise argparse.ArgumentTypeError("an endpoint URL must not carry a query or fragment ('?' or '#')")
+    if "?" in text or "#" in text or ";" in text or re.search(r"%(3f|23)", text, re.IGNORECASE):
+        # A query, fragment or path parameter (also percent-encoded) could carry a token, and the URL is saved in
+        # the report as given.
+        raise argparse.ArgumentTypeError("an endpoint URL must not carry a query, fragment or parameter ('?', '#', ';')")
     if scheme == "http" and host not in LOOPBACK_HOSTS and host.strip("[]") not in LOOPBACK_HOSTS:
         raise argparse.ArgumentTypeError(f"{text!r} would send the key in clear text; use https, or a loopback host")
     return text

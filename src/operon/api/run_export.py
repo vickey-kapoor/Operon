@@ -107,6 +107,16 @@ def image_is_secret(step: tuple[int, bool] | None, run_has_secret: bool, secret_
     return run_has_secret if step is None else screenshot_is_secret(step[0], step[1], secret_steps)
 
 
+def run_holds_secret(run_dir: Path) -> bool:
+    """True when the export would treat this run as holding a secret (a secret step or any stored secret).
+    Fails closed: a run that cannot be judged counts as holding one (KAN-409)."""
+    try:
+        stored = vault.stored_secret_values()
+        return bool(effective_secret_steps(run_dir, None, stored)) or bool(stored)
+    except (OSError, vault.SecretError):
+        return True
+
+
 def artifact_is_withheld(run_dir: Path, relative: Path) -> bool:
     """True when the cleaned export would drop this run file as a possible secret (KAN-409): an image
     ``image_is_secret`` refuses, or a recording in a run that holds a secret. Reads the same rules as

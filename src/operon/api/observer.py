@@ -19,6 +19,7 @@ from operon.api.run_export import (
     clean_entries,
     effective_secret_steps,
     manifest_bytes,
+    run_holds_secret,
     screenshot_is_secret,
 )
 from operon.api.run_outcome import done_fields
@@ -174,6 +175,8 @@ def _public_snapshot(snapshot: dict[str, Any], run_dir: Path) -> dict[str, Any]:
         secret: set[int] | None = effective_secret_steps(run_dir)
     except (OSError, SecretError):
         secret = None
+    if run_holds_secret(run_dir):
+        snapshot["run"]["session_video_path"] = None  # the export drops the recording of such a run
 
     def hide(step_index: Any, is_before: bool) -> bool:
         return secret is None or not isinstance(step_index, int) or screenshot_is_secret(step_index, is_before, secret)
@@ -210,7 +213,14 @@ def artifact_is_secret(artifact_path: Path) -> bool:
     resolved = os.path.realpath(artifact_path)
     prefix = root.rstrip(os.sep) + os.sep
     if not resolved.startswith(prefix):
-        return False  # the browser and desktop artifact folders hold no run.jsonl to judge by
+        # The browser artifact folder holds ``<run_id>/session_video/...``: judge it by that run's own folder.
+        browser_prefix = os.path.realpath(browser_artifacts_root()).rstrip(os.sep) + os.sep
+        if not resolved.startswith(browser_prefix):
+            return False  # the desktop artifact folder holds no run.jsonl to judge by
+        parts = Path(resolved[len(browser_prefix):]).parts
+        if len(parts) < 2:
+            return False
+        return artifact_is_withheld(Path(prefix) / parts[0], Path(*parts[1:]))
     relative = Path(resolved[len(prefix):])
     if len(relative.parts) < 2:
         return False

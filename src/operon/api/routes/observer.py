@@ -23,6 +23,7 @@ from operon.api.observer import (
 )
 from operon.api.run_usage import usage_dashboard
 from operon.api.runtime import loops as _loops
+from operon.core.secret_text import mask_for_api
 from operon.models.common import RunStatus
 
 router = APIRouter()
@@ -67,7 +68,7 @@ async def observer_run(run_id: str) -> dict:
         snapshot = await asyncio.to_thread(load_run_snapshot, run_id)
     except (FileNotFoundError, OSError):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from None
-    snapshot["run"]["current_url"] = current_url
+    snapshot["run"]["current_url"] = mask_for_api(current_url)
     return snapshot
 
 

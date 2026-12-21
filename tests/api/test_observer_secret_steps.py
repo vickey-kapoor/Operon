@@ -101,3 +101,88 @@ def test_the_observer_snapshot_masks_text_and_hides_a_secret_steps_image_paths(r
     assert by_index[3]["before_artifact_path"] is None and by_index[3]["after_artifact_path"]
     shown = [e["detail"] for e in snapshot["event_log"] if e["event"] == "screenshot_captured"]
     assert shown[0] is not None and shown[1] is None and shown[2] is None
+
+
+def _video(tmp_path: Path) -> Path:
+    video = tmp_path / "browser" / RUN_ID / "session_video" / "run.webm"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(b"video")
+    return video
+
+
+def test_the_session_video_of_a_run_with_a_secret_is_refused_and_not_listed(run: Path, tmp_path: Path) -> None:
+    _secret_run(run)
+    video = _video(tmp_path)
+    state = AgentState(run_id=RUN_ID, intent="x", status=RunStatus.SUCCEEDED, step_count=3, artifact_paths=[str(video)])
+    (run / "state.json").write_text(state.model_dump_json(), encoding="utf-8")
+    assert observer.artifact_is_secret(video) is True
+    assert observer.load_run_snapshot(RUN_ID)["run"]["session_video_path"] is None
+
+
+def test_the_session_video_of_a_run_with_no_secret_is_served_and_listed(run: Path, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "other-config"))  # an empty vault
+    _write(run, [_row(run, 1, _act(action_type=ActionType.CLICK, x=1, y=2))])
+    video = _video(tmp_path)
+    state = AgentState(run_id=RUN_ID, intent="x", status=RunStatus.SUCCEEDED, step_count=1, artifact_paths=[str(video)])
+    (run / "state.json").write_text(state.model_dump_json(), encoding="utf-8")
+    assert observer.artifact_is_secret(video) is False
+    assert observer.load_run_snapshot(RUN_ID)["run"]["session_video_path"] == str(video)
+
+
+def test_the_session_video_is_refused_when_the_secrets_cannot_be_read(run: Path, tmp_path: Path, monkeypatch) -> None:
+    _write(run, [_row(run, 1, _act(action_type=ActionType.CLICK, x=1, y=2))])
+    video = _video(tmp_path)
+
+    def broken(*args, **kwargs):
+        raise vault.SecretError("unreadable")
+
+    monkeypatch.setattr(vault, "stored_secret_values", broken)
+    assert observer.artifact_is_secret(video) is True
+
+
+async def test_the_report_and_status_mask_the_failure_detail_and_pause_text(run: Path, monkeypatch) -> None:
+    _write(run, [_row(run, 1, _act(action_type=ActionType.CLICK, x=1, y=2))])
+    failed = AgentState(run_id=RUN_ID, intent="x", status=RunStatus.FAILED, step_count=1, failure_detail=f"page said {SECRET}")
+    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=run.parent))
+
+    async def require(run_id: str, *, drive: bool = True):
+        return loop, failed
+
+    async def settle(run_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(frontdoor, "_require_run", require)
+    monkeypatch.setattr(frontdoor, "settle_run", settle)
+    report = await frontdoor.build_report(RUN_ID)
+    assert SECRET not in json.dumps(report, default=str) and "[secret]" in report["failure_detail"]
+    assert SECRET not in frontdoor.format_report(report)
+
+    waiting = AgentState(run_id=RUN_ID, intent="x", status=RunStatus.WAITING_FOR_USER, step_count=1, hitl_message=f"enter {SECRET}?")
+    assert "[secret]" in frontdoor._waiting(loop, waiting)["reason"]
+    assert SECRET not in frontdoor._waiting(loop, waiting)["reason"]
+
+
+def test_the_run_route_and_the_observer_current_url_are_masked(run: Path, monkeypatch) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from fastapi.testclient import TestClient
+
+    client = TestClient(app)
+    paused = AgentState(run_id=RUN_ID, intent="x", status=RunStatus.WAITING_FOR_USER, step_count=1, hitl_message=f"type {SECRET}")
+    with (
+        patch("operon.api.routes.browser.get_agent_loop") as get_loop,
+        patch("operon.api.routes.browser.efficiency_for_response", new=AsyncMock(return_value=None)),
+    ):
+        get_loop.return_value.run_store.get_run = AsyncMock(return_value=paused)
+        body = client.get(f"/run/{RUN_ID}").json()
+    assert SECRET not in json.dumps(body) and "[secret]" in body["hitl_message"]
+
+    _secret_run(run)
+
+    class _Executor:
+        async def current_url_for_run(self, requested_run_id: str) -> str | None:
+            return f"https://example.com/?token={SECRET}"
+
+    with patch("operon.api.routes.observer._executor_of_run", return_value=_Executor()):
+        shown = client.get(f"/observer/api/run/{RUN_ID}").json()
+    assert SECRET not in json.dumps(shown) and "[secret]" in shown["run"]["current_url"]

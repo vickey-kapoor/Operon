@@ -35,7 +35,7 @@ from operon.api.runtime.events import fail_saved_run, fail_started_run
 from operon.core.paths import safe_run_dir
 from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
-from operon.core.secret_text import clean_text, default_masker
+from operon.core.secret_text import clean_text, default_masker, mask_for_api
 from operon.core.settings import get_settings
 from operon.core.vault import SecretError
 from operon.models.common import (
@@ -372,7 +372,7 @@ def _waiting(loop, record) -> dict[str, Any] | None:
     restore = getattr(loop, "restore_pending_approval", None)
     if callable(restore):
         restore(record)  # after a restart the loop holds nothing until it reads the saved state (KAN-226)
-    reason = getattr(record, "pause_reason", None) or record.hitl_message or "Paused."
+    reason = mask_for_api(getattr(record, "pause_reason", None) or record.hitl_message or "Paused.")
     gate = loop.pending_gate(record.run_id) if hasattr(loop, "pending_gate") else None
     waiting: dict[str, Any] = {"kind": "approval" if gate is not None else "needs_you", "gate": gate, "reason": reason}
     category = loop.pending_gate_category(record.run_id) if hasattr(loop, "pending_gate_category") else None
@@ -738,7 +738,7 @@ def _final_message(steps: list[dict[str, Any]], record) -> str | None:
             if joined:
                 return joined
             return said or step["detail"]
-    pause = getattr(record, "pause_reason", None) or record.hitl_message
+    pause = mask_for_api(getattr(record, "pause_reason", None) or record.hitl_message)
     if steps:
         last = steps[-1]
         if last["why"]:
@@ -845,7 +845,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
         "summary": summary,
         "stop_reason": stop_reason,
         "failure_cause": failure_cause.value if failure_cause is not None else None,
-        "failure_detail": getattr(record, "failure_detail", None),
+        "failure_detail": mask_for_api(getattr(record, "failure_detail", None)),
         "final_message": final_message,
         "banner": outcome_banner(record),
         "summary_card": card,

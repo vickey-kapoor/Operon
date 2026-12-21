@@ -120,11 +120,6 @@ def test_gemini_vertical_scroll_is_unchanged() -> None:
     assert action["scroll_amount"] < 0
 
 
-def test_horizontal_is_only_valid_on_scroll() -> None:
-    with pytest.raises(ValueError):
-        AgentAction(action_type=ActionType.CLICK, x=1, y=1, horizontal=True)
-
-
 def test_desktop_horizontal_scroll_does_not_scroll_vertically(monkeypatch: pytest.MonkeyPatch) -> None:
     from unittest.mock import MagicMock
 

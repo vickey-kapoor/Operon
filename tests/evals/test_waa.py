@@ -151,6 +151,20 @@ def test_waa_env_overrides_everything_the_parent_holds(monkeypatch) -> None:
     assert waa.waa_env("u", None, "claude-sonnet-5-5")["OPERON_DESKTOP_BACKEND"] == "model"
 
 
+def test_kan_401_the_registry_and_model_endpoints_are_set_not_inherited(monkeypatch) -> None:
+    from operon.core.settings import Settings
+
+    for name in ("OPERON_MODEL_REGISTRY", "GEMINI_API_BASE_URL", "ANTHROPIC_API_BASE_URL", "OPENAI_API_BASE_URL"):
+        monkeypatch.setenv(name, "https://inherited-from-the-runner.example/v1")
+    clean = Settings.from_env({})
+    for args in (("http://h:5000", None), ("http://h:5000", None, "claude-sonnet-5-5"), ("http://h:5000", None, "", False, "gemini-4-carbon")):
+        env = waa.waa_env(*args)
+        assert env["OPERON_MODEL_REGISTRY"] == clean.model_registry == ""
+        assert env["GEMINI_API_BASE_URL"] == clean.gemini_api_base_url
+        assert env["ANTHROPIC_API_BASE_URL"] == clean.anthropic_api_base_url
+        assert env["OPENAI_API_BASE_URL"] == clean.openai_api_base_url == ""
+
+
 def test_the_task_subprocess_gets_the_waa_argv_and_env(repo, tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("OPERON_ENVIRONMENT", "osworld")
     monkeypatch.setenv("OPERON_TOOLS", "all")

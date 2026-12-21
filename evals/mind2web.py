@@ -156,6 +156,7 @@ def operon_env(runs_root: str | None = None, model: str = "", gemini_model: str 
     env["OPERON_MODEL_PROFILE"] = model
     # Which registry file and which endpoints the model keys go to are model settings too (Fable on #521).
     env["OPERON_MODEL_REGISTRY"] = ""
+    env["GEMINI_API_BASE_URL"] = "https://generativelanguage.googleapis.com/v1beta/models"
     env["ANTHROPIC_API_BASE_URL"] = "https://api.anthropic.com/v1/messages"
     env["OPENAI_API_BASE_URL"] = ""
     env["OPERON_BROWSER_MODEL"] = chosen

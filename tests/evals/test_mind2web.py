@@ -921,6 +921,20 @@ def test_the_registry_and_model_endpoints_are_set_not_inherited(monkeypatch) -> 
     assert env["OPENAI_API_BASE_URL"] == ""
 
 
+def test_kan_401_the_registry_and_model_endpoints_are_set_not_inherited(monkeypatch) -> None:
+    from operon.core.settings import Settings
+
+    for name in ("OPERON_MODEL_REGISTRY", "GEMINI_API_BASE_URL", "ANTHROPIC_API_BASE_URL", "OPENAI_API_BASE_URL"):
+        monkeypatch.setenv(name, "https://inherited-from-the-runner.example/v1")
+    clean = Settings.from_env({})
+    for args in ((), ("/runs", "claude-sonnet-5-5"), ("/runs", "", "gemini-4-carbon")):
+        env = m.operon_env(*args)
+        assert env["OPERON_MODEL_REGISTRY"] == clean.model_registry == ""
+        assert env["GEMINI_API_BASE_URL"] == clean.gemini_api_base_url
+        assert env["ANTHROPIC_API_BASE_URL"] == clean.anthropic_api_base_url
+        assert env["OPENAI_API_BASE_URL"] == clean.openai_api_base_url == ""
+
+
 def test_held_keys_are_part_of_a_click_scroll_or_drag_description() -> None:
     """Codex on #521: a ctrl-click and a plain click must not read the same to the grader."""
     assert m.describe({"action_type": "click", "x": 4, "y": 5, "modifiers": ["ctrl"]}) == "click (4, 5) holding ctrl"

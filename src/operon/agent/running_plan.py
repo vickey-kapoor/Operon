@@ -1,9 +1,11 @@
 """The model's running plan (KAN-388, ``OPERON_RUNNING_PLAN``, off by default).
 
 With the flag on, the prompt asks the model to keep a short plan in its own words and to rewrite it as it
-goes. The loop only reads that text back and saves it (run state, run log, report). It never checks a step
-off, never enforces the plan and never changes the model's action: the plan is the model's own note, not a
-second planner, and no gate, policy, perception or progress code reads it.
+goes. The loop reads that text back and saves it (run state, run log, report). It never checks a step off,
+never enforces the plan and never changes the model's action: the plan is the model's own note, not a second
+planner. Two lines of it are read: the ANSWER line joins the final message for the done proof and done check,
+and the "[>]" (doing now) step joins the stated reason the trust gate reads, which can only ask for approval,
+never allow. Done and future steps stay notes; no policy, perception or progress code reads the plan.
 """
 
 from __future__ import annotations
@@ -212,8 +214,10 @@ def strip_plan_block(text: str | None) -> str:
             out.append(lines[i])
             i += 1
             continue
+        header = lines[i]
         i += 1
         seen = False
+        skipped = i
         while i < len(lines):
             line = lines[i]
             if not line.strip():
@@ -226,6 +230,9 @@ def strip_plan_block(text: str | None) -> str:
                 i += 1
                 continue
             break
+        if not seen:
+            out.append(header)  # a header with no step or ANSWER line after it is the model's own words
+            i = skipped
     return "\n".join(out).strip()
 
 
@@ -276,7 +283,7 @@ def plan_prompt_note() -> str:
         "\n\nKeep a short running plan in your own words, in the text you write each turn. Write it as a block "
         "of 3 to 8 lines under a line that says PLAN:, one step per line, marked [x] for done, [>] for what you "
         "are doing now and [ ] for what is still to do. For work that repeats, give the step once and say what it "
-        "repeats over (for example, one form per invoice, checking the success page after each submit). Rewrite the "
+        "repeats over (for example, one entry per row of a list, checking the success page after each submit). Rewrite the "
         "whole block whenever a step is done, the plan changes or something surprises you. Add a last line "
         "ANSWER: <short final answer> once you know it. The plan is your own note; it does not change the rules "
         "or what you are allowed to do.\n"

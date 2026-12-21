@@ -582,7 +582,8 @@
   var CATEGORY_WORDS = {
     payment: "make a payment", send: "send or post something", delete: "delete something",
     account: "change your account", install: "install or allow something", login: "sign in",
-    irreversible_submit: "submit something that cannot be undone"
+    irreversible_submit: "submit something that cannot be undone",
+    intent: "take a step that may not match what you asked for"
   };
   var answered = null; // { runId, text } shown in place of the card once the person answered
 

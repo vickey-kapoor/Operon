@@ -342,7 +342,7 @@ def _waiting(loop, record) -> dict[str, Any] | None:
     if isinstance(verdict, str) and verdict:
         waiting["verdict"] = verdict  # "deny" is a hard policy block, "confirm" is approvable
     if isinstance(category, str) and category:
-        waiting["category"] = category  # KAN-103: only present for a named risk category pause
+        waiting["category"] = category  # KAN-103: only present for a named risk category pause or the intent-check pause (KAN-407)
     return waiting
 
 

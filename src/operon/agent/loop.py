@@ -2245,7 +2245,9 @@ class AgentLoop:
         """Tell the executor how to answer the page's confirm/prompt/beforeunload dialogs (KAN-172).
 
         Mirrors the trust gate's confirmations: ``auto`` permission mode (or the gate
-        turned off) accepts them, anything else cancels them and asks the person."""
+        turned off) accepts them, anything else cancels them and asks the person.
+        With ``OPERON_INTENT_CHECK`` and the trust gate on, ``auto`` mode also
+        cancels them and asks, like ``ask`` mode."""
         # The agent acts now: nothing it does runs with the person's "I am driving" rule on.
         self._set_person_driving(ctx.run_id, False)
         set_policy = getattr(self.executor, "set_dialog_policy", None)

@@ -7,6 +7,7 @@ import os
 
 import pytest
 
+from operon.agent.structure.backend import RawControl
 from operon.agent.structure.registry import backend_of
 from operon.executor.browser_native import NativeBrowserExecutor
 from operon.executor.browser_structure import MAX_CONTROLS, BrowserStructureBackend
@@ -337,3 +338,50 @@ async def test_a_page_slower_than_the_load_limit_is_not_a_failed_click(backend, 
         assert result.ok and result.note == "clicked"
     finally:
         held.set()
+
+
+class _FakeElement:
+    async def scroll_into_view_if_needed(self, timeout):
+        return None
+
+    async def click(self, timeout):
+        return None
+
+
+class _FakePage:
+    """Counts load waits; needs no Chromium, so this check also runs where no browser is installed."""
+
+    def __init__(self):
+        self.load_waits = []
+
+    async def evaluate_handle(self, script, handle):
+        return self
+
+    def as_element(self):
+        return _FakeElement()
+
+    async def wait_for_load_state(self, timeout):
+        self.load_waits.append(timeout)
+
+
+async def test_a_click_waits_for_its_page_and_the_new_tab_inside_one_limit():
+    # KAN-418, without a browser: both waits are bounded by the same 5 s.
+    clicked_page, new_tab = _FakePage(), _FakePage()
+
+    class _Ex:
+        page = clicked_page
+
+        async def _current_page(self):
+            return self.page
+
+        async def settle_now(self, delay):
+            self.page = new_tab  # the new tab reaches the run during the pause
+
+        def _dialog_pending(self):
+            return False
+
+    link = RawControl(handle="1", role="link", name="Go")
+    result = await BrowserStructureBackend(_Ex()).act(link, "click", None)
+    assert result.ok and result.note == "clicked"
+    assert len(clicked_page.load_waits) == 1 and len(new_tab.load_waits) == 1
+    assert 0 < new_tab.load_waits[0] <= clicked_page.load_waits[0] <= 5000

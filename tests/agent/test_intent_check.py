@@ -532,8 +532,8 @@ def test_the_kept_instructions_are_bounded_and_ordered() -> None:
 
     state = AgentState(run_id="r", intent="t", status=RunStatus.RUNNING)
     for n in range(25):
-        _remember_person_instruction(state, f"say {n} " + "x" * 5000)
-    assert [i.split()[1] for i in state.person_instructions] == [str(n) for n in range(15, 25)]
+        _remember_person_instruction(state, "x" * 5000 + f" say {n}")
+    assert [i.split()[-1] for i in state.person_instructions] == [str(n) for n in range(15, 25)]
     assert all(len(i) <= 1000 for i in state.person_instructions)
 
 
@@ -923,3 +923,64 @@ async def test_a_failed_call_that_reported_its_usage_is_not_a_gap(monkeypatch, t
     root = Path(loop.run_store.root_dir)
     (step_dir,) = {p.parent for p in root.glob("run-1/step_*/intent_check.json")}
     assert not step_missing_usage(step_dir)
+
+
+def _secret_value() -> str:
+    return "zq7" + "Xk9pw" + "Lm2"  # built from pieces so no scan reads it as a key
+
+
+async def _raw_file_after_a_step(monkeypatch, tmp_path: Path, reply: str) -> str:
+    loop, _, _ = _setup(monkeypatch, tmp_path, [PURCHASE], FakeChecker(reply))
+    await loop.step_run(StepRequest(run_id="run-1"))
+    root = Path(loop.run_store.root_dir)
+    (raw_path,) = list(root.glob("run-1/step_*/intent_check_raw.txt"))
+    return raw_path.read_text(encoding="utf-8")
+
+
+async def test_the_raw_answer_is_masked_before_it_is_written(monkeypatch, tmp_path: Path) -> None:
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    value = _secret_value()
+    vault.set_secret("pw", value)
+    bearer = "Bearer " + "abcDEF0123456789" + "ghijKLMN"
+    reply = json.dumps({"fits": False, "reason": f"it typed {value} with Authorization: {bearer}"})
+
+    raw = await _raw_file_after_a_step(monkeypatch, tmp_path, reply)
+
+    assert value not in raw and "abcDEF0123456789" not in raw
+
+
+async def test_the_raw_answer_is_withheld_when_the_secrets_cannot_be_read(monkeypatch, tmp_path: Path) -> None:
+    from operon.core import secret_text, vault
+
+    def unreadable(self, *args, **kwargs):
+        raise vault.SecretError("unreadable")
+
+    monkeypatch.setattr(secret_text.Masker, "needles", unreadable)
+    value = _secret_value()
+    reply = json.dumps({"fits": False, "reason": f"it typed {value}"})
+
+    raw = await _raw_file_after_a_step(monkeypatch, tmp_path, reply)
+
+    assert value not in raw and "withheld" in raw
+
+
+def test_the_newest_queued_message_survives_the_instruction_cap() -> None:
+    from operon.agent import control as run_control
+    from operon.agent.loop import _remember_person_instruction
+    from operon.models.state import AgentState
+
+    run_id = "cap-run"
+    old = ["old message %d " % n + "x" * 900 for n in range(4)]
+    newest = "NEWEST: stop and do not buy anything"
+    for note in [*old, newest]:
+        run_control.queue_note(run_id, note)
+    joined = run_control.consume_person_note(run_id)
+    assert joined is not None and len(joined) > 1000
+    state = AgentState(run_id=run_id, intent="t", status=RunStatus.RUNNING)
+
+    _remember_person_instruction(state, run_control.person_words(joined))
+
+    (kept,) = state.person_instructions
+    assert len(kept) <= 1000 and newest in kept and "old message 0" not in kept

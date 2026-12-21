@@ -486,7 +486,8 @@ def _intent_batch_lines(
 def _remember_person_instruction(state: AgentState, said: str) -> None:
     """Keep what the person said during the run, for the intent check (KAN-407): ordered, bounded, and only
     text that came through the person's own channels (hint, correction, hand back, message)."""
-    text = said.strip()[:_PERSON_INSTRUCTION_CHARS]
+    # Several queued messages arrive joined, newest last: keep the tail, so the newest words survive the cap.
+    text = said.strip()[-_PERSON_INSTRUCTION_CHARS:].strip()
     if text:
         kept = getattr(state, "person_instructions", None) or []
         state.person_instructions = [*kept, text][-_PERSON_INSTRUCTIONS_KEPT:]
@@ -3346,6 +3347,17 @@ class AgentLoop:
         except Exception:
             return ""
 
+    @staticmethod
+    def _masked_raw(raw: str) -> str:
+        """The checker's raw answer with every stored secret and secret shape masked; withheld whole when
+        the secrets cannot be read (fail closed, KAN-376)."""
+        try:
+            from operon.core.secret_text import default_masker
+
+            return default_masker().mask(raw)
+        except Exception:
+            return "(withheld: the secrets could not be read to mask this text)"
+
     def _save_intent_check(
         self, run_id: str, step_index: int, result: IntentCheckResult, action_text: str, screenshot: str | None
     ) -> None:
@@ -3372,7 +3384,7 @@ class AgentLoop:
         if result.prompt is not None:
             (step_dir / "intent_check_prompt.txt").write_text(result.prompt, encoding="utf-8")
         if result.raw is not None:
-            (step_dir / "intent_check_raw.txt").write_text(result.raw, encoding="utf-8")
+            (step_dir / "intent_check_raw.txt").write_text(self._masked_raw(result.raw), encoding="utf-8")
         elif result.prompt is not None and result.usage is None:
             # The call went out and nothing came back that says what it cost (a timeout, an error): a raw
             # file with no usage file makes ``step_missing_usage`` report the gap, not a $0 step (KAN-177).

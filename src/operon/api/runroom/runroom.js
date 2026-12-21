@@ -233,7 +233,8 @@
     var mode = $("mode-select").value;
     if (mode) body.permission_mode = mode;
     api("/app/api/runs", { method: "POST", body: body }).then(function (run) {
-      $("task-input").value = "";
+      // Keep a draft typed while this request was in flight (KAN-391).
+      if ($("task-input").value.trim() === intent) $("task-input").value = "";
       send.disabled = false;
       send.textContent = "Send";
       refreshRuns();
@@ -710,7 +711,8 @@
     var note = $("message-note");
     $("message-send").disabled = true;
     api("/app/api/runs/" + encodeURIComponent(currentRunId) + "/message", { method: "POST", body: { note: text } }).then(function () {
-      input.value = "";
+      // Keep a draft typed while this request was in flight (KAN-391).
+      if (input.value.trim() === text) input.value = "";
       note.textContent = "Sent. Operon will read it on its next step.";
       note.hidden = false;
     }).catch(function (e) {

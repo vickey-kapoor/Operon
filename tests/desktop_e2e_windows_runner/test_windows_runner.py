@@ -3,12 +3,11 @@
 The real agent loop (thin harness) and the real ``DesktopExecutor`` drive the runner's own
 interactive desktop: the keyboard types for real. Only the model is a script, so a run costs
 nothing. Each task is graded from machine state (the file the typed command wrote), never from what
-the agent says. The scripted model and the loop wiring are the Windows Sandbox test's
-(``tests/desktop_e2e_windows``); only the machine differs (no sandbox, so no guest agent).
+the agent says. The scripted model and the loop wiring are in ``scripted.py`` next to this file.
 
 Opt in: ``pytest tests/desktop_e2e_windows_runner -m windows_runner -o addopts=""``. Skips off
-Windows. Safety gates stay on; ``OPERON_TEST_SAFE_MODE`` (set by tests/conftest.py, as in the
-sandbox test) only skips the display-baseline check and the servo calibration, because the
+Windows. Safety gates stay on; ``OPERON_TEST_SAFE_MODE`` (set by tests/conftest.py)
+only skips the display-baseline check and the servo calibration, because the
 runner's screen is smaller than the 1280x720 baseline.
 """
 
@@ -23,7 +22,7 @@ from pathlib import Path
 import pytest
 
 from operon.models.common import RunStatus
-from tests.desktop_e2e_windows.test_windows_sandbox import call, run_script, say
+from tests.desktop_e2e_windows_runner.scripted import call, run_script, say
 
 pytestmark = pytest.mark.windows_runner
 
@@ -67,7 +66,7 @@ def test_the_runner_desktop_is_really_captured(desktop):
 def test_a_typed_command_writes_the_file(desktop, tmp_path):
     """launch_app, a click and typing on a real desktop: the console the agent opens must write the file.
 
-    The console is used as in the Windows Sandbox test: ``cmd`` is on every Windows image, takes the
+    The console is used because ``cmd`` is on every Windows image, takes the
     keyboard focus when it opens and runs what is typed, so the file proves launch, focus and typing.
     The file is read here, from disk: the run's own "done" is not trusted.
     """

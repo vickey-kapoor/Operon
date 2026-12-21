@@ -34,6 +34,7 @@ from operon.models.state import AgentState
 from operon.models.usage import ModelUsage
 from operon.models.verification import VerificationResult, VerificationStatus
 from operon.store.run_logger import append_step_log
+from tests.fixtures.links import link_dir_or_skip
 from tests.fixtures.paths import unique_artifact_dir
 
 
@@ -1042,3 +1043,110 @@ def test_observer_shows_the_running_plan_masked_in_the_list_and_the_run_view(mon
     snapshot = client.get("/observer/api/run/run-planned").json()
     assert snapshot["run"]["running_plan"] == expected
     assert "running_plan" not in client.get("/observer/api/run/run-plain").json()["run"]
+
+
+def test_a_hand_edited_run_id_is_skipped_not_fatal_to_the_lists(monkeypatch) -> None:
+    root_dir = _local_test_dir("test-observer-bad-id") / "runs"
+    _write_state(root_dir / "run-good", AgentState(run_id="run-good", intent="ok", status=RunStatus.RUNNING, step_count=0))
+    _write_state(root_dir / "run-edited", AgentState(run_id="../outside", intent="bad", status=RunStatus.RUNNING, step_count=0))
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(root_dir))
+
+    from operon.api.observer import list_runs
+
+    assert [run["run_id"] for run in list_runs()] == ["run-good"]
+    with TestClient(app) as client:
+        usage = client.get("/observer/api/usage")
+    assert usage.status_code == 200
+    assert [run["run_id"] for run in usage.json()["runs"]] == ["run-good"]
+
+
+def test_an_artifact_request_for_a_root_itself_is_not_found(monkeypatch) -> None:
+    root_dir = _local_test_dir("test-observer-root-artifact") / "runs"
+    root_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(root_dir))
+
+    with TestClient(app) as client:
+        resp = client.get(f"/observer/api/artifact?path={root_dir}")
+    assert resp.status_code == 404
+
+
+_link_or_skip = link_dir_or_skip
+
+
+def test_a_run_folder_linked_out_of_the_root_is_skipped_in_lists_and_not_found_alone(monkeypatch) -> None:
+    base = _local_test_dir("test-observer-linked-run")
+    root_dir, archive = base / "runs", base / "archive" / "run-old"
+    _write_state(root_dir / "run-good", AgentState(run_id="run-good", intent="ok", status=RunStatus.RUNNING, step_count=0))
+    _write_state(archive, AgentState(run_id="run-old", intent="archived", status=RunStatus.FAILED, step_count=0))
+    _link_or_skip(root_dir / "run-old", archive)
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(root_dir))
+
+    from operon.api.observer import list_runs
+
+    assert [run["run_id"] for run in list_runs()] == ["run-good"]
+    with TestClient(app) as client:
+        usage = client.get("/observer/api/usage")
+        one = client.get("/observer/api/run/run-old")
+        export = client.get("/observer/api/export/run-old")
+        status = client.get("/run/run-old")
+    assert usage.status_code == 200 and [run["run_id"] for run in usage.json()["runs"]] == ["run-good"]
+    assert (one.status_code, export.status_code, status.status_code) == (404, 404, 404)
+
+
+def test_the_artifact_guard_refuses_a_look_alike_sibling_and_a_link_out(monkeypatch) -> None:
+    base = _local_test_dir("test-observer-artifact-siblings")
+    root_dir, sibling, outside = base / "runs", base / "runs2", base / "outside"
+    for folder in (root_dir / "run-1", sibling, outside):
+        folder.mkdir(parents=True, exist_ok=True)
+    (sibling / "x.png").write_bytes(b"fakepng")
+    (outside / "y.png").write_bytes(b"fakepng")
+    (root_dir / "run-1" / "ok.png").write_bytes(b"fakepng")
+    _link_or_skip(root_dir / "run-1" / "linked", outside)
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(root_dir))
+
+    with TestClient(app) as client:
+        assert client.get(f"/observer/api/artifact?path={root_dir / 'run-1' / 'ok.png'}").status_code == 200
+        assert client.get(f"/observer/api/artifact?path={sibling / 'x.png'}").status_code == 400
+        assert client.get(f"/observer/api/artifact?path={root_dir / 'run-1' / 'linked' / 'y.png'}").status_code == 400
+
+
+def test_a_folder_whose_state_names_another_run_is_skipped_in_the_lists(monkeypatch) -> None:
+    root_dir = _local_test_dir("test-observer-mismatched-state") / "runs"
+    _write_state(root_dir / "run-good", AgentState(run_id="run-good", intent="ok", status=RunStatus.RUNNING, step_count=0))
+    _write_state(root_dir / "run-copy", AgentState(run_id="run-good", intent="copy", status=RunStatus.RUNNING, step_count=0))
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(root_dir))
+
+    from operon.api.observer import list_runs
+    from operon.api.run_usage import usage_dashboard
+
+    assert [run["run_id"] for run in list_runs()] == ["run-good"]
+    assert [run["run_id"] for run in usage_dashboard()["runs"]] == ["run-good"]
+
+
+def test_a_folder_whose_state_names_another_run_is_not_found_alone(monkeypatch) -> None:
+    root_dir = _local_test_dir("test-observer-mismatched-state-alone") / "runs"
+    _write_state(root_dir / "run-good", AgentState(run_id="run-good", intent="ok", status=RunStatus.RUNNING, step_count=0))
+    _write_state(root_dir / "run-copy", AgentState(run_id="run-good", intent="copy", status=RunStatus.RUNNING, step_count=0))
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(root_dir))
+
+    with TestClient(app) as client:
+        copy_view = client.get("/observer/api/run/run-copy")
+        copy_export = client.get("/observer/api/export/run-copy")
+        good_view = client.get("/observer/api/run/run-good")
+        good_export = client.get("/observer/api/export/run-good")
+    assert (copy_view.status_code, copy_export.status_code) == (404, 404)
+    assert (good_view.status_code, good_export.status_code) == (200, 200)
+
+
+def test_a_404_for_a_copied_folder_never_rewrites_that_folder(monkeypatch) -> None:
+    root_dir = _local_test_dir("test-observer-mismatched-state-untouched") / "runs"
+    copy = AgentState(run_id="run-good", intent="copy", status=RunStatus.RUNNING, step_count=0, start_url="https://example.com")
+    _write_state(root_dir / "run-copy", copy)
+    before = (root_dir / "run-copy" / "state.json").read_bytes()
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(root_dir))
+
+    with TestClient(app) as client:
+        response = client.get("/observer/api/run/run-copy")
+    assert response.status_code == 404
+    assert (root_dir / "run-copy" / "state.json").read_bytes() == before
+    assert sorted(path.name for path in (root_dir / "run-copy").iterdir()) == ["state.json"]

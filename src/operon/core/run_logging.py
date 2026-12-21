@@ -15,12 +15,15 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
+
+from operon.core.paths import (
+    RUN_ID_RE,  # the one run id rule, shared with the API and the stores
+)
 
 LOG_FILE_NAME = "operon.log"
 TRACE_LOGGER_NAME = "operon.trace"
@@ -54,16 +57,13 @@ def run_log_scope(run_id: str, run_dir: str | Path | None = None) -> Iterator[No
         _run_id.reset(id_token)
 
 
-_PLAIN_RUN_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")  # the run ids operon makes; same rule as the API's check
-
-
 def run_dir_in(root: object, run_id: str) -> Path | None:
     """``root/run_id`` when that folder exists, else None (never creates it).
 
     A run id that is not one plain name (a separator, ``..``, an absolute path, a drive) gets
     None, and so does a folder whose resolved parent is not the resolved root: the id can come
     from a URL, and a log line must never be appended outside the runs folder."""
-    if not isinstance(root, (str, Path)) or not isinstance(run_id, str) or _PLAIN_RUN_ID.fullmatch(run_id) is None:
+    if not isinstance(root, (str, Path)) or not isinstance(run_id, str) or RUN_ID_RE.fullmatch(run_id) is None:
         return None
     base = os.path.realpath(root)
     # Normalise the joined path and check it stays inside the root before anything touches the

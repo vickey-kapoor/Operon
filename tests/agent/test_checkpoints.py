@@ -30,6 +30,7 @@ from operon.store.checkpoints import (
 )
 from operon.store.run_store import FileBackedRunStore
 from tests.fixtures.frontdoor import CLICK_SAVE, PURCHASE, build_loop
+from tests.fixtures.links import link_dir_or_skip
 
 STOP = AgentAction(action_type=ActionType.STOP, text="all done")
 
@@ -499,3 +500,29 @@ def test_the_resume_hint_lines_verifications_up_from_the_end() -> None:
 
     assert lines[0].endswith("done") and lines[1].endswith("done") and lines[2].endswith("no visible change")
 
+
+
+def test_the_scan_never_reads_or_writes_a_folder_linked_out_of_the_root(tmp_path: Path) -> None:
+    root, elsewhere = tmp_path / "runs", tmp_path / "elsewhere"
+    root.mkdir()
+    run_id = _crash(elsewhere, RunStatus.RUNNING)
+    link_dir_or_skip(root / run_id, elsewhere / run_id)
+    files = ("state.json", "run.jsonl", "owner.json")
+    before = {name: (elsewhere / run_id / name).read_bytes() for name in files if (elsewhere / run_id / name).exists()}
+
+    assert mark_interrupted_runs(root) == []
+    assert find_interrupted(root) == [] and list_interrupted(root) == []
+    after = {name: (elsewhere / run_id / name).read_bytes() for name in files if (elsewhere / run_id / name).exists()}
+    assert after == before  # nothing written or released there
+
+
+def test_the_scan_skips_a_folder_whose_state_names_another_run(tmp_path: Path) -> None:
+    run_id = _crash(tmp_path, RunStatus.RUNNING)
+    (tmp_path / "run-copy").mkdir()
+    (tmp_path / "run-copy" / "state.json").write_text(
+        (tmp_path / run_id / "state.json").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    _write_owner(tmp_path, "run-copy", "dead")
+
+    assert mark_interrupted_runs(tmp_path) == [run_id]  # only the folder that is that run
+    assert _on_disk(tmp_path, "run-copy").status is RunStatus.RUNNING  # the copy is left alone

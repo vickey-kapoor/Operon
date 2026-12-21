@@ -23,7 +23,7 @@ every session. It adds what used to live only in the cloud project's memory and 
   if it runs out of memory or disk, run it one folder at a time (`tests/agent`, `tests/api`, ...), which covers the
   same tests. Or let GitHub do it for free: `gh workflow run ci.yml --ref <branch>` runs every free job (Linux and
   Windows tests, lint, types, browser and desktop e2e) on the pushed branch.
-- Never run Docker (the desktop container test), Windows Sandbox tests, the browser e2e suite, `live_server` tests or
+- Never run Docker (the desktop container test), the browser e2e suite, `live_server` tests or
   any benchmark in the session. CI runs them for $0. The first push is fine before a PR exists: "never open a PR with failing
   tests" means open the PR only after the dispatch run above is green.
 - Any run that uses a real `GEMINI_API_KEY` is a paid run. Keep `GEMINI_API_KEY=fake-test-key` in every test command.

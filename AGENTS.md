@@ -195,10 +195,8 @@ The following tests require special handling:
 |---|---|
 | `test_e2e_quick_tasks.py` | Live server |
 | `test_bug_fixes_verification.py` | Live server |
-| `test_live_execution.py` | Live execution environment |
-| `test_upload_file_native_integration.py` | Headed Windows environment and native file picker |
 
-These tests are opt-in and must not be run automatically unless the environment is configured and execution is authorized.
+These tests are opt-in locally (CI's "Live server tests" job runs them) and must not be run automatically unless the environment is configured and execution is authorized.
 
 ### Benchmarks
 

@@ -31,6 +31,7 @@ from operon.api.run_export import effective_secret_steps, screenshot_is_secret
 from operon.api.runtime import loops as _loops
 from operon.api.runtime import tasks as _tasks
 from operon.api.runtime.events import fail_saved_run, fail_started_run
+from operon.core.paths import safe_run_dir
 from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
 from operon.core.secret_text import clean_text, default_masker
@@ -348,10 +349,17 @@ def _public_screenshot(loop, run_id: str, step: dict[str, Any]) -> str | None:
     if not path:
         return None
     try:
-        run_dir = Path(loop.run_store.root_dir) / run_id
+        root_dir = loop.run_store.root_dir
+    except AttributeError:
+        return path  # no run folder to judge (a run kept only in memory)
+    try:
+        run_dir = safe_run_dir(root_dir, run_id)
+    except ValueError:
+        return None  # a refused run folder (not a plain name, or linked out of the root): show no screenshot
+    try:
         secret = effective_secret_steps(run_dir)
     except (AttributeError, OSError):
-        return path  # no run folder to judge (a run kept only in memory)
+        return path  # no run folder to judge (a run kept only in memory), as before
     is_before = Path(str(path)).name != "after.png"
     return None if screenshot_is_secret(int(step["step"]), is_before, secret) else path
 
@@ -624,11 +632,16 @@ def recent_runs(limit: int = 20) -> list[dict[str, Any]]:
     )
     runs: list[dict[str, Any]] = []
     for run_dir in dirs:
-        state_path = run_dir / "state.json"
+        try:
+            state_path = safe_run_dir(root, run_dir.name) / "state.json"
+        except ValueError:
+            continue  # not a plain name, or a folder linked out of the root: its own page answers 404, so skip it
         try:
             state = AgentState.model_validate_json(state_path.read_text(encoding="utf-8"))
         except Exception:  # one unreadable run must not hide the rest
             continue
+        if state.run_id != run_dir.name:
+            continue  # a state copied or hand-edited under another folder name
         runs.append({
             "run_id": state.run_id,
             "intent": state.intent,

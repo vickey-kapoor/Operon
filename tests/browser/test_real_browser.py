@@ -1,12 +1,13 @@
 """Real Chromium regression tests; no LLM credentials or external sites required.
 
 Run after ``playwright install chromium`` with:
-    OPERON_RUN_BROWSER_TESTS=true python -m pytest tests/browser/test_real_browser.py -q
+    python -m pytest tests/browser/test_real_browser.py -m browser_e2e -o addopts="" -q
+
+Marked ``browser_e2e``, so the default run skips it; CI's "Browser end to end (Chromium)" job runs it.
 """
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import pytest
@@ -15,10 +16,7 @@ from operon.core.runtime import current_runtime
 from operon.executor.browser_native import NativeBrowserExecutor
 from operon.models.policy import AgentAction
 
-pytestmark = pytest.mark.skipif(
-    os.getenv("OPERON_RUN_BROWSER_TESTS", "").lower() != "true",
-    reason="Opt in with OPERON_RUN_BROWSER_TESTS=true; requires installed Chromium",
-)
+pytestmark = pytest.mark.browser_e2e
 
 
 @pytest.mark.asyncio

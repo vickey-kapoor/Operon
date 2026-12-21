@@ -1093,3 +1093,18 @@ def test_a_folder_whose_state_names_another_run_is_skipped_in_the_lists(monkeypa
 
     assert [run["run_id"] for run in list_runs()] == ["run-good"]
     assert [run["run_id"] for run in usage_dashboard()["runs"]] == ["run-good"]
+
+
+def test_a_folder_whose_state_names_another_run_is_not_found_alone(monkeypatch) -> None:
+    root_dir = _local_test_dir("test-observer-mismatched-state-alone") / "runs"
+    _write_state(root_dir / "run-good", AgentState(run_id="run-good", intent="ok", status=RunStatus.RUNNING, step_count=0))
+    _write_state(root_dir / "run-copy", AgentState(run_id="run-good", intent="copy", status=RunStatus.RUNNING, step_count=0))
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(root_dir))
+
+    with TestClient(app) as client:
+        copy_view = client.get("/observer/api/run/run-copy")
+        copy_export = client.get("/observer/api/export/run-copy")
+        good_view = client.get("/observer/api/run/run-good")
+        good_export = client.get("/observer/api/export/run-good")
+    assert (copy_view.status_code, copy_export.status_code) == (404, 404)
+    assert (good_view.status_code, good_export.status_code) == (200, 200)

@@ -94,6 +94,9 @@ def load_run_snapshot(run_id: str) -> dict[str, Any]:
         raise FileNotFoundError(f"Run state not found: {state_path}")
 
     state = load_state_from_path(state_path)
+    if state.run_id != run_id:
+        # A state copied or hand-edited under another folder name is no run, as in the lists and get_run.
+        raise FileNotFoundError(f"Run state not found: {state_path}")
     try:
         entries = load_run_replay(run_id, root_dir=root)
     except FileNotFoundError:
@@ -175,6 +178,10 @@ def build_run_bundle(run_id: str, *, raw: bool = False) -> bytes:
     """
     run_dir = safe_run_dir(runs_root(), run_id)
     if not run_dir.exists():
+        raise FileNotFoundError(f"Run not found: {run_id}")
+    state_path = run_dir / "state.json"
+    if state_path.exists() and load_state_from_path(state_path).run_id != run_id:
+        # A state copied or hand-edited under another folder name is no run, as in the lists and get_run.
         raise FileNotFoundError(f"Run not found: {run_id}")
 
     # (name in the zip, file, path inside the run folder or None for a file from elsewhere). Names use "/" on every

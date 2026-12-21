@@ -2,8 +2,10 @@
 
 Each shape is 200 KB of one repeated unit, put in the places a plan reads: a bare line, inside a step, after the
 header, before a late header, after ANSWER. Every public reader runs on it in a child process with a hard
-timeout, with the flag off and on. The bar is one second for the slowest single call: the old patterns took 1.5 s on 20 KB of "*" and 37 s on
-100 KB with the flag off, and the slowest call here takes about 0.4 s."""
+timeout, with the flag off and on. The bar is one second of process CPU time for the slowest single call: the old
+patterns took 1.5 s on 20 KB of "*" and 37 s on 100 KB with the flag off, and the slowest call here takes about
+0.4 s. Wall time is the wrong clock once CI runs the suite in parallel: on fb7e842 the same call took 1.047 s of
+wall time on Linux and 1.426 s on Windows. Measured here, that call used 0.30 s of CPU time."""
 
 from __future__ import annotations
 
@@ -33,9 +35,9 @@ _CODE = (
     "        rp.parse_plan_block, rp.strip_plan_block, rp.visible_words, rp.saved_words, rp.is_plan_only,\n"
     "        lambda t: rp.cut_keeping_plan(t, 1000),\n"
     "    ):\n"
-    "        start = time.perf_counter()\n"
+    "        start = time.process_time()\n"
     "        call(text)\n"
-    "        worst = max(worst, time.perf_counter() - start)\n"
+    "        worst = max(worst, time.process_time() - start)\n"
     "print(worst)\n"
 )
 

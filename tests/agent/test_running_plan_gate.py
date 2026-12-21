@@ -90,3 +90,20 @@ def test_a_header_with_no_step_after_it_is_kept(text: str) -> None:
 
 def test_a_header_with_steps_after_it_is_still_cut() -> None:
     assert strip_plan_block("Go.\nPLAN:\n[>] a\nANSWER: b") == "Go."
+
+
+TRAILING = "I will finish now.\nPLAN:\n[>] click Place order\n[ ] check receipt\n\nPlan:\nThe rest is easy."
+
+
+def test_a_trailing_header_with_no_step_does_not_hide_the_real_plan() -> None:
+    plan = parse_plan_block(TRAILING)
+    assert plan is not None and [(s.text, s.status) for s in plan.steps] == [
+        ("click Place order", "now"),
+        ("check receipt", "todo"),
+    ]
+    assert strip_plan_block(TRAILING) == "I will finish now.\n\nPlan:\nThe rest is easy."
+
+
+async def test_a_trailing_bare_header_does_not_hide_the_doing_now_line_from_the_gate(monkeypatch, tmp_path) -> None:
+    response, executor = await _first_step(monkeypatch, tmp_path, "on", TRAILING)
+    assert response.status is RunStatus.WAITING_FOR_USER and executor.executed == []

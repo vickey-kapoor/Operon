@@ -356,7 +356,8 @@ jobs:
   browser-e2e:
     # The real loop drives the real NativeBrowserExecutor on headless Chromium against a
     # local fixture site, with a scripted model instead of Gemini, so it costs nothing.
-    # tests/browser_e2e. OPERON_E2E_REQUIRE_BROWSER makes a missing Chromium fail, not skip.
+    # tests/browser_e2e, plus the real-Chromium screencast, /ws stream and popup tests in tests/browser.
+    # OPERON_E2E_REQUIRE_BROWSER makes a missing Chromium fail, not skip.
     # Every run uploads its evidence (screenshots, run.jsonl, state.json) as the
     # browser-e2e-evidence artifact, pass or fail.
     name: Browser end to end (Chromium)
@@ -387,7 +388,7 @@ jobs:
           GEMINI_API_KEY: fake-test-key
           OPERON_E2E_REQUIRE_BROWSER: "true"
           OPERON_E2E_ARTIFACTS_DIR: ${{ runner.temp }}/e2e-artifacts
-        run: uv run pytest tests/browser_e2e -m browser_e2e -o addopts="" -v --tb=short
+        run: uv run pytest tests/browser_e2e tests/browser -m browser_e2e -o addopts="" -v --tb=short
 
       - name: Run the browser structure tests (they skip without Chromium; here a missing one fails)
         env:
@@ -407,8 +408,7 @@ jobs:
   live-server:
     # KAN-286: the API tests that need only a local server ($0: no model call, no browser, no screen).
     # CI starts the API itself on 127.0.0.1:8080 with a fake key, then runs the live_server tests in
-    # tests/integration/test_e2e_quick_tasks.py and test_bug_fixes_verification.py. test_live_execution.py
-    # (real model key, real Windows desktop) is left out and stays a hand-run suite.
+    # tests/integration/test_e2e_quick_tasks.py and test_bug_fixes_verification.py.
     name: Live server tests
     runs-on: ubuntu-latest
     timeout-minutes: 15

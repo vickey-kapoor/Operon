@@ -216,8 +216,16 @@ if name == "operon-waa":
     sys.exit(0)  # `docker run -d`: started, and nothing more to play
 if name == "operon-waa-build":
     storage = dict(mounts)["/storage"]
-    if os.environ.get("FAKE_BUILD_SLEEP"):
-        time.sleep(float(os.environ["FAKE_BUILD_SLEEP"]))
+    if os.environ.get("FAKE_WAIT_FOR_SHOTS"):
+        # Wait for actual attempts, including failed execs, before the fake build exits.
+        deadline = time.monotonic() + 10
+        while True:
+            with open(log, encoding="utf-8") as f:
+                if sum(line.startswith("exec operon-waa-build python3 ") for line in f) >= 3:
+                    break
+            if time.monotonic() >= deadline:
+                sys.exit("missing build screenshots")
+            time.sleep(0.05)
     if os.environ.get("FAKE_BUILD_BOOT") == "1":
         open(os.path.join(storage, "windows.boot"), "w").close()
     print("Windows VM is shutting down...")
@@ -447,7 +455,7 @@ def test_a_tools_config_without_libreoffice_stops_before_the_build(tmp_path: Pat
 @pytest.mark.parametrize("exec_fails", [False, True])
 def test_screenshots_are_taken_during_the_build_and_never_change_its_outcome(tmp_path: Path, exec_fails: bool) -> None:
     data = _with_iso(tmp_path)
-    env = {"FAKE_BUILD_STATUS": "127", "FAKE_BUILD_BOOT": "1", "FAKE_BUILD_SLEEP": "3.5", "SHOT_EVERY": "1"}
+    env = {"FAKE_BUILD_STATUS": "127", "FAKE_BUILD_BOOT": "1", "FAKE_WAIT_FOR_SHOTS": "1", "SHOT_EVERY": "0.1"}
     if exec_fails:
         env["FAKE_EXEC_FAIL"] = "1"
     done = _waa_sh(tmp_path, "build-image", **env)
@@ -461,9 +469,9 @@ def test_screenshots_are_taken_during_the_build_and_never_change_its_outcome(tmp
     first = shots()
     # The call's python script spans lines in the log; its words show it is the QMP screendump to /shots.
     text = (tmp_path / "docker.log").read_text(encoding="utf-8")
-    assert first and "7200" in text and '"screendump"' in text and '"format": "png"' in text
+    assert len(first) >= 3 and "7200" in text and '"screendump"' in text and '"format": "png"' in text
     assert re.search(r" /shots/\d{6}$", text, re.M)  # the script adds .png (and .ppm on a retry)
-    time.sleep(2.5)  # the loop is gone: no further shots after the build returned
+    time.sleep(0.5)  # five shot intervals after the build returns
     assert shots() == first
 
 
@@ -565,8 +573,8 @@ def test_a_snippet_that_cannot_reach_qmp_logs_the_error_and_exits_zero(tmp_path:
 
 def test_a_docker_exec_that_fails_leaves_a_line_in_shots_log_and_the_build_goes_on(tmp_path: Path) -> None:
     data = _with_iso(tmp_path)
-    done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="127", FAKE_BUILD_BOOT="1", FAKE_BUILD_SLEEP="2.5",
-                   SHOT_EVERY="1", FAKE_EXEC_FAIL="1")
+    done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="127", FAKE_BUILD_BOOT="1", FAKE_WAIT_FOR_SHOTS="1",
+                   SHOT_EVERY="0.1", FAKE_EXEC_FAIL="1")
     assert done.returncode == 0, done.stdout + done.stderr
     lines = (data / "build-shots" / "shots.log").read_text(encoding="utf-8").splitlines()
     assert lines and all("screenshot in operon-waa-build: exit 1" in line for line in lines)

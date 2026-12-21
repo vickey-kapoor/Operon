@@ -28,6 +28,7 @@ from operon.agent.structure import summary as structure_summary
 from operon.agent.tools import HTTP_GET, LIST_DIR, READ_FILE, RUN_SHELL, WRITE_FILE
 from operon.agent.tools import summary as tool_summary
 from operon.api.run_export import effective_secret_steps, screenshot_is_secret
+from operon.core.paths import safe_run_dir
 from operon.core.secret_text import Needles, clean_text, default_masker
 from operon.core.urls import site_of
 from operon.core.vault import SecretError
@@ -94,23 +95,11 @@ class FeedContext:
     approved_steps: set[int] = field(default_factory=set)  # the steps that ran after an approval
 
 
-_PLAIN_RUN_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")  # the API's run id rule (validate_run_id)
-
-
-def _run_folder(root_dir: str | Path, run_id: str) -> Path:
-    """The run's folder inside the runs root. The routes already check the id; this
-    checks again here, so no caller can reach a folder outside the root."""
-    if _PLAIN_RUN_ID.fullmatch(run_id) is None:
-        raise ValueError("not a run id")
-    root = os.path.normpath(os.path.abspath(root_dir))
-    folder = os.path.normpath(os.path.join(root, run_id))
-    if not folder.startswith(root + os.sep):
-        raise ValueError("not a run id")
-    return Path(folder)
-
-
 def feed_context(run_id: str, root_dir: str | Path, environment: str | None) -> FeedContext:
-    run_dir = _run_folder(root_dir, run_id)
+    """The feed's masking and approval context for one run. The run folder comes from ``safe_run_dir``
+    (a plain id, inside the root), which raises ``ValueError`` for any other id, so no caller can
+    reach a folder outside the runs root."""
+    run_dir = safe_run_dir(root_dir, run_id)
     try:
         needles: Needles | None = default_masker().needles()
     except SecretError:
@@ -361,18 +350,21 @@ def step_image(entry: Any, run_dir: Path, secret_steps: set[int] | None) -> Path
     if secret_steps is None:
         return None
     try:
-        root = run_dir.resolve()
+        root = os.path.realpath(run_dir)
     except OSError:
         return None
     for raw, is_before in ((getattr(entry, "after_artifact_path", None), False), (getattr(entry, "before_artifact_path", None), True)):
         if not raw or screenshot_is_secret(entry.step_index, is_before, secret_steps):
             continue
         try:
-            path = Path(raw).resolve()
-            if path.suffix.lower() in _IMAGE_SUFFIXES and path.is_file() and path.is_relative_to(root):
-                return path
+            full = os.path.realpath(raw)
         except (OSError, ValueError):
             continue
+        # realpath, a plain startswith in an if, and a skip: the form CodeQL reads as a path guard.
+        if not full.startswith(root.rstrip(os.sep) + os.sep):
+            continue
+        if Path(full).suffix.lower() in _IMAGE_SUFFIXES and os.path.isfile(full):
+            return Path(full)
     return None
 
 

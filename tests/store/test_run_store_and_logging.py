@@ -183,3 +183,18 @@ async def test_log_and_state_consistency_for_artifact_paths() -> None:
     assert payload["before_artifact_path"] == before_path
     assert payload["after_artifact_path"] == after_path
     assert payload["perception_debug"]["prompt_artifact_path"].endswith("perception_prompt.txt")
+
+
+@pytest.mark.asyncio
+async def test_a_state_saved_under_another_folder_name_is_no_run() -> None:
+    root_dir = _local_test_dir("test-run-store-folder-mismatch") / "runs"
+    store = FileBackedRunStore(root_dir=root_dir)
+    created = store.create_run("a run")
+    (root_dir / "copy-of-run").mkdir()
+    (root_dir / "copy-of-run" / "state.json").write_text(
+        (root_dir / created.run_id / "state.json").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+
+    fresh = FileBackedRunStore(root_dir=root_dir)
+    assert await fresh.get_run("copy-of-run") is None  # the state names another run
+    assert (await fresh.get_run(created.run_id)) is not None

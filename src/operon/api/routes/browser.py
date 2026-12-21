@@ -25,6 +25,7 @@ from operon.api.dependencies import (
 )
 from operon.api.runtime import loops as _loops
 from operon.core.run_logging import run_scope_for_store
+from operon.core.secret_text import mask_for_api
 from operon.models.common import (
     CleanupRequest,
     CleanupResponse,
@@ -141,7 +142,7 @@ async def get_run(run_id: str) -> RunResponse:
         status=run.status,
         intent=run.intent,
         step_count=run.step_count,
-        hitl_message=getattr(run, "hitl_message", None),
+        hitl_message=mask_for_api(getattr(run, "hitl_message", None)),
         efficiency=await efficiency_for_response(run, run_store),
     )
 

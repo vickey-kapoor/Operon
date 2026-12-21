@@ -179,8 +179,8 @@ def build_run_bundle(run_id: str, *, raw: bool = False) -> bytes:
     run_dir = safe_run_dir(runs_root(), run_id)
     if not run_dir.exists():
         raise FileNotFoundError(f"Run not found: {run_id}")
-    state_path = run_dir / "state.json"
-    if state_path.exists() and load_state_from_path(state_path).run_id != run_id:
+    state = load_state_from_path(run_dir / "state.json")  # a missing state is a FileNotFoundError, as before
+    if state.run_id != run_id:
         # A state copied or hand-edited under another folder name is no run, as in the lists and get_run.
         raise FileNotFoundError(f"Run not found: {run_id}")
 
@@ -192,7 +192,6 @@ def build_run_bundle(run_id: str, *, raw: bool = False) -> bytes:
             relative = path.relative_to(run_dir)
             entries.append(((Path("runs") / run_id / relative).as_posix(), path, relative))
 
-    state = load_state_from_path(run_dir / "state.json")
     session_video = _session_video_path(state)
     if session_video:
         try:

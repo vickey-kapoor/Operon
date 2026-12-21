@@ -20,6 +20,7 @@ from operon.models.perception import ScreenPerception
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.recovery import RecoveryDecision, RecoveryStrategy
 from operon.models.verification import VerificationResult, VerificationStatus
+from tests.fixtures.links import link_dir_or_skip
 
 RUN_ID = "run-feed"
 SECRET = "hunter2-vault-value-XYZ"
@@ -300,3 +301,31 @@ def test_encoded_forms_of_a_stored_secret_are_masked_everywhere(run: Path, monke
     for leaked in ("p%40ss!word", "p&#64;ss!word", "p@ss!word"):
         assert leaked not in dumped
     assert "[secret]" in dumped
+
+
+def test_the_feed_refuses_a_run_folder_linked_out_of_the_root(tmp_path: Path) -> None:
+    root, elsewhere = tmp_path / "runs", tmp_path / "elsewhere"
+    root.mkdir()
+    (elsewhere / "run-1").mkdir(parents=True)
+    link_dir_or_skip(root / "run-1", elsewhere / "run-1")
+    with pytest.raises(ValueError):
+        step_feed.feed_context("run-1", root, None)
+
+
+def test_step_image_refuses_a_file_outside_the_run_folder(tmp_path: Path) -> None:
+    run_dir, other = tmp_path / "run-1", tmp_path / "run-2"
+    for folder in (run_dir, other):
+        (folder / "step_1").mkdir(parents=True)
+        (folder / "step_1" / "after.png").write_bytes(b"png")
+    sibling_prefix = tmp_path / "run-1-extra"
+    (sibling_prefix).mkdir()
+    (sibling_prefix / "after.png").write_bytes(b"png")
+    mine = SimpleNamespace(step_index=1, after_artifact_path=str(run_dir / "step_1" / "after.png"), before_artifact_path=None)
+    theirs = SimpleNamespace(step_index=1, after_artifact_path=str(other / "step_1" / "after.png"), before_artifact_path=None)
+    prefix = SimpleNamespace(step_index=1, after_artifact_path=str(sibling_prefix / "after.png"), before_artifact_path=None)
+    dotted = SimpleNamespace(step_index=1, after_artifact_path=str(run_dir / ".." / "run-2" / "step_1" / "after.png"), before_artifact_path=None)
+
+    assert step_feed.step_image(mine, run_dir, set()) == (run_dir / "step_1" / "after.png").resolve()
+    assert step_feed.step_image(theirs, run_dir, set()) is None
+    assert step_feed.step_image(prefix, run_dir, set()) is None  # a look-alike name is not inside the folder
+    assert step_feed.step_image(dotted, run_dir, set()) is None

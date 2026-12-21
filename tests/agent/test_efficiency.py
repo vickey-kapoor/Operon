@@ -350,3 +350,22 @@ def test_moved_run_falls_back_to_the_step_folder(tmp_path) -> None:
         _shot(step_dir / "after.png")
         rows.append(_with_shot(_step(CLICK_A), "C:/gone/elsewhere/after.png", index))
     assert _revisits(rows, tmp_path) == [None, True]
+
+
+async def test_response_helper_refuses_a_run_id_that_leaves_the_root(tmp_path) -> None:
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside" / "run.jsonl").write_text(json.dumps(_step(CLICK_A)) + "\n", encoding="utf-8")
+
+    class Status:
+        value = "failed"
+
+    class Run:
+        run_id = "../outside"
+        efficiency = None
+        status = Status()
+
+    class Store:
+        root_dir = tmp_path / "runs"
+
+    (tmp_path / "runs").mkdir()
+    assert await efficiency_for_response(Run(), Store()) is None

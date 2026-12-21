@@ -47,6 +47,32 @@ def set_override_hint(run_id: str, hint: str | None) -> None:
         context.override_hint = None
 
 
+def queue_note(run_id: str, note: str, *, limit: int = 4000) -> None:
+    """Add the person's ``note`` after any message still waiting for the next step (KAN-391).
+
+    A message has its own slot, apart from the override hint a decline, a live-view correction or a
+    hand back writes, so none of them replaces the other and a message never counts as a correction.
+    Several messages before one step are read together, oldest first; past ``limit`` characters the
+    oldest words go."""
+    context = current_runtime().run(run_id)
+    pending = context.person_note
+    context.person_note = (f"{pending}\n{note}" if pending else note)[-limit:]
+
+
+def peek_person_note(run_id: str) -> str | None:
+    context = current_runtime().peek_run(run_id)
+    return None if context is None else context.person_note
+
+
+def consume_person_note(run_id: str) -> str | None:
+    """Pop and return the person's pending message for ``run_id`` (one-shot)."""
+    context = current_runtime().peek_run(run_id)
+    if context is None:
+        return None
+    note, context.person_note = context.person_note, None
+    return note
+
+
 def peek_override_hint(run_id: str) -> str | None:
     """Return the pending override hint for ``run_id`` without popping it (None: no run context)."""
     context = current_runtime().peek_run(run_id)

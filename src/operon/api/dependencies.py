@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from operon.agent.loop import AgentLoop
 from operon.api.runtime.cdp import ensure_cdp_ready
 from operon.api.runtime.common import (
+    checked_run_id,
     require_checkpoints,
     test_safe_mode_enabled,
     validate_run_id,
@@ -88,5 +89,6 @@ __all__ = [
     "schedule_auto_run",
     "step_or_fail",
     "test_safe_mode_enabled",
+    "checked_run_id",
     "validate_run_id",
 ]

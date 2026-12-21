@@ -61,6 +61,7 @@ def _setup(tmp_path, monkeypatch, *, flag: bool, action: AgentAction, peek, left
         frame=_frame(before, left),
         record_stage=lambda name, t0: 0.0,
         approved_gates=frozenset(),
+        plan_now=None,
         fresh_look_ran=False,
         fresh_look_stale=None,
         after_artifact_path=str(tmp_path / "after.png"),

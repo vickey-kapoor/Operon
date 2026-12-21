@@ -28,8 +28,9 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from evals.demo_gif import frames_of, task_of
+from evals.demo_gif import FramesWithheld, frames_of, task_of
 from operon.core.secret_text import clean_text, secret_needles
+from operon.core.vault import SecretError
 
 FPS = 2
 _CAPTION_H = 72
@@ -69,7 +70,11 @@ def _describe(action: dict[str, Any]) -> str:
 def actions_of(run_dir: Path) -> dict[int, str]:
     """Step number to a short action summary, read from ``run.jsonl``. Empty if unreadable."""
     out: dict[int, str] = {}
-    needles = secret_needles()
+    try:
+        needles = secret_needles(strict=True)
+    except SecretError:  # KAN-415: an unreadable stored secret could show in clear, so no action captions
+        print("run_video: the action captions were left out because a stored secret could not be read", file=sys.stderr)
+        return out
     try:
         lines = (run_dir / "run.jsonl").read_text(encoding="utf-8").splitlines()
     except OSError:
@@ -200,6 +205,14 @@ def _safe(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-.")[:80] or "run"
 
 
+def _has_frames(run_dir: Path) -> bool:
+    try:
+        return bool(frames_of(run_dir))
+    except FramesWithheld as exc:  # KAN-415: say why this run is skipped
+        print(f"run_video: {run_dir.name}: {exc}", file=sys.stderr)
+        return False
+
+
 def save_videos(items: list[tuple[str, Path, str, str]], target: Path) -> int:
     """Write ``target/<name>-<verdict>.mp4`` for each (name, run_dir, task_text, verdict).
 
@@ -239,7 +252,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Wrote {args.out}: {count} frames, {args.out.stat().st_size // 1024} KB, from {args.run}")
         return 0
 
-    runs = sorted(p for p in args.all.iterdir() if p.is_dir() and frames_of(p)) if args.all.is_dir() else []
+    runs = sorted(p for p in args.all.iterdir() if p.is_dir() and _has_frames(p)) if args.all.is_dir() else []
     items = [(p.name, p, task_of(p), "") for p in runs]
     done = save_videos(items, args.out_dir)
     print(f"Wrote {done} of {len(runs)} videos to {args.out_dir}")

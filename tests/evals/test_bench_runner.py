@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ast
+import importlib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,10 +15,13 @@ EVALS = Path(__file__).resolve().parents[2] / "evals"
 MODEL_SETTINGS = {"OPERON_DONE_CHECK_MODEL", "OPERON_PLANNER_MODEL", "OPERON_INTENT_CHECK_MODEL",
                   "OPERON_MODEL_REGISTRY", "GEMINI_API_BASE_URL", "ANTHROPIC_API_BASE_URL",
                   "OPENAI_API_BASE_URL", "OPERON_MODEL_PROFILE", "GEMINI_MODEL"}
+# Every shared setting, written out: a list read from SHARED_SETTINGS could not notice one that was deleted.
+SHARED_NAMES = (MODEL_SETTINGS - {"OPERON_MODEL_PROFILE", "GEMINI_MODEL"}) | {
+    "PYTHONUNBUFFERED", "OPERON_AUTO_CONFIRM", "OPERON_INTENT_CHECK", "OPERON_TOOLS", "OPERON_STRUCTURE"}
 
 
-def _settings_set_in(tree: ast.AST) -> set[str]:
-    """The model settings written as a dict key, by subscript assignment or as a keyword of dict()/update()."""
+def _settings_set_in(tree: ast.AST, names: set[str]) -> set[str]:
+    """Which of ``names`` are written as a dict key, by subscript, by setdefault() or as a keyword of dict()/update()."""
     found: list[object] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Dict):
@@ -26,15 +31,28 @@ def _settings_set_in(tree: ast.AST) -> set[str]:
                 found.append(node.slice.value)
         elif isinstance(node, ast.Call):
             found += [keyword.arg for keyword in node.keywords]
-    return MODEL_SETTINGS & set(found)
+            if isinstance(node.func, ast.Attribute) and node.func.attr == "setdefault" and node.args:
+                found += [arg.value for arg in node.args[:1] if isinstance(arg, ast.Constant)]
+    return names & set(found)
 
 
 def test_only_bench_runner_sets_the_shared_model_settings() -> None:
-    found = {path.relative_to(EVALS).as_posix(): sorted(_settings_set_in(ast.parse(path.read_text(encoding="utf-8"))))
+    trees = {path.relative_to(EVALS).as_posix(): ast.parse(path.read_text(encoding="utf-8"))
              for path in sorted(EVALS.rglob("*.py"))}
+    found = {name: sorted(_settings_set_in(tree, MODEL_SETTINGS)) for name, tree in trees.items()}
     copies = {name: names for name, names in found.items() if names and name != "bench_runner.py"}
     assert not copies, f"set these in evals/bench_runner.py instead: {copies}"
     assert set(found.get("bench_runner.py", [])) == MODEL_SETTINGS
+    # The offline scenarios switch the intent check on themselves, so only the paid runners are held to this one.
+    for runner in ("osworld.py", "waa.py", "mind2web.py", "grounding.py"):
+        assert not _settings_set_in(trees[runner], {"OPERON_INTENT_CHECK"}), runner
+
+
+def test_the_settings_guard_sees_every_way_to_write_one() -> None:
+    for code in ('env = {"GEMINI_MODEL": "x"}', 'env["GEMINI_MODEL"] = "x"', 'env.update(GEMINI_MODEL="x")',
+                 'env.setdefault("GEMINI_MODEL", "x")'):
+        assert _settings_set_in(ast.parse(code), MODEL_SETTINGS) == {"GEMINI_MODEL"}, code
+    assert not _settings_set_in(ast.parse('x = env.get("GEMINI_MODEL")'), MODEL_SETTINGS)
 
 
 def _three_envs() -> dict[str, dict[str, str]]:
@@ -56,9 +74,26 @@ def test_one_new_shared_setting_reaches_every_runner(monkeypatch: pytest.MonkeyP
 def test_no_shared_setting_is_taken_from_the_shell(monkeypatch: pytest.MonkeyPatch) -> None:
     from evals import bench_runner
 
+    assert set(bench_runner.SHARED_SETTINGS) == SHARED_NAMES
     junk = "junk-from-the-shell"
-    names = set(bench_runner.SHARED_SETTINGS) | MODEL_SETTINGS | {"OPERON_DONE_CHECK"}
+    names = SHARED_NAMES | MODEL_SETTINGS | {"OPERON_DONE_CHECK"}
     for name in names:
         monkeypatch.setenv(name, junk)
     for runner, env in _three_envs().items():
         assert {name for name in names if env.get(name, junk) == junk} == set(), runner
+
+
+@pytest.mark.parametrize("runner, floor", [("osworld", 200_000), ("waa", 30_000)])
+def test_each_runner_waits_for_its_own_smallest_drawn_desktop(
+        monkeypatch: pytest.MonkeyPatch, runner: str, floor: int) -> None:
+    from evals import bench_runner
+
+    floors: list[int] = []
+    monkeypatch.setattr(bench_runner, "wait_for_desktop", lambda url, *, min_bytes: floors.append(min_bytes) or True)
+    monkeypatch.setattr(bench_runner, "run_cost", lambda run_id, runs_root=None: 0.0)
+    env = SimpleNamespace(vm_ip="10.1.1.1", server_port=5000, reset=lambda task_config: {}, evaluate=lambda: 1.0)
+    where = {"url": "http://10.1.1.1:5000"} if runner == "waa" else {}
+    importlib.import_module(f"evals.{runner}").run_one(
+        env, {"domain": "os", "id": "abc", "instruction": "x"}, {}, **where, max_steps=5, timeout_s=9, settle_s=0,
+        run=lambda *a, **k: SimpleNamespace(stdout="", stderr="", returncode=0))
+    assert floors == [floor]

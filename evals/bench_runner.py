@@ -1,4 +1,5 @@
 """What the benchmark runners share (KAN-403): ``evals.osworld`` and ``evals.waa`` are thin adapters over this.
+``evals.mind2web`` builds its environment here too, and ``evals.grounding`` reads the model constants.
 
 It holds the model settings every runner passes to ``operon run``, the readers of a run folder, one task
 (``run_one``), the shared command line flags and the cost-capped, report-saving loop (``run_suite``).

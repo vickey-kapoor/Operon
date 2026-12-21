@@ -233,7 +233,8 @@
     var mode = $("mode-select").value;
     if (mode) body.permission_mode = mode;
     api("/app/api/runs", { method: "POST", body: body }).then(function (run) {
-      $("task-input").value = "";
+      // Keep a draft typed while this request was in flight (KAN-391).
+      if ($("task-input").value.trim() === intent) $("task-input").value = "";
       send.disabled = false;
       send.textContent = "Send";
       refreshRuns();
@@ -269,6 +270,9 @@
     $("run").classList.remove("expanded");
     $("expand").setAttribute("aria-pressed", "false");
     freeStepLog();
+    answered = null;
+    $("message-note").hidden = true;
+    $("message-input").value = "";
     $("steps").textContent = "";
     $("run-title").hidden = true;
     $("step-counter").hidden = true;
@@ -285,7 +289,7 @@
     api("/app/api/runs/" + encodeURIComponent(id)).then(function (run) {
       if (runPoll !== token) return;
       renderRun(run);
-      if (!run.done) pollTimer = setTimeout(function () { poll(id, token); }, 1500);
+      if (!run.done) scheduleNextPoll(id, token, 1500);
     }).catch(function (e) {
       if (runPoll !== token) return;
       if (e && e.status === 404) {
@@ -293,8 +297,14 @@
         showLiveNote("This run is not on this computer.");
         return;
       }
-      pollTimer = setTimeout(function () { poll(id, token); }, 3000);
+      scheduleNextPoll(id, token, 3000);
     });
+  }
+
+  // One polling chain only: a new timer always replaces the pending one (KAN-391).
+  function scheduleNextPoll(id, token, delay) {
+    if (pollTimer) clearTimeout(pollTimer);
+    pollTimer = setTimeout(function () { poll(id, token); }, delay);
   }
 
   function pillFor(run) {
@@ -318,6 +328,7 @@
     counter.hidden = false;
     counter.textContent = "Step " + run.step_count + " of " + run.max_steps;
     $("stop-run").hidden = !!run.done;
+    setComposer(run);
     renderSteps(run);
     updateLiveView(run);
   }
@@ -554,8 +565,106 @@
     while (log.list.children.length > wanted.length) log.list.removeChild(log.list.lastChild);
   }
 
+  // ---- approve, steer and stop (KAN-391) ----
+  // Every word from the server (reason, category, gate) is set with textContent only.
+  var CATEGORY_WORDS = {
+    payment: "make a payment", send: "send or post something", delete: "delete something",
+    account: "change your account", install: "install or allow something", login: "sign in",
+    irreversible_submit: "submit something that cannot be undone"
+  };
+  var answered = null; // { runId, text } shown in place of the card once the person answered
+
+  function whatLine(w) {
+    if (w.kind === "needs_you") return "Operon needs you";
+    if (w.verdict === "deny") return "Operon was stopped by a rule";
+    if (w.category && CATEGORY_WORDS[w.category]) return "Operon wants to " + CATEGORY_WORDS[w.category];
+    if (w.gate === "dialog") return "The page is asking Operon a question";
+    return "Operon wants to take a risky step";
+  }
+
+  function answer(run, path, body, text, btns) {
+    btns.forEach(function (b) { b.disabled = true; });
+    api("/app/api/runs/" + encodeURIComponent(run.run_id) + "/" + path, { method: "POST", body: body }).then(function () {
+      answered = { runId: run.run_id, text: text, step: run.step_count };
+      if (stepLog) {
+        stepLog.approvalSig = "";
+        stepLog.tail.textContent = "";
+        stepLog.tail.appendChild(el("p", "answered-line", text));
+      }
+      refreshNow();
+    }).catch(function (e) {
+      btns.forEach(function (b) { b.disabled = false; });
+      if (e && e.status !== 401) window.alert((e && e.detail) || "Could not send your answer.");
+    });
+  }
+
+  function buildApproval(run) {
+    var w = run.waiting;
+    var blocked = w.verdict === "deny";
+    var card = el("section", "approve-card" + (blocked ? " blocked" : ""));
+    card.setAttribute("role", "group");
+    card.setAttribute("aria-label", "Approval needed");
+    card.appendChild(el("h3", "approve-title", whatLine(w)));
+    card.appendChild(el("p", "approve-why", w.reason || "Paused."));
+    var actions = el("div", "approve-actions");
+    var approve = null;
+    if (!blocked) {
+      approve = el("button", "btn-approve", w.kind === "needs_you" ? "Continue" : "Approve");
+      approve.type = "button";
+      actions.appendChild(approve);
+    }
+    var decline = el("button", "btn-decline", blocked ? "OK, skip it" : "Decline");
+    decline.type = "button";
+    actions.appendChild(decline);
+    card.appendChild(actions);
+    var form = el("form", "decline-form");
+    form.hidden = true;
+    var note = el("input", "text-input");
+    note.type = "text";
+    note.maxLength = 900;
+    note.setAttribute("aria-label", "Note for Operon (optional)");
+    note.placeholder = "Optional note: what to do instead";
+    var send = el("button", "btn-decline", "Send decline");
+    send.type = "submit";
+    form.appendChild(note);
+    form.appendChild(send);
+    card.appendChild(form);
+    var all = [decline, send].concat(approve ? [approve] : []);
+    if (approve) approve.addEventListener("click", function () { answer(run, "approve", null, "You approved. Continuing\u2026", all); });
+    decline.addEventListener("click", function () {
+      if (blocked) { answer(run, "decline", {}, "You declined.", all); return; }
+      form.hidden = false;
+      note.focus();
+    });
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var text = note.value.trim();
+      answer(run, "decline", text ? { note: text } : {}, "You declined.", all);
+    });
+    return card;
+  }
+
   function renderTail(run, steps) {
     var tail = stepLog.tail;
+    var w = run.waiting;
+    var asks = !run.done && run.status === "waiting_for_user" && w && (w.kind === "approval" || w.kind === "needs_you");
+    var sig = asks ? [run.run_id, w.kind, w.gate, w.category, w.verdict, w.reason].join("|") : "";
+    // A poll that was already in flight when the person answered still reports the old pause. Until the run
+    // moves past that step, that is the card they just answered, not a new one: never draw it again.
+    var stale = asks && answered && answered.runId === run.run_id && run.step_count <= answered.step;
+    if (asks && !stale) {
+      answered = null;
+      if (stepLog.approvalSig !== sig) {
+        tail.textContent = "";
+        tail.appendChild(buildApproval(run));
+        stepLog.approvalSig = sig;
+      }
+      return;
+    }
+    if (stepLog.approvalSig) { stepLog.approvalSig = ""; tail.textContent = ""; }
+    if (run.done || (answered && (answered.runId !== run.run_id || run.step_count > answered.step))) answered = null;
+    if (answered && !run.done && !tail.firstChild) tail.appendChild(el("p", "answered-line", answered.text));
+    else if (!answered && tail.firstChild && !tail.querySelector(".step-row")) tail.textContent = "";
     var last = steps.length ? steps[steps.length - 1] : null;
     var waiting = !run.done && run.status === "waiting_for_user" && !(last && last.label === "Waiting for you");
     if (waiting && !tail.firstChild) {
@@ -565,9 +674,52 @@
       head.appendChild(el("span", "step-label", "Waiting for you"));
       row.appendChild(head);
       tail.appendChild(row);
-    } else if (!waiting && tail.firstChild) {
+    } else if (!waiting && !answered && tail.firstChild) {
       tail.textContent = "";
     }
+  }
+
+  function refreshNow() {
+    if (!currentRunId) return;
+    if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+    // A new token drops the response of a request still in flight, so it cannot start a second chain.
+    var token = {};
+    runPoll = token;
+    poll(currentRunId, token);
+  }
+
+  function setComposer(run) {
+    var off = !!run.done;
+    $("message-input").disabled = off;
+    $("message-send").disabled = off;
+    $("composer-stop").disabled = off;
+    if (off) $("message-note").hidden = true;
+  }
+
+  function stopRun() {
+    if (!currentRunId || !window.confirm("Stop this run?")) return;
+    api("/app/api/runs/" + encodeURIComponent(currentRunId) + "/stop", { method: "POST" }).then(refreshNow).catch(function (e) {
+      if (e && e.status !== 401) window.alert((e && e.detail) || "Could not stop the run.");
+    });
+  }
+
+  function sendMessage(ev) {
+    ev.preventDefault();
+    var input = $("message-input");
+    var text = input.value.trim();
+    if (!text || !currentRunId || input.disabled) return;
+    var note = $("message-note");
+    $("message-send").disabled = true;
+    api("/app/api/runs/" + encodeURIComponent(currentRunId) + "/message", { method: "POST", body: { note: text } }).then(function () {
+      // Keep a draft typed while this request was in flight (KAN-391).
+      if (input.value.trim() === text) input.value = "";
+      note.textContent = "Sent. Operon will read it on its next step.";
+      note.hidden = false;
+    }).catch(function (e) {
+      if (e && e.status === 401) return;
+      note.textContent = (e && e.detail) || "Could not send the message.";
+      note.hidden = false;
+    }).then(function () { if (lastRun && !lastRun.done) $("message-send").disabled = false; });
   }
 
   function loadReportOnce(run) {
@@ -759,12 +911,9 @@
       if (first) navigate("/app/runs/" + encodeURIComponent(first.run_id));
     });
 
-    $("stop-run").addEventListener("click", function () {
-      if (!currentRunId || !window.confirm("Stop this run?")) return;
-      api("/app/api/runs/" + encodeURIComponent(currentRunId) + "/stop", { method: "POST" }).catch(function (e) {
-        if (e && e.status !== 401) window.alert((e && e.detail) || "Could not stop the run.");
-      });
-    });
+    $("stop-run").addEventListener("click", stopRun);
+    $("composer-stop").addEventListener("click", stopRun);
+    $("composer").addEventListener("submit", sendMessage);
 
     $("live-toggle").addEventListener("click", function () {
       live.on = !live.on;

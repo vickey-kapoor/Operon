@@ -57,7 +57,7 @@ src/
 
 ## Control Loop
 
-`AgentLoop.step_run()` (`agent/loop.py`, 3,767 lines) runs one step per call, so runs are
+`AgentLoop.step_run()` (`agent/loop.py`, 3,783 lines) runs one step per call, so runs are
 resumable and pausable between steps. It takes a per-run lock and the loop's `_executor_lock`
 (one executor serves one step at a time), then calls `_step_run_locked`, which chains stage
 methods over a `StepContext` (`agent/step_context.py`, KAN-155). Fields a stage sets are
@@ -231,6 +231,7 @@ GET  /app/api/runs/{run_id}
 GET  /app/api/runs/{run_id}/report
 POST /app/api/runs/{run_id}/approve
 POST /app/api/runs/{run_id}/decline
+POST /app/api/runs/{run_id}/message
 POST /app/api/runs/{run_id}/pause
 POST /app/api/runs/{run_id}/takeover
 POST /app/api/runs/{run_id}/handback
@@ -440,7 +441,7 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_TASK_NOTE` / `OPERON_TASK_NOTE_MAX_ITEMS` | off / 8 | A running task-state note with each step, no model call |
 | `OPERON_CHECKPOINTS` | off | Mark interrupted runs at startup; resume on request |
 | `OPERON_PROGRESS_REVISIT` | off | A repeated action counts as progress only if its after-screen is new; the thin harness only records the loop in `progress_trace.json` |
-| `OPERON_TRUST_CATEGORIES` / `OPERON_TRUST_CATEGORY_LIST` | off / all five | Named risk categories (payment, send, delete, account, install) need approval |
+| `OPERON_TRUST_CATEGORIES` / `OPERON_TRUST_CATEGORY_LIST` | off / all seven | Named risk categories (payment, send, delete, account, install, login, irreversible_submit) need approval |
 | `OPERON_SECRETS` | off | Secrets vault placeholders |
 | `OPERON_AUTO_CONFIRM` | off | `operon run` answers the model's own confirmation (at most 10 per run) |
 | `OPERON_CLICK_TEXT` | off | The trust gate reads the text under a click with OCR (needs the `ocr` extra) |
@@ -501,7 +502,7 @@ world. `addopts` in `pyproject.toml` deselects `live_server`, `desktop_container
 - The focus guard is Windows only (`LinuxDesktopExecutor._focus_guard_platform = False`).
 - Secrets are not encrypted at rest outside Windows.
 - Replay covers only thin-harness runs (older recordings of removed Full runs are refused) and compares the action sequence, not screens.
-- `agent/loop.py` is still one file of 3,767 lines.
+- `agent/loop.py` is still one file of 3,783 lines.
 
 ## Not Present / Intentionally Removed
 

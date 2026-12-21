@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -1338,12 +1338,16 @@ class DesktopExecutor(Executor):
         gate, variance = await self._click_preamble(action, "click")
         if gate is not None:
             return gate
+        input_sent = False
         try:
             await asyncio.to_thread(_with_keys_held, keys, pyautogui.click, action.x, action.y)
+            input_sent = True
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
             return self._ok(action, f"Clicked at ({action.x}, {action.y}){holding_phrase(keys)}", after_path).model_copy(update={"visual_variance": variance})
         except Exception as exc:
+            if input_sent:
+                return self._ran(action, exc).model_copy(update={"visual_variance": variance})
             return self._fail(action, f"Click failed: {exc}", FailureCategory.EXECUTION_ERROR)
 
     async def _exec_double_click(self, action: AgentAction) -> ExecutedAction:
@@ -1353,12 +1357,16 @@ class DesktopExecutor(Executor):
         gate, variance = await self._click_preamble(action, "double_click")
         if gate is not None:
             return gate
+        input_sent = False
         try:
             await asyncio.to_thread(_with_keys_held, keys, pyautogui.doubleClick, action.x, action.y)
+            input_sent = True
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
             return self._ok(action, f"Double-clicked at ({action.x}, {action.y}){holding_phrase(keys)}", after_path).model_copy(update={"visual_variance": variance})
         except Exception as exc:
+            if input_sent:
+                return self._ran(action, exc).model_copy(update={"visual_variance": variance})
             return self._fail(action, f"Double-click failed: {exc}", FailureCategory.EXECUTION_ERROR)
 
     async def _exec_triple_click(self, action: AgentAction) -> ExecutedAction:
@@ -1368,12 +1376,16 @@ class DesktopExecutor(Executor):
         gate, variance = await self._click_preamble(action, "triple_click")
         if gate is not None:
             return gate
+        input_sent = False
         try:
             await asyncio.to_thread(_with_keys_held, keys, pyautogui.click, action.x, action.y, clicks=3, interval=0.05)
+            input_sent = True
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
             return self._ok(action, f"Triple-clicked at ({action.x}, {action.y}){holding_phrase(keys)}", after_path).model_copy(update={"visual_variance": variance})
         except Exception as exc:
+            if input_sent:
+                return self._ran(action, exc).model_copy(update={"visual_variance": variance})
             return self._fail(action, f"Triple-click failed: {exc}", FailureCategory.EXECUTION_ERROR)
 
     async def _exec_right_click(self, action: AgentAction) -> ExecutedAction:
@@ -1383,12 +1395,16 @@ class DesktopExecutor(Executor):
         gate, variance = await self._click_preamble(action, "right_click")
         if gate is not None:
             return gate
+        input_sent = False
         try:
             await asyncio.to_thread(_with_keys_held, keys, pyautogui.rightClick, action.x, action.y)
+            input_sent = True
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
             return self._ok(action, f"Right-clicked at ({action.x}, {action.y}){holding_phrase(keys)}", after_path).model_copy(update={"visual_variance": variance})
         except Exception as exc:
+            if input_sent:
+                return self._ran(action, exc).model_copy(update={"visual_variance": variance})
             return self._fail(action, f"Right-click failed: {exc}", FailureCategory.EXECUTION_ERROR)
 
     @staticmethod
@@ -1423,6 +1439,8 @@ class DesktopExecutor(Executor):
                     f"type skipped: coord ({action.x}, {action.y}) is outside all monitor bounds",
                     FailureCategory.EXECUTION_ERROR,
                 )
+        text_sent = False
+        enter_pending = False
         try:
             if action.x is not None and action.y is not None:
                 # Atomic focus+type: click then verify focus by mean-pixel delta.
@@ -1463,13 +1481,24 @@ class DesktopExecutor(Executor):
                 await self._enter_secret(text)
             else:
                 await self._enter_text(text)
+            text_sent = True
             if action.press_enter:
+                enter_pending = True
                 await asyncio.sleep(0.05)
                 await asyncio.to_thread(pyautogui.press, 'enter')
+                enter_pending = False
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
             return self._ok(action, f"Typed '{action.text}'", after_path)
         except Exception as exc:
+            if enter_pending:
+                # The text is in but Enter is not: a failure, or the done check would count an
+                # Enter that did not run. Not "Type failed:", which is for a text that may be partial.
+                return self._fail(
+                    action, redact(f"type ran but Enter failed: {exc}", secret_values), FailureCategory.EXECUTION_ERROR
+                )
+            if text_sent:
+                return self._ran(action, exc, secret_values)
             return self._fail(action, redact(f"Type failed: {exc}", secret_values), FailureCategory.EXECUTION_ERROR)
 
     def _secret_problem(self, text: str) -> str | None:
@@ -1506,12 +1535,16 @@ class DesktopExecutor(Executor):
         unknown = _unknown_keys([key])
         if unknown:
             return self._fail(action, unknown_key_message(unknown, action.key), FailureCategory.EXECUTION_ERROR)
+        input_sent = False
         try:
             await asyncio.to_thread(pyautogui.press, key)
+            input_sent = True
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
             return self._ok(action, f"Pressed key '{key}'", after_path)
         except Exception as exc:
+            if input_sent:
+                return self._ran(action, exc)
             return self._fail(action, f"Press key failed: {exc}", FailureCategory.EXECUTION_ERROR)
 
     async def _exec_hotkey(self, action: AgentAction) -> ExecutedAction:
@@ -1532,12 +1565,16 @@ class DesktopExecutor(Executor):
             return self._fail(
                 action, unknown_key_message(unknown, action.key), FailureCategory.EXECUTION_ERROR
             )
+        input_sent = False
         try:
             await asyncio.to_thread(pyautogui.hotkey, *keys)
+            input_sent = True
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
             return self._ok(action, f"Pressed hotkey '{action.key}'", after_path)
         except Exception as exc:
+            if input_sent:
+                return self._ran(action, exc)
             return self._fail(action, f"Hotkey failed: {exc}", FailureCategory.EXECUTION_ERROR)
 
     async def _exec_launch_app(self, action: AgentAction) -> ExecutedAction:
@@ -1573,6 +1610,7 @@ class DesktopExecutor(Executor):
         foreground_before = _foreground_window()
         proc = None
         run_command = _resolve_launch_command(command)
+        input_sent = False
         try:
             if command.startswith("ms-"):
                 await asyncio.to_thread(_startfile, command)
@@ -1599,6 +1637,7 @@ class DesktopExecutor(Executor):
                 # Track process for cleanup
                 if self._current_run_id is not None:
                     self._launched_processes.setdefault(self._current_run_id, []).append(proc)
+            input_sent = True  # every branch above has launched
             # Also track the exe name for taskkill fallback (handles Chrome, etc.
             # where the launcher process exits but the app keeps running)
             if self._current_run_id is not None:
@@ -1618,6 +1657,8 @@ class DesktopExecutor(Executor):
             after_path = await self._capture_after()
             return self._ok(action, note or f"Launched '{command}'", after_path)
         except Exception as exc:
+            if input_sent:
+                return self._ran(action, exc)
             return self._fail(action, f"Launch failed: {exc}", FailureCategory.EXECUTION_ERROR)
 
     async def _confirm_launch(
@@ -1693,10 +1734,12 @@ class DesktopExecutor(Executor):
         gate, variance = await self._click_preamble(action, "drag")
         if gate is not None:
             return gate
+        input_sent = False
         try:
             # One worker call: keys down, drag, keys up. A run stopped mid-drag cancels only the
             # await, never the worker thread, so its own finally still releases every key.
             await asyncio.to_thread(_with_keys_held, keys, _drag_gesture, action.x, action.y, action.x_end, action.y_end)
+            input_sent = True  # only after the whole gesture: a drag that broke part-way is a failure
             after_path = await self._capture_after()
             return self._ok(
                 action,
@@ -1704,6 +1747,8 @@ class DesktopExecutor(Executor):
                 after_path,
             ).model_copy(update={"visual_variance": variance})
         except Exception as exc:
+            if input_sent:
+                return self._ran(action, exc).model_copy(update={"visual_variance": variance})
             return self._fail(action, f"Drag failed: {exc}", FailureCategory.EXECUTION_ERROR)
 
     async def _exec_scroll(self, action: AgentAction) -> ExecutedAction:
@@ -1714,6 +1759,7 @@ class DesktopExecutor(Executor):
         keys, refusal = _held_keys(action)
         if refusal is not None:
             return self._fail(action, refusal, FailureCategory.EXECUTION_ERROR)
+        input_sent = False
         try:
             if action.horizontal:
                 await asyncio.to_thread(_with_keys_held, keys, _hscroll, action.scroll_amount, action.x, action.y)
@@ -1721,6 +1767,7 @@ class DesktopExecutor(Executor):
             else:
                 await asyncio.to_thread(_with_keys_held, keys, _vscroll, action.scroll_amount, action.x, action.y)
                 direction = "up" if action.scroll_amount > 0 else "down"
+            input_sent = True
             await self.settle_now(self._post_action_delay)
             after_path = await self._capture_after()
             return self._ok(
@@ -1729,6 +1776,8 @@ class DesktopExecutor(Executor):
                 after_path,
             )
         except Exception as exc:
+            if input_sent:
+                return self._ran(action, exc)
             return self._fail(action, f"Scroll failed: {exc}", FailureCategory.EXECUTION_ERROR)
 
     async def _exec_hover(self, action: AgentAction) -> ExecutedAction:
@@ -1737,12 +1786,16 @@ class DesktopExecutor(Executor):
         _, refusal = _held_keys(action)
         if refusal is not None:
             return self._fail(action, refusal, FailureCategory.EXECUTION_ERROR)
+        input_sent = False
         try:
             await asyncio.to_thread(pyautogui.moveTo, action.x, action.y)
+            input_sent = True
             await asyncio.sleep(0.15)
             after_path = await self._capture_after()
             return self._ok(action, f"Hovered at ({action.x}, {action.y})", after_path)
         except Exception as exc:
+            if input_sent:
+                return self._ran(action, exc)
             return self._fail(action, f"Hover failed: {exc}", FailureCategory.EXECUTION_ERROR)
 
     async def _exec_read_clipboard(self, action: AgentAction) -> ExecutedAction:
@@ -1823,7 +1876,8 @@ class DesktopExecutor(Executor):
                     failure_category=result.failure_category,
                     failure_stage=result.failure_stage,
                 )
-            last_artifact_path = result.artifact_path or last_artifact_path
+            # KAN-416: a child that ran with no screenshot leaves none, not an earlier child's older screen.
+            last_artifact_path = result.artifact_path
         return self._ok(action, f"Executed batch: {', '.join(completed)}", last_artifact_path)
 
     async def _exec_noop(self, action: AgentAction) -> ExecutedAction:
@@ -1861,6 +1915,12 @@ class DesktopExecutor(Executor):
             artifact_path=after_path,
             execution_trace=trace,
         )
+
+    def _ran(self, action: AgentAction, exc: Exception, secret_values: Iterable[str] = ()) -> ExecutedAction:
+        """KAN-416: the input ran; what failed is the step after it. Report the action as run, with
+        no after screenshot (artifact_path stays None: never name one that was not taken)."""
+        detail = f"{action.action_type.value} ran; the step after it failed: {exc}"
+        return self._ok(action, redact(detail, secret_values), None)
 
     def _fail(
         self,

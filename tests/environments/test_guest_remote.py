@@ -678,3 +678,18 @@ def test_execute_is_not_tried_again(tmp_path, monkeypatch):
     result = asyncio.run(remote.execute(AgentAction(action_type=ActionType.WAIT, wait_ms=100)))
     assert not result.success
     assert [c[0] for c in calls] == ["/execute", "/execute"] and pauses == []
+
+
+def test_a_batch_keeps_no_older_screenshot_than_its_last_child(remote, guest):
+    """KAN-416: a last child that ran with no screenshot leaves the batch with none."""
+    first = guest.execute
+
+    async def second_without_screenshot(action):
+        result = await first(action)
+        if len([c for c in guest.calls if c[0] == "execute"]) == 2:
+            return result.model_copy(update={"artifact_path": None})
+        return result
+
+    guest.execute = second_without_screenshot
+    result = asyncio.run(remote.execute(_batch(_click(1), _click(2))))
+    assert result.success and result.artifact_path is None

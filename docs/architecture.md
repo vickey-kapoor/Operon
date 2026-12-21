@@ -317,7 +317,7 @@ by code, structure or pixels (`agent/channels.py`).
 
 - **Process state.** `OperonRuntime` (`core/runtime.py`, `current_runtime()`) holds
   `browser_loop`, `desktop_loop`, `run_loops` (parallel runs), the `run_slots` semaphore,
-  `desktop_provider`, operator `ControlSettings` (confidence threshold, disabled rules),
+  `desktop_provider`, operator `ControlSettings` (confidence threshold),
   live-stream state, and `runs: OrderedDict[str, RunContext]`. Do not add module-level globals;
   tests patch `current_runtime()` fields.
 - **Per-run state.** `RunContext` holds `started_at`, `finished_at`, `override_hint`,

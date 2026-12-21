@@ -399,9 +399,9 @@ class PolicyDecision(StrictModel):
     confidence: float = Field(ge=0.0, le=1.0)
     active_subgoal: str = Field(min_length=1)
     # What visual change the planner expects after this action executes.
-    # Defaults to "none" so rule-generated decisions and old disk records deserialize
-    # without error. Live backends leave it unset (NONE, absent from model_fields_set)
-    # when the model omits it.
+    # Defaults to "none" so old disk records deserialize without error.
+    # Live backends always set it via build_policy_decision: NONE when the model
+    # gave none.
     expected_change: ExpectedChange = ExpectedChange.NONE
     # Leftover from the full harness. Nothing sets it, and the loop does not label a
     # decision from it. Kept so a decision saved before KAN-194 still loads.

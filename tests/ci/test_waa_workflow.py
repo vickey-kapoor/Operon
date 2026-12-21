@@ -510,7 +510,7 @@ def test_the_qmp_snippet_logs_replies_and_retries_as_ppm_against_a_fake_qemu(tmp
     snippet = re.search(r"read -r -d '' QMP_SHOT <<'PY' \|\| true\n(.*?)\nPY\n", _script(), re.S)
     assert snippet
     (tmp_path / "shots").mkdir()
-    code = snippet.group(1).replace("/shots/qmp.log", str(tmp_path / "shots" / "qmp.log"))
+    code = snippet.group(1).replace("/shots/qmp.log", (tmp_path / "shots" / "qmp.log").as_posix())
     code = code.replace('("127.0.0.1", 7200)', f'("127.0.0.1", {PORT_PLACEHOLDER})')
     server = socket.socket()
     server.bind(("127.0.0.1", 0))

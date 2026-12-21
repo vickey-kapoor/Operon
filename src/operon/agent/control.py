@@ -64,9 +64,21 @@ def set_override_hint(run_id: str, hint: str | None) -> None:
     """Store ``hint`` for ``run_id``'s next step; an empty hint clears a pending one."""
     runtime = current_runtime()
     if hint:
-        runtime.run(run_id).override_hint = hint
+        active = runtime.run(run_id)
+        active.override_hint = hint
+        active.override_hint_seq = _arrival(active)
     elif (context := runtime.peek_run(run_id)) is not None:
         context.override_hint = None
+
+
+def _arrival(context: Any) -> int:
+    """The next arrival number of this run: hints and messages share it (KAN-407)."""
+    context.arrivals += 1
+    return context.arrivals
+
+
+def _joined(notes: list[tuple[int, str]]) -> str | None:
+    return "\n".join(text for _seq, text in notes) or None
 
 
 def queue_note(run_id: str, note: str, *, limit: int = 4000) -> None:
@@ -77,13 +89,22 @@ def queue_note(run_id: str, note: str, *, limit: int = 4000) -> None:
     Several messages before one step are read together, oldest first; past ``limit`` characters the
     oldest words go."""
     context = current_runtime().run(run_id)
-    pending = context.person_note
-    context.person_note = (f"{pending}\n{note}" if pending else note)[-limit:]
+    notes = context.person_notes
+    notes.append((_arrival(context), note))
+    over = len(_joined(notes) or "") - limit
+    while over > 0:
+        seq, oldest = notes[0]
+        if len(oldest) <= over:
+            notes.pop(0)
+            over -= len(oldest) + 1  # and the line break after it
+        else:
+            notes[0] = (seq, oldest[over:])
+            over = 0
 
 
 def peek_person_note(run_id: str) -> str | None:
     context = current_runtime().peek_run(run_id)
-    return None if context is None else context.person_note
+    return None if context is None else _joined(context.person_notes)
 
 
 def consume_person_note(run_id: str) -> str | None:
@@ -91,8 +112,28 @@ def consume_person_note(run_id: str) -> str | None:
     context = current_runtime().peek_run(run_id)
     if context is None:
         return None
-    note, context.person_note = context.person_note, None
-    return note
+    notes, context.person_notes = context.person_notes, []
+    return _joined(notes)
+
+
+def pending_in_arrival_order(run_id: str) -> list[str]:
+    """What the next step will consume, oldest first: the override hint in its place among the messages,
+    with messages that arrived together joined (KAN-407). Reads only; nothing is popped."""
+    context = current_runtime().peek_run(run_id)
+    if context is None:
+        return []
+    items = [(seq, False, text) for seq, text in context.person_notes]
+    if context.override_hint:
+        items.append((context.override_hint_seq, True, context.override_hint))
+    said: list[str] = []
+    joinable = False
+    for _seq, is_hint, text in sorted(items):
+        if joinable and not is_hint:
+            said[-1] += "\n" + text
+        else:
+            said.append(text)
+        joinable = not is_hint
+    return said
 
 
 def peek_override_hint(run_id: str) -> str | None:
@@ -101,8 +142,20 @@ def peek_override_hint(run_id: str) -> str | None:
     return None if context is None else context.override_hint
 
 
+def _override_hint_seq(run_id: str) -> int:
+    context = current_runtime().peek_run(run_id)
+    return 0 if context is None else context.override_hint_seq
+
+
+def _put_back_hint(run_id: str, hint: str | None, seq: int) -> None:
+    """Restore an earlier hint with the arrival number it had (KAN-407)."""
+    set_override_hint(run_id, hint)
+    if hint:
+        current_runtime().run(run_id).override_hint_seq = seq
+
+
 async def restore_override_hint_if_still_waiting(
-    run_store: Any, run_id: str, ours: str | None, previous: str | None
+    run_store: Any, run_id: str, ours: str | None, previous: str | None, previous_seq: int = 0
 ) -> None:
     """Put ``previous`` back when a refused or failed resume left the run still waiting (KAN-308).
 
@@ -121,7 +174,7 @@ async def restore_override_hint_if_still_waiting(
         and record.status is RunStatus.WAITING_FOR_USER
         and peek_override_hint(run_id) == ours
     ):
-        set_override_hint(run_id, previous)
+        _put_back_hint(run_id, previous, previous_seq)
 
 
 @asynccontextmanager
@@ -144,6 +197,7 @@ async def attempt_while_waiting(
     """
     stored = hint if hint else None
     previous_hint = peek_override_hint(run_id)
+    previous_seq = _override_hint_seq(run_id)
     previous_fields = {name: getattr(record, name) for name in fields}
     set_override_hint(run_id, stored)
     for name, value in fields.items():
@@ -157,7 +211,7 @@ async def attempt_while_waiting(
             current = None
         if current is not None and current.status is RunStatus.WAITING_FOR_USER:
             if peek_override_hint(run_id) == stored:
-                set_override_hint(run_id, previous_hint)
+                _put_back_hint(run_id, previous_hint, previous_seq)
             for name, value in previous_fields.items():
                 setattr(record, name, value)
             if on_abort is not None:

@@ -62,8 +62,9 @@ class IntentCheckResult:
     prompt: str | None = None
 
 
-def parse_verdict(raw: str) -> tuple[bool, str] | None:
-    """``(fits, reason)`` from the model's JSON answer; None if it is unusable."""
+def parse_verdict(raw: str, *, limit: int | None = MAX_REASON_CHARS) -> tuple[bool, str] | None:
+    """``(fits, reason)`` from the model's JSON answer; None if it is unusable. A reason over ``limit``
+    is cut and ends in "\u2026"."""
     text = raw.strip() if isinstance(raw, str) else ""
     fenced = re.match(r"^```(?:json)?\s*(.*?)\s*```$", text, re.DOTALL | re.IGNORECASE)
     if fenced:
@@ -75,7 +76,9 @@ def parse_verdict(raw: str) -> tuple[bool, str] | None:
     if not isinstance(data, dict) or not isinstance(data.get("fits"), bool):
         return None
     reason = data.get("reason")
-    reason = " ".join(reason.split())[:MAX_REASON_CHARS] if isinstance(reason, str) else ""
+    reason = " ".join(reason.split()) if isinstance(reason, str) else ""
+    if limit is not None and len(reason) > limit:
+        reason = reason[: limit - 1] + "\u2026"
     return data["fits"], reason
 
 
@@ -128,9 +131,10 @@ async def check_intent(
         # A 200 reply with usage but no usable text is billed before the client raises: keep that cost.
         usage = _latest_usage(client)
         usage = usage if usage is not before else None
-        return IntentCheckResult("error", error=f"{type(exc).__name__}: {exc}"[:300], usage=usage, prompt=prompt)
+        return IntentCheckResult("error", error=f"{type(exc).__name__}: {exc}", usage=usage, prompt=prompt)
     usage = _latest_usage(client)
-    verdict = parse_verdict(raw)
+    # The whole reason: it is cut only after it is masked, where it is saved or shown.
+    verdict = parse_verdict(raw, limit=None)
     if verdict is None:
         return IntentCheckResult("error", error="unusable answer", raw=str(raw), usage=usage, prompt=prompt)
     fits, reason = verdict

@@ -984,3 +984,163 @@ def test_the_newest_queued_message_survives_the_instruction_cap() -> None:
 
     (kept,) = state.person_instructions
     assert len(kept) <= 1000 and newest in kept and "old message 0" not in kept
+
+
+# ── what is saved is masked, what is sent is not (KAN-407, Codex on #554) ──
+
+
+def _bearer() -> str:
+    return "abcDEF0123456789" + "ghijKLMN"
+
+
+async def _check_and_read(monkeypatch, tmp_path: Path, leaf: AgentAction, checker):
+    from types import SimpleNamespace
+
+    loop, _, state = _setup(monkeypatch, tmp_path, [PURCHASE], checker)
+    frame = await loop.capture_service.capture()
+    await loop._intent_check_pause(
+        "run-1", state, SimpleNamespace(action=leaf, rationale=None), [leaf],
+        frame=frame, step_index=1, current_url=None,
+    )
+    root = Path(loop.run_store.root_dir)
+    return {p.name: p.read_text(encoding="utf-8") for p in root.glob("run-1/step_*/intent_check*")}
+
+
+async def test_a_shell_token_is_sent_to_the_checker_but_never_saved(monkeypatch, tmp_path: Path) -> None:
+    command = f"curl -H 'Authorization: Bearer {_bearer()}' https://example.test"
+    call = AgentAction(action_type=ActionType.TOOL, tool="run_shell", tool_args={"command": command}, text="x")
+    checker = FakeChecker(NO_FIT, usage=_usage())
+
+    saved = await _check_and_read(monkeypatch, tmp_path, call, checker)
+
+    assert _bearer() in checker.calls[0][0]  # the checker still judges the exact command
+    assert {"intent_check.json", "intent_check_prompt.txt", "intent_check_raw.txt"} <= set(saved)
+    assert not [name for name, text in saved.items() if _bearer() in text]
+    assert "run_shell" in json.loads(saved["intent_check.json"])["action"]
+
+
+async def test_a_typed_secret_past_the_display_cut_is_not_saved_even_in_part(monkeypatch, tmp_path: Path) -> None:
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    value = _secret_value()
+    vault.set_secret("pw", value)
+    typed = AgentAction(action_type=ActionType.TYPE, text="a" * 74 + " " + value, x=5, y=6)
+    checker = FakeChecker(FITS)
+
+    saved = await _check_and_read(monkeypatch, tmp_path, typed, checker)
+
+    assert value in checker.calls[0][0]
+    assert not [name for name, text in saved.items() if value[:5] in text]
+
+
+async def test_saved_files_are_withheld_when_the_secrets_cannot_be_read(monkeypatch, tmp_path: Path) -> None:
+    from operon.core import secret_text, vault
+
+    def unreadable(self, *args, **kwargs):
+        raise vault.SecretError("unreadable")
+
+    monkeypatch.setattr(secret_text.Masker, "needles", unreadable)
+    value = _secret_value()
+    typed = AgentAction(action_type=ActionType.TYPE, text=value, x=5, y=6)
+    checker = FakeChecker(RuntimeError(f"refused {value}"))
+
+    saved = await _check_and_read(monkeypatch, tmp_path, typed, checker)
+
+    assert value in checker.calls[0][0]
+    assert not [name for name, text in saved.items() if value in text]
+    record = json.loads(saved["intent_check.json"])
+    assert "withheld" in record["action"] and "withheld" in record["error"]
+    assert "withheld" in saved["intent_check_prompt.txt"] and "withheld" in saved["intent_check_raw.txt"]
+
+
+async def test_the_error_text_is_masked_before_it_is_cut(monkeypatch, tmp_path: Path) -> None:
+    pad = "x" * 270
+    saved = await _check_and_read(monkeypatch, tmp_path, PURCHASE, FakeChecker(RuntimeError(f"{pad} Bearer {_bearer()}")))
+
+    assert _bearer()[:8] not in saved["intent_check.json"] + saved["intent_check_raw.txt"]
+
+
+async def test_a_long_reason_is_masked_before_it_is_cut_and_the_cut_is_marked(monkeypatch, tmp_path: Path) -> None:
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    value = _secret_value()
+    vault.set_secret("pw", value)
+    reason = "y" * 190 + " " + value + " " + "z" * 100
+    reply = json.dumps({"fits": False, "reason": reason})
+
+    saved = await _check_and_read(monkeypatch, tmp_path, PURCHASE, FakeChecker(reply))
+
+    kept = json.loads(saved["intent_check.json"])["reason"]
+    assert value[:5] not in kept and len(kept) == 200 and kept.endswith("…")
+    assert parse_verdict(reply) is not None and parse_verdict(reply)[1].endswith("…")
+
+
+def test_only_an_unreadable_secret_is_swallowed_while_masking(monkeypatch) -> None:
+    from operon.agent.loop import AgentLoop
+    from operon.core import secret_text
+
+    def broken(self, *args, **kwargs):
+        raise TypeError("a bug")
+
+    monkeypatch.setattr(secret_text.Masker, "needles", broken)
+
+    with pytest.raises(TypeError):
+        AgentLoop._masked_checker_text("x")
+
+
+# ── the person's words keep the order they arrived in (KAN-407, Codex on #554) ──
+
+
+@pytest.mark.parametrize("message_first", [True, False])
+async def test_a_message_and_a_correction_are_listed_in_arrival_order(monkeypatch, tmp_path: Path, message_first) -> None:
+    from operon.agent import control as run_control
+
+    checker = FakeChecker(FITS)
+    loop, _, state = _setup(monkeypatch, tmp_path, [PURCHASE], checker)
+    said = [
+        (run_control.queue_note, "buy it"),
+        (run_control.set_override_hint, "do not buy; only compare prices"),
+    ]
+    for say, words in said if message_first else reversed(said):
+        say("run-1", words)
+
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    expected = ["buy it", "do not buy; only compare prices"]
+    if not message_first:
+        expected.reverse()
+    assert state.person_instructions == expected
+    prompt = checker.calls[0][0]
+    assert prompt.index(expected[0]) < prompt.index(expected[1])
+
+
+async def test_a_refused_resume_puts_the_earlier_note_back_in_its_old_place() -> None:
+    from types import SimpleNamespace
+
+    from operon.agent import control as run_control
+
+    run_id = "order-run"
+    run_control.set_override_hint(run_id, "earlier correction")
+    run_control.queue_note(run_id, "a later message")
+    store = SimpleNamespace(get_run=AsyncMock(return_value=SimpleNamespace(status=RunStatus.WAITING_FOR_USER)))
+
+    with pytest.raises(RuntimeError):
+        async with run_control.attempt_while_waiting(store, run_id, SimpleNamespace(), "refused"):
+            raise RuntimeError("refused")
+
+    assert run_control.pending_in_arrival_order(run_id) == ["earlier correction", "a later message"]
+
+
+def test_a_cut_instruction_is_marked_and_holds_no_part_of_a_broken_word() -> None:
+    from operon.agent.loop import _remember_person_instruction
+    from operon.models.state import AgentState
+
+    state = AgentState(run_id="r", intent="t", status=RunStatus.RUNNING)
+    said = "start " + _secret_value() + " " + "word " * 198
+
+    _remember_person_instruction(state, said)
+
+    (kept,) = state.person_instructions
+    assert kept.startswith("…word") and len(kept) <= 1000

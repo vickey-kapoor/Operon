@@ -46,6 +46,7 @@ from operon.agent.failure_cause import (
 from operon.agent.intent_check import (
     INTENT_CHECK_DEADLINE_S,
     INTENT_CHECK_USAGE_FILE,
+    MAX_REASON_CHARS,
     IntentCheckResult,
     check_intent,
 )
@@ -335,8 +336,10 @@ def _shows_phrase(leaf: AgentAction, leaves: list[AgentAction], matched: dict[in
     return False
 
 
-def _describe_for_approval(action: AgentAction) -> str:
-    """One line a person can approve: the action type, its target and what it types."""
+def _describe_for_approval(action: AgentAction, *, full: bool = False) -> str:
+    """One line a person can approve: the action type, its target and what it types.
+
+    ``full`` keeps the whole typed text (the intent check's line)."""
     if is_control_action(action):
         return _control_summary(action)
     parts = [action.action_type.value]
@@ -347,7 +350,7 @@ def _describe_for_approval(action: AgentAction) -> str:
     if action.url:
         parts.append(action.url)
     if action.text:
-        parts.append(f"text '{action.text[:80]}'")
+        parts.append(f"text '{action.text if full else action.text[:80]}'")
     if action.key:
         parts.append(f"key {action.key}")
     if action.x is not None and action.y is not None and not name:
@@ -392,6 +395,7 @@ def _one_line(text: str) -> str:
 
 
 _INTENT_ARG_CAP = 8000
+_INTENT_WITHHELD = "(withheld: the secrets could not be read to mask this text)"
 _PERSON_INSTRUCTIONS_KEPT = 10
 _PERSON_INSTRUCTION_CHARS = 1000
 
@@ -437,8 +441,8 @@ def _intent_structure_line(call: AgentAction, controls: list[AgentAction], flagg
     for item in (items if isinstance(items, list) else [])[:MAX_ITEMS]:
         if not isinstance(item, dict):
             continue
-        cid = " ".join(str(item.get("id", "?")).split())[:20]
-        op = " ".join(str(item.get("op", "?")).split())[:20]
+        cid = _shorten(" ".join(str(item.get("id", "?")).split()), 20)
+        op = _shorten(" ".join(str(item.get("op", "?")).split()), 20)
         queue = by_key.get((cid, op))
         found = queue.pop(0) if queue else None
         text = (
@@ -487,7 +491,15 @@ def _remember_person_instruction(state: AgentState, said: str) -> None:
     """Keep what the person said during the run, for the intent check (KAN-407): ordered, bounded, and only
     text that came through the person's own channels (hint, correction, hand back, message)."""
     # Several queued messages arrive joined, newest last: keep the tail, so the newest words survive the cap.
-    text = said.strip()[-_PERSON_INSTRUCTION_CHARS:].strip()
+    text = said.strip()
+    if len(text) > _PERSON_INSTRUCTION_CHARS:
+        start = len(text) - (_PERSON_INSTRUCTION_CHARS - 1)
+        tail = text[start:]
+        if not text[start - 1].isspace():
+            # Drop the word the cut broke: part of a secret would not be recognised when the files are masked.
+            words = tail.split(maxsplit=1)
+            tail = words[1] if len(words) == 2 else tail
+        text = "\u2026" + tail.strip()
     if text:
         kept = getattr(state, "person_instructions", None) or []
         state.person_instructions = [*kept, text][-_PERSON_INSTRUCTIONS_KEPT:]
@@ -508,7 +520,8 @@ def _intent_check_line(
     if leaf.action_type is ActionType.TOOL and leaf.tool and leaf.tool_args:
         return f"- tool {_one_line(str(leaf.tool))}, exact arguments as JSON (\\n is a line break): {_intent_tool_arguments(leaf)}"
     local = _in_checker_image_frame(leaf, frame)
-    line = f"- {_one_line(_describe_for_approval(local))}"
+    # The whole text, never a cut: a secret cut in two would not be recognised when the files are masked.
+    line = f"- {_one_line(_describe_for_approval(local, full=True))}"
     if local.action_type is ActionType.TYPE:
         # Filling a field and committing it are different acts; the person's approval text is unchanged.
         line += " (then presses Enter, which submits)" if local.press_enter else " (without pressing Enter)"
@@ -516,8 +529,6 @@ def _intent_check_line(
             line += " after clearing the field first"
     if local.x_end is not None and local.y_end is not None:
         line += f" to ({local.x_end}, {local.y_end})"
-    if local.text and len(local.text) > 80:
-        line += f" [full text: {_one_line(local.text)}]"
     return line
 
 
@@ -1727,6 +1738,7 @@ class AgentLoop:
         Runs before perceive(): combined backends (Gemini) choose the action inside
         perceive(), so a hint added after it would only reach the model a step late.
         """
+        arrived = run_control.pending_in_arrival_order(ctx.run_id)  # read before both are consumed
         override_hint = run_control.consume_override_hint(ctx.run_id)
         note = run_control.consume_person_note(ctx.run_id)
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)
@@ -1753,9 +1765,8 @@ class AgentLoop:
                 )
             logger.info("Consumed user message for step %d (%d characters)", ctx.step_index, len(note))
         if get_settings().intent_check:  # nothing is kept (or saved in state.json) with the check off
-            for said in (override_hint, note):
-                if said:
-                    _remember_person_instruction(ctx.record, run_control.person_words(said))
+            for said in arrived:  # oldest first: the checker treats the newest as the one that wins
+                _remember_person_instruction(ctx.record, run_control.person_words(said))
         if override_hint or note:
             # A person answered the model: its words-only streak starts over (KAN-204).
             ctx.record.words_only_streak = 0
@@ -3278,7 +3289,7 @@ class AgentLoop:
             )
         except Exception as exc:  # fail closed: ask the person
             self._recovered(run_id, "intent_check", exc)
-            result = IntentCheckResult("error", error=f"{type(exc).__name__}: {exc}"[:300])
+            result = IntentCheckResult("error", error=f"{type(exc).__name__}: {exc}")
         # Record the call first, so a billed call's usage is kept even when a stop came in meanwhile.
         counts = state.intent_checks
         counts["checked"] = counts.get("checked", 0) + 1
@@ -3292,7 +3303,8 @@ class AgentLoop:
             return None  # the caller's cancel recheck ends the step; no pause, no approval used
         if result.verdict == "fits":
             return None
-        _trace("  3 POLICY -> INTENT_CHECK", f"{result.verdict}: {result.reason or result.error}")
+        said = self._masked_checker_text(result.reason or result.error or "")
+        _trace("  3 POLICY -> INTENT_CHECK", f"{result.verdict}: {_INTENT_WITHHELD if said is None else _shorten(said, 300)}")
         if result.verdict == "does_not_fit":
             why = self._masked_reason(result.reason)
             detail = f" ({why})" if why else ""
@@ -3336,34 +3348,43 @@ class AgentLoop:
         return await check_intent(client, intent, action_text, screenshot, later_instructions)
 
     @staticmethod
-    def _masked_reason(reason: str) -> str:
-        """The checker's reason, short and with secrets masked; left out when masking cannot be done."""
+    def _masked_checker_text(text: str) -> str | None:
+        """``text`` with every stored secret and secret shape masked; None when the secrets cannot be read,
+        so the caller writes nothing of it (fail closed, KAN-376)."""
+        from operon.core import vault
+        from operon.core.secret_text import default_masker
+
+        try:
+            return default_masker().mask(text)
+        except (vault.SecretError, OSError):
+            return None
+
+    def _masked_reason(self, reason: str) -> str:
+        """The checker's reason, short and with secrets masked (before the cut); left out when masking
+        cannot be done."""
         if not reason:
             return ""
-        try:
-            from operon.core.secret_text import clean_text, secret_needles
-
-            return _shorten(clean_text(reason, secret_needles(strict=True)), 120).rstrip(". ")
-        except Exception:
-            return ""
-
-    @staticmethod
-    def _masked_raw(raw: str) -> str:
-        """The checker's raw answer with every stored secret and secret shape masked; withheld whole when
-        the secrets cannot be read (fail closed, KAN-376)."""
-        try:
-            from operon.core.secret_text import default_masker
-
-            return default_masker().mask(raw)
-        except Exception:
-            return "(withheld: the secrets could not be read to mask this text)"
+        return _shorten(self._masked_checker_text(reason) or "", 120).rstrip(". ")
 
     def _save_intent_check(
         self, run_id: str, step_index: int, result: IntentCheckResult, action_text: str, screenshot: str | None
     ) -> None:
-        """Write ``intent_check.json`` (and the call's prompt, raw answer and cost when one came back)."""
+        """Write ``intent_check.json`` (and the call's prompt, raw answer and cost when one came back).
+
+        Every text is masked here, on the way to disk only (the checker got it unmasked), and cut only
+        after the mask. When the secrets cannot be read, a fixed text stands in for each (KAN-407)."""
         step_dir = Path(self._artifacts.before_path(run_id, step_index)).resolve().parent
         step_dir.mkdir(parents=True, exist_ok=True)
+
+        def kept(text: str | None, limit: int | None = None) -> str | None:
+            if text is None:
+                return None
+            masked = self._masked_checker_text(text)
+            if masked is None:
+                return _INTENT_WITHHELD
+            return masked if limit is None else _shorten(masked, limit)
+
+        error = kept(result.error, 300)
         (step_dir / "intent_check.json").write_text(
             json.dumps(
                 {
@@ -3371,9 +3392,9 @@ class AgentLoop:
                     "model": get_settings().intent_check_model,
                     "verdict": result.verdict,
                     "fits": None if result.verdict == "error" else result.verdict == "fits",
-                    "reason": self._masked_reason(result.reason),
-                    "error": result.error,
-                    "action": action_text,
+                    "reason": kept(result.reason, MAX_REASON_CHARS),
+                    "error": error,
+                    "action": kept(action_text),
                     "screenshot": screenshot,
                     "usage": result.usage.model_dump(mode="json") if result.usage is not None else None,
                 },
@@ -3382,13 +3403,13 @@ class AgentLoop:
             encoding="utf-8",
         )
         if result.prompt is not None:
-            (step_dir / "intent_check_prompt.txt").write_text(result.prompt, encoding="utf-8")
+            (step_dir / "intent_check_prompt.txt").write_text(kept(result.prompt) or "", encoding="utf-8")
         if result.raw is not None:
-            (step_dir / "intent_check_raw.txt").write_text(self._masked_raw(result.raw), encoding="utf-8")
+            (step_dir / "intent_check_raw.txt").write_text(kept(result.raw) or "", encoding="utf-8")
         elif result.prompt is not None and result.usage is None:
             # The call went out and nothing came back that says what it cost (a timeout, an error): a raw
             # file with no usage file makes ``step_missing_usage`` report the gap, not a $0 step (KAN-177).
-            (step_dir / "intent_check_raw.txt").write_text(f"(no answer: {result.error})", encoding="utf-8")
+            (step_dir / "intent_check_raw.txt").write_text(f"(no answer: {error})", encoding="utf-8")
         if result.usage is not None:
             (step_dir / INTENT_CHECK_USAGE_FILE).write_text(result.usage.model_dump_json(indent=2), encoding="utf-8")
 

@@ -7,6 +7,7 @@ Nothing calls Google Cloud, Docker or a model.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -163,6 +164,8 @@ def test_a_finished_image_build_accepts_entry_sh_wait_n_status() -> None:
 def test_the_script_passes_shellcheck() -> None:
     shellcheck = shutil.which("shellcheck")
     if not shellcheck:
+        if os.environ.get("CI") == "true" and sys.platform != "win32":
+            pytest.fail("shellcheck is missing on CI's Linux runner, so waa.sh would go unlinted")  # Fable on #541
         pytest.skip("shellcheck is not installed")
     done = subprocess.run([shellcheck, str(SCRIPT)], capture_output=True, text=True, timeout=60, check=False)
     assert done.returncode == 0, done.stdout
@@ -263,7 +266,7 @@ def test_a_good_build_is_installed_even_though_wait_n_makes_entry_sh_exit_127(tm
     assert not (data / "golden.new").exists() and not (data / "iso" / "setup.iso").exists()
     build = next(line for line in (tmp_path / "docker.log").read_text().splitlines() if "operon-waa-build" in line
                  and line.startswith("run"))
-    assert "--sig-proxy=false" in build and "CPU_CORES=4" in build and "target=/custom.iso,readonly" in build
+    assert "--sig-proxy=false" in build and "CPU_CORES=4" in build and "target=/custom.iso" in build
     assert _build_removed_after_run(tmp_path)
 
 
@@ -348,3 +351,21 @@ def test_start_vm_keeps_osworld_ids_hex_and_lets_waa_ids_through(benchmark: str,
     done = _step("start-vm", "Size the bench job's timeout", BENCHMARK=benchmark, LIMIT="5", ONLY=only,
                  GITHUB_OUTPUT=str(tmp_path / "out"))
     assert (done.returncode == 0) is ok, done.stdout + done.stderr
+
+
+def test_no_shellcheck_warning_is_switched_off() -> None:
+    """Fable on #541: a new lint suppression is refused; fix the shell instead."""
+    for path in (SCRIPT, WORKFLOW):
+        assert "shellcheck disable" not in path.read_text(encoding="utf-8"), path
+
+
+def test_no_caller_starts_waa_through_workflow_call() -> None:
+    """WAA is started by hand only: batch cells and the gate's dry run call osworld-bench.yml without `benchmark`."""
+    callers = 0
+    for path in (ROOT / ".github" / "workflows").glob("*.yml"):
+        jobs = yaml.safe_load(path.read_text(encoding="utf-8")).get("jobs", {})
+        for job in jobs.values():
+            if str(job.get("uses", "")).endswith("osworld-bench.yml"):
+                callers += 1
+                assert "benchmark" not in (job.get("with") or {}), path
+    assert callers >= 2

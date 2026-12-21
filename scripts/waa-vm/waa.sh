@@ -60,10 +60,11 @@ need_space() {  # need_space GB WHAT
 }
 
 # Run a command as root inside WAA's image with these host folders mounted (used for root-owned files).
-as_root() {  # as_root "-v a:b ..." cmd...
-  local mounts="$1"; shift
-  # shellcheck disable=SC2086
-  docker run --rm $mounts --entrypoint "$1" "$WAA_IMAGE" "${@:2}"
+as_root() {  # as_root [-i] HOST:CONTAINER cmd args...
+  local opts=(--rm)
+  if [ "$1" = -i ]; then opts+=(-i); shift; fi
+  opts+=(-v "$1"); shift
+  docker run "${opts[@]}" --entrypoint "$1" "$WAA_IMAGE" "${@:2}"
 }
 
 prepare() {
@@ -104,17 +105,20 @@ build_image() {
   fi
   echo "ISO checked: $ISO_SIZE bytes, sha256 $ISO_SHA256"
   # Build into golden.new and swap it in only once it is done, so a failed build never touches a good image.
-  as_root "-v $DATA:/data" rm -rf /data/golden.new
+  as_root "$DATA:/data" rm -rf /data/golden.new
   mkdir -p "$DATA/golden.new"
   docker rm -f "$BUILD_CONTAINER" >/dev/null 2>&1 || true
-  # The same docker run as WAA's scripts/run.sh --prepare-image true, minus the published ports. entry.sh installs
-  # Windows from the ISO, waits for WAA's server, shuts Windows down and waits 180 s for it to save.
+  # WAA's scripts/run.sh --prepare-image true, with three differences: no published ports, and no /shared or /client
+  # mounts from the repo (those are run.sh's dev-mode mounts; this pinned image is an azure-mode build that carries
+  # WAA's setup in /oem and the client in /client, Dockerfile-WinArena at the pinned commit). The ISO is mounted
+  # read-write as upstream does; it was checked above and is deleted after the build. entry.sh installs Windows from
+  # the ISO, waits for WAA's server, shuts Windows down and waits 180 s for it to save.
   # --sig-proxy=false: the time limit stops the docker client (a signal sent on to the container's bash, its PID 1,
   # would be ignored), and the container is then removed below.
   local status=0
   timeout -k 2m 170m docker run --rm --sig-proxy=false --name "$BUILD_CONTAINER" --platform linux/amd64 --device=/dev/kvm \
     -e RAM_SIZE="$RAM_SIZE" -e CPU_CORES="$CPU_CORES" \
-    --mount "type=bind,source=$iso,target=/custom.iso,readonly" -v "$DATA/golden.new:/storage" \
+    --mount "type=bind,source=$iso,target=/custom.iso" -v "$DATA/golden.new:/storage" \
     --cap-add NET_ADMIN --stop-timeout 120 --entrypoint /bin/bash "$WAA_IMAGE" \
     -c './entry.sh --prepare-image true --start-client false' || status=$?
   docker rm -f "$BUILD_CONTAINER" >/dev/null 2>&1 || true
@@ -131,9 +135,9 @@ build_image() {
     die "the image build did not finish (status $status); the old golden image, if any, is untouched"
   fi
   [ -f "$DATA/golden.new/windows.boot" ] || die "the build (status $status) left no windows.boot: not a finished WAA image; the old golden image, if any, is untouched"
-  as_root "-v $DATA:/data" bash -c 'rm -rf /data/golden.old; if [ -d /data/golden ]; then mv /data/golden /data/golden.old; fi; mv /data/golden.new /data/golden; rm -rf /data/golden.old'
+  as_root "$DATA:/data" bash -c 'rm -rf /data/golden.old; if [ -d /data/golden ]; then mv /data/golden /data/golden.old; fi; mv /data/golden.new /data/golden; rm -rf /data/golden.old'
   printf 'waa_commit=%s\niso_sha256=%s\nbuilt=%s\n' "$WAA_COMMIT" "$ISO_SHA256" "$(date -u +%FT%TZ)" \
-    | as_root "-i -v $DATA:/data" tee /data/golden/.operon-golden >/dev/null
+    | as_root -i "$DATA:/data" tee /data/golden/.operon-golden >/dev/null
   rm -f "$iso"
   echo "Golden image ready in $DATA/golden"
 }
@@ -151,7 +155,7 @@ start() {
   age_days=$(( ($(date -u +%s) - built_s) / 86400 ))
   [ "$age_days" -le 85 ] || die "the golden image is $age_days days old and Windows' 90-day evaluation ends soon: rebuild it with benchmark=waa-image"
   need_space "$NEED_GB_RUN" "this run's copy of the golden image"
-  as_root "-v $DATA:/data" bash -c 'rm -rf /data/run && cp -a --sparse=always /data/golden /data/run'
+  as_root "$DATA:/data" bash -c 'rm -rf /data/run && cp -a --sparse=always /data/golden /data/run'
   docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
   # As WAA's scripts/run.sh --start-client false: boot Windows, wait for the server, then keep the container up.
   docker run -d --name "$CONTAINER" --platform linux/amd64 --device=/dev/kvm \
@@ -199,9 +203,9 @@ run() {
 cleanup() {
   docker rm -f "$CONTAINER" "$BUILD_CONTAINER" >/dev/null 2>&1 || true
   if docker image inspect "$WAA_IMAGE" >/dev/null 2>&1; then
-    as_root "-v $WORKSPACE:/operon" chown -R "$(id -u):$(id -g)" /operon || true
+    as_root "$WORKSPACE:/operon" chown -R "$(id -u):$(id -g)" /operon || true
     # This run's disk copy, and what a failed or stopped image build leaves (about 38 GB together).
-    if [ -d "$DATA" ]; then as_root "-v $DATA:/data" rm -rf /data/run /data/golden.new /data/iso || true; fi
+    if [ -d "$DATA" ]; then as_root "$DATA:/data" rm -rf /data/run /data/golden.new /data/iso || true; fi
   fi
 }
 

@@ -34,7 +34,7 @@ on:
   workflow_dispatch:
     inputs:
       benchmark:
-        description: "osworld (default), waa (Windows Agent Arena tasks; needs the image), or waa-image (one-time build of WAA's Windows image: VM time only, about $0.10, no model call; the task inputs below are ignored)"
+        description: "osworld (default), waa (Windows Agent Arena tasks; needs the image), or waa-image (one-time build of WAA's Windows image: VM time only, about $0.10 for a 30-minute build and at most about $0.70 at its 200-minute limit, no model call; the task inputs below are ignored)"
         type: choice
         default: osworld
         options: [osworld, waa, waa-image]
@@ -195,9 +195,11 @@ jobs:
         run: |
           case "$LIMIT" in (*[!0-9]*) echo "::error::limit must be a whole number"; exit 1;; esac
           # OSWorld ids are hex; WAA ids also have upper case and a -WOS end.
-          if [ "$BENCHMARK" = waa ]; then pattern='*[!0-9a-zA-Z-]*'; else pattern='*[!0-9a-fA-F-]*'; fi
-          # shellcheck disable=SC2254
-          case "$ONLY" in ($pattern) echo "::error::only must be the start of a task id"; exit 1;; esac
+          if [ "$BENCHMARK" = waa ]; then
+            case "$ONLY" in (*[!0-9a-zA-Z-]*) echo "::error::only must be the start of a task id"; exit 1;; esac
+          else
+            case "$ONLY" in (*[!0-9a-fA-F-]*) echo "::error::only must be the start of a task id"; exit 1;; esac
+          fi
           if [ "$BENCHMARK" = waa-image ]; then
             # Image download, the Windows install (upstream: about 20 minutes, not measured here) and its 170-minute limit.
             echo "minutes=200" >> "$GITHUB_OUTPUT"; exit 0
@@ -419,6 +421,7 @@ jobs:
           case "$MAX_COST" in (*[!0-9.]*|"") echo "::error::max_cost_usd must be a number"; exit 1;; esac
           case "$ONLY" in (*[!0-9a-zA-Z-]*) echo "::error::only must be the start of a task id"; exit 1;; esac
           case "$DONE_CHECK" in (on | off) ;; (*) echo "::error::done_check must be on or off"; exit 1;; esac
+          case "$HYBRID" in (on | off) ;; (*) echo "::error::hybrid must be on or off"; exit 1;; esac
           if [ "$HYBRID" = on ]; then echo "::error::Windows Agent Arena is vision only for now: set hybrid off"; exit 1; fi
           case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra"; exit 1;; esac
           case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.5-flash | gemini-3.8-flash | gemini-4-carbon) ;; (*) echo "::error::gemini_model must be gemini-3.5-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac

@@ -19,6 +19,7 @@ from operon.executor.live_view import LiveViewMixin
 from operon.models.common import RunStatus, StepRequest
 from operon.store.background_writer import bg_writer
 from tests.fixtures.frontdoor import CLICK_SAVE, PURCHASE, build_loop
+from tests.fixtures.links import link_dir_or_skip
 
 
 @pytest.fixture
@@ -529,3 +530,53 @@ def test_the_stand_in_rationales_older_runs_saved_are_hidden() -> None:
     for text in ("No action proposed.", "The model asked for confirmation.", "Task complete."):
         assert shown_rationale(text, frozenset()) == text  # only the stand-in set hides them
         assert shown_rationale(text) == ""
+
+
+def test_a_run_id_that_leaves_the_runs_folder_never_has_its_secret_steps_read(tmp_path) -> None:
+    root = tmp_path / "runs"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()  # a folder next to the runs root that a "../outside" id would reach
+    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=str(root)))
+    step = {"step": 1, "screenshot": str(outside / "step_1" / "before.png")}
+
+    assert frontdoor._public_screenshot(loop, "../outside", step) is None
+    assert frontdoor._public_screenshot(loop, "run-1", step) == step["screenshot"]
+
+
+def test_the_run_room_list_skips_a_run_folder_linked_out_of_the_root(monkeypatch, tmp_path) -> None:
+    from operon.models.state import AgentState
+
+    root, archive = tmp_path / "runs", tmp_path / "archive" / "run-old"
+    for folder, run_id in ((root / "run-good", "run-good"), (archive, "run-old")):
+        folder.mkdir(parents=True)
+        (folder / "state.json").write_text(
+            AgentState(run_id=run_id, intent="x", status=RunStatus.FAILED, step_count=0).model_dump_json(), encoding="utf-8"
+        )
+    link_dir_or_skip(root / "run-old", archive)
+    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=str(root)))
+    monkeypatch.setattr(frontdoor._loops, "get_agent_loop", lambda: loop)
+
+    assert [run["run_id"] for run in frontdoor.recent_runs()] == ["run-good"]
+
+
+def test_a_run_kept_only_in_memory_keeps_its_screenshot(tmp_path) -> None:
+    loop = SimpleNamespace(run_store=SimpleNamespace())  # no root_dir: nothing on disk to judge by
+    step = {"step": 1, "screenshot": str(tmp_path / "step_1" / "before.png")}
+
+    assert frontdoor._public_screenshot(loop, "run-1", step) == step["screenshot"]
+
+
+def test_the_run_room_list_skips_a_folder_whose_state_names_another_run(monkeypatch, tmp_path) -> None:
+    from operon.models.state import AgentState
+
+    root = tmp_path / "runs"
+    for folder, run_id in (("run-good", "run-good"), ("run-copy", "run-good")):
+        (root / folder).mkdir(parents=True)
+        (root / folder / "state.json").write_text(
+            AgentState(run_id=run_id, intent="x", status=RunStatus.FAILED, step_count=0).model_dump_json(), encoding="utf-8"
+        )
+    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=str(root)))
+    monkeypatch.setattr(frontdoor._loops, "get_agent_loop", lambda: loop)
+
+    assert [run["run_id"] for run in frontdoor.recent_runs()] == ["run-good"]

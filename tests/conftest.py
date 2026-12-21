@@ -17,7 +17,13 @@ os.environ.setdefault("OPERON_ALLOWED_HOSTS", "testserver,test")
 # .var/api-key. Auth tests turn this off to check the default.
 os.environ.setdefault("OPERON_ALLOW_UNAUTHENTICATED", "true")
 # Never read the developer's real ~/.operon key file.
-os.environ["OPERON_CONFIG_DIR"] = os.path.join(os.path.dirname(__file__), "..", ".var", "test-user-config")
+# Under pytest-xdist each worker gets its own folder, so workers never write the same key file.
+os.environ["OPERON_CONFIG_DIR"] = os.path.join(
+    os.path.dirname(__file__),
+    "..",
+    ".var",
+    "test-user-config" + ("-" + os.environ["PYTEST_XDIST_WORKER"] if os.environ.get("PYTEST_XDIST_WORKER") else ""),
+)
 
 # KAN-186: never touch a developer's real credential store (Windows Credential Manager, Keychain, ...).
 os.environ["PYTHON_KEYRING_BACKEND"] = "keyring.backends.null.Keyring"

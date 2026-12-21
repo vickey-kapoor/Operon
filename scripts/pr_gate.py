@@ -261,7 +261,7 @@ REQUIRED_CHECKS: tuple[str, ...] = (
     "Live server tests",  # KAN-286: the API tests that need only a local server
     "Tests fail without the fix",
     "Terraform (infra/gcp)",
-    "Workflow lint",  # KAN-319: actionlint and the WORKFLOWS_FREE drift tests
+    "Workflow lint",  # KAN-319: actionlint
     # KAN-319 (Vickey: every automated check is required): scripted evals and every Security workflow job.
     "Scripted evals",
     "Secrets (gitleaks)",

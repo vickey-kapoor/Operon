@@ -47,7 +47,7 @@ from operon.core.held_keys import (
 )
 from operon.core.key_names import history_direction
 from operon.core.logging_utils import url_origin_for_log
-from operon.core.paths import browser_artifacts_dir
+from operon.core.paths import browser_artifacts_dir, safe_run_dir
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, web_url_refusal
 from operon.core.vault import SecretError, redact, resolve_text
@@ -2128,7 +2128,7 @@ class NativeBrowserExecutor(Executor):
         await self.close_persistent_browser()
 
     def _video_dir_for_run(self, run_id: str) -> Path:
-        return self._artifact_dir / run_id / "session_video"
+        return safe_run_dir(self._artifact_dir, run_id) / "session_video"
 
     def recorded_video_path_for_run(self, run_id: str) -> Path | None:
         video_dir = self._video_dir_for_run(run_id)

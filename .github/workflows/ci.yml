@@ -75,11 +75,14 @@ jobs:
           OPERON_TEST_DATABASE_URL: postgresql://operon:operon@localhost:5432/operon_test
         # Live-server suites are auto-deselected by the `live_server` marker
         # (configured via addopts in pyproject.toml).
+        # pytest-xdist: one worker per core, and `--dist loadfile` keeps every test file on one worker,
+        # so a module's fixtures and state stay together. tests/conftest.py gives each worker its own
+        # config folder.
         # Coverage (KAN-159): line + branch coverage of src/operon, failing under 80%
         # (the total was 85% when the floor was set). The floor lives here, not in
         # pyproject.toml, so local partial runs with --cov do not fail. The table goes to
         # the job summary; coverage.xml is uploaded.
-        run: uv run pytest tests/ -v --tb=short --junitxml=test-results.xml --cov --cov-fail-under=80 --cov-report=xml --cov-report=term:skip-covered
+        run: uv run pytest tests/ -n auto --dist loadfile -v --tb=short --junitxml=test-results.xml --cov --cov-fail-under=80 --cov-report=xml --cov-report=term:skip-covered
 
       - name: Coverage summary
         if: always() && hashFiles('coverage.xml') != ''
@@ -140,14 +143,24 @@ jobs:
         env:
           GEMINI_API_KEY: fake-test-key
           OPERON_TEST_SAFE_MODE: "true"
-        run: uv run pytest tests/ -v --tb=short --junitxml=test-results.xml
+        run: uv run pytest tests/ -n auto --dist loadfile -v --tb=short --junitxml=test-results.xml --ignore=tests/executor/test_held_keys_on_windows_runner.py
+
+      # KAN-349: this module drives the real mouse and keyboard, so it runs alone, never beside xdist workers.
+      - name: Run the real-input tests serially
+        if: ${{ !cancelled() }}
+        env:
+          GEMINI_API_KEY: fake-test-key
+          OPERON_TEST_SAFE_MODE: "true"
+        run: uv run pytest tests/executor/test_held_keys_on_windows_runner.py -v --tb=short --junitxml=test-results-serial.xml
 
       - name: Upload test results on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: test-results-windows
-          path: test-results.xml
+          path: |
+            test-results.xml
+            test-results-serial.xml
           if-no-files-found: ignore
           retention-days: 7
 
@@ -176,7 +189,29 @@ jobs:
       - name: Install dependencies (exact versions from uv.lock)
         run: uv sync --locked --extra dev
 
-      - name: Run the desktop tests (builds the desktop image first, a few minutes)
+      - name: Work out the desktop image tag (the hash the provider itself uses)
+        id: image
+        run: |
+          tag="$(uv run python -c "from pathlib import Path; from operon.environments.linux_container import image_tag; print(image_tag(Path('.')))")"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Builds the image under the tag the provider looks for, from the GitHub Actions cache, so the
+      # pytest step finds it and skips its own multi-minute docker build. A failed build fails the job.
+      - name: Build the desktop image (layers cached between runs)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/linux-desktop/Dockerfile
+          tags: ${{ steps.image.outputs.tag }}
+          load: true
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Run the desktop tests (the image is already built)
         env:
           GEMINI_API_KEY: fake-test-key
           OPERON_E2E_REQUIRE_DESKTOP: "true"
@@ -289,9 +324,9 @@ jobs:
           terraform -chdir=infra/gcp validate
 
   workflow-lint:
-    # KAN-319: auto-merged PRs need an automatic pass or fail. actionlint reads every workflow; the pr-gate tests named
-    # "workflow" check that the four non-paid workflows (WORKFLOWS_FREE in scripts/pr_gate.py) name no paid-run
-    # environment, model key or paid caller. CI runs the PR head's tests, so a PR that breaks that fails here.
+    # KAN-319: auto-merged PRs need an automatic pass or fail. actionlint reads every workflow. The pr-gate drift tests
+    # named "workflow" (the four non-paid workflows, WORKFLOWS_FREE in scripts/pr_gate.py, name no paid-run environment,
+    # model key or paid caller) already run in the Test job above, on the PR head, so this job does not run them again.
     # No path filter: the name is a required check and must exist on every PR.
     name: Workflow lint
     runs-on: ubuntu-latest
@@ -311,18 +346,10 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
 
-      - name: Install dependencies (exact versions from uv.lock)
-        run: uv sync --locked --extra dev
-
       - name: Run actionlint (pinned) on every workflow
         # Two kinds of known actionlint misreading are ignored, per file, in .github/actionlint.yaml (read automatically); nothing else.
         # tests/ci/test_pr_gate.py pins that file; widening it needs a merge-check change, which waits for Vickey.
         run: uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1 actionlint -shellcheck shellcheck
-
-      - name: Check the non-paid workflows stay non-paid (pr-gate drift tests)
-        env:
-          GEMINI_API_KEY: fake-test-key
-        run: uv run pytest tests/ci/test_pr_gate.py -q -k "workflow"
 
   typecheck:
     # KAN-159. mypy over src/operon; settings and the starting baseline (modules
@@ -356,7 +383,8 @@ jobs:
   browser-e2e:
     # The real loop drives the real NativeBrowserExecutor on headless Chromium against a
     # local fixture site, with a scripted model instead of Gemini, so it costs nothing.
-    # tests/browser_e2e. OPERON_E2E_REQUIRE_BROWSER makes a missing Chromium fail, not skip.
+    # tests/browser_e2e, plus the real-Chromium screencast, /ws stream and popup tests in tests/browser.
+    # OPERON_E2E_REQUIRE_BROWSER makes a missing Chromium fail, not skip.
     # Every run uploads its evidence (screenshots, run.jsonl, state.json) as the
     # browser-e2e-evidence artifact, pass or fail.
     name: Browser end to end (Chromium)
@@ -387,7 +415,7 @@ jobs:
           GEMINI_API_KEY: fake-test-key
           OPERON_E2E_REQUIRE_BROWSER: "true"
           OPERON_E2E_ARTIFACTS_DIR: ${{ runner.temp }}/e2e-artifacts
-        run: uv run pytest tests/browser_e2e -m browser_e2e -o addopts="" -v --tb=short
+        run: uv run pytest tests/browser_e2e tests/browser -m browser_e2e -o addopts="" -v --tb=short
 
       - name: Run the browser structure tests (they skip without Chromium; here a missing one fails)
         env:
@@ -407,8 +435,7 @@ jobs:
   live-server:
     # KAN-286: the API tests that need only a local server ($0: no model call, no browser, no screen).
     # CI starts the API itself on 127.0.0.1:8080 with a fake key, then runs the live_server tests in
-    # tests/integration/test_e2e_quick_tasks.py and test_bug_fixes_verification.py. test_live_execution.py
-    # (real model key, real Windows desktop) is left out and stays a hand-run suite.
+    # tests/integration/test_e2e_quick_tasks.py and test_bug_fixes_verification.py.
     name: Live server tests
     runs-on: ubuntu-latest
     timeout-minutes: 15

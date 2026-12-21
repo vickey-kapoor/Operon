@@ -164,7 +164,7 @@ python -m evals --scorecard free-scorecard.json          # scripted scenarios + 
 python -m evals.scorecard compare --tonight A --last B --merges M --out free-score.json   # prints the 'Free score: ...' line
 python -m evals.dashboard import-scorecard <dir>         # dashboard-data.yml saves it to free_scores (grant is automatic)
 python -m evals.replay check | stamp | play REC --osworld-url URL --json   # 'matches up to step N of M', model-view notes
-python -m evals.osworld_free --probe | --operon-python PY  # osworld-free.yml; nightly only with repo variable OPERON_OSWORLD_FREE_REPLAY=on
+python -m evals.osworld_free --probe | --operon-python PY  # osworld-free.yml; manual run (probe_only off replays) and a PR probe, no nightly schedule
 ```
 
 See docs/osworld-free.md. Recordings of OSWorld tasks come from paid Gemini OSWorld runs (`save_recordings` in `evals/osworld.py`).

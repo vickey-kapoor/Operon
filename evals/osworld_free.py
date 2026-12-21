@@ -35,7 +35,7 @@ MIN_SCREENSHOT_BYTES = 200_000
 CONTAINER = "osworld-free-probe"
 IMAGE_NAME = "happysixd/osworld-docker"
 # The manifest digest of the image the probe booted (Docker Hub's `latest`, last pushed 2024-10-17), so a new push
-# to that tag cannot change what the nightly probe starts. OSWorld's own provider (the replay's make_env) still asks
+# to that tag cannot change what the probe starts. OSWorld's own provider (the replay's make_env) still asks
 # for the unpinned name; see docs/osworld-free.md.
 IMAGE_DIGEST = "sha256:0e6497a9295647cf05bf2b2af522fdd79bdeba2737595259cab310a3bcf6baa9"
 IMAGE = f"{IMAGE_NAME}@{IMAGE_DIGEST}"

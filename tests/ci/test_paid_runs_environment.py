@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -408,8 +409,55 @@ def test_the_grader_packages_are_installed_with_hashes() -> None:
         assert install and all("--require-hashes -r evals/mind2web_grader_requirements.txt" in line for line in install)
     text = (WORKFLOWS.parents[1] / "evals" / "mind2web_grader_requirements.txt").read_text(encoding="utf-8")
     pins = [line.split(" ")[0] for line in text.splitlines() if line and not line.startswith((" ", "#"))]
-    assert {"backoff==2.2.1", "openai==1.68.2", "pillow==11.1.0"} <= set(pins)
+    assert {"backoff==2.2.1", "openai==1.68.2", "pillow==13.0.0"} <= set(pins)
+    assert not any(p.startswith("pillow==11.") for p in pins)  # Dependabot alerts on 11.1.0
     blocks = [b for b in text.split("\n") if b and not b.startswith("#")]
     for pin in pins:
         start = blocks.index(next(b for b in blocks if b.startswith(pin)))
         assert blocks[start + 1].strip().startswith("--hash=sha256:"), pin
+
+
+def test_grounding_checks_out_a_commit_pinned_before_the_approve() -> None:
+    # CodeQL actions/untrusted-checkout-toctou on grounding.yml: the paid job checked out inputs.ref after the
+    # Approve, so a push to that branch or PR in between changed the code the key ran with.
+    jobs = _workflows()["grounding.yml"]["jobs"]
+    pin, paid = jobs["pin-commit"], jobs["grounding"]
+    assert "environment" not in pin and "secrets." not in json.dumps(pin)
+    assert pin["permissions"] == {"contents": "read"}
+    assert paid["needs"] == "pin-commit" and paid["environment"] == "paid-runs"
+    checkout = next(s for s in paid["steps"] if str(s.get("uses", "")).startswith("actions/checkout@"))
+    assert checkout["with"]["ref"] == "${{ needs.pin-commit.outputs.sha }}"
+    assert "^[0-9a-f]{40}$" in pin["steps"][0]["run"]
+    # A ref with "?", "#" or ".." is refused before it is put into the API path.
+    run = pin["steps"][0]["run"]
+    assert run.index("*..*") < run.index("gh api") and "^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$" in run
+
+
+_REF_CONDITION = re.compile(r'if (! \[\[ "\$REF" =~ .*?\]\] \|\| \[\[ "\$REF" == \*\.\.\* \]\]); then')
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
+@pytest.mark.parametrize(
+    ("ref", "accepted"),
+    [
+        ("main", True),
+        ("refs/pull/529/head", True),
+        ("04fe6c0", True),
+        ("a" * 40, True),
+        ("feature/x", True),
+        ("main?x=1", False),
+        ("a/../b", False),
+        ("#x", False),
+        ("-x", False),
+        ("a b", False),
+        ("a\nb", False),
+        ("", False),
+    ],
+)
+def test_the_grounding_ref_check_accepts_plain_refs_and_refuses_the_rest(ref: str, accepted: bool) -> None:
+    run = _workflows()["grounding.yml"]["jobs"]["pin-commit"]["steps"][0]["run"]
+    match = _REF_CONDITION.search(run)
+    assert match, "the ref check changed shape: update this test with it"
+    script = f'if {match.group(1)}; then exit 1; fi\nexit 0\n'
+    result = subprocess.run(["bash", "-c", script], env={**os.environ, "REF": ref}, capture_output=True, text=True, check=False)
+    assert (result.returncode == 0) is accepted, (ref, result.stderr)

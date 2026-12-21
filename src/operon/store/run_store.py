@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Dict
 from uuid import uuid4
 
-from operon.core.paths import runs_dir
+from operon.core.paths import runs_dir, safe_run_dir
 from operon.core.settings import get_settings
 from operon.models.common import RunStatus
 from operon.models.perception import ScreenPerception
@@ -64,7 +64,6 @@ class FileBackedRunStore(RunStore):
         # with it, and a run saved by the other loop is never loaded here.
         self.environment = environment
         self.root_dir.mkdir(parents=True, exist_ok=True)
-        self._resolved_root = self.root_dir.resolve()
         self._runs: Dict[str, AgentState] = {}
 
     def create_run(
@@ -113,11 +112,16 @@ class FileBackedRunStore(RunStore):
         if cached is not None:
             return cached
 
-        state_path = self._state_path(run_id)
+        try:
+            state_path = self._state_path(run_id)
+        except FileNotFoundError:
+            return None  # a refused run folder (RunFolderRefused) is no run, as a missing one is
         if not state_path.exists():
             return None
 
         record = AgentState.model_validate_json(state_path.read_text(encoding="utf-8"))
+        if record.run_id != run_id:
+            return None  # a state copied or hand-edited under another folder name is no such run
         if self.environment is not None and record.environment not in (None, self.environment):
             # The other loop's run: loading it here would let this loop step it.
             return None
@@ -185,8 +189,7 @@ class FileBackedRunStore(RunStore):
 
     def run_log_path(self, run_id: str) -> Path:
         """Return the JSONL path for the run log."""
-        self._ensure_run_dir(run_id)
-        return self.root_dir / run_id / "run.jsonl"
+        return self._ensure_run_dir(run_id) / "run.jsonl"
 
     def before_artifact_path(self, run_id: str, step_index: int) -> str:
         """Return the planned before-image artifact path for a step."""
@@ -197,9 +200,7 @@ class FileBackedRunStore(RunStore):
         return str(self._step_dir(run_id, step_index) / "after.png")
 
     def _ensure_run_dir(self, run_id: str) -> Path:
-        path = (self.root_dir / run_id).resolve()
-        if not path.is_relative_to(self._resolved_root):
-            raise ValueError(f"run_id {run_id!r} escapes the runs directory")
+        path = safe_run_dir(self.root_dir, run_id)
         path.mkdir(parents=True, exist_ok=True)
         return path
 
@@ -273,12 +274,8 @@ class FileBackedRunStore(RunStore):
 def stored_environment(run_id: str, root_dir: str | Path | None = None) -> str | None:
     """The environment saved in a run's state.json, or None (unknown run, or a run
     saved before the field existed). Reads the file only; loads no loop."""
-    root = os.path.normpath(os.path.abspath(root_dir if root_dir is not None else runs_dir()))
-    folder = os.path.normpath(os.path.join(root, run_id))
-    if not run_id or not folder.startswith(root + os.sep) or os.sep in os.path.relpath(folder, root):
-        return None  # not one folder directly inside the runs root: never read outside it
-    path = Path(folder) / "state.json"
     try:
+        path = safe_run_dir(root_dir if root_dir is not None else runs_dir(), run_id) / "state.json"
         value = json.loads(path.read_text(encoding="utf-8")).get("environment")
     except (OSError, ValueError, AttributeError):
         return None

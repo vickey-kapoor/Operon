@@ -802,8 +802,8 @@ async def test_a_scroll_holds_its_keys_around_the_wheel(recorder) -> None:
         result = await executor.execute(action)
 
     assert result.success is True
-    # KAN-399: the pointer goes to the spot before the wheel turns, inside the held keys.
-    assert [c[0] for c in recorder.mock_calls] == ["keyDown", "moveTo", "scroll", "keyUp"]
+    # KAN-399: on X11 pyautogui presses each wheel button at the spot, so no separate move.
+    assert [c[0] for c in recorder.mock_calls] == ["keyDown", "scroll", "keyUp"]
     recorder.scroll.assert_called_once_with(3, x=1, y=2)  # still wheel clicks
 
 

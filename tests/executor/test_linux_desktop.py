@@ -126,7 +126,10 @@ async def test_takeover_input_maps_page_ratios_to_screen_pixels(executor, gui, m
     gui.click.assert_called_once_with(640, 799)
 
     assert await executor.user_input("run-1", input_type="scroll", x_ratio=0.0, y_ratio=0.0, delta_y=300)
-    gui.moveTo.assert_called_once_with(0, 0)
+    if sys.platform == "win32":
+        gui.moveTo.assert_called_once_with(0, 0)
+    else:
+        gui.moveTo.assert_not_called()  # X11 presses each wheel button at the spot
     # Three notches: Windows (where CI also runs this file) takes 120 a notch, X11 whole clicks.
     gui.scroll.assert_called_once_with(-3 * WIN_WHEEL_DELTA if sys.platform == "win32" else -3, x=0, y=0)
 

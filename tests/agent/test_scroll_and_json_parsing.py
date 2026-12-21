@@ -174,7 +174,8 @@ def test_desktop_vertical_scroll_moves_the_pointer_to_the_spot_first(
 
     desktop._vscroll(200, 10, 20)  # 200 px = 2 notches
 
-    assert fake.mock_calls == [call.moveTo(10, 20), call.scroll(units, x=10, y=20)]
+    moved = [call.moveTo(10, 20)] if platform == "win32" else []  # X11 presses each wheel button at the spot
+    assert fake.mock_calls == [*moved, call.scroll(units, x=10, y=20)]
 
 
 @pytest.mark.parametrize(
@@ -204,4 +205,5 @@ async def test_takeover_scroll_moves_the_pointer_and_sends_wheel_units(
 
     assert await Viewer().user_input("run-1", input_type="scroll", x_ratio=0.5, y_ratio=0.5, delta_y=delta_y)
 
-    assert fake.mock_calls == [call.moveTo(500, 250), call.scroll(units, x=500, y=250)]
+    moved = [call.moveTo(500, 250)] if platform == "win32" else []  # X11 presses each wheel button at the spot
+    assert fake.mock_calls == [*moved, call.scroll(units, x=500, y=250)]

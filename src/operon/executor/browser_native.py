@@ -557,6 +557,9 @@ class NativeBrowserExecutor(Executor):
         # A held-key click looks for its new page after the settle wait, which then counts toward the
         # page wait, so a ctrl-click that opens nothing (picking list rows) costs little extra time.
         pending_tabs: _PendingTabs | None = None
+        # KAN-400: set once the action's input reached the page. A failure after that point (settle, tab
+        # follow, the screenshot) is not a failed action: the click, key or scroll already ran.
+        input_sent = False
         try:
             if at is ActionType.NAVIGATE:
                 if action.url is None:
@@ -565,6 +568,7 @@ class NativeBrowserExecutor(Executor):
                     return self._fail(action, web_url_refusal(action.url), FailureCategory.EXECUTION_ERROR)
                 page = await self._current_page(foreground=False)
                 await page.goto(action.url)
+                input_sent = True
                 await self._foreground_if_fresh_session()
             elif at is ActionType.LAUNCH_APP:
                 if not action.text or action.text.lower() != "browser":
@@ -589,6 +593,7 @@ class NativeBrowserExecutor(Executor):
                         background = _opens_background_tab(action)
                         self._set_background_click(background, click_run)
                         await page.mouse.click(*point)
+                        input_sent = True
                     if action.modifiers:
                         clicked_at = time.monotonic()
                         self._start_page_wait(click_run, clicked_at)
@@ -614,6 +619,7 @@ class NativeBrowserExecutor(Executor):
                             background = _opens_background_tab(action)
                             self._set_background_click(background, click_run)
                             await page.mouse.click(*point, click_count=2 if at is ActionType.DOUBLE_CLICK else 3)
+                            input_sent = True
                         if action.modifiers:
                             # A plain double-click opens no tab of its own (main never followed one); a
                             # held-key one can, like a held-key click.
@@ -630,6 +636,7 @@ class NativeBrowserExecutor(Executor):
                     return self._fail(action, "hover requires x,y coordinates", FailureCategory.EXECUTION_TARGET_NOT_FOUND)
                 _require_holdable(action)  # keys on a hover are refused before anything moves
                 await page.mouse.move(*point)
+                input_sent = True
             elif at is ActionType.TYPE:
                 # Atomic Focus+Type (project system invariant): when coordinates
                 # are present, click then type in a single executor call so no
@@ -660,6 +667,7 @@ class NativeBrowserExecutor(Executor):
                     await page.keyboard.press("Control+A")
                     await page.keyboard.press("Backspace")
                 await page.keyboard.type(text)
+                input_sent = True  # a failure between the focus click and here stays a failed type
                 if action.press_enter:
                     await page.keyboard.press("Enter")
             elif at is ActionType.PRESS_KEY:
@@ -671,6 +679,7 @@ class NativeBrowserExecutor(Executor):
                 if point is not None:
                     await page.mouse.click(*point)
                 await page.keyboard.press(key)
+                input_sent = True
             elif at is ActionType.HOTKEY:
                 page = await self._current_page()
                 if action.key is None:
@@ -682,6 +691,7 @@ class NativeBrowserExecutor(Executor):
                     await page.go_forward()
                 else:
                     await page.keyboard.press(_normalize_key_playwright(action.key))
+                input_sent = True
             elif at is ActionType.SCROLL:
                 page = await self._current_page()
                 amount = action.scroll_amount or 800
@@ -695,6 +705,7 @@ class NativeBrowserExecutor(Executor):
                         await page.mouse.wheel(amount, 0)  # positive = right
                     else:
                         await page.mouse.wheel(0, -amount)  # positive = up
+                    input_sent = True
             elif at is ActionType.DRAG:
                 page = await self._current_page()
                 if action.x is None or action.y is None or action.x_end is None or action.y_end is None:
@@ -709,6 +720,7 @@ class NativeBrowserExecutor(Executor):
                         await page.mouse.move(action.x_end, action.y_end)
                     finally:
                         await page.mouse.up()
+                    input_sent = True  # a gesture that broke part-way (move or release failed) is a failed drag
             elif at is ActionType.WAIT:
                 await asyncio.sleep((action.wait_ms or 1000) / 1000)
             elif at in {ActionType.STOP, ActionType.WAIT_FOR_USER}:
@@ -731,6 +743,7 @@ class NativeBrowserExecutor(Executor):
                     await page.mouse.click(*point)
                 file_chooser = await fc_info.value
                 await file_chooser.set_files(file_path)
+                input_sent = True
             elif at is ActionType.READ_TEXT:
                 # READ_TEXT is the explicit escape hatch from vision-only mode:
                 # extracting paragraph innerText has no pixel equivalent, so this
@@ -759,7 +772,11 @@ class NativeBrowserExecutor(Executor):
                         _os.makedirs(parent, exist_ok=True)
                     with open(output_path, "w", encoding="utf-8") as fh:
                         fh.write(extracted)
-                after_path = await self._capture_after()
+                try:
+                    after_path = await self._capture_after()
+                except Exception as exc:  # the text was read (and written): keep it, say the screenshot failed
+                    logger.debug("screenshot after read_text failed: %s", exc)
+                    return self._ok(action, extracted[:500], None)
                 return self._ok(action, extracted[:500], after_path)
             elif at is ActionType.UPLOAD_FILE_NATIVE:
                 file_path = action.text
@@ -791,6 +808,7 @@ class NativeBrowserExecutor(Executor):
                         FailureCategory.EXECUTION_TARGET_NOT_FOUND,
                     )
                 await page.mouse.click(*point)
+                input_sent = True
 
                 # Wait for OS picker to appear, then run deterministic macro.
                 await asyncio.sleep(1.0)
@@ -848,6 +866,10 @@ class NativeBrowserExecutor(Executor):
                 detail += f". {tab_note}"
             return self._ok(action, detail, after_path)
         except Exception as exc:
+            if input_sent:
+                # KAN-400: the input ran; what failed is the step after it. Report the action as run, with
+                # no after screenshot (artifact_path stays None: never name one that was not taken).
+                return self._ok(action, redact(f"{at.value} ran; the step after it failed: {exc}", secret_values), None)
             return self._fail(action, redact(f"{at.value} failed: {exc}", secret_values), FailureCategory.EXECUTION_ERROR)
         finally:
             if pending_tabs is not None:
@@ -868,8 +890,11 @@ class NativeBrowserExecutor(Executor):
         before = await page.screenshot(type="png")
         async with _keys_held(page, action):
             await page.mouse.click(*point, button="right")
-        await asyncio.sleep(self._action_delay(ActionType.RIGHT_CLICK))
-        after = await page.screenshot(type="png")
+        try:
+            await asyncio.sleep(self._action_delay(ActionType.RIGHT_CLICK))
+            after = await page.screenshot(type="png")
+        except Exception as exc:  # KAN-400: the right-click ran; only the look at the result failed
+            return self._ok(action, f"right_click ran; the step after it failed: {exc}", None)
         if not _screens_differ(before, after):
             return self._fail(
                 action,
@@ -877,8 +902,12 @@ class NativeBrowserExecutor(Executor):
                 "visible in screenshots; use a left-click, a keyboard shortcut or the page's own controls.",
                 FailureCategory.CLICK_NO_EFFECT,
             )
-        after_path = await self._capture_after()
-        return self._ok(action, f"Executed right_click{holding_phrase(action.modifiers)}", after_path)
+        detail = f"Executed right_click{holding_phrase(action.modifiers)}"
+        try:
+            after_path = await self._capture_after()
+        except Exception as exc:  # KAN-400
+            return self._ok(action, f"right_click ran; the step after it failed: {exc}", None)
+        return self._ok(action, detail, after_path)
 
     def _action_delay(self, action_type: ActionType) -> float:
         """Return the post-action settle delay appropriate for each action type."""

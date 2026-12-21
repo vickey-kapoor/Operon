@@ -1,0 +1,98 @@
+"""KAN-400: input that ran is not reported as failed when the step after it (screenshot) fails."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import pytest
+
+from operon.models.policy import ActionType, AgentAction
+from tests.executor.test_browser_native_more_actions import _executor, _page
+
+
+def _boom(executor) -> None:
+    executor._capture_after = AsyncMock(side_effect=RuntimeError("screenshot exploded"))
+
+
+@pytest.mark.asyncio
+async def test_click_whose_after_screenshot_fails_is_reported_as_run(tmp_path: Path) -> None:
+    page = _page()
+    executor = _executor(tmp_path, page)
+    _boom(executor)
+
+    result = await executor.execute(AgentAction(action_type=ActionType.CLICK, x=10, y=20))
+
+    page.mouse.click.assert_awaited_once()
+    assert result.success is True
+    assert result.artifact_path is None
+    assert result.failure_category is None
+    assert "click ran" in result.detail
+    assert "screenshot exploded" in result.detail
+
+
+@pytest.mark.asyncio
+async def test_type_whose_after_screenshot_fails_is_reported_as_run(tmp_path: Path) -> None:
+    page = _page()
+    executor = _executor(tmp_path, page)
+    _boom(executor)
+
+    result = await executor.execute(AgentAction(action_type=ActionType.TYPE, text="hello"))
+
+    page.keyboard.type.assert_awaited_once_with("hello")
+    assert result.success is True
+    assert result.artifact_path is None
+    assert "type ran" in result.detail
+    assert "type failed:" not in result.detail
+
+
+@pytest.mark.asyncio
+async def test_scroll_whose_settle_fails_is_reported_as_run(tmp_path: Path) -> None:
+    page = _page()
+    executor = _executor(tmp_path, page)
+    executor.settle_now = AsyncMock(side_effect=RuntimeError("settle exploded"))
+
+    result = await executor.execute(AgentAction(action_type=ActionType.SCROLL, x=50, y=50, scroll_amount=300))
+
+    page.mouse.wheel.assert_awaited_once()
+    assert result.success is True
+    assert result.artifact_path is None
+    assert "scroll ran" in result.detail
+    assert "settle exploded" in result.detail
+
+
+@pytest.mark.asyncio
+async def test_a_click_that_fails_before_input_is_still_a_failure(tmp_path: Path) -> None:
+    page = _page()
+    page.mouse.click = AsyncMock(side_effect=RuntimeError("target closed"))
+    executor = _executor(tmp_path, page)
+
+    result = await executor.execute(AgentAction(action_type=ActionType.CLICK, x=10, y=20))
+
+    assert result.success is False
+    assert result.detail.startswith("click failed:")
+    assert "target closed" in result.detail
+
+
+@pytest.mark.asyncio
+async def test_a_type_that_fails_between_the_focus_click_and_the_keys_stays_a_failure(tmp_path: Path) -> None:
+    page = _page()
+    page.keyboard.type = AsyncMock(side_effect=RuntimeError("keyboard gone"))
+    executor = _executor(tmp_path, page)
+
+    result = await executor.execute(AgentAction(action_type=ActionType.TYPE, text="hi", x=5, y=5))
+
+    assert result.success is False
+    assert result.detail.startswith("type failed:")
+
+
+@pytest.mark.asyncio
+async def test_a_secret_that_cannot_be_resolved_still_says_type_failed(tmp_path: Path) -> None:
+    page = _page()
+    executor = _executor(tmp_path, page)
+
+    result = await executor.execute(AgentAction(action_type=ActionType.TYPE, text="{{secret:NO_SUCH_SECRET}}"))
+
+    assert result.success is False
+    assert result.detail.startswith("type failed:")
+    page.keyboard.type.assert_not_awaited()

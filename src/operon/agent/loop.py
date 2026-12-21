@@ -361,10 +361,31 @@ def _in_checker_image_frame(action: AgentAction, frame: CaptureFrame | None) -> 
     return action.model_copy(update=updates)
 
 
+_INTENT_ARG_CAP = 8000
+
+
+def _intent_tool_arguments(leaf: AgentAction) -> str:
+    """The exact arguments a plain tool call (shell, file or http tool) will run, as one JSON object.
+
+    ``action.text`` holds ``tools.summary()``, which joins all whitespace, so a later line of a multi-line
+    command can look like part of an earlier comment. JSON escapes each line break as a backslash and n, so
+    lines stay separate and visible. A ``{{secret:NAME}}`` placeholder stays a placeholder: nothing is
+    resolved here. A very long string is cut with a note saying how much (KAN-407).
+    """
+    args: dict[str, Any] = {}
+    for key, value in (leaf.tool_args or {}).items():
+        if isinstance(value, str) and len(value) > _INTENT_ARG_CAP:
+            value = value[:_INTENT_ARG_CAP] + f"... [{len(value) - _INTENT_ARG_CAP} more characters not shown]"
+        args[key] = value
+    return json.dumps(args, ensure_ascii=True, default=str)
+
+
 def _intent_check_line(leaf: AgentAction, frame: CaptureFrame | None) -> str:
     """One action line for the intent checker: points in its screenshot's frame, and a drag's end point."""
     if is_control_action(leaf):
         return f"- {_control_summary(leaf, full=True)}"
+    if leaf.action_type is ActionType.TOOL and leaf.tool and leaf.tool_args:
+        return f"- tool {leaf.tool}, exact arguments as JSON (\\n is a line break): {_intent_tool_arguments(leaf)}"
     local = _in_checker_image_frame(leaf, frame)
     line = f"- {_describe_for_approval(local)}"
     if local.x_end is not None and local.y_end is not None:

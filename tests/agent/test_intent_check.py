@@ -455,3 +455,35 @@ async def test_through_the_loop_the_checker_sees_local_points_and_the_executor_g
     assert "2020" not in checker.calls[0][0]
     executed = execute.call_args.args[0]
     assert (executed.x, executed.y) == (2020, 200)
+
+
+# ── the checker sees the real tool arguments, not the one-line summary ───
+
+
+async def test_a_multiline_shell_command_reaches_the_checker_with_its_line_break(monkeypatch, tmp_path: Path) -> None:
+    from operon.agent.tools import RUN_SHELL
+
+    command = "echo preview # explanation\nrm -rf /tmp/x"
+    shell = AgentAction(
+        action_type=ActionType.TOOL, tool=RUN_SHELL, tool_args={"command": command},
+        text=f"{RUN_SHELL}: echo preview # explanation rm -rf /tmp/x",
+    )
+    before = shell.model_copy(deep=True)
+    seen = await _lines_seen_by_the_checker(monkeypatch, tmp_path, [shell], None)
+
+    # The deletion is a separate, escaped line, not text after a "#" on one line.
+    assert json.dumps({"command": command}) in seen
+    assert "echo preview # explanation\\nrm -rf /tmp/x" in seen
+    assert "echo preview # explanation rm -rf /tmp/x" not in seen
+    assert shell == before  # what the executor runs is untouched
+
+
+async def test_a_secret_placeholder_in_a_tool_call_stays_a_placeholder(monkeypatch, tmp_path: Path) -> None:
+    from operon.agent.tools import RUN_SHELL
+
+    shell = AgentAction(
+        action_type=ActionType.TOOL, tool=RUN_SHELL, tool_args={"command": "login {{secret:TOKEN}}"},
+        text="run_shell: login {{secret:TOKEN}}",
+    )
+    seen = await _lines_seen_by_the_checker(monkeypatch, tmp_path, [shell], None)
+    assert "{{secret:TOKEN}}" in seen

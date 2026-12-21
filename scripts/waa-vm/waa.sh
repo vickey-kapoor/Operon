@@ -46,7 +46,7 @@ DIAG_AFTER="${DIAG_AFTER:-7200}"
 DIAG_SETTLE="${DIAG_SETTLE:-2}"          # wait after the receiver starts, before the first key
 DIAG_REPLY_WAIT="${DIAG_REPLY_WAIT:-60}" # wait for Windows to post its files, before the last screenshot
 DIAG_KEY_DELAY="${DIAG_KEY_DELAY:-0.05}" # pause between typed keys, and how long Win+R gets to open the Run box
-DIAG_RUN_WAIT="${DIAG_RUN_WAIT:-3}"
+DIAG_RUN_WAIT="${DIAG_RUN_WAIT:-8}"
 # start(): how long WAA's server gets to answer, and how often it is asked (tests set both small).
 START_WAIT="${START_WAIT:-1200}"
 START_POLL="${START_POLL:-10}"
@@ -142,7 +142,7 @@ read -r -d '' QMP_TYPE <<'PY' || true
 import json, socket, sys, time
 command = sys.argv[1]
 key_delay = float(sys.argv[2]) if len(sys.argv) > 2 else 0.05
-run_wait = float(sys.argv[3]) if len(sys.argv) > 3 else 3.0
+run_wait = float(sys.argv[3]) if len(sys.argv) > 3 else 8.0
 log = open("/shots/qmp.log", "a")
 def note(line):
     log.write(line if line else "(no reply)\n")
@@ -192,10 +192,11 @@ except Exception as exc:
     note("error: " + repr(exc) + "\n")
 PY
 
-# The command typed into Windows' Run box (limit 259 characters; irm, not iwr, so it needs no -UseBasicParsing). It posts WAA's own setup log, the open ports and
+# The command typed into Windows' Run box (limit 259 characters; irm, not iwr, so it needs no -UseBasicParsing). The log is read with gc, not sent with -InFile:
+# install.bat still has it open for writing while setup.ps1 hangs, and -InFile refuses a file that is open for writing. It posts WAA's own setup log, the open ports and
 # the logon task that starts WAA's server to the receiver below, which the guest reaches at the container's address.
 read -r -d '' DIAG_COMMAND <<'CMD' || true
-powershell -c "$u='http://20.20.20.1:8099/';irm -Method Post -InFile C:\oem\ps_script_log.txt ($u+'log');irm -Method Post -Body (netstat -ano|Out-String) ($u+'net');irm -Method Post -Body (Get-ScheduledTask 'WindowsArena*'|fl *|Out-String) ($u+'task')"
+powershell -c "$u='http://20.20.20.1:8099/';irm -Me Post -Body (gc C:\oem\ps_script_log.txt -Raw) ($u+'log');irm -Me Post -Body (netstat -ano|Out-String) ($u+'net');irm -Me Post -Body (Get-ScheduledTaskInfo WindowsArena_OnLogon|fl|Out-String) ($u+'task')"
 CMD
 
 # The python run inside WAA's container (docker exec -d): a tiny HTTP receiver for what the command above posts.
@@ -237,6 +238,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 server = http.server.HTTPServer(("0.0.0.0", port), Handler)
+print("diag receiver listening on 0.0.0.0:%d, writing to %s" % (port, folder), flush=True)
 threading.Timer(lifetime, server.shutdown).start()
 server.serve_forever()
 PY
@@ -265,7 +267,8 @@ probe_server() {
 windows_diag() {
   local log="$2/shots.log"
   echo "$(date -u +%FT%TZ) windows diagnostics: starting the receiver and typing the command" >>"$log" 2>&1 || true
-  docker exec -d "$1" python3 -c "$DIAG_RECEIVER" >>"$log" 2>&1 || true
+  # Its own output (the listening line, or why it could not start) goes to /shots/diag-receiver.log.
+  docker exec -d "$1" sh -c 'exec python3 -c "$1" >>/shots/diag-receiver.log 2>&1' sh "$DIAG_RECEIVER" >>"$log" 2>&1 || true
   sleep "$DIAG_SETTLE" || true
   docker exec "$1" python3 -c "$QMP_TYPE" "$DIAG_COMMAND" "$DIAG_KEY_DELAY" "$DIAG_RUN_WAIT" >>"$log" 2>&1 || true
   sleep "$DIAG_REPLY_WAIT" || true

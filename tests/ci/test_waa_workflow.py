@@ -220,10 +220,11 @@ if name == "operon-waa":
 if name == "operon-waa-build":
     storage = dict(mounts)["/storage"]
     # Ends when waa.sh's shots.log holds what the test expects ([[text, count], ...]), not after a fixed time: a loaded
-    # machine then still sees every line. After 60 s it ends anyway, so a missing line fails the test, not hangs it.
+    # machine then still sees every line. After 40 s (under _waa_sh's own 60 s limit) it ends anyway, so a missing line
+    # fails the test on its assert, not as a TimeoutExpired.
     until = json.loads(os.environ.get("FAKE_BUILD_UNTIL", "[]"))
     shots_log = os.path.join(dict(mounts)["/shots"], "shots.log")
-    deadline = time.time() + 60
+    deadline = time.time() + 40
     while until and time.time() < deadline:
         try:
             text = open(shots_log, encoding="utf-8").read()
@@ -775,7 +776,8 @@ def test_the_diag_command_fits_the_run_box_and_every_character_has_a_key() -> No
     # keys_for and its tables, without the part that reads argv and connects
     exec(code[code.index("PLAIN = "):code.index("plan = ")], namespace)
     assert [ch for ch in command if namespace["keys_for"](ch) is None] == []
-    assert command.startswith("powershell -c ") and "C:\\oem\\ps_script_log.txt" in command
+    assert command.startswith("powershell -c ") and "-Body (gc C:\\oem\\ps_script_log.txt -Raw)" in command and "-InFile" not in command
+    assert "Get-ScheduledTaskInfo" in command and "netstat -ano" in command
     assert "8099" in command and "20.20.20.1" in command
 
 
@@ -797,12 +799,12 @@ def test_qmp_type_opens_run_with_win_r_types_each_character_and_presses_enter(tm
                 "'": ["apostrophe"], "\\": ["backslash"], "/": ["slash"], "-": ["minus"], "=": ["equal"],
                 ";": ["semicolon"], ".": ["dot"], "_": ["shift", "minus"]}
     for ch, keys in expected.items():
-        assert ch in command or ch == "{"
         for typed_ch, typed_keys in zip(command, typed, strict=True):
             if typed_ch == ch:
                 assert typed_keys == keys
     # a character the table lacks is checked for in the snippet itself (the diag command has no "{")
-    assert _run_type(tmp_path, "a{b")[1:-1] == [["a"], ["shift", "bracket_left"], ["b"]]
+    # characters the table has that the command does not use
+    assert _run_type(tmp_path, "a{*}b")[1:-1] == [["a"], ["shift", "bracket_left"], ["shift", "8"], ["shift", "bracket_right"], ["b"]]
 
 
 def test_qmp_type_sends_no_key_at_all_when_one_character_has_no_key(tmp_path: Path) -> None:
@@ -819,7 +821,7 @@ def _start_receiver(tmp: Path, folder: Path, lifetime: str = "30"):
     port = probe.getsockname()[1]
     probe.close()
     proc = subprocess.Popen([sys.executable, "-c", _snippet("DIAG_RECEIVER"), str(port), str(folder), lifetime],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            stdout=(tmp / f"receiver-{port}.log").open("w"), stderr=subprocess.STDOUT)
     deadline = time.time() + 10
     while time.time() < deadline:
         try:
@@ -852,6 +854,7 @@ def test_the_diag_receiver_writes_three_known_paths_and_nothing_else(tmp_path: P
     folder.mkdir()
     proc, port = _start_receiver(tmp_path, folder)
     try:
+        assert f"diag receiver listening on 0.0.0.0:{port}" in (tmp_path / f"receiver-{port}.log").read_text(encoding="utf-8")
         assert _post(port, "/log", b"setup log", "9") == 200
         assert (folder / "diag-log.txt").read_bytes() == b"setup log"
         assert _post(port, "/net", b"ports", "5") == 200 and _post(port, "/task", b"task", "4") == 200
@@ -900,7 +903,7 @@ def _diag_env(until: list, **extra: str) -> dict[str, str]:
 
 def _diag_runs(tmp: Path) -> list[str]:
     return [line for line in (tmp / "docker.log").read_text(encoding="utf-8").splitlines()
-            if line.startswith("exec -d operon-waa-build python3 ")]
+            if line.startswith("exec -d operon-waa-build sh -c ")]
 
 
 def test_every_shot_logs_a_probe_line_and_the_wiring_is_logged_once(tmp_path: Path) -> None:
@@ -964,7 +967,7 @@ def test_a_start_that_never_answers_runs_windows_diag_once_before_its_last_scree
                    DIAG_REPLY_WAIT="0")
     assert done.returncode != 0 and "did not answer within 1 minutes" in done.stdout + done.stderr  # same message
     docker = (tmp_path / "docker.log").read_text(encoding="utf-8")
-    receivers = [m.start() for m in re.finditer(r"^exec -d operon-waa python3 ", docker, re.M)]
+    receivers = [m.start() for m in re.finditer(r"^exec -d operon-waa sh -c ", docker, re.M)]
     assert len(receivers) == 1
     typed = docker.index(_diag_command())
     assert receivers[0] < typed < docker.rindex('"screendump"')  # the receiver, the typing, then the last screenshot
@@ -986,3 +989,11 @@ def test_a_start_whose_container_stopped_runs_no_windows_diag(tmp_path: Path) ->
     done = _waa_sh(tmp_path, "start", START_WAIT="5", START_POLL="1")
     assert done.returncode != 0 and "stopped before its server answered" in done.stdout + done.stderr
     assert "exec -d" not in (tmp_path / "docker.log").read_text(encoding="utf-8")
+
+
+def test_the_receiver_runs_with_its_output_kept_in_the_shots_folder(tmp_path: Path) -> None:
+    _with_iso(tmp_path)
+    done = _waa_sh(tmp_path, "build-image", **_diag_env([["diag files in operon-waa-build", 1]]))
+    assert done.returncode == 0, done.stdout + done.stderr
+    docker = (tmp_path / "docker.log").read_text(encoding="utf-8")
+    assert "sh -c exec python3 -c \"$1\" >>/shots/diag-receiver.log 2>&1 sh import http.server" in docker

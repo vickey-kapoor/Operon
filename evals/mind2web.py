@@ -151,7 +151,8 @@ def operon_command(task: dict[str, Any], max_steps: int, python: str | None = No
 def operon_env(runs_root: str | None = None, model: str = "", gemini_model: str = "",
                gemini_base_url: str = "") -> dict[str, str]:
     """The environment of one ``operon run``. Every model setting is set, never inherited (KAN-361, KAN-373): a
-    Gemini run forces computer_use and an empty profile; a profile run selects the model backend."""
+    Gemini run forces computer_use and an empty profile; a profile run selects the model backend. The Gemini
+    endpoint is passed in as ``gemini_base_url`` (empty = Google's), never taken from the shell (KAN-401)."""
     env = {**os.environ, "PYTHONUNBUFFERED": "1"}
     if runs_root:
         env["OPERON_RUNS_ROOT"] = runs_root
@@ -647,6 +648,8 @@ def checked_base_url(text: str) -> str:
     a URL whose host cannot be read the same way by two parsers is refused (KAN-401)."""
     if not text:
         return ""
+    if text != text.strip():
+        raise argparse.ArgumentTypeError(f"{text!r} has leading or trailing whitespace")
     host = transport_host(text)
     scheme = text.split(":", 1)[0].lower()
     if host is None or scheme not in ("http", "https"):
@@ -654,6 +657,9 @@ def checked_base_url(text: str) -> str:
     if "@" in text:
         # An endpoint needs no login in its URL, and the URL is saved in the report as given.
         raise argparse.ArgumentTypeError("an endpoint URL must not carry a user name or password ('@')")
+    if "?" in text or "#" in text:
+        # A query or fragment could carry a token, and the URL is saved in the report as given.
+        raise argparse.ArgumentTypeError("an endpoint URL must not carry a query or fragment ('?' or '#')")
     if scheme == "http" and host not in LOOPBACK_HOSTS and host.strip("[]") not in LOOPBACK_HOSTS:
         raise argparse.ArgumentTypeError(f"{text!r} would send the key in clear text; use https, or a loopback host")
     return text
@@ -1025,8 +1031,11 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--grader-dir", default=".var/mind2web-grader")
         p.add_argument("--grader-python", default=None, help="Python with openai==1.68.2, backoff and Pillow")
         p.add_argument("--grader-model", default=GRADER_MODEL)
+        grader_help = ("OpenAI endpoint for the grader; empty = OpenAI's. Set explicitly, never read from the shell; "
+                       "plain http only for loopback")
         p.add_argument("--grader-base-url", default="", type=checked_base_url,
-                       help="OpenAI endpoint for the grader; empty = OpenAI's. Set explicitly, never read from the shell; plain http only for loopback; recorded in the report (KAN-401)")
+                       help=grader_help + ("; recorded in the report (KAN-401)" if name == "grade"
+                                           else "; this check writes no report (KAN-401)"))
         p.add_argument("--fetch", action="store_true", help="download the pinned grader files first")
         if name == "grade":
             p.add_argument("--report", required=True)

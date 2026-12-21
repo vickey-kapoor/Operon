@@ -964,7 +964,8 @@ def test_kan_401_a_shell_openai_endpoint_never_reaches_the_grader(tmp_path: Path
 
 @pytest.mark.parametrize("flag", ["--gemini-base-url", "--grader-base-url"])
 def test_kan_401_a_plain_http_endpoint_off_this_machine_is_refused(flag: str, tmp_path: Path, capsys) -> None:
-    bad = ["http://proxy.example/v1", "http://192.168.0.5:8080", "ftp://127.0.0.1/", "http://localhost\\@evil.example/", "proxy.example"]
+    bad = ["http://proxy.example/v1", "http://192.168.0.5:8080", "ftp://127.0.0.1/", "http://localhost\\@evil.example/", "proxy.example",
+           "https://proxy.example/v1?token=abc", "http://127.0.0.1:9/x#frag", "https://proxy.example/v1 ", " https://proxy.example/v1"]
     sub = "run" if flag == "--gemini-base-url" else "check-grader"
     for url in bad:
         seen: list = []
@@ -979,6 +980,26 @@ def test_kan_401_a_plain_http_endpoint_off_this_machine_is_refused(flag: str, tm
 def test_kan_401_an_endpoint_with_a_login_is_refused_so_the_report_never_saves_it(url: str) -> None:
     with pytest.raises(argparse.ArgumentTypeError):
         m.checked_base_url(url)
+
+
+def test_kan_401_the_grade_command_gives_every_grader_call_the_clean_env(tmp_path: Path, monkeypatch) -> None:
+    for name in ("OPENAI_BASE_URL", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID", "OPENAI_LOG"):
+        monkeypatch.setenv(name, "inherited-from-the-runner")
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1"])
+    for extra, expected in (([], None), (["--grader-base-url", "http://127.0.0.1:9/v1"], "http://127.0.0.1:9/v1")):
+        seen: list[dict] = []
+
+        def fake(cmd, env, **kw):  # labels nothing, so the one-task retry runs too
+            seen.append(env)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        m.main(["grade", "--report", str(report), "--trajectories", str(traj), "--grader-dir", str(grader),
+                "--grader-python", sys.executable, *extra], run=fake)
+        assert len(seen) == m.GRADER_ATTEMPTS and len(seen) >= 2
+        for env in seen:
+            assert env["OPENAI_API_KEY"] == KEY and env.get("OPENAI_BASE_URL") == expected
+            assert not [n for n in m.GRADER_OPENAI_NAMES if n != "OPENAI_BASE_URL" and n in env]
 
 
 def test_kan_401_the_report_names_a_non_default_endpoint(tmp_path: Path, monkeypatch) -> None:

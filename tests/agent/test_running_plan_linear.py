@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from unittest.mock import Mock
 
 import pytest
 
@@ -62,6 +63,16 @@ def test_every_reader_runs_in_linear_time_on_a_long_repeated_unit(unit: str, fla
         pytest.fail(f"readers on 200 KB of {unit!r} (flag {flag}) took over 60 s")
     assert done.returncode == 0, done.stderr
     assert float(done.stdout.strip()) < 1.0, (unit, flag, done.stdout)  # the slowest single call
+
+
+def test_empty_lines_keep_their_place_without_inline_header_scans(monkeypatch) -> None:
+    from operon.agent import running_plan as rp
+
+    header = Mock(wraps=rp._INLINE_HEADER)
+    monkeypatch.setattr(rp, "_INLINE_HEADER", header)
+    text = "before\x0b\x0cPLAN:\n[x] save\x0b\x0cafter"
+    assert rp.strip_plan_block(text) == "before\n\n\nafter"
+    assert all(call.args[0] for call in header.match.call_args_list)
 
 
 def test_a_normal_plan_is_unchanged_by_the_gap_bound(monkeypatch) -> None:

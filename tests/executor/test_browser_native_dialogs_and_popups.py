@@ -5,7 +5,6 @@ No browser is launched. The real-Chromium versions are in tests/browser_e2e.
 from __future__ import annotations
 
 import asyncio
-import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -16,8 +15,8 @@ from operon.models.policy import ActionType, AgentAction
 
 
 @pytest.fixture()
-def executor():
-    os.environ["OPERON_TEST_SAFE_MODE"] = "true"
+def executor(monkeypatch):
+    monkeypatch.setenv("OPERON_TEST_SAFE_MODE", "true")
     from operon.executor.browser_native import NativeBrowserExecutor
 
     ex = NativeBrowserExecutor(headless=True)

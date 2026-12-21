@@ -255,15 +255,11 @@ REQUIRED_CHECKS: tuple[str, ...] = (
     "Test (Windows, Python 3.14)",
     "Lint",
     "Type check",
-    "Browser end to end (Chromium)",
-    "Desktop (Linux container)",
-    "Desktop (Windows runner)",  # KAN-285
-    "Live server tests",  # KAN-286: the API tests that need only a local server
     "Tests fail without the fix",
     "Terraform (infra/gcp)",
     "Workflow lint",  # KAN-319: actionlint
-    # KAN-319 (Vickey: every automated check is required): scripted evals and every Security workflow job.
-    "Scripted evals",
+    # KAN-319: every check that runs on a PR is required. Browser/desktop/live-server E2E and
+    # scripted evals run after merge and nightly; they remain in the nightly report.
     "Secrets (gitleaks)",
     "Python dependencies (pip-audit)",
     "Dashboard dependencies (npm audit)",

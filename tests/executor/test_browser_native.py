@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import io
-import tempfile
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -50,55 +50,32 @@ async def test_close_session_finalizes_single_recorded_video(tmp_path: Path) -> 
     session.playwright.stop.assert_awaited_once()
 
 
+def _install_fake_playwright(monkeypatch: pytest.MonkeyPatch):
+    # The executor tracks pages in a WeakSet.
+    page = Mock(
+        spec_set=["url", "bring_to_front", "goto", "evaluate", "keyboard", "wait_for_load_state", "on"],
+        url="about:blank",
+        bring_to_front=AsyncMock(),
+        goto=AsyncMock(),
+        evaluate=AsyncMock(),
+        keyboard=SimpleNamespace(press=AsyncMock()),
+        wait_for_load_state=AsyncMock(),
+        on=Mock(),
+    )
+    context = SimpleNamespace(page=page, new_page=AsyncMock(return_value=page), close=AsyncMock())
+    browser = SimpleNamespace(new_context=AsyncMock(return_value=context), close=AsyncMock())
+    chromium = SimpleNamespace(launch=AsyncMock(return_value=browser), executable_path=r"C:\playwright\chrome.exe")
+    playwright = SimpleNamespace(browser=browser, chromium=chromium, stop=AsyncMock())
+    manager = SimpleNamespace(start=AsyncMock(return_value=playwright))
+    monkeypatch.setitem(sys.modules, "playwright.async_api", SimpleNamespace(async_playwright=lambda: manager))
+    return playwright
+
+
 @pytest.mark.asyncio
 async def test_ensure_session_enables_recording_for_all_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPERON_TEST_SAFE_MODE", raising=False)
 
-    class FakePage:
-        url = "about:blank"
-
-        def __init__(self) -> None:
-            self.bring_to_front = AsyncMock()
-            self.goto = AsyncMock()
-            self.evaluate = AsyncMock()
-            self.keyboard = SimpleNamespace(press=AsyncMock())
-            self.wait_for_load_state = AsyncMock()
-            self.on = lambda *_args, **_kwargs: None
-
-    class FakeContext:
-        def __init__(self) -> None:
-            self.page = FakePage()
-
-        async def new_page(self):
-            return self.page
-
-    class FakeBrowser:
-        def __init__(self) -> None:
-            self.new_context = AsyncMock(side_effect=self._new_context)
-            self.context_kwargs = None
-
-        async def _new_context(self, **kwargs):
-            self.context_kwargs = kwargs
-            return FakeContext()
-
-    class FakePlaywright:
-        def __init__(self) -> None:
-            self.browser = FakeBrowser()
-            self.chromium = SimpleNamespace(
-                launch=AsyncMock(return_value=self.browser),
-                executable_path="C:\\playwright\\chrome.exe",
-            )
-
-    class FakeManager:
-        def __init__(self) -> None:
-            self.playwright = FakePlaywright()
-
-        async def start(self):
-            return self.playwright
-
-    manager = FakeManager()
-    fake_module = SimpleNamespace(async_playwright=lambda: manager)
-    monkeypatch.setitem(__import__("sys").modules, "playwright.async_api", fake_module)
+    playwright = _install_fake_playwright(monkeypatch)
 
     executor = NativeBrowserExecutor(
         artifact_dir=tmp_path,
@@ -114,10 +91,11 @@ async def test_ensure_session_enables_recording_for_all_runs(tmp_path: Path, mon
     assert session.video_dir == tmp_path / "run-123" / "session_video"
     assert session.browser_pid == 4321
     assert session.video_dir.exists()
-    assert manager.playwright.browser.context_kwargs["viewport"] == {"width": 1920, "height": 1080}
-    assert manager.playwright.browser.context_kwargs["record_video_dir"] == str(session.video_dir)
-    assert manager.playwright.browser.context_kwargs["record_video_size"] == {"width": 1920, "height": 1080}
-    manager.playwright.chromium.launch.assert_awaited_once_with(
+    context_kwargs = playwright.browser.new_context.await_args.kwargs
+    assert context_kwargs["viewport"] == {"width": 1920, "height": 1080}
+    assert context_kwargs["record_video_dir"] == str(session.video_dir)
+    assert context_kwargs["record_video_size"] == {"width": 1920, "height": 1080}
+    playwright.chromium.launch.assert_awaited_once_with(
         headless=False,
         args=["--window-size=1920,1080", "--window-position=0,0"],
     )
@@ -128,53 +106,14 @@ async def test_ensure_session_enables_recording_for_all_runs(tmp_path: Path, mon
 
 @pytest.mark.asyncio
 async def test_ensure_session_uses_per_run_headless_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    class FakePage:
-        url = "about:blank"
-
-        def __init__(self) -> None:
-            self.bring_to_front = AsyncMock()
-            self.goto = AsyncMock()
-            self.evaluate = AsyncMock()
-            self.keyboard = SimpleNamespace(press=AsyncMock())
-            self.wait_for_load_state = AsyncMock()
-            self.on = lambda *_args, **_kwargs: None
-
-    class FakeContext:
-        def __init__(self) -> None:
-            self.page = FakePage()
-
-        async def new_page(self):
-            return self.page
-
-    class FakeBrowser:
-        def __init__(self) -> None:
-            self.new_context = AsyncMock(return_value=FakeContext())
-
-    class FakePlaywright:
-        def __init__(self) -> None:
-            self.browser = FakeBrowser()
-            self.chromium = SimpleNamespace(
-                launch=AsyncMock(return_value=self.browser),
-                executable_path="C:\\playwright\\chrome.exe",
-            )
-
-    class FakeManager:
-        def __init__(self) -> None:
-            self.playwright = FakePlaywright()
-
-        async def start(self):
-            return self.playwright
-
-    manager = FakeManager()
-    fake_module = SimpleNamespace(async_playwright=lambda: manager)
-    monkeypatch.setitem(__import__("sys").modules, "playwright.async_api", fake_module)
+    playwright = _install_fake_playwright(monkeypatch)
 
     executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=False, viewport_width=1440, viewport_height=900)
     executor.configure_run("run-override", headless=True)
 
     await executor._ensure_session("run-override")
 
-    manager.playwright.chromium.launch.assert_awaited_once_with(
+    playwright.chromium.launch.assert_awaited_once_with(
         headless=True,
         args=["--window-size=1440,900", "--window-position=0,0"],
     )
@@ -186,46 +125,7 @@ async def test_ensure_session_closes_stale_sessions_before_launch(
 ) -> None:
     monkeypatch.delenv("OPERON_TEST_SAFE_MODE", raising=False)
 
-    class FakePage:
-        url = "about:blank"
-
-        def __init__(self) -> None:
-            self.bring_to_front = AsyncMock()
-            self.goto = AsyncMock()
-            self.evaluate = AsyncMock()
-            self.keyboard = SimpleNamespace(press=AsyncMock())
-            self.wait_for_load_state = AsyncMock()
-            self.on = lambda *_args, **_kwargs: None
-
-    class FakeContext:
-        def __init__(self) -> None:
-            self.page = FakePage()
-
-        async def new_page(self):
-            return self.page
-
-    class FakeBrowser:
-        def __init__(self) -> None:
-            self.new_context = AsyncMock(return_value=FakeContext())
-
-    class FakePlaywright:
-        def __init__(self) -> None:
-            self.browser = FakeBrowser()
-            self.chromium = SimpleNamespace(
-                launch=AsyncMock(return_value=self.browser),
-                executable_path="C:\\playwright\\chrome.exe",
-            )
-
-    class FakeManager:
-        def __init__(self) -> None:
-            self.playwright = FakePlaywright()
-
-        async def start(self):
-            return self.playwright
-
-    manager = FakeManager()
-    fake_module = SimpleNamespace(async_playwright=lambda: manager)
-    monkeypatch.setitem(__import__("sys").modules, "playwright.async_api", fake_module)
+    _install_fake_playwright(monkeypatch)
 
     executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=False)
     stale_session = _BrowserSession(
@@ -255,55 +155,14 @@ async def test_ensure_session_closes_stale_sessions_before_launch(
 async def test_ensure_session_forces_headless_in_test_safe_mode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    class FakePage:
-        url = "about:blank"
-
-        def __init__(self) -> None:
-            self.bring_to_front = AsyncMock()
-            self.goto = AsyncMock()
-            self.evaluate = AsyncMock()
-            self.keyboard = SimpleNamespace(press=AsyncMock())
-            self.wait_for_load_state = AsyncMock()
-            self.on = lambda *_args, **_kwargs: None
-
-    class FakeContext:
-        def __init__(self) -> None:
-            self.page = FakePage()
-
-        async def new_page(self):
-            return self.page
-
-    class FakeBrowser:
-        def __init__(self) -> None:
-            self.new_context = AsyncMock(return_value=FakeContext())
-            self.context_kwargs = None
-
-        async def _new_context(self, **kwargs):
-            self.context_kwargs = kwargs
-            return FakeContext()
-
-    class FakePlaywright:
-        def __init__(self) -> None:
-            self.browser = FakeBrowser()
-            self.chromium = SimpleNamespace(launch=AsyncMock(return_value=self.browser))
-
-    class FakeManager:
-        def __init__(self) -> None:
-            self.playwright = FakePlaywright()
-
-        async def start(self):
-            return self.playwright
-
-    manager = FakeManager()
-    fake_module = SimpleNamespace(async_playwright=lambda: manager)
-    monkeypatch.setitem(__import__("sys").modules, "playwright.async_api", fake_module)
+    playwright = _install_fake_playwright(monkeypatch)
     monkeypatch.setenv("OPERON_TEST_SAFE_MODE", "true")
 
     executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=False, viewport_width=1440, viewport_height=900)
 
     await executor._ensure_session("run-safe")
 
-    manager.playwright.chromium.launch.assert_awaited_once_with(
+    playwright.chromium.launch.assert_awaited_once_with(
         headless=True,
         args=["--window-size=1440,900", "--window-position=0,0"],
     )
@@ -551,61 +410,18 @@ async def test_type_no_coords_uses_bare_keyboard_type(tmp_path: Path) -> None:
 # ── CDP port invariant tests ─────────────────────────────────────────────────
 
 
-def _make_fake_playwright_manager(monkeypatch: pytest.MonkeyPatch, viewport_width: int = 1920, viewport_height: int = 1080):
-    """Return a (manager, executor) pair wired up with a fake Playwright."""
+def _headed_browser(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """Use a headed browser with fake process detection and foreground control."""
 
-    class FakePage:
-        url = "about:blank"
-
-        def __init__(self) -> None:
-            self.bring_to_front = AsyncMock()
-            self.goto = AsyncMock()
-            self.evaluate = AsyncMock()
-            self.keyboard = SimpleNamespace(press=AsyncMock())
-            self.wait_for_load_state = AsyncMock()
-            self.on = lambda *_args, **_kwargs: None
-
-    class FakeContext:
-        def __init__(self) -> None:
-            self.page = FakePage()
-            self.close = AsyncMock()
-
-        async def new_page(self):
-            return self.page
-
-    class FakeBrowser:
-        def __init__(self) -> None:
-            self.new_context = AsyncMock(return_value=FakeContext())
-            self.close = AsyncMock()
-
-    class FakePlaywright:
-        def __init__(self) -> None:
-            self.browser = FakeBrowser()
-            self.chromium = SimpleNamespace(
-                launch=AsyncMock(return_value=self.browser),
-                executable_path="C:\\playwright\\chrome.exe",
-            )
-            self.stop = AsyncMock()
-
-    class FakeManager:
-        def __init__(self) -> None:
-            self.playwright = FakePlaywright()
-
-        async def start(self):
-            return self.playwright
-
-    manager = FakeManager()
-    fake_module = SimpleNamespace(async_playwright=lambda: manager)
-    monkeypatch.setitem(__import__("sys").modules, "playwright.async_api", fake_module)
+    playwright = _install_fake_playwright(monkeypatch)
     monkeypatch.delenv("OPERON_TEST_SAFE_MODE", raising=False)
 
-    tmp = Path(tempfile.mkdtemp())
     executor = NativeBrowserExecutor(
-        artifact_dir=tmp, headless=False, viewport_width=viewport_width, viewport_height=viewport_height
+        artifact_dir=tmp_path, headless=False, viewport_width=1920, viewport_height=1080
     )
     executor._bring_browser_to_foreground = AsyncMock()
     executor._detect_browser_pid = lambda *_args: 1234
-    return manager, executor
+    return playwright, executor
 
 
 @pytest.mark.asyncio
@@ -619,10 +435,10 @@ async def test_batch_launch_opens_no_debug_port(
         if env_value is not None:
             monkeypatch.setenv("OPERON_COMMAND_CENTER_MODE", env_value)
 
-        manager, executor = _make_fake_playwright_manager(monkeypatch)
+        playwright, executor = _headed_browser(monkeypatch, tmp_path)
         await executor._ensure_session(f"run-cdp-{env_value}")
 
-        call_kwargs = manager.playwright.chromium.launch.call_args
+        call_kwargs = playwright.chromium.launch.call_args
         assert call_kwargs is not None, f"launch not called for env={env_value}"
         launch_args: list[str] = call_kwargs.kwargs.get("args", [])
         assert not any(a.startswith("--remote-debugging") for a in launch_args), (
@@ -638,15 +454,15 @@ async def test_observable_mode_launches_browser_once_then_reuses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Second observable run must NOT call chromium.launch again — it reuses _obs_browser."""
-    manager, executor = _make_fake_playwright_manager(monkeypatch)
+    playwright, executor = _headed_browser(monkeypatch, tmp_path)
 
     executor.configure_run("run-obs-1", mode="observable")
     await executor._ensure_session("run-obs-1")
-    first_launch_count = manager.playwright.chromium.launch.call_count
+    first_launch_count = playwright.chromium.launch.call_count
 
     executor.configure_run("run-obs-2", mode="observable")
     await executor._ensure_session("run-obs-2")
-    second_launch_count = manager.playwright.chromium.launch.call_count
+    second_launch_count = playwright.chromium.launch.call_count
 
     assert first_launch_count == 1, "first observable run must launch once"
     assert second_launch_count == 1, "second observable run must NOT launch again — reuses persistent browser"
@@ -657,7 +473,7 @@ async def test_observable_mode_close_session_keeps_browser_alive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Closing an observable session must close the context but NOT the browser or playwright."""
-    manager, executor = _make_fake_playwright_manager(monkeypatch)
+    _, executor = _headed_browser(monkeypatch, tmp_path)
 
     executor.configure_run("run-obs", mode="observable")
     session = await executor._ensure_session("run-obs")
@@ -674,7 +490,7 @@ async def test_batch_mode_close_session_kills_browser(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Closing a batch session must fully tear down browser and playwright."""
-    manager, executor = _make_fake_playwright_manager(monkeypatch)
+    _, executor = _headed_browser(monkeypatch, tmp_path)
 
     executor.configure_run("run-batch", mode="batch")
     session = await executor._ensure_session("run-batch")
@@ -691,7 +507,7 @@ async def test_aclose_tears_down_persistent_observable_browser(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """aclose() (the server-shutdown hook) must release the shared observable browser."""
-    manager, executor = _make_fake_playwright_manager(monkeypatch)
+    _, executor = _headed_browser(monkeypatch, tmp_path)
 
     executor.configure_run("run-obs", mode="observable")
     await executor._ensure_session("run-obs")
@@ -718,7 +534,7 @@ async def test_aclose_is_noop_when_no_persistent_browser(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """aclose() on an executor that never launched an observable browser is a safe no-op."""
-    _manager, executor = _make_fake_playwright_manager(monkeypatch)
+    _, executor = _headed_browser(monkeypatch, tmp_path)
 
     assert executor._obs_browser is None
     await executor.aclose()  # must not raise

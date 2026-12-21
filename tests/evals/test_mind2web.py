@@ -963,7 +963,8 @@ def test_kan_401_a_shell_openai_endpoint_never_reaches_the_grader(tmp_path: Path
 
 
 @pytest.mark.parametrize("flag", ["--gemini-base-url", "--grader-base-url"])
-def test_kan_401_a_plain_http_endpoint_off_this_machine_is_refused(flag: str, tmp_path: Path, capsys) -> None:
+def test_kan_401_a_plain_http_endpoint_off_this_machine_is_refused(flag: str, tmp_path: Path, capsys, monkeypatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
     bad = ["http://proxy.example/v1", "http://192.168.0.5:8080", "ftp://127.0.0.1/", "http://localhost\\@evil.example/", "proxy.example",
            "https://proxy.example/v1?token=abc", "http://127.0.0.1:9/x#frag", "https://proxy.example/v1 ", " https://proxy.example/v1"]
     sub = "run" if flag == "--gemini-base-url" else "check-grader"
@@ -971,7 +972,10 @@ def test_kan_401_a_plain_http_endpoint_off_this_machine_is_refused(flag: str, tm
         seen: list = []
         with pytest.raises(SystemExit) as exc:
             m.main([sub, flag, url], run=fake_operon(tmp_path, seen))
+        # Exit code 2 alone is not enough: check-grader also exits for a missing key or grader dir, so the
+        # refusal must be argparse's own error for this option's URL.
         assert exc.value.code == 2 and seen == [], url
+        assert f"argument {flag}: " in capsys.readouterr().err, url
     for url in ("", "https://proxy.example/v1", "http://127.0.0.1:9/x", "http://localhost:9/x", "http://[::1]:9/x"):
         assert m.checked_base_url(url) == url, url
 

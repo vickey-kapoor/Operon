@@ -104,12 +104,13 @@ def test_the_command_is_a_headless_auto_run_from_the_website() -> None:
 def test_a_gemini_run_sets_every_model_setting_whatever_the_parent_has(monkeypatch) -> None:
     for name, value in (("OPERON_BROWSER_BACKEND", "model"), ("OPERON_MODEL_PROFILE", "claude-opus-5-5"),
                         ("OPERON_BROWSER_MODEL", "other"), ("GEMINI_MODEL", "other"), ("OPERON_DONE_CHECK", "on"),
-                        ("OPERON_TOOLS", "all"), ("OPERON_STRUCTURE", "on"), ("OPERON_PLANNER", "on")):
+                        ("OPERON_TOOLS", "all"), ("OPERON_STRUCTURE", "on"), ("OPERON_PLANNER", "on"), ("OPERON_INTENT_CHECK", "on")):
         monkeypatch.setenv(name, value)
     env = m.operon_env("/runs", "", "gemini-3.8-flash")
     assert env["OPERON_BROWSER_BACKEND"] == "computer_use" and env["OPERON_MODEL_PROFILE"] == ""
     assert env["OPERON_BROWSER_MODEL"] == env["GEMINI_MODEL"] == "gemini-3.8-flash"
     assert (env["OPERON_DONE_CHECK"], env["OPERON_PLANNER"], env["OPERON_TOOLS"], env["OPERON_STRUCTURE"]) == ("off",) * 4
+    assert env["OPERON_INTENT_CHECK"] == "off"
     assert env["OPERON_AUTO_CONFIRM"] == "on" and env["OPERON_RUNS_ROOT"] == "/runs"
     assert env["OPERON_BENCHMARK"] == "on"
     assert m.operon_env()["OPERON_BROWSER_MODEL"] == m.DEFAULT_GEMINI_MODEL

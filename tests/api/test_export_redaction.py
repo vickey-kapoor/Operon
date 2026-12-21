@@ -242,9 +242,9 @@ def test_one_export_reads_the_vault_once(run: Path, monkeypatch: pytest.MonkeyPa
     calls: list[int] = []
     real = vault.stored_secret_values
 
-    def counting():
+    def counting(*, strict: bool = False):
         calls.append(1)
-        return real()
+        return real(strict=strict)
 
     monkeypatch.setattr(vault, "stored_secret_values", counting)
     TestClient(app).get(f"/observer/api/export/{RUN_ID}")

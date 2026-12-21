@@ -58,7 +58,8 @@ def effective_secret_steps(run_dir: Path, folders: set[int] | None = None, store
     """The steps whose images must not leave the machine: the logged secret steps, plus, when the run holds any
     secret (a secret step or a stored vault value), every step folder with no ``run.jsonl`` row (a crash mid-step,
     a live run), which cannot be shown to be secret-free. ``folders`` defaults to the ``step_N`` folders on disk.
-    Every export path (zip, GIF, video, dashboard) uses this one rule."""
+    Every export path (zip, GIF, video, dashboard) uses this one rule. A stored secret that cannot be read raises
+    ``vault.SecretError`` (KAN-414): the caller fails closed and shows or ships no image."""
     secret = secret_step_indexes(run_dir)
     if folders is None:
         folders = {int(m.group(1)) for p in run_dir.iterdir() if p.is_dir() and (m := _STEP_DIR.fullmatch(p.name))}
@@ -71,7 +72,7 @@ def effective_secret_steps(run_dir: Path, folders: set[int] | None = None, store
             continue
         if vault.has_placeholder(saved):
             secret = secret | {number}
-    if not (secret or (vault.stored_secret_values() if stored is None else stored)):
+    if not (secret or (vault.stored_secret_values(strict=True) if stored is None else stored)):
         return secret
     # Only a step log row (one that carries the executed action) logs a step. A ``run_end`` row written after a
     # crash has the step count too, but says nothing about what that step did.
@@ -138,9 +139,10 @@ def artifact_is_withheld(run_dir: Path, relative: Path) -> bool:
 def clean_entries(run_dir: Path, entries: list[tuple[str, Path, Path | None]]) -> tuple[list[tuple[str, bytes]], list[dict[str, str]]]:
     """Clean ``(arcname, source, path inside the run dir or None)`` entries.
 
-    Returns the files to write and the dropped files with the reason for each.
+    Returns the files to write and the dropped files with the reason for each. A stored secret that cannot be
+    read raises ``vault.SecretError`` and nothing is returned: a cleaned export never ships in clear (KAN-414).
     """
-    stored = vault.stored_secret_values()  # read the vault once for this export
+    stored = vault.stored_secret_values(strict=True)  # read the vault once for this export
     needles = default_masker().needles(stored)
     folders = {step[0] for _arc, _src, rel in entries if rel is not None and (step := _step_of(rel)) is not None}
     secret_steps = effective_secret_steps(run_dir, folders, stored)

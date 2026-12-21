@@ -407,6 +407,8 @@ def _public_screenshot(loop, run_id: str, step: dict[str, Any]) -> str | None:
         return None  # a refused run folder (not a plain name, or linked out of the root): show no screenshot
     try:
         secret = effective_secret_steps(run_dir)
+    except SecretError:
+        return None  # a stored secret cannot be read: no step can be shown safe (KAN-414)
     except (AttributeError, OSError):
         return path  # no run folder to judge (a run kept only in memory), as before
     is_before = Path(str(path)).name != "after.png"

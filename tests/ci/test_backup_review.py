@@ -6,6 +6,7 @@ import io
 import json
 import subprocess
 import sys
+import time
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -260,6 +261,22 @@ def test_an_empty_verdict_list_does_not_create_the_artifact(tmp_path: Path, monk
     br._write_verdicts([{"commit_sha": HEAD, "has_unresolved_findings": False, "pr": 1}])
     written = json.loads(out.read_text(encoding="utf-8"))
     assert written["verdicts"][0]["commit_sha"] == HEAD
+
+
+def test_run_never_sleeps_on_a_workflow_run_event(monkeypatch: pytest.MonkeyPatch) -> None:
+    slept: list[float] = []
+    monkeypatch.setattr(time, "sleep", lambda seconds: slept.append(seconds))
+    monkeypatch.setenv("REPO", "o/r")
+    monkeypatch.setenv("GH_TOKEN", "t")
+    monkeypatch.setenv("EVENT_NAME", "workflow_run")
+    monkeypatch.delenv("GITHUB_REF", raising=False)
+    monkeypatch.setattr(br, "_collect", lambda repo, now: ([], [600]))
+    monkeypatch.setattr(br, "_write_verdicts", lambda verdicts: None)
+    assert br.cmd_run() == 0
+    assert slept == []
+    source = (ROOT / "scripts" / "backup_review.py").read_text(encoding="utf-8")
+    assert "time." + "sleep" not in source
+    assert "_SLEEP_" + "CAP_S" not in source
 
 
 def _pull(number: int, *, draft: bool = False, full: str = "o/r", base: str = "main") -> dict[str, Any]:

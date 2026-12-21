@@ -308,7 +308,7 @@ def test_the_probe_loads_the_nat_modules_before_it_boots_the_desktop() -> None:
     assert text.index("name: Load the NAT modules") < boot
 
 
-def test_a_manual_probe_does_not_cancel_a_nightly_replay() -> None:
+def test_a_manual_probe_is_not_cancelled_by_a_pull_request_run() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "group: osworld-free-${{ github.event_name }}-${{ github.ref }}" in text
     assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in text

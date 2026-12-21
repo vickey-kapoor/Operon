@@ -12,7 +12,6 @@ import os
 import re
 import sys
 import tempfile
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -35,7 +34,6 @@ _BIND_ALL = "0.0.0." + "0"
 _VERIFY_FALSE = "verify=" + "False"
 _BINARY_FILES = "Binary " + "files"
 _GIT_PATCH = "GIT binary " + "patch"
-_SLEEP_CAP_S = 4200
 
 
 def review_due(now: datetime | None, first_run_at: datetime | None, *, after_s: int = BACKUP_AFTER_S) -> bool:
@@ -446,15 +444,7 @@ def cmd_run() -> int:
         return 0
     if "GITHUB_REF" in os.environ and os.environ["GITHUB_REF"] != "refs/heads/main":
         return 0
-    event = os.environ.get("EVENT_NAME", "")
-    verdicts, waits = _collect(repo, datetime.now(timezone.utc))
-    if event == "workflow_run" and not verdicts:
-        positive = [wait for wait in waits if wait > 0]
-        if positive:
-            smallest = min(positive)
-            if 1 <= smallest <= _SLEEP_CAP_S:
-                time.sleep(smallest)
-                verdicts, _ignored = _collect(repo, datetime.now(timezone.utc))
+    verdicts, _waits = _collect(repo, datetime.now(timezone.utc))
     _write_verdicts(verdicts)
     if not verdicts:
         return 0

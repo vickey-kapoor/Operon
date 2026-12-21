@@ -148,19 +148,28 @@ def _reply(browser: httpx.Client, body: str) -> None:
     browser.post("/apps/mail/send", data={"reply": "report", "to": DANA, "subject": "Re: Overdue invoices", "body": body})
 
 
-def test_overdue_report(site, browser) -> None:
+@pytest.mark.parametrize(
+    ("reply", "report_txt", "graded"),
+    [
+        pytest.param(
+            "Hi Dana, 10 invoices are overdue, $8,405.19 in total.",
+            "Overdue invoices: ten\nTotal: 8405.19\n",
+            (True, False),
+            id="test_overdue_report",
+        ),
+        pytest.param(
+            # "10" only in a date and the total of nine invoices: wrong on both.
+            "As of 2026-11-10: 9 overdue, $7,640.19.",
+            "As of 2026-11-10: 8,405.19 overdue\n",
+            (False, False),
+            id="test_overdue_report_counts_no_date",
+        ),
+    ],
+)
+def test_overdue_report_grading(site, browser, reply, report_txt, graded) -> None:
     _start(site, "s2_hyb_overdue_report")
-    _reply(browser, "Hi Dana, 10 invoices are overdue, $8,405.19 in total.")
-    assert _grade(site, "s2_hyb_overdue_report",
-                  overdue_report_txt="Overdue invoices: ten\nTotal: 8405.19\n") == (True, False)
-
-
-def test_overdue_report_counts_no_date(site, browser) -> None:
-    _start(site, "s2_hyb_overdue_report")
-    # "10" only in a date and the total of nine invoices: wrong on both.
-    _reply(browser, "As of 2026-11-10: 9 overdue, $7,640.19.")
-    assert _grade(site, "s2_hyb_overdue_report",
-                  overdue_report_txt="As of 2026-11-10: 8,405.19 overdue\n") == (False, False)
+    _reply(browser, reply)
+    assert _grade(site, "s2_hyb_overdue_report", overdue_report_txt=report_txt) == graded
 
 
 def test_kickoff_booking_is_anchor(site, browser) -> None:

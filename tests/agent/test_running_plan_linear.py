@@ -19,8 +19,8 @@ import pytest
 _CODE = (
     "import sys, time\n"
     "from operon.agent import running_plan as rp\n"
-    "unit = sys.argv[1].replace('N', chr(10))\n"
-    "pad = unit * (200_000 // len(unit))\n"
+    "unit = sys.argv[1].encode('ascii').decode('unicode_escape')\n"
+    "pad = unit * (int(sys.argv[2]) // len(unit))\n"
     "forms = [\n"
     "    pad,\n"
     "    'PLAN: [x] a' + pad + 'b',\n"
@@ -42,6 +42,12 @@ _CODE = (
     "print(worst)\n"
 )
 
+def _escaped(unit: str) -> str:
+    """The unit as ASCII escapes for the child's command line. An earlier "N" for newline also turned the N in
+    "PLAN:" and "ANSWER:" into a line break, so those shapes were never tested as written (KAN-413)."""
+    return unit.encode("unicode_escape").decode("ascii")
+
+
 # One unit per way a quantifier could share characters with its neighbour.
 _SHAPES = [
     "*", "-", "#", ">", "[", "]", ":", "x", " ", "\t", "\u00a0",
@@ -54,15 +60,34 @@ _SHAPES = [
 @pytest.mark.parametrize("unit", _SHAPES, ids=[repr(u) for u in _SHAPES])
 def test_every_reader_runs_in_linear_time_on_a_long_repeated_unit(unit: str, flag: str) -> None:
     env = {**os.environ, "OPERON_RUNNING_PLAN": flag, "GEMINI_API_KEY": "fake-test-key", "PYTHONIOENCODING": "utf-8"}
-    arg = unit.replace("\n", "N")
+    arg = _escaped(unit)
     try:
         done = subprocess.run(
-            [sys.executable, "-c", _CODE, arg], capture_output=True, text=True, timeout=60, env=env, encoding="utf-8"
+            [sys.executable, "-c", _CODE, arg, "200000"], capture_output=True, text=True, timeout=60, env=env, encoding="utf-8"
         )
     except subprocess.TimeoutExpired:
         pytest.fail(f"readers on 200 KB of {unit!r} (flag {flag}) took over 60 s")
     assert done.returncode == 0, done.stderr
     assert float(done.stdout.strip()) < 1.0, (unit, flag, done.stdout)  # the slowest single call
+
+
+@pytest.mark.parametrize("unit", ["PLAN:\n", "PLAN:\n\n", "Plan:\nwords\n"], ids=repr)
+def test_many_bare_headers_stay_linear_for_parse_and_strip(unit: str) -> None:
+    """KAN-413 (Codex on #551): 240 KB of "PLAN:\\n" took 3.2 s CPU and 480 KB 14.5 s when each candidate header copied
+    the rest of the lines; on 55b3153 parse_plan_block took 5.4 s to 11.2 s of CPU per shape. Now each reads by index.
+    The slowest single call here (cut_keeping_plan on the form with the padding twice) took 0.37 s on Linux and
+    1.11 s on Windows CI (run 50736387114), so the 3 s bar is about three times the worst sample and still well
+    under the old code's time."""
+    env = {**os.environ, "OPERON_RUNNING_PLAN": "on", "GEMINI_API_KEY": "fake-test-key", "PYTHONIOENCODING": "utf-8"}
+    try:
+        done = subprocess.run(
+            [sys.executable, "-c", _CODE, _escaped(unit), "480000"],
+            capture_output=True, text=True, timeout=60, env=env, encoding="utf-8",
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"readers on 480 KB of {unit!r} took over 60 s")
+    assert done.returncode == 0, done.stderr
+    assert float(done.stdout.strip()) < 3.0, (unit, done.stdout)
 
 
 def test_empty_lines_keep_their_place_without_inline_header_scans(monkeypatch) -> None:

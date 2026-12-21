@@ -101,6 +101,40 @@ def _step_of(relative: Path) -> tuple[int, bool] | None:
     return int(match.group(1)), not (len(relative.parts) == 2 and relative.name == "after.png")
 
 
+def image_is_secret(step: tuple[int, bool] | None, run_has_secret: bool, secret_steps: set[int]) -> bool:
+    """The export's rule for one image: one outside every step folder cannot be checked, so it is withheld when
+    the run holds a secret; one inside a step folder follows ``screenshot_is_secret``."""
+    return run_has_secret if step is None else screenshot_is_secret(step[0], step[1], secret_steps)
+
+
+def run_holds_secret(run_dir: Path) -> bool:
+    """True when the export would treat this run as holding a secret (a secret step or any stored secret).
+    Fails closed: a run that cannot be judged counts as holding one (KAN-409)."""
+    try:
+        stored = vault.stored_secret_values(strict=True)
+        return bool(effective_secret_steps(run_dir, None, stored)) or bool(stored)
+    except (OSError, vault.SecretError):
+        return True
+
+
+def artifact_is_withheld(run_dir: Path, relative: Path) -> bool:
+    """True when the cleaned export would drop this run file as a possible secret (KAN-409): an image
+    ``image_is_secret`` refuses, or a recording in a run that holds a secret. Reads the same rules as
+    ``clean_entries`` and fails closed: a file that cannot be judged is withheld."""
+    suffix = relative.suffix.lower()
+    if suffix not in _IMAGE_SUFFIXES and suffix not in _MEDIA_SUFFIXES:
+        return False
+    try:
+        stored = vault.stored_secret_values(strict=True)
+        secret_steps = effective_secret_steps(run_dir, None, stored)
+    except (OSError, vault.SecretError):
+        return True
+    run_has_secret = bool(secret_steps) or bool(stored)
+    if suffix in _MEDIA_SUFFIXES:
+        return run_has_secret
+    return image_is_secret(_step_of(relative), run_has_secret, secret_steps)
+
+
 def clean_entries(run_dir: Path, entries: list[tuple[str, Path, Path | None]]) -> tuple[list[tuple[str, bytes]], list[dict[str, str]]]:
     """Clean ``(arcname, source, path inside the run dir or None)`` entries.
 
@@ -134,8 +168,7 @@ def clean_entries(run_dir: Path, entries: list[tuple[str, Path, Path | None]]) -
             kept.append((arcname, cleaned.encode("utf-8")))
         elif suffix in _IMAGE_SUFFIXES:
             # an image outside every step folder cannot be checked: drop it when the run holds a secret
-            hit = (step is None and run_has_secret) or (step is not None and screenshot_is_secret(step[0], step[1], secret_steps))
-            if hit:
+            if image_is_secret(step, run_has_secret, secret_steps):
                 dropped.append({"file": arcname, "reason": "screenshot of a step that typed a secret, or the one right after it"})
             else:
                 kept.append((arcname, data))

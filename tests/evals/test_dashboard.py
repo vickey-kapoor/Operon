@@ -334,9 +334,16 @@ def test_to_rows_splits_a_report_into_a_run_and_its_tasks() -> None:
     assert "final_screenshot" not in tasks[0]["result"]
 
 
-def test_main_needs_a_database_url(tmp_path, monkeypatch, capsys) -> None:
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("import", id="test_main_needs_a_database_url"),
+        pytest.param("import-scorecard", id="test_import_scorecard_needs_a_database_url"),
+    ],
+)
+def test_a_dashboard_command_needs_a_database_url(command, tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.delenv("DATABASE_URL", raising=False)
-    assert main(["import", str(tmp_path)]) == 2
+    assert main([command, str(tmp_path)]) == 2
     assert "DATABASE_URL" in capsys.readouterr().err
 
 
@@ -824,12 +831,6 @@ def test_the_free_scores_table_grants_select_only_when_the_role_exists() -> None
     guard = FREE_SCORES_SCHEMA.index("IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'dashboard_ro')")
     grant = FREE_SCORES_SCHEMA.index("GRANT SELECT ON free_scores TO dashboard_ro")
     assert FREE_SCORES_SCHEMA.index("DO $$") < guard < grant < FREE_SCORES_SCHEMA.index("END IF")
-
-
-def test_import_scorecard_needs_a_database_url(tmp_path, monkeypatch, capsys) -> None:
-    monkeypatch.delenv("DATABASE_URL", raising=False)
-    assert main(["import-scorecard", str(tmp_path)]) == 2
-    assert "DATABASE_URL" in capsys.readouterr().err
 
 
 @pytest.mark.skipif(not os.getenv("OPERON_TEST_DATABASE_URL"), reason="no test database")

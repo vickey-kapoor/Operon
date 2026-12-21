@@ -231,11 +231,15 @@ class BrowserStructureBackend:
             if element is None:
                 return ActResult(False, "control is gone from the page")
             note = await self._do(page, element, control, op, value)
-            if note.ok:
-                await self._executor.settle_now(0.3)
-            return note
         except Exception as exc:  # Playwright errors become a short failed note
             return ActResult(False, f"{op} failed: {str(exc).splitlines()[0][:120] if str(exc) else type(exc).__name__}")
+        if note.ok:
+            try:
+                await self._executor.settle_now(0.3)
+            except Exception as exc:  # KAN-400: the control was acted on; only the wait after it failed
+                first = str(exc).splitlines()[0][:120] if str(exc) else type(exc).__name__
+                return ActResult(True, f"{note.note}; the wait after it failed: {first}")
+        return note
 
     def _after_dialog_check(self, done: str) -> ActResult:
         """A page dialog (confirm, alert) raised by this action was cancelled and its question saved

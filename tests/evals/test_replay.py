@@ -780,7 +780,7 @@ def test_a_real_executor_keeps_real_time(tmp_path):
         assert aio.sleep is not original
 
 
-def test_play_prints_the_json_the_nightly_replay_reads(tmp_path, monkeypatch, capsys):
+def test_play_prints_the_json_the_free_replay_reads(tmp_path, monkeypatch, capsys):
     recording = real_run(tmp_path / "loop")
     path = tmp_path / "rec.json"
     path.write_text(json.dumps(recording), encoding="utf-8")

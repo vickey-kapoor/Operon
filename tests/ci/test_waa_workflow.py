@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -178,13 +179,15 @@ def test_the_script_passes_shellcheck() -> None:
 FAKE_DOCKER = r'''#!/usr/bin/env python3
 """Fake docker for waa.sh: `run` of the build container plays WAA's entry.sh; any other `run` is waa.sh's as_root
 helper and runs its command on the host with the container paths mapped to the mounted host folders."""
-import os, subprocess, sys
+import os, re, subprocess, sys, time
 args = sys.argv[1:]
 log = os.environ["FAKE_DOCKER_LOG"]
 with open(log, "a", encoding="utf-8") as f:
     f.write(" ".join(args) + "\n")
+if args[:1] == ["exec"] and os.environ.get("FAKE_EXEC_FAIL"):
+    sys.exit(1)
 if args[:1] != ["run"]:
-    sys.exit(0)  # image inspect, pull, rm -f
+    sys.exit(0)  # image inspect, pull, rm -f, exec
 mounts, name, entry, i = [], "", "", 1
 while i < len(args):
     a = args[i]
@@ -208,14 +211,18 @@ while i < len(args):
 rest = args[i + 1:]
 if name == "operon-waa-build":
     storage = dict(mounts)["/storage"]
+    if os.environ.get("FAKE_BUILD_SLEEP"):
+        time.sleep(float(os.environ["FAKE_BUILD_SLEEP"]))
     if os.environ.get("FAKE_BUILD_BOOT") == "1":
         open(os.path.join(storage, "windows.boot"), "w").close()
     print("Windows VM is shutting down...")
     sys.exit(int(os.environ.get("FAKE_BUILD_STATUS", "127")))
+if os.environ.get("FAKE_OEM_DIR"):
+    mounts.append(("/oem", os.environ["FAKE_OEM_DIR"]))  # the image's own /oem folder
 def host(s):
-    for ctr, h in sorted(mounts, key=lambda m: -len(m[0])):
-        s = s.replace(ctr, h)
-    return s
+    table = dict(mounts)  # one pass, so a host path that holds a container folder name is never rewritten again
+    pattern = "(?<![\\w.-])(?:" + "|".join(re.escape(c) for c in sorted(table, key=lambda c: -len(c))) + ")(?![\\w.-])"
+    return re.sub(pattern, lambda m: table[m.group(0)], s)
 # Without -i, docker gives the command no stdin, as the real one does.
 stdin = None if "-i" in args[:args.index(entry)] else subprocess.DEVNULL
 sys.exit(subprocess.run([entry, *[host(a) for a in rest]], stdin=stdin).returncode)
@@ -239,6 +246,14 @@ def _fake_bin(tmp: Path) -> Path:
     return bin_dir
 
 
+# A cut-down copy of the image's /oem/tools_config.json shape: tools with mirrors lists.
+TOOLS_CONFIG = {
+    "LibreOffice": {"mirrors": ["https://mirror.example/a.msi", "https://other.example/b.msi"], "name": "LibreOffice"},
+    "VLC": {"mirrors": ["https://vlc.example/vlc.exe"]},
+}
+ARCHIVE_URL = "https://downloadarchive.documentfoundation.org/libreoffice/old/24.8.2.1/win/x86_64/LibreOffice_24.8.2.1_Win_x86-64.msi"
+
+
 def _waa_sh(tmp: Path, command: str, **env: str) -> subprocess.CompletedProcess[str]:
     if sys.platform == "win32" or not shutil.which("bash"):
         pytest.skip("needs bash")
@@ -246,10 +261,14 @@ def _waa_sh(tmp: Path, command: str, **env: str) -> subprocess.CompletedProcess[
     (home / "WindowsAgentArena" / ".git").mkdir(parents=True, exist_ok=True)
     kvm = tmp / "kvm"
     kvm.touch()
+    oem = tmp / "oem"
+    oem.mkdir(exist_ok=True)
+    if not (oem / "tools_config.json").exists():
+        (oem / "tools_config.json").write_text(json.dumps(TOOLS_CONFIG), encoding="utf-8")
     path = f"{_fake_bin(tmp) if not (tmp / 'bin').exists() else tmp / 'bin'}:/usr/bin:/bin"
     return subprocess.run(["bash", str(SCRIPT), command], cwd=tmp, capture_output=True, text=True, timeout=60,
                           check=False, env={"PATH": path, "HOME": str(home), "GITHUB_WORKSPACE": str(tmp / "ws"),
-                                            "WAA_KVM_DEVICE": str(kvm), "FAKE_DOCKER_LOG": str(tmp / "docker.log"),
+                                            "WAA_KVM_DEVICE": str(kvm), "FAKE_OEM_DIR": str(oem), "FAKE_DOCKER_LOG": str(tmp / "docker.log"),
                                             **env})
 
 
@@ -377,3 +396,92 @@ def test_no_caller_starts_waa_through_workflow_call() -> None:
                 callers += 1
                 assert "benchmark" not in (job.get("with") or {}), path
     assert callers >= 2
+
+
+def _build_run(tmp: Path) -> str:
+    return next(line for line in (tmp / "docker.log").read_text(encoding="utf-8").splitlines()
+                if line.startswith("run") and "--name operon-waa-build" in line)
+
+
+def test_the_build_mounts_the_screenshot_folder_and_the_tools_config_override(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="127", FAKE_BUILD_BOOT="1")
+    assert done.returncode == 0, done.stdout + done.stderr
+    build = _build_run(tmp_path)
+    assert f"-v {data}/build-shots:/shots" in build
+    assert f"--mount type=bind,source={data}/oem-tools_config.json,target=/oem/tools_config.json,readonly" in build
+    assert _const("LIBREOFFICE_URL") == ARCHIVE_URL
+    assert "build screenshots:" in done.stdout
+
+
+def test_the_tools_config_gets_the_archive_libreoffice_link_and_nothing_else_changes(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="127", FAKE_BUILD_BOOT="1")
+    assert done.returncode == 0, done.stdout + done.stderr
+    made = json.loads((data / "oem-tools_config.json").read_text(encoding="utf-8"))
+    expected = json.loads(json.dumps(TOOLS_CONFIG))
+    expected["LibreOffice"]["mirrors"] = [ARCHIVE_URL]
+    assert made == expected
+    # The image's own file is only read, never changed.
+    assert json.loads((tmp_path / "oem" / "tools_config.json").read_text(encoding="utf-8")) == TOOLS_CONFIG
+
+
+def test_a_tools_config_without_libreoffice_stops_before_the_build(tmp_path: Path) -> None:
+    _with_iso(tmp_path)
+    (tmp_path / "oem").mkdir()
+    (tmp_path / "oem" / "tools_config.json").write_text(json.dumps({"VLC": {"mirrors": []}}), encoding="utf-8")
+    done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="127", FAKE_BUILD_BOOT="1")
+    assert done.returncode != 0
+    assert "no LibreOffice entry" in done.stdout + done.stderr and "nothing was built" in done.stdout + done.stderr
+    assert "operon-waa-build" not in (tmp_path / "docker.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("exec_fails", [False, True])
+def test_screenshots_are_taken_during_the_build_and_never_change_its_outcome(tmp_path: Path, exec_fails: bool) -> None:
+    data = _with_iso(tmp_path)
+    env = {"FAKE_BUILD_STATUS": "127", "FAKE_BUILD_BOOT": "1", "FAKE_BUILD_SLEEP": "3.5", "SHOT_EVERY": "1"}
+    if exec_fails:
+        env["FAKE_EXEC_FAIL"] = "1"
+    done = _waa_sh(tmp_path, "build-image", **env)
+    assert done.returncode == 0, done.stdout + done.stderr  # a failing shot does not fail the build
+    assert (data / "golden" / "windows.boot").exists()
+
+    def shots() -> list[str]:
+        return [line for line in (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines()
+                if line.startswith("exec operon-waa-build python3 ")]
+
+    first = shots()
+    # The call's python script spans lines in the log; its words show it is the QMP screendump to /shots.
+    text = (tmp_path / "docker.log").read_text(encoding="utf-8")
+    assert first and "7200" in text and '"screendump"' in text and '"format": "png"' in text
+    assert re.search(r"^/shots/\d{4}\.png$", text, re.M) or re.search(r"/shots/\d{4}\.png", text)
+    time.sleep(2.5)  # the loop is gone: no further shots after the build returned
+    assert shots() == first
+
+
+def test_a_failed_build_uploads_its_screenshots_before_cleanup() -> None:
+    steps = _wf()["jobs"]["waa_image"]["steps"]
+    names = [s.get("name") for s in steps]
+    keep = steps[names.index("Keep the build screenshots")]
+    assert names.index("Keep the build screenshots") < names.index("Stop WAA's containers and tidy up")
+    assert keep["if"] == "failure()"
+    assert keep["uses"] == "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7".split(" #")[0]
+    assert keep["with"]["name"] == "waa-build-screens" and keep["with"]["path"] == "${{ env.WAA_SHOTS }}"
+    assert keep["with"]["if-no-files-found"] == "warn" and keep["with"]["retention-days"] == 14
+    named = next(s for s in steps if s.get("name") == "Name the screenshot folder")
+    assert "$HOME/waa-data/build-shots" in named["run"] and "GITHUB_ENV" in named["run"]
+    assert names.index("Name the screenshot folder") < names.index("Keep the build screenshots")
+
+
+def test_cleanup_deletes_the_tools_config_but_keeps_the_screenshots(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    (data / "oem-tools_config.json").write_text("{}", encoding="utf-8")
+    (data / "build-shots").mkdir()
+    (data / "build-shots" / "1200.png").write_bytes(b"png")
+    (tmp_path / "ws").mkdir()
+    done = _waa_sh(tmp_path, "cleanup")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not (data / "oem-tools_config.json").exists()
+    assert (data / "build-shots" / "1200.png").exists()
+    rm = next(line for line in (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines() if "-rf /data/run" in line)
+    assert "/data/oem-tools_config.json" in rm and "build-shots" not in rm

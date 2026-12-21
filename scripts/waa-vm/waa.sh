@@ -33,6 +33,13 @@ ISO_URL=https://software-static.download.prss.microsoft.com/dbazure/26300.9457.2
 ISO_SIZE=8225329152
 ISO_SHA256=bc3f24086ebadc94489066b5ad78089e2cf5c3491e90e790bb81a2b199c10e38
 UV_VERSION=0.11.32
+# WAA's setup downloads LibreOffice 24.8.2 from mirrors listed in its /oem/tools_config.json. Every one of them
+# returned 404 on 2026-12-21 (the stable/24.8.2 links), and setup.ps1 skips a failed download, so LibreOffice would
+# be missing. Same version, from The Document Foundation's archive (HTTP 200 on that day).
+LIBREOFFICE_URL=https://downloadarchive.documentfoundation.org/libreoffice/old/24.8.2.1/win/x86_64/LibreOffice_24.8.2.1_Win_x86-64.msi
+# While the image builds, a screenshot of the Windows VM every SHOT_EVERY seconds (at most 30), so a build that
+# hangs shows where. Tests set SHOT_EVERY small.
+SHOT_EVERY="${SHOT_EVERY:-600}"
 # The Windows VM inside WAA's container: 4 cores (operon-osworld is an n2-standard-4) and 8 GB of its 16 GB.
 CPU_CORES=4
 RAM_SIZE=8G
@@ -86,6 +93,30 @@ prepare() {
   mkdir -p "$DATA" "$TOOLS"
 }
 
+# Background loop of build_image: a screenshot of the Windows VM every SHOT_EVERY seconds, at most 30. A failed shot
+# never stops the build or the loop. It runs with its output dropped (see the call), so a sleep left behind never holds the step's output open.
+take_shots() {
+  local n=0
+  while [ "$n" -lt 30 ]; do
+    sleep "$SHOT_EVERY"
+    docker exec "$BUILD_CONTAINER" python3 -c 'import json, socket, sys
+s = socket.create_connection(("127.0.0.1", 7200), 20)
+s.settimeout(20)
+f = s.makefile("rw")
+f.readline()
+def ask(cmd):
+    f.write(json.dumps(cmd) + "\n")
+    f.flush()
+    while True:
+        line = f.readline()
+        if not line or "\"return\"" in line or "\"error\"" in line:
+            return line
+ask({"execute": "qmp_capabilities"})
+ask({"execute": "screendump", "arguments": {"filename": sys.argv[1], "format": "png"}})' "/shots/$(date -u +%H%M).png" || true
+    n=$((n + 1))
+  done
+}
+
 build_image() {
   prepare
   need_space "$NEED_GB_BUILD" "the ISO and the golden image"
@@ -104,26 +135,56 @@ build_image() {
     die "the ISO is not the pinned one (size $size, sha256 $sum): deleted, nothing was built"
   fi
   echo "ISO checked: $ISO_SIZE bytes, sha256 $ISO_SHA256"
+  # WAA's pinned setup list with LibreOffice pointed at the working link. Built from the image's own file, so every
+  # other tool in it stays as upstream has it.
+  as_root "$DATA:/data" rm -f /data/oem-tools_config.json
+  as_root -i "$DATA:/data" python3 - /oem/tools_config.json /data/oem-tools_config.json "$LIBREOFFICE_URL" <<'PY' \
+    || die "could not make the tools_config.json with the LibreOffice link: nothing was built"
+import json, sys
+src, dst, url = sys.argv[1:4]
+with open(src, encoding="utf-8") as f:
+    cfg = json.load(f)
+office = cfg.get("LibreOffice") if isinstance(cfg, dict) else None
+if not isinstance(office, dict) or not isinstance(office.get("mirrors"), list):
+    raise SystemExit("WAA's tools_config.json has no LibreOffice entry with a mirrors list")
+office["mirrors"] = [url]
+with open(dst, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, indent=2)
+PY
+  # Screenshots of the Windows VM: QEMU's screendump over QMP (tcp 7200 inside the build container).
+  as_root "$DATA:/data" rm -rf /data/build-shots
+  mkdir -p "$DATA/build-shots"
   # Build into golden.new and swap it in only once it is done, so a failed build never touches a good image.
   as_root "$DATA:/data" rm -rf /data/golden.new
   mkdir -p "$DATA/golden.new"
   docker rm -f "$BUILD_CONTAINER" >/dev/null 2>&1 || true
-  # WAA's scripts/run.sh --prepare-image true, with three differences: no published ports, and no /shared or /client
+  # WAA's scripts/run.sh --prepare-image true, with five differences: no published ports, no /shared or /client
   # mounts from the repo (those are run.sh's dev-mode mounts; this pinned image is an azure-mode build that carries
-  # WAA's setup in /oem and the client in /client, Dockerfile-WinArena at the pinned commit). The ISO is mounted
+  # WAA's setup in /oem and the client in /client, Dockerfile-WinArena at the pinned commit), /shots for screenshots
+  # of the Windows VM, and our tools_config.json over /oem/tools_config.json (working LibreOffice link). The ISO is mounted
   # read-write as upstream does; it was checked above and is deleted after the build. entry.sh installs Windows from
   # the ISO, waits for WAA's server, shuts Windows down and waits 180 s for it to save.
   # --sig-proxy=false: the time limit stops the docker client (a signal sent on to the container's bash, its PID 1,
   # would be ignored), and the container is then removed below.
-  local status=0
+  local status=0 shots_pid
+  take_shots >/dev/null 2>&1 </dev/null &
+  shots_pid=$!
   timeout -k 2m 170m docker run --rm --sig-proxy=false --name "$BUILD_CONTAINER" --platform linux/amd64 --device=/dev/kvm \
     -e RAM_SIZE="$RAM_SIZE" -e CPU_CORES="$CPU_CORES" \
     --mount "type=bind,source=$iso,target=/custom.iso" -v "$DATA/golden.new:/storage" \
+    -v "$DATA/build-shots:/shots" \
+    --mount "type=bind,source=$DATA/oem-tools_config.json,target=/oem/tools_config.json,readonly" \
     --cap-add NET_ADMIN --stop-timeout 120 --entrypoint /bin/bash "$WAA_IMAGE" \
     -c './entry.sh --prepare-image true --start-client false' || status=$?
+  kill "$shots_pid" 2>/dev/null || true
+  wait "$shots_pid" 2>/dev/null || true
   docker rm -f "$BUILD_CONTAINER" >/dev/null 2>&1 || true
+  # QEMU wrote the screenshots as root; make them readable for the workflow's upload step.
+  as_root "$DATA:/data" chmod -R a+rX /data/build-shots || true
   echo "image build container ended with status $status; golden.new holds:"
   ls -la "$DATA/golden.new"
+  echo "build screenshots:"
+  ls -la "$DATA/build-shots"
   # Upstream entry.sh ends with `wait -n` while it has no child of its own (the VM is a child of entry_setup.sh), so
   # even a good build exits 127, and it also carries on when the shutdown request fails. So 0 and 127 are allowed,
   # a time-limit stop (124 or 137) and every other status fail, and what the build leaves decides: windows.boot,
@@ -205,7 +266,7 @@ cleanup() {
   if docker image inspect "$WAA_IMAGE" >/dev/null 2>&1; then
     as_root "$WORKSPACE:/operon" chown -R "$(id -u):$(id -g)" /operon || true
     # This run's disk copy, and what a failed or stopped image build leaves (about 38 GB together).
-    if [ -d "$DATA" ]; then as_root "$DATA:/data" rm -rf /data/run /data/golden.new /data/iso || true; fi
+    if [ -d "$DATA" ]; then as_root "$DATA:/data" rm -rf /data/run /data/golden.new /data/iso /data/oem-tools_config.json || true; fi
   fi
 }
 

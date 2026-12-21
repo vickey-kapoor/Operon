@@ -252,6 +252,38 @@ def _own_plan_answer(entry: StepLog) -> str | None:
     return clip_plan_text(clean_text(answer, needles), MAX_ANSWER_CHARS)
 
 
+class _MaskedAction:
+    """An action seen with its ``text``, ``url`` and ``key`` passed through ``mask``; every other field is the action's."""
+
+    def __init__(self, action, mask: Callable[[str | None], str | None]) -> None:
+        self._action = action
+        self._mask = mask
+
+    def __getattr__(self, name: str):
+        value = getattr(self._action, name)
+        return self._mask(value) if name in ("text", "url", "key") else value
+
+
+class _MaskedStep:
+    """One step's raw texts and screenshot path made public (KAN-409): the same masker and secret-step rule
+    the step feed and the export use. The keys stay as they were; only their values change."""
+
+    def __init__(self, feed: step_feed.FeedContext, step_index: int) -> None:
+        self._feed = feed
+        self._step = step_index
+
+    def text(self, value: str | None) -> str | None:
+        return step_feed.public_text(self._feed, value)
+
+    def screenshot(self, path: str | None) -> str | None:
+        return step_feed.public_screenshot(self._feed, self._step, path)
+
+    def action(self, action) -> str:
+        """``_action_summary`` of an action whose text, url and key are masked before the summary cuts the typed
+        text to 80 characters (a secret cut in half would no longer match)."""
+        return self.text(_action_summary(_MaskedAction(action, self.text))) or ""
+
+
 def _steps(loop, run_id: str) -> list[dict[str, Any]]:
     return _steps_and_feed(loop, run_id)[0]
 
@@ -270,20 +302,21 @@ def _steps_and_feed(loop, run_id: str) -> tuple[list[dict[str, Any]], step_feed.
     for entry in entries:
         if not isinstance(entry, StepLog):
             continue
+        masked = _MaskedStep(feed, entry.step_index)
         for attempt in entry.earlier_attempts:
             # An action the full harness retried within this step: it ran, its check
             # failed, and the step went on with another action (the row after it).
             steps.append({
                 "step": entry.step_index,
-                "action": _action_summary(attempt.action),
+                "action": masked.action(attempt.action),
                 "action_type": attempt.action.action_type.value,
                 "ok": attempt.success,
-                "detail": attempt.detail,
+                "detail": masked.text(attempt.detail),
                 "verification": "failure",
                 "checked_by": "retried",
                 "why": "",
-                "text": attempt.action.text,
-                "screenshot": entry.before_artifact_path,
+                "text": masked.text(attempt.action.text),
+                "screenshot": masked.screenshot(entry.before_artifact_path),
                 **step_feed.attempt_fields(feed, attempt),
             })
         why = shown_rationale(entry.policy_decision.rationale, placeholders)
@@ -291,18 +324,18 @@ def _steps_and_feed(loop, run_id: str) -> tuple[list[dict[str, Any]], step_feed.
             feed.batch_typed[entry.step_index] = step_feed.batch_typed_values(entry.executed_action)
         steps.append({
             "step": entry.step_index,
-            "action": _action_summary(entry.executed_action.action),
+            "action": masked.action(entry.executed_action.action),
             "action_type": entry.executed_action.action.action_type.value,
             "ok": entry.executed_action.success,
-            "detail": entry.executed_action.detail,
+            "detail": masked.text(entry.executed_action.detail),
             "verification": entry.verification_result.status.value,
             "checked_by": _checked_by(entry.verification_result),
-            "why": why,
+            "why": masked.text(why),
             # The full typed text: a STOP carries the task's answer here.
-            "text": entry.executed_action.action.text,
+            "text": masked.text(entry.executed_action.action.text),
             # KAN-388: the stripped plan's ANSWER line, for a stop that has no typed answer.
             "plan_answer": _own_plan_answer(entry),
-            "screenshot": _screenshot(entry),
+            "screenshot": masked.screenshot(_screenshot(entry)),
             **step_feed.step_fields(feed, entry, why),
         })
     return steps, feed

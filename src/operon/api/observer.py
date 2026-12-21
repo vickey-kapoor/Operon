@@ -13,7 +13,14 @@ from operon.agent.failure_cause import note_failure
 from operon.agent.loop_flag import loop_flag_text
 from operon.api.legacy_rationale import said_summary, shown_rationale
 from operon.api.plan_view import plan_field
-from operon.api.run_export import MANIFEST_NAME, clean_entries, manifest_bytes
+from operon.api.run_export import (
+    MANIFEST_NAME,
+    artifact_is_withheld,
+    clean_entries,
+    effective_secret_steps,
+    manifest_bytes,
+    screenshot_is_secret,
+)
 from operon.api.run_outcome import done_fields
 from operon.api.run_usage import (
     latest_step_dir,
@@ -26,6 +33,8 @@ from operon.core.paths import (
     runs_dir,
     safe_run_dir,
 )
+from operon.core.secret_text import clean_json_text, default_masker
+from operon.core.vault import SecretError
 from operon.models.common import RunFailureCause, RunStatus, StopReason
 from operon.models.logs import ModelDebugArtifacts, PreStepFailureLog, StepLog
 from operon.models.state import AgentState
@@ -123,7 +132,7 @@ def load_run_snapshot(run_id: str) -> dict[str, Any]:
     if partial_current_step is not None and partial_is_newer:
         steps.append(partial_current_step)
         steps.sort(key=lambda item: item["step_index"])
-    return {
+    snapshot = {
         "run": {
             "run_id": state.run_id,
             "intent": state.intent,
@@ -151,6 +160,61 @@ def load_run_snapshot(run_id: str) -> dict[str, Any]:
         "event_log": event_log,
         "approval_audit": approval_audit,
     }
+    return _public_snapshot(snapshot, run_dir)
+
+
+_STEP_PARTS = ("steps", "pre_step_failures", "event_log", "approval_audit")
+
+
+def _public_snapshot(snapshot: dict[str, Any], run_dir: Path) -> dict[str, Any]:
+    """The snapshot as the export would share it (KAN-409): every text through the one masker, and the
+    image paths of a secret step left out (``run_export``'s rule). Fails closed: an unreadable stored
+    secret withholds the step parts, and steps whose secret status cannot be told show no images."""
+    try:
+        secret: set[int] | None = effective_secret_steps(run_dir)
+    except (OSError, SecretError):
+        secret = None
+
+    def hide(step_index: Any, is_before: bool) -> bool:
+        return secret is None or not isinstance(step_index, int) or screenshot_is_secret(step_index, is_before, secret)
+
+    def hide_images(step: dict[str, Any] | None) -> None:
+        if not step:
+            return
+        index = step.get("step_index")
+        for key, is_before in (("before_artifact_path", True), ("after_artifact_path", False)):
+            if step.get(key) and hide(index, is_before):
+                step[key] = None
+
+    for step in (*snapshot["steps"], *snapshot["pre_step_failures"]):
+        hide_images(step)
+    hide_images(snapshot["current_step"])
+    for event in snapshot["event_log"]:
+        if event.get("event") == "screenshot_captured" and hide(event.get("step_index"), True):
+            event["detail"] = None
+    try:
+        needles = default_masker().needles()
+    except SecretError:
+        for key in _STEP_PARTS:
+            snapshot[key] = []
+        snapshot["current_step"] = None
+        return snapshot
+    # Mask after parsing the JSON, so a secret with quotes or non-ASCII characters is found however it is escaped.
+    cleaned: dict[str, Any] = json.loads(clean_json_text(json.dumps(snapshot, default=str), needles))
+    return cleaned
+
+
+def artifact_is_secret(artifact_path: Path) -> bool:
+    """True when ``artifact_path`` is a file of a run that the cleaned export would drop for a secret (KAN-409)."""
+    root = os.path.realpath(runs_root())
+    resolved = os.path.realpath(artifact_path)
+    prefix = root.rstrip(os.sep) + os.sep
+    if not resolved.startswith(prefix):
+        return False  # the browser and desktop artifact folders hold no run.jsonl to judge by
+    relative = Path(resolved[len(prefix):])
+    if len(relative.parts) < 2:
+        return False
+    return artifact_is_withheld(Path(prefix) / relative.parts[0], Path(*relative.parts[1:]))
 
 
 def artifact_path_for_request(path_value: str) -> Path:

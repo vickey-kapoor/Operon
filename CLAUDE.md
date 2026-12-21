@@ -520,8 +520,8 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
 - **Needs-vickey PRs merge without Vickey (Vickey, 2026-12-21: "needs-vickey can be merged too without me").** Only her
   "merge" step is gone; every check and review stays. The gate still never merges these, so the story thread merges the
   PR by hand under the conditions above. Right before that it must post a one-line comment on the PR that quotes Vickey's standing OK ("needs-vickey can be merged too without me", 2026-12-21) and links the verifier PASS, the Fable PASS and the green run for that head (KAN-336).
-  This replaces her per-PR "merge" everywhere it is still written (the pipeline skill, `CODEOWNERS`, the gate's label and
-  messages). Merging starts no paid run: every paid job still waits for her Approve in `paid-runs`. One kind of PR still
+  This replaces her per-PR "merge" everywhere it is still written.
+  Merging starts no paid run: every paid job still waits for her Approve in `paid-runs`. One kind of PR still
   waits for her own "merge", because it is about paid runs: one that removes or weakens that Approve step or the no-paid-run
   rule, or raises a cost cap. The verifier and Fable each say in their verdict whether the PR does that.
 - Fable reviews only needs-vickey PRs (Vickey, 2026-12-06), and so does the verifier, which can be any model (Vickey, 2026-12-08). needs-vickey PRs are still never merged by the gate. The story-thread verifier and Fable are the review before the story thread merges those. The auto-merge gate for a low-risk or risky PR does not require the operon-verifier app's check runs. A plain risky PR merges on Codex's clean review of the head, or on a clean backup review of that head against main when Codex has not completed a review of it (KAN-337). A comment does not count as that review. The needs-vickey review is in a fresh session that is

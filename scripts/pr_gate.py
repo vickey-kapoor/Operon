@@ -46,9 +46,10 @@ import gate_common
 LOW = "low-risk"
 RISKY = "risky"
 PAID = "needs-vickey"  # the label for PRs the gate never merges; the story thread merges them by hand
+# (one that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap, still waits for Vickey's own "merge")
 # What needs-vickey covers, in one line. It is the label description in .github/workflows/pr-gate.yml (a test keeps the
 # two equal; a workflow edit is needs-vickey too) and the reason the gate does not merge a needs-vickey PR (KAN-354).
-NEEDS_VICKEY_SUMMARY = "Workflows, merge check, cost files, .claude config, cloud infra: hand-merged after Fable (KAN-227)"
+NEEDS_VICKEY_SUMMARY = "Workflows, merge check, cost files, .claude, infra: hand-merged after verifier and Fable (KAN-227)"
 LEGACY_PAID = "paid-run"  # the old name of that label: still refused, so a stale label cannot be merged
 
 # The files API stops at 3000 entries, so the list may be cut short: a PR that big is classified needs-vickey (fail closed).
@@ -203,15 +204,15 @@ def _patterns(kind: str) -> tuple[str, ...]:
 # start a paid run, change how paid runs start or what they may spend, change the cloud infrastructure that paid runs
 # use (infra/, KAN-279), or change the merge check itself is never merged by the gate
 # ("needs-vickey"). Shrunk on 2026-11-30 (Vickey: "Yes" to shrinking the list): script and skill changes that cannot
-# start or fund a paid run now merge as a risky PR. Fable reviews only needs-vickey PRs (Vickey, 2026-12-06). Every workflow and action file still
-# waits, except an edit to a WORKFLOWS_FREE file: a text check of workflow YAML kept missing tricks, so none is
+# start or fund a paid run now merge as a risky PR. Fable reviews only needs-vickey PRs (Vickey, 2026-12-06). Every workflow and action file is still
+# needs-vickey, except an edit to a WORKFLOWS_FREE file: a text check of workflow YAML kept missing tricks, so none is
 # approved by scanning its text. PAID_RUN_PATTERNS is the broad list; the exceptions below it (EVALS_FREE,
 # SCRIPTS_FREE) turn a modified file back into a plain risky one. Everything else, and every added,
-# removed or renamed file in these paths waits (fail closed). A rename counts under both
+# removed or renamed file in these paths is needs-vickey (fail closed). A rename counts under both
 # names. Same pattern syntax as RISKY_PATTERNS; every entry must match a real file (tests/ci/test_pr_gate.py). The
 # rules files (CLAUDE.md, AGENTS.md, ...) and other .github/ files (dependabot.yml, templates) are risky,
 # not here (the code owners file is listed here, KAN-343). .claude/ and .mcp.json are not listed here: see is_claude_gated
-# (every file in them waits, KAN-343).
+# (every file in them is needs-vickey, KAN-343).
 PAID_RUN_PATTERNS = _patterns("paid")
 # Offline eval modules, old own-suite runners and helper scripts that cannot start or fund a paid run: an edit is risky,
 # not needs-vickey. tests/ci/test_pr_gate.py computes the import closure of what the non-offline workflows,
@@ -225,17 +226,17 @@ PAID_RUN_PATTERNS = _patterns("paid")
 # KAN-319: offline modules, and the old own-suite runners no paid workflow runs (since KAN-184 paid runs are OSWorld,
 # Mind2Web and grounding only); running one locally with a real key still needs Vickey's OK. Every other path under evals/
 # (live_bench, osworld, mind2web, grounding, bench_batch, judge_check, live_desktop_bench (scripts/azure-desktop-runner runs it by
-# hand), dashboard, leaderboard/, seasons, *.ps1) and everything else under scripts/ waits, except the report helpers
+# hand), dashboard, leaderboard/, seasons, *.ps1) and everything else under scripts/ is needs-vickey, except the report helpers
 # and Markdown files below.
 EVALS_FREE = _patterns("evals-free")
 # KAN-319: report readers that paid eval modules (live_bench, osworld) import, so they are not in EVALS_FREE. They set
-# no cost, model or start of a run: an edit is risky. Added, removed or renamed still waits. Drift tests check that no
+# no cost, model or start of a run: an edit is risky. Added, removed or renamed is still needs-vickey. Drift tests check that no
 # entry point runs them and that they import no eval module besides each other.
 EVALS_REPORT_HELPERS = _patterns("report-helper")
 # KAN-319 (Vickey, 2026-12-02 decision card): these workflows run no paid job. Model keys live only in the paid-runs
 # environment, whose every job waits for Vickey's Approve in GitHub, so that Approve button is the stop for any paid run.
 # So an edit (modified, exact raw path, case-sensitive) to one of these is risky. Added, removed or renamed (either
-# name), every other workflow and all of .github/actions/** still wait. This is a list of file names, not a text scan
+# name), every other workflow and all of .github/actions/** are still needs-vickey. This is a list of file names, not a text scan
 # of YAML. tests/ci/test_pr_gate.py has drift checks that none of them names a paid-run environment or key.
 WORKFLOWS_FREE = _patterns("workflows-free")
 # KAN-319: a Markdown file under these folders cannot run; modified, added, removed or renamed (both names are checked),
@@ -468,7 +469,7 @@ def paid_category(path: str) -> str:
 
 
 def _free_exception(name: str, status: str, renamed: bool) -> str | None:
-    """Why a path under a needs-vickey pattern is still free, or None when it waits.
+    """Why a path under a needs-vickey pattern is still free, or None when it is needs-vickey.
 
     Only an EDIT can be free for an evals module or a script (``status`` modified, the file not renamed).
     """
@@ -493,7 +494,7 @@ def classify(files: list[ChangedFile], is_fork: bool) -> tuple[str, list[str]]:
     A PR with ``MAX_FILES`` or more files is needs-vickey: the files API may have cut its list short.
     Every ``.claude/`` file at any depth and every ``.mcp.json`` is needs-vickey (KAN-343); no file is read. An edit to an
     ``EVALS_FREE``, ``EVALS_REPORT_HELPERS``, ``SCRIPTS_FREE`` or ``WORKFLOWS_FREE`` file, or any Markdown file under
-    evals/, infra/ or scripts/, is risky. Workflow files are never read; they all wait except an edit to a ``WORKFLOWS_FREE`` file.
+    evals/, infra/ or scripts/, is risky. Workflow files are never read; they are all needs-vickey except an edit to a ``WORKFLOWS_FREE`` file.
     """
     if len(files) >= MAX_FILES:
         return PAID, [f"{len(files)} changed files reaches the API limit: the list may be incomplete"]

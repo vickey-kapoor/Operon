@@ -1,5 +1,5 @@
 # PR gate (KAN-216, KAN-227): label every PR low-risk, risky or needs-vickey, and merge the low-risk and risky ones that are
-# fully reviewed: Codex clean on the head, with green required checks and a Real check of that head. The operon-verifier app checks are not required. A needs-vickey PR is never merged here: its story thread merges it by hand after the verifier and Fable pass.
+# fully reviewed: Codex clean on the head, with green required checks and a Real check of that head. The operon-verifier app checks are not required. A needs-vickey PR is never merged here: its story thread merges it by hand after the verifier and Fable pass. A PR that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap, still waits for Vickey's own "merge".
 # A PR whose only gap is the "Real check:" line with a link (KAN-298) is not merged: the sweep leaves one note per head.
 # The link must be a successful workflow run or job of the head (a comment counts only when it embeds one). A clean
 # Codex review carries to a later head when every later first-parent commit leaves the PR's own diff unchanged, and
@@ -95,7 +95,7 @@ jobs:
           }
           gh_retry gh label create low-risk --repo "$REPO" --color 0E8A16 --description "Auto-merge candidate (KAN-216)" --force
           gh_retry gh label create risky --repo "$REPO" --color D93F0B --description "Codex review, then the gate merges it" --force
-          gh_retry gh label create needs-vickey --repo "$REPO" --color B60205 --description "Workflows, merge check, cost files, .claude config, cloud infra: hand-merged after Fable (KAN-227)" --force
+          gh_retry gh label create needs-vickey --repo "$REPO" --color B60205 --description "Workflows, merge check, cost files, .claude, infra: hand-merged after verifier and Fable (KAN-227)" --force
           gh_retry gh api --paginate "repos/$REPO/pulls/$PR/files" | jq -s 'add // []' > "$RUNNER_TEMP/files.json"
           # The base script may predate --repo/--ref (it then cannot read agent files, which only matters after merge).
           extra=()

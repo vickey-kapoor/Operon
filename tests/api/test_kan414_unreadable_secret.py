@@ -41,8 +41,8 @@ def run_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return folder
 
 
-def _client(received: dict, *, fail: Exception | None = None):
-    response = MagicMock(is_success=True, status_code=200, text="ok")
+def _client(received: dict, *, fail: Exception | None = None, status: int = 200, body: str = "ok"):
+    response = MagicMock(is_success=status < 300, status_code=status, text=body)
 
     async def post(url, *, content, headers):
         if fail is not None:
@@ -77,6 +77,21 @@ async def test_webhook_failure_text_is_withheld_when_a_stored_secret_is_unreadab
     with patch("operon.agent.hitl.httpx.AsyncClient", return_value=_client({}, fail=RuntimeError("visible-failure"))):
         await post_hitl_webhook(run_id="r", intent="i", page_hint="p", message="m", url=None)
     assert "visible-failure" not in caplog.text
+    assert WITHHELD_TEXT in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_webhook_non_2xx_reply_text_is_withheld_when_a_stored_secret_is_unreadable(tmp_path, monkeypatch, caplog) -> None:
+    monkeypatch.setenv("HITL_WEBHOOK_URL", HOOK)
+    _unreadable_secret(tmp_path, monkeypatch)
+    caplog.set_level(logging.DEBUG, logger="operon.agent.hitl")
+    received: dict = {}
+    client = _client(received, status=500, body="server echoed hunter2-reply-secret")
+    with patch("operon.agent.hitl.httpx.AsyncClient", return_value=client):
+        await post_hitl_webhook(run_id="r", intent="visible-intent", page_hint="p", message="m", url=None)
+    assert received["intent"] == WITHHELD_TEXT and received["message"] == WITHHELD_TEXT
+    assert "returned 500" in caplog.text  # the failure is still logged
+    assert "hunter2-reply-secret" not in caplog.text
     assert WITHHELD_TEXT in caplog.text
 
 

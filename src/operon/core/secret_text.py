@@ -545,3 +545,16 @@ _MASKER = Masker()
 def default_masker() -> Masker:
     """The shared masker (one cache for the whole process)."""
     return _MASKER
+
+
+def mask_for_api(text: str | None) -> str | None:
+    """A saved text as an API view may show it (KAN-409): masked whole, ``None`` stays ``None``, and withheld
+    (empty) when a stored secret cannot be read."""
+    if text is None:
+        return None
+    from operon.core import vault
+
+    try:
+        return _MASKER.mask(text)
+    except vault.SecretError:
+        return ""

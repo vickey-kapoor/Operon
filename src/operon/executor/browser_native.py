@@ -133,6 +133,8 @@ _NEW_PAGE_POLL_S = 0.02
 # after the click (an unmeasured platform, such as headed Windows, may add it later): such a page is
 # treated as a background tab the click opened, and the model is told at its next step.
 _LATE_PAGE_WATCH_S = 5.0
+# One live-view frame gives up after this long (a frame is 0.02 to 0.3 s when measured; KAN-391).
+_VIEWER_SHOT_TIMEOUT_MS = 2000
 
 
 @dataclass(frozen=True)
@@ -206,6 +208,9 @@ class NativeBrowserExecutor(Executor):
     # Pause after raising a headed window so the first screenshot sees it in front, and the gap
     # between focus attempts. Class attributes so tests with fake browsers can set them to 0.
     _foreground_settle_s = 1.5
+    # Class defaults, so an executor built without __init__ (some tests do) still works.
+    _acting = 0  # actions running now (a batch's children count too)
+    _viewer_shot: asyncio.Future[bytes] | None = None  # the live view's screenshot in flight
     _focus_retry_s = 0.2
 
     def __init__(
@@ -434,7 +439,30 @@ class NativeBrowserExecutor(Executor):
         session = self._sessions.get(run_id)
         if session is None:
             return None
-        return await session.page.screenshot(type="png")
+        if self._acting:
+            return None  # an action is running: its own screenshots come first
+        shot = asyncio.ensure_future(session.page.screenshot(type="png", timeout=_VIEWER_SHOT_TIMEOUT_MS))
+        self._viewer_shot = shot
+        try:
+            await asyncio.wait({shot})
+        except asyncio.CancelledError:  # the viewer went away
+            shot.cancel()
+            raise
+        finally:
+            if self._viewer_shot is shot:
+                self._viewer_shot = None
+        if shot.cancelled():  # dropped because an action started
+            return None
+        try:
+            return shot.result()
+        except Exception as exc:  # a frame that timed out or raced a navigation: the next one will do
+            logger.debug("live view: frame skipped: %s", exc)
+            return None
+
+    def _drop_viewer_shot(self) -> None:
+        shot = self._viewer_shot
+        if shot is not None and not shot.done():
+            shot.cancel()
 
     async def user_input(
         self,
@@ -507,6 +535,17 @@ class NativeBrowserExecutor(Executor):
         return True
 
     async def execute(self, action: AgentAction) -> ExecutedAction:
+        # A live-view frame is never taken while an action runs, and one already in flight is dropped: a
+        # screenshot that overlaps a navigation can hang in Chromium, and the step's own screenshot then
+        # waits behind it (KAN-391: a step stalled until the viewer went away).
+        self._acting += 1
+        self._drop_viewer_shot()
+        try:
+            return await self._execute_action(action)
+        finally:
+            self._acting -= 1
+
+    async def _execute_action(self, action: AgentAction) -> ExecutedAction:
         if action.action_type is ActionType.BATCH:
             return await self._execute_batch(action)
         at = action.action_type

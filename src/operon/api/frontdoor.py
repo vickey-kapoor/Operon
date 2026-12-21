@@ -464,6 +464,29 @@ async def decline(run_id: str, hint: str | None = None) -> dict[str, Any]:
     return await run_status(run_id)
 
 
+# KAN-391: the person's own words, queued as a note for the model's next step. Kept as the person
+# typed them (nothing is masked), capped, and never printed or logged here.
+MESSAGE_MAX = 1000
+
+
+async def send_message(run_id: str, note: str) -> dict[str, Any]:
+    """Steer a live run: the model reads ``note`` on its next step. Nothing is paused, taken over
+    or replaced; the action the model chooses stays its own. Reaches the model through the same
+    one-shot hint the live view and a decline use."""
+    text = (note or "").strip()
+    if not text:
+        raise FrontDoorError("Type a message first", 422)
+    if len(text) > MESSAGE_MAX:
+        raise FrontDoorError(f"The message is over {MESSAGE_MAX} characters", 422)
+    loop, record = await _require_run(run_id, drive=False)
+    if record.status in TERMINAL:
+        raise FrontDoorError(f"Run is {record.status.value}; nothing to steer")
+    if getattr(record, "in_takeover", False):
+        raise FrontDoorError("You are in control; hand back with a note instead")
+    run_control.queue_note(run_id, text)
+    return {"ok": True}
+
+
 async def pause(run_id: str) -> dict[str, Any]:
     """Pause the run between steps; ``approve`` (Continue) picks it up again."""
     loop, record = await _require_run(

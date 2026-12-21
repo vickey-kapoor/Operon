@@ -289,9 +289,9 @@ jobs:
           terraform -chdir=infra/gcp validate
 
   workflow-lint:
-    # KAN-319: auto-merged PRs need an automatic pass or fail. actionlint reads every workflow; the pr-gate tests named
-    # "workflow" check that the four non-paid workflows (WORKFLOWS_FREE in scripts/pr_gate.py) name no paid-run
-    # environment, model key or paid caller. CI runs the PR head's tests, so a PR that breaks that fails here.
+    # KAN-319: auto-merged PRs need an automatic pass or fail. actionlint reads every workflow. The pr-gate drift tests
+    # named "workflow" (the four non-paid workflows, WORKFLOWS_FREE in scripts/pr_gate.py, name no paid-run environment,
+    # model key or paid caller) already run in the Test job above, on the PR head, so this job does not run them again.
     # No path filter: the name is a required check and must exist on every PR.
     name: Workflow lint
     runs-on: ubuntu-latest
@@ -311,18 +311,10 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
 
-      - name: Install dependencies (exact versions from uv.lock)
-        run: uv sync --locked --extra dev
-
       - name: Run actionlint (pinned) on every workflow
         # Two kinds of known actionlint misreading are ignored, per file, in .github/actionlint.yaml (read automatically); nothing else.
         # tests/ci/test_pr_gate.py pins that file; widening it needs a merge-check change, which waits for Vickey.
         run: uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1 actionlint -shellcheck shellcheck
-
-      - name: Check the non-paid workflows stay non-paid (pr-gate drift tests)
-        env:
-          GEMINI_API_KEY: fake-test-key
-        run: uv run pytest tests/ci/test_pr_gate.py -q -k "workflow"
 
   typecheck:
     # KAN-159. mypy over src/operon; settings and the starting baseline (modules

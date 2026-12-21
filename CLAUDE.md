@@ -91,8 +91,9 @@ npm ci --ignore-scripts --prefix dashboard; npm test --prefix dashboard
 # CI runs both platforms; bare mypy on Windows is win32, so also check Linux:
 .venv\Scripts\mypy --platform linux
 
-# Workflow lint (KAN-319; CI job "Workflow lint", a required check): actionlint over every workflow, then the
-# gate's workflow drift tests (the four non-paid workflows name no paid-run environment or model key; two kinds of known actionlint misreading, ignored per file in `.github/actionlint.yaml`)
+# Workflow lint (KAN-319; CI job "Workflow lint", a required check): the CI job runs only actionlint over every workflow
+# (two kinds of known actionlint misreading, ignored per file in `.github/actionlint.yaml`). The gate's workflow drift tests
+# (the four non-paid workflows name no paid-run environment or model key) run in CI's Test job; the pytest line below is the same check, run locally.
 uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1 actionlint -shellcheck shellcheck
 $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m pytest tests/ci/test_pr_gate.py -q -k "workflow"
 

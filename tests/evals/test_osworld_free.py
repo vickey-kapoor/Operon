@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from evals import osworld_free
 
@@ -311,3 +312,9 @@ def test_a_manual_probe_does_not_cancel_a_nightly_replay() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "group: osworld-free-${{ github.event_name }}-${{ github.ref }}" in text
     assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in text
+
+
+def test_the_workflow_has_no_nightly_schedule() -> None:
+    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    assert set(doc[True]) == {"workflow_dispatch", "pull_request"}
+    assert "OPERON_OSWORLD_FREE_REPLAY" not in WORKFLOW.read_text(encoding="utf-8")

@@ -1,26 +1,21 @@
 name: Backup review
 
-# Runs from main (workflow_run, schedule, workflow_dispatch use the default branch).
+# Runs from main (schedule and workflow_dispatch use the default branch).
 # Checks out the default branch, never the PR head, never pull_request_target.
 # Posts a review only when Codex has not completed one for about an hour.
 # No model key and no secret.
 
 on:
-  workflow_run: # zizmor: ignore[dangerous-triggers]
-    workflows: ["Check code (tests, lint, types)", "Security", "Red test"]
-    types: [completed]
   schedule:
     - cron: "*/30 * * * *"
   workflow_dispatch:
 
 permissions: {}
 
-# Check completions share one group and cancel the run they replace, so a burst of
-# finished checks does not start a runner each. The run that continues is still a
-# workflow_run, so it keeps the one-hour wait. A schedule or a manual run is another
-# group and does not cancel that wait.
+# One group: a schedule or a manual run replaces an older one that is still going, so two reviews never overlap.
+# It used to start on every finished check and wait an hour first (workflow_run); the half-hour schedule covers that.
 concurrency:
-  group: ${{ github.event_name == 'workflow_run' && 'backup-review-checks' || 'backup-review-timer' }}
+  group: backup-review
   cancel-in-progress: true
 
 jobs:
@@ -28,7 +23,7 @@ jobs:
     name: Backup review
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 15
     permissions:
       contents: read
       pull-requests: write

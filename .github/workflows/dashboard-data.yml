@@ -1,5 +1,5 @@
 name: Save run results to dashboard
-run-name: Save run results to dashboard (${{ github.event.workflow_run.name || 'manual import' }})
+run-name: Save run results to dashboard (${{ github.event.workflow_run.name || (github.event_name == 'schedule' && 'nightly free score') || 'manual import' }})
 
 # After a live benchmark finishes, write its reports to the eval dashboard's
 # Postgres database (Neon, connected to the operon-evals Vercel project); the
@@ -11,8 +11,10 @@ run-name: Save run results to dashboard (${{ github.event.workflow_run.name || '
 # Each run's summary gets its score with a 95% range and the change against the
 # previous run of the same grid cell (KAN-60); for a /bench run the same table is
 # posted as a comment on the pull request.
-# The nightly free score (KAN-248): when the nightly "Check code (tests, lint, types)" run on main finishes,
-# the "free-score" job saves its scorecard and better-or-worse line to the free_scores table.
+# The nightly free score (KAN-248): a schedule (04:23 and 05:23 UTC, after the 02:23 nightly "Check code (tests, lint, types)"
+# run on main, which takes about 12-17 minutes) makes the "free-score" job look up the newest completed scheduled run of
+# ci.yml on main and save its scorecard and better-or-worse line to the free_scores table. The second cron catches a slow
+# night; saving twice is harmless (the import keeps one row per run_id). Ordinary CI runs no longer start this workflow.
 # Both secrets are optional: without them the results are imported on their own.
 #
 # Run it by hand to import an older workflow run (run_ids, while its artifacts
@@ -28,8 +30,11 @@ run-name: Save run results to dashboard (${{ github.event.workflow_run.name || '
 on:
   # guarded: the import job skips runs from forks (head repository check) and skipped runs
   workflow_run: # zizmor: ignore[dangerous-triggers]
-    workflows: ["Run Operon on test tasks (paid)", "Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Check code (tests, lint, types)"]
+    workflows: ["Run Operon on test tasks (paid)", "Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)"]
     types: [completed]
+  schedule:
+    - cron: "23 4 * * *"
+    - cron: "23 5 * * *"
   workflow_dispatch:
     inputs:
       run_ids:
@@ -55,8 +60,8 @@ permissions:
   actions: read
 
 concurrency:
-  # A pull request's CI run must not cancel a benchmark import that is waiting, so CI runs get their own groups.
-  group: ${{ github.event.workflow_run.name == 'Check code (tests, lint, types)' && format('dashboard-free-{0}', github.event.workflow_run.id) || 'dashboard-data' }}
+  # The nightly free score has its own group, so it never cancels or waits behind a benchmark import.
+  group: ${{ github.event_name == 'schedule' && 'dashboard-free-score' || 'dashboard-data' }}
   cancel-in-progress: false
 
 jobs:
@@ -64,7 +69,8 @@ jobs:
     name: Import the reports and post the results
     # A /bench check on an ordinary PR comment ends as "skipped": nothing ran, so nothing to import.
     # Runs from fork PRs are not imported: they could feed forged reports into the database and Blob.
-    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.name != 'Check code (tests, lint, types)' && github.event.workflow_run.head_repository.full_name == github.repository)
+    # A schedule is only for the free-score job.
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.head_repository.full_name == github.repository)
     # Cancelled runs are imported too: the tasks they ran still cost money, and live_bench
     # saves its report after every task (marked incomplete until the run finishes).
     runs-on: ubuntu-latest
@@ -221,8 +227,9 @@ jobs:
 
   free-score:
     name: Save the nightly free score
-    # Only the scheduled run on main of this repository: a pull request's CI run has no nightly scorecard to keep.
-    if: github.event_name == 'workflow_run' && github.event.workflow_run.name == 'Check code (tests, lint, types)' && github.event.workflow_run.event == 'schedule' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository
+    # Only the schedule, which GitHub runs on the default branch of this repository. The scorecard comes from the newest
+    # completed scheduled ci.yml run on main, never from a pull request's run.
+    if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -242,13 +249,14 @@ jobs:
       - name: Save the scorecard and the line
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
-          RUN_URL: ${{ github.event.workflow_run.html_url }}
         run: |
           if [ -z "$DATABASE_URL" ]; then
             echo "::error::Add the dashboard database's connection string as the DATABASE_URL repository secret."
             exit 1
           fi
+          latest=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event schedule --status completed --limit 1 --json databaseId,url --jq '.[] | "\(.databaseId) \(.url)"')
+          if [ -z "$latest" ]; then echo "No completed nightly CI run on main yet."; exit 0; fi
+          read -r RUN_ID RUN_URL <<< "$latest"
           # Outside the workspace, so nothing in the artifacts can shadow the checked-out code.
           dir="$RUNNER_TEMP/free-score/$RUN_ID"
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name free-scorecard --dir "$dir" || { echo "No scorecard in this run."; exit 0; }

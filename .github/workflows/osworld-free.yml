@@ -2,8 +2,7 @@
 # Question: does OSWorld's docker desktop boot on a free GitHub runner (ubuntu-latest, 4 cores, 16 GB, KVM through a udev rule)?
 # The probe starts the container itself (docker CLI), polls the screenshot endpoint for up to 20 minutes and uploads
 # osworld-free-probe.json with the boot timings, plus the container's full log. A pull request and a manual run with
-# probe_only on do only that. The nightly schedule (when the repo variable OPERON_OSWORLD_FREE_REPLAY is "on") and a
-# manual run with probe_only off replay every evals/recordings/osw_*.json on a fresh desktop and upload
+# probe_only on do only that. A manual run with probe_only off replays every evals/recordings/osw_*.json on a fresh desktop and upload
 # osworld-free-report. No secrets, no model call, no `environment:`, so it never waits for Vickey's Approve.
 name: Replay OSWorld tasks on a free desktop
 
@@ -14,8 +13,6 @@ on:
         description: "Only boot the desktop and report (off = replay the recordings)"
         type: boolean
         default: true
-  schedule:
-    - cron: '41 3 * * *'
   pull_request:
     paths:
       - '.github/workflows/osworld-free.yml'
@@ -24,15 +21,13 @@ on:
 permissions: {}
 
 concurrency:
-  # The event is in the group, so a manual probe on main never cancels a running nightly replay.
+  # The event is in the group, so a manual probe on main never cancels a running manual replay.
   group: osworld-free-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   probe:
     name: Probe whether OSWorld boots here, and replay recordings
-    # Off by default: the nightly run needs the repo variable OPERON_OSWORLD_FREE_REPLAY set to "on".
-    if: github.event_name != 'schedule' || vars.OPERON_OSWORLD_FREE_REPLAY == 'on'
     runs-on: ubuntu-latest
     # Fixed cap: about 30 minutes of setup + the replay's 135-minute budget (it stops starting tasks then) + one worst-case task
     # (68 minutes: two attempts of reset 300 s, boot wait 150 s, replay 1500 s, settle 20 s, evaluator 60 s) = 233, under 240.
@@ -56,8 +51,8 @@ jobs:
       - name: Decide probe or replay
         id: mode
         run: |
-          # A pull request and a manual probe_only run only probe. The schedule and probe_only=false replay.
-          if [ "$EVENT_NAME" = "schedule" ] || { [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$PROBE_ONLY" != "true" ]; }; then
+          # A pull request and a manual probe_only run only probe. A manual run with probe_only=false replays.
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$PROBE_ONLY" != "true" ]; then
             echo "replay=true" >> "$GITHUB_OUTPUT"
           else
             echo "replay=false" >> "$GITHUB_OUTPUT"

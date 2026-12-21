@@ -348,13 +348,12 @@ def test_backup_review_workflow_exists_and_is_not_free() -> None:
 
 
 def test_backup_review_cancels_an_older_run() -> None:
-    """Check completions cancel each other. A schedule does not cancel the run waiting out the hour."""
+    """One group: a new run replaces an older one, so two reviews never overlap."""
     doc = yaml.safe_load(WF.read_text(encoding="utf-8"))
     concurrency = doc["concurrency"]
     assert concurrency["cancel-in-progress"] is True
     group = concurrency["group"]
-    assert group == "${{ github.event_name == 'workflow_run' && 'backup-review-checks' || 'backup-review-timer' }}"
-    assert "github.event_name" in group and "workflow_run" in group
+    assert group == "backup-review"
 
 
 def test_backup_review_workflow_shape() -> None:
@@ -365,12 +364,12 @@ def test_backup_review_workflow_shape() -> None:
     assert "jit-runner" not in text
     doc = yaml.safe_load(text)
     on = doc[True]
-    assert set(on) == {"workflow_run", "schedule", "workflow_dispatch"}
-    assert on["workflow_run"]["workflows"] == ["Check code (tests, lint, types)", "Security", "Red test"]
-    assert on["workflow_run"]["types"] == ["completed"]
+    assert set(on) == {"schedule", "workflow_dispatch"}
+    assert "workflow_run" not in on
     assert [item["cron"] for item in on["schedule"]] == ["*/30 * * * *"]
     assert doc["permissions"] == {}
     job = doc["jobs"]["review"]
+    assert job["timeout-minutes"] == 15
     assert str(job["if"]).startswith("github.ref == 'refs/heads/main'")
     assert job["permissions"] == {"contents": "read", "pull-requests": "write", "actions": "read"}
     checkout = next(step for step in job["steps"] if "checkout" in step.get("uses", ""))

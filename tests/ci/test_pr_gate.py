@@ -3507,6 +3507,8 @@ def test_an_updated_branch_dispatches_the_free_checks() -> None:
     assert '.conclusion == "success"' in run
     assert '.status == "waiting"' not in run
     assert "per_page=20" in run
+    assert "failed=1" in run
+    assert '[ "$failed" -eq 0 ]' in run
     for banned in ("benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml"):
         assert banned not in run, banned
     assert run.index("^[0-9]+:[0-9a-f]{40}:[0-9a-f]{40}:[A-Za-z0-9._/-]+$") < run.index("gh workflow run")
@@ -3713,9 +3715,52 @@ def test_an_updated_branch_dispatches_a_waiting_pull_request_run(tmp_path: Path)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
+@pytest.mark.parametrize("status", ["requested"])
+def test_an_updated_branch_skips_a_requested_pull_request_run(tmp_path: Path, status: str) -> None:
+    done, calls = _run_updated_checks(
+        tmp_path, ci=1, security=1, red_test=1,
+        ci_conclusion="", security_conclusion="", red_test_conclusion="",
+        ci_status=status, security_status=status, red_test_status=status,
+    )
+    assert done.returncode == 0, done.stderr
+    assert "workflow run" not in calls
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
+@pytest.mark.parametrize("conclusion", ["failure", "timed_out", "neutral"])
+def test_an_updated_branch_skips_a_finished_pull_request_run(tmp_path: Path, conclusion: str) -> None:
+    done, calls = _run_updated_checks(
+        tmp_path, ci=1, security=1, red_test=1,
+        ci_conclusion=conclusion, security_conclusion=conclusion, red_test_conclusion=conclusion,
+    )
+    assert done.returncode == 0, done.stderr
+    assert "workflow run" not in calls
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
+@pytest.mark.parametrize("conclusion", ["skipped", "startup_failure"])
+def test_an_updated_branch_dispatches_a_pull_request_run_that_did_not_finish(
+    tmp_path: Path, conclusion: str
+) -> None:
+    done, calls = _run_updated_checks(
+        tmp_path, ci=1, security=1, red_test=1,
+        ci_conclusion="success",
+        security_conclusion=conclusion,
+        red_test_conclusion=conclusion,
+    )
+    assert done.returncode == 0, done.stderr
+    dispatched = [line for line in calls.splitlines() if line.startswith("workflow run ")]
+    assert dispatched == [
+        'workflow run security.yml --repo o/r --ref cursor/behind-branch -f base=' + ("d" * 40) + " -f head=" + ("c" * 40),
+        "workflow run red-test.yml --repo o/r --ref cursor/behind-branch -f pr=538",
+    ]
+    assert "ci.yml" not in "\n".join(dispatched)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
 def test_an_updated_branch_still_dispatches_the_other_workflows_when_one_dispatch_fails(tmp_path: Path) -> None:
     done, calls = _run_updated_checks(tmp_path, dispatch_fail="ci.yml")
-    assert done.returncode == 0, done.stderr
+    assert done.returncode != 0, done.stdout
     dispatched = [line for line in calls.splitlines() if line.startswith("workflow run ")]
     assert dispatched == [
         "workflow run ci.yml --repo o/r --ref cursor/behind-branch -f pr_job_set=true",
@@ -3731,6 +3776,7 @@ def test_a_gate_fallback_ci_dispatch_does_not_run_the_five_deferred_suites() -> 
     inputs = ci[True]["workflow_dispatch"]["inputs"]
     assert inputs["pr_job_set"]["type"] == "boolean"
     assert inputs["pr_job_set"]["default"] is False
+    assert "Not for main" in inputs["pr_job_set"]["description"]
     deferred = {
         "Desktop (Linux container)",
         "Desktop (Windows runner)",

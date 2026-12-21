@@ -121,9 +121,7 @@ def test_manual_run_on_another_branch_cannot_cancel_mains_post_merge_run() -> No
 
 def test_a_gate_fallback_dispatch_does_not_share_the_full_dispatch_group() -> None:
     group = CI["concurrency"]["group"]
-    assert "pr-job-set-{0}" in group
-    assert "nightly-dispatch-{0}" in group
-    assert group.index("pr-job-set-{0}") < group.index("nightly-dispatch-{0}")
+    assert "format(inputs.pr_job_set && 'pr-job-set-{0}' || 'nightly-dispatch-{0}', github.ref)" in group
 
 
 def test_issue_close_is_one_loud_call() -> None:

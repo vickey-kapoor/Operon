@@ -421,6 +421,7 @@ jobs:
             esac
             [ "$usable" -gt 0 ]
           }
+          failed=0
           rest="$UPDATED"
           while [ -n "$rest" ]; do
             pair=${rest%% *}
@@ -448,18 +449,23 @@ jobs:
               echo "PR $n: ci.yml already has a started pull-request run on $sha; skip dispatch"
             elif ! gh workflow run ci.yml --repo "$REPO" --ref "$branch" -f pr_job_set=true; then
               echo "::warning::PR $n: could not dispatch ci.yml on $branch"
+              failed=1
             fi
             if pull_request_run_exists security.yml; then
               echo "PR $n: security.yml already has a started pull-request run on $sha; skip dispatch"
             elif ! gh workflow run security.yml --repo "$REPO" --ref "$branch" -f "base=$base" -f "head=$sha"; then
               echo "::warning::PR $n: could not dispatch security.yml on $branch"
+              failed=1
             fi
             if pull_request_run_exists red-test.yml; then
               echo "PR $n: red-test.yml already has a started pull-request run on $sha; skip dispatch"
             elif ! gh workflow run red-test.yml --repo "$REPO" --ref "$branch" -f "pr=$n"; then
               echo "::warning::PR $n: could not dispatch red-test.yml on $branch"
+              failed=1
             fi
           done
+          # Keep going so the other workflows still start, then fail the job if any dispatch was refused.
+          [ "$failed" -eq 0 ]
 
   daily:
     name: Daily note

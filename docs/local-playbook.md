@@ -43,6 +43,7 @@ every session. It adds what used to live only in the cloud project's memory and 
 4. **Real $0 check.** Push the branch and dispatch the free CI on it: `gh workflow run ci.yml --ref <branch>`, then
    `gh run list --workflow ci.yml --branch <branch>`. A green run (or job, e.g. "Browser end to end" or
    "Desktop (Linux container)") of the head commit is the link for the "Real check:" line. Any new commit needs a new run.
+   Leave `pr_job_set` unset: that input is only for the merge gate's fallback, and a run that used it skipped the deferred suites.
 5. **Open the PR as a draft**, then mark it ready once tests and checks pass (the gate skips drafts and Codex reviews
    only a ready PR). Fill `.github/pull_request_template.md`. The "Real check:" line goes at the top level, before
    any code block, and links a run of the head commit. Add a "Who did what" line (for example

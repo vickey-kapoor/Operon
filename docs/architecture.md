@@ -479,8 +479,10 @@ On pull requests, Ubuntu runs the full offline suite with the 80% coverage floor
 Windows repeats the runtime tests. It omits `tests/ci/` and `tests/evals/` on PRs, so
 Windows-specific tooling regressions may first surface on the next full run.
 Both jobs print the ten slowest pytest durations. Windows real input still runs separately.
-Pushes to main, nightly runs and manual dispatches run both full suites and all five deferred jobs,
-including the dashboard Node tests in Scripted evals. Dispatch CI on the PR branch for pre-merge E2E evidence.
+Pushes to main, nightly runs and full manual dispatches run both full suites and all five deferred jobs,
+including the dashboard Node tests in Scripted evals. The merge gate's fallback dispatch after
+update-branch passes `pr_job_set` and uses the pull-request job set. Dispatch CI on the PR branch
+without that input for pre-merge E2E evidence.
 
 The backends take an injected client, so tests script the model: `evals/harness.py` builds a
 real `AgentLoop` with `FakeComputerUseClient` (same `generate_turn` and `run_step` shape as the

@@ -1,13 +1,13 @@
-"""Opt-in real Chromium lifecycle coverage using local pages and WebSockets.
+"""Real Chromium lifecycle coverage using local pages and WebSockets.
 
-Run with OPERON_RUN_BROWSER_TESTS=true after playwright install chromium.
+Marked ``browser_e2e``: run with ``-m browser_e2e -o addopts=""`` after playwright install chromium.
+CI's "Browser end to end (Chromium)" job runs it.
 """
 
 from __future__ import annotations
 
 import asyncio
 import io
-import os
 import socket
 from pathlib import Path
 
@@ -21,10 +21,7 @@ from operon.core.runtime import current_runtime
 from operon.executor.browser_native import NativeBrowserExecutor
 from operon.models.policy import AgentAction
 
-pytestmark = pytest.mark.skipif(
-    os.getenv("OPERON_RUN_BROWSER_TESTS", "").lower() != "true",
-    reason="Opt in with OPERON_RUN_BROWSER_TESTS=true; requires installed Chromium",
-)
+pytestmark = pytest.mark.browser_e2e
 
 
 def drain(queue):
@@ -229,6 +226,9 @@ async def test_browser_websocket_clients_receive_static_frame_and_reconnect(
         )  # Let the static scene settle before either client connects.
         for _ in range(2):
             client = await clients.new_page()
+            # The stream's Origin gate refuses a blank page's "null" origin: load a page from the
+            # server itself (a 404 is fine), so the handshake is a same-origin loopback one.
+            await client.goto(f"http://127.0.0.1:{ws_port}/")
             await client.evaluate(
                 """url => new Promise((resolve, reject) => {
                 window.framesReceived = 0;

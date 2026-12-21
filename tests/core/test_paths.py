@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from operon.core import paths
+from tests.fixtures.links import link_dir_or_skip
 
 
 def test_default_runtime_paths_use_var_tree(monkeypatch) -> None:
@@ -126,3 +128,36 @@ def test_user_env_file_is_loaded_without_overriding(monkeypatch, tmp_path: Path)
 def test_no_user_env_file_is_fine(monkeypatch, tmp_path: Path) -> None:
     _no_key(monkeypatch, tmp_path)
     assert paths.load_user_env() is False
+
+
+def test_run_path_accepts_a_plain_run_id_and_refuses_anything_else(tmp_path: Path) -> None:
+    import pytest
+
+    assert paths.safe_run_dir(tmp_path, "run-1_A") == Path(tmp_path.resolve(), "run-1_A")
+    for bad in ("../x", "a/b", "", "a" * 65, "abc\n", "..", "a\\b", "/etc"):
+        with pytest.raises(ValueError):
+            paths.safe_run_dir(tmp_path, bad)
+
+
+def test_a_run_folder_that_is_a_symlink_out_of_the_root_is_refused(tmp_path: Path) -> None:
+    import pytest
+
+    root, outside = tmp_path / "runs", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    link_dir_or_skip(root / "linked-run", outside)
+    with pytest.raises(ValueError):
+        paths.safe_run_dir(root, "linked-run")
+
+
+def test_a_filesystem_root_as_the_runs_root_still_accepts_a_plain_id() -> None:
+    root = os.path.abspath(os.sep)
+    assert str(paths.safe_run_dir(root, "run-1")) == os.path.join(os.path.realpath(root), "run-1")
+
+
+def test_a_refused_run_folder_is_both_a_bad_value_and_not_found(tmp_path: Path) -> None:
+    import pytest
+
+    with pytest.raises(paths.RunFolderRefused) as caught:
+        paths.safe_run_dir(tmp_path, "../x")
+    assert isinstance(caught.value, ValueError) and isinstance(caught.value, FileNotFoundError)

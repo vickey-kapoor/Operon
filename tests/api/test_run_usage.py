@@ -253,3 +253,15 @@ def test_usage_dashboard_rows_carry_the_outcome_and_whether_done_was_checked(mon
     rows = {row["run_id"]: row for row in run_usage.usage_dashboard()["runs"]}
     assert rows["run-unchecked"]["outcome"] == "Model says done" and rows["run-unchecked"]["done_checked"] is False
     assert rows["run-checked"]["done_checked"] is True and rows["run-checked"]["outcome"] != "Model says done"
+
+
+def test_validate_run_id_refuses_a_trailing_newline() -> None:
+    import pytest
+    from fastapi import HTTPException
+
+    from operon.api.runtime.common import validate_run_id
+
+    with pytest.raises(HTTPException) as err:
+        validate_run_id("abc\n")
+    assert err.value.status_code == 404
+    validate_run_id("run-1_A")

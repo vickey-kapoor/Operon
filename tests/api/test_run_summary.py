@@ -87,6 +87,13 @@ def test_a_stored_secret_is_masked_in_the_answer_the_values_and_the_reason(tmp_p
     assert "[secret]" in card["final_answer"] and "[secret]" in card["values"][0]["value"] and "[secret]" in card["why"]
 
 
+def test_a_type_that_stopped_before_typing_is_not_shown_as_a_value() -> None:
+    steps = [_step(1, "type", "Typed text", text="hello", detail="Stopped before typing: the page asked a question")]
+    assert _card(steps)["values"] == []
+    steps[0]["detail"] = "ok"
+    assert _card(steps)["values"] == [{"step": 1, "value": "hello"}]
+
+
 def test_a_secret_step_shows_no_value_and_unknown_secret_steps_show_none() -> None:
     steps = [_step(1, "type", "Typed text", text="visible"), _step(2, "type", "Typed text", text="hidden")]
     assert [v["step"] for v in _card(steps, ctx=_ctx({2}))["values"]] == [1]

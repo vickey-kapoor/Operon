@@ -244,7 +244,8 @@
     var mode = $("mode-select").value;
     if (mode) body.permission_mode = mode;
     api("/app/api/runs", { method: "POST", body: body }).then(function (run) {
-      $("task-input").value = "";
+      // Keep a draft typed while this request was in flight (KAN-391).
+      if ($("task-input").value.trim() === intent) $("task-input").value = "";
       send.disabled = false;
       send.textContent = "Send";
       refreshRuns();
@@ -300,7 +301,7 @@
     api("/app/api/runs/" + encodeURIComponent(id)).then(function (run) {
       if (runPoll !== token) return;
       renderRun(run);
-      if (!run.done) pollTimer = setTimeout(function () { poll(id, token); }, 1500);
+      if (!run.done) scheduleNextPoll(id, token, 1500);
     }).catch(function (e) {
       if (runPoll !== token) return;
       if (e && e.status === 404) {
@@ -308,8 +309,14 @@
         showLiveNote("This run is not on this computer.");
         return;
       }
-      pollTimer = setTimeout(function () { poll(id, token); }, 3000);
+      scheduleNextPoll(id, token, 3000);
     });
+  }
+
+  // One polling chain only: a new timer always replaces the pending one (KAN-391).
+  function scheduleNextPoll(id, token, delay) {
+    if (pollTimer) clearTimeout(pollTimer);
+    pollTimer = setTimeout(function () { poll(id, token); }, delay);
   }
 
   function pillFor(run) {
@@ -687,7 +694,10 @@
   function refreshNow() {
     if (!currentRunId) return;
     if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
-    poll(currentRunId, runPoll);
+    // A new token drops the response of a request still in flight, so it cannot start a second chain.
+    var token = {};
+    runPoll = token;
+    poll(currentRunId, token);
   }
 
   function setComposer(run) {
@@ -713,7 +723,8 @@
     var note = $("message-note");
     $("message-send").disabled = true;
     api("/app/api/runs/" + encodeURIComponent(currentRunId) + "/message", { method: "POST", body: { note: text } }).then(function () {
-      input.value = "";
+      // Keep a draft typed while this request was in flight (KAN-391).
+      if (input.value.trim() === text) input.value = "";
       note.textContent = "Sent. Operon will read it on its next step.";
       note.hidden = false;
     }).catch(function (e) {

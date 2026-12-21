@@ -26,10 +26,11 @@ from operon.api import step_feed
 from operon.api import ws_stream as _ws_stream
 from operon.api.legacy_rationale import legacy_rationales as _legacy_rationales
 from operon.api.legacy_rationale import shown_rationale
-from operon.api.run_export import screenshot_is_secret
+from operon.api.run_export import effective_secret_steps, screenshot_is_secret
 from operon.api.runtime import loops as _loops
 from operon.api.runtime import tasks as _tasks
 from operon.api.runtime.events import fail_saved_run, fail_started_run
+from operon.core.paths import safe_run_dir
 from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
 from operon.core.settings import get_settings
@@ -286,10 +287,17 @@ def _steps_and_feed(loop, run_id: str) -> tuple[list[dict[str, Any]], step_feed.
     return steps, feed
 
 
-def step_screenshot(run_id: str, step: int) -> Path | None:
+async def step_screenshot(run_id: str, step: int) -> Path | None:
     """The image file for one step of a run, or None (KAN-390): the one rule that
-    ``step_feed.step_image`` also applies to the ``screenshot_url`` a step carries."""
-    root = _loop_of(run_id).run_store.root_dir
+    ``step_feed.step_image`` also applies to the ``screenshot_url`` a step carries.
+
+    A read: the run is found the way status and report find it (``drive=False``), so a desktop run
+    after a restart never starts its (possibly billed) machine to show a stored thumbnail."""
+    loop, _record = await _require_run(run_id, drive=False)  # FrontDoorError 404 for an unknown run
+    return await asyncio.to_thread(_step_image_file, run_id, step, loop.run_store.root_dir)
+
+
+def _step_image_file(run_id: str, step: int, root: Any) -> Path | None:
     try:
         entries = load_run_replay(run_id, root_dir=root)
     except (FileNotFoundError, OSError):
@@ -330,17 +338,25 @@ def _mark_finished(run_id: str) -> float:
     return context.finished_at
 
 
-def _public_screenshot(feed: step_feed.FeedContext, step: dict[str, Any]) -> str | None:
+def _public_screenshot(loop, run_id: str, step: dict[str, Any]) -> str | None:
     """The step's screenshot, or None when it may show a typed secret (the same rule the exports use, KAN-103)."""
     path = step.get("screenshot")
     if not path:
         return None
-    if not feed.run_dir.is_dir():
+    try:
+        root_dir = loop.run_store.root_dir
+    except AttributeError:
         return path  # no run folder to judge (a run kept only in memory)
-    if feed.secret_steps is None:
-        return None  # cannot tell which steps are secret
+    try:
+        run_dir = safe_run_dir(root_dir, run_id)
+    except ValueError:
+        return None  # a refused run folder (not a plain name, or linked out of the root): show no screenshot
+    try:
+        secret = effective_secret_steps(run_dir)
+    except (AttributeError, OSError):
+        return path  # no run folder to judge (a run kept only in memory), as before
     is_before = Path(str(path)).name != "after.png"
-    return None if screenshot_is_secret(int(step["step"]), is_before, feed.secret_steps) else path
+    return None if screenshot_is_secret(int(step["step"]), is_before, secret) else path
 
 
 async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
@@ -348,7 +364,7 @@ async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
     steps, feed = await asyncio.to_thread(_steps_and_feed, loop, run_id)  # KAN-192: reads the run folder
     if record.status in TERMINAL:
         _mark_finished(run_id)
-    latest = _public_screenshot(feed, steps[-1]) if steps else None
+    latest = _public_screenshot(loop, run_id, steps[-1]) if steps else None
     environment = feed.environment  # resolved in the thread already
     return {
         "run_id": record.run_id,
@@ -620,11 +636,16 @@ def recent_runs(limit: int = 20) -> list[dict[str, Any]]:
     )
     runs: list[dict[str, Any]] = []
     for run_dir in dirs:
-        state_path = run_dir / "state.json"
+        try:
+            state_path = safe_run_dir(root, run_dir.name) / "state.json"
+        except ValueError:
+            continue  # not a plain name, or a folder linked out of the root: its own page answers 404, so skip it
         try:
             state = AgentState.model_validate_json(state_path.read_text(encoding="utf-8"))
         except Exception:  # one unreadable run must not hide the rest
             continue
+        if state.run_id != run_dir.name:
+            continue  # a state copied or hand-edited under another folder name
         runs.append({
             "run_id": state.run_id,
             "intent": state.intent,

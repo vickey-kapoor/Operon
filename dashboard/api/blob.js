@@ -36,8 +36,9 @@ export default async function handler(req, res) {
   if (!result || result.statusCode !== 200) return sendJson(res, 404, { error: "No such file" });
   res.statusCode = 200;
   res.setHeader("Content-Type", result.blob.contentType || "application/octet-stream");
-  // Names carry a random suffix, so a file never changes; "private" keeps it out of shared caches.
-  res.setHeader("Cache-Control", "private, max-age=604800, immutable");
+  // A re-import overwrites a file under the same name (KAN-386), so it is cached for an hour, not for good;
+  // "private" keeps it out of shared caches.
+  res.setHeader("Cache-Control", "private, max-age=3600");
   if (url.pathname.endsWith(".zip")) {
     res.setHeader("Content-Disposition", `attachment; filename="${url.pathname.split("/").slice(-2).join("-")}"`);
   }

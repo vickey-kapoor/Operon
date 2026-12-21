@@ -529,3 +529,17 @@ def test_kan_373_every_model_setting_is_set_not_inherited(monkeypatch) -> None:
     assert (clean.done_check_model, clean.planner_model) == (env["OPERON_DONE_CHECK_MODEL"], env["OPERON_PLANNER_MODEL"])
     chosen = osworld.operon_env("http://vm:5000", "/runs", gemini_model="gemini-4-carbon")
     assert chosen["GEMINI_MODEL"] == chosen["OPERON_DESKTOP_MODEL"] == "gemini-4-carbon"
+
+
+def test_kan_401_the_registry_and_model_endpoints_are_set_not_inherited(monkeypatch) -> None:
+    from operon.core.settings import Settings
+
+    for name in ("OPERON_MODEL_REGISTRY", "GEMINI_API_BASE_URL", "ANTHROPIC_API_BASE_URL", "OPENAI_API_BASE_URL"):
+        monkeypatch.setenv(name, "https://inherited-from-the-runner.example/v1")
+    clean = Settings.from_env({})
+    for kwargs in ({}, {"model": "claude-sonnet"}, {"gemini_model": "gemini-4-carbon"}):
+        env = osworld.operon_env("http://vm:5000", "/runs", **kwargs)
+        assert env["OPERON_MODEL_REGISTRY"] == clean.model_registry == ""
+        assert env["GEMINI_API_BASE_URL"] == clean.gemini_api_base_url
+        assert env["ANTHROPIC_API_BASE_URL"] == clean.anthropic_api_base_url
+        assert env["OPENAI_API_BASE_URL"] == clean.openai_api_base_url == ""

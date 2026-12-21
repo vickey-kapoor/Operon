@@ -49,4 +49,4 @@ Current recordings: `dyn_save_theme` (13 steps), `dyn_waitlist` (8) and `dyn_sea
 from the Browser Thin dynamic suite (KAN-114) in nightly run 43714855920 on 2026-11-15;
 `scripted_desktop_notepad` (4, desktop) and `scripted_hybrid_site_to_file` (8, hybrid).
 
-`expected_score` (KAN-252, optional, at the top of an `osw_*.json` recording or in its `osworld` block): the OSWorld score the task should earn once the failure is fixed. `python -m evals.osworld_free` (the nightly real-desktop replay) uses it instead of the paid run's `osworld.score` as the baseline for its verdict (better, same, worse, diverged) and for the one rerun, so a task kept for an executor fix is tracked.
+`expected_score` (KAN-252, optional, at the top of an `osw_*.json` recording or in its `osworld` block): the OSWorld score the task should earn once the failure is fixed. `python -m evals.osworld_free` (the free OSWorld replay) uses it instead of the paid run's `osworld.score` as the baseline for its verdict (better, same, worse, diverged) and for the one rerun, so a task kept for an executor fix is tracked.

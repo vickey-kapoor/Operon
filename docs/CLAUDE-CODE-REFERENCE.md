@@ -124,7 +124,7 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   can run on its own (pickup off or paused; never for a known flaky test), or something could cost money, leak a
   secret or open a security hole. A merged PR or a finished story waits for the summary. Five things stay: the
   daily 7 AM "list what needs Vickey" check (see "Scheduled messages" below), the Saturday weekly review, the pipeline health
-  report (Mon, Wed, Fri) in its own thread, the one-line start of each new thread, and Jira "(from Claude)" comments.
+  report (Mon and Thu) in its own thread, the one-line start of each new thread, and Jira "(from Claude)" comments.
   The summary includes Substack and LinkedIn drafts of the week for her to edit and post; Claude never posts them.
   Always answer her own messages.
 - Scheduled messages, one job each (her rule of 2026-12-08; Operon is her personal project, so scheduled messages
@@ -139,17 +139,17 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   that come the other open threads. It posts nothing when no thread is open, and it marks a thread with no
   activity for 3 days or more as "no activity for N days" in that thread's line. On weekends every "Needs you"
   item and every stale thread is still listed in full, and the other threads shrink to a count (nothing is
-  dropped, only shortened). Other task times (Chicago), spread over the week so at most two run on a day (Vickey, 2026-12-21: "spread my
-  tasks over entire week"): pipeline health Mon, Wed and Fri 6:07 PM (posts in its own thread), inbox tidy Tue and
-  Fri 9:13 PM, Confluence tidy Thursdays 9:22 PM, Saturday weekly review Saturdays 6 AM, memory trim Saturdays
-  9:19 PM (the night before the summary); the inbox tidy, Confluence tidy and memory trim post nothing to her.
+  dropped, only shortened). Other task times (Chicago), one task per day (Vickey, 2026-12-21: "spread my tasks over entire week", "no 2
+  task should fall on same day"): pipeline health Mondays and Thursdays 6:07 PM (posts in its own thread), inbox
+  tidy Tuesdays 9:13 PM, Confluence tidy Wednesdays 9:22 PM, memory trim Fridays 9:19 PM, Saturday weekly review
+  Saturdays 6 AM; the inbox tidy, Confluence tidy and memory trim post nothing to her.
 - Names say the scope (Vickey, 2026-12-09: "so that I know what each workflow is doing"): plain, short, verb-led,
   sentence case, with the day or time first for a scheduled task. Scheduled tasks: "Saturday: weekly review and
   next-initiative options" (its thread: "Weekly review and next-initiative options: <date>"; the thread after she
   picks: "Pick next initiative and write its spec: <date>"), "Sunday: weekly progress summary and Substack draft",
-  "Daily 7 AM: list what needs Vickey", "Mon, Wed, Fri 6 PM: check the pipeline is healthy", "Thursday 9 PM: tidy
-  Confluence pages" (thread "Tidy Confluence pages: <date>"), "Saturday 9 PM: trim project memory" (thread "Trim
-  project memory: <date>"), "Tue and Fri 9 PM: sort new ideas into the inbox", "Start next approved story (timer off, runs after each
+  "Daily 7 AM: list what needs Vickey", "Mon and Thu 6 PM: check the pipeline is healthy", "Wednesday 9 PM: tidy
+  Confluence pages" (thread "Tidy Confluence pages: <date>"), "Friday 9 PM: trim project memory" (thread "Trim
+  project memory: <date>"), "Tuesday 9 PM: sort new ideas into the inbox", "Start next approved story (timer off, runs after each
   merge)". A new scheduled task or thread gets a name of this kind. GitHub workflow names that are required checks
   (Check code, Security, Red test) stay as they are, since the merge gate and the main branch rule list them by name.
 - Plain and short, everyday words: what happened, what it means, what she must do. Explain a problem first as a simple

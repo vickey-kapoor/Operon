@@ -894,7 +894,7 @@
   // in takeover. Input is sent whenever the run has a live view (a browser, or a remote desktop the API
   // streams); a desktop run with no live view is driven with the person's own mouse and keyboard.
   var NAMED_KEYS = /^(Enter|Tab|Backspace|Delete|Escape|Insert|Home|End|PageUp|PageDown|Arrow(Up|Down|Left|Right)|F([1-9]|1[0-2]))$/;
-  var control = { queue: Promise.resolve(), wheelDy: 0, wheelAt: null, wheelTimer: null, busy: false, was: false };
+  var control = { queue: Promise.resolve(), wheelDy: 0, wheelAt: null, wheelTimer: null, clickAt: null, clickTimer: null, busy: false, was: false };
 
   function inControl() { return !!(lastRun && lastRun.in_takeover && !lastRun.done); }
   function drivesLive() { return inControl() && !!lastRun.live_view; }
@@ -914,9 +914,9 @@
     var drive = on && !!run.live_view;
     img.classList.toggle("drivable", drive);
     img.tabIndex = drive ? 0 : -1;
-    img.setAttribute("aria-label", drive ? "Live view. You have control: clicks and keys go to the run's browser." : "");
+    img.setAttribute("aria-label", drive ? "Live view. You have control: clicks and keys go to the run's browser. Press Ctrl+Escape to leave the live view." : "");
     $("control-hint").textContent = run.live_view
-      ? "Click and type in the live view. Press Hand back when you are done."
+      ? "Click and type in the live view. Press Ctrl+Escape to leave the live view, then Hand back when you are done."
       : run.environment === "desktop"
         ? "Use your own mouse and keyboard. Press Hand back when you are done."
         : "Input cannot be sent from here: the live view is not showing this run. Press Hand back when you are done.";
@@ -929,7 +929,8 @@
   function toggleControl(noteText) {
     if (!currentRunId || !lastRun || control.busy) return;
     var handing = inControl();
-    var path = "/app/api/runs/" + encodeURIComponent(currentRunId) + (handing ? "/handback" : "/takeover");
+    var runId = currentRunId;
+    var path = "/app/api/runs/" + encodeURIComponent(runId) + (handing ? "/handback" : "/takeover");
     var typed = typeof noteText === "string" ? noteText : $("message-input").value;
     var text = handing ? typed.trim() : "";
     var opts = { method: "POST" };
@@ -940,13 +941,16 @@
     // Hand back only after queued clicks and keys have been sent: /input is refused once the person is no longer in control.
     var ready = Promise.resolve();
     if (handing) {
+      flushClick();
       if (control.wheelTimer) { clearTimeout(control.wheelTimer); flushWheel(); }
       ready = control.queue;
     }
     ready.then(function () {
       return api(path, opts);
     }).then(function (run) {
-      if (text) $("message-input").value = "";
+      // Keep a draft typed while this hand-back was in flight, and only clear the run that sent the note.
+      var input = $("message-input");
+      if (text && currentRunId === runId && input.value.trim() === text) input.value = "";
       if (run && run.run_id === currentRunId) lastRun = Object.assign({}, lastRun, { in_takeover: run.in_takeover });
     }).catch(function (e) {
       if (e && e.status === 401) return;
@@ -1013,6 +1017,16 @@
     if (dy && at) sendInput({ input_type: "scroll", x_ratio: at.x_ratio, y_ratio: at.y_ratio, delta_y: dy });
   }
 
+  // A double-click is one dblclick, not two clicks. Wait briefly so the second click can cancel the first.
+  function flushClick() {
+    if (!control.clickTimer) return;
+    clearTimeout(control.clickTimer);
+    control.clickTimer = null;
+    var at = control.clickAt;
+    control.clickAt = null;
+    if (at) sendInput({ input_type: "click", x_ratio: at.x_ratio, y_ratio: at.y_ratio });
+  }
+
   function initControl() {
     var img = $("live-img");
     $("control-btn").addEventListener("click", function () { toggleControl(); });
@@ -1020,10 +1034,29 @@
       if (!drivesLive()) return;
       img.focus();
       var at = imageRatio(ev);
-      if (at) sendInput({ input_type: "click", x_ratio: at.x_ratio, y_ratio: at.y_ratio });
+      if (!at) return;
+      if (ev.detail >= 2) return;
+      if (control.clickTimer) clearTimeout(control.clickTimer);
+      control.clickAt = at;
+      control.clickTimer = setTimeout(flushClick, 250);
+    });
+    img.addEventListener("dblclick", function (ev) {
+      if (!drivesLive()) return;
+      ev.preventDefault();
+      if (control.clickTimer) { clearTimeout(control.clickTimer); control.clickTimer = null; }
+      control.clickAt = null;
+      var at = imageRatio(ev);
+      if (at) sendInput({ input_type: "dblclick", x_ratio: at.x_ratio, y_ratio: at.y_ratio });
     });
     img.addEventListener("keydown", function (ev) {
       if (!drivesLive() || ev.isComposing) return;
+      // Tab and Escape go to the run, so this is the local way out of the live view.
+      if (ev.key === "Escape" && ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey) {
+        ev.preventDefault();
+        img.blur();
+        $("control-btn").focus();
+        return;
+      }
       var body = keyBody(ev);
       if (!body) return;
       ev.preventDefault();

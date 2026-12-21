@@ -87,73 +87,30 @@ def require_server(request: pytest.FixtureRequest):
 class TestFix1LongRunId:
     """FIX 1: run_ids longer than 64 chars must return 404, not 500."""
 
-    # --- Desktop GET ---
+    # --- Over-long run ids on GET, STEP and RESUME (65/100/256 chars) ---
+    # Each row: endpoint, the character the run id is built from, its length.
 
-    def test_desktop_get_run_id_65_chars_returns_404(self):
-        run_id = "a" * 65
-        resp = get(f"/desktop/run/{run_id}")
+    @pytest.mark.parametrize(("endpoint", "char", "length"), [
+        pytest.param("get", "a", 65, id="test_desktop_get_run_id_65_chars_returns_404"),
+        pytest.param("get", "b", 100, id="test_desktop_get_run_id_100_chars_returns_404"),
+        pytest.param("get", "c", 256, id="test_desktop_get_run_id_256_chars_returns_404"),
+        pytest.param("step", "a", 65, id="test_desktop_step_run_id_65_chars_returns_404"),
+        pytest.param("step", "x", 100, id="test_desktop_step_run_id_100_chars_returns_404"),
+        pytest.param("step", "z", 256, id="test_desktop_step_run_id_256_chars_returns_404"),
+        pytest.param("resume", "r", 65, id="test_desktop_resume_run_id_65_chars_returns_404"),
+        pytest.param("resume", "s", 100, id="test_desktop_resume_run_id_100_chars_returns_404"),
+        pytest.param("resume", "t", 256, id="test_desktop_resume_run_id_256_chars_returns_404"),
+    ])
+    def test_desktop_long_run_id_returns_404(self, endpoint, char, length):
+        run_id = char * length
+        if endpoint == "get":
+            resp = get(f"/desktop/run/{run_id}")
+            where = "GET /desktop/run"
+        else:
+            resp = post(f"/desktop/{endpoint}", {"run_id": run_id})
+            where = f"POST /desktop/{endpoint}"
         assert resp.status_code == 404, (
-            f"FIX1 FAIL: 65-char run_id on GET /desktop/run returned {resp.status_code}, expected 404"
-        )
-
-    def test_desktop_get_run_id_100_chars_returns_404(self):
-        run_id = "b" * 100
-        resp = get(f"/desktop/run/{run_id}")
-        assert resp.status_code == 404, (
-            f"FIX1 FAIL: 100-char run_id on GET /desktop/run returned {resp.status_code}"
-        )
-
-    def test_desktop_get_run_id_256_chars_returns_404(self):
-        run_id = "c" * 256
-        resp = get(f"/desktop/run/{run_id}")
-        assert resp.status_code == 404, (
-            f"FIX1 FAIL: 256-char run_id on GET /desktop/run returned {resp.status_code}"
-        )
-
-    # --- Desktop STEP ---
-
-    def test_desktop_step_run_id_65_chars_returns_404(self):
-        run_id = "a" * 65
-        resp = post("/desktop/step", {"run_id": run_id})
-        assert resp.status_code == 404, (
-            f"FIX1 FAIL: 65-char run_id on POST /desktop/step returned {resp.status_code}"
-        )
-
-    def test_desktop_step_run_id_100_chars_returns_404(self):
-        run_id = "x" * 100
-        resp = post("/desktop/step", {"run_id": run_id})
-        assert resp.status_code == 404, (
-            f"FIX1 FAIL: 100-char run_id on POST /desktop/step returned {resp.status_code}"
-        )
-
-    def test_desktop_step_run_id_256_chars_returns_404(self):
-        run_id = "z" * 256
-        resp = post("/desktop/step", {"run_id": run_id})
-        assert resp.status_code == 404, (
-            f"FIX1 FAIL: 256-char run_id on POST /desktop/step returned {resp.status_code}"
-        )
-
-    # --- Desktop RESUME ---
-
-    def test_desktop_resume_run_id_65_chars_returns_404(self):
-        run_id = "r" * 65
-        resp = post("/desktop/resume", {"run_id": run_id})
-        assert resp.status_code == 404, (
-            f"FIX1 FAIL: 65-char run_id on POST /desktop/resume returned {resp.status_code}"
-        )
-
-    def test_desktop_resume_run_id_100_chars_returns_404(self):
-        run_id = "s" * 100
-        resp = post("/desktop/resume", {"run_id": run_id})
-        assert resp.status_code == 404, (
-            f"FIX1 FAIL: 100-char run_id on POST /desktop/resume returned {resp.status_code}"
-        )
-
-    def test_desktop_resume_run_id_256_chars_returns_404(self):
-        run_id = "t" * 256
-        resp = post("/desktop/resume", {"run_id": run_id})
-        assert resp.status_code == 404, (
-            f"FIX1 FAIL: 256-char run_id on POST /desktop/resume returned {resp.status_code}"
+            f"FIX1 FAIL: {length}-char run_id on {where} returned {resp.status_code}, expected 404"
         )
 
     # --- Boundary: exactly 64 chars must NOT be rejected by the length check ---
@@ -295,40 +252,40 @@ class TestFix3EventLogSortOrder:
 class TestFix4ResumeReturns404:
     """FIX 4: Both /resume and /desktop/resume should return 404 for nonexistent runs."""
 
-    def test_desktop_resume_nonexistent_run_returns_404(self):
-        resp = post("/desktop/resume", {"run_id": "nonexistent-run-id-fix4-test"})
+    @pytest.mark.parametrize(("path", "run_id"), [
+        pytest.param("/desktop/resume", "nonexistent-run-id-fix4-test",
+                     id="test_desktop_resume_nonexistent_run_returns_404"),
+        pytest.param("/resume", "nonexistent-run-id-fix4-browser-test",
+                     id="test_browser_resume_nonexistent_run_returns_404"),
+    ])
+    def test_resume_nonexistent_run_returns_404(self, path, run_id):
+        resp = post(path, {"run_id": run_id})
         assert resp.status_code == 404, (
-            f"FIX4 FAIL: /desktop/resume for nonexistent run returned {resp.status_code}, expected 404"
+            f"FIX4 FAIL: {path} for nonexistent run returned {resp.status_code}, expected 404"
         )
 
-    def test_browser_resume_nonexistent_run_returns_404(self):
-        resp = post("/resume", {"run_id": "nonexistent-run-id-fix4-browser-test"})
-        assert resp.status_code == 404, (
-            f"FIX4 FAIL: /resume for nonexistent run returned {resp.status_code}, expected 404"
-        )
-
-    def test_desktop_resume_has_detail_in_error_body(self):
-        resp = post("/desktop/resume", {"run_id": "nonexistent-resume-detail-test"})
+    @pytest.mark.parametrize(("path", "run_id"), [
+        pytest.param("/desktop/resume", "nonexistent-resume-detail-test",
+                     id="test_desktop_resume_has_detail_in_error_body"),
+        pytest.param("/resume", "nonexistent-browser-resume-detail",
+                     id="test_browser_resume_has_detail_in_error_body"),
+    ])
+    def test_resume_has_detail_in_error_body(self, path, run_id):
+        resp = post(path, {"run_id": run_id})
         assert resp.status_code == 404
         data = resp.json()
-        assert "detail" in data, "FIX4 FAIL: 404 response missing 'detail' field"
+        assert "detail" in data, f"FIX4 FAIL: {path} 404 missing 'detail' field"
 
-    def test_browser_resume_has_detail_in_error_body(self):
-        resp = post("/resume", {"run_id": "nonexistent-browser-resume-detail"})
-        assert resp.status_code == 404
-        data = resp.json()
-        assert "detail" in data, "FIX4 FAIL: Browser /resume 404 missing 'detail' field"
-
-    def test_desktop_resume_does_not_return_400(self):
-        resp = post("/desktop/resume", {"run_id": "test-not-400-fix4"})
+    @pytest.mark.parametrize(("path", "run_id"), [
+        pytest.param("/desktop/resume", "test-not-400-fix4",
+                     id="test_desktop_resume_does_not_return_400"),
+        pytest.param("/resume", "test-not-400-browser-fix4",
+                     id="test_browser_resume_does_not_return_400"),
+    ])
+    def test_resume_does_not_return_400(self, path, run_id):
+        resp = post(path, {"run_id": run_id})
         assert resp.status_code != 400, (
-            "FIX4 FAIL: /desktop/resume returned 400 instead of 404"
-        )
-
-    def test_browser_resume_does_not_return_400(self):
-        resp = post("/resume", {"run_id": "test-not-400-browser-fix4"})
-        assert resp.status_code != 400, (
-            "FIX4 FAIL: /resume returned 400 instead of 404"
+            f"FIX4 FAIL: {path} returned 400 instead of 404"
         )
 
     def test_desktop_resume_empty_run_id_still_422(self):
@@ -360,13 +317,6 @@ class TestFix5WhitespaceIntentRejected:
         assert resp.status_code == 422, (
             f"FIX5 FAIL: Whitespace-only intent {repr(intent)} returned {resp.status_code}, expected 422. "
             f"Body: {resp.text[:300]}"
-        )
-
-    def test_whitespace_only_on_browser_run_task_rejected_with_422(self):
-        """Same validation should apply to /run-task (browser endpoint)."""
-        resp = post("/run-task", {"intent": "   "})
-        assert resp.status_code == 422, (
-            f"FIX5 FAIL: Browser /run-task with whitespace-only intent returned {resp.status_code}"
         )
 
     def test_valid_intent_with_leading_trailing_spaces_is_accepted(self):
@@ -513,20 +463,15 @@ class TestFix7PathDisclosureRemoved:
         assert resp.status_code == 404
         self._assert_no_path_in_response(resp, "GET /observer/api/run/nonexistent")
 
-    def test_observer_artifact_nonexistent_no_path_disclosure(self):
-        resp = get("/observer/api/artifact", path="nonexistent-file.png")
+    @pytest.mark.parametrize("artifact_path", [
+        pytest.param("nonexistent-file.png", id="test_observer_artifact_nonexistent_no_path_disclosure"),
+        pytest.param("../../etc/passwd", id="test_observer_artifact_path_traversal_no_path_disclosure"),
+        pytest.param("/etc/passwd", id="test_observer_artifact_absolute_path_no_disclosure"),
+    ])
+    def test_observer_artifact_no_path_disclosure(self, artifact_path):
+        resp = get("/observer/api/artifact", path=artifact_path)
         assert resp.status_code in (400, 404)
-        self._assert_no_path_in_response(resp, "GET /observer/api/artifact?path=nonexistent-file.png")
-
-    def test_observer_artifact_path_traversal_no_path_disclosure(self):
-        resp = get("/observer/api/artifact", path="../../etc/passwd")
-        assert resp.status_code in (400, 404)
-        self._assert_no_path_in_response(resp, "GET /observer/api/artifact?path=../../etc/passwd")
-
-    def test_observer_artifact_absolute_path_no_disclosure(self):
-        resp = get("/observer/api/artifact", path="/etc/passwd")
-        assert resp.status_code in (400, 404)
-        self._assert_no_path_in_response(resp, "GET /observer/api/artifact?path=/etc/passwd")
+        self._assert_no_path_in_response(resp, f"GET /observer/api/artifact?path={artifact_path}")
 
     def test_desktop_get_nonexistent_run_no_path_disclosure(self):
         resp = get("/desktop/run/nonexistent-no-path-leak")
@@ -615,20 +560,17 @@ class TestFix10PathTraversalInCleanup:
             assert "run_id" in data
             assert "closed_count" in data
 
-    def test_desktop_get_run_with_path_traversal_run_id_returns_404(self):
-        """_validate_run_id should catch path-traversal as part of length/pattern check."""
-        # Path traversal strings are typically short but contain special chars;
-        # the validate function catches length > 64 but traversal strings may be short.
-        resp = get("/desktop/run/../../../etc/passwd")
-        # URL routing will likely 404 anyway, but must not 500
+    @pytest.mark.parametrize("url", [
+        pytest.param("/desktop/run/../../../etc/passwd",
+                     id="test_desktop_get_run_with_path_traversal_run_id_returns_404"),
+        pytest.param("/observer/api/run/../../../etc/passwd",
+                     id="test_observer_api_run_with_traversal_returns_404"),
+    ])
+    def test_path_traversal_in_run_url_is_not_a_500(self, url):
+        # URL routing will likely 404 anyway, but a traversal string must not 500.
+        resp = get(url)
         assert resp.status_code != 500, (
-            f"FIX10 FAIL: Path traversal in URL caused 500: {resp.status_code}"
-        )
-
-    def test_observer_api_run_with_traversal_returns_404(self):
-        resp = get("/observer/api/run/../../../etc/passwd")
-        assert resp.status_code != 500, (
-            "FIX10 FAIL: Path traversal in observer run URL caused 500"
+            f"FIX10 FAIL: Path traversal in {url} caused 500: {resp.status_code}"
         )
 
     def test_cleanup_with_empty_run_id_still_422(self):
@@ -648,18 +590,16 @@ class TestEdgeCasesAroundFixes:
 
     # run_id boundary tests
 
-    def test_run_id_exactly_64_chars_observer_no_500(self):
-        run_id = "f" * 64
+    @pytest.mark.parametrize(("char", "length"), [
+        pytest.param("f", 64, id="test_run_id_exactly_64_chars_observer_no_500"),
+        pytest.param("g", 63, id="test_run_id_63_chars_observer_no_500"),
+    ])
+    def test_run_id_at_the_length_limit_observer_no_500(self, char, length):
+        run_id = char * length
         resp = get(f"/observer/api/run/{run_id}")
         assert resp.status_code != 500, (
-            "EDGE: 64-char run_id on observer caused 500"
+            f"EDGE: {length}-char run_id on observer caused 500"
         )
-        assert resp.status_code in (200, 404)
-
-    def test_run_id_63_chars_observer_no_500(self):
-        run_id = "g" * 63
-        resp = get(f"/observer/api/run/{run_id}")
-        assert resp.status_code != 500
         assert resp.status_code in (200, 404)
 
     def test_run_id_65_chars_observer_returns_404(self):
@@ -671,22 +611,17 @@ class TestEdgeCasesAroundFixes:
 
     # Intent edge cases
 
-    def test_intent_with_only_newline_rejected(self):
-        resp = post("/desktop/run-task", {"intent": "\n"})
+    @pytest.mark.parametrize(("path", "intent"), [
+        pytest.param("/run-task", "   ", id="test_whitespace_only_on_browser_run_task_rejected_with_422"),
+        pytest.param("/desktop/run-task", "\n", id="test_intent_with_only_newline_rejected"),
+        pytest.param("/desktop/run-task", "\t", id="test_intent_with_tab_only_rejected"),
+        pytest.param("/desktop/run-task", " \t \n \r ", id="test_intent_with_mixed_whitespace_rejected"),
+    ])
+    def test_whitespace_only_intent_rejected_with_422_on_every_run_endpoint(self, path, intent):
+        # /run-task is the browser endpoint: the same validation applies there.
+        resp = post(path, {"intent": intent})
         assert resp.status_code == 422, (
-            f"EDGE: newline-only intent should be 422, got {resp.status_code}"
-        )
-
-    def test_intent_with_tab_only_rejected(self):
-        resp = post("/desktop/run-task", {"intent": "\t"})
-        assert resp.status_code == 422, (
-            f"EDGE: tab-only intent should be 422, got {resp.status_code}"
-        )
-
-    def test_intent_with_mixed_whitespace_rejected(self):
-        resp = post("/desktop/run-task", {"intent": " \t \n \r "})
-        assert resp.status_code == 422, (
-            f"EDGE: mixed-whitespace intent should be 422, got {resp.status_code}"
+            f"EDGE: whitespace-only intent {intent!r} on {path} should be 422, got {resp.status_code}"
         )
 
     def test_intent_with_content_and_newlines_accepted(self):
@@ -783,12 +718,12 @@ class TestRegressionExistingFunctionality:
         data = resp.json()
         assert data["closed_count"] == 0
 
-    def test_run_task_rejects_empty_intent(self):
-        resp = post("/desktop/run-task", {"intent": ""})
-        assert resp.status_code == 422
-
-    def test_run_task_rejects_extra_fields(self):
-        resp = post("/desktop/run-task", {"intent": "Open Notepad", "hack": "field"})
+    @pytest.mark.parametrize("body", [
+        pytest.param({"intent": ""}, id="test_run_task_rejects_empty_intent"),
+        pytest.param({"intent": "Open Notepad", "hack": "field"}, id="test_run_task_rejects_extra_fields"),
+    ])
+    def test_run_task_rejects_a_bad_body(self, body):
+        resp = post("/desktop/run-task", body)
         assert resp.status_code == 422
 
     def test_observer_artifact_missing_param_still_422(self):

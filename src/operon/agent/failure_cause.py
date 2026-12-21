@@ -44,6 +44,8 @@ _CAUSE_BY_STOP_REASON: dict[str, RunFailureCause] = {
 # Names of the model-client exception types (matched by class name along the MRO, so this
 # module needs no import of the clients or backends).
 _API_ERROR_TYPES = frozenset({"ModelTransportError", "AnthropicClientError", "GeminiClientError", "GeminiComputerUseError"})
+# KAN-369: the environment's own server (OSWorld VM, guest agent) failed. Checked before httpx.
+_ENVIRONMENT_ERROR_TYPES = frozenset({"EnvironmentUnavailableError"})
 _BLOCKED_TYPES = frozenset({"ModelBlockedError", "GeminiPromptBlockedError"})
 _PERCEPTION_TYPES = frozenset({"PerceptionError", "BackendCompatibilityError"})
 
@@ -100,6 +102,8 @@ def cause_of_error(exc: BaseException) -> RunFailureCause:
     chain = list(_chain(exc))
     if any(_is(item, _BLOCKED_TYPES) for item in chain):
         return RunFailureCause.MODEL_BLOCKED
+    if any(_is(item, _ENVIRONMENT_ERROR_TYPES) for item in chain):
+        return RunFailureCause.ENVIRONMENT_ERROR
     if any(isinstance(item, httpx.HTTPError) or _is(item, _API_ERROR_TYPES) for item in chain):
         return RunFailureCause.API_ERROR
     if any(_is(item, _PERCEPTION_TYPES) for item in chain):

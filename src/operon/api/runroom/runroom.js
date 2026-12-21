@@ -204,7 +204,18 @@
   }
 
   // ---- home ----
+  function dropPendingPointer() {
+    if (control.clickTimer) { clearTimeout(control.clickTimer); control.clickTimer = null; }
+    control.clickAt = null;
+    control.clickRunId = null;
+    if (control.wheelTimer) { clearTimeout(control.wheelTimer); control.wheelTimer = null; }
+    control.wheelDy = 0;
+    control.wheelAt = null;
+    control.wheelRunId = null;
+  }
+
   function showHome() {
+    dropPendingPointer();
     currentRunId = null;
     setHeaderForHome();
     document.title = "Operon Run room";
@@ -263,6 +274,7 @@
   }
 
   function showRun(id) {
+    if (currentRunId !== id) dropPendingPointer();
     currentRunId = id;
     lastRun = null;
     $("control-btn").hidden = true;
@@ -894,7 +906,7 @@
   // in takeover. Input is sent whenever the run has a live view (a browser, or a remote desktop the API
   // streams); a desktop run with no live view is driven with the person's own mouse and keyboard.
   var NAMED_KEYS = /^(Enter|Tab|Backspace|Delete|Escape|Insert|Home|End|PageUp|PageDown|Arrow(Up|Down|Left|Right)|F([1-9]|1[0-2]))$/;
-  var control = { queue: Promise.resolve(), wheelDy: 0, wheelAt: null, wheelTimer: null, clickAt: null, clickTimer: null, busy: false, was: false };
+  var control = { queue: Promise.resolve(), wheelDy: 0, wheelAt: null, wheelTimer: null, wheelRunId: null, clickAt: null, clickTimer: null, clickRunId: null, busy: false, was: false };
 
   function inControl() { return !!(lastRun && lastRun.in_takeover && !lastRun.done); }
   function drivesLive() { return inControl() && !!lastRun.live_view; }
@@ -1013,8 +1025,12 @@
     control.wheelTimer = null;
     var dy = Math.max(-5000, Math.min(5000, Math.round(control.wheelDy)));
     var at = control.wheelAt;
+    var runId = control.wheelRunId;
     control.wheelDy = 0;
-    if (dy && at) sendInput({ input_type: "scroll", x_ratio: at.x_ratio, y_ratio: at.y_ratio, delta_y: dy });
+    control.wheelAt = null;
+    control.wheelRunId = null;
+    // A wheel buffered on one run must not scroll another after the page switches.
+    if (dy && at && runId && currentRunId === runId) sendInput({ input_type: "scroll", x_ratio: at.x_ratio, y_ratio: at.y_ratio, delta_y: dy });
   }
 
   // A double-click is one dblclick, not two clicks. Wait briefly so the second click can cancel the first.
@@ -1023,8 +1039,11 @@
     clearTimeout(control.clickTimer);
     control.clickTimer = null;
     var at = control.clickAt;
+    var runId = control.clickRunId;
     control.clickAt = null;
-    if (at) sendInput({ input_type: "click", x_ratio: at.x_ratio, y_ratio: at.y_ratio });
+    control.clickRunId = null;
+    // A click buffered on one run must not land on another after the page switches.
+    if (at && runId && currentRunId === runId) sendInput({ input_type: "click", x_ratio: at.x_ratio, y_ratio: at.y_ratio });
   }
 
   function initControl() {
@@ -1036,8 +1055,10 @@
       var at = imageRatio(ev);
       if (!at) return;
       if (ev.detail >= 2) return;
-      if (control.clickTimer) clearTimeout(control.clickTimer);
+      // A second single click is its own click. Send the one still waiting, then wait on this one.
+      if (control.clickTimer) flushClick();
       control.clickAt = at;
+      control.clickRunId = currentRunId;
       control.clickTimer = setTimeout(flushClick, 250);
     });
     img.addEventListener("dblclick", function (ev) {
@@ -1045,11 +1066,14 @@
       ev.preventDefault();
       if (control.clickTimer) { clearTimeout(control.clickTimer); control.clickTimer = null; }
       control.clickAt = null;
+      control.clickRunId = null;
       var at = imageRatio(ev);
       if (at) sendInput({ input_type: "dblclick", x_ratio: at.x_ratio, y_ratio: at.y_ratio });
     });
     img.addEventListener("keydown", function (ev) {
       if (!drivesLive() || ev.isComposing) return;
+      // The click that focused the field has to land before the key that follows it.
+      flushClick();
       // Tab and Escape go to the run, so this is the local way out of the live view.
       if (ev.key === "Escape" && ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey) {
         ev.preventDefault();
@@ -1067,9 +1091,11 @@
       var at = imageRatio(ev);
       if (!at) return;
       ev.preventDefault();
+      flushClick();
       var px = ev.deltaMode === 1 ? ev.deltaY * 40 : ev.deltaY;
       control.wheelDy += px;
       control.wheelAt = at;
+      control.wheelRunId = currentRunId;
       if (!control.wheelTimer) control.wheelTimer = setTimeout(flushWheel, 80);
     }, { passive: false });
   }

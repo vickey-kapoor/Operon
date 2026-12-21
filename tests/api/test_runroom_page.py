@@ -115,3 +115,7 @@ def test_control_drives_on_live_view_hands_back_with_a_note_and_types_altgr(clie
     assert "input.value.trim() === text" in hand and "currentRunId === runId" in hand
     assert 'input_type: "dblclick"' in js and "ev.detail >= 2" in js
     assert 'ev.key === "Escape" && ev.ctrlKey' in js and "Ctrl+Escape" in js
+    # Codex on #538: a delayed click stays on its run, a second click is kept, and a key waits for the click.
+    assert "control.clickRunId = currentRunId" in js and "currentRunId === runId" in js
+    keys = js[js.index('img.addEventListener("keydown"'):js.index('img.addEventListener("wheel"')]
+    assert "flushClick()" in keys

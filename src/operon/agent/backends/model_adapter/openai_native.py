@@ -45,9 +45,16 @@ from operon.agent.backends.model_adapter.formats.base import PromptContext
 from operon.agent.backends.model_adapter.images import SentImage, prepare_image
 from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
+from operon.agent.running_plan import (
+    is_plan_only,
+    plan_prompt_text,
+    plan_reminder,
+    visible_words,
+)
 from operon.agent.task_suffix import task_suffix
 from operon.core.held_keys import held_key_duplicate, held_key_refusal, holding_phrase
 from operon.core.settings import get_settings
+from operon.core.text_parts import join_text_parts
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import PageHint, ScreenPerception
@@ -317,12 +324,14 @@ class OpenAIComputerUseBackend(AgentBackend):
 
         output = response.get("output") or []
         calls = [item for item in output if item.get("type") in {"computer_call", "function_call"}]
-        text = " ".join(
-            part.get("text", "").strip()
-            for item in output
-            if item.get("type") == "message"
-            for part in item.get("content") or []
-            if part.get("type") in {"output_text", "text"} and part.get("text", "").strip()
+        text = join_text_parts(
+            [
+                part.get("text", "").strip()
+                for item in output
+                if item.get("type") == "message"
+                for part in item.get("content") or []
+                if part.get("type") in {"output_text", "text"} and part.get("text", "").strip()
+            ]
         )
         conv.pending, conv.invalid = calls, None
         actions: list[NeutralAction] = []
@@ -363,7 +372,7 @@ class OpenAIComputerUseBackend(AgentBackend):
                 "active_subgoal": "reply with valid actions",
             })
         if decision is None:
-            if _has_acted(state):
+            if _has_acted(state) and not is_plan_only(text):
                 decision = _stop(text or "", None)
             else:
                 wait_payload: dict[str, Any] = {
@@ -374,12 +383,12 @@ class OpenAIComputerUseBackend(AgentBackend):
                 }
                 if not calls and response.get("status") in (None, "completed"):
                     # Words only, before acting: the loop counts these (KAN-204).
-                    wait_payload["words_only"] = text
+                    wait_payload["words_only"] = visible_words(text)
                 decision = build_policy_decision(wait_payload)
         self._cached_decision = decision
 
         perception = ScreenPerception(
-            summary=text[:2000] or f"{self.environment.title()} screen observed",
+            summary=visible_words(text)[:2000] or f"{self.environment.title()} screen observed",
             page_hint=PageHint.UNKNOWN,
             visible_elements=[],
             capture_artifact_path=screenshot.artifact_path,
@@ -463,10 +472,13 @@ class OpenAIComputerUseBackend(AgentBackend):
     async def _input(self, conv: _Conversation, state: AgentState, image: SentImage) -> list[dict[str, Any]]:
         screenshot_part = {"type": "input_image", "image_url": image.data_url}
         notes = await self._notes(state.run_id)
+        if conv.previous_response_id is not None and get_settings().running_plan:
+            # KAN-388: later turns carry the last saved plan, as the Claude backend does.
+            notes = "\n\n".join(p for p in (notes, plan_reminder(state.running_plan).strip()) if p)
         if conv.previous_response_id is None:
             task = self._task_template.format(
                 intent=state.intent, environment_rules=PromptContext.environment_rules(self.environment)
-            ) + task_suffix(get_settings())
+            ) + task_suffix(get_settings()) + plan_prompt_text(get_settings().running_plan, state)
             text = "\n\n".join(p for p in (task, notes) if p)
             return [{"role": "user", "content": [{"type": "input_text", "text": text}, screenshot_part]}]
         if not conv.pending:

@@ -34,6 +34,18 @@ NEW_RUN = NOW - timedelta(days=5)
 LONG_AGO = (NOW - timedelta(days=80)).isoformat()
 
 
+@pytest.fixture(autouse=True)
+def _import_cleanup_runs_at_now(monkeypatch) -> None:
+    # clean_up_after_import takes no clock and falls back to the real one, so its tests broke once the real
+    # time passed NOW plus the 24 h grace period (2026-12-21 12:00 UTC); pin the time it plans with to NOW.
+    real = dashboard.clean_up_blobs
+
+    def at_now(*args, now=None, **kwargs):
+        return real(*args, now=now or NOW, **kwargs)
+
+    monkeypatch.setattr(dashboard, "clean_up_blobs", at_now)
+
+
 def _report() -> dict:
     return prepare({
         "suite": "full", "mode": "browser", "started_at": "20261024T012945Z", "backend": "computer_use",

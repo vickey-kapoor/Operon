@@ -279,7 +279,7 @@ def test_run_videos_are_kept_for_batch_osworld_cells_only() -> None:
 def test_the_osworld_workflow_can_be_called_and_keeps_its_vm_lock() -> None:
     wf = _workflow("osworld-bench.yml")
     assert set(wf[True]) == {"workflow_dispatch", "workflow_call"}
-    assert set(wf[True]["workflow_call"]["inputs"]) == {"limit", "only", "max_cost_usd", "max_steps", "model", "gemini_model", "done_check", "hybrid", "artifact_suffix", "publish_videos", "dry_run"}
+    assert set(wf[True]["workflow_call"]["inputs"]) == {"benchmark", "limit", "only", "max_cost_usd", "max_steps", "model", "gemini_model", "done_check", "hybrid", "artifact_suffix", "publish_videos", "dry_run"}
     assert wf["concurrency"]["group"] == "gcp-osworld-vm"
 
 
@@ -386,7 +386,7 @@ def test_osworld_bench_workflow_takes_a_model_and_gates_the_keys() -> None:
     assert gem["options"] == list(osworld.GEMINI_MODELS), fix
     text = (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "osworld-bench.yml").read_text(encoding="utf-8")
     allowed = "(" + " | ".join(['""', *osworld.GEMINI_MODELS]) + ")"
-    assert text.count(f'case "$OSWORLD_GEMINI_MODEL" in {allowed}') == 2, fix  # start-vm and the bench job
+    assert text.count(f'case "$OSWORLD_GEMINI_MODEL" in {allowed}') == 3, fix  # start-vm, the bench job and the WAA job
     assert wf[True]["workflow_call"]["inputs"]["gemini_model"] == {"type": "string", "default": osworld.DEFAULT_GEMINI_MODEL}
     jobs = _workflow("benchmark.yml")["jobs"]
     assert jobs["batch-osworld"]["with"]["model"] == "${{ matrix.model }}"

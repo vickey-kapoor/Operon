@@ -1,0 +1,379 @@
+"""Windows Agent Arena on the OSWorld VM (KAN-184): the waa and waa-image jobs of osworld-bench.yml and scripts/waa-vm/waa.sh.
+
+Offline: the workflow and the script are read as text, and single workflow steps run in bash with fake inputs.
+Nothing calls Google Cloud, Docker or a model.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+from evals import waa
+from evals.osworld import job_minutes
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = ROOT / ".github" / "workflows" / "osworld-bench.yml"
+SCRIPT = ROOT / "scripts" / "waa-vm" / "waa.sh"
+
+
+def _wf() -> dict:
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+
+
+def _script() -> str:
+    return SCRIPT.read_text(encoding="utf-8")
+
+
+def _const(name: str) -> str:
+    match = re.search(rf"^{name}=(\S+)$", _script(), re.M)
+    assert match, name
+    return match.group(1)
+
+
+def _step(job: str, name: str, **env: str) -> subprocess.CompletedProcess[str]:
+    if sys.platform == "win32" or not shutil.which("bash"):
+        pytest.skip("needs bash")
+    script = next(s["run"] for s in _wf()["jobs"][job]["steps"] if s.get("name") == name)
+    return subprocess.run(["bash", "-e", "-c", script], env={"PATH": "/usr/bin:/bin", **env}, cwd=ROOT,
+                          capture_output=True, text=True, timeout=60, check=False)
+
+
+def test_benchmark_is_a_dispatch_choice_and_batch_calls_stay_on_osworld() -> None:
+    on = _wf()[True]
+    choice = on["workflow_dispatch"]["inputs"]["benchmark"]
+    assert choice["type"] == "choice" and choice["default"] == "osworld"
+    assert choice["options"] == ["osworld", "waa", "waa-image"]
+    assert on["workflow_call"]["inputs"]["benchmark"] == {"type": "string", "default": "osworld"}
+    jobs = _wf()["jobs"]
+    # An empty benchmark (a caller that passes "") runs OSWorld too, so start-vm never starts the VM for nothing.
+    assert "(inputs.benchmark == 'osworld' || inputs.benchmark == '')" in jobs["bench"]["if"]
+    assert "inputs.benchmark == 'waa'" in jobs["waa"]["if"]
+    assert "inputs.benchmark == 'waa-image'" in jobs["waa_image"]["if"]
+
+
+@pytest.mark.parametrize("job", ["waa", "waa_image"])
+def test_every_waa_job_runs_on_this_runs_runner_waits_for_approve_and_runs_main(job: str) -> None:
+    spec = _wf()["jobs"][job]
+    assert spec["needs"] == "start-vm"
+    assert spec["runs-on"] == "${{ needs.start-vm.outputs.runner_label }}"
+    assert spec["environment"] == "paid-runs"
+    assert spec["permissions"] == {"contents": "read"}
+    assert "inputs.dry_run != 'true'" in spec["if"]
+    checkout = spec["steps"][0]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"] == {"ref": "${{ github.event.repository.default_branch }}", "persist-credentials": False}
+    cleanup = next(s for s in spec["steps"] if s.get("run") == "bash scripts/waa-vm/waa.sh cleanup")
+    assert cleanup["if"] == "always()"
+
+
+def test_the_waa_job_takes_the_same_models_and_gates_the_keys_like_bench() -> None:
+    """The waa job keeps its own copy of the model allow-list and key gating; it must not drift from bench's (KAN-377)."""
+    jobs = _wf()["jobs"]
+    check = {name: next(s["run"] for s in jobs[name]["steps"] if s.get("name") == "Check the inputs") for name in ("bench", "waa")}
+    allowed = re.search(r'case "\$MODEL" in \(([^)]*)\)', check["bench"])
+    assert allowed and f'case "$MODEL" in ({allowed.group(1)})' in check["waa"]
+    for key in ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        assert jobs["waa"]["env"][key] == jobs["bench"]["env"][key]
+
+
+def test_the_image_build_gets_no_model_key() -> None:
+    assert "secrets." not in json.dumps(_wf()["jobs"]["waa_image"])
+
+
+def test_stop_vm_waits_for_every_job_on_the_vm() -> None:
+    stop = _wf()["jobs"]["stop-vm"]
+    assert stop["needs"] == ["start-vm", "bench", "waa_image", "waa"]
+    assert stop["if"].startswith("${{ always()")
+
+
+@pytest.mark.parametrize(("benchmark", "hybrid", "ok"), [
+    ("", "off", True), ("osworld", "on", True), ("waa", "off", True), ("waa-image", "off", True),
+    ("waa", "on", False), ("windows", "off", False),
+])
+def test_start_vm_refuses_a_bad_benchmark_before_the_vm_starts(benchmark: str, hybrid: str, ok: bool) -> None:
+    done = _step("start-vm", "Check the keys (and the runner token outside a dry run)", BENCHMARK=benchmark,
+                 HYBRID=hybrid, MODEL="", DRY_RUN="true", GEMINI_API_KEY="fake-test-key", RUNNER_ADMIN_TOKEN_SET="true")
+    assert (done.returncode == 0) is ok, done.stdout + done.stderr
+
+
+def test_the_waa_job_timeout_is_sized_from_the_waa_runner(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    done = _step("start-vm", "Size the bench job's timeout", BENCHMARK="waa", LIMIT="5", ONLY="", GITHUB_OUTPUT=str(out))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert out.read_text() == f"minutes={job_minutes(5) + 30}\n"
+    out.unlink()
+    done = _step("start-vm", "Size the bench job's timeout", BENCHMARK="waa-image", LIMIT="5", ONLY="", GITHUB_OUTPUT=str(out))
+    assert done.returncode == 0 and out.read_text() == "minutes=200\n"
+
+
+@pytest.mark.parametrize(("only", "ok"), [("91A30BE9-0E11", True), ("030eeff7", True), ("a;rm", False), ("a b", False)])
+def test_the_waa_job_accepts_waa_task_ids_and_nothing_else(only: str, ok: bool) -> None:
+    done = _step("waa", "Check the inputs", LIMIT="5", ONLY=only, MAX_COST="2", MAX_STEPS="50", DONE_CHECK="off",
+                 HYBRID="off", MODEL="", OSWORLD_GEMINI_MODEL="gemini-3.5-flash")
+    assert (done.returncode == 0) is ok, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize(("hybrid", "message"), [("on", "vision only"), ("bogus", "hybrid must be on or off"),
+                                                 ("", "hybrid must be on or off")])
+def test_the_waa_job_refuses_hybrid(hybrid: str, message: str) -> None:
+    done = _step("waa", "Check the inputs", LIMIT="5", ONLY="", MAX_COST="2", MAX_STEPS="50", DONE_CHECK="off",
+                 HYBRID=hybrid, MODEL="", OSWORLD_GEMINI_MODEL="gemini-3.5-flash")
+    assert done.returncode != 0 and message in done.stdout
+
+
+def test_the_script_pins_waas_commit_image_and_iso() -> None:
+    subset = json.loads(waa.SUBSET_FILE.read_text(encoding="utf-8"))
+    assert _const("WAA_COMMIT") == subset["commit"]  # the commit the 25 tasks were chosen from
+    assert re.fullmatch(r"windowsarena/winarena@sha256:[0-9a-f]{64}", _const("WAA_IMAGE"))
+    assert re.fullmatch(r"[0-9a-f]{64}", _const("ISO_SHA256"))
+    assert re.fullmatch(r"[0-9]{10}", _const("ISO_SIZE"))
+    assert _const("ISO_URL").startswith("https://software-static.download.prss.microsoft.com/")
+    assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", _const("UV_VERSION"))
+
+
+def test_the_windows_vm_fits_the_four_core_runner_vm() -> None:
+    assert int(_const("CPU_CORES")) <= 4  # operon-osworld is an n2-standard-4
+    assert _const("RAM_SIZE") == "8G"     # of its 16 GB
+
+
+def test_no_port_is_published_and_keys_pass_by_name_only() -> None:
+    text = _script()
+    commands = text.replace("\\\n", " ").splitlines()  # join continued lines
+    runs = [line for line in commands if "docker run" in line or "docker create" in line]
+    assert len(runs) >= 3  # the build, the run and the as_root helper
+    assert not [line for line in runs if re.search(r"\s(-p|--publish|-P|--publish-all)[\s=]", line)]
+    for key in ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        assert f"-e {key} " in text and f"{key}=" not in text and f"${key}" not in text
+
+
+def test_a_finished_image_build_accepts_entry_sh_wait_n_status() -> None:
+    """Codex on #541: pinned entry.sh ends in wait -n with no children, so a finished build exits 127."""
+    text = _script()
+    assert '[ "$status" -ne 0 ] && [ "$status" -ne 127 ]' in text
+    assert '[ "$status" -eq 0 ]' not in text
+    assert "windows.boot" in text
+
+
+def test_the_script_passes_shellcheck() -> None:
+    shellcheck = shutil.which("shellcheck")
+    if not shellcheck:
+        if os.environ.get("CI") == "true" and sys.platform != "win32":
+            pytest.fail("shellcheck is missing on CI's Linux runner, so waa.sh would go unlinted")  # Fable on #541
+        pytest.skip("shellcheck is not installed")
+    done = subprocess.run([shellcheck, str(SCRIPT)], capture_output=True, text=True, timeout=60, check=False)
+    assert done.returncode == 0, done.stdout
+
+
+# --- waa.sh build-image and cleanup, run for real with fake docker, git, stat and sha256sum (no Docker, no VM) ---
+
+FAKE_DOCKER = r'''#!/usr/bin/env python3
+"""Fake docker for waa.sh: `run` of the build container plays WAA's entry.sh; any other `run` is waa.sh's as_root
+helper and runs its command on the host with the container paths mapped to the mounted host folders."""
+import os, subprocess, sys
+args = sys.argv[1:]
+log = os.environ["FAKE_DOCKER_LOG"]
+with open(log, "a", encoding="utf-8") as f:
+    f.write(" ".join(args) + "\n")
+if args[:1] != ["run"]:
+    sys.exit(0)  # image inspect, pull, rm -f
+mounts, name, entry, i = [], "", "", 1
+while i < len(args):
+    a = args[i]
+    if a in ("-v", "--mount", "--name", "--entrypoint", "-e", "--platform", "--device", "--cap-add", "--stop-timeout"):
+        value = args[i + 1]
+        if a == "-v":
+            host, ctr = value.split(":")[:2]
+            mounts.append((ctr, host))
+        elif a == "--mount":
+            parts = dict(p.split("=", 1) for p in value.split(",") if "=" in p)
+            mounts.append((parts["target"], parts["source"]))
+        elif a == "--name":
+            name = value
+        elif a == "--entrypoint":
+            entry = value
+        i += 2
+    elif a.startswith("-"):
+        i += 1
+    else:
+        break
+rest = args[i + 1:]
+if name == "operon-waa-build":
+    storage = dict(mounts)["/storage"]
+    if os.environ.get("FAKE_BUILD_BOOT") == "1":
+        open(os.path.join(storage, "windows.boot"), "w").close()
+    print("Windows VM is shutting down...")
+    sys.exit(int(os.environ.get("FAKE_BUILD_STATUS", "127")))
+def host(s):
+    for ctr, h in sorted(mounts, key=lambda m: -len(m[0])):
+        s = s.replace(ctr, h)
+    return s
+# Without -i, docker gives the command no stdin, as the real one does.
+stdin = None if "-i" in args[:args.index(entry)] else subprocess.DEVNULL
+sys.exit(subprocess.run([entry, *[host(a) for a in rest]], stdin=stdin).returncode)
+'''
+
+
+def _fake_bin(tmp: Path) -> Path:
+    bin_dir = tmp / "bin"
+    bin_dir.mkdir()
+    tools = {
+        "docker": FAKE_DOCKER,
+        "git": f"#!/bin/sh\necho {_const('WAA_COMMIT')}\n",
+        "stat": f"#!/bin/sh\necho {_const('ISO_SIZE')}\n",
+        "sha256sum": f"#!/bin/sh\necho '{_const('ISO_SHA256')}  '\"$1\"\n",
+        "df": "#!/bin/sh\nprintf 'Avail\\n500\\n'\n",
+    }
+    for name, body in tools.items():
+        path = bin_dir / name
+        path.write_text(body, encoding="utf-8")
+        path.chmod(0o755)
+    return bin_dir
+
+
+def _waa_sh(tmp: Path, command: str, **env: str) -> subprocess.CompletedProcess[str]:
+    if sys.platform == "win32" or not shutil.which("bash"):
+        pytest.skip("needs bash")
+    home = tmp / "home"
+    (home / "WindowsAgentArena" / ".git").mkdir(parents=True, exist_ok=True)
+    kvm = tmp / "kvm"
+    kvm.touch()
+    path = f"{_fake_bin(tmp) if not (tmp / 'bin').exists() else tmp / 'bin'}:/usr/bin:/bin"
+    return subprocess.run(["bash", str(SCRIPT), command], cwd=tmp, capture_output=True, text=True, timeout=60,
+                          check=False, env={"PATH": path, "HOME": str(home), "GITHUB_WORKSPACE": str(tmp / "ws"),
+                                            "WAA_KVM_DEVICE": str(kvm), "FAKE_DOCKER_LOG": str(tmp / "docker.log"),
+                                            **env})
+
+
+def _with_iso(tmp: Path) -> Path:
+    data = tmp / "home" / "waa-data"
+    (data / "iso").mkdir(parents=True)
+    (data / "iso" / "setup.iso").write_bytes(b"iso")
+    return data
+
+
+def test_a_good_build_is_installed_even_though_wait_n_makes_entry_sh_exit_127(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="127", FAKE_BUILD_BOOT="1")
+    assert done.returncode == 0, done.stdout + done.stderr
+    marker = (data / "golden" / ".operon-golden").read_text(encoding="utf-8")
+    assert f"waa_commit={_const('WAA_COMMIT')}" in marker and f"iso_sha256={_const('ISO_SHA256')}" in marker
+    assert (data / "golden" / "windows.boot").exists()
+    assert not (data / "golden.new").exists() and not (data / "iso" / "setup.iso").exists()
+    build = next(line for line in (tmp_path / "docker.log").read_text().splitlines() if "operon-waa-build" in line
+                 and line.startswith("run"))
+    assert "--sig-proxy=false" in build and "CPU_CORES=4" in build and "target=/custom.iso" in build
+    assert _build_removed_after_run(tmp_path)
+    log = (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines()
+    assert any(line.startswith(f"run --rm -v {data}:/data --entrypoint rm ") and line.endswith(" -rf /data/golden.new")
+               for line in log)
+
+
+def _build_removed_after_run(tmp: Path) -> bool:
+    """The build container is removed after its run, so a time-limit stop cannot leave Windows running."""
+    lines = (tmp / "docker.log").read_text(encoding="utf-8").splitlines()
+    run = next(i for i, line in enumerate(lines) if line.startswith("run") and "operon-waa-build" in line)
+    return any(line.startswith("rm -f") and "operon-waa-build" in line for line in lines[run + 1:])
+
+
+@pytest.mark.parametrize("status", ["0", "127"])
+def test_a_build_that_left_no_windows_boot_fails_and_keeps_the_old_image(tmp_path: Path, status: str) -> None:
+    data = _with_iso(tmp_path)
+    (data / "golden").mkdir()
+    (data / "golden" / ".operon-golden").write_text("old", encoding="utf-8")
+    done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS=status, FAKE_BUILD_BOOT="0")
+    assert done.returncode != 0 and "left no windows.boot" in done.stdout + done.stderr
+    assert (data / "golden" / ".operon-golden").read_text(encoding="utf-8") == "old"
+
+
+def test_a_build_stopped_by_its_time_limit_never_counts(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="124", FAKE_BUILD_BOOT="1")
+    assert done.returncode != 0 and "170-minute limit" in done.stdout + done.stderr
+    assert not (data / "golden").exists()
+    assert _build_removed_after_run(tmp_path)
+
+
+def test_a_wrong_iso_is_deleted_and_nothing_is_built(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    bin_dir = _fake_bin(tmp_path)
+    (bin_dir / "sha256sum").write_text("#!/bin/sh\necho '0000  '\"$1\"\n", encoding="utf-8")
+    done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_BOOT="1")
+    assert done.returncode != 0 and "not the pinned one" in done.stdout + done.stderr
+    assert not (data / "iso" / "setup.iso").exists()
+    assert "operon-waa-build" not in (tmp_path / "docker.log").read_text()
+
+
+def test_cleanup_deletes_a_failed_build_the_iso_and_the_run_copy_but_keeps_the_golden_image(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    for folder in ("golden", "golden.new", "run"):
+        (data / folder).mkdir()
+        (data / folder / "data.img").write_bytes(b"x")
+    (tmp_path / "ws").mkdir()
+    done = _waa_sh(tmp_path, "cleanup")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert [p.name for p in data.iterdir()] == ["golden"]
+    log = (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines()
+    assert "rm -f operon-waa operon-waa-build" in log
+    assert any(line.startswith(f"run --rm -v {tmp_path / 'ws'}:/operon --entrypoint chown ") for line in log)
+
+
+@pytest.mark.parametrize(("days", "ok"), [(10, True), (86, False)])
+def test_start_refuses_a_golden_image_near_the_end_of_its_90_day_evaluation(tmp_path: Path, days: int,
+                                                                              ok: bool) -> None:
+    import datetime
+    data = tmp_path / "home" / "waa-data"
+    (data / "golden").mkdir(parents=True)
+    built = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    (data / "golden" / ".operon-golden").write_text(f"waa_commit=x\nbuilt={built}\n", encoding="utf-8")
+    done = _waa_sh(tmp_path, "start")
+    refused = "rebuild it with benchmark=waa-image" in done.stdout + done.stderr
+    assert refused is not ok, done.stdout + done.stderr
+    booted = any(line.startswith("run -d") for line in (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines()) \
+        if (tmp_path / "docker.log").exists() else False
+    assert booted is ok
+
+
+def test_start_refuses_a_golden_image_with_no_build_date(tmp_path: Path) -> None:
+    data = tmp_path / "home" / "waa-data"
+    (data / "golden").mkdir(parents=True)
+    (data / "golden" / ".operon-golden").write_text("waa_commit=x\n", encoding="utf-8")
+    done = _waa_sh(tmp_path, "start")
+    assert done.returncode != 0 and "no readable build date" in done.stdout + done.stderr
+
+
+@pytest.mark.parametrize(("benchmark", "only", "ok"), [
+    ("osworld", "030eeff7", True), ("osworld", "91A30BE9-0E11", True), ("osworld", "abc-WOS", False),
+    ("waa", "91A30BE9-0E11-4374-8D43-41D4D097080A-WOS", True), ("waa", "a;b", False),
+])
+def test_start_vm_keeps_osworld_ids_hex_and_lets_waa_ids_through(benchmark: str, only: str, ok: bool,
+                                                                   tmp_path: Path) -> None:
+    done = _step("start-vm", "Size the bench job's timeout", BENCHMARK=benchmark, LIMIT="5", ONLY=only,
+                 GITHUB_OUTPUT=str(tmp_path / "out"))
+    assert (done.returncode == 0) is ok, done.stdout + done.stderr
+
+
+def test_no_shellcheck_warning_is_switched_off() -> None:
+    """Fable on #541: a new lint suppression is refused; fix the shell instead."""
+    for path in (SCRIPT, WORKFLOW):
+        assert "shellcheck disable" not in path.read_text(encoding="utf-8"), path
+
+
+def test_no_caller_starts_waa_through_workflow_call() -> None:
+    """WAA is started by hand only: batch cells and the gate's dry run call osworld-bench.yml without `benchmark`."""
+    callers = 0
+    for path in (ROOT / ".github" / "workflows").glob("*.yml"):
+        jobs = yaml.safe_load(path.read_text(encoding="utf-8")).get("jobs", {})
+        for job in jobs.values():
+            if str(job.get("uses", "")).endswith("osworld-bench.yml"):
+                callers += 1
+                assert "benchmark" not in (job.get("with") or {}), path
+    assert callers >= 2

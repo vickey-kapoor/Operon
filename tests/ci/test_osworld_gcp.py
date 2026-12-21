@@ -79,9 +79,11 @@ def test_stop_vm_always_stops_the_vm_and_clears_the_runner_script() -> None:
     assert not any(step.get("uses", "").startswith("actions/checkout@") for step in job["steps"])
     assert "RUNNER_ADMIN_TOKEN" not in json.dumps(job) and "jit-runner.sh" not in json.dumps(job)
     assert "suspend" not in "\n".join(runs)
-    # The memory log is shown only for a failed bench, never fails the job, and only shows tagged lines.
+    # The memory log is shown only when no job on the VM (OSWorld, the WAA image, WAA) succeeded, never fails the job,
+    # and only shows tagged lines.
     memlog = next(step for step in job["steps"] if "get-serial-port-output" in step.get("run", ""))
-    assert memlog["if"] == "${{ needs.bench.result != 'success' }}"
+    assert memlog["if"] == ("${{ needs.bench.result != 'success' && needs.waa_image.result != 'success'"
+                            " && needs.waa.result != 'success' }}")
     assert memlog["continue-on-error"] is True
     assert "grep -o 'operon-memlog: .*'" in memlog["run"]
 

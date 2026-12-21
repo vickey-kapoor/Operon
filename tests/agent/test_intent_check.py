@@ -376,3 +376,82 @@ async def test_the_checker_sees_the_whole_control_label_not_the_display_cut(monk
     assert "permanently delete all messages" in seen[0]
     assert option in seen[0]
     assert "hunter2-secret" not in seen[0]
+
+
+# ── the checker reads points in its own screenshot's frame ───────────────
+
+
+async def _lines_seen_by_the_checker(monkeypatch, tmp_path: Path, leaves, frame) -> str:
+    from types import SimpleNamespace
+
+    loop, _, state = _setup(monkeypatch, tmp_path, [PURCHASE], FakeChecker(FITS))
+    seen: list[str] = []
+
+    async def capture(_intent, action_text, _shot):
+        seen.append(action_text)
+        return intent_check.IntentCheckResult("fits")
+
+    monkeypatch.setattr(loop, "_run_intent_check", capture)
+    decision = SimpleNamespace(action=leaves[0], rationale=None)
+    await loop._intent_check_pause(
+        "run-1", state, decision, leaves, frame=frame, step_index=None, current_url=None
+    )
+    return seen[0]
+
+
+def _frame(tmp_path: Path, *, left=0, top=0, width=1000, height=800) -> CaptureFrame:
+    shot = tmp_path / "mon.png"
+    shot.write_bytes(b"png")
+    return CaptureFrame(
+        artifact_path=str(shot), width=width, height=height, mime_type="image/png",
+        monitor_left=left, monitor_top=top,
+    )
+
+
+async def test_a_secondary_monitor_click_is_described_in_the_screenshots_own_frame(monkeypatch, tmp_path: Path) -> None:
+    click = AgentAction(action_type=ActionType.CLICK, x=2020, y=200)  # already + origin x=1920
+    text = await _lines_seen_by_the_checker(monkeypatch, tmp_path, [click], _frame(tmp_path, left=1920))
+
+    assert "at (100, 200)" in text
+    assert "2020" not in text
+    assert "1000x800" in text
+    assert (click.x, click.y) == (2020, 200)  # the action that runs is untouched
+
+
+async def test_a_drag_end_point_and_batch_children_are_in_the_screenshots_frame(monkeypatch, tmp_path: Path) -> None:
+    drag = AgentAction(action_type=ActionType.DRAG, x=2020, y=300, x_end=2420, y_end=350)
+    child = AgentAction(action_type=ActionType.CLICK, x=2120, y=250)
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[drag, child])
+    leaves = [drag, child]
+    text = await _lines_seen_by_the_checker(monkeypatch, tmp_path, leaves, _frame(tmp_path, left=1920, top=0))
+
+    assert "at (100, 300) to (500, 350)" in text
+    assert "at (200, 250)" in text
+    assert (drag.x, drag.x_end, child.x) == (2020, 2420, 2120)
+    assert batch.actions == [drag, child]
+
+
+async def test_a_resized_screenshot_gets_scaled_points_and_its_sent_size(monkeypatch, tmp_path: Path) -> None:
+    # 2560 wide is sent at 1280 (half), so a local (1000, 400) is (500, 200) in the image the checker gets.
+    click = AgentAction(action_type=ActionType.CLICK, x=1000, y=400)
+    text = await _lines_seen_by_the_checker(monkeypatch, tmp_path, [click], _frame(tmp_path, width=2560, height=1440))
+
+    assert "at (500, 200)" in text
+    assert "1280x720" in text
+    assert click.x == 1000
+
+
+async def test_through_the_loop_the_checker_sees_local_points_and_the_executor_gets_absolute_ones(
+    monkeypatch, tmp_path: Path
+) -> None:
+    typed = AgentAction(action_type=ActionType.TYPE, text="purchase now", target_element_id="buy", x=100, y=200)
+    checker = FakeChecker(FITS)
+    loop, execute, _ = _setup(monkeypatch, tmp_path, [typed], checker)
+    loop.capture_service.capture = AsyncMock(return_value=_frame(tmp_path, left=1920))
+
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    assert "at (100, 200)" in checker.calls[0][0]
+    assert "2020" not in checker.calls[0][0]
+    executed = execute.call_args.args[0]
+    assert (executed.x, executed.y) == (2020, 200)

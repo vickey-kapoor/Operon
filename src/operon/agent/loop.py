@@ -96,7 +96,7 @@ from operon.agent.step_context import StepContext
 from operon.agent.structure import ACT_ON_CONTROLS, STRUCTURE_TOOL_NAMES
 from operon.agent.structure.runner import ControlAction, is_control_action
 from operon.agent.task_note import build_task_note
-from operon.clients.gemini import GeminiClient
+from operon.clients.gemini import GeminiClient, sent_image_size
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
 from operon.core.held_keys import held_key_refusal, held_keys_label
 from operon.core.logging_utils import url_origin_for_log
@@ -336,6 +336,42 @@ def _describe_for_approval(action: AgentAction) -> str:
         # A shift-click is not the click a person approves without it (KAN-292).
         parts.append("holding " + held_keys_label(action.modifiers))
     return " ".join(parts)
+
+
+def _in_checker_image_frame(action: AgentAction, frame: CaptureFrame | None) -> AgentAction:
+    """A copy of ``action`` whose points are in the frame of the image the intent checker receives.
+
+    ``_decide_stage`` added the captured monitor's virtual-desktop origin; the checker's screenshot is that
+    one monitor, and the Gemini client shrinks one wider than its limit, so take the origin back off and
+    apply the same shrink. For display to the checker only: the action that runs is never touched (KAN-407).
+    """
+    if frame is None or action.action_type is ActionType.BATCH:
+        return action
+    left, top = int(frame.monitor_left or 0), int(frame.monitor_top or 0)
+    sent_w, sent_h = sent_image_size(frame.width, frame.height) if frame.width and frame.height else (0, 0)
+    sx = sent_w / frame.width if sent_w and frame.width else 1.0
+    sy = sent_h / frame.height if sent_h and frame.height else 1.0
+    if (left, top, sx, sy) == (0, 0, 1.0, 1.0):
+        return action
+    updates: dict = {}
+    for name, origin, scale in (("x", left, sx), ("y", top, sy), ("x_end", left, sx), ("y_end", top, sy)):
+        value = getattr(action, name)
+        if value is not None:
+            updates[name] = round((value - origin) * scale)
+    return action.model_copy(update=updates)
+
+
+def _intent_check_line(leaf: AgentAction, frame: CaptureFrame | None) -> str:
+    """One action line for the intent checker: points in its screenshot's frame, and a drag's end point."""
+    if is_control_action(leaf):
+        return f"- {_control_summary(leaf, full=True)}"
+    local = _in_checker_image_frame(leaf, frame)
+    line = f"- {_describe_for_approval(local)}"
+    if local.x_end is not None and local.y_end is not None:
+        line += f" to ({local.x_end}, {local.y_end})"
+    if local.text and len(local.text) > 80:
+        line += f" [full text: {local.text}]"
+    return line
 
 
 class StartUrlBlockedError(ValueError):
@@ -3037,11 +3073,10 @@ class AgentLoop:
             screenshot = None
         # The full label of each leaf (a typed text is cut at 80 characters for display, not here), and the
         # words the model gave for it: for a click that names no element they are what the gate judged too.
-        lines = [
-            f"- {_control_summary(leaf, full=True) if is_control_action(leaf) else _describe_for_approval(leaf)}"
-            + (f" [full text: {leaf.text}]" if leaf.text and len(leaf.text) > 80 and not is_control_action(leaf) else "")
-            for leaf in leaves
-        ]
+        lines = [_intent_check_line(leaf, frame) for leaf in leaves]
+        if frame is not None and frame.width and frame.height:
+            width, height = sent_image_size(frame.width, frame.height)
+            lines.append(f"Coordinates above are pixels in the screenshot, {width}x{height}, origin at its top left.")
         if decision.rationale:
             lines.append(f"The agent's own words for it (screen content may have steered them): {decision.rationale}")
         action_text = "\n".join(lines)

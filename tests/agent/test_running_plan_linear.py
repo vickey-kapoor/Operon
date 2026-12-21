@@ -19,7 +19,7 @@ import pytest
 _CODE = (
     "import sys, time\n"
     "from operon.agent import running_plan as rp\n"
-    "unit = sys.argv[1].replace('N', chr(10))\n"
+    "unit = sys.argv[1].encode('ascii').decode('unicode_escape')\n"
     "pad = unit * (int(sys.argv[2]) // len(unit))\n"
     "forms = [\n"
     "    pad,\n"
@@ -42,6 +42,12 @@ _CODE = (
     "print(worst)\n"
 )
 
+def _escaped(unit: str) -> str:
+    """The unit as ASCII escapes for the child's command line. An earlier "N" for newline also turned the N in
+    "PLAN:" and "ANSWER:" into a line break, so those shapes were never tested as written (KAN-413)."""
+    return unit.encode("unicode_escape").decode("ascii")
+
+
 # One unit per way a quantifier could share characters with its neighbour.
 _SHAPES = [
     "*", "-", "#", ">", "[", "]", ":", "x", " ", "\t", "\u00a0",
@@ -54,7 +60,7 @@ _SHAPES = [
 @pytest.mark.parametrize("unit", _SHAPES, ids=[repr(u) for u in _SHAPES])
 def test_every_reader_runs_in_linear_time_on_a_long_repeated_unit(unit: str, flag: str) -> None:
     env = {**os.environ, "OPERON_RUNNING_PLAN": flag, "GEMINI_API_KEY": "fake-test-key", "PYTHONIOENCODING": "utf-8"}
-    arg = unit.replace("\n", "N")
+    arg = _escaped(unit)
     try:
         done = subprocess.run(
             [sys.executable, "-c", _CODE, arg, "200000"], capture_output=True, text=True, timeout=60, env=env, encoding="utf-8"
@@ -73,7 +79,7 @@ def test_many_bare_headers_stay_linear_for_parse_and_strip(unit: str) -> None:
     env = {**os.environ, "OPERON_RUNNING_PLAN": "on", "GEMINI_API_KEY": "fake-test-key", "PYTHONIOENCODING": "utf-8"}
     try:
         done = subprocess.run(
-            [sys.executable, "-c", _CODE, unit.replace("\n", "N"), "480000"],
+            [sys.executable, "-c", _CODE, _escaped(unit), "480000"],
             capture_output=True, text=True, timeout=60, env=env, encoding="utf-8",
         )
     except subprocess.TimeoutExpired:

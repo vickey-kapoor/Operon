@@ -608,7 +608,10 @@ async def test_the_background_flag_is_cleared_when_the_wait_fails(executor, not_
 
     result = await executor.execute(_click("ctrl"))
 
-    assert result.success is False
+    # KAN-400: the click ran, so a failure in the wait after it is reported as a run click.
+    assert result.success is True
+    assert result.artifact_path is None
+    assert "click ran" in result.detail
     assert session.background_click is False
 
 

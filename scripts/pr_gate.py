@@ -169,8 +169,8 @@ CLASS_RULES: tuple[ClassRule, ...] = (
     ClassRule("KAN-319", "src/operon/api/run_usage.py", "paid", "cost or model file"),
     ClassRule("KAN-279", "infra/**", "paid", "cloud infrastructure"),
     ClassRule("KAN-260", "docs/verifier-app.md", "paid", "merge check"),
-    # KAN-343: GitHub reads the code owners file from these three places, in this order. It names who must approve a
-    # needs-vickey PR, so a change to it is a merge input.
+    # KAN-343: GitHub reads the code owners file from these three places, in this order. It would decide who must approve a
+    # needs-vickey PR if code owner review were on in main's ruleset (it is off), so a change to it is a merge input.
     ClassRule("KAN-343", ".github/CODEOWNERS", "paid", "merge check"),
     ClassRule("KAN-343", "CODEOWNERS", "paid", "merge check"),
     ClassRule("KAN-343", "docs/CODEOWNERS", "paid", "merge check"),

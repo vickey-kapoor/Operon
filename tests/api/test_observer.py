@@ -1150,3 +1150,68 @@ def test_a_404_for_a_copied_folder_never_rewrites_that_folder(monkeypatch) -> No
     assert response.status_code == 404
     assert (root_dir / "run-copy" / "state.json").read_bytes() == before
     assert sorted(path.name for path in (root_dir / "run-copy").iterdir()) == ["state.json"]
+
+
+def test_a_file_the_run_log_names_outside_the_artifact_roots_is_never_read(monkeypatch, tmp_path: Path) -> None:
+    """KAN-410: run.jsonl is data, so a path it names outside the roots the observer serves from reads as missing,
+    while the same kind of file inside the run folder still shows."""
+    from PIL import Image
+
+    root_dir = _local_test_dir("test-observer-outside-paths") / "runs"
+    run_id = "run-outside-paths"
+    step_dir = root_dir / run_id / "step_1"
+    step_dir.mkdir(parents=True, exist_ok=True)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    marker = "outside-file-contents-kan410"
+    (outside / "retry.txt").write_text(marker, encoding="utf-8")
+    (outside / "diagnostics.json").write_text(json.dumps({"note": marker}), encoding="utf-8")
+    (outside / "trace.json").write_text(json.dumps({"final_outcome": marker}), encoding="utf-8")
+    Image.new("RGB", (7, 5)).save(outside / "before.png")
+    Image.new("RGB", (3, 2)).save(step_dir / "after.png")
+    (step_dir / "progress_trace.json").write_text(json.dumps({"progress_made": True}), encoding="utf-8")
+
+    state = AgentState(run_id=run_id, intent="x", status=RunStatus.RUNNING, step_count=1)
+    _write_state(root_dir / run_id, state)
+    perception_debug = _debug("perception", step_dir).model_copy(
+        update={
+            "retry_log_artifact_path": str(outside / "retry.txt"),
+            "diagnostics_artifact_path": str(outside / "diagnostics.json"),
+        }
+    )
+    entry = StepLog(
+        run_id=run_id,
+        step_id="step_1",
+        step_index=1,
+        before_artifact_path=str(outside / "before.png"),
+        after_artifact_path=str(step_dir / "after.png"),
+        perception_debug=perception_debug,
+        policy_debug=_debug("policy", step_dir).model_copy(update={"selector_trace_artifact_path": str(outside / "trace.json")}),
+        perception=ScreenPerception(summary="s", page_hint="p", capture_artifact_path=str(outside / "before.png")),
+        policy_decision=PolicyDecision(
+            action=AgentAction(action_type=ActionType.WAIT, wait_ms=10), rationale="r", confidence=0.5, active_subgoal="wait"
+        ),
+        executed_action=ExecutedAction(
+            action=AgentAction(action_type=ActionType.WAIT, wait_ms=10),
+            success=True,
+            detail="waited",
+            execution_trace_artifact_path=str(outside / "trace.json"),
+        ),
+        verification_result=VerificationResult(
+            status=VerificationStatus.SUCCESS, expected_outcome_met=True, stop_condition_met=False, reason="ok"
+        ),
+        recovery_decision=RecoveryDecision(strategy=RecoveryStrategy.ADVANCE, message="continue"),
+        progress_state=state.progress_state,
+        progress_trace_artifact_path=str(step_dir / "progress_trace.json"),
+    )
+    append_step_log(root_dir / run_id / "run.jsonl", entry)
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(root_dir))
+
+    response = TestClient(app).get(f"/observer/api/run/{run_id}")
+
+    assert response.status_code == 200
+    assert marker not in response.text
+    step = response.json()["current_step"]
+    assert step["before_dimensions"] is None
+    assert step["execution"]["trace"] is None
+    assert step["progress"]["trace"] == {"progress_made": True}

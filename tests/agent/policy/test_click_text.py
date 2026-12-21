@@ -187,6 +187,19 @@ def test_loop_skips_ocr_in_auto_mode_or_once_approved(tmp_path: Path) -> None:
     assert reader.sizes == []
 
 
+def test_loop_reads_the_click_in_auto_mode_when_the_intent_check_is_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """KAN-407: a coordinate-only click needs its label read, or auto mode never flags it for the check."""
+    frame = CaptureFrame(artifact_path=_screen(tmp_path / "s.png"), width=1280, height=720)
+    reader = _Recorder(["Place order"])
+    loop = _loop_with(reader)
+    monkeypatch.setenv("OPERON_INTENT_CHECK", "on")
+    text = asyncio.run(loop._click_text_for_gate(_CLICK, frame, run_id="r", permission_mode="auto"))
+    assert text is not None and "place order" in text
+    assert len(reader.sizes) == 1
+
+
 def test_gate_stage_wiring_pauses_on_the_frame_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from types import SimpleNamespace
 

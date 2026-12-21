@@ -2253,9 +2253,13 @@ class AgentLoop:
             return
         mode = resolve_permission_mode(getattr(ctx.state, "permission_mode", None))
         # With the gate off only ``ask`` still asks (apply_permission_mode, docs/api.md).
+        # With the intent check on (KAN-407) auto mode does not pre-accept: a dialog is cancelled and the
+        # person is asked, as in ask and risky mode, since a steered "Delete all?" must not be pressed OK
+        # unchecked (the approval then binds to that one dialog, KAN-172).
+        auto_accepts = mode is PermissionMode.AUTO and not (get_settings().intent_check and self._trust_gate.enabled)
         set_policy(
             ctx.run_id,
-            accept=mode is PermissionMode.AUTO or (not self._trust_gate.enabled and mode is not PermissionMode.ASK),
+            accept=auto_accepts or (not self._trust_gate.enabled and mode is not PermissionMode.ASK),
         )
         # The person approved a dialog: accept that one (type and message), once, in this step only.
         approved = self._peek(ctx.run_id).dialog_approved
@@ -2621,7 +2625,7 @@ class AgentLoop:
         Only for a pointer action the trust gate judges (click, drag start, press_key, hotkey; KAN-235) at a point with no element name, with the gate on and
         ``OPERON_CLICK_TEXT`` set: that is the case where the gate otherwise cannot tell
         what is pressed. Skipped when its answer can't matter: the action was already
-        approved, or the run's ``auto`` mode skips confirmations. A click inside a batch
+        approved, or the run's ``auto`` mode skips confirmations (and ``OPERON_INTENT_CHECK`` is off). A click inside a batch
         is not read (the batch's own point is None). OCR runs in a worker thread so the
         event loop keeps serving.
         """
@@ -2635,7 +2639,9 @@ class AgentLoop:
             or action.action_type not in _CLICK_TEXT_ACTIONS
             or not names_no_target(action)
             or "trust" in self._approved_gates(run_id, action)
-            or resolve_permission_mode(permission_mode) is PermissionMode.AUTO
+            # Auto mode skips confirmations, so the label cannot matter, unless the intent check (KAN-407)
+            # needs a flagged click to be seen to be checked.
+            or (resolve_permission_mode(permission_mode) is PermissionMode.AUTO and not get_settings().intent_check)
         ):
             return None
         # The action is already in virtual-desktop coordinates (_apply_monitor_origin);
@@ -3040,8 +3046,7 @@ class AgentLoop:
         except Exception as exc:  # fail closed: ask the person
             self._recovered(run_id, "intent_check", exc)
             result = IntentCheckResult("error", error=f"{type(exc).__name__}: {exc}"[:300])
-        if await self._run_cancelled(run_id):
-            return None  # the caller's cancel recheck ends the step; no pause, no approval used
+        # Record the call first, so a billed call's usage is kept even when a stop came in meanwhile.
         counts = state.intent_checks
         counts["checked"] = counts.get("checked", 0) + 1
         counts[result.verdict] = counts.get(result.verdict, 0) + 1
@@ -3050,6 +3055,8 @@ class AgentLoop:
                 self._save_intent_check(run_id, step_index, result, action_text, screenshot)
         except Exception as exc:  # artifacts are a record only; the pause does not depend on them
             self._recovered(run_id, "intent_check_save", exc)
+        if await self._run_cancelled(run_id):
+            return None  # the caller's cancel recheck ends the step; no pause, no approval used
         if result.verdict == "fits":
             return None
         _trace("  3 POLICY -> INTENT_CHECK", f"{result.verdict}: {result.reason or result.error}")
@@ -3174,8 +3181,19 @@ class AgentLoop:
         # Last, with nothing awaited after it: a stop during the URL read above still wins (KAN-207).
         if await self._run_cancelled(run_id):
             return "the run was stopped"
-        result = apply_permission_mode(self._trust_gate.evaluate(control, current_url=current_url), control, permission_mode)
+        raw = self._trust_gate.evaluate(control, current_url=current_url)
+        result = apply_permission_mode(raw, control, permission_mode)
         if result.verdict is TrustVerdict.ALLOW:
+            if (
+                raw.verdict is TrustVerdict.CONFIRM
+                and get_settings().intent_check
+                and (control.text or "") not in self._peek(run_id).structure_controls_judged
+            ):
+                # Auto mode let it through, but its label changed since the intent check saw the call (KAN-407).
+                return (
+                    f"needs a check against the request ({raw.reason}: '{raw.matched}') and the control was not "
+                    "what was checked, so it was not run"
+                )
             return None
         # A deny or confirm match (in ask mode, every action) paused the gate stage for a person; once they
         # approved, the control they saw runs (as an approved deny override does on the normal path). A

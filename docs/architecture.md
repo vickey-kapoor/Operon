@@ -366,6 +366,8 @@ installed with pip (`OPERON_RUNTIME_ROOT`, `OPERON_RUNS_ROOT`):
     policy_decision.json  verification_result.json  perception_parsed.json
     execution_trace.json  progress_trace.json  step_timing.json
     task_note.txt   (when that feature is on)
+    intent_check.json, intent_check_prompt.txt, intent_check_raw.txt, intent_check_usage.json
+                     (when OPERON_INTENT_CHECK checked a risky action auto mode let through)
     done_check.json  (when OPERON_DONE_CHECK asked for an independent check of a done)
     done_proof.json  (when OPERON_DONE_PROOF checked a done against the run log)
                      cited_by says where the cited steps came from: "field" (a typed proof_steps list on a model adapter

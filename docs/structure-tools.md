@@ -49,7 +49,7 @@ Every structure action passes the gates a click does.
   the control's label and by the option it picks. Typed text is judged against the operator's deny and confirm
   phrases (not the risk categories: typing "send" is not sending); only the matched phrase is shown. A structure
   control acts on the page like a click, so a page off `OPERON_TRUST_ALLOW_DOMAINS` is a deny at this gate too.
-  In `ask` mode the whole call needs approval once; `auto` skips confirmations. Deny rules block the call
+  In `ask` mode the whole call needs approval once; `auto` skips confirmations (with `OPERON_INTENT_CHECK` on, a flagged call is checked against the request first). Deny rules block the call
   until a person approves it: an approved deny runs, as for any other action.
 - Right before each control is acted on (after the re-read), the same check is run again on the label, option
   and typed text as they are now, and the stop check comes last. A control that the pre-execution gate judged

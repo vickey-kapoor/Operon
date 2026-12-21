@@ -241,6 +241,40 @@ async def test_a_stop_during_the_check_pauses_nothing_and_runs_nothing(monkeypat
     assert loop._peek("run-1").pending_gate is None
 
 
+async def test_a_stop_during_the_check_still_keeps_the_calls_usage(monkeypatch, tmp_path: Path) -> None:
+    loop, _, state = _setup(monkeypatch, tmp_path, [PURCHASE], FakeChecker(NO_FIT, usage=_usage()))
+    inner = loop._run_intent_check
+
+    async def stopped_meanwhile(*args):
+        result = await inner(*args)
+        state.status = RunStatus.CANCELLED
+        return result
+
+    monkeypatch.setattr(loop, "_run_intent_check", stopped_meanwhile)
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    root = Path(loop.run_store.root_dir)
+    assert len(list(root.glob("run-1/step_*/intent_check_usage.json"))) == 1
+    assert state.intent_checks == {"checked": 1, "does_not_fit": 1}
+
+
+@pytest.mark.parametrize(
+    ("flag", "judged", "blocked"),
+    [("on", set(), True), ("on", {"purchase now"}, False), ("off", set(), False)],
+)
+async def test_a_reread_control_in_auto_mode_is_stopped_unless_the_check_saw_it(
+    monkeypatch, tmp_path: Path, flag, judged, blocked
+) -> None:
+    loop, _, _ = _setup(monkeypatch, tmp_path, [PURCHASE], FakeChecker(FITS), flag=flag)
+    loop._scratch("run-1").structure_controls_judged = set(judged)
+
+    reason = await loop._structure_control_blocked("run-1", PURCHASE, "auto")
+
+    assert (reason is not None) is blocked
+    if blocked:
+        assert "not run" in reason
+
+
 async def test_the_check_writes_its_artifacts_and_its_cost(monkeypatch, tmp_path: Path) -> None:
     checker = FakeChecker(NO_FIT, usage=_usage())
     loop, _, _ = _setup(monkeypatch, tmp_path, [PURCHASE], checker)

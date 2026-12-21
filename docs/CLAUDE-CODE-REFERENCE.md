@@ -7,7 +7,7 @@ changes, change this file in the same PR. Open items and current state live in J
 for commands, architecture, invariants, the dev workflow and the full "Merging" rule; this file adds what lives
 outside the code.
 
-Last updated: 2026-12-18. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
+Last updated: 2026-12-21. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
 project id and similar names are already public in the repo). Keys live in GitHub secrets (the model keys and the
 runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 
@@ -123,13 +123,13 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   prompt), no story is moving (say why, right away; her rule of 2026-12-07), tonight's tests failed while no fix try
   can run on its own (pickup off or paused; never for a known flaky test), or something could cost money, leak a
   secret or open a security hole. A merged PR or a finished story waits for the summary. Five things stay: the
-  daily 7 AM "list what needs Vickey" check (see "Scheduled messages" below), the Saturday weekly review, the daily pipeline health
-  report in its own thread, the one-line start of each new thread, and Jira "(from Claude)" comments.
+  daily 7 AM "list what needs Vickey" check (see "Scheduled messages" below), the Saturday weekly review, the pipeline health
+  report (Mon and Thu) in its own thread, the one-line start of each new thread, and Jira "(from Claude)" comments.
   The summary includes Substack and LinkedIn drafts of the week for her to edit and post; Claude never posts them.
   Always answer her own messages.
 - Scheduled messages, one job each (her rule of 2026-12-08; Operon is her personal project, so scheduled messages
   are timed for early mornings, evenings and weekends). Urgent alerts above still go right away. The weekly
-  summary (Sundays 6:34 PM Chicago, after the 6 PM health check) is a report only: what got done, the pipeline's state, spend, coming tech debt,
+  summary (Sundays 6:34 PM Chicago) is a report only: what got done, the pipeline's state, spend, coming tech debt,
   flaky results, the Substack and LinkedIn drafts, and one line "daily 7 AM check ran N of 7 days" (it
   counts every run, silent ones too, from the run-time log, the project file `usage/runtime-log.md`). It lists no
   open threads and nothing waiting on her. The daily 7 AM check (7 AM Chicago, every day, weekends too) is
@@ -139,16 +139,17 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   that come the other open threads. It posts nothing when no thread is open, and it marks a thread with no
   activity for 3 days or more as "no activity for N days" in that thread's line. On weekends every "Needs you"
   item and every stale thread is still listed in full, and the other threads shrink to a count (nothing is
-  dropped, only shortened). Other task times (Chicago): Saturday weekly review Saturdays 6 AM, pipeline health daily
-  6 PM (posts in its own thread), Confluence tidy end of Tuesday (Wednesdays 12:00 AM), memory trim Wednesdays
-  12:25 AM, nightly inbox tidy every day 12:00 AM; these last three post nothing to her.
+  dropped, only shortened). Other task times (Chicago), one task per day (Vickey, 2026-12-21: "spread my tasks over entire week", "no 2
+  task should fall on same day"): pipeline health Mondays and Thursdays 6:07 PM (posts in its own thread), inbox
+  tidy Tuesdays 9:13 PM, Confluence tidy Wednesdays 9:22 PM, memory trim Fridays 9:19 PM, Saturday weekly review
+  Saturdays 6 AM; the inbox tidy, Confluence tidy and memory trim post nothing to her.
 - Names say the scope (Vickey, 2026-12-09: "so that I know what each workflow is doing"): plain, short, verb-led,
   sentence case, with the day or time first for a scheduled task. Scheduled tasks: "Saturday: weekly review and
   next-initiative options" (its thread: "Weekly review and next-initiative options: <date>"; the thread after she
   picks: "Pick next initiative and write its spec: <date>"), "Sunday: weekly progress summary and Substack draft",
-  "Daily 7 AM: list what needs Vickey", "Daily 6 PM: check the pipeline is healthy", "Wednesday: tidy Confluence
-  pages" (thread "Tidy Confluence pages: <date>"), "Wednesday: trim project memory" (thread "Trim project memory:
-  <date>"), "Nightly: sort new ideas into the inbox", "Start next approved story (timer off, runs after each
+  "Daily 7 AM: list what needs Vickey", "Mon and Thu 6 PM: check the pipeline is healthy", "Wednesday 9 PM: tidy
+  Confluence pages" (thread "Tidy Confluence pages: <date>"), "Friday 9 PM: trim project memory" (thread "Trim
+  project memory: <date>"), "Tuesday 9 PM: sort new ideas into the inbox", "Start next approved story (timer off, runs after each
   merge)". A new scheduled task or thread gets a name of this kind. GitHub workflow names that are required checks
   (Check code, Security, Red test) stay as they are, since the merge gate and the main branch rule list them by name.
 - Plain and short, everyday words: what happened, what it means, what she must do. Explain a problem first as a simple

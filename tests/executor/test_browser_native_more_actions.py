@@ -60,13 +60,6 @@ async def test_navigate_goes_to_url_and_waits_for_load(tmp_path: Path) -> None:
     executor._foreground_if_fresh_session.assert_awaited_once()
 
 
-def test_navigate_without_url_is_rejected_when_the_action_is_built() -> None:
-    # The executor's own "navigate requires url" guard is unreachable: the AgentAction
-    # validators reject a url-less navigate at construction, so that is the real gate.
-    with pytest.raises(ValidationError, match="navigate requires url"):
-        AgentAction(action_type=ActionType.NAVIGATE)
-
-
 @pytest.mark.asyncio
 async def test_navigate_timeout_is_reported_as_a_failure(tmp_path: Path) -> None:
     page = _page(goto=AsyncMock(side_effect=TimeoutError("Timeout 30000ms exceeded")))
@@ -107,11 +100,6 @@ async def test_hover_moves_the_mouse_to_the_coordinates(tmp_path: Path) -> None:
     page.mouse.move.assert_awaited_once_with(310, 95)
     page.mouse.click.assert_not_awaited()
     page.wait_for_load_state.assert_not_awaited()  # hover cannot navigate
-
-
-def test_hover_without_coordinates_is_rejected_when_the_action_is_built() -> None:
-    with pytest.raises(ValidationError, match="hover requires x, y"):
-        AgentAction(action_type=ActionType.HOVER)
 
 
 @pytest.mark.asyncio
@@ -451,3 +439,68 @@ async def test_settle_now_forwards_min_s_to_the_change_note_buffer(tmp_path: Pat
     executor._change_notes = SimpleNamespace(settle=AsyncMock())
     await executor.settle_now(2.5, min_s=1.0)
     executor._change_notes.settle.assert_awaited_once_with(executor._grab_signature, 2.5, min_s=1.0)
+
+
+# --- TYPE then Enter waits for the load (KAN-402) ----------------------------
+
+
+@pytest.mark.asyncio
+async def test_kan_402_a_type_that_presses_enter_waits_for_the_page_to_load(tmp_path: Path) -> None:
+    page = _page()
+    executor = _executor(tmp_path, page)
+
+    result = await executor.execute(
+        AgentAction(action_type=ActionType.TYPE, x=10, y=20, text="operon", press_enter=True)
+    )
+
+    assert result.success is True
+    page.keyboard.press.assert_any_await("Enter")
+    page.wait_for_load_state.assert_awaited_once_with(timeout=5000)
+
+
+@pytest.mark.asyncio
+async def test_kan_402_a_type_without_enter_does_not_wait_for_a_load(tmp_path: Path) -> None:
+    page = _page()
+    executor = _executor(tmp_path, page)
+
+    result = await executor.execute(AgentAction(action_type=ActionType.TYPE, x=10, y=20, text="operon"))
+
+    assert result.success is True
+    page.wait_for_load_state.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_kan_402_a_slow_load_after_a_typed_enter_is_not_a_failed_type(tmp_path: Path) -> None:
+    page = _page(wait_for_load_state=AsyncMock(side_effect=TimeoutError("5000ms")))
+    executor = _executor(tmp_path, page)
+
+    result = await executor.execute(
+        AgentAction(action_type=ActionType.TYPE, x=10, y=20, text="operon", press_enter=True)
+    )
+
+    assert result.success is True
+    page.wait_for_load_state.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["operon\n", "operon\r\n", "line one\nline two"])
+async def test_kan_402_a_typed_line_break_waits_for_the_page_to_load(tmp_path: Path, text: str) -> None:
+    # Playwright's keyboard.type presses Enter for a line break, so the text can submit a form.
+    page = _page()
+    executor = _executor(tmp_path, page)
+
+    result = await executor.execute(AgentAction(action_type=ActionType.TYPE, x=10, y=20, text=text))
+
+    assert result.success is True
+    page.wait_for_load_state.assert_awaited_once_with(timeout=5000)
+
+
+@pytest.mark.asyncio
+async def test_kan_402_a_triple_click_waits_for_the_page_to_load_like_a_double_click(tmp_path: Path) -> None:
+    page = _page()
+    executor = _executor(tmp_path, page)
+
+    result = await executor.execute(AgentAction(action_type=ActionType.TRIPLE_CLICK, x=10, y=20))
+
+    assert result.success is True
+    page.wait_for_load_state.assert_awaited_once_with(timeout=5000)

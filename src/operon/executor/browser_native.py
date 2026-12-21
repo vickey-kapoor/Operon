@@ -853,8 +853,16 @@ class NativeBrowserExecutor(Executor):
                 )
             else:
                 return self._fail(action, f"Action '{at}' is not supported on native browser executor", FailureCategory.EXECUTION_ERROR)
-            # Only wait for page load after actions that can trigger navigation.
-            if at in {ActionType.NAVIGATE, ActionType.CLICK, ActionType.DOUBLE_CLICK, ActionType.PRESS_KEY, ActionType.HOTKEY}:
+            # Only wait for page load after actions that can trigger navigation. A type that presses
+            # Enter, or whose text holds a line break (Playwright presses Enter for it), can submit a
+            # form or a search (KAN-402); a type without Enter keeps the short pause.
+            if at in {
+                ActionType.NAVIGATE, ActionType.CLICK, ActionType.DOUBLE_CLICK, ActionType.TRIPLE_CLICK,
+                ActionType.PRESS_KEY, ActionType.HOTKEY,
+            } or (
+                at is ActionType.TYPE
+                and (action.press_enter or "\n" in (action.text or "") or "\r" in (action.text or ""))
+            ):
                 try:
                     await page.wait_for_load_state(timeout=5000)
                 except Exception as exc:  # the action already ran

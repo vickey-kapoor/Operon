@@ -6,6 +6,7 @@ import json
 import shutil
 import zipfile
 
+import pytest
 from PIL import Image
 
 from evals import demo_gif, run_video
@@ -215,14 +216,14 @@ def test_a_run_end_row_with_no_secret_in_the_run_keeps_the_step(tmp_path, monkey
 
 
 def _unreadable_only_secret(tmp_path, monkeypatch) -> None:
-    """One real vault entry that cannot be read, and nothing else stored: a non-strict read sees an empty vault."""
+    """One real stored secret that cannot be read (its file is not valid UTF-8, nothing mocked) and nothing else."""
     monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
-    vault.set_secret("bank", "hunter2-vault-" + "value")
-
-    def broken(name: str):
-        raise vault.SecretError("could not read secret")
-
-    monkeypatch.setattr(vault, "get_secret", broken)
+    folder = vault.vault_dir()
+    folder.mkdir(parents=True)
+    (folder / "broken.secret").write_bytes(b"\xff\xfe\x80")
+    assert vault.stored_secret_values() == []  # the default read skips it
+    with pytest.raises(vault.SecretError):
+        vault.stored_secret_values(strict=True)
 
 
 def _run_with_an_unlogged_step(root, name="r1"):
@@ -242,9 +243,21 @@ def _run_with_an_unlogged_step(root, name="r1"):
 def test_an_unreadable_stored_secret_withholds_the_gif_and_video_frames(tmp_path, monkeypatch, capsys) -> None:
     _unreadable_only_secret(tmp_path, monkeypatch)
     run = _run_with_an_unlogged_step(tmp_path)
-    assert demo_gif.frames_of(run) == []
+    with pytest.raises(demo_gif.FramesWithheld) as withheld:
+        demo_gif.frames_of(run)
+    # make_gif and make_video end with that one message, not a second "no step screenshots"
+    for make in (
+        lambda: demo_gif.make_gif(run, tmp_path / "d.gif", width=64),
+        lambda: run_video.make_video(run, tmp_path / "v.mp4", width=64),
+    ):
+        with pytest.raises(demo_gif.FramesWithheld) as exc:
+            make()
+        assert str(exc.value) == "the screenshots were left out because a stored secret could not be read"
+    message = str(withheld.value)
+    assert "stored secret could not be read" in message and "broken" not in message and "hunter2" not in message
+    assert demo_gif.main(["--run", str(run), "--out", str(tmp_path / "c.gif")]) == 1
     err = capsys.readouterr().err
-    assert "stored secret could not be read" in err and "hunter2" not in err
+    assert err.count("stored secret could not be read") == 1 and "no step screenshots" not in err and "broken" not in err
 
 
 def test_an_unreadable_stored_secret_withholds_the_dashboard_screens(tmp_path, monkeypatch, capsys) -> None:

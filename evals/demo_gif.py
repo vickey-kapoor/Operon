@@ -30,8 +30,14 @@ _STEP = re.compile(r"^step_(\d+)$")
 _CAPTION_H = 44
 
 
+class FramesWithheld(FileNotFoundError):
+    """The screenshots were left out because a stored secret could not be read (KAN-415); not "there are none"."""
+
+
 def frames_of(run_dir: Path) -> list[Path]:
-    """The run's screenshots in order: each step's before.png, then the last after.png."""
+    """The run's screenshots in order: each step's before.png, then the last after.png.
+
+    Raises ``FramesWithheld`` when a stored secret cannot be read, so no frame of the run is used."""
     steps = sorted(
         (int(m.group(1)), p) for p in run_dir.iterdir() if p.is_dir() and (m := _STEP.match(p.name))
     )
@@ -40,8 +46,7 @@ def frames_of(run_dir: Path) -> list[Path]:
     try:
         secret = effective_secret_steps(run_dir, stored=stored_secret_values(strict=True))
     except SecretError:  # KAN-415: with an unreadable stored secret a crashed step cannot be shown to be clean
-        print("demo_gif: the screenshots were left out because a stored secret could not be read", file=sys.stderr)
-        return []
+        raise FramesWithheld("the screenshots were left out because a stored secret could not be read") from None
     shots = [
         p / "before.png"
         for n, p in steps

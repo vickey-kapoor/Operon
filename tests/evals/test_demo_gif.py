@@ -76,18 +76,14 @@ def test_an_unreadable_stored_secret_leaves_the_caption_out(tmp_path, monkeypatc
     from operon.core import vault
 
     monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
-    secret = "hunter2-vault-" + "value"
-    vault.set_secret("readable", "other-vault-" + "value")
-    vault.set_secret("bank", secret)
-    real = vault.get_secret
-
-    def flaky(name: str):  # a real vault entry that cannot be read: only a strict read notices
-        if name == "bank":
-            raise vault.SecretError("could not read secret")
-        return real(name)
-
-    monkeypatch.setattr(vault, "get_secret", flaky)
+    folder = vault.vault_dir()
+    folder.mkdir(parents=True)
+    (folder / "broken.secret").write_bytes(b"\xff\xfe\x80")  # a real stored secret that is not valid UTF-8
+    assert vault.stored_secret_values() == []  # the default read skips it
+    with pytest.raises(vault.SecretError):
+        vault.stored_secret_values(strict=True)
+    secret = "hunter2-vault-" + "value"  # the text that must not reach the output (the entry's own value is unreadable)
     run = _run(tmp_path, "r", 1, intent=f"log in with {secret}")
     assert demo_gif.task_of(run) == ""
     err = capsys.readouterr().err
-    assert "stored secret could not be read" in err and secret not in err
+    assert "stored secret could not be read" in err and secret not in err and "broken" not in err

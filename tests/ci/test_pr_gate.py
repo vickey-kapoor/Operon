@@ -3873,7 +3873,12 @@ def test_red_test_workflow_dispatch_keeps_the_job_unconditional() -> None:
     assert "GITHUB_SHA" in pull
     assert "GITHUB_REF" not in pull
     group = doc["concurrency"]["group"]
+    assert "github.event_name" in group
     assert "inputs.pr" in group and "github.event.pull_request.number" in group
+    # A fallback dispatch and a pull_request run of the same PR must not share a cancelling group
+    # (look-alike on #548): otherwise an action_required pull_request run approved after the
+    # dispatch starts can cancel "Tests fail without the fix" and the gate refuses the head.
+    assert group.startswith("red-test-${{ github.event_name }}-")
 
 
 def test_sweep_updates_a_behind_branch_once_per_head_and_does_not_merge_it() -> None:

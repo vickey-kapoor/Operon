@@ -20,8 +20,10 @@ on:
 permissions:
   contents: read
 
+# Include event_name so a gate fallback dispatch does not cancel (or get cancelled by) the
+# pull-request run of the same PR. Two dispatches of one PR, or two pull_request runs, still cancel.
 concurrency:
-  group: red-test-${{ github.event_name == 'workflow_dispatch' && inputs.pr || github.event.pull_request.number }}
+  group: red-test-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && inputs.pr || github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:

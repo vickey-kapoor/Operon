@@ -23,7 +23,6 @@ from dataclasses import dataclass
 from operon.core.settings import get_settings
 
 SCOPES = ("view", "control")
-_DEFAULT_TTL_S = 600
 _MAX_TOKENS = 256
 
 

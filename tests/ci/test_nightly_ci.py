@@ -86,6 +86,7 @@ def test_a_pr_job_set_dispatch_on_main_does_not_report() -> None:
     assert _report_runs("workflow_dispatch", pr_job_set=False)
     assert _report_runs("schedule")
     assert _report_runs("push")
+    assert "pr_job_set true does not report" in TEXT
 
 
 def test_reports_run_one_at_a_time_so_two_cannot_open_two_issues() -> None:

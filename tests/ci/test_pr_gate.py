@@ -3510,6 +3510,8 @@ def test_an_updated_branch_dispatches_the_free_checks() -> None:
     assert "per_page=20" in run
     assert "failed=1" in run
     assert '[ "$failed" -eq 0 ]' in run
+    assert "could not read" in run
+    assert "usable run count was not a number" in run
     for banned in ("benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml"):
         assert banned not in run, banned
     assert run.index("^[0-9]+:[0-9a-f]{40}:[0-9a-f]{40}:[A-Za-z0-9._/-]+$") < run.index("gh workflow run")
@@ -3534,6 +3536,10 @@ if [ "$1" = "api" ]; then
   if [ "${FAKE_GH_API_FAIL:-}" = "1" ]; then
     echo "api failed" >&2
     exit 1
+  fi
+  if [ "${FAKE_GH_API_GARBAGE:-}" = "1" ]; then
+    echo "not-json"
+    exit 0
   fi
   wf=""
   case "$*" in
@@ -3587,6 +3593,7 @@ def _run_updated_checks(
     security_status: str = "completed",
     red_test_status: str = "completed",
     api_fail: bool = False,
+    api_garbage: bool = False,
     dispatch_fail: str = "",
     token: str = _UPDATED_TOKEN,
 ) -> tuple[subprocess.CompletedProcess[str], str]:
@@ -3619,6 +3626,7 @@ def _run_updated_checks(
         "FAKE_PR_STATUS_security": security_status,
         "FAKE_PR_STATUS_red_test": red_test_status,
         "FAKE_GH_API_FAIL": "1" if api_fail else "",
+        "FAKE_GH_API_GARBAGE": "1" if api_garbage else "",
         "FAKE_GH_DISPATCH_FAIL": dispatch_fail,
     }
     done = subprocess.run([bash, str(script)], env=env, capture_output=True, text=True, check=False)
@@ -3701,6 +3709,19 @@ def test_an_updated_branch_dispatches_when_the_run_lookup_fails(tmp_path: Path) 
         'workflow run security.yml --repo o/r --ref cursor/behind-branch -f base=' + ("d" * 40) + " -f head=" + ("c" * 40),
         "workflow run red-test.yml --repo o/r --ref cursor/behind-branch -f pr=538",
     ]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
+def test_an_updated_branch_dispatches_when_the_run_lookup_is_unreadable(tmp_path: Path) -> None:
+    done, calls = _run_updated_checks(tmp_path, ci=1, security=1, red_test=1, api_garbage=True)
+    assert done.returncode == 0, done.stderr
+    dispatched = [line for line in calls.splitlines() if line.startswith("workflow run ")]
+    assert dispatched == [
+        "workflow run ci.yml --repo o/r --ref cursor/behind-branch -f pr_job_set=true",
+        'workflow run security.yml --repo o/r --ref cursor/behind-branch -f base=' + ("d" * 40) + " -f head=" + ("c" * 40),
+        "workflow run red-test.yml --repo o/r --ref cursor/behind-branch -f pr=538",
+    ]
+    assert "could not read" in done.stdout
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")

@@ -563,7 +563,8 @@ jobs:
   nightly-report:
     # KAN-228: opens (or comments on) one issue when a job failed on main, closes it when all pass.
     # KAN-304: every run on main reports, not only the nightly: the gate's post-merge run (workflow_dispatch,
-    # KAN-283) and a push to main too, so a red main is seen right after the merge.
+    # KAN-283) and a push to main too, so a red main is seen right after the merge. A workflow_dispatch with
+    # pr_job_set true does not report: that job set skips suites, so it must neither open nor close the issue.
     # - !cancelled() is true unless the whole run was cancelled (GitHub docs: "Returns true if the workflow was
     #   cancelled"), so a run cancelled by a newer one reports nothing, while a job ended by its own timeout
     #   has the result failure or cancelled and counts as failed. A skipped job is not a failure (KAN-310).

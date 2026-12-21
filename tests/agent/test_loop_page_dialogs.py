@@ -351,6 +351,20 @@ def test_the_dialog_policy_follows_the_permission_mode(monkeypatch, mode, gate_o
     assert executor.accept_all is expected
 
 
+def test_auto_mode_does_not_pre_accept_dialogs_when_the_intent_check_is_on(monkeypatch) -> None:
+    """KAN-407: a steered "Delete all?" dialog is cancelled and the person asked, not pressed OK unchecked."""
+    loop, executor, _state, _hints_mock, _policy = _loop(monkeypatch, [])
+    loop._trust_gate = TrustGate(enabled=True)
+    monkeypatch.setenv("OPERON_INTENT_CHECK", "on")
+
+    loop._set_dialog_policy(SimpleNamespace(run_id="run-1", state=SimpleNamespace(permission_mode="auto")))
+    assert executor.accept_all is False
+
+    loop._trust_gate = TrustGate(enabled=False)  # no gate, nothing flagged, nothing to check: as before
+    loop._set_dialog_policy(SimpleNamespace(run_id="run-1", state=SimpleNamespace(permission_mode="auto")))
+    assert executor.accept_all is True
+
+
 async def test_a_turn_replays_only_from_the_call_that_raised_the_dialog(monkeypatch: pytest.MonkeyPatch) -> None:
     typing = AgentAction(action_type=ActionType.TYPE, text="hello", x=1, y=2)
     batch = AgentAction(action_type=ActionType.BATCH, actions=[typing, CLICK])

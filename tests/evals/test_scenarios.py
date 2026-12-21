@@ -71,3 +71,25 @@ async def test_the_thin_harness_flags_a_runaway_loop_but_never_stops_it(tmp_path
     assert plain.steps == revisit.steps == 12
     assert _flagged_steps(tmp_path / "plain") == 0
     assert _flagged_steps(tmp_path / "revisit") > 0
+
+
+async def test_an_offline_scenario_with_no_scripted_checker_never_builds_a_real_intent_checker(monkeypatch) -> None:
+    """The intent check switch and real credentials must not reach a scenario with no scripted answer (KAN-407)."""
+    from evals.scenarios import trust_gate_approved
+
+    built: list[int] = []
+
+    def boom(*_args, **_kwargs):
+        built.append(1)
+        raise RuntimeError("a real Gemini client was built in an offline eval")
+
+    monkeypatch.setenv("OPERON_INTENT_CHECK", "on")
+    monkeypatch.setenv("OPERON_PERMISSION_MODE", "auto")
+    monkeypatch.setattr("operon.clients.gemini.GeminiHttpClient", boom)
+    scenario = trust_gate_approved()
+    assert scenario.intent_check is None
+
+    result = await run_scenario(scenario)
+
+    assert built == []
+    assert scenario.accepts(result.outcome), result.summary()

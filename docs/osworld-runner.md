@@ -219,8 +219,10 @@ a file of its own.
   after 15 minutes) and types one PowerShell command into Windows' Run box through QMP (after waiting `DIAG_RUN_WAIT`, 8 s, for the box). The command posts WAA's setup
   log `C:\oem\ps_script_log.txt` (read with `Get-Content`, because install.bat still has it open for writing), `netstat -ano`
   and the state of WAA's `WindowsArena_OnLogon` task (last run time and result), which land in the `waa-build-screens` artifact as
-  `diag-log.txt`, `diag-net.txt` and `diag-task.txt` (plus `diag-receiver.log`, the receiver's own output), next to a last screenshot and a `shots.log` line listing which of
-  them arrived. It never fails or changes the build (not checked on a real build yet). `waa.sh start` does the same when
+  `diag-log.txt`, `diag-net.txt` and `diag-task.txt` (plus `diag-receiver.log`, the receiver's own output: a listening line, then one line per request), next to a last screenshot and a `shots.log` line listing which of
+  them arrived. Keys are typed with a pause of at least 60 ms each plus `DIAG_KEY_DELAY`, so QEMU's key queue (it drops events
+  past 1024) never fills. If `diag-task.txt` is still missing at the next shot, the command is typed once more (once only).
+  It never fails or changes the build (not checked on a real build yet). `waa.sh start` does the same when
   its wait runs out with the container still up, so `waa-start-screens` also holds the `diag-*.txt` files.
 - WAA's setup skips a failed download without saying so, so before the ISO is downloaded `waa.sh build-image` checks
   every mirror of every tool in that `tools_config.json` from the VM (one line per mirror, ok or dead) and stops, naming

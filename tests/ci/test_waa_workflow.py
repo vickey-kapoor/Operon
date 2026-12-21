@@ -186,6 +186,8 @@ with open(log, "a", encoding="utf-8") as f:
     f.write(" ".join(args) + "\n")
 if args[:1] == ["exec"] and os.environ.get("FAKE_EXEC_FAIL"):
     sys.exit(1)
+if args[:2] == ["exec", "-d"] and os.environ.get("FAKE_DIAG_FILE"):
+    open(os.environ["FAKE_DIAG_FILE"], "w").close()  # Windows posted its logon task state to the receiver
 if args[:1] == ["exec"] and "curl" in args and os.environ.get("FAKE_PROBE_CODE"):
     print(os.environ["FAKE_PROBE_CODE"], end="")  # WAA's server answering the probe with this http code
     sys.exit(int(os.environ.get("FAKE_PROBE_EXIT", "0")))
@@ -727,10 +729,17 @@ def _qmp_type_code(tmp: Path, port: int) -> str:
     (tmp / "shots").mkdir(exist_ok=True)
     code = _snippet("QMP_TYPE").replace("/shots/qmp.log", (tmp / "shots" / "qmp.log").as_posix())
     assert f'("127.0.0.1", {QMP_PORT})' in code
-    return code.replace(f'("127.0.0.1", {QMP_PORT})', f'("127.0.0.1", {port})')
+    # time.sleep is replaced by a recorder, so a run takes no time and the pacing can be checked
+    stub = ("import atexit, json as _j, time as _t\n_sl = []\n_t.sleep = _sl.append\n"
+            f"atexit.register(lambda: open({(tmp / 'sleeps.json').as_posix()!r}, 'w').write(_j.dumps(_sl)))\n")
+    return stub + code.replace(f'("127.0.0.1", {QMP_PORT})', f'("127.0.0.1", {port})')
 
 
-def _run_type(tmp: Path, command: str) -> list[list[str]]:
+def _sleeps(tmp: Path) -> list[float]:
+    return json.loads((tmp / "sleeps.json").read_text(encoding="utf-8"))
+
+
+def _run_type(tmp: Path, command: str, key_delay: str = "0") -> list[list[str]]:
     """Run the real QMP_TYPE snippet against a fake QEMU; returns each send-key call's qcodes, in order."""
     import socket
     import threading
@@ -758,7 +767,7 @@ def _run_type(tmp: Path, command: str) -> list[list[str]]:
 
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
-    done = subprocess.run([sys.executable, "-c", _qmp_type_code(tmp, server.getsockname()[1]), command, "0", "0"],
+    done = subprocess.run([sys.executable, "-c", _qmp_type_code(tmp, server.getsockname()[1]), command, key_delay, "7"],
                           capture_output=True, text=True, timeout=30, check=False)
     assert done.returncode == 0, done.stderr
     thread.join(5)
@@ -794,15 +803,14 @@ def test_qmp_type_opens_run_with_win_r_types_each_character_and_presses_enter(tm
             assert keys == ["shift", ch.lower()]
         elif ch.isalnum():
             assert keys == [ch]
-    expected = {'"': ["shift", "apostrophe"], "$": ["shift", "4"], "|": ["shift", "backslash"], "{": ["shift", "bracket_left"],
-                ":": ["shift", "semicolon"], "*": ["shift", "8"], "(": ["shift", "9"], ")": ["shift", "0"],
+    expected = {'"': ["shift", "apostrophe"], "$": ["shift", "4"], "|": ["shift", "backslash"],
+                ":": ["shift", "semicolon"], "(": ["shift", "9"], ")": ["shift", "0"],
                 "'": ["apostrophe"], "\\": ["backslash"], "/": ["slash"], "-": ["minus"], "=": ["equal"],
                 ";": ["semicolon"], ".": ["dot"], "_": ["shift", "minus"]}
     for ch, keys in expected.items():
         for typed_ch, typed_keys in zip(command, typed, strict=True):
             if typed_ch == ch:
                 assert typed_keys == keys
-    # a character the table lacks is checked for in the snippet itself (the diag command has no "{")
     # characters the table has that the command does not use
     assert _run_type(tmp_path, "a{*}b")[1:-1] == [["a"], ["shift", "bracket_left"], ["shift", "8"], ["shift", "bracket_right"], ["b"]]
 
@@ -922,12 +930,14 @@ def test_every_shot_logs_a_probe_line_and_the_wiring_is_logged_once(tmp_path: Pa
 
 def test_windows_diag_runs_once_after_diag_after_when_the_server_does_not_answer(tmp_path: Path) -> None:
     data = _with_iso(tmp_path)
-    done = _waa_sh(tmp_path, "build-image", **_diag_env([["probe 20.20.20.21:5000", 2], ["diag files in operon-waa-build", 1]]))
+    done = _waa_sh(tmp_path, "build-image", **_diag_env([["probe 20.20.20.21:5000", 2], ["diag files in operon-waa-build", 1]],
+                                                    FAKE_DIAG_FILE=str(data / "build-shots" / "diag-task.txt")))
     assert done.returncode == 0, done.stdout + done.stderr  # the build is not touched
     assert (data / "golden" / "windows.boot").exists()
     assert len(_diag_runs(tmp_path)) == 1  # at least two shots ran, the diagnostics only once
     docker = (tmp_path / "docker.log").read_text(encoding="utf-8")
-    assert _diag_command() in docker  # the command was handed to the typing snippet
+    # the typing snippet got the command, then the pacing arguments (DIAG_KEY_DELAY and DIAG_RUN_WAIT defaults)
+    assert f"{_diag_command()} 0.05 8\n" in docker
     assert len(re.findall(r"^exec operon-waa-build python3 -c .*", docker, re.M)) >= 3  # shots, plus the typing call
     log = (data / "build-shots" / "shots.log").read_text(encoding="utf-8")
     assert "windows diagnostics" in log and "diag files in operon-waa-build" in log
@@ -951,7 +961,7 @@ def test_failing_docker_exec_calls_never_stop_the_shot_loop_or_the_build(tmp_pat
     log = (data / "build-shots" / "shots.log").read_text(encoding="utf-8")
     assert len(re.findall(r"screenshot in operon-waa-build: exit 1", log)) >= 2  # the loop went on after the diagnostics
     assert "curl exit 1, http none" in log
-    assert len(_diag_runs(tmp_path)) == 1
+    assert 1 <= len(_diag_runs(tmp_path)) <= 2  # the task file never arrives, so the one retry may also have run
 
 
 def test_a_failed_start_probes_the_server_next_to_its_last_screenshot(tmp_path: Path) -> None:
@@ -997,3 +1007,52 @@ def test_the_receiver_runs_with_its_output_kept_in_the_shots_folder(tmp_path: Pa
     assert done.returncode == 0, done.stdout + done.stderr
     docker = (tmp_path / "docker.log").read_text(encoding="utf-8")
     assert "sh -c exec python3 -c \"$1\" >>/shots/diag-receiver.log 2>&1 sh import http.server" in docker
+
+
+def test_qmp_type_leaves_qemu_time_to_play_each_key_so_its_queue_never_fills(tmp_path: Path) -> None:
+    """QEMU holds each press and release 30 ms and drops events past 1024 queued: pause at least 2 x 30 ms per key."""
+    sent = _run_type(tmp_path, "aB:", key_delay="0.05")
+    sleeps = _sleeps(tmp_path)
+    assert sleeps[0] == 7.0  # the wait for the Run box
+    per_key = sleeps[1:]
+    assert len(per_key) == 3  # one pause after each typed key (not after Win+R or Enter)
+    for keys, pause in zip(sent[1:-1], per_key, strict=True):
+        assert pause >= len(keys) * 2 * 0.03 + 0.05 - 1e-9
+    assert per_key[1] > per_key[0]  # a shifted key is two keys and waits longer
+
+
+def test_the_receiver_logs_one_line_per_request(tmp_path: Path) -> None:
+    folder = tmp_path / "shots"
+    folder.mkdir()
+    proc, port = _start_receiver(tmp_path, folder)
+    try:
+        assert _post(port, "/net", b"ports", "5") == 200
+        assert _post(port, "/nope", b"x", "1") == 404
+    finally:
+        proc.kill()
+        proc.wait()
+    lines = (tmp_path / f"receiver-{port}.log").read_text(encoding="utf-8").splitlines()
+    assert "POST '/net' content-length=5 -> 200" in lines
+    assert "POST '/nope' content-length=1 -> 404" in lines
+
+
+def _retry_env(until: list, **extra: str) -> dict[str, str]:
+    return _diag_env(until, **extra)
+
+
+def test_the_command_is_typed_once_more_when_the_task_file_never_arrived(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    done = _waa_sh(tmp_path, "build-image", **_retry_env([["probe 20.20.20.21:5000", 4], ["diag files in operon-waa-build", 2]]))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert len(_diag_runs(tmp_path)) == 2  # the first try and exactly one retry, though more shots followed
+    log = (data / "build-shots" / "shots.log").read_text(encoding="utf-8")
+    assert log.count("windows diagnostics") == 2
+
+
+def test_the_command_is_not_typed_again_when_the_task_file_arrived(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    done = _waa_sh(tmp_path, "build-image", **_retry_env([["probe 20.20.20.21:5000", 3], ["diag files in operon-waa-build", 1]],
+                                                          FAKE_DIAG_FILE=str(tmp_path / "home" / "waa-data" / "build-shots" / "diag-task.txt")))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert len(_diag_runs(tmp_path)) == 1
+    assert (data / "build-shots" / "shots.log").read_text(encoding="utf-8").count("windows diagnostics") == 1

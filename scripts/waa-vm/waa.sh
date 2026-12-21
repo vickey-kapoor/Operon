@@ -45,8 +45,11 @@ SHOT_EVERY="${SHOT_EVERY:-600}"
 DIAG_AFTER="${DIAG_AFTER:-7200}"
 DIAG_SETTLE="${DIAG_SETTLE:-2}"          # wait after the receiver starts, before the first key
 DIAG_REPLY_WAIT="${DIAG_REPLY_WAIT:-60}" # wait for Windows to post its files, before the last screenshot
-DIAG_KEY_DELAY="${DIAG_KEY_DELAY:-0.05}" # pause between typed keys, and how long Win+R gets to open the Run box
-DIAG_RUN_WAIT="${DIAG_RUN_WAIT:-8}"
+# Pause after each typed key, on top of a floor the snippet adds itself: QEMU holds every press and release for 30 ms
+# and drops key events once 1024 are queued (qmp_send_key), so each send-key is followed by at least
+# keys x 2 x 0.03 s + DIAG_KEY_DELAY.
+DIAG_KEY_DELAY="${DIAG_KEY_DELAY:-0.05}"
+DIAG_RUN_WAIT="${DIAG_RUN_WAIT:-8}"      # how long Win+R gets to open the Run box before the first character
 # start(): how long WAA's server gets to answer, and how often it is asked (tests set both small).
 START_WAIT="${START_WAIT:-1200}"
 START_POLL="${START_POLL:-10}"
@@ -186,7 +189,7 @@ try:
     time.sleep(run_wait)
     for keys in plan:
         press(keys)
-        time.sleep(key_delay)
+        time.sleep(len(keys) * 2 * 0.03 + key_delay)  # the queue holds each key 60 ms (press and release)
     press(["ret"])
 except Exception as exc:
     note("error: " + repr(exc) + "\n")
@@ -213,6 +216,8 @@ LIMIT = 5 * 1024 * 1024
 class Handler(http.server.BaseHTTPRequestHandler):
     timeout = 30
     def reply(self, code):
+        print("%s %s content-length=%s -> %d" % (self.command, repr(self.path[:200]), self.headers.get("Content-Length"), code),
+              flush=True)
         self.send_response(code)
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -305,6 +310,11 @@ take_shots() {
     fi
     if [ "$diagnosed" = no ] && [ $((SECONDS - begun)) -ge "$DIAG_AFTER" ] && [ "$PROBE_CODE" != 200 ]; then
       diagnosed=yes
+      windows_diag "$BUILD_CONTAINER" "$DATA/build-shots" || true
+    elif [ "$diagnosed" = yes ] && [ "$PROBE_CODE" != 200 ] && [ ! -e "$DATA/build-shots/diag-task.txt" ]; then
+      # The command was typed but its last file never arrived (a slow Run box, a typo): one more try, once. The first
+      # receiver may still be listening (then the new one fails to bind, and says so in diag-receiver.log).
+      diagnosed=retried
       windows_diag "$BUILD_CONTAINER" "$DATA/build-shots" || true
     fi
     n=$((n + 1))

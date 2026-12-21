@@ -713,7 +713,13 @@ def trace_files(screens: Path, task: str) -> tuple[Path | None, list[tuple[int, 
         run_dir_ok = False
     else:
         # KAN-103: these shots go to a public store, so leave out what a cleaned run export drops.
-        secret = export.effective_secret_steps(run_dir)
+        try:
+            from operon.core.vault import SecretError, stored_secret_values
+
+            secret = export.effective_secret_steps(run_dir, stored=stored_secret_values(strict=True))
+        except SecretError:  # KAN-415: with an unreadable stored secret a crashed step cannot be shown to be clean
+            print("dashboard: the screens of a run were left out because a stored secret could not be read", file=sys.stderr)
+            return None, [], None
         steps = sorted(
             (
                 (_step_number(p), p)

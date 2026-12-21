@@ -24,7 +24,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from operon.api.run_export import effective_secret_steps, screenshot_is_secret
 from operon.core.secret_text import clean_text, secret_needles
-from operon.core.vault import SecretError
+from operon.core.vault import SecretError, stored_secret_values
 
 _STEP = re.compile(r"^step_(\d+)$")
 _CAPTION_H = 44
@@ -37,7 +37,11 @@ def frames_of(run_dir: Path) -> list[Path]:
     )
     # KAN-103: a GIF or video is public, so leave out what a cleaned run export drops: the shots of a
     # step that typed a secret and the screen right after it.
-    secret = effective_secret_steps(run_dir)
+    try:
+        secret = effective_secret_steps(run_dir, stored=stored_secret_values(strict=True))
+    except SecretError:  # KAN-415: with an unreadable stored secret a crashed step cannot be shown to be clean
+        print("demo_gif: the screenshots were left out because a stored secret could not be read", file=sys.stderr)
+        return []
     shots = [
         p / "before.png"
         for n, p in steps

@@ -212,3 +212,47 @@ def test_a_run_end_row_with_no_secret_in_the_run_keeps_the_step(tmp_path, monkey
     _crash_row(run, 5)
     assert effective_secret_steps(run) == set()
     assert ("step_5", "after.png") in [(p.parent.name, p.name) for p in demo_gif.frames_of(run)]
+
+
+def _unreadable_only_secret(tmp_path, monkeypatch) -> None:
+    """One real vault entry that cannot be read, and nothing else stored: a non-strict read sees an empty vault."""
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    vault.set_secret("bank", "hunter2-vault-" + "value")
+
+    def broken(name: str):
+        raise vault.SecretError("could not read secret")
+
+    monkeypatch.setattr(vault, "get_secret", broken)
+
+
+def _run_with_an_unlogged_step(root, name="r1"):
+    """Two logged steps and a third folder with no log row (a crashed step)."""
+    run = root / name
+    for i in range(1, 4):
+        step = run / f"step_{i}"
+        step.mkdir(parents=True)
+        Image.new("RGB", (64, 48), (i * 30, 40, 90)).save(step / "before.png")
+    Image.new("RGB", (64, 48), (0, 200, 0)).save(run / "step_3" / "after.png")
+    rows = [{"step_index": i, "executed_action": {"action": {"action_type": "wait"}}} for i in (1, 2)]
+    (run / "run.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    (run / "state.json").write_text(json.dumps({"intent": "x"}), encoding="utf-8")
+    return run
+
+
+def test_an_unreadable_stored_secret_withholds_the_gif_and_video_frames(tmp_path, monkeypatch, capsys) -> None:
+    _unreadable_only_secret(tmp_path, monkeypatch)
+    run = _run_with_an_unlogged_step(tmp_path)
+    assert demo_gif.frames_of(run) == []
+    err = capsys.readouterr().err
+    assert "stored secret could not be read" in err and "hunter2" not in err
+
+
+def test_an_unreadable_stored_secret_withholds_the_dashboard_screens(tmp_path, monkeypatch, capsys) -> None:
+    _unreadable_only_secret(tmp_path, monkeypatch)
+    screens = tmp_path / "screens"
+    _run_with_an_unlogged_step(screens, "task_a")
+    (screens / "task_a.png").write_bytes(b"final")
+    final, steps, run_dir = trace_files(screens, "task_a")
+    assert final is None and steps == [] and run_dir is None
+    err = capsys.readouterr().err
+    assert "stored secret could not be read" in err and "hunter2" not in err

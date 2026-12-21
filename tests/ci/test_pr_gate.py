@@ -3667,7 +3667,12 @@ def test_an_updated_branch_dispatches_only_the_missing_workflow(tmp_path: Path) 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
 def test_an_updated_branch_dispatches_when_the_pull_request_run_never_started(tmp_path: Path) -> None:
-    """#538 heads 7842d5d and 6e066ad had action_required pull-request runs that did not execute."""
+    """A completed action_required pull-request run did not execute.
+
+    Run 50890434417 still reads action_required. #538 heads 7842d5d and 6e066ad
+    read that way while the PR was open; after it merged, runs 50716149677 and
+    50716149694 read failure with 0 jobs (Fable on #548).
+    """
     done, calls = _run_updated_checks(
         tmp_path, ci=1, security=1, red_test=1,
         ci_conclusion="success",

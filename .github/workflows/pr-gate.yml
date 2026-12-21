@@ -395,9 +395,12 @@ jobs:
           # Each token is <pull number>:<40 hex head>:<40 hex base>:<branch>. The branch is everything
           # after the third colon, so a slash in it stays. Skip anything else; never dispatch another workflow.
           # A pull-request run that is queued, in progress, pending or requested, or that ended
-          # success, failure, timed_out or neutral, already covers the check. An action_required
-          # run never started. A cancelled, skipped, startup_failure or waiting run did not finish.
-          # Those do not count.
+          # success, failure, timed_out or neutral, already covers the check. Failure here is a run
+          # that finished failed while the pull request was open. A never-started run can later read
+          # failure with no jobs after its pull request closes; this lookup runs once, on the open
+          # pull request, right after update-branch, so it does not see that later reading.
+          # An action_required run never started. A cancelled, skipped, startup_failure or waiting
+          # run did not finish. Those do not count.
           # A failed lookup dispatches, so a required check is not left unstarted.
           pull_request_run_exists() {
             wf=$1

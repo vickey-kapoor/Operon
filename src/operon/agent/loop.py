@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple, TypeVar, cast
+from uuid import uuid4
 
 from operon.agent import control as run_control
 from operon.agent.artifacts.step_artifacts import StepArtifactsManager
@@ -535,19 +536,33 @@ def _remember_person_instruction(state: AgentState, said: str) -> None:
     masked = _masked_or_withheld(text)
     # Text holding a secret is not cut in memory: a part of it would slip past the mask on the saved prompt.
     own = _cut_instruction(text) if masked == text else text
-    run_control.keep_instruction(state.run_id, own, limit=_PERSON_INSTRUCTIONS_KEPT)
-    kept = getattr(state, "person_instructions", None) or []
-    state.person_instructions = [*kept, _cut_instruction(masked)][-_PERSON_INSTRUCTIONS_KEPT:]
+    entry_id = uuid4().hex
+    run_control.keep_instruction(state.run_id, entry_id, own, limit=_PERSON_INSTRUCTIONS_KEPT)
+    saved, ids = _saved_instructions(state)
+    state.person_instructions = [*saved, _cut_instruction(masked)][-_PERSON_INSTRUCTIONS_KEPT:]
+    state.person_instruction_ids = [*ids, entry_id][-_PERSON_INSTRUCTIONS_KEPT:]
+
+
+def _saved_instructions(state: AgentState) -> tuple[list[str], list[str]]:
+    """The saved copies and one id each; "" for an entry saved without one."""
+    saved = list(getattr(state, "person_instructions", None) or [])
+    ids = list(getattr(state, "person_instruction_ids", None) or [])
+    return saved, ([""] * len(saved) + ids)[len(ids):]
 
 
 def _instructions_for_checker(state: AgentState) -> list[str] | None:
-    """The person's later instructions, oldest first: their own words from memory, and for the older ones a
-    restart lost, the saved masked copies. None when one of those was withheld, so it cannot be judged."""
-    saved = list(getattr(state, "person_instructions", None) or [])
-    own = run_control.kept_instructions(state.run_id) if saved else []
-    own = own[-len(saved):]  # both lists grow together, so memory holds the newest of the saved ones
-    older = saved[: len(saved) - len(own)]
-    return None if _INTENT_WITHHELD in older else [*older, *own]
+    """The person's later instructions, oldest first. Everything in memory was said in this process, so it
+    is newer than any saved copy with no match there (lost in a restart): those come first, then the
+    person's own words. Paired by entry id, never by count, so an entry only one side holds cannot shift
+    the others. None when a saved copy that would be used was withheld, so it cannot be judged."""
+    own = run_control.kept_instructions(state.run_id)
+    in_memory = {entry_id for entry_id, _ in own}
+    older = [text for text, entry_id in zip(*_saved_instructions(state)) if entry_id not in in_memory]
+    listed = [*((False, text) for text in older), *((True, text) for _, text in own)]
+    listed = listed[-_PERSON_INSTRUCTIONS_KEPT:]
+    if (False, _INTENT_WITHHELD) in listed:
+        return None
+    return [text for _, text in listed]
 
 
 def _intent_check_line(

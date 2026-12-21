@@ -1319,3 +1319,39 @@ async def test_a_trust_pause_never_saves_a_typed_secret(monkeypatch, tmp_path: P
 
     assert response.status is RunStatus.WAITING_FOR_USER and _executed_types(execute) == []
     assert value not in (state.pause_reason or "")
+
+
+# ── memory and saved copies are paired by entry, not by count (KAN-407, verifier on #554) ──
+
+
+def test_an_instruction_whose_state_was_never_saved_does_not_hide_an_older_saved_one() -> None:
+    from operon.agent.loop import (
+        _instructions_for_checker,
+        _remember_person_instruction,
+    )
+    from operon.models.state import AgentState
+
+    state = AgentState(run_id="run-1", intent="t", status=RunStatus.RUNNING)
+    state.person_instructions = ["saved before the restart"]
+    _remember_person_instruction(state, "first after it")
+    reloaded = state.model_copy(deep=True)  # the state as it was last saved
+    _remember_person_instruction(state, "never saved")
+
+    assert _instructions_for_checker(reloaded) == ["saved before the restart", "first after it", "never saved"]
+
+
+def test_a_state_saved_without_entry_ids_still_loads_and_keeps_its_order() -> None:
+    from operon.agent.loop import (
+        _instructions_for_checker,
+        _remember_person_instruction,
+    )
+    from operon.models.state import AgentState
+
+    old = AgentState(run_id="run-1", intent="t", status=RunStatus.RUNNING).model_dump(mode="json")
+    del old["person_instruction_ids"]
+    old["person_instructions"] = ["older one", "older two"]
+    state = AgentState.model_validate(old)
+    _remember_person_instruction(state, "new")
+
+    assert len(state.person_instruction_ids) == 3 and state.person_instruction_ids[:2] == ["", ""]
+    assert _instructions_for_checker(state) == ["older one", "older two", "new"]

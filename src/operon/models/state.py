@@ -54,7 +54,8 @@ class AgentState(StrictModel):
     # (KAN-332) it also holds "proof_notes": how many unproven dones were sent back as a note.
     done_checks: dict[str, int] = Field(default_factory=dict)
     # KAN-407: the intent checks of risky auto-approved actions (OPERON_INTENT_CHECK): how many ran
-    # ("checked": calls made) and how they came out ("fits", "does_not_fit", "error"). "too_long" counts the
+    # ("checked": checks run, each a model call, or a pause where no call could be made, such as a withheld
+    # instruction) and how they came out ("fits", "does_not_fit", "error"). "too_long" counts the
     # pauses where an argument was too long for the checker to read whole: no call was made, so it is not
     # in "checked" and has no verdict.
     intent_checks: dict[str, int] = Field(default_factory=dict)
@@ -63,6 +64,9 @@ class AgentState(StrictModel):
     # wording is left out); the intent check reads it as their later instructions. Filled only with
     # OPERON_INTENT_CHECK on; empty on runs saved before the field existed.
     person_instructions: list[str] = Field(default_factory=list)
+    # One id per entry above, to pair a saved copy with the person's own words held in memory. Unique across
+    # restarts; runs saved before the field existed have fewer ids than entries (the older entries have none).
+    person_instruction_ids: list[str] = Field(default_factory=list)
     # KAN-158: errors the loop caught and carried on from, by site (see
     # AgentLoop._recovered); reported per task by the live benchmarks.
     recovered_errors: dict[str, int] = Field(default_factory=dict)

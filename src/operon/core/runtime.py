@@ -55,8 +55,8 @@ class RunContext:
     # One (arrival number, text) pair per message, oldest first.
     person_notes: list[tuple[int, str]] = field(default_factory=list)
     # The person's later instructions in their own words, for the intent check (KAN-407). Memory only:
-    # ``state.json`` gets the masked copy.
-    person_instructions: list[str] = field(default_factory=list)
+    # ``state.json`` gets the masked copy. (entry id, words) pairs, oldest first.
+    person_instructions: list[tuple[str, str]] = field(default_factory=list)
     # The background task stepping the run (``api/runtime/tasks.py``).
     auto_run_task: asyncio.Task | None = None
     # This process started the run, so resume skips the environment check (KAN-194).

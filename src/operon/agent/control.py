@@ -136,13 +136,13 @@ def pending_in_arrival_order(run_id: str) -> list[str]:
     return said
 
 
-def keep_instruction(run_id: str, said: str, *, limit: int) -> None:
+def keep_instruction(run_id: str, entry_id: str, said: str, *, limit: int) -> None:
     """Keep the person's unmasked words for the intent check, in memory only (KAN-407)."""
     context = current_runtime().run(run_id)
-    context.person_instructions = [*context.person_instructions, said][-limit:]
+    context.person_instructions = [*context.person_instructions, (entry_id, said)][-limit:]
 
 
-def kept_instructions(run_id: str) -> list[str]:
+def kept_instructions(run_id: str) -> list[tuple[str, str]]:
     context = current_runtime().peek_run(run_id)
     return [] if context is None else list(context.person_instructions)
 

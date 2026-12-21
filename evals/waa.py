@@ -9,8 +9,9 @@ drives that VM from screenshots; then WAA's own evaluator scores the end state. 
 The task list is fixed in ``evals/waa_subset.json`` (25 tasks, chosen before any run).
 It runs inside WAA's client container Python (3.9), so it imports no `operon` package code (only evals.osworld helpers) and uses nothing newer than 3.9.
 It needs `httpx` in that Python (WAA's client container has it) and Operon importable by --operon-python.
-Costs real credits and needs a running WAA Windows VM: it is started by hand and needs Vickey's OK.
-Not built yet: ``--videos`` and ``--recordings`` (OSWorld has both), hybrid tools, a workflow or batch cell.
+Costs real credits and needs a running WAA Windows VM: osworld-bench.yml with benchmark=waa starts one on the
+OSWorld VM (scripts/waa-vm/waa.sh) and needs Vickey's OK.
+Not built yet: ``--videos`` and ``--recordings`` (OSWorld has both), hybrid tools, a batch cell.
 """
 
 from __future__ import annotations

@@ -886,6 +886,7 @@
     // Forget the loaded screenshot and drop any fetch in flight, so it loads again when shown.
     live.shotPath = null;
     live.shotToken++;
+    control.picture = null;
   }
 
   function closeLive() {
@@ -996,7 +997,7 @@
   // in takeover. Input is sent whenever the run has a live view (a browser, or a remote desktop the API
   // streams); a desktop run with no live view is driven with the person's own mouse and keyboard.
   var NAMED_KEYS = /^(Enter|Tab|Backspace|Delete|Escape|Insert|Home|End|PageUp|PageDown|Arrow(Up|Down|Left|Right)|F([1-9]|1[0-2]))$/;
-  var control = { queue: Promise.resolve(), wheelDy: 0, wheelAt: null, wheelTimer: null, wheelRunId: null, clickAt: null, clickTimer: null, clickRunId: null, busy: false, was: false };
+  var control = { queue: Promise.resolve(), wheelDy: 0, wheelAt: null, wheelTimer: null, wheelRunId: null, clickAt: null, clickTimer: null, clickRunId: null, picture: null, busy: false, was: false };
 
   function inControl() { return !!(lastRun && lastRun.in_takeover && !lastRun.done); }
   function drivesLive() { return inControl() && !!lastRun.live_view; }
@@ -1085,6 +1086,9 @@
     var img = $("live-img");
     var rect = img.getBoundingClientRect();
     var nw = img.naturalWidth, nh = img.naturalHeight;
+    // A new live frame is set about ten times a second, and until it has loaded the image reports size 0 while the
+    // last frame is still on screen. The person is pointing at that frame, so use its size: never drop the input.
+    if ((!nw || !nh) && control.picture) { nw = control.picture.w; nh = control.picture.h; }
     if (!nw || !nh || !rect.width || !rect.height) return null;
     var scale = Math.min(rect.width / nw, rect.height / nh);
     var w = nw * scale, h = nh * scale;
@@ -1154,6 +1158,9 @@
     var img = $("live-img");
     var keys = $("live-keys");
     $("control-btn").addEventListener("click", function () { toggleControl(); });
+    img.addEventListener("load", function () {
+      if (img.naturalWidth && img.naturalHeight) control.picture = { w: img.naturalWidth, h: img.naturalHeight };
+    });
     img.addEventListener("click", function (ev) {
       if (!drivesLive()) return;
       keys.focus();

@@ -303,10 +303,8 @@ async def test_a_real_loop_step_publishes_how_far_it_got(monkeypatch, tmp_path: 
     loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
     run_id = loop.run_store.create_run("Save the form").run_id
     response = await loop.step_run(StepRequest(run_id=run_id))
-    # A backend saves its decision here; the scripted policy does not.
-    step_dir = tmp_path / run_id / f"step_{response.step_count}"
-    step_dir.mkdir(parents=True, exist_ok=True)
-    (step_dir / "policy_decision.json").write_text(json.dumps({"action": {"action_type": "click"}}), encoding="utf-8")
+    # Like the real backends, nothing here writes a policy_decision.json; the outcome must not need one.
+    assert not list((tmp_path / run_id).rglob("policy_decision.json"))
 
     await runtime_events.publish_step_outcome(loop, response)
 

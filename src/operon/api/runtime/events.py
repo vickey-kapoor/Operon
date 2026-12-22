@@ -138,6 +138,9 @@ def _build_step_event(loop, response: RunResponse, executed: dict | None = None)
         "step": response.step_count,
         "status": response.status.value,
     }
+    if executed is not None:
+        # KAN-454: how far the step got, from its log row, so it is sent with or without a policy file.
+        event.update(step_outcome(executed))
     policy_path = (
         Path(loop.run_store.root_dir)
         / response.run_id
@@ -167,9 +170,6 @@ def _build_step_event(loop, response: RunResponse, executed: dict | None = None)
     })
     if value is not None:
         event["action_value"] = value
-    if executed is not None:
-        # KAN-454: the decision is what was asked for; this is how far it got.
-        event.update(step_outcome(executed))
 
     # Each backend saves its parsed perception under its own name.
     perception = next(

@@ -746,7 +746,10 @@ def _run_type(tmp: Path, command: str, key_delay: str = "0") -> list[list[str]]:
     server = socket.socket()
     server.bind(("127.0.0.1", 0))
     server.listen(1)
-    server.settimeout(0.5)
+    # The snippet is a fresh Python process; on a busy Windows runner it took over 0.5 s to connect, so the
+    # fake QEMU saw no keys (CI run 50932534606). Wait as long as the subprocess itself may run; accept()
+    # returns as soon as it connects.
+    server.settimeout(30)
     seen: list[dict] = []
 
     def serve() -> None:

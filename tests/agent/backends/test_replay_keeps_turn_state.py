@@ -165,3 +165,26 @@ async def test_a_confirmation_the_person_declined_is_never_acknowledged(tmp_path
     backend.discard_held_actions("run-1", "Not executed: the user declined this action")
     await _decide(backend, _frame(tmp_path, "c.png"), _state())
     assert all("safety_acknowledgement" not in response for response in _responses(client))
+
+
+async def test_a_confirmed_call_that_raised_the_declined_question_is_still_acknowledged(tmp_path: Path) -> None:
+    client, backend, _ = await _turn(tmp_path, _click(100, confirm=True))
+    await _decide(backend, _frame(tmp_path, "b.png"), _state())  # the person confirmed the click; it raised a dialog
+    _page_asked(backend, ran=0)
+    backend.discard_held_actions("run-1", "Not executed: the person declined the page's confirm dialog")
+    await _decide(backend, _frame(tmp_path, "c.png"), _state())
+    assert _responses(client)[0]["safety_acknowledgement"] == "true"
+
+
+async def test_a_turn_that_fails_part_way_keeps_the_keys_as_its_first_actions_left_them(tmp_path: Path) -> None:
+    """With no page question at all: the key_up ran, then the click failed."""
+    client = ScriptedClient([_reply(_key_down("Shift")), _reply(_key_up("Shift"), _click(100)), _reply(_click(200))])
+    backend = _backend(client)
+    await _decide(backend, _frame(tmp_path, "a.png"), _state())
+    await _decide(backend, _frame(tmp_path, "b.png"), _state(True))
+    state = _state(True, False)
+    state.action_history[-1].batch_failed_index = 1
+
+    after = await _decide(backend, _frame(tmp_path, "c.png"), state)
+    assert not after.action.modifiers
+    assert "the first 1 action(s) of the turn DID run" in _responses(client)[0]["error"]

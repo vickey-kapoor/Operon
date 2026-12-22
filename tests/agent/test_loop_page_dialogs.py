@@ -597,3 +597,21 @@ async def test_a_dialog_during_a_tool_call_is_never_replayed(monkeypatch: pytest
     assert "the tool call may already have run" in reason and ".;" not in reason
     assert ("first 1 action(s) of the turn DID run" in reason) is batched
     assert any("may already have run" in h for h in _hints(hints, "dialog_answer"))
+
+
+@pytest.mark.parametrize(
+    ("action", "says"),
+    [(PLAIN_TOOL, "Resume to accept it; the tool call is not run again,"),
+     (CLICK, "Resume to accept it and run the action again,")],
+    ids=["tool", "click"],
+)
+async def test_the_pause_says_whether_a_yes_runs_the_action_again(
+    monkeypatch: pytest.MonkeyPatch, action: AgentAction, says: str
+) -> None:
+    loop, executor, state, _hints_seen, _policy = _loop(monkeypatch, [action])
+    state.intent = "Read a.txt and close my account"
+    executor.dialog_for = lambda _action: ("confirm", ASKED, None)
+
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    assert says in state.pause_reason

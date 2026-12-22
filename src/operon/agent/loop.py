@@ -1029,6 +1029,7 @@ class AgentLoop:
             dialog_kind=dialog.kind if dialog is not None else None,
             # Masked: after a restart a message that held a secret matches no dialog, so the person is asked again.
             dialog_message=_masked_or_withheld(dialog.message) if dialog is not None else None,
+            dialog_from_tool=dialog is not None and dialog.partial,
             fingerprint=_saved_fingerprint(pending[0]) if pending else None,
             gate=pending[1] if pending else None,
             category=pending[2] if pending else "",
@@ -1072,7 +1073,9 @@ class AgentLoop:
             # The page and its held calls are gone: the approve path arms the dialog and hints.
             scratch = self._scratch(run_id)
             if scratch.dialog_pause is None:
-                scratch.dialog_pause = _DialogPause(pending.dialog_kind, pending.dialog_message or "", False, None, 1)
+                scratch.dialog_pause = _DialogPause(
+                    pending.dialog_kind, pending.dialog_message or "", False, None, 1, pending.dialog_from_tool
+                )
         if pending.reason:
             record.pause_reason = pending.reason  # what the person is about to approve
 
@@ -1530,10 +1533,11 @@ class AgentLoop:
         """The person's answer to a page dialog the executor cancelled (KAN-172).
 
         Yes: the executor accepts the next dialog of the run, once, but only this one (same
-        type and message), and the action that raised it runs again: the backend replays the
+        type and message). A GUI action that raised it runs again: the backend replays the
         calls it holds from the one that raised the dialog on (the same path a gate approval
-        takes); without held calls the model is told to repeat the action. No: the held
-        calls are dropped and the model is told the person declined."""
+        takes); without held calls the model is told to repeat the action. A tool call is never
+        replayed: the model is told to check it. No: the held calls are dropped and the model is
+        told the person declined."""
         kind, message, held, child_index, action_count, partial, controls = pause
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)
         if approved:
@@ -2743,8 +2747,9 @@ class AgentLoop:
 
         The same pause the trust gate uses (WAITING_FOR_USER, approved by resuming). The backend
         holds the action that raised the dialog (``_note_not_executed``): approving replays it
-        once with the dialog accepted, declining drops it. Nothing here picks or replaces an
-        action; the only re-run is the one the person approved."""
+        once with the dialog accepted, unless a tool call raised it (never replayed), and
+        declining drops it. Nothing here picks or replaces an action; the only re-run is the one
+        the person approved."""
         if ctx.cancelled_dialog is None:
             return response
         if response.status is not RunStatus.RUNNING:
@@ -2755,21 +2760,23 @@ class AgentLoop:
         shown = _masked_or_withheld(message)  # a page can echo what was typed; masked before the cut
         shown = shown if len(shown) <= 300 else shown[:300] + "..."
         question = f'The page asked: "{shown}" Accept?' if shown else f"The page showed a {kind} dialog. Accept?"
-        gate_text = f"{question} Resume to accept it and run the action again, or correct/stop."
-        self._note_not_executed(
-            ctx.run_id, f"the page's {kind} dialog was cancelled and the person was asked", ran=child_index or 0
-        )
         children = ctx.decision.action.actions if ctx.decision.action.action_type is ActionType.BATCH else None
         raised = ctx.decision.action
         if children and child_index is not None and 0 <= child_index < len(children):
             raised = children[child_index]
+        from_tool = _holds_tool(raised)
+        then = "accept it; the tool call is not run again" if from_tool else "accept it and run the action again"
+        gate_text = f"{question} Resume to {then}, or correct/stop."
+        self._note_not_executed(
+            ctx.run_id, f"the page's {kind} dialog was cancelled and the person was asked", ran=child_index or 0
+        )
         self._scratch(ctx.run_id).dialog_pause = _DialogPause(
             kind,
             message,
             self._has_held_actions(ctx.run_id),
             child_index,
             len(children) if children else 1,
-            _holds_tool(raised),
+            from_tool,
             _acts_on_controls(raised),
         )
         pause = ctx.decision.model_copy(

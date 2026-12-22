@@ -10,7 +10,7 @@ import pytest
 
 from operon.agent import control
 from operon.agent.backends.base import BackendCompatibilityError
-from operon.agent.loop import AgentLoop
+from operon.agent.loop import AgentLoop, _DialogPause
 from operon.agent.short_context import NOTES_HEADING, PersonNote
 from operon.models.common import RunStatus, StepRequest
 from operon.models.policy import ActionType, AgentAction
@@ -315,7 +315,7 @@ def test_an_unknown_dialog_kind_is_not_named() -> None:
         _discard_held_actions=lambda run_id, reason: None,
         _ran_before_text=AgentLoop._ran_before_text,
     )
-    pause = ("PAGE-KIND", "PAGE-MESSAGE", False, None, 1, False)
+    pause = _DialogPause("PAGE-KIND", "PAGE-MESSAGE", False, None, 1)
     AgentLoop._answer_dialog_pause(loop, "run-1", pause, approved=False)
 
     assert [said for _seq, said in control.take_decisions("run-1")] == [

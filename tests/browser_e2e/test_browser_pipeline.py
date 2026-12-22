@@ -288,6 +288,10 @@ def test_a_dialog_in_a_turn_with_a_tool_call_types_each_text_once_after_approval
     assert typed(app, "confirm") == ["cancelled", "accepted"]
     assert typed(app, "b") == ["X", "XY"]
     assert len(result.pauses) == 1 and "Save changes?" in result.pauses[0]
+    # The file was read before the dialog; the model still gets its text after the replay.
+    parts = [p["function_response"] for content in result.client.sent for p in content["parts"] if "function_response" in p]
+    read = [p["response"] for p in parts if p["name"] == "read_file"]
+    assert len(read) == 1 and "save both fields" in read[0]["output"]
 
 
 # 17

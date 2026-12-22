@@ -188,3 +188,14 @@ async def test_a_turn_that_fails_part_way_keeps_the_keys_as_its_first_actions_le
     after = await _decide(backend, _frame(tmp_path, "c.png"), state)
     assert not after.action.modifiers
     assert "the first 1 action(s) of the turn DID run" in _responses(client)[0]["error"]
+
+
+async def test_a_failed_turn_counts_the_models_own_calls_not_merged_actions(tmp_path: Path) -> None:
+    """click + type ran as one action: two of the model's calls ran before the click that failed."""
+    typed = {"name": "type", "args": {"text": "hello"}}
+    client, backend, first = await _turn(tmp_path, _click(100), typed, _click(200))
+    assert len(first.action.actions) == 2
+    state = _state(False)
+    state.action_history[-1].batch_failed_index = 1
+    await _decide(backend, _frame(tmp_path, "b.png"), state)
+    assert "the first 2 action(s) of the turn DID run" in _responses(client)[0]["error"]

@@ -167,12 +167,13 @@ def _without_safety_decision(call: dict) -> dict:
     return {**call, "args": args}
 
 
-def _hold_after(calls: list[dict], actions_ran: int, hold: KeyHold) -> KeyHold:
-    """The keys held once the first ``actions_ran`` actions of ``calls`` ran, from ``hold`` before them.
+def _after_actions(calls: list[dict], actions_ran: int, hold: KeyHold) -> tuple[int, KeyHold]:
+    """How many of ``calls`` the first ``actions_ran`` actions stand for, and the keys held after them (``hold``
+    is what was held before).
 
     A click and the type after it can run as one action, so calls and actions are lined up by
     translating the calls again, one more each time."""
-    held = hold
+    count, held = 0, hold
     plain = [_without_safety_decision(call) for call in calls]
     for end in range(1, len(plain) + 1):
         after = hold.copy()
@@ -180,8 +181,8 @@ def _hold_after(calls: list[dict], actions_ran: int, hold: KeyHold) -> KeyHold:
         action = normalize_computer_use_actions(plain[:end], screen_width=1000, screen_height=1000, key_hold=after)
         if len(action.get("actions") or [action]) > actions_ran:
             break
-        held = KeyHold(keys=after.keys)
-    return held
+        count, held = end, KeyHold(keys=after.keys)
+    return count, held
 
 
 class BrowserComputerUseBackend(AgentBackend):
@@ -447,7 +448,7 @@ class BrowserComputerUseBackend(AgentBackend):
         if conversation.last_calls and conversation.not_run_reason is None:
             if ran:
                 # Whatever the person answers, the keys the first actions left held (or let go) stay so (KAN-459).
-                conversation.key_hold = _hold_after(conversation.last_calls, ran, conversation.key_hold)
+                _, conversation.key_hold = _after_actions(conversation.last_calls, ran, conversation.key_hold)
             conversation.held_calls = list(conversation.last_calls)
             conversation.held_rationale = conversation.last_rationale
             return
@@ -616,10 +617,11 @@ class BrowserComputerUseBackend(AgentBackend):
                 error = recorded[-1].detail
                 # A batch that failed part-way ran its children before the failed one: their keys stay as they
                 # left them, and the model is told they ran (KAN-459).
-                part = recorded[-1].batch_failed_index or 0
-                if part:
-                    conversation.key_hold = _hold_after(conversation.last_calls, part, conversation.key_hold)
-                if total := conversation.turn_ran + part:
+                # Counted in the model's own calls: a click and its type may have run as one action.
+                calls_ran, conversation.key_hold = _after_actions(
+                    conversation.last_calls, recorded[-1].batch_failed_index or 0, conversation.key_hold
+                )
+                if total := conversation.turn_ran + calls_ran:
                     error = f"{error}; the first {total} action(s) of the turn DID run before this and must not be repeated"
             ran = not declined and not_run is None and bool(recorded) and recorded[-1].success
             hold, conversation.pending_hold = conversation.pending_hold, None

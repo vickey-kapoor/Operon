@@ -96,6 +96,7 @@ from operon.agent.policy.trust_gate import (
 from operon.agent.policy.verifier import VerifierService
 from operon.agent.resume_hint import RESUME_HINT_SOURCE, build_resume_hint
 from operon.agent.running_plan import parse_plan_block, strip_plan_block
+from operon.agent.short_context import ran_first
 from operon.agent.step_context import StepContext
 from operon.agent.structure import ACT_ON_CONTROLS, STRUCTURE_TOOL_NAMES
 from operon.agent.structure.runner import MAX_ITEMS, ControlAction, is_control_action
@@ -1416,9 +1417,8 @@ class AgentLoop:
             # A correction is not an approval: a backend holding the calls it paused
             # on (Gemini's require_confirmation) must not run them on the next step.
             ran = self._ran_before_held_calls(run_id)
-            also = f"; the first {ran} action(s) of the turn DID run and must not be repeated" if ran else ""
             self._discard_held_actions(
-                run_id, f"Not executed: the user declined this action and sent a correction{also}."
+                run_id, ran_first(ran, "Not executed: the user declined this action and sent a correction.")
             )
         if (
             approve_gated_action
@@ -1562,15 +1562,16 @@ class AgentLoop:
                     else "the tool call may already have run, "
                     "so the model checks its result and repeats only what is still needed"
                 )
-                self._discard_held_actions(run_id, f"Not executed again: {why}" + self._ran_before_text(ran))
+                self._discard_held_actions(run_id, self._ran_before_text(ran, f"Not executed again: {why}"))
             elif held and child_index is not None:
                 # Calls before the dialog-raising one already ran: replay from it on.
                 if not self._drop_ran_held_calls(run_id, child_index, action_count):
                     held = False
                     self._discard_held_actions(
                         run_id,
-                        "Not executed again: part of the turn already ran, so the model repeats the action"
-                        + self._ran_before_text(ran),
+                        self._ran_before_text(
+                            ran, "Not executed again: part of the turn already ran, so the model repeats the action"
+                        ),
                     )
             if not held and callable(add_hints):
                 again = (
@@ -1586,8 +1587,9 @@ class AgentLoop:
             return
         self._discard_held_actions(
             run_id,
-            f"Not executed: the person declined the page's {kind} dialog and it was cancelled"
-            + self._ran_before_text(ran),
+            self._ran_before_text(
+                ran, f"Not executed: the person declined the page's {kind} dialog and it was cancelled"
+            ),
         )
         # Fixed wording: the page wrote ``message``, so it never goes under the person's section.
         shown = f"{kind} dialog" if kind in _DIALOG_KINDS else "dialog"
@@ -1605,14 +1607,11 @@ class AgentLoop:
             )
 
     @staticmethod
-    def _ran_before_text(ran: int) -> str:
-        """What ran before the dialog-raising action of a stopped batch, so the model does not redo it."""
+    def _ran_before_text(ran: int, why: str) -> str:
+        """``why`` with what ran before the dialog-raising action of a stopped batch, so the model does not redo it."""
         if not ran:
-            return "."
-        return (
-            f"; the first {ran} action(s) of the turn DID run and must not be repeated, the next one ran "
-            "but its dialog was cancelled, and the rest did not run."
-        )
+            return f"{why}."
+        return ran_first(ran, f"{why}; the next one ran but its dialog was cancelled, and the rest did not run.")
 
     def _ran_before_held_calls(self, run_id: str) -> int:
         for service in {id(s): s for s in (self.policy_service, self.perception_service)}.values():

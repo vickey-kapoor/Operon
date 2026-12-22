@@ -25,7 +25,11 @@ from operon.agent import channels
 from operon.agent.done_proof import ran_leaves, sent_chars, typed_part_uncounted
 from operon.agent.structure import ACT_ON_CONTROLS, READ_CONTROLS
 from operon.agent.structure import summary as structure_summary
-from operon.agent.structure.runner import failed_item_index, requested_items
+from operon.agent.structure.runner import (
+    failed_item_asked,
+    failed_item_index,
+    requested_items,
+)
 from operon.agent.task_note import enter_failed, tried_to
 from operon.agent.tools import HTTP_GET, LIST_DIR, READ_FILE, RUN_SHELL, WRITE_FILE
 from operon.agent.tools import summary as tool_summary
@@ -187,9 +191,12 @@ def _act_on_controls_label(
     at = failed_item_index(items, output)
     if at is None:
         return tried_to("Used the screen controls")  # refused or broke: which control, if any, is unknown
-    text = tried_to(parts[at])
-    if at:
-        text = f"{_listed(parts[:at])}, then {text}"
+    if failed_item_asked(output, at):  # acted on: named as done, never as tried
+        text = f"{_listed(parts[:at + 1])}, then the page asked a question"
+    else:
+        text = tried_to(parts[at])
+        if at:
+            text = f"{_listed(parts[:at])}, then {text}"
     left = len(parts) - at - 1
     return f"{text}; stopped before {left} more control{'s' if left != 1 else ''}" if left else text
 

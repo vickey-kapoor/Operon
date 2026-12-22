@@ -117,6 +117,14 @@ def _quoted(note: str) -> str:
     return quoted
 
 
+def ran_first(ran: int, rest: str) -> str:
+    """``rest`` with the count of the turn's actions that already ran said first: the record of a condensed turn
+    cuts a result at ``_MAX_RESULT`` characters, so a count said last is lost (KAN-453). ``rest`` alone when none."""
+    if ran <= 0:
+        return rest
+    return f"Partly executed: the first {ran} action(s) of the turn DID run and must not be repeated. {rest}"
+
+
 def _masked_line(text: str, limit: int, needles: Needles) -> str:
     """``_one_line`` with secrets masked BEFORE the cut, so a cut never leaves part of one. Masked as written
     (a secret may hold a line break or two spaces) and again once on one line."""

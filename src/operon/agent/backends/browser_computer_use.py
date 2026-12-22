@@ -32,7 +32,7 @@ from operon.agent.running_plan import (
     strip_plan_block,
     visible_words,
 )
-from operon.agent.short_context import gemini_contents_for_model
+from operon.agent.short_context import gemini_contents_for_model, ran_first
 from operon.agent.structure import STRUCTURE_TOOL_NAMES
 from operon.agent.task_suffix import task_suffix
 from operon.clients.gemini_computer_use import (
@@ -431,9 +431,7 @@ class BrowserComputerUseBackend(AgentBackend):
             conversation.held_rationale = conversation.last_rationale
             return
         ran += conversation.turn_ran
-        conversation.not_run_reason = f"Not executed: {reason}" + (
-            f"; the first {ran} action(s) of the turn DID run and must not be repeated" if ran else ""
-        )
+        conversation.not_run_reason = ran_first(ran, f"Not executed: {reason}")
 
     def _reset_advisory_hints_for_test(self, hints: list[str]) -> None:
         """Reset hints to a known state. Test use only."""
@@ -592,11 +590,9 @@ class BrowserComputerUseBackend(AgentBackend):
             recorded = state.action_history[conversation.acknowledged_actions:]
             tool_outputs = [output for done in recorded for output in done.tool_outputs or []]
             if not declined and not_run is None and recorded and not recorded[-1].success:
-                error = recorded[-1].detail
-                if conversation.turn_ran:
-                    # A replay that is a batch failing part-way ran its children before the failed one too.
-                    total = conversation.turn_ran + (recorded[-1].batch_failed_index or 0)
-                    error = f"{error}; the first {total} action(s) of the turn DID run before this and must not be repeated"
+                # A batch failing part-way ran its children before the failed one, on top of any earlier stop's.
+                ran_before = conversation.turn_ran + (recorded[-1].batch_failed_index or 0)
+                error = ran_first(ran_before, recorded[-1].detail)
             ran = not declined and not_run is None and bool(recorded) and recorded[-1].success
             hold, conversation.pending_hold = conversation.pending_hold, None
             if ran and hold is not None:

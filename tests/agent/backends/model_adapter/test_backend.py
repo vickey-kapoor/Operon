@@ -18,6 +18,7 @@ from operon.agent.backends.model_adapter.transports import ModelTransportError
 from operon.core.paths import prompts_dir
 from operon.models.policy import ActionType
 from operon.store.background_writer import bg_writer
+from tests.fixtures.batches import failed_batch
 
 from .conftest import ScriptedChat, chat_reply, sample, state, tool_call
 
@@ -302,3 +303,19 @@ async def test_done_carries_the_typed_proof_steps(frame, monkeypatch) -> None:
     assert "proof_steps" in client.requests[0]["messages"][1]["content"]
     plain = _backend(ScriptedChat([chat_reply(tool_calls=[tool_call("done", answer="ok")])]))
     assert (await _step(plain, frame, state(), "s1")).action.proof_steps is None
+
+
+@pytest.mark.parametrize("index", [1, 0])
+async def test_a_batch_that_failed_part_way_says_how_many_ran(frame, index: int) -> None:
+    calls = [tool_call("click", "c1", x=1, y=1), tool_call("click", "c2", x=2, y=2)]
+    client = ScriptedChat([chat_reply(tool_calls=calls), chat_reply(tool_calls=[tool_call("click", "c3", x=3, y=3)])])
+    backend = _backend(client)
+    st = state()
+    decision = await _step(backend, frame, st, "s1")
+    executed = failed_batch(decision.action, index)
+    st.action_history.append(executed)
+    await _step(backend, frame, st, "s2")
+
+    said = next(m["content"] for m in client.requests[1]["messages"] if m["role"] == "tool")
+    ran = "Partly executed: the first 1 action(s) of the turn DID run and must not be repeated. " if index else ""
+    assert said == f"{ran}Error: {executed.detail}"

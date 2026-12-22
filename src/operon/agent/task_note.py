@@ -19,6 +19,7 @@ from collections.abc import Sequence
 from operon.agent.done_proof import ran_leaves, sent_chars, typed_part_uncounted
 from operon.agent.structure import ACT_ON_CONTROLS
 from operon.agent.structure.runner import (
+    failed_item_asked,
     failed_item_index,
     failed_item_uncertain,
     requested_items,
@@ -83,12 +84,17 @@ def _sent_of(executed: ExecutedAction, typing: AgentAction, its: str = "") -> st
 
 def _controls_done(action: AgentAction, output: object) -> str:
     """"used tool act_on_controls: 1 of 3 controls done, then failed" for a controls call that stopped after
-    some had worked, so the model does not repeat them; "" when none is known to have (KAN-453)."""
+    some had worked, so the model does not repeat them; "" when none is known to have (KAN-453). A control the
+    page asked a question after counts as done."""
     if action.tool != ACT_ON_CONTROLS:
         return ""
     items = requested_items(action.tool_args)
     text = str(getattr(output, "output", ""))
     at = failed_item_index(items, text)
+    if at is None:
+        return ""
+    if failed_item_asked(text, at):
+        return f"used tool {action.tool}: {at + 1} of {len(items)} controls done, then the page asked a question"
     if not at:
         return ""
     # The one that failed may have been acted on too: the count is then only a floor.

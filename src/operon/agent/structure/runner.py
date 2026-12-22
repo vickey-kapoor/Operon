@@ -20,6 +20,7 @@ from pydantic import Field
 
 from operon.agent.structure import ACT_ON_CONTROLS, READ_CONTROLS
 from operon.agent.structure.backend import (
+    ASKED_AFTER_ACT,
     OPS,
     UNCERTAIN_ACT_NOTE,
     RawControl,
@@ -43,6 +44,7 @@ ACT_TIMEOUT_S = 20.0
 _TIMED_OUT_UNCERTAIN = "timed out; the control may or may not have been acted on"
 # A typed value shorter than this cannot be scrubbed from a note without garbling it.
 _MIN_SCRUBBABLE = 4
+_DONE_WORDS = {"click": "clicked", "type": "typed", "select": "selected"}
 _HIDDEN_STATES = frozenset({"password", "protected", "secret"})
 
 NOT_AVAILABLE = "not available on this screen, use the screenshot"
@@ -284,6 +286,9 @@ class StructureRunner:
                     # would drop the warning for a short typed value.
                     uncertain = result.uncertain and not result.ok
                     result_note = UNCERTAIN_ACT_NOTE if uncertain else _scrub(result.note, value)
+                    if not result.ok and result.note.endswith(f", {ASKED_AFTER_ACT}"):
+                        # Operon's own words too: scrubbing a short typed value would lose that it was acted on.
+                        result_note = f"{_DONE_WORDS[op]}, {ASKED_AFTER_ACT}"
                     if result.ok:
                         lines.append(f"{cid} {op}: ok" + (f" - {result_note}" if result_note else ""))
                         continue
@@ -369,6 +374,11 @@ def failed_item_uncertain(output: str, index: int) -> bool:
     """Whether the FAILED line of item ``index`` says the control may have been acted on all the same."""
     line = output.split("\n")[index]
     return UNCERTAIN_ACT_NOTE in line or _TIMED_OUT_UNCERTAIN in line
+
+
+def failed_item_asked(output: str, index: int) -> bool:
+    """Whether item ``index`` WAS acted on and only then stopped the call: the page asked a question."""
+    return output.split("\n")[index].endswith(f", {ASKED_AFTER_ACT}")
 
 
 def _scrub(note: str, value: str | None) -> str:

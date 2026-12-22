@@ -25,6 +25,7 @@ from operon.models.verification import (
     VerificationStatus,
 )
 from tests.fixtures.batches import batch, failed_batch, stopped_batch, untyped
+from tests.fixtures.part_done import asked_controls_call
 
 
 def _executed(action: AgentAction, success: bool = True) -> ExecutedAction:
@@ -370,3 +371,24 @@ def test_a_part_typed_secret_says_so_with_no_count() -> None:
     assert describe_action(failed_batch(pair, 1, alone)) == (
         "ran 1 of 2 actions in a row; the next one (type) typed part of the text, then failed"
     )
+
+
+@pytest.mark.parametrize(("count", "asks_at"), [(3, 1), (3, 2), (1, 1)])
+def test_a_control_the_page_asked_after_counts_as_done(count: int, asks_at: int) -> None:
+    executed = asked_controls_call(count, asks_at)
+    said = f"used tool act_on_controls: {asks_at} of {count} controls done, then the page asked a question"
+
+    assert describe_action(executed) == said
+    pair = batch(_click(1, 1), executed.action)
+    in_batch = failed_batch(pair, 1, executed).model_copy(update={"tool_outputs": executed.tool_outputs})
+    assert describe_action(in_batch) == f"ran 1 of 2 actions in a row; the next one (tool) {said}"
+
+
+def test_a_short_typed_value_does_not_hide_that_the_page_asked_after_it() -> None:
+    # A value this short is not scrubbed out of a note: the whole note is replaced, so the runner words it.
+    executed = asked_controls_call(2, 1, op="type", value="ab")
+
+    assert describe_action(executed) == (
+        "used tool act_on_controls: 1 of 2 controls done, then the page asked a question"
+    )
+    assert "a1 type: FAILED - typed, then the page asked a question" in executed.tool_outputs[0].output

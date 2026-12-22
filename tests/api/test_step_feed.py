@@ -24,6 +24,7 @@ from operon.models.recovery import RecoveryDecision, RecoveryStrategy
 from operon.models.verification import VerificationResult, VerificationStatus
 from tests.fixtures.batches import batch, failed_batch, stopped_batch, untyped
 from tests.fixtures.links import link_dir_or_skip
+from tests.fixtures.part_done import asked_controls_call
 
 RUN_ID = "run-feed"
 SECRET = "hunter2-vault-value-XYZ"
@@ -583,3 +584,21 @@ def test_a_part_typed_secret_is_labelled_as_partly_typed(run: Path) -> None:
     assert _label(run, failed_batch(batch(_act(**_CLICK), typing), 1, alone)) == (
         "Clicked (10, 20), then typed part of the text, then failed"
     )
+
+
+@pytest.mark.parametrize(("count", "asks_at", "label"), [
+    (3, 1, "Clicked the 'B1' button, then the page asked a question; stopped before 2 more controls"),
+    (3, 2, "Clicked the 'B1' button and Clicked the 'B2' button, then the page asked a question; "
+           "stopped before 1 more control"),
+    (1, 1, "Clicked the 'B1' button, then the page asked a question"),
+])
+def test_a_control_the_page_asked_after_is_labelled_as_clicked(run: Path, count: int, asks_at: int, label: str) -> None:
+    executed = asked_controls_call(count, asks_at)
+    read = _act(action_type=ActionType.TOOL, tool="read_controls", tool_args={})
+    listing = "\n".join(f'a{n} button "B{n}"' for n in range(1, count + 1))
+    _write(run, [
+        _row(run, 1, read, outputs=[ToolOutput(tool="read_controls", ok=True, output=listing)]),
+        _row(run, 2, executed.action, outputs=executed.tool_outputs, success=False),
+    ])
+
+    assert _steps(run)[1]["label"] == label

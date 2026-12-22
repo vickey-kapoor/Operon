@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from operon.core.secret_text import cut_without_fragment
 from operon.models.usage import ModelUsage
 
 logger = logging.getLogger(__name__)
@@ -211,7 +212,7 @@ async def refine_click(
     prompt = ZOOM_PROMPT.format(
         intent=intent,
         name=call.get("name"),
-        target=f" for: {target[:300]}" if target else "",
+        target=f" for: {cut_without_fragment(target, 300)}" if target else "",
     )
     try:
         response = await client.run_step(prompt=prompt, screenshot_path=str(crop_path))

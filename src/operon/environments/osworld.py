@@ -743,7 +743,7 @@ class OSWorldExecutor:
                     return _failed(action, f"OSWorld VM gave no good answer, the launch may have run: {exc}"), True
                 if self._guest.checks_launch_reply and (launch_reply.get("status") == "error"
                                                         or launch_reply.get("returncode", 0) not in (0, None)):
-                    shown = json.dumps(launch_reply)[:300]
+                    shown = mask_then_cut(json.dumps(launch_reply), 300)
                     return _failed(action, f"VM refused launch_app: {shown}"), True  # may have run: counts as input
                 seen = await self._wait_for_screen_change(before) if waiting else True
                 note = "" if seen else f" (no screen change seen within {_LAUNCH_WAIT_S:g} s)"

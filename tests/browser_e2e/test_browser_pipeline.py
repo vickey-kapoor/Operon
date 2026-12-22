@@ -294,6 +294,20 @@ def test_a_dialog_in_a_turn_with_a_tool_call_types_each_text_once_after_approval
     assert len(read) == 1 and "save both fields" in read[0]["output"]
 
 
+# 16c
+def test_a_click_replayed_after_a_dialog_still_holds_the_key_the_turn_pressed(tmp_path, site, app):
+    turn = calls(
+        call("key_down", key="Shift"),
+        call("click_at", **grid_point("multi_a")),
+        call("click_at", **grid_point("multi_btn")),
+    )
+    result = run(tmp_path, site, "Shift-click Save", [turn, call("key_up", key="Shift"), DONE], "/t/multi",
+                 permission_mode="risky", on_pause="approve", max_steps=8)
+    assert result.status is RunStatus.SUCCEEDED, result.stop_reason
+    # Cancelled, then accepted on the approved replay: both were shift-clicks (KAN-459).
+    assert app.state()["events"] == ["shift:held", "confirm:cancelled", "shift:held", "confirm:accepted"]
+
+
 # 17
 def test_a_declined_dialog_in_the_middle_of_a_multi_call_turn_runs_nothing_more(tmp_path, site, app):
     result = run(tmp_path, site, "Fill both fields and save", [multi_turn(), DONE], "/t/multi",

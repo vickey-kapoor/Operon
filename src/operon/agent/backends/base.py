@@ -132,9 +132,10 @@ class AgentBackend(ABC):
         False when the held calls cannot be cut cleanly (the caller then drops them all)."""
         return False
 
-    def ran_before_held_calls(self, run_id: str) -> int:
-        """How many calls of the open turn ran before the held or replayed ones."""
-        return 0
+    def ran_before_held_calls(self, run_id: str, actions_ran: int = 0) -> int:
+        """How many calls of the open turn ran before the held or replayed ones, plus those
+        the first ``actions_ran`` of the held actions stand for."""
+        return actions_ran
 
     def discard_held_actions(self, run_id: str, reason: str) -> None:
         """The user resumed a confirmation pause with a correction instead of an

@@ -201,7 +201,6 @@ class BrowserComputerUseBackend(AgentBackend):
         self._last_debug_artifacts: ModelDebugArtifacts | None = None
         self._advisory_hints: dict[str, list[tuple[str, str]]] = {}
         self._conversations: dict[str, _ConversationState] = {}
-        self._person_notes = {}
         # Usage of a blocked (then retried) request, merged into the step's usage.
         self._blocked_usage: dict[str, ModelUsage] = {}
         # Zoom before clicking on dense screens (KAN-82, OPERON_ZOOM; off by default).
@@ -433,7 +432,6 @@ class BrowserComputerUseBackend(AgentBackend):
 
     def add_advisory_hints(self, hints: list[str], source: str = "", run_id: str = "") -> None:
         """Append hints without discarding hints set by other writers."""
-        self._remember_person_notes(hints, source, run_id)
         incoming = [(h, source) for h in hints if h]
         bucket = self._advisory_hints.setdefault(run_id, [])
         if source == "task_note":

@@ -422,6 +422,8 @@ _INTENT_ARG_CAP = 8000
 _INTENT_WITHHELD = "(withheld: the secrets could not be read to mask this text)"
 _PERSON_INSTRUCTIONS_KEPT = 10
 _PERSON_INSTRUCTION_CHARS = 1000
+# The page dialog kinds Operon names to the model in its own words (KAN-395).
+_DIALOG_KINDS = frozenset({"alert", "confirm", "prompt", "beforeunload"})
 
 
 def _intent_args_cut(leaf: AgentAction) -> bool:
@@ -1510,6 +1512,14 @@ class AgentLoop:
             f"Not executed: the person declined the page's {kind} dialog and it was cancelled"
             + self._ran_before_text(child_index),
         )
+        note_decision = getattr(self.perception_service, "note_person_decision", None)
+        if callable(note_decision):
+            # Fixed wording: the page wrote ``message``, so it never goes under the person's section.
+            shown = f"{kind} dialog" if kind in _DIALOG_KINDS else "dialog"
+            note_decision(
+                f"The person declined a page's {shown}; do not repeat the action that opened it unless they ask.",
+                run_id=run_id,
+            )
         if callable(add_hints):
             add_hints(
                 [f"The person declined the page's {kind} dialog {message!r}; it was cancelled. "
@@ -1855,6 +1865,12 @@ class AgentLoop:
                         run_id=ctx.run_id,
                     )
                 logger.info("Consumed user message for step %d (%d characters)", ctx.step_index, len(text))
+        # Their own words, apart from the hints' wording, for a condensed request (KAN-395). Memory only, and
+        # here rather than with a model call, so a failed call neither loses nor repeats them.
+        note_words = getattr(self.perception_service, "note_person_words", None)
+        if callable(note_words):
+            for _, said in arrived:
+                note_words(run_control.person_words(said), run_id=ctx.run_id, step=ctx.step_index)
         if get_settings().intent_check:  # nothing is kept (or saved in state.json) with the check off
             for _, said in arrived:  # oldest first: the checker treats the newest as the one that wins
                 _remember_person_instruction(ctx.record, run_control.person_words(said))

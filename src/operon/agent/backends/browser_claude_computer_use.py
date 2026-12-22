@@ -146,7 +146,6 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         self._last_debug_artifacts: ModelDebugArtifacts | None = None
         self._advisory_hints: dict[str, list[tuple[str, str]]] = {}
         self._conversations: dict[str, _ConversationState] = {}
-        self._person_notes = {}
 
     @property
     def model_label(self) -> str | None:
@@ -371,7 +370,6 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             # One running note at a time: a stale one must not stack up when no model turn ran.
             bucket[:] = [(h, s) for h, s in bucket if s != "task_note"]
         bucket.extend((h, source) for h in hints if h)
-        self._remember_person_notes(hints, source, run_id)
 
     def clear_advisory_hints(self, run_id: str = "") -> None:
         self._advisory_hints.pop(run_id, None)

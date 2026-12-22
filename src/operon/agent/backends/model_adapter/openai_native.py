@@ -55,6 +55,7 @@ from operon.agent.short_context import (
     KEEP_TURNS,
     EarlierTurn,
     describe_call,
+    kept_advice,
     render_summary,
 )
 from operon.agent.task_suffix import task_suffix
@@ -234,6 +235,8 @@ class _Conversation:
     # KAN-395 (OPERON_SHORT_CONTEXT): every reply so far, and how many the current chain holds.
     history: list[EarlierTurn] = field(default_factory=list)
     chain_replies: int = 0
+    # The first request's advisory notes, sent again on every new chain.
+    first_advice: str = ""
 
 
 class OpenAIComputerUseBackend(AgentBackend):
@@ -256,7 +259,6 @@ class OpenAIComputerUseBackend(AgentBackend):
         self._last_frames: dict[str, CaptureFrame] = {}
         self._last_debug: ModelDebugArtifacts | None = None
         self._hints: dict[str, list[tuple[str, str]]] = {}
-        self._person_notes = {}
         # Runs where the human resumed with a correction rather than an approval.
         self._corrected: set[str] = set()
 
@@ -322,7 +324,7 @@ class OpenAIComputerUseBackend(AgentBackend):
         )
         # What the last turn's calls came to, recorded on its history entry once the request succeeds.
         outcome = self._outcome(conv, state) if conv.pending else ""
-        input_items = await self._input(conv, state, image, outcome, restart=restart)
+        input_items, advice = await self._input(conv, state, image, outcome, restart=restart)
         tools = [{"type": "computer"}, *_custom_tools(self.environment)]
         # Instructions do not carry over through previous_response_id, so send them every turn.
         instructions = f"You operate a computer to complete a task. {_DONE_RULE}"
@@ -344,6 +346,8 @@ class OpenAIComputerUseBackend(AgentBackend):
         conv.chain_replies = 1 if restart else conv.chain_replies + 1
         if conv.history and outcome:
             conv.history[-1].result = outcome
+        if not conv.replies:
+            conv.first_advice = advice
         conv.replies += 1
         conv.acknowledged_actions = len(state.action_history)
 
@@ -483,7 +487,6 @@ class OpenAIComputerUseBackend(AgentBackend):
             # One running note at a time: a stale one must not stack up when no model turn ran.
             bucket[:] = [(h, s) for h, s in bucket if s != "task_note"]
         bucket.extend((h, source) for h in hints if h)
-        self._remember_person_notes(hints, source, run_id)
         if source == "user_override":
             self._corrected.add(run_id)
 
@@ -502,9 +505,10 @@ class OpenAIComputerUseBackend(AgentBackend):
 
     async def _input(
         self, conv: _Conversation, state: AgentState, image: SentImage, outcome: str, *, restart: bool = False
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], str]:
+        """The request's input, and what of its notes to keep if it is the run's first."""
         screenshot_part = {"type": "input_image", "image_url": image.data_url}
-        notes = await self._notes(state.run_id)
+        notes, advice = await self._notes(state.run_id)
         first = conv.previous_response_id is None or restart
         if not first and running_plan_on():
             # KAN-388: later turns carry the last saved plan, as the Claude backend does.
@@ -520,11 +524,12 @@ class OpenAIComputerUseBackend(AgentBackend):
                     history[-1] = replace(history[-1], result=outcome)
                 summary = render_summary(history, self.person_notes_for(state.run_id))
                 last = outcome if outcome != "OK" else ""
-            text = "\n\n".join(p for p in (task, summary, last, notes) if p)
-            return [{"role": "user", "content": [{"type": "input_text", "text": text}, screenshot_part]}]
+            kept = conv.first_advice if restart else ""
+            text = "\n\n".join(p for p in (task, kept, summary, last, notes) if p)
+            return [{"role": "user", "content": [{"type": "input_text", "text": text}, screenshot_part]}], advice
         if not conv.pending:
             text = "\n\n".join(p for p in (_CONTINUE, notes) if p)
-            return [{"role": "user", "content": [{"type": "input_text", "text": text}, screenshot_part]}]
+            return [{"role": "user", "content": [{"type": "input_text", "text": text}, screenshot_part]}], advice
 
         items: list[dict[str, Any]] = []
         for call in conv.pending:
@@ -542,7 +547,7 @@ class OpenAIComputerUseBackend(AgentBackend):
         extra = "\n\n".join(p for p in ((outcome if outcome != "OK" else ""), notes) if p)
         if extra:
             items.append({"role": "user", "content": [{"type": "input_text", "text": extra}]})
-        return items
+        return items, advice
 
     def _outcome(self, conv: _Conversation, state: AgentState) -> str:
         if conv.invalid:
@@ -565,7 +570,7 @@ class OpenAIComputerUseBackend(AgentBackend):
                 return f"Error: {executed.detail or 'the action failed'}"
         return "OK"
 
-    async def _notes(self, run_id: str) -> str:
+    async def _notes(self, run_id: str) -> tuple[str, str]:
         parts = []
         if self.environment == "browser" and self.browser_runtime is not None and hasattr(self.browser_runtime, "get_current_url"):
             try:
@@ -576,7 +581,7 @@ class OpenAIComputerUseBackend(AgentBackend):
         hints = self._hints.pop(run_id, None) or self._hints.pop("", None) or []
         if hints:
             parts.append("Advisory hints:\n" + "\n".join(f"- {h}" for h, _ in hints))
-        return "\n".join(parts)
+        return "\n".join(parts), kept_advice(hints)
 
 
 def _function_action(call: dict[str, Any]) -> NeutralAction:

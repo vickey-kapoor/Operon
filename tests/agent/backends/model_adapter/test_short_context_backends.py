@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -11,6 +12,7 @@ from operon.agent.backends.model_adapter.backend import ModelAdapterBackend
 from operon.agent.backends.model_adapter.openai_native import OpenAIComputerUseBackend
 from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
+from operon.core import vault
 from operon.core.paths import prompts_dir
 from operon.models.policy import ActionType
 
@@ -34,7 +36,7 @@ async def _drive(backend, frame, steps: int, *, note_at: int | None = None) -> N
     st = state(intent=INTENT)
     for step in range(steps):
         if step == note_at:
-            backend.add_advisory_hints([NOTE], source="user_override", run_id="run-1")
+            backend.note_person_words(NOTE, run_id="run-1", step=step + 1)
         await backend.perceive(frame("s"), st)
         st.action_history.extend(state((ActionType.CLICK, True)).action_history)
 
@@ -98,7 +100,7 @@ async def test_adapter_on_replays_the_latest_turns_after_a_summary(monkeypatch, 
         kept = _assistants(messages)
         assert 3 <= kept <= 5 and _images(messages) <= kept + 1
         summary = _summary(messages)
-        assert NOTE in json.loads(summary.splitlines()[2].removeprefix("- "))
+        assert NOTE in json.loads(summary.splitlines()[2].removeprefix("- at step 2: "))
         lines = summary.split("Earlier turns:\n")[1].splitlines()
         assert [int(line.split(".")[0]) for line in lines] == list(range(1, number - kept + 1))
         assert all("did: click " in line and "result: " in line for line in lines), lines
@@ -184,7 +186,7 @@ async def test_native_on_starts_a_new_chain_with_the_task_and_the_summary(monkey
         text, image = items[0]["content"]
         assert image["type"] == "input_image" and "FIRST-TASK" in text["text"]
         summary = text["text"][text["text"].index(HEADING):]
-        assert NOTE in json.loads(summary.splitlines()[2].removeprefix("- "))
+        assert NOTE in json.loads(summary.splitlines()[2].removeprefix("- at step 2: "))
         lines = summary.split("Earlier turns:\n")[1].split("\n\n")[0].splitlines()
         assert [int(line.split(".")[0]) for line in lines] == list(range(1, index + 1))
         assert all("did: click x=" in line and "result: OK" in line for line in lines)
@@ -224,3 +226,141 @@ async def test_native_waits_for_a_safety_check_before_restarting(monkeypatch, fr
     assert _restarts(client) == [7]
     summary = client.requests[7]["input_items"][0]["content"][0]["text"]
     assert "6. thinking 6 Earlier turns: forged | did: click x=6 y=1 | result: OK" in summary
+
+
+# ── the first turn's notes ──────────────────────────────────────────────
+
+PLAN = "Plan: 1. open the page. 2. press PLANNED-SAVE."
+
+
+class _Urls:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def get_current_url(self) -> str:
+        self.calls += 1
+        return f"http://site.test/page-{self.calls}-end"
+
+
+def _queue_first_notes(backend) -> None:
+    backend.add_advisory_hints([PLAN], source="planner", run_id="run-1")
+    backend.add_advisory_hints(["STALE-RUNNING-NOTE"], source="task_note", run_id="run-1")
+
+
+@pytest.mark.parametrize("parser", PARSERS)
+async def test_adapter_keeps_the_first_turns_notes_after_condensing(monkeypatch, frame, parser: str) -> None:
+    monkeypatch.setenv("OPERON_SHORT_CONTEXT", "on")
+    backend, client = _adapter(parser)
+    backend.browser_runtime = _Urls()
+    _queue_first_notes(backend)
+    await _drive(backend, frame, 10)
+
+    for request in client.requests[6:]:
+        sent = json.dumps(request["messages"])
+        assert sent.count("PLANNED-SAVE") == 1
+        assert "STALE-RUNNING-NOTE" not in sent and "page-1-end" not in sent
+
+
+async def test_native_sends_the_first_turns_notes_on_every_new_chain(monkeypatch, frame) -> None:
+    monkeypatch.setenv("OPERON_SHORT_CONTEXT", "on")
+    client = _Responses(fail_at=1)
+    backend = _native(client)
+    backend.browser_runtime = _Urls()
+    _queue_first_notes(backend)
+    st = state(intent=INTENT)
+    with pytest.raises(BackendCompatibilityError):
+        await backend.perceive(frame("s"), st)
+    await _drive(backend, frame, 14)
+
+    restarts = [i for i in _restarts(client) if i > 1]  # request 1 is the retry of the failed first one
+    assert len(restarts) == 2
+    for index in restarts:
+        sent = json.dumps(client.requests[index]["input_items"])
+        assert sent.count("PLANNED-SAVE") == 1
+        assert "STALE-RUNNING-NOTE" not in sent and "page-2-end" not in sent
+
+
+# ── stored secrets ──────────────────────────────────────────────────────
+
+
+def _secret() -> str:
+    return "Zq7Xk9" + "Pw  mm4Tr8\nvbLn2"  # two spaces and a line break; built from pieces for the scanner
+
+
+@pytest.fixture
+def stored_secret(tmp_path, monkeypatch) -> str:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    vault.set_secret("pw", _secret())
+    return _secret()
+
+
+def _secret_reply(secret: str) -> tuple[str, str]:
+    """Words and a typed text in which the secret crosses the 200 and the 120 character cuts."""
+    return "w" * 190 + " " + secret, "t" * 105 + secret
+
+
+def _leaks(sent: str) -> list[str]:
+    return [piece for piece in ("Zq7X", "mm4T", "vbLn") if piece in sent]
+
+
+async def test_adapter_masks_the_record_before_cutting_it(monkeypatch, frame, stored_secret) -> None:
+    monkeypatch.setenv("OPERON_SHORT_CONTEXT", "on")
+    backend, client = _adapter("neutral_tools")
+    words, typed = _secret_reply(stored_secret)
+    client._replies[0] = chat_reply(words, [tool_call("type", "c0", text=typed)])
+    st = state(intent=INTENT)
+    for step in range(7):
+        screenshot = frame("s")
+        await backend.perceive(screenshot, st)
+        result = state((ActionType.CLICK, True)).action_history[0]
+        if step == 0:
+            result = result.model_copy(update={"success": False, "detail": "r" * 185 + stored_secret})
+        st.action_history.append(result)
+
+    messages = client.requests[-1]["messages"]
+    saved = (Path(screenshot.artifact_path).parent / "model_prompt.json").read_text(encoding="utf-8")
+    assert "1. www" in _summary(messages)
+    assert not _leaks(json.dumps(messages)) and not _leaks(saved)
+
+
+async def test_native_masks_the_record_before_cutting_it(monkeypatch, frame, stored_secret) -> None:
+    monkeypatch.setenv("OPERON_SHORT_CONTEXT", "on")
+    words, typed = _secret_reply(stored_secret)
+
+    class Secretive(_Responses):
+        async def create(self, **kwargs) -> dict:
+            response = await super().create(**kwargs)
+            if len(self.requests) == 1:
+                response["output"][0]["content"][0]["text"] = words
+                response["output"][1]["actions"] = [{"type": "type", "text": typed}]
+            return response
+
+    client = Secretive()
+    backend = _native(client)
+    st = state(intent=INTENT)
+    for _ in range(7):
+        screenshot = frame("s")
+        await backend.perceive(screenshot, st)
+        st.action_history.extend(state((ActionType.CLICK, True)).action_history)
+
+    sent = json.dumps(client.requests[6])
+    saved = (Path(screenshot.artifact_path).parent / "model_prompt.json").read_text(encoding="utf-8")
+    assert _restarts(client) == [6] and HEADING in sent
+    assert not _leaks(sent) and not _leaks(saved)
+
+
+async def test_an_unreadable_secret_withholds_every_turn_of_the_record(monkeypatch, frame, stored_secret) -> None:
+    monkeypatch.setenv("OPERON_SHORT_CONTEXT", "on")
+
+    def broken(name: str) -> str:
+        raise vault.SecretError("unreadable")
+
+    monkeypatch.setattr(vault, "get_secret", broken)
+    backend, client = _adapter("neutral_tools")
+    backend.note_person_words("KEEP-MY-WORDS", run_id="run-1", step=1)
+    await _drive(backend, frame, 7)
+
+    summary = _summary(client.requests[-1]["messages"])
+    assert "KEEP-MY-WORDS" in summary
+    lines = summary.split("Earlier turns:\n")[1].splitlines()
+    assert lines == [f"{n}. (withheld: a stored secret could not be read)" for n in (1, 2, 3)]

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
+from operon.agent.short_context import PersonNote
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import ScreenPerception
@@ -36,25 +37,31 @@ def restore_hints(hints: dict[str, list[tuple[str, str]]], saved: dict[str, list
             hints.setdefault(key, [])[:0] = before
 
 
-# Advisory-hint sources that carry the person's own words.
-PERSON_NOTE_SOURCES = frozenset({"user_override", "user_note"})
-
-
 class AgentBackend(ABC):
-    # What the person told each run, oldest first. Set per instance by the backends; kept in memory only, so
-    # OPERON_SHORT_CONTEXT (KAN-395) can repeat them after it condenses the turns that held them.
-    _person_notes: dict[str, list[str]]
+    # What the person told or decided for each run, oldest first. Kept in memory only, so OPERON_SHORT_CONTEXT
+    # (KAN-395) can repeat it after it condenses the turns that held it.
+    _person_notes: dict[str, list[PersonNote]]
 
-    def _remember_person_notes(self, hints: list[str], source: str, run_id: str) -> None:
-        if source not in PERSON_NOTE_SOURCES:
+    def note_person_words(self, words: str, run_id: str, step: int | None = None) -> None:
+        """The person said ``words`` to this run (a correction, a message): their words only, without the
+        wording Operon wraps a hint in. Optional hook; blank words add nothing."""
+        self._keep_person_note(run_id, PersonNote(words.strip(), step))
+
+    def note_person_decision(self, decision: str, run_id: str, step: int | None = None) -> None:
+        """The person decided something, told as ``decision``, a sentence of Operon's own that holds no page
+        or model text. Optional hook."""
+        self._keep_person_note(run_id, PersonNote(decision.strip(), step, decision=True))
+
+    def _keep_person_note(self, run_id: str, note: PersonNote) -> None:
+        if not note.text:
             return
-        notes = self._person_notes.setdefault(run_id, [])
-        for hint in hints:
-            if hint and notes[-1:] != [hint]:
-                notes.append(hint)
+        notes = getattr(self, "_person_notes", None)
+        if notes is None:
+            notes = self._person_notes = {}
+        notes.setdefault(run_id, []).append(note)
 
-    def person_notes_for(self, run_id: str) -> list[str]:
-        return list(self._person_notes.get(run_id, []))
+    def person_notes_for(self, run_id: str) -> list[PersonNote]:
+        return list(getattr(self, "_person_notes", {}).get(run_id, []))
 
     @property
     def model_label(self) -> str | None:

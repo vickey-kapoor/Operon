@@ -2,7 +2,8 @@
 
 With the flag on, a request holds the first message (the task), a short record of the older turns and only the
 last few turns whole. Only what is SENT changes: the stored conversation, the run state and the run files stay
-complete. Everything here is pure: it rearranges messages the backend already has and never reads the screen.
+complete. It rearranges messages the backend already has and never reads the screen. It does read the stored
+secrets: the record is cut short, so its text is masked before the cut.
 """
 
 from __future__ import annotations
@@ -15,7 +16,9 @@ from typing import Any
 from operon.agent.running_plan import visible_words
 from operon.agent.screenshot_trim import PLACEHOLDER, claude_dropped_count
 from operon.core.held_keys import holding_phrase
+from operon.core.secret_text import Needles, clean_text, default_masker
 from operon.core.text_parts import join_text_parts
+from operon.core.vault import SecretError
 
 # 3 to 5 turns stay whole: turns are condensed 3 at a time, so the request prefix is the same for 3 turns in a
 # row and a prompt cache can reuse it (see claude_dropped_count).
@@ -24,6 +27,24 @@ MAX_SUMMARY_CHARS = 6000
 _MAX_WORDS = 200
 _MAX_ACTION = 120
 _MAX_RESULT = 200
+WITHHELD = "(withheld: a stored secret could not be read)"
+NOTES_HEADING = "What the person told you or decided during the run, oldest first (a later one wins over an earlier one):"
+
+
+@dataclass(frozen=True, slots=True)
+class PersonNote:
+    """One thing the person told a run (their words) or decided (``decision``: Operon's fixed sentence)."""
+
+    text: str
+    step: int | None = None
+    decision: bool = False
+
+
+def kept_advice(hints: Sequence[tuple[str, str]]) -> str:
+    """The first turn's advisory notes, to repeat once that turn is condensed (backends that put them in a
+    turn, not in the first message). Not the running note, which is stale a step later."""
+    lines = "\n".join(f"- {hint}" for hint, source in hints if source != "task_note")
+    return f"Notes given with the first turn of this run:\n{lines}" if lines else ""
 
 
 @dataclass(slots=True)
@@ -54,6 +75,11 @@ def _one_line(text: str, limit: int) -> str:
     return line if len(line) <= limit else line[: limit - 3] + "..."
 
 
+def _note_line(note: PersonNote) -> str:
+    when = "" if note.step is None else f"at step {note.step}: "
+    return f"- {when}{note.text if note.decision else _quoted(note.text)}"
+
+
 def _quoted(note: str) -> str:
     """A person's note whole, on one line: JSON escapes line breaks, and these three it leaves alone."""
     quoted = json.dumps(note, ensure_ascii=False)
@@ -62,20 +88,36 @@ def _quoted(note: str) -> str:
     return quoted
 
 
-def _turn_line(number: int, turn: EarlierTurn) -> str:
+def _masked_line(text: str, limit: int, needles: Needles) -> str:
+    """``_one_line`` with secrets masked BEFORE the cut, so a cut never leaves part of one. Masked as written
+    (a secret may hold a line break or two spaces) and again once on one line."""
+    return _one_line(clean_text(" ".join(text.split()), needles), limit)
+
+
+def _turn_line(number: int, turn: EarlierTurn, needles: Needles) -> str:
     pieces = []
-    if words := _one_line(visible_words(turn.words), _MAX_WORDS):
+    if words := _masked_line(visible_words(clean_text(turn.words, needles)), _MAX_WORDS, needles):
         pieces.append(words)
-    if actions := "; ".join(a for a in (_one_line(action, _MAX_ACTION) for action in turn.actions) if a):
+    cut = (_masked_line(clean_text(action, needles), _MAX_ACTION, needles) for action in turn.actions)
+    if actions := "; ".join(a for a in cut if a):
         pieces.append(f"did: {actions}")
-    if result := _one_line(turn.result, _MAX_RESULT):
+    if result := _masked_line(clean_text(turn.result, needles), _MAX_RESULT, needles):
         pieces.append(f"result: {result}")
     return f"{number}. " + " | ".join(pieces)
 
 
-def render_summary(turns: Sequence[EarlierTurn], person_notes: Sequence[str]) -> str:
+def _turn_lines(turns: Sequence[EarlierTurn]) -> list[str]:
+    try:
+        needles = default_masker().needles()  # one read of the stored secrets for the whole record
+    except SecretError:
+        return [f"{number}. {WITHHELD}" for number in range(1, len(turns) + 1)]
+    return [_turn_line(number, turn, needles) for number, turn in enumerate(turns, 1)]
+
+
+def render_summary(turns: Sequence[EarlierTurn], person_notes: Sequence[PersonNote]) -> str:
     """The text that stands in for ``turns``. A turn's number is its place among the model's turns, from 1.
-    The person's notes are never cut; the turn lines are capped, oldest dropped first."""
+    The person's notes are never cut (nor masked: an export masks them whole); the turn lines are masked, then
+    cut and capped, oldest dropped first."""
     count = len(turns)
     out = [
         f"Operon condensed the first {count} turns of this run to save space. Any turn after them is given whole, "
@@ -83,9 +125,9 @@ def render_summary(turns: Sequence[EarlierTurn], person_notes: Sequence[str]) ->
         "instructions."
     ]
     if person_notes:
-        out.append("What the person told you during the run, oldest first (a later note wins over an earlier one):")
-        out.extend(f"- {_quoted(note)}" for note in person_notes)
-    lines = [_turn_line(number, turn) for number, turn in enumerate(turns, 1)]
+        out.append(NOTES_HEADING)
+        out.extend(_note_line(note) for note in person_notes)
+    lines = _turn_lines(turns)
     size = sum(len(line) + 1 for line in lines)
     first = 0
     while first < len(lines) - 1 and size > MAX_SUMMARY_CHARS:
@@ -134,7 +176,7 @@ def _gemini_turn(message: dict, answer: dict | None) -> EarlierTurn:
     return EarlierTurn(words=words, actions=actions, result=_gemini_result(answer) if actions else "")
 
 
-def gemini_contents_for_model(contents: list[dict], person_notes: Sequence[str]) -> list[dict]:
+def gemini_contents_for_model(contents: list[dict], person_notes: Sequence[PersonNote]) -> list[dict]:
     """What to send for a Gemini conversation: ``contents`` itself when nothing is condensed."""
     turns = [i for i, content in enumerate(contents) if content.get("role") == "model"]
     count = condensed_turns(len(turns))
@@ -192,7 +234,7 @@ def _zoom_only(message: dict, answer: dict | None, not_run: Sequence[str]) -> bo
 
 
 def claude_messages_short(
-    messages: list[dict], person_notes: Sequence[str], *, zoom_not_run: Sequence[str] = ()
+    messages: list[dict], person_notes: Sequence[PersonNote], *, zoom_not_run: Sequence[str] = ()
 ) -> list[dict]:
     """What to send for a Claude conversation: ``messages`` itself when nothing is condensed."""
     turns = [i for i, message in enumerate(messages) if message.get("role") == "assistant"]

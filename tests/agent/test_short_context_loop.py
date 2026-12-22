@@ -1,0 +1,111 @@
+"""KAN-395: what the person said or decided reaches a condensed request through the real loop methods."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from operon.agent import control
+from operon.agent.backends.base import BackendCompatibilityError
+from operon.agent.loop import AgentLoop
+from operon.agent.short_context import NOTES_HEADING, PersonNote
+from operon.models.common import StepRequest
+
+from .test_loop_page_dialogs import ASKED, CLICK, _loop
+from .test_short_context import _backend, _drive, _frame, _Gemini, _state
+
+
+def _consume(backend, step: int = 3) -> None:
+    ctx = SimpleNamespace(
+        run_id="run-1", step_index=step, record=SimpleNamespace(words_only_streak=0), override_text=None, override_sent=False
+    )
+    AgentLoop._consume_override_hint(SimpleNamespace(perception_service=backend), ctx)
+
+
+async def _condensed_summary(backend, client, tmp_path: Path) -> str:
+    await _drive(backend, _frame(tmp_path), _state(), 8)
+    return client.sent[-1][0]["parts"][-1]["text"]
+
+
+@pytest.fixture
+def backend_and_client(monkeypatch):
+    monkeypatch.setenv("OPERON_SHORT_CONTEXT", "on")
+    client = _Gemini()
+    return _backend("gemini", client), client
+
+
+async def test_the_persons_own_words_reach_a_condensed_request(backend_and_client, tmp_path: Path) -> None:
+    backend, client = backend_and_client
+    control.set_override_hint("run-1", "press the GREEN one")
+    control.queue_note("run-1", "then close the tab")
+    _consume(backend, step=3)
+
+    summary = await _condensed_summary(backend, client, tmp_path)
+    notes = summary.split(NOTES_HEADING + "\n")[1].split("\nEarlier turns:")[0]
+    # Their words and the step, never the wording Operon wraps a hint in.
+    assert notes == '- at step 3: "press the GREEN one"\n- at step 3: "then close the tab"'
+
+
+@pytest.mark.parametrize("bare", [control.DECLINE_HINT, control.HAND_BACK_HINT])
+async def test_a_bare_decline_or_hand_back_adds_nothing(backend_and_client, tmp_path: Path, bare: str) -> None:
+    backend, client = backend_and_client
+    control.set_override_hint("run-1", bare)
+    _consume(backend)
+
+    assert backend.person_notes_for("run-1") == []
+    assert NOTES_HEADING not in await _condensed_summary(backend, client, tmp_path)
+
+
+async def test_a_failed_model_call_neither_loses_nor_repeats_the_words(backend_and_client, tmp_path: Path) -> None:
+    backend, client = backend_and_client
+    answer = client.generate_turn
+
+    async def down(*, contents):
+        raise BackendCompatibilityError("down")
+
+    client.generate_turn = down
+    control.queue_note("run-1", "only once")
+    _consume(backend)
+    with pytest.raises(BackendCompatibilityError):
+        await backend.perceive(_frame(tmp_path), _state())
+    client.generate_turn = answer
+    _consume(backend, step=4)  # the retried step: nothing new arrived
+
+    assert backend.person_notes_for("run-1") == [PersonNote("only once", 3)]
+
+
+def test_a_perception_service_without_the_hook_is_fine() -> None:
+    control.queue_note("run-1", "hello")
+    _consume(SimpleNamespace(add_advisory_hints=lambda hints, source="", run_id="": None))
+
+
+@pytest.mark.parametrize("approved", [False, True])
+async def test_a_declined_page_dialog_is_kept_without_the_pages_words(
+    backend_and_client, monkeypatch, tmp_path: Path, approved: bool
+) -> None:
+    backend, client = backend_and_client
+    loop, _executor, _run, _hints, _policy = _loop(monkeypatch, [CLICK])
+    loop.perception_service.note_person_decision = backend.note_person_decision
+    await loop.step_run(StepRequest(run_id="run-1"))
+    await loop.resume_run("run-1", approve_gated_action=approved)
+
+    summary = await _condensed_summary(backend, client, tmp_path)
+    sentence = "The person declined a page's confirm dialog; do not repeat the action that opened it unless they ask."
+    assert (f"- {sentence}" in summary.splitlines()) is (not approved)
+    assert ASKED not in json.dumps(client.sent)
+
+
+def test_an_unknown_dialog_kind_is_not_named() -> None:
+    said: list[str] = []
+    loop = SimpleNamespace(
+        perception_service=SimpleNamespace(note_person_decision=lambda text, run_id: said.append(text)),
+        _discard_held_actions=lambda run_id, reason: None,
+        _ran_before_text=AgentLoop._ran_before_text,
+    )
+    pause = ("PAGE-KIND", "PAGE-MESSAGE", False, None, 1, False)
+    AgentLoop._answer_dialog_pause(loop, "run-1", pause, approved=False)
+
+    assert said == ["The person declined a page's dialog; do not repeat the action that opened it unless they ask."]

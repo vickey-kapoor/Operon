@@ -61,6 +61,7 @@ from operon.agent.short_context import (
 from operon.agent.task_suffix import task_suffix
 from operon.core.held_keys import held_key_duplicate, held_key_refusal, holding_phrase
 from operon.core.running_plan_switch import running_plan_on
+from operon.core.secret_text import mask_then_cut, saved_json
 from operon.core.settings import get_settings
 from operon.core.text_parts import join_text_parts
 from operon.models.capture import CaptureFrame
@@ -328,7 +329,7 @@ class OpenAIComputerUseBackend(AgentBackend):
         tools = [{"type": "computer"}, *_custom_tools(self.environment)]
         # Instructions do not carry over through previous_response_id, so send them every turn.
         instructions = f"You operate a computer to complete a task. {_DONE_RULE}"
-        bg_writer.enqueue(prompt_path, json.dumps({"input": _without_images(input_items), "tools": tools}, indent=2))
+        bg_writer.enqueue(prompt_path, saved_json({"input": _without_images(input_items), "tools": tools}, indent=2))
         try:
             response = await self.client.create(
                 input_items=input_items,
@@ -341,7 +342,7 @@ class OpenAIComputerUseBackend(AgentBackend):
             restore_hints(self._hints, saved_hints)
             raise BackendCompatibilityError(str(exc)) from exc
         conv.held_checks, conv.not_executed_reason, conv.not_executed_ran = [], None, 0
-        bg_writer.enqueue(raw_path, json.dumps(response, indent=2))
+        bg_writer.enqueue(raw_path, saved_json(response, indent=2))
         conv.previous_response_id = response["id"]
         conv.chain_replies = 1 if restart else conv.chain_replies + 1
         if conv.history and outcome:
@@ -373,8 +374,11 @@ class OpenAIComputerUseBackend(AgentBackend):
                         conv.held_checks = checks
                         conv.held_payload = to_payload(computer_actions(call), mapper)
                         reason = "; ".join(str(c.get("message") or c.get("code") or "safety check") for c in checks)
+                        # Masked before the cut, after the prefix: this text ends up in the saved pause (KAN-426).
+                        prefix = "OpenAI safety check: "
+                        asked = prefix + mask_then_cut(reason, 500 - len(prefix))
                         decision = build_policy_decision({
-                            "action": {"action_type": "wait_for_user", "text": f"OpenAI safety check: {reason}"[:500]},
+                            "action": {"action_type": "wait_for_user", "text": asked},
                             "rationale": text or "",
                             "confidence": 0.5,
                             "active_subgoal": "confirm a sensitive action",
@@ -387,7 +391,9 @@ class OpenAIComputerUseBackend(AgentBackend):
                     "action": to_payload(actions, mapper),
                     "rationale": text,
                     "confidence": 0.7,
-                    "active_subgoal": "; ".join(f"{a.name} {a.args}{holding_phrase(list(a.held))}" for a in actions)[:500],
+                    "active_subgoal": mask_then_cut(
+                        "; ".join(f"{a.name} {a.args}{holding_phrase(list(a.held))}" for a in actions), 500
+                    ),
                 })
         except InvalidAction as exc:
             # Nothing of this reply runs, so nothing is held for approval either.
@@ -422,14 +428,14 @@ class OpenAIComputerUseBackend(AgentBackend):
             )
 
         perception = ScreenPerception(
-            summary=visible_words(text)[:2000] or f"{self.environment.title()} screen observed",
+            summary=mask_then_cut(visible_words(text), 2000) or f"{self.environment.title()} screen observed",
             page_hint=PageHint.UNKNOWN,
             visible_elements=[],
             capture_artifact_path=screenshot.artifact_path,
             confidence=0.5,
             elements_reported=False,
         )
-        bg_writer.enqueue(parsed_path, json.dumps({
+        bg_writer.enqueue(parsed_path, saved_json({
             "profile": self.profile.name,
             "parser": "openai_native",
             "invalid": conv.invalid is not None,

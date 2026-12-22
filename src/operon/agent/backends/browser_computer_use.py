@@ -21,6 +21,7 @@ from operon.agent.backends.base import (
     AgentBackend,
     BackendCompatibilityError,
     ModelBlockedError,
+    drop_replaced,
     restore_hints,
     snapshot_hints,
 )
@@ -435,9 +436,7 @@ class BrowserComputerUseBackend(AgentBackend):
         """Append hints without discarding hints set by other writers."""
         incoming = [(h, source) for h in hints if h]
         bucket = self._advisory_hints.setdefault(run_id, [])
-        if source == "task_note":
-            # One running note at a time: a stale one must not stack up when no model turn ran.
-            bucket[:] = [(h, s) for h, s in bucket if s != "task_note"]
+        drop_replaced(bucket, source)
         bucket.extend(incoming)
         logger.debug(
             "add_advisory_hints(%s): run=%r source=%r incoming=%d total=%d",

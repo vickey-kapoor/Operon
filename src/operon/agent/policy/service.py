@@ -36,6 +36,12 @@ class PolicyService(ABC):
         if note is not None:
             note(run_id, reason, ran=ran) if ran else note(run_id, reason)
 
+    def refuse_last_call(self, run_id: str, reason: str) -> None:
+        """See ``AgentBackend.refuse_last_call``; passed through to the backend."""
+        refuse = getattr(getattr(self, "delegate", None), "refuse_last_call", None)
+        if refuse is not None:
+            refuse(run_id, reason)
+
     def has_held_actions(self, run_id: str) -> bool:
         """Whether the delegate holds calls the model asked the user to confirm."""
         held = getattr(getattr(self, "delegate", None), "has_held_actions", None)

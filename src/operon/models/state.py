@@ -10,7 +10,7 @@ from pydantic import Field
 from operon.models.common import RunFailureCause, RunStatus, StopReason, StrictModel
 from operon.models.execution import ExecutedAction
 from operon.models.perception import ScreenPerception
-from operon.models.plan import RunningPlan
+from operon.models.plan import RunningPlan, SubtaskPlannerState
 from operon.models.progress import ProgressState
 from operon.models.verification import VerificationResult
 
@@ -43,6 +43,8 @@ class AgentState(StrictModel):
     current_subgoal: str | None = Field(default=None, min_length=1)
     # KAN-388 (OPERON_RUNNING_PLAN): the model's own last plan, saved as it wrote it. Nothing acts on it.
     running_plan: RunningPlan | None = None
+    # KAN-396 (OPERON_SUBTASK_PLANNER): None when the planner model is off.
+    subtask_planner: SubtaskPlannerState | None = None
     # KAN-393 (a run started with review_plan): "wanted" until a decision is held for the person, "waiting"
     # while they look at the plan, "done" once they OK it. None: not asked for. Not None also keeps the
     # running plan on for this run.

@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, status
 
 from operon.agent.efficiency import efficiency_for_response
 from operon.agent.loop import StartUrlBlockedError, TakeoverActiveError
+from operon.agent.subtask_planner import PlannerConfigError
 from operon.api import frontdoor as _frontdoor
 from operon.api.dependencies import (
     cancel_auto_run,
@@ -60,7 +61,7 @@ async def run_task(request: RunTaskRequest) -> RunResponse:
             loop_factory=get_agent_loop,
             close_apps_when_done=False,
         )
-    except StartUrlBlockedError as exc:
+    except (StartUrlBlockedError, PlannerConfigError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except _frontdoor.FrontDoorError as exc:
         headers = {"Retry-After": "5"} if exc.status == 429 else None

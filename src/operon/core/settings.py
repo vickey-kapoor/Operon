@@ -165,6 +165,9 @@ class Settings(BaseModel):
     planner_model: str = _env_field("OPERON_PLANNER_MODEL", "gemini-3.5-flash-lite")
     # One independent check of the model's "done": a model that sees the final screen can send
     # the run back to work, at most twice per run (KAN-208).
+    # KAN-396: a planner model (Claude) gives the screen model one subtask at a time.
+    subtask_planner: bool = _env_field("OPERON_SUBTASK_PLANNER", False)
+    subtask_planner_model: str = _env_field("OPERON_SUBTASK_PLANNER_MODEL", "claude-opus-5-5")
     done_check: bool = _env_field("OPERON_DONE_CHECK", False)
     done_check_model: str = _env_field("OPERON_DONE_CHECK_MODEL", "gemini-3.5-flash")
     # One short check of a risky action the trust gate flagged but auto mode let through: a cheap model
@@ -515,6 +518,8 @@ class _Parser:
             task_note_max_items=min(50, max(1, self.number("OPERON_TASK_NOTE_MAX_ITEMS", "8", int, fatal=False))),
             checkpoints=self.flag("OPERON_CHECKPOINTS", "off"),
             planner_model=self.or_default("OPERON_PLANNER_MODEL", "gemini-3.5-flash-lite"),
+            subtask_planner=self.flag("OPERON_SUBTASK_PLANNER", "off"),
+            subtask_planner_model=self.or_default("OPERON_SUBTASK_PLANNER_MODEL", "claude-opus-5-5"),
             done_check=self.flag("OPERON_DONE_CHECK", "off"),
             done_check_model=self.or_default("OPERON_DONE_CHECK_MODEL", "gemini-3.5-flash"),
             intent_check=self.flag("OPERON_INTENT_CHECK", "off"),

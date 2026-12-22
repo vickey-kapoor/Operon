@@ -470,6 +470,8 @@ async def run_scenario(scenario: Scenario, *, root: Path | None = None) -> RunRe
         if scenario.intent_check is None:
             # No scripted checker answer: never inherit the switch, or the loop would build a real Gemini client.
             env["OPERON_INTENT_CHECK"] = "off"
+        # No scenario scripts the planner model, so it is always off here (KAN-396).
+        env["OPERON_SUBTASK_PLANNER"] = "off"
         stack.enter_context(patch.dict(os.environ, env))
         # The loop's settle/backoff waits are wall-clock sleeps; the fake screen
         # never animates, so skip them.

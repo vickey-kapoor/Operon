@@ -15,6 +15,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import pytest
 import uvicorn
@@ -51,7 +52,7 @@ class RecordingClient(ScriptedClient):
         return await super().generate_turn(contents=contents)
 
 
-def scripted_loop(tmp_path: Path, client: ScriptedClient) -> tuple[AgentLoop, NativeBrowserExecutor]:
+def scripted_loop(tmp_path: Path, client: ScriptedClient, planner: Any = None) -> tuple[AgentLoop, NativeBrowserExecutor]:
     executor = NativeBrowserExecutor(
         artifact_dir=tmp_path / "artifacts", viewport_width=VIEWPORT[0], viewport_height=VIEWPORT[1],
         headless=True, record_video=False,
@@ -65,14 +66,15 @@ def scripted_loop(tmp_path: Path, client: ScriptedClient) -> tuple[AgentLoop, Na
     loop = AgentLoop(
         capture_service=ScreenCaptureService(executor=executor, root_dir=run_store.root_dir),
         perception_service=backend, run_store=run_store, executor=executor,
-        memory_store=FileBackedMemoryStore(tmp_path / "memory"), environment=Environment.BROWSER, **layers,
+        memory_store=FileBackedMemoryStore(tmp_path / "memory"), environment=Environment.BROWSER, subtask_planner_client=planner,
+        **layers,
     )
     return loop, executor
 
 
 @contextmanager
 def serve_run_room(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: list[dict]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: list[dict], *, planner: Any = None
 ) -> Iterator[tuple[str, RecordingClient]]:
     """Serve the API on a free loopback port; yield its URL and the scripted model client."""
     monkeypatch.setenv("API_KEYS", KEY)
@@ -81,7 +83,7 @@ def serve_run_room(
     monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path / "runs"))
     monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path / "runtime"))
     client = RecordingClient(script)
-    loop, executor = scripted_loop(tmp_path, client)
+    loop, executor = scripted_loop(tmp_path, client, planner)
     runtime = current_runtime()
     previous = runtime.browser_loop
     runtime.browser_loop = loop

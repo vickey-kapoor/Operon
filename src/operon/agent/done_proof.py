@@ -191,6 +191,22 @@ def check_done(message: str, actions: Sequence[LoggedAction]) -> tuple[DoneFindi
     return tuple(findings)
 
 
+def unquoted(findings: Sequence[DoneFinding]) -> tuple[DoneFinding, ...]:
+    """The findings with no words from the message: each keeps its kind (and the claim verb).
+
+    For a message that holds a stored secret (KAN-433): the check straightens quotes and cuts at them, so a
+    piece of the secret in a detail would no longer match the masker.
+    """
+    return tuple(
+        DoneFinding(f.kind, "words left out, the message holds a [secret]")
+        if f.kind == "admitted_gap"
+        else DoneFinding(f.kind, f.detail.partition(' "')[0])
+        if f.kind == "unlogged_action"
+        else f  # the step findings are fixed phrases
+        for f in findings
+    )
+
+
 def unproven_note(findings: Sequence[DoneFinding]) -> str:
     """One note for the model. Empty string when there are no findings."""
     if not findings:

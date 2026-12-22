@@ -34,6 +34,7 @@ from operon.agent.done_proof import (
     steps_cited,
     steps_hint,
     unproven_note,
+    unquoted,
 )
 from operon.agent.done_proof import load_rows as load_run_rows
 from operon.agent.done_proof import read_rows as read_run_rows
@@ -2372,22 +2373,19 @@ class AgentLoop:
             # From memory, not run.jsonl: the log is written by a background queue that may lag a step.
             rows = self._peek(ctx.run_id).proof_rows
             held = {row.get("step_index") for row in rows}
-            persisted = None
             if any(number not in held for number in range(1, ctx.step_index)):
                 # A resumed run: memory holds only the steps since the restart; the earlier ones are in the file.
                 await bg_writer.flush()
                 persisted = await asyncio.to_thread(load_run_rows, Path(self._run_log_path(ctx.run_id)))
-            # KAN-433: the check straightens quotes and cuts at them, and its findings are saved, so a secret in the
-            # done is masked first. The rows are masked with it (the file's already are), or it looks unlogged.
-            masked = masked_to_compare(closing)
-            if persisted is not None or masked != closing:
-                rows = [masked_row(row) for row in rows]
-                if persisted is not None:
-                    rows = merge_rows(rows, persisted)
-                closing = masked
+                # KAN-433: the file's rows are masked, so mask this side too, or a typed secret looks unlogged.
+                # Masked text cannot tell two stored secrets apart; an unbroken run compares raw and can.
+                rows = merge_rows([masked_row(row) for row in rows], persisted)
+                closing = masked_to_compare(closing)
             actions, steps = read_run_rows(rows)
             proof_steps = ctx.decision.action.proof_steps
             findings = check_proof(closing, actions, steps, ctx.step_index, proof_steps)
+            if masked_to_compare(closing) != closing:
+                findings = unquoted(findings)  # KAN-433: the findings are saved and sent back to the model
             # KAN-364: the typed field is the source; the prose parser is a fallback whose use is logged, to be measured.
             cited_by = steps_cited(closing, proof_steps)[1]
             if cited_by == "prose":

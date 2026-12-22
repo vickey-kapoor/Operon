@@ -228,6 +228,27 @@ async def test_an_unbroken_run_proves_a_done_that_quotes_the_typed_secret(
     assert record["proven"], record["findings"]
 
 
+async def test_an_unbroken_run_does_not_prove_one_secret_typed_and_another_claimed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    claimed = "Kv8" + "Rd2mq" + "Hs5"
+    vault.set_secret("claimed", claimed)
+    monkeypatch.setenv("OPERON_DONE_PROOF", "on")
+    done = AgentAction(action_type=ActionType.STOP, text=f'I typed "{claimed}" in step 1.')
+    loop, _executor = build_loop(monkeypatch, tmp_path, [TYPE, done], gate=OFF)
+    loop.verifier_service = OwnDoneVerifier()
+    run_id = loop.run_store.create_run("Fill in the form").run_id
+    await loop.step_run(StepRequest(run_id=run_id))
+    await loop.step_run(StepRequest(run_id=run_id))
+
+    files = await _saved(tmp_path, run_id)
+    files["done_proof.json"] = (tmp_path / run_id / "step_2" / "done_proof.json").read_text(encoding="utf-8")
+    record = json.loads(files["done_proof.json"])
+
+    assert not record["proven"] and "claimed typed" in record["note"]
+    assert not _leaks(files) and not [name for name, text in files.items() if claimed in text]
+
+
 # ── the writers ───────────────────────────────────────────────────────────
 
 

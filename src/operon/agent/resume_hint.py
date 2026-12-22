@@ -27,7 +27,7 @@ def build_resume_hint(state: AgentState) -> str:
         first = len(actions) - len(recent)
         # The saved lists are trimmed from the front, so line them up from the end.
         skew = len(actions) - len(state.verification_history)
-        lines.append(f"Steps done so far ({state.step_count}); do not repeat what already worked. Last actions:")
+        lines.append(f"Steps so far ({state.step_count}); do not repeat what already worked. Last actions:")
         for offset, executed in enumerate(recent):
             index = first + offset
             slot = index - skew

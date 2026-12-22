@@ -8,6 +8,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from operon.agent.done_proof import step_outcome
 from operon.core.paths import runs_dir, safe_run_dir
 from operon.models.logs import (
     PreStepFailureLog,
@@ -16,6 +17,20 @@ from operon.models.logs import (
     RunStartLog,
     StepLog,
 )
+
+
+def _outcome_line(entry: StepLog) -> str:
+    """How far the step's action got (KAN-454)."""
+    outcome = step_outcome(entry.executed_action)
+    ok, ran, total = outcome["action_ok"], outcome["actions_ran"], outcome["actions_total"]
+    parts = ["waiting for the person" if ok is None else "ok" if ok else "failed"]
+    if ok is not None and (total > 1 or ran != total):
+        parts.append(f"ran {ran} of {total}")
+    if outcome["stopped_before_typing"]:
+        parts.append("stopped before typing")
+    if outcome["failed_on"]:
+        parts.append(f"failed on {outcome['failed_on']}")
+    return f"  outcome: {' | '.join(parts)}"
 
 
 def load_run_replay(run_id: str, root_dir: str | Path | None = None) -> list[RunLogEntry]:
@@ -58,6 +73,7 @@ def render_run_replay(run_id: str, root_dir: str | Path | None = None) -> str:
                 f"  policy_decision: {entry.policy_debug.parsed_artifact_path}",
                 f"  policy_selector_trace: {(entry.policy_debug.selector_trace_artifact_path or 'none')}",
                 f"  action: {entry.executed_action.action.action_type.value}",
+                _outcome_line(entry),
                 f"  execution_trace: {(entry.executed_action.execution_trace_artifact_path or 'none')}",
                 f"  progress_trace: {(entry.progress_trace_artifact_path or 'none')}",
                 f"  progress_no_progress_streak: {(entry.progress_state.no_progress_streak if entry.progress_state is not None else 'none')}",

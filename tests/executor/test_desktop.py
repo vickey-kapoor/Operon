@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
@@ -778,8 +778,8 @@ async def test_a_scroll_holds_its_keys_around_the_wheel(recorder) -> None:
 
     assert result.success is True
     # KAN-399: on X11 pyautogui presses each wheel button at the spot, so no separate move.
-    assert [c[0] for c in recorder.mock_calls] == ["keyDown", "scroll", "keyUp"]
-    recorder.scroll.assert_called_once_with(3, x=1, y=2)  # still wheel clicks
+    assert [c[0] for c in recorder.mock_calls] == ["keyDown", "scroll", "scroll", "scroll", "keyUp"]
+    assert recorder.scroll.call_args_list == [call(1, x=1, y=2)] * 3  # still wheel clicks, one at a time (KAN-451)
 
 
 # ── double_click tests ──────────────────────────────────────────
@@ -1011,15 +1011,15 @@ async def test_scroll_success() -> None:
         result = await executor.execute(action)
 
         assert result.success is True
-        mock_scroll.assert_called_once_with(3, x=100, y=200)
+        assert mock_scroll.call_args_list == [call(1, x=100, y=200)] * 3
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("platform", "expected"),
-    [("linux", -8), ("darwin", -8), ("win32", -960)],
+    [("linux", [-1] * 8), ("darwin", [-8]), ("win32", [-960])],
 )
-async def test_gemini_scroll_document_pixels_become_wheel_clicks(platform: str, expected: int) -> None:
+async def test_gemini_scroll_document_pixels_become_wheel_clicks(platform: str, expected: list[int]) -> None:
     """Gemini's scroll_document is 800 px: 8 clicks off Windows, 8 * 120 on Windows."""
     from operon.agent.actions.translation import normalize_computer_use_function_call
 
@@ -1037,7 +1037,7 @@ async def test_gemini_scroll_document_pixels_become_wheel_clicks(platform: str, 
         result = await executor.execute(action)
 
     assert result.success is True
-    assert mock_scroll.call_args.args == (expected,)
+    assert [c.args[0] for c in mock_scroll.call_args_list] == expected
 
 
 @pytest.mark.asyncio

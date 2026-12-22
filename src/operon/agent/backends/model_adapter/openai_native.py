@@ -56,6 +56,7 @@ from operon.agent.short_context import (
     EarlierTurn,
     describe_call,
     kept_advice,
+    ran_first,
     render_summary,
 )
 from operon.agent.task_suffix import task_suffix
@@ -575,7 +576,7 @@ class OpenAIComputerUseBackend(AgentBackend):
         if len(state.action_history) > conv.acknowledged_actions:
             executed = state.action_history[-1]
             if not executed.success:
-                return f"Error: {executed.detail or 'the action failed'}"
+                return ran_first(executed.batch_failed_index or 0, f"Error: {executed.detail or 'the action failed'}")
         return "OK"
 
     async def _notes(self, run_id: str) -> tuple[str, str]:

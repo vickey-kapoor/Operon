@@ -150,7 +150,7 @@ def test_scroll_at_sends_a_few_wheel_clicks_not_hundreds(desktop, window, tmp_pa
     assert log == ["wheel-down"] * 3
 
 
-# Two windows side by side that log each wheel notch, and a run of the real desktop scroll that goes back and
+# Two windows side by side that log each wheel notch, and a run of a real scroll (the desktop's or OSWorld's) that goes back and
 # forth between them, so each scroll lands on the window that is not active yet.
 TWO_WINDOWS_SOURCE = '''\
 import tkinter as tk

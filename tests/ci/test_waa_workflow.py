@@ -194,6 +194,8 @@ if args[:1] == ["exec"] and "curl" in args and os.environ.get("FAKE_PROBE_CODE")
 if args[:1] == ["logs"]:
     print(os.environ.get("FAKE_LOGS", ""))
 if args[:2] == ["rm", "-f"] and "operon-waa-build" in args:
+    if os.environ.get("FAKE_RM_FAILS"):
+        sys.exit(1)  # the daemon refused to remove the build container
     open(log + ".removed", "w").close()
 if args[:1] == ["ps"] and os.environ.get("FAKE_CONTAINER_UP"):
     print("abc123")  # the start container is up
@@ -1133,6 +1135,17 @@ def test_a_silent_server_after_the_diagnostics_ends_the_build_early(tmp_path: Pa
     log = (data / "build-shots" / "shots.log").read_text(encoding="utf-8")
     assert log.index("windows diagnostics") < log.index("gave up: ")
     assert (data / "golden" / ".operon-golden").read_text(encoding="utf-8") == "old"
+
+
+def test_a_give_up_whose_container_cannot_be_removed_keeps_the_time_limit_message(tmp_path: Path) -> None:
+    # The container stays up, so the build really ends at its time limit (124 here): the gave-up marker is taken back.
+    data = _with_iso(tmp_path)
+    done = _waa_sh(tmp_path, "build-image", **_diag_env([], GIVE_UP_AFTER_DIAG="1", FAKE_BUILD_UNTIL_REMOVED="1",
+                                                    FAKE_RM_FAILS="1", FAKE_BUILD_STATUS="124", FAKE_BUILD_BOOT="0"))
+    out = done.stdout + done.stderr
+    assert done.returncode != 0 and "170-minute" in out and "gave up: WAA's server stayed silent" not in out, out
+    assert not (data / "build-shots" / "gave-up").exists()
+    assert "could not remove operon-waa-build" in (data / "build-shots" / "shots.log").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("env", [

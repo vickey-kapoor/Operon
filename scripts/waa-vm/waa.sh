@@ -215,8 +215,8 @@ powershell -c "$u='http://20.20.20.1:8099/';irm -Me Post -Body ('['+(gc C:\oem\s
 CMD
 
 # The third command: which python a PowerShell with the profile loaded runs, the python processes, and then one start of
-# the logon task. That restart is deliberate: if a second start of the server answers, the cause is the first start's
-# timing, and the build can still finish. The following screenshots and probes show which it is.
+# the logon task (a second one if the retry types the commands again). That restart is deliberate: if another start
+# of the server answers, the cause is the first start's timing, and the build can still finish. The following screenshots and probes show which it is.
 read -r -d '' DIAG_COMMAND3 <<'CMD' || true
 powershell -c "$u='http://20.20.20.1:8099/';irm -Me Post -Body ('['+(Get-Command python -ea 0|fl|Out-String)+(Get-Process python -ea 0|fl Id,Path|Out-String)+']') ($u+'py');Start-ScheduledTask WindowsArena_OnLogon"
 CMD
@@ -345,7 +345,12 @@ take_shots() {
       reason="gave up: WAA's server stayed silent for $((SECONDS - begun)) s of the build"
       echo "$reason" >"$DATA/build-shots/gave-up" || true
       echo "$(date -u +%FT%TZ) $reason: removing $BUILD_CONTAINER" >>"$log" 2>&1 || true
-      docker rm -f "$BUILD_CONTAINER" >>"$log" 2>&1 || true
+      # The marker goes first, so it is there when docker run returns. If the container cannot be removed, the build runs
+      # on to its 170-minute limit, so the marker is taken back and that limit's own message stays true.
+      if ! docker rm -f "$BUILD_CONTAINER" >>"$log" 2>&1; then
+        rm -f "$DATA/build-shots/gave-up" || true
+        echo "$(date -u +%FT%TZ) could not remove $BUILD_CONTAINER; the 170-minute limit will stop it" >>"$log" 2>&1 || true
+      fi
       return 0
     elif [ "$answered" = no ] && [ "$diagnosed" = yes ] && [ ! -e "$DATA/build-shots/diag-task.txt" ]; then
       # The command was typed but its last file never arrived (a slow Run box, a typo): one more try, once. The first

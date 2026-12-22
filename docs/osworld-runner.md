@@ -226,7 +226,7 @@ a file of its own.
   `WindowsArena_OnLogon` task again, so the next screenshots and probes show whether a second start answers. Keys are typed with a pause of at least 60 ms each plus `DIAG_KEY_DELAY`, so QEMU's key queue (it drops events
   past 1024) never fills. If `diag-task.txt` is still missing at the next shot, the commands are typed once more (once only).
   If the server is still silent `GIVE_UP_AFTER_DIAG` seconds (default 1500) after `DIAG_AFTER`, `waa.sh`
-  writes `build-shots/gave-up`, removes the build container and fails the job: a failed build ends at about 85 minutes
+  writes `build-shots/gave-up`, removes the build container and fails the job: a failed build ends at about 85 minutes (about 90 if the commands are typed twice)
   instead of 170, about $0.30 of VM time instead of about $0.60 (at about $0.20 an hour; estimated, not measured). It never
   gives up once the server has answered (an http 200 probe, or the "Server is ready to use" line in the container's log).
   Not checked on a real build yet. `waa.sh start` runs the same diagnostics when

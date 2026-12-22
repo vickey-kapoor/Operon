@@ -69,6 +69,7 @@ class ScriptedClient:
 
     async def generate_turn(self, *, contents: list[dict]) -> dict:
         self.turns += 1
+        self.sent = contents  # what the model was told on this turn
         reply = self._script.pop(0) if self._script else self._last
         self._last = reply
         self.served.append(reply)

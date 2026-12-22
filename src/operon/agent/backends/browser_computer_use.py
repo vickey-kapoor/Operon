@@ -28,9 +28,11 @@ from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
 from operon.agent.batch_hint import batch_instruction
 from operon.agent.running_plan import (
     plan_prompt_text,
+    plan_reminder,
     strip_plan_block,
     visible_words,
 )
+from operon.agent.short_context import gemini_contents_for_model
 from operon.agent.structure import STRUCTURE_TOOL_NAMES
 from operon.agent.task_suffix import task_suffix
 from operon.clients.gemini_computer_use import (
@@ -39,6 +41,7 @@ from operon.clients.gemini_computer_use import (
     GeminiPromptBlockedError,
 )
 from operon.core.running_plan_switch import running_plan_on
+from operon.core.secret_text import mask_then_cut, saved_json, saved_text
 from operon.core.settings import get_settings
 from operon.core.text_parts import join_text_parts
 from operon.models.capture import CaptureFrame
@@ -88,6 +91,8 @@ class _ConversationState:
     # Calls the model marked require_confirmation: the run paused on them, and the
     # next perceive (only reached after the user resumes) runs them as approved.
     held_calls: list[dict] = field(default_factory=list)
+    # Calls of the open turn that ran before the held or replayed ones (KAN-452).
+    turn_ran: int = 0
     acknowledge_safety: bool = False
     # Set when the user declined the held calls: the next answer to the model's
     # open calls reports this instead of an outcome, since they never ran.
@@ -254,7 +259,7 @@ class BrowserComputerUseBackend(AgentBackend):
             saved_hints = snapshot_hints(self._advisory_hints, state.run_id)
             hints = self._take_hints(state)
             prompt = self._render_prompt(state, hints)
-            bg_writer.enqueue(prompt_path, prompt)
+            bg_writer.enqueue(prompt_path, saved_text(prompt))
             try:
                 response_payload = await self._run_with_retry(
                     prompt=prompt, screenshot=screenshot, state=state, hints=hints
@@ -273,9 +278,9 @@ class BrowserComputerUseBackend(AgentBackend):
                 conversation.held_calls = function_calls
                 conversation.held_rationale = conversation.last_rationale
 
-        bg_writer.enqueue(raw_path, json.dumps(response_payload, indent=2))
+        bg_writer.enqueue(raw_path, saved_json(response_payload, indent=2))
         if isinstance(answers, list) and answers:
-            bg_writer.enqueue(step_dir / "computer_use_answers.json", json.dumps(answers))
+            bg_writer.enqueue(step_dir / "computer_use_answers.json", saved_json(answers))
 
         perception_payload = response_payload.get("perception") or {}
         perception = self._build_perception(
@@ -328,7 +333,7 @@ class BrowserComputerUseBackend(AgentBackend):
         self._cached_decisions[state.run_id] = decision
         bg_writer.enqueue(
             parsed_path,
-            json.dumps(
+            saved_json(
                 {
                     "perception": perception.model_dump(mode="json"),
                     "decision": decision.model_dump(mode="json"),
@@ -394,7 +399,12 @@ class BrowserComputerUseBackend(AgentBackend):
         if len(conversation.held_calls) != action_count or not 0 <= index < action_count:
             return False
         conversation.held_calls = conversation.held_calls[index:]
+        conversation.turn_ran += index
         return True
+
+    def ran_before_held_calls(self, run_id: str) -> int:
+        conversation = self._conversations.get(run_id)
+        return conversation.turn_ran if conversation is not None else 0
 
     def discard_held_actions(self, run_id: str, reason: str) -> None:
         conversation = self._conversations.get(run_id)
@@ -420,6 +430,7 @@ class BrowserComputerUseBackend(AgentBackend):
             conversation.held_calls = list(conversation.last_calls)
             conversation.held_rationale = conversation.last_rationale
             return
+        ran += conversation.turn_ran
         conversation.not_run_reason = f"Not executed: {reason}" + (
             f"; the first {ran} action(s) of the turn DID run and must not be repeated" if ran else ""
         )
@@ -568,7 +579,6 @@ class BrowserComputerUseBackend(AgentBackend):
             if self.browser_runtime is not None and hasattr(self.browser_runtime, "get_current_url"):
                 current_url = await self.browser_runtime.get_current_url()
             error = None
-            tool_outputs: list[ToolOutput] = []
             declined = conversation.declined_reason is not None
             not_run = conversation.not_run_reason
             conversation.not_run_reason = None
@@ -577,16 +587,17 @@ class BrowserComputerUseBackend(AgentBackend):
                 conversation.declined_reason = None
             elif not_run is not None:
                 error = not_run
-            elif len(state.action_history) > conversation.acknowledged_actions and not state.action_history[-1].success:
-                error = state.action_history[-1].detail
-            if not declined and not_run is None and len(state.action_history) > conversation.acknowledged_actions:
-                tool_outputs = list(state.action_history[-1].tool_outputs or [])
-            ran = (
-                not declined
-                and not_run is None
-                and len(state.action_history) > conversation.acknowledged_actions
-                and state.action_history[-1].success
-            )
+            # Every action run for this turn: a replay after a page dialog adds a second one, and
+            # calls declined or set aside may follow tools that did run (KAN-446).
+            recorded = state.action_history[conversation.acknowledged_actions:]
+            tool_outputs = [output for done in recorded for output in done.tool_outputs or []]
+            if not declined and not_run is None and recorded and not recorded[-1].success:
+                error = recorded[-1].detail
+                if conversation.turn_ran:
+                    # A replay that is a batch failing part-way ran its children before the failed one too.
+                    total = conversation.turn_ran + (recorded[-1].batch_failed_index or 0)
+                    error = f"{error}; the first {total} action(s) of the turn DID run before this and must not be repeated"
+            ran = not declined and not_run is None and bool(recorded) and recorded[-1].success
             hold, conversation.pending_hold = conversation.pending_hold, None
             if ran and hold is not None:
                 conversation.key_hold = KeyHold(keys=hold.keys)
@@ -622,10 +633,17 @@ class BrowserComputerUseBackend(AgentBackend):
                 # note, memory, a stagnation hint) ride along with the answer; the
                 # full prompt went out on the first turn.
                 function_response["parts"].append({"text": self._hint_text(hints)})
+            if not declined and get_settings().short_context and running_plan_on():
+                # KAN-395: a plan written in a turn that is later condensed must still reach the model. The
+                # declined branch's full prompt already holds it.
+                reminder = plan_reminder(getattr(state, "running_plan", None)).strip()
+                if reminder:
+                    function_response["parts"].append({"text": reminder})
             conversation.contents.append(function_response)
             conversation.acknowledged_actions = len(state.action_history)
             conversation.pending_function_names = []
             conversation.last_calls = []
+            conversation.turn_ran = 0
         elif not conversation.contents or (
             not conversation.pending_function_names and conversation.contents[-1].get("role") == "model"
         ):
@@ -648,6 +666,7 @@ class BrowserComputerUseBackend(AgentBackend):
                     if keep > 0
                     else conversation.contents
                 )
+                sent = self._short_context(sent, state.run_id)
                 response_payload = await self.client.generate_turn(contents=sent)
             except GeminiPromptBlockedError as blocked:
                 # An API-call retry, not a change to any model action: same turn, older
@@ -661,12 +680,13 @@ class BrowserComputerUseBackend(AgentBackend):
                     retry_keep,
                 )
                 pruned = _with_recent_screenshots_only(conversation.contents, retry_keep, mark=keep > 0)
-                if pruned == sent:
+                pruned_view = self._short_context(pruned, state.run_id)
+                if pruned_view == sent:
                     # Nothing to drop from what was actually sent: an identical request would just be blocked again.
                     raise ModelBlockedError(blocked.block_reason) from blocked
                 first_usage = self.client.latest_usage() if hasattr(self.client, "latest_usage") else None
                 try:
-                    response_payload = await self.client.generate_turn(contents=pruned)
+                    response_payload = await self.client.generate_turn(contents=pruned_view)
                 except GeminiPromptBlockedError as again:
                     raise ModelBlockedError(again.block_reason) from again
                 if isinstance(first_usage, ModelUsage):
@@ -685,7 +705,15 @@ class BrowserComputerUseBackend(AgentBackend):
                 for function_call in response_payload["function_calls"]
                 if function_call.get("name")
             ]
+            # The open turn starts here: a conversation begun after a restart has older actions.
+            conversation.acknowledged_actions = len(state.action_history)
         return response_payload
+
+    def _short_context(self, contents: list[dict], run_id: str) -> list[dict]:
+        """What to send for ``contents`` (KAN-395); ``contents`` itself with the flag off."""
+        if not get_settings().short_context:
+            return contents
+        return gemini_contents_for_model(contents, self.person_notes_for(run_id), cache=self.summary_cache_for(run_id))
 
     def _take_hints(self, state: AgentState) -> list[tuple[str, str]]:
         """Pop the hints queued for this run (or the shared test bucket)."""
@@ -745,7 +773,7 @@ class BrowserComputerUseBackend(AgentBackend):
     def _words_of(response_payload: dict) -> str:
         """What the model said in a word-only reply: its text parts, "" when it wrote none."""
         # KAN-388: strip the PLAN block first, so a long plan cannot push the words past the cut.
-        return visible_words(BrowserComputerUseBackend._all_words_of(response_payload))[:2000]
+        return mask_then_cut(visible_words(BrowserComputerUseBackend._all_words_of(response_payload)), 2000)
 
     @staticmethod
     def _all_words_of(response_payload: dict) -> str:

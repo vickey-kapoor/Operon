@@ -34,6 +34,7 @@ from operon.agent.done_proof import (
     steps_cited,
     steps_hint,
     unproven_note,
+    unquoted,
 )
 from operon.agent.done_proof import load_rows as load_run_rows
 from operon.agent.done_proof import read_rows as read_run_rows
@@ -111,9 +112,15 @@ from operon.core.run_logging import (
     trace_logger,
 )
 from operon.core.running_plan_switch import running_plan_on, running_plan_scope
+from operon.core.secret_text import WITHHELD, mask_then_cut, saved_text
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, site_of, web_url_refusal
-from operon.core.vault import action_uses_secret, available_names, secrets_hint
+from operon.core.vault import (
+    action_uses_secret,
+    available_names,
+    mask_outside_placeholders,
+    secrets_hint,
+)
 from operon.executor.browser import Executor
 from operon.executor.browser_adapter import BrowserExecutor as UnifiedBrowserExecutor
 from operon.executor.desktop_adapter import DesktopExecutor as UnifiedDesktopExecutor
@@ -147,6 +154,7 @@ from operon.models.verification import (
 )
 from operon.store.approval_audit import append_event, request_event
 from operon.store.background_writer import bg_writer
+from operon.store.masked import masked_row, masked_to_compare
 from operon.store.memory import MemoryStore
 from operon.store.run_lifecycle import ending_in_step
 from operon.store.run_logger import append_step_log, append_step_log_critical
@@ -245,10 +253,11 @@ def _shorten(text: str, limit: int = 80) -> str:
 def _control_summary(control: AgentAction, *, full: bool = False) -> str:
     """One structure control for a person to approve: op, id, role, label (and option); never a typed value.
 
-    ``full`` keeps the whole label and option (the intent check judges the same text the trust gate did)."""
+    ``full`` keeps the whole label and option (the intent check judges the same text the trust gate did);
+    otherwise both are masked before the cut, since the text is saved with the pause (KAN-425)."""
     args = control.tool_args or {}
     name = " ".join(str(args.get("name") or "").split())
-    cut = (lambda text: text) if full else _shorten
+    cut = (lambda text: text) if full else (lambda text: _shorten(_masked_or_withheld(text)))
     label = f'{args.get("role", "control")} "{cut(name)}"' if name else str(args.get("role", "control"))
     summary = f"{args.get('op')} {args.get('control')} {label}"
     if args.get("option"):
@@ -264,19 +273,46 @@ def _acts_on_controls(action: AgentAction) -> bool:
     return any(_acts_on_controls(child) for child in (action.actions or []))
 
 
+def _holds_tool(action: AgentAction) -> bool:
+    """Whether the action is, or holds at any depth, a tool call."""
+    if action.action_type is ActionType.TOOL:
+        return True
+    return any(_holds_tool(child) for child in (action.actions or []))
+
+
+_FINGERPRINT_DIGEST = "sha256:"
+
+
 def _masked_or_withheld(text: str) -> str:
     """``text`` as it may be saved: secrets masked, or the fixed withheld line when they cannot be read."""
-    masked = AgentLoop._masked_checker_text(text)
-    return _INTENT_WITHHELD if masked is None else masked
+    return saved_text(text)
 
 
 def _masked_fields(action: AgentAction) -> AgentAction:
-    """A copy of ``action`` with its typed text and URL masked, for a description only. Masked field by
+    """A copy of ``action`` with its typed text, URL and key masked, for a description only. Masked field by
     field and before the description cuts them, so a mask never swallows the next thing named (KAN-407)."""
     updates = {
-        name: _masked_or_withheld(value) for name in ("text", "url") if (value := getattr(action, name))
+        name: _masked_or_withheld(value) for name in ("text", "url", "key") if (value := getattr(action, name))
     }
     return action.model_copy(update=updates) if updates else action
+
+
+def _shown_match(matched: str, *urls: str | None) -> str:
+    """A trust gate match or a host as a pause text may show it. A host comes lowercased out of one of
+    ``urls``, so when masking takes it out of that URL it is not shown either (KAN-425)."""
+    for url in urls:
+        if url and matched and matched in url.lower() and matched not in _masked_or_withheld(url).lower():
+            return "a site whose address holds a secret"
+    return matched
+
+
+def _saved_fingerprint(fingerprint: str) -> str:
+    """A gate fingerprint as ``state.json`` holds it: a digest, since the fingerprint names the typed text
+    (KAN-425). A digest stays as it is, so an approval compares equal before and after a restart, and one
+    saved raw by an older version still counts. It is unsalted: it keeps the text out of the file, no more."""
+    if fingerprint.startswith(_FINGERPRINT_DIGEST):
+        return fingerprint
+    return _FINGERPRINT_DIGEST + hashlib.sha256(fingerprint.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _approval_text(
@@ -419,9 +455,11 @@ def _one_line(text: str) -> str:
 
 
 _INTENT_ARG_CAP = 8000
-_INTENT_WITHHELD = "(withheld: the secrets could not be read to mask this text)"
+_INTENT_WITHHELD = WITHHELD
 _PERSON_INSTRUCTIONS_KEPT = 10
 _PERSON_INSTRUCTION_CHARS = 1000
+# The page dialog kinds Operon names to the model in its own words (KAN-395).
+_DIALOG_KINDS = frozenset({"alert", "confirm", "prompt", "beforeunload"})
 
 
 def _intent_args_cut(leaf: AgentAction) -> bool:
@@ -631,7 +669,8 @@ class _DialogPause(NamedTuple):
     held: bool  # the backend holds the calls that raised it
     child_index: int | None  # top-level batch child that raised it
     action_count: int  # actions in the turn (1 for a single action)
-    partial: bool = False  # an act_on_controls call: its earlier controls may have run, so it is never replayed
+    partial: bool = False  # a tool call raised it: it may already have run, so it is never replayed
+    controls: bool = False  # that call is or holds act_on_controls
 
 
 class _CreatedRuns:
@@ -729,6 +768,8 @@ class RunScratch:
     proof_rows: list[dict[str, Any]] = field(default_factory=list)
     # KAN-116: the last step that got the "write an Expect line" reminder.
     expect_reminded: int = 0
+    # KAN-426: the planner's steps as it wrote them, for the task note; ``plan.json`` holds a masked copy.
+    plan_steps: list[str] | None = None
 
     def release_backend_state(self) -> None:
         """Reset the fields that go with the backend's conversation (``_release_backend_run_state``).
@@ -958,11 +999,12 @@ class AgentLoop:
             self._gate_fingerprint(probe), "trust", check.category, check.verdict.value
         )
         self._scratch(run_id).pending_start_url = url
+        shown = _masked_or_withheld(url)
         if check.reason.startswith("ask mode"):
-            reason = f"Approval needed (ask mode): open the start page {url}. Approve to open it, or correct/stop."
+            reason = f"Approval needed (ask mode): open the start page {shown}. Approve to open it, or correct/stop."
         else:
             reason = (
-                f"Approve opening the start page {url}? (matched '{check.matched}'). "
+                f"Approve opening the start page {shown}? (matched '{check.matched}'). "
                 "Resume to approve, or correct/stop."
             )
         _trace("START_RUN -> TRUST_GATE", f"{check.verdict.value} (matched {check.matched!r})")
@@ -990,8 +1032,10 @@ class AgentLoop:
         dialog = self._peek(run_id).dialog_pause
         record.pending_approval = PendingApproval(
             dialog_kind=dialog.kind if dialog is not None else None,
-            dialog_message=dialog.message if dialog is not None else None,
-            fingerprint=pending[0] if pending else None,
+            # Masked: after a restart a message that held a secret matches no dialog, so the person is asked again.
+            dialog_message=_masked_or_withheld(dialog.message) if dialog is not None else None,
+            dialog_from_tool=dialog is not None and dialog.partial,
+            fingerprint=_saved_fingerprint(pending[0]) if pending else None,
             gate=pending[1] if pending else None,
             category=pending[2] if pending else "",
             verdict=pending[3] if pending else "",
@@ -1034,7 +1078,9 @@ class AgentLoop:
             # The page and its held calls are gone: the approve path arms the dialog and hints.
             scratch = self._scratch(run_id)
             if scratch.dialog_pause is None:
-                scratch.dialog_pause = _DialogPause(pending.dialog_kind, pending.dialog_message or "", False, None, 1)
+                scratch.dialog_pause = _DialogPause(
+                    pending.dialog_kind, pending.dialog_message or "", False, None, 1, pending.dialog_from_tool
+                )
         if pending.reason:
             record.pause_reason = pending.reason  # what the person is about to approve
 
@@ -1107,11 +1153,16 @@ class AgentLoop:
             add_hints = getattr(self.perception_service, "add_advisory_hints", None)
             if callable(add_hints):
                 add_hints([plan_hint(steps)], source="planner", run_id=record.run_id)
-            saved = {
+            self._scratch(record.run_id).plan_steps = list(steps)
+            shown = [mask_outside_placeholders(step, saved_text) for step in steps]
+            saved: dict[str, Any] = {
                 "model": settings.planner_model,
-                "steps": steps,
+                "steps": shown,
                 "usage": usage.model_dump(mode="json") if usage is not None else None,
             }
+            if any(WITHHELD in step for step in shown):
+                # No steps at all: a withheld line must never reach the model as a plan step (KAN-426).
+                saved.update(steps=[], withheld=WITHHELD)
             run_dir.mkdir(parents=True, exist_ok=True)
             (run_dir / "plan.json").write_text(json.dumps(saved, indent=2), encoding="utf-8")
         except Exception as exc:  # a planner problem must never fail a run
@@ -1332,6 +1383,19 @@ class AgentLoop:
             and self._peek(run_id).dialog_pause is None
             and not self._has_held_actions(run_id)  # a restart dropped the calls it asked about
         )
+        hint = run_control.peek_override_hint(run_id)
+        if not approve_gated_action and hint and hint.startswith(run_control.DECLINE_HINT):
+            # KAN-395: kept as a fixed sentence that names no action. A page dialog, the start page and a
+            # lost confirmation each have their own message.
+            waiting = self._peek(run_id)
+            if waiting.dialog_pause is None and waiting.pending_start_url is None:
+                if waiting.pending_gate is not None or self._has_held_actions(run_id):
+                    run_control.queue_decision(
+                        run_id, "The person declined the action you proposed just before this step; it did not run."
+                    )
+                elif not confirmation_lost and not run_control.person_words(hint):
+                    # A question answered in words has its words; a bare no has none.
+                    run_control.queue_decision(run_id, "The run was waiting for the person, and they said no.")
         scratch = self._peek(run_id)
         dialog_pause, scratch.dialog_pause = scratch.dialog_pause, None
         approved_dialog, scratch.dialog_approved = scratch.dialog_approved, None
@@ -1351,8 +1415,10 @@ class AgentLoop:
         elif not approve_gated_action:
             # A correction is not an approval: a backend holding the calls it paused
             # on (Gemini's require_confirmation) must not run them on the next step.
+            ran = self._ran_before_held_calls(run_id)
+            also = f"; the first {ran} action(s) of the turn DID run and must not be repeated" if ran else ""
             self._discard_held_actions(
-                run_id, "Not executed: the user declined this action and sent a correction."
+                run_id, f"Not executed: the user declined this action and sent a correction{also}."
             )
         if (
             approve_gated_action
@@ -1389,7 +1455,7 @@ class AgentLoop:
         elif approve_gated_action and pending is not None:
             fingerprint, gate, _category, _verdict = pending
             prior = self._peek(run_id).approved_gate_action
-            gates = prior[1] if prior is not None and prior[0] == fingerprint else frozenset()
+            gates = prior[1] if prior is not None and _saved_fingerprint(prior[0]) == _saved_fingerprint(fingerprint) else frozenset()
             self._scratch(run_id).approved_gate_action = (fingerprint, gates | {gate})
             if hasattr(record, "approval_count"):
                 record.approval_count += 1
@@ -1404,6 +1470,10 @@ class AgentLoop:
                     else "The person declined the action you asked to confirm. Do not repeat it unless asked."
                 )
                 add_hints([text], source="model_confirmation_answer", run_id=run_id)
+            if not approve_gated_action and not run_control.hand_back_unread(run_id):
+                run_control.queue_decision(
+                    run_id, "The person declined the action you asked to confirm; do not repeat it unless they ask."
+                )
         self._peek(run_id).pause_requested = False
         record.reopen()  # KAN-257, KAN-378: one place clears every end-of-run field
         if reviewing:
@@ -1470,23 +1540,29 @@ class AgentLoop:
         """The person's answer to a page dialog the executor cancelled (KAN-172).
 
         Yes: the executor accepts the next dialog of the run, once, but only this one (same
-        type and message), and the action that raised it runs again: the backend replays the
+        type and message). A GUI action that raised it runs again: the backend replays the
         calls it holds from the one that raised the dialog on (the same path a gate approval
-        takes); without held calls the model is told to repeat the action. No: the held
-        calls are dropped and the model is told the person declined."""
-        kind, message, held, child_index, action_count, partial = pause
+        takes); without held calls the model is told to repeat the action. A tool call is never
+        replayed: the model is told to check it. No: the held calls are dropped and the model is
+        told the person declined."""
+        kind, message, held, child_index, action_count, partial, controls = pause
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)
+        # Read before the held calls are cut or discarded: a replay's child index counts only what was left.
+        ran = (child_index or 0) + self._ran_before_held_calls(run_id)
         if approved:
             self._approve_dialog(run_id, (kind, message))
             if held and partial:
-                # The controls before the one that raised the dialog already ran, and the loop cannot
-                # tell which one it was: replaying the whole call could repeat them. The model re-decides.
+                # A tool call may already have run (some controls of one call, a shell command, a
+                # file write): replaying it could run it twice. The model re-decides.
                 held = False
-                self._discard_held_actions(
-                    run_id,
-                    "Not executed again: the call acts on several controls and some of them may already have run, "
-                    "so the model reads the controls again and repeats only what is still needed.",
+                why = (
+                    "the call acts on several controls and some of them may already have run, "
+                    "so the model reads the controls again and repeats only what is still needed"
+                    if controls
+                    else "the tool call may already have run, "
+                    "so the model checks its result and repeats only what is still needed"
                 )
+                self._discard_held_actions(run_id, f"Not executed again: {why}" + self._ran_before_text(ran))
             elif held and child_index is not None:
                 # Calls before the dialog-raising one already ran: replay from it on.
                 if not self._drop_ran_held_calls(run_id, child_index, action_count):
@@ -1494,13 +1570,16 @@ class AgentLoop:
                     self._discard_held_actions(
                         run_id,
                         "Not executed again: part of the turn already ran, so the model repeats the action"
-                        + self._ran_before_text(child_index),
+                        + self._ran_before_text(ran),
                     )
             if not held and callable(add_hints):
+                again = (
+                    "The tool call may already have run: check, and repeat only what is still needed; "
+                    if partial and not controls
+                    else "Repeat the action that opened it (only that action, not the ones before it); "
+                )
                 add_hints(
-                    [f"The person approved the page's {kind} dialog: {message!r}. "
-                     "Repeat the action that opened it (only that action, not the ones before it); "
-                     "the dialog will be accepted."],
+                    [f"The person approved the page's {kind} dialog: {message!r}. {again}the dialog will be accepted."],
                     source="dialog_answer",
                     run_id=run_id,
                 )
@@ -1508,8 +1587,15 @@ class AgentLoop:
         self._discard_held_actions(
             run_id,
             f"Not executed: the person declined the page's {kind} dialog and it was cancelled"
-            + self._ran_before_text(child_index),
+            + self._ran_before_text(ran),
         )
+        # Fixed wording: the page wrote ``message``, so it never goes under the person's section.
+        shown = f"{kind} dialog" if kind in _DIALOG_KINDS else "dialog"
+        if not run_control.hand_back_unread(run_id):  # a hand back is not a no
+            run_control.queue_decision(
+                run_id,
+                f"The person declined a page's {shown}; do not repeat the action that opened it unless they ask.",
+            )
         if callable(add_hints):
             add_hints(
                 [f"The person declined the page's {kind} dialog {message!r}; it was cancelled. "
@@ -1519,14 +1605,25 @@ class AgentLoop:
             )
 
     @staticmethod
-    def _ran_before_text(child_index: int | None) -> str:
+    def _ran_before_text(ran: int) -> str:
         """What ran before the dialog-raising action of a stopped batch, so the model does not redo it."""
-        if not child_index:
+        if not ran:
             return "."
         return (
-            f"; the first {child_index} action(s) of the turn DID run and must not be repeated, the next one ran "
+            f"; the first {ran} action(s) of the turn DID run and must not be repeated, the next one ran "
             "but its dialog was cancelled, and the rest did not run."
         )
+
+    def _ran_before_held_calls(self, run_id: str) -> int:
+        for service in {id(s): s for s in (self.policy_service, self.perception_service)}.values():
+            read = getattr(service, "ran_before_held_calls", None)
+            try:
+                count = read(run_id) if callable(read) else 0
+                if isinstance(count, int) and count > 0:
+                    return count
+            except Exception as exc:  # the message then names only what this stop saw
+                self._recovered(run_id, "ran_before_held_calls", exc)
+        return 0
 
     def _drop_ran_held_calls(self, run_id: str, index: int, action_count: int) -> bool:
         for service in {id(s): s for s in (self.policy_service, self.perception_service)}.values():
@@ -1828,7 +1925,9 @@ class AgentLoop:
         Runs before perceive(): combined backends (Gemini) choose the action inside
         perceive(), so a hint added after it would only reach the model a step late.
         """
-        arrived = run_control.pending_in_arrival_order(ctx.run_id)  # read before both are consumed
+        pending = run_control.pending_items(ctx.run_id)  # both read before anything is consumed
+        arrived = run_control.pending_in_arrival_order(ctx.run_id)
+        decisions = run_control.take_decisions(ctx.run_id)
         override_hint = run_control.consume_override_hint(ctx.run_id)
         note = run_control.consume_person_note(ctx.run_id)
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)
@@ -1855,6 +1954,16 @@ class AgentLoop:
                         run_id=ctx.run_id,
                     )
                 logger.info("Consumed user message for step %d (%d characters)", ctx.step_index, len(text))
+        # Their decisions and their own words, apart from the hints' wording, for a condensed request (KAN-395),
+        # in the order they arrived; a decision goes before the words that came with it. Memory only, and here
+        # rather than with a model call, so a failed call neither loses nor repeats them.
+        note_words = getattr(self.perception_service, "note_person_words", None)
+        note_decision = getattr(self.perception_service, "note_person_decision", None)
+        noted = [(seq, 0, sentence, note_decision) for seq, sentence in decisions]
+        noted += [(seq, 1, run_control.person_words(text), note_words) for seq, _, text in pending]
+        for _seq, _rank, said, note_it in sorted(noted, key=lambda item: item[:2]):
+            if callable(note_it):
+                note_it(said, run_id=ctx.run_id, step=ctx.step_index)
         if get_settings().intent_check:  # nothing is kept (or saved in state.json) with the check off
             for _, said in arrived:  # oldest first: the checker treats the newest as the one that wins
                 _remember_person_instruction(ctx.record, run_control.person_words(said))
@@ -1911,7 +2020,7 @@ class AgentLoop:
         ctx.decision = decision
         words = getattr(decision, "words_only", None)
         ctx.state.words_only_streak = ctx.state.words_only_streak + 1 if isinstance(words, str) else 0
-        _trace("  3 POLICY OK", f"{ctx.record_stage('policy', _t0):.2f}s  action={decision.action.action_type.value!r}  target={decision.action.target_element_id!r}  rationale={decision.rationale[:80]!r}")
+        _trace("  3 POLICY OK", f"{ctx.record_stage('policy', _t0):.2f}s  action={decision.action.action_type.value!r}  target={decision.action.target_element_id!r}  rationale={mask_then_cut(decision.rationale, 80)!r}")
         ctx.policy_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, "policy", self.policy_service)
         ctx.state.current_subgoal = decision.active_subgoal
         if plan is not None:
@@ -2244,12 +2353,16 @@ class AgentLoop:
         try:
             step_dir = safe_run_dir(self.run_store.root_dir, ctx.run_id) / f"step_{ctx.step_index}"
             step_dir.mkdir(parents=True, exist_ok=True)
-            (step_dir / "task_note.txt").write_text(note, encoding="utf-8")
+            (step_dir / "task_note.txt").write_text(saved_text(note), encoding="utf-8")
         except OSError as exc:
             self._recovered(ctx.run_id, "task_note", exc)
 
     def _saved_plan_steps(self, run_id: str) -> list[str]:
-        """The planner's steps from ``plan.json`` (empty when no plan was written)."""
+        """The planner's steps: as this process got them, else (after a restart) from ``plan.json``, which holds
+        them masked. Empty when no plan was written."""
+        kept = self._peek(run_id).plan_steps
+        if kept is not None:
+            return list(kept)
         try:
             data = json.loads((safe_run_dir(self.run_store.root_dir, run_id) / "plan.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -2340,10 +2453,15 @@ class AgentLoop:
                 # A resumed run: memory holds only the steps since the restart; the earlier ones are in the file.
                 await bg_writer.flush()
                 persisted = await asyncio.to_thread(load_run_rows, Path(self._run_log_path(ctx.run_id)))
-                rows = merge_rows(rows, persisted)
+                # KAN-433: the file's rows are masked, so mask this side too, or a typed secret looks unlogged.
+                # Masked text cannot tell two stored secrets apart; an unbroken run compares raw and can.
+                rows = merge_rows([masked_row(row) for row in rows], persisted)
+                closing = masked_to_compare(closing)
             actions, steps = read_run_rows(rows)
             proof_steps = ctx.decision.action.proof_steps
             findings = check_proof(closing, actions, steps, ctx.step_index, proof_steps)
+            if masked_to_compare(closing) != closing:
+                findings = unquoted(findings)  # KAN-433: the findings are saved and sent back to the model
             # KAN-364: the typed field is the source; the prose parser is a fallback whose use is logged, to be measured.
             cited_by = steps_cited(closing, proof_steps)[1]
             if cited_by == "prose":
@@ -2372,9 +2490,9 @@ class AgentLoop:
                         "note_number": counts.get("proof_notes", 0) if findings and can_reject else None,
                         # An unproven done past the cap (or on the last step) ends the run as before.
                         "stands": bool(findings) and not can_reject,
-                        "findings": [{"kind": f.kind, "detail": f.detail} for f in findings],
-                        "note": note if findings and can_reject else None,
-                        "closing_message": closing,
+                        "findings": [{"kind": f.kind, "detail": saved_text(f.detail)} for f in findings],
+                        "note": saved_text(note) if note and findings and can_reject else None,
+                        "closing_message": saved_text(closing),
                         "cited_by": cited_by,
                     },
                     indent=2,
@@ -2485,9 +2603,9 @@ class AgentLoop:
                     "model": get_settings().done_check_model,
                     "verdict": result.verdict,
                     "done": None if result.verdict == "error" else result.verdict == "accepted",
-                    "reason": result.reason,
-                    "error": result.error,
-                    "closing_message": closing,
+                    "reason": None if result.reason is None else saved_text(result.reason),
+                    "error": None if result.error is None else saved_text(result.error),
+                    "closing_message": saved_text(closing),
                     "screenshot": screenshot,
                     "usage": result.usage.model_dump(mode="json") if result.usage is not None else None,
                 },
@@ -2499,8 +2617,8 @@ class AgentLoop:
             return  # no reply arrived: nothing for the run's cost accounting to count
         prompt_path = step_dir / "done_check_prompt.txt"
         raw_path = step_dir / "done_check_raw.txt"
-        prompt_path.write_text(result.prompt, encoding="utf-8")
-        raw_path.write_text(result.raw, encoding="utf-8")
+        prompt_path.write_text(saved_text(result.prompt), encoding="utf-8")
+        raw_path.write_text(saved_text(result.raw), encoding="utf-8")
         usage_path = None
         if result.usage is not None:
             usage_path = step_dir / DONE_CHECK_USAGE_FILE
@@ -2561,11 +2679,11 @@ class AgentLoop:
                     {
                         "step_index": ctx.step_index,
                         "kind": expectation.kind.value,
-                        "text": expectation.text,
+                        "text": saved_text(expectation.text),
                         "source": expectation.source,
                         "change_ratio": round(ratio, 5),
                         "mismatch": note is not None,
-                        "note": note,
+                        "note": None if note is None else saved_text(note),
                     },
                     indent=2,
                 ),
@@ -2649,8 +2767,9 @@ class AgentLoop:
 
         The same pause the trust gate uses (WAITING_FOR_USER, approved by resuming). The backend
         holds the action that raised the dialog (``_note_not_executed``): approving replays it
-        once with the dialog accepted, declining drops it. Nothing here picks or replaces an
-        action; the only re-run is the one the person approved."""
+        once with the dialog accepted, unless a tool call raised it (never replayed), and
+        declining drops it. Nothing here picks or replaces an action; the only re-run is the one
+        the person approved."""
         if ctx.cancelled_dialog is None:
             return response
         if response.status is not RunStatus.RUNNING:
@@ -2658,20 +2777,27 @@ class AgentLoop:
             return response
         self._hint_cancelled_dialog(ctx, asked=True)
         kind, message, child_index = ctx.cancelled_dialog
-        shown = message if len(message) <= 300 else message[:300] + "..."
+        shown = _masked_or_withheld(message)  # a page can echo what was typed; masked before the cut
+        shown = shown if len(shown) <= 300 else shown[:300] + "..."
         question = f'The page asked: "{shown}" Accept?' if shown else f"The page showed a {kind} dialog. Accept?"
-        gate_text = f"{question} Resume to accept it and run the action again, or correct/stop."
+        children = ctx.decision.action.actions if ctx.decision.action.action_type is ActionType.BATCH else None
+        raised = ctx.decision.action
+        if children and child_index is not None and 0 <= child_index < len(children):
+            raised = children[child_index]
+        from_tool = _holds_tool(raised)
+        then = "accept it; the tool call is not run again" if from_tool else "accept it and run the action again"
+        gate_text = f"{question} Resume to {then}, or correct/stop."
         self._note_not_executed(
             ctx.run_id, f"the page's {kind} dialog was cancelled and the person was asked", ran=child_index or 0
         )
-        children = ctx.decision.action.actions if ctx.decision.action.action_type is ActionType.BATCH else None
         self._scratch(ctx.run_id).dialog_pause = _DialogPause(
             kind,
             message,
             self._has_held_actions(ctx.run_id),
             child_index,
             len(children) if children else 1,
-            _acts_on_controls(ctx.decision.action),
+            from_tool,
+            _acts_on_controls(raised),
         )
         pause = ctx.decision.model_copy(
             update={"action": AgentAction(action_type=ActionType.WAIT_FOR_USER, text=gate_text)}
@@ -3042,7 +3168,7 @@ class AgentLoop:
         if not action_uses_secret(leaf) or not hasattr(self.executor, "current_url_for_run"):
             return ""
         host = site_of(current_url)
-        text = f" on {host}" if host else " on an unknown site"
+        text = f" on {_shown_match(host, current_url)}" if host else " on an unknown site"
         leaves = _leaf_actions(whole) if whole is not None else [leaf]
         if leaves and leaves[0] is not leaf:
             text += " (current page; re-checked before typing, the batch stops if the site changes)"
@@ -3108,7 +3234,7 @@ class AgentLoop:
             self._scratch(run_id).pending_gate = (fingerprint, "confidence", "", "")
             return (
                 f"Confidence {decision.confidence:.0%} is below your threshold {threshold:.0%}. "
-                f"Planned action: {_describe_for_approval(action)}{_held_in_batch(action)}. "
+                f"Planned action: {_describe_for_approval(_masked_fields(action))}{_held_in_batch(action)}. "
                 "Click Proceed to approve or enter a correction hint."
             )
 
@@ -3164,7 +3290,8 @@ class AgentLoop:
                         else ""
                     )
                     # A phrase shown on its control is not repeated after the reason.
-                    why = trust.reason if _shows_phrase(leaf, leaves, matched_phrases) else f"{trust.reason}: '{trust.matched}'"
+                    matched = _shown_match(trust.matched, leaf.url, current_url)
+                    why = trust.reason if _shows_phrase(leaf, leaves, matched_phrases) else f"{trust.reason}: '{matched}'"
                     return (
                         f"Blocked by policy: {_whole_action_text(leaf, action, leaves, matched_phrases, hide=True)} "
                         f"({why}).{secret_note} It will not run autonomously — "
@@ -3177,7 +3304,7 @@ class AgentLoop:
                         "Approve to run it, or correct/stop."
                     )
                 # Per-control phrases are already in the approval text; don't repeat one overall.
-                overall = "" if _shows_phrase(leaf, leaves, matched_phrases) else f" (matched '{trust.matched}')."
+                overall = "" if _shows_phrase(leaf, leaves, matched_phrases) else f" (matched '{_shown_match(trust.matched, leaf.url, current_url)}')."
                 if trust.category:
                     return (
                         f"{_CATEGORY_LABELS.get(trust.category, trust.category.capitalize())}: approve {_whole_action_text(leaf, action, leaves, matched_phrases, hide=True)}"
@@ -3202,7 +3329,7 @@ class AgentLoop:
             self._scratch(run_id).secret_site_approved = site_of(current_url)
             self._scratch(run_id).pending_gate = (fingerprint, "trust", "account", TrustVerdict.CONFIRM.value)
             return (
-                f"Account: approve {_describe_for_approval(leaves[0])}"
+                f"Account: approve {_describe_for_approval(_masked_fields(leaves[0]))}"
                 f"{self._secret_site_suffix(leaves[0], current_url)}? "
                 "(the page changed since you approved). Resume to approve, or correct/stop."
             )
@@ -3216,7 +3343,7 @@ class AgentLoop:
             if blocked_path is not None:
                 _trace("  3 POLICY -> FILE_GUARD", f"blocked path {blocked_path!r}")
                 return (
-                    f"Blocked {leaf.action_type.value}: the path {blocked_path!r} is not "
+                    f"Blocked {leaf.action_type.value}: the path {_masked_or_withheld(blocked_path)!r} is not "
                     "named in the task and is outside the run directory and OPERON_ALLOWED_FILE_ROOTS. "
                     "Restart with the path in the task, allow its folder, or stop the run."
                 )
@@ -3234,7 +3361,7 @@ class AgentLoop:
         prior = self._peek(run_id).approved_gate_action
         if prior is None:
             return frozenset()
-        if prior[0] != self._gate_fingerprint(action):
+        if _saved_fingerprint(prior[0]) != _saved_fingerprint(self._gate_fingerprint(action)):
             if drop:
                 self._peek(run_id).approved_gate_action = None  # the policy moved on
             return frozenset()
@@ -3268,7 +3395,7 @@ class AgentLoop:
         if action.action_type is ActionType.TOOL and action.tool in STRUCTURE_TOOL_NAMES and action.tool_args:
             # Typed values and chosen options are what the gate judged, but the stored fingerprint holds only a
             # digest of them: a re-decided call with other values is another call (KAN-270). The digest is an
-            # unsalted SHA-256 kept in pending_approval (like a TYPE's text in its fingerprint), not a secret store.
+            # unsalted SHA-256, not a secret store.
             fingerprint += "|args:" + hashlib.sha256(
                 json.dumps(action.tool_args, sort_keys=True, default=str).encode()
             ).hexdigest()
@@ -3753,10 +3880,16 @@ class AgentLoop:
                 visible_element_names=element_names,
                 gemini_client=self.gemini_client,
             )
+            # Written by a model from what is on the screen, so it may quote a secret (KAN-425).
+            hitl_message = _masked_or_withheld(hitl_message)
         state.hitl_message = hitl_message
         if hasattr(state, "pause_reason"):
-            # What the person is asked to approve or fix, in the loop's own words.
-            state.pause_reason = getattr(decision.action, "text", None) or hitl_message
+            # What the person is asked to approve or fix, in the loop's own words. A gate's text masked its
+            # fields already; the model's own question is masked whole.
+            reason = getattr(decision.action, "text", None)
+            if reason and (step_ctx is None or decision is step_ctx.decision):
+                reason = _masked_or_withheld(reason)
+            state.pause_reason = reason or hitl_message
 
         if log_step:
             executed_action = ExecutedAction(
@@ -3846,8 +3979,9 @@ class AgentLoop:
             start_escalation_timer,
         )
 
-        # Fire desktop notification (best-effort).
-        notify_desktop(title="Operon needs you", message=message[:120])
+        # Fire desktop notification (best-effort). It stays in the OS notification history, so secrets are
+        # masked before the cut, and the text is withheld when they cannot be read, like the webhook (KAN-421).
+        notify_desktop(title="Operon needs you", message=_masked_or_withheld(message)[:120])
 
         # POST webhook (reliable channel — always attempted, always logged).
         asyncio.create_task(

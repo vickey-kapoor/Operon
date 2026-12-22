@@ -47,6 +47,10 @@ NAMED_ONLY = {"cell", "listitem"}  # too many unlabelled ones to be useful
 OPTION_ROLES = {"list-item", "menu-item", "check-menu-item", "radio-menu-item"}
 
 
+class MayHaveActed(Exception):
+    """The acting accessibility call failed after it was sent, so the control may have been acted on."""
+
+
 def parse_handle(handle: str) -> tuple[str, str, str] | None:
     """(object id, role, name). The id is the accessibility object's own identity, never its
     position, so a reordered or shortened list cannot make a handle point at another control."""
@@ -147,19 +151,26 @@ def perform(root: Any, handle: str, op: str, value: str | None) -> dict[str, Any
         return {"ok": False, "note": "the control is gone"}
     if ROLE_WORDS.get(node.raw_role()) != role or (node.name() or "").strip() != name:
         return {"ok": False, "note": "the control changed; read the controls again"}
-    if op == "click":
-        ok = node.click()
-        return {"ok": ok, "note": "clicked" if ok else "the control cannot be clicked"}
-    if op == "type":
-        if value is None:
-            return {"ok": False, "note": "no text given"}
-        ok = node.type_text(value)
-        return {"ok": ok, "note": "typed" if ok else "the control is not editable"}
-    if op == "select":
-        if value is None:
-            return {"ok": False, "note": "no option given"}
-        ok = node.select(value)
-        return {"ok": ok, "note": "selected" if ok else "no such option"}
+    try:
+        if op == "click":
+            ok = node.click()
+            return {"ok": ok, "note": "clicked" if ok else "the control cannot be clicked"}
+        if op == "type":
+            if value is None:
+                return {"ok": False, "note": "no text given"}
+            ok = node.type_text(value)
+            return {"ok": ok, "note": "typed" if ok else "the control is not editable"}
+        if op == "select":
+            if value is None:
+                return {"ok": False, "note": "no option given"}
+            ok = node.select(value)
+            return {"ok": ok, "note": "selected" if ok else "no such option"}
+    except MayHaveActed:
+        # None of the words agent/channels.py reads as "did not run" (KAN-435).
+        return {"ok": False, "uncertain": True, "note": (
+            "the accessibility call failed after it was sent and the control may have been acted on. "
+            "Read the controls again and check the screenshot before trying again"
+        )}
     return {"ok": False, "note": f"unknown op {op}"}
 
 
@@ -282,10 +293,15 @@ def _make_adapter(Atspi: Any) -> Any:
             try:
                 a = self.acc.get_action_iface()
                 if a is not None and a.get_n_actions() > 0:
-                    return bool(Atspi.Action.do_action(a, 0))
+                    try:
+                        return bool(Atspi.Action.do_action(a, 0))
+                    except Exception as exc:  # a lost D-Bus reply: the action may have happened
+                        raise MayHaveActed from exc
                 # No action on this control: say so, and the model clicks the pixels instead. A mouse
                 # click made here would skip the desktop click gate (visual servo, monitor bounds).
                 return False
+            except MayHaveActed:
+                raise
             except Exception:
                 return False
 
@@ -297,7 +313,12 @@ def _make_adapter(Atspi: Any) -> Any:
                 c = self.acc.get_component_iface()
                 if c is not None:
                     c.grab_focus()
-                return bool(Atspi.EditableText.set_text_contents(e, text))
+                try:
+                    return bool(Atspi.EditableText.set_text_contents(e, text))
+                except Exception as exc:
+                    raise MayHaveActed from exc
+            except MayHaveActed:
+                raise
             except Exception:
                 return False
 
@@ -320,8 +341,14 @@ def _make_adapter(Atspi: Any) -> Any:
                 parent = target.acc.get_parent()
                 sel = parent.get_selection_iface() if parent is not None else None
                 if sel is not None:
-                    return bool(Atspi.Selection.select_child(sel, target.acc.get_index_in_parent()))
+                    index = target.acc.get_index_in_parent()
+                    try:
+                        return bool(Atspi.Selection.select_child(sel, index))
+                    except Exception as exc:
+                        raise MayHaveActed from exc
                 return target.click()
+            except MayHaveActed:
+                raise
             except Exception:
                 return False
 

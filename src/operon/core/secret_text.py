@@ -12,13 +12,15 @@ import json
 import re
 import threading
 import urllib.parse
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 # This module imports only the standard library at load time, so the eval dashboard import (which has no Operon install
 # and no pydantic) can load it by file path and still apply the shape rules. The vault and the settings are imported
-# inside the two functions that need them. ``REDACTED`` must equal ``vault.REDACTED`` (a test checks it).
+# inside the functions that need them. ``REDACTED`` must equal ``vault.REDACTED`` (a test checks it).
 REDACTED = "[secret]"
+# What a saved file holds in place of a text when the stored secrets cannot be read to mask it.
+WITHHELD = "(withheld: the secrets could not be read to mask this text)"
 
 
 def _redact(text: str, needles: Iterable[str]) -> str:
@@ -410,14 +412,20 @@ def _float_in(value: float, numbers: set[float]) -> bool:
         return False
 
 
-def _clean_json_value(value: object, needles: list[str], wanted: set[str], numbers: set[float] | None = None) -> object:
+def _clean_json_value(
+    value: object,
+    needles: list[str],
+    wanted: set[str],
+    numbers: set[float] | None = None,
+    clean: Callable[[str, Iterable[str]], str] = clean_text,
+) -> object:
     """Walk parsed JSON and mask text inside string values and keys only.
 
     A number that equals a secret becomes the string ``[secret]`` (the type changes, the JSON
     stays valid and the value is hidden). The whole value of a key named in ``SENSITIVE_HEADERS`` (any letter case) is masked.
     """
     if isinstance(value, str):
-        return clean_text(value, needles)
+        return clean(value, needles)
     if isinstance(value, bool) or value is None:
         return value
     if numbers is None:
@@ -430,7 +438,7 @@ def _clean_json_value(value: object, needles: list[str], wanted: set[str], numbe
         if len(value) == 2 and isinstance(value[0], str) and value[0].strip().lower() in SENSITIVE_HEADERS:
             # a header stored as a [name, value] pair
             return [clean_text(value[0], needles), REDACTED if value[1] is not None and not isinstance(value[1], bool) else value[1]]
-        return [_clean_json_value(item, needles, wanted, numbers) for item in value]
+        return [_clean_json_value(item, needles, wanted, numbers, clean) for item in value]
     if isinstance(value, dict):
         out: dict[str, object] = {}
         lowered = {str(k).lower(): k for k in value}
@@ -443,7 +451,7 @@ def _clean_json_value(value: object, needles: list[str], wanted: set[str], numbe
             if sensitive and item is not None and not isinstance(item, bool):
                 out[clean_key] = REDACTED
             else:
-                out[clean_key] = _clean_json_value(item, needles, wanted, numbers)
+                out[clean_key] = _clean_json_value(item, needles, wanted, numbers, clean)
         return out
     return value
 
@@ -498,6 +506,7 @@ class Masker:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._local = threading.local()  # set while this thread is inside needles()
         self._key: object = None
         self._needles = Needles()
 
@@ -509,11 +518,25 @@ class Masker:
         (nothing is read or cached), so one export reads the vault once.
 
         An unreadable stored value raises ``SecretError`` (``strict``, the default: a caller that writes a file must
-        fail closed), or with ``strict=False`` is left out of an uncached set, as the vault's own reads do."""
+        fail closed), or with ``strict=False`` is left out of an uncached set, as the vault's own reads do.
+
+        A call made while this thread is already reading the needles (something logged or printed from in there)
+        raises ``SecretError`` whatever ``strict`` is, so the caller withholds instead of deadlocking."""
         from operon.core import vault
 
         if stored is not None:
             return secret_needles(stored)
+        if getattr(self._local, "reading", False):
+            raise vault.SecretError("the secrets are already being read on this thread")
+        self._local.reading = True
+        try:
+            return self._current(strict)
+        finally:
+            self._local.reading = False
+
+    def _current(self, strict: bool) -> Needles:
+        from operon.core import vault
+
         signature = vault.signature()
         key = (signature, tuple(_env_secret_values()))  # taken before the read: a write during it rebuilds next time
         readable = all(isinstance(entry[3], str) for entry in signature)  # a file the signature could not read
@@ -535,8 +558,13 @@ class Masker:
         return clean_text(text, self.needles())
 
     def mask_json(self, value: object) -> object:
+        from operon.core import vault
+
+        def clean(text: str, known: Iterable[str]) -> str:  # a {{secret:NAME}} placeholder stays readable (KAN-441)
+            return vault.mask_outside_placeholders(text, lambda part: clean_text(part, known))
+
         needles = self.needles()
-        return _clean_json_value(value, needles, {n for n in needles if n})
+        return _clean_json_value(value, needles, {n for n in needles if n}, clean=clean)
 
 
 _MASKER = Masker()
@@ -545,6 +573,15 @@ _MASKER = Masker()
 def default_masker() -> Masker:
     """The shared masker (one cache for the whole process)."""
     return _MASKER
+
+
+_ERROR_NOT_SHOWN = "The request failed. The error text is not shown."
+
+
+def error_for_api(error: BaseException | str) -> str:
+    """An error text as an API answer or event may show it (KAN-430): masked, and never empty, since a client
+    that tests ``if error`` would take an empty one for a success."""
+    return mask_for_api(str(error)) or _ERROR_NOT_SHOWN
 
 
 def mask_for_api(text: str | None) -> str | None:
@@ -558,3 +595,46 @@ def mask_for_api(text: str | None) -> str | None:
         return _MASKER.mask(text)
     except vault.SecretError:
         return ""
+
+
+def saved_text(text: str) -> str:
+    """``text`` as it may be written to disk (KAN-426): masked, or ``WITHHELD`` when the secrets cannot be read."""
+    from operon.core import vault
+
+    try:
+        return default_masker().mask(text)
+    except (vault.SecretError, OSError):
+        return WITHHELD
+
+
+def saved_json(value: object, *, indent: int | None = None) -> str:
+    """``value`` as a JSON file may hold it (KAN-426): masked inside its strings, so it stays valid JSON, or
+    ``{"withheld": WITHHELD}`` when the secrets cannot be read."""
+    from operon.core import vault
+
+    try:
+        # A round trip first: a tuple or a non-string key is walked as the JSON it will be written as.
+        masked = default_masker().mask_json(json.loads(json.dumps(value)))
+    except (vault.SecretError, OSError):
+        masked = {"withheld": WITHHELD}
+    return json.dumps(masked, indent=indent)
+
+
+def mask_then_cut(text: str, limit: int) -> str:
+    """``text`` cut to ``limit``: unchanged when it fits, else masked before the cut, so a secret across the
+    cut leaves no fragment the masker would no longer match (``WITHHELD`` when the secrets cannot be read)."""
+    return text if len(text) <= limit else saved_text(text)[:limit]
+
+
+def cut_without_fragment(text: str, limit: int) -> str:
+    """Like ``mask_then_cut``, for a cut the model reads (a plan step, the task note): when the secrets cannot
+    be read the text is cut as it is, never replaced by the withheld line. Every saved copy of it is withheld
+    then anyway."""
+    return text if len(text) <= limit else masked_for_model(text)[:limit]
+
+
+def masked_for_model(text: str) -> str:
+    """``text`` masked for a caller about to cut what the model reads: as it is, never the withheld line, when
+    the secrets cannot be read."""
+    masked = saved_text(text)
+    return text if masked == WITHHELD else masked

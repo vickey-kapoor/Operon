@@ -11,14 +11,15 @@ import argparse
 import json
 import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from operon.agent.structure import ACT_ON_CONTROLS, READ_CONTROLS
 from operon.agent.tools import HTTP_GET, LIST_DIR, READ_FILE, RUN_SHELL, WRITE_FILE
 from operon.core.key_names import chord_names
+from operon.core.secret_text import REDACTED, WITHHELD, mask_then_cut
 from operon.core.settings import get_settings
 from operon.models.policy import ActionType
 
@@ -188,6 +189,22 @@ def check_done(message: str, actions: Sequence[LoggedAction]) -> tuple[DoneFindi
     for sentence in _sentences(message):
         findings.extend(_unlogged_claims(sentence, actions))
     return tuple(findings)
+
+
+def unquoted(findings: Sequence[DoneFinding]) -> tuple[DoneFinding, ...]:
+    """The findings with no words from the message: each keeps its kind (and the claim verb).
+
+    For a message that holds a stored secret (KAN-433): the check straightens quotes and cuts at them, so a
+    piece of the secret in a detail would no longer match the masker.
+    """
+    return tuple(
+        DoneFinding(f.kind, "words left out, the message holds a [secret]")
+        if f.kind == "admitted_gap"
+        else DoneFinding(f.kind, f.detail.partition(' "')[0])
+        if f.kind == "unlogged_action"
+        else f  # the step findings are fixed phrases
+        for f in findings
+    )
 
 
 def unproven_note(findings: Sequence[DoneFinding]) -> str:
@@ -409,13 +426,13 @@ CAN_BE_PROOF_BY_TOOL: dict[str, bool] = {
 }
 
 
-def _held_for_user(executed: dict[str, Any]) -> bool:
+def _held_for_user(executed: Any) -> bool:
     """The hand-over row: the held action did not run, so it is no proof."""
-    flag = executed.get("handed_over")
+    flag = _read(executed, "handed_over")
     if isinstance(flag, bool):
         return flag
     # Fallback for run files from before the typed flag (KAN-365).
-    detail = executed.get("detail")
+    detail = _read(executed, "detail")
     return isinstance(detail, str) and detail.startswith("Paused for user:")
 
 
@@ -744,7 +761,7 @@ def _split(message: str, breaks: frozenset[str]) -> list[str]:
 
 
 def _detail(clause: str) -> str:
-    return " ".join(clause.split())[:_DETAIL_LIMIT]
+    return mask_then_cut(" ".join(clause.split()), _DETAIL_LIMIT)
 
 
 def _word_char(char: str) -> bool:
@@ -1150,7 +1167,8 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
     Desktop's ``Launch failed:`` and Linux's ``launch failed:`` mean no app was started.
     The visual servo refuses a blank click target before the pointer moves.
     ``OSWorld VM unreachable:`` is a connect error or a 4xx: the first command never ran.
-    ``unreachable after typing`` and ``gave no good answer`` may already have sent input.
+    ``Run environment unreachable:`` means, since KAN-429, that the request never ran on the guest.
+    ``unreachable after typing`` and ``gave no good answer`` may already have sent input and still count.
     ``is blocked for safety`` is alt+F4 refused before any key goes down.
     ``outside all monitor bounds`` is a click the desktop refused before the pointer moved.
     A held key that is not a modifier is refused before the pointer moves.
@@ -1172,6 +1190,7 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
         "launch_app:",
         "launch_app requires",
         "osworld vm unreachable:",
+        "run environment unreachable:",
     )) or "only supports launch_app" in lowered or "is blocked for safety" in lowered or (
         "only shift, ctrl, alt or the windows/command key can be held" in lowered
     ) or "is not supported on an osworld machine" in lowered:
@@ -1302,7 +1321,11 @@ def _type_broke_off(executed: dict[str, Any]) -> bool:
 
 
 def _collect_broken_type(action: dict[str, Any], found: list[LoggedAction]) -> None:
-    """Keep the focus click and none of the text. The text may already be on the clipboard."""
+    """Keep the focus click and none of the text. The text may already be on the clipboard.
+
+    Also used for any other type with none of its text confirmed (KAN-438): an empty type action
+    would let an unquoted "I typed the text" pass.
+    """
     _focus_click(action, found)
     found.append(LoggedAction("clipboard_lost", replaces_clipboard=True))
 
@@ -1314,8 +1337,22 @@ def _typed_prefix_count(executed: dict[str, Any]) -> int | None:
     return None
 
 
+def _countable(text: str) -> str:
+    """The part of a type's text that a count of sent characters applies to.
+
+    The count is of the raw text. A saved copy lines up with it only up to the first mask (KAN-433).
+    """
+    folded = text.replace("\r\n", "\n")
+    for marker in (REDACTED, WITHHELD):
+        folded = folded.partition(marker)[0]
+    return folded
+
+
 def _confirmed_type_text(action: dict[str, Any], executed: dict[str, Any]) -> str | None:
     """The prefix OSWorld confirms it sent, when a type stopped between chunks.
+
+    ``""`` means no text can be shown (``_nothing_confirmed`` says whether any was sent). None
+    means the run file says nothing about a prefix.
 
     The count is of the text OSWorld types, which folds ``\\r\\n`` to ``\\n`` before it
     chunks. Slicing the original text stops short of what that count covers.
@@ -1327,8 +1364,8 @@ def _confirmed_type_text(action: dict[str, Any], executed: dict[str, Any]) -> st
         return None
     count = _typed_prefix_count(executed)
     if count is not None:
-        # A secret is recorded as 0: no part of that text is confirmed.
-        return text.replace("\r\n", "\n")[:count]
+        # A secret is recorded as 0, even if part of it was sent: no part of that text is confirmed.
+        return _countable(text)[:count]
     # Fallback for run files from before the typed field: read the count out of the text.
     detail = executed.get("detail")
     if not isinstance(detail, str):
@@ -1339,8 +1376,25 @@ def _confirmed_type_text(action: dict[str, Any], executed: dict[str, Any]) -> st
         return ""
     match = _TYPED_PREFIX.search(detail)
     if match is None:
-        return None
-    return text.replace("\r\n", "\n")[: int(match.group(1))]
+        # KAN-432: an old first-command refusal saved no count; none of the text was typed.
+        body = _failure_of(detail, "type") or detail
+        return "" if body.startswith("VM refused type: ") else None
+    return _countable(text)[: int(match.group(1))]
+
+
+def _nothing_confirmed(action: dict[str, Any], executed: dict[str, Any]) -> bool:
+    """A type with none of its text confirmed, so the log shows no typing (KAN-438).
+
+    A count above 0 is typing even when no text is left to show: a saved copy masked from its
+    first character has none (KAN-433).
+    """
+    if _confirmed_type_text(action, executed) != "":
+        return False
+    count = _typed_prefix_count(executed)
+    if count is None:
+        match = _TYPED_PREFIX.search(str(executed.get("detail") or ""))
+        count = int(match.group(1)) if match else 0
+    return count == 0
 
 
 def _keep_typed_prefix(action: dict[str, Any], executed: dict[str, Any], found: list[LoggedAction]) -> None:
@@ -1507,7 +1561,8 @@ def _collect_stopping_input(child: dict[str, Any], executed: dict[str, Any], fou
     """Keep input a failed batch child may already have sent.
 
     The same pre-input refusals as a standalone action still drop it. A type that names how
-    many characters were sent keeps only that prefix, and not Enter, which comes last.
+    many characters were sent keeps only that prefix, and not Enter, which comes last. With
+    none confirmed it keeps the focus click and no type (KAN-438).
     A failed ``write_clipboard`` did not copy, so it does not become known clipboard text.
     """
     action_type = child.get("action_type")
@@ -1515,6 +1570,9 @@ def _collect_stopping_input(child: dict[str, Any], executed: dict[str, Any], fou
         return
     detail = executed.get("detail")
     if action_type == "type":
+        if _nothing_confirmed(child, executed):
+            _collect_broken_type(child, found)
+            return
         prefix = _confirmed_type_text(child, executed)
         if prefix is not None:
             found.append(LoggedAction("type", text=prefix, replaces_clipboard=True))
@@ -1580,7 +1638,11 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
             _focus_click(action, found)
         elif action.get("action_type") == "type" and _type_broke_off(executed):
             _collect_broken_type(action, found)
-        elif not _refused_before_running(executed):
+        elif _refused_before_running(executed):
+            pass
+        elif _nothing_confirmed(action, executed):
+            _collect_broken_type(action, found)
+        else:
             # A failed copy did not put this text on the clipboard.
             if action.get("action_type") != "write_clipboard" or executed.get("success") is True:
                 _collect_action(action, found)
@@ -1629,6 +1691,99 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
             _collect_failed_level(stopping, _fail_indexes(executed), executed, found)
         attach.append(stopping)
     _attach_structure(attach, output_list, found)
+
+
+class RanLeaves(NamedTuple):
+    """How far one executed action got: the single (non-batch) actions in it."""
+
+    ran: list[Any]  # the ones that ran, in order, nested batches flattened
+    unrun: int  # how many did not
+    untyped: bool  # the last one that ran is a type a dialog stopped before any text was sent
+    unfinished: Any | None = None  # the one a failed batch stopped on: it may have sent input
+
+
+def _read(obj: Any, name: str) -> Any:
+    return obj.get(name) if isinstance(obj, Mapping) else getattr(obj, name, None)
+
+
+def _kind(action: Any) -> Any:
+    value = _read(action, "action_type")
+    return getattr(value, "value", value)
+
+
+def _all_leaves(action: Any) -> list[Any]:
+    if _kind(action) != "batch":
+        return [action]
+    children = _read(action, "actions")
+    return [leaf for child in children for leaf in _all_leaves(child)] if isinstance(children, list) else []
+
+
+def _ran_at_level(batch: Any, index: Any, deeper: list[int], stopped: bool) -> list[Any]:
+    """The leaves of ``batch`` that ran, when it stopped (a dialog) or failed on child ``index``."""
+    children = _read(batch, "actions")
+    if not isinstance(children, list) or not isinstance(index, int) or not 0 <= index < len(children):
+        return _all_leaves(batch)
+    ran = [leaf for child in children[:index] for leaf in _all_leaves(child)]
+    last = children[index]
+    if _kind(last) == "batch" and deeper:
+        ran += _ran_at_level(last, deeper[-1], deeper[:-1], stopped)
+    elif stopped:
+        ran += _all_leaves(last)
+    return ran
+
+
+def _failed_leaf(batch: Any, index: Any, deeper: list[int]) -> Any:
+    """The single action a failed ``batch`` stopped on, or None when the indexes do not reach one."""
+    children = _read(batch, "actions")
+    if not isinstance(children, list) or not isinstance(index, int) or not 0 <= index < len(children):
+        return None
+    child = children[index]
+    if _kind(child) != "batch":
+        return child
+    return _failed_leaf(child, deeper[-1], deeper[:-1]) if deeper else None
+
+
+def ran_leaves(executed: Any) -> RanLeaves:
+    """What one executed action really did, not what was asked for (KAN-447).
+
+    Takes an ``ExecutedAction``, an object shaped like one, or its ``run.jsonl`` dict, and returns
+    the original action objects. A single action counts as ran whether or not it succeeded.
+    """
+    action = _read(executed, "action")
+    if action is None:
+        return RanLeaves([], 0, False)
+    every = _all_leaves(action)
+    if _read(executed, "failure_category") == "stale_target_before_action":
+        return RanLeaves([], len(every), False)  # the fresh look skipped it all
+    success = _read(executed, "success") is True
+    names = ("detail", "inner_failed_indexes", "inner_stopped_indexes", "stopped_before_typing")
+    fields = {name: _read(executed, name) for name in names}
+    ran = every
+    unfinished = None
+    if _kind(action) == "batch":
+        deeper = _stop_indexes(fields) if success else _fail_indexes(fields)
+        index = _read(executed, "batch_failed_index")
+        ran = _ran_at_level(action, index, deeper, success)
+        unfinished = None if success else _failed_leaf(action, index, deeper)
+    untyped = success and bool(ran) and _kind(ran[-1]) == "type" and _stopped_before_typing(fields)
+    return RanLeaves(ran, len(every) - len(ran), untyped, unfinished)
+
+
+def step_outcome(executed: Any) -> dict[str, Any]:
+    """How far one step got, with no free text, for the live step event and the replay command (KAN-454).
+
+    Takes what :func:`ran_leaves` takes. A step handed to a person ran nothing and has no ``action_ok``.
+    """
+    leaves = ran_leaves(executed)
+    held = _held_for_user(executed)
+    ran = 0 if held else len(leaves.ran)
+    return {
+        "action_ok": None if held else _read(executed, "success") is True,
+        "actions_ran": ran,
+        "actions_total": len(leaves.ran) + leaves.unrun,
+        "stopped_before_typing": not held and leaves.untyped,
+        "failed_on": None if held or leaves.unfinished is None else _kind(leaves.unfinished),
+    }
 
 
 def _actions_in_row(row: dict[str, Any]) -> list[LoggedAction]:

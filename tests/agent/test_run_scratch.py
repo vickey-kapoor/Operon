@@ -124,7 +124,7 @@ def test_releasing_backend_state_resets_and_keeps_exactly_these_fields() -> None
     }  # fmt: skip
     kept = {
         "structure_controls_judged", "pending_gate", "approved_gate_action", "pending_audit",
-        "pause_requested", "opening_start_url", "pending_restored", "proof_rows",
+        "pause_requested", "opening_start_url", "pending_restored", "proof_rows", "plan_steps",
     }  # fmt: skip
     names = {f.name for f in dataclasses.fields(RunScratch)}
     assert names == reset | kept and not reset & kept, (
@@ -137,7 +137,7 @@ def test_releasing_backend_state_resets_and_keeps_exactly_these_fields() -> None
         "secret_site_approved": "x.test", "pause_requested": True, "pending_start_url": "https://x.test",
         "opening_start_url": True, "pending_restored": True, "dialog_pause": ("alert", "m", False, None, 1),
         "dialog_approved": ("accept", "m"), "dialog_skipped_fp": "k", "proof_rows": [{"r": 1}],
-        "expect_reminded": 3,
+        "expect_reminded": 3, "plan_steps": ["a"],
     }  # fmt: skip
     assert set(filled) == names
     scratch = RunScratch()

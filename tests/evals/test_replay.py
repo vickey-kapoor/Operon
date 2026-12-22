@@ -932,6 +932,19 @@ def test_keep_screenshots_is_recorded_and_a_change_is_a_note():
     assert rp.model_view_changes(old, on)
 
 
+def test_short_context_is_recorded_only_when_on_and_a_change_is_a_note():
+    settings = {"OPERON_DESKTOP_BACKEND": "computer_use"}
+    with rp.loop_environment(settings):
+        off = rp.model_view("desktop", settings, (1280, 720))
+    with rp.loop_environment({**settings, "OPERON_SHORT_CONTEXT": "on"}):
+        on = rp.model_view("desktop", {**settings, "OPERON_SHORT_CONTEXT": "on"}, (1280, 720))
+    assert "short_context" not in off and on["short_context"] is True
+    for old, new, said in ((off, on, "condensed"), (on, off, "whole")):
+        changes = rp.model_view_changes(old, new)
+        assert changes and said in changes[0] and "only a paid run" in changes[0]
+    assert rp.model_view_changes(on, on) == []
+
+
 def test_a_change_to_the_give_up_schema_shows_up(recording, monkeypatch):
     from operon.agent.backends import browser_computer_use as bcu
 
@@ -1060,3 +1073,61 @@ def test_a_path_inside_the_run_folder_is_still_found(tmp_path):
 def test_a_normal_run_still_records_with_its_own_absolute_paths(tmp_path):
     run_dir = _fresh_run(tmp_path)
     assert len(rp.record_run(run_dir, task="t", mode="desktop")["turns"]) == 4
+
+
+def test_the_typed_prefix_count_reaches_the_replayed_action(tmp_path):
+    # KAN-438: a replay that dropped the count would read a stopped type as a different one.
+    from operon.models.policy import ActionType, AgentAction
+
+    action = {"action_type": "type", "text": "hello"}
+    row = {"step_index": 1, "executed_action": {
+        "action": action, "success": False, "detail": "stopped", "typed_prefix_chars": 0}}
+    (tmp_path / "run.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    steps = rp.logged_steps(tmp_path)
+    assert steps[0]["typed_prefix_chars"] == 0
+    older = {k: v for k, v in steps[0].items() if k != "typed_prefix_chars"}  # an earlier recording
+    screen = rp.ReplayExecutor(64, 48, tmp_path, [steps[0], older])
+    typed = AgentAction(action_type=ActionType.TYPE, text="hello", x=1, y=2)
+    assert asyncio.run(screen.execute(typed)).typed_prefix_chars == 0
+    assert asyncio.run(screen.execute(typed)).typed_prefix_chars is None
+
+
+_TYPE = {"action_type": "type", "text": "hello", "x": 1, "y": 2}
+_CLICK = {"action_type": "click", "x": 3, "y": 4}
+_ASKED = "Stopped before typing: the page asked a question"
+
+
+def _batch(*actions: dict) -> dict:
+    return {"action_type": "batch", "actions": list(actions)}
+
+
+# Each row is a success that a page dialog stopped before "hello" was typed.
+@pytest.mark.parametrize("executed", [
+    pytest.param({"action": _TYPE, "detail": _ASKED, "stopped_before_typing": True}, id="type"),
+    pytest.param({"action": _batch(_CLICK, _TYPE), "batch_failed_index": 0,
+                  "detail": "Batch stopped after click: the page asked a question (click)"}, id="batch-at-0"),
+    pytest.param({"action": _batch(_batch(_CLICK, _TYPE), _CLICK), "batch_failed_index": 0,
+                  "inner_stopped_indexes": [0],
+                  "detail": "Batch stopped after batch: the page asked a question (batch)"}, id="nested-at-0"),
+    pytest.param({"action": _TYPE, "detail": _ASKED}, id="old-type"),
+    pytest.param({"action": _batch(_batch(_CLICK, _TYPE), _CLICK), "batch_failed_index": 0,
+                  "detail": "Batch stopped after batch: the page asked a question; inner batch stopped at 0 (batch)"},
+                 id="old-nested"),
+])
+def test_a_dialog_stopped_success_replays_as_far_as_it_got(tmp_path, executed):
+    from operon.agent.done_proof import _collect_executed
+    from operon.models.policy import AgentAction
+
+    action = AgentAction.model_validate(executed["action"])
+    original = {**executed, "action": action.model_dump(mode="json"), "success": True}
+    row = {"step_index": 1, "executed_action": original}
+    (tmp_path / "run.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    screen = rp.ReplayExecutor(64, 48, tmp_path, rp.logged_steps(tmp_path))
+    result = asyncio.run(screen.execute(action))
+
+    wanted: list = []
+    _collect_executed(original, wanted)
+    found: list = []
+    _collect_executed(result.model_dump(mode="json"), found)
+    assert found == wanted
+    assert "type" not in [done.action_type for done in found]

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,7 +15,14 @@ from operon.agent.actions.translation import build_policy_decision
 from operon.api import ws_stream
 from operon.api.runtime import events as runtime_events
 from operon.core import vault
-from operon.models.common import RunResponse, RunStatus
+from operon.models.common import RunResponse, RunStatus, StepRequest
+from operon.models.execution import ExecutedAction
+from operon.models.policy import ActionType, AgentAction
+from operon.store import background_writer
+from operon.store.run_logger import append_step_log
+from tests.fixtures.batches import batch, failed_batch, stopped_batch, untyped
+from tests.fixtures.frontdoor import CLICK_SAVE, build_loop
+from tests.fixtures.step_rows import step_row
 
 
 @pytest.fixture
@@ -47,8 +56,10 @@ def _response() -> RunResponse:
         ({"action_type": "type", "target_element_id": "email", "text": "ada@example.com"}, "email", "ada@example.com"),
         ({"action_type": "hotkey", "key": "ctrl+a"}, "ctrl+a", None),
         ({"action_type": "launch_app", "text": "notepad"}, "notepad", None),
-        ({"action_type": "scroll", "scroll_amount": 300}, "down", None),
-        ({"action_type": "scroll", "scroll_amount": -300}, "up", None),
+        ({"action_type": "scroll", "scroll_amount": 300}, "up", None),
+        ({"action_type": "scroll", "scroll_amount": -300}, "down", None),
+        ({"action_type": "scroll", "scroll_amount": 300, "horizontal": True}, "right", None),
+        ({"action_type": "scroll", "scroll_amount": -300, "horizontal": True}, "left", None),
         ({"action_type": "click", "target_element_id": "submit"}, "submit", None),
     ],
 )
@@ -247,3 +258,100 @@ async def test_step_events_withhold_every_text_when_a_stored_secret_is_unreadabl
         assert [event[key] for key in keys] == [""] * len(keys)
     assert "perception" not in step
     assert (step["action_type"], step["status"], intent["x"]) == ("type", "waiting_for_user", 10)
+
+
+_TYPE = AgentAction(action_type=ActionType.TYPE, text="ada", x=1, y=2)
+_CLICK = AgentAction(action_type=ActionType.CLICK, x=3, y=4)
+_OUTCOME_KEYS = ("action_ok", "actions_ran", "actions_total", "stopped_before_typing", "failed_on")
+
+
+def _ran(action: AgentAction, success: bool = True, **fields) -> ExecutedAction:
+    return ExecutedAction(action=action, success=success, detail=fields.pop("detail", "done"), **fields)
+
+
+async def _published_outcome(root: Path, published: list[dict]) -> dict:
+    await runtime_events.publish_step_outcome(_loop(root), _response())
+    [event] = [e for e in published if e["type"] == "step"]
+    return {key: event[key] for key in _OUTCOME_KEYS if key in event}
+
+
+def _decide(root: Path) -> Path:
+    _write_step(root, {"action": {"action_type": "click"}, "confidence": 0.9})
+    return root / "run-1" / "run.jsonl"
+
+
+@pytest.mark.parametrize(
+    ("executed", "expected"),
+    [
+        (_ran(_CLICK), (True, 1, 1, False, None)),
+        (untyped(_TYPE), (True, 1, 1, True, None)),
+        (stopped_batch(batch(_CLICK, _TYPE, _CLICK), 1), (True, 2, 3, False, None)),
+        (failed_batch(batch(_CLICK, _TYPE, _CLICK), 1), (False, 1, 3, False, "type")),
+        (_ran(_CLICK, detail="Paused for user: sign in", handed_over=True), (None, 0, 1, False, None)),
+        (_ran(_CLICK, detail="Paused for user: sign in"), (None, 0, 1, False, None)),
+    ],
+    ids=["success", "stopped-type", "stopped-batch", "failed-batch", "hand-over", "old-hand-over-row"],
+)
+async def test_the_step_event_says_how_far_the_step_got(tmp_path: Path, published, executed, expected) -> None:
+    append_step_log(_decide(tmp_path), step_row(executed))
+
+    assert await _published_outcome(tmp_path, published) == dict(zip(_OUTCOME_KEYS, expected, strict=True))
+
+
+async def test_a_real_loop_step_publishes_how_far_it_got(monkeypatch, tmp_path: Path, published) -> None:
+    """The row the loop writes is found under the step number its response reports."""
+    loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
+    run_id = loop.run_store.create_run("Save the form").run_id
+    response = await loop.step_run(StepRequest(run_id=run_id))
+    # Like the real backends, nothing here writes a policy_decision.json; the outcome must not need one.
+    assert not list((tmp_path / run_id).rglob("policy_decision.json"))
+
+    await runtime_events.publish_step_outcome(loop, response)
+
+    [event] = [e for e in published if e["type"] == "step"]
+    assert (event["action_ok"], event["actions_ran"]) == (True, 1)
+
+
+async def test_the_outcome_is_the_last_step_row_of_this_step(tmp_path: Path, published) -> None:
+    log = _decide(tmp_path)
+    append_step_log(log, step_row(_ran(_CLICK)))
+    append_step_log(log, step_row(_ran(_CLICK, False)))
+    append_step_log(log, step_row(_ran(_CLICK), step_index=2))
+    await background_writer.bg_writer.flush()
+    with log.open("a", encoding="utf-8") as fh:
+        fh.write('{"record_type": "run_end", "step_index": 1}\n[1]\n{not json\n')
+
+    assert (await _published_outcome(tmp_path, published))["action_ok"] is False
+
+
+@pytest.mark.parametrize("log_text", [None, "{not json\n", '{"step_index": 2, "executed_action": {}}\n'])
+async def test_no_row_for_this_step_adds_no_outcome(tmp_path: Path, published, log_text: str | None) -> None:
+    log = _decide(tmp_path)
+    if log_text is not None:
+        log.write_text(log_text, encoding="utf-8")
+
+    assert await _published_outcome(tmp_path, published) == {}
+
+
+async def test_a_row_still_queued_for_writing_is_seen(tmp_path: Path, published) -> None:
+    log = _decide(tmp_path)
+    gate = threading.Event()
+    background_writer._thread_pool.submit(gate.wait, 10)  # hold the one writer thread
+    try:
+        append_step_log(log, step_row(_ran(_CLICK)))
+        publishing = asyncio.create_task(_published_outcome(tmp_path, published))
+        await asyncio.wait({publishing}, timeout=0.2)
+    finally:
+        gate.set()
+
+    assert (await publishing).get("action_ok") is True
+
+
+async def test_the_outcome_holds_no_text_of_the_executed_action(tmp_path: Path, monkeypatch, published) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    vault.set_secret("bank", SECRET)
+    action = AgentAction(action_type=ActionType.TYPE, text=f"my {SECRET}", x=1, y=2)
+    append_step_log(_decide(tmp_path), step_row(_ran(action, False, detail=f"Type failed: {SECRET}")))
+
+    assert (await _published_outcome(tmp_path, published))["action_ok"] is False
+    assert SECRET[:6] not in json.dumps(published)

@@ -8,10 +8,15 @@ an explicit argument — no hidden coupling to a god-object self.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import secrets
 from pathlib import Path
 
 from operon.core.held_keys import held_keys_label
+from operon.core.secret_text import saved_text
 from operon.core.settings import get_settings
+from operon.core.vault import mask_outside_placeholders
 from operon.models.common import FailureCategory, LoopStage, StopReason
 from operon.models.policy import ActionType, AgentAction
 from operon.models.progress import ProgressTrace
@@ -38,6 +43,21 @@ def progress_revisit_enabled() -> bool:
 
 
 # --- pure signature helpers ---------------------------------------------------
+
+# Per process, so the tag below cannot be guessed from a saved file.
+_SIGNATURE_KEY = secrets.token_bytes(32)
+
+
+def _without_secrets(raw: str) -> str:
+    """``raw`` for a signature that is saved to disk (KAN-433). A signature changes the case and punctuation of
+    its text, so a stored secret could not be recognised there later: mask it here. The keyed tag keeps two
+    different secrets two different signatures (and, unreadable secrets, two different texts). The key is new in
+    each process, so after a restart the repeat count of such an action starts over."""
+    masked = mask_outside_placeholders(raw, saved_text)
+    if masked == raw:
+        return raw
+    tag = hmac.new(_SIGNATURE_KEY, raw.strip().lower().encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()[:12]
+    return f"{masked} #{tag}"
 
 
 def page_signature(perception) -> str:
@@ -66,7 +86,7 @@ def action_signature(action: AgentAction) -> str:
         return f"{action.action_type.value}|[{children}]"
     target = target_signature(action) or "no_target"
     payload = action.text or action.key or action.url or (str(action.wait_ms) if action.wait_ms is not None else "")
-    signature = f"{action.action_type.value}|{target}|{payload.strip().lower()}"
+    signature = f"{action.action_type.value}|{target}|{_without_secrets(payload.strip()).strip().lower()}"
     if action.modifiers:
         # A shift-click and a plain click on the same spot are different actions (KAN-292).
         signature += "|held:" + held_keys_label(action.modifiers)
@@ -76,7 +96,7 @@ def action_signature(action: AgentAction) -> str:
 def subgoal_signature(subgoal: str | None) -> str:
     if not subgoal:
         return "unknown_subgoal"
-    normalized = "".join(character.lower() if character.isalnum() else "_" for character in subgoal)
+    normalized = "".join(character.lower() if character.isalnum() else "_" for character in _without_secrets(subgoal))
     return "_".join(part for part in normalized.split("_") if part) or "unknown_subgoal"
 
 

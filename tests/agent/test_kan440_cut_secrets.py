@@ -151,6 +151,21 @@ async def test_a_secret_across_the_mask_window_is_not_shown_when_masking_shrinks
 
 
 @pytest.mark.asyncio
+async def test_a_stored_secret_longer_than_the_margin_leaves_no_fragment(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("operon.agent.tools.runner._MASK_MARGIN", 1000)
+    long_value = "Jm4" + "".join(f"{i:04d}" for i in range(1250))  # 5,003 characters, five times the margin
+    vault.set_secret("long", long_value)
+    text = "a" * (TEXT_LIMIT - 6) + long_value + "b" * 10_000
+    (home / "notes.txt").write_text(text, encoding="utf-8")
+
+    output = await _tool("read_file", path=str(home / "notes.txt"))
+
+    assert "[cut:" in output and long_value[:4] not in output
+
+
+@pytest.mark.asyncio
 async def test_a_huge_file_is_masked_in_a_bounded_window(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sizes: list[int] = []
     real = secret_text.Masker.mask

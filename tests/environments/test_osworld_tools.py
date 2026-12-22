@@ -471,6 +471,16 @@ def test_a_secret_across_the_vm_window_end_is_never_shown(vm, secret, monkeypatc
     assert "a" * 100 in out.output
 
 
+def test_a_secret_longer_than_the_vm_window_margin_is_never_shown(vm, secret, monkeypatch):
+    monkeypatch.setattr("operon.agent.tools.runner._MASK_MARGIN", 1000)  # the VM sends this much past the limit
+    long_value = "Jm4" + "".join(f"{i:04d}" for i in range(1250))  # 5,003 characters, five times the margin
+    vault.set_secret("long", long_value)
+    (vm.home / "notes.txt").write_text("a" * (TEXT_LIMIT - 6) + long_value + "b" * 10_000)
+    out = run(vm, "read_file", {"path": "notes.txt"})
+    assert out.ok and "[cut:" in out.output and long_value[:4] not in out.output
+    assert "a" * 100 in out.output
+
+
 def test_vm_text_that_fits_stays_raw(vm, secret):
     text = f"login {VALUE}"
     (vm.home / "notes.txt").write_text(text)

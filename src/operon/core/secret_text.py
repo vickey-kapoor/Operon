@@ -612,3 +612,14 @@ def masked_for_model(text: str) -> str:
     the secrets cannot be read."""
     masked = saved_text(text)
     return text if masked == WITHHELD else masked
+
+
+def longest_secret() -> int:
+    """The length of the longest needle (every encoded form counts), 0 when there is none or the secrets cannot
+    be read: a cut through a window of a huge text drops at least this much of its end (KAN-449)."""
+    from operon.core import vault
+
+    try:
+        return max(map(len, default_masker().needles()), default=0)
+    except (vault.SecretError, OSError):
+        return 0

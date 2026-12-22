@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import random
+import string
 
 import pytest
 
@@ -498,9 +500,24 @@ def test_clean_masks_a_bounded_window_and_never_shows_its_end(monkeypatch, tmp_p
     seen: list[int] = []
     real = runner_mod.masked_for_model
     monkeypatch.setattr(runner_mod, "masked_for_model", lambda t: seen.append(len(t)) or real(t))
+    end = window // 2 + runner_mod.longest_secret()  # the secret is over half a window, so the margin grew
 
-    text = long_secret + "a" * (window - len(long_secret) - 6) + across + "b" * 1_000_000
+    text = long_secret + "a" * (end - len(long_secret) - 6) + across + "b" * 1_000_000
     shown = runner_mod._clean(text, window)
 
-    assert seen == [window]
+    assert seen == [end] and end < len(text) // 10
     assert shown.endswith("…") and "Zq7" not in shown and "Qm4" not in shown
+
+
+@pytest.mark.parametrize(
+    ("prefix", "tail"), [("", ""), ("", "b" * 1_000_000), ("plain start ", "")], ids=["alone", "long_tail", "prefix"]
+)
+def test_clean_never_shows_part_of_a_secret_longer_than_the_window(monkeypatch, tmp_path, prefix, tail) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    value = "".join(random.Random(449).choices(string.ascii_letters + string.digits, k=25_000))
+    vault.set_secret("huge", value)
+
+    shown = runner_mod._clean(prefix + value + tail, 80)
+
+    assert not any(value[i : i + 6] in shown for i in range(len(value) - 5))
+    assert shown.startswith(prefix)

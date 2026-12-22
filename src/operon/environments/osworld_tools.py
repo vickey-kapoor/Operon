@@ -217,7 +217,8 @@ def _script(body: str, args: dict[str, Any], *, limit: int = TEXT_LIMIT, token: 
 
 def _window(limit: int) -> int:
     """How many characters of a text the VM sends back: stored secrets are never sent to it, so Operon masks and
-    cuts here (KAN-449). OSWorld's /execute returns all of stdout (a shell reply: two of 108,000 at most)."""
+    cuts here (KAN-449). OSWorld's /execute returns all of stdout (a shell reply: two of 108,000 at most).
+    The margin is the fixed one, so the VM learns nothing about the secrets, not even a length: ``_cut`` drops more."""
     return limit + tool_runner._MASK_MARGIN
 
 

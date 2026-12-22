@@ -25,7 +25,7 @@ from operon.agent.tools import (
     tool_path,
 )
 from operon.core.launch_env import launch_env
-from operon.core.secret_text import masked_for_model
+from operon.core.secret_text import longest_secret, masked_for_model
 from operon.core.urls import parse_web_url
 from operon.models.execution import ToolOutput
 
@@ -34,7 +34,8 @@ STREAM_LIMIT = 8_000
 SHELL_TIMEOUT = 30
 SHELL_TIMEOUT_MAX = 120
 HTTP_TIMEOUT = 20.0
-# How far past the limit ``_cut`` masks: masking a whole huge file would stall the event loop.
+# How far past the limit ``_cut`` masks, at least (a longer stored secret widens it): masking a whole huge file would
+# stall the event loop.
 _MASK_MARGIN = 100_000
 
 
@@ -49,12 +50,13 @@ def _cut(text: str, limit: int, total: int | None = None) -> str:
     total = len(text) if total is None else total
     if total <= limit:
         return text
-    window = text[: limit + _MASK_MARGIN]
+    margin = max(_MASK_MARGIN, longest_secret())
+    window = text[: limit + margin]
     masked = masked_for_model(window)
     end = limit
     if len(window) < total:
         # A secret across the window's own end is left half, unmasked, in its last characters: never show those.
-        end = min(limit, max(0, len(masked) - _MASK_MARGIN))
+        end = min(limit, max(0, len(masked) - margin))
     return masked[:end] + f"\n[cut: {total - limit} more characters]"
 
 

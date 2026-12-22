@@ -13,6 +13,7 @@ import hmac
 import secrets
 from pathlib import Path
 
+from operon.agent.done_proof import ran_leaves
 from operon.core.held_keys import held_keys_label
 from operon.core.secret_text import saved_text
 from operon.core.settings import get_settings
@@ -439,6 +440,8 @@ class ProgressTracker:
         return None, None
 
     def _mark_completed_progress(self, state, decision, executed_action, verification) -> None:
+        if ran_leaves(executed_action).cut_short:
+            return  # a page question stopped it: nothing was completed (KAN-455)
         progress_state = state.progress_state
         target_sig = target_signature(executed_action.action)
         subgoal_sig = subgoal_signature(decision.active_subgoal)

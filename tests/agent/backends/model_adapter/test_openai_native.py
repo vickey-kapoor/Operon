@@ -645,7 +645,10 @@ async def test_a_confirmed_reply_runs_every_call_in_order(frame, checked_first: 
     paused = await _step(backend, frame, state(), "s1")
     assert paused.action.action_type is ActionType.WAIT_FOR_USER
     assert "Check this." in paused.action.text
-    assert "https://shop.test" in paused.action.text  # the yes runs it too, so the person sees it
+    # The yes runs both, so the person sees both, in the order they run.
+    named = paused.action.text.split("A yes runs, in order: ")[1].split("; ")
+    assert [item.split()[0] for item in named] == [kind.value for kind in kinds]
+    assert named[kinds.index(ActionType.NAVIGATE)] == 'navigate {"url": "https://shop.test"}'
 
     resumed = await _step(backend, frame, state((ActionType.WAIT, True)), "s2")
     assert resumed.action.action_type is ActionType.BATCH

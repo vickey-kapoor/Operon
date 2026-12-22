@@ -683,3 +683,45 @@ async def test_a_declined_gate_on_a_replay_says_what_ran_before_the_dialog(
 
     state.permission_mode = None
     assert "the first 1 action(s) of the turn DID run and must not be repeated" in await _told(loop, client)
+
+
+async def test_a_failed_replay_says_what_ran_before_the_dialog(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    loop, executor, state, client = _real_backend_loop(monkeypatch, tmp_path, [TYPE_CALL, FIRST_CLICK, SECOND_CLICK])
+    executor.dialog_for = lambda _action: ("confirm", ASKED, 1)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    await loop.resume_run("run-1")
+    working = executor.execute
+
+    async def fail(action: AgentAction) -> ExecutedAction:
+        return ExecutedAction(action=action, success=False, detail="click failed")
+
+    executor.execute = fail
+    await loop.step_run(StepRequest(run_id="run-1"))
+    executor.execute = working
+
+    told = await _told(loop, client)
+
+    assert "click failed; the first 1 action(s) of the turn DID run before this and must not be repeated" in told
+
+
+async def test_the_count_of_what_ran_starts_again_with_the_next_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    loop, executor, state, client = _real_backend_loop(monkeypatch, tmp_path, [TYPE_CALL, FIRST_CLICK, SECOND_CLICK])
+    executor.dialog_for = lambda _action: ("confirm", ASKED, 1)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    await loop.resume_run("run-1")
+    executor.dialog_for = lambda _action: ("confirm", SECOND, 1)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    await loop.resume_run("run-1", approve_gated_action=False)
+    executor.dialog_for = lambda _action: ("confirm", "Third question?", 1)
+    # The next turn answers the first one, and its own actions are stopped by a dialog.
+    assert "the first 2 action(s)" in await _told(loop, client)
+
+    await loop.resume_run("run-1", approve_gated_action=False)
+    executor.dialog_for = lambda _action: None
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    answers = [p["function_response"]["response"] for p in client.turns[-1][-1]["parts"] if "function_response" in p]
+    assert len(client.turns) == 3
+    assert "the first 1 action(s) of the turn DID run and must not be repeated" in answers[0]["error"]

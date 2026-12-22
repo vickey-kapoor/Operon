@@ -91,6 +91,8 @@ class _ConversationState:
     # Calls the model marked require_confirmation: the run paused on them, and the
     # next perceive (only reached after the user resumes) runs them as approved.
     held_calls: list[dict] = field(default_factory=list)
+    # Calls of the open turn that ran before the held or replayed ones (KAN-452).
+    turn_ran: int = 0
     acknowledge_safety: bool = False
     # Set when the user declined the held calls: the next answer to the model's
     # open calls reports this instead of an outcome, since they never ran.
@@ -397,7 +399,12 @@ class BrowserComputerUseBackend(AgentBackend):
         if len(conversation.held_calls) != action_count or not 0 <= index < action_count:
             return False
         conversation.held_calls = conversation.held_calls[index:]
+        conversation.turn_ran += index
         return True
+
+    def ran_before_held_calls(self, run_id: str) -> int:
+        conversation = self._conversations.get(run_id)
+        return conversation.turn_ran if conversation is not None else 0
 
     def discard_held_actions(self, run_id: str, reason: str) -> None:
         conversation = self._conversations.get(run_id)
@@ -423,6 +430,7 @@ class BrowserComputerUseBackend(AgentBackend):
             conversation.held_calls = list(conversation.last_calls)
             conversation.held_rationale = conversation.last_rationale
             return
+        ran += conversation.turn_ran
         conversation.not_run_reason = f"Not executed: {reason}" + (
             f"; the first {ran} action(s) of the turn DID run and must not be repeated" if ran else ""
         )
@@ -585,6 +593,11 @@ class BrowserComputerUseBackend(AgentBackend):
             tool_outputs = [output for done in recorded for output in done.tool_outputs or []]
             if not declined and not_run is None and recorded and not recorded[-1].success:
                 error = recorded[-1].detail
+                if conversation.turn_ran:
+                    error = (
+                        f"{error}; the first {conversation.turn_ran} action(s) of the turn DID run before this "
+                        "and must not be repeated"
+                    )
             ran = not declined and not_run is None and bool(recorded) and recorded[-1].success
             hold, conversation.pending_hold = conversation.pending_hold, None
             if ran and hold is not None:
@@ -631,6 +644,7 @@ class BrowserComputerUseBackend(AgentBackend):
             conversation.acknowledged_actions = len(state.action_history)
             conversation.pending_function_names = []
             conversation.last_calls = []
+            conversation.turn_ran = 0
         elif not conversation.contents or (
             not conversation.pending_function_names and conversation.contents[-1].get("role") == "model"
         ):

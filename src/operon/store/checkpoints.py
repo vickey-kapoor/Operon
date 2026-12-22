@@ -20,6 +20,7 @@ from operon.core.settings import get_settings
 from operon.models.common import RunStatus, StopReason
 from operon.models.state import AgentState
 from operon.store import owner as run_owner
+from operon.store.masked import state_json
 from operon.store.run_lifecycle import record_run_end
 
 logger = logging.getLogger(__name__)
@@ -116,7 +117,7 @@ def mark_interrupted_runs(
         # KAN-257: the run's end row says it was interrupted; a resume clears ended_at.
         record_run_end(state_path.parent / "run.jsonl", state, "interrupted", critical=True)
         try:
-            state_path.write_text(state.model_dump_json(), encoding="utf-8")
+            state_path.write_text(state_json(state), encoding="utf-8")
         except OSError as exc:
             logger.warning("could not mark run %s interrupted: %s", state.run_id, exc)
             continue

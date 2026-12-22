@@ -19,7 +19,7 @@ from typing import Any, Literal
 from operon.agent.structure import ACT_ON_CONTROLS, READ_CONTROLS
 from operon.agent.tools import HTTP_GET, LIST_DIR, READ_FILE, RUN_SHELL, WRITE_FILE
 from operon.core.key_names import chord_names
-from operon.core.secret_text import mask_then_cut
+from operon.core.secret_text import REDACTED, WITHHELD, mask_then_cut
 from operon.core.settings import get_settings
 from operon.models.policy import ActionType
 
@@ -189,6 +189,22 @@ def check_done(message: str, actions: Sequence[LoggedAction]) -> tuple[DoneFindi
     for sentence in _sentences(message):
         findings.extend(_unlogged_claims(sentence, actions))
     return tuple(findings)
+
+
+def unquoted(findings: Sequence[DoneFinding]) -> tuple[DoneFinding, ...]:
+    """The findings with no words from the message: each keeps its kind (and the claim verb).
+
+    For a message that holds a stored secret (KAN-433): the check straightens quotes and cuts at them, so a
+    piece of the secret in a detail would no longer match the masker.
+    """
+    return tuple(
+        DoneFinding(f.kind, "words left out, the message holds a [secret]")
+        if f.kind == "admitted_gap"
+        else DoneFinding(f.kind, f.detail.partition(' "')[0])
+        if f.kind == "unlogged_action"
+        else f  # the step findings are fixed phrases
+        for f in findings
+    )
 
 
 def unproven_note(findings: Sequence[DoneFinding]) -> str:
@@ -1317,6 +1333,17 @@ def _typed_prefix_count(executed: dict[str, Any]) -> int | None:
     return None
 
 
+def _countable(text: str) -> str:
+    """The part of a type's text that a count of sent characters applies to.
+
+    The count is of the raw text. A saved copy lines up with it only up to the first mask (KAN-433).
+    """
+    folded = text.replace("\r\n", "\n")
+    for marker in (REDACTED, WITHHELD):
+        folded = folded.partition(marker)[0]
+    return folded
+
+
 def _confirmed_type_text(action: dict[str, Any], executed: dict[str, Any]) -> str | None:
     """The prefix OSWorld confirms it sent, when a type stopped between chunks.
 
@@ -1331,7 +1358,7 @@ def _confirmed_type_text(action: dict[str, Any], executed: dict[str, Any]) -> st
     count = _typed_prefix_count(executed)
     if count is not None:
         # A secret is recorded as 0: no part of that text is confirmed.
-        return text.replace("\r\n", "\n")[:count]
+        return _countable(text)[:count]
     # Fallback for run files from before the typed field: read the count out of the text.
     detail = executed.get("detail")
     if not isinstance(detail, str):
@@ -1345,7 +1372,7 @@ def _confirmed_type_text(action: dict[str, Any], executed: dict[str, Any]) -> st
         # KAN-432: an old first-command refusal saved no count; none of the text was typed.
         body = _failure_of(detail, "type") or detail
         return "" if body.startswith("VM refused type: ") else None
-    return text.replace("\r\n", "\n")[: int(match.group(1))]
+    return _countable(text)[: int(match.group(1))]
 
 
 def _keep_typed_prefix(action: dict[str, Any], executed: dict[str, Any], found: list[LoggedAction]) -> None:

@@ -6,12 +6,13 @@ from pathlib import Path
 
 from operon.models.logs import RunLogEntry
 from operon.store.background_writer import bg_writer
+from operon.store.masked import run_row_json
 
 
 def append_step_log(log_path: str | Path, entry: RunLogEntry) -> None:
     """Append one run-log entry to a JSONL file (non-blocking)."""
     path = Path(log_path)
-    bg_writer.append(path, entry.model_dump_json() + "\n")
+    bg_writer.append(path, run_row_json(entry) + "\n")
 
 
 def append_step_log_critical(log_path: str | Path, entry: RunLogEntry) -> None:
@@ -22,7 +23,7 @@ def append_step_log_critical(log_path: str | Path, entry: RunLogEntry) -> None:
     """
     path = Path(log_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    line = entry.model_dump_json() + "\n"
+    line = run_row_json(entry) + "\n"
     with path.open("a", encoding="utf-8") as fh:
         fh.write(line)
         fh.flush()

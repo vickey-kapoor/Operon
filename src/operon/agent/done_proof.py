@@ -19,6 +19,7 @@ from typing import Any, Literal
 from operon.agent.structure import ACT_ON_CONTROLS, READ_CONTROLS
 from operon.agent.tools import HTTP_GET, LIST_DIR, READ_FILE, RUN_SHELL, WRITE_FILE
 from operon.core.key_names import chord_names
+from operon.core.secret_text import mask_then_cut
 from operon.core.settings import get_settings
 from operon.models.policy import ActionType
 
@@ -744,7 +745,7 @@ def _split(message: str, breaks: frozenset[str]) -> list[str]:
 
 
 def _detail(clause: str) -> str:
-    return " ".join(clause.split())[:_DETAIL_LIMIT]
+    return mask_then_cut(" ".join(clause.split()), _DETAIL_LIMIT)
 
 
 def _word_char(char: str) -> bool:

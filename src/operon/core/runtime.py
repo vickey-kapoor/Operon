@@ -50,6 +50,8 @@ class RunContext:
     # When the hint arrived, on the same count as ``person_notes``, so the two keep their order (KAN-407).
     override_hint_seq: int = 0
     arrivals: int = 0
+    # What the person decided that the next step has not read yet (KAN-395): (arrival number, sentence).
+    decisions: list[tuple[int, str]] = field(default_factory=list)
     # What the person typed to steer the run without answering a pause (KAN-391): read on the next
     # step as a message, never as a correction, so it cannot turn an approval into a decline.
     # One (arrival number, text) pair per message, oldest first.

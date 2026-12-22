@@ -305,7 +305,8 @@ def _step_answers(fmt: str, step_dir: Path) -> list[dict]:
     if fmt == "claude":
         turns, raw = step_dir / "computer_use_turns.json", step_dir / "computer_use_raw.json"
         if turns.is_file():  # every turn of the step, zoom turns included
-            return list(_read_json(turns))
+            saved = _read_json(turns)
+            return list(saved) if isinstance(saved, list) else [saved]  # a withheld file is one object
         return [_read_json(raw)] if raw.is_file() else []
     raw = step_dir / "model_raw.json"
     return [_read_json(raw)] if raw.is_file() else []
@@ -318,6 +319,19 @@ def _gate_urls(run_dir: Path) -> list[str | None]:
     if not path.is_file():
         return []
     return [json.loads(line).get("url") for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _unmasked(answers: Any, step_index: int) -> Any:
+    """``answers`` as read from a step's files, refused when a secret was masked in them or they were
+    withheld (KAN-426): replaying such an answer would show a difference the run never had."""
+    from operon.core.secret_text import REDACTED, WITHHELD
+
+    saved = json.dumps(answers, ensure_ascii=False)
+    if REDACTED in saved or WITHHELD in saved:
+        raise RecordingError(
+            f"step {step_index}: the saved model answer has a secret masked or was withheld, "
+            "so this run cannot be recorded")
+    return answers
 
 
 def record_run(run_dir: Path, *, task: str, mode: str, intent: str | None = None,
@@ -362,11 +376,12 @@ def record_run(run_dir: Path, *, task: str, mode: str, intent: str | None = None
                 # Every answer of the step (retries and zoom included) when the client
                 # listed them; otherwise the step's one answer.
                 answers = _inside(raw.parent / "computer_use_answers.json", run_dir)
-                turns.extend(_read_json(answers) if answers is not None else [_read_json(raw)])
+                saved = _unmasked(_read_json(answers if answers is not None else raw), step["step_index"])
+                turns.extend(saved if answers is not None else [saved])
         elif frame is None:
             raise RecordingError(f"step {step['step_index']}: no screenshot to find the step's folder from")
         else:
-            turns.extend(_step_answers(fmt, frame.parent))
+            turns.extend(_unmasked(_step_answers(fmt, frame.parent), step["step_index"]))
         if size is None and frame is not None:
             with Image.open(frame) as image:
                 size = image.size
@@ -544,7 +559,7 @@ def model_view(mode: str, settings: dict, screen: Any) -> dict:
     # And the running-plan note (KAN-388, OPERON_RUNNING_PLAN): empty when off.
     if get_settings().running_plan:
         prompt_record["plan_sha256"] = _sha(plan_prompt_note().replace("\r\n", "\n").encode("utf-8"))
-    return {
+    view = {
         "screen": [int(width), int(height)],
         "sent": _sent_size(fmt, profile_name, int(width), int(height)),
         "prompt": prompt_record,
@@ -553,6 +568,10 @@ def model_view(mode: str, settings: dict, screen: Any) -> dict:
         "keep_screenshots": get_settings().keep_screenshots,
         "computed_at": _git_sha(),
     }
+    # OPERON_SHORT_CONTEXT (KAN-395): written only when on, so a recording made with it off is unchanged.
+    if get_settings().short_context:
+        view["short_context"] = True
+    return view
 
 
 def model_view_changes(old: dict | None, new: dict) -> list[str] | None:
@@ -584,6 +603,9 @@ def model_view_changes(old: dict | None, new: dict) -> list[str] | None:
     if old.get("keep_screenshots", 0) != new.get("keep_screenshots", 0):
         out.append(f"the model would now be sent a different number of earlier screenshots "
                    f"({old.get('keep_screenshots', 0)} -> {new.get('keep_screenshots', 0)}, 0 is all); {judge}")
+    if old.get("short_context", False) != new.get("short_context", False):
+        state = "condensed" if new.get("short_context") else "whole"
+        out.append(f"the model would now be sent its earlier turns {state} (OPERON_SHORT_CONTEXT); {judge}")
     old_tools, new_tools = old.get("tools") or {}, new.get("tools")
     # null means "not recorded" (the backend's list cannot be built offline), never "changed"
     if new_tools is not None and ("tools" not in old or old["tools"] is not None) and old_tools.get("sha256") != new_tools["sha256"]:

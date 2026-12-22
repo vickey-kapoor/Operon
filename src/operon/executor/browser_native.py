@@ -62,6 +62,7 @@ from operon.executor.os_picker_macro import PickerOutcome, run_os_picker_macro
 from operon.models.capture import CaptureFrame
 from operon.models.common import FailureCategory, LoopStage
 from operon.models.execution import (
+    POINT_CLICKED,
     UPLOAD_CLICKED,
     ExecutedAction,
     ExecutionAttemptTrace,
@@ -710,7 +711,7 @@ class NativeBrowserExecutor(Executor):
                 point = self._action_point(action)
                 if point is not None:
                     await page.mouse.click(*point)
-                    clicked_first = "the point was clicked, but the key may not have been pressed"
+                    clicked_first = f"{POINT_CLICKED}, but the key may not have been pressed"
                 await page.keyboard.press(key)
                 input_sent = True
             elif at is ActionType.HOTKEY:

@@ -21,7 +21,7 @@ from operon.agent.tools import HTTP_GET, LIST_DIR, READ_FILE, RUN_SHELL, WRITE_F
 from operon.core.key_names import chord_names
 from operon.core.secret_text import REDACTED, WITHHELD, mask_then_cut
 from operon.core.settings import get_settings
-from operon.models.execution import UPLOAD_CLICKED
+from operon.models.execution import POINT_CLICKED, UPLOAD_CLICKED
 from operon.models.policy import ActionType
 
 # Same literal as ``GAVE_UP_PREFIX`` in the model adapter. A gave-up stop is not a done.
@@ -1430,15 +1430,14 @@ def _clicking_leaves(action: dict[str, Any]) -> list[dict[str, Any]]:
 _UPLOADS = frozenset({"upload_file", "upload_file_native"})
 
 
-def _upload_broke_off(action_type: object, executed: dict[str, Any]) -> bool:
-    """An upload that failed after its control was clicked: the click ran, the upload did not (KAN-458)."""
+_CLICKED_WORDS = {**dict.fromkeys(_UPLOADS, UPLOAD_CLICKED), "press_key": POINT_CLICKED}
+
+
+def _broke_off_after_click(action_type: object, executed: dict[str, Any]) -> bool:
+    """An upload or key press that failed after its click: only the click ran (KAN-458)."""
+    words = _CLICKED_WORDS.get(str(action_type))
     detail = executed.get("detail")
-    return (
-        action_type in _UPLOADS
-        and executed.get("success") is not True
-        and isinstance(detail, str)
-        and UPLOAD_CLICKED in detail
-    )
+    return words is not None and executed.get("success") is not True and isinstance(detail, str) and words in detail
 
 
 def _focus_click(action: dict[str, Any], found: list[LoggedAction]) -> None:
@@ -1598,8 +1597,8 @@ def _collect_stopping_input(child: dict[str, Any], executed: dict[str, Any], fou
         return
     recorded = {"success": False, "detail": body, "failure_category": executed.get("failure_category")}
     # Before the refusal check: the error after the phrase may hold a refusal's words.
-    if _upload_broke_off(action_type, recorded):
-        _focus_click(child, found)
+    if _broke_off_after_click(action_type, recorded):
+        found.append(LoggedAction("click"))
         return
     if _stopped_before_typing(recorded):
         _focus_click(child, found)
@@ -1653,9 +1652,9 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
         return
     children = _ran_children(executed, action)
     if children is None:
-        # An upload's click comes first: its error may hold a refusal's words.
-        if _upload_broke_off(action.get("action_type"), executed):
-            _focus_click(action, found)
+        # The click of an upload or key press comes first: its error may hold a refusal's words.
+        if _broke_off_after_click(action.get("action_type"), executed):
+            found.append(LoggedAction("click"))
         elif _stopped_before_typing(executed):
             _focus_click(action, found)
         elif action.get("action_type") == "type" and _type_broke_off(executed):

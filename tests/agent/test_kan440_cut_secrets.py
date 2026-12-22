@@ -169,9 +169,10 @@ async def test_a_huge_file_is_masked_in_a_bounded_window(home: Path, monkeypatch
 
 @pytest.mark.asyncio
 async def test_short_tool_text_stays_raw(home: Path) -> None:
-    (home / "notes.txt").write_text(f"login {VALUE}\n", encoding="utf-8")
+    text = f"login {VALUE}"  # no newline: Windows would write \r\n and the tool returns the bytes as they are
+    (home / "notes.txt").write_text(text, encoding="utf-8")
 
-    assert await _tool("read_file", path=str(home / "notes.txt")) == (home / "notes.txt").read_text(encoding="utf-8")
+    assert await _tool("read_file", path=str(home / "notes.txt")) == text
 
 
 @pytest.mark.asyncio

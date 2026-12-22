@@ -233,7 +233,8 @@ async def _send(op: str, call: Any) -> None:
 
 
 def _failed_note(op: str, exc: BaseException) -> str:
-    return f"{op} failed: {str(exc).splitlines()[0][:120] if str(exc) else type(exc).__name__}"
+    """Uncut: the runner masks stored secrets before it cuts the note (KAN-440)."""
+    return f"{op} failed: {str(exc).splitlines()[0] if str(exc) else type(exc).__name__}"
 
 
 class BrowserStructureBackend:
@@ -290,7 +291,7 @@ class BrowserStructureBackend:
                     if opened is not page:
                         await self._wait_for_load(opened, deadline)
             except Exception as exc:  # KAN-400: the control was acted on; only the wait after it failed
-                first = str(exc).splitlines()[0][:120] if str(exc) else type(exc).__name__
+                first = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
                 return ActResult(True, f"{note.note}; the wait after it failed: {first}")
             if clicked:
                 return self._after_dialog_check(note.note)  # the page it opened may ask a question while loading

@@ -17,6 +17,7 @@ from operon.models.policy import ActionType, PolicyDecision
 from operon.models.recovery import RecoveryDecision
 from operon.models.state import AgentState
 from operon.models.verification import VerificationResult, VerificationStatus
+from operon.store.masked import masked_memory_record, masked_to_compare
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +109,8 @@ class FileBackedMemoryStore(MemoryStore):
         limit: int = 4,
     ) -> list[MemoryHint]:
         records = self._load_records()
+        # Rows are saved masked (KAN-440), so the live subgoal is masked the same way, and cut to the field cap.
+        live_subgoal = masked_to_compare(subgoal)[:200] if subgoal else None
         ranked: dict[tuple[str, str], _HintBucket] = {}
 
         for record in records:
@@ -124,7 +127,7 @@ class FileBackedMemoryStore(MemoryStore):
             else:
                 continue
 
-            if subgoal and record.subgoal and record.subgoal == subgoal:
+            if live_subgoal and record.subgoal and record.subgoal == live_subgoal:
                 score += 4
             elif record.subgoal is None:
                 score += 1
@@ -187,8 +190,7 @@ class FileBackedMemoryStore(MemoryStore):
             verification=verification,
             recovery=recovery,
         )
-        for record in records:
-            self._append_record(record)
+        records = [self._append_record(record) for record in records]
 
         # Memory decay: when verification failed, halve the weight of hints that were
         # active for this benchmark+page_hint+subgoal context (they were shown to the
@@ -397,8 +399,10 @@ class FileBackedMemoryStore(MemoryStore):
         self._cached_mtime = mtime
         return records
 
-    def _append_record(self, record: MemoryRecord) -> None:
+    def _append_record(self, record: MemoryRecord) -> MemoryRecord:
+        """Save one row, masked; the cache holds what the file holds. Returns the row as written."""
         from operon.store.background_writer import bg_writer
+        record = masked_memory_record(record)
         self.memory_path.parent.mkdir(parents=True, exist_ok=True)
         bg_writer.append(self.memory_path, record.model_dump_json() + "\n")
         # Update in-memory cache immediately so get_hints() sees the new record.
@@ -408,3 +412,4 @@ class FileBackedMemoryStore(MemoryStore):
                 self._cached_mtime = self.memory_path.stat().st_mtime
             except OSError:
                 pass
+        return record

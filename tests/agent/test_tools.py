@@ -534,6 +534,74 @@ async def _answers(tmp_path: Path, executed: ExecutedAction) -> tuple[DesktopCom
     return backend, [client.turns[0], responses]
 
 
+def _ran(*outputs: str) -> ExecutedAction:
+    return ExecutedAction(
+        action=AgentAction(action_type=ActionType.WAIT, wait_ms=1),
+        success=True,
+        detail="ok",
+        tool_outputs=[ToolOutput(tool="read_file", ok=True, output=out) for out in outputs] or None,
+    )
+
+
+async def _dialog_turn(tmp_path: Path, names: list[str]):
+    """A turn whose click (call 1) raised a page dialog after call 0 ran."""
+    args = {"read_file": {"path": "a.txt"}, "click_at": {"x": 1, "y": 1}}
+    client = ScriptedClient([{"name": name, "args": args[name]} for name in names])
+    backend = DesktopComputerUseBackend(
+        client=client, prompt_path=prompts_dir() / "desktop_computer_use_prompt.txt", tools=("read_file",)
+    )
+    state = AgentState(run_id="r", intent="Read a.txt", status=RunStatus.RUNNING)
+    await backend.perceive(_frame(tmp_path, "1.png"), state)
+    backend.note_not_executed("r", "the page's confirm dialog was cancelled", ran=1)
+    return backend, client, state
+
+
+def _responses(client: ScriptedClient) -> list[dict]:
+    return [p["function_response"]["response"] for p in client.turns[-1][-1]["parts"] if "function_response" in p]
+
+
+@pytest.mark.parametrize(
+    "names",
+    [["read_file", "click_at", "read_file"], ["read_file", "click_at"]],
+    ids=["tool-after", "click-last"],
+)
+async def test_tools_run_before_a_page_dialog_keep_their_results(tmp_path: Path, names: list[str]) -> None:
+    backend, client, state = await _dialog_turn(tmp_path, names)
+    history = [_ran("A")]
+    assert backend.drop_held_calls_before("r", 1, len(names)) is True
+    await backend.perceive(_frame(tmp_path, "2.png"), state.model_copy(update={"action_history": history}))  # replay
+    history = [*history, _ran(*["B"] * names[1:].count("read_file"))]
+
+    await backend.perceive(_frame(tmp_path, "3.png"), state.model_copy(update={"action_history": history}))
+
+    expected = [{"output": "A"}, {}, {"output": "B"}]
+    assert _responses(client) == expected[: len(names)]
+
+
+async def test_a_declined_dialog_keeps_the_result_of_the_tool_that_ran(tmp_path: Path) -> None:
+    backend, client, state = await _dialog_turn(tmp_path, ["read_file", "click_at", "read_file"])
+    backend.discard_held_actions("r", "the person declined")
+
+    await backend.perceive(_frame(tmp_path, "2.png"), state.model_copy(update={"action_history": [_ran("A")]}))
+
+    assert _responses(client) == [
+        {"output": "A"}, {"error": "the person declined"}, {"error": "Not run: the person declined"}
+    ]
+
+
+async def test_actions_from_before_the_conversation_do_not_answer_its_calls(tmp_path: Path) -> None:
+    client = ScriptedClient([{"name": "read_file", "args": {"path": "a.txt"}}])
+    backend = DesktopComputerUseBackend(
+        client=client, prompt_path=prompts_dir() / "desktop_computer_use_prompt.txt", tools=("read_file",)
+    )
+    state = AgentState(run_id="r", intent="Read a.txt", status=RunStatus.RUNNING, action_history=[_ran("old")])
+    await backend.perceive(_frame(tmp_path, "1.png"), state)  # e.g. the first turn after a restart
+
+    await backend.perceive(_frame(tmp_path, "2.png"), state.model_copy(update={"action_history": [_ran("old"), _ran("new")]}))
+
+    assert _responses(client) == [{"output": "new"}]
+
+
 async def test_each_tool_call_is_answered_with_its_own_output(tmp_path: Path) -> None:
     executed = ExecutedAction(
         action=AgentAction(action_type=ActionType.WAIT, wait_ms=1),

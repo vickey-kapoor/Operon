@@ -293,6 +293,7 @@ async def test_a_page_control_error_cut_leaves_no_fragment(fails: str, typed: st
     executor = SimpleNamespace(
         _current_page=AsyncMock(return_value=SimpleNamespace(evaluate_handle=find)),
         settle_now=AsyncMock(side_effect=error),
+        _dialog_pending=lambda: False,
     )
 
     class Backend(BrowserStructureBackend):

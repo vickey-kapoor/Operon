@@ -1,4 +1,4 @@
-"""Run state and run-log rows as they may be written to disk (KAN-433).
+"""Run state, run-log rows and memory rows as they may be written to disk (KAN-433, KAN-440).
 
 A stored secret the model typed is masked in the saved copy only: memory, and what the model reads, stay raw.
 The model is walked as ``model_dump()`` in Python mode, so enums, numbers, bools and datetimes are left as they
@@ -10,7 +10,7 @@ import json
 import logging
 from collections.abc import Callable
 from enum import Enum
-from typing import Any
+from typing import Any, TypeVar
 
 from pydantic import BaseModel
 from pydantic_core import to_json
@@ -18,9 +18,14 @@ from pydantic_core import to_json
 from operon.core import vault
 from operon.core.secret_text import WITHHELD, Needles, clean_text, default_masker
 from operon.models.logs import StepLog
+from operon.models.memory import MemoryRecord
 from operon.models.state import AgentState
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
+# The length cap of MemoryRecord's free text fields.
+_MEMORY_TEXT_MAX = 200
 
 # Fields kept raw: readers open them or compare them, or (``provider``, the fixed-word counters) only fixed
 # words load back. A field whose name ends in ``_path`` or ``_paths`` is kept too.
@@ -95,7 +100,7 @@ class _Mask:
         return self.walk(obj, data)
 
 
-def _masked(build: Callable[[_Mask], object]) -> object:
+def _masked(build: Callable[[_Mask], _T]) -> _T:
     try:
         return build(_Mask())
     except Exception as exc:  # never raw text and never a failed step: withhold instead
@@ -122,6 +127,17 @@ def state_json(state: AgentState, *, indent: int | None = None) -> str:
         return data
 
     return _dump(_masked(build), indent)
+
+
+def masked_memory_record(record: MemoryRecord) -> MemoryRecord:
+    """``record`` as memory.jsonl may hold it (KAN-440): its free text masked. Cut again to the field cap, since a
+    mask can be longer than the value and an over-long row is skipped as corrupt on reload."""
+
+    def build(mask: _Mask) -> dict[str, str]:
+        values = {"subgoal": record.subgoal, "target_element_id": record.target_element_id}
+        return {name: mask.text(value)[:_MEMORY_TEXT_MAX] for name, value in values.items() if value}
+
+    return record.model_copy(update=_masked(build))
 
 
 def _readable() -> bool:

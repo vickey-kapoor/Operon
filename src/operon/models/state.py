@@ -29,6 +29,8 @@ class PendingApproval(StrictModel):
     # A page dialog the executor cancelled (KAN-172): its kind and message.
     dialog_kind: str | None = None
     dialog_message: str | None = None
+    # A tool call raised it, so a yes never replays the turn (KAN-446).
+    dialog_from_tool: bool = False
 
 
 class AgentState(StrictModel):

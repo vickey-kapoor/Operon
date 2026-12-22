@@ -38,7 +38,7 @@ from operon.clients.anthropic_computer_use import (
     AnthropicComputerUseHttpClient,
 )
 from operon.core.running_plan_switch import running_plan_on
-from operon.core.secret_text import saved_json
+from operon.core.secret_text import cut_without_fragment, saved_json
 from operon.core.settings import get_settings
 from operon.core.text_parts import join_text_parts
 from operon.models.capture import CaptureFrame
@@ -379,7 +379,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
     def note_not_executed(self, run_id: str, reason: str, ran: int = 0) -> None:
         conversation = self._conversations.get(run_id)
         if conversation is not None and conversation.pending_calls:
-            conversation.not_executed_reason = reason.strip()[:300] or "blocked by a gate"
+            conversation.not_executed_reason = cut_without_fragment(reason.strip(), 300) or "blocked by a gate"
             conversation.not_executed_ran = ran
 
     async def _next_user_message(

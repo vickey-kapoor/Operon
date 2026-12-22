@@ -45,9 +45,16 @@
     $("connect-key").focus();
   }
 
-  function ApiError(status, detail) {
+  function ApiError(status, detail, said) {
     this.status = status;
     this.detail = detail;
+    this.said = !!said; // the detail is the server's own words, not a stand-in
+  }
+
+  // KAN-439: no answer, an unreadable success, or a 5xx without Operon's own words: what was sent may
+  // have gone through. The page says so and never sends it again by itself.
+  function noGoodAnswer(e) {
+    return !(e && e.status) || (e.status >= 500 && !e.said);
   }
 
   function detailText(body) {
@@ -73,9 +80,15 @@
         showConnect(getKey() ? "That key was not accepted." : "");
         throw new ApiError(401, "Invalid or missing API key");
       }
-      return res.json().catch(function () { return null; }).then(function (body) {
-        if (!res.ok) throw new ApiError(res.status, detailText(body) || ("Request failed (" + res.status + ")"));
-        return body;
+      var unread = {};
+      return res.json().catch(function () { return unread; }).then(function (body) {
+        if (!res.ok) {
+          var said = detailText(body);
+          throw new ApiError(res.status, said || ("Request failed (" + res.status + ")"), said);
+        }
+        if (body !== unread) return body;
+        if (init.method !== "GET") throw new ApiError(0, "");
+        return null;
       });
     });
   }
@@ -267,7 +280,12 @@
       send.disabled = false;
       send.textContent = "Send";
       if (e && e.status === 401) return;
-      err.textContent = (e && e.detail) || "Could not start the run.";
+      if (noGoodAnswer(e)) {
+        err.textContent = "Operon gave no good answer; the run may have started. Check Past runs before you send it again.";
+        refreshRuns();
+      } else {
+        err.textContent = e.detail || "Could not start the run.";
+      }
       err.hidden = false;
     });
   }
@@ -625,7 +643,13 @@
       refreshNow();
     }).catch(function (e) {
       btns.forEach(function (b) { b.disabled = false; });
-      if (e && e.status !== 401) window.alert((e && e.detail) || "Could not send your answer.");
+      if (e && e.status === 401) return;
+      if (noGoodAnswer(e)) {
+        refreshNow();
+        window.alert("Operon gave no good answer; your answer may have arrived. Check the run before you answer again.");
+        return;
+      }
+      window.alert(e.detail || "Could not send your answer.");
     });
   }
 
@@ -797,7 +821,13 @@
   function stopRun() {
     if (!currentRunId || !window.confirm("Stop this run?")) return;
     api("/app/api/runs/" + encodeURIComponent(currentRunId) + "/stop", { method: "POST" }).then(refreshNow).catch(function (e) {
-      if (e && e.status !== 401) window.alert((e && e.detail) || "Could not stop the run.");
+      if (e && e.status === 401) return;
+      if (noGoodAnswer(e)) {
+        refreshNow();
+        window.alert("Operon gave no good answer; the run may have been stopped. Check it before you try again.");
+        return;
+      }
+      window.alert(e.detail || "Could not stop the run.");
     });
   }
 
@@ -816,7 +846,9 @@
       note.hidden = false;
     }).catch(function (e) {
       if (e && e.status === 401) return;
-      note.textContent = (e && e.detail) || "Could not send the message.";
+      note.textContent = noGoodAnswer(e)
+        ? "Operon gave no good answer; your message may have arrived. Check the run before you send it again."
+        : e.detail || "Could not send the message.";
       note.hidden = false;
     }).then(function () { if (lastRun && !lastRun.done) $("message-send").disabled = false; });
   }
@@ -1124,7 +1156,9 @@
       if (run && run.run_id === currentRunId) lastRun = Object.assign({}, lastRun, { in_takeover: run.in_takeover });
     }).catch(function (e) {
       if (e && e.status === 401) return;
-      window.alert((e && e.detail) || "Could not change who has control.");
+      window.alert(noGoodAnswer(e)
+        ? "Operon gave no good answer; the change may have gone through. Check who has control before you try again."
+        : e.detail || "Could not change who has control.");
     }).then(function () {
       control.busy = false;
       refreshNow();
@@ -1143,8 +1177,9 @@
       }).catch(function (e) {
         if (e && e.status === 401) return;
         control.inputErrors += 1;
-        // No answer at all, or a 500 from a call that crashed part-way: the input may have run (KAN-435).
-        if (!(e && e.status) || e.status === 500) {
+        // No answer at all, or any 5xx without Operon's own words (a call that crashed part-way): the input may
+        // have run (KAN-435).
+        if (noGoodAnswer(e)) {
           controlError("Operon gave no good answer; your input may have run. Check the screen before you send it again.");
           return;
         }

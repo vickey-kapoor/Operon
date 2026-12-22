@@ -571,7 +571,6 @@ class BrowserComputerUseBackend(AgentBackend):
             if self.browser_runtime is not None and hasattr(self.browser_runtime, "get_current_url"):
                 current_url = await self.browser_runtime.get_current_url()
             error = None
-            tool_outputs: list[ToolOutput] = []
             declined = conversation.declined_reason is not None
             not_run = conversation.not_run_reason
             conversation.not_run_reason = None
@@ -580,16 +579,13 @@ class BrowserComputerUseBackend(AgentBackend):
                 conversation.declined_reason = None
             elif not_run is not None:
                 error = not_run
-            elif len(state.action_history) > conversation.acknowledged_actions and not state.action_history[-1].success:
-                error = state.action_history[-1].detail
-            if not declined and not_run is None and len(state.action_history) > conversation.acknowledged_actions:
-                tool_outputs = list(state.action_history[-1].tool_outputs or [])
-            ran = (
-                not declined
-                and not_run is None
-                and len(state.action_history) > conversation.acknowledged_actions
-                and state.action_history[-1].success
-            )
+            # Every action run for this turn: a replay after a page dialog adds a second one, and
+            # calls declined or set aside may follow tools that did run (KAN-446).
+            recorded = state.action_history[conversation.acknowledged_actions:]
+            tool_outputs = [output for done in recorded for output in done.tool_outputs or []]
+            if not declined and not_run is None and recorded and not recorded[-1].success:
+                error = recorded[-1].detail
+            ran = not declined and not_run is None and bool(recorded) and recorded[-1].success
             hold, conversation.pending_hold = conversation.pending_hold, None
             if ran and hold is not None:
                 conversation.key_hold = KeyHold(keys=hold.keys)
@@ -696,6 +692,8 @@ class BrowserComputerUseBackend(AgentBackend):
                 for function_call in response_payload["function_calls"]
                 if function_call.get("name")
             ]
+            # The open turn starts here: a conversation begun after a restart has older actions.
+            conversation.acknowledged_actions = len(state.action_history)
         return response_payload
 
     def _short_context(self, contents: list[dict], run_id: str) -> list[dict]:

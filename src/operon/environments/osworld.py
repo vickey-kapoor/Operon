@@ -616,6 +616,11 @@ class OSWorldExecutor:
         return CaptureFrame(artifact_path=str(path), width=width, height=height), response.content
 
     async def execute(self, action: AgentAction) -> ExecutedAction:
+        result, _ = await self.execute_with_input(action)
+        return result
+
+    async def execute_with_input(self, action: AgentAction) -> tuple[ExecutedAction, bool]:
+        """``execute``, plus whether input may have reached the VM (KAN-439)."""
         result, did_input = await self._execute_one(action)
         if did_input and self._post_action_wait_s > 0:
             # The VM replies before the app has finished reacting (a dialog still closing, an app
@@ -630,7 +635,7 @@ class OSWorldExecutor:
             after = await self._capture_after()
             if after is not None:
                 result = result.model_copy(update={"artifact_path": after})
-        return result
+        return result, did_input
 
     async def _grab_signature(self) -> bytes | None:
         """A screen signature for settle detection and the launch wait; None on any error (never raises)."""
@@ -743,7 +748,7 @@ class OSWorldExecutor:
                     return _failed(action, f"OSWorld VM gave no good answer, the launch may have run: {exc}"), True
                 if self._guest.checks_launch_reply and (launch_reply.get("status") == "error"
                                                         or launch_reply.get("returncode", 0) not in (0, None)):
-                    shown = json.dumps(launch_reply)[:300]
+                    shown = mask_then_cut(json.dumps(launch_reply), 300)
                     return _failed(action, f"VM refused launch_app: {shown}"), True  # may have run: counts as input
                 seen = await self._wait_for_screen_change(before) if waiting else True
                 note = "" if seen else f" (no screen change seen within {_LAUNCH_WAIT_S:g} s)"

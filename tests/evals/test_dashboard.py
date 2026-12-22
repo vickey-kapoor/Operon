@@ -153,7 +153,7 @@ def test_grounding_reports_are_imported_as_cost_only_runs(tmp_path) -> None:
 
 
 def _osworld_report(started_at: str | None = "20261129T101500Z") -> dict:
-    """The shape evals/osworld.py writes (run_one and error_result results)."""
+    """The shape evals/bench_runner.py writes for an OSWorld run (run_one and error_result results)."""
     common = {"run_id": "r", "log": None, "run_status": "done", "done_checks": None, "steps_without_usage": 0,
               "unreadable_usage_files": 0}
     results = [

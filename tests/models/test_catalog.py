@@ -106,12 +106,12 @@ def test_osworld_labels_names_and_default_keep_main() -> None:
     _keeps(OLD_GEMINI_MODELS, cat.osworld_gemini)
     assert cat.default_gemini == "gemini-3.5-flash"
     _keeps(OLD_PROFILE_NAMES, cat.dashboard_profiles)
-    from evals import osworld
+    from evals import bench_runner
 
-    _keeps(OLD_MODEL_LABELS, osworld.MODEL_LABELS)
-    _keeps(OLD_GEMINI_MODELS, osworld.GEMINI_MODELS)
-    assert osworld.DEFAULT_GEMINI_MODEL == "gemini-3.5-flash"
-    _keeps(OLD_GEMINI_NAMES, osworld.GEMINI_LABELS)
+    _keeps(OLD_MODEL_LABELS, bench_runner.MODEL_LABELS)
+    _keeps(OLD_GEMINI_MODELS, bench_runner.GEMINI_MODELS)
+    assert bench_runner.DEFAULT_GEMINI_MODEL == "gemini-3.5-flash"
+    _keeps(OLD_GEMINI_NAMES, bench_runner.GEMINI_LABELS)
 
 
 def test_the_dashboard_file_has_the_old_names() -> None:
@@ -209,14 +209,14 @@ def test_a_catalog_entry_with_an_unknown_field_is_refused(tmp_path: Path) -> Non
 
 def test_the_catalog_default_gemini_is_the_settings_default() -> None:
     """KAN-377: the OSWorld runner's default model and the Settings defaults it relies on must move together."""
-    from evals import osworld
+    from evals import bench_runner
     from operon.core.settings import Settings
 
     defaults = Settings.from_env({})
     assert catalog().default_gemini == defaults.desktop_model == defaults.gemini_model
-    assert osworld.DEFAULT_GEMINI_MODEL == catalog().default_gemini
+    assert bench_runner.DEFAULT_GEMINI_MODEL == catalog().default_gemini
     # The done check and the planner defaults the runner pins (KAN-373) are priced models too.
-    assert osworld.DONE_CHECK_MODEL in catalog().gemini_prices and osworld.PLANNER_MODEL in catalog().gemini_prices
+    assert bench_runner.DONE_CHECK_MODEL in catalog().gemini_prices and bench_runner.PLANNER_MODEL in catalog().gemini_prices
 
 
 def test_dashboard_families_named_in_app_js_are_model_labels() -> None:

@@ -25,7 +25,7 @@ from operon.api.dependencies import (
 )
 from operon.api.runtime import loops as _loops
 from operon.core.run_logging import run_scope_for_store
-from operon.core.secret_text import mask_for_api
+from operon.core.secret_text import error_for_api, mask_for_api
 from operon.models.common import (
     CleanupRequest,
     CleanupResponse,
@@ -61,7 +61,7 @@ async def run_task(request: RunTaskRequest) -> RunResponse:
             close_apps_when_done=False,
         )
     except StartUrlBlockedError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_for_api(exc)) from exc
     except _frontdoor.FrontDoorError as exc:
         headers = {"Retry-After": "5"} if exc.status == 429 else None
         raise HTTPException(status_code=exc.status, detail=str(exc), headers=headers) from exc
@@ -74,7 +74,7 @@ async def step_run(request: StepRequest) -> RunResponse:
     try:
         loop = _loop_of_run(request.run_id)
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=error_for_api(exc)) from exc
 
     async def _step() -> RunResponse:
         response = await loop.step_run(request)
@@ -94,9 +94,9 @@ async def resume_run(request: ResumeRequest) -> RunResponse:
     try:
         return await resume_and_schedule(_loop_of_run(request.run_id), request.run_id)
     except TakeoverActiveError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=error_for_api(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=error_for_api(exc)) from exc
 
 
 @router.post("/run/{run_id}/resume-interrupted", response_model=RunResponse)
@@ -107,7 +107,7 @@ async def resume_interrupted_run(run_id: str) -> RunResponse:
     try:
         return await resume_interrupted_and_schedule(_loop_of_run(run_id), run_id)
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=error_for_api(exc)) from exc
 
 
 @router.post("/cleanup", response_model=CleanupResponse)

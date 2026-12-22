@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from evals.osworld import GEMINI_MODELS
+from evals.bench_runner import GEMINI_MODELS
 from operon.models.usage import estimate_usage_cost
 
 

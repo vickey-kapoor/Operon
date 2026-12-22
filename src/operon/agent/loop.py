@@ -244,10 +244,11 @@ def _shorten(text: str, limit: int = 80) -> str:
 def _control_summary(control: AgentAction, *, full: bool = False) -> str:
     """One structure control for a person to approve: op, id, role, label (and option); never a typed value.
 
-    ``full`` keeps the whole label and option (the intent check judges the same text the trust gate did)."""
+    ``full`` keeps the whole label and option (the intent check judges the same text the trust gate did);
+    otherwise both are masked before the cut, since the text is saved with the pause (KAN-425)."""
     args = control.tool_args or {}
     name = " ".join(str(args.get("name") or "").split())
-    cut = (lambda text: text) if full else _shorten
+    cut = (lambda text: text) if full else (lambda text: _shorten(_masked_or_withheld(text)))
     label = f'{args.get("role", "control")} "{cut(name)}"' if name else str(args.get("role", "control"))
     summary = f"{args.get('op')} {args.get('control')} {label}"
     if args.get("option"):
@@ -279,6 +280,15 @@ def _masked_fields(action: AgentAction) -> AgentAction:
         name: _masked_or_withheld(value) for name in ("text", "url") if (value := getattr(action, name))
     }
     return action.model_copy(update=updates) if updates else action
+
+
+def _shown_match(matched: str, leaf: AgentAction) -> str:
+    """The trust gate's matched phrase for a pause text. It can be the host of the action's URL, lowercased,
+    so when masking takes it out of the URL it is not repeated either (KAN-425)."""
+    url = leaf.url or ""
+    if matched and matched in url.lower() and matched not in _masked_or_withheld(url).lower():
+        return "the address it opens"
+    return matched
 
 
 def _saved_fingerprint(fingerprint: str) -> str:
@@ -3110,7 +3120,8 @@ class AgentLoop:
                         else ""
                     )
                     # A phrase shown on its control is not repeated after the reason.
-                    why = trust.reason if _shows_phrase(leaf, leaves, matched_phrases) else f"{trust.reason}: '{trust.matched}'"
+                    matched = _shown_match(trust.matched, leaf)
+                    why = trust.reason if _shows_phrase(leaf, leaves, matched_phrases) else f"{trust.reason}: '{matched}'"
                     return (
                         f"Blocked by policy: {_whole_action_text(leaf, action, leaves, matched_phrases, hide=True)} "
                         f"({why}).{secret_note} It will not run autonomously — "
@@ -3123,7 +3134,7 @@ class AgentLoop:
                         "Approve to run it, or correct/stop."
                     )
                 # Per-control phrases are already in the approval text; don't repeat one overall.
-                overall = "" if _shows_phrase(leaf, leaves, matched_phrases) else f" (matched '{trust.matched}')."
+                overall = "" if _shows_phrase(leaf, leaves, matched_phrases) else f" (matched '{_shown_match(trust.matched, leaf)}')."
                 if trust.category:
                     return (
                         f"{_CATEGORY_LABELS.get(trust.category, trust.category.capitalize())}: approve {_whole_action_text(leaf, action, leaves, matched_phrases, hide=True)}"

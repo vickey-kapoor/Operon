@@ -74,6 +74,11 @@ PAUSES = {
         0.0,
     ),
     "deny": (_type(), TrustGate(enabled=True, deny=("login",)), 0.0),
+    "host the allowlist blocks": (
+        AgentAction(action_type=ActionType.NAVIGATE, url=f"https://{VALUE}.evil.test/"),
+        TrustGate(enabled=True, allow_domains=("a.test",)),
+        0.0,
+    ),
     "file guard": (AgentAction(action_type=ActionType.READ_TEXT, text=f"/srv/{VALUE}/notes.txt"), OFF, 0.0),
     "the model's own question": (
         AgentAction(action_type=ActionType.WAIT_FOR_USER, text=f"Is {VALUE} the right password?"), OFF, 0.0,
@@ -87,7 +92,7 @@ async def test_a_pause_never_saves_a_stored_secret(monkeypatch: pytest.MonkeyPat
 
     saved = await _pause(monkeypatch, tmp_path, action, gate=gate, threshold=threshold)
 
-    assert VALUE[:5] not in saved
+    assert VALUE[:5].lower() not in saved.lower()  # a host is saved in lower case
     assert AgentState.model_validate_json(saved).pause_reason
 
 
@@ -109,6 +114,18 @@ async def test_the_person_still_sees_what_the_action_is(monkeypatch: pytest.Monk
 
     reason = AgentState.model_validate_json(saved).pause_reason or ""
     assert "below your threshold" in reason and "type" in reason and "login [secret]" in reason
+
+
+def test_a_controls_label_and_option_are_masked_before_the_cut() -> None:
+    from operon.agent.loop import _approval_text
+    from operon.agent.structure.runner import ControlRef, control_action
+
+    ref = ControlRef(id="c1", op="select", role="combobox", name=ACROSS_THE_CUT, value=ACROSS_THE_CUT)
+    control = control_action(ref)
+
+    text = _approval_text(control, [control])
+
+    assert VALUE[:5] not in text and text.count("[secre") == 2, text  # the mask itself may be cut
 
 
 @pytest.mark.parametrize("mode", ["ask", None])

@@ -15,12 +15,13 @@ from operon.agent.actions.translation import build_policy_decision
 from operon.api import ws_stream
 from operon.api.runtime import events as runtime_events
 from operon.core import vault
-from operon.models.common import RunResponse, RunStatus
+from operon.models.common import RunResponse, RunStatus, StepRequest
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
 from operon.store import background_writer
 from operon.store.run_logger import append_step_log
 from tests.fixtures.batches import batch, failed_batch, stopped_batch, untyped
+from tests.fixtures.frontdoor import CLICK_SAVE, build_loop
 from tests.fixtures.step_rows import step_row
 
 
@@ -295,6 +296,22 @@ async def test_the_step_event_says_how_far_the_step_got(tmp_path: Path, publishe
     append_step_log(_decide(tmp_path), step_row(executed))
 
     assert await _published_outcome(tmp_path, published) == dict(zip(_OUTCOME_KEYS, expected, strict=True))
+
+
+async def test_a_real_loop_step_publishes_how_far_it_got(monkeypatch, tmp_path: Path, published) -> None:
+    """The row the loop writes is found under the step number its response reports."""
+    loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
+    run_id = loop.run_store.create_run("Save the form").run_id
+    response = await loop.step_run(StepRequest(run_id=run_id))
+    # A backend saves its decision here; the scripted policy does not.
+    step_dir = tmp_path / run_id / f"step_{response.step_count}"
+    step_dir.mkdir(parents=True, exist_ok=True)
+    (step_dir / "policy_decision.json").write_text(json.dumps({"action": {"action_type": "click"}}), encoding="utf-8")
+
+    await runtime_events.publish_step_outcome(loop, response)
+
+    [event] = [e for e in published if e["type"] == "step"]
+    assert (event["action_ok"], event["actions_ran"]) == (True, 1)
 
 
 async def test_the_outcome_is_the_last_step_row_of_this_step(tmp_path: Path, published) -> None:

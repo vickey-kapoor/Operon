@@ -1548,7 +1548,7 @@ class AgentLoop:
         kind, message, held, child_index, action_count, partial, controls = pause
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)
         # Read before the held calls are cut or discarded: a replay's child index counts only what was left.
-        ran = (child_index or 0) + self._ran_before_held_calls(run_id)
+        ran = self._ran_before_held_calls(run_id, child_index or 0)
         if approved:
             self._approve_dialog(run_id, (kind, message))
             if held and partial:
@@ -1611,18 +1611,24 @@ class AgentLoop:
         """``why`` with what ran before the dialog-raising action of a stopped batch, so the model does not redo it."""
         if not ran:
             return f"{why}."
-        return ran_first(ran, f"{why}; the next one ran but its dialog was cancelled, and the rest did not run.")
+        # The dialog-raising action may hold two of the model's calls (a merged click and type), and it may have
+        # stopped at the focus click or after the text went in, so the text is true for both (KAN-460).
+        return ran_first(
+            ran,
+            f"{why}; the next one (a click and the typing after it count as one) ran at least in part "
+            "but its dialog was cancelled, and the rest did not run.",
+        )
 
-    def _ran_before_held_calls(self, run_id: str) -> int:
+    def _ran_before_held_calls(self, run_id: str, actions_ran: int = 0) -> int:
         for service in {id(s): s for s in (self.policy_service, self.perception_service)}.values():
             read = getattr(service, "ran_before_held_calls", None)
             try:
-                count = read(run_id) if callable(read) else 0
+                count = read(run_id, actions_ran) if callable(read) else 0
                 if isinstance(count, int) and count > 0:
                     return count
             except Exception as exc:  # the message then names only what this stop saw
                 self._recovered(run_id, "ran_before_held_calls", exc)
-        return 0
+        return actions_ran
 
     def _drop_ran_held_calls(self, run_id: str, index: int, action_count: int) -> bool:
         for service in {id(s): s for s in (self.policy_service, self.perception_service)}.values():
@@ -2827,7 +2833,7 @@ class AgentLoop:
         kind, _message, child_index = ctx.cancelled_dialog
         children = ctx.decision.action.actions or []
         raised = children[child_index] if child_index is not None and child_index < len(children) else ctx.decision.action
-        ran = (child_index or 0) + self._ran_before_held_calls(ctx.run_id)
+        ran = self._ran_before_held_calls(ctx.run_id, child_index or 0)
         why = f"the page's {kind} dialog was cancelled while the person paused the run"
         self._note_not_executed(ctx.run_id, why, ran=child_index or 0)
         if _holds_tool(raised):

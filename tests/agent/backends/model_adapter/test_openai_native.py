@@ -581,7 +581,8 @@ async def test_a_failed_request_after_a_correction_still_reports_not_executed(fr
 async def test_a_dialog_stopped_batch_is_reported_as_partly_executed_through_the_policy(frame) -> None:
     from operon.agent.policy.thin import ThinPolicy
 
-    client = ScriptedResponses([sample("openai_computer_call"), _response("resp_002", _message("Retrying."))])
+    clicks = [{"type": "click", "x": x, "y": x} for x in (10, 20, 30)]
+    client = ScriptedResponses([_response("r1", _computer("c1", *clicks)), _response("resp_002", _message("Retrying."))])
     backend = _backend(client)
     await _step(backend, frame, state(), "s1")
 
@@ -625,6 +626,63 @@ async def test_a_batch_that_failed_part_way_says_how_many_ran(frame, index: int)
     note = client.requests[1]["input_items"][-1]["content"][0]["text"]
     ran = "Partly executed: the first 1 action(s) of the turn DID run and must not be repeated. " if index else ""
     assert note.startswith(f"{ran}Error: {executed.detail}")
+
+
+# One batch action for the click and the type, none for the screenshot: three of the model's calls ran (KAN-460).
+_MERGED = [
+    {"type": "click", "x": 10, "y": 10},
+    {"type": "type", "text": "hello"},
+    {"type": "screenshot"},
+    {"type": "click", "x": 20, "y": 20},
+]
+
+
+async def test_a_dialog_stop_counts_the_models_own_calls(frame) -> None:
+    client = ScriptedResponses([_response("r1", _computer("c1", *_MERGED)), _response("r2", _message("Retrying."))])
+    backend = _backend(client)
+    await _step(backend, frame, state(), "s1")
+    backend.note_not_executed("run-1", "the page's confirm dialog was cancelled", ran=1)
+    await _step(backend, frame, state((ActionType.CLICK, True)), "s2")
+
+    note = client.requests[1]["input_items"][-1]["content"][0]["text"]
+    assert note.startswith("Partly executed: the first 3 action(s) of your reply DID run")
+
+
+@pytest.mark.parametrize("safety_check", [False, True], ids=["turn", "held-safety-check"])
+async def test_a_failure_after_a_merged_type_counts_the_models_own_calls(frame, safety_check: bool) -> None:
+    checks = [{"id": "sc_1", "code": "malicious_instructions", "message": "Check this."}] if safety_check else None
+    client = ScriptedResponses([
+        _response("r1", _computer("c1", *_MERGED, checks=checks)),
+        _response("r2", _message("Retrying.")),
+    ])
+    backend = _backend(client)
+    st = state()
+    decision = await _step(backend, frame, st, "s1")
+    if safety_check:
+        st = state((ActionType.WAIT, True))
+        decision = await _step(backend, frame, st, "s2")
+    executed = failed_batch(decision.action, 1)
+    st.action_history.append(executed)
+    await _step(backend, frame, st, "s3")
+
+    note = client.requests[1]["input_items"][-1]["content"][0]["text"]
+    assert note.startswith(
+        f"Partly executed: the first 3 action(s) of the turn DID run and must not be repeated. Error: {executed.detail}"
+    )
+
+
+async def test_a_failure_on_the_first_action_after_a_screenshot_says_no_count(frame) -> None:
+    calls = [{"type": "screenshot"}, {"type": "click", "x": 10, "y": 10}, {"type": "click", "x": 20, "y": 20}]
+    client = ScriptedResponses([_response("r1", _computer("c1", *calls)), _response("r2", _message("Retrying."))])
+    backend = _backend(client)
+    st = state()
+    decision = await _step(backend, frame, st, "s1")
+    executed = failed_batch(decision.action, 0)
+    st.action_history.append(executed)
+    await _step(backend, frame, st, "s2")
+
+    note = client.requests[1]["input_items"][-1]["content"][0]["text"]
+    assert note.startswith(f"Error: {executed.detail}")
 
 
 def _navigate(call_id: str, url: str) -> dict:

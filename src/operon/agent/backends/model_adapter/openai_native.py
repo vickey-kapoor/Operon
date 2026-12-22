@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
-from operon.agent.actions.translation import build_policy_decision
+from operon.agent.actions.translation import build_policy_decision, calls_run
 from operon.agent.app_catalog import launch_targets
 from operon.agent.backends.base import (
     AgentBackend,
@@ -229,6 +229,8 @@ class _Conversation:
     invalid: str | None = None
     not_executed_reason: str | None = None
     not_executed_ran: int = 0  # actions of the turn that did run before a page dialog stopped it
+    # Per model action of the payload that runs, the action count after it (``calls_run``).
+    action_ends: list[int] = field(default_factory=list)
     # Every safety check of the held reply; each call's own are acknowledged with its output.
     held_checks: list[dict[str, Any]] = field(default_factory=list)
     # The whole held reply's actions, run without a new request once the human resumes the run.
@@ -366,6 +368,7 @@ class OpenAIComputerUseBackend(AgentBackend):
             ]
         )
         conv.pending, conv.invalid = calls, None
+        conv.action_ends = []
         actions: list[NeutralAction] = []
         checks: list[dict[str, Any]] = []
         decision: PolicyDecision | None = None
@@ -378,7 +381,7 @@ class OpenAIComputerUseBackend(AgentBackend):
                     actions.append(_function_action(call))
             if checks:
                 # The yes runs the whole reply, since every call of it is answered as run (KAN-462).
-                conv.held_payload, conv.held_checks = to_payload(actions, mapper), checks
+                conv.held_payload, conv.held_checks = to_payload(actions, mapper, conv.action_ends), checks
                 decision = build_policy_decision({
                     "action": {"action_type": "wait_for_user", "text": _safety_question(checks, actions)},
                     "rationale": text or "",
@@ -387,7 +390,7 @@ class OpenAIComputerUseBackend(AgentBackend):
                 })
             elif actions:
                 decision = build_policy_decision({
-                    "action": to_payload(actions, mapper),
+                    "action": to_payload(actions, mapper, conv.action_ends),
                     "rationale": text,
                     "confidence": 0.7,
                     "active_subgoal": mask_then_cut(
@@ -561,9 +564,9 @@ class OpenAIComputerUseBackend(AgentBackend):
             return f"Error: those actions could not be run ({conv.invalid}), so nothing ran."
         if conv.not_executed_reason:
             reason = conv.not_executed_reason
-            if conv.not_executed_ran:
+            if ran := calls_run(conv.action_ends, conv.not_executed_ran):
                 return (
-                    f"Partly executed: the first {conv.not_executed_ran} action(s) of your reply DID run, so do "
+                    f"Partly executed: the first {ran} action(s) of your reply DID run, so do "
                     f"not repeat them; the run then paused for a human ({reason}) and the rest did not run. "
                     "Check the screen and propose the next action again."
                 )
@@ -574,7 +577,8 @@ class OpenAIComputerUseBackend(AgentBackend):
         if len(state.action_history) > conv.acknowledged_actions:
             executed = state.action_history[-1]
             if not executed.success:
-                return ran_first(executed.batch_failed_index or 0, f"Error: {executed.detail or 'the action failed'}")
+                ran = calls_run(conv.action_ends, executed.batch_failed_index or 0)
+                return ran_first(ran, f"Error: {executed.detail or 'the action failed'}")
         return "OK"
 
     async def _notes(self, run_id: str) -> tuple[str, str]:

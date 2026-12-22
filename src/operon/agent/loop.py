@@ -274,20 +274,20 @@ def _masked_or_withheld(text: str) -> str:
 
 
 def _masked_fields(action: AgentAction) -> AgentAction:
-    """A copy of ``action`` with its typed text and URL masked, for a description only. Masked field by
+    """A copy of ``action`` with its typed text, URL and key masked, for a description only. Masked field by
     field and before the description cuts them, so a mask never swallows the next thing named (KAN-407)."""
     updates = {
-        name: _masked_or_withheld(value) for name in ("text", "url") if (value := getattr(action, name))
+        name: _masked_or_withheld(value) for name in ("text", "url", "key") if (value := getattr(action, name))
     }
     return action.model_copy(update=updates) if updates else action
 
 
-def _shown_match(matched: str, leaf: AgentAction) -> str:
-    """The trust gate's matched phrase for a pause text. It can be the host of the action's URL, lowercased,
-    so when masking takes it out of the URL it is not repeated either (KAN-425)."""
-    url = leaf.url or ""
-    if matched and matched in url.lower() and matched not in _masked_or_withheld(url).lower():
-        return "the address it opens"
+def _shown_match(matched: str, *urls: str | None) -> str:
+    """A trust gate match or a host as a pause text may show it. A host comes lowercased out of one of
+    ``urls``, so when masking takes it out of that URL it is not shown either (KAN-425)."""
+    for url in urls:
+        if url and matched and matched in url.lower() and matched not in _masked_or_withheld(url).lower():
+            return "a site whose address holds a secret"
     return matched
 
 
@@ -2998,7 +2998,7 @@ class AgentLoop:
         if not action_uses_secret(leaf) or not hasattr(self.executor, "current_url_for_run"):
             return ""
         host = site_of(current_url)
-        text = f" on {host}" if host else " on an unknown site"
+        text = f" on {_shown_match(host, current_url)}" if host else " on an unknown site"
         leaves = _leaf_actions(whole) if whole is not None else [leaf]
         if leaves and leaves[0] is not leaf:
             text += " (current page; re-checked before typing, the batch stops if the site changes)"
@@ -3120,7 +3120,7 @@ class AgentLoop:
                         else ""
                     )
                     # A phrase shown on its control is not repeated after the reason.
-                    matched = _shown_match(trust.matched, leaf)
+                    matched = _shown_match(trust.matched, leaf.url, current_url)
                     why = trust.reason if _shows_phrase(leaf, leaves, matched_phrases) else f"{trust.reason}: '{matched}'"
                     return (
                         f"Blocked by policy: {_whole_action_text(leaf, action, leaves, matched_phrases, hide=True)} "
@@ -3134,7 +3134,7 @@ class AgentLoop:
                         "Approve to run it, or correct/stop."
                     )
                 # Per-control phrases are already in the approval text; don't repeat one overall.
-                overall = "" if _shows_phrase(leaf, leaves, matched_phrases) else f" (matched '{_shown_match(trust.matched, leaf)}')."
+                overall = "" if _shows_phrase(leaf, leaves, matched_phrases) else f" (matched '{_shown_match(trust.matched, leaf.url, current_url)}')."
                 if trust.category:
                     return (
                         f"{_CATEGORY_LABELS.get(trust.category, trust.category.capitalize())}: approve {_whole_action_text(leaf, action, leaves, matched_phrases, hide=True)}"

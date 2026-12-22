@@ -67,6 +67,7 @@ PAUSES = {
     "confidence": (_type(), OFF, 0.99),
     "confidence across the cut": (_type(ACROSS_THE_CUT), OFF, 0.99),
     "confidence url": (AgentAction(action_type=ActionType.NAVIGATE, url=f"https://a.test/?q={VALUE}"), OFF, 0.99),
+    "confidence key": (AgentAction(action_type=ActionType.PRESS_KEY, key=VALUE), OFF, 0.99),
     "trust": (_type(), TrustGate(enabled=True, confirm=("login",)), 0.0),
     "trust batch": (
         AgentAction(action_type=ActionType.BATCH, actions=[CLICK, _type()]),
@@ -192,6 +193,25 @@ def test_a_redirect_after_the_approval_asks_again_without_the_typed_secret(
     )
 
     assert text is not None and "page changed" in text and VALUE not in text
+
+
+@pytest.mark.parametrize("action", [CLICK, _type("{{secret:pw}}")], ids=["page off the allowlist", "types a secret"])
+def test_a_page_host_that_holds_the_secret_is_not_named(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, action: AgentAction
+) -> None:
+    allowed = ("a.test",) if action is CLICK else ()
+    loop, executor = build_loop(monkeypatch, tmp_path, [CLICK], gate=TrustGate(enabled=True, allow_domains=allowed))
+    monkeypatch.setenv("OPERON_SECRETS", "on")
+    executor.current_url_for_run = lambda _run_id: None
+
+    def pause(url: str) -> str:
+        return loop._pre_execution_gate_text(
+            SimpleNamespace(action=action, rationale="", confidence=0.9), intent="x", run_id="r", current_url=url,
+        ) or ""
+
+    text = pause(f"https://{VALUE}.evil.test/")
+    assert "a site whose address holds a secret" in text and VALUE.lower() not in text.lower()
+    assert "plain.evil.test" in pause("https://plain.evil.test/")  # an ordinary site is still named
 
 
 @pytest.mark.parametrize("raw", [False, True], ids=["saved as a digest", "saved raw by an older version"])

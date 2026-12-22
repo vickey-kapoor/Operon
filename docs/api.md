@@ -38,7 +38,7 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
 - **Files or a folder (KAN-397, `OPERON_TASK_FILES=on`).** A start may carry `files`
   (`[{"name": "a.csv", "data": "<base64>"}]`, at most 10 and 20 MB in total) or `work_folder` (a folder on the
   computer running Operon), not both. The same fields work on `/run-task` and `/desktop/run-task`. A refusal
-  answers 400 (413 when too big) before any run exists. The status names them (`files`, `work_folder`).
+  answers 400 (413 when too big, 422 for more than 10 files or a name over 255 characters) before any run exists. The status names them (`files`, `work_folder`).
   `GET /app/api/task-files` says whether it is on and the limits; `GET /app/api/folders?path=` lists one
   folder's subfolders.
 - **Take over.** `takeover` pauses the run. While you are in control, Operon takes no

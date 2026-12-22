@@ -279,3 +279,45 @@ def test_an_attached_file_may_be_uploaded_without_being_named(on, folders) -> No
     [attached] = task_files.save_files(run_dir, [("cv.pdf", b"x")])
     for kind in (ActionType.UPLOAD_FILE, ActionType.UPLOAD_FILE_NATIVE):
         assert _blocked(AgentAction(action_type=kind, text=attached, x=1, y=1), folders) is None
+
+
+@pytest.fixture
+def apart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Home, Operon's own folders and a ``projects`` folder that do not hold one another."""
+    for folder in ("people/me", "operon", "projects/app/data", "projects/app/server", "secrets"):
+        (tmp_path / folder).mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path / "people" / "me"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "people" / "me"))
+    for name in ("CONFIG_DIR", "RUNTIME_ROOT", "RUNS_ROOT", "BROWSER_ARTIFACTS_ROOT", "DESKTOP_ARTIFACTS_ROOT"):
+        monkeypatch.setenv(f"OPERON_{name}", str(tmp_path / "operon" / name.lower()))
+    monkeypatch.chdir(tmp_path / "projects" / "app" / "server")
+    return tmp_path
+
+
+def test_a_folder_that_holds_the_home_folder_is_refused(apart: Path) -> None:
+    with pytest.raises(task_files.TaskFilesError, match="home folder"):
+        task_files.resolve_work_folder(str(apart / "people"))
+    assert task_files.list_folders(str(apart / "people"))["usable"] is False
+
+
+@pytest.mark.parametrize("folder", ["projects", "projects/app"])
+def test_a_folder_that_holds_the_servers_env_file_is_refused(apart: Path, folder: str) -> None:
+    assert task_files.list_folders(str(apart / folder))["usable"] is True  # no .env: nothing changes
+    (apart / "projects" / "app" / ".env").write_text("A=1\n", encoding="utf-8")
+    with pytest.raises(task_files.TaskFilesError, match=r"\.env file"):
+        task_files.resolve_work_folder(str(apart / folder))
+    assert task_files.list_folders(str(apart / folder))["usable"] is False
+    # beneath the .env's folder but not holding it: its tools cannot reach the file
+    assert task_files.resolve_work_folder(str(apart / "projects" / "app" / "data"))
+
+
+def test_a_folder_that_holds_the_file_the_env_links_to_is_refused(apart: Path) -> None:
+    real = apart / "secrets" / "real.env"
+    real.write_text("A=1\n", encoding="utf-8")
+    try:
+        (apart / "projects" / "app" / ".env").symlink_to(real)
+    except OSError:
+        pytest.skip("symlinks are not allowed here")
+    for folder in ("secrets", "projects/app"):
+        with pytest.raises(task_files.TaskFilesError, match=r"\.env file"):
+            task_files.resolve_work_folder(str(apart / folder))

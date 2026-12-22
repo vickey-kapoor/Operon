@@ -146,3 +146,72 @@ def test_work_in_a_folder_and_not_outside_it(tmp_path: Path, monkeypatch: pytest
             assert problems == []
         finally:
             browser.close()
+
+
+def _focus_is_in_the_dialog(page) -> bool:
+    return page.evaluate("!!document.activeElement.closest('#folder-panel')")
+
+
+def test_the_folder_dialog_holds_the_focus_and_files_and_a_folder_exclude_each_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from playwright.sync_api import expect, sync_playwright
+
+    home = tmp_path / "home"
+    (home / "project").mkdir(parents=True)
+    extra = tmp_path / "extra.txt"
+    extra.write_text("x", encoding="utf-8")
+    if "PLAYWRIGHT_BROWSERS_PATH" not in os.environ:  # as above: look before moving the home folder
+        with sync_playwright() as p:
+            executable = p.chromium.executable_path
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(Path(executable).parents[2]))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+    with serve_run_room(tmp_path, monkeypatch, [], TOOLS) as (url, _model), sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            problems: list[str] = []
+            page = _open(browser, url, problems)
+            button = page.get_by_role("button", name="Work in Folder")
+            panel = page.get_by_role("dialog", name="Work in Folder")
+
+            button.click()
+            expect(panel.locator("#folder-path")).to_have_value(str(home))
+            for key in ("Tab", "Shift+Tab"):
+                for _ in range(12):
+                    page.keyboard.press(key)
+                    assert _focus_is_in_the_dialog(page), key
+            page.keyboard.press("Escape")
+            expect(panel).to_be_hidden()
+            expect(button).to_be_focused()
+
+            # files that arrive while the picker is open: the folder is not taken too
+            button.click()
+            panel.get_by_role("button", name="project", exact=True).click()
+            expect(panel.locator("#folder-path")).to_have_value(str(home / "project"))
+            page.locator("#file-input").set_input_files(str(extra))
+            panel.get_by_role("button", name="Use this folder").click()
+            expect(panel.get_by_role("alert")).to_have_text("Files are attached. Remove them to work in a folder.")
+            panel.get_by_role("button", name="Cancel").click()
+            expect(page.locator("#file-chips .file-chip-name")).to_have_text(["extra.txt"])
+
+            # and the other way round
+            page.get_by_role("button", name="Remove extra.txt").click()
+            button.click()
+            panel.get_by_role("button", name="project", exact=True).click()
+            expect(panel.locator("#folder-path")).to_have_value(str(home / "project"))
+            panel.get_by_role("button", name="Use this folder").click()
+            page.locator("#file-input").set_input_files(str(extra))
+            expect(page.locator("#home-error")).to_have_text("A folder is picked. Remove it to upload files.")
+            expect(page.locator("#file-chips .file-chip-name")).to_have_text([str(home / "project")])
+
+            # a refused key inside the picker closes it, so the Connect panel is reachable
+            page.route("**/app/api/folders*", lambda route: route.fulfill(status=401, json={"detail": "no"}))
+            button.click()
+            expect(panel).to_be_hidden()
+            page.locator("#connect-key").click()
+            expect(page.locator("#connect-key")).to_be_focused()
+            assert problems == []
+        finally:
+            browser.close()

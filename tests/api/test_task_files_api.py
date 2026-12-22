@@ -17,6 +17,7 @@ from operon.agent import task_files
 from operon.agent.loop import AgentLoop, RunStartFailed
 from operon.api import frontdoor
 from operon.api.server import create_app
+from operon.core import vault
 from operon.core.runtime import current_runtime
 from operon.models.common import RunTaskRequest
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
@@ -240,3 +241,33 @@ async def test_the_download_note_is_said_for_a_work_folder(runs) -> None:
     client = TestClient(create_app())
     cleaned = ZipFile(io.BytesIO(client.get(f"/observer/api/export/{response.run_id}").content))
     assert "stays in the log" in json.loads(cleaned.read("export_manifest.json"))["note"]
+
+
+async def test_a_secret_in_a_dropped_file_name_is_not_in_the_cleaned_export(runs, monkeypatch) -> None:
+    stored = "hunter2-Zebra-Quartz-77"
+    monkeypatch.setattr(vault, "stored_secret_values", lambda strict=False: [stored])
+    files = [{"name": f"a {stored}.csv", "data": _DATA}]
+    response = await _loop(runs).start_run(RunTaskRequest(intent="x", files=files))
+    content = TestClient(create_app()).get(f"/observer/api/export/{response.run_id}").content
+    cleaned = ZipFile(io.BytesIO(content))
+    for name in cleaned.namelist():
+        assert stored not in name
+        assert stored.encode() not in cleaned.read(name), name
+    dropped = json.loads(cleaned.read("export_manifest.json"))["dropped"]
+    assert f"runs/{response.run_id}/files/a {vault.REDACTED}.csv" in [row["file"] for row in dropped]
+
+
+def test_a_refusal_at_the_start_itself_keeps_its_status_on_every_route(runs, monkeypatch) -> None:
+    """The files can stop being usable between the route's check and the start."""
+    loop = _loop(runs)
+    monkeypatch.setattr(task_files, "MAX_TOTAL_BYTES", 4)
+    with (
+        patch.object(frontdoor, "check_task_files", AsyncMock()),
+        patch.object(frontdoor, "_loop_for_environment", return_value=loop),
+        patch("operon.api.routes.browser.get_agent_loop", return_value=loop),
+        patch("operon.api.routes.desktop.get_desktop_agent_loop", return_value=loop),
+        patch("operon.api.runtime.loops.ensure_desktop_provider", AsyncMock()),
+    ):
+        client = TestClient(create_app(), raise_server_exceptions=False)
+        _refused(_post_each_route(client, {"files": _FILES}), 413, "over")
+    assert _no_runs(runs)

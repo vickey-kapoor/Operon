@@ -183,14 +183,25 @@ def _operon_folders() -> list[Path]:
     ]
 
 
+def _holds_env_file(folder: Path) -> bool:
+    """True when ``folder`` contains the ``.env`` the server loads, or the file it links to."""
+    found = paths.dotenv_file()
+    if not found:
+        return False
+    env = Path(found).absolute()
+    return _inside(env.parent.resolve(), folder) or _inside(env.resolve(), folder)
+
+
 def _refusal(folder: Path) -> str | None:
     """Why ``folder`` (resolved) may not be a work folder, or None."""
     if folder.parent == folder:
         return "A whole drive cannot be used; pick a folder inside it."
-    if _same(folder, Path.home().resolve()):
-        return "The whole home folder cannot be used; pick a folder inside it."
+    if _inside(Path.home().resolve(), folder):
+        return "The whole home folder, or a folder that holds it, cannot be used; pick a folder inside it."
     if any(_inside(folder, own) or _inside(own, folder) for own in _operon_folders()):
         return "That folder holds Operon's own files (keys and past runs), so it cannot be used."
+    if _holds_env_file(folder):
+        return "That folder holds Operon's .env file (keys and settings), so it cannot be used."
     return None
 
 

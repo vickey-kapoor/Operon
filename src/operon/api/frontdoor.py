@@ -251,6 +251,8 @@ async def begin_run(
                 await _loops.ensure_desktop_provider()  # a billed machine starts off the event loop
             loop = loop_factory() if loop_factory is not None else _loop_for_environment(environment)
             response = await loop.start_run(request)
+    except task_files.TaskFilesError as exc:  # changed since the check above; no run was created
+        raise FrontDoorError(error_for_api(exc), exc.status) from exc
     except RunStartFailed as exc:
         # KAN-358: the run was saved, so it fails with its cause instead of staying "running".
         detail = await fail_started_run(loop if loop is not None else _loop_for_environment(environment), exc)

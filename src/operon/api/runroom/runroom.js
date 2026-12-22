@@ -38,6 +38,7 @@
   }
 
   function showConnect(message) {
+    closePicker(); // a modal dialog would leave the panel behind it, out of reach
     $("connect").hidden = false;
     var err = $("connect-error");
     err.hidden = !message;
@@ -281,7 +282,12 @@
   function addFiles() {
     var picked = Array.prototype.slice.call($("file-input").files);
     $("file-input").value = "";
-    if (!picked.length || given.folder) return;
+    if (!picked.length) return;
+    if (given.folder) {
+      $("home-error").textContent = "A folder is picked. Remove it to upload files.";
+      $("home-error").hidden = false;
+      return;
+    }
     var all = given.files.concat(picked.map(function (file) { return { file: file }; }));
     var bytes = all.reduce(function (sum, item) { return sum + item.file.size; }, 0);
     var problem = "";
@@ -350,15 +356,15 @@
     $("folder-list").textContent = "";
     $("folder-path").value = "";
     $("folder-up").disabled = true;
-    $("folder-panel").hidden = false;
+    $("folder-panel").showModal();
     $("folder-path").focus();
     openFolder(given.folder ? given.folder.path : "");
   }
 
   function closePicker() {
-    if ($("folder-panel").hidden) return;
+    if (!$("folder-panel").open) return;
     picker.token += 1;
-    $("folder-panel").hidden = true;
+    $("folder-panel").close();
     $("folder-btn").focus();
   }
 
@@ -367,6 +373,16 @@
     $("file-input").addEventListener("change", addFiles);
     $("folder-btn").addEventListener("click", openPicker);
     $("folder-cancel").addEventListener("click", closePicker);
+    $("folder-panel").addEventListener("cancel", function (ev) { ev.preventDefault(); closePicker(); }); // Escape
+    // A modal dialog still lets Tab step out to the browser itself: wrap it at both ends.
+    $("folder-panel").addEventListener("keydown", function (ev) {
+      if (ev.key !== "Tab") return;
+      var stops = Array.prototype.slice.call(this.querySelectorAll("input, button:not(:disabled)"));
+      var edge = ev.shiftKey ? stops[0] : stops[stops.length - 1];
+      if (document.activeElement !== edge) return;
+      ev.preventDefault();
+      stops[ev.shiftKey ? stops.length - 1 : 0].focus();
+    });
     $("folder-form").addEventListener("submit", function (ev) {
       ev.preventDefault();
       openFolder($("folder-path").value.trim());
@@ -381,6 +397,11 @@
     });
     $("folder-use").addEventListener("click", function () {
       if (!picker.listing || !picker.listing.usable) return;
+      if (given.files.length) { // they arrived while the picker was open
+        $("folder-error").textContent = "Files are attached. Remove them to work in a folder.";
+        $("folder-error").hidden = false;
+        return;
+      }
       given.folder = { path: picker.listing.path };
       renderGiven();
       closePicker();
@@ -1610,7 +1631,7 @@
     });
     document.addEventListener("keydown", function (ev) {
       if (ev.key === "Escape" && lightbox) { closeLightbox(); return; }
-      if (ev.key === "Escape" && !$("folder-panel").hidden) { closePicker(); return; }
+      if (ev.key === "Escape" && $("folder-panel").open) { closePicker(); return; }
       if (ev.key === "Escape" && !$("settings-panel").hidden) { toggleSettings(false); $("settings-btn").focus(); }
     });
 

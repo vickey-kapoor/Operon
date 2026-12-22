@@ -188,7 +188,8 @@ def clean_entries(run_dir: Path, entries: list[tuple[str, Path, Path | None]]) -
                 kept.append((arcname, data))
         else:
             dropped.append({"file": arcname, "reason": "binary file that cannot be checked for secrets"})
-    return kept, dropped
+    # The manifest leaves the machine too, and a file's name can hold a secret (KAN-397).
+    return kept, [{**row, "file": clean_text(row["file"], needles)} for row in dropped]
 
 
 def _was_given_files(run_dir: Path) -> bool:

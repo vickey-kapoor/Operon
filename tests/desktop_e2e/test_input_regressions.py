@@ -16,7 +16,9 @@ import time
 
 import pytest
 
+from operon.environments.osworld import _plain_snippet
 from operon.models.common import RunStatus
+from operon.models.policy import ActionType, AgentAction
 
 from .helpers import sh
 from .test_linux_desktop import call, run_script, say
@@ -162,27 +164,38 @@ for window in (left, right):
 left.mainloop()
 '''
 SCROLL_ROUNDS = 60
-SCROLL_SOURCE = f'''\
+SCROLL_SPOTS = ((250, 300), (850, 300))  # one in each window
+DESKTOP_SCROLL = "from operon.executor.desktop import _vscroll\n\n\ndef turn(x, y):\n    _vscroll(-300, x, y)\n"
+
+
+def osworld_scroll() -> str:
+    """The commands an OSWorld machine gets for the same two scrolls (KAN-463), run on this desktop."""
+    commands = {spot: _plain_snippet(AgentAction(action_type=ActionType.SCROLL, x=spot[0], y=spot[1], scroll_amount=-300))
+                for spot in SCROLL_SPOTS}
+    return f"import pyautogui\n\nCOMMANDS = {commands!r}\n\n\ndef turn(x, y):\n    exec(COMMANDS[x, y])\n"
+
+
+SCROLL_LOOP = f'''
 import json
 import time
-
-from operon.executor.desktop import _vscroll
 
 counts = []
 for i in range({SCROLL_ROUNDS}):
     open("/tmp/inp-events.log", "w").close()
-    _vscroll(-300, 850 if i % 2 else 250, 300)
+    turn(*{SCROLL_SPOTS!r}[i % 2])
     time.sleep(0.2)
     counts.append(len(open("/tmp/inp-events.log").read().split()))
 print(json.dumps(counts))
 '''
 
 
-def test_no_wheel_click_is_lost_on_a_window_that_is_not_active(desktop, window):
+@pytest.mark.parametrize("scroll_source", [DESKTOP_SCROLL, osworld_scroll()], ids=["desktop", "osworld"])
+def test_no_wheel_click_is_lost_on_a_window_that_is_not_active(desktop, window, scroll_source):
     """Regression for KAN-451: clicks sent back to back lost one in about 1 scroll of 20 while the window manager
-    activated the window, so 60 scrolls in a row almost always show it (0.95 ** 60 is 5%)."""
+    activated the window, so 60 scrolls in a row almost always show it (0.95 ** 60 is 5%).
+    KAN-463: the OSWorld command sent them the same way. This is the XFCE desktop, not the OSWorld machine's own."""
     stop_window(desktop)
-    for name, source in (("inp.py", TWO_WINDOWS_SOURCE), ("inp-scroll.py", SCROLL_SOURCE)):
+    for name, source in (("inp.py", TWO_WINDOWS_SOURCE), ("inp-scroll.py", scroll_source + SCROLL_LOOP)):
         written = subprocess.run(
             ["docker", "exec", "-i", desktop.container, "sh", "-c", f"cat > /tmp/{name}"],
             input=source.encode(), capture_output=True, timeout=30, check=False,

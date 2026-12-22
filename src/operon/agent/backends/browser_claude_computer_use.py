@@ -30,6 +30,7 @@ from operon.agent.running_plan import (
     visible_words,
 )
 from operon.agent.screenshot_trim import claude_messages_for_model
+from operon.agent.short_context import claude_messages_short
 from operon.agent.task_suffix import task_suffix
 from operon.clients.anthropic import AnthropicClientError
 from operon.clients.anthropic_computer_use import (
@@ -189,7 +190,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             try:
                 response = await self.client.generate_turn(
                     system=self.system_prompt + batch_instruction(),
-                    messages=claude_messages_for_model(conversation.messages, get_settings().keep_screenshots),
+                    messages=self._messages_to_send(conversation.messages, state.run_id),
                 )
             except AnthropicClientError as exc:
                 # Leave the conversation as it was so a later turn can answer the same calls.
@@ -329,6 +330,20 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             usage=_record_usage(usages, step_dir / "computer_use_usage.json"),
         )
         return perception
+
+    def _messages_to_send(self, messages: list[dict], run_id: str) -> list[dict]:
+        """The stored conversation as it is sent: older screenshots dropped (OPERON_KEEP_SCREENSHOTS), then
+        older turns condensed (OPERON_SHORT_CONTEXT). With both off, ``messages`` itself."""
+        settings = get_settings()
+        sent = claude_messages_for_model(messages, settings.keep_screenshots)
+        if not settings.short_context:
+            return sent
+        return claude_messages_short(
+            sent,
+            self.person_notes_for(run_id),
+            zoom_not_run=(_ZOOM_NOT_RUN, "Error: there is no zoom tool, so this call was not run."),
+            cache=self.summary_cache_for(run_id),
+        )
 
     async def choose_action(self, state: AgentState, perception: ScreenPerception) -> PolicyDecision:
         if self._cached_decision is None:

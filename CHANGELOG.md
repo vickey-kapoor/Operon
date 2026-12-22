@@ -13,6 +13,8 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 ### Added
 - See and edit the model's plan before a run starts: the "Show me the plan first" box in the Run room,
   `operon run --review-plan`, or `review_plan` in the API. OKing a plan approves no action (KAN-393).
+- Shorter requests on long runs: with `OPERON_SHORT_CONTEXT=on` the model is sent the task, a short record of
+  the older turns and only the latest turns whole, and what you told the run is kept. Off by default (KAN-395).
 
 ## [0.2.0] - 2026-12-17
 

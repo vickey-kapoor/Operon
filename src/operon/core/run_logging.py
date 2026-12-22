@@ -17,7 +17,7 @@ import io
 import logging
 import os
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -147,12 +147,23 @@ def _redact_secrets(text: str) -> str:
         return _WITHHELD_LINE
 
 
+def _ends_inside(block: str, needles: Iterable[str]) -> bool:
+    """Whether ``block`` ends with the first lines, not all blank, of a value that goes on after them."""
+    return any(
+        block.endswith(needle[: at + 1]) and not needle[:at].isspace()
+        for needle in needles
+        for at, char in enumerate(needle[:-1])
+        if char == "\n" and at
+    )
+
+
 class MaskedLogStream(io.TextIOBase):
     """A log file that may stand in for stdout and stderr: nothing reaches it unmasked (KAN-441).
 
     Each thread's text is held until a write ends a line, so a secret split over several writes or lines of one
-    ``print`` is masked whole. An unfinished line is written only by ``close``. No ``fileno``, so nothing writes
-    around the mask."""
+    ``print`` is masked whole. A finished line that may be the start of a stored value of several lines waits for the
+    next write too, since a value can arrive one line per write. What still waits is written only by ``close``. No
+    ``fileno``, so nothing writes around the mask."""
 
     encoding: str = "utf-8"  # the file's own, set below; TextIOBase's is read-only
 
@@ -169,13 +180,23 @@ class MaskedLogStream(io.TextIOBase):
         buffered = getattr(self._local, "text", "") + text
         if text.endswith("\n"):
             self._local.text = ""
-            self._write_masked(buffered)
+            self._write_masked(buffered, more=True)
         else:
             self._local.text = buffered
         return len(text)
 
-    def _write_masked(self, block: str) -> None:
-        masked = _redact_secrets(block)
+    def _write_masked(self, block: str, more: bool = False) -> None:
+        """Write ``block`` masked; with ``more`` text to come, hold it while it ends inside a stored value."""
+        from operon.core import secret_text
+
+        try:
+            needles = secret_text.default_masker().needles()  # read once for both checks
+            if more and _ends_inside(block, needles):
+                self._local.text = block + self._local.text
+                return
+            masked = secret_text.clean_text(block, needles)
+        except Exception:  # if the vault cannot be read, write nothing it could leak
+            masked = _WITHHELD_LINE
         self._file.write(masked if masked.endswith("\n") else masked + "\n")
 
     def flush(self) -> None:

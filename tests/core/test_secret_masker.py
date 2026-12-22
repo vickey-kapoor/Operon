@@ -358,6 +358,19 @@ def test_the_log_stream_masks_a_secret_split_over_writes_and_lines(vault_dir: Pa
         stream.fileno()
 
 
+def test_the_log_stream_masks_a_secret_written_one_line_at_a_time(vault_dir: Path) -> None:
+    vault.set_secret("b", "mm4Tr8\nvbQ2ws\nkk7Lp3")
+    path = vault_dir / "out.log"
+    stream = _log_stream(path)
+    for line in ("note: mm4Tr8", "vbQ2ws", "kk7Lp3", "after"):
+        stream.write(line + "\n")
+    assert path.read_text(encoding="utf-8") == "note: [secret]\nafter\n"
+    stream.write("mm4Tr8\n")
+    stream.write("something else\n")  # not the value after all: nothing is lost
+    assert path.read_text(encoding="utf-8").endswith("mm4Tr8\nsomething else\n")
+    stream.close()
+
+
 def test_the_log_stream_keeps_two_threads_unfinished_lines_apart(vault_dir: Path) -> None:
     path = vault_dir / "out.log"
     stream = _log_stream(path)

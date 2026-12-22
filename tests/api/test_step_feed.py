@@ -20,6 +20,7 @@ from operon.models.perception import ScreenPerception
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.recovery import RecoveryDecision, RecoveryStrategy
 from operon.models.verification import VerificationResult, VerificationStatus
+from tests.fixtures.batches import batch, failed_batch, stopped_batch, untyped
 from tests.fixtures.links import link_dir_or_skip
 
 RUN_ID = "run-feed"
@@ -257,7 +258,7 @@ _CLICK = dict(action_type=ActionType.CLICK, x=10, y=20)
 
 def test_a_batch_a_dialog_stopped_names_only_what_ran(run: Path) -> None:
     kids = [_act(**_CLICK), _act(action_type=ActionType.TYPE, text="hello")]
-    _write(run, [_batch_row(run, 1, kids, batch_failed_index=0, inner_stopped_indexes=[0])])
+    _write(run, [_batch_row(run, 1, kids, batch_failed_index=0)])
     assert _steps(run)[0]["label"] == "Clicked (10, 20); stopped before 1 more"
 
 
@@ -273,9 +274,40 @@ def test_a_nested_batch_keeps_only_the_inner_children_that_ran(run: Path) -> Non
                                                          _act(action_type=ActionType.PRESS_KEY, key="Tab")])
     kids = [_act(action_type=ActionType.PRESS_KEY, key="Escape"), inner, _act(action_type=ActionType.WAIT, wait_ms=10)]
     # the inner batch failed on its second child (index 1), inside the outer batch's second child (index 1)
-    row = _batch_row(run, 1, kids, batch_failed_index=1, success=False, inner_failed_indexes=[1, 1], detail="Batch failed on batch: inner")
+    row = _batch_row(run, 1, kids, batch_failed_index=1, success=False, inner_failed_indexes=[1], detail="Batch failed on batch: inner")
     _write(run, [row])
     assert _steps(run)[0]["label"] == "Pressed Escape, then Clicked (10, 20); stopped before 3 more"
+
+
+def _label(run: Path, executed: ExecutedAction) -> str:
+    row = _row(run, 1, executed.action)
+    row["executed_action"] = executed.model_dump(mode="json")
+    _write(run, [row])
+    return _steps(run)[0]["label"]
+
+
+def test_a_type_stopped_before_typing_is_not_called_typed(run: Path) -> None:
+    assert _label(run, untyped(_act(action_type=ActionType.TYPE, text="x", x=10, y=20))) == (
+        "Clicked (10, 20); stopped before typing"
+    )
+    assert _label(run, untyped(_act(action_type=ActionType.TYPE, text="x"))) == "Stopped before typing"
+
+
+def test_a_nested_dialog_stop_labels_only_what_ran(run: Path) -> None:
+    typing = _act(action_type=ActionType.TYPE, text="x", x=1, y=2)
+    escape = _act(action_type=ActionType.PRESS_KEY, key="Escape")
+    inner = batch(_act(**_CLICK), typing, escape)
+    outer = batch(escape, inner, escape)
+    executed = stopped_batch(outer, 1, stopped_batch(inner, 1, untyped(typing)))
+    assert _label(run, executed) == "Pressed Escape, then Clicked (10, 20), then Clicked (1, 2); stopped before typing and 2 more"
+    assert _label(run, stopped_batch(batch(typing), 0, untyped(typing))) == "Clicked (1, 2); stopped before typing"
+
+
+def test_a_nested_failure_labels_only_what_ran(run: Path) -> None:
+    escape = _act(action_type=ActionType.PRESS_KEY, key="Escape")
+    inner = batch(_act(**_CLICK), escape, escape)
+    executed = failed_batch(batch(escape, inner, escape), 1, failed_batch(inner, 1))
+    assert _label(run, executed) == "Pressed Escape, then Clicked (10, 20); stopped before 3 more"
 
 
 def test_a_batch_that_ran_whole_keeps_its_label(run: Path) -> None:

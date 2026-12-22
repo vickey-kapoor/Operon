@@ -11,10 +11,10 @@ import argparse
 import json
 import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from operon.agent.structure import ACT_ON_CONTROLS, READ_CONTROLS
 from operon.agent.tools import HTTP_GET, LIST_DIR, READ_FILE, RUN_SHELL, WRITE_FILE
@@ -1691,6 +1691,67 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
             _collect_failed_level(stopping, _fail_indexes(executed), executed, found)
         attach.append(stopping)
     _attach_structure(attach, output_list, found)
+
+
+class RanLeaves(NamedTuple):
+    """How far one executed action got: the single (non-batch) actions in it."""
+
+    ran: list[Any]  # the ones that ran, in order, nested batches flattened
+    unrun: int  # how many did not
+    untyped: bool  # the last one that ran is a type a dialog stopped before any text was sent
+
+
+def _read(obj: Any, name: str) -> Any:
+    return obj.get(name) if isinstance(obj, Mapping) else getattr(obj, name, None)
+
+
+def _kind(action: Any) -> Any:
+    value = _read(action, "action_type")
+    return getattr(value, "value", value)
+
+
+def _all_leaves(action: Any) -> list[Any]:
+    if _kind(action) != "batch":
+        return [action]
+    children = _read(action, "actions")
+    return [leaf for child in children for leaf in _all_leaves(child)] if isinstance(children, list) else []
+
+
+def _ran_at_level(batch: Any, index: Any, deeper: list[int], stopped: bool) -> list[Any]:
+    """The leaves of ``batch`` that ran, when it stopped (a dialog) or failed on child ``index``."""
+    children = _read(batch, "actions")
+    if not isinstance(children, list) or not isinstance(index, int) or not 0 <= index < len(children):
+        return _all_leaves(batch)
+    ran = [leaf for child in children[:index] for leaf in _all_leaves(child)]
+    last = children[index]
+    if _kind(last) == "batch" and deeper:
+        ran += _ran_at_level(last, deeper[-1], deeper[:-1], stopped)
+    elif stopped:
+        ran += _all_leaves(last)
+    return ran
+
+
+def ran_leaves(executed: Any) -> RanLeaves:
+    """What one executed action really did, not what was asked for (KAN-447).
+
+    Takes an ``ExecutedAction``, an object shaped like one, or its ``run.jsonl`` dict, and returns
+    the original action objects. A single action counts as ran whether or not it succeeded.
+    """
+    action = _read(executed, "action")
+    if action is None:
+        return RanLeaves([], 0, False)
+    every = _all_leaves(action)
+    if _read(executed, "failure_category") == "stale_target_before_action":
+        return RanLeaves([], len(every), False)  # the fresh look skipped it all
+    success = _read(executed, "success") is True
+    names = ("detail", "inner_failed_indexes", "inner_stopped_indexes", "stopped_before_typing")
+    fields = {name: _read(executed, name) for name in names}
+    ran = every
+    if _kind(action) == "batch":
+        deeper = _stop_indexes(fields) if success else _fail_indexes(fields)
+        ran = _ran_at_level(action, _read(executed, "batch_failed_index"), deeper, success)
+    untyped = success and bool(ran) and _kind(ran[-1]) == "type" and _stopped_before_typing(fields)
+    return RanLeaves(ran, len(every) - len(ran), untyped)
 
 
 def _actions_in_row(row: dict[str, Any]) -> list[LoggedAction]:

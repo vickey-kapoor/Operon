@@ -13,6 +13,7 @@ from operon.models.verification import (
     VerificationResult,
     VerificationStatus,
 )
+from tests.fixtures.batches import batch, failed_batch, stopped_batch, untyped
 
 
 def _executed(action: AgentAction, success: bool = True) -> ExecutedAction:
@@ -95,6 +96,35 @@ def test_long_notes_drop_the_oldest_lines_first_and_stay_capped() -> None:
     assert len(note) <= MAX_NOTE_CHARS
     assert "50. typed" in note
     assert "1. typed" not in note
+
+
+def test_a_type_stopped_before_typing_is_not_called_typed() -> None:
+    placed = AgentAction(action_type=ActionType.TYPE, text="hello", x=412, y=220)
+    bare = AgentAction(action_type=ActionType.TYPE, text="hello")
+
+    note = build_task_note("t", 2, [untyped(placed), untyped(bare)], [])
+
+    assert "1. clicked (412,220); the page asked a question before anything was typed -> done" in note
+    assert "2. typed nothing: the page asked a question first -> done" in note
+    assert "5 chars" not in note and "hello" not in note
+
+
+def test_a_batch_says_how_many_of_its_actions_ran() -> None:
+    typing = AgentAction(action_type=ActionType.TYPE, text="hello", x=4, y=5)
+    inner = batch(_click(1, 1), typing, _click(2, 2))
+    outer = batch(inner, _click(3, 3))
+    actions = [
+        stopped_batch(outer, 0, stopped_batch(inner, 1, untyped(typing))),
+        failed_batch(outer, 0, failed_batch(inner, 1)),
+        stopped_batch(outer, 1),
+    ]
+
+    note = build_task_note("t", 3, actions, [])
+
+    assert "1. ran 2 of 4 actions in a row; the page asked a question before anything was typed in the last one" in note
+    assert "2. ran 1 of 4 actions in a row -> failed" in note
+    assert "3. ran 4 actions in a row -> done" in note
+    assert "hello" not in note
 
 
 def _prompt_text(request) -> str:

@@ -118,6 +118,8 @@ browser or desktop and a permission mode, press Send, and watch the run with a l
 The page is served from loopback only. The command passes your API key to the page in the address fragment (never printed,
 never sent to the server), and the page keeps it in the browser and removes it from the address at once. Without it, the page asks you
 to paste the key (the `API_KEYS` setting, or the generated `.var/api-key` file).
+Tick **Show me the plan first** to see the model's plan before anything runs (KAN-393): edit it (one step per line), ask for
+a new one, or start with it. OKing the plan approves no action. `operon run --review-plan` asks the same in the terminal.
 The **Control** button above the live view takes over the run (KAN-392): on a browser run your clicks, keys and scroll on the
 live image go to the run's browser; on a desktop run you use your own mouse and keyboard. **Hand back** resumes the run.
 

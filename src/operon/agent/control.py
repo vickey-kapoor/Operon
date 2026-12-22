@@ -33,13 +33,37 @@ HAND_BACK_HINT = (
     "may have changed: look at it again before acting."
 )
 HAND_BACK_SAYS = " The user says: "
+# KAN-393: the answers to a plan pause.
+PLAN_DECLINE_HINT = "The user read your plan and wants a different one. Write a new plan before you act."
+PLAN_EDIT_HINT = "The user edited your plan before the start. Follow this edited plan as your plan."
+
+
+def plan_edit_hint(plan_text: str, wrote: list[str], removed: list[str]) -> str:
+    """The note for an edited plan. Line 2 is what the person changed, on one line, so ``person_words`` can
+    keep it apart from the plan's lines, which are mostly the model's own."""
+    changed = []
+    if wrote:
+        changed.append(f"Steps I wrote: {'; '.join(wrote)}.")
+    if removed:
+        changed.append(f"Steps I took out: {'; '.join(removed)}.")
+    return "\n".join([
+        PLAN_EDIT_HINT,
+        " ".join(changed) or "I changed the order of the steps.",
+        "The plan now:",
+        plan_text,
+    ])
 
 
 def person_words(hint: str) -> str:
     """What the person wrote in ``hint``: a decline's or a hand back's fixed wording is Operon's, not
     theirs, so it is dropped (a decline with no words names no action, and would read as a ban on any
-    later one). Any other hint is the person's own text."""
-    for fixed, joiner in ((DECLINE_HINT, DECLINE_INSTEAD), (HAND_BACK_HINT, HAND_BACK_SAYS)):
+    later one). An edited plan (KAN-393) keeps only the line naming what the person changed. Any other hint
+    is the person's own text."""
+    if hint.startswith(PLAN_EDIT_HINT + "\n"):
+        return hint.split("\n", 2)[1]
+    for fixed, joiner in (
+        (DECLINE_HINT, DECLINE_INSTEAD), (HAND_BACK_HINT, HAND_BACK_SAYS), (PLAN_DECLINE_HINT, DECLINE_INSTEAD),
+    ):
         if hint.startswith(fixed):
             rest = hint[len(fixed):]
             return rest[len(joiner):].strip() if rest.startswith(joiner) else ""

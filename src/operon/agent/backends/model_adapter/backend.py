@@ -34,6 +34,7 @@ from operon.agent.backends.model_adapter.transports import ModelTransportError
 from operon.agent.done_proof import clean_proof_steps
 from operon.agent.running_plan import parse_plan_block, plan_prompt_text, visible_words
 from operon.agent.task_suffix import task_suffix
+from operon.core.running_plan_switch import running_plan_on
 from operon.core.settings import get_settings
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
@@ -228,7 +229,7 @@ class ModelAdapterBackend(AgentBackend):
         task_prompt = self._task_template.format(
             intent=state.intent, environment_rules=PromptContext.environment_rules(self.environment)
         ) + task_suffix(get_settings(), proof_steps_field=self.format.done_has_proof_steps) + plan_prompt_text(
-            get_settings().running_plan, state
+            running_plan_on(), state
         )
         return PromptContext(intent=state.intent, environment=self.environment, mapper=mapper, task_prompt=task_prompt)
 
@@ -299,7 +300,7 @@ class ModelAdapterBackend(AgentBackend):
 
     def _decide(self, parsed: ParsedReply, ctx: PromptContext) -> PolicyDecision:
         thought = parsed.thought.strip()
-        plan = parse_plan_block(thought) if get_settings().running_plan else None
+        plan = parse_plan_block(thought) if running_plan_on() else None
         thought = visible_words(thought).strip()
         if parsed.invalid is None and parsed.terminal is not None:
             args = parsed.terminal.args or {}
@@ -339,7 +340,7 @@ class ModelAdapterBackend(AgentBackend):
 def _stop(rationale: str, answer: str | None, proof_steps: list[int] | None = None) -> PolicyDecision:
     # KAN-388: with the running plan on, the PLAN block is cut out BEFORE the text is shortened, so a long plan
     # cannot push the done words out; the plan travels on the decision for the loop to save.
-    plan = parse_plan_block(rationale) if get_settings().running_plan else None
+    plan = parse_plan_block(rationale) if running_plan_on() else None
     return PolicyDecision(
         action=AgentAction(action_type=ActionType.STOP, text=answer, proof_steps=proof_steps or None),
         rationale=visible_words(rationale)[:2000],

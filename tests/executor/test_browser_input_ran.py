@@ -352,3 +352,25 @@ async def test_a_native_upload_that_fails_after_its_click_says_so(
         "with part of the path in it: macro broke"
     ) in result.detail
     assert _logged(result) == ["click"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batched", [False, True])
+@pytest.mark.parametrize(("broken", "point"), [("press", True), ("click", True), ("press", False)])
+async def test_a_key_press_that_fails_says_whether_its_point_was_clicked(
+    tmp_path: Path, batched: bool, broken: str, point: bool
+) -> None:
+    page = _page()
+    target = page.keyboard if broken == "press" else page.mouse
+    setattr(target, broken, AsyncMock(side_effect=RuntimeError("target closed")))
+    xy = {"x": 10, "y": 20} if point else {}
+    action = AgentAction(action_type=ActionType.PRESS_KEY, key="Enter", **xy)
+
+    result = await _executor(tmp_path, page).execute(_maybe_batched(action, batched))
+
+    assert result.success is False
+    clicked = "the point was clicked, but the key may not have been pressed: " if broken == "press" and point else ""
+    assert f"press_key failed: {clicked}target closed" in result.detail
+    assert ("the point was clicked" in result.detail) is bool(clicked)
+    if clicked:
+        assert _logged(result) == ["press_key"]  # in the done check's click family

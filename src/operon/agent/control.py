@@ -71,7 +71,8 @@ def person_words(hint: str) -> str:
 
 
 def mark_decline_noted(run_id: str) -> None:
-    """The decline being answered now is already recorded in its own words (KAN-395)."""
+    """The answer being given now needs no "declined your action" note: it has its own, or no action was
+    waiting (KAN-395)."""
     current_runtime().run(run_id).decline_noted = True
 
 

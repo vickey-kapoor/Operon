@@ -12,12 +12,17 @@ from operon.agent import control
 from operon.agent.backends.base import BackendCompatibilityError
 from operon.agent.loop import AgentLoop
 from operon.agent.short_context import NOTES_HEADING, PersonNote
-from operon.models.common import StepRequest
+from operon.models.common import RunStatus, StepRequest
 from operon.models.policy import ActionType, AgentAction
 from operon.store.background_writer import bg_writer
 
 from .test_loop_page_dialogs import ASKED, CLICK, _loop
-from .test_pending_approval_restart import _paused_on_start_url, _restart, build_loop
+from .test_pending_approval_restart import (
+    PURCHASE,
+    _paused_on_start_url,
+    _restart,
+    build_loop,
+)
 from .test_short_context import _backend, _drive, _frame, _Gemini, _state
 
 
@@ -165,6 +170,30 @@ async def test_declining_the_start_page_is_not_called_the_models_action(
     AgentLoop._consume_override_hint(SimpleNamespace(perception_service=backend), ctx)
 
     assert backend.person_notes_for(run_id) == []
+
+
+@pytest.mark.parametrize("waiting_on", ["question", "gate", "held"])
+async def test_only_a_no_to_a_waiting_action_is_kept_as_a_decline(
+    backend_and_client, monkeypatch, tmp_path: Path, waiting_on: str
+) -> None:
+    # The front door sends the answer to a question the same way as a no, so the wording alone does not tell them apart.
+    backend, _client = backend_and_client
+    ask = AgentAction(action_type=ActionType.WAIT_FOR_USER, text="Which account?")
+    loop, _ = build_loop(monkeypatch, tmp_path, [PURCHASE if waiting_on == "gate" else ask])
+    if waiting_on == "held":  # Gemini's own confirmation: held calls, no gate
+        loop.policy_service.has_held_actions = lambda run_id: True
+    run_id = loop.run_store.create_run("Pay the bill").run_id
+    assert (await loop.step_run(StepRequest(run_id=run_id))).status is RunStatus.WAITING_FOR_USER
+    words = "use the blue account"
+    control.set_override_hint(run_id, control.DECLINE_HINT + control.DECLINE_INSTEAD + words)
+    await loop.resume_run(run_id, approve_gated_action=False)
+    ctx = SimpleNamespace(
+        run_id=run_id, step_index=2, record=SimpleNamespace(words_only_streak=0), override_text=None, override_sent=False
+    )
+    AgentLoop._consume_override_hint(SimpleNamespace(perception_service=backend), ctx)
+
+    declined = [] if waiting_on == "question" else [PersonNote(DECLINED, 2, decision=True)]
+    assert backend.person_notes_for(run_id) == [*declined, PersonNote(words, 2)]
 
 
 def test_an_unknown_dialog_kind_is_not_named() -> None:

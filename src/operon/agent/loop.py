@@ -1365,6 +1365,14 @@ class AgentLoop:
             and self._peek(run_id).dialog_pause is None
             and not self._has_held_actions(run_id)  # a restart dropped the calls it asked about
         )
+        if (
+            not approve_gated_action
+            and self._peek(run_id).pending_gate is None
+            and self._peek(run_id).dialog_pause is None
+            and not self._has_held_actions(run_id)
+        ):
+            # A question answered in words or a plain pause: no action was waiting, so none was declined (KAN-395).
+            run_control.mark_decline_noted(run_id)
         scratch = self._peek(run_id)
         dialog_pause, scratch.dialog_pause = scratch.dialog_pause, None
         approved_dialog, scratch.dialog_approved = scratch.dialog_approved, None

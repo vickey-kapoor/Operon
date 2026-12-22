@@ -16,6 +16,7 @@ from operon.agent.actions.subgoal_utils import (
     truncate_subgoal,
     wrap_subgoal,
 )
+from operon.agent.tools import runner as tool_runner
 from operon.agent.tools.runner import STREAM_LIMIT, TEXT_LIMIT, ToolRunner
 from operon.core import secret_text, vault
 from operon.models.common import FailureCategory, LoopStage, RunStatus
@@ -163,6 +164,53 @@ async def test_a_stored_secret_longer_than_the_margin_leaves_no_fragment(
     output = await _tool("read_file", path=str(home / "notes.txt"))
 
     assert "[cut:" in output and long_value[:4] not in output
+
+
+def _entities(value: str, zeros: int) -> list[str]:
+    """``value`` as entities, decimal and hex in turn, each with ``zeros`` zeros in front."""
+    pad = "0" * zeros
+    return [f"&#{pad}{ord(c)};" if i % 2 else f"&#x{pad}{ord(c):x};" for i, c in enumerate(value)]
+
+
+def _shows_none(output: str, value: str, pieces: list[str]) -> bool:
+    raw = any(value[i : i + 6] in output for i in range(len(value) - 5))
+    return not raw and not any("".join(pieces[i : i + 6]) in output for i in range(len(pieces) - 5)) and "&#" not in output
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("form", ["&#", "&#x"], ids=["decimal", "hex"])
+async def test_a_zero_padded_entity_past_the_window_leaves_no_fragment(home: Path, form: str) -> None:
+    code = f"{ord(VALUE[-1]):x}" if form == "&#x" else str(ord(VALUE[-1]))
+    text = "a" * (TEXT_LIMIT - 20) + VALUE[:-1] + form + "0" * 150_000 + code + ";" + "b" * 100
+    (home / "notes.txt").write_text(text, encoding="utf-8")
+
+    output = await _tool("read_file", path=str(home / "notes.txt"))
+
+    assert FRAGMENT not in output and "[secret]" in output
+
+
+@pytest.mark.asyncio
+async def test_an_all_entity_secret_across_the_window_end_leaves_no_fragment(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("operon.agent.tools.runner._MASK_MARGIN", 1000)
+    long_value = "Jm4" + "".join(f"{i:04d}" for i in range(250))
+    vault.set_secret("long", long_value)
+    pieces = _entities(long_value, 25)  # over 30,000 characters, far more than the needles
+    (home / "notes.txt").write_text("a" * (TEXT_LIMIT - 200) + "".join(pieces) + "b" * 100_000, encoding="utf-8")
+
+    output = await _tool("read_file", path=str(home / "notes.txt"))
+
+    assert "[cut:" in output and _shows_none(output, long_value, pieces)
+
+
+@pytest.mark.parametrize("form", ["&#", "&#x"], ids=["decimal", "hex"])
+def test_a_cut_off_entity_at_the_end_of_a_partial_text_is_never_shown(form: str) -> None:
+    text = "a" * 100 + VALUE[:-1] + form + "0" * 150_000  # the start of a longer text: the entity has no end
+
+    output = tool_runner._cut(text, TEXT_LIMIT, len(text) + 1_000)
+
+    assert FRAGMENT not in output and f"[cut: {len(text) + 1_000 - TEXT_LIMIT} more characters]" in output
 
 
 @pytest.mark.asyncio

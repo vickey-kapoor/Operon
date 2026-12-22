@@ -521,3 +521,31 @@ def test_clean_never_shows_part_of_a_secret_longer_than_the_window(monkeypatch, 
 
     assert not any(value[i : i + 6] in shown for i in range(len(value) - 5))
     assert shown.startswith(prefix)
+
+
+def _padded(char: str, zeros: int) -> list[str]:
+    """``char`` as a decimal and as a hex entity, each with ``zeros`` zeros in front."""
+    return [f"&#{'0' * zeros}{ord(char)};", f"&#x{'0' * zeros}{ord(char):x};"]
+
+
+@pytest.mark.parametrize("form", [0, 1], ids=["decimal", "hex"])
+def test_clean_never_shows_a_secret_with_a_zero_padded_entity(monkeypatch, tmp_path, form) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    value = "".join(random.Random(450).choices(string.ascii_letters + string.digits, k=12))
+    vault.set_secret("pw", value)
+
+    shown = runner_mod._clean(value[:-1] + _padded(value[-1], 25_000)[form], 80)
+
+    assert not any(value[i : i + 6] in shown for i in range(len(value) - 5))
+
+
+def test_clean_never_shows_an_all_entity_secret_across_the_window_end(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    # 1,000 characters: a longer value has no pattern for its encoded forms
+    value = "".join(random.Random(451).choices(string.ascii_letters + string.digits, k=1_000))
+    vault.set_secret("long", value)
+    encoded = "".join(_padded(c, 25)[i % 2] for i, c in enumerate(value))
+
+    shown = runner_mod._clean(encoded + "b" * 1_000_000, 80)
+
+    assert "&#" not in shown

@@ -21,7 +21,13 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from operon.agent.structure.backend import OPS, ActResult, RawControl, StructureSnapshot
+from operon.agent.structure.backend import (
+    OPS,
+    UNCERTAIN_ACT_NOTE,
+    ActResult,
+    RawControl,
+    StructureSnapshot,
+)
 
 MAX_CONTROLS = 200
 MAX_WALK_NODES = 2000
@@ -51,6 +57,10 @@ TEXT_CONTROL_TYPES = frozenset(t for t, role in ROLE_BY_CONTROL_TYPE.items() if 
 
 class UiaUnavailable(RuntimeError):
     """The UI Automation driver cannot run here (not Windows, or ``uiautomation`` missing)."""
+
+
+class MayHaveActed(Exception):
+    """The acting UI Automation call failed after it was sent, so the control may have been acted on."""
 
 
 @dataclass(frozen=True)
@@ -200,6 +210,9 @@ class WindowsUiaBackend:
                 return ActResult(True, f"set {node.name or node.control_type}")
             self._driver.select(node, value)
             return ActResult(True, f"selected {value}")
+        except MayHaveActed:
+            # Not "click it by pixels": that would click a second time (KAN-435).
+            return ActResult(False, UNCERTAIN_ACT_NOTE, uncertain=True)
         except Exception as exc:  # any driver error becomes a failed result, never raised
             if op == "click":
                 return ActResult(False, f"cannot invoke ({exc}); click it by pixels")
@@ -277,16 +290,24 @@ class UiaPywinDriver:
             ref=ctrl,
         )
 
+    @staticmethod
+    def _send(call: Any, *args: Any) -> None:
+        """The one call that changes the app: an error from it does not say the app never got it."""
+        try:
+            call(*args)
+        except Exception as exc:
+            raise MayHaveActed from exc
+
     def invoke(self, node: UiaNode) -> None:
-        node.ref.GetInvokePattern().Invoke()
+        self._send(node.ref.GetInvokePattern().Invoke)
 
     def set_value(self, node: UiaNode, text: str) -> None:
-        node.ref.GetValuePattern().SetValue(text)
+        self._send(node.ref.GetValuePattern().SetValue, text)
 
     def select(self, node: UiaNode, option: str) -> None:
         for child in node.ref.GetChildren():
             if child.Name == option:
-                child.GetSelectionItemPattern().Select()
+                self._send(child.GetSelectionItemPattern().Select)
                 return
         raise ValueError(f"no option {option!r}")
 

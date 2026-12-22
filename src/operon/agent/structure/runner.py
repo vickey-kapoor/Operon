@@ -21,6 +21,7 @@ from pydantic import Field
 from operon.agent.structure import ACT_ON_CONTROLS, READ_CONTROLS
 from operon.agent.structure.backend import (
     OPS,
+    UNCERTAIN_ACT_NOTE,
     RawControl,
     StructureBackend,
     StructureSnapshot,
@@ -278,7 +279,10 @@ class StructureRunner:
                             "timed out; the control may or may not have been acted on (outcome uncertain). "
                             f"{READ_AGAIN} and check the screenshot before trying again"
                         ) from None
-                    result_note = _scrub(result.note, value)
+                    # An uncertain failure is told in Operon's own words, never the backend's: scrubbing
+                    # would drop the warning for a short typed value.
+                    uncertain = result.uncertain and not result.ok
+                    result_note = UNCERTAIN_ACT_NOTE if uncertain else _scrub(result.note, value)
                     if result.ok:
                         lines.append(f"{cid} {op}: ok" + (f" - {result_note}" if result_note else ""))
                         continue

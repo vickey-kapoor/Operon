@@ -3772,8 +3772,9 @@ class AgentLoop:
             start_escalation_timer,
         )
 
-        # Fire desktop notification (best-effort).
-        notify_desktop(title="Operon needs you", message=message[:120])
+        # Fire desktop notification (best-effort). It stays in the OS notification history, so secrets are
+        # masked before the cut, and the text is withheld when they cannot be read, like the webhook (KAN-421).
+        notify_desktop(title="Operon needs you", message=_masked_or_withheld(message)[:120])
 
         # POST webhook (reliable channel — always attempted, always logged).
         asyncio.create_task(

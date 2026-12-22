@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
+from operon.agent import short_context
 from operon.agent.backends.base import ModelBlockedError
 from operon.agent.backends.browser_claude_computer_use import (
     BrowserClaudeComputerUseBackend,
@@ -17,6 +18,7 @@ from operon.agent.short_context import (
     MAX_SUMMARY_CHARS,
     EarlierTurn,
     PersonNote,
+    SummaryCache,
     claude_messages_short,
     condensed_turns,
     gemini_contents_for_model,
@@ -27,6 +29,7 @@ from operon.clients.gemini_computer_use import (
     GeminiComputerUseHttpClient,
     GeminiPromptBlockedError,
 )
+from operon.core import vault
 from operon.core.paths import prompts_dir
 from operon.models.capture import CaptureFrame
 from operon.models.common import RunStatus
@@ -161,6 +164,89 @@ def test_the_first_turns_notes_leave_out_what_is_kept_elsewhere_or_was_one_time(
         ("YES-ONCE", "model_confirmation_answer"), ("STALE", "task_note"),
     ]
     assert kept_advice(hints) == "Notes given with the first turn of this run:\n- MEMORY"
+
+
+# ── finished lines are kept ─────────────────────────────────────────────
+
+
+def _turn(n: int) -> EarlierTurn:
+    return EarlierTurn(words=f"turn {n} hush-word", actions=[f"click x={n}"], result="OK")
+
+
+@pytest.fixture
+def secrets_dir(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+
+
+@pytest.fixture
+def masked_calls(monkeypatch) -> list[str]:
+    calls: list[str] = []
+    real = short_context.clean_text
+
+    def counting(text, needles):
+        calls.append(text)
+        return real(text, needles)
+
+    monkeypatch.setattr(short_context, "clean_text", counting)
+    return calls
+
+
+def test_a_cache_changes_nothing_and_only_new_turns_are_masked(secrets_dir, masked_calls) -> None:
+    cache = SummaryCache()
+    turns = [_turn(n) for n in range(6)]
+    notes = [PersonNote("keep", 2)]
+    assert render_summary(turns[:3], notes, cache) == render_summary(turns[:3], notes)
+    masked_calls.clear()
+    with_cache = render_summary(turns, notes, cache)
+    assert masked_calls and not [t for t in masked_calls if "turn 0" in t or "turn 2" in t or "x=1" in t]
+    cached_run = len(masked_calls)
+    masked_calls.clear()
+    assert render_summary(turns[3:], notes) and len(masked_calls) == cached_run
+    assert with_cache == render_summary(turns, notes)
+    masked_calls.clear()
+    assert render_summary(turns, notes, cache) == with_cache
+    assert masked_calls == []
+    assert "hush-word" not in "".join(cache.lines)  # keys are digests
+    render_summary(turns[:2], notes, cache)
+    assert len(cache.lines) == 2
+
+
+def test_a_secret_stored_later_is_masked_in_cached_lines(secrets_dir) -> None:
+    cache = SummaryCache()
+    turns = [_turn(n) for n in range(3)]
+    assert "hush-word" in render_summary(turns, [], cache)
+    value = "hush-word"
+    vault.set_secret("pw", value)
+    text = render_summary(turns, [], cache)
+    assert value not in text and "[secret]" in text
+    assert value not in "".join(cache.lines.values())
+
+
+def test_an_unreadable_secret_withholds_lines_that_were_cached(secrets_dir, monkeypatch) -> None:
+    cache = SummaryCache()
+    turns = [_turn(n) for n in range(3)]
+    render_summary(turns, [], cache)
+
+    def broken(name: str) -> str:
+        raise vault.SecretError("unreadable")
+
+    monkeypatch.setattr(vault, "get_secret", broken)
+    value = "another-value"
+    vault.set_secret("pw", value)
+    lines = render_summary(turns, [], cache).split("Earlier turns:\n")[1].splitlines()
+    assert lines == [f"{n}. {short_context.WITHHELD}" for n in (1, 2, 3)]
+    assert cache.lines == {} and cache.needles is None
+
+
+@pytest.mark.parametrize(("field", "filler"), [("words", 188), ("actions", 108), ("result", 188)])
+def test_a_secret_split_by_a_line_break_is_masked_before_the_cut(secrets_dir, field: str, filler: int) -> None:
+    value = "alpha bravo-secret"
+    vault.set_secret("pw", value)
+    text = "w" * filler + " " + value.replace(" ", "\n")  # joined to one line, it crosses the cut
+    turn = EarlierTurn(**{field: [text] if field == "actions" else text})
+    summary = render_summary([turn], [])
+    assert "[secret]" in summary
+    assert "alph" not in summary and "brav" not in summary
 
 
 # ── backends ────────────────────────────────────────────────────────────
@@ -322,8 +408,9 @@ async def test_on_sends_the_task_a_summary_and_the_latest_turns(monkeypatch, tmp
     conversation = backend._conversations["run-1"]
     stored = conversation.contents if kind == "gemini" else conversation.messages
     assert _turns(stored) == 13 and _images(stored) == 13 and HEADING not in json.dumps(stored)
+    assert backend._summary_caches["run-1"].lines  # the backend passed its cache
     backend.release_run("run-1")
-    assert backend.person_notes_for("run-1") == []
+    assert backend.person_notes_for("run-1") == [] and "run-1" not in backend._summary_caches
 
 
 @pytest.mark.parametrize("kind", ["gemini", "claude"])

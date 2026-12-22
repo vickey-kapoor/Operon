@@ -342,6 +342,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             sent,
             self.person_notes_for(run_id),
             zoom_not_run=(_ZOOM_NOT_RUN, "Error: there is no zoom tool, so this call was not run."),
+            cache=self.summary_cache_for(run_id),
         )
 
     async def choose_action(self, state: AgentState, perception: ScreenPerception) -> PolicyDecision:

@@ -528,7 +528,9 @@ class OpenAIComputerUseBackend(AgentBackend):
                 history = list(conv.history)
                 if history and outcome:
                     history[-1] = replace(history[-1], result=outcome)
-                summary = render_summary(history, self.person_notes_for(state.run_id))
+                summary = render_summary(
+                    history, self.person_notes_for(state.run_id), self.summary_cache_for(state.run_id)
+                )
                 last = outcome if outcome != "OK" else ""
             kept = conv.first_advice if restart else ""
             text = "\n\n".join(p for p in (task, kept, summary, last, notes) if p)

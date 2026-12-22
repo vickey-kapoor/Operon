@@ -8,6 +8,7 @@ secrets: the record is cut short, so its text is masked before the cut.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -61,6 +62,16 @@ class EarlierTurn:
     result: str = ""
 
 
+@dataclass(slots=True)
+class SummaryCache:
+    """One run's finished (masked and cut) record lines, so a request does not mask every old turn again. Keyed
+    by a digest of the turn, never its text. ``needles``: what the lines were masked with; another object means
+    the stored secrets changed, so every line is made again."""
+
+    needles: Needles | None = None
+    lines: dict[str, str] = field(default_factory=dict)
+
+
 def condensed_turns(total: int) -> int:
     """How many of the oldest of ``total`` model turns to condense."""
     return claude_dropped_count(total, KEEP_TURNS)
@@ -99,7 +110,8 @@ def _masked_line(text: str, limit: int, needles: Needles) -> str:
     return _one_line(clean_text(" ".join(text.split()), needles), limit)
 
 
-def _turn_line(number: int, turn: EarlierTurn, needles: Needles) -> str:
+def _turn_line(turn: EarlierTurn, needles: Needles) -> str:
+    """One turn's line, without its number."""
     pieces = []
     if words := _masked_line(visible_words(clean_text(turn.words, needles)), _MAX_WORDS, needles):
         pieces.append(words)
@@ -108,21 +120,40 @@ def _turn_line(number: int, turn: EarlierTurn, needles: Needles) -> str:
         pieces.append(f"did: {actions}")
     if result := _masked_line(clean_text(turn.result, needles), _MAX_RESULT, needles):
         pieces.append(f"result: {result}")
-    return f"{number}. " + " | ".join(pieces)
+    return " | ".join(pieces)
 
 
-def _turn_lines(turns: Sequence[EarlierTurn]) -> list[str]:
+def _turn_key(turn: EarlierTurn) -> str:
+    content = json.dumps([turn.words, turn.actions, turn.result])
+    return hashlib.sha256(content.encode()).hexdigest()
+
+
+def _turn_lines(turns: Sequence[EarlierTurn], cache: SummaryCache) -> list[str]:
     try:
         needles = default_masker().needles()  # one read of the stored secrets for the whole record
     except SecretError:
+        cache.needles, cache.lines = None, {}
         return [f"{number}. {WITHHELD}" for number in range(1, len(turns) + 1)]
-    return [_turn_line(number, turn, needles) for number, turn in enumerate(turns, 1)]
+    kept = cache.lines if needles is cache.needles else {}
+    lines: dict[str, str] = {}  # only the turns rendered now stay cached
+    out = []
+    for number, turn in enumerate(turns, 1):
+        key = _turn_key(turn)
+        line = kept.get(key)
+        if line is None:
+            line = _turn_line(turn, needles)
+        lines[key] = line
+        out.append(f"{number}. {line}")
+    cache.needles, cache.lines = needles, lines
+    return out
 
 
-def render_summary(turns: Sequence[EarlierTurn], person_notes: Sequence[PersonNote]) -> str:
+def render_summary(
+    turns: Sequence[EarlierTurn], person_notes: Sequence[PersonNote], cache: SummaryCache | None = None
+) -> str:
     """The text that stands in for ``turns``. A turn's number is its place among the model's turns, from 1.
     The person's notes are never cut (nor masked: an export masks them whole); the turn lines are masked, then
-    cut and capped, oldest dropped first."""
+    cut and capped, oldest dropped first. ``cache`` reuses the run's finished lines; the text is the same."""
     count = len(turns)
     out = [
         f"Operon condensed the first {count} turns of this run to save space. Any turn after them is given whole, "
@@ -132,7 +163,7 @@ def render_summary(turns: Sequence[EarlierTurn], person_notes: Sequence[PersonNo
     if person_notes:
         out.append(NOTES_HEADING)
         out.extend(_note_line(note) for note in person_notes)
-    lines = _turn_lines(turns)
+    lines = _turn_lines(turns, cache or SummaryCache())
     size = sum(len(line) + 1 for line in lines)
     first = 0
     while first < len(lines) - 1 and size > MAX_SUMMARY_CHARS:
@@ -181,7 +212,9 @@ def _gemini_turn(message: dict, answer: dict | None) -> EarlierTurn:
     return EarlierTurn(words=words, actions=actions, result=_gemini_result(answer) if actions else "")
 
 
-def gemini_contents_for_model(contents: list[dict], person_notes: Sequence[PersonNote]) -> list[dict]:
+def gemini_contents_for_model(
+    contents: list[dict], person_notes: Sequence[PersonNote], *, cache: SummaryCache | None = None
+) -> list[dict]:
     """What to send for a Gemini conversation: ``contents`` itself when nothing is condensed."""
     turns = [i for i, content in enumerate(contents) if content.get("role") == "model"]
     count = condensed_turns(len(turns))
@@ -195,7 +228,7 @@ def gemini_contents_for_model(contents: list[dict], person_notes: Sequence[Perso
     # blocked-prompt retry's view equals the blocked request when there was nothing left to drop.
     omitted = {"text": PLACEHOLDER}
     parts = [p for p in first.get("parts", []) if "inline_data" not in p and p != omitted]
-    parts += [omitted, {"text": render_summary(earlier, person_notes)}]
+    parts += [omitted, {"text": render_summary(earlier, person_notes, cache)}]
     return [{**first, "parts": parts}, *contents[turns[count]:]]
 
 
@@ -239,7 +272,11 @@ def _zoom_only(message: dict, answer: dict | None, not_run: Sequence[str]) -> bo
 
 
 def claude_messages_short(
-    messages: list[dict], person_notes: Sequence[PersonNote], *, zoom_not_run: Sequence[str] = ()
+    messages: list[dict],
+    person_notes: Sequence[PersonNote],
+    *,
+    zoom_not_run: Sequence[str] = (),
+    cache: SummaryCache | None = None,
 ) -> list[dict]:
     """What to send for a Claude conversation: ``messages`` itself when nothing is condensed.
 
@@ -260,5 +297,5 @@ def claude_messages_short(
     content = first.get("content")
     blocks = [{"type": "text", "text": content}] if isinstance(content, str) else list(content or [])
     blocks = [{"type": "text", "text": PLACEHOLDER} if b.get("type") == "image" else b for b in blocks]
-    blocks.append({"type": "text", "text": render_summary(earlier, person_notes)})
+    blocks.append({"type": "text", "text": render_summary(earlier, person_notes, cache)})
     return [{**first, "content": blocks}, *messages[start:]]

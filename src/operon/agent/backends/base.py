@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
-from operon.agent.short_context import PersonNote
+from operon.agent.short_context import PersonNote, SummaryCache
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import ScreenPerception
@@ -63,6 +63,15 @@ class AgentBackend(ABC):
     def person_notes_for(self, run_id: str) -> list[PersonNote]:
         return list(getattr(self, "_person_notes", {}).get(run_id, []))
 
+    # Each run's finished short-context lines (KAN-395), so a request masks only the newly condensed turns.
+    _summary_caches: dict[str, SummaryCache]
+
+    def summary_cache_for(self, run_id: str) -> SummaryCache:
+        caches = getattr(self, "_summary_caches", None)
+        if caches is None:
+            caches = self._summary_caches = {}
+        return caches.setdefault(run_id, SummaryCache())
+
     @property
     def model_label(self) -> str | None:
         """The model this backend talks to, for the step log. None when it does not know."""
@@ -103,7 +112,7 @@ class AgentBackend(ABC):
         return None
 
     # Per-run caches the backends keep, keyed by run_id.
-    _PER_RUN_CACHES = ("_conversations", "_last_frames", "_advisory_hints", "_runs", "_hints", "_cached_decisions", "_person_notes")
+    _PER_RUN_CACHES = ("_conversations", "_last_frames", "_advisory_hints", "_runs", "_hints", "_cached_decisions", "_person_notes", "_summary_caches")
 
     def release_run(self, run_id: str) -> None:
         """The run finished: drop everything kept for it (conversation, last frame,

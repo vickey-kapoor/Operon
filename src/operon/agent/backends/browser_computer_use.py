@@ -702,7 +702,7 @@ class BrowserComputerUseBackend(AgentBackend):
         """What to send for ``contents`` (KAN-395); ``contents`` itself with the flag off."""
         if not get_settings().short_context:
             return contents
-        return gemini_contents_for_model(contents, self.person_notes_for(run_id))
+        return gemini_contents_for_model(contents, self.person_notes_for(run_id), cache=self.summary_cache_for(run_id))
 
     def _take_hints(self, state: AgentState) -> list[tuple[str, str]]:
         """Pop the hints queued for this run (or the shared test bucket)."""

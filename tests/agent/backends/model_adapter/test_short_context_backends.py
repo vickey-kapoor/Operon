@@ -109,6 +109,7 @@ async def test_adapter_on_replays_the_latest_turns_after_a_summary(monkeypatch, 
         assert all(m["tool_call_id"] in ids for m in messages if m["role"] == "tool")
     assert json.dumps(client.requests[8]["messages"]).startswith(json.dumps(client.requests[7]["messages"])[:-1])
     assert len(backend._runs["run-1"].turns) == 13
+    assert backend._summary_caches["run-1"].lines  # the backend passed its cache
 
 
 async def test_adapter_lists_only_the_outcome_of_an_invalid_reply(monkeypatch, frame) -> None:
@@ -191,7 +192,9 @@ async def test_native_on_starts_a_new_chain_with_the_task_and_the_summary(monkey
         assert [int(line.split(".")[0]) for line in lines] == list(range(1, index + 1))
         assert all("did: click x=" in line and "result: OK" in line for line in lines)
     assert client.requests[7]["previous_response_id"] == "r7"
+    assert backend._summary_caches["run-1"].lines  # the backend passed its cache
     backend.release_run("run-1")
+    assert "run-1" not in backend._summary_caches
     assert backend.person_notes_for("run-1") == [] and "run-1" not in backend._runs
 
 

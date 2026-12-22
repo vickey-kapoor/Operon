@@ -34,7 +34,6 @@ from operon.agent.done_proof import clean_proof_steps
 from operon.agent.running_plan import parse_plan_block, plan_prompt_text, visible_words
 from operon.agent.short_context import (
     EarlierTurn,
-    PersonNote,
     condensed_turns,
     describe_call,
     kept_advice,
@@ -124,7 +123,7 @@ class ModelAdapterBackend(AgentBackend):
         ctx = self._context(state, image, screenshot)
         saved_hints = snapshot_hints(self._hints, state.run_id)
         note, advice = await self._note(state.run_id)
-        messages = self._messages(run, ctx, image, note, self.person_notes_for(state.run_id))
+        messages = self._messages(run, ctx, image, note, state.run_id)
         tools = self.format.tools(ctx)
         bg_writer.enqueue(prompt_path, saved_json({"messages": _without_images(messages), "tools": tools}, indent=2))
 
@@ -278,7 +277,7 @@ class ModelAdapterBackend(AgentBackend):
         run.acknowledged_actions = len(state.action_history)
 
     def _messages(
-        self, run: _Run, ctx: PromptContext, image: SentImage, note: str, person_notes: list[PersonNote]
+        self, run: _Run, ctx: PromptContext, image: SentImage, note: str, run_id: str
     ) -> list[dict[str, Any]]:
         keep_images_from = len(run.turns) - (self.profile.history_screens - 1)
         if self.format.system_as_user:
@@ -293,7 +292,8 @@ class ModelAdapterBackend(AgentBackend):
         # KAN-395: replay only the latest turns; the summary of the older ones joins the first of them.
         first = condensed_turns(len(run.turns)) if get_settings().short_context else 0
         if first:
-            summary = render_summary([_earlier(turn) for turn in run.turns[:first]], person_notes)
+            earlier = [_earlier(turn) for turn in run.turns[:first]]
+            summary = render_summary(earlier, self.person_notes_for(run_id), self.summary_cache_for(run_id))
             carry = _join(run.first_advice, summary)
         for index, turn in enumerate(run.turns[first:], first):
             messages.append(

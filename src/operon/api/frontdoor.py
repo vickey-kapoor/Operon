@@ -43,6 +43,7 @@ from operon.core.runtime import current_runtime
 from operon.core.secret_text import clean_text, default_masker, mask_for_api
 from operon.core.settings import get_settings
 from operon.core.vault import SecretError
+from operon.environments.base import EnvironmentUnavailableError
 from operon.models.common import (
     MAX_INTENT_CHARS,
     RunResponse,
@@ -748,6 +749,8 @@ async def user_input(run_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         )
     except ValueError as exc:
         raise FrontDoorError(str(exc), 400) from exc
+    except EnvironmentUnavailableError as exc:
+        raise FrontDoorError(str(exc), 502) from exc
     if not delivered:
         raise FrontDoorError("The run has no open browser")
     return {"ok": True}

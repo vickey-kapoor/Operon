@@ -71,6 +71,21 @@ def _raise_for_guest_status(response: httpx.Response, base_url: str, path: str, 
         raise
 
 
+_INPUT_MAY_HAVE_RUN = (
+    "The run environment gave no good answer; your input may have run. Check the screen before you send it again."
+)
+_INPUT_DID_NOT_RUN = "The run environment is unreachable; your input did not run."
+
+
+def _bad_input_detail(response: httpx.Response) -> str:
+    """The guest's reason for a 400, or "bad input" when the body does not carry one as text."""
+    try:
+        detail = response.json()["detail"]
+    except (ValueError, KeyError, TypeError):
+        return "bad input"
+    return detail if isinstance(detail, str) else "bad input"
+
+
 class RemoteDesktopExecutor:
     """Drives a desktop through its guest agent at ``base_url``."""
 
@@ -374,11 +389,21 @@ class RemoteDesktopExecutor:
     async def user_input(self, run_id: str, *, input_type: str, **kwargs: Any) -> bool:
         try:
             response = await self._post("/user_input", {"run_id": run_id, "input_type": input_type, **kwargs})
+        except GuestUnavailableError as exc:
+            # KAN-435: a person who is told "unreachable" sends the input again, so say which it was.
+            cause = exc.__cause__ or exc
+            logger.warning("takeover input got no good answer: %s", type(cause).__name__)
+            raise GuestUnavailableError(_INPUT_MAY_HAVE_RUN if request_may_have_run(cause) else _INPUT_DID_NOT_RUN) from cause
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 400:
-                raise ValueError(exc.response.json().get("detail", "bad input")) from exc
+                raise ValueError(_bad_input_detail(exc.response)) from exc
             raise
-        return bool(response.json().get("ok"))
+        try:
+            return bool(response.json()["ok"])
+        except (ValueError, KeyError, TypeError) as exc:
+            # Not a ValueError for the caller: that reads as "bad input, nothing sent".
+            logger.warning("takeover input reply was unreadable: %s", type(exc).__name__)
+            raise GuestUnavailableError(_INPUT_MAY_HAVE_RUN) from exc
 
     async def aclose(self) -> None:
         self._secrets_used.clear()

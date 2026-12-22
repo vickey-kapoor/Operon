@@ -2012,6 +2012,9 @@ class AgentLoop:
         if not _planner_active(record):
             return None
         planner = self._planner_of(record)
+        if planner.subtask and not self._scratch(ctx.run_id).planner_given and record.running_plan is not None:
+            # After a restart the saved subtask is a masked copy (KAN-433); the plan holds its words as given.
+            planner.subtask = current_subtask(record.running_plan) or planner.subtask
         why = self._planner_due(ctx, planner)
         if why is not None:
             self._scratch(ctx.run_id).planner_reason = why

@@ -348,6 +348,25 @@ async def test_a_restart_asks_again(monkeypatch, tmp_path: Path) -> None:
     assert len(planner.prompts) == 2 and "restarted" in planner.prompts[1]
 
 
+async def test_a_restart_keeps_the_subtasks_words_though_its_saved_copy_is_masked(monkeypatch, tmp_path: Path) -> None:
+    from operon.core import vault
+    from operon.store.background_writer import bg_writer
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    value = "Zq7" + "Xk9pw" + "Lm2"  # built from pieces so no scan reads it as a key
+    vault.set_secret("pw", value)
+    loop, _, _ = build(monkeypatch, tmp_path, [CLICK_SAVE], Planner(reply(now=f"Type {value}", reason=f"use {value}")))
+    run_id = await start(loop)
+    await step(loop, run_id)
+    await bg_writer.flush()
+    saved = json.loads((tmp_path / run_id / "state.json").read_text(encoding="utf-8"))["subtask_planner"]
+    assert value not in json.dumps(saved) and saved["verdict"] == "continue"
+    # The planner does not answer after the restart: the screen model still gets the subtask as it was given.
+    loop2, _, notes = build(monkeypatch, tmp_path, [CLICK_SAVE], Planner(RuntimeError("down")))
+    await step(loop2, run_id)
+    assert any(value in note for _, note in notes)
+
+
 async def test_held_actions_run_before_a_new_plan(monkeypatch, tmp_path: Path) -> None:
     planner = Planner()
     loop, _, notes = build(monkeypatch, tmp_path, [CLICK_SAVE], planner)

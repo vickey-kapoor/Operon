@@ -946,6 +946,43 @@ def test_the_masking_lint_fires_on_a_local_replace(tmp_path: Path, monkeypatch: 
     assert len(found) == 4 and "leaky.py:2" in found[0]
 
 
+# KAN-433: run state and run-log rows hold typed text, so only operon/store/masked.py turns them into JSON. The files
+# listed here may call ``model_dump_json`` for what they write themselves: usage totals and memory records.
+_DUMP_JSON_ALLOWED = {
+    "operon/agent/_agent_utils.py": "usage",
+    "operon/agent/backends/browser_claude_computer_use.py": "total",
+    "operon/agent/backends/browser_computer_use.py": "usage",
+    "operon/agent/backends/model_adapter/backend.py": "usage",
+    "operon/agent/backends/model_adapter/openai_native.py": "usage",
+    "operon/agent/loop.py": "usage",
+    "operon/store/memory.py": "record",
+}
+
+
+def _unmasked_dumps() -> list[str]:
+    found: list[str] = []
+    for path in sorted((SRC / "operon").rglob("*.py")):
+        rel = path.relative_to(SRC).as_posix()
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Attribute) and node.attr == "model_dump_json":
+                owner = ast.unparse(node.value).rsplit(".", 1)[-1]
+                if owner != _DUMP_JSON_ALLOWED.get(rel):
+                    found.append(f"{rel}:{node.lineno}")
+    return found
+
+
+def test_run_state_and_log_rows_are_saved_through_the_masker() -> None:
+    assert not _unmasked_dumps(), "use operon.store.masked (run_row_json, state_json): " + "; ".join(_unmasked_dumps())
+
+
+def test_the_saved_history_lint_fires_on_a_raw_dump(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bad = tmp_path / "operon" / "agent"
+    bad.mkdir(parents=True)
+    (bad / "loop.py").write_text("def f(state, usage):\n    usage.model_dump_json()\n    state.model_dump_json()\n")
+    monkeypatch.setitem(globals(), "SRC", tmp_path)
+    assert _unmasked_dumps() == ["operon/agent/loop.py:3"]
+
+
 # KAN-377: models.yaml is the one catalog of model ids, prices and labels. A dict entry keyed by a catalog model
 # id in code is a second copy (PR #504 edited four of them) and must come from the catalog instead.
 def _tracked_files(root: Path, folders: tuple[str, ...]) -> list[Path] | None:
@@ -1029,3 +1066,53 @@ def test_the_catalog_guard_reads_a_new_file_not_yet_added_and_skips_ignored_ones
     (tmp_path / "src" / "build").mkdir()
     (tmp_path / "src" / "build" / "out.py").write_text('P = {"gemini-3.5-flash": 1}\n')
     assert _model_id_tables(tmp_path) == ["src/new.py:1"]
+
+
+# KAN-430: an exception's text can hold a stored secret. An API answer or event shows it only through `error_for_api`.
+def _raw_error_texts(root: Path) -> list[str]:
+    def name_of(node: ast.expr) -> str:
+        return node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else ""
+
+    def is_str_of(node: ast.expr, caught: str) -> bool:
+        return (isinstance(node, ast.Call) and name_of(node.func) == "str" and len(node.args) == 1
+                and name_of(node.args[0]) == caught)
+
+    found: list[str] = []
+    for path in sorted((root / "operon" / "api").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for handler in ast.walk(tree):
+            if not isinstance(handler, ast.ExceptHandler) or not handler.name or handler.type is None:
+                continue
+            caught = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+            if all(name_of(t) == "FrontDoorError" for t in caught):
+                continue  # its text was masked where it was raised
+            for node in ast.walk(handler):
+                sent: list[ast.expr] = []
+                if isinstance(node, ast.Call) and name_of(node.func) == "HTTPException":
+                    sent = [k.value for k in node.keywords if k.arg == "detail"] + node.args[1:2]
+                elif isinstance(node, ast.Call) and name_of(node.func) == "FrontDoorError":
+                    sent = [*node.args, *(k.value for k in node.keywords)]
+                elif isinstance(node, ast.Dict):
+                    sent = [v for k, v in zip(node.keys, node.values, strict=True)
+                            if isinstance(k, ast.Constant) and k.value == "error"]
+                if any(is_str_of(value, handler.name) for value in sent):
+                    found.append(f"{path.relative_to(root).as_posix()}:{node.lineno}")
+    return found
+
+
+def test_the_api_never_sends_a_raw_exception_text() -> None:
+    found = _raw_error_texts(SRC)
+    assert not found, "send operon.core.secret_text.error_for_api(exc), not str(exc): " + "; ".join(found)
+
+
+def test_the_raw_error_text_guard_fires(tmp_path: Path) -> None:
+    bad = tmp_path / "operon" / "api"
+    bad.mkdir(parents=True)
+    (bad / "leaky.py").write_text(
+        "try:\n    pass\n"
+        "except ValueError as exc:\n    raise HTTPException(status_code=404, detail=str(exc))\n"
+        "except KeyError as exc:\n    raise FrontDoorError(str(exc), 400)\n"
+        "except OSError as err:\n    publish_event({'error': str(err)})\n"
+        "except FrontDoorError as exc:\n    raise HTTPException(status_code=exc.status, detail=str(exc))\n"
+    )
+    assert _raw_error_texts(tmp_path) == ["operon/api/leaky.py:4", "operon/api/leaky.py:6", "operon/api/leaky.py:8"]

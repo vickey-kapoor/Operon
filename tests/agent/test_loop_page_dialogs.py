@@ -563,3 +563,168 @@ async def test_a_dialog_stopped_act_on_controls_call_is_never_replayed(monkeypat
     policy.discard_held_actions.assert_called_once()  # nothing replays: the first control is never run twice
     policy.drop_held_calls_before.assert_not_called()
     assert any("Repeat the action" in h for h in _hints(hints, "dialog_answer"))
+
+
+PLAIN_TOOL = AgentAction(action_type=ActionType.TOOL, tool="read_file", tool_args={"path": "a.txt"})
+
+
+async def test_a_mixed_turn_replays_from_the_click_that_raised_the_dialog(monkeypatch: pytest.MonkeyPatch) -> None:
+    act = AgentAction(action_type=ActionType.TOOL, tool="act_on_controls", tool_args={"actions": []})
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[act, CLICK])
+    loop, executor, state, hints, policy = _loop(monkeypatch, [batch])
+    executor.dialog_for = lambda action: ("confirm", ASKED, 1) if action.action_type is ActionType.BATCH else None
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    await loop.resume_run("run-1")
+
+    policy.drop_held_calls_before.assert_called_once_with("run-1", 1, 2)  # the controls ran: skipped
+    policy.discard_held_actions.assert_not_called()
+
+
+@pytest.mark.parametrize("batched", [True, False], ids=["child", "lone"])
+async def test_a_dialog_during_a_tool_call_is_never_replayed(monkeypatch: pytest.MonkeyPatch, batched: bool) -> None:
+    action = AgentAction(action_type=ActionType.BATCH, actions=[CLICK, PLAIN_TOOL, CLICK]) if batched else PLAIN_TOOL
+    loop, executor, state, hints, policy = _loop(monkeypatch, [action])
+    state.intent = "Read a.txt and close my account"  # names the file, so the file guard lets it run
+    executor.dialog_for = lambda _action: ("confirm", ASKED, 1 if batched else None)  # e.g. a page timer
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    await loop.resume_run("run-1")
+
+    policy.discard_held_actions.assert_called_once()
+    policy.drop_held_calls_before.assert_not_called()
+    reason = policy.discard_held_actions.call_args.args[1]
+    assert "the tool call may already have run" in reason and ".;" not in reason
+    assert ("first 1 action(s) of the turn DID run" in reason) is batched
+    assert any("may already have run" in h for h in _hints(hints, "dialog_answer"))
+
+
+@pytest.mark.parametrize(
+    ("action", "says"),
+    [(PLAIN_TOOL, "Resume to accept it; the tool call is not run again,"),
+     (CLICK, "Resume to accept it and run the action again,")],
+    ids=["tool", "click"],
+)
+async def test_the_pause_says_whether_a_yes_runs_the_action_again(
+    monkeypatch: pytest.MonkeyPatch, action: AgentAction, says: str
+) -> None:
+    loop, executor, state, _hints_seen, _policy = _loop(monkeypatch, [action])
+    state.intent = "Read a.txt and close my account"
+    executor.dialog_for = lambda _action: ("confirm", ASKED, None)
+
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    assert says in state.pause_reason
+
+
+SECOND = "Leave without saving?"
+TYPE_CALL = {"name": "type_text_at", "args": {"x": 1, "y": 1, "text": "hello", "press_enter": False}}
+FIRST_CLICK = {"name": "click_at", "args": {"x": 50, "y": 60}}
+SECOND_CLICK = {"name": "click_at", "args": {"x": 70, "y": 80}}
+
+
+def _real_backend_loop(monkeypatch: pytest.MonkeyPatch, tmp_path, calls: list[dict]):
+    """The loop with the real Gemini backend and a scripted model that makes ``calls`` in one turn."""
+    from operon.agent.backends.desktop_computer_use import DesktopComputerUseBackend
+    from operon.core.paths import prompts_dir
+    from tests.agent.test_tools import ScriptedClient, _frame
+
+    loop, executor, state, _hints_mock, _policy = _loop(monkeypatch, [])
+    client = ScriptedClient(calls)
+    backend = DesktopComputerUseBackend(
+        client=client, prompt_path=prompts_dir() / "desktop_computer_use_prompt.txt", tools=()
+    )
+    loop.perception_service = loop.policy_service = backend
+    loop.capture_service.capture = AsyncMock(return_value=_frame(tmp_path, "f.png"))
+    return loop, executor, state, client
+
+
+async def _told(loop: AgentLoop, client) -> str:
+    """What the model hears about its first turn: the error on the next turn's answers."""
+    await loop.step_run(StepRequest(run_id="run-1"))
+    assert len(client.turns) == 2
+    answers = [p["function_response"]["response"] for p in client.turns[1][-1]["parts"] if "function_response" in p]
+    return answers[0]["error"]
+
+
+@pytest.mark.parametrize(
+    ("calls", "second_child", "ran"),
+    [([TYPE_CALL, FIRST_CLICK, SECOND_CLICK], 1, 2), ([TYPE_CALL, FIRST_CLICK], None, 1)],
+    ids=["later-call", "last-call-alone"],
+)
+async def test_a_second_dialog_in_one_turn_counts_every_action_that_ran(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, calls: list[dict], second_child: int | None, ran: int
+) -> None:
+    loop, executor, state, client = _real_backend_loop(monkeypatch, tmp_path, calls)
+    executor.dialog_for = lambda _action: ("confirm", ASKED, 1)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    await loop.resume_run("run-1")
+    executor.dialog_for = lambda _action: ("confirm", SECOND, second_child)
+    replay = await loop.step_run(StepRequest(run_id="run-1"))
+    assert replay.status is RunStatus.WAITING_FOR_USER and SECOND in (state.pause_reason or "")
+
+    await loop.resume_run("run-1", approve_gated_action=False)
+
+    assert f"the first {ran} action(s) of the turn DID run and must not be repeated" in await _told(loop, client)
+
+
+async def test_a_declined_gate_on_a_replay_says_what_ran_before_the_dialog(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    loop, executor, state, client = _real_backend_loop(monkeypatch, tmp_path, [TYPE_CALL, FIRST_CLICK, SECOND_CLICK])
+    executor.dialog_for = lambda _action: ("confirm", ASKED, 1)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    await loop.resume_run("run-1")
+    state.permission_mode = "ask"  # the replay is gate-paused
+    gated = await loop.step_run(StepRequest(run_id="run-1"))
+    assert gated.status is RunStatus.WAITING_FOR_USER and len(executor.executed) == 1
+
+    await loop.resume_run("run-1", approve_gated_action=False)
+
+    state.permission_mode = None
+    assert "the first 1 action(s) of the turn DID run and must not be repeated" in await _told(loop, client)
+
+
+@pytest.mark.parametrize(("failed_index", "ran"), [(None, 1), (0, 1), (1, 2)])
+async def test_a_failed_replay_says_what_ran_before_the_dialog(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, failed_index: int | None, ran: int
+) -> None:
+    loop, executor, state, client = _real_backend_loop(monkeypatch, tmp_path, [TYPE_CALL, FIRST_CLICK, SECOND_CLICK])
+    executor.dialog_for = lambda _action: ("confirm", ASKED, 1)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    await loop.resume_run("run-1")
+    working = executor.execute
+
+    async def fail(action: AgentAction) -> ExecutedAction:
+        return ExecutedAction(action=action, success=False, detail="click failed", batch_failed_index=failed_index)
+
+    executor.execute = fail
+    await loop.step_run(StepRequest(run_id="run-1"))
+    executor.execute = working
+
+    told = await _told(loop, client)
+
+    assert f"click failed; the first {ran} action(s) of the turn DID run before this and must not be repeated" in told
+
+
+async def test_the_count_of_what_ran_starts_again_with_the_next_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    loop, executor, state, client = _real_backend_loop(monkeypatch, tmp_path, [TYPE_CALL, FIRST_CLICK, SECOND_CLICK])
+    executor.dialog_for = lambda _action: ("confirm", ASKED, 1)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    await loop.resume_run("run-1")
+    executor.dialog_for = lambda _action: ("confirm", SECOND, 1)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    await loop.resume_run("run-1", approve_gated_action=False)
+    executor.dialog_for = lambda _action: ("confirm", "Third question?", 1)
+    # The next turn answers the first one, and its own actions are stopped by a dialog.
+    assert "the first 2 action(s)" in await _told(loop, client)
+
+    await loop.resume_run("run-1", approve_gated_action=False)
+    executor.dialog_for = lambda _action: None
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    answers = [p["function_response"]["response"] for p in client.turns[-1][-1]["parts"] if "function_response" in p]
+    assert len(client.turns) == 3
+    assert "the first 1 action(s) of the turn DID run and must not be repeated" in answers[0]["error"]

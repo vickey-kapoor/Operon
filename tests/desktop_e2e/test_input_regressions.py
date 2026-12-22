@@ -148,6 +148,57 @@ def test_scroll_at_sends_a_few_wheel_clicks_not_hundreds(desktop, window, tmp_pa
     assert log == ["wheel-down"] * 3
 
 
+# Two windows side by side that log each wheel notch, and a run of the real desktop scroll that goes back and
+# forth between them, so each scroll lands on the window that is not active yet.
+TWO_WINDOWS_SOURCE = '''\
+import tkinter as tk
+
+left = tk.Tk()
+left.geometry("400x300+50+150")
+right = tk.Toplevel(left)
+right.geometry("400x300+650+150")
+for window in (left, right):
+    window.bind("<Button-5>", lambda e: open("/tmp/inp-events.log", "a").write("wheel-down\\n"))
+left.mainloop()
+'''
+SCROLL_ROUNDS = 60
+SCROLL_SOURCE = f'''\
+import json
+import time
+
+from operon.executor.desktop import _vscroll
+
+counts = []
+for i in range({SCROLL_ROUNDS}):
+    open("/tmp/inp-events.log", "w").close()
+    _vscroll(-300, 850 if i % 2 else 250, 300)
+    time.sleep(0.2)
+    counts.append(len(open("/tmp/inp-events.log").read().split()))
+print(json.dumps(counts))
+'''
+
+
+def test_no_wheel_click_is_lost_on_a_window_that_is_not_active(desktop, window):
+    """Regression for KAN-451: clicks sent back to back lost one in about 1 scroll of 20 while the window manager
+    activated the window, so 60 scrolls in a row almost always show it (0.95 ** 60 is 5%)."""
+    stop_window(desktop)
+    for name, source in (("inp.py", TWO_WINDOWS_SOURCE), ("inp-scroll.py", SCROLL_SOURCE)):
+        written = subprocess.run(
+            ["docker", "exec", "-i", desktop.container, "sh", "-c", f"cat > /tmp/{name}"],
+            input=source.encode(), capture_output=True, timeout=30, check=False,
+        )
+        assert written.returncode == 0, written.stderr.decode(errors="replace")
+    sh(desktop, "DISPLAY=:1 nohup python3 /tmp/inp.py >/dev/null 2>&1 &")
+    time.sleep(2)
+    ran = subprocess.run(
+        ["docker", "exec", "-e", "DISPLAY=:1", "-e", "PYTHONPATH=/opt/operon-src", desktop.container,
+         "python", "/tmp/inp-scroll.py"],
+        capture_output=True, text=True, timeout=90, check=False,
+    )
+    assert ran.returncode == 0, ran.stderr
+    assert json.loads(ran.stdout.splitlines()[-1]) == [3] * SCROLL_ROUNDS
+
+
 def _drag_script(start: list[int], end: list[int]) -> list[dict]:
     s, e = grid(start), grid(end)
     return [

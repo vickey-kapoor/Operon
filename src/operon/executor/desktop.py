@@ -157,6 +157,22 @@ def _sample_box(virtual: dict, x: int, y: int, radius: int) -> dict[str, int]:
     return {"left": left, "top": top, "width": size, "height": size}
 
 
+# Pause between two wheel clicks. Sent back to back over a window that is not active yet, xfwm4 lost about 1 scroll
+# in 20 a notch while it activated the window (KAN-451); 5 ms already lost none, so this is several times that.
+_NOTCH_GAP_S = 0.03
+
+
+def _turn_wheel(turn: Callable[..., None], clicks: int, x: int, y: int) -> None:
+    """Send ``clicks`` wheel clicks at (x, y): on Linux one at a time with ``_NOTCH_GAP_S`` between two, else in one call."""
+    if not sys.platform.startswith("linux"):
+        turn(clicks, x=x, y=y)
+        return
+    for i in range(abs(clicks)):
+        if i:
+            time.sleep(_NOTCH_GAP_S)
+        turn(1 if clicks > 0 else -1, x=x, y=y)
+
+
 def _hscroll(pixels: int, x: int, y: int) -> None:
     """Scroll sideways at (x, y) by a pixel amount (100 a notch); positive = right.
     pyautogui's hscroll scrolls vertically on Windows, so send a horizontal wheel
@@ -166,7 +182,7 @@ def _hscroll(pixels: int, x: int, y: int) -> None:
     if sys.platform == "win32":
         ctypes.windll.user32.mouse_event(_MOUSEEVENTF_HWHEEL, 0, 0, clicks * WIN_WHEEL_DELTA, 0)
     else:
-        pyautogui.hscroll(clicks, x=x, y=y)
+        _turn_wheel(pyautogui.hscroll, clicks, x, y)
 
 
 _DEFAULT_DOUBLE_CLICK_S = 0.5  # Windows default; GNOME and XFCE use 0.4
@@ -191,12 +207,12 @@ def _vscroll(pixels: int, x: int, y: int) -> None:
     """Scroll vertically at (x, y) by a pixel amount (100 a notch); positive = up.
     Windows takes 120 a notch, X11 and macOS whole clicks. On Windows the pointer moves to (x, y) first: Windows
     ignores the x and y of a wheel event sent without the move flag, so the wheel would turn wherever the pointer
-    already is. X11 needs no move: pyautogui presses each wheel button at (x, y), and an extra move there cost the
-    real desktop test a notch (CI run 50735544811)."""
+    already is. X11 needs no move, because pyautogui presses each wheel button at (x, y), but it needs a pause between
+    the clicks (``_turn_wheel``)."""
     clicks = wheel_clicks(pixels)
     if sys.platform == "win32":
         pyautogui.moveTo(x, y)
-    pyautogui.scroll(clicks * WIN_WHEEL_DELTA if sys.platform == "win32" else clicks, x=x, y=y)
+    _turn_wheel(pyautogui.scroll, clicks * WIN_WHEEL_DELTA if sys.platform == "win32" else clicks, x, y)
 
 
 def _mss():

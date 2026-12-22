@@ -15,6 +15,7 @@ from pydantic import Field
 
 from operon.api import frontdoor, stream_tokens
 from operon.api.dependencies import checked_run_id, test_safe_mode_enabled
+from operon.core.secret_text import error_for_api
 from operon.models.common import StrictModel
 
 router = APIRouter(prefix="/app/api")
@@ -22,6 +23,11 @@ router = APIRouter(prefix="/app/api")
 
 class NoteRequest(StrictModel):
     note: str | None = Field(default=None, max_length=1000)
+
+
+class ApproveRequest(StrictModel):
+    # KAN-393: the person's version of the plan, only at a plan pause. The front door checks the lines.
+    plan: list[str] | None = Field(default=None, max_length=100)
 
 
 class StreamTokenRequest(StrictModel):
@@ -54,7 +60,7 @@ async def start(task: frontdoor.FrontDoorTask) -> dict[str, Any]:
     except frontdoor.FrontDoorError as exc:
         raise _http(exc) from exc
     except ValueError as exc:  # StartUrlBlockedError and friends
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_for_api(exc)) from exc
 
 
 @router.get("/runs")
@@ -105,8 +111,8 @@ async def _call(fn, run_id: str, *args) -> dict[str, Any]:
 
 
 @router.post("/runs/{run_id}/approve")
-async def approve(run_id: str) -> dict[str, Any]:
-    return await _call(frontdoor.approve, run_id)
+async def approve(run_id: str, body: ApproveRequest | None = None) -> dict[str, Any]:
+    return await _call(frontdoor.approve, run_id, body.plan if body else None)
 
 
 @router.post("/runs/{run_id}/decline")

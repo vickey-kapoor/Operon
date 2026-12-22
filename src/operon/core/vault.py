@@ -18,7 +18,7 @@ import ipaddress
 import os
 import re
 import sys
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -183,6 +183,30 @@ def delete_secret(name: str) -> bool:
 
 def has_placeholder(text: str | None) -> bool:
     return bool(text) and _PLACEHOLDER.search(text or "") is not None
+
+
+def placeholders(text: str) -> list[str]:
+    return [match.group() for match in _PLACEHOLDER.finditer(text)]
+
+
+def mask_outside_placeholders(text: str, mask: Callable[[str], str]) -> str:
+    """``mask`` applied to the text between placeholders and to each placeholder's name, never to its
+    ``{{secret:`` and ``}}``: a saved copy still says which step typed a secret (``action_uses_secret``) even when
+    a stored value equals "secret" (KAN-433), and a value written where the name goes is masked (KAN-441)."""
+
+    def piece(part: str) -> str:
+        return mask(part) if part else part
+
+    parts: list[str] = []
+    at = 0
+    for match in _PLACEHOLDER.finditer(text):
+        parts.append(piece(text[at : match.start()]))
+        parts.append(text[match.start() : match.start(1)])
+        parts.append(piece(match.group(1)))
+        parts.append(text[match.end(1) : match.end()])
+        at = match.end()
+    parts.append(piece(text[at:]))
+    return "".join(parts)
 
 
 def _field(action: object, name: str) -> object:

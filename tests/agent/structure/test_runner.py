@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from operon.agent.structure import runner as runner_mod
-from operon.agent.structure.backend import RawControl
+from operon.agent.structure.backend import UNCERTAIN_ACT_NOTE, ActResult, RawControl
 from operon.agent.structure.fake import FakeStructureBackend
 from operon.agent.structure.runner import (
     ControlRef,
@@ -360,6 +362,21 @@ async def test_a_short_typed_value_replaces_the_whole_note() -> None:
     out = await runner.run("act_on_controls", _act({"id": "a1", "op": "type", "value": "a"}))
     assert out.ok and "type h-s" not in out.output and "[text]" not in out.output and "typed" not in out.output
     assert "details left out" in out.output and "(the field)" not in out.output
+
+
+@pytest.mark.parametrize("value", ["M", "amy", "a much longer typed value"])
+@pytest.mark.parametrize("op", ["type", "select"])
+async def test_an_uncertain_act_keeps_its_warning_and_never_shows_the_typed_value(op: str, value: str) -> None:
+    class Unsure(FakeStructureBackend):
+        async def act(self, control, op, value):
+            return ActResult(False, f"typed {value} and lost the reply", uncertain=True)
+
+    runner = _runner(Unsure([NAME if op == "type" else PICK]))
+    await runner.run("read_controls", {})
+    out = await runner.run("act_on_controls", _act({"id": "a1", "op": op, "value": value}))
+    assert not out.ok
+    assert f"a1 {op}: FAILED - {UNCERTAIN_ACT_NOTE}\n" in out.output
+    assert f"typed {value}" not in out.output and "details left out" not in out.output
 
 
 async def test_the_secret_refusal_does_not_tell_the_model_to_click_then_type() -> None:

@@ -132,6 +132,8 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.92em; }
 .approve-card button:disabled { opacity: 0.5; cursor: not-allowed; }
 .decline-form { display: flex; flex-wrap: wrap; gap: 8px; }
 .decline-form .text-input { flex: 1; min-width: 160px; min-height: 44px; }
+.plan-review .plan-edit-label { font-size: 13px; font-weight: 600; color: var(--text2); }
+.plan-review .plan-edit { width: 100%; padding: 8px 10px; font-size: 16px; line-height: 1.5; resize: vertical; }
 .answered-line { margin: 8px 0; color: #5B6270; font-size: 14px; }
 .run-right { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 14px 18px; gap: 10px; }
 .live-row { display: flex; align-items: center; }

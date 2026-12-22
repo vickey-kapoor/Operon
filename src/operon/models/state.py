@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field
 
@@ -29,6 +29,8 @@ class PendingApproval(StrictModel):
     # A page dialog the executor cancelled (KAN-172): its kind and message.
     dialog_kind: str | None = None
     dialog_message: str | None = None
+    # A tool call raised it, so a yes never replays the turn (KAN-446).
+    dialog_from_tool: bool = False
 
 
 class AgentState(StrictModel):
@@ -43,6 +45,10 @@ class AgentState(StrictModel):
     current_subgoal: str | None = Field(default=None, min_length=1)
     # KAN-388 (OPERON_RUNNING_PLAN): the model's own last plan, saved as it wrote it. Nothing acts on it.
     running_plan: RunningPlan | None = None
+    # KAN-393 (a run started with review_plan): "wanted" until a decision is held for the person, "waiting"
+    # while they look at the plan, "done" once they OK it. None: not asked for. Not None also keeps the
+    # running plan on for this run.
+    plan_review: Literal["wanted", "waiting", "done"] | None = None
     step_count: int = Field(default=0, ge=0)
     max_steps: int = Field(default=25, ge=1, le=200)
     observation_history: list[ScreenPerception] = Field(default_factory=list)

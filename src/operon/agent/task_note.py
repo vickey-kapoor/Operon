@@ -16,7 +16,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from operon.agent.done_proof import ran_leaves
 from operon.core.held_keys import holding_phrase
+from operon.core.secret_text import cut_without_fragment
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
 from operon.models.verification import VerificationResult, VerificationStatus
@@ -36,7 +38,7 @@ _VERBS = {
 
 def _short(text: str, limit: int = _MAX_TEXT_CHARS) -> str:
     text = " ".join(text.split())
-    return text if len(text) <= limit else text[: limit - 3] + "..."
+    return text if len(text) <= limit else cut_without_fragment(text, limit - 3) + "..."
 
 
 def _where(action: AgentAction) -> str:
@@ -47,9 +49,29 @@ def _where(action: AgentAction) -> str:
     return ""
 
 
-def describe_action(action: AgentAction) -> str:
-    """A short human-readable phrase for one action."""
-    return _describe_action(action) + holding_phrase(action.modifiers)
+def describe_action(executed: ExecutedAction) -> str:
+    """A short human-readable phrase for what one executed action did."""
+    action = executed.action
+    got = ran_leaves(executed)
+    if action.action_type is ActionType.BATCH:
+        total = len(got.ran) + got.unrun
+        of = f"{len(got.ran)} of {total}" if got.unrun else f"{total}"
+        text = f"ran {of} actions in a row"
+        if got.untyped:
+            text += "; the page asked a question before anything was typed in the last one"
+        elif got.unfinished is not None:
+            # It may have sent input before it failed (a type whose Enter failed), so say it was reached.
+            text += f"; the next one ({got.unfinished.action_type.value.replace('_', ' ')}) did not finish"
+    elif got.untyped:
+        where = _where(action)
+        text = (
+            f"clicked {where}; the page asked a question before anything was typed"
+            if where
+            else "typed nothing: the page asked a question first"
+        )
+    else:
+        text = _describe_action(action)
+    return text + holding_phrase(action.modifiers)
 
 
 def _describe_action(action: AgentAction) -> str:
@@ -70,8 +92,6 @@ def _describe_action(action: AgentAction) -> str:
         return f"scrolled {direction}"
     if kind is ActionType.DRAG:
         return f"dragged from {where}".strip()
-    if kind is ActionType.BATCH:
-        return f"ran {len(action.actions or [])} actions in a row"
     if kind is ActionType.TOOL:
         return f"used tool {action.tool}"
     if kind is ActionType.LAUNCH_APP:
@@ -118,7 +138,7 @@ def build_task_note(
     for offset, executed in enumerate(recent):
         index = len(actions) - len(recent) + offset
         verification = verifications[index] if index < len(verifications) else None
-        lines.append(f"{first + offset}. {describe_action(executed.action)} -> {describe_outcome(executed, verification)}")
+        lines.append(f"{first + offset}. {describe_action(executed)} -> {describe_outcome(executed, verification)}")
 
     head = f"Task so far ({step_count} steps done): {_short(intent, 160)}"
     plan = ""
@@ -139,4 +159,4 @@ def build_task_note(
         note = render(plan, lines)
     if len(note) > max_chars and plan:
         note = render("", lines)
-    return note if len(note) <= max_chars else note[: max_chars - 3] + "..."
+    return note if len(note) <= max_chars else cut_without_fragment(note, max_chars - 3) + "..."

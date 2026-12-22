@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import re
 
-from operon.core.settings import get_settings
+from operon.core.running_plan_switch import running_plan_on
+from operon.core.secret_text import cut_without_fragment
 from operon.models.plan import PlanStatus, PlanStep, RunningPlan
 
 MAX_STEPS = 8
@@ -249,7 +250,7 @@ def strip_plan_block(text: str | None) -> str:
 def visible_words(text: str | None) -> str:
     """The model's words without its PLAN block when ``OPERON_RUNNING_PLAN`` is on; exactly as written (or "")
     when it is off. For a backend check that runs before the loop strips the decision (KAN-388)."""
-    if get_settings().running_plan:
+    if running_plan_on():
         return strip_plan_block(text)
     return text or ""
 
@@ -262,11 +263,13 @@ def saved_words(text: str | None) -> str:
 
 def cut_keeping_plan(text: str, limit: int) -> str:
     """``text[:limit]``; with the flag on, the visible words are cut to ``limit`` and the model's plan is kept
-    whole after them, so a PLAN block at the front can neither use up the cut nor lose its ANSWER (KAN-388)."""
-    if not get_settings().running_plan:
-        return text[:limit]
+    whole after them, so a PLAN block at the front can neither use up the cut nor lose its ANSWER (KAN-388).
+    A secret is masked before the cut; this becomes the rationale the gates and done checks read, so it is
+    never replaced by the withheld line (KAN-426)."""
+    if not running_plan_on():
+        return cut_without_fragment(text, limit)
     plan = parse_plan_block(text)
-    words = strip_plan_block(text)[:limit]
+    words = cut_without_fragment(strip_plan_block(text), limit)
     if plan is None:
         return words
     return f"{words}\n\nPLAN:\n{render_plan(plan)}".strip()
@@ -274,7 +277,7 @@ def cut_keeping_plan(text: str, limit: int) -> str:
 
 def is_plan_only(text: str | None) -> bool:
     """Whether a reply is nothing but the model's PLAN block (flag on): it says nothing about being done."""
-    return bool(text and text.strip()) and not visible_words(text).strip() and get_settings().running_plan
+    return bool(text and text.strip()) and not visible_words(text).strip() and running_plan_on()
 
 
 _MARKS = {"done": "[x]", "now": "[>]", "todo": "[ ]"}

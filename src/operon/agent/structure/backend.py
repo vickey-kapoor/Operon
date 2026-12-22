@@ -11,6 +11,13 @@ from typing import Protocol
 
 OPS = ("click", "type", "select")
 
+# The note of an act that was sent and not confirmed (KAN-435). Fixed words, so it can hold nothing typed.
+# agent/channels.py and agent/done_proof.py must not read it as "did not run".
+UNCERTAIN_ACT_NOTE = (
+    "the control did not confirm the action and may have been acted on. "
+    "Read the controls again and check the screenshot before trying again"
+)
+
 
 @dataclass(frozen=True)
 class RawControl:
@@ -43,6 +50,7 @@ class StructureSnapshot:
 class ActResult:
     ok: bool
     note: str = ""  # short plain note on what changed or why it failed
+    uncertain: bool = False  # sent and not confirmed: a failed result is shown as UNCERTAIN_ACT_NOTE
 
 
 class StructureBackend(Protocol):

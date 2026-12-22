@@ -45,9 +45,16 @@
     $("connect-key").focus();
   }
 
-  function ApiError(status, detail) {
+  function ApiError(status, detail, said) {
     this.status = status;
     this.detail = detail;
+    this.said = !!said; // the detail is the server's own words, not a stand-in
+  }
+
+  // KAN-439: no answer, an unreadable success, or a 5xx without Operon's own words: what was sent may
+  // have gone through. The page says so and never sends it again by itself.
+  function noGoodAnswer(e) {
+    return !(e && e.status) || (e.status >= 500 && !e.said);
   }
 
   function detailText(body) {
@@ -73,9 +80,15 @@
         showConnect(getKey() ? "That key was not accepted." : "");
         throw new ApiError(401, "Invalid or missing API key");
       }
-      return res.json().catch(function () { return null; }).then(function (body) {
-        if (!res.ok) throw new ApiError(res.status, detailText(body) || ("Request failed (" + res.status + ")"));
-        return body;
+      var unread = {};
+      return res.json().catch(function () { return unread; }).then(function (body) {
+        if (!res.ok) {
+          var said = detailText(body);
+          throw new ApiError(res.status, said || ("Request failed (" + res.status + ")"), said);
+        }
+        if (body !== unread) return body;
+        if (init.method !== "GET") throw new ApiError(0, "");
+        return null;
       });
     });
   }
@@ -254,7 +267,9 @@
     var body = { intent: intent, environment: env, max_steps: settings.maxSteps };
     var mode = $("mode-select").value;
     if (mode) body.permission_mode = mode;
+    if ($("review-plan").checked) body.review_plan = true;
     api("/app/api/runs", { method: "POST", body: body }).then(function (run) {
+      $("review-plan").checked = false;
       // Keep a draft typed while this request was in flight (KAN-391).
       if ($("task-input").value.trim() === intent) $("task-input").value = "";
       send.disabled = false;
@@ -265,7 +280,12 @@
       send.disabled = false;
       send.textContent = "Send";
       if (e && e.status === 401) return;
-      err.textContent = (e && e.detail) || "Could not start the run.";
+      if (noGoodAnswer(e)) {
+        err.textContent = "Operon gave no good answer; the run may have started. Check Past runs before you send it again.";
+        refreshRuns();
+      } else {
+        err.textContent = e.detail || "Could not start the run.";
+      }
       err.hidden = false;
     });
   }
@@ -623,7 +643,13 @@
       refreshNow();
     }).catch(function (e) {
       btns.forEach(function (b) { b.disabled = false; });
-      if (e && e.status !== 401) window.alert((e && e.detail) || "Could not send your answer.");
+      if (e && e.status === 401) return;
+      if (noGoodAnswer(e)) {
+        refreshNow();
+        window.alert("Operon gave no good answer; your answer may have arrived. Check the run before you answer again.");
+        return;
+      }
+      window.alert(e.detail || "Could not send your answer.");
     });
   }
 
@@ -673,11 +699,74 @@
     return card;
   }
 
+  // KAN-393: the plan before the start. One step per line; only textContent and value are ever set.
+  function buildPlanReview(run) {
+    var steps = (run.plan && run.plan.steps) || [];
+    var withheld = steps.length > 0 && steps.every(function (item) { return !item.text; });
+    var card = el("section", "approve-card plan-review");
+    card.setAttribute("role", "group");
+    card.setAttribute("aria-label", "Plan review");
+    card.appendChild(el("h3", "approve-title", "Check the plan before Operon starts"));
+    card.appendChild(el("p", "approve-why", run.waiting.reason || "Paused."));
+    var box = null;
+    if (withheld) {
+      card.appendChild(el("p", "approve-why", "The plan cannot be shown, so it cannot be edited."));
+    } else {
+      var label = el("label", "plan-edit-label", "The plan, one step per line");
+      label.htmlFor = "plan-edit";
+      box = el("textarea", "text-input plan-edit");
+      box.id = "plan-edit";
+      box.rows = Math.max(4, steps.length + 1);
+      box.value = steps.map(function (item) { return String(item.text); }).join("\n");
+      card.appendChild(label);
+      card.appendChild(box);
+    }
+    var actions = el("div", "approve-actions");
+    var start = el("button", "btn-approve", "Start with this plan");
+    start.type = "button";
+    var again = el("button", "btn-decline", "Ask for a new plan");
+    again.type = "button";
+    actions.appendChild(start);
+    actions.appendChild(again);
+    card.appendChild(actions);
+    var form = el("form", "decline-form");
+    form.hidden = true;
+    var note = el("input", "text-input");
+    note.type = "text";
+    note.maxLength = 900;
+    note.setAttribute("aria-label", "What to change in the plan (optional)");
+    note.placeholder = "Optional note: what to change";
+    var send = el("button", "btn-decline", "Send");
+    send.type = "submit";
+    form.appendChild(note);
+    form.appendChild(send);
+    card.appendChild(form);
+    var all = [start, again, send];
+    start.addEventListener("click", function () {
+      var lines = box ? box.value.split("\n").map(function (l) { return l.trim(); }).filter(Boolean) : [];
+      // With no plan and nothing written (or nothing shown), this is a plain OK.
+      var body = box && (steps.length || lines.length) ? { plan: lines } : null;
+      answer(run, "approve", body, "You started with the plan. Continuing\u2026", all);
+    });
+    again.addEventListener("click", function () {
+      form.hidden = false;
+      note.focus();
+    });
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var text = note.value.trim();
+      answer(run, "decline", text ? { note: text } : {}, "You asked for a new plan.", all);
+    });
+    return card;
+  }
+
   function renderTail(run, steps) {
     var tail = stepLog.tail;
     var w = run.waiting;
-    var asks = !run.done && run.status === "waiting_for_user" && w && (w.kind === "approval" || w.kind === "needs_you");
-    var sig = asks ? [run.run_id, w.kind, w.gate, w.category, w.verdict, w.reason].join("|") : "";
+    var asks = !run.done && run.status === "waiting_for_user" && w && (w.kind === "approval" || w.kind === "needs_you" || w.kind === "plan");
+    // A plan card holds typed text, so only a new pause (a later step) may redraw it.
+    var sig = !asks ? "" : w.kind === "plan" ? [run.run_id, w.kind, run.step_count].join("|")
+      : [run.run_id, w.kind, w.gate, w.category, w.verdict, w.reason].join("|");
     // A poll that was already in flight when the person answered still reports the old pause. Until the run
     // moves past that step, that is the card they just answered, not a new one: never draw it again.
     var stale = asks && answered && answered.runId === run.run_id && run.step_count <= answered.step;
@@ -685,7 +774,7 @@
       answered = null;
       if (stepLog.approvalSig !== sig) {
         tail.textContent = "";
-        tail.appendChild(buildApproval(run));
+        tail.appendChild(w.kind === "plan" ? buildPlanReview(run) : buildApproval(run));
         stepLog.approvalSig = sig;
       }
       return;
@@ -732,7 +821,13 @@
   function stopRun() {
     if (!currentRunId || !window.confirm("Stop this run?")) return;
     api("/app/api/runs/" + encodeURIComponent(currentRunId) + "/stop", { method: "POST" }).then(refreshNow).catch(function (e) {
-      if (e && e.status !== 401) window.alert((e && e.detail) || "Could not stop the run.");
+      if (e && e.status === 401) return;
+      if (noGoodAnswer(e)) {
+        refreshNow();
+        window.alert("Operon gave no good answer; the run may have been stopped. Check it before you try again.");
+        return;
+      }
+      window.alert(e.detail || "Could not stop the run.");
     });
   }
 
@@ -751,7 +846,9 @@
       note.hidden = false;
     }).catch(function (e) {
       if (e && e.status === 401) return;
-      note.textContent = (e && e.detail) || "Could not send the message.";
+      note.textContent = noGoodAnswer(e)
+        ? "Operon gave no good answer; your message may have arrived. Check the run before you send it again."
+        : e.detail || "Could not send the message.";
       note.hidden = false;
     }).then(function () { if (lastRun && !lastRun.done) $("message-send").disabled = false; });
   }
@@ -997,7 +1094,7 @@
   // in takeover. Input is sent whenever the run has a live view (a browser, or a remote desktop the API
   // streams); a desktop run with no live view is driven with the person's own mouse and keyboard.
   var NAMED_KEYS = /^(Enter|Tab|Backspace|Delete|Escape|Insert|Home|End|PageUp|PageDown|Arrow(Up|Down|Left|Right)|F([1-9]|1[0-2]))$/;
-  var control = { queue: Promise.resolve(), wheelDy: 0, wheelAt: null, wheelTimer: null, wheelRunId: null, clickAt: null, clickTimer: null, clickRunId: null, picture: null, busy: false, was: false };
+  var control = { queue: Promise.resolve(), wheelDy: 0, wheelAt: null, wheelTimer: null, wheelRunId: null, clickAt: null, clickTimer: null, clickRunId: null, picture: null, busy: false, was: false, inputErrors: 0 };
 
   function inControl() { return !!(lastRun && lastRun.in_takeover && !lastRun.done); }
   function drivesLive() { return inControl() && !!lastRun.live_view; }
@@ -1059,7 +1156,9 @@
       if (run && run.run_id === currentRunId) lastRun = Object.assign({}, lastRun, { in_takeover: run.in_takeover });
     }).catch(function (e) {
       if (e && e.status === 401) return;
-      window.alert((e && e.detail) || "Could not change who has control.");
+      window.alert(noGoodAnswer(e)
+        ? "Operon gave no good answer; the change may have gone through. Check who has control before you try again."
+        : e.detail || "Could not change who has control.");
     }).then(function () {
       control.busy = false;
       refreshNow();
@@ -1068,14 +1167,23 @@
 
   function sendInput(body) {
     var id = currentRunId;
+    // An input made before an error was on screen must not clear it: the person has not seen it yet (KAN-435).
+    var errorsSeen = control.inputErrors;
     // One at a time, in the order the person made them.
     control.queue = control.queue.then(function () {
       if (!drivesLive() || currentRunId !== id) return null;
       return api("/app/api/runs/" + encodeURIComponent(id) + "/input", { method: "POST", body: body }).then(function () {
-        controlError("");
+        if (control.inputErrors === errorsSeen) controlError("");
       }).catch(function (e) {
         if (e && e.status === 401) return;
-        controlError((e && e.detail) || "That input was not accepted.");
+        control.inputErrors += 1;
+        // No answer at all, or any 5xx without Operon's own words (a call that crashed part-way): the input may
+        // have run (KAN-435).
+        if (noGoodAnswer(e)) {
+          controlError("Operon gave no good answer; your input may have run. Check the screen before you send it again.");
+          return;
+        }
+        controlError(e.detail);
       });
     });
   }

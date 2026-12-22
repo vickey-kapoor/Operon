@@ -19,10 +19,16 @@ from typing import Any
 from pydantic import Field
 
 from operon.agent import control as run_control
+from operon.agent.done_proof import ran_leaves
 from operon.agent.loop import AgentLoop, RunStartFailed
 from operon.agent.loop_flag import loop_flag_text
 from operon.agent.policy.trust_gate import resolve_permission_mode
-from operon.agent.running_plan import MAX_ANSWER_CHARS, clip_plan_text
+from operon.agent.running_plan import (
+    MAX_ANSWER_CHARS,
+    MAX_STEPS,
+    clip_plan_text,
+    render_plan,
+)
 from operon.api import step_feed
 from operon.api import ws_stream as _ws_stream
 from operon.api.legacy_rationale import legacy_rationales as _legacy_rationales
@@ -35,9 +41,15 @@ from operon.api.runtime.events import fail_saved_run, fail_started_run
 from operon.core.paths import safe_run_dir
 from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
-from operon.core.secret_text import clean_text, default_masker, mask_for_api
+from operon.core.secret_text import (
+    clean_text,
+    default_masker,
+    error_for_api,
+    mask_for_api,
+)
 from operon.core.settings import get_settings
 from operon.core.vault import SecretError
+from operon.environments.base import EnvironmentUnavailableError
 from operon.models.common import (
     MAX_INTENT_CHARS,
     RunResponse,
@@ -47,6 +59,7 @@ from operon.models.common import (
     StrictModel,
 )
 from operon.models.logs import StepLog
+from operon.models.plan import PlanStep, RunningPlan
 from operon.models.policy import ActionType
 from operon.store.background_writer import bg_writer
 from operon.store.replay import load_run_replay
@@ -70,6 +83,7 @@ class FrontDoorTask(StrictModel):
     permission_mode: str | None = Field(default=None, pattern=r"^(ask|risky|auto)$")
     max_steps: int = Field(default=25, ge=1, le=200)
     headless: bool | None = None
+    review_plan: bool = False  # KAN-393: show the plan and wait for an OK before the first action
 
 
 class FrontDoorError(Exception):
@@ -143,7 +157,7 @@ async def _require_run(
             try:
                 _loops.check_saved_run_environment(saved)
             except ValueError as exc:  # the run started in another environment provider
-                raise FrontDoorError(str(exc)) from exc
+                raise FrontDoorError(error_for_api(exc)) from exc
         await _loops.ensure_desktop_provider()  # a billed machine starts off the event loop
     loop = _loop_of(run_id)
     record = await loop.run_store.get_run(run_id)
@@ -164,6 +178,7 @@ async def start_task(task: FrontDoorTask, *, auto_run: bool = True, live_view: b
         headless=task.headless,
         max_steps=task.max_steps,
         permission_mode=task.permission_mode,
+        review_plan=task.review_plan,
         mode="observable" if live_view and task.environment == "browser" else "batch",
     )
     response = await begin_run(request, task.environment, auto_run=auto_run)
@@ -193,7 +208,7 @@ async def begin_run(
             try:
                 loop, response = await _loops.start_parallel_browser_run(request)
             except _loops.RunSlotsFull as exc:
-                raise FrontDoorError(str(exc), 429) from exc
+                raise FrontDoorError(error_for_api(exc), 429) from exc
         else:
             if environment == "desktop":
                 await _loops.ensure_desktop_provider()  # a billed machine starts off the event loop
@@ -202,7 +217,7 @@ async def begin_run(
     except RunStartFailed as exc:
         # KAN-358: the run was saved, so it fails with its cause instead of staying "running".
         detail = await fail_started_run(loop if loop is not None else _loop_for_environment(environment), exc)
-        raise FrontDoorError(detail, 500) from exc
+        raise FrontDoorError(error_for_api(detail), 500) from exc
     try:
         close_apps = getattr(loop.executor, "close_apps_when_done", None) if close_apps_when_done else None
         if close_apps is not None:
@@ -213,7 +228,7 @@ async def begin_run(
         _ws_stream.publish_event({
             "type": "run_started",
             "run_id": response.run_id,
-            "intent": request.intent,
+            "intent": mask_for_api(request.intent),
             "status": response.status.value,
             "environment": environment,
         })
@@ -222,7 +237,7 @@ async def begin_run(
     except Exception as exc:
         # KAN-358: a crash after the start saved the run fails it too, and closes what the start opened.
         detail = await fail_saved_run(loop, response.run_id, exc)
-        raise FrontDoorError(detail, 500) from exc
+        raise FrontDoorError(error_for_api(detail), 500) from exc
     return response
 
 
@@ -301,10 +316,12 @@ class _MaskedStep:
     def screenshot(self, path: str | None) -> str | None:
         return step_feed.public_screenshot(self._feed, self._step, path)
 
-    def action(self, action) -> str:
+    def action(self, action, executed) -> str:
         """``_action_summary`` of an action whose text, url and key are masked before the summary cuts the typed
-        text to 80 characters (a secret cut in half would no longer match)."""
-        return self.text(_action_summary(_MaskedAction(action, self.text))) or ""
+        text to 80 characters (a secret cut in half would no longer match). ``executed`` says when a type was
+        stopped by a page dialog before any text was sent (KAN-447)."""
+        shown = self.text(_action_summary(_MaskedAction(action, self.text))) or ""
+        return f"{shown} (stopped before typing)" if shown and ran_leaves(executed).untyped else shown
 
 
 def _steps(loop, run_id: str) -> list[dict[str, Any]]:
@@ -331,7 +348,7 @@ def _steps_and_feed(loop, run_id: str) -> tuple[list[dict[str, Any]], step_feed.
             # failed, and the step went on with another action (the row after it).
             steps.append({
                 "step": entry.step_index,
-                "action": masked.action(attempt.action),
+                "action": masked.action(attempt.action, attempt),
                 "action_type": attempt.action.action_type.value,
                 "ok": attempt.success,
                 "detail": masked.text(attempt.detail),
@@ -347,7 +364,7 @@ def _steps_and_feed(loop, run_id: str) -> tuple[list[dict[str, Any]], step_feed.
             feed.batch_typed[entry.step_index] = step_feed.batch_typed_values(entry.executed_action)
         steps.append({
             "step": entry.step_index,
-            "action": masked.action(entry.executed_action.action),
+            "action": masked.action(entry.executed_action.action, entry.executed_action),
             "action_type": entry.executed_action.action.action_type.value,
             "ok": entry.executed_action.success,
             "detail": masked.text(entry.executed_action.detail),
@@ -392,6 +409,9 @@ def _waiting(loop, record) -> dict[str, Any] | None:
         return None
     if getattr(record, "in_takeover", False):
         return {"kind": "takeover", "reason": "You are in control. Hand back when you are done."}
+    if getattr(record, "plan_review", None) == "waiting":  # KAN-393: the plan itself is the status's "plan"
+        reason = getattr(record, "pause_reason", None) or "Check the plan."
+        return {"kind": "plan", "gate": None, "reason": mask_for_api(reason)}
     restore = getattr(loop, "restore_pending_approval", None)
     if callable(restore):
         restore(record)  # after a restart the loop holds nothing until it reads the saved state (KAN-226)
@@ -476,7 +496,7 @@ def _check_environment(loop, record) -> None:
         try:
             check(record)
         except ValueError as exc:  # the run started in another environment provider
-            raise FrontDoorError(str(exc)) from exc
+            raise FrontDoorError(error_for_api(exc)) from exc
 
 
 async def _resume(loop, record, *, approve: bool) -> None:
@@ -484,18 +504,88 @@ async def _resume(loop, record, *, approve: bool) -> None:
     try:
         await _tasks.resume_and_schedule(loop, record.run_id, approve_gated_action=approve)
     except ValueError as exc:
-        raise FrontDoorError(str(exc)) from exc
+        raise FrontDoorError(error_for_api(exc)) from exc
 
 
-async def approve(run_id: str) -> dict[str, Any]:
+MAX_PLAN_LINE_CHARS = 500
+
+
+def _one_spaced(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _edited_plan(record, lines: list[str]) -> tuple[RunningPlan, str] | None:
+    """The plan the person sent and the model's note about it, or None when they changed nothing (KAN-393).
+
+    They only ever saw ``plan_field``'s masked and shortened lines, so a line equal to a shown one stands for
+    the model's full line, which is kept with its status."""
+    sent = [line for line in (_one_spaced(line) for line in lines) if line]
+    if not sent:
+        raise FrontDoorError("Write at least one step, or ask for a new plan", 422)
+    if len(sent) > MAX_STEPS:
+        raise FrontDoorError(f"A plan has at most {MAX_STEPS} steps", 422)
+    if any(len(line) > MAX_PLAN_LINE_CHARS for line in sent):
+        raise FrontDoorError(f"A step is at most {MAX_PLAN_LINE_CHARS} characters", 422)
+    original = list(record.running_plan.steps) if record.running_plan is not None else []
+    view = plan_field(record)
+    shown = [_one_spaced(step["text"]) for step in view["steps"]] if view else []
+    if not all(shown):
+        raise FrontDoorError("The plan cannot be shown, so it cannot be edited: a stored secret is unreadable. "
+                             "Start without changes, or ask for a new plan.")
+    unused = list(range(len(shown)))
+    kept: list[int | None] = []
+    for line in sent:
+        match = next((i for i in unused if shown[i] == line), None)
+        if match is not None:
+            unused.remove(match)
+        kept.append(match)
+    if kept == list(range(len(original))):
+        return None
+    steps = [
+        original[i] if i is not None else PlanStep(text=line, status="todo")
+        for i, line in zip(kept, sent, strict=True)
+    ]
+    now = next((i for i, step in enumerate(steps) if step.status == "now"), None)
+    if now is None:
+        now = next((i for i, step in enumerate(steps) if step.status != "done"), None)
+    steps = [
+        step.model_copy(update={"status": "now" if i == now else "todo" if step.status == "now" else step.status})
+        for i, step in enumerate(steps)
+    ]
+    plan = RunningPlan(steps=steps, answer=None)
+    hint = run_control.plan_edit_hint(
+        render_plan(plan),
+        [line for i, line in zip(kept, sent, strict=True) if i is None],
+        [original[i].text for i in unused],
+    )
+    return plan, hint
+
+
+async def approve(run_id: str, plan: list[str] | None = None) -> dict[str, Any]:
     """Approve what the run paused on (a gate's action, or 'continue' after the model
-    asked for help) and keep it going."""
+    asked for help) and keep it going.
+
+    At a plan pause (KAN-393) this OKs the plan, never an action. ``plan`` is the person's version of it:
+    when it differs, the held action is dropped and the model decides again from the new plan."""
     loop, record = await _require_run(run_id, drive_if=_waits_for_the_person)
     if record.status is not RunStatus.WAITING_FOR_USER:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to approve")
     if getattr(record, "in_takeover", False):
         raise FrontDoorError("You are in control; hand back instead")
-    await _resume(loop, record, approve=True)
+    edited = None
+    if plan is not None:
+        if getattr(record, "plan_review", None) != "waiting":
+            raise FrontDoorError("Run is not waiting on a plan; approve without one")
+        edited = _edited_plan(record, plan)
+    if edited is None:
+        await _resume(loop, record, approve=True)
+    else:
+        new_plan, hint = edited
+        _check_environment(loop, record)  # before the hint: a refusal must leave nothing behind
+        async with run_control.attempt_while_waiting(
+            loop.run_store, run_id, record, hint, running_plan=new_plan, plan_review="done"
+        ):
+            await _resume(loop, record, approve=False)
     _ws_stream.publish_event({"type": "control_ack", "action": "approve", "run_id": run_id})
     return await run_status(run_id)
 
@@ -510,7 +600,7 @@ async def resume_interrupted(run_id: str) -> dict[str, Any]:
     try:
         await _tasks.resume_interrupted_and_schedule(loop, run_id)
     except ValueError as exc:  # e.g. the run started in another environment provider
-        raise FrontDoorError(str(exc)) from exc
+        raise FrontDoorError(error_for_api(exc)) from exc
     _ws_stream.set_active_run(run_id, loop=loop)
     return await run_status(run_id)
 
@@ -550,7 +640,8 @@ async def decline(run_id: str, hint: str | None = None) -> dict[str, Any]:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to decline")
     if getattr(record, "in_takeover", False):
         raise FrontDoorError("You are in control; hand back instead")
-    text = run_control.DECLINE_HINT
+    planning = getattr(record, "plan_review", None) == "waiting"
+    text = run_control.PLAN_DECLINE_HINT if planning else run_control.DECLINE_HINT
     if hint and hint.strip():
         text += f"{run_control.DECLINE_INSTEAD}{hint.strip()}"
     _check_environment(loop, record)  # before the hint: a refusal must leave nothing behind
@@ -603,7 +694,7 @@ async def take_over(run_id: str) -> dict[str, Any]:
     try:
         await loop.take_over(run_id)
     except ValueError as exc:
-        raise FrontDoorError(str(exc)) from exc
+        raise FrontDoorError(error_for_api(exc)) from exc
     _ws_stream.publish_event({"type": "control_ack", "action": "takeover", "run_id": run_id})
     return await run_status(run_id)
 
@@ -616,7 +707,7 @@ async def hand_back(run_id: str, note: str | None = None) -> dict[str, Any]:
     try:
         await loop.hand_back(run_id, note)
     except ValueError as exc:
-        raise FrontDoorError(str(exc)) from exc
+        raise FrontDoorError(error_for_api(exc)) from exc
     _tasks.schedule_auto_run(loop, run_id, record.max_steps)
     _ws_stream.publish_event({"type": "control_ack", "action": "handback", "run_id": run_id})
     return await run_status(run_id)
@@ -665,7 +756,9 @@ async def user_input(run_id: str, payload: dict[str, Any]) -> dict[str, Any]:
             delta_y=int(payload.get("delta_y", 300)),
         )
     except ValueError as exc:
-        raise FrontDoorError(str(exc), 400) from exc
+        raise FrontDoorError(error_for_api(exc), 400) from exc
+    except EnvironmentUnavailableError as exc:
+        raise FrontDoorError(error_for_api(exc), 502) from exc
     if not delivered:
         raise FrontDoorError("The run has no open browser")
     return {"ok": True}

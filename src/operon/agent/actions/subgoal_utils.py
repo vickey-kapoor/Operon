@@ -21,6 +21,8 @@ Two policies enforced together:
 
 from __future__ import annotations
 
+from operon.core.secret_text import cut_without_fragment, mask_then_cut
+
 # Mirrors MemoryRecord.subgoal's max_length=200. Centralised so both layers
 # (recovery, progress) honour the same cap and a future schema change has one
 # call site to update.
@@ -45,7 +47,7 @@ def wrap_subgoal(prefix: str, current: str | None, fallback: str = "current step
             # Pathological prefix longer than the cap. Truncate the prefix
             # itself rather than crash; the caller's fault, not the runtime's.
             return prefix[: SUBGOAL_MAX_CHARS - 1] + "…"
-        wrapped = f"{prefix}{base[:budget]}…"
+        wrapped = f"{prefix}{cut_without_fragment(base, budget)}…"
     return wrapped
 
 
@@ -59,4 +61,4 @@ def truncate_subgoal(value: str | None) -> str | None:
         return None
     if len(value) <= SUBGOAL_MAX_CHARS:
         return value
-    return value[: SUBGOAL_MAX_CHARS - 1] + "…"
+    return mask_then_cut(value, SUBGOAL_MAX_CHARS - 1) + "…"  # the cut is only saved (KAN-440)

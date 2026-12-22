@@ -830,6 +830,7 @@ async def _error_of(call) -> Exception:
 
 _NO_GOOD_ANSWERS = [
     httpx.ReadTimeout,
+    httpx.WriteError,
     httpx.RemoteProtocolError,
     httpx.Response(500, text="Internal Server Error"),
     httpx.Response(500, json=["not", "an", "object"]),
@@ -851,14 +852,15 @@ async def test_a_start_with_no_good_answer_says_the_run_may_have_started(reply) 
     assert sent == [("POST", "/app/api/runs")]  # never sent again
 
 
+@pytest.mark.parametrize("lost", [httpx.ReadTimeout, httpx.WriteError])
 @pytest.mark.parametrize("call", [
     lambda c: c.approve("r1"),
     lambda c: c.decline("r1", None),
     lambda c: c.hand_back("r1", "done"),
 ])
-async def test_an_answer_with_a_lost_reply_says_it_may_have_arrived(call) -> None:
+async def test_an_answer_with_a_lost_reply_says_it_may_have_arrived(call, lost) -> None:
     sent: list = []
-    client = _replying(httpx.ReadTimeout, sent)
+    client = _replying(lost, sent)
     error = await _error_of(call(client))
     await client.close()
     assert str(error) == (

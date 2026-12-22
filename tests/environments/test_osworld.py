@@ -1908,6 +1908,8 @@ def test_kan_301_the_executor_cuts_at_the_secrets_real_position(tmp_path, monkey
     httpx.ReadError("connection reset"),
     httpx.ReadTimeout("timed out"),
     httpx.WriteTimeout("timed out"),
+    httpx.WriteError("broken pipe"),
+    httpx.CloseError("reset on close"),
     httpx.DecodingError("bad gzip"),
     "status500",
     "not_json",

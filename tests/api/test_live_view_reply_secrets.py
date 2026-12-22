@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from operon.agent.loop import StartUrlBlockedError
 from operon.api import frontdoor, ws_stream
 from operon.api.server import app
+from operon.browser.manager import BrowserManager
 from operon.core import vault
 from operon.core.runtime import current_runtime
 from operon.models.common import RunResponse, RunStatus
@@ -218,3 +221,70 @@ def test_the_front_doors_own_messages_stay_readable_when_a_secret_is_unreadable(
 
     assert resp.status_code == 404
     assert resp.json()["detail"] == "Run not found"
+
+
+def test_a_422_for_a_too_long_note_does_not_send_the_note_back() -> None:
+    note = SECRET + "x" * 5000
+
+    with patch("operon.api.routes.frontdoor.test_safe_mode_enabled", return_value=True):
+        resp = TestClient(app).post("/app/api/runs/run-1/handback", json={"note": note})
+
+    assert resp.status_code == 422
+    assert SECRET not in resp.text
+    (error,) = resp.json()["detail"]
+    assert set(error) == {"type", "loc", "msg"}
+    assert error["loc"] == ["body", "note"]
+    assert error["type"] == "string_too_long" and "characters" in error["msg"]
+
+
+def test_a_422_for_a_missing_field_does_not_send_the_body_back() -> None:
+    resp = TestClient(app).post("/run-task", json={SECRET: f"use {SECRET}"})
+
+    assert resp.status_code == 422
+    assert SECRET not in resp.text
+    errors = {tuple(error["loc"]): error for error in resp.json()["detail"]}
+    assert errors[("body", "intent")]["msg"] == "Field required"
+    assert ("body", "[secret]") in errors  # the refused key's own name is masked
+
+
+@pytest.mark.parametrize(
+    ("raw", "kind"),
+    [
+        (f"{{not json {SECRET}", "'unparsed'"),
+        (f'{{"type": "set_confidence_threshold", "threshold": "{SECRET}"}}', "'set_confidence_threshold'"),
+        (f'["{SECRET}"]', "'unparsed'"),
+    ],
+)
+def test_the_log_of_a_failed_control_message_holds_no_raw_text(
+    raw: str, kind: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.delenv("API_KEYS", raising=False)
+    monkeypatch.setattr(current_runtime().stream, "browser_manager", None)
+    monkeypatch.setattr(current_runtime().stream, "subscribers", [])
+    monkeypatch.setattr(current_runtime().control, "confidence_threshold", 0.0)
+    stream_app = FastAPI()
+    stream_app.include_router(ws_stream.router)
+
+    with caplog.at_level(logging.WARNING, logger="operon.api.ws_stream"):
+        with TestClient(stream_app).websocket_connect("/ws/stream") as ws:
+            ws.send_text(raw)
+            ws.send_json({"type": "set_confidence_threshold", "threshold": 0.25})
+            assert ws.receive_json()["threshold"] == 0.25
+
+    (record,) = [r for r in caplog.records if "control message that failed" in r.getMessage()]
+    assert f"type={kind}" in record.getMessage()
+    assert record.exc_info is None
+    assert SECRET not in caplog.text
+
+
+async def test_the_inject_input_log_is_masked(caplog: pytest.LogCaptureFixture) -> None:
+    manager = BrowserManager()
+    manager._page = SimpleNamespace(
+        keyboard=SimpleNamespace(type=AsyncMock(side_effect=RuntimeError(f"could not type {SECRET}")))
+    )
+
+    with caplog.at_level(logging.WARNING, logger="operon.browser.manager"):
+        await manager.inject_input(0.5, 0.5, "text", text=SECRET)
+
+    assert "inject_input failed: could not type [secret]" in caplog.text
+    assert SECRET not in caplog.text

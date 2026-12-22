@@ -130,15 +130,22 @@ async def _sender(ws: WebSocket, q: asyncio.Queue) -> None:
 async def _receiver(ws: WebSocket, scope: str = "control") -> None:
     """Consume control messages from observable clients. A ``view`` client only watches."""
     async for raw in ws.iter_text():
+        msg: Any = None
         try:
             msg = json.loads(raw)
             if scope != "control":
                 publish_event({"type": "control_ack", "action": msg.get("type"), "error": "view-only stream"})
                 continue
             await _handle_control(msg)
-        except Exception:
-            # One bad message must not drop the connection, but it must not vanish either.
-            logger.warning("ignoring WebSocket control message that failed: %.200r", raw, exc_info=True)
+        except Exception as exc:
+            # One bad message must not drop the connection, but it must not vanish either. The message
+            # and the exception's text can hold a typed hint or password, so neither is logged (KAN-430).
+            kind = msg.get("type") if isinstance(msg, dict) else None
+            logger.warning(
+                "ignoring WebSocket control message that failed: type=%r, error=%s",
+                mask_for_api(kind) if isinstance(kind, str) and len(kind) <= 40 else "unparsed",
+                type(exc).__name__,
+            )
 
 
 async def _resume_active_run(*, approve_gated_action: bool = True) -> None:
